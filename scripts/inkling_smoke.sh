@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2046,SC2086 # job lists and word lists split on purpose
 # inkling_smoke.sh <imp-server> <model-dir> [port]: Inkling-2-Mini serving smoke (audit D-4, #3272).
-# 2 sequence slots at runtime.max_seq_len=81920: 2 concurrent chats whose replies run past 256
+# 2 sequence slots at the default context: 2 concurrent chats whose replies run past 256
 # tokens, then 9 new chats in 3 waves of 3 (more requests than slots), temperature 0. Each reply
 # must be served (HTTP 200, finish_reason) and pass scripts/degen_verdict.sh on its words; a banned word
 # (banned_strings, B-111 S6) never appears and the reply before it equals the unbanned one.
 # Prints one line per request; exit 0 = 11 of 11 served and coherent and a logit_lens request
-# refused with 400 unsupported_feature (audit C-6), the draft attached at init (B-111). verify.sh and
-# `make verify-inkling` run it.
+# refused with 400 unsupported_feature (audit C-6), the draft attached at init (B-111), the I8B32
+# projections and the vision tower loaded at the default context. verify.sh and `make verify-inkling` run it.
 set -uo pipefail
 SRV="$1" MODEL="$2" PORT="${3:-18190}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
-"$SRV" --model "$MODEL" --host 127.0.0.1 --port "$PORT" --set runtime.max_seq_len=81920 >"$TMP/log" 2>&1 &
+"$SRV" --model "$MODEL" --host 127.0.0.1 --port "$PORT" >"$TMP/log" 2>&1 &
 PID=$!
 trap 'kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; rm -rf "$TMP"' EXIT
 for _ in $(seq 1 600); do
@@ -38,6 +38,15 @@ if [ -n "$la" ] && [ -n "$mp" ] && [ "$la" -lt "$mp" ]; then
     echo "ok   draft: '$(sed -n "${la}p" "$TMP/log" | grep -o 'decode lookahead.*')' at init"
 else
     echo "FAIL draft: lookahead line ${la:-missing}, metadata pool line ${mp:-missing}: not attached at init"
+    FAILS=$((FAILS + 1))
+fi
+# The default context leaves room for the int8 decode projections and the vision tower.
+ctx=$(grep -o 'context [0-9]* (asked' "$TMP/log" | head -1 | grep -o '[0-9]*')
+ctx=$(grep -o 'auto context [0-9]* -> [0-9]*' "$TMP/log" | tail -1 | grep -o '[0-9]*$' || echo "$ctx")
+if grep -q "dense projections of the decode steps as I8B32" "$TMP/log" && grep -q "inkling vision:" "$TMP/log"; then
+    echo "ok   default context ${ctx:-?}: I8B32 decode projections and vision tower loaded"
+else
+    echo "FAIL default context ${ctx:-?}: I8B32 projections or vision tower missing"
     FAILS=$((FAILS + 1))
 fi
 # C-6: the layer-loop features Inkling's own forward skips are refused, not served without them.

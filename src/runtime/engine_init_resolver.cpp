@@ -887,7 +887,7 @@ void Engine::init_compute_max_seq_len_() {
     // flag, runtime.max_seq_len, or a C-API embedding. Recorded here because
     // the value itself no longer says where it came from once auto has filled
     // it in, and the KV pool check downstream turns on exactly that.
-    max_seq_len_explicit_ = rt_.max_seq_len > 0;
+    max_seq_len_explicit_ = rt_.max_seq_len > 0 && !inkling_ctx_auto_;  // Inkling bound: auto
     if (rt_.max_seq_len <= 0) {
         int model_ctx = mcfg.max_seq_len;  // from GGUF metadata
         // Pre-upload: the capacity is the install snapshot (0 if the query failed: sized as none).

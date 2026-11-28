@@ -962,10 +962,15 @@ bool Engine::init_kv_cache() {
     clamp_max_batch_to_plan_(probe, plan, ssm_reserved_slots, vram_budget);
     // Mode-2 weight caches stop at the plan's grant and leave its KV pool free (vram_budget.h).
     apply_plan_to_weight_caches(vram_budget, plan, probe.distributable_bytes, mcfg.is_nvfp4_prequant);
-    // Inkling2-Loop: the pool never outgrows every slot at max_seq_len, whatever is free.
+    const int plan_blocks = kv_blocks_from_plan(resolved_engine_config(config_, rt_), plan, vram_budget);
+    // Inkling2-Loop: an auto context shrinks to what the plan's pool holds for every slot, and the pool never
+    // outgrows every slot at max_seq_len, whatever is free.
+    inkling_fit_context_(plan_blocks,
+                         cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
+                                                  kv.layer_block_bytes),
+                         kv_bs);
     const int ink_cap = inkling_pool_cap_(kv_bs);
-    int max_blocks = std::min(kv_blocks_from_plan(resolved_engine_config(config_, rt_), plan, vram_budget),
-                              ink_cap);
+    int max_blocks = std::min(plan_blocks, ink_cap);
     kv_replan_arm(kv_replan_, probe, vram_budget, max_blocks, plan.ok,
                   rt_.library_reserve_mb < 0 && config_.kv_cache_max_blocks.value_or(0) <= 0);
     log_sparse_minmax_pool(resolved_engine_config(config_, rt_), kv, max_blocks);
