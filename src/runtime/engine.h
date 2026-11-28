@@ -1267,6 +1267,11 @@ private:
     [[nodiscard]] int inkling_pool_cap_(int kv_bs) const;
     [[nodiscard]] int inkling_initial_blocks_(int max_blocks, int ceiling, int kv_bs) const;
     void inkling_attach_pool_();
+    // Auto context (no runtime.max_seq_len, no --max-batch): an upper bound before the upload sizes the
+    // workspaces, the KV plan's pool then cuts it to what every slot fills.
+    [[nodiscard]] int inkling_ctx_bound_(int slots, int model_ctx) const;
+    void inkling_fit_context_(int plan_blocks, size_t block_bytes, int kv_bs);
+    bool inkling_ctx_auto_ = false;
     void init_apply_rope_override_();
     // One-shot "which kernels did this model actually resolve to" summary,
     // read back from compute/dispatch_record.h after the first step that has

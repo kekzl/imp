@@ -90,6 +90,35 @@ TEST(InklingDense8, FitDoesNotChargeTheKvPool) {
     EXPECT_TRUE(inkling_dense8_fits(655 * MiB + kInklingDense8Spare, 655 * MiB));
 }
 
+// Auto context: multiples of 2048 that every slot can fill, capped at the model's maximum.
+TEST(InklingAutoContext, LargestStepEverySlotFills) {
+    constexpr size_t MiB = size_t{1} << 20, KiB = size_t{1} << 10;
+    // 2 slots x 81920 x 36 KiB = 5760 MiB beside 600 MiB fixed and one 576 KiB block per slot.
+    const size_t need = 600 * MiB + 2 * 576 * KiB + 2 * size_t{81920} * 36 * KiB;
+    EXPECT_EQ(inkling_auto_context(need, 600 * MiB, 576 * KiB, 36 * KiB, 2, 1048576), 81920);
+    EXPECT_EQ(inkling_auto_context(need - 1, 600 * MiB, 576 * KiB, 36 * KiB, 2, 1048576), 79872);
+    EXPECT_EQ(inkling_auto_context(need + 2 * 2048 * 36 * KiB, 600 * MiB, 576 * KiB, 36 * KiB, 2, 1048576),
+              83968);
+    // RTX 5090 start 2026-11-28 (inkling_fit_context_): plan pool 10610 blocks of 576 KiB, the draft's
+    // 635801416-byte shard after it, bound 110592 -> 75776.
+    EXPECT_EQ(inkling_auto_context(10610 * 576 * KiB, 635801416, 576 * KiB, 36 * KiB, 2, 110592), 75776);
+    // One slot holds twice the context of two.
+    EXPECT_EQ(inkling_auto_context(2 * size_t{81920} * 36 * KiB, 0, 0, 36 * KiB, 1, 1048576), 163840);
+}
+
+TEST(InklingAutoContext, CapsAtTheModelAndRefusesWhatDoesNotFit) {
+    constexpr size_t GiB = size_t{1} << 30, KiB = size_t{1} << 10;
+    // 96 GB card: the checkpoint's 1048576 caps it; a model maximum off the grid floors to it.
+    EXPECT_EQ(inkling_auto_context(95 * GiB, 20 * GiB, 0, 36 * KiB, 2, 1048576), 1048576);
+    EXPECT_EQ(inkling_auto_context(95 * GiB, 20 * GiB, 0, 36 * KiB, 2, 5000), 4096);
+    // Fixed demand at or over the free bytes, or less than one step left: 0.
+    EXPECT_EQ(inkling_auto_context(23 * GiB, 23 * GiB, 0, 36 * KiB, 2, 1048576), 0);
+    EXPECT_EQ(inkling_auto_context(23 * GiB + 2 * 2047 * 36 * KiB, 23 * GiB, 0, 36 * KiB, 2, 1048576), 0);
+    EXPECT_EQ(inkling_auto_context(90 * GiB, 0, 0, 0, 2, 1048576), 0);
+    EXPECT_EQ(inkling_auto_context(90 * GiB, 0, 0, 36 * KiB, 0, 1048576), 0);
+    EXPECT_EQ(inkling_auto_context(90 * GiB, 0, 0, 36 * KiB, 2, 2047), 0);
+}
+
 TEST(InklingPrefixCap, PoolHoldsEverySlotAtMaxSeqLenPlusTheLookaheadRows) {
     EXPECT_EQ(inkling_pool_blocks(2, 81920, 16), 2 * 5121);
     EXPECT_EQ(inkling_pool_blocks(2, 32768, 16), 2 * 2049);

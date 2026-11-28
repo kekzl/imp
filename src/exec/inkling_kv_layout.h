@@ -74,6 +74,23 @@ inline constexpr size_t kInklingDense8Spare = size_t{3} << 30;
 // Positions the pool commits per growth step: what the slots' own buffers committed at a time before S2b.
 inline constexpr int kInklingKvGrowTokens = 2048;
 
+// Auto context: the largest multiple of step at which slots sequences fit in free_bytes beside fixed_bytes
+// and slot_bytes each, one position costing token_bytes per sequence; at most model_max floored to step,
+// 0 = not one step fits.
+[[nodiscard]] inline int inkling_auto_context(size_t free_bytes, size_t fixed_bytes, size_t slot_bytes,
+                                              size_t token_bytes, int slots, int model_max,
+                                              int step = kInklingKvGrowTokens) {
+    if (slots <= 0 || token_bytes == 0 || step <= 0 || model_max < step)
+        return 0;
+    const size_t n = static_cast<size_t>(slots);
+    const size_t taken = fixed_bytes + slot_bytes * n;
+    if (free_bytes <= taken)
+        return 0;
+    const size_t tokens = (free_bytes - taken) / (token_bytes * n);
+    const size_t cap = static_cast<size_t>(model_max / step) * static_cast<size_t>(step);
+    return static_cast<int>(std::min(tokens / static_cast<size_t>(step) * static_cast<size_t>(step), cap));
+}
+
 // The pool's ceiling: every slot at max_seq_len plus the rows a step writes past it.
 inline int inkling_pool_blocks(int slots, int max_seq_len, int bs) {
     return bs <= 0 ? 0 : slots * ((max_seq_len + kInklingKvAhead + bs - 1) / bs);
