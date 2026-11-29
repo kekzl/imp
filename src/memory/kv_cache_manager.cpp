@@ -36,11 +36,22 @@ void KVCacheManager::drop_stale_hash_if_last(int block_id) {
         unbind_block_(block_id);
 }
 
-void KVCacheManager::rollback_partial_allocation(int seq_id, SeqBlocks& blocks,
-                                                 std::vector<size_t>& hashes, size_t original_size) {
+void KVCacheManager::rollback_partial_allocation(int seq_id, SeqBlocks& blocks, std::vector<size_t>& hashes,
+                                                 size_t original_size, std::span<const int> from_cache) {
     flush_spill_restores_();  // no block goes back to the pool with an H2D copy in flight
-    for (size_t j = original_size; j < blocks.size(); ++j)
-        drop_stale_hash_if_last(blocks.id_at(j));
+    for (size_t j = original_size; j < blocks.size(); ++j) {
+        const int id = blocks.id_at(j);
+        // A block taken from the cache goes back bound: freeing it broke the chains naming it.
+        if (id >= 0 && std::ranges::find(from_cache, id) != from_cache.end() && cache_->ref_count(id) == 1 &&
+            has_binding_(id) && !cached_blocks_map_.contains(id)) {
+            cached_blocks_lru_.push_back(id);
+            cached_blocks_map_.emplace(id, CachedEntry{std::prev(cached_blocks_lru_.end()), blocks.take(j)});
+            if (!pinned_blocks_.contains(id))
+                reclaimable_cached_count_++;
+            continue;
+        }
+        drop_stale_hash_if_last(id);
+    }
     blocks.resize(original_size);  // dropping the refs is the free
     hashes.resize(original_size);
     if (blocks.empty()) {
@@ -356,11 +367,11 @@ int KVCacheManager::reusable_block_(size_t block_hash, const KvChainLink* link) 
     return hit->second;
 }
 
-void KVCacheManager::take_block_(SeqBlocks& blocks, int block_id) {
+bool KVCacheManager::take_block_(SeqBlocks& blocks, int block_id) {
     auto cached_it = cached_blocks_map_.find(block_id);
     if (cached_it == cached_blocks_map_.end()) {
         blocks.push(cache_->share_block(block_id));  // actively referenced by another sequence
-        return;
+        return false;
     }
     // The reference MOVES from the cache to this sequence. Leaving the LRU means leaving the
     // reclaimable count; pinned blocks were never counted.
@@ -369,6 +380,7 @@ void KVCacheManager::take_block_(SeqBlocks& blocks, int block_id) {
     cached_blocks_map_.erase(cached_it);
     if (!pinned_blocks_.contains(block_id))
         reclaimable_cached_count_--;
+    return true;
 }
 
 int KVCacheManager::allocate_blocks_with_prefix(int seq_id, std::span<const int32_t> tokens,
@@ -401,6 +413,7 @@ int KVCacheManager::allocate_blocks_with_prefix(int seq_id, std::span<const int3
     // inside the range the caller skips prefill for (possible when LRU eviction removed an
     // early block while later chain blocks survive).
     bool reuse_open = true;
+    std::vector<int> from_cache;  // blocks moved out of the cache LRU: a failure puts them back
 
     for (int b = 0; b < total_blocks; ++b) {
         int block_start = b * cache_->block_size();
@@ -421,7 +434,8 @@ int KVCacheManager::allocate_blocks_with_prefix(int seq_id, std::span<const int3
                                           : nullptr;
             const int reuse_id = reuse_open ? reusable_block_(block_hash, link) : -1;
             if (reuse_id >= 0) {
-                take_block_(blocks, reuse_id);
+                if (take_block_(blocks, reuse_id))
+                    from_cache.push_back(reuse_id);
                 hashes.push_back(block_hash);
                 parent_hash = block_hash;
                 ++reused_blocks;
@@ -436,7 +450,7 @@ int KVCacheManager::allocate_blocks_with_prefix(int seq_id, std::span<const int3
             BlockRef fresh = allocate_block_ref_with_eviction();
             if (!fresh) {
                 // Rollback everything we allocated/shared in this call.
-                rollback_partial_allocation(seq_id, blocks, hashes, original_size);
+                rollback_partial_allocation(seq_id, blocks, hashes, original_size, from_cache);
                 return -1;
             }
             // Host tier hit: restore the spilled KV and publish the block as computed (#2203).
@@ -458,7 +472,7 @@ int KVCacheManager::allocate_blocks_with_prefix(int seq_id, std::span<const int3
             // Partial block or prefix caching disabled — plain allocation.
             BlockRef plain = allocate_block_ref_with_eviction();
             if (!plain) {
-                rollback_partial_allocation(seq_id, blocks, hashes, original_size);
+                rollback_partial_allocation(seq_id, blocks, hashes, original_size, from_cache);
                 return -1;
             }
 
@@ -601,7 +615,10 @@ std::vector<KvChainLink> KVCacheManager::adopt_chain(int seq_id, std::span<const
             return {};
         auto hit = block_hash_to_id_.find(hash);
         if (hit == block_hash_to_id_.end()) {
-            unbind_block_(own);
+            // A shadow of this hash whose primary was reclaimed is promoted: bind_ keeps its
+            // serial and origin, so the chains naming it stay intact.
+            if (auto s = shadow_id_to_hash_.find(own); s == shadow_id_to_hash_.end() || s->second != hash)
+                unbind_block_(own);
             bind_(hash, own);
         } else if (auto s = shadow_id_to_hash_.find(own);
                    hit->second != own && (s == shadow_id_to_hash_.end() || s->second != hash)) {

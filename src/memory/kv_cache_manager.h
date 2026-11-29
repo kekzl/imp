@@ -354,14 +354,14 @@ private:
 
     // Rollback a partial block allocation: drop the references added after
     // original_size, trim the hashes vector, and erase the sequence entries
-    // if empty.
+    // if empty. Blocks listed in from_cache go back to the cache LRU with their binding.
     void rollback_partial_allocation(int seq_id, SeqBlocks& blocks, std::vector<size_t>& hashes,
-                                     size_t original_size);
+                                     size_t original_size, std::span<const int> from_cache = {});
     // Block to reuse for block_hash: the link's block if its chain holds, else the hash map's
     // binding (stale entries dropped); -1 = miss.
     int reusable_block_(size_t block_hash, const KvChainLink* link);
-    // Moves block_id's reference out of the cache LRU into blocks, or shares a live one.
-    void take_block_(SeqBlocks& blocks, int block_id);
+    // Moves block_id's reference out of the cache LRU into blocks (true), or shares a live one.
+    [[nodiscard]] bool take_block_(SeqBlocks& blocks, int block_id);
 
     // Host spill (kv_cache_manager_spill.cpp): spill_block_ copies a reclaimed block out under its
     // binding (slot_key) and completes before returning (the block is reused next). restore_spilled_
