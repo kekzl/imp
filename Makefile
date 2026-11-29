@@ -307,7 +307,8 @@ test-e2e: build
 	@# Inkling lives in test-compute: one process, one 17.61 GiB load (tests/inkling_fixture.h), a test
 	@# with its own load fails here. 8 of its 30 model tests need the checkpoint alone; 22 also
 	@# need the transformers reference dumps, which are not in the model store: pass
-	@# INKLING_ORACLE=<dir> (21 tests) and INKLING_KLD=<dir> (1 test, tools/analysis/inkling_kld_oracle.py).
+	@# INKLING_ORACLE=<dir> (21 tests, tools/analysis/inkling_parity_oracle.py) and INKLING_KLD=<dir> (1 test,
+	@# tools/analysis/inkling_kld_oracle.py).
 	@# 5 kernel tests (InklingAttnPaged, InklingDecode, InklingAttention, InklingPrefill) need neither.
 	@[ -n "$(INKLING_ORACLE)" ] || echo "test-e2e: inkling: INKLING_ORACLE unset, 21 of 30 model tests SKIP"
 	@[ -n "$(INKLING_KLD)" ] || echo "test-e2e: inkling: INKLING_KLD unset, InklingQuality SKIPS"

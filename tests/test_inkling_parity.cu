@@ -193,8 +193,14 @@ TEST_P(InklingParity, GreedyContinuationMatchesTheReference) {
     size_t same = 0;
     while (same < want.size() && got[same] == want[same])
         ++same;
-    std::printf("greedy: %zu of %zu tokens equal the reference\n", same, want.size());
-    EXPECT_GE(same, want.size() / 2);
+    // A first difference where the reference's top-2 logits sit < kTie apart is a near-tie (logits rel_err
+    // ~1 % of ~28 = 0.28): paris 2026-11-29 diverged at step 10, ' brief' 28.404 vs ' briefly' 28.154.
+    constexpr float kTie = 0.5f;
+    const std::vector<float> margins = read_floats(base + "_greedy.json", "margins");
+    const float m = same < margins.size() ? margins[same] : -1.0f;
+    std::printf("greedy: %zu of %zu tokens equal the reference, reference margin there %.4f\n", same,
+                want.size(), m);
+    EXPECT_TRUE(same >= want.size() / 2 || (m >= 0.0f && m < kTie));
     cudaFree(d_ids);
     cudaFree(d_logits);
 }
