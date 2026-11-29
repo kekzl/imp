@@ -966,10 +966,12 @@ void Engine::init_compute_max_seq_len_() {
         // transcripts run 50-150K tokens). max_by_vram and model_ctx still
         // bound it, so this only raises the ceiling for models that declare
         // (and can hold) more than 64K.
-        rt_.max_seq_len = std::min({model_ctx, std::max(max_by_vram, 4096), kAutoMaxSeqLenCap});
+        const int arch_cap = auto_max_seq_len_cap(mcfg.arch);
+        const int auto_cap = arch_cap > 0 ? arch_cap : kAutoMaxSeqLenCap;
+        rt_.max_seq_len = std::min({model_ctx, std::max(max_by_vram, 4096), auto_cap});
         IMP_LOG_INFO(
             "max_seq_len: auto → %d (model=%d, vram_cap=%d, auto_cap=%d, kv=%zu B/tok, attn_layers=%d/%d)",
-            rt_.max_seq_len, model_ctx, max_by_vram, kAutoMaxSeqLenCap, kv_bytes_per_token, kv_layer_count,
+            rt_.max_seq_len, model_ctx, max_by_vram, auto_cap, kv_bytes_per_token, kv_layer_count,
             mcfg.n_layers);
     }
 }

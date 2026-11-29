@@ -61,8 +61,10 @@ __device__ __forceinline__ void mma_16816(float (&c)[4], uint32_t a0, uint32_t a
 
 template <int N>
 __device__ __forceinline__ void ldg_words(const uint8_t* p, uint32_t (&w)[N]) {
-    static_assert(N % 2 == 0, "8-byte granules");
-    if constexpr (N % 4 == 0) {
+    static_assert(N % 2 == 0 || N == 1, "8-byte granules, or one word (HD=64 V rows)");
+    if constexpr (N == 1) {
+        w[0] = __ldg(reinterpret_cast<const uint32_t*>(p));
+    } else if constexpr (N % 4 == 0) {
 #pragma unroll
         for (int i = 0; i < N / 4; i++) {
             const uint4 v = __ldg(reinterpret_cast<const uint4*>(p) + i);
@@ -115,8 +117,11 @@ __device__ __forceinline__ void mma_block(
                       kw[r]);
         const uint8_t* sp = Ks_blk + (static_cast<int64_t>(row) * sc_slot_stride) +
                             (static_cast<ptrdiff_t>(t) * (KS / 4));
-        ksc[r] = (KS / 4 == 4) ? __ldg(reinterpret_cast<const uint32_t*>(sp))
-                               : __ldg(reinterpret_cast<const unsigned short*>(sp));
+        if constexpr (KS / 4 == 1)  // HD=64: one scale group per lane
+            ksc[r] = __ldg(sp);
+        else
+            ksc[r] = (KS / 4 == 4) ? __ldg(reinterpret_cast<const uint32_t*>(sp))
+                                   : __ldg(reinterpret_cast<const unsigned short*>(sp));
     }
     constexpr int kVRow[4] = {0, 1, 8, 9};
 #pragma unroll
@@ -125,8 +130,9 @@ __device__ __forceinline__ void mma_block(
         ldg_words<VW>(V_blk + (static_cast<int64_t>(row) * slot_stride) +
                           (static_cast<ptrdiff_t>(g) * (HD / 16)),
                       vw[r]);
+        // HD=64: lane g's 8 dims sit in group g / 2
         const uint8_t* sp = Vs_blk + (static_cast<int64_t>(row) * sc_slot_stride) +
-                            (static_cast<ptrdiff_t>(g) * (KS / 8));
+                            ((KS >= 8) ? (static_cast<ptrdiff_t>(g) * (KS / 8)) : (g / 2));
         vsc[r] = (KS / 8 == 2) ? __ldg(reinterpret_cast<const unsigned short*>(sp)) : __ldg(sp);
     }
 
@@ -189,7 +195,7 @@ __device__ __forceinline__ void mma_block(
     const uint32_t pb1 = pack_h2(p[2], p[3]);
 
     // V scale pairs (token 2t, 2t+1) and (2t+8, 2t+9) per scale group of this lane's bytes.
-    constexpr int VG = KS / 8;  // groups per lane row: HD/16 bytes / 8
+    constexpr int VG = (KS >= 8) ? KS / 8 : 1;  // groups per lane row: HD/16 bytes / 8 (HD=64: 1)
     uint32_t vs01[VG], vs89[VG];
 #pragma unroll
     for (int gi = 0; gi < VG; gi++) {
@@ -216,8 +222,10 @@ __device__ __forceinline__ void mma_block(
     }
 }
 
+// HD=64 min blocks 1: without it ptxas holds 72 registers and spills 8 B (104, no frame with it);
+// 0 = unspecified for 128 / 256 (128 / 196 registers, SASS unchanged).
 template <int HD>
-__global__ void __launch_bounds__(kMmaThreads) paged_attention_splitk_nvfp4_mma_kernel(
+__global__ void __launch_bounds__(kMmaThreads, (HD == 64) ? 1 : 0) paged_attention_splitk_nvfp4_mma_kernel(
     const half* __restrict__ Q, const uint8_t* __restrict__ K_cache, const uint8_t* __restrict__ V_cache,
     const uint8_t* __restrict__ K_scales, const uint8_t* __restrict__ V_scales,
     float* __restrict__ partial_out, const int* __restrict__ block_tables,
@@ -364,9 +372,11 @@ bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a) {
     const int sliding_window = a.sliding_window;
     const float scale = a.scale, softcap = a.softcap;
     cudaStream_t stream = a.stream;
-    if (partial == nullptr || num_splits < 2 || block_size != kMmaBlock || n_kv_heads <= 0)
+    // E4M3 scales only: the UE8M0 (MXFP4_KV) arm runs the multitok kernels.
+    if (partial == nullptr || num_splits < 2 || block_size != kMmaBlock || n_kv_heads <= 0 || a.ue8m0_scales)
         return false;
-    if (head_dim != 128 && head_dim != 256)
+    // HD=512 not served: o[32][4] + qa[32][2] = 192 registers per lane before any K/V word.
+    if (head_dim != 64 && head_dim != 128 && head_dim != 256)
         return false;
     const int n_q = n_heads / n_kv_heads;
     if (n_q < 2 || n_q > kMmaHeads || n_heads % n_kv_heads != 0)
@@ -389,8 +399,14 @@ bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a) {
                                                   block_tables, context_lens, n_heads, n_kv_heads, scale,
                                                   max_num_blocks, num_splits, sliding_window, softcap);
         IMP_CUDA_CHECK_LAUNCH();
-    } else {
+    } else if (head_dim == 128) {
         paged_attention_splitk_nvfp4_mma_kernel<128>
+            <<<grid, kMmaThreads, smem, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
+                                                  block_tables, context_lens, n_heads, n_kv_heads, scale,
+                                                  max_num_blocks, num_splits, sliding_window, softcap);
+        IMP_CUDA_CHECK_LAUNCH();
+    } else {
+        paged_attention_splitk_nvfp4_mma_kernel<64>
             <<<grid, kMmaThreads, smem, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
                                                   block_tables, context_lens, n_heads, n_kv_heads, scale,
                                                   max_num_blocks, num_splits, sliding_window, softcap);

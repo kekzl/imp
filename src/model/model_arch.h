@@ -63,6 +63,10 @@ const char* model_arch_name(ModelArch arch);
 // See model.cpp for per-family measurements.
 [[nodiscard]] bool kv_nvfp4_default_safe(ModelArch arch);
 
+// Auto max_seq_len ceiling for this family, 0 = the runtime default (kAutoMaxSeqLenCap).
+// QWEN4_EXP: 262144, NVFP4 KV on 12 of 48 layers fits 4 x 41k concurrent prompts (model.cpp).
+[[nodiscard]] int auto_max_seq_len_cap(ModelArch arch);
+
 // attention.sparse_topk_tokens / sparse_prefill_topk_tokens = -1 (auto): budget in tokens
 // for this family, 0 = stays dense. Only families that passed NIAH + PPL + tok/s on every
 // hero model get a budget (#2405, #2406; per-family numbers in model.cpp).

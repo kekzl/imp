@@ -1,8 +1,8 @@
 // NVFP4 (E2M1 + UE4M3 group scales) paged decode, 4 tokens/warp iteration. Unlike the scalar
 // kernel (fully dependent chain), a warp issues K words + scales for 4 tokens before reducing,
 // takes 4 independent dots, one max/rescale per group, then issues the 4 V words together.
-// Unnormalized (m,l,o), one division at the end. HD=128 (4 elems/lane, 2 packed bytes) / HD=256
-// (8 elems, 1 word), E4M3 scales; other shapes use the scalar kernel.
+// Unnormalized (m,l,o), one division at the end. HD=64 / 128 / 256 / 512 (1 byte / ushort / word /
+// uint2 per lane), E4M3 (NVFP4) or UE8M0 (MXFP4_KV) scales; other shapes use the scalar kernel.
 #include "compute/attention_paged.h"
 #include "compute/attention_paged_common.cuh"
 #include "core/pdl_device.cuh"
@@ -20,13 +20,15 @@ namespace imp {
 namespace {
 
 using nvfp4_mt::fp4_pair_to_half2;
+using nvfp4_mt::kv_scale_to_float;
 using nvfp4_mt::load_packed;
 using nvfp4_mt::load_q_half2;
-using nvfp4_mt::ue4m3_scale_to_float;
+using nvfp4_mt::packed_byte;
+using nvfp4_mt::packed_row_t;
 
 // Walk the tokens [first_tok, n_tok) of one block for this warp, TOK at a time.
 // Updates the unnormalised (m_w, l_w, o_reg).
-template <int HEAD_DIM, int TOK>
+template <int HEAD_DIM, int TOK, ScaleDtype S>
 __device__ __forceinline__ void nvfp4_block_multitok(
     const uint8_t* __restrict__ K_block, const uint8_t* __restrict__ V_block,
     const uint8_t* __restrict__ K_sc_block, const uint8_t* __restrict__ V_sc_block, int first_tok, int n_tok,
@@ -34,15 +36,15 @@ __device__ __forceinline__ void nvfp4_block_multitok(
     int lane_group, const half2* q_h2, float scale, float softcap, float& m_w, float& l_w, float* o_reg) {
     constexpr int ELEMS = HEAD_DIM / WARP_SIZE;
     constexpr int PACK = ELEMS / 2;  // packed bytes per lane per token
-    // #2218 bounded: kv_head * kv_head_bytes <= kMaxHeads * 128 = 2^19, kv_head * sc_groups <= kMaxHeads
-    // * 16 = 2^16 (model_limits.h:24; callers pass HEAD_DIM / 2, / 16; HEAD_DIM <= 256 by refusal :274).
-    // 2 * b < 2 * PACK = HEAD_DIM / 32 <= 8 (register array).
+    // #2218 bounded: kv_head * kv_head_bytes <= kMaxHeads * 256 = 2^20, kv_head * sc_groups <= kMaxHeads
+    // * 32 = 2^17 (model_limits.h:24; callers pass HEAD_DIM / 2, / 16; HEAD_DIM <= 512 by refusal).
+    // 2 * b < 2 * PACK = HEAD_DIM / 32 <= 16 (register array).
     const uint8_t* K_lane = K_block + static_cast<ptrdiff_t>(kv_head * kv_head_bytes) + (lane_offset / 2);
     const uint8_t* V_lane = V_block + static_cast<ptrdiff_t>(kv_head * kv_head_bytes) + (lane_offset / 2);
     const uint8_t* K_sc_lane = K_sc_block + static_cast<ptrdiff_t>(kv_head * sc_groups) + lane_group;
     const uint8_t* V_sc_lane = V_sc_block + static_cast<ptrdiff_t>(kv_head * sc_groups) + lane_group;
     for (int t = first_tok; t < n_tok; t += TOK) {
-        uint32_t kw[TOK];
+        packed_row_t<PACK> kw[TOK];
         uint8_t ks[TOK];
 #pragma unroll
         for (int i = 0; i < TOK; i++) {
@@ -55,12 +57,12 @@ __device__ __forceinline__ void nvfp4_block_multitok(
         for (int i = 0; i < TOK; i++) {
             // The lane's PACK pairs share one UE4M3 group scale: dot the raw
             // E2M1 values (exact in fp16) and apply the scale once.
-            half2 acc = __hmul2(q_h2[0], fp4_pair_to_half2(kw[i] & 0xFF));
+            half2 acc = __hmul2(q_h2[0], fp4_pair_to_half2(packed_byte(kw[i], 0)));
 #pragma unroll
             for (int b = 1; b < PACK; b++)
-                acc = __hfma2(q_h2[b], fp4_pair_to_half2((kw[i] >> (8 * b)) & 0xFF), acc);
+                acc = __hfma2(q_h2[b], fp4_pair_to_half2(packed_byte(kw[i], b)), acc);
             const float2 pr = __half22float2(acc);
-            dot[i] = (pr.x + pr.y) * ue4m3_scale_to_float(ks[i]);
+            dot[i] = (pr.x + pr.y) * kv_scale_to_float<S>(ks[i]);
         }
 #pragma unroll
         for (int off = WARP_SIZE / 2; off > 0; off >>= 1) {
@@ -86,7 +88,7 @@ __device__ __forceinline__ void nvfp4_block_multitok(
         }
         l_w = (alpha * l_w) + p_sum;
         m_w = m_new;
-        uint32_t vw[TOK];
+        packed_row_t<PACK> vw[TOK];
         uint8_t vs[TOK];
 #pragma unroll
         for (int i = 0; i < TOK; i++) {
@@ -99,10 +101,10 @@ __device__ __forceinline__ void nvfp4_block_multitok(
             o_reg[e] *= alpha;
 #pragma unroll
         for (int i = 0; i < TOK; i++) {
-            const float w = p[i] * ue4m3_scale_to_float(vs[i]);
+            const float w = p[i] * kv_scale_to_float<S>(vs[i]);
 #pragma unroll
             for (int b = 0; b < PACK; b++) {
-                const float2 vf = __half22float2(fp4_pair_to_half2((vw[i] >> (8 * b)) & 0xFF));
+                const float2 vf = __half22float2(fp4_pair_to_half2(packed_byte(vw[i], b)));
                 o_reg[static_cast<ptrdiff_t>(2 * b)] += w * vf.x;
                 o_reg[(2 * b) + 1] += w * vf.y;
             }
@@ -110,7 +112,7 @@ __device__ __forceinline__ void nvfp4_block_multitok(
     }
 }
 
-template <int HEAD_DIM>
+template <int HEAD_DIM, ScaleDtype S>
 __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_decode_nvfp4_multitok_kernel(
     const half* __restrict__ Q, const uint8_t* __restrict__ K_cache, const uint8_t* __restrict__ V_cache,
     const uint8_t* __restrict__ K_scales, const uint8_t* __restrict__ V_scales, half* __restrict__ O,
@@ -158,12 +160,13 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_decode_nvfp4_mu
         if (tok_start + n_tok > ctx_len)
             n_tok = ctx_len - tok_start;
         const int first_tok = (tok_start < effective_start) ? (effective_start - tok_start) : 0;
-        nvfp4_block_multitok<HEAD_DIM, 4>(K_cache + ((int64_t)phys * kv_block_stride),
-                                          V_cache + ((int64_t)phys * kv_block_stride),
-                                          K_scales + ((int64_t)phys * sc_block_stride),
-                                          V_scales + ((int64_t)phys * sc_block_stride), first_tok, n_tok,
-                                          kv_slot_stride, sc_slot_stride, kv_head_bytes, sc_groups, kv_head,
-                                          lane_offset, lane_group, q_h2, scale, softcap, m_w, l_w, o_reg);
+        nvfp4_block_multitok<HEAD_DIM, 4, S>(K_cache + ((int64_t)phys * kv_block_stride),
+                                             V_cache + ((int64_t)phys * kv_block_stride),
+                                             K_scales + ((int64_t)phys * sc_block_stride),
+                                             V_scales + ((int64_t)phys * sc_block_stride), first_tok, n_tok,
+                                             kv_slot_stride, sc_slot_stride, kv_head_bytes, sc_groups,
+                                             kv_head, lane_offset, lane_group, q_h2, scale, softcap, m_w, l_w,
+                                             o_reg);
     }
     if (l_w > 0.0f) {
         const float inv_l = 1.0f / l_w;
@@ -178,7 +181,7 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_decode_nvfp4_mu
                                          lane_id, lane_offset, O, batch_idx, n_heads, head_idx, attn_sinks);
 }
 
-template <int HEAD_DIM>
+template <int HEAD_DIM, ScaleDtype S>
 __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_splitk_nvfp4_multitok_kernel(
     const half* __restrict__ Q, const uint8_t* __restrict__ K_cache, const uint8_t* __restrict__ V_cache,
     const uint8_t* __restrict__ K_scales, const uint8_t* __restrict__ V_scales,
@@ -237,12 +240,13 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_splitk_nvfp4_mu
         if (tok_start + n_tok > ctx_len)
             n_tok = ctx_len - tok_start;
         const int first_tok = (tok_start < effective_start) ? (effective_start - tok_start) : 0;
-        nvfp4_block_multitok<HEAD_DIM, 4>(K_cache + ((int64_t)phys * kv_block_stride),
-                                          V_cache + ((int64_t)phys * kv_block_stride),
-                                          K_scales + ((int64_t)phys * sc_block_stride),
-                                          V_scales + ((int64_t)phys * sc_block_stride), first_tok, n_tok,
-                                          kv_slot_stride, sc_slot_stride, kv_head_bytes, sc_groups, kv_head,
-                                          lane_offset, lane_group, q_h2, scale, softcap, m_w, l_w, o_reg);
+        nvfp4_block_multitok<HEAD_DIM, 4, S>(K_cache + ((int64_t)phys * kv_block_stride),
+                                             V_cache + ((int64_t)phys * kv_block_stride),
+                                             K_scales + ((int64_t)phys * sc_block_stride),
+                                             V_scales + ((int64_t)phys * sc_block_stride), first_tok, n_tok,
+                                             kv_slot_stride, sc_slot_stride, kv_head_bytes, sc_groups,
+                                             kv_head, lane_offset, lane_group, q_h2, scale, softcap, m_w, l_w,
+                                             o_reg);
     }
     if (l_w > 0.0f) {
         const float inv_l = 1.0f / l_w;
@@ -258,27 +262,59 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_splitk_nvfp4_mu
                                       num_splits, split_idx);
 }
 
-}  // namespace
+template <int HEAD_DIM, ScaleDtype S>
+void launch_multitok(const PagedDecodeArgs& a, const uint8_t* K_cache, const uint8_t* V_cache) {
+    const size_t smem_bytes = (NUM_WARPS * sizeof(float) * 2) +
+                              (static_cast<int64_t>(NUM_WARPS) * HEAD_DIM * sizeof(float));
+    dim3 block(BLOCK_THREADS);
+    if (a.num_splits > 1) {
+        dim3 grid(a.batch_size, a.n_heads, a.num_splits);
+        paged_attention_splitk_nvfp4_multitok_kernel<HEAD_DIM, S>
+            <<<grid, block, smem_bytes, a.stream>>>(a.Q, K_cache, V_cache, a.K_scales, a.V_scales, a.partial,
+                                                    a.block_tables, a.context_lens, a.n_heads, a.n_kv_heads,
+                                                    a.block_size, a.scale, a.max_num_blocks, a.num_splits,
+                                                    a.sliding_window, a.softcap);
+        IMP_CUDA_CHECK_LAUNCH();
+    } else {
+        dim3 grid(a.batch_size, a.n_heads);
+        paged_attention_decode_nvfp4_multitok_kernel<HEAD_DIM, S>
+            <<<grid, block, smem_bytes, a.stream>>>(a.Q, K_cache, V_cache, a.K_scales, a.V_scales, a.O,
+                                                    a.block_tables, a.context_lens, a.n_heads, a.n_kv_heads,
+                                                    a.block_size, a.scale, a.max_num_blocks, a.sliding_window,
+                                                    a.softcap, a.attn_sinks);
+        IMP_CUDA_CHECK_LAUNCH();
+    }
+}
 
-// Launch for head_dim 128 / 256 (E4M3 scales). Returns false for other shapes
-// so the caller falls back to the scalar kernels. num_splits > 1 launches the
-// split-K kernel into `partial` (the caller runs the reduce).
-bool paged_attention_decode_nvfp4_multitok_launch(const PagedDecodeArgs& a) {
-    const half* Q = a.Q;
+template <ScaleDtype S>
+bool launch_multitok_hd(const PagedDecodeArgs& a) {
     const auto* K_cache = static_cast<const uint8_t*>(a.K_cache);
     const auto* V_cache = static_cast<const uint8_t*>(a.V_cache);
-    const uint8_t *K_scales = a.K_scales, *V_scales = a.V_scales;
-    half* O = a.O;
-    float* partial = a.partial;
-    const int *block_tables = a.block_tables, *context_lens = a.context_lens;
-    const int batch_size = a.batch_size, n_heads = a.n_heads, n_kv_heads = a.n_kv_heads,
-              head_dim = a.head_dim;
-    const int block_size = a.block_size, max_num_blocks = a.max_num_blocks, num_splits = a.num_splits;
-    const int sliding_window = a.sliding_window;
-    const float scale = a.scale, softcap = a.softcap;
-    const half* attn_sinks = a.attn_sinks;
-    cudaStream_t stream = a.stream;
-    if (head_dim != 128 && head_dim != 256)
+    switch (a.head_dim) {
+        case 64:
+            launch_multitok<64, S>(a, K_cache, V_cache);
+            return true;
+        case 128:
+            launch_multitok<128, S>(a, K_cache, V_cache);
+            return true;
+        case 256:
+            launch_multitok<256, S>(a, K_cache, V_cache);
+            return true;
+        case 512:
+            launch_multitok<512, S>(a, K_cache, V_cache);
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+// Launch for head_dim 64 / 128 / 256 / 512, E4M3 or UE8M0 (a.ue8m0_scales) scales. Returns false
+// for other shapes so the caller falls back to the scalar kernels. num_splits > 1 launches the
+// split-K kernel into `partial` (the caller runs the reduce).
+bool paged_attention_decode_nvfp4_multitok_launch(const PagedDecodeArgs& a) {
+    if (a.head_dim != 64 && a.head_dim != 128 && a.head_dim != 256 && a.head_dim != 512)
         return false;
     // Q-head grouping (attention_paged_nvfp4_multitok_gqa.cu): a CTA converts
     // each K/V row once for up to four Q heads of its KV head. 1 forces the
@@ -287,45 +323,8 @@ bool paged_attention_decode_nvfp4_multitok_launch(const PagedDecodeArgs& a) {
     grouped.heads_per_cta = process_diag_paged_nvfp4_hpc();
     if (grouped.heads_per_cta != 1 && paged_attention_nvfp4_multitok_gqa_launch(grouped))
         return true;
-    const size_t smem_bytes = (NUM_WARPS * sizeof(float) * 2) +
-                              (static_cast<int64_t>(NUM_WARPS) * head_dim * sizeof(float));
-    dim3 block(BLOCK_THREADS);
-    if (num_splits > 1) {
-        dim3 grid(batch_size, n_heads, num_splits);
-        if (head_dim == 256) {
-            paged_attention_splitk_nvfp4_multitok_kernel<256>
-                <<<grid, block, smem_bytes, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
-                                                      block_tables, context_lens, n_heads, n_kv_heads,
-                                                      block_size, scale, max_num_blocks, num_splits,
-                                                      sliding_window, softcap);
-            IMP_CUDA_CHECK_LAUNCH();
-        } else {
-            paged_attention_splitk_nvfp4_multitok_kernel<128>
-                <<<grid, block, smem_bytes, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
-                                                      block_tables, context_lens, n_heads, n_kv_heads,
-                                                      block_size, scale, max_num_blocks, num_splits,
-                                                      sliding_window, softcap);
-            IMP_CUDA_CHECK_LAUNCH();
-        }
-    } else {
-        dim3 grid(batch_size, n_heads);
-        if (head_dim == 256) {
-            paged_attention_decode_nvfp4_multitok_kernel<256>
-                <<<grid, block, smem_bytes, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, O,
-                                                      block_tables, context_lens, n_heads, n_kv_heads,
-                                                      block_size, scale, max_num_blocks, sliding_window,
-                                                      softcap, attn_sinks);
-            IMP_CUDA_CHECK_LAUNCH();
-        } else {
-            paged_attention_decode_nvfp4_multitok_kernel<128>
-                <<<grid, block, smem_bytes, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, O,
-                                                      block_tables, context_lens, n_heads, n_kv_heads,
-                                                      block_size, scale, max_num_blocks, sliding_window,
-                                                      softcap, attn_sinks);
-            IMP_CUDA_CHECK_LAUNCH();
-        }
-    }
-    return true;
+    return a.ue8m0_scales ? launch_multitok_hd<ScaleDtype::UE8M0>(a)
+                          : launch_multitok_hd<ScaleDtype::E4M3>(a);
 }
 
 }  // namespace imp
