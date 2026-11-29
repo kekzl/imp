@@ -57,3 +57,16 @@ docker run -d --name imp-server --gpus all -v ~/models:/models -v imp-cache:/hom
 [PROV: commit=78264274 date=2026-10-01 hw=RTX5090 model=Qwen3.8-Flash-Next-NVFP4 quant=NVFP4 cuda=13.4
        path=host-resident-experts n=1 server start, 28 requests cmd=the README `docker run` with image
        imp:test-imp-longchat-87847c8b (build of 78264274) note=KV, batch and long-chat rows]
+
+Since the NVFP4 KV default the KV rows above read as follows (the KV covers 12 of 48 layers):
+
+| `kv_cache.dtype` (`max_seq_len`) | KV pool reached | 4 x 41k concurrent prompts | NIAH | PPL 45k / decode step |
+| --- | --- | --- | --- | --- |
+| fp16 (131072, before) | 5939 blocks, 95024 tokens | 2 admitted, TTFT 46.9 s, 2 wait, 95.2 s | 120k refused (503) | 4.4999 / 5.3010 |
+| fp8 (262144, pinned) | 12302 blocks, 196832 tokens | 4 admitted, TTFT 86.5-87.1 s | 6/6 to 163718 tokens | 4.5118 / 5.3118 |
+| auto = nvfp4 (262144) | 16384 blocks, 262144 tokens | 4 admitted, TTFT 91.4-92.7 s | 6/6 to 163718 tokens | 4.5123 / 5.2778 |
+
+[PROV: commit=8716b326 date=2026-11-29 hw=RTX5090 model=Qwen3.8-Flash-Next-NVFP4 quant=NVFP4 cuda=13.5
+       path=host-resident-experts n=1 server start per arm cmd=imp-server with IMP_SET per arm, imp-cli
+       --perplexity ppl_corpus_45k.txt (deterministic) and --perplexity-decode 64 on its first 6000 bytes
+       note=expert cache 408 slots/layer in every arm, degen_suite --quick 52 checks 0 FAIL in every arm]

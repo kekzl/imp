@@ -334,12 +334,14 @@ bool kv_fp8_no_hint_default_safe(ModelArch arch) {
 // Arch families measured safe for default NVFP4 KV: a capacity gate (shrinks the KV cache
 // that bounds max_seq_len), not a speed one - distinct bar from the FP8 lists above.
 // QWEN35 ~+0.3% PPL for ~2.7x max_model_len; QWEN36_MOE +0.09% (45k, deterministic) for a
-// 112336 -> 358176-token KV ceiling (#2415). Off: QWEN4_EXP +0.47%; QWEN3_NEXT ceiling only
-// +12% (131072 -> 147456). kv_cache.dtype=fp16 opts out.
+// 112336 -> 358176-token KV ceiling (#2415). QWEN4_EXP (Flash-Next): PPL 4.4999 -> 4.5123
+// prefill, 5.3010 -> 5.2778 decode step, NIAH 6/6 to 163718 tokens, KV pool 95024 -> 262144
+// tokens. Off: QWEN3_NEXT ceiling only +12% (131072 -> 147456). kv_cache.dtype=fp16 opts out.
 bool kv_nvfp4_default_safe(ModelArch arch) {
     switch (arch) {
         case ModelArch::QWEN35:
         case ModelArch::QWEN36_MOE:
+        case ModelArch::QWEN4_EXP:
             return true;
         default:
             return false;
@@ -363,6 +365,10 @@ int kv_pin_context_cost_factor(ModelArch arch, QType pinned) {
             return 0;  // NVFP4 / MXFP4_KV / INT4 - same width or narrower
     }
 }
+
+// QWEN4_EXP at 262144: 4 x 41k concurrent prompts all admitted (FP16 KV at the 131072 cap: 2 of 4,
+// TTFT 46.9 / 95.2 s), expert cache unchanged at 408 slots/layer. Other families keep the default.
+int auto_max_seq_len_cap(ModelArch arch) { return arch == ModelArch::QWEN4_EXP ? 262144 : 0; }
 
 // Sparse decode budget for attention.sparse_topk_tokens=-1 (#2405). Gate: NIAH >= dense at
 // 16k/32k/64k, tg at 32k >= dense (3 pairs); tg32k gain +5.4 % (qwen36moe) to +55.6 %
