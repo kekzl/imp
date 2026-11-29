@@ -1,7 +1,7 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
+verified: 2026-11-29
 commit: 89516523
 -->
 
@@ -82,7 +82,7 @@ GGUF formats (Q\*, IQ\*, MXFP4 from a `.gguf` file) are **legacy** since 2026-10
 | Paged KV cache | ✅ | default block `n=16`; the geometry is per-configuration |
 | Growable KV pool | ✅ opt-in | `kv_cache.growable`: reserves address space for the planned pool, commits what the card can spare, grows on demand. Needs CUDA virtual memory management |
 | Sparse decode attention (top-k page selection) | ✅ default on (7 arch families) | `attention.sparse_topk_tokens` (auto per arch, `0` = off): decode reads only the top-scoring KV blocks, bit-identical at ctx <= budget. Page score: the page mean plus its standard deviation (the Quest min/max corner bound was removed 2026-11-14). F16/FP8 KV; gates in [`archive/plans/2026-08-28-sparse-decode-attention.md`](archive/plans/2026-08-28-sparse-decode-attention.md) |
-| CUDA graphs, decode | ✅ | gate asserts ≥1.3x, measured 2.28x |
+| CUDA graphs, decode | ✅ | gate asserts the replay counter: graphs ON serve ≥ 90 % of decode steps (512 of 512 on Qwen3-8B-NVFP4), OFF 0 |
 | CUDA graphs, prefill | ✅ | default on; disabled per-model when one NVFP4 weight exceeds the dequant-workspace cap |
 | continuous batching, concurrent decode | ✅ | |
 | speculative decoding: n-gram, suffix, MTP | ✅ | economics differ per model, see limitations |

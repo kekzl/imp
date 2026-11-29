@@ -321,6 +321,7 @@ int Engine::step_async_graph_resume() {
         int32_t token = -1;
         if (async_pending_cursor_ < static_cast<int>(async_pending_tokens_.size())) {
             token = async_pending_tokens_[async_pending_cursor_++];
+            graph_loop_tokens_++;
         }
 
         bool generation_done = false;

@@ -127,6 +127,7 @@ int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::st
 
     // TG benchmark
     double tg_total_ms = 0;
+    long long tg_graph_replays = 0;  // decode steps a captured graph served, timed loop only
     for (int rep = 0; rep < args.bench_reps; rep++) {
         if (const ImpError reset_err = imp_context_reset(ctx); reset_err != IMP_SUCCESS) {
             fprintf(stderr, "Context reset error on tg rep %d: %s\n", rep, imp_error_string(reset_err));
@@ -143,6 +144,7 @@ int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::st
             fprintf(stderr, "Teacher forcing error on tg rep %d: %s\n", rep, imp_error_string(err));
             break;
         }
+        const long long replays0 = imp_decode_graph_replays(ctx);
         auto t0 = std::chrono::high_resolution_clock::now();
         {
             NvtxRange r("bench:tg");
@@ -154,6 +156,7 @@ int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::st
             }
         }
         auto t1 = std::chrono::high_resolution_clock::now();
+        tg_graph_replays += imp_decode_graph_replays(ctx) - replays0;
         if (err != IMP_SUCCESS) {
             fprintf(stderr, "Decode error on rep %d: %s\n", rep, imp_error_string(err));
             break;
@@ -182,6 +185,9 @@ int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::st
             pp_toks, args.bench_reps);
     fprintf(stderr, "tg %5d tokens  avg %8.2f ms  (%7.2f tok/s)  [%d reps]\n", tg_tokens, tg_avg_ms, tg_toks,
             args.bench_reps);
+    // verify.sh graphs gate: a decode that fell out of capture reads 0 here, whatever its tok/s.
+    fprintf(stderr, "tg decode graph replays: %lld of %d steps\n", tg_graph_replays,
+            tg_tokens * args.bench_reps);
 
     if (args.json_out)
         imp_cli::emit_bench({resolved_model, pp_toks, tg_toks, args.bench_pp, pp_avg_ms, tg_tokens, tg_avg_ms,

@@ -346,6 +346,14 @@ public:
     // turn graphs off, and "off for the reason asked for" is the property that
     // distinguishes an honoured setting from a coincidence.
     GraphDemotionReason graph_demotion_reason() const noexcept { return graph_demotion_; }
+    // Decode steps a captured graph served: per-step replays (all batch sizes) plus graph-loop tokens.
+    // verify's graphs gate reads it (imp-cli --bench); the ON/OFF tok/s ratio is 1.02x on native Linux.
+    long long decode_graph_replays() const noexcept {
+        long long n = graph_loop_tokens_;
+        for (const auto& r : decode_graph_pool_)
+            n += r.replay_count();
+        return n;
+    }
     RuntimeConfig& mutable_runtime_config() noexcept { return runtime_config_; }
 
 private:
@@ -548,6 +556,7 @@ private:
     int* async_d_block_tables_ = nullptr;
     std::vector<int32_t> async_pending_tokens_;
     int async_pending_cursor_ = 0;
+    long long graph_loop_tokens_ = 0;  // tokens the conditional graph loop delivered (decode_graph_replays)
     // Burst-hybrid speculation: after a bounded (step_limit) burst drains,
     // the runner stays "parked" with its captured graph + block-table buffer
     // so the next burst of the SAME request can rearm instead of recapture.

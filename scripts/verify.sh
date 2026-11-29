@@ -635,12 +635,14 @@ else
     fi
 fi
 
-# Graphs-ON vs graphs-OFF decode regression gate: catches a PR that silently breaks CUDA Graph
-# capture. Without graphs, decode is launch-overhead-bound (875-1170 launches/step on dense Q8);
-# graphs-ON wins +95-376%. A ratio dropping below kMinSpeedupX = 1.5x signals a path that fell
-# out of capture (host sync inside the region, malloc on the hot path). Skipped by
-# IMP_VERIFY_SKIP_GRAPHS=1.
-section "graphs ON vs OFF decode gate"
+# CUDA-graph decode gate: catches a PR that silently breaks graph capture (host sync inside the
+# region, malloc on the hot path, an eligibility rule that never captures). Evidence is the replay
+# counter imp-cli --bench prints ("tg decode graph replays: N of M steps", Engine::
+# decode_graph_replays): graphs ON must serve >= 90 % of the timed decode steps, graphs OFF exactly
+# 0 (the counter's control). The ON/OFF tok/s ratio is printed, not gated: launch cost made it
+# 2.64x on WSL2/WDDM (v0.34.0), native Linux reads 1.012-1.024x on healthy builds, no floor
+# separates that from a full eager fallback (~1.0x). Skipped by IMP_VERIFY_SKIP_GRAPHS=1.
+section "graphs decode gate (replay counter)"
 if [ "${IMP_VERIFY_SKIP_GRAPHS:-0}" = "1" ]; then
     skip "graphs gate (IMP_VERIFY_SKIP_GRAPHS=1)"
 elif [ ! -f "$BIN" ]; then
@@ -651,48 +653,39 @@ else
     if [ ! -e "$GRAPHS_MODEL_PATH" ]; then
         skip "graphs gate model $GRAPHS_MODEL_PATH not present"
     else
-        # Threshold lowered 1.5 -> 1.3 after F1's warmup-pre-pass made graphs-OFF faster on dense Q8
-        # (compresses the ratio). Cross-model A/B: Qwen3-4B 1.90x, Qwen3.5-GDN 2.23x, Llama-3.2-3B 2.38x,
-        # Qwen3-8B 1.20x (bigger model = larger kernel time = less launch-overhead share = lower ratio).
-        # 1.3 catches catastrophic graph failures (~1.0x = full fallback) without rejecting healthy
-        # big-model decodes.
         model_gate_ran
-        MIN_SPEEDUP_X="${IMP_VERIFY_MIN_GRAPH_SPEEDUP:-1.3}"
         ERR_NG=$(mktemp); ERR_G=$(mktemp)
-        # Samples clocks/power across BOTH runs: a depressed host (#526) makes kernels dominate and
-        # compresses the ON/OFF ratio toward 1.0x on ANY build, so the ratio stops being attributable
-        # to code. Power floor (400W) is calibrated on 8B-class decode; the 4B gate model can draw less
-        # even when healthy, so this gate leans WARN (a false WARN costs a re-run, a false FAIL blocks
-        # a push on host noise). Hard FAIL still fires whenever the signature reads healthy.
-        gpu_sample_start
         "$BIN" --model "$GRAPHS_MODEL_PATH" --bench --bench-pp 256 --bench-reps 2 \
               --max-tokens 256 --temperature 0 --no-cuda-graphs \
               --set speculative.ngram=false >/dev/null 2>"$ERR_NG"
         "$BIN" --model "$GRAPHS_MODEL_PATH" --bench --bench-pp 256 --bench-reps 2 \
               --max-tokens 256 --temperature 0 \
               --set speculative.ngram=false >/dev/null 2>"$ERR_G"
-        gpu_sample_stop
         TG_NG=$(grep -oP '^tg\s+256\s.*\(\s*\K[0-9.]+(?=\s+tok/s)' "$ERR_NG" | head -1)
         TG_G=$(grep -oP '^tg\s+256\s.*\(\s*\K[0-9.]+(?=\s+tok/s)' "$ERR_G" | head -1)
-        if [ -z "$TG_NG" ] || [ -z "$TG_G" ]; then
-            fail "could not parse graphs bench output"
+        REP_NG=""; STEPS_NG=""; REP_G=""; STEPS_G=""
+        read -r REP_NG STEPS_NG < <(grep -oP '^tg decode graph replays: \K[0-9]+ of [0-9]+' "$ERR_NG" | sed "s/ of / /") || true
+        read -r REP_G STEPS_G < <(grep -oP '^tg decode graph replays: \K[0-9]+ of [0-9]+' "$ERR_G" | sed "s/ of / /") || true
+        if [ -z "$TG_NG" ] || [ -z "$TG_G" ] || [ -z "$REP_NG" ] || [ -z "$REP_G" ]; then
+            fail "could not parse graphs bench output (tg tok/s or replay counter)"
             echo "  no-graphs stderr tail:"; tail -8 "$ERR_NG"
             echo "  graphs stderr tail:";    tail -8 "$ERR_G"
         else
             SPEEDUP=$(awk -v g="$TG_G" -v ng="$TG_NG" 'BEGIN{printf "%.3f", g/ng}')
-            BELOW=$(awk -v s="$SPEEDUP" -v t="$MIN_SPEEDUP_X" 'BEGIN{print (s < t) ? 1 : 0}')
-            printf "  graphs OFF tg256 = %7.2f tok/s\n" "$TG_NG"
-            printf "  graphs ON  tg256 = %7.2f tok/s   (%.2fx, threshold %sx)\n" \
-                   "$TG_G" "$SPEEDUP" "$MIN_SPEEDUP_X"
-            if [ "$BELOW" = "1" ]; then
-                if [ "${GPU_DRIFT_DEPRESSED:-0}" = "1" ]; then
-                    warn "graphs speedup ${SPEEDUP}x < ${MIN_SPEEDUP_X}x under depressed-host signature ($GPU_DRIFT_DESC) — ratio not attributable to code, FAIL degraded to WARN (#526). Re-run on a healthy host; if it still fails there, look for new host syncs / cudaMalloc on the decode hot path"
-                else
-                    fail "graph capture broken: speedup ${SPEEDUP}x < ${MIN_SPEEDUP_X}x — \
+            printf "  graphs OFF tg256 = %7.2f tok/s, %s of %s steps replayed\n" "$TG_NG" "$REP_NG" "$STEPS_NG"
+            printf "  graphs ON  tg256 = %7.2f tok/s, %s of %s steps replayed (%.2fx, info only)\n" \
+                   "$TG_G" "$REP_G" "$STEPS_G" "$SPEEDUP"
+            CAPTURE_ERR=$(grep -cE 'CudaGraphRunner: (capture failed|forward threw during capture)' "$ERR_G" || true)
+            ENOUGH=$(awk -v r="$REP_G" -v s="$STEPS_G" 'BEGIN{print (s > 0 && r * 10 >= s * 9) ? 1 : 0}')
+            if [ "$REP_NG" != "0" ]; then
+                fail "graphs OFF replayed $REP_NG of $STEPS_NG decode steps: the replay counter is not honest"
+            elif [ "$CAPTURE_ERR" != "0" ]; then
+                fail "graph capture failed ($CAPTURE_ERR CudaGraphRunner error line(s)), decode fell back to eager"
+            elif [ "$ENOUGH" != "1" ]; then
+                fail "graph capture broken: graphs ON replayed $REP_G of $STEPS_G decode steps (< 90 %): \
 look for new host syncs / cudaMalloc on the decode hot path"
-                fi
             else
-                pass "graphs ON delivers ≥${MIN_SPEEDUP_X}x decode speedup"
+                pass "graphs ON replayed $REP_G of $STEPS_G decode steps, OFF 0"
             fi
         fi
         rm -f "$ERR_NG" "$ERR_G"
