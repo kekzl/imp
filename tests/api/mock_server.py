@@ -17,6 +17,7 @@ Usage:
     --latency-ms    Per-token delay in ms (default: 5)
     --fail-rate     Fraction of requests that return 500 (for resilience testing)
     --oom           Simulate OOM: all inference requests return 503
+    --kv-capacity-tokens N  Prompts over N tokens get the KV-capacity 503 (streamed too)
 """
 
 import argparse
@@ -54,6 +55,10 @@ def _session_id_valid(sid: str) -> bool:
 MOCK_MAX_SEQ_LEN = 32768  # mirrors the server's context-length probes
 FIM_NOT_SUPPORTED = ("fill-in-the-middle is not supported by this model: its tokenizer has no FIM "
                      "prefix/suffix/middle tokens")
+# capacity_error_envelope_ (handlers_chat.cpp), the unfloored KV case.
+KV_CAPACITY_MESSAGE = ("Request does not fit the KV cache: the prompt needs more blocks than the pool can "
+                       "hold. Shorten the prompt, lower --max-seq-len, or give the server more VRAM (see the "
+                       "engine log for the exact block counts).")
 
 _server_instance = None
 _shutdown_event = threading.Event()
@@ -95,8 +100,10 @@ class MockConfig:
     def __init__(self, latency_ms=5, fail_rate=0.0, oom=False, idle_unload_seconds=0, fim=True,
                  responses_store_ttl=3600.0, responses_store_max_entries=1000,
                  responses_store_max_bytes=256 << 20, swap_models=None, cors_origins="",
-                 max_queued_tokens=0, prefill_ms=0):
+                 max_queued_tokens=0, prefill_ms=0, kv_capacity_tokens=0):
         self.latency_ms = latency_ms
+        # Prompts over this many tokens get the KV-capacity refusal (0 = off).
+        self.kv_capacity_tokens = kv_capacity_tokens
         # --cors-origins (#2402): same parse as cors.h parse_cors_origins.
         self.cors_origins = [o.strip(" \t") for o in cors_origins.split(",") if o.strip(" \t")]
         # Loaded model has FIM tokens (#2201); False = /infill and `suffix` answer 400 fim_not_supported.
@@ -207,8 +214,13 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _admit_queued(self, prompt_tokens: int) -> bool:
         """--max-queued-tokens (#2408): reserve, hold for --prefill-ms, release; False = 429 sent.
-        Same rule as QueuedTokenGate: queued + n > cap refuses, an empty queue always admits."""
+        Same rule as QueuedTokenGate: queued + n > cap refuses, an empty queue always admits.
+        --kv-capacity-tokens: a longer prompt is the engine's KV refusal, 503 streamed or not."""
         cfg = self.config
+        if cfg.kv_capacity_tokens > 0 and prompt_tokens > cfg.kv_capacity_tokens:
+            # engine_finish_error_ / capacity_error_envelope_ (handlers_chat.cpp).
+            self._send_error(503, KV_CAPACITY_MESSAGE, "capacity_error", code="context_length_exceeded")
+            return False
         with cfg.q_lock:
             cap, queued = cfg.max_queued_tokens, cfg.queued_tokens
             refuse = cap > 0 and queued > 0 and queued + prompt_tokens > cap
@@ -1446,6 +1458,7 @@ def main():
     parser.add_argument("--cors-origins", type=str, default="")
     parser.add_argument("--max-queued-tokens", type=str, default="0")
     parser.add_argument("--prefill-ms", type=int, default=0)
+    parser.add_argument("--kv-capacity-tokens", type=int, default=0)
     for flag in ("--responses-store-ttl", "--responses-store-max-entries", "--responses-store-max-mib"):
         parser.add_argument(flag, type=str, default=None)
     args = parser.parse_args()
@@ -1489,7 +1502,8 @@ def main():
                         responses_store_max_entries=store["responses_store_max_entries"],
                         responses_store_max_bytes=store["responses_store_max_mib"] << 20,
                         swap_models=args.swap_model, cors_origins=args.cors_origins,
-                        max_queued_tokens=max_queued, prefill_ms=args.prefill_ms)
+                        max_queued_tokens=max_queued, prefill_ms=args.prefill_ms,
+                        kv_capacity_tokens=args.kv_capacity_tokens)
     handler_class = make_handler_class(config)
     server = ThreadedHTTPServer(("127.0.0.1", args.port), handler_class)
 

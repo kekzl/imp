@@ -1387,6 +1387,8 @@ if(IMP_BUILD_TESTS)
             tests/test_model_context.cpp
             tests/test_tracing.cpp
             tests/test_server_request_limits.cpp
+            # A streamed KV-capacity refusal = the non-stream 503, a later drop = an error frame.
+            tests/test_stream_refusal.cpp
             # C-2: swap/suspend waits for in-flight handlers, load epoch at submit.
             tests/test_model_lifetime_gate.cpp
             # C-2/C-3 at the call sites: swap/suspend under a lease, channel ids across a swap.

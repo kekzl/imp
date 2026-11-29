@@ -125,10 +125,42 @@ struct ServerRequest {
         return true;
     }
 
+    // Worker: the scheduler gave this request its KV blocks (t_scheduled set). Wakes await_admission.
+    void mark_admitted() {
+        {
+            std::lock_guard<std::mutex> lock(token_mutex);
+            admitted_ = true;
+        }
+        token_cv.notify_all();
+    }
+
+    // Handler: waits until admitted, an event is queued, client_gone() or timeout_ms. Returns the finish
+    // reason when the first queued event ends the request without a token (a refusal before admission,
+    // e.g. "capacity" after Scheduler::kKvGrowWaitMs), else nullptr. The event stays queued.
+    const char* await_admission(int timeout_ms, const std::function<bool()>& client_gone = {}) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        std::unique_lock<std::mutex> lock(token_mutex);
+        for (;;) {
+            if (!token_queue.empty()) {
+                const TokenEvent& e = token_queue.front();
+                return (e.token_id < 0 && e.is_last) ? (e.finish_reason ? e.finish_reason : "stop") : nullptr;
+            }
+            if (admitted_ || std::chrono::steady_clock::now() >= deadline)
+                return nullptr;
+            // 250 ms slices: client_gone() is a socket poll, not an event the cv sees.
+            token_cv.wait_for(lock, std::chrono::milliseconds(250));
+            if (client_gone && client_gone())
+                return nullptr;
+        }
+    }
+
     // Cancel the request (called from HTTP handler if client disconnects)
     void cancel() { cancelled.store(true, std::memory_order_release); }
 
     bool is_cancelled() const { return cancelled.load(std::memory_order_acquire); }
+
+private:
+    bool admitted_ = false;  // token_mutex
 };
 
 // Continuous batching engine running inference in a background thread: HTTP handlers submit

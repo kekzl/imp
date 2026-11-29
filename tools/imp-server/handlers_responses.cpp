@@ -388,6 +388,19 @@ static bool run_responses_stream_(httplib::DataSink& sink, ChatRequestContext& c
 
     stop_item();
 
+    // A KV drop or failed step after the 200: response.failed with the non-streaming error (code, message),
+    // not response.completed with an empty output. Not stored: nothing to continue from.
+    if (lres.error.status) {
+        json response = response_skeleton(response_id, model_name, "failed", store_ctx);
+        const json& e = lres.error.envelope["error"];
+        response["error"] = {{"code", e.value("code", "server_error")}, {"message", e.value("message", "")}};
+        response["output"] = std::move(final_output);
+        out.emit("response.failed", json{{"response", std::move(response)}});
+        sink.done();
+        finish_stream_accounting_(state, ctx, active_req, lres, response_id, "responses stream: ");
+        return true;
+    }
+
     // ---- response.completed / response.incomplete --------------------------
     const bool incomplete =
         (strcmp(lres.finish, "length") == 0 || strcmp(lres.finish, "cancelled") == 0);
@@ -512,6 +525,10 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
         }
 
         ctx.t_start = std::chrono::high_resolution_clock::now();
+        // A refusal before admission answers like non-streaming (503 + the same envelope).
+        if (answer_refusal_before_stream_(res, state, *server_req,
+                                          [&req] { return req.is_connection_closed(); }))
+            return;
         res.status = 200;
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");

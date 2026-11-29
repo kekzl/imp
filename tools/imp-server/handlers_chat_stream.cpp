@@ -175,6 +175,13 @@ bool run_chat_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     if (!run_stream_loop_(sink, ctx, state, server_req, dialect, out))
         return false;
 
+    // A KV drop or failed step after the 200: the error the non-stream body carries, not finish "length".
+    if (out.error.status) {
+        write_openai_stream_error_(sink, out.error);
+        finish_stream_accounting_(state, ctx, active_req, out, comp_id, "");
+        return true;
+    }
+
     // #1593: budget exhausted while still reasoning (no content produced) used to write a
     // server-authored sentence into delta.content, diverging from the non-streaming answer. Now
     // logged server-side only; finish_reason stays "length" either way.

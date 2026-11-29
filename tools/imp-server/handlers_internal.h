@@ -485,6 +485,21 @@ std::shared_ptr<imp::Request> build_imp_request_(const ChatRequestContext& ctx,
 // 503 for an admission refusal (handlers_chat.cpp): recurrent = no recurrent-state slot could be
 // committed, which read as "prompt needs more KV blocks" and sent the caller to shorten it.
 void send_capacity_error_(httplib::Response& res, const ServerState& state, bool recurrent);
+json capacity_error_envelope_(const ServerState& state, bool recurrent);
+// The one answer for an engine finish that is a refusal or a fault, on every transport (non-stream body,
+// pre-commit stream refusal, streamed error frame): "capacity" 503 capacity_error, "internal_error" 500.
+struct EngineFinishError {
+    int status = 0;  // 0 = the finish is not an error
+    json envelope;   // {"error": {...}}, the OpenAI-dialect body
+};
+EngineFinishError engine_finish_error_(const ServerState& state, const imp::Request* req, const char* finish);
+void send_engine_finish_error_(httplib::Response& res, const EngineFinishError& err);
+// Streaming handlers hold the 200 + SSE headers until admission or the first event, at most this long
+// (Scheduler::kKvGrowWaitMs 10000 + 5000): a refusal inside it answers like non-streaming, true = answered.
+inline constexpr int kStreamCommitHoldMs = 15000;
+bool answer_refusal_before_stream_(httplib::Response& res, const ServerState& state, ServerRequest& sr,
+                                   const std::function<bool()>& client_gone,
+                                   int hold_ms = kStreamCommitHoldMs);
 // The reasoning/content splitter both transports run (stream_driver.cpp). use_reasoning allows
 // SCAN (the model decides); ctx.snap.enable_thinking starts in REASONING.
 imp::server::StreamReasoningSplitter make_think_splitter_(const ChatRequestContext& ctx, bool use_reasoning);
