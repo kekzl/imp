@@ -163,27 +163,43 @@ TEST(AnthropicCacheControl, MarkerOnLastMessageCoversWholePrompt) {
 
 // Anthropic `thinking` ({type, budget_tokens}) maps to imp's `enable_thinking`+`think_budget`
 // (fraction of max_tokens, default 0.5): budget_tokens/max_tokens clamped to [0,1].
-// Without this mapping, /v1/messages could never tell a think-model NOT to reason.
-
-// Extended thinking is opt-in (#1541): no `thinking` field must mean no reasoning.
-// Previously the server default (think_budget=0.5) applied unconditionally, so a reasoning
-// model always reasoned and content[0].text came back empty.
-TEST(AnthropicThinking, NoFieldMeansNoThinking) {
+// No `thinking` field: vLLM sets nothing, the template default applies (opt-in until 2026-11, #1541).
+TEST(AnthropicThinking, NoFieldLeavesTheTemplateDefault) {
     json oai = anthropic_to_openai_body(base_request());
-    ASSERT_TRUE(oai.contains("enable_thinking"));
-    EXPECT_FALSE(oai.value("enable_thinking", true));
-    EXPECT_FLOAT_EQ(oai.value("think_budget", -1.0f), 0.0f);
+    EXPECT_FALSE(oai.contains("enable_thinking"));
+    EXPECT_FALSE(oai.contains("think_budget"));
+    EXPECT_FALSE(oai.contains("reasoning_effort"));
 }
 
-TEST(AnthropicThinking, DisabledMapsToEnableThinkingFalseAndZeroBudget) {
-    json req = base_request();
-    req["thinking"] = json{{"type", "disabled"}};
-    json oai = anthropic_to_openai_body(req);
-    ASSERT_TRUE(oai.contains("enable_thinking"));
-    EXPECT_TRUE(oai["enable_thinking"].is_boolean());
-    EXPECT_FALSE(oai.value("enable_thinking", true));
-    // Both signals are required for suppress_thinking — see anthropic.cpp.
-    EXPECT_FLOAT_EQ(oai.value("think_budget", -1.0f), 0.0f);
+// disabled / between_tools: reasoning_effort "none" over output_config.effort (vLLM _handle_thinking),
+// no explicit enable_thinking=false, which would drop what the model reasons anyway.
+TEST(AnthropicThinking, DisabledMapsToEffortNone) {
+    for (const char* type : {"disabled", "between_tools"}) {
+        json req = base_request();
+        req["thinking"] = json{{"type", type}};
+        req["output_config"] = json{{"effort", "high"}};
+        json oai = anthropic_to_openai_body(req);
+        EXPECT_EQ(oai.value("reasoning_effort", ""), "none") << type;
+        EXPECT_FALSE(oai.contains("enable_thinking")) << type;
+        EXPECT_FALSE(oai.contains("think_budget")) << type;
+        EXPECT_TRUE(imp_server::anthropic::thinking_disabled(req)) << type;
+    }
+    EXPECT_FALSE(imp_server::anthropic::thinking_disabled(base_request()));
+}
+
+// vLLM DisabledThinkingEffortResolver: "low" when "none" fails to render or renders like an effort.
+TEST(AnthropicThinking, DisabledEffortProbe) {
+    using imp_server::anthropic::disabled_thinking_effort;
+    using Ids = std::vector<int32_t>;
+    const auto distinct = [](const std::string& e) { return Ids{e.front(), e.back()}; };
+    const auto same = [](const std::string&) { return Ids{1, 2}; };
+    const auto none_fails = [](const std::string& e) { return e == "none" ? Ids{} : Ids{1, 2}; };
+    const auto none_is_max = [](const std::string& e) { return e == "max" || e == "none" ? Ids{7} : Ids{8}; };
+    EXPECT_EQ(disabled_thinking_effort(false, distinct), "none");
+    EXPECT_EQ(disabled_thinking_effort(false, same), "low");
+    EXPECT_EQ(disabled_thinking_effort(false, none_fails), "low");
+    EXPECT_EQ(disabled_thinking_effort(false, none_is_max), "low");
+    EXPECT_EQ(disabled_thinking_effort(true, distinct), "low");  // Harmony refuses "none"
 }
 
 TEST(AnthropicThinking, EnabledMapsToTrueAndFractionalBudget) {
@@ -211,21 +227,19 @@ TEST(AnthropicThinking, EnabledWithoutBudgetSetsNoBudget) {
     EXPECT_FALSE(oai.contains("think_budget"));
 }
 
-// An opt-in the server does not understand is not an opt-in. Both of these used
-// to leave the keys unset, which is the same defect one level down: the default
-// would have depended on a field nobody could parse.
-TEST(AnthropicThinking, UnknownTypeOrMalformedMeansNoThinking) {
+// An unknown or malformed `thinking` reads like no field: the template default.
+TEST(AnthropicThinking, UnknownTypeOrMalformedLeavesTheTemplateDefault) {
     json req = base_request();
     req["thinking"] = json{{"type", "weird"}};
     json oai = anthropic_to_openai_body(req);
-    EXPECT_FALSE(oai.value("enable_thinking", true));
-    EXPECT_FLOAT_EQ(oai.value("think_budget", -1.0f), 0.0f);
+    EXPECT_FALSE(oai.contains("enable_thinking"));
+    EXPECT_FALSE(oai.contains("reasoning_effort"));
 
     json req2 = base_request();
     req2["thinking"] = "not-an-object";
     json oai2 = anthropic_to_openai_body(req2);
-    EXPECT_FALSE(oai2.value("enable_thinking", true));
-    EXPECT_FLOAT_EQ(oai2.value("think_budget", -1.0f), 0.0f);
+    EXPECT_FALSE(oai2.contains("enable_thinking"));
+    EXPECT_FALSE(oai2.contains("reasoning_effort"));
 }
 
 TEST(AnthropicThinking, AdaptiveTurnsItBackOn) {
@@ -809,12 +823,6 @@ TEST(AnthropicThinking, EnabledStillWorksAndBudgetIsAFraction) {
     EXPECT_DOUBLE_EQ(oai["think_budget"].get<double>(), 0.5);
 }
 
-TEST(AnthropicThinking, DisabledZeroesTheBudget) {
-    json oai = anthropic_to_openai_body(thinking_req({{"type", "disabled"}}));
-    EXPECT_FALSE(oai["enable_thinking"].get<bool>());
-    EXPECT_DOUBLE_EQ(oai["think_budget"].get<double>(), 0.0);
-}
-
 // budget_tokens 0 with type enabled is a contradiction the request states
 // outright; it used to leave the server default in place.
 TEST(AnthropicThinking, ZeroBudgetWithEnabledIsHonoured) {
@@ -823,19 +831,8 @@ TEST(AnthropicThinking, ZeroBudgetWithEnabledIsHonoured) {
     EXPECT_DOUBLE_EQ(oai["think_budget"].get<double>(), 0.0);
 }
 
-TEST(AnthropicThinking, DisplayOmittedIsReadOffTheRequest) {
-    using imp_server::anthropic::thinking_display_omitted;
-    EXPECT_TRUE(thinking_display_omitted(thinking_req({{"type", "enabled"}, {"display", "omitted"}})));
-    EXPECT_FALSE(thinking_display_omitted(thinking_req({{"type", "enabled"}, {"display", "summarized"}})));
-    EXPECT_FALSE(thinking_display_omitted(thinking_req({{"type", "enabled"}})));
-    EXPECT_FALSE(thinking_display_omitted(thinking_req({{"type", "adaptive"}})));
-    // Not opted in: a model that reasons anyway (gpt-oss) must not return a thinking block.
-    EXPECT_TRUE(thinking_display_omitted(json{{"model", "m"}}));
-    EXPECT_TRUE(thinking_display_omitted(thinking_req({{"type", "disabled"}})));
-    EXPECT_TRUE(thinking_display_omitted(thinking_req({{"type", "bogus"}})));
-}
-
-TEST(AnthropicThinking, OmittedDropsTheThinkingBlock) {
+// display is ignored (vLLM): reasoning_content always becomes the first, signed block.
+TEST(AnthropicThinking, ReasoningIsAlwaysAThinkingBlock) {
     json oai = {{"id", "chatcmpl-1"},
                 {"choices", json::array({{{"index", 0},
                                           {"finish_reason", "stop"},
@@ -845,14 +842,11 @@ TEST(AnthropicThinking, OmittedDropsTheThinkingBlock) {
                                             {"reasoning_content", "the thinking"}}}}})},
                 {"usage", {{"prompt_tokens", 3}, {"completion_tokens", 2}}}};
 
-    json shown = openai_to_anthropic_response(oai, "m", "", /*omit_thinking=*/false);
+    json shown = openai_to_anthropic_response(oai, "m", "");
     ASSERT_EQ(shown["content"].size(), 2u);
     EXPECT_EQ(shown["content"][0]["type"], "thinking");
     EXPECT_TRUE(shown["content"][0].contains("signature"));
-
-    json hidden = openai_to_anthropic_response(oai, "m", "", /*omit_thinking=*/true);
-    ASSERT_EQ(hidden["content"].size(), 1u);
-    EXPECT_EQ(hidden["content"][0]["type"], "text");
+    EXPECT_EQ(shown["content"][1]["type"], "text");
 }
 
 // The signature is a digest, not an attestation: same text, same value, and it

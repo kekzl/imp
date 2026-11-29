@@ -365,8 +365,11 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         !imp::server::structured_output_excludes_thinking(
             ctx.params.json_mode, ctx.params.has_tools, !ctx.params.json_schema_str.empty(),
             !ctx.params.regex_pattern.empty(), !ctx.params.grammar.empty());
+    // vLLM: reasoning_effort "none" stamps enable_thinking=false when the request sets neither; not an
+    // explicit off below, so what the model reasons anyway still comes back (Anthropic disabled).
+    const bool effort_none = ctx.params.reasoning_effort == "none";
     const bool want_thinking = ctx.params.enable_thinking_set ? ctx.params.enable_thinking_requested
-                                                              : thinking_default;
+                                                              : thinking_default && !effort_none;
     // think_budget<=0 disables thinking entirely (folded into enable_thinking): budget=0 used to
     // leave thinking ON without arming the force-close, so the model reasoned to max_tokens with
     // empty content (#752).

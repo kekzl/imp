@@ -50,7 +50,7 @@ python3 tools/analysis/degen_suite.py --corpus                               # ~
 # defects (#3004 route on Qwen3.8-27B-NVFP4-QAD: 0 FAIL with the head, 10 FAIL without, 2026-11-19).
 ```
 
-Categories: repetition, think-leak, special-tokens, adherence, long-context, kv-growth, multi-turn, stream, constrained (json_object/json_schema under greedy, temp=1.3, min_p; forced tool_choice), anthropic-thinking (default arm asserts NO thinking block since #1560/#1743). ~50 checks and growing. `make test-server` (`scripts/test_server.sh`) runs it (#1573).
+Categories: repetition, think-leak, special-tokens, adherence, long-context, kv-growth, multi-turn, stream, constrained (json_object/json_schema under greedy, temp=1.3, min_p; forced tool_choice), anthropic-thinking (vLLM semantics: default and disabled arms return reasoning as a thinking block, the text block must be the answer). ~50 checks and growing. `make test-server` (`scripts/test_server.sh`) runs it (#1573).
 
 - A single `think-leak: truncated think spills` FAIL on Qwen3.8 flaked once (spec-fidelity non-determinism); reproduce 3x before debugging.
 - Long sessions: `python3 tools/analysis/multiturn_deep.py --url http://localhost:8080 --model <id> --filler 60 --max-tokens 600` (~74 turns; reports `finish_reason` and reasoning length). Qwen3.8-27B fails at `--max-tokens 260` and is clean at 600, in vLLM too.

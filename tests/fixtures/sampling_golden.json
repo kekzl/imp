@@ -1744,7 +1744,7 @@
     "mirostat": 0,
     "mirostat_tau": 5.0,
     "mirostat_eta": 0.10000000149011612,
-    "think_budget": 0.0,
+    "think_budget": 0.5,
     "thinking_token_budget": 0,
     "max_tokens": 64,
     "seed": -1,
@@ -1766,7 +1766,7 @@
     "stop": [],
     "max_stop_len": 0,
     "prediction_text": "",
-    "enable_thinking_set": true,
+    "enable_thinking_set": false,
     "enable_thinking_requested": false,
     "reasoning_effort": "",
     "lora": "",
@@ -2982,21 +2982,23 @@
   },
   "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":32}}": {
    "params": {
-    "think_budget": 0.5,
     "thinking_token_budget": 32,
+    "enable_thinking_set": true,
     "enable_thinking_requested": true
    }
   },
   "{\"max_tokens\":32768,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16384}}": {
    "params": {
-    "think_budget": 0.5,
     "thinking_token_budget": 16384,
     "max_tokens": 32768,
+    "enable_thinking_set": true,
     "enable_thinking_requested": true
    }
   },
   "{\"thinking\":{\"type\":\"disabled\"}}": {
-   "params": {}
+   "params": {
+    "reasoning_effort": "none"
+   }
   },
   "{\"reasoning\":{\"effort\":\"low\"}}": {
    "params": {}

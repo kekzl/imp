@@ -1,7 +1,7 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
+verified: 2026-11-29
 commit: 89516523
 -->
 
@@ -99,22 +99,23 @@ Reasoning models separate their chain of thought into `reasoning_content` (Anthr
 - Without tools: releases on first word (client-side TTFT on Qwen3.8-27B-NVFP4, 27-token prompt, 97-105 -> 32-62 ms).
 - With tools: holds up to 256 tokens so chain of thought does not stream as answer.
 
-**On `/v1/messages`, thinking is opt-in** (#1541).
+**On `/v1/messages`, thinking follows vLLM** (`serving.py` `_handle_thinking`; opt-in from #1541 until 2026-11).
 
-- Without `thinking` field: no thinking block, `content[0]` is text.
-- With it: thinking block first. `output_config.effort` picks the template's `reasoning_effort`: the same level, else the next higher one listed, else the highest. Qwen3.8 (`xhigh`, `medium`, `low`): `high` and `max` render `xhigh`. It changes the system prompt, so keep it fixed within a session or the prefix cache misses.
-- Measured on `Qwen3.6-27B-Text-NVFP4-MTP`:
+- Without `thinking` field: the template default; a model that reasons returns a thinking block first.
+- `{"type":"disabled"}` / `"between_tools"`: `reasoning_effort` `"none"` (stamps `enable_thinking=false`), over `output_config.effort`. Probed at load like vLLM's `DisabledThinkingEffortResolver`: `"low"` where the template rejects `"none"` (Harmony) or renders it like a thinking effort. The startup log names the pick. Whatever a model reasons anyway comes back as a thinking block.
+- `output_config.effort` picks the template's `reasoning_effort`: the same level, else the next higher one listed, else the highest. Qwen3.8 (`xhigh`, `medium`, `low`): `high` and `max` render `xhigh`. It changes the system prompt, so keep it fixed within a session or the prefix cache misses.
+- Measured 2026-11-29, 20 prompts, temperature 0, same on both transports:
 
-| request `thinking` | `content` blocks | `content[0].text` |
-|---|---|---|
-| absent | `[text]` | `"Hi"` |
-| `{"type":"adaptive"}` | `[thinking, text]` | `""` |
-| `{"type":"adaptive","display":"omitted"}` | `[text]` | `"Hi"` |
-| `{"type":"disabled"}` | `[text]` | `"Hi"` |
+| model, `max_tokens` | request `thinking` | empty text | thinking block | output tokens |
+|---|---|---|---|---|
+| Qwen3-8B-NVFP4-cortecs, 512 | absent | 0/20 | 20/20 | 6770 |
+| | `{"type":"disabled"}` | 0/20 | 0/20 | 1812 |
+| | `{"type":"adaptive","display":"omitted"}` | 0/20 | 20/20 | 6770 |
+| Inkling-2-Mini, 200 | absent | 0/20 | 20/20 | 2596 |
+| | `{"type":"disabled"}` (effort `none`) | 0/20 | 20/20 | 1844 |
 
-Only this dialect changed. On `/v1/chat/completions` the reasoning is a separate
-`reasoning_content` field, so nothing shifts an index and the server's
-`think_budget` default still applies.
+Inkling-2-Mini reasons at effort `none` too (marker protocol); while the opt-in dropped that block, absent and disabled returned 2/20 empty texts (3160 output tokens).
+On `/v1/chat/completions` the reasoning is a separate `reasoning_content` field; `reasoning_effort: "none"` also turns thinking off there unless `enable_thinking` is set (vLLM).
 
 A prior assistant message may carry its `reasoning_content` back (the Anthropic dialect folds `thinking` blocks into it); the Jinja template decides whether to render it (Qwen3.8 keeps it, `preserve_thinking`).
 
@@ -123,7 +124,7 @@ A prior assistant message may carry its `reasoning_content` back (the Anthropic 
 - Where the model wrote a non-canonical BPE split, the server splices the ids it forwarded instead of re-encoding the text (transcript token reuse, 256 transcripts).
 - The built-in web UI sends it.
 
-**When you do ask for thinking, `content[0]` is not the text.** Select by
+**When the model reasons, `content[0]` is not the text.** Select by
 `type` rather than by index:
 
 ```python
@@ -135,19 +136,19 @@ text: "The capital of France is Paris."}]`.
 
 ### Turning thinking on and off
 
-On `/v1/messages` it is off unless asked for. On `/v1/chat/completions` the
-server default (`--think-budget`, 0.5) applies and these fields turn it off -
-**either one alone is enough**:
+On both dialects the template default and the server's `--think-budget` (0.5)
+apply; these fields turn it off - **either one alone is enough**:
 
 | field | dialect | effect |
 |---|---|---|
 | `think_budget` | OpenAI | fraction of `max_tokens` reserved for reasoning. **0 disables thinking** |
 | `enable_thinking` | OpenAI | `false` disables thinking; `chat_template_kwargs.enable_thinking` (vLLM/SGLang form) is read when the top-level field is absent |
 | `stop` | OpenAI | matched against the answer only, never the reasoning, on both transports |
-| `thinking: {type: "disabled"}` | Anthropic | same, and zeroes the budget |
-| `thinking: {type: "enabled"\|"adaptive"}` | Anthropic | thinking on. **Required to get it at all on this dialect** (#1541); `adaptive` is what current SDKs send |
+| `reasoning_effort: "none"` | OpenAI | `enable_thinking=false` unless the request sets it (vLLM) |
+| `thinking: {type: "disabled"\|"between_tools"}` | Anthropic | `reasoning_effort` `"none"`, or `"low"` where the template cannot render it off; reasoning the model does anyway is returned |
+| `thinking: {type: "enabled"\|"adaptive"}` | Anthropic | thinking on; `adaptive` is what current SDKs send |
 | `thinking: {budget_tokens: N}` | Anthropic | reasoning stops at N tokens. `0` disables thinking outright |
-| `thinking: {display: "omitted"}` | Anthropic | the model still reasons; the `thinking` block is not returned, on either transport |
+| `thinking: {display: ...}` | Anthropic | ignored, as in vLLM: reasoning is always returned |
 | `POST /v1/requests/{id}/end_thinking` | all | ends a running request's think block, the answer continues: [`API_CONTROL.md`](API_CONTROL.md) |
 
 ### The reasoning budget, and what the answer gets

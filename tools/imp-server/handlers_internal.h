@@ -510,6 +510,8 @@ bool run_chat_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
                       const std::shared_ptr<ServerRequest>& server_req);
 
 // Defined in handlers_messages.cpp.
+// output_config.effort onto the template's list; thinking disabled -> state.disabled_thinking_effort.
+void map_anthropic_effort_(ServerState& state, const json& anth_body, json& oai_body);
 bool run_anthropic_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerState& state,
                            const std::shared_ptr<ServerRequest>& server_req, const std::string& anth_model,
-                           const std::string& msg_id, bool omit_thinking);
+                           const std::string& msg_id);
