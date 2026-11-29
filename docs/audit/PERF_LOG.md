@@ -4,6 +4,36 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-11-29 · FP4 KV paged decode: fast kernels at head_dim 64 / 512, MXFP4-KV on them
+
+`PagedNvfp4Decode.LongContextMicrobench`, dev build of a9e6d328, RTX 5090 32 GB (myOS host), KV ring >= 400 MB
+(L2-defeating), min of 7 rounds, one process per shape; `tools/analysis/paged_fp4_headdim_sweep.sh` (md5
+92870ee27702). Heads: hd64 64/8 (gpt-oss), hd128 32/8, hd256 24/4, hd512 16/2 (Gemma-4-26B-A4B global). Arms:
+scalar kernels (main's route at these shapes) vs multitok / grouped vs MMA split-K; us per launch, GB/s of KV +
+scales vs 1628.
+
+| dtype hd | b x ctx | scalar | multitok | MMA | best GB/s |
+|---|---|---|---|---|---|
+| NVFP4 64 | 1 x 4k / 32k / 128k | 49.5 / 430.1 / 1678.2 | 16.4 / 89.2 / 363.9 | 6.7 / 18.6 / 59.9 | 352 / 1017 / 1259 |
+| NVFP4 64 | 8 x 4k / 32k / 128k | 357.2 / 2725.9 / 11022.6 | 190.9 / 1520.1 / 6121.7 | 19.2 / 136.5 / 567.6 | 981 / 1106 / 1064 |
+| NVFP4 512 | 1 x 4k / 32k / 128k | 20.7 / 152.1 / 618.4 | 11.6 / 61.1 / 212.4 | - | 406 / 618 / 711 |
+| NVFP4 512 | 8 x 4k / 32k / 128k | 129.0 / 929.8 / 3625.0 | 74.4 / 487.8 / 1897.9 | - | 507 / 619 / 636 |
+| MXFP4 64 | 1 x 4k / 32k / 128k | 49.7 / 431.0 / 1708.6 | 16.4 / 88.7 / 350.0 | - | 144 / 213 / 216 |
+| MXFP4 64 | 8 x 4k / 32k / 128k | 365.6 / 2711.0 / 11149.2 | 192.6 / 1545.6 / 5995.9 | - | 98 / 98 / 101 |
+| MXFP4 128 | 1 x 4k / 32k / 128k | 26.3 / 172.3 / 682.4 | 11.7 / 72.4 / 211.4 | - | 404 / 521 / 714 |
+| MXFP4 128 | 8 x 4k / 32k / 128k | 168.0 / 1254.9 / 4896.3 | 80.4 / 586.9 / 2315.6 | - | 470 / 515 / 522 |
+| MXFP4 256 | 1 x 4k / 32k / 128k | 30.9 / 169.7 / 643.4 | 10.9 / 57.2 / 201.9 | - | 433 / 660 / 748 |
+| MXFP4 256 | 8 x 4k / 32k / 128k | 151.6 / 1158.8 / 4507.0 | 56.1 / 417.7 / 1683.4 | - | 673 / 723 / 718 |
+| MXFP4 512 | 1 x 4k / 32k / 128k | 20.6 / 150.8 / 615.0 | 11.5 / 60.3 / 210.8 | - | 409 / 626 / 716 |
+| MXFP4 512 | 8 x 4k / 32k / 128k | 130.0 / 917.5 / 3609.9 | 72.4 / 488.2 / 1897.4 | - | 521 / 619 / 637 |
+
+- Multitok / grouped beat the scalar kernels at all 36 shapes (1.73x .. 4.88x): routed everywhere.
+- MMA at hd64 beats the grouped kernel 2.45x .. 11.14x (gpt-oss 64/8: the grouped kernel spends 5 warp
+  shuffles per head-token dot, 98-101 GB/s at batch 8): routed (split-K route, NVFP4).
+- MMA at hd512 refused without building: o[32][4] + qa[32][2] = 192 registers per lane before any K/V word.
+- Open: MXFP4-KV has no MMA route (the kernel folds E4M3 scale pairs into fp16 fragments); hd64 MXFP4 stays at
+  98-216 GB/s against NVFP4's 352-1259.
+
 ## 2026-11-29 · FP8 KV fast paged decode at head_dim 64 / 256 / 512 (grouped + split-K + four-token)
 
 `PagedFp8Decode.HeadDimSweepMicrobench` (`tests/bench/test_attention_paged_oracle_bench.cu`), dev build of

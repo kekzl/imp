@@ -125,8 +125,9 @@ TEST(PagedF16Decode, ServingShapeMicrobench) {
 }
 
 // NVFP4 paged decode microbench (hybrid's default decode attention): IMP_NVFP4_BENCH_
-// {BATCH=1,CTX=77000,HEADS=24,KV_HEADS=4,HD=256,RING=KV copies, default >= 400 MB}. Random packed
-// nibbles + finite UE4M3 scale bytes; prints us/launch and bytes/sec. Finite-output check only.
+// {BATCH=1,CTX=77000,HEADS=24,KV_HEADS=4,HD=256,RING=KV copies, default >= 400 MB,MXFP4=0}. Random
+// packed nibbles + finite UE4M3 scale bytes (MXFP4=1: UE8M0 bytes, paged_attention_decode_mxfp4_kv);
+// prints min and median us/launch of 7 rounds and bytes/sec at the min. Finite-output check only.
 TEST(PagedNvfp4Decode, LongContextMicrobench) {
     auto env_int = [](const char* k, int d) {
         const char* v = std::getenv(k);
@@ -137,6 +138,7 @@ TEST(PagedNvfp4Decode, LongContextMicrobench) {
     const int n_heads = env_int("IMP_NVFP4_BENCH_HEADS", 24);
     const int n_kv_heads = env_int("IMP_NVFP4_BENCH_KV_HEADS", 4);
     const int head_dim = env_int("IMP_NVFP4_BENCH_HD", 256);
+    const bool mxfp4 = env_int("IMP_NVFP4_BENCH_MXFP4", 0) != 0;
     const int half_hd = head_dim / 2;
     const float scale = 1.0f / std::sqrt((float)head_dim);
     const int blocks_per_seq = (kv_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
@@ -162,6 +164,10 @@ TEST(PagedNvfp4Decode, LongContextMicrobench) {
         Ks[i] = (uint8_t)(0x30 + ((s >> 24) & 0x0F));  // e4m3 codes 0x30..0x3F: 0.25 .. 1.875
         s = s * 1664525u + 1013904223u;
         Vs[i] = (uint8_t)(0x30 + ((s >> 24) & 0x0F));
+        if (mxfp4) {  // UE8M0 codes 125..128: 0.25 .. 2
+            Ks[i] = (uint8_t)(125 + (Ks[i] & 3));
+            Vs[i] = (uint8_t)(125 + (Vs[i] & 3));
+        }
     }
     // R KV copies, launch i reads copy i % R. Default: >= 400 MB so every launch reads DRAM, not the
     // 96 MB L2 (77k 16/2 = 44 MB fits); IMP_NVFP4_BENCH_RING=1 = the L2-resident reading of #2440.
@@ -207,7 +213,7 @@ TEST(PagedNvfp4Decode, LongContextMicrobench) {
     auto launch = [&]() {
         d_bt = d_bt_ring + (size_t)ring_pos * batch * blocks_per_seq;
         ring_pos = (ring_pos + 1) % ring;
-        paged_attention_decode_nvfp4({.Q = &Q,
+        const PagedDecodeTensorArgs a{.Q = &Q,
                                       .K_cache = &K,
                                       .V_cache = &V,
                                       .O = &O,
@@ -220,7 +226,11 @@ TEST(PagedNvfp4Decode, LongContextMicrobench) {
                                       .max_context_len = kv_len,
                                       .stream = stream,
                                       .max_blocks_per_seq = blocks_per_seq,
-                                      .splitk = {.ptr = d_scratch, .size = scratch_bytes}});
+                                      .splitk = {.ptr = d_scratch, .size = scratch_bytes}};
+        if (mxfp4)
+            paged_attention_decode_mxfp4_kv(a);
+        else
+            paged_attention_decode_nvfp4(a);
     };
     cudaEvent_t t0, t1;
     cudaEventCreate(&t0);
@@ -253,15 +263,17 @@ TEST(PagedNvfp4Decode, LongContextMicrobench) {
     }
     std::sort(batch_ms.begin(), batch_ms.end());
     const double us = 1000.0 * batch_ms[3] / iters;
+    const double us_min = 1000.0 * batch_ms[0] / iters;
     const int row_bytes = half_hd + (head_dim / 16);  // FP4 nibbles + one scale byte per 16
     const double bytes = 2.0 * (double)batch * kv_len * n_kv_heads * row_bytes;
     printf(
-        "PagedNvfp4Decode: ring=%d multitok=%d mma=%d batch=%d ctx=%d heads=%d/%d hd=%d: %.1f "
-        "us/launch, KV+scales "
+        "PagedNvfp4Decode: fmt=%s ring=%d multitok=%d mma=%d batch=%d ctx=%d heads=%d/%d hd=%d: %.1f "
+        "us/launch, min %.1f us, KV+scales "
         "%.1f MB, "
-        "%.0f GB/s (warm %.2f s)\n",
-        ring, process_diag_paged_nvfp4_multitok(), process_diag_paged_nvfp4_mma(), batch, kv_len, n_heads,
-        n_kv_heads, head_dim, us, bytes / 1e6, bytes / (us * 1e-6) / 1e9, warm_ms / 1000.0);
+        "%.0f GB/s, %.0f GB/s at min (warm %.2f s)\n",
+        mxfp4 ? "mxfp4" : "nvfp4", ring, process_diag_paged_nvfp4_multitok(), process_diag_paged_nvfp4_mma(),
+        batch, kv_len, n_heads, n_kv_heads, head_dim, us, us_min, bytes / 1e6, bytes / (us * 1e-6) / 1e9,
+        bytes / (us_min * 1e-6) / 1e9, warm_ms / 1000.0);
     std::vector<float> Oh = read_o(d_o, q_elems);
     size_t nonfinite = 0;
     for (float h : Oh)

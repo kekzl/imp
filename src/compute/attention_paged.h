@@ -33,7 +33,7 @@ struct PagedDecodeArgs {
     const half* Q = nullptr;        // [batch, 1, n_heads, head_dim]
     const void* K_cache = nullptr;  // half (F16 KV) or uint8_t (FP8, NVFP4) blocks
     const void* V_cache = nullptr;
-    const uint8_t* K_scales = nullptr;  // NVFP4 E4M3 group scales
+    const uint8_t* K_scales = nullptr;  // NVFP4 E4M3 / MXFP4_KV UE8M0 group scales (ue8m0_scales)
     const uint8_t* V_scales = nullptr;
     half* O = nullptr;                  // unsplit output
     float* partial = nullptr;           // split-K (m, l, o) partials for paged_attention_launch_reduce
@@ -51,7 +51,8 @@ struct PagedDecodeArgs {
     int sliding_window = 0;
     float softcap = 0.0f;
     const half* attn_sinks = nullptr;
-    int heads_per_cta = 0;  // 0 = auto
+    int heads_per_cta = 0;      // 0 = auto
+    bool ue8m0_scales = false;  // FP4 KV launchers: K/V_scales are UE8M0 (MXFP4_KV), not E4M3 (NVFP4)
     cudaStream_t stream = nullptr;
 };
 
@@ -132,18 +133,19 @@ void paged_attention_splitk_fp8_tile_gqa_launch(const PagedDecodeArgs& a);
 
 // FP8 E4M3 paged attention decode, on-the-fly dequant. Q:[batch,1,n_heads,hd] FP16.
 // K/V_cache:[num_blocks,n_kv_heads,block_size,hd] FP8_E4M3. kv_scale: per-tensor FP32
-// (val = fp8_val * kv_scale). NVFP4 4-token variant (process_diag_paged_nvfp4_multitok), HD=128/256,
-// E4M3 scales; num_splits>1 fills `partial` for the reduce. Returns false for unsupported shapes.
+// (val = fp8_val * kv_scale). NVFP4 / MXFP4_KV 4-token variant (process_diag_paged_nvfp4_multitok),
+// HD=64/128/256/512; num_splits>1 fills `partial` for the reduce. Returns false for unsupported shapes.
 [[nodiscard]] bool paged_attention_decode_nvfp4_multitok_launch(const PagedDecodeArgs& a);
 
 // NVFP4 multitok with Q-head grouping: a CTA converts each K/V row once for heads_per_cta Q
-// heads of one KV head. HD=128/256. heads_per_cta 0=auto (largest of 4/3/2 dividing GQA ratio),
-// 1=not served. Returns false when the shape is not served.
+// heads of one KV head. HD=64/128/256/512 (64: 4/2, 512: 2). heads_per_cta 0=auto (largest of 4/3/2
+// dividing the GQA ratio), 1=not served. Returns false when the shape is not served.
 [[nodiscard]] bool paged_attention_nvfp4_multitok_gqa_launch(const PagedDecodeArgs& a);
 int paged_attention_nvfp4_multitok_heads_per_cta(int head_dim, int n_q_per_kv, int requested);
 
 // NVFP4 split-K decode on m16n8k16 tensor cores, one CTA per (batch, KV head, split), all Q heads
-// of the KV head (GQA ratio 2..8). HD=128/256, block_size 16, num_splits >= 2 into `partial`.
+// of the KV head (GQA ratio 2..8). HD=64/128/256 (E4M3 only), block_size 16, num_splits >= 2 into
+// `partial`.
 [[nodiscard]] bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a);
 
 // FP8 decode with four tokens per warp iteration, one CTA per Q head, HD/32 bytes per lane

@@ -1,6 +1,7 @@
 #include "compute/attention_paged.h"
 #include "compute/attention_paged_common.cuh"
 #include "compute/attention.h"
+#include "compute/attention_paged_nvfp4_multitok.cuh"  // ScaleDtype
 #include "quant/turboquant_fp4.cuh"
 #include "core/logging.h"
 #include "core/process_diag.h"
@@ -27,10 +28,6 @@ __device__ __forceinline__ float ue4m3_decode(uint8_t bits) {
     memcpy(&v, &bits, 1);
     return static_cast<float>(v);
 }
-
-// Scale dtype tag: default E4M3 is the existing NVFP4 path; UE8M0 reserves the arm for the
-// MXFP4-KV variant.
-enum class ScaleDtype : int { E4M3 = 0, UE8M0 = 1 };
 
 // Decode one packed scale byte into a float, dispatching on SCALE_DTYPE at
 // compile time. E4M3 path uses the existing ue4m3_decode helper. UE8M0 path
@@ -386,7 +383,13 @@ __global__ void paged_attention_splitk_nvfp4_kernel(
 // Host launcher
 // ---------------------------------------------------------------------------
 
-void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
+namespace {
+
+// NVFP4 (S = E4M3) and MXFP4-KV (S = UE8M0) share the pool layout and the 16-element scale groups
+// (design memo 3.1.2); only the scale byte differs. Routes: MMA split-K (E4M3 only), the multitok
+// kernels (process_diag_paged_nvfp4_multitok > 1, HD 64/128/256/512), else the scalar kernels.
+template <ScaleDtype S>
+void paged_attention_decode_fp4(const PagedDecodeTensorArgs& a, const char* fn, const char* fn_splitk) {
     const Tensor& Q = *a.Q;
     const Tensor& K_cache = *a.K_cache;
     const Tensor& V_cache = *a.V_cache;
@@ -437,7 +440,8 @@ void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
         }
     }
     void* scratch_ptr = nullptr;
-    if (const int mma_max_splits = process_diag_paged_nvfp4_mma(); mma_max_splits > 1 && n_kv_heads > 0) {
+    if (const int mma_max_splits = process_diag_paged_nvfp4_mma();
+        S == ScaleDtype::E4M3 && mma_max_splits > 1 && n_kv_heads > 0) {
         const int mma_splits = compute_splitk_splits(batch_size, n_heads, head_dim, max_context_len,
                                                      block_size, splitk, &scratch_ptr,
                                                      batch_size * n_kv_heads, mma_max_splits, 64);
@@ -469,7 +473,7 @@ void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
                                            &scratch_ptr, split_units, max_splits, split_units > 0 ? 128 : 0);
 
     // process_diag_paged_nvfp4_multitok: four tokens per warp iteration for
-    // HD=128/256 (attention_paged_nvfp4_multitok.cu), both routes.
+    // HD=64/128/256/512 (attention_paged_nvfp4_multitok.cu), both routes, both scale formats.
     if (process_diag_paged_nvfp4_multitok() > 1 &&
         paged_attention_decode_nvfp4_multitok_launch({.Q = reinterpret_cast<const half*>(Q.data),
                                                       .K_cache = K_cache.data,
@@ -491,6 +495,7 @@ void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
                                                       .sliding_window = sliding_window,
                                                       .softcap = softcap,
                                                       .attn_sinks = sinks_h,
+                                                      .ue8m0_scales = S == ScaleDtype::UE8M0,
                                                       .stream = stream})) {
         if (num_splits > 1)
             paged_attention_launch_reduce(static_cast<float*>(scratch_ptr), reinterpret_cast<half*>(O.data),
@@ -503,7 +508,7 @@ void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
         dim3 block1(BLOCK_THREADS);
 
 #define LAUNCH_SPLITK_NVFP4(HD)                                                                            \
-    paged_attention_splitk_nvfp4_kernel<HD>                                                                \
+    paged_attention_splitk_nvfp4_kernel<HD, S>                                                             \
         <<<grid1, block1, smem_bytes, stream>>>(reinterpret_cast<const half*>(Q.data),                     \
                                                 reinterpret_cast<const uint8_t*>(K_cache.data),            \
                                                 reinterpret_cast<const uint8_t*>(V_cache.data), K_scales,  \
@@ -527,7 +532,7 @@ void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
                 break;
             default:
                 // #1674: logged and returned, leaving O unwritten.
-                paged_attention_unsupported_head_dim("paged_attention_decode_nvfp4 splitk", head_dim);
+                paged_attention_unsupported_head_dim(fn_splitk, head_dim);
         }
 #undef LAUNCH_SPLITK_NVFP4
 
@@ -538,7 +543,7 @@ void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
         dim3 block(BLOCK_THREADS);
 
 #define LAUNCH_NVFP4(HD)                                                                                     \
-    paged_attention_decode_nvfp4_kernel<HD><<<grid, block, smem_bytes, stream>>>(                            \
+    paged_attention_decode_nvfp4_kernel<HD, S><<<grid, block, smem_bytes, stream>>>(                         \
         reinterpret_cast<const half*>(Q.data), reinterpret_cast<const uint8_t*>(K_cache.data),               \
         reinterpret_cast<const uint8_t*>(V_cache.data), K_scales, V_scales, reinterpret_cast<half*>(O.data), \
         block_tables, context_lens, batch_size, n_heads, n_kv_heads, block_size, scale, max_context_len,     \
@@ -559,122 +564,22 @@ void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
                 LAUNCH_NVFP4(512);
                 break;
             default:
-                paged_attention_unsupported_head_dim("paged_attention_decode_nvfp4", head_dim);
+                paged_attention_unsupported_head_dim(fn, head_dim);
         }
 #undef LAUNCH_NVFP4
     }
 }
 
-// MXFP4-KV launcher: same kernel as NVFP4 but with UE8M0 scale decode. Pool layout and scale
-// grouping match NVFP4 (design memo 3.1.2); only the scale byte semantics differ.
+}  // namespace
+
+void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
+    paged_attention_decode_fp4<ScaleDtype::E4M3>(a, "paged_attention_decode_nvfp4",
+                                                 "paged_attention_decode_nvfp4 splitk");
+}
 
 void paged_attention_decode_mxfp4_kv(const PagedDecodeTensorArgs& a) {
-    const Tensor& Q = *a.Q;
-    const Tensor& K_cache = *a.K_cache;
-    const Tensor& V_cache = *a.V_cache;
-    Tensor& O = *a.O;
-    const auto* K_scales = static_cast<const uint8_t*>(a.K_scales);
-    const auto* V_scales = static_cast<const uint8_t*>(a.V_scales);
-    const int* block_tables = a.block_tables;
-    const int* context_lens = a.context_lens;
-    const int block_size = a.block_size;
-    const float scale = a.scale;
-    const int max_context_len = a.max_context_len;
-    int sliding_window = a.sliding_window;
-    const float softcap = a.softcap;
-    cudaStream_t stream = a.stream;
-    const int max_blocks_per_seq = a.max_blocks_per_seq;
-    const int n_sinks = a.n_sinks;
-    const void* attn_sinks = a.attn_sinks;
-    PagedQ8Epilogue* q8_epi = a.q8_epi;
-    const PagedSplitKScratch& splitk = a.splitk;
-
-    // StreamingLLM (n_sinks > 0): no sink range here, attend every live block and let the -1 sentinels
-    // of evict_middle_blocks define sinks + window. LEARNED sinks are wired (#1345).
-    if (n_sinks > 0)
-        sliding_window = 0;
-    const half* sinks_h = reinterpret_cast<const half*>(attn_sinks);
-    const int batch_size = static_cast<int>(Q.shape[0]);
-    const int n_heads = static_cast<int>(Q.shape[2]);
-    const int head_dim = static_cast<int>(Q.shape[3]);
-    const int n_kv_heads = static_cast<int>(K_cache.shape[2]);
-
-    const int max_num_blocks = (max_blocks_per_seq > 0) ? max_blocks_per_seq
-                                                        : (max_context_len + block_size - 1) / block_size;
-
-    size_t smem_bytes = (NUM_WARPS * sizeof(float)) + (NUM_WARPS * sizeof(float)) +
-                        (static_cast<int64_t>(NUM_WARPS) * head_dim * sizeof(float));
-
-    void* scratch_ptr = nullptr;
-    int num_splits = compute_splitk_splits(batch_size, n_heads, head_dim, max_context_len, block_size, splitk,
-                                           &scratch_ptr);
-
-    if (num_splits > 1) {
-        float* partial = static_cast<float*>(scratch_ptr);
-        dim3 grid1(batch_size, n_heads, num_splits);
-        dim3 block1(BLOCK_THREADS);
-
-#define LAUNCH_SPLITK_MXFP4KV(HD)                                                                          \
-    paged_attention_splitk_nvfp4_kernel<HD, ScaleDtype::UE8M0>                                             \
-        <<<grid1, block1, smem_bytes, stream>>>(reinterpret_cast<const half*>(Q.data),                     \
-                                                reinterpret_cast<const uint8_t*>(K_cache.data),            \
-                                                reinterpret_cast<const uint8_t*>(V_cache.data), K_scales,  \
-                                                V_scales, partial, block_tables, context_lens, batch_size, \
-                                                n_heads, n_kv_heads, block_size, scale, max_num_blocks,    \
-                                                num_splits, sliding_window, softcap);                      \
-    IMP_CUDA_CHECK_LAUNCH()
-
-        switch (head_dim) {
-            case 64:
-                LAUNCH_SPLITK_MXFP4KV(64);
-                break;
-            case 128:
-                LAUNCH_SPLITK_MXFP4KV(128);
-                break;
-            case 256:
-                LAUNCH_SPLITK_MXFP4KV(256);
-                break;
-            case 512:
-                LAUNCH_SPLITK_MXFP4KV(512);
-                break;
-            default:
-                // #1674: logged and returned, leaving O unwritten.
-                paged_attention_unsupported_head_dim("paged_attention_decode_mxfp4_kv splitk", head_dim);
-        }
-#undef LAUNCH_SPLITK_MXFP4KV
-
-        paged_attention_launch_reduce(partial, reinterpret_cast<half*>(O.data), batch_size, n_heads, head_dim,
-                                      num_splits, stream, sinks_h, q8_epi);
-    } else {
-        dim3 grid(batch_size, n_heads);
-        dim3 block(BLOCK_THREADS);
-
-#define LAUNCH_MXFP4KV(HD)                                                                                   \
-    paged_attention_decode_nvfp4_kernel<HD, ScaleDtype::UE8M0><<<grid, block, smem_bytes, stream>>>(         \
-        reinterpret_cast<const half*>(Q.data), reinterpret_cast<const uint8_t*>(K_cache.data),               \
-        reinterpret_cast<const uint8_t*>(V_cache.data), K_scales, V_scales, reinterpret_cast<half*>(O.data), \
-        block_tables, context_lens, batch_size, n_heads, n_kv_heads, block_size, scale, max_context_len,     \
-        max_num_blocks, sliding_window, softcap, sinks_h);                                                   \
-    IMP_CUDA_CHECK_LAUNCH()
-
-        switch (head_dim) {
-            case 64:
-                LAUNCH_MXFP4KV(64);
-                break;
-            case 128:
-                LAUNCH_MXFP4KV(128);
-                break;
-            case 256:
-                LAUNCH_MXFP4KV(256);
-                break;
-            case 512:
-                LAUNCH_MXFP4KV(512);
-                break;
-            default:
-                paged_attention_unsupported_head_dim("paged_attention_decode_mxfp4_kv", head_dim);
-        }
-#undef LAUNCH_MXFP4KV
-    }
+    paged_attention_decode_fp4<ScaleDtype::UE8M0>(a, "paged_attention_decode_mxfp4_kv",
+                                                  "paged_attention_decode_mxfp4_kv splitk");
 }
 
 }  // namespace imp
