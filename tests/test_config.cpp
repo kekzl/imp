@@ -172,7 +172,8 @@ TEST(RuntimeConfigTest, KvNvfp4DefaultSafeAllowlist) {
     EXPECT_TRUE(kv_nvfp4_default_safe(ModelArch::QWEN35));
     // Qwen3.6-35B-A3B-NVFP4: 6.7939 -> 6.7998 PPL (45k, deterministic), ceiling 3.2x (#2415).
     EXPECT_TRUE(kv_nvfp4_default_safe(ModelArch::QWEN36_MOE));
-    EXPECT_FALSE(kv_nvfp4_default_safe(ModelArch::QWEN4_EXP));   // +0.47 % PPL
+    // Qwen3.8-Flash-Next-NVFP4: 4.4999 -> 4.5123 PPL (45k, deterministic), pool 95024 -> 262144.
+    EXPECT_TRUE(kv_nvfp4_default_safe(ModelArch::QWEN4_EXP));
     EXPECT_FALSE(kv_nvfp4_default_safe(ModelArch::QWEN3_NEXT));  // ceiling only +12 %
     EXPECT_FALSE(kv_nvfp4_default_safe(ModelArch::QWEN35_MOE));  // unmeasured
     // Families the FP8 lists already serve must not be flipped by this gate.
@@ -186,6 +187,14 @@ TEST(RuntimeConfigTest, KvNvfp4DefaultSafeAllowlist) {
     EXPECT_FALSE(kv_nvfp4_default_safe(ModelArch::GPT_OSS));
     EXPECT_FALSE(kv_nvfp4_default_safe(ModelArch::GEMMA4));
     EXPECT_FALSE(kv_nvfp4_default_safe(ModelArch::GENERIC));
+}
+
+// Flash-Next serves its declared 262144 context by default; every other family keeps 131072.
+TEST(RuntimeConfigTest, AutoMaxSeqLenCapPerFamily) {
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN4_EXP), 262144);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN35), 0);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN36_MOE), 0);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::GENERIC), 0);
 }
 
 // Cost of an EXPLICIT dtype pin vs the auto default: IMP_KV_FP8=1 was correct when auto meant

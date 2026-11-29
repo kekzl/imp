@@ -61,7 +61,7 @@ wire_api = "responses"
 ```
 
 - `base_instructions` is required. Copy Codex's own text (the first `developer` input item of any Codex request, "You are a coding agent running in the Codex CLI ..."), or write your own.
-- `context_window`: Flash-Next serves up to 131072 tokens; its KV pool grows on demand ([`BIG_MODELS.md`](BIG_MODELS.md#after-start)).
+- `context_window`: Flash-Next serves up to 262144 tokens (NVFP4 KV); its KV pool grows on demand ([`BIG_MODELS.md`](BIG_MODELS.md#after-start)).
 
 ## Tools
 
