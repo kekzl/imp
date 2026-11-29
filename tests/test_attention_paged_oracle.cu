@@ -1028,7 +1028,9 @@ TEST(PagedNvfp4Multitok, MatchesReferenceBothRoutes) {
                       head_dim, num_blocks, scale,   q_elems,
                       &Kh,      &Vh,        &ref,    f16_tensor(d_q, {1, 1, n_heads, head_dim}),
                       d_o,      d_bt,       d_ctx};
-            c.splitk = {.ptr = d_scratch, .size = scratch_bytes};
+            // The FP4 launchers ignore force_splitk_fallback: no scratch is the single-split route.
+            c.splitk = force_fallback ? PagedSplitKScratch{}
+                                      : PagedSplitKScratch{.ptr = d_scratch, .size = scratch_bytes};
             process_diag_set_paged_nvfp4_mma(0);  // scalar + hpc sweep: the non-MMA kernels
             process_diag_set_paged_nvfp4_multitok(1);
             ErrStats e_plain = PathNVFP4::run(c);
@@ -1072,10 +1074,10 @@ TEST(PagedNvfp4Multitok, MatchesReferenceBothRoutes) {
     cudaStreamDestroy(stream);
 }
 
-// MMA split-K decode (process_diag_paged_nvfp4_mma) vs fp64 over GQA ratios 8/6/4 at HD 256/256/128,
-// MHA and kv_len 64 (declined: equal to the multitok output bit for bit), a sliding window, evicted middle
-// blocks with sinks, and softcap (MMA vs multitok only: the reference has no softcap). Served
-// cases must differ from the multitok output: proof the MMA kernel ran.
+// MMA split-K decode (process_diag_paged_nvfp4_mma) vs fp64 over GQA ratios 8/6/4 at HD 256/256/128, 8/4 at
+// HD 64, MHA and kv_len 64 (declined: equal to the multitok output bit for bit), a sliding window, evicted
+// middle blocks with sinks, and softcap (MMA vs multitok only: the reference has no softcap). Served cases
+// must differ from the multitok output: proof the MMA kernel ran.
 TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
     cudaStream_t stream;
     cudaStreamCreate(&stream);
@@ -1085,7 +1087,8 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
     struct Shape {
         int nh, nkv, hd;
     };
-    for (const Shape sh : {Shape{16, 2, 256}, Shape{24, 4, 256}, Shape{32, 8, 128}, Shape{8, 8, 128}}) {
+    for (const Shape sh : {Shape{16, 2, 256}, Shape{24, 4, 256}, Shape{32, 8, 128}, Shape{8, 8, 128},
+                           Shape{64, 8, 64}, Shape{16, 4, 64}}) {
         const bool ratio_served = sh.nh / sh.nkv >= 2;
         // case 0 full, 1 sliding window 200, 2 blocks 4..9 evicted + 32 sinks, 3 softcap 30
         for (int kv_len : {64, 333, 1024, 4100}) {
@@ -1174,9 +1177,11 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
 
 // FP4 KV multitok kernels at head_dim 64 / 128 / 256 / 512, one scale format per Path (NVFP4 E4M3,
 // MXFP4-KV UE8M0), vs fp64: GQA ratios 2 / 4 / 8 and MHA, kv_len {64, 333, 1024}, full / sliding
-// window 200 / blocks 4..9 evicted + 32 sinks, split-K and forced single split, per-head (hpc 1) and
-// grouped (hpc auto) kernels. Every arm stays in the frozen envelope and differs from the scalar
-// kernel (proof the multitok kernel ran); split and unsplit differ from kv_len 333 (proof of splits).
+// window 200 / blocks 4..9 evicted + 32 sinks, split-K (scratch) and single split (no scratch: the
+// FP4 launchers ignore force_splitk_fallback), per-head (hpc 1) and grouped (hpc auto) kernels. Every
+// arm stays in the frozen envelope and differs from the scalar kernel (proof the multitok kernel
+// ran). Split proof: from kv_len 333 the split arm writes split 1 of head 0 over a 0xFF-poisoned
+// scratch (split and unsplit outputs can round to the same fp16 bits).
 template <typename Path>
 static void fp4_multitok_head_dim_sweep() {
     cudaStream_t stream;
@@ -1234,15 +1239,22 @@ static void fp4_multitok_head_dim_sweep() {
                     PathCtx c{stream, kv_len,  sh.nh, sh.nkv, hd,   num_blocks,
                               scale,  q_elems, &Kh,   &Vh,    &ref, f16_tensor(d_q, {1, 1, sh.nh, hd}),
                               d_o,    d_bt,    d_ctx};
-                    c.splitk = {.ptr = d_scratch, .size = scratch_bytes};
                     c.sliding_window = window;
                     c.n_sinks = n_sinks;
-                    std::vector<float> o_auto[2];
-                    for (int force_fallback : {0, 1}) {
-                        process_diag_set_force_splitk_fallback(force_fallback != 0);
+                    // head 0, split 1: partial (m, l, o) row 1 of (2 + hd) floats; 0xFFFFFFFF reads NaN.
+                    const size_t probe_bytes = (size_t)2 * (2 + hd) * sizeof(float);
+                    auto split1_written = [&]() {
+                        float m = 0.0f;
+                        cudaMemcpy(&m, (const float*)d_scratch + (2 + hd), sizeof(float),
+                                   cudaMemcpyDeviceToHost);
+                        return std::isfinite(m);
+                    };
+                    for (int unsplit : {0, 1}) {
+                        c.splitk = unsplit ? PagedSplitKScratch{}
+                                           : PagedSplitKScratch{.ptr = d_scratch, .size = scratch_bytes};
                         char trace[160];
                         snprintf(trace, sizeof(trace), "%s %d/%d hd=%d kv_len=%d case=%d %s", Path::name(),
-                                 sh.nh, sh.nkv, hd, kv_len, kase, force_fallback ? "unsplit" : "split");
+                                 sh.nh, sh.nkv, hd, kv_len, kase, unsplit ? "unsplit" : "split");
                         SCOPED_TRACE(trace);
                         process_diag_set_paged_nvfp4_multitok(1);
                         const ErrStats e_scalar = Path::run(c);
@@ -1251,6 +1263,7 @@ static void fp4_multitok_head_dim_sweep() {
                         std::string line;
                         for (int hpc : {1, 0}) {
                             process_diag_set_paged_nvfp4_hpc(hpc);
+                            cudaMemset(d_scratch, 0xFF, probe_bytes);
                             const ErrStats e_mt = Path::run(c);
                             const std::vector<float> o_mt = read_o(d_o, q_elems);
                             EXPECT_EQ(e_mt.nan_count, 0) << "hpc " << hpc;
@@ -1259,19 +1272,17 @@ static void fp4_multitok_head_dim_sweep() {
                             for (size_t i = 0; i < q_elems; i++)
                                 max_diff = std::max(max_diff, (double)std::fabs(o_mt[i] - o_scalar[i]));
                             EXPECT_GT(max_diff, 0.0) << "hpc " << hpc << ": equals the scalar kernel";
-                            if (hpc == 0)
-                                o_auto[force_fallback] = o_mt;
-                            line += " | hpc " + std::to_string(hpc) + " " + e_mt.str();
+                            const bool split = split1_written();
+                            if (unsplit)
+                                EXPECT_FALSE(split) << "hpc " << hpc << ": the unsplit arm wrote the scratch";
+                            else if (kv_len >= 333)
+                                EXPECT_TRUE(split) << "hpc " << hpc << ": the split arm did not split";
+                            line += " | hpc " + std::to_string(hpc) + (split ? " split " : " ") + e_mt.str();
                         }
                         process_diag_set_paged_nvfp4_hpc(0);
                         printf("PagedNvfp4Multitok %s: scalar %s%s\n", trace, e_scalar.str().c_str(),
                                line.c_str());
                     }
-                    if (kv_len >= 333)
-                        EXPECT_NE(memcmp(o_auto[0].data(), o_auto[1].data(), q_elems * sizeof(float)), 0)
-                            << Path::name() << " " << sh.nh << "/" << sh.nkv << " hd=" << hd
-                            << " kv_len=" << kv_len << " case=" << kase
-                            << ": split equals unsplit, the split route did not split";
                     cudaFree(d_q);
                     cudaFree(d_o);
                     cudaFree(d_bt);
@@ -1280,7 +1291,6 @@ static void fp4_multitok_head_dim_sweep() {
             }
         }
     }
-    process_diag_set_force_splitk_fallback(false);
     process_diag_set_paged_nvfp4_multitok(4);
     process_diag_set_paged_nvfp4_hpc(0);
     process_diag_set_paged_nvfp4_mma(64);
