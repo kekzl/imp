@@ -257,16 +257,15 @@ void MemAccount::arm_steady_state_watermarks() {
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess)
         return;
-    // Writing a *High attribute resets it to the current value.
+    // A *High attribute accepts only 0, which restarts it from the current value; writing the
+    // current value returned cudaErrorInvalidValue (compute-sanitizer), so the mark never reset.
+    unsigned long long zero = 0;
     cudaMemPool_t pool = nullptr;
     if (cudaDeviceGetDefaultMemPool(&pool, dev) == cudaSuccess && pool) {
-        unsigned long long cur = 0;
-        if (cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &cur) == cudaSuccess)
-            (void)cudaMemPoolSetAttribute(pool, cudaMemPoolAttrUsedMemHigh, &cur);
-        if (cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &cur) == cudaSuccess)
-            (void)cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReservedMemHigh, &cur);
+        if (cudaMemPoolSetAttribute(pool, cudaMemPoolAttrUsedMemHigh, &zero) != cudaSuccess ||
+            cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReservedMemHigh, &zero) != cudaSuccess)
+            IMP_LOG_WARN("MemAccount: mempool high-water reset failed, the serving high-water includes init");
     }
-    unsigned long long zero = 0;
     (void)cudaDeviceSetGraphMemAttribute(dev, cudaGraphMemAttrUsedMemHigh, &zero);
     (void)cudaGetLastError();  // graph mem attrs are unsupported on some stacks
 }
