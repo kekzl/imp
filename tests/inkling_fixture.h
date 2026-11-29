@@ -33,6 +33,23 @@ inline std::vector<int32_t> read_ids(const std::string& path) {
     return ids;
 }
 
+// The numbers of the array `"key": [...]` in a JSON file; empty when the key is absent (older dumps).
+inline std::vector<float> read_floats(const std::string& path, const std::string& key) {
+    std::ifstream f(path);
+    const std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<float> v;
+    const size_t k = s.find("\"" + key + "\"");
+    const size_t a = k == std::string::npos ? k : s.find('[', k),
+                 b = a == std::string::npos ? a : s.find(']', a);
+    if (b == std::string::npos)
+        return v;
+    std::stringstream ss(s.substr(a + 1, b - a - 1));
+    std::string tok;
+    while (std::getline(ss, tok, ','))
+        v.push_back(std::stof(tok));
+    return v;
+}
+
 struct Fixture {
     VRAMAllocator va;  // declared first: the weights free into it
     InklingWeights w;
