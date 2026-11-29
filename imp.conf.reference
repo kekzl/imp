@@ -82,6 +82,10 @@ think_max_tokens = 32768
 # logprobs, embeddings or rerank scoring keep the serial path, as do
 # Mamba2/MLA models, MTP, SWA sizing and residual KV.
 prefill_batch        = true
+# Inkling2-Loop: run the decode rows of 2..8 slots as one forward call (2
+# streams 142-148 -> 162-179 tok/s each on Inkling-2-Mini). false = one call
+# per decode row, the control arm for A/Bs and degeneration checks.
+inkling_slot_batch   = true
 # KV admission (#2486): decode tokens reserved per request. 0 = p90 of the
 # last 64 finished outputs (1024 before 8 finished, floor 256), -1 = the full
 # max_tokens, > 0 = fixed. Below max_tokens only where KV swap catches an overrun.

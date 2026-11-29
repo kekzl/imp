@@ -166,6 +166,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     I("runtime.think_answer_reserve", cfg.runtime.think_answer_reserve);
     I("runtime.think_max_tokens", cfg.runtime.think_max_tokens);
     B("runtime.prefill_batch", cfg.runtime.prefill_batch);
+    B("runtime.inkling_slot_batch", cfg.runtime.inkling_slot_batch);
     I("runtime.admission_decode_tokens", cfg.runtime.admission_decode_tokens);
     I("runtime.vram_budget_mb", cfg.runtime.vram_budget_mb);
 
