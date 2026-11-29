@@ -76,6 +76,8 @@ bool InklingForward::enable_lookahead(InklingSpecHooks hooks, std::vector<int> t
     for (int i = 0; i < kGraphRows; ++i) {
         decode_exec_[i].reset(nullptr);
         decode_graph_[i].reset(nullptr);
+        peer_exec_[i].reset(nullptr);
+        peer_graph_[i].reset(nullptr);
     }
     return true;
 }
