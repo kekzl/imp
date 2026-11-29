@@ -4,6 +4,90 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-11-29 · FP8 KV fast paged decode at head_dim 64 / 256 / 512 (grouped + split-K + four-token)
+
+`PagedFp8Decode.HeadDimSweepMicrobench` (`tests/bench/test_attention_paged_oracle_bench.cu`), dev build of
+8716b326 + this change, RTX 5090 on the myOS host, clocks during the run 2877 MHz SM / 13803 MHz mem / 345 W
+(83 loaded samples). KV copies rotate over >= 400 MB, 1 s warm per shape, arms alternate per round, min of 7
+rounds, block size 16, e4m3 KV. `generic` = `process_diag_paged_fp8_multitok` 1 = the route main ran at
+head_dim != 128 (pipelined split-K / scalar kernel, SASS byte-identical in both builds); `fast` = the default
+route (grouped split-K kernel here). FP16 multitok at the same shape for the byte comparison.
+
+| model | hd | heads | ctx | batch | generic us | fast us | fast GB/s (% of 1628) | speedup | FP16 multitok us | FP8 vs FP16 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Qwen3.8-Flash-Next | 256 | 24/2 | 4096 | 1 | 29.4 | 12.8 | 327 (20 %) | 2.30x | 32.2 | 2.52x |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 4096 | 8 | 133.8 | 39.9 | 841 (52 %) | 3.35x | 175.5 | 4.40x |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 32768 | 1 | 160.6 | 43.1 | 779 (48 %) | 3.73x | 182.0 | 4.22x |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 32768 | 8 | 1066.2 | 277.8 | 966 (59 %) | 3.84x | 1406.8 | 5.06x |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 131072 | 1 | 611.9 | 148.6 | 903 (55 %) | 4.12x | 700.9 | 4.72x |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 131072 | 8 | 4525.1 | 1074.5 | 999 (61 %) | 4.21x | 6370.4 | 5.93x |
+| Qwen3.8-27B | 256 | 24/4 | 4096 | 1 | 31.1 | 11.5 | 730 (45 %) | 2.70x | 17.4 | 1.51x |
+| Qwen3.8-27B | 256 | 24/4 | 4096 | 8 | 149.3 | 48.1 | 1397 (86 %) | 3.10x | 85.1 | 1.77x |
+| Qwen3.8-27B | 256 | 24/4 | 32768 | 1 | 165.8 | 49.3 | 1360 (84 %) | 3.36x | 89.8 | 1.82x |
+| Qwen3.8-27B | 256 | 24/4 | 32768 | 8 | 1128.3 | 337.0 | 1593 (98 %) | 3.35x | 692.5 | 2.05x |
+| Qwen3.8-27B | 256 | 24/4 | 131072 | 1 | 628.0 | 172.5 | 1556 (96 %) | 3.64x | 332.9 | 1.93x |
+| Qwen3.8-27B | 256 | 24/4 | 131072 | 8 | 4632.6 | 1318.8 | 1628 (100 %) | 3.51x | 3660.1 | 2.78x |
+| Gemma-4-26B global | 512 | 16/2 | 4096 | 1 | 23.3 | 14.6 | 574 (35 %) | 1.60x | 17.7 | 1.21x |
+| Gemma-4-26B global | 512 | 16/2 | 4096 | 8 | 134.3 | 55.1 | 1219 (75 %) | 2.44x | 117.3 | 2.13x |
+| Gemma-4-26B global | 512 | 16/2 | 32768 | 1 | 153.3 | 57.2 | 1174 (72 %) | 2.68x | 94.5 | 1.65x |
+| Gemma-4-26B global | 512 | 16/2 | 32768 | 8 | 993.2 | 379.7 | 1414 (87 %) | 2.62x | 887.8 | 2.34x |
+| Gemma-4-26B global | 512 | 16/2 | 131072 | 1 | 627.0 | 195.5 | 1373 (84 %) | 3.21x | 347.9 | 1.78x |
+| Gemma-4-26B global | 512 | 16/2 | 131072 | 8 | 4165.9 | 1498.5 | 1433 (88 %) | 2.78x | 3743.9 | 2.50x |
+| gpt-oss | 64 | 64/8 | 4096 | 1 | 31.1 | 10.8 | 389 (24 %) | 2.88x | 17.4 | 1.61x |
+| gpt-oss | 64 | 64/8 | 4096 | 8 | 279.3 | 35.4 | 948 (58 %) | 7.89x | 85.5 | 2.42x |
+| gpt-oss | 64 | 64/8 | 32768 | 1 | 234.8 | 29.9 | 1124 (69 %) | 7.85x | 76.3 | 2.55x |
+| gpt-oss | 64 | 64/8 | 32768 | 8 | 2295.4 | 261.2 | 1028 (63 %) | 8.79x | 624.1 | 2.39x |
+| gpt-oss | 64 | 64/8 | 131072 | 1 | 921.7 | 98.1 | 1368 (84 %) | 9.40x | 266.0 | 2.71x |
+| gpt-oss | 64 | 64/8 | 131072 | 8 | 9469.5 | 1024.6 | 1048 (64 %) | 9.24x | 2559.5 | 2.50x |
+
+Unsplit routes (no split-K scratch), same run:
+
+| model | hd | heads | ctx | batch | generic unsplit us | grouped unsplit us | per-head unsplit us |
+|---|---|---|---|---|---|---|---|
+| Qwen3.8-Flash-Next | 256 | 24/2 | 4096 | 1 | 462.4 | 141.2 | 237.0 |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 4096 | 8 | 444.5 | 138.7 | 223.3 |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 32768 | 1 | 3673.4 | 1117.5 | 1883.1 |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 32768 | 8 | 3533.4 | 1152.2 | 1864.1 |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 131072 | 1 | 14838.0 | 4487.9 | 7598.7 |
+| Qwen3.8-Flash-Next | 256 | 24/2 | 131072 | 8 | 14301.7 | 4463.1 | 7415.6 |
+| Qwen3.8-27B | 256 | 24/4 | 4096 | 1 | 465.7 | 114.5 | 233.1 |
+| Qwen3.8-27B | 256 | 24/4 | 4096 | 8 | 441.4 | 110.6 | 217.3 |
+| Qwen3.8-27B | 256 | 24/4 | 32768 | 1 | 3717.5 | 916.3 | 1882.9 |
+| Qwen3.8-27B | 256 | 24/4 | 32768 | 8 | 3519.8 | 851.7 | 1708.3 |
+| Qwen3.8-27B | 256 | 24/4 | 131072 | 1 | 14588.1 | 3515.8 | 7397.0 |
+| Qwen3.8-27B | 256 | 24/4 | 131072 | 8 | 14357.8 | 3460.9 | 7085.8 |
+| Gemma-4-26B global | 512 | 16/2 | 4096 | 1 | 484.6 | 137.4 | 186.4 |
+| Gemma-4-26B global | 512 | 16/2 | 4096 | 8 | 445.5 | 131.2 | 178.0 |
+| Gemma-4-26B global | 512 | 16/2 | 32768 | 1 | 3709.6 | 1053.3 | 1500.3 |
+| Gemma-4-26B global | 512 | 16/2 | 32768 | 8 | 3536.6 | 1009.0 | 1394.1 |
+| Gemma-4-26B global | 512 | 16/2 | 131072 | 1 | 14813.6 | 4116.6 | 5961.2 |
+| Gemma-4-26B global | 512 | 16/2 | 131072 | 8 | 14169.6 | 3983.3 | 5737.1 |
+| gpt-oss | 64 | 64/8 | 4096 | 1 | 310.5 | 34.3 | 114.1 |
+| gpt-oss | 64 | 64/8 | 4096 | 8 | 279.3 | 35.3 | 107.8 |
+| gpt-oss | 64 | 64/8 | 32768 | 1 | 2464.8 | 265.6 | 889.4 |
+| gpt-oss | 64 | 64/8 | 32768 | 8 | 2343.0 | 262.8 | 845.8 |
+| gpt-oss | 64 | 64/8 | 131072 | 1 | 9910.9 | 1028.1 | 3607.8 |
+| gpt-oss | 64 | 64/8 | 131072 | 8 | 9476.5 | 1097.4 | 3583.3 |
+
+- Lane layout: 8 bytes per lane at 64 / 128 / 256 (LPR 8 / 16 / 32), 16 at 512 (LPR 32, HPC <= 2: 108-127
+  registers, no spill). hd256 at LPR 16 (16 bytes, two rows per load) spills at HPC >= 3 (STACK 40-328 B); at HPC
+  2 it read Flash-Next 128k batch 1 144.2 vs 151.1 us but batch 8 1197.5 vs 1090.8 and 4k batch 1 13.9 vs 12.9:
+  not taken. LPR 32 pinned to HPC 2 lost everywhere (Flash-Next 128k batch 8 1496.7 us).
+- Flash-Next (GQA ratio 12) stays at 55-61 % of 1628 at 32k-128k against 96-100 % for Qwen3.8-27B (ratio 6) on
+  the same kernel: twice the q-head work per KV byte, issue-bound. Next lever there: tensor-core QK / PV (the
+  NVFP4 `paged_attention_nvfp4_mma_launch` pattern), not bytes.
+- HD=96 keeps the scalar kernels: 3 bytes per lane fit no vector load.
+- End to end, Qwen3.8-27B-NVFP4-vllm, `kv_cache.dtype=fp8`, `imp-cli --bench --bench-pp 32768 --max-tokens 256
+  --bench-reps 3`, `speculative.ngram=false`, `imp:test` (8716b326) vs this branch, 3 alternating pairs, decode
+  tok/s: dense (`attention.sparse_topk_tokens=0`) 72.44 / 72.27 / 72.44 -> 84.15 / 84.23 / 83.85 (+16.2 %);
+  default sparse decode (4096-token budget, `sparse decode attention ACTIVE`) 82.71 / 83.02 / 83.44 -> 85.20 /
+  85.51 / 85.56 (+3.0 %). Main logs `FP8 KV at head_dim 256: the fast decode kernels cover head_dim 128 only`,
+  this branch does not.
+- Oracle (`PagedOracle.HD64_Sweep` / `HD512_Sweep`, `PagedFp8Multitok.*`): FP8 max_rel 0.0146 (hd64), 0.0135
+  (hd256), 0.0220 (hd512) under the 0.035 envelope; grouped split-K instances 0.0023-0.0034.
+
+---
+
 ## 2026-11-29 · Inkling 2-slot batched step: time outside the forward attributed, pinned staging REFUTED (B-146)
 
 Inkling-2-Mini, imp-server dev build of af7247f2, 2 concurrent streams, temp 0, RTX 5090 32 GB on the myOS host

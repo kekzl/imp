@@ -391,9 +391,9 @@ __global__ void paged_attention_decode_fp8_kernel(const half* __restrict__ Q,
                                          lane_id, lane_offset, O, batch_idx, n_heads, head_idx, attn_sinks);
 }
 
-// HD=128 GQA (ratio > 1) with process_diag_paged_fp8_multitok: the grouped kernel's split-K instance
-// when the one-wave rule on its CTAs (2 per SM) splits and every split holds >= 8 KV blocks.
-// False = not taken (the caller's routes: unsplit grouped kernel, tile split-K, plain).
+// GQA (ratio > 1) at a fast head_dim with process_diag_paged_fp8_multitok: the grouped kernel's
+// split-K instance when the one-wave rule on its CTAs (2 per SM) splits and every split holds >= 8
+// KV blocks. False = not taken (the caller's routes: unsplit grouped kernel, tile split-K, plain).
 static bool fp8_gqa_decode(const Tensor& Q, const Tensor& K_cache, const Tensor& V_cache, Tensor& O,
                            const int* block_tables, const int* context_lens, int block_size, float scale,
                            float kv_scale, int max_context_len, int max_num_blocks, int sliding_window,
@@ -404,8 +404,8 @@ static bool fp8_gqa_decode(const Tensor& Q, const Tensor& K_cache, const Tensor&
     const int head_dim = static_cast<int>(Q.shape[3]);
     const int n_kv_heads = static_cast<int>(K_cache.shape[2]);
     const int n_q_per_kv = (n_kv_heads > 0) ? n_heads / n_kv_heads : 0;
-    if (head_dim != 128 || n_q_per_kv < 2 || process_diag_paged_fp8_multitok() <= 1 ||
-        process_diag_paged_fp8_hpc() < 0)
+    if (!paged_fp8_decode_has_fast_kernel(head_dim) || n_q_per_kv < 2 ||
+        process_diag_paged_fp8_multitok() <= 1 || process_diag_paged_fp8_hpc() < 0)
         return false;
     const int hpc = paged_attention_fp8_multitok_heads_per_cta(head_dim, n_q_per_kv,
                                                                process_diag_paged_fp8_hpc());
@@ -589,6 +589,33 @@ static void fp8_decode_routes(const Tensor& Q, const Tensor& K_cache, const Tens
         paged_attention_launch_reduce(partial, reinterpret_cast<half*>(O.data), batch_size, n_heads, head_dim,
                                       num_splits, stream, sinks_h, q8_epi);
     } else {
+        // Fast head_dims with the knob on: the grouped kernel first (hpc -1 = the per-head
+        // four-token kernel, for tests), the four-token kernel for the shapes it does not serve.
+        if (paged_fp8_decode_has_fast_kernel(head_dim) && process_diag_paged_fp8_multitok() > 1) {
+            PagedDecodeArgs mt{.Q = reinterpret_cast<const half*>(Q.data),
+                               .K_cache = K_cache.data,
+                               .V_cache = V_cache.data,
+                               .O = reinterpret_cast<half*>(O.data),
+                               .block_tables = block_tables,
+                               .context_lens = context_lens,
+                               .batch_size = batch_size,
+                               .n_heads = n_heads,
+                               .n_kv_heads = n_kv_heads,
+                               .head_dim = head_dim,
+                               .block_size = block_size,
+                               .scale = scale,
+                               .kv_scale = kv_scale,
+                               .max_num_blocks = max_num_blocks,
+                               .sliding_window = sliding_window,
+                               .softcap = softcap,
+                               .attn_sinks = sinks_h,
+                               .heads_per_cta = process_diag_paged_fp8_hpc(),
+                               .stream = stream};
+            if (mt.heads_per_cta >= 0 && paged_attention_fp8_multitok_gqa_launch(mt))
+                return;
+            if (paged_attention_decode_fp8_multitok(mt))  // per head: ignores heads_per_cta
+                return;
+        }
         // Fallback: non-Split-K FP8 kernel (templated + vectorized)
         dim3 grid(batch_size, n_heads);
         dim3 block(BLOCK_THREADS);
@@ -612,35 +639,7 @@ static void fp8_decode_routes(const Tensor& Q, const Tensor& K_cache, const Tens
                 LAUNCH_FP8_FALLBACK(96);
                 break;
             case 128:
-                if (process_diag_paged_fp8_multitok() > 1) {
-                    // The grouped kernel first (hpc -1 = the per-head
-                    // four-token kernel below, for tests), the four-token
-                    // kernel for the shapes it does not serve.
-                    PagedDecodeArgs mt{.Q = reinterpret_cast<const half*>(Q.data),
-                                       .K_cache = K_cache.data,
-                                       .V_cache = V_cache.data,
-                                       .O = reinterpret_cast<half*>(O.data),
-                                       .block_tables = block_tables,
-                                       .context_lens = context_lens,
-                                       .batch_size = batch_size,
-                                       .n_heads = n_heads,
-                                       .n_kv_heads = n_kv_heads,
-                                       .head_dim = head_dim,
-                                       .block_size = block_size,
-                                       .scale = scale,
-                                       .kv_scale = kv_scale,
-                                       .max_num_blocks = max_num_blocks,
-                                       .sliding_window = sliding_window,
-                                       .softcap = softcap,
-                                       .attn_sinks = sinks_h,
-                                       .heads_per_cta = process_diag_paged_fp8_hpc(),
-                                       .stream = stream};
-                    if (mt.heads_per_cta >= 0 && paged_attention_fp8_multitok_gqa_launch(mt))
-                        break;
-                    paged_attention_decode_fp8_multitok_hd128(mt);  // per head: ignores heads_per_cta
-                } else {
-                    LAUNCH_FP8_FALLBACK(128);
-                }
+                LAUNCH_FP8_FALLBACK(128);
                 break;
             case 256:
                 LAUNCH_FP8_FALLBACK(256);

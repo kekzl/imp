@@ -294,22 +294,19 @@ void Engine::init_resolve_kv_dtype_policy_() {
         }
     }
 
-    // FP8 KV at head_dim 256 falls back to the scalar decode kernel (the fast
-    // four-token/GQA-lane kernels are head_dim-128 only, attention_paged.h),
-    // silently losing the FP8 decode speedup. Warned only for an explicit
-    // pin: auto-resolved FP8 is already gated to head_dim-128 families, so
-    // warning there would report a decision the engine made itself.
+    // FP8 KV at a head_dim without the fast four-token/GQA-lane kernels (96,
+    // attention_paged.h) falls back to the scalar decode kernel, silently
+    // losing the FP8 decode speedup. Warned only for an explicit pin:
+    // auto-resolved FP8 is already gated to head_dim-128 families, so warning
+    // there would report a decision the engine made itself.
     if (rt_.kv_cache_dtype == QType::FP8_E4M3 && kv_dtype_pinned) {
         for (int d : dims) {
             if (paged_fp8_decode_has_fast_kernel(d))
                 continue;
-            IMP_LOG_WARN("FP8 KV at head_dim %d: the fast decode kernels cover head_dim 128 only, "
-                         "the scalar path serves this model.%s",
-                         d,
-                         kv_nvfp4_default_safe(mcfg.arch)
-                             ? " kv_cache.dtype=auto resolves NVFP4 here, which does have a "
-                               "head_dim-256 decode kernel."
-                             : "");
+            IMP_LOG_WARN(
+                "FP8 KV at head_dim %d: the fast decode kernels cover head_dim 64/128/256/512, "
+                "the scalar path serves this model.",
+                d);
         }
     }
 

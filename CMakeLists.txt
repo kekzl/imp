@@ -342,6 +342,8 @@ set(IMP_COMPUTE_SOURCES
     src/compute/attention_paged_fp8.cu
     src/compute/attention_paged_fp8_multitok.cu
     src/compute/attention_paged_fp8_multitok_gqa.cu
+    src/compute/attention_paged_fp8_multitok_gqa_hd256.cu
+    src/compute/attention_paged_fp8_multitok_gqa_hd64_512.cu
     src/compute/attention_paged_nvfp4_multitok.cu
     src/compute/attention_paged_nvfp4_multitok_gqa.cu
     src/compute/attention_paged_nvfp4_mma.cu
