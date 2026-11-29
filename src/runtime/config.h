@@ -114,6 +114,9 @@ struct RuntimeConfig {
         // models, MTP, SWA sizing, gdn.ref_kernel
         // keep the serial path.
         bool prefill_batch = true;
+        // Inkling2-Loop: the decode rows of 2..8 slots run as one forward call (#3389, 2 streams 142-148 ->
+        // 162-179 tok/s each); false = one call per row, the control arm.
+        bool inkling_slot_batch = true;
 
         // KV admission (#2486): decode tokens reserved per request. 0 = DecodeLengthEstimate
         // (p90 of the last 64 finished outputs), -1 = max_tokens, > 0 = fixed. Below max_tokens
