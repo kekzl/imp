@@ -85,8 +85,9 @@ struct RuntimeConfig {
         // decode steps by its own latency. Lower = better decode latency,
         // worse ingest TTFT; 512 for latency-critical multi-tenant serving,
         // 0 to disable (full chunk, returns once nobody is decoding). -1 =
-        // per-arch default (2048 where chunked prefill is supported, else
-        // 0). CLI flag wins over the file value (#1645).
+        // per-arch default (2048 where chunked prefill is supported, 8192
+        // with host-resident experts, else 0). CLI flag wins over the file
+        // value (#1645).
         int prefill_chunk_size = -1;
         // Paces the post-wave-start prefill to ~2 prompts per engine step,
         // bounding a concurrent STREAMER's inter-token gap during another
