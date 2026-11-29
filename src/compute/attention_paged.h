@@ -144,7 +144,8 @@ void paged_attention_splitk_fp8_tile_gqa_launch(const PagedDecodeArgs& a);
 int paged_attention_nvfp4_multitok_heads_per_cta(int head_dim, int n_q_per_kv, int requested);
 
 // NVFP4 split-K decode on m16n8k16 tensor cores, one CTA per (batch, KV head, split), all Q heads
-// of the KV head (GQA ratio 2..8). HD=128/256, block_size 16, num_splits >= 2 into `partial`.
+// of the KV head (GQA ratio 2..8). HD=64/128/256 (E4M3 only), block_size 16, num_splits >= 2 into
+// `partial`.
 [[nodiscard]] bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a);
 
 // HD=128 FP8 decode with four tokens per warp iteration
