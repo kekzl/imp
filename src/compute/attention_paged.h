@@ -42,7 +42,7 @@ struct PagedDecodeArgs {
     int batch_size = 0;
     int n_heads = 0;
     int n_kv_heads = 0;
-    int head_dim = 0;  // the FP8 tile / four-token launchers are HD=128 only and do not read it
+    int head_dim = 0;  // the FP8 tile launcher is HD=128 only and does not read it
     int block_size = 0;
     float scale = 0.0f;
     float kv_scale = 1.0f;  // FP8 per-tensor KV scale
@@ -146,14 +146,16 @@ int paged_attention_nvfp4_multitok_heads_per_cta(int head_dim, int n_q_per_kv, i
 // of the KV head (GQA ratio 2..8). HD=128/256, block_size 16, num_splits >= 2 into `partial`.
 [[nodiscard]] bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a);
 
-// HD=128 FP8 decode with four tokens per warp iteration
+// FP8 decode with four tokens per warp iteration, one CTA per Q head, HD/32 bytes per lane
 // (process_diag_paged_fp8_multitok, attention_paged_fp8_multitok.cu). Called by
-// paged_attention_decode_fp8 when the knob is on and split-K is off.
-void paged_attention_decode_fp8_multitok_hd128(const PagedDecodeArgs& a);
+// paged_attention_decode_fp8 when the knob is on and split-K is off. False for HD not in
+// 64/128/256/512.
+[[nodiscard]] bool paged_attention_decode_fp8_multitok(const PagedDecodeArgs& a);
 
-// HD=128 FP8 decode, 16 lanes/KV row, heads_per_cta Q heads/CTA sharing KV loads. GQA: called by
-// paged_attention_decode_fp8 at one split; MHA: before the four-token kernel when split-K is off.
-// heads_per_cta 0=auto (largest of 5/4/3/2/1 dividing the ratio). False for HD!=128, ratio>16.
+// FP8 decode, LPR lanes/KV row (8 B/lane at HD 64/128/256, 16 B at 512), heads_per_cta Q
+// heads/CTA sharing KV loads. GQA: called by paged_attention_decode_fp8 at one split; MHA: before
+// the four-token kernel when split-K is off. heads_per_cta 0=auto (largest of 5/4/3/2/1 dividing
+// the ratio, HD 512 capped at 2). False for HD not in 64/128/256/512, ratio>16.
 [[nodiscard]] bool paged_attention_fp8_multitok_gqa_launch(const PagedDecodeArgs& a);
 // Split-K instance of the FP8 grouped kernel: grid (batch, n_kv_heads x groups, num_splits), one
 // (m, l, o) partial per head in the shared reduce layout; num_splits from the caller.
@@ -230,10 +232,11 @@ void paged_attention_decode_mxfp4_kv(const PagedDecodeTensorArgs& a);
 // a launcher.
 [[nodiscard]] bool paged_attention_serves_head_dim(QType kv_dtype, int head_dim);
 
-// True only if FP8 KV gets the FAST paged decode kernels at this head_dim; otherwise
-// LAUNCH_FP8_FALLBACK runs silently. Fast kernels (fp8_multitok[_gqa].cu) are head_dim=128
-// only: 4 FP8 bytes/lane is what makes one uint32 load/lane work.
-constexpr bool paged_fp8_decode_has_fast_kernel(int head_dim) { return head_dim == 128; }
+// True only if FP8 KV gets the FAST paged decode kernels (fp8_multitok[_gqa]) at this head_dim;
+// otherwise LAUNCH_FP8_FALLBACK runs silently. 96 has none: 3 bytes/lane fit no vector load.
+constexpr bool paged_fp8_decode_has_fast_kernel(int head_dim) {
+    return head_dim == 64 || head_dim == 128 || head_dim == 256 || head_dim == 512;
+}
 
 // Terminal for a launcher that has no template for `head_dim`. One function so
 // the 17 sites are one line each and the message is written once.

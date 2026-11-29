@@ -402,4 +402,193 @@ TEST(PagedFp8Decode, ServingShapeMicrobench) {
     cudaFree(d_scratch);
     cudaStreamDestroy(stream);
 }
+
+// FP8 paged decode per head_dim at serving shapes, every route in one process: generic (knob 1,
+// what main ran at hd != 128), fast (knob 4, auto: the grouped split-K kernel), grouped and
+// per-head unsplit (no scratch) next to the generic unsplit kernel, FP16 multitok at the same
+// shape. KV copies rotate over >= 400 MB (L2 96 MB), 1 s warm per shape, arms alternate per
+// round, min of IMP_FP8_SWEEP_ROUNDS (7) rounds. IMP_FP8_SWEEP_HD=64|128|256|512 picks one
+// head_dim, IMP_FP8_SWEEP_ARMS=0 drops the unsplit arms, IMP_FP8_SWEEP_HPC pins the fast arm's
+// heads per CTA. Timing only (finite output checked).
+TEST(PagedFp8Decode, HeadDimSweepMicrobench) {
+    auto env_int = [](const char* k, int d) {
+        const char* v = std::getenv(k);
+        return v ? std::atoi(v) : d;
+    };
+    const int only_hd = env_int("IMP_FP8_SWEEP_HD", 0);
+    const int rounds = env_int("IMP_FP8_SWEEP_ROUNDS", 7);
+    const bool unsplit_arms = env_int("IMP_FP8_SWEEP_ARMS", 1) != 0;
+    const int fast_hpc = env_int("IMP_FP8_SWEEP_HPC", 0);  // the fast arm's heads per CTA, 0 = auto
+    struct Shape {
+        const char* model;
+        int head_dim, n_heads, n_kv_heads;
+    };
+    const Shape models[] = {{"Qwen3.8-Flash-Next", 256, 24, 2},
+                            {"Qwen3.8-27B", 256, 24, 4},
+                            {"Gemma-4-26B global", 512, 16, 2},
+                            {"gpt-oss", 64, 64, 8},
+                            {"Qwen3-14B", 128, 40, 8}};
+    struct Arm {
+        const char* name;
+        bool f16;
+        int multitok, hpc;
+        bool split;
+    };
+    std::vector<Arm> arms = {{"generic", false, 1, 0, true}, {"fast", false, 4, fast_hpc, true}};
+    if (unsplit_arms) {
+        arms.push_back({"generic-unsplit", false, 1, 0, false});
+        arms.push_back({"grouped-unsplit", false, 4, 0, false});
+        arms.push_back({"per-head-unsplit", false, 4, -1, false});
+    }
+    arms.push_back({"f16-multitok", true, 4, 0, true});
+    cudaStream_t stream;
+    cudaStreamCreate(&stream);
+    void* d_scratch = nullptr;
+    const size_t scratch_bytes = (size_t)64 << 20;
+    cudaMalloc(&d_scratch, scratch_bytes);
+    cudaEvent_t t0, t1;
+    cudaEventCreate(&t0);
+    cudaEventCreate(&t1);
+    for (const Shape& m : models) {
+        if (only_hd != 0 && m.head_dim != only_hd)
+            continue;
+        for (int kv_len : {4096, 32768, 131072}) {
+            for (int batch : {1, 8}) {
+                const int hd = m.head_dim;
+                const float scale = 1.0f / std::sqrt((float)hd);
+                const int bps = (kv_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
+                const size_t blocks = (size_t)batch * bps;
+                const size_t fp8_copy = blocks * BLOCK_SIZE * m.n_kv_heads * hd;  // bytes of K (= of V)
+                const int ring = std::max<int>(1, (int)(((400u << 20) / (2 * fp8_copy)) + 1));
+                const size_t q_elems = (size_t)batch * m.n_heads * hd;
+                std::vector<half> Qh(q_elems);
+                lcg_fill(Qh, 0xBE9Cu + hd, 2.0f);
+                std::vector<int> bt((size_t)ring * blocks), ctx(batch, kv_len);
+                for (size_t i = 0; i < bt.size(); i++)
+                    bt[i] = (int)i;
+                void* d_q = up(Qh.data(), q_elems * sizeof(half));
+                int* d_bt_ring = (int*)up(bt.data(), bt.size() * sizeof(int));
+                int* d_ctx = (int*)up(ctx.data(), ctx.size() * sizeof(int));
+                void* d_o = nullptr;
+                cudaMalloc(&d_o, q_elems * sizeof(half));
+                Tensor Q = f16_tensor(d_q, {batch, 1, m.n_heads, hd});
+                Tensor O = f16_tensor(d_o, {batch, 1, m.n_heads, hd});
+                std::vector<double> best(arms.size(), 1e30);
+                // One dtype's cache at a time: the FP16 one is twice the bytes.
+                for (bool f16 : {false, true}) {
+                    const size_t elem = f16 ? sizeof(half) : 1;
+                    void *d_k = nullptr, *d_v = nullptr;
+                    if (cudaMalloc(&d_k, ring * fp8_copy * elem) != cudaSuccess ||
+                        cudaMalloc(&d_v, ring * fp8_copy * elem) != cudaSuccess) {
+                        printf("HeadDimSweep %s hd=%d ctx=%d batch=%d: %s cache does not fit, skipped\n",
+                               m.model, hd, kv_len, batch, f16 ? "F16" : "FP8");
+                        cudaFree(d_k);
+                        cudaFree(d_v);
+                        (void)cudaGetLastError();
+                        continue;
+                    }
+                    // e4m3 0x38 = 1.0, fp16 0x3C3C = 1.0039: finite softmax at any context.
+                    cudaMemset(d_k, f16 ? 0x3C : 0x38, ring * fp8_copy * elem);
+                    cudaMemset(d_v, f16 ? 0x3C : 0x38, ring * fp8_copy * elem);
+                    const QType qt = f16 ? QType::F16 : QType::FP8_E4M3;
+                    Tensor K = f16 ? f16_tensor(d_k, {(int64_t)(ring * blocks), BLOCK_SIZE, m.n_kv_heads, hd})
+                                   : raw_tensor(d_k, qt,
+                                                {(int64_t)(ring * blocks), BLOCK_SIZE, m.n_kv_heads, hd});
+                    Tensor V = f16 ? f16_tensor(d_v, {(int64_t)(ring * blocks), BLOCK_SIZE, m.n_kv_heads, hd})
+                                   : raw_tensor(d_v, qt,
+                                                {(int64_t)(ring * blocks), BLOCK_SIZE, m.n_kv_heads, hd});
+                    int ring_pos = 0;
+                    auto launch = [&](const Arm& a) {
+                        const int* d_bt = d_bt_ring + (size_t)ring_pos * blocks;
+                        ring_pos = (ring_pos + 1) % ring;
+                        const PagedSplitKScratch sk = a.split ? PagedSplitKScratch{.ptr = d_scratch,
+                                                                                   .size = scratch_bytes}
+                                                              : PagedSplitKScratch{};
+                        PagedDecodeTensorArgs args{.Q = &Q,
+                                                   .K_cache = &K,
+                                                   .V_cache = &V,
+                                                   .O = &O,
+                                                   .block_tables = d_bt,
+                                                   .context_lens = d_ctx,
+                                                   .block_size = BLOCK_SIZE,
+                                                   .scale = scale,
+                                                   .kv_scale = 1.0f,
+                                                   .max_context_len = kv_len,
+                                                   .stream = stream,
+                                                   .max_blocks_per_seq = bps,
+                                                   .splitk = sk};
+                        if (f16) {
+                            process_diag_set_paged_f16_multitok(a.multitok);
+                            process_diag_set_paged_f16_hpc(a.hpc);
+                            paged_attention_decode(args);
+                        } else {
+                            process_diag_set_paged_fp8_multitok(a.multitok);
+                            process_diag_set_paged_fp8_hpc(a.hpc);
+                            paged_attention_decode_fp8(args);
+                        }
+                    };
+                    // ~1 GB of KV per arm per round, at least 3 launches.
+                    const int n_launch = std::clamp((int)((1u << 30) / (2 * fp8_copy * elem)), 3, 200);
+                    float warm_ms = 0.0f;
+                    while (warm_ms < 1000.0f) {
+                        cudaEventRecord(t0, stream);
+                        for (const Arm& a : arms)
+                            if (a.f16 == f16)
+                                for (int i = 0; i < n_launch; i++)
+                                    launch(a);
+                        cudaEventRecord(t1, stream);
+                        cudaEventSynchronize(t1);
+                        float ms = 0.0f;
+                        cudaEventElapsedTime(&ms, t0, t1);
+                        warm_ms += ms;
+                    }
+                    ASSERT_EQ(cudaGetLastError(), cudaSuccess) << m.model << " hd " << hd;
+                    for (int r = 0; r < rounds; r++) {
+                        for (size_t ai = 0; ai < arms.size(); ai++) {
+                            if (arms[ai].f16 != f16)
+                                continue;
+                            cudaEventRecord(t0, stream);
+                            for (int i = 0; i < n_launch; i++)
+                                launch(arms[ai]);
+                            cudaEventRecord(t1, stream);
+                            cudaEventSynchronize(t1);
+                            float ms = 0.0f;
+                            cudaEventElapsedTime(&ms, t0, t1);
+                            best[ai] = std::min(best[ai], 1000.0 * ms / n_launch);
+                        }
+                    }
+                    std::vector<float> Oh = read_o(d_o, q_elems);
+                    EXPECT_TRUE(std::all_of(Oh.begin(), Oh.end(), [](float x) { return std::isfinite(x); }))
+                        << m.model << " hd " << hd << (f16 ? " F16" : " FP8");
+                    cudaFree(d_k);
+                    cudaFree(d_v);
+                }
+                const double fp8_bytes = 2.0 * (double)batch * kv_len * m.n_kv_heads * hd;
+                for (size_t ai = 0; ai < arms.size(); ai++) {
+                    if (best[ai] >= 1e29)
+                        continue;
+                    const double bytes = fp8_bytes * (arms[ai].f16 ? 2.0 : 1.0);
+                    printf(
+                        "HeadDimSweep %-18s hd=%3d heads=%d/%d ctx=%6d batch=%d ring=%d %-16s %9.1f us %6.0f "
+                        "GB/s "
+                        "(%.0f%% of 1628)\n",
+                        m.model, hd, m.n_heads, m.n_kv_heads, kv_len, batch, ring, arms[ai].name, best[ai],
+                        bytes / (best[ai] * 1e-6) / 1e9, 100.0 * bytes / (best[ai] * 1e-6) / 1628e9);
+                }
+                cudaFree(d_q);
+                cudaFree(d_bt_ring);
+                cudaFree(d_ctx);
+                cudaFree(d_o);
+            }
+        }
+    }
+    process_diag_set_paged_fp8_multitok(4);
+    process_diag_set_paged_fp8_hpc(0);
+    process_diag_set_paged_f16_multitok(4);
+    process_diag_set_paged_f16_hpc(0);
+    cudaEventDestroy(t0);
+    cudaEventDestroy(t1);
+    cudaFree(d_scratch);
+    cudaStreamDestroy(stream);
+}
 }  // namespace imp

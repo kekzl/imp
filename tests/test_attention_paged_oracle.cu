@@ -675,6 +675,57 @@ TYPED_TEST(PagedOracle, HD256_Sweep) {
     }
 }
 
+// The KV dtype a policy runs, for paged_attention_serves_head_dim.
+template <typename Path>
+constexpr QType path_qtype();
+template <>
+constexpr QType path_qtype<PathF16>() {
+    return QType::F16;
+}
+template <>
+constexpr QType path_qtype<PathFP8>() {
+    return QType::FP8_E4M3;
+}
+template <>
+constexpr QType path_qtype<PathINT8>() {
+    return QType::INT8;
+}
+template <>
+constexpr QType path_qtype<PathINT4>() {
+    return QType::INT4;
+}
+template <>
+constexpr QType path_qtype<PathNVFP4>() {
+    return QType::NVFP4;
+}
+template <>
+constexpr QType path_qtype<PathMXFP4KV>() {
+    return QType::MXFP4_KV;
+}
+
+// HD=64 (gpt-oss, small Llamas: 64 / 8 = 8 bytes per lane in the FP8 grouped kernel) and HD=512
+// (Gemma-4 global layers, 16q/2kv). A dtype whose launchers have no template for the head_dim is
+// skipped: the resolver moves it to FP16 KV before a launcher sees it (#1674). Ceilings shared
+// with HD128_Sweep.
+TYPED_TEST(PagedOracle, HD64_Sweep) {
+    if (!paged_attention_serves_head_dim(path_qtype<TypeParam>(), 64))
+        GTEST_SKIP() << TypeParam::name() << " paged decode has no head_dim 64 template (resolver: FP16 KV)";
+    for (int kv_len : {16, 64, 333, 1024}) {
+        this->run_shape("gqa32x4", kv_len, 32, 4, 64);
+        this->run_shape("mha8x8", kv_len, 8, 8, 64);
+    }
+}
+
+TYPED_TEST(PagedOracle, HD512_Sweep) {
+    if (!paged_attention_serves_head_dim(path_qtype<TypeParam>(), 512))
+        GTEST_SKIP() << TypeParam::name() << " paged decode has no head_dim 512 template (resolver: FP16 KV)";
+    for (int kv_len : {16, 333, 1024}) {
+        // GQA 16q/2kv, the Gemma-4-26B global-layer decode shape.
+        this->run_shape("gqa16x2", kv_len, 16, 2, 512);
+        this->run_shape("mha2x2", kv_len, 2, 2, 512);
+    }
+}
+
 // StreamingLLM on every KV dtype (roadmap open 3): under KV-pool pressure evict_middle_blocks
 // leaves -1 sentinels between the sinks and the window. The F16 GQA kernel walks the two ranges;
 // every other kernel attends all live blocks once sinks are requested (the sentinels are the
@@ -785,26 +836,37 @@ TEST(PagedSplitKFallback, MatchesSplitKAndReferenceAtLongContext) {
 TEST(PagedFp8Multitok, MatchesReferenceAtSingleSplit) {
     cudaStream_t stream;
     cudaStreamCreate(&stream);
-    const int head_dim = 128;
-    const float scale = 1.0f / std::sqrt((float)head_dim);
     int n_sms = 0;
     cudaDeviceGetAttribute(&n_sms, cudaDevAttrMultiProcessorCount, 0);
-    const SentinelScratch sk(paged_splitk_bytes(1, 40, head_dim, 64));
+    const SentinelScratch sk(paged_splitk_bytes(1, 40, 512, 64));
     int split_runs = 0;
-    // 32/8 (ratio 4: Qwen3-8B, Llama) and 40/8 (ratio 5: Qwen3-14B). hpc -1 is
-    // the per-head four-token kernel; every hpc 1..5 that divides the ratio
-    // runs the grouped kernel (attention_paged_fp8_multitok_gqa.cu).
-    for (int n_heads : {32, 40}) {
-        const int n_kv_heads = 8;
+    // hd128: 32/8 (ratio 4: Qwen3-8B, Llama) and 40/8 (ratio 5: Qwen3-14B). hd64: ratios 2/4/8
+    // and MHA. hd256: 24/2 (ratio 12: Qwen3.8-Flash-Next), 24/4 (6: Qwen3.8-27B), 16/2 (8), MHA.
+    // hd512: 16/2 (8: Gemma-4 global), 8/4 (2), MHA. hpc -1 is the per-head four-token kernel;
+    // every hpc 1..5 that divides the ratio and the head_dim serves runs the grouped kernel
+    // (attention_paged_fp8_multitok_gqa.cuh).
+    struct Shape {
+        int head_dim, n_heads, n_kv_heads;
+    };
+    const Shape shapes[] = {{128, 32, 8}, {128, 40, 8}, {64, 16, 8},  {64, 32, 8},  {64, 64, 8},
+                            {64, 8, 8},   {256, 24, 2}, {256, 24, 4}, {256, 16, 2}, {256, 4, 4},
+                            {512, 16, 2}, {512, 8, 4},  {512, 4, 4}};
+    for (const Shape& sh : shapes) {
+        const int head_dim = sh.head_dim;
+        const float scale = 1.0f / std::sqrt((float)head_dim);
+        const int n_heads = sh.n_heads;
+        const int n_kv_heads = sh.n_kv_heads;
         const int ratio = n_heads / n_kv_heads;
+        // hd128 keeps its seeds; the other head_dims shift them.
+        const uint32_t seed0 = head_dim == 128 ? 0u : (uint32_t)(head_dim * 7 + n_heads);
         for (int kv_len : {16, 64, 333, 1024}) {
             const int num_blocks = (kv_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
             const size_t q_elems = (size_t)n_heads * head_dim;
             const size_t kv_elems = (size_t)kv_len * n_kv_heads * head_dim;
             std::vector<half> Qh(q_elems), Kh(kv_elems), Vh(kv_elems);
-            lcg_fill(Qh, 0x4D71u + kv_len, 2.0f);
-            lcg_fill(Kh, 0x4D72u + kv_len, 2.0f);
-            lcg_fill(Vh, 0x4D73u + kv_len, 1.0f);
+            lcg_fill(Qh, 0x4D71u + seed0 + kv_len, 2.0f);
+            lcg_fill(Kh, 0x4D72u + seed0 + kv_len, 2.0f);
+            lcg_fill(Vh, 0x4D73u + seed0 + kv_len, 1.0f);
             std::vector<double> ref;
             ref_decode_f64(Qh, Kh, Vh, ref, kv_len, n_heads, n_kv_heads, head_dim, scale);
             std::vector<int> bt(num_blocks);
@@ -824,29 +886,35 @@ TEST(PagedFp8Multitok, MatchesReferenceAtSingleSplit) {
             ErrStats e_plain = PathFP8::run(c);
             EXPECT_EQ(e_plain.nan_count, 0) << "kv_len " << kv_len;
             EXPECT_LT(e_plain.max_rel, PathFP8::envelope())
-                << "plain " << n_heads << "/8 kv_len " << kv_len << ": " << e_plain.str();
+                << "plain hd" << head_dim << " " << n_heads << "/" << n_kv_heads << " kv_len " << kv_len
+                << ": " << e_plain.str();
             process_diag_set_paged_fp8_multitok(4);
             process_diag_set_paged_fp8_hpc(-1);
             ErrStats e_mt = PathFP8::run(c);
             EXPECT_EQ(e_mt.nan_count, 0) << "kv_len " << kv_len;
             EXPECT_LT(e_mt.max_rel, PathFP8::envelope())
-                << "multitok " << n_heads << "/8 kv_len " << kv_len << ": " << e_mt.str();
-            printf("PagedFp8Multitok %d/8 kv_len=%d: plain %s | multitok %s\n", n_heads, kv_len,
-                   e_plain.str().c_str(), e_mt.str().c_str());
+                << "multitok hd" << head_dim << " " << n_heads << "/" << n_kv_heads << " kv_len " << kv_len
+                << ": " << e_mt.str();
+            printf("PagedFp8Multitok hd%d %d/%d kv_len=%d: plain %s | multitok %s\n", head_dim, n_heads,
+                   n_kv_heads, kv_len, e_plain.str().c_str(), e_mt.str().c_str());
             for (int hpc = 1; hpc <= 5; hpc++) {
-                if (ratio % hpc != 0)
+                // Not dividing the ratio, or above the head_dim's cap (hd512: 2): auto would run.
+                if (ratio % hpc != 0 ||
+                    paged_attention_fp8_multitok_heads_per_cta(head_dim, ratio, hpc) != hpc)
                     continue;
                 process_diag_set_paged_fp8_hpc(hpc);
                 ErrStats e_g = PathFP8::run(c);
                 EXPECT_EQ(e_g.nan_count, 0) << "grouped hpc " << hpc << " kv_len " << kv_len;
                 EXPECT_LT(e_g.max_rel, PathFP8::envelope())
-                    << "grouped " << n_heads << "/8 hpc " << hpc << " kv_len " << kv_len << ": " << e_g.str();
-                printf("PagedFp8Multitok %d/8 kv_len=%d: grouped hpc=%d %s\n", n_heads, kv_len, hpc,
-                       e_g.str().c_str());
+                    << "grouped hd" << head_dim << " " << n_heads << "/" << n_kv_heads << " hpc " << hpc
+                    << " kv_len " << kv_len << ": " << e_g.str();
+                printf("PagedFp8Multitok hd%d %d/%d kv_len=%d: grouped hpc=%d %s\n", head_dim, n_heads,
+                       n_kv_heads, kv_len, hpc, e_g.str().c_str());
                 // Same arm with a scratch: the grouped split-K instance where fp8_gqa_decode's rule
-                // splits (2 CTAs per SM, >= 8 KV blocks per split), else the tile split-K or unsplit.
+                // splits (2 CTAs per SM, >= 8 KV blocks per split, GQA only), else the tile split-K
+                // (hd128), the generic split-K or unsplit.
                 const int s = paged_attention_f16_multitok_split_count(n_heads / hpc, 2, n_sms, num_blocks);
-                const bool want_split = s > 1 && (num_blocks + s - 1) / s >= 8;
+                const bool want_split = ratio >= 2 && s > 1 && (num_blocks + s - 1) / s >= 8;
                 c.splitk = sk.arm();
                 ErrStats e_s = PathFP8::run(c);
                 c.splitk = {};
@@ -854,9 +922,12 @@ TEST(PagedFp8Multitok, MatchesReferenceAtSingleSplit) {
                     EXPECT_TRUE(sk.written()) << "hpc " << hpc << " kv_len " << kv_len << " s " << s;
                 }
                 split_runs += want_split ? 1 : 0;
+                printf("PagedFp8Multitok hd%d %d/%d kv_len=%d: split hpc=%d s=%d grouped=%d %s\n", head_dim,
+                       n_heads, n_kv_heads, kv_len, hpc, s, want_split ? 1 : 0, e_s.str().c_str());
                 EXPECT_EQ(e_s.nan_count, 0) << "split hpc " << hpc << " kv_len " << kv_len;
                 EXPECT_LT(e_s.max_rel, PathFP8::envelope())
-                    << "split " << n_heads << "/8 hpc " << hpc << " kv_len " << kv_len << ": " << e_s.str();
+                    << "split hd" << head_dim << " " << n_heads << "/" << n_kv_heads << " hpc " << hpc
+                    << " kv_len " << kv_len << ": " << e_s.str();
             }
             process_diag_set_paged_fp8_hpc(0);
             cudaFree(d_q);
@@ -872,13 +943,14 @@ TEST(PagedFp8Multitok, MatchesReferenceAtSingleSplit) {
 
 // FP8 grouped kernel at batch 4 (one-wave rule: 32 CTAs x 8 splits at 1024 tokens), split-K
 // and forced unsplit, every row vs its fp64 ref, shuffled physical blocks. Row 0 must be
-// bit-identical when rows 1-3 change content and context (max context held at row 0).
+// bit-identical when rows 1-3 change content and context (max context held at row 0). hd128
+// 32/8 and 40/8; hd64 32/8, hd256 24/2 (Qwen3.8-Flash-Next) and 24/4 (Qwen3.8-27B), hd512 16/2
+// (Gemma-4 global).
 TEST(PagedFp8Multitok, GroupedSplitRowsMatchReferenceAndIgnoreNeighbours) {
     cudaStream_t stream;
     cudaStreamCreate(&stream);
-    const int head_dim = 128, n_kv_heads = 8, batch = 4, max_blocks = 64;
-    const float scale = 1.0f / std::sqrt((float)head_dim);
-    size_t scratch_bytes = (size_t)batch * 40 * 64 * (2 + head_dim) * sizeof(float);
+    const int batch = 4, max_blocks = 64;
+    size_t scratch_bytes = (size_t)batch * 40 * 64 * (2 + 512) * sizeof(float);
     void* d_scratch = nullptr;
     cudaMalloc(&d_scratch, scratch_bytes);
     // Physical block of (row, logical block): a fixed shuffle of batch x max_blocks.
@@ -891,12 +963,19 @@ TEST(PagedFp8Multitok, GroupedSplitRowsMatchReferenceAndIgnoreNeighbours) {
         std::swap(bt[i], bt[rng % (uint32_t)(i + 1)]);
     }
     int* d_bt = (int*)up(bt.data(), bt.size() * sizeof(int));
-    const size_t slot = (size_t)n_kv_heads * head_dim;
-    const size_t cache_bytes = (size_t)batch * max_blocks * BLOCK_SIZE * slot;
-    for (int n_heads : {32, 40}) {
+    struct Shape {
+        int head_dim, n_heads, n_kv_heads;
+    };
+    const Shape shapes[] = {{128, 32, 8}, {128, 40, 8}, {64, 32, 8},
+                            {256, 24, 2}, {256, 24, 4}, {512, 16, 2}};
+    for (const Shape& sh : shapes) {
+        const int head_dim = sh.head_dim, n_heads = sh.n_heads, n_kv_heads = sh.n_kv_heads;
+        const float scale = 1.0f / std::sqrt((float)head_dim);
+        const size_t slot = (size_t)n_kv_heads * head_dim;
+        const size_t cache_bytes = (size_t)batch * max_blocks * BLOCK_SIZE * slot;
         const size_t q_row = (size_t)n_heads * head_dim;
         std::vector<half> Qh((size_t)batch * q_row);
-        lcg_fill(Qh, 0x6A01u + n_heads, 2.0f);
+        lcg_fill(Qh, 0x6A01u + n_heads + (head_dim == 128 ? 0u : (uint32_t)head_dim), 2.0f);
         void* d_q = up(Qh.data(), Qh.size() * sizeof(half));
         void* d_o = nullptr;
         cudaMalloc(&d_o, Qh.size() * sizeof(half));
@@ -963,8 +1042,9 @@ TEST(PagedFp8Multitok, GroupedSplitRowsMatchReferenceAndIgnoreNeighbours) {
                     got[i] = __half2float(o_h[r * q_row + i]);
                 const ErrStats e = err_stats(got, refs[r]);
                 EXPECT_EQ(e.nan_count, 0);
-                EXPECT_LT(e.max_rel, 0.01f) << n_heads << "/8 row " << r << " ctx " << ctx[r]
-                                            << (force_unsplit ? " unsplit: " : " split: ") << e.str();
+                EXPECT_LT(e.max_rel, 0.01f)
+                    << "hd" << head_dim << " " << n_heads << "/" << n_kv_heads << " row " << r << " ctx "
+                    << ctx[r] << (force_unsplit ? " unsplit: " : " split: ") << e.str();
             }
             cudaFree(d_k);
             cudaFree(d_v);
@@ -979,11 +1059,13 @@ TEST(PagedFp8Multitok, GroupedSplitRowsMatchReferenceAndIgnoreNeighbours) {
             // Rows 1-3: other content and contexts; row 0 (seed 0x7100, 1024 tokens) unchanged.
             const std::vector<half> ob = run(ctx_b, 0x9300u, unsplit);
             EXPECT_EQ(memcmp(oa.data(), ob.data(), q_row * sizeof(half)), 0)
-                << n_heads << "/8 row 0 moved with its neighbours" << (unsplit ? " (unsplit)" : " (split)");
+                << "hd" << head_dim << " " << n_heads << "/" << n_kv_heads
+                << " row 0 moved with its neighbours" << (unsplit ? " (unsplit)" : " (split)");
             row0[unsplit ? 1 : 0].assign(oa.begin(), oa.begin() + q_row);
         }
         // The split arm ran the split kernel + reduce: its bits differ from the unsplit kernel's.
-        EXPECT_NE(memcmp(row0[0].data(), row0[1].data(), q_row * sizeof(half)), 0) << n_heads << "/8";
+        EXPECT_NE(memcmp(row0[0].data(), row0[1].data(), q_row * sizeof(half)), 0)
+            << "hd" << head_dim << " " << n_heads << "/" << n_kv_heads;
         cudaFree(d_q);
         cudaFree(d_o);
     }
