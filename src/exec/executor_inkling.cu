@@ -161,14 +161,11 @@ int GraphExecutor::run_inkling_(const InferenceState& state, Tensor& h, int n, c
                    state.vision_embeddings ? state.vision_token_id : -1);
     }
     // Decode: one row per sequence, each on the slot its request is bound to.
-    for (size_t i = 0; ok && decode && i < N; ++i) {
-        const int s = rt.row_slot[i];
-        InklingForward& f = *rt.slots[static_cast<size_t>(s)];
-        const int stride = state.max_blocks_per_seq;
-        f.set_table(state.block_tables + i * static_cast<size_t>(stride), stride, stream);
-        ok = f.run(hd + i * static_cast<size_t>(h.shape[1]), 1, rt.pos[i], stream, &rt.ids[i]);
+    if (ok && decode) {
+        ok = rt.decode(hd, static_cast<size_t>(h.shape[1]), state.block_tables, state.max_blocks_per_seq,
+                       stream);
         if (ok && N == 1)
-            inkling_look_logits_(s, stream);
+            inkling_look_logits_(rt.row_slot[0], stream);
     }
     if (!ok)
         throw std::runtime_error("inkling2_loop: forward failed at position " + std::to_string(rt.pos[0]));
@@ -211,6 +208,38 @@ bool GraphExecutor::inkling_take_logits_(Tensor& lg, cudaStream_t stream) {
     inkling_->logit_src = nullptr;
     return cudaMemcpyAsync(lg.data, src, static_cast<size_t>(lg.shape[1]) * sizeof(float),
                            cudaMemcpyDeviceToDevice, stream) == cudaSuccess;
+}
+
+bool InklingRuntime::decode(half* h, size_t ld, const int* tables, int stride, cudaStream_t s) {
+    const size_t N = row_slot.size();
+    peer_f.clear(), peer_h.clear(), peer_pos.clear(), peer_ids.clear();
+    bool ok = true;
+    // A row its slot's stored lookahead call serves is a copy; one row left runs (and may draft) alone.
+    const auto flush = [&] {
+        if (peer_f.size() > 1 &&
+            slots.front()->run_peers(peer_h, peer_f, peer_ids.data(), peer_pos.data(), s)) {
+            ++batched_steps;
+        } else {
+            for (size_t r = 0; ok && r < peer_f.size(); ++r)
+                ok = peer_f[r]->run(peer_h[r], 1, peer_pos[r], s, &peer_ids[r]);
+        }
+        peer_f.clear(), peer_h.clear(), peer_pos.clear(), peer_ids.clear();
+    };
+    for (size_t i = 0; ok && i < N; ++i) {
+        InklingForward& f = *slots[static_cast<size_t>(row_slot[i])];
+        f.set_table(tables + i * static_cast<size_t>(stride), stride, s);
+        half* row = h + i * ld;
+        if (N == 1 || !batch_rows || f.serves(pos[i], ids[i])) {
+            ok = f.run(row, 1, pos[i], s, &ids[i]);
+            continue;
+        }
+        peer_f.push_back(&f), peer_h.push_back(row), peer_pos.push_back(pos[i]), peer_ids.push_back(ids[i]);
+        if (peer_f.size() == static_cast<size_t>(InklingForward::kGraphRows))
+            flush();
+    }
+    if (ok)
+        flush();
+    return ok;
 }
 
 int InklingRuntime::bind_match(int req, std::span<const int32_t> tokens) {

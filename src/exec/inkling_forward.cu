@@ -132,6 +132,7 @@ bool InklingForward::init(const InklingWeights& w, VRAMAllocator& va, int max_to
     }
     d_pos_ = static_cast<int*>(alloc_(sizeof(int)));
     dec_h_ = Hf_(H * kGraphRows);
+    d_seq_ = static_cast<SeqRow*>(alloc_(kGraphRows * sizeof(SeqRow)));
     // Conv state and sliding rings in the slot's slab region; the full-attention applications read the
     // K/V init_kv_ binds.
     std::byte* st = state ? state : static_cast<std::byte*>(alloc_(sl.slot_bytes));
@@ -318,7 +319,7 @@ void InklingForward::apply_(int layer, int pass, int T, cudaStream_t s) {
     float* cs = conv_state_[app];
     KvSiteArgs ka;
     ka.x = kx, ka.w = ly.k_conv.w, ka.static_w = ly.k_conv.static_w, ka.dyn = kx + KD;
-    ka.state = cs, ka.cache = k_[app], ka.d_pos = d_pos_;
+    ka.state = cs, ka.cache = k_[app], ka.d_pos = d_pos_, ka.seq = seq_;
     ka.T = T, ka.stride = kv_stride, ka.n_heads = c.n_kv_heads, ka.hd = c.head_dim,
     ka.ring = global ? 0 : ring_;
     ka.blocks = global ? blocks_ : nullptr, ka.kv_block = kKVBlockSize;
@@ -350,7 +351,8 @@ void InklingForward::apply_(int layer, int pass, int T, cudaStream_t s) {
     ap.out = res2_, ap.copy = boundary ? bs_[nb_] : nullptr, ap.log = lg.attn;
     const ConvMarks attn_marks = marks_(app, static_cast<size_t>(6) * KD);
     if (!fused)
-        conv_residual(o_h_, ly.attn_conv, as, h_, !boundary, res2_, ap.copy, T, H, s, lg.attn, &attn_marks);
+        conv_residual(o_h_, ly.attn_conv, as, h_, !boundary, res2_, ap.copy, T, H, s, lg.attn, &attn_marks,
+                      &seq_);
     if (boundary)
         st.s[st.n++] = bs_[nb_++];
     st.s[st.n++] = res2_;
@@ -391,7 +393,7 @@ void InklingForward::apply_(int layer, int pass, int T, cudaStream_t s) {
     } else {
         const ConvMarks mlp_marks = marks_(app, static_cast<size_t>(6) * KD + static_cast<size_t>(3) * H);
         moe_tail(ey_, wts_, ly.mlp_conv, as + static_cast<size_t>(3) * H, res2_, h_, mm_, T, c.top_k, H, s,
-                 lg.mlp, &mlp_marks);
+                 lg.mlp, &mlp_marks, &seq_);
     }
     if (tap) {
         flush_tail_(s);
@@ -463,23 +465,27 @@ void InklingForward::drop_stale_graphs_(cudaStream_t s) {
     for (int i = 0; i < kGraphRows; ++i) {
         decode_exec_[i].reset(nullptr);
         decode_graph_[i].reset(nullptr);
+        peer_exec_[i].reset(nullptr);
+        peer_graph_[i].reset(nullptr);
     }
 }
 
 // Captures the T-row step once: about 2000 kernel and cuBLAS launches become one replay.
-void InklingForward::capture_decode_(int T, cudaStream_t s) {
+void InklingForward::capture_decode_(int T, cudaStream_t s, bool peers) {
     const size_t n = static_cast<size_t>(T) * static_cast<size_t>(w_->cfg.hidden);
     cudaGraph_t g = nullptr;
     if (cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed) != cudaSuccess) {
         decode_graph_ok_ = false;
         return;
     }
+    seq_ = peers ? SeqRows{d_seq_, T} : SeqRows{};
     try {
         f16_to_f32(dec_h_, h_, n, s);
         layers_(T, s);
         f32_to_f16(mix_[0], dec_h_, n, s);
     } catch (...) {
         // A kernel guard refused (B-108): end the capture so s takes work again, then let it fail the call.
+        seq_ = {};
         cudaGraph_t dead = nullptr;
         (void)cudaStreamEndCapture(s, &dead);
         if (dead)
@@ -487,13 +493,15 @@ void InklingForward::capture_decode_(int T, cudaStream_t s) {
         decode_graph_ok_ = false;
         throw;
     }
+    seq_ = {};
     cudaGraphExec_t ex = nullptr;
     if (cudaStreamEndCapture(s, &g) != cudaSuccess || cudaGraphInstantiate(&ex, g, 0) != cudaSuccess) {
-        IMP_LOG_WARN("inkling: graph capture of the %d-row step failed, small calls stay eager", T);
+        IMP_LOG_WARN("inkling: graph capture of the %d-row step%s failed, small calls stay eager", T,
+                     peers ? " of sequences" : "");
         decode_graph_ok_ = false;
     }
-    decode_graph_[T - 1].reset(g);
-    decode_exec_[T - 1].reset(ex);
+    (peers ? peer_graph_ : decode_graph_)[T - 1].reset(g);
+    (peers ? peer_exec_ : decode_exec_)[T - 1].reset(ex);
 }
 
 bool InklingForward::run(half* h, int T, int pos0, cudaStream_t s, const int32_t* ids, int32_t image_token) {
@@ -574,7 +582,7 @@ bool InklingForward::segment_(half* hs, int seg, cudaStream_t s, const int32_t* 
 
 InklingForward::ConvLog InklingForward::conv_log_at_(size_t app, int T) const {
     // Calls of 2..kGraphRows rows log their conv inputs: a lookahead call may be cut short later.
-    if (!conv_log_ || T < 2 || T > kGraphRows)
+    if (!conv_log_ || T < 2 || T > kGraphRows || seq_.n > 0)
         return {};
     const InklingConfig& c = w_->cfg;
     const size_t R = kGraphRows, KD = static_cast<size_t>(c.n_kv_heads) * c.head_dim,

@@ -81,7 +81,7 @@ void InklingForward::attend_(const InklingLayer& ly, size_t app, bool global, in
     AttnArgs a;
     a.q = proj_h_, a.rel = proj_h_ + QD, a.sink = proj_h_ + QD + RD, a.gate = proj_h_ + QD + RD + c.n_heads;
     a.q_scale = ly.q_scale, a.rel_scale = ly.rel_scale, a.proj = ly.rel_proj;
-    a.k = k_[app], a.v = v_[app], a.out = ao_h_, a.d_pos = d_pos_;
+    a.k = k_[app], a.v = v_[app], a.out = ao_h_, a.d_pos = d_pos_, a.seq = seq_;
     a.part = part_, a.max_ctx = max_ctx_;
     a.work = attn_gemm_ ? attn_work_ : nullptr, a.work_bytes = attn_work_bytes_;
     a.pos0 = T > kGraphRows ? pos_ : -1;

@@ -97,6 +97,19 @@ void gate_norm(const GateNormArgs& a, const GateOut& o, float* gd, int T, int H,
 // The gates' last step: out_h = fp16(rms_norm(o) * norm_w).
 void gate_rms(const GateNormArgs& a, const GateOut& o, int T, int H, cudaStream_t s);
 
+// Rows of different sequences, one row each (decode across slots): row r's conv state and sliding ring
+// lie rows[r].off bytes past the pointers of the call, its position is rows[r].pos, its full-attention
+// keys come through rows[r].table. n = 0: the T rows of one sequence at consecutive positions.
+struct SeqRow {
+    long long off = 0;
+    const int* table = nullptr;
+    int pos = 0, pad = 0;
+};
+struct SeqRows {
+    const SeqRow* rows = nullptr;  // device [n]
+    int n = 0;
+};
+
 // Key or value site: short conv over the projection x (static w [C, 4], or static_w [4, C] + per-head
 // taps dyn), L2 clip (key) or unit RMS (value) per head, fp16 write at the cache row of position
 // *d_pos + t (AttnArgs: ring, block table or the position itself), and the conv state [3, C] advanced.
@@ -123,6 +136,7 @@ struct KvSiteArgs {
     bool is_key = true;
     float thr = 0.0f, eps = 1e-6f;
     ConvMarks marks;
+    SeqRows seq;  // n = T <= 8, no log, no marks
 };
 void kv_site(const KvSiteArgs& a, cudaStream_t s);
 
@@ -156,6 +170,7 @@ struct AttnArgs {
     float scale = 1.0f, q_thr = 0.0f, rel_thr = 0.0f;
     float log_alpha = 0.0f,
           log_floor = 1.0f;  // alpha > 0: q and rel scaled by 1 + alpha * ln(max((pos + 1) / floor, 1))
+    SeqRows seq;             // n = T <= 8: the key-chunked form of the model's shape only
 };
 // q = clip(q * q_scale), rel = clip(rel * rel_scale); softmax over [q.k * scale + rel . proj[distance],
 // sink].
@@ -166,15 +181,18 @@ size_t attention_rows_bytes(int n_heads, int n_kv, int hd, int d_rel, int window
 size_t attention_gather_bytes(int n_kv, int hd, int max_ctx);
 // The GEMM form behind attention(); false = not served (no scratch, a row does not fit).
 [[nodiscard]] bool attention_rows(const AttnArgs& a, cudaStream_t s);
+// The one-pass form behind attention() (inkling_attn_row.cu): one block per (row, head), any shape.
+void attention_row_form(const AttnArgs& a, cudaStream_t s);
 // Floats of AttnArgs::part for a model with this window and context.
 size_t attention_part_floats(int n_heads, int hd, int window, int max_ctx);
 
 // a = (conv(x) + x) / sqrt(5) with the state [3, C] advanced; out = add ? resid + a : a.
 // copy (optional) receives resid.
 // log (optional, calls of up to 8 rows): [T, C], the conv inputs of this call.
+// seq (n = T <= 8, no log, no marks): rows of different sequences.
 void conv_residual(const half* x, const float* w, float* state, const float* resid, bool add, float* out,
                    float* copy, int T, int C, cudaStream_t s, float* log = nullptr,
-                   const ConvMarks* marks = nullptr);
+                   const ConvMarks* marks = nullptr, const SeqRows* seq = nullptr);
 // Conv state after row j of a call that logged its inputs: dst = the last three of [pre (the state before
 // the call), log rows 0..j], for every site of n_apps applications (k, v: KD channels; attn, mlp: H).
 // State layout per application [3, KD] [3, KD] [3, H] [3, H]; log layout the same with rows rows each.
@@ -184,7 +202,7 @@ void conv_state_at(const float* pre, const float* log, float* dst, int j, int n_
 // scratch: fp32 [T, C], used above 8 rows.
 void moe_tail(const half* ey, const float* weights, const float* w, float* state, const float* resid,
               float* out, float* scratch, int T, int top_k, int C, cudaStream_t s, float* log = nullptr,
-              const ConvMarks* marks = nullptr);
+              const ConvMarks* marks = nullptr, const SeqRows* seq = nullptr);
 
 // Router: scores = sigmoid(W x); top_k of scores + bias; weights = score / sum * route_scale.
 void route_topk(const half* x, const float* w, const float* bias, float* logits, int32_t* idx, float* weights,

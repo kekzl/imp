@@ -1,5 +1,5 @@
-// Inkling2-Loop attention kernels (inkling_ops.h): the row form for prefill and the key-chunked form
-// for calls of a few rows (decode, lookahead).
+// Inkling2-Loop attention kernels (inkling_ops.h): the key-chunked form for calls of a few rows (decode,
+// lookahead, rows of sequences); the GEMM and row forms live in inkling_attn_gemm.cu, inkling_attn_row.cu.
 
 #include "compute/inkling_ops.h"
 
@@ -15,82 +15,7 @@ namespace {
 
 using namespace detail;
 
-constexpr int kAttnThreads = 64;
 constexpr int kAttnMaxHd = 128;
-
-// One block per (token, head): each thread runs an online softmax over its strided keys.
-__global__ void attention_k(AttnArgs a) {
-    __shared__ float sq[kAttnMaxHd];
-    __shared__ float sr[32];
-    __shared__ float sh[kAttnThreads / 32];
-    __shared__ float sacc[kAttnThreads * kAttnMaxHd];
-    const int t = blockIdx.x / a.n_heads, head = blockIdx.x % a.n_heads;
-    const int kvh = head / (a.n_heads / a.n_kv);
-    const int pos = *a.d_pos + t;
-    const int lo = a.window > 0 ? max(0, pos - a.window + 1) : 0;
-    const size_t row = (size_t)t * a.stride;
-    const float tau = a.log_alpha > 0.0f
-                          ? 1.0f + a.log_alpha * logf(fmaxf(static_cast<float>(pos + 1) / a.log_floor, 1.0f))
-                          : 1.0f;
-    // q = clip(q * scale) * tau
-    float ss = 0.0f;
-    for (int i = threadIdx.x; i < a.hd; i += blockDim.x) {
-        sq[i] = __half2float(a.q[row + (size_t)head * a.hd + i]) * a.q_scale[head * a.hd + i];
-        ss += sq[i] * sq[i];
-    }
-    if ((int)threadIdx.x < a.d_rel)
-        sr[threadIdx.x] = __half2float(a.rel[row + (size_t)head * a.d_rel + threadIdx.x]) *
-                          a.rel_scale[head * a.d_rel + threadIdx.x];
-    const float qf = fminf(a.q_thr / (sqrtf(block_sum(ss, sh)) + 1e-6f), 1.0f) * tau * a.scale;
-    float rss = 0.0f;
-    for (int i = 0; i < a.d_rel; ++i)
-        rss += sr[i] * sr[i];
-    const float rf = fminf(a.rel_thr / (sqrtf(rss) + 1e-6f), 1.0f) * tau;
-
-    float acc[kAttnMaxHd];
-    for (int i = 0; i < a.hd; ++i)
-        acc[i] = 0.0f;
-    float m = -FLT_MAX, l = 0.0f;
-    for (int k = lo + threadIdx.x; k <= pos; k += blockDim.x) {
-        const int slot = kv_slot(k, a.ring, a.blocks, a.kv_block);
-        const half* kp = a.k + ((size_t)slot * a.n_kv + kvh) * a.hd;
-        const half* vp = a.v + ((size_t)slot * a.n_kv + kvh) * a.hd;
-        float dot = 0.0f;
-        for (int i = 0; i < a.hd; ++i)
-            dot += sq[i] * __half2float(kp[i]);
-        const int d = pos - k;
-        float bias = 0.0f;
-        if (d < a.rel_extent)
-            for (int i = 0; i < a.d_rel; ++i)
-                bias += sr[i] * a.proj[(size_t)d * a.d_rel + i];
-        const float sc = dot * qf + bias * rf;
-        if (sc > m) {
-            const float f = expf(m - sc);
-            l *= f;
-            for (int i = 0; i < a.hd; ++i)
-                acc[i] *= f;
-            m = sc;
-        }
-        const float p = expf(sc - m);
-        l += p;
-        for (int i = 0; i < a.hd; ++i)
-            acc[i] += p * __half2float(vp[i]);
-    }
-    const float sink = __half2float(a.sink[row + head]);
-    const float gm = fmaxf(block_max(m, sh), sink);
-    const float f = l > 0.0f ? expf(m - gm) : 0.0f;
-    const float total = block_sum(l * f, sh) + expf(sink - gm);
-    for (int i = 0; i < a.hd; ++i)
-        sacc[threadIdx.x * kAttnMaxHd + i] = acc[i] * f;
-    __syncthreads();
-    for (int i = threadIdx.x; i < a.hd; i += blockDim.x) {
-        float v = 0.0f;
-        for (int th = 0; th < (int)blockDim.x; ++th)
-            v += sacc[th * kAttnMaxHd + i];
-        const float g = __half2float(a.gate[row + (size_t)head * a.hd + i]);
-        a.out[((size_t)t * a.n_heads + head) * a.hd + i] = __float2half(v / total / (1.0f + expf(-g)));
-    }
-}
 
 constexpr int kSplitMaxT = 8;
 
@@ -440,7 +365,7 @@ __device__ __forceinline__ void rows_load_t(const AttnArgs& a, RowsSmem& m, cons
 }
 
 template <int T>
-__global__ void attn_part_rows_t(AttnArgs a, int S) {
+__device__ __forceinline__ void part_rows_body(const AttnArgs& a, int S, int pos0) {
     constexpr int kPairs = T * kRowsHeads;
     extern __shared__ __align__(16) unsigned char raw[];
     RowsSmem& m = *reinterpret_cast<RowsSmem*>(raw);
@@ -448,7 +373,7 @@ __global__ void attn_part_rows_t(AttnArgs a, int S) {
     const int G = min(S, kFixGrid);
     x.kvh = blockIdx.x / G;
     x.hpk = kRowsHeads, x.pairs = kPairs;
-    x.pos0 = *a.d_pos;
+    x.pos0 = pos0;
     const int base = a.window > 0 ? max(0, x.pos0 - a.window + 1) : 0;
     for (x.c = blockIdx.x % G; x.c < S; x.c += G) {
         x.k0 = base + x.c * kPartKeys;
@@ -514,6 +439,25 @@ __global__ void attn_part_rows_t(AttnArgs a, int S) {
 }
 
 template <int T>
+__global__ void attn_part_rows_t(AttnArgs a, int S) {
+    part_rows_body<T>(a, S, *a.d_pos);
+}
+
+// Rows of sequences (a.seq): block row r is a one-row call of row r's sequence, its part rows at r.
+__global__ void attn_part_seq_k(AttnArgs a, int S) {
+    const int r = blockIdx.y;
+    const SeqRow q = a.seq.rows[r];
+    AttnArgs b = a;
+    b.q = a.q + (size_t)r * a.stride, b.rel = a.rel + (size_t)r * a.stride;
+    if (a.ring > 0)
+        b.k = seq_at(a.k, q.off), b.v = seq_at(a.v, q.off);
+    else if (a.blocks)
+        b.blocks = q.table;
+    b.part = a.part + (size_t)r * a.n_heads * S * (kFixHd + 2);
+    part_rows_body<1>(b, S, q.pos);
+}
+
+template <int T>
 bool part_rows_launch(const AttnArgs& a, int S, cudaStream_t s) {
     static const bool smem = cudaFuncSetAttribute(attn_part_rows_t<T>,
                                                   cudaFuncAttributeMaxDynamicSharedMemorySize,
@@ -521,6 +465,18 @@ bool part_rows_launch(const AttnArgs& a, int S, cudaStream_t s) {
     if (!smem)
         return false;
     attn_part_rows_t<T><<<a.n_kv * std::min(S, kFixGrid), kPartThreads, sizeof(RowsSmem), s>>>(a, S);
+    IMP_CUDA_CHECK_LAUNCH();
+    return true;
+}
+
+bool part_seq_launch(const AttnArgs& a, int S, cudaStream_t s) {
+    static const bool smem = cudaFuncSetAttribute(attn_part_seq_k,
+                                                  cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                  static_cast<int>(sizeof(RowsSmem))) == cudaSuccess;
+    if (!smem)
+        return false;
+    const dim3 grid(a.n_kv * std::min(S, kFixGrid), a.seq.n);
+    attn_part_seq_k<<<grid, kPartThreads, sizeof(RowsSmem), s>>>(a, S);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }
@@ -553,14 +509,17 @@ bool part_rows_fixed(const AttnArgs& a, int S, cudaStream_t s) {
 
 // Decode attention, step 2. One block per (token, head), one thread per dim: joins the chunks that
 // hold keys, adds the sink to the denominator, applies the output gate.
-// rows: the chunks start at row 0's first key (attn_part_rows_k).
+// rows: the chunks start at row 0's first key (attn_part_rows_k). Rows of sequences: row t is a one-row
+// call at its own position.
 __global__ void attn_reduce_k(AttnArgs a, int S, int CK, bool rows, bool batched) {
     const int t = blockIdx.x / a.n_heads, head = blockIdx.x % a.n_heads;
     const int i = threadIdx.x;
-    const int pos = *a.d_pos + t;
+    const bool seqs = a.seq.n > 0;
+    const int pos0 = seqs ? a.seq.rows[t].pos : *a.d_pos;
+    const int pos = seqs ? pos0 : pos0 + t, last = seqs ? pos0 : pos0 + a.T - 1;
     const int lo = a.window > 0 ? max(0, pos - a.window + 1) : 0;
-    const int pos0 = *a.d_pos, base = a.window > 0 ? max(0, pos0 - a.window + 1) : 0;
-    const int n_c = rows ? min(S, (pos0 + a.T - 1 - base) / CK + 1) : min(S, (pos - lo) / CK + 1);
+    const int base = a.window > 0 ? max(0, pos0 - a.window + 1) : 0;
+    const int n_c = rows ? min(S, (last - base) / CK + 1) : min(S, (pos - lo) / CK + 1);
     const float* p0 = a.part + (size_t)blockIdx.x * S * (a.hd + 2);
     const size_t row = (size_t)t * a.stride;
     const float sink = __half2float(a.sink[row + head]);
@@ -607,6 +566,16 @@ __global__ void attn_reduce_k(AttnArgs a, int S, int CK, bool rows, bool batched
     a.out[((size_t)t * a.n_heads + head) * a.hd + i] = __float2half(v / total / (1.0f + expf(-g)));
 }
 
+// Rows of sequences: one-row calls side by side, on the model's shape only (rows: the key-chunked form fits).
+void attention_seq(const AttnArgs& a, bool rows, cudaStream_t s) {
+    const int S = ((a.window > 0 ? a.window : a.max_ctx) + kPartKeys - 1) / kPartKeys;
+    const bool fits = rows && a.seq.rows && a.seq.n == a.T && a.d_rel == kRowsRel && fixed_shape_kernels();
+    if (!fits || !part_seq_launch(a, S, s))
+        throw_runtime_error("inkling attention: %d rows of sequences in %d rows, not served", a.seq.n, a.T);
+    attn_reduce_k<<<a.T * a.n_heads, a.hd, 0, s>>>(a, S, kPartKeys, true, true);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
 }  // namespace
 
 void attention(const AttnArgs& a, cudaStream_t s) {
@@ -619,8 +588,11 @@ void attention(const AttnArgs& a, cudaStream_t s) {
     static const bool rows_smem = cudaFuncSetAttribute(attn_part_rows_k,
                                                        cudaFuncAttributeMaxDynamicSharedMemorySize,
                                                        static_cast<int>(sizeof(RowsSmem))) == cudaSuccess;
-    if (rows_smem && a.part && a.T >= 1 && a.T <= kSplitMaxT && a.hd == kAttnMaxHd && a.d_rel <= kRowsRel &&
-        a.n_heads == kRowsHeads * a.n_kv && a.stride % 8 == 0) {
+    const bool rows = rows_smem && a.part && a.T >= 1 && a.T <= kSplitMaxT && a.hd == kAttnMaxHd &&
+                      a.d_rel <= kRowsRel && a.n_heads == kRowsHeads * a.n_kv && a.stride % 8 == 0;
+    if (a.seq.n > 0)
+        return attention_seq(a, rows, s);
+    if (rows) {
         const int S = ((a.window > 0 ? a.window + a.T - 1 : a.max_ctx) + kPartKeys - 1) / kPartKeys;
         if (!part_rows_fixed(a, S, s)) {
             attn_part_rows_k<<<a.n_kv * S, kPartThreads, sizeof(RowsSmem), s>>>(a, S);
@@ -642,8 +614,7 @@ void attention(const AttnArgs& a, cudaStream_t s) {
     }
     if (a.T > kSplitMaxT && attention_rows(a, s))
         return;
-    attention_k<<<a.T * a.n_heads, kAttnThreads, 0, s>>>(a);
-    IMP_CUDA_CHECK_LAUNCH();
+    attention_row_form(a, s);
 }
 
 size_t attention_part_floats(int n_heads, int hd, int window, int max_ctx) {

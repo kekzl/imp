@@ -254,13 +254,20 @@ __global__ void gate_rms_k(GateNormArgs a, GateOut in, int H) {
 }
 
 // One block per head, one thread per channel of the head; rows in order (the conv state runs along them).
+// Rows of sequences (a.seq): block row r runs row r alone on its own state, ring or table.
 __global__ void kv_site_k(KvSiteArgs a) {
     __shared__ float sh[4];
     const int head = blockIdx.x, C = a.n_heads * a.hd;
     const int c = head * a.hd + threadIdx.x;
-    const int pos0 = *a.d_pos;
-    float s0 = a.state[c], s1 = a.state[(size_t)C + c], s2 = a.state[(size_t)2 * C + c];
-    for (int t = 0; t < a.T; ++t) {
+    const int r = blockIdx.y;
+    const bool seqs = a.seq.n > 0;
+    float* state = seqs ? seq_at(a.state, a.seq.rows[r].off) : a.state;
+    half* cache = seqs && a.ring > 0 ? seq_at(a.cache, a.seq.rows[r].off) : a.cache;
+    const int* blocks = seqs && a.blocks ? a.seq.rows[r].table : a.blocks;
+    const int pos0 = seqs ? a.seq.rows[r].pos - r : *a.d_pos;  // row t at pos0 + t
+    const int t1 = seqs ? r + 1 : a.T;
+    float s0 = state[c], s1 = state[(size_t)C + c], s2 = state[(size_t)2 * C + c];
+    for (int t = seqs ? r : 0; t < t1; ++t) {
         const float x = __half2float(a.x[(size_t)t * a.stride + c]);
         float y;
         if (a.static_w) {
@@ -276,13 +283,13 @@ __global__ void kv_site_k(KvSiteArgs a) {
         }
         const float ss = block_sum(y * y, sh);
         const float f = a.is_key ? fminf(a.thr / (sqrtf(ss) + 1e-6f), 1.0f) : rsqrtf(ss / a.hd + a.eps);
-        const int slot = kv_slot(pos0 + t, a.ring, a.blocks, a.kv_block);
-        a.cache[((size_t)slot * a.n_heads + head) * a.hd + threadIdx.x] = __float2half(y * f);
+        const int slot = kv_slot(pos0 + t, a.ring, blocks, a.kv_block);
+        cache[((size_t)slot * a.n_heads + head) * a.hd + threadIdx.x] = __float2half(y * f);
         if (a.log)
             a.log[(size_t)t * C + c] = x;
         s0 = s1, s1 = s2, s2 = x;
     }
-    a.state[c] = s0, a.state[(size_t)C + c] = s1, a.state[(size_t)2 * C + c] = s2;
+    state[c] = s0, state[(size_t)C + c] = s1, state[(size_t)2 * C + c] = s2;
 }
 
 // ---- prefill forms: one thread per (row, channel); the per-channel row loops above are for a few rows ----
@@ -389,15 +396,18 @@ __global__ void conv_tail_rows_k(const float* y, const float* w, const float* st
 
 constexpr int kRowLoopMaxT = 8;  // up to here the per-channel row loops run; above, the per-row forms
 
-// One thread per channel, rows in order.
+// One thread per channel, rows in order; rows of sequences (seq): block row r runs row r on its state.
 __global__ void conv_residual_k(const half* x, const float* w, float* state, const float* resid, bool add,
-                                float* out, float* copy, int T, int C, float* log) {
+                                float* out, float* copy, int T, int C, float* log, SeqRows seq) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= C)
         return;
+    const int r = blockIdx.y;
+    if (seq.n > 0)
+        state = seq_at(state, seq.rows[r].off), T = r + 1;
     const float* wc = w + (size_t)c * 4;
     float s0 = state[c], s1 = state[(size_t)C + c], s2 = state[(size_t)2 * C + c];
-    for (int t = 0; t < T; ++t) {
+    for (int t = seq.n > 0 ? r : 0; t < T; ++t) {
         const size_t i = (size_t)t * C + c;
         const float v = __half2float(x[i]);
         // Multiply and add stay two rounded steps; mix_pre mirrors it.
@@ -414,13 +424,16 @@ __global__ void conv_residual_k(const half* x, const float* w, float* state, con
 }
 
 __global__ void moe_tail_k(const half* ey, const float* weights, const float* w, float* state,
-                           const float* resid, float* out, int T, int top_k, int C, float* log) {
+                           const float* resid, float* out, int T, int top_k, int C, float* log, SeqRows seq) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= C)
         return;
+    const int r = blockIdx.y;
+    if (seq.n > 0)
+        state = seq_at(state, seq.rows[r].off), T = r + 1;
     const float* wc = w + (size_t)c * 4;
     float s0 = state[c], s1 = state[(size_t)C + c], s2 = state[(size_t)2 * C + c];
-    for (int t = 0; t < T; ++t) {
+    for (int t = seq.n > 0 ? r : 0; t < T; ++t) {
         float v = 0.0f;
         for (int k = 0; k < top_k; ++k)
             v += weights[(size_t)t * top_k + k] * __half2float(ey[((size_t)t * top_k + k) * C + c]);
@@ -483,9 +496,15 @@ void gate_norm(const GateNormArgs& a, const GateOut& o, float* gd, int T, int H,
     gate_rms(a, o, T, H, s);
 }
 
+// Rows of sequences: n = T <= kRowLoopMaxT, without log and marks.
+static bool rows_ok(const SeqRows* q, int T, const float* log, int marks) {
+    return !q || q->n == 0 || (q->rows && q->n == T && T <= kRowLoopMaxT && !log && marks == 0);
+}
+
 void kv_site(const KvSiteArgs& a, cudaStream_t s) {
-    if (a.hd > 128 || a.hd % 32 != 0)
-        throw_runtime_error("inkling kv_site: head_dim %d out of range", a.hd);
+    if (a.hd > 128 || a.hd % 32 != 0 || !rows_ok(&a.seq, a.T, a.log, a.marks.n))
+        throw_runtime_error("inkling kv_site: head_dim %d or %d rows of sequences out of range", a.hd,
+                            a.seq.n);
     if (a.T > kRowLoopMaxT) {
         kv_site_rows_k<<<a.T * a.n_heads, a.hd, 0, s>>>(a);
         IMP_CUDA_CHECK_LAUNCH();
@@ -500,12 +519,16 @@ void kv_site(const KvSiteArgs& a, cudaStream_t s) {
         IMP_CUDA_CHECK_LAUNCH();
         return;
     }
-    kv_site_k<<<a.n_heads, a.hd, 0, s>>>(a);
+    kv_site_k<<<dim3(a.n_heads, a.seq.n > 0 ? a.seq.n : 1), a.hd, 0, s>>>(a);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
 void conv_residual(const half* x, const float* w, float* state, const float* resid, bool add, float* out,
-                   float* copy, int T, int C, cudaStream_t s, float* log, const ConvMarks* marks) {
+                   float* copy, int T, int C, cudaStream_t s, float* log, const ConvMarks* marks,
+                   const SeqRows* seq) {
+    if (!rows_ok(seq, T, log, marks ? marks->n : 0))
+        throw_runtime_error("inkling conv_residual: %d rows of sequences out of range", seq->n);
+    const SeqRows q = seq ? *seq : SeqRows();
     if (T > kRowLoopMaxT) {
         const size_t n = static_cast<size_t>(T) * C;
         conv_residual_rows_k<<<static_cast<unsigned>((n + kThreads - 1) / kThreads), kThreads, 0, s>>>(
@@ -520,14 +543,17 @@ void conv_residual(const half* x, const float* w, float* state, const float* res
         IMP_CUDA_CHECK_LAUNCH();
         return;
     }
-    conv_residual_k<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(x, w, state, resid, add, out, copy, T,
-                                                                       C, log);
+    const dim3 grid((C + kThreads - 1) / kThreads, q.n > 0 ? q.n : 1);
+    conv_residual_k<<<grid, kThreads, 0, s>>>(x, w, state, resid, add, out, copy, T, C, log, q);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
 void moe_tail(const half* ey, const float* weights, const float* w, float* state, const float* resid,
               float* out, float* scratch, int T, int top_k, int C, cudaStream_t s, float* log,
-              const ConvMarks* marks) {
+              const ConvMarks* marks, const SeqRows* seq) {
+    if (!rows_ok(seq, T, log, marks ? marks->n : 0))
+        throw_runtime_error("inkling moe_tail: %d rows of sequences out of range", seq->n);
+    const SeqRows q = seq ? *seq : SeqRows();
     if (T > kRowLoopMaxT) {
         const size_t n = static_cast<size_t>(T) * C;
         const unsigned grid = static_cast<unsigned>((n + kThreads - 1) / kThreads);
@@ -544,8 +570,8 @@ void moe_tail(const half* ey, const float* weights, const float* w, float* state
         IMP_CUDA_CHECK_LAUNCH();
         return;
     }
-    moe_tail_k<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(ey, weights, w, state, resid, out, T, top_k,
-                                                                  C, log);
+    const dim3 grid((C + kThreads - 1) / kThreads, q.n > 0 ? q.n : 1);
+    moe_tail_k<<<grid, kThreads, 0, s>>>(ey, weights, w, state, resid, out, T, top_k, C, log, q);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

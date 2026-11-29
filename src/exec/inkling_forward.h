@@ -140,6 +140,17 @@ public:
     [[nodiscard]] bool run(half* h, int T, int pos0, cudaStream_t s, const int32_t* ids = nullptr,
                            int32_t image_token = -1);
 
+    // Decode across slots (inkling_forward_batch.cu): one row each of n = 2..kGraphRows sequences, row r on
+    // peers[r] (forwards of one slab layout and K/V pool, each with its block table set) at its position
+    // pos[r] with token ids[r]; rows[r] = its embedding in, its final state out, as run(h, 1, ...). One call
+    // over this forward's per-call buffers and captured steps; its own sequence stays as it is unless it is
+    // a peer. No drafts: a peer's stored lookahead call is settled, its draft gets the rows' features.
+    // false = not served, nothing changed: run() the rows one by one.
+    [[nodiscard]] bool run_peers(std::span<half* const> rows, std::span<InklingForward* const> peers,
+                                 const int32_t* ids, const int* pos, cudaStream_t s);
+    // True when run(h, 1, pos, s, &tok) copies a row of the stored lookahead call instead of running.
+    [[nodiscard]] bool serves(int pos, int32_t tok) const;
+
     // Decode lookahead: a one-row call drafts the next tokens, runs anchor + drafts as one call and
     // serves the following one-row calls from it while their tokens equal the drafts; the first other
     // token puts the conv state back to the last confirmed row. taps: visit indices whose input
@@ -233,7 +244,17 @@ private:
     };
     ConvLog conv_log_at_(size_t app, int T) const;
     void tap_features_(int T, cudaStream_t s);
-    void capture_decode_(int T, cudaStream_t s);
+    // peers: the step of T rows of sequences (seq_ = d_seq_ while it is captured) into peer_exec_.
+    void capture_decode_(int T, cudaStream_t s, bool peers = false);
+    // run_peers: whether p can be row of a call on this forward, and its bookkeeping before and after.
+    [[nodiscard]] bool peer_fits_(const InklingForward& p, int pos) const;
+    [[nodiscard]] bool kv_follows_(const InklingForward& p) const;
+    [[nodiscard]] bool peers_fit_(std::span<half* const> rows, std::span<InklingForward* const> peers,
+                                  const int* pos) const;
+    void peer_rows_(std::span<half* const> rows, bool in, cudaStream_t s);
+    void peer_eager_(int n, cudaStream_t s);
+    void peer_begin_(int32_t tok, cudaStream_t s);
+    void peer_end_(const float* feat, int cap, cudaStream_t s);
     // I3: drops the captured steps of an older graph epoch; the caller captures again as on first use.
     void drop_stale_graphs_(cudaStream_t s);
     float* F_(size_t n) { return static_cast<float*>(alloc_(n * sizeof(float))); }
@@ -302,6 +323,12 @@ private:
     CudaGraph decode_graph_[kGraphRows];
     CudaGraphExec decode_exec_[kGraphRows];
     half* dec_h_ = nullptr;
+    // Steps of 2..kGraphRows rows of sequences (run_peers), their rows on the device; seq_ is set while
+    // such a step is captured or runs eager.
+    CudaGraph peer_graph_[kGraphRows];
+    CudaGraphExec peer_exec_[kGraphRows];
+    inkling::SeqRow* d_seq_ = nullptr;
+    inkling::SeqRows seq_;
     bool decode_graph_ok_ = true;
     uint64_t decode_epoch_ = 0;  // graph_epoch() every held decode_exec_ was captured under
     bool fuse_ = true;
@@ -356,6 +383,13 @@ struct InklingRuntime {
     InklingSlotTable table;
     std::vector<int32_t> ids;  // host copies of one call's token ids and positions, slot per decode row
     std::vector<int> pos, row_slot;
+    // Decode rows that run as one call on slot 0's buffers (InklingForward::run_peers), host copies reused.
+    std::vector<InklingForward*> peer_f;
+    std::vector<half*> peer_h;
+    std::vector<int> peer_pos;
+    std::vector<int32_t> peer_ids;
+    bool batch_rows = true;  // tests: false = one run() per decode row
+    long batched_steps = 0;  // decode calls that ran as one call over several sequences
     // The two row arrays of a call packed on the device ([2][rows_cap]) and their host copy.
     VramOwned<int32_t> d_rows;
     int rows_cap = 0;
@@ -396,6 +430,10 @@ struct InklingRuntime {
                              bool* restored = nullptr);
     // Every slot's full-attention K/V (and the draft's) in kv: inkling_kv_apps layers, fp16, 16-row blocks.
     [[nodiscard]] bool bind_kv(KVCache& kv);
+    // A decode call over row_slot, pos and ids (one row per sequence): row i in h + i * ld, its block table
+    // at tables + i * stride (device, stride entries). Rows a stored lookahead call serves are copies, the
+    // others one run_peers call of up to kGraphRows rows; a single row left runs alone (and may draft).
+    [[nodiscard]] bool decode(half* h, size_t ld, const int* tables, int stride, cudaStream_t s);
 };
 
 class Model;

@@ -412,6 +412,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/shortconv.cu
     src/compute/inkling_ops.cu
     src/compute/inkling_attn.cu
+    src/compute/inkling_attn_row.cu
     src/compute/inkling_attn_gemm.cu
     src/compute/inkling_moe_rows.cu
     src/compute/inkling_gate_rows.cu
@@ -586,6 +587,7 @@ set(IMP_EXEC_SOURCES
     src/exec/inkling_draft_head.cu
     src/exec/inkling_forward.cu
     src/exec/inkling_forward_spec.cu
+    src/exec/inkling_forward_batch.cu
     src/exec/inkling_forward_snapshot.cpp
     src/exec/inkling_forward_moe.cu
     src/exec/inkling_forward_attn.cu
@@ -1470,6 +1472,7 @@ if(IMP_BUILD_TESTS)
         tests/test_shortconv.cu
         tests/test_inkling_parity.cu
         tests/test_inkling_cross_slot.cu
+        tests/test_inkling_slot_batch.cu
         tests/test_inkling_phrase_rewind.cu
         tests/test_inkling_draft.cu
         tests/test_inkling_kernels.cu
@@ -1781,6 +1784,7 @@ if(IMP_BUILD_TESTS)
         tests/bench/test_gemm_q6k_f16_tile_bench.cu
         tests/bench/test_inkling_attn_paged_bench.cu
         tests/bench/test_inkling_kernels_bench.cu
+        tests/bench/test_inkling_rows_bench.cu
         tests/bench/test_mmq_q8_imma_tail_bench.cu
         tests/bench/test_moe_router_fused_bench.cu
         tests/bench/test_nvfp4_batched_smallm_equiv_bench.cu

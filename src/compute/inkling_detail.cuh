@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 
 #include <cfloat>
+#include <cstdint>
 
 namespace imp::inkling::detail {
 
@@ -19,6 +20,12 @@ __device__ __forceinline__ int kv_slot(int k, int ring, const int* blocks, int b
     if (block == 16)
         return (__ldg(blocks + (k >> 4)) << 4) | (k & 15);
     return __ldg(blocks + k / block) * block + k % block;
+}
+
+// p moved off bytes: row r's state or ring in a slab of equal slots (SeqRows).
+template <class P>
+__device__ __forceinline__ P* seq_at(P* p, long long off) {
+    return reinterpret_cast<P*>(reinterpret_cast<uintptr_t>(p) + static_cast<uintptr_t>(off));
 }
 
 __device__ inline float warp_sum(float v) {
