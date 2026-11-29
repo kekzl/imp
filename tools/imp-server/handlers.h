@@ -291,6 +291,8 @@ struct ServerState {
     // endpoint discloses model name, d_model and cumulative token counts.
     bool metrics_require_auth = false;
     bool is_think_model = false;  // model has <think> token (DeepSeek R1 etc.)
+    // Anthropic thinking.type disabled -> this reasoning_effort, probed at load (vLLM resolver).
+    std::string disabled_thinking_effort = "low";
     int32_t think_start_id = -1;  // <think> token ID (-1 if not present)
     int32_t think_end_id = -1;    // </think> token ID (-1 if not present)
     OutputMarkerAliases output_aliases;  // Cohere2 control tokens decoded as <think>/<tool_call> (chat path)

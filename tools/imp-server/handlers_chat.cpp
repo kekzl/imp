@@ -98,6 +98,22 @@ void send_capacity_error_(httplib::Response& res, const ServerState& state, bool
                     recurrent ? "recurrent_state_unavailable" : floored ? "kv_pool_floored" : "context_length_exceeded");
 }
 
+void map_anthropic_effort_(ServerState& state, const json& anth_body, json& oai_body) {
+    namespace anth = imp_server::anthropic;
+    if (!oai_body.contains("reasoning_effort") || !oai_body["reasoning_effort"].is_string())
+        return;
+    std::vector<std::string> values;
+    std::string disabled = "low";
+    if (std::unique_lock<std::timed_mutex> lock(state.mtx, kObservabilityLockTimeout); lock.owns_lock()) {
+        values = state.chat_tpl.reasoning_effort_values();
+        disabled = state.disabled_thinking_effort;
+    }
+    oai_body["reasoning_effort"] =
+        anth::thinking_disabled(anth_body)
+            ? disabled
+            : anth::nearest_reasoning_effort(oai_body["reasoning_effort"].get<std::string>(), values);
+}
+
 void handle_count_tokens(const httplib::Request& req, httplib::Response& res, ServerState& state) {
     namespace anth = imp_server::anthropic;
 
@@ -133,6 +149,7 @@ void handle_count_tokens(const httplib::Request& req, httplib::Response& res, Se
                              field.empty() ? std::string("Failed to transform Anthropic body: ") + e.what() : field);
         return;
     }
+    map_anthropic_effort_(state, anth_body, oai_body);
 
     // Reuse the chat parsing + tokenize chain via a shim request; the inner
     // handlers write OpenAI-shaped errors into shim_res, re-wrapped below.

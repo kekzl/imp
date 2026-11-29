@@ -4,6 +4,12 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `/v1/messages` without `thinking` uses the template default, as vLLM: a reasoning model returns
+  a thinking block (Qwen3-8B-NVFP4: 1812 -> 6770 output tokens, 20 prompts). Send
+  `thinking: {"type": "disabled"}` to keep it off; `display` is ignored.
+
 ## [0.71.0] - 2026-11-28
 
 ### Added

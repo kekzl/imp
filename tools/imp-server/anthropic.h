@@ -5,6 +5,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -27,10 +29,9 @@ std::string nearest_reasoning_effort(const std::string& want, const std::vector<
 // Messages response. anth_model is used verbatim (the name the client sent, not a resolved
 // alias). stop_sequence names the matched text when OpenAI's finish_reason="stop" meant a
 // stop sequence rather than end_turn (#1550), read off the shim (g_shim_stop_sequence) or the
-// stream loop result. omit_thinking drops the thinking block for thinking.display:"omitted"
-// (#1560); the model still reasons, the client just isn't shown it.
+// stream loop result. reasoning_content is always a thinking block: vLLM ignores display.
 json openai_to_anthropic_response(const json& oai, const std::string& anth_model,
-                                  const std::string& stop_sequence = {}, bool omit_thinking = false);
+                                  const std::string& stop_sequence = {});
 
 // Anthropic's three prompt fields are disjoint: input + cache_read + cache_creation == prompt (#3055).
 struct PromptUsage {
@@ -70,10 +71,15 @@ private:
     std::string text_;
 };
 
-// True when the request asked for `thinking.display: "omitted"` or did not opt into thinking
-// (enabled/adaptive). Display is not a generation setting, so it is read off the request on the
-// way out rather than transformed into the OpenAI body.
-bool thinking_display_omitted(const json& anth_body);
+// thinking.type disabled or between_tools: reasoning_effort "none" (enable_thinking=false), or the
+// disabled_thinking_effort() fallback, as vLLM maps it.
+bool thinking_disabled(const json& anth_body);
+
+// vLLM DisabledThinkingEffortResolver: "none", else "low" when the renderer rejects "none" (Harmony,
+// an empty render) or renders it like a thinking effort (render(low..max) == render(none)).
+// render(effort): the probe prompt ("Hi") as token ids, empty when rendering failed.
+std::string disabled_thinking_effort(bool harmony,
+                                     const std::function<std::vector<int32_t>(const std::string&)>& render);
 
 // OpenAI finish_reason -> Anthropic stop_reason, in one place: the streaming and
 // non-streaming paths had two copies that disagreed (streaming passed "capacity" straight

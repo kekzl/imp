@@ -74,7 +74,7 @@ enum class AnthBlock { NONE, THINKING, TEXT, TOOL_USE };
 // tool_use block (input_json_delta, chunked).
 bool run_anthropic_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerState& state,
                            const std::shared_ptr<ServerRequest>& server_req, const std::string& anth_model,
-                           const std::string& msg_id, bool omit_thinking) {
+                           const std::string& msg_id) {
     namespace anth = imp_server::anthropic;
     AnthropicSSE out{sink};
     auto active_req = server_req->request;
@@ -173,11 +173,6 @@ bool run_anthropic_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, Ser
     };
     auto emit_thinking = [&](const std::string& text) -> bool {
         if (text.empty())
-            return true;
-        // thinking.display "omitted": the model still reasons, the client asked
-        // not to be shown it. Dropping the deltas is the whole of it - no
-        // block is opened, so no start/stop pair goes out either (#1560).
-        if (omit_thinking)
             return true;
         if (!start_thinking_block())
             return false;
@@ -426,13 +421,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
                              request_id);
         return;
     }
-    if (oai_body.contains("reasoning_effort")) {
-        std::vector<std::string> values;
-        if (std::unique_lock<std::timed_mutex> lock(state.mtx, kObservabilityLockTimeout); lock.owns_lock())
-            values = state.chat_tpl.reasoning_effort_values();
-        oai_body["reasoning_effort"] =
-            anth::nearest_reasoning_effort(oai_body["reasoning_effort"].get<std::string>(), values);
-    }
+    map_anthropic_effort_(state, anth_body, oai_body);
 
     // stream=true drives the same per-token batching-engine loop as OpenAI streaming, emitting
     // native Anthropic SSE events - TTFT is real first-token latency, not full-generation latency.
@@ -500,17 +489,16 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
         }
 
         ctx.t_start = std::chrono::high_resolution_clock::now();
-        const bool omit_thinking = anth::thinking_display_omitted(anth_body);
 
         res.status = 200;
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
         res.set_chunked_content_provider("text/event-stream",
-                                         [stream_ctx = std::move(ctx), &state, server_req, anth_model, msg_id,
-                                          omit_thinking](size_t /*offset*/,
-                                                         httplib::DataSink& sink) mutable -> bool {
+                                         [stream_ctx = std::move(ctx), &state, server_req, anth_model,
+                                          msg_id](size_t /*offset*/,
+                                                  httplib::DataSink& sink) mutable -> bool {
                                              return run_anthropic_stream_(sink, stream_ctx, state, server_req,
-                                                                          anth_model, msg_id, omit_thinking);
+                                                                          anth_model, msg_id);
                                          });
         return;
     }
@@ -570,8 +558,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
     // The shim's OpenAI body cannot say which stop sequence ended the
     // generation; the handler that matched it left the answer beside the body
     // (#1550).
-    json anth_response = anth::openai_to_anthropic_response(oai_response, anth_model, g_shim_stop_sequence,
-                                                            anth::thinking_display_omitted(anth_body));
+    json anth_response = anth::openai_to_anthropic_response(oai_response, anth_model, g_shim_stop_sequence);
 
     // JSONL log — built from Anthropic shapes so /v1/messages clients see
     // exactly what they sent and what they got back.

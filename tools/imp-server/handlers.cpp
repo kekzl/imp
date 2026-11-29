@@ -871,6 +871,29 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
 
     detect_channel_markers(state, *state.tok);
 
+    // vLLM DisabledThinkingEffortResolver: render(none) with enable_thinking=false vs each effort with
+    // it true (vLLM injects both); a template that ignores both gets "low". Renders on a copy: the
+    // first render latches an auto-detected stop id into its template (Inkling: <|content_text|>,
+    // every answer came back empty).
+    state.disabled_thinking_effort = "low";
+    if (state.have_template) {
+        const imp::ChatTemplate tpl = state.chat_tpl;
+        const std::vector<imp::ChatMessage> probe{{"user", "Hi"}};
+        state.disabled_thinking_effort = imp_server::anthropic::disabled_thinking_effort(
+            tpl.family() == imp::ChatTemplateFamily::HARMONY, [&](const std::string& effort) {
+                if (!tpl.reasoning_effort_error(effort).empty())
+                    return std::vector<int32_t>{};
+                try {
+                    const bool off = effort == "none";
+                    return tpl.apply(*state.tok, probe, off, !off, effort);
+                } catch (const std::exception&) {
+                    return std::vector<int32_t>{};
+                }
+            });
+        printf("Anthropic thinking disabled -> reasoning_effort %s\n",
+               state.disabled_thinking_effort.c_str());
+    }
+
     if (state.have_template) {
         printf("Chat template: %s\n", imp::chat_template_family_name(state.chat_tpl.family()));
     } else {

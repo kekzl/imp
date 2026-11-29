@@ -935,12 +935,9 @@ class Suite:
                         f"text={r['text'][:80]!r}")
             return
 
-        # Non-stream DEFAULT: extended thinking is opt-in upstream, so a request that doesn't ask for
-        # it gets a text block and no thinking block (imp returned one until #1560).
+        # Non-stream DEFAULT: as in vLLM the template default applies and any reasoning comes back as
+        # a thinking block (opt-in, #1541, until 2026-11); the text block must still be the answer.
         r = self.srv.messages(q, max_tokens=n)
-        self.record("anthropic-thinking", "default non-stream: no thinking block (opt-in)",
-                    not r["thinking"].strip(),
-                    f"blocks={[b.get('type') for b in r['raw'].get('content', [])]}")
         self.record("anthropic-thinking", "default non-stream: text block is the answer",
                     bool(r["text"].strip()) and reasoning_opener(r["text"]) is None,
                     f"text={r['text'][:100]!r}")
@@ -951,10 +948,8 @@ class Suite:
                     r["usage"].get("input_tokens", 0) > 0 and r["usage"].get("output_tokens", 0) > 0,
                     str(r["usage"]))
 
-        # 2. Streaming default: text deltas only, same reason as above.
+        # 2. Streaming default: reasoning rides thinking_delta, text deltas are the answer.
         r = self.srv.messages_stream(q, max_tokens=n)
-        self.record("anthropic-thinking", "default stream: no thinking_delta (opt-in)",
-                    not r["thinking"].strip(), f"events={sorted(r['events'])}")
         self.record("anthropic-thinking", "default stream: text deltas are answer",
                     bool(r["text"].strip()) and reasoning_opener(r["text"]) is None
                     and "<think>" not in r["text"],
@@ -974,14 +969,23 @@ class Suite:
         self.record("anthropic-thinking", "thinking=enabled stream: thinking_delta events",
                     bool(r["thinking"].strip()), f"events={sorted(r['events'])}")
 
-        # 4. display=omitted: the model still reasons, the block is withheld
-        #    (#1560). Distinct from the default, where it does not reason.
+        # 4. display is ignored (vLLM): omitted still returns the thinking block.
         r = self.srv.messages(q, max_tokens=n,
                               thinking={"type": "enabled", "budget_tokens": max(1024, n // 2),
                                         "display": "omitted"})
-        self.record("anthropic-thinking", "display=omitted: no thinking block, answer intact",
-                    not r["thinking"].strip() and bool(r["text"].strip()),
+        self.record("anthropic-thinking", "display=omitted ignored: thinking block, answer intact",
+                    bool(r["thinking"].strip()) and bool(r["text"].strip()),
                     f"blocks={[b.get('type') for b in r['raw'].get('content', [])]}")
+
+        # 5. disabled = reasoning_effort none (or the probed fallback): the answer arrives; whatever
+        #    the model reasons anyway is a thinking block, never text (Inkling-2-Mini: 6/30 empty
+        #    while that reasoning was dropped).
+        for name, call in (("non-stream", self.srv.messages), ("stream", self.srv.messages_stream)):
+            r = call(q, max_tokens=n, thinking={"type": "disabled"})
+            self.record("anthropic-thinking", f"thinking=disabled {name}: text is the answer",
+                        bool(r["text"].strip()) and reasoning_opener(r["text"]) is None
+                        and "<think>" not in r["text"],
+                        f"text={r['text'][:100]!r} thinking={len(r['thinking'])} chars")
 
 
     # Data-driven corpus: runs the adversarial prompt battery in degen_corpus.jsonl. Each record

@@ -41,7 +41,7 @@ Container: only `IMP_CONFIG` (-> `--config`) and `IMP_SET` (-> one `--set` per w
 | `POST /v1/chat/completions` | OpenAI | SSE, tools, json_schema, `priority` |
 | `POST /v1/completions` | OpenAI legacy | raw text |
 | `POST /v1/responses` | OpenAI Responses | stateless shim over chat (`responses.cpp`); native SSE incl. `function_call_arguments.delta` |
-| `POST /v1/messages` | Anthropic | thinking (opt-in since #1560/#1743), tool use, `cache_control`, real per-token SSE |
+| `POST /v1/messages` | Anthropic | thinking as vLLM maps it (absent = template default, disabled = effort `none` or the probed `low`, `display` ignored), tool use, `cache_control`, real per-token SSE |
 | `POST /v1/embeddings`, `/v1/rerank`, `/rerank` | OpenAI / Cohere-Jina-vLLM | rerank = causal-LM cross-encoder, gate `make test-rerank` |
 | `POST /v1/messages/count_tokens` | Anthropic | |
 | `POST /admin/suspend`, `/admin/resume` | imp | drain, release/re-acquire the GPU |

@@ -386,30 +386,20 @@ json anthropic_to_openai_body(const json& anth) {
         anth["output_config"].contains("effort") && anth["output_config"]["effort"].is_string())
         oai["reasoning_effort"] = anth["output_config"]["effort"];
 
-    // Extended-thinking control: Anthropic's `thinking` object ({"type":"enabled",
-    // "budget_tokens":N} | {"type":"disabled"}) maps to imp's enable_thinking (bool) and
-    // think_budget (a FRACTION of max_tokens, default 0.5): budget_tokens/max_tokens, clamped
-    // [0,1].
-    // Extended thinking is OPT-IN on this dialect (#1541): anything not a recognised opt-in (no
-    // `thinking` field, non-object, unknown type) maps to disabled, so the default can't depend on
-    // an unrecognised field. Before this, the server's think_budget=0.5 default made a reasoning
-    // model reason on every /v1/messages request unasked, with the answer landing at content[1]
-    // and content[0].text empty.
-    // Only this dialect moves; /v1/chat/completions is unaffected (reasoning is a separate
-    // reasoning_content field there).
+    // Extended-thinking control as vLLM maps it (serving.py _handle_thinking): no `thinking` (or an
+    // unknown type) sets nothing, the template default applies; disabled/between_tools sets
+    // reasoning_effort "none" over output_config.effort, the handler swaps in the per-model
+    // fallback; enabled/adaptive below. Until 2026-11 this dialect was opt-in (#1541) and dropped
+    // what an opted-out model reasoned anyway: Inkling-2-Mini returned 6/30 empty replies.
     const bool thinking_requested = [&] {
         if (!anth.contains("thinking") || !anth["thinking"].is_object())
             return false;
         const std::string t = anth["thinking"].value("type", "");
         return t == "enabled" || t == "adaptive";
     }();
-    if (!thinking_requested) {
-        // Suppressing thinking on a think-model needs BOTH signals: the orchestrator only sets
-        // suppress_thinking (injecting /no_think) when enable_thinking is false AND think_budget <= 0
-        // (handlers.cpp). The server's default budget is 0.5, so without zeroing it the model still reasons.
-        oai["enable_thinking"] = false;
-        oai["think_budget"] = 0.0;
-    } else {
+    if (thinking_disabled(anth)) {
+        oai["reasoning_effort"] = "none";
+    } else if (thinking_requested) {
         const auto& think = anth["thinking"];
         {
             // "adaptive" is what current SDKs send: the documented on-mode for 4.6+ models, which
@@ -440,9 +430,7 @@ json anthropic_to_openai_body(const json& anth) {
                     oai["think_budget"] = 0.0;
                 }
             }
-            // thinking.display is NOT a generation setting (it says whether reasoning comes back), so
-            // it's not transformed here; both /v1/messages paths read it via thinking_display_omitted()
-            // and drop the block on the way out.
+            // thinking.display is ignored, as in vLLM: reasoning always comes back as a thinking block.
         }
     }
 
@@ -575,15 +563,24 @@ std::string thinking_signature(const std::string& thinking) {
     return std::string(buf);
 }
 
-bool thinking_display_omitted(const json& anth_body) {
-    // Opt-in dialect (#1541): no enabled/adaptive `thinking` = no thinking block, also for a model
-    // that reasons regardless of enable_thinking (gpt-oss Harmony always opens the analysis channel).
+bool thinking_disabled(const json& anth_body) {
     if (!anth_body.contains("thinking") || !anth_body["thinking"].is_object())
-        return true;
+        return false;
     const std::string t = anth_body["thinking"].value("type", "");
-    if (t != "enabled" && t != "adaptive")
-        return true;
-    return anth_body["thinking"].value("display", "") == "omitted";
+    return t == "disabled" || t == "between_tools";
+}
+
+std::string disabled_thinking_effort(bool harmony,
+                                     const std::function<std::vector<int32_t>(const std::string&)>& render) {
+    if (harmony)  // vLLM's Harmony renderer refuses "none" (online_renderer.py)
+        return "low";
+    const std::vector<int32_t> none_prompt = render("none");
+    if (none_prompt.empty())
+        return "low";
+    for (const char* effort : {"low", "medium", "high", "xhigh", "max"})
+        if (render(effort) == none_prompt)
+            return "low";
+    return "none";
 }
 
 const char* anthropic_stop_reason(const std::string& openai_finish, bool stop_sequence_matched) {
@@ -606,7 +603,7 @@ const char* anthropic_stop_reason(const std::string& openai_finish, bool stop_se
 }
 
 json openai_to_anthropic_response(const json& oai, const std::string& anth_model,
-                                  const std::string& stop_sequence, bool omit_thinking) {
+                                  const std::string& stop_sequence) {
     // Pass through OpenAI error envelopes unchanged but flip the type.
     if (oai.contains("error")) {
         return {
@@ -626,7 +623,7 @@ json openai_to_anthropic_response(const json& oai, const std::string& anth_model
     // Build content[] blocks. Thinking first (Anthropic emits the thinking
     // block before the visible answer), then text, then tool_use entries.
     json content = json::array();
-    if (!omit_thinking && msg.contains("reasoning_content") && msg["reasoning_content"].is_string()) {
+    if (msg.contains("reasoning_content") && msg["reasoning_content"].is_string()) {
         std::string thinking = msg["reasoning_content"].get<std::string>();
         if (!thinking.empty()) {
             // signature: Anthropic clients round-trip thinking blocks and expect the field. imp cannot
