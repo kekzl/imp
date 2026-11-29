@@ -191,7 +191,10 @@ __global__ void __launch_bounds__(kThreads) gemm_nvfp4_smallm_kernel(
         }
     };
 
-    fetch(kt0);
+    // A split past the last tile (n_tiles 1, 2 or 4: K 128/256/512) stores a zero plane and loads
+    // nothing: fetch(kt0) there read 32 B past x (compute-sanitizer memcheck, NvFP4SmallMTest).
+    if (kt0 < kt1)
+        fetch(kt0);
     for (int t = kt0; t < kt1; ++t) {
         stage();
         __syncthreads();
