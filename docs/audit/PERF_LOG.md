@@ -4,6 +4,42 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-11-29 · Inkling 2-slot batched step: time outside the forward attributed, pinned staging REFUTED (B-146)
+
+Inkling-2-Mini, imp-server dev build of af7247f2, 2 concurrent streams, temp 0, RTX 5090 32 GB on the myOS host
+(KDE desktop on the same card). nsys `-t cuda --cuda-graph-trace=node` (+ `--gpuctxsw=true`), one step = one
+launch of the 2-row peer graph to the next; `tools/analysis/inkling_step_nsys.py`.
+
+| per step (us) | quiet profile, 667 steps | desktop active, 696 steps |
+|---|---|---|
+| period | 5606.7 | 6215.6 |
+| 2-row graph span (the batched forward) | 5173.8 | 5635.1 |
+| FP8 LM head, 2 rows in one launch | 318.5 | 318.5 |
+| other GPU work outside the graph (sampler, embedding, copies) | 29.4 | 33.4 |
+| GPU idle | 85.1 | 228.6 |
+| host window, sampler sync -> graph launch, p50 / p90 / p99 | 43.1 / 108.1 / 510.5 | 192.1 / 331.5 / 946.0 |
+| foreign GPU context resident | not traced | 14.60 % of 4954 ms, 3488 intervals; 42.7 % of the idle gaps >= 50 us |
+
+- LM head: 201024 x 2304 FP8 = 463.2 MB in 318.5 us = 1.45 TB/s, 89 % of 1628 GB/s: at the floor.
+- Host phases (`diagnostics.step_timing`, now split on the eager branch): build 9-10 us, forward enqueue 133-187 us
+  (under the GPU), sample incl. the GPU wait 5673-5951 us, distribute 1-10 us; `worker_timing` admit 0-38 us,
+  stage 1 us. The host is not on the critical path beyond the ~43 us window.
+- The ~1.2 ms of the brief (6.15 ms step at 162 tok/s vs the 4.95 ms bench call) = LM head 0.32 + in-situ graph
+  above the bench (+0.23 quiet, +0.69 with the desktop) + idle 0.09-0.23 + 0.03 small ops. The level moves with
+  the desktop: the same build read 182 tok/s per stream (1 stream 272.2) at 16:04 and 164 later with the card at
+  29-42 % utilisation before the runs.
+- REFUTED: pinned staging of the decode upload (`GPUBatchPool`), the Inkling row readback and the peer-row table
+  (the slow call was the 16 B pageable D2H of `run_inkling_`: 190.2 us mean in the 484 of 696 loaded steps whose window exceeded 100 us). 3 alternating
+  server starts, 3 pairs x 500 tokens each: per stream 164.0 / 165.2 / 164.7 base vs 164.9 / 165.2 / 162.7;
+  inkspeed 2 streams 180.4 / 185.5 / 183.4 vs 184.8 / 183.8 / 181.2; 1 stream 243.4 / 247.6 / 247.6 vs
+  248.3 / 246.7 / 245.1 tok/s. The stall is the foreign context's GPU time, not the copy kind (same verdict as
+  the 32-stream one-H2D staging, #1834).
+- Not built, priced from the profile: dropping the row readback round trip (<= 10 us of the 43 us window, 0.2 %);
+  the LM head is already one 2-row launch; the post-graph kernels are 10 us. Open lever of a different class:
+  a batched step runs no drafts (2 x 182 = 364 tok/s aggregate vs 272 for 1 stream with lookahead).
+
+---
+
 ## 2026-11-23 · M=1 FP16 GEMV: load order and PDL prefetch REFUTED, hot/cold bench in the tree (B-87)
 
 `GemvFp16HotCold.DISABLED_Bench` (`tests/test_gemv_hot_cold_bench.cu`, test-compute): 400 back-to-back launches per

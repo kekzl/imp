@@ -24,6 +24,7 @@ Pair with `kernel-tuning` (which lever, first-version checklist), `sm120-cuda-ex
 | 11 | Capture costs under nsys are CUPTI-inflated (27.8 ms gaps; >1 ms gaps at the wave ramp = graph captures) | Never price graph capture from a profile |
 | 12 | "Neutral" on a gate-based feature is usually a dead path | Prove activity by kernel launch counts (stream-K workspace refused every launch: 1960 -> 1400 CUTLASS launches, 22k -> 4.2k tok/s; sparse needs the `sparse decode attention ACTIVE` line in one arm only). A control MODEL can be dead too: a 32-stream A/B of an F16 paged-attention change on Nemotron-3-Nano ran FP8 KV (`attention_paged_fp8*`), a different kernel (#2074); read `KV cache dtype:` first |
 | 13 | Batch=1 roofline: 1628 GB/s resident (8 GiB sweep, #1797), spilled ~237 GB/s; Qwen3.8 spec-off ceiling ~112 tok/s, measured 87.4 | Re-measure the sweep before quoting bandwidth; the old 1530 pin is stale |
+| 14 | Native myOS host: the KDE desktop (kwin, Electron GPU processes) shares the card; under load its GPU context held 13.5-15.1 % of an Inkling 2-stream window (`nsys --gpuctxsw=true`) and the same build read 182 then 164 tok/s per stream an hour apart | Alternate arms across server starts; attribute stalls with `--gpuctxsw=true` (contextId 0 = untraced process, `tools/analysis/inkling_step_nsys.py`) before blaming a copy or a sync |
 
 ## Methodology (every A/B)
 
