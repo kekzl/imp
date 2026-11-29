@@ -198,21 +198,21 @@ TEST(DequantCap, ExactlyAtTheCapIsCovered) {
 
 // ------------------------------------------------------- FP8 decode kernels
 
-// kv_cache.dtype=fp8 passes init on head_dim-256 (FP8 covers 64/96/128/256/512) but lands on
-// the scalar template: the four-token and GQA-lane fast kernels are head_dim-128-only (4 FP8
-// bytes/lane needed for one uint32 load, static_assert + "if head_dim!=128 return 0").
-TEST(PagedFp8Decode, FastKernelsAreHeadDim128Only) {
-    EXPECT_TRUE(paged_fp8_decode_has_fast_kernel(128));
-    for (int hd : {64, 96, 192, 256, 512})
+// The four-token and GQA-lane fast kernels load 2/4/8/16 FP8 bytes per lane, one vector load:
+// head_dim 64/128/256/512. 96 (3 bytes/lane) and 192 have none.
+TEST(PagedFp8Decode, FastKernelsCoverPowerOfTwoHeadDims) {
+    for (int hd : {64, 128, 256, 512})
+        EXPECT_TRUE(paged_fp8_decode_has_fast_kernel(hd)) << "hd=" << hd;
+    for (int hd : {96, 192})
         EXPECT_FALSE(paged_fp8_decode_has_fast_kernel(hd)) << "hd=" << hd;
 }
 
-// FP8 SERVES head_dim 256 (scalar kernel writes a correct answer), it just doesn't serve it
+// FP8 SERVES head_dim 96 (scalar kernel writes a correct answer), it just doesn't serve it
 // fast. Conflating the two would make init fall back to FP16 KV instead of logging - a
 // different and wrong behavior.
 TEST(PagedFp8Decode, ServingAndServingFastAreDifferentQuestions) {
-    EXPECT_TRUE(paged_attention_serves_head_dim(imp::QType::FP8_E4M3, 256));
-    EXPECT_FALSE(paged_fp8_decode_has_fast_kernel(256));
+    EXPECT_TRUE(paged_attention_serves_head_dim(imp::QType::FP8_E4M3, 96));
+    EXPECT_FALSE(paged_fp8_decode_has_fast_kernel(96));
 }
 
 }  // namespace
