@@ -539,6 +539,7 @@ void BatchingEngine::worker_loop() {
                 sr->queue_ms.store(
                     std::chrono::duration<double, std::milli>(req->t_scheduled - sr->t_submit).count(),
                     std::memory_order_relaxed);
+                sr->mark_admitted();  // a streaming handler commits its 200 now
             }
             // Prefill done (first token) or finished: the prompt is no longer queued work (#2408).
             if ((had_new_tokens || is_done) && sr->queued_lease)

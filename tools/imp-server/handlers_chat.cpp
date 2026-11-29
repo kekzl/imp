@@ -15,7 +15,9 @@
 
 #include "api/imp_internal.h"
 #include "vision/image_processor.h"
+#include "core/logging.h"
 #include "runtime/request.h"
+#include "runtime/scheduler.h"
 #include "memory/kv_cache.h"
 #include "model/hf_hub.h"
 #include "runtime/config.h"
@@ -68,6 +70,9 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
     int64_t created = unix_timestamp();
 
     if (ctx.params.stream) {
+        if (answer_refusal_before_stream_(res, state, *server_req,
+                                          [&req] { return req.is_connection_closed(); }))
+            return;
         stream_chat_response_(res, state, ctx, server_req);
     } else {
         nonstream_chat_response_(res, state, ctx, imp_req, server_req, saved_tokens, comp_id, created);
@@ -78,7 +83,7 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
 // POST /v1/messages/count_tokens: runs the real request chain (convert, parse, snapshot,
 // tokenize) without submitting to the engine; returns {"input_tokens": N}. Used by Claude Code
 // for context tracking/auto-compaction.
-void send_capacity_error_(httplib::Response& res, const ServerState& state, bool recurrent) {
+json capacity_error_envelope_(const ServerState& state, bool recurrent) {
     // floored: the pool fell back to its rescue floor (a few hundred tokens) - "shorten the prompt"
     // is not actionable there, it's a startup fault. Name which situation this is.
     const bool floored = state.ctx && state.ctx->engine && state.ctx->engine->kv_pool_floored();
@@ -94,8 +99,58 @@ void send_capacity_error_(httplib::Response& res, const ServerState& state, bool
                   : "Request does not fit the KV cache: the prompt needs more blocks than "
                     "the pool can hold. Shorten the prompt, lower --max-seq-len, or give "
                     "the server more VRAM (see the engine log for the exact block counts).";
-    send_json_error(res, 503, "capacity_error", msg, /*param=*/nullptr,
-                    recurrent ? "recurrent_state_unavailable" : floored ? "kv_pool_floored" : "context_length_exceeded");
+    return json{{"error",
+                 {{"message", msg},
+                  {"type", "capacity_error"},
+                  {"code", recurrent ? "recurrent_state_unavailable"
+                           : floored ? "kv_pool_floored"
+                                     : "context_length_exceeded"}}}};
+}
+
+void send_capacity_error_(httplib::Response& res, const ServerState& state, bool recurrent) {
+    send_engine_finish_error_(res, {503, capacity_error_envelope_(state, recurrent)});
+}
+
+EngineFinishError engine_finish_error_(const ServerState& state, const imp::Request* req,
+                                       const char* finish) {
+    if (!finish)
+        return {};
+    if (std::strcmp(finish, "capacity") == 0)
+        return {503, capacity_error_envelope_(state, req && req->cancel_reason ==
+                                                                imp::CancelReason::RecurrentCapacity)};
+    if (std::strcmp(finish, "internal_error") == 0) {
+        // The worker cancelled the request from inside a failed step (host throw or device fault, D-1).
+        const bool faulted = state.batching && state.batching->faulted();
+        return {500,
+                json{{"error",
+                      {{"message", faulted ? "The engine faulted (CUDA context poisoned) and this process "
+                                             "cannot recover: restart it. GET /health reports code "
+                                             "engine_faulted."
+                                           : "The engine step failed and this request was cancelled; retry."},
+                       {"type", "internal_error"},
+                       {"code", faulted ? "engine_faulted" : "engine_step_failed"}}}}};
+    }
+    return {};
+}
+
+void send_engine_finish_error_(httplib::Response& res, const EngineFinishError& err) {
+    res.status = err.status;
+    res.set_content(dump_safe(err.envelope), "application/json");
+}
+
+// Scheduler::kKvGrowWaitMs decides a short-VRAM refusal; 5 s covers the steps around it.
+static_assert(kStreamCommitHoldMs == imp::Scheduler::kKvGrowWaitMs + 5000);
+
+bool answer_refusal_before_stream_(httplib::Response& res, const ServerState& state, ServerRequest& sr,
+                                   const std::function<bool()>& client_gone, int hold_ms) {
+    const char* finish = sr.await_admission(hold_ms, client_gone);
+    const EngineFinishError err = engine_finish_error_(state, sr.request.get(), finish);
+    if (!err.status)
+        return false;
+    IMP_LOG_WARN("streaming request refused before its first byte (finish=%s): HTTP %d, as non-streaming",
+                 finish, err.status);
+    send_engine_finish_error_(res, err);
+    return true;
 }
 
 void map_anthropic_effort_(ServerState& state, const json& anth_body, json& oai_body) {

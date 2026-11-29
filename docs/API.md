@@ -230,8 +230,8 @@ On `/v1/messages` the `error.type` is always one of Anthropic's own -
 endpoint also carries a `request-id` header, and error bodies repeat it as
 `request_id`.
 
-Stream ending on server-side fault emits `error` SSE event instead of
-`message_delta`/`message_stop`.
+- KV refusal: a prompt under `max_model_len` the pool cannot hold now (growth capped by free VRAM, still short after the scheduler's 10 s wait) answers 503 `capacity_error` (`overloaded_error` on `/v1/messages`), `code` `context_length_exceeded` (`kv_pool_floored`, `recurrent_state_unavailable`), with or without `stream`, while a prompt at or over the planned `max_seq_len` is 400 before admission (vLLM's length check). A stream sends its 200 only once the request is admitted or 15 s passed (`answer_refusal_before_stream_`, `tools/imp-server/handlers_chat.cpp`).
+- Drop after the 200 (or a failed step, 500): the stream ends on an error event carrying the non-streaming body, never a finish reason: chat and completions `data: {"error": {...}}` then `data: [DONE]` (vLLM), `/v1/responses` `response.failed`, `/v1/messages` `error` instead of `message_delta`/`message_stop`. `--request-timeout` keeps `finish_reason: "length"` (#1590).
 
 `anthropic-version` and `anthropic-beta`: read and echoed back, not enforced.
 Unknown beta logged once per value.

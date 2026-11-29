@@ -674,26 +674,24 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     else if (out.tool_calls_emitted && std::strcmp(finish, "stop") == 0)
         finish = "tool_calls";
 
-    // The engine's "capacity" finish (four emission sites in batching_engine.cpp) becomes an `error`
-    // SSE event here, since a stream can't answer 503 like non-streaming does and no dialect defines
-    // "capacity" as a stop_reason (#1552, #1553).
-    if (std::strcmp(finish, "capacity") == 0 && !out.error_type) {
-        out.error_type = "overloaded_error";
-        out.error_message =
-            "the KV pool cannot hold this request; it was admitted and then dropped. "
-            "Shorten the prompt or retry when the server is less loaded.";
-    }
-    // "internal_error" is the worker's finish for a request cancelled from
-    // inside a failed step (host throw or device fault, AUDIT_ARCH_2026 D-1).
-    // Non-streaming answers 500; the stream says it in the same `error` event.
-    if (std::strcmp(finish, "internal_error") == 0 && !out.error_type) {
-        out.error_type = "internal_error";
-        out.error_message =
-            "the engine step failed and this request was cancelled. GET /health reports "
-            "whether the engine is faulted (code engine_faulted: restart the process).";
+    // "capacity" (a KV drop after the 200 went out) and "internal_error" (a failed step, D-1) end the
+    // stream on an error event carrying the non-streaming body; no dialect has a finish for them (#1552).
+    if (!out.error_type) {
+        out.error = engine_finish_error_(state, server_req->request.get(), finish);
+        if (out.error.status) {
+            const json& e = out.error.envelope["error"];
+            out.error_type = anthropic_error_type_for(e.value("type", ""), out.error.status);
+            out.error_message = e.value("message", "");
+        }
     }
     out.finish = finish;
     return true;
+}
+
+void write_openai_stream_error_(httplib::DataSink& sink, const EngineFinishError& err) {
+    const std::string frame = "data: " + dump_safe(err.envelope) + "\n\ndata: [DONE]\n\n";
+    sink.write(frame.data(), frame.size());
+    sink.done();
 }
 
 void finish_stream_accounting_(ServerState& state, ChatRequestContext& ctx,

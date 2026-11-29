@@ -834,25 +834,10 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         if (!finish)
             finish = "length";
 
-        // Admission refusal (invariant I6): the KV pool can never hold this prompt, so retrying at the
-        // same length never helps. 503 with the reason (not 200 with an empty completion, which read as
-        // "the model chose to say nothing").
-        if (std::strcmp(finish, "capacity") == 0) {
-            send_capacity_error_(res, state,
-                                 active_req && active_req->cancel_reason == imp::CancelReason::RecurrentCapacity);
-            return;
-        }
-
-        // "internal_error": the worker cancelled this request from inside a
-        // failed step (host throw or device fault, AUDIT_ARCH_2026 D-1). A 200
-        // with an empty completion would read as a model that chose silence.
-        if (std::strcmp(finish, "internal_error") == 0) {
-            const bool faulted = state.batching && state.batching->faulted();
-            send_json_error(res, 500, "internal_error",
-                            faulted ? "The engine faulted (CUDA context poisoned) and this process cannot "
-                                      "recover: restart it. GET /health reports code engine_faulted."
-                                    : "The engine step failed and this request was cancelled; retry.",
-                            /*param=*/nullptr, faulted ? "engine_faulted" : "engine_step_failed");
+        // Admission refusal (invariant I6) = 503, failed step = 500: a 200 with an empty completion read
+        // as "the model chose to say nothing". Same envelope as the streamed refusal (engine_finish_error_).
+        if (const EngineFinishError err = engine_finish_error_(state, active_req.get(), finish); err.status) {
+            send_engine_finish_error_(res, err);
             return;
         }
 

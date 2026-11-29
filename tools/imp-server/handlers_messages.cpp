@@ -68,6 +68,30 @@ inline std::string anth_delta_prefix(int block_index, const char* type, const ch
 // content_block_start before deltas and a content_block_stop after.
 enum class AnthBlock { NONE, THINKING, TEXT, TOOL_USE };
 
+// An OpenAI-dialect error answer as the Anthropic envelope: type translated (#1556, capacity_error and
+// server_error are not Anthropic types), code/param kept, status and Retry-After carried over.
+void forward_as_anthropic_error_(const httplib::Response& src, httplib::Response& res,
+                                 const std::string& request_id) {
+    json inner;
+    try {
+        inner = json::parse(src.body).value("error", json::object());
+    } catch (...) {
+        inner = json::object();
+    }
+    const std::string msg = inner.value("message", src.body.empty() ? "unknown" : src.body);
+    const std::string oai_type = inner.value("type", "");
+    json e = {{"type", anthropic_error_type_for(oai_type, src.status)}, {"message", msg}};
+    if (inner.contains("code") && !inner["code"].is_null())
+        e["code"] = inner["code"];
+    if (inner.contains("param") && !inner["param"].is_null())
+        e["param"] = inner["param"];
+    json out = {{"type", "error"}, {"error", std::move(e)}, {"request_id", request_id}};
+    res.status = src.status;
+    if (src.has_header("Retry-After"))
+        res.set_header("Retry-After", src.get_header_value("Retry-After"));
+    res.set_content(dump_safe(out), "application/json");
+}
+
 }  // anonymous namespace
 
 // Anthropic dialect adapter: reasoning -> thinking_delta, content -> text_delta, tool call ->
@@ -263,8 +287,10 @@ bool run_anthropic_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, Ser
     // server timeout used to arrive as stop_reason "max_tokens" (indistinguishable from budget
     // exhaustion) and admission refusal as "capacity" (not a real Anthropic stop_reason).
     if (res.error_type) {
-        out.emit("error", json{{"type", "error"},
-                               {"error", {{"type", res.error_type}, {"message", res.error_message}}}});
+        json e = {{"type", res.error_type}, {"message", res.error_message}};
+        if (res.error.status && res.error.envelope["error"].contains("code"))
+            e["code"] = res.error.envelope["error"]["code"];  // as the non-streaming body (#1556)
+        out.emit("error", json{{"type", "error"}, {"error", std::move(e)}});
         sink.done();
         finish_stream_accounting_(state, ctx, active_req, res, msg_id, "messages stream: ");
         return true;
@@ -490,6 +516,14 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
 
         ctx.t_start = std::chrono::high_resolution_clock::now();
 
+        // A refusal before admission answers like non-streaming: 503 overloaded_error, same body.
+        if (httplib::Response refusal; answer_refusal_before_stream_(refusal, state, *server_req, [&req] {
+                return req.is_connection_closed();
+            })) {
+            forward_as_anthropic_error_(refusal, res, request_id);
+            return;
+        }
+
         res.status = 200;
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
@@ -522,27 +556,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
     // non-200 status set by the inner handle_chat_completions shim is a real error to forward.
     const bool is_error = shim_res.status >= 400;
     if (is_error) {
-        // #1556: the OpenAI shim's error `type` was forwarded verbatim inside the Anthropic envelope,
-        // leaking non-Anthropic types (capacity_error, server_error) to SDK clients. Translated here;
-        // param/code are kept (additive fields).
-        json inner;
-        try {
-            inner = json::parse(shim_res.body).value("error", json::object());
-        } catch (...) {
-            inner = json::object();
-        }
-        const std::string msg = inner.value("message", shim_res.body.empty() ? "unknown" : shim_res.body);
-        const std::string oai_type = inner.value("type", "");
-        json e = {{"type", anthropic_error_type_for(oai_type, shim_res.status)}, {"message", msg}};
-        if (inner.contains("code") && !inner["code"].is_null())
-            e["code"] = inner["code"];
-        if (inner.contains("param") && !inner["param"].is_null())
-            e["param"] = inner["param"];
-        json out = {{"type", "error"}, {"error", std::move(e)}, {"request_id", request_id}};
-        res.status = shim_res.status;
-        if (shim_res.has_header("Retry-After"))
-            res.set_header("Retry-After", shim_res.get_header_value("Retry-After"));
-        res.set_content(dump_safe(out), "application/json");
+        forward_as_anthropic_error_(shim_res, res, request_id);
         return;
     }
 

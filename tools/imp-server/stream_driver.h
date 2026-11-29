@@ -56,9 +56,12 @@ struct StreamLoopResult {
     std::string stop_sequence;
     // error_type: set when the stream ended on a server fault, not the model finishing. Anthropic
     // turns it into an `error` SSE event; without it a timeout read as stop_reason "max_tokens" and
-    // a refusal as "capacity" (#1552, #1553). OpenAI ignores both deliberately (#1590, no enum member).
+    // a refusal as "capacity" (#1552, #1553). A timeout keeps finish_reason "length" on OpenAI (#1590).
     const char* error_type = nullptr;
     std::string error_message;
+    // Set with error_type for a finish non-streaming answers with a status ("capacity" 503, "internal_error"
+    // 500): that body, which the OpenAI dialects stream as `data: {"error": ...}` + [DONE] (vLLM).
+    EngineFinishError error;
     int n_output_tokens = 0;
     int n_reasoning_tokens = 0;
     double ttft_ms = 0.0;
@@ -79,6 +82,10 @@ struct StreamLoopResult {
 bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerState& state,
                       const std::shared_ptr<ServerRequest>& server_req, StreamDialect& d,
                       StreamLoopResult& out);
+
+// OpenAI chat / completions end of a stream on StreamLoopResult::error: `data: {"error": ...}` then
+// `data: [DONE]`, no finish_reason chunk (vLLM chat_completion_stream_generator). Then sink.done().
+void write_openai_stream_error_(httplib::DataSink& sink, const EngineFinishError& err);
 
 // Shared post-stream accounting: server metrics (request/token counters, TTFT,
 // inter-token latency), the JSONL request log, and the stderr summary line.

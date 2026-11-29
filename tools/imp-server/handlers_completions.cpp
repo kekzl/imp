@@ -11,6 +11,7 @@
 #include "completions_params.h"
 #include "stream_pipeline.h"
 #include "reasoning_split.h"
+#include "stream_driver.h"
 
 #include "runtime/request.h"
 
@@ -340,13 +341,19 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
             if (!finish)
                 finish = "length";
 
-            // Final chunk with finish_reason
-            std::string final_chunk = sse_completion_chunk(comp_id, created, snap_model_name, "",
-                                                           openai_finish_reason(finish), nullptr, infill);
-            sink.write(final_chunk.data(), final_chunk.size());
+            // A KV drop or failed step after the 200: the non-stream error body, then [DONE] (vLLM).
+            const EngineFinishError err = engine_finish_error_(state, server_req->request.get(), finish);
+            if (err.status) {
+                write_openai_stream_error_(sink, err);
+            } else {
+                // Final chunk with finish_reason
+                std::string final_chunk = sse_completion_chunk(comp_id, created, snap_model_name, "",
+                                                               openai_finish_reason(finish), nullptr, infill);
+                sink.write(final_chunk.data(), final_chunk.size());
+            }
 
             // Usage chunk if requested
-            if (include_usage) {
+            if (include_usage && !err.status) {
                 json usage_obj = {{"id", comp_id},
                                   {"object", "text_completion"},
                                   {"created", created},
@@ -364,9 +371,11 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
                 sink.write(usage_chunk.data(), usage_chunk.size());
             }
 
-            std::string done = "data: [DONE]\n\n";
-            sink.write(done.data(), done.size());
-            sink.done();
+            if (!err.status) {
+                std::string done = "data: [DONE]\n\n";
+                sink.write(done.data(), done.size());
+                sink.done();
+            }
 
             auto t_end = std::chrono::high_resolution_clock::now();
             double ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
@@ -477,6 +486,12 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
 
     if (!finish)
         finish = "length";
+
+    // Same answer as /v1/chat/completions: refusal 503, failed step 500, not 200 with finish "length".
+    if (const EngineFinishError err = engine_finish_error_(state, active_req.get(), finish); err.status) {
+        send_engine_finish_error_(res, err);
+        return;
+    }
 
     int n_output_tokens = static_cast<int>(output_ids.size()) + n_eos_counted;
     std::string text = !stop_sequences.empty() ? output_text : snap_tok->decode(output_ids);
@@ -715,6 +730,8 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
                              req.is_connection_closed,
                              lease};
     if (p.stream) {
+        if (answer_refusal_before_stream_(res, state, *server_req, cctx.client_gone))
+            return;
         stream_completion_response_(res, state, cctx, server_req);
     } else {
         nonstream_completion_response_(res, state, cctx, server_req);
