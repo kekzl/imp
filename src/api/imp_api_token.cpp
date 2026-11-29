@@ -3,6 +3,7 @@
 
 #include "api/imp_internal.h"
 #include "model/tokenizer.h"
+#include "runtime/engine.h"
 #include "runtime/request.h"
 
 #include <algorithm>
@@ -103,6 +104,12 @@ int imp_forced_decode_count(ImpContext ctx) {
     if (!ctx || !ctx->active_request)
         return -1;
     return static_cast<int>(ctx->active_request->forced_pos);
+}
+
+long long imp_decode_graph_replays(ImpContext ctx) {
+    if (!ctx || !ctx->engine)
+        return -1;
+    return ctx->engine->decode_graph_replays();
 }
 
 ImpError imp_forced_decode_nll(ImpContext ctx, double* out_nll_sum, int* out_n) {

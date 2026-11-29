@@ -71,7 +71,7 @@ docker run --rm --gpus all -v $HOME/models:/models \
 
 ### 2. Smoke + gates
 
-`make verify-fast` (`scripts/verify.sh`): degeneration detector on a real prompt, decode/prefill 8%, own-peak VRAM 10%, graphs-ON/OFF speedup >= 1.3x (2.64x at v0.34.0).
+`make verify-fast` (`scripts/verify.sh`): degeneration detector on a real prompt, decode/prefill 8%, own-peak VRAM 10%, graphs ON replay >= 90 % of decode steps, OFF 0 (the ON/OFF tok/s ratio is 1.02x on native Linux, info only).
 
 ### 3. Cross-stack smoke
 
