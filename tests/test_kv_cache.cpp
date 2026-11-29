@@ -1471,6 +1471,81 @@ TEST(KVCacheManagerTest, SnapshotChainSurvivesSharedPrefixAndBreaksOnRecycle) {
     mgr->free_sequence(3);
 }
 
+// A shadow whose primary was reclaimed is promoted when a forward restoring through it saves a
+// snapshot: it keeps its serial, so the chain that named it stays intact (live: 0 of 14960 restored).
+TEST(KVCacheManagerTest, SnapshotChainSurvivesShadowPromotedAfterPrimaryReclaim) {
+    auto mgr = MakeManager(8);
+    mgr->set_prefix_caching_enabled(true);
+    std::vector<int32_t> a(40), b(40);
+    std::iota(a.begin(), a.end(), 1);
+    std::copy(a.begin(), a.begin() + 32, b.begin());
+    std::iota(b.begin() + 32, b.end(), 900);
+
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(0, a, 0), 0);
+    const auto chain_a = mgr->adopt_chain(0, a, 2, 0, 0);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(1, b, 0), 0);  // same 2 blocks, own copies: shadows
+    const auto chain_b = mgr->adopt_chain(1, b, 2, 0, 0);
+    ASSERT_EQ(chain_b.size(), 2u);
+    mgr->free_sequence(0);  // LRU front: the 2 primaries
+    mgr->free_sequence(1);
+    ASSERT_EQ(mgr->num_cached_blocks(), 4);
+
+    // 6 fresh blocks: 4 free + the 2 primaries reclaimed, the shadows stay cached.
+    std::vector<int32_t> filler(96);
+    std::iota(filler.begin(), filler.end(), 7000);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(2, filler, 0), 0);
+    mgr->free_sequence(2);
+    EXPECT_FALSE(mgr->chain_intact(chain_a));
+    ASSERT_TRUE(mgr->chain_intact(chain_b));
+
+    // The next turn restores through chain_b and saves its own snapshot over the same blocks.
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(3, b, 2, 0, chain_b), 2);
+    for (int i = 0; i < 2; ++i)
+        ASSERT_EQ(mgr->block_table(3)[i], chain_b[i].block_id) << "block " << i;
+    const auto chain_c = mgr->adopt_chain(3, b, 2, 0, 0);
+    EXPECT_TRUE(mgr->chain_intact(chain_c));
+    EXPECT_TRUE(mgr->chain_intact(chain_b)) << "promoting the shadow re-serialled it";
+    mgr->free_sequence(3);
+    EXPECT_TRUE(mgr->chain_intact(chain_b));
+    // The promoted shadow is the primary now: a lookup without the chain finds it.
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(4, b, 2), 2);
+    EXPECT_EQ(mgr->block_table(4)[0], chain_b[0].block_id);
+    mgr->free_sequence(4);
+}
+
+// A held cached block is counted reclaimable but frees nothing when reclaimed, so an admitted
+// request can fail allocation; the cached blocks it took go back bound, their chain intact.
+TEST(KVCacheManagerTest, FailedPrefixAllocationKeepsTakenCachedBlocksBound) {
+    auto mgr = MakeManager(8);
+    mgr->set_prefix_caching_enabled(true);
+    std::vector<int32_t> a(40), c(48), d(128);
+    std::iota(a.begin(), a.end(), 1);
+    std::iota(c.begin(), c.end(), 3000);
+    std::copy(a.begin(), a.begin() + 32, d.begin());
+    std::iota(d.begin() + 32, d.end(), 5000);
+
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(0, a, 0), 0);
+    const auto chain_a = mgr->adopt_chain(0, a, 2, 0, 0);
+    mgr->free_sequence(0);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(1, c, 0), 0);
+    mgr->register_block_hashes(1, c);
+    const int c0 = mgr->block_table(1)[0];
+    mgr->free_sequence(1);
+    ASSERT_EQ(mgr->num_cached_blocks(), 5);
+    std::vector<size_t> c_hashes;
+    ASSERT_EQ(mgr->longest_cached_prefix_blocks(c, c_hashes), 3);
+    ASSERT_EQ(mgr->hold_cached_block(c_hashes[0], 9), c0);  // e.g. a transcript tail being restored
+
+    // 3 free + 5 reclaimable = 8 blocks admitted; the held one frees nothing: 2 taken + 5 < 8.
+    ASSERT_TRUE(mgr->can_allocate(8));
+    ASSERT_LT(mgr->allocate_blocks_with_prefix(2, d, 2, 0, chain_a), 0);
+    EXPECT_TRUE(mgr->chain_intact(chain_a)) << "rollback freed the cached blocks it took";
+    EXPECT_EQ(mgr->num_cached_blocks(), 2) << "chain_a's blocks back in the cache, c's reclaimed";
+    mgr->release_held_block(9);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(3, a, 2, 0, chain_a), 2);
+    mgr->free_sequence(3);
+}
+
 // Same block ids, same hashes, another forward: only the bind serial tells the chains apart.
 TEST(KVCacheManagerTest, SnapshotChainBreaksOnSameBlockRebound) {
     auto mgr = MakeManager(1);  // one block: every allocation gets the same id
