@@ -1516,7 +1516,11 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         executor_->forward_logits(state, decode_logits_out, dec_stream);
         mtp_carry_rows_(valid_decode, 0, dec_stream);
         cfg_combine_rows_(valid_decode, decode_logits_out, dec_stream);
+        if (s_timing)
+            tp2 = std::chrono::steady_clock::now();
         tokens = sample_decode_rows_(state, valid_decode, decode_logits_out, dec_stream);
+        if (s_timing)
+            tp3 = std::chrono::steady_clock::now();
     }
 
     gpu_private.free();  // no-op on the pool path
@@ -1695,12 +1699,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
                                 dec_stream);
     if (s_timing) {
         auto tp4 = std::chrono::steady_clock::now();
-        // Non-graph fallback path never sets tp2/tp3: fold everything after
-        // build into "fwd" rather than reporting garbage.
-        if (tp2.time_since_epoch().count() == 0)
-            tp2 = tp4;
-        if (tp3.time_since_epoch().count() == 0)
-            tp3 = tp4;
+        // Both branches set tp2/tp3; eager (Inkling): "fwd" = enqueue, "sample" = the GPU wait.
         auto us = [](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
         g_step_timing.build += us(tp0, tp1);
         g_step_timing.fwd += us(tp1, tp2);
