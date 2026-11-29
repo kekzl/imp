@@ -340,14 +340,14 @@ TEST(PrefixEquivTest, MaxReuseBlocksCapsSharing) {
     mgr->free_sequence(1);
 }
 
-// ── (9b) rollback of a partial allocation must drop the hashes it took ────
+// ── (9b) rollback of a partial allocation returns every block to one owner ────
 // `allocate_blocks_with_prefix` can move a cached block's reference into the
 // new sequence and only THEN fail to allocate a fresh block, at which point
-// rollback_partial_allocation() returns everything. Those moved-in blocks left
-// cached_blocks_map_ but their entries are still in the prefix-hash table, so
-// the rollback has to drop them (kv_cache_manager.cpp:542/562 →
-// drop_stale_hash_if_last). If it does not, the next request for the same
-// prefix could "hit" a block that is back in the free pool — the
+// rollback_partial_allocation() returns everything: fresh blocks to the free
+// pool (hashes dropped, drop_stale_hash_if_last), blocks taken from the cache
+// back to the cache LRU with their binding (freeing them broke the recurrent
+// snapshot chains naming them: Flash-Next, 4 agent sessions, 13 of 791 turns
+// re-prefilled their own prefix). A hash hit on a free-pool block would be the
 // double-ownership bug the trim path's own comment names.
 //
 // Measured, so the comment does not overclaim: stubbing drop_stale_hash_if_last
@@ -378,14 +378,16 @@ TEST(PrefixEquivTest, RollbackOfPartialAllocationDropsItsHashes) {
     ASSERT_EQ(mgr->allocate_blocks_with_prefix(1, too_big), -1)
         << "a 5-block request must not fit a 4-block pool";
     ASSERT_TRUE(mgr->block_table(1).empty());
-    ASSERT_EQ(mgr->num_free_blocks(), 4) << "rollback must return every block";
+    ASSERT_EQ(mgr->num_free_blocks(), 2) << "the 2 fresh blocks go back to the free pool";
+    ASSERT_EQ(mgr->num_cached_blocks(), 2) << "the 2 blocks taken from the cache go back to it";
+    ASSERT_EQ(mgr->num_reclaimable_cached_blocks(), 2);
 
-    // The rolled-back blocks are free again, so their hash entries must be gone.
-    // A hit here would hand out a block nobody owns.
+    // The cached prefix hits again, and the hit takes nothing from the free pool:
+    // a hash on a free-pool block would hand out a block nobody owns.
     const int reused = mgr->allocate_blocks_with_prefix(2, p);
-    EXPECT_EQ(reused, 0)
-        << "rolled-back prefix falsely re-hit a block that went back to the free pool "
-           "— STALE-HASH BUG";
+    EXPECT_EQ(reused, 2) << "the rolled-back cached prefix must stay reusable";
+    EXPECT_EQ(mgr->num_free_blocks(), 2) << "a prefix hit came out of the free pool: STALE-HASH BUG";
+    EXPECT_EQ(mgr->num_cached_blocks(), 0);
     mgr->free_sequence(2);
 }
 
