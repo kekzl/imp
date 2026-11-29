@@ -1172,6 +1172,126 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
     cudaStreamDestroy(stream);
 }
 
+// FP4 KV multitok kernels at head_dim 64 / 128 / 256 / 512, one scale format per Path (NVFP4 E4M3,
+// MXFP4-KV UE8M0), vs fp64: GQA ratios 2 / 4 / 8 and MHA, kv_len {64, 333, 1024}, full / sliding
+// window 200 / blocks 4..9 evicted + 32 sinks, split-K and forced single split, per-head (hpc 1) and
+// grouped (hpc auto) kernels. Every arm stays in the frozen envelope and differs from the scalar
+// kernel (proof the multitok kernel ran); split and unsplit differ from kv_len 333 (proof of splits).
+template <typename Path>
+static void fp4_multitok_head_dim_sweep() {
+    cudaStream_t stream;
+    cudaStreamCreate(&stream);
+    void* d_scratch = nullptr;
+    const size_t scratch_bytes = (size_t)64 << 20;
+    cudaMalloc(&d_scratch, scratch_bytes);
+    struct Shape {
+        int nh, nkv;
+    };
+    process_diag_set_paged_nvfp4_mma(0);  // the MMA route has its own test (PagedNvfp4Mma)
+    for (int hd : {64, 128, 256, 512}) {
+        for (const Shape sh : {Shape{8, 4}, Shape{16, 4}, Shape{16, 2}, Shape{8, 8}}) {
+            for (int kv_len : {64, 333, 1024}) {
+                for (int kase = 0; kase < 3; kase++) {
+                    if (kase == 2 && kv_len < 333)
+                        continue;
+                    const int window = (kase == 1) ? 200 : (kase == 2) ? 96 : 0;
+                    const int n_sinks = (kase == 2) ? 32 : 0;
+                    const float scale = 1.0f / std::sqrt((float)hd);
+                    const int num_blocks = (kv_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
+                    const size_t q_elems = (size_t)sh.nh * hd;
+                    const size_t tok = (size_t)sh.nkv * hd;
+                    const uint32_t seed = 0x4D4Du + (uint32_t)kv_len * 7u + (uint32_t)sh.nh * 13u +
+                                          (uint32_t)sh.nkv * 5u + (uint32_t)hd + (uint32_t)kase;
+                    std::vector<half> Qh(q_elems), Kh(kv_len * tok), Vh(kv_len * tok);
+                    lcg_fill(Qh, seed + 1, 2.0f);
+                    lcg_fill(Kh, seed + 2, 2.0f);
+                    lcg_fill(Vh, seed + 3, 1.0f);
+                    std::vector<int> bt(num_blocks);
+                    for (int i = 0; i < num_blocks; i++)
+                        bt[i] = (kase == 2 && i >= 4 && i < 10) ? -1 : i;
+                    std::vector<int> live;
+                    for (int i = 0; i < kv_len; i++) {
+                        if (kase == 1 && i < kv_len - window)
+                            continue;
+                        if (bt[i / BLOCK_SIZE] < 0)
+                            continue;
+                        live.push_back(i);
+                    }
+                    std::vector<half> Kl(live.size() * tok), Vl(live.size() * tok);
+                    for (size_t j = 0; j < live.size(); j++)
+                        for (size_t e = 0; e < tok; e++) {
+                            Kl[j * tok + e] = Kh[(size_t)live[j] * tok + e];
+                            Vl[j * tok + e] = Vh[(size_t)live[j] * tok + e];
+                        }
+                    std::vector<double> ref;
+                    ref_decode_f64(Qh, Kl, Vl, ref, (int)live.size(), sh.nh, sh.nkv, hd, scale);
+                    int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+                    int ctx = kv_len;
+                    int* d_ctx = (int*)up(&ctx, sizeof(int));
+                    void* d_q = up(Qh.data(), q_elems * sizeof(half));
+                    void* d_o = nullptr;
+                    cudaMalloc(&d_o, q_elems * sizeof(half));
+                    PathCtx c{stream, kv_len,  sh.nh, sh.nkv, hd,   num_blocks,
+                              scale,  q_elems, &Kh,   &Vh,    &ref, f16_tensor(d_q, {1, 1, sh.nh, hd}),
+                              d_o,    d_bt,    d_ctx};
+                    c.splitk = {.ptr = d_scratch, .size = scratch_bytes};
+                    c.sliding_window = window;
+                    c.n_sinks = n_sinks;
+                    std::vector<float> o_auto[2];
+                    for (int force_fallback : {0, 1}) {
+                        process_diag_set_force_splitk_fallback(force_fallback != 0);
+                        char trace[160];
+                        snprintf(trace, sizeof(trace), "%s %d/%d hd=%d kv_len=%d case=%d %s", Path::name(),
+                                 sh.nh, sh.nkv, hd, kv_len, kase, force_fallback ? "unsplit" : "split");
+                        SCOPED_TRACE(trace);
+                        process_diag_set_paged_nvfp4_multitok(1);
+                        const ErrStats e_scalar = Path::run(c);
+                        const std::vector<float> o_scalar = read_o(d_o, q_elems);
+                        process_diag_set_paged_nvfp4_multitok(4);
+                        std::string line;
+                        for (int hpc : {1, 0}) {
+                            process_diag_set_paged_nvfp4_hpc(hpc);
+                            const ErrStats e_mt = Path::run(c);
+                            const std::vector<float> o_mt = read_o(d_o, q_elems);
+                            EXPECT_EQ(e_mt.nan_count, 0) << "hpc " << hpc;
+                            EXPECT_LT(e_mt.max_rel, Path::envelope()) << "hpc " << hpc << ": " << e_mt.str();
+                            double max_diff = 0.0;
+                            for (size_t i = 0; i < q_elems; i++)
+                                max_diff = std::max(max_diff, (double)std::fabs(o_mt[i] - o_scalar[i]));
+                            EXPECT_GT(max_diff, 0.0) << "hpc " << hpc << ": equals the scalar kernel";
+                            if (hpc == 0)
+                                o_auto[force_fallback] = o_mt;
+                            line += " | hpc " + std::to_string(hpc) + " " + e_mt.str();
+                        }
+                        process_diag_set_paged_nvfp4_hpc(0);
+                        printf("PagedNvfp4Multitok %s: scalar %s%s\n", trace, e_scalar.str().c_str(),
+                               line.c_str());
+                    }
+                    if (kv_len >= 333)
+                        EXPECT_NE(memcmp(o_auto[0].data(), o_auto[1].data(), q_elems * sizeof(float)), 0)
+                            << Path::name() << " " << sh.nh << "/" << sh.nkv << " hd=" << hd
+                            << " kv_len=" << kv_len << " case=" << kase
+                            << ": split equals unsplit, the split route did not split";
+                    cudaFree(d_q);
+                    cudaFree(d_o);
+                    cudaFree(d_bt);
+                    cudaFree(d_ctx);
+                }
+            }
+        }
+    }
+    process_diag_set_force_splitk_fallback(false);
+    process_diag_set_paged_nvfp4_multitok(4);
+    process_diag_set_paged_nvfp4_hpc(0);
+    process_diag_set_paged_nvfp4_mma(64);
+    cudaFree(d_scratch);
+    cudaStreamDestroy(stream);
+}
+
+TEST(PagedNvfp4Multitok, AllHeadDimsNvfp4) { fp4_multitok_head_dim_sweep<PathNVFP4>(); }
+
+TEST(PagedNvfp4Multitok, AllHeadDimsMxfp4Kv) { fp4_multitok_head_dim_sweep<PathMXFP4KV>(); }
+
 // F16 multitok kernel (process_diag_paged_f16_multitok) vs fp64 ref, both routes (split-K on
 // batch-1 shapes, forced single-split) and every heads-per-CTA instance the ratio allows.
 TEST(PagedF16Multitok, MatchesReferenceBothRoutes) {

@@ -364,7 +364,8 @@ bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a) {
     const int sliding_window = a.sliding_window;
     const float scale = a.scale, softcap = a.softcap;
     cudaStream_t stream = a.stream;
-    if (partial == nullptr || num_splits < 2 || block_size != kMmaBlock || n_kv_heads <= 0)
+    // E4M3 scales only: the UE8M0 (MXFP4_KV) arm runs the multitok kernels.
+    if (partial == nullptr || num_splits < 2 || block_size != kMmaBlock || n_kv_heads <= 0 || a.ue8m0_scales)
         return false;
     if (head_dim != 128 && head_dim != 256)
         return false;

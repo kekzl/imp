@@ -2,7 +2,8 @@
 // multitok kernel's one CTA per Q head re-reading/re-dequantizing the same nibbles). A CTA
 // holds HPC Q heads of one KV head: loads/converts the K row once, dots against HPC q vectors,
 // converts V once, accumulates into HPC outputs. Grid (batch, n_kv_heads*groups[,splits]).
-// Unnormalized (m,l,o) per head, one division at the end.
+// Unnormalized (m,l,o) per head, one division at the end. HD=64/128/256/512, E4M3 (NVFP4) or UE8M0
+// (MXFP4_KV) scales.
 #include "compute/attention_paged.h"
 #include "compute/attention_paged_common.cuh"
 #include "core/pdl_device.cuh"
@@ -19,9 +20,11 @@ namespace imp {
 namespace {
 
 using nvfp4_mt::fp4_pair_to_half2;
+using nvfp4_mt::kv_scale_to_float;
 using nvfp4_mt::load_packed;
 using nvfp4_mt::load_q_half2;
-using nvfp4_mt::ue4m3_scale_to_float;
+using nvfp4_mt::packed_byte;
+using nvfp4_mt::packed_row_t;
 
 template <int HEAD_DIM, int HPC>
 struct GqaState {
@@ -56,8 +59,8 @@ struct GqaState {
 template <int TOK, int PACK>
 __device__ __forceinline__ void load_v_tokens(const uint8_t* __restrict__ V_lane,
                                               const uint8_t* __restrict__ V_sc_lane, int t, int n_tok,
-                                              int kv_slot_stride, int sc_slot_stride, uint32_t (&vw)[TOK],
-                                              uint8_t (&vs)[TOK]) {
+                                              int kv_slot_stride, int sc_slot_stride,
+                                              packed_row_t<PACK> (&vw)[TOK], uint8_t (&vs)[TOK]) {
 #pragma unroll
     for (int i = 0; i < TOK; i++) {
         const int ti = (t + i < n_tok) ? (t + i) : (n_tok - 1);
@@ -68,7 +71,7 @@ __device__ __forceinline__ void load_v_tokens(const uint8_t* __restrict__ V_lane
 
 // Tokens [first_tok, n_tok) of one block for this warp, TOK at a time, for
 // HPC heads. K/V nibbles and scales are loaded and converted once per token.
-template <int HEAD_DIM, int TOK, int HPC>
+template <int HEAD_DIM, int TOK, int HPC, ScaleDtype S>
 __device__ __forceinline__ void nvfp4_block_multitok_gqa(
     const uint8_t* __restrict__ K_block, const uint8_t* __restrict__ V_block,
     const uint8_t* __restrict__ K_sc_block, const uint8_t* __restrict__ V_sc_block, int first_tok, int n_tok,
@@ -77,14 +80,14 @@ __device__ __forceinline__ void nvfp4_block_multitok_gqa(
     GqaState<HEAD_DIM, HPC>& st) {
     constexpr int ELEMS = HEAD_DIM / WARP_SIZE;
     constexpr int PACK = ELEMS / 2;
-    // #2218 bounded: kv_head * kv_head_bytes <= kMaxHeads * 128 = 2^19, kv_head * sc_groups <= kMaxHeads
-    // * 16 = 2^16 (model_limits.h:24; callers pass HEAD_DIM / 2, / 16; HEAD_DIM <= 256 by refusal :353).
+    // #2218 bounded: kv_head * kv_head_bytes <= kMaxHeads * 256 = 2^20, kv_head * sc_groups <= kMaxHeads
+    // * 32 = 2^17 (model_limits.h:24; callers pass HEAD_DIM / 2, / 16; HEAD_DIM <= 512 by refusal).
     const uint8_t* K_lane = K_block + static_cast<ptrdiff_t>(kv_head * kv_head_bytes) + (lane_offset / 2);
     const uint8_t* V_lane = V_block + static_cast<ptrdiff_t>(kv_head * kv_head_bytes) + (lane_offset / 2);
     const uint8_t* K_sc_lane = K_sc_block + static_cast<ptrdiff_t>(kv_head * sc_groups) + lane_group;
     const uint8_t* V_sc_lane = V_sc_block + static_cast<ptrdiff_t>(kv_head * sc_groups) + lane_group;
     for (int t = first_tok; t < n_tok; t += TOK) {
-        uint32_t kw[TOK];
+        packed_row_t<PACK> kw[TOK];
         uint8_t ks[TOK];
 #pragma unroll
         for (int i = 0; i < TOK; i++) {
@@ -92,7 +95,7 @@ __device__ __forceinline__ void nvfp4_block_multitok_gqa(
             kw[i] = load_packed<PACK>(K_lane + (static_cast<int64_t>(ti) * kv_slot_stride));
             ks[i] = __ldg(K_sc_lane + (static_cast<int64_t>(ti) * sc_slot_stride));
         }
-        uint32_t vw[TOK];
+        packed_row_t<PACK> vw[TOK];
         uint8_t vs[TOK];
         auto load_v = [&]() {
             load_v_tokens<TOK, PACK>(V_lane, V_sc_lane, t, n_tok, kv_slot_stride, sc_slot_stride, vw, vs);
@@ -108,11 +111,11 @@ __device__ __forceinline__ void nvfp4_block_multitok_gqa(
         for (int i = 0; i < TOK; i++) {
             // The lane's PACK pairs share one UE4M3 group scale: dot the raw
             // E2M1 values (exact in fp16) and apply the scale once per head.
-            const float ksc = ue4m3_scale_to_float(ks[i]);
+            const float ksc = kv_scale_to_float<S>(ks[i]);
             half2 kh2[PACK];
 #pragma unroll
             for (int b = 0; b < PACK; b++)
-                kh2[b] = fp4_pair_to_half2((kw[i] >> (8 * b)) & 0xFF);
+                kh2[b] = fp4_pair_to_half2(packed_byte(kw[i], b));
 #pragma unroll
             for (int h = 0; h < HPC; h++) {
                 half2 acc = __hmul2(q_h2[h][0], kh2[0]);
@@ -162,11 +165,11 @@ __device__ __forceinline__ void nvfp4_block_multitok_gqa(
                 st.o[h][e] *= alpha[h];
 #pragma unroll
         for (int i = 0; i < TOK; i++) {
-            const float vsc = ue4m3_scale_to_float(vs[i]);
+            const float vsc = kv_scale_to_float<S>(vs[i]);
             float vf[ELEMS];
 #pragma unroll
             for (int b = 0; b < PACK; b++) {
-                const float2 f = __half22float2(fp4_pair_to_half2((vw[i] >> (8 * b)) & 0xFF));
+                const float2 f = __half22float2(fp4_pair_to_half2(packed_byte(vw[i], b)));
                 vf[2 * b] = f.x;
                 vf[(2 * b) + 1] = f.y;
             }
@@ -181,7 +184,7 @@ __device__ __forceinline__ void nvfp4_block_multitok_gqa(
     }
 }
 
-template <int HEAD_DIM, int HPC>
+template <int HEAD_DIM, int HPC, ScaleDtype S>
 __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_decode_nvfp4_multitok_gqa_kernel(
     const half* __restrict__ Q, const uint8_t* __restrict__ K_cache, const uint8_t* __restrict__ V_cache,
     const uint8_t* __restrict__ K_scales, const uint8_t* __restrict__ V_scales, half* __restrict__ O,
@@ -232,13 +235,13 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_decode_nvfp4_mu
         if (tok_start + n_tok > ctx_len)
             n_tok = ctx_len - tok_start;
         const int first_tok = (tok_start < effective_start) ? (effective_start - tok_start) : 0;
-        nvfp4_block_multitok_gqa<HEAD_DIM, 4, HPC>(K_cache + ((int64_t)phys * kv_block_stride),
-                                                   V_cache + ((int64_t)phys * kv_block_stride),
-                                                   K_scales + ((int64_t)phys * sc_block_stride),
-                                                   V_scales + ((int64_t)phys * sc_block_stride), first_tok,
-                                                   n_tok, kv_slot_stride, sc_slot_stride, kv_head_bytes,
-                                                   sc_groups, kv_head, lane_offset, lane_group, q_h2, scale,
-                                                   softcap, st);
+        nvfp4_block_multitok_gqa<HEAD_DIM, 4, HPC, S>(K_cache + ((int64_t)phys * kv_block_stride),
+                                                      V_cache + ((int64_t)phys * kv_block_stride),
+                                                      K_scales + ((int64_t)phys * sc_block_stride),
+                                                      V_scales + ((int64_t)phys * sc_block_stride), first_tok,
+                                                      n_tok, kv_slot_stride, sc_slot_stride, kv_head_bytes,
+                                                      sc_groups, kv_head, lane_offset, lane_group, q_h2,
+                                                      scale, softcap, st);
     }
 
     pdl_trigger();  // KV walk done; the dependent o_proj may be scheduled during the reduce + O store
@@ -253,7 +256,7 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_decode_nvfp4_mu
     }
 }
 
-template <int HEAD_DIM, int HPC>
+template <int HEAD_DIM, int HPC, ScaleDtype S>
 __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_splitk_nvfp4_multitok_gqa_kernel(
     const half* __restrict__ Q, const uint8_t* __restrict__ K_cache, const uint8_t* __restrict__ V_cache,
     const uint8_t* __restrict__ K_scales, const uint8_t* __restrict__ V_scales,
@@ -317,13 +320,13 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_splitk_nvfp4_mu
         if (tok_start + n_tok > ctx_len)
             n_tok = ctx_len - tok_start;
         const int first_tok = (tok_start < effective_start) ? (effective_start - tok_start) : 0;
-        nvfp4_block_multitok_gqa<HEAD_DIM, 4, HPC>(K_cache + ((int64_t)phys * kv_block_stride),
-                                                   V_cache + ((int64_t)phys * kv_block_stride),
-                                                   K_scales + ((int64_t)phys * sc_block_stride),
-                                                   V_scales + ((int64_t)phys * sc_block_stride), first_tok,
-                                                   n_tok, kv_slot_stride, sc_slot_stride, kv_head_bytes,
-                                                   sc_groups, kv_head, lane_offset, lane_group, q_h2, scale,
-                                                   softcap, st);
+        nvfp4_block_multitok_gqa<HEAD_DIM, 4, HPC, S>(K_cache + ((int64_t)phys * kv_block_stride),
+                                                      V_cache + ((int64_t)phys * kv_block_stride),
+                                                      K_scales + ((int64_t)phys * sc_block_stride),
+                                                      V_scales + ((int64_t)phys * sc_block_stride), first_tok,
+                                                      n_tok, kv_slot_stride, sc_slot_stride, kv_head_bytes,
+                                                      sc_groups, kv_head, lane_offset, lane_group, q_h2,
+                                                      scale, softcap, st);
     }
 
     pdl_trigger();  // KV walk done; the dependent may be scheduled during the reduce + partial store
@@ -338,7 +341,7 @@ __global__ void __launch_bounds__(BLOCK_THREADS) paged_attention_splitk_nvfp4_mu
     }
 }
 
-template <int HEAD_DIM, int HPC>
+template <int HEAD_DIM, int HPC, ScaleDtype S>
 void launch_gqa(const half* Q, const uint8_t* K_cache, const uint8_t* V_cache, const uint8_t* K_scales,
                 const uint8_t* V_scales, half* O, float* partial, const int* block_tables,
                 const int* context_lens, int batch_size, int n_heads, int n_kv_heads, int n_q_per_kv,
@@ -350,7 +353,7 @@ void launch_gqa(const half* Q, const uint8_t* K_cache, const uint8_t* V_cache, c
     const int groups = n_kv_heads * (n_q_per_kv / HPC);
     if (num_splits > 1) {
         dim3 grid(batch_size, groups, num_splits);
-        paged_attention_splitk_nvfp4_multitok_gqa_kernel<HEAD_DIM, HPC>
+        paged_attention_splitk_nvfp4_multitok_gqa_kernel<HEAD_DIM, HPC, S>
             <<<grid, block, smem_bytes, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
                                                   block_tables, context_lens, n_heads, n_kv_heads, n_q_per_kv,
                                                   block_size, scale, max_num_blocks, num_splits,
@@ -358,7 +361,7 @@ void launch_gqa(const half* Q, const uint8_t* K_cache, const uint8_t* V_cache, c
         IMP_CUDA_CHECK_LAUNCH();
     } else {
         dim3 grid(batch_size, groups);
-        paged_attention_decode_nvfp4_multitok_gqa_kernel<HEAD_DIM, HPC>
+        paged_attention_decode_nvfp4_multitok_gqa_kernel<HEAD_DIM, HPC, S>
             <<<grid, block, smem_bytes, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, O, block_tables,
                                                   context_lens, n_heads, n_kv_heads, n_q_per_kv, block_size,
                                                   scale, max_num_blocks, sliding_window, softcap, attn_sinks);
@@ -366,13 +369,63 @@ void launch_gqa(const half* Q, const uint8_t* K_cache, const uint8_t* V_cache, c
     }
 }
 
+template <int HD, int HPC, ScaleDtype S>
+void launch_gqa_args(const PagedDecodeArgs& a, int n_q_per_kv) {
+    launch_gqa<HD, HPC, S>(a.Q, static_cast<const uint8_t*>(a.K_cache),
+                           static_cast<const uint8_t*>(a.V_cache), a.K_scales, a.V_scales, a.O, a.partial,
+                           a.block_tables, a.context_lens, a.batch_size, a.n_heads, a.n_kv_heads, n_q_per_kv,
+                           a.block_size, a.scale, a.max_num_blocks, a.num_splits, a.sliding_window, a.softcap,
+                           a.attn_sinks, a.stream);
+}
+
+// hpc as resolved by paged_attention_nvfp4_multitok_heads_per_cta (HD=512: 2 only, HD=64: 4 / 2).
+template <int HD, ScaleDtype S>
+void launch_gqa_hpc(const PagedDecodeArgs& a, int n_q_per_kv, int hpc) {
+    if constexpr (HD == 512) {
+        launch_gqa_args<HD, 2, S>(a, n_q_per_kv);
+    } else if constexpr (HD == 64) {
+        if (hpc == 4)
+            launch_gqa_args<HD, 4, S>(a, n_q_per_kv);
+        else
+            launch_gqa_args<HD, 2, S>(a, n_q_per_kv);
+    } else {
+        if (hpc == 4)
+            launch_gqa_args<HD, 4, S>(a, n_q_per_kv);
+        else if (hpc == 3)
+            launch_gqa_args<HD, 3, S>(a, n_q_per_kv);
+        else
+            launch_gqa_args<HD, 2, S>(a, n_q_per_kv);
+    }
+}
+
+template <ScaleDtype S>
+void launch_gqa_hd(const PagedDecodeArgs& a, int n_q_per_kv, int hpc) {
+    switch (a.head_dim) {
+        case 64:
+            launch_gqa_hpc<64, S>(a, n_q_per_kv, hpc);
+            break;
+        case 128:
+            launch_gqa_hpc<128, S>(a, n_q_per_kv, hpc);
+            break;
+        case 256:
+            launch_gqa_hpc<256, S>(a, n_q_per_kv, hpc);
+            break;
+        default:
+            launch_gqa_hpc<512, S>(a, n_q_per_kv, hpc);
+            break;
+    }
+}
+
 }  // namespace
 
 int paged_attention_nvfp4_multitok_heads_per_cta(int head_dim, int n_q_per_kv, int requested) {
-    if (head_dim != 128 && head_dim != 256)
+    if (head_dim != 64 && head_dim != 128 && head_dim != 256 && head_dim != 512)
         return 0;
     if (n_q_per_kv < 2 || n_q_per_kv > 16)
         return 0;
+    // HD=512: 2 heads per CTA (16 fp32 accumulators per head and lane), 0 for odd ratios.
+    if (head_dim == 512)
+        return (n_q_per_kv % 2 == 0) ? 2 : 0;
     // The largest of 4 / 3 / 2 dividing the GQA ratio (Qwen3.8 24/4 = 6 -> 3,
     // Qwen3-14B 40/8 = 5 -> 0: no grouping), or the caller's choice when it
     // divides. 1 = the per-head kernels.
@@ -382,48 +435,21 @@ int paged_attention_nvfp4_multitok_heads_per_cta(int head_dim, int n_q_per_kv, i
     if (hpc == 0 || n_q_per_kv % hpc != 0) {
         hpc = (n_q_per_kv % 4 == 0) ? 4 : (n_q_per_kv % 3 == 0) ? 3 : (n_q_per_kv % 2 == 0) ? 2 : 0;
     }
+    // HD=64: no 3-head instance (ptxas: 16 B stack frame); ratio 6 takes 2, ratio 3 the per-head kernel.
+    if (head_dim == 64 && hpc == 3)
+        hpc = (n_q_per_kv % 2 == 0) ? 2 : 0;
     return hpc;
 }
 
 bool paged_attention_nvfp4_multitok_gqa_launch(const PagedDecodeArgs& a) {
-    const half* Q = a.Q;
-    const auto* K_cache = static_cast<const uint8_t*>(a.K_cache);
-    const auto* V_cache = static_cast<const uint8_t*>(a.V_cache);
-    const uint8_t *K_scales = a.K_scales, *V_scales = a.V_scales;
-    half* O = a.O;
-    float* partial = a.partial;
-    const int *block_tables = a.block_tables, *context_lens = a.context_lens;
-    const int batch_size = a.batch_size, n_heads = a.n_heads, n_kv_heads = a.n_kv_heads,
-              head_dim = a.head_dim;
-    const int block_size = a.block_size, max_num_blocks = a.max_num_blocks, num_splits = a.num_splits;
-    const int sliding_window = a.sliding_window, heads_per_cta = a.heads_per_cta;
-    const float scale = a.scale, softcap = a.softcap;
-    const half* attn_sinks = a.attn_sinks;
-    cudaStream_t stream = a.stream;
-    const int n_q_per_kv = (n_kv_heads > 0) ? n_heads / n_kv_heads : 0;
-    const int hpc = paged_attention_nvfp4_multitok_heads_per_cta(head_dim, n_q_per_kv, heads_per_cta);
+    const int n_q_per_kv = (a.n_kv_heads > 0) ? a.n_heads / a.n_kv_heads : 0;
+    const int hpc = paged_attention_nvfp4_multitok_heads_per_cta(a.head_dim, n_q_per_kv, a.heads_per_cta);
     if (hpc == 0)
         return false;
-#define LAUNCH_GQA(HD, HPCV)                                                                              \
-    launch_gqa<HD, HPCV>(Q, K_cache, V_cache, K_scales, V_scales, O, partial, block_tables, context_lens, \
-                         batch_size, n_heads, n_kv_heads, n_q_per_kv, block_size, scale, max_num_blocks,  \
-                         num_splits, sliding_window, softcap, attn_sinks, stream)
-    if (head_dim == 256) {
-        if (hpc == 4)
-            LAUNCH_GQA(256, 4);
-        else if (hpc == 3)
-            LAUNCH_GQA(256, 3);
-        else
-            LAUNCH_GQA(256, 2);
-    } else {
-        if (hpc == 4)
-            LAUNCH_GQA(128, 4);
-        else if (hpc == 3)
-            LAUNCH_GQA(128, 3);
-        else
-            LAUNCH_GQA(128, 2);
-    }
-#undef LAUNCH_GQA
+    if (a.ue8m0_scales)
+        launch_gqa_hd<ScaleDtype::UE8M0>(a, n_q_per_kv, hpc);
+    else
+        launch_gqa_hd<ScaleDtype::E4M3>(a, n_q_per_kv, hpc);
     return true;
 }
 
