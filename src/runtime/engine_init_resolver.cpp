@@ -5,6 +5,7 @@
 
 #include "runtime/engine.h"
 #include "runtime/model_source_bytes.h"
+#include "runtime/resolver_estimates.h"
 #include "runtime/rope_override.h"
 
 #include <algorithm>
@@ -42,6 +43,8 @@ namespace {
 // CUBLAS_WORKSPACE_CONFIG for deterministic cuBLAS: 8 workspaces of 4096 KiB.
 constexpr const char kCublasDeterministicWorkspace[] = ":4096:8";
 
+}  // namespace
+
 // Crude pre-upload weight-footprint estimate (weights are still host/mmap at
 // resolver time, so cudaMemGetInfo reports the near-empty card). Shared by
 // the auto max_batch_size and auto max_seq_len resolvers.
@@ -50,13 +53,17 @@ constexpr const char kCublasDeterministicWorkspace[] = ":4096:8";
 // the card: Qwen3.8-Flash-Next estimated 78.5 GB against 9.4 GB of resident weights, which put
 // the tier floor at 1 and the headroom at 0, so the auto batch never left one sequence. The
 // expert cache that serves those layers is charged where it is sized, not here.
-size_t approx_weight_footprint_bytes(const ModelConfig& mcfg, int host_expert_layers) {
+// `expert_bytes`: the loaded expert tensors (model_host_expert_bytes), 0 = the per-layer formula,
+// which counts every layer at 2 B per element: Nemotron-3-Nano (23 MoE of 52 layers, two FP4
+// matrices) read 66 GB against 15.4 GiB loaded and served every expert from the host-expert path.
+size_t approx_weight_footprint_bytes(const ModelConfig& mcfg, int host_expert_layers, size_t expert_bytes) {
     size_t bytes = static_cast<size_t>(mcfg.d_model) * mcfg.d_model * mcfg.n_layers * 12;
     if (mcfg.n_experts > 0) {
         const int resident_layers =
             std::max(0, mcfg.n_layers - std::max(0, std::min(host_expert_layers, mcfg.n_layers)));
-        bytes += static_cast<size_t>(mcfg.n_experts) * mcfg.expert_d_ff * mcfg.d_model *
-                 resident_layers * 2;
+        bytes += expert_bytes > 0 ? expert_bytes / static_cast<size_t>(mcfg.n_layers) * resident_layers
+                                  : static_cast<size_t>(mcfg.n_experts) * mcfg.expert_d_ff * mcfg.d_model *
+                                        resident_layers * 2;
     }
     return bytes;
 }
@@ -67,11 +74,33 @@ size_t approx_weight_footprint_bytes(const ModelConfig& mcfg, int host_expert_la
 // Without this the auto resolvers plan as if the experts were free and hand the KV pool
 // VRAM the expert cache needs: on Qwen3.8-Flash-Next that produced max_seq_len 131072
 // and a start that refused with "the slot path needs at least 30 slots per layer and has 0".
-int estimated_host_expert_layers(const ModelConfig& mcfg, int forced, size_t free_vram) {
+int estimated_host_expert_layers(const ModelConfig& mcfg, int forced, size_t free_vram, size_t expert_bytes) {
     if (forced > 0 || mcfg.n_experts <= 0)
         return std::max(0, std::min(forced, mcfg.n_layers));
-    return approx_weight_footprint_bytes(mcfg, 0) > free_vram ? mcfg.n_layers : 0;
+    return approx_weight_footprint_bytes(mcfg, 0, expert_bytes) > free_vram ? mcfg.n_layers : 0;
 }
+
+// K+V elements per token with per-layer geometry (head_dim_per_layer set), 0 = uniform model. Skips
+// non-attention and KV-shared layers, and windowed layers when SWA sizing excludes them.
+size_t kv_elems_per_token_per_layer(const ModelConfig& mcfg, const ModelProfile& prof, int head_dim,
+                                    bool swa_excluded) {
+    if (static_cast<int>(mcfg.head_dim_per_layer.size()) != mcfg.n_layers)
+        return 0;
+    size_t elems = 0;
+    for (int l = 0; l < mcfg.n_layers; l++) {
+        const int listed = l < static_cast<int>(mcfg.n_kv_heads_per_layer.size())
+                               ? mcfg.n_kv_heads_per_layer[static_cast<size_t>(l)]
+                               : -1;
+        if (listed == 0 || mcfg.layer_kv_shared(l) || (swa_excluded && layer_swa_window(mcfg, prof, l) > 0))
+            continue;
+        const int hd_l = mcfg.head_dim_per_layer[static_cast<size_t>(l)];
+        elems += static_cast<size_t>(listed > 0 ? listed : mcfg.n_kv_heads) * (hd_l > 0 ? hd_l : head_dim) *
+                 2;
+    }
+    return elems;
+}
+
+namespace {
 
 // Whether the upload will pin the host-resident experts (weight_upload.cpp host_experts_pinnable),
 // from the loaded expert tensors: all of them count, the upload may still keep some on the card.
@@ -79,7 +108,6 @@ bool host_pins_experts(const Model& model, int host_expert_pool_mib) {
     const size_t bytes = model_host_expert_bytes(model);
     return !host_expert_pool_caps(bytes, host_expert_pool_mib) && host_ram_holds(bytes);
 }
-
 
 }  // namespace
 
@@ -354,13 +382,17 @@ void Engine::init_resolve_kv_dtype_policy_() {
             "(non-deterministic cuBLAS + FP8 round-trip → NaN).");
     }
 
+    const size_t expert_bytes = model_ ? model_host_expert_bytes(*model_) : 0;
     rt_.host_expert_layers_est = estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
-                                                              vram_free_at_install_bytes());
+                                                              vram_free_at_install_bytes(), expert_bytes);
     if (rt_.max_batch_size <= 0) {
         // Nothing of imp's is on the card yet: the capacity is the install snapshot.
         const size_t free_vram_now = vram_free_at_install_bytes();
         size_t approx_weight_bytes = approx_weight_footprint_bytes(
-            mcfg, estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts, free_vram_now));
+            mcfg,
+            estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts, free_vram_now,
+                                         expert_bytes),
+            expert_bytes);
         // Weight-footprint tier: kept as a FLOOR so this never regresses
         // below the previous default for any model.
         int tier;
@@ -403,7 +435,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
                 upload_bytes = nvfp4_weight_reserve_bytes(
                                    approx_weight_bytes,
                                    estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
-                                                                free_vram_now),
+                                                                free_vram_now, expert_bytes),
                                    model_source_bytes(model_->source_path())) +
                                native_cache_demand().total();
             headroom = (free_vram > upload_bytes) ? (free_vram - upload_bytes) : 0;
@@ -475,8 +507,8 @@ void Engine::init_resolve_kv_dtype_policy_() {
                 auto_batch = std::clamp(std::max(tier, fit), 1, kMaxAutoBatch);
             }
         }
-        const int host_layers =
-            estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts, free_vram_now);
+        const int host_layers = estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
+                                                             free_vram_now, expert_bytes);
         const bool host_pins = host_layers > 0 && model_ &&
                                host_pins_experts(*model_, runtime_config_.moe.host_expert_pool_mib);
         if (const int b = auto_batch_for_host_experts(auto_batch, host_layers, host_pins); b != auto_batch) {
@@ -912,6 +944,7 @@ void Engine::init_compute_max_seq_len_() {
         // (use_prefix_caching is final before this resolver runs). The final
         // gate is resolved in init_kv_cache; a decline there clamps
         // conservatively, never OOMs.
+        bool swa_excluded = false;
         if (runtime_config_.kv_cache.swa_sizing_wanted(rt_.use_prefix_caching)) {
             int swa_layers = 0;
             for (int l = 0; l < mcfg.n_layers; l++)
@@ -922,12 +955,20 @@ void Engine::init_compute_max_seq_len_() {
                              "from per-token KV cost",
                              swa_layers, kv_layer_count);
                 kv_layer_count -= swa_layers;
+                swa_excluded = true;
             }
         }
         // kv_data_bytes(), not dtype_size(): the latter is 0 for NVFP4/MXFP4_KV and let
         // max_by_vram fall through to the cap.
         size_t per_tok_elems = static_cast<size_t>(mcfg.n_kv_heads) * head_dim * kv_layer_count *
                                2;  // K+V, per KV head, attention layers only
+        // Per-layer geometry (Gemma-4: 25 windowed layers 8 x 256, 5 global 2 x 512) as the pool lays it
+        // out (kv_cache.cu); the widest shape on every layer read 491520 B/token for 225280 and an auto
+        // context of 17208 on 32 GB.
+        if (const size_t per_layer = kv_elems_per_token_per_layer(mcfg, model_->profile(), head_dim,
+                                                                  swa_excluded);
+            per_layer > 0)
+            per_tok_elems = per_layer;
         size_t kv_bytes_per_token = kv_data_bytes(rt_.kv_cache_dtype, per_tok_elems);
         // The budget planner downstream targets kv_fraction (default 1.0) of
         // free VRAM for KV. Cap the auto-detect at 0.75x that so it doesn't
@@ -941,9 +982,11 @@ void Engine::init_compute_max_seq_len_() {
         // raw-free overshoot: init_kv_cache clamps an auto value to the built pool.
         size_t free_for_kv = free_vram;
         if (mcfg.is_nvfp4_prequant) {
-            const int host_layers =
-                estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts, free_vram);
-            size_t reserved = nvfp4_weight_reserve_bytes(approx_weight_footprint_bytes(mcfg, host_layers),
+            const size_t expert_bytes = model_host_expert_bytes(*model_);
+            const int host_layers = estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
+                                                                 free_vram, expert_bytes);
+            size_t reserved = nvfp4_weight_reserve_bytes(approx_weight_footprint_bytes(mcfg, host_layers,
+                                                                                       expert_bytes),
                                                          host_layers,
                                                          model_source_bytes(model_->source_path())) +
                               native_cache_demand().total();

@@ -41,16 +41,11 @@ int KVCache::cap_by_free_vram_(int target, int base) {
     // what is free above the headroom NOW; the planned commit stays the floor and nothing is
     // sized from it.
     const bool wants_more = target > base;
-    size_t free_now = 0, total_now = 0;
+    size_t free_now = 0, headroom = 0, spare = 0;
     const size_t per_block = bytes_per_block();
     if (per_block > 0)
         free_vram_queries_.fetch_add(1, std::memory_order_relaxed);
-    if (per_block > 0 && vram_budget_mem_get_info(&free_now, &total_now) && total_now > 0) {
-        // The reading already excludes what the lazy pools were charged for and
-        // have not committed (vram_budget_mem_get_info): this growth is
-        // opportunistic, a promised SSM slot or the vision tower is not.
-        const size_t headroom = vram_allocator_headroom(total_now);
-        const size_t spare = free_now > headroom ? free_now - headroom : 0;
+    if (per_block > 0 && spare_vram_now_(spare, free_now, headroom)) {
         const size_t affordable = static_cast<size_t>(base) + (spare / per_block);
         if (affordable < static_cast<size_t>(target)) {
             const int capped = static_cast<int>(affordable);
@@ -67,6 +62,36 @@ int KVCache::cap_by_free_vram_(int target, int base) {
     if (wants_more && target <= base)
         grow_refused_at_ns_.store(steady_ns(), std::memory_order_relaxed);
     return target;
+}
+
+int KVCache::reachable_blocks() const {
+    const int have = total_blocks();
+    if (!growable_)
+        return have;
+    // What one more block commits: windowed layers hold a fixed group, bytes_per_block() counts them
+    // too (Gemma-4 3.4 MiB vs 0.47 MiB grown per block: 1991 predicted, 5426 reached).
+    size_t per_block = bytes_per_block();
+    for (int l = 0; l < n_layers_ && swa_max_blocks_ > 0; l++)
+        if (layer_is_swa(l))
+            per_block -= 2 * (layer_block_bytes_.empty() ? block_bytes_
+                                                         : layer_block_bytes_[static_cast<size_t>(l)]);
+    size_t free_now = 0, headroom = 0, spare = 0;
+    if (per_block == 0 || !spare_vram_now_(spare, free_now, headroom))
+        return max_blocks_;
+    return static_cast<int>(
+        std::min(static_cast<size_t>(max_blocks_), static_cast<size_t>(have) + spare / per_block));
+}
+
+// The growth path's one device reading. It already excludes what the lazy pools were charged for and
+// have not committed (vram_budget_mem_get_info): growth is opportunistic, a promised SSM slot or the
+// vision tower is not.
+bool KVCache::spare_vram_now_(size_t& spare, size_t& free_now, size_t& headroom) const {
+    size_t total_now = 0;
+    if (!vram_budget_mem_get_info(&free_now, &total_now) || total_now == 0)
+        return false;
+    headroom = vram_allocator_headroom(total_now);
+    spare = free_now > headroom ? free_now - headroom : 0;
+    return true;
 }
 
 int KVCache::try_grow_to(int wanted) { return try_grow_to_(wanted, /*honor_retry=*/true); }
