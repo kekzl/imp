@@ -261,6 +261,7 @@ E2E_FAILED = /tmp/imp-test-e2e-failed.$(shell id -u)
 test-device-fault: build
 	$(GPU_DOCKER) -v $(HOME)/models:/models -e IMP_TEST_MODEL=/models/Qwen3-8B-NVFP4-cortecs \
 		-e IMP_TEST_DEVICE_FAULT=1 $(DOCKER_IMG) test-e2e --gtest_filter="DeviceFaultSignalTest.*"
+	$(GPU_DOCKER) -e IMP_TEST_DEVICE_FAULT=1 $(DOCKER_IMG) test-compute --gtest_filter="CudaFaultSignalTest.*"
 
 test-e2e: build
 	@: > $(E2E_FAILED)

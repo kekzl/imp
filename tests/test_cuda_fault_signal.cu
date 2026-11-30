@@ -1,12 +1,15 @@
 // AUDIT_ARCH_2026 D-1: a device fault must reach the host as a throw, not a "Cleared stale
 // error" warning. Death test: child is a fresh process with its own CUDA context, so the
 // poisoned context dies with it and later tests in this binary stay clean.
+// The fault test is opt-in (IMP_TEST_DEVICE_FAULT=1, make test-device-fault): its write to 0x10 is a
+// real MMU fault, the kernel logs Xid 31 on the desktop's GPU every test-compute run.
 #include <gtest/gtest.h>
 #include <cuda_runtime.h>
 #include "core/cuda_errors.h"
 #include "death_test_exec.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace imp {
@@ -34,6 +37,10 @@ constexpr int kExitPoisoned = 42;
 }
 
 TEST(CudaFaultSignalTest, IllegalAddressIsStickyAndThrowsAtTheNextForward) {
+    const char* opt_in = std::getenv("IMP_TEST_DEVICE_FAULT");
+    if (opt_in == nullptr || std::strcmp(opt_in, "1") != 0)
+        GTEST_SKIP()
+            << "injects a device fault (kernel Xid 31): IMP_TEST_DEVICE_FAULT=1 or make test-device-fault";
     imp_test::threadsafe_death_tests();
     EXPECT_EXIT(fault_then_precheck(), ::testing::ExitedWithCode(kExitPoisoned), "CUDA context poisoned");
 }
