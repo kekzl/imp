@@ -30,6 +30,14 @@ constexpr int kMaxSide = STBI_MAX_DIMENSIONS;
 // Progressive scan cap, TurboJPEG's TJPARAM_SCANLIMIT value: bounds decode time on hostile input.
 constexpr int kMaxScans = 500;
 
+bool area_ok(int64_t w, int64_t h, const char* fmt) {
+    if (w * h <= kMaxImagePixels)
+        return true;
+    IMP_LOG_ERROR("Vision: %s %lldx%lld exceeds %lld px of area", fmt, static_cast<long long>(w),
+                  static_cast<long long>(h), static_cast<long long>(kMaxImagePixels));
+    return false;
+}
+
 struct JpegErr {
     jpeg_error_mgr mgr;
     jmp_buf jump;
@@ -95,6 +103,10 @@ bool decode_jpeg(std::span<const uint8_t> data, DecodedImage& out, std::vector<u
         jpeg_destroy_decompress(&c);
         return false;
     }
+    if (!area_ok(c.image_width, c.image_height, "JPEG")) {
+        jpeg_destroy_decompress(&c);
+        return false;
+    }
     const bool cmyk = c.jpeg_color_space == JCS_CMYK || c.jpeg_color_space == JCS_YCCK;
     c.out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
     c.dct_method = JDCT_ISLOW;
@@ -143,6 +155,10 @@ bool decode_image(std::span<const uint8_t> data, DecodedImage& out) {
         return false;
     }
     int w = 0, h = 0, ch = 0;
+    // A header stb cannot read falls through: stbi_load_from_memory reports why.
+    if (stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &ch) &&
+        !area_ok(w, h, "PNG"))
+        return false;
     uint8_t* px = stbi_load_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &ch, 3);
     if (!px) {
         IMP_LOG_ERROR("Vision: image decode failed (%s)", stbi_failure_reason());

@@ -5,17 +5,22 @@
 #include <cuda_fp16.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <map>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "model/image_placeholders.h"
 #include "model/mrope_positions.h"
+#include "png_test_util.h"
+#include "vision/image_decode.h"
 #include "vision/image_processor.h"
 
 namespace imp {
@@ -178,6 +183,109 @@ TEST(QwenVideoPatchify, RejectsBadInput) {
     EXPECT_FALSE(qwen_patchify_video(single, 64, 32, qwen_video_patchify_config(), groups))
         << "one frame is below temporal_patch_size; upstream raises";
     EXPECT_FALSE(qwen_patchify_video(with_null, 64, 32, qwen_video_patchify_config(), groups));
+}
+
+// --- V-1 (AUDIT_SURFACES_2026_11_30): one full-size frame live at a time ---------------------
+
+std::vector<uint8_t> frame_png(const std::vector<uint8_t>& px, int h, int w) {
+    std::vector<std::vector<std::array<uint8_t, 3>>> rows(static_cast<size_t>(h));
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+            rows[static_cast<size_t>(y)].push_back({px[i], px[i + 1], px[i + 2]});
+        }
+    return test::make_png_rgb(rows);
+}
+
+void expect_same_groups(const std::vector<QwenPatches>& a, const std::vector<QwenPatches>& b) {
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t g = 0; g < a.size(); ++g) {
+        EXPECT_EQ(a[g].grid_h, b[g].grid_h);
+        EXPECT_EQ(a[g].grid_w, b[g].grid_w);
+        EXPECT_EQ(a[g].tokens, b[g].tokens);
+        EXPECT_EQ(a[g].features, b[g].features);
+        ASSERT_EQ(a[g].data.size(), b[g].data.size());
+        EXPECT_EQ(std::memcmp(a[g].data.data(), b[g].data.data(), a[g].data.size() * sizeof(half)), 0)
+            << "group " << g;
+    }
+}
+
+// The pre-V-1 pipeline: decode every frame, then patchify the decoded set.
+std::vector<QwenPatches> decode_all_then_patchify(const std::vector<std::vector<uint8_t>>& pngs,
+                                                  const QwenPatchifyConfig& cfg) {
+    std::vector<DecodedImage> rgb(pngs.size());
+    std::vector<const uint8_t*> p;
+    for (size_t f = 0; f < pngs.size(); ++f) {
+        EXPECT_TRUE(decode_image(pngs[f], rgb[f]));
+        p.push_back(rgb[f].rgb.data());
+    }
+    std::vector<QwenPatches> out;
+    EXPECT_TRUE(qwen_patchify_video(p, rgb[0].width, rgb[0].height, cfg, out));
+    return out;
+}
+
+TEST(QwenVideoPatchify, EncodedFramesMatchDecodeAllPathByteForByte) {
+    constexpr int kH = 80, kW = 96;
+    std::vector<std::vector<uint8_t>> pngs;
+    for (int f = 0; f < 5; ++f)  // odd: the last frame is repeated into the third pair
+        pngs.push_back(frame_png(synth_frame(f, kH, kW), kH, kW));
+    std::vector<std::span<const uint8_t>> spans(pngs.begin(), pngs.end());
+    QwenPatchifyConfig as_is = qwen_video_patchify_config();
+    QwenPatchifyConfig shrunk = as_is;
+    shrunk.max_pixels = 6 * 32 * 64;  // t*h*w over the cap: 96x80 -> 32x32 per frame
+    for (const QwenPatchifyConfig& cfg : {as_is, shrunk}) {
+        const std::vector<QwenPatches> want = decode_all_then_patchify(pngs, cfg);
+        std::vector<QwenPatches> got;
+        ASSERT_TRUE(qwen_patchify_encoded_video(spans, cfg, got));
+        ASSERT_EQ(got.size(), 3u);
+        expect_same_groups(got, want);
+    }
+    std::vector<QwenPatches> got;
+    ASSERT_TRUE(qwen_patchify_encoded_video(spans, shrunk, got));
+    EXPECT_EQ(got[0].grid_h * 16, 32);
+    EXPECT_EQ(got[0].grid_w * 16, 32);
+}
+
+// The source overwrites ONE buffer per call: a core that read a frame after asking for the next
+// would patchify the wrong pixels. Frames are asked for once each, in order.
+TEST(QwenVideoPatchify, FrameSourceNeedsOneLiveFrame) {
+    constexpr int kH = 80, kW = 96, kN = 5;
+    std::vector<std::vector<uint8_t>> frames;
+    for (int f = 0; f < kN; ++f)
+        frames.push_back(synth_frame(f, kH, kW));
+    QwenPatchifyConfig cfg = qwen_video_patchify_config();
+    cfg.max_pixels = 6 * 32 * 64;
+    std::vector<QwenPatches> want;
+    ASSERT_TRUE(qwen_patchify_video(ptrs(frames), kW, kH, cfg, want));
+
+    std::vector<uint8_t> live;
+    std::vector<size_t> asked;
+    const VideoFrameSource one_buffer = [&](size_t f) -> const uint8_t* {
+        asked.push_back(f);
+        live.assign(frames[f].begin(), frames[f].end());
+        return live.data();
+    };
+    std::vector<QwenPatches> got;
+    ASSERT_TRUE(qwen_patchify_video_from(kN, kW, kH, one_buffer, cfg, got));
+    expect_same_groups(got, want);
+    EXPECT_EQ(asked, (std::vector<size_t>{0, 1, 2, 3, 4}));
+}
+
+TEST(QwenVideoPatchify, EncodedFramesRefuseMismatchAndCorruptFrames) {
+    const auto f0 = frame_png(synth_frame(0, 32, 64), 32, 64);
+    const auto f1 = frame_png(synth_frame(1, 32, 64), 32, 64);
+    const auto small = frame_png(synth_frame(2, 32, 32), 32, 32);
+    const std::vector<uint8_t> junk{0x89, 'P', 'N', 'G', 1, 2, 3};
+    const QwenPatchifyConfig cfg = qwen_video_patchify_config();
+    std::vector<QwenPatches> out;
+    const std::vector<std::span<const uint8_t>> ok{f0, f1}, mismatch{f0, small}, corrupt{f0, junk},
+        corrupt0{junk, f1};
+    EXPECT_TRUE(qwen_patchify_encoded_video(ok, cfg, out));
+    EXPECT_FALSE(qwen_patchify_encoded_video(mismatch, cfg, out));
+    EXPECT_FALSE(qwen_patchify_encoded_video(corrupt, cfg, out));
+    EXPECT_FALSE(qwen_patchify_encoded_video(corrupt0, cfg, out));
+    EXPECT_FALSE(qwen_patchify_encoded_video({}, cfg, out));
+    EXPECT_FALSE(qwen_patchify_video_from(2, 64, 32, VideoFrameSource{}, cfg, out));
 }
 
 TEST(QwenVideoSmartResize, MatchesHfSmartResize) {

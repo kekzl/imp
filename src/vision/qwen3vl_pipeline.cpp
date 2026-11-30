@@ -260,37 +260,15 @@ bool Qwen3VLPipeline::preprocess_video(std::span<const std::span<const uint8_t>>
     out.clear();
     if (!tower_ || frames.empty() || tower_->config.is_internvl)  // InternVL video: image path
         return false;
-    std::vector<DecodedImage> rgb(frames.size());
-    int w0 = 0, h0 = 0;
-    for (size_t f = 0; f < frames.size(); ++f) {
-        if (!decode_image(frames[f], rgb[f])) {
-            IMP_LOG_ERROR("Qwen3-VL pipeline: could not decode video frame %zu (%zu bytes)", f,
-                          frames[f].size());
-            return false;
-        }
-        const int w = rgb[f].width, h = rgb[f].height;
-        if (f == 0) {
-            w0 = w;
-            h0 = h;
-        } else if (w != w0 || h != h0) {
-            IMP_LOG_ERROR("Qwen3-VL pipeline: video frame %zu is %dx%d, frame 0 is %dx%d", f, w, h, w0, h0);
-            return false;
-        }
-    }
     QwenPatchifyConfig cfg = qwen_video_patchify_config();
     const QwenPatchifyConfig img = patchify_config();
     cfg.patch_size = img.patch_size;
     cfg.merge_size = img.merge_size;
     cfg.temporal_patch_size = img.temporal_patch_size;
     cfg.max_pixels = std::min<int64_t>(cfg.max_pixels, static_cast<int64_t>(frames.size()) * max_pixels());
-    std::vector<const uint8_t*> ptrs;
-    ptrs.reserve(rgb.size());
-    for (const DecodedImage& d : rgb)
-        ptrs.push_back(d.rgb.data());
-    const bool ok = qwen_patchify_video(ptrs, w0, h0, cfg, out);
+    const bool ok = qwen_patchify_encoded_video(frames, cfg, out);
     if (!ok)
-        IMP_LOG_ERROR("Qwen3-VL pipeline: could not patchify %zu video frames of %dx%d", frames.size(), w0,
-                      h0);
+        IMP_LOG_ERROR("Qwen3-VL pipeline: could not patchify %zu video frames", frames.size());
     return ok;
 }
 

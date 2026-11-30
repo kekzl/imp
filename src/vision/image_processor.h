@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 #include <span>
@@ -81,6 +82,19 @@ QwenPatchifyConfig qwen_video_patchify_config();
 // an image-shaped grid (HF splits video_grid_thw into t=1 rows). `frames` are [h, w, 3] u8, same size.
 [[nodiscard]] bool qwen_patchify_video(std::span<const uint8_t* const> frames, int width, int height,
                                        const QwenPatchifyConfig& cfg, std::vector<QwenPatches>& out);
+
+// Same output, frames pulled in order: frame(f) returns frame f as [height, width, 3] u8, valid until
+// the next call (nullptr = failure). Each frame is resized before the next is asked for.
+using VideoFrameSource = std::function<const uint8_t*(size_t frame)>;
+[[nodiscard]] bool qwen_patchify_video_from(size_t num_frames, int width, int height,
+                                            const VideoFrameSource& frame, const QwenPatchifyConfig& cfg,
+                                            std::vector<QwenPatches>& out);
+
+// Encoded (PNG/JPEG) frames: frame 0 gives the size, then decode + resize one frame at a
+// time, so <= 1 full-size frame is live (768 x 4096^2 frames held 38.6 GB, audit V-1). Frames
+// must share frame 0's size. Output == decode all + qwen_patchify_video.
+[[nodiscard]] bool qwen_patchify_encoded_video(std::span<const std::span<const uint8_t>> frames,
+                                               const QwenPatchifyConfig& cfg, std::vector<QwenPatches>& out);
 
 // Decodes PNG/JPEG/... bytes to [h, w, 3] u8 (stb, 16384 px side cap). false on failure.
 [[nodiscard]] bool decode_rgb(std::span<const uint8_t> data, std::vector<uint8_t>& rgb, int& width,

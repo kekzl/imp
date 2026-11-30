@@ -50,4 +50,8 @@ int imp_fuzz_mmproj(const uint8_t* data, size_t size);
 // request part; non-zero when more samples come back than bytes went in.
 int imp_fuzz_wav(const uint8_t* data, size_t size);
 
+// Image decoder (src/vision/image_decode.cpp), PNG + JPEG, on the buffer. Reached from image and video
+// request parts; non-zero when a decoded picture breaks the side / area caps or its buffer size.
+int imp_fuzz_image_decode(const uint8_t* data, size_t size);
+
 }  // extern "C"
