@@ -366,12 +366,13 @@ SPEC_FIDELITY_MODEL ?= /models/Qwen3.8-27B-NVFP4-vllm
 
 # imp-quantize round trip (AUDIT_ARCH_2026 I-6): BF16 SafeTensors -> NVFP4
 # with the shipped tool, loaded back through imp-cli, one greedy answer.
-# Opt-in like test-server; skips without $(HOME)/models/Qwen3-0.6B.
+# Opt-in like test-server. Without $(HOME)/models/Qwen3-0.6B both print SKIP and exit 77 (red);
+# IMP_ALLOW_SKIP=1 makes that SKIP exit 0.
 test-quantize-repro: build
 	IMP_TEST_IMG=$(DOCKER_IMG) $(GPU_LOCKED) bash scripts/test_quantize_repro.sh
 
 test-quantize: build
-	bash scripts/test_quantize.sh
+	IMP_TEST_IMG=$(DOCKER_IMG) $(GPU_LOCKED) bash scripts/test_quantize.sh
 
 # Vision GPU golden (R9 / #583): SigLIP + gemma4v encoder + projector tail.
 # Mounts $(HOME)/models (symlink targets resolve) + the committed fixture.
@@ -569,9 +570,12 @@ test-golden: build
 # prerequisite nearly free when nothing changed, which is the common case on a
 # pre-push run.
 
-# verify: full pre-merge gate (~5 min). ctest + perf + smoke.
+# verify: full pre-merge gate (~5 min). ctest + perf + smoke, then `make test-vision` (V-12: the
+# vision goldens and Qwen3-VL / InternVL e2e ran from no gate); IMP_VERIFY_SKIP_VISION=1 drops it.
 verify: build $(VERIFY_INTERPOSE) check-gpu
 	@$(GPU_LOCKED) scripts/verify.sh full
+	@if [ "$(IMP_VERIFY_SKIP_VISION)" = "1" ]; then echo "SKIP test-vision (IMP_VERIFY_SKIP_VISION=1)"; \
+	 else $(MAKE) --no-print-directory test-vision; fi
 
 # verify-fast: pre-push gate. `build` + filtered tests + perf + 1 smoke + the Inkling serve smoke + the I2 row.
 # Measured on an unchanged tree: 3 s cached build + 37 s script. A source

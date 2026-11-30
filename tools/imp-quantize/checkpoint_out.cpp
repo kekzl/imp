@@ -490,8 +490,9 @@ std::expected<void, std::string> write_modelopt_quant_config(
 std::string modelopt_config_json_block(const std::vector<std::string>& excluded, bool kv_fp8, bool act_a16) {
     const char* tensor = "{\"dynamic\": false, \"num_bits\": 4, \"type\": \"float\", \"group_size\": 16}";
     std::string s = "{\n    \"config_groups\": {\n      \"group_0\": {\n";
-    if (!act_a16)
-        s += std::string("        \"input_activations\": ") + tensor + ",\n";
+    // Q-15: no input_scale is written, so no activation scheme under either --act. vLLM 0.31 runs NVFP4
+    // with input_activations null as W4A16; declared, its W4A4 path reads an input_scale never loaded.
+    s += "        \"input_activations\": null,\n";
     s += std::string("        \"weights\": ") + tensor +
          ",\n        \"targets\": [\"Linear\"]\n      }\n    },\n";
     s += "    \"ignore\": [";

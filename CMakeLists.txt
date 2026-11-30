@@ -792,6 +792,7 @@ if(IMP_BUILD_TOOLS)
         tools/imp-quantize/quantize_weight.cpp
         tools/imp-quantize/fp8_keep.cpp
         tools/imp-quantize/fp8_keep_run.cpp
+        tools/imp-quantize/source_tensors.cpp
     )
     # Export recipe (#2481): the build's git tree id (build_image.sh), one TU so ccache keeps the rest.
     set(IMP_TREE_ID "" CACHE STRING "git tree id recorded in imp-quantize export recipes")
@@ -1322,6 +1323,13 @@ if(IMP_BUILD_TESTS)
         # exactly like a perfect export.
         tools/imp-quantize/quant_report.cpp
         tests/test_quantize_report.cpp
+        # Q-16: the host orchestration between shards and kernels (fused scales across shards, kept-tensor
+        # folds, LFM2 pre-scale pairs, AWQ plan refusals). awq.cu only links search_group_scale; no launch here.
+        tools/imp-quantize/act_prescale.cpp
+        tools/imp-quantize/awq_plan.cpp
+        tools/imp-quantize/awq.cu
+        tools/imp-quantize/source_tensors.cpp
+        tests/test_quantize_orchestration.cpp
         # Attention-family capability rules: the prefill dispatch and the
         # chunk clamp must answer 'can this head_dim skip the S-matrix' the
         # same way, or nothing bounds the chunk and cuBLAS aborts.

@@ -33,7 +33,7 @@ description: Build, test suite, CI status, build/test failures - make build, tes
 | Server e2e (the ONLY place handlers/batching run end to end) | `make test-server` | includes `degen_suite.py` and `tests/test_server_tracing.py` |
 | Rerank / agents / external harnesses | `make test-rerank`, `make test-agents`, `make test-agents-external` | GPU + local model |
 | NIAH retrieval gate, spec fidelity | `make test-niah`, `make test-spec-fidelity` | spec-fidelity needs ~26 GB free |
-| Vision goldens | `make test-vision` (`IMP_VISION_GOLDEN_DUMP=1` regenerates) | |
+| Vision goldens | `make test-vision` (`IMP_VISION_GOLDEN_DUMP=1` regenerates); last leg of `make verify` (`IMP_VERIFY_SKIP_VISION=1` drops it) | |
 | Chat-template goldens | `make chat-goldens` (network, writes `tests/refs/chat_template_goldens.h`) | |
 | Pre-push gate | `make verify-fast` | 103 s without perf gate (`IMP_VERIFY_SKIP_PERF=1`), 115 s with (2026-11-20, image built) |
 | Full / chunked / north-star gates | `make verify`, `make verify-chunked`, `make verify-north-star` | ~5 min full |
