@@ -423,6 +423,9 @@ void GraphExecutor::run_gdn(int layer, const InferenceState& state, cudaStream_t
         gate_paired = (dp4a_done & kGdnGateDone) != 0;
         m1_fused_input = (dp4a_done & kGdnM1Fused) != 0;
     }
+    // LoRA (in_proj_qkv) before the conv reads it. Under an adapter every arm materializes `no` (norm
+    // fold off) and the dp4a / m1 fusions decline; the fused n==1 slice is one contiguous row.
+    lora_on_(layer, LoraProj::GDN_QKV, no.data, proj.data, n, stream);
     dump_tensor_npy("gdn_ssm_in_out", proj, stream, layer, cur_decode_step_);
 
     // 3. Conv1d on full projection output [n, conv_channels]
@@ -613,6 +616,7 @@ void GraphExecutor::run_gdn(int layer, const InferenceState& state, cudaStream_t
             gemm_via_handle_(ly.gdn_gate_id, no, gate_out, gate_ctx);
         }
     }
+    lora_on_(layer, LoraProj::GDN_Z, no.data, gate_out.data, n, stream);
 
     if (h_st) {
         size_t es = dtype_size(compute_dtype_);
@@ -654,6 +658,9 @@ void GraphExecutor::run_gdn(int layer, const InferenceState& state, cudaStream_t
                     gemm_via_handle_(ly.gdn_beta_id, no, beta_proj_out, q8_reuse_ctx);
                 }
             }
+            // LoRA on the raw projections: in_proj_a is the decay (alpha), in_proj_b the rate (beta).
+            lora_on_(layer, LoraProj::GDN_A, no.data, alpha_proj_out.data, n, stream);
+            lora_on_(layer, LoraProj::GDN_B, no.data, beta_proj_out.data, n, stream);
             // Per-element dump: pre-softplus alpha and pre-sigmoid beta projections.
             // Compare to llama's `alpha-{layer}` and `beta-{layer}`.
             dump_tensor_npy("gdn_alpha", alpha_proj_out, stream, layer, cur_decode_step_);
@@ -886,6 +893,8 @@ void GraphExecutor::run_gdn(int layer, const InferenceState& state, cudaStream_t
         gdn_out_residual_m1_(layer, ly, y_buf, h, stream);
     } else {
         gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
+        // The M=1 residual epilogue above declines under an adapter.
+        lora_on_(layer, LoraProj::GDN_OUT, y_buf.data, out_buf.data, n, stream);
         // Per-element dump: linear_attn_out post-ssm_out GEMM, pre-residual.
         // Compare to llama's `linear_attn_out-{layer}` from eval-callback.
         dump_tensor_npy("gdn_linear_attn_out", out_buf, stream, layer, cur_decode_step_);

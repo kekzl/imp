@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <utility>
 
 namespace imp {
@@ -33,12 +34,22 @@ bool lora_parse_key(const std::string& key, int* layer, LoraProj* proj, bool* is
         const char* needle;
         LoraProj p;
     } kMap[] = {
-        {".self_attn.q_proj.", LoraProj::Q}, {".self_attn.k_proj.", LoraProj::K},
-        {".self_attn.v_proj.", LoraProj::V}, {".self_attn.o_proj.", LoraProj::O},
-        {".mlp.gate_proj.", LoraProj::GATE}, {".mlp.up_proj.", LoraProj::UP},
-        {".mlp.down_proj.", LoraProj::DOWN}, {".attn.wq_du.", LoraProj::Q},
-        {".attn.wk_dv.", LoraProj::K},       {".attn.wv_dv.", LoraProj::V},
+        {".self_attn.q_proj.", LoraProj::Q},
+        {".self_attn.k_proj.", LoraProj::K},
+        {".self_attn.v_proj.", LoraProj::V},
+        {".self_attn.o_proj.", LoraProj::O},
+        {".mlp.gate_proj.", LoraProj::GATE},
+        {".mlp.up_proj.", LoraProj::UP},
+        {".mlp.down_proj.", LoraProj::DOWN},
+        {".attn.wq_du.", LoraProj::Q},
+        {".attn.wk_dv.", LoraProj::K},
+        {".attn.wv_dv.", LoraProj::V},
         {".attn.wo_ud.", LoraProj::O},
+        {".linear_attn.in_proj_qkv.", LoraProj::GDN_QKV},
+        {".linear_attn.in_proj_z.", LoraProj::GDN_Z},
+        {".linear_attn.in_proj_b.", LoraProj::GDN_B},
+        {".linear_attn.in_proj_a.", LoraProj::GDN_A},
+        {".linear_attn.out_proj.", LoraProj::GDN_OUT},
     };
     bool found = false;
     for (const auto& m : kMap) {
@@ -123,8 +134,10 @@ LoraAdapter::~LoraAdapter() {
 }
 
 bool LoraAdapter::check_dims(const LoraDims& d, std::string* why) const {
-    static constexpr const char* kProjName[] = {"q_proj",    "k_proj",  "v_proj",   "o_proj",
-                                                "gate_proj", "up_proj", "down_proj"};
+    static constexpr const char* kProjName[] = {"q_proj",    "k_proj",    "v_proj",    "o_proj",
+                                                "gate_proj", "up_proj",   "down_proj", "in_proj_qkv",
+                                                "in_proj_z", "in_proj_b", "in_proj_a", "out_proj"};
+    static_assert(std::size(kProjName) == std::to_underlying(LoraProj::COUNT));
     for (size_t li = 0; li < layers_.size(); li++) {
         for (int pi = 0; pi < std::to_underlying(LoraProj::COUNT); pi++) {
             const LoraWeights& w = layers_[li].proj[pi];
@@ -242,8 +255,10 @@ bool LoraAdapter::load(const std::string& path, int n_layers) {
         bool is_A = false;
         if (!lora_parse_key(key, &layer, &proj, &is_A)) {
             if (key.contains("lora"))
-                IMP_LOG_WARN("LoRA: unsupported tensor '%s' skipped (v1: per-layer q/k/v/o/gate/up/down)",
-                             key.c_str());
+                IMP_LOG_WARN(
+                    "LoRA: unsupported tensor '%s' skipped (per-layer q/k/v/o/gate/up/down, GDN "
+                    "in_proj_*/out_proj)",
+                    key.c_str());
             continue;
         }
         if (layer < 0) {

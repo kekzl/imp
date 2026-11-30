@@ -65,6 +65,7 @@ namespace imp {
 
 class LoraAdapter;
 struct LoraWeights;
+enum class LoraProj : uint8_t;
 
 // Nvfp4DecodeContext moved to exec/quant_pipeline.h (build-only; consumed by
 // the QuantPipeline phase-3 helpers).
@@ -738,6 +739,8 @@ private:
     DeviceOwned<void> lora_scratch_;  // fp32[max_rank] + fp16[max_tokens*max_rank]
     size_t lora_scratch_sz_ = 0;
     void lora_delta_(const LoraWeights& w, const void* x, void* y, int n, cudaStream_t stream);
+    // The active adapter's (layer, p) delta into y; no-op without an adapter or that pair.
+    void lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream);
     void wire_inkling_lora_();  // InklingRuntime::lora = the active adapter + its scratch planes
     const ControlVectorDevice* cvec_ = nullptr;
     float cvec_scale_ = 0.0f;

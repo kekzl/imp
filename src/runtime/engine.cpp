@@ -410,8 +410,19 @@ int Engine::lora_load(const std::string& path) {
     if (model_) {
         const auto& cfg = model_->config();
         const int hd = cfg.head_dim > 0 ? cfg.head_dim : cfg.d_model / std::max(cfg.n_heads, 1);
-        const LoraDims dims = ink ? inkling_lora_dims(ink->w.cfg)
-                                  : LoraDims{cfg.d_model, cfg.n_heads * hd, cfg.n_kv_heads * hd, cfg.d_ff};
+        LoraDims dims = ink ? inkling_lora_dims(ink->w.cfg)
+                            : LoraDims{cfg.d_model, cfg.n_heads * hd, cfg.n_kv_heads * hd, cfg.d_ff};
+        if (!ink)
+            for (int l = 0; l < model_->n_layers(); ++l) {
+                const TransformerLayer& ly = model_->layer(l);
+                if (ly.wq.data != nullptr && ly.wq.shape[0] > static_cast<int64_t>(dims.q_out))
+                    dims.q_proj_out = static_cast<int>(ly.wq.shape[0]);  // q rows + per-head output gate
+                if (ly.gdn_gate.data != nullptr) {
+                    dims.gdn_qkv = cfg.ssm_conv_channels();
+                    dims.gdn_inner = cfg.ssm_inner_size;
+                    dims.gdn_heads = cfg.ssm_dt_rank;
+                }
+            }
         std::string why;
         if (!a->check_dims(dims, &why)) {
             IMP_LOG_ERROR("LoRA: %s refused: %s", path.c_str(), why.c_str());

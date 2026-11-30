@@ -338,7 +338,7 @@
         // normed input in `no` (the fused dp4a arm side-writes it when an adapter is active).
         if (lora_) {
             if (const LoraWeights* w = lora_->get(layer, LoraProj::Q))
-                lora_delta_(*w, no.data, qv.data, n, stream);
+                lora_delta_(*w, no.data, q_target.data, n, stream);  // gated: [q | gate] before the split
             if (const LoraWeights* w = lora_->get(layer, LoraProj::K))
                 lora_delta_(*w, no.data, kk.data, n, stream);
             if (const LoraWeights* w = lora_->get(layer, LoraProj::V))
