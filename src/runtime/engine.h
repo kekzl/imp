@@ -184,7 +184,7 @@ public:
     // token), batch worker only; false without a tower.
     const AudioPipeline& audio() const noexcept { return audio_; }
     [[nodiscard]] bool encode_audio_for(Request& req);
-    // mmproj splice and marker ids, soft tokens per picture (0 without a tower): the server's expansion.
+    // mmproj splice and marker ids, soft tokens per picture (0 without a tower): the server's render check.
     [[nodiscard]] MmprojImageTokens mmproj_image_tokens() const noexcept { return vision_.image_tokens(); }
 
     // Enable MTP-based speculative decoding. K = draft length (1-4 typical).

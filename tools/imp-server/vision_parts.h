@@ -45,11 +45,12 @@ void place_qwen_vision_blocks(const ChatRequestParams& params, const ChatStateSn
 std::string mmproj_preprocess_images(imp::Engine& engine, const ChatRequestParams& params,
                                      ChatStateSnapshot& snap);
 
-// mmproj prompt: mark k becomes one soft token, so the model's template (tools, thinking, effort)
-// renders picture k where its part sat (audit V-4); unpaired marks: all ahead of the first user
-// turn. imp::expand_mmproj_image_placeholders grows them after tokenizing. "" or the 400 message.
-std::string place_mmproj_vision_blocks(const imp::Tokenizer& tok, const imp::MmprojImageTokens& ids,
-                                       size_t n_images, std::vector<imp::ChatMessage>& msgs);
+// mmproj prompt (audit V-4, V-5): request_error runs on the still-marked messages and refuses what the
+// hard-coded first-user-turn render drops (tools, thinking switch, a picture in a later turn);
+// render_mmproj_prompt fills snap.tokens and refuses a soft-token count != picture rows. "" or the 400.
+std::string mmproj_request_error(const ChatRequestParams& params);
+std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& params,
+                                 ChatStateSnapshot& snap, bool force_thinking);
 
 // Before rendering: refuses input_audio without a tower (400 audio_unavailable), mixed with
 // images/video, or undecodable; else WAV -> log-mel into snap.audio_inputs (CPU), salts the prefix

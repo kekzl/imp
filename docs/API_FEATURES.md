@@ -193,7 +193,7 @@ Structured output disables thinking on its own: `json_mode`, `json_schema`, `too
 
 ✅ on `/v1/chat/completions`, as `image_url` content parts.
 
-- Multiple images encoded in prompt order, max `--max-images-per-request` (default 8): Qwen3-VL / InternVL and the mmproj towers (Gemma-3, Gemma-4), which take a fixed 256 tokens per picture. Qwen3-VL / InternVL and mmproj: each picture sits where its part is in its turn, so a later screenshot leaves the earlier prompt (and its prefix cache) untouched; tool definitions, thinking controls and `reasoning_effort` render as in a text request. mmproj: an image token typed into the text (`<image_soft_token>`) makes the placeholder count differ from the pictures: `400`. Image parts on a server without a chat template (`--chat-template none`): `400`.
+- Multiple images encoded in prompt order, max `--max-images-per-request` (default 8): Qwen3-VL / InternVL and the mmproj towers (Gemma-3, Gemma-4), which take a fixed 256 tokens per picture. Qwen3-VL / InternVL: each picture sits where its part is in its turn, so a later screenshot leaves the earlier prompt (and its prefix cache) untouched; tool definitions render as in a text request. mmproj towers: all pictures ride the first user turn, in content order; image parts outside the first user message, `tools`, `enable_thinking` or `reasoning_effort` together with images: `400`; an image token typed into the text (`<image_soft_token>`) makes the placeholder count differ from the pictures: `400`. Image parts on a server without a chat template (`--chat-template none`): `400`.
 - Picture wider or taller than 16384 px: `400`.
 - Formats: JPEG and PNG. GIF, BMP, WebP and every other format: `400` (#2401).
 

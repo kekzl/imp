@@ -50,4 +50,24 @@ inline bool place_vision_blocks(std::vector<imp::ChatMessage>& msgs, std::span<c
     return true;
 }
 
+// mmproj (Gemma GGUF) renders every picture into the first user turn with a hard-coded turn layout
+// (ChatTemplate::apply_with_image), no tools, no thinking switch: "" when the request fits that,
+// else the 400 reason (audit V-4: those parts were dropped without a word).
+inline std::string mmproj_unsupported(const std::vector<imp::ChatMessage>& msgs, bool has_tools,
+                                      bool thinking_on, const std::string& reasoning_effort) {
+    if (has_tools)
+        return "tools together with image parts are not supported on an mmproj (GGUF) vision model";
+    if (thinking_on || !reasoning_effort.empty())
+        return "enable_thinking / reasoning_effort with image parts are not supported on an mmproj (GGUF) "
+               "vision model";
+    bool first_user_seen = false;
+    for (const auto& m : msgs) {
+        const bool first_user = !first_user_seen && m.role == "user";
+        first_user_seen = first_user_seen || m.role == "user";
+        if (!first_user && m.content.find(kVisionPartMark) != std::string::npos)
+            return "on an mmproj (GGUF) vision model, image parts must sit in the first user message";
+    }
+    return {};
+}
+
 }  // namespace imp::server
