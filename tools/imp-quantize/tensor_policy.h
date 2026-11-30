@@ -8,6 +8,8 @@
 
 #include "model/safetensors_raw.h"
 
+#include <expected>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -78,5 +80,14 @@ std::vector<const RawTensor*> find_stacked_expert_tensors(const std::vector<RawT
 // config flag, so it holds for any layout. Callers use this to WARN only: excluding just the
 // gate half needs partial quantization (doesn't exist yet).
 std::vector<const RawTensor*> find_fused_gate_q_projections(const std::vector<RawTensor>& tensors);
+// Q-8 (#3409): one call over every shard; a layer's q_proj and o_proj may sit in different files.
+std::vector<const RawTensor*> find_fused_gate_q_projections(
+    const std::vector<const std::vector<RawTensor>*>& shards);
+
+// Q-11 (#3409): the source files to read. With model.safetensors.index.json exactly the files its
+// weight_map names (a Mistral repo also ships consolidated.safetensors), else every *.safetensors.
+// Sorted; error on an unreadable index, an unsafe or missing shard name, or no file at all.
+std::expected<std::vector<std::filesystem::path>, std::string> source_shard_files(
+    const std::filesystem::path& in_dir);
 
 }  // namespace imp::quantize

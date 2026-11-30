@@ -381,16 +381,12 @@ int main(int argc, char** argv) {
     if (opt.calib_file.empty())
         printf("%s\n", quantize::experimental_banner(/*calibrated=*/false, 0).c_str());
 
-    std::vector<fs::path> shards;
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(opt.in_dir, ec))
-        if (e.path().extension() == ".safetensors")
-            shards.push_back(e.path());
-    if (shards.empty()) {
-        fprintf(stderr, "no .safetensors files in %s\n", opt.in_dir.c_str());
+    auto shard_set = quantize::source_shard_files(opt.in_dir);
+    if (!shard_set) {
+        fprintf(stderr, "%s\n", shard_set.error().c_str());
         return 1;
     }
-    std::sort(shards.begin(), shards.end());
+    const std::vector<fs::path> shards = std::move(*shard_set);
 
     if (!opt.dry_run) {
         // Before any work: a source that cannot carry the chosen format's
@@ -441,11 +437,10 @@ int main(int argc, char** argv) {
     // still turn on a model with more of them.
     std::set<std::string> gated_q_proj;
     {
-        std::vector<const RawTensor*> gated;
-        for (const auto& src : opened) {
-            auto found = quantize::find_fused_gate_q_projections(src->tensors());
-            gated.insert(gated.end(), found.begin(), found.end());
-        }
+        std::vector<const std::vector<RawTensor>*> all_shards;
+        for (const auto& src : opened)
+            all_shards.push_back(&src->tensors());
+        const std::vector<const RawTensor*> gated = quantize::find_fused_gate_q_projections(all_shards);
         if (!gated.empty()) {
             // --keep-attn-gate + --calib is mathematically unsound and would be SILENT: a fused Q+gate
             // q_proj is copied through without the group's column scale, but the planner unconditionally
@@ -932,23 +927,27 @@ int main(int argc, char** argv) {
             "\n\nUNCALIBRATED OUTPUT: round-to-nearest, no activation calibration.\n"
             "      Measured cost on the dense Qwen3 pair: PPL +25%% (0.6B) / +19%% (1.7B).\n"
             "      Pass --calib to spend a calibration pass and recover most of that.");
-    else if (!opt.dry_run)
+    else if (!opt.dry_run) {
         // The scale search minimises a per-group weight-reconstruction error, a local proxy: it can
         // improve on every group and still leave the model worse. On Qwen3-14B, two independently
         // produced calibration files gave PPL 9.93 (round-to-nearest) vs 12.60/12.29 (calibrated).
         // Attributed via --calib-groups: the harm is the ATTENTION groups on wide GQA, mostly their
         // interaction (AxC +1.36); BD alone GAINS 0.13. The default drops A and C there; the note
-        // fires only when an explicit selector puts them back.
+        // fires only when an explicit selector puts them back. Q-13: the threshold is the constant.
+        const std::string wide_note =
+            awq::attention_groups_on_wide_gqa(plan.groups, plan.n_rep, plan.hybrid)
+                ? "\n      NOTE: attention groups A/C on wide GQA (n_rep >= " +
+                      std::to_string(awq::kAwqWideGqaRep) +
+                      ") measured HARMFUL:"
+                      "\n      Qwen3-14B ABCD 12.2634 vs BD 9.9068 vs round-to-nearest 9.9849 PPL."
+                      "\n      Omit --calib-groups to get the wide-GQA default."
+                : "";
         printf(
             "\n\nAWQ-calibrated: %d groups scaled, %d left at round-to-nearest (groups %s).%s"
             "\n      Score this checkpoint with --perplexity against the uncalibrated one"
             "\n      before using it; see docs/QUANTIZATION.md.",
-            plan.groups_scaled, plan.groups_rtn, plan.groups.c_str(),
-            awq::attention_groups_on_wide_gqa(plan.groups, plan.n_rep, plan.hybrid)
-                ? "\n      NOTE: attention groups A/C on wide GQA (n_rep >= 5) measured HARMFUL:"
-                  "\n      Qwen3-14B ABCD 12.2634 vs BD 9.9068 vs round-to-nearest 9.9849 PPL."
-                  "\n      Omit --calib-groups to get the wide-GQA default."
-                : "");
+            plan.groups_scaled, plan.groups_rtn, plan.groups.c_str(), wide_note.c_str());
+    }
     if (n_stacks_split)
         printf(", %zu expert stack(s) split into per-expert matrices", n_stacks_split);
     printf("\nsize: %.2f GiB -> %.2f GiB (%.2fx)%s", bytes_in / 1073741824.0, bytes_out / 1073741824.0,
