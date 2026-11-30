@@ -44,6 +44,17 @@ enum class Fp8SourceAction { Quantize, WidenToFullPrecision };
 Fp8SourceAction fp8_source_action(const RawTensor& weight, bool gated, bool quantize_lm_head,
                                   std::string& why_not);
 
+// Q-14 (#3409): the shard writer's quantize-or-copy decision for one tensor, asked before any shard
+// is written, so an input with nothing to quantize (an NVFP4 checkpoint) is refused with --out empty.
+struct QuantizeContext {
+    bool fp8_paired = false;  // E4M3 weight with a paired scale (pair_fp8_scales)
+    bool stacked = false;     // 3-D expert stack, split per expert
+    bool gated = false;       // fused Q+gate q_proj under --keep-attn-gate
+    std::string keep_gdn_sel;
+    bool quantize_lm_head = false;
+};
+bool writer_quantizes(const RawTensor& t, const QuantizeContext& c);
+
 // Bytes an [N,K] matrix occupies once quantized: packed nibbles [N,K/2], FP8 micro-scales
 // [N,K/16], one F32 tensor scale. Exists so --dry-run and the real write agree by construction:
 // the writing path checks its actual buffers against this and fails loudly on a mismatch.

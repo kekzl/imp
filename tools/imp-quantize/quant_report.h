@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -54,5 +55,11 @@ std::expected<void, std::string> write_error_report(const std::string& out_dir,
 // The one line the tool prints before it does anything, so a checkpoint's
 // provenance is in the operator's scrollback and not only in a doc.
 std::string experimental_banner(bool calibrated, uint64_t samples);
+
+// Where the bytes that did NOT shrink went, largest first: the compression ratio answers
+// "did it work", not "why is it still this big". Every line is a role deliberately left at
+// source precision, so the table doubles as what could be traded (e.g. the embedding pair is a
+// quarter of the output on a modern vocabulary, which the ratio alone never reveals).
+void report_copied_breakdown(const std::map<std::string, size_t>& by_reason, size_t bytes_out);
 
 }  // namespace imp::quantize

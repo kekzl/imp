@@ -45,10 +45,16 @@ struct Options {
     double fp8_budget = -1.0;
     std::string fp8_score;
     bool dry_run = false;
+    bool force = false;  // --force: write into a non-empty --out, removing an earlier export first
     OutputFormat format = OutputFormat::Modelopt;
 };
 
 // Command line into `opt`; a value = exit with it (usage error or --help), nullopt = run.
 std::optional<int> parse_args(int argc, char** argv, Options& opt);
+
+// Creates --out before the first write. Refuses --out == --model (Q-3: shards overwritten in place)
+// and a non-empty --out without --force (Q-10: stale declarations break the next load); --force
+// removes the earlier export's *.safetensors, shard index and hf_quant_config.json. Empty = ok.
+[[nodiscard]] std::string prepare_out_dir(const Options& opt);
 
 }  // namespace imp::quantize

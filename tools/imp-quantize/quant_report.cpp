@@ -145,4 +145,21 @@ std::string experimental_banner(bool calibrated, uint64_t samples) {
            " samples, validated against no vendor export for this family";
 }
 
+void report_copied_breakdown(const std::map<std::string, size_t>& by_reason, size_t bytes_out) {
+    if (by_reason.empty() || bytes_out == 0)
+        return;
+    std::vector<std::pair<std::string, size_t>> rows(by_reason.begin(), by_reason.end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    size_t total = 0;
+    for (const auto& [_, b] : rows)
+        total += b;
+    printf("\nkept at source precision: %.2f GiB, %.0f%% of the output", total / 1073741824.0,
+           100.0 * double(total) / double(bytes_out));
+    const double mib = 1024.0 * 1024.0;
+    for (size_t i = 0; i < rows.size() && i < 5; i++)
+        printf("\n      %8.0f MiB  %s", double(rows[i].second) / mib, rows[i].first.c_str());
+    if (rows.size() > 5)
+        printf("\n      %8s   (%zu smaller reasons)", "", rows.size() - 5);
+}
+
 }  // namespace imp::quantize
