@@ -170,6 +170,9 @@ Codes above 9 are unused; `imp-quantize` returns 1 for usage errors (was 2), sam
 endpoint is open to whoever can reach the port: the shipped compose file
 publishes on `127.0.0.1`; widening it is a two-part change, `IMP_BIND` plus `IMP_API_KEY` together (#1619).
 
+- `docker-compose.full.yml` binds Open WebUI, Prometheus and Grafana to the same `IMP_BIND`; widening it there also takes `WEBUI_AUTH=true` and a `GRAFANA_PASSWORD` (defaults: no login, `admin/admin` plus anonymous viewer).
+- `tests/test_compose_bind.sh` fails on a published port without a `127.0.0.1` default.
+
 **`--trusted-proxy` makes rate limiting work behind a proxy.** Without it
 `X-Forwarded-For` is ignored and every request from the proxy shares one
 bucket; with it the header is believed from those peers only - believing it

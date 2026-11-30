@@ -1,6 +1,9 @@
 # Full stack: imp-server (from docker-compose.yml) + Open WebUI :3000,
 # Prometheus :9090, Grafana :3002.
 #   docker compose -f docker-compose.full.yml up -d
+# Every port binds 127.0.0.1 like imp-server (#1619): Open WebUI runs without
+# login, Grafana with admin/admin + anonymous viewer. Widening IMP_BIND takes
+# IMP_API_KEY, WEBUI_AUTH=true and GRAFANA_PASSWORD together.
 include:
   - docker-compose.yml
 
@@ -9,13 +12,13 @@ services:
     image: ghcr.io/open-webui/open-webui:v0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22
     restart: unless-stopped
     ports:
-      - "${WEBUI_PORT:-3000}:8080"
+      - "${IMP_BIND:-127.0.0.1}:${WEBUI_PORT:-3000}:8080"
     volumes:
       - open-webui:/app/backend/data
     environment:
       - OPENAI_API_BASE_URL=http://imp-server:${IMP_PORT:-8080}/v1
-      - OPENAI_API_KEY=not-needed
-      - WEBUI_AUTH=false
+      - OPENAI_API_KEY=${IMP_API_KEY:-not-needed}
+      - WEBUI_AUTH=${WEBUI_AUTH:-false}
       - ENABLE_OLLAMA_API=false
 
       # --- Tool support ---
@@ -52,7 +55,7 @@ services:
     image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
     restart: unless-stopped
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "${IMP_BIND:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -60,7 +63,6 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=30d'
-      - '--web.enable-lifecycle'
     depends_on:
       imp-server:
         condition: service_healthy
@@ -69,7 +71,7 @@ services:
     image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
     restart: unless-stopped
     ports:
-      - "${GRAFANA_PORT:-3002}:3000"
+      - "${IMP_BIND:-127.0.0.1}:${GRAFANA_PORT:-3002}:3000"
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro

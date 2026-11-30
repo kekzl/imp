@@ -88,6 +88,7 @@ fi
 if want entrypoint; then
     echo "== Entrypoint =="
     run "docker-entrypoint.sh env -> argv"      bash tests/test_entrypoint.sh
+    run "compose ports bind 127.0.0.1"           bash tests/test_compose_bind.sh
 fi
 
 # GPU lock + per-worktree image tag used by the hooks and make GPU targets. No Docker, no GPU,
