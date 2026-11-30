@@ -439,9 +439,8 @@ static bool run_responses_stream_(httplib::DataSink& sink, ChatRequestContext& c
 void handle_responses(const httplib::Request& req, httplib::Response& res, ServerState& state) {
     const auto t_log_start = std::chrono::system_clock::now();
     const std::string log_endpoint = req.path;
-    std::string log_client_ip = req.get_header_value("X-Forwarded-For");
-    if (log_client_ip.empty())
-        log_client_ip = req.remote_addr;
+    // Same key the rate limiter uses (#1614, S-7): an untrusted X-Forwarded-For is not an identity.
+    const std::string log_client_ip = state.client_key(req);
     const std::string log_client_request_id =
         sanitize_for_echo(req.get_header_value("X-Request-Id"), 128);
     const std::string log_raw_body = req.body;

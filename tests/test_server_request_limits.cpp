@@ -2,6 +2,7 @@
 // request as one unit while the request decided the actual work, or a limit keyed on
 // client-controlled input. Reachable-without-a-server pieces here; the rest in the API battery.
 
+#include "anthropic.h"
 #include "handlers.h"
 #include "handlers_internal.h"
 #include "model/tokenizer.h"
@@ -11,8 +12,11 @@
 #include <gtest/gtest.h>
 #include <httplib.h>
 
+#include <sys/stat.h>
+
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <thread>
@@ -41,6 +45,21 @@ TEST(RateLimitKey, BelievesForwardedForFromANamedProxy) {
     EXPECT_EQ(state.key("10.0.0.5", "  1.2.3.4 , 10.0.0.5"), "1.2.3.4");
     // Still the peer for anyone else.
     EXPECT_EQ(state.key("198.51.100.9", "1.2.3.4"), "198.51.100.9");
+}
+
+TEST(RateLimitKey, TakesTheRightMostUntrustedHopNotTheClientWrittenFirst) {
+    RateLimiter state;
+    state.trusted_proxies.insert("10.0.0.5");
+    // S-6: an appending proxy turns client "1.2.3.4" into "1.2.3.4, <peer it saw>".
+    EXPECT_EQ(state.key("10.0.0.5", "1.2.3.4, 9.9.9.9"), "9.9.9.9");
+    // A varied first element no longer moves the bucket.
+    EXPECT_EQ(state.key("10.0.0.5", "5.5.5.5, 9.9.9.9"), "9.9.9.9");
+    // Two trusted hops are skipped from the right.
+    state.trusted_proxies.insert("10.0.0.6");
+    EXPECT_EQ(state.key("10.0.0.5", "1.2.3.4, 9.9.9.9, 10.0.0.6"), "9.9.9.9");
+    // Every hop trusted: the left-most; empty hops are skipped.
+    EXPECT_EQ(state.key("10.0.0.5", "10.0.0.6, , 10.0.0.5"), "10.0.0.6");
+    EXPECT_EQ(state.key("10.0.0.5", "9.9.9.9 ,"), "9.9.9.9");
 }
 
 TEST(RateLimitKey, BoundsTheKeyLength) {
@@ -632,6 +651,145 @@ TEST(VideoBudget, RefusedBeforeAnyFrameIsRead) {
     state->max_video_frames = 5;
     const ParsedChat q = parse_chat(*state, body);
     EXPECT_NE(q.image_error, "");
+}
+
+}  // namespace
+
+namespace {
+
+ParsedChat parse_chat_raw(ServerState& state, const std::string& raw) {
+    httplib::Request req;
+    req.body = raw;
+    httplib::Response res;
+    ChatRequestContext ctx;
+    ParsedChat out;
+    out.ok = parse_chat_request_params(req, res, state, ctx);
+    out.status = res.status;
+    out.body = res.body;
+    return out;
+}
+
+constexpr const char* kMsgs = R"("messages":[{"role":"user","content":"hi"}])";
+
+// ---------------------------------------------------------------------------
+// Audit S-7: every handler logs the rate-limit identity, never the raw X-Forwarded-For
+// ---------------------------------------------------------------------------
+
+TEST(ClientKey, IgnoresForwardedForFromAnUntrustedPeer) {
+    auto state = std::make_unique<ServerState>();
+    httplib::Request req;
+    req.remote_addr = "203.0.113.7";
+    req.set_header("X-Forwarded-For", "198.51.100.1");
+    EXPECT_EQ(state->client_key(req), "203.0.113.7");
+    state->rate_limiter.trusted_proxies.insert("203.0.113.7");
+    EXPECT_EQ(state->client_key(req), "198.51.100.1");
+}
+
+// ---------------------------------------------------------------------------
+// Audit S-13: the --log-requests file holds full prompts: created 0600, not 0666 & ~umask
+// ---------------------------------------------------------------------------
+
+TEST(RequestLog, NewFileIsOwnerOnly) {
+    const std::string path = testing::TempDir() + "imp_request_log_mode.jsonl";
+    std::remove(path.c_str());
+    const mode_t old_mask = ::umask(022);
+    {
+        RequestLogger log;
+        ASSERT_TRUE(log.open(path));
+        log.log(json{{"k", 1}});
+    }
+    ::umask(old_mask);
+    struct stat st{};
+    ASSERT_EQ(::stat(path.c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0600u);
+    std::remove(path.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Audit S-10: server ids address POST /v1/requests/{id}/end_thinking: not guessable
+// ---------------------------------------------------------------------------
+
+TEST(RequestIds, CarryRandomBitsBesideTheCounter) {
+    auto state = std::make_unique<ServerState>();
+    state->next_id.store(41);
+    const std::string a = make_completion_id(*state);
+    state->next_id.store(41);
+    const std::string b = make_completion_id(*state);
+    EXPECT_TRUE(a.starts_with("imp-41-")) << a;
+    EXPECT_EQ(a.size(), std::string("imp-41-").size() + 16) << a;
+    EXPECT_NE(a, b) << "same counter, same id: guessable";
+    EXPECT_NE(imp_server::anthropic::make_message_id(7), imp_server::anthropic::make_message_id(7));
+}
+
+// ---------------------------------------------------------------------------
+// Audit S-15: integer fields are range-checked before any float-to-int cast
+// ---------------------------------------------------------------------------
+
+TEST(IntegerFields, OutOfIntRangeFractionalAndWrappingValuesAre400) {
+    auto state = std::make_unique<ServerState>();
+    struct Case {
+        const char* field;
+        const char* value;
+        const char* message;
+    };
+    const Case cases[] = {
+        {"n", "1e10", "\"n\" must be between 1 and 4."},
+        {"n", "4294967297", "\"n\" must be between 1 and 4."},  // get<int>() wrapped it to 1
+        {"n", "2.7", "\"n\" must be an integer"},               // get<int>() truncated it to 2
+        {"max_tokens", "1e10", "\"max_tokens\" must be at most 2147483647"},
+        {"max_tokens", "4294967297", "\"max_tokens\" must be at most 2147483647"},
+        {"max_tokens", "-1e300", "\"max_tokens\" must be at least 1"},
+        {"max_tokens", "0", "\"max_tokens\" must be at least 1"},
+        {"max_completion_tokens", "1e308", "\"max_completion_tokens\" must be at most 2147483647"},
+        {"max_completion_tokens", "16.5", "\"max_completion_tokens\" must be an integer"},
+    };
+    for (const auto& c : cases) {
+        const ParsedChat p = parse_chat_raw(*state, std::string("{\"model\":\"m\",") + kMsgs + ",\"" +
+                                                        c.field + "\":" + c.value + "}");
+        EXPECT_FALSE(p.ok) << c.field << "=" << c.value;
+        EXPECT_EQ(p.status, 400) << c.field << "=" << c.value;
+        EXPECT_NE(p.body.find(nlohmann::ordered_json(c.message).dump().substr(1)), std::string::npos)
+            << c.field << "=" << c.value << ": " << p.body;
+    }
+    // An integral float is still an integer (pydantic lax mode, vLLM).
+    EXPECT_TRUE(
+        parse_chat_raw(*state, std::string("{\"model\":\"m\",") + kMsgs + R"(,"max_tokens":16.0})").ok);
+    EXPECT_TRUE(parse_chat_raw(*state, std::string("{\"model\":\"m\",") + kMsgs + R"(,"n":2})").ok);
+}
+
+// ---------------------------------------------------------------------------
+// Audit S-17: extreme floats on repetition_penalty and video fps / timestamps (1e400 never parses: 406)
+// ---------------------------------------------------------------------------
+
+TEST(ExtremeFloats, RepetitionPenaltyPastTheCapIs400) {
+    auto state = std::make_unique<ServerState>();
+    for (const char* v : {"1e308", "1e300", "10001"}) {
+        const ParsedChat p = parse_chat_raw(*state, std::string("{\"model\":\"m\",") + kMsgs +
+                                                        ",\"repetition_penalty\":" + v + "}");
+        EXPECT_FALSE(p.ok) << v;
+        EXPECT_EQ(p.status, 400) << v;
+        EXPECT_NE(p.body.find("repetition_penalty"), std::string::npos) << p.body;
+    }
+    EXPECT_TRUE(
+        parse_chat_raw(*state, std::string("{\"model\":\"m\",") + kMsgs + R"(,"repetition_penalty":10000})")
+            .ok);
+}
+
+TEST(ExtremeFloats, VideoFrameTimesMustBeFinite) {
+    auto state = std::make_unique<ServerState>();
+    const std::string frames = R"(["data:image/png;base64,AAAA","data:image/png;base64,AAAA"])";
+    const auto video = [&](const std::string& timing) {
+        return std::string(R"({"model":"m","messages":[{"role":"user","content":[{"type":"video","video":)") +
+               frames + "," + timing + "}]}]}";
+    };
+    for (const char* timing : {R"("fps":1e-300)", R"("timestamps":[0,1e308])", R"("timestamps":[0,2e6])"}) {
+        const ParsedChat p = parse_chat_raw(*state, video(timing));
+        EXPECT_FALSE(p.ok) << timing;
+        EXPECT_EQ(p.status, 400) << timing;
+        EXPECT_NE(p.body.find("video frame times"), std::string::npos) << timing << ": " << p.body;
+    }
+    EXPECT_TRUE(parse_chat_raw(*state, video(R"("fps":0.5)")).ok);
+    EXPECT_TRUE(parse_chat_raw(*state, video(R"("timestamps":[0,1.5])")).ok);
 }
 
 }  // namespace

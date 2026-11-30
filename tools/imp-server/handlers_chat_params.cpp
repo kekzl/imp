@@ -142,8 +142,8 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
     ctx.log_endpoint = req.path;
     // Same key the rate limiter uses: an untrusted X-Forwarded-For in the
     // request log is a forged identity in the audit trail (#1614).
-    ctx.log_client_ip = state.rate_limit_key(req.remote_addr, req.get_header_value("X-Forwarded-For"));
-        ctx.log_client_request_id = sanitize_for_echo(req.get_header_value("X-Request-Id"), 128);
+    ctx.log_client_ip = state.client_key(req);
+    ctx.log_client_request_id = sanitize_for_echo(req.get_header_value("X-Request-Id"), 128);
     ctx.trace.traceparent = req.get_header_value("traceparent");
     ctx.log_raw_body = req.body;
     ctx.client_gone = req.is_connection_closed;
@@ -566,6 +566,15 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
                         }
                         for (size_t k = 0; k < frames.size(); ++k)
                             v.seconds.push_back(static_cast<double>(k) / fps);
+                    }
+                    // S-17: fps 1e-300 gave "<inf seconds>" stamps; 1e6 s bounds client stamps too.
+                    constexpr double kMaxVideoSeconds = 1e6;
+                    if (!std::ranges::all_of(v.seconds,
+                                             [](double s) { return std::fabs(s) <= kMaxVideoSeconds; })) {
+                        send_json_error(res, 400, "invalid_request_error",
+                                        "video frame times must be finite and within 1000000 s "
+                                        "(\"fps\" too small or a \"timestamps\" entry too large)");
+                        return false;
                     }
                     if (part.contains("pruning_rate")) {
                         const json& q = part["pruning_rate"];

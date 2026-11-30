@@ -186,10 +186,11 @@ Both GGUF and SafeTensors accepted; `--model` is optional (model-less start, fir
 | `--control-vector NAME=PATH` | - | load a control vector GGUF, repeatable - see [`API_CONTROL.md`](API_CONTROL.md#steering-with-a-control-vector) |
 | `--sae DIR` | - | load a Gemma Scope 2 SAE dir for the model, see [`API_CONTROL.md`](API_CONTROL.md#reading-and-clamping-sae-features) |
 | `--api-key <key>` | - | require `Authorization: Bearer <key>` |
+| `--api-key-file <path>` | - | the key from a file (trailing whitespace dropped); `IMP_API_KEY` in the environment is the third source. Precedence `--api-key` > file > env; only the flag shows in `ps` |
 | `--cors-origins <list>` | - (no CORS headers) | comma list of browser origins answered with `Access-Control-Allow-Origin` on an exact match (+ `Vary: Origin`); `*` = any origin. See [`DEPLOYMENT.md`](DEPLOYMENT.md#auth-and-exposure) |
 | `--max-concurrent <n>` | `64` (`0`=unlimited) | max simultaneous requests |
 | `--rate-limit <n>` | `0` (unlimited) | max requests/min per IP |
-| `--log-requests <path>` | off | append per-request JSONL with prompt + response content + timing |
+| `--log-requests <path>` | off | append per-request JSONL with prompt + response content + timing; a new file is created 0600, an existing one keeps its mode |
 | `--responses-store-ttl <s>` | `3600` (`0`=store off) | lifetime of a `store: true` response, see [API_FEATURES.md](API_FEATURES.md#responses-store) |
 | `--responses-store-max-entries <n>` | `1000` (`0`=store off) | Responses store entry cap, LRU eviction |
 | `--responses-store-max-mib <n>` | `256` (`0`=store off) | Responses store byte cap, LRU eviction |
