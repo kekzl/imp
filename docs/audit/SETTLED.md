@@ -844,3 +844,6 @@ mechanism instead (mutation-validated by construction: the pre-fix code short-ci
 - **Architecture / dispatch** — this file, plus
   [`AUDIT_ARCH_2026_07_29.md`](AUDIT_ARCH_2026_07_29.md) for the evidence behind each entry.
 - **File size** — [`AUDIT_FILESIZE.md`](AUDIT_FILESIZE.md), per-file rationale.
+- **HTTP API security, `tools/imp-quantize`, `src/vision`** - [`AUDIT_SURFACES_2026_11_30.md`](AUDIT_SURFACES_2026_11_30.md):
+  59 refuted candidates with anchors (SSRF by default, ReDoS in the constrainers, Jinja injection,
+  web UI XSS, slowloris, API-key timing, GPTQ Cholesky). Read it before sweeping these areas.
