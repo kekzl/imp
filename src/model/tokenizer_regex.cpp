@@ -3,12 +3,15 @@
 // two engines read differently.
 #include "model/tokenizer_regex.h"
 
+#include "core/logging.h"
 #include "model/json_util.h"
 
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 
 #include <algorithm>
+#include <atomic>
+#include <climits>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -72,8 +75,27 @@ bool rewrite_escape(char e, bool in_class, std::string& out) {
     }
 }
 
-// Class intersection `&&[^B]]` / `&&[B]]` closing the class opened at out[cls]: PCRE2 has no `&&`,
-// so the one code point is tested by a lookahead, [A&&[^B]] -> (?:(?![B])[A]). i at the first '&';
+// Operand body of a Perl extended class: (?[...]) ignores space and tab inside its classes and a
+// leading ']' would close the operand, so all three are escaped.
+std::string eclass_operand(const std::string& body) {
+    std::string o;
+    for (size_t k = 0; k < body.size(); ++k) {
+        const char c = body[k];
+        if (c == '\\' && k + 1 < body.size()) {
+            o += c;
+            o += body[++k];
+        } else if (c == ' ' || c == '\t' || (c == ']' && k == 0)) {
+            o += c == ' ' ? "\\x20" : c == '\t' ? "\\x09" : "\\]";
+        } else {
+            o += c;
+        }
+    }
+    return o;
+}
+
+// Class intersection `&&[^B]]` / `&&[B]]` closing the class opened at out[cls]: a Perl extended
+// class [A&&[^B]] -> (?[[A]&[^B]]), one class item, so a repeat of it keeps no backtrack frame per
+// code point (a lookahead group did: 2 MiB of capitals on Kimi held 640 MiB). i at the first '&';
 // returns the index of the outer ']' or 0 for a form without that rewrite.
 size_t rewrite_intersection(const std::string& rx, size_t i, size_t cls, std::string& out) {
     size_t j = i + 2;
@@ -82,7 +104,7 @@ size_t rewrite_intersection(const std::string& rx, size_t i, size_t cls, std::st
     ++j;
     const bool neg = j < rx.size() && rx[j] == '^';
     j += neg ? 1 : 0;
-    std::string inner = "[";
+    std::string inner;
     if (j < rx.size() && rx[j] == ']')
         inner += rx[j++];  // a leading ']' is literal
     for (; j < rx.size() && rx[j] != ']'; ++j) {
@@ -97,9 +119,9 @@ size_t rewrite_intersection(const std::string& rx, size_t i, size_t cls, std::st
     }
     if (j + 1 >= rx.size() || rx[j + 1] != ']')
         return 0;
-    const std::string outer = out.substr(cls) + "]";
+    const std::string outer = eclass_operand(out.substr(cls + 1));
     out.resize(cls);
-    out += std::string("(?:(?") + (neg ? "!" : "=") + inner + "])" + outer + ")";
+    out += "(?[[" + outer + "]&[" + (neg ? "^" : "") + eclass_operand(inner) + "]])";
     return j + 1;
 }
 
@@ -293,20 +315,50 @@ size_t utf8_len_at(const std::string& s, size_t i) {
     return i + n <= s.size() ? n : 1;
 }
 
+std::atomic<uint64_t> g_match_errors{0};
+
+// Match limit grows with the piece: the fixed 10 M default cut a 10 MiB whitespace run on qwen2,
+// o200k and Kimi. Backtrack heap capped at 32 MiB per match (default 20 GB).
+constexpr uint64_t kMatchLimitBase = 10'000'000, kMatchStepsPerByte = 32;
+constexpr uint32_t kHeapLimitKiB = 32 * 1024;
+
+void set_limits(pcre2_match_context* mc, size_t len) {
+    const uint64_t steps = std::min<uint64_t>(kMatchLimitBase + kMatchStepsPerByte * len, UINT32_MAX);
+    pcre2_set_match_limit(mc, static_cast<uint32_t>(steps));
+    pcre2_set_depth_limit(mc, static_cast<uint32_t>(steps));
+    pcre2_set_heap_limit(mc, kHeapLimitKiB);
+}
+
+void report_match_error(int rc) {
+    if (g_match_errors.fetch_add(1) > 0)
+        return;
+    PCRE2_UCHAR msg[160];
+    pcre2_get_error_message(rc, msg, sizeof(msg));
+    IMP_LOG_WARN(
+        "pre-tokenizer: regex match error %d (%s): the rest of the piece is one piece, not split as HF", rc,
+        reinterpret_cast<char*>(msg));
+}
+
 // pattern.rs find_matches over onig FindMatches: an empty match right after the previous match is
-// skipped one char on. A matcher error (invalid UTF-8) ends the scan: the rest stays one piece.
-void find_matches(const pcre2_code* code, pcre2_match_data* md, const std::string& p,
+// skipped one char on. A matcher error (invalid UTF-8, a limit) ends the scan: the rest stays one
+// piece, counted in RegexPretokenizer::match_errors() and logged once per process.
+void find_matches(const pcre2_code* code, pcre2_match_data* md, pcre2_match_context* mc, const std::string& p,
                   std::vector<Span>& out) {
     out.clear();
     const auto* subj = reinterpret_cast<PCRE2_SPTR>(p.data());
     size_t last_end = 0, prev = 0, last_match = 0;
     bool has_last = false;
+    set_limits(mc, p.size());
     // pcre2_match validates the whole subject's UTF-8 on every call: once per piece, not per match
     // (per match made the 45 KB corpus quadratic, 2.3 -> 68 ms).
     uint32_t opts = 0;
     while (last_end <= p.size()) {
-        if (pcre2_match(code, subj, p.size(), last_end, opts, md, nullptr) < 0)
+        const int rc = pcre2_match(code, subj, p.size(), last_end, opts, md, mc);
+        if (rc < 0) {
+            if (rc != PCRE2_ERROR_NOMATCH)
+                report_match_error(rc);
             break;
+        }
         opts = PCRE2_NO_UTF_CHECK;
         const PCRE2_SIZE* ov = pcre2_get_ovector_pointer(md);
         const size_t s = ov[0], e = ov[1];
@@ -390,6 +442,8 @@ RegexPretokenizer::~RegexPretokenizer() = default;
 
 size_t RegexPretokenizer::n_steps() const { return steps_.size(); }
 
+uint64_t RegexPretokenizer::match_errors() { return g_match_errors.load(); }
+
 std::shared_ptr<const RegexPretokenizer> RegexPretokenizer::from_json(const JValue& pre_tok,
                                                                       std::string* why) {
     auto pt = std::make_shared<RegexPretokenizer>();
@@ -414,11 +468,14 @@ std::vector<std::string> RegexPretokenizer::split(const std::string& text) const
     pieces.push_back(text);
     std::unique_ptr<pcre2_match_data, void (*)(pcre2_match_data*)> md(pcre2_match_data_create(1, nullptr),
                                                                       pcre2_match_data_free);
+    std::unique_ptr<pcre2_match_context, void (*)(pcre2_match_context*)> mc(pcre2_match_context_create(
+                                                                                nullptr),
+                                                                            pcre2_match_context_free);
     std::vector<Span> matches, spans;
     for (const Step& st : steps_) {
         next.clear();
         for (const std::string& p : pieces) {
-            find_matches(st.code.get(), md.get(), p, matches);
+            find_matches(st.code.get(), md.get(), mc.get(), p, matches);
             if (st.invert)
                 for (Span& s : matches)
                     s.flag = !s.flag;
