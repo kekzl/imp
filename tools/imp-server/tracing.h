@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -20,9 +21,16 @@ struct TraceContext {
     bool sampled = true;
 };
 
-// Returns false (and leaves ctx untouched) on anything but a well-formed
-// version-00 header with non-zero ids.
+// Returns false (and leaves ctx untouched) on anything but a well-formed header with non-zero ids.
+// Version 00 is exactly 55 chars; a higher version (not ff) parses by the 00 layout, extra fields
+// after a '-' ignored (W3C trace-context, version handling).
 bool parse_traceparent(const std::string& header, TraceContext& ctx);
+
+namespace httplib {
+struct Request;
+}  // namespace httplib
+// The request's traceparent header; "" when absent or sent more than once (W3C: two = invalid, restart).
+std::string traceparent_header(const httplib::Request& req);
 
 // False only for a well-formed traceparent whose sampled flag is clear: the
 // caller decided not to record this trace, so an exported hop would dangle
@@ -58,14 +66,14 @@ struct RequestSpan {
     }
     std::string finish_reason;
     bool stream = false;
-    int http_status = 200;
 };
 
 // An exported span (root or child), already assigned ids.
 struct OtlpSpan {
     std::string name;
     std::string trace_id, span_id, parent_id;
-    int kind = 1;  // OTLP SpanKind: 1 = INTERNAL, 2 = SERVER
+    int kind = 1;         // OTLP SpanKind: 1 = INTERNAL, 2 = SERVER
+    int status_code = 1;  // OTLP StatusCode: 1 = OK, 2 = ERROR
     uint64_t start_ns = 0, end_ns = 0;
     std::vector<std::pair<std::string, std::string>> str_attrs;
     std::vector<std::pair<std::string, int64_t>> int_attrs;
@@ -88,11 +96,16 @@ std::string otlp_json(const std::vector<OtlpSpan>& spans, const std::string& ser
 
 class Tracer {
 public:
+    // Sends one OTLP JSON body, true = accepted. Default: HTTP POST to the endpoint.
+    using Poster = std::function<bool(const std::string& body)>;
+    static constexpr size_t kMaxBatchSpans = 512;     // spans per POST body
+    static constexpr size_t kMaxPendingSpans = 8192;  // queue cap while a collector stalls; newest dropped
+
     ~Tracer();
     // endpoint: full OTLP traces URL, e.g. http://localhost:4318/v1/traces.
     // Empty = disabled. Only http:// is supported (no TLS in this build).
     void init(const std::string& endpoint, const std::string& service_name,
-              const std::string& service_version);
+              const std::string& service_version, Poster poster = {});
     bool enabled() const { return enabled_; }
     // Returns the root span's ids (trace_id, span_id) so the caller can
     // write them next to the request log record. A request whose traceparent
@@ -103,9 +116,11 @@ public:
     uint64_t exported_spans() const { return exported_spans_; }
     uint64_t failed_batches() const { return failed_batches_; }
     uint64_t unsampled_requests() const { return unsampled_requests_; }
+    uint64_t dropped_spans() const { return dropped_spans_; }
 
 private:
     void worker_();
+    void export_batch_(const std::vector<OtlpSpan>& batch);
     bool post_(const std::string& body);
 
     bool enabled_ = false;
@@ -115,6 +130,8 @@ private:
     std::vector<OtlpSpan> pending_;
     bool stop_ = false;
     std::thread thread_;
+    Poster poster_;
+    std::atomic<uint64_t> dropped_spans_{0};
     std::atomic<uint64_t> exported_spans_{0};
     std::atomic<uint64_t> failed_batches_{0};
     std::atomic<uint64_t> unsampled_requests_{0};

@@ -587,7 +587,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
         res.set_header("X-Request-Id",
                        log_client_request_id.empty() ? req_id : log_client_request_id);
         RequestSpan trace;
-        trace.traceparent = req.get_header_value("traceparent");
+        trace.traceparent = traceparent_header(req);
         trace.model = anth_response.value("model", std::string());
         trace.cached_tokens =
             anth_response.value("usage", json::object()).value("cache_read_input_tokens", 0);

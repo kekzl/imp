@@ -1,11 +1,17 @@
 // imp-server tracing: W3C traceparent parsing, the span set a request
 // becomes, and the OTLP/HTTP JSON envelope a collector receives. No GPU, no
-// network: the exporter thread is exercised only through its pure pieces.
+// network: the exporter thread runs against an injected poster.
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <future>
+#include <mutex>
+#include <new>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "tracing.h"
 
@@ -43,8 +49,6 @@ TEST(TracingTest, ParseTraceparentAcceptsOnlyWellFormedVersion00) {
     EXPECT_FALSE(c.sampled);
     TraceContext untouched;
     EXPECT_FALSE(parse_traceparent("", untouched));
-    EXPECT_FALSE(parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", untouched))
-        << "only version 00 is understood";
     EXPECT_FALSE(parse_traceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01", untouched))
         << "hex must be lowercase per the spec";
     EXPECT_FALSE(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01", untouched))
@@ -53,7 +57,43 @@ TEST(TracingTest, ParseTraceparentAcceptsOnlyWellFormedVersion00) {
         << "all-zero parent id is invalid";
     EXPECT_FALSE(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7", untouched))
         << "missing flags";
+    EXPECT_FALSE(
+        parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra", untouched))
+        << "version 00 is exactly 55 chars";
     EXPECT_TRUE(untouched.trace_id.empty());
+}
+
+// W3C trace-context version handling (AUDIT_UNCOVERED O-3): a higher version parses by the 00 layout.
+TEST(TracingTest, HigherVersionParsesByTheVersion00Layout) {
+    const std::string ids = "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    TraceContext c;
+    ASSERT_TRUE(parse_traceparent("01-" + ids, c));
+    EXPECT_EQ(c.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+    TraceContext d;
+    ASSERT_TRUE(parse_traceparent("cc-" + ids + "-what-the-future-adds", d));
+    EXPECT_EQ(d.parent_id, "00f067aa0ba902b7");
+    TraceContext untouched;
+    EXPECT_FALSE(parse_traceparent("ff-" + ids, untouched)) << "version ff is invalid";
+    EXPECT_FALSE(parse_traceparent("01-" + ids + "x", untouched)) << "extra fields start with '-'";
+    EXPECT_FALSE(parse_traceparent("0g-" + ids, untouched)) << "version is hex";
+    EXPECT_TRUE(untouched.trace_id.empty());
+}
+
+// AUDIT_UNCOVERED O-2: a stream that ended on an engine fault after its 200 exports status ERROR.
+TEST(TracingTest, EngineFaultFinishMarksTheRootSpanError) {
+    for (const char* finish : {"capacity", "internal_error", "stop"}) {
+        RequestSpan r = sample_request();
+        r.finish_reason = finish;
+        const json root = json::parse(otlp_json(spans_for_request(r), "imp-server",
+                                                "0"))["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+        const bool fault = std::string(finish) != "stop";
+        EXPECT_EQ(root["status"]["code"], fault ? 2 : 1) << finish;
+        std::string error_type;
+        for (const auto& a : root["attributes"])
+            if (a["key"] == "error.type")
+                error_type = a["value"]["stringValue"];
+        EXPECT_EQ(error_type, fault ? finish : "") << finish;
+    }
 }
 
 TEST(TracingTest, SampledFlagIsHonouredOnlyForWellFormedHeaders) {
@@ -198,6 +238,63 @@ TEST(TracingTest, OtlpJsonIsTheProto3MappingACollectorAccepts) {
         if (k == "gen_ai.operation.name" && v == "text_completion")
             saw_text_completion = true;
     EXPECT_TRUE(saw_text_completion);
+}
+
+namespace {
+template <typename Pred>
+bool wait_until(Pred pred) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!pred()) {
+        if (std::chrono::steady_clock::now() > deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+}  // namespace
+
+// AUDIT_UNCOVERED O-4: a throw in one export is a failed batch, not std::terminate of the server.
+TEST(TracingTest, ThrowingExportLeavesTheWorkerAlive) {
+    std::atomic<int> calls{0};
+    Tracer t;
+    t.init("http://127.0.0.1:9/v1/traces", "imp-server", "0", [&](const std::string&) -> bool {
+        if (calls++ == 0)
+            throw std::bad_alloc();
+        return true;
+    });
+    ASSERT_TRUE(t.enabled());
+    t.record(sample_request());
+    ASSERT_TRUE(wait_until([&] { return t.failed_batches() == 1; }));
+    t.record(sample_request());
+    ASSERT_TRUE(wait_until([&] { return t.exported_spans() == 4; }));
+    t.stop();
+}
+
+// AUDIT_UNCOVERED O-4: a stalled collector bounds the queue (8192 spans) and every body (512 spans).
+TEST(TracingTest, StalledCollectorCapsTheQueueAndTheBatch) {
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::mutex mu;
+    std::vector<size_t> body_spans;
+    Tracer t;
+    t.init("http://127.0.0.1:9/v1/traces", "imp-server", "0", [&](const std::string& body) -> bool {
+        released.wait();
+        const json j = json::parse(body);
+        std::lock_guard<std::mutex> lk(mu);
+        body_spans.push_back(j["resourceSpans"][0]["scopeSpans"][0]["spans"].size());
+        return true;
+    });
+    constexpr int kRequests = 2500;  // 4 spans each: 10000 > 8192 queued + 512 in the stalled body
+    for (int i = 0; i < kRequests; i++)
+        t.record(sample_request());
+    EXPECT_GT(t.dropped_spans(), 0u);
+    release.set_value();
+    ASSERT_TRUE(wait_until([&] { return t.exported_spans() + t.dropped_spans() == 4u * kRequests; }));
+    t.stop();
+    std::lock_guard<std::mutex> lk(mu);
+    for (size_t n : body_spans)
+        EXPECT_LE(n, Tracer::kMaxBatchSpans);
+    EXPECT_EQ(t.failed_batches(), 0u);
 }
 
 TEST(TracingTest, TracerDisabledWithoutEndpointAndRefusesHttps) {

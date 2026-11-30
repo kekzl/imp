@@ -585,7 +585,7 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
         res.set_header("X-Request-Id",
                        log_client_request_id.empty() ? response_id : log_client_request_id);
         RequestSpan trace;
-        trace.traceparent = req.get_header_value("traceparent");
+        trace.traceparent = traceparent_header(req);
         trace.model = req_model;
         trace.cached_tokens = response.value("usage", json::object())
                                   .value("input_tokens_details", json::object())
