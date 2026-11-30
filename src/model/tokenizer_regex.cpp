@@ -13,6 +13,7 @@
 #include <atomic>
 #include <climits>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <utility>
 
@@ -315,6 +316,69 @@ size_t utf8_len_at(const std::string& s, size_t i) {
     return i + n <= s.size() ? n : 1;
 }
 
+// Length of the well-formed UTF-8 char at i (Unicode Table 3-7), or minus the length of its
+// ill-formed maximal subpart (>= 1 byte): the unit one U+FFFD replaces.
+int utf8_char_at(const std::string& s, size_t i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80)
+        return 1;
+    int n = 0;
+    unsigned lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) {
+        n = 2;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+        n = 3;
+        lo = c == 0xE0 ? 0xA0 : 0x80;
+        hi = c == 0xED ? 0x9F : 0xBF;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        n = 4;
+        lo = c == 0xF0 ? 0x90 : 0x80;
+        hi = c == 0xF4 ? 0x8F : 0xBF;
+    } else {
+        return -1;
+    }
+    for (int k = 1; k < n; k++) {
+        if (i + k >= s.size())
+            return -k;
+        const auto d = static_cast<unsigned char>(s[i + k]);
+        if (d < (k == 1 ? lo : 0x80u) || d > (k == 1 ? hi : 0xBFu))
+            return -k;
+    }
+    return n;
+}
+
+// T-4: PCRE2 refuses a subject with one ill-formed byte, which left the whole text one piece. The
+// text splits into well-formed runs (regex-split as usual) and ill-formed maximal subparts, each
+// its own piece: byte-level BPE still encodes the raw bytes, so decode round-trips them.
+struct Utf8Run {
+    size_t begin, end;
+    bool well_formed;
+};
+
+std::vector<Utf8Run> utf8_runs(const std::string& s) {
+    std::vector<Utf8Run> runs;
+    size_t run_begin = 0, i = 0;
+    while (i < s.size()) {
+        if (static_cast<unsigned char>(s[i]) < 0x80) {
+            i++;
+            continue;
+        }
+        const int n = utf8_char_at(s, i);
+        if (n > 0) {
+            i += static_cast<size_t>(n);
+            continue;
+        }
+        if (i > run_begin)
+            runs.push_back({run_begin, i, true});
+        runs.push_back({i, i + static_cast<size_t>(-n), false});
+        i += static_cast<size_t>(-n);
+        run_begin = i;
+    }
+    if (s.size() > run_begin)
+        runs.push_back({run_begin, s.size(), true});
+    return runs;
+}
+
 std::atomic<uint64_t> g_match_errors{0};
 
 // Match limit grows with the piece: the fixed 10 M default cut a 10 MiB whitespace run on qwen2,
@@ -340,8 +404,8 @@ void report_match_error(int rc) {
 }
 
 // pattern.rs find_matches over onig FindMatches: an empty match right after the previous match is
-// skipped one char on. A matcher error (invalid UTF-8, a limit) ends the scan: the rest stays one
-// piece, counted in RegexPretokenizer::match_errors() and logged once per process.
+// skipped one char on. A matcher error (a limit) ends the scan: the rest stays one piece, counted in
+// RegexPretokenizer::match_errors() and logged once per process. p is well-formed UTF-8 (split()).
 void find_matches(const pcre2_code* code, pcre2_match_data* md, pcre2_match_context* mc, const std::string& p,
                   std::vector<Span>& out) {
     out.clear();
@@ -349,9 +413,9 @@ void find_matches(const pcre2_code* code, pcre2_match_data* md, pcre2_match_cont
     size_t last_end = 0, prev = 0, last_match = 0;
     bool has_last = false;
     set_limits(mc, p.size());
-    // pcre2_match validates the whole subject's UTF-8 on every call: once per piece, not per match
+    // split() validated every run (utf8_runs) and pieces end on char boundaries: no per-call UTF check
     // (per match made the 45 KB corpus quadratic, 2.3 -> 68 ms).
-    uint32_t opts = 0;
+    const uint32_t opts = PCRE2_NO_UTF_CHECK;
     while (last_end <= p.size()) {
         const int rc = pcre2_match(code, subj, p.size(), last_end, opts, md, mc);
         if (rc < 0) {
@@ -359,7 +423,6 @@ void find_matches(const pcre2_code* code, pcre2_match_data* md, pcre2_match_cont
                 report_match_error(rc);
             break;
         }
-        opts = PCRE2_NO_UTF_CHECK;
         const PCRE2_SIZE* ov = pcre2_get_ovector_pointer(md);
         const size_t s = ov[0], e = ov[1];
         if (s == e && has_last && s == last_match) {
@@ -462,31 +525,39 @@ std::shared_ptr<const RegexPretokenizer> RegexPretokenizer::from_regexes(
 }
 
 std::vector<std::string> RegexPretokenizer::split(const std::string& text) const {
-    std::vector<std::string> pieces, next;
+    std::vector<std::string> out, pieces, next;
     if (text.empty())
-        return pieces;
-    pieces.push_back(text);
+        return out;
     std::unique_ptr<pcre2_match_data, void (*)(pcre2_match_data*)> md(pcre2_match_data_create(1, nullptr),
                                                                       pcre2_match_data_free);
     std::unique_ptr<pcre2_match_context, void (*)(pcre2_match_context*)> mc(pcre2_match_context_create(
                                                                                 nullptr),
                                                                             pcre2_match_context_free);
     std::vector<Span> matches, spans;
-    for (const Step& st : steps_) {
-        next.clear();
-        for (const std::string& p : pieces) {
-            find_matches(st.code.get(), md.get(), mc.get(), p, matches);
-            if (st.invert)
-                for (Span& s : matches)
-                    s.flag = !s.flag;
-            apply_behavior(st.behavior, matches, spans);
-            for (const Span& s : spans)
-                if (!s.flag && s.end > s.begin)
-                    next.push_back(p.substr(s.begin, s.end - s.begin));
+    for (const Utf8Run& run : utf8_runs(text)) {
+        pieces.assign(1, text.substr(run.begin, run.end - run.begin));
+        for (size_t k = 0; run.well_formed && k < steps_.size(); k++) {
+            const Step& st = steps_[k];
+            next.clear();
+            for (const std::string& p : pieces) {
+                find_matches(st.code.get(), md.get(), mc.get(), p, matches);
+                if (st.invert)
+                    for (Span& s : matches)
+                        s.flag = !s.flag;
+                apply_behavior(st.behavior, matches, spans);
+                for (const Span& s : spans)
+                    if (!s.flag && s.end > s.begin)
+                        next.push_back(p.substr(s.begin, s.end - s.begin));
+            }
+            pieces.swap(next);
         }
-        pieces.swap(next);
+        if (out.empty())
+            out.swap(pieces);
+        else
+            out.insert(out.end(), std::make_move_iterator(pieces.begin()),
+                       std::make_move_iterator(pieces.end()));
     }
-    return pieces;
+    return out;
 }
 
 }  // namespace imp
