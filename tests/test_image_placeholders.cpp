@@ -124,5 +124,26 @@ TEST(ImageTokensBefore, TextOnlyPromptsResumeFromZero) {
     EXPECT_EQ(image_tokens_before(t, kPad, 4), 0);
 }
 
+// Inkling's encode plan (engine_inkling.cpp): a refusal cancels the request (audit V-3).
+TEST(ImagePadPositions, ListsThePadsWhenThePicturesFillThemExactly) {
+    const std::vector<int32_t> t = {1, kPad, kPad, 7, kPad, kPad, kPad, 9};
+    const auto r = image_pad_positions(t, kPad, {2, 3});
+    ASSERT_TRUE(r) << r.error();
+    EXPECT_EQ(*r, (std::vector<int>{1, 2, 4, 5, 6}));
+}
+
+TEST(ImagePadPositions, RefusesEveryPlanThatWouldServeTheRequestWithoutItsPictures) {
+    const std::vector<int32_t> t = {1, kPad, kPad, 7, kPad, kPad, kPad, 9};
+    EXPECT_FALSE(image_pad_positions(t, kPad, {2, 2})) << "pictures need fewer tokens than reserved";
+    EXPECT_FALSE(image_pad_positions(t, kPad, {3, 3})) << "pictures need more tokens than reserved";
+    EXPECT_FALSE(image_pad_positions(t, kPad, {5, 0})) << "a picture with no tokens (null patches)";
+    EXPECT_FALSE(image_pad_positions(t, kPad, {})) << "no picture";
+    const std::vector<int32_t> text = {1, 2, 3};
+    EXPECT_FALSE(image_pad_positions(text, kPad, {4})) << "the prompt reserves no image token";
+    const auto r = image_pad_positions(t, kPad, {2, 2});
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), "prompt reserves 5 image tokens, its 2 picture(s) need 4");
+}
+
 }  // namespace
 }  // namespace imp

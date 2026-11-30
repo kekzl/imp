@@ -435,6 +435,26 @@ TEST(RuntimeConfigTest, UnknownOverrideIsReportedNotSwallowed) {
     EXPECT_FALSE(cfg.runtime.deterministic_gemm);
 }
 
+// Below 256 patches a small picture is scaled up past the budget and its request failed on the
+// worker after admission; now the key is refused at load (audit V-8).
+TEST(RuntimeConfigTest, VisionMaxPatchesBelowTheMinPixelsFloorIsRejected) {
+    RuntimeConfig cfg;
+    set_(cfg, {"runtime.vision_max_patches=256"});
+    EXPECT_EQ(cfg.runtime.vision_max_patches, 256);
+    for (const char* bad : {"runtime.vision_max_patches=255", "runtime.vision_max_patches=128",
+                            "runtime.vision_max_patches=0", "runtime.vision_max_patches=-1"}) {
+        const std::vector<std::string> rejected = cfg.apply_overrides({bad});
+        ASSERT_EQ(rejected.size(), 1u) << bad;
+        EXPECT_NE(rejected[0].find("must be >= 256"), std::string::npos) << rejected[0];
+        EXPECT_EQ(cfg.runtime.vision_max_patches, 256) << bad << ": the previous value stays";
+    }
+    TempFile f("[runtime]\nvision_max_patches = 128\n");
+    RuntimeConfig from_file;
+    ASSERT_TRUE(from_file.load_from_file(f.path));
+    EXPECT_EQ(from_file.runtime.vision_max_patches, 4096) << "imp.conf: the default stays";
+    EXPECT_FALSE(from_file.was_set("runtime.vision_max_patches"));
+}
+
 TEST(RuntimeConfigTest, MalformedOverrideIsReported) {
     RuntimeConfig cfg;
     const std::vector<std::string> rejected = cfg.apply_overrides({"runtime.warmup"});
