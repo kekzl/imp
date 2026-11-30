@@ -202,6 +202,12 @@ inline CompiledIgnoreEntry compile_ignore_entry(std::string_view raw) {
         why_not = "MoE router (FP4 changes expert selection)";
         return true;
     }
+    // Qwen3-Next / 3.5 / 3.6 sigmoid gate [1, hidden]: the loader uploads it as F32 with no
+    // scale route (weight_upload.cpp), every reference NVFP4 export keeps it BF16.
+    if (ends_with_(name, ".shared_expert_gate.weight")) {
+        why_not = "shared-expert gate (loader reads it unquantized)";
+        return true;
+    }
     if (K % 16 != 0) {
         why_not = "K=" + std::to_string(K) + " is not a multiple of 16";
         return true;
