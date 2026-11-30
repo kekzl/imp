@@ -64,7 +64,9 @@ const char* model_arch_name(ModelArch arch);
 [[nodiscard]] bool kv_nvfp4_default_safe(ModelArch arch);
 
 // Auto max_seq_len ceiling for this family, 0 = the runtime default (kAutoMaxSeqLenCap).
-// QWEN4_EXP: 262144, NVFP4 KV on 12 of 48 layers fits 4 x 41k concurrent prompts (model.cpp).
+// kLongContextAutoCap for families with NIAH past 131072 tokens (model.cpp); the model's declared
+// context and the card's VRAM still bound it, so a 96 GB card reaches it where a 32 GB one may not.
+inline constexpr int kLongContextAutoCap = 262144;
 [[nodiscard]] int auto_max_seq_len_cap(ModelArch arch);
 
 // attention.sparse_topk_tokens / sparse_prefill_topk_tokens = -1 (auto): budget in tokens

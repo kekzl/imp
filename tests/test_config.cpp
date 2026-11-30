@@ -4,6 +4,7 @@
 #include "runtime/model_source_bytes.h"
 #include "core/process_diag.h"
 #include "model/model_arch.h"
+#include "runtime/engine_config.h"
 #include "runtime/process_diag_install.h"
 
 #include <cstdio>
@@ -192,8 +193,24 @@ TEST(RuntimeConfigTest, KvNvfp4DefaultSafeAllowlist) {
 // Flash-Next serves its declared 262144 context by default; every other family keeps 131072.
 TEST(RuntimeConfigTest, AutoMaxSeqLenCapPerFamily) {
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN4_EXP), 262144);
-    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN35), 0);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN35), kLongContextAutoCap);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN3_MOE), kLongContextAutoCap);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::NEMOTRON_H_MOE), kLongContextAutoCap);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN3), kLongContextAutoCap);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::FLINT), 0);   // NIAH 0/3 at 235447 tokens
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::GEMMA4), 0);  // untested past 131072
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN36_MOE), 0);
+}
+
+// Same model on three cards: the family ceiling binds on a big card, VRAM on a small one.
+// vram_cap 441261 = Qwen3.8-27B NVFP4 KV on the RTX 5090 (log of 2026-11-30).
+TEST(RuntimeConfigTest, AutoMaxSeqLenPerCard) {
+    const int qwen38 = auto_max_seq_len_cap(ModelArch::QWEN35);
+    EXPECT_EQ(resolve_auto_max_seq_len(262144, 441261, qwen38), 262144);  // 32 GB and up
+    EXPECT_EQ(resolve_auto_max_seq_len(262144, 441261, 0), 131072);       // family not lifted
+    EXPECT_EQ(resolve_auto_max_seq_len(262144, 57000, qwen38), 57000);    // small card: VRAM binds
+    EXPECT_EQ(resolve_auto_max_seq_len(262144, 0, qwen38), 4096);         // floor
+    EXPECT_EQ(resolve_auto_max_seq_len(40960, 441261, qwen38), 40960);    // declared context binds
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::GENERIC), 0);
 }
 

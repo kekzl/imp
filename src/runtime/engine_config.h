@@ -5,6 +5,7 @@
 
 #include "core/qtype.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -19,6 +20,12 @@ inline constexpr int kPrefixPinBudgetPctDefault = 25;
 // Auto max_seq_len ceiling (#1004: agent transcripts run 50-150K tokens); also what /v1/models
 // advertises for a model not loaded yet.
 inline constexpr int kAutoMaxSeqLenCap = 131072;
+
+// Auto max_seq_len: the model's declared context, the card's KV room (floor 4096) and the family
+// ceiling (arch_cap, 0 = kAutoMaxSeqLenCap), whichever binds first.
+constexpr int resolve_auto_max_seq_len(int model_ctx, int max_by_vram, int arch_cap) {
+    return std::min({model_ctx, std::max(max_by_vram, 4096), arch_cap > 0 ? arch_cap : kAutoMaxSeqLenCap});
+}
 
 struct EngineConfig {
     int max_batch_size = 0;       // 0 = auto (engine detects from model size vs VRAM)

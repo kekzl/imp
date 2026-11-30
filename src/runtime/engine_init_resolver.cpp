@@ -801,11 +801,11 @@ void Engine::init_resolve_quant_flags_() {
 
 // Auto-detect max_seq_len. Runs AFTER model-specific overrides (Gemma-4
 // forces FP16 KV etc.) so the per-token cost reflects the actual dtype
-// that will be allocated. Auto ceiling is kAutoMaxSeqLenCap (128K), bounded
-// further by VRAM and the model's declared context. A model declaring MORE
-// than 128K needs an explicit --max-seq-len / runtime.max_seq_len override
-// to exceed the auto cap (imp.conf.reference); the manual path bypasses the
-// auto resolver entirely.
+// that will be allocated. Auto ceiling is auto_max_seq_len_cap(arch) (262144 for
+// the families with NIAH past 131072, model.cpp), else kAutoMaxSeqLenCap (128K),
+// bounded further by VRAM and the model's declared context: a 96 GB card reaches
+// the ceiling where a 32 GB one stops at its VRAM bound. An explicit
+// --max-seq-len / runtime.max_seq_len bypasses the auto resolver entirely.
 //
 // KV block size must be resolved before init_kv_cache()/allocate_workspaces():
 // anything sized earlier (e.g. the sparse decode attention budget) otherwise
@@ -968,7 +968,7 @@ void Engine::init_compute_max_seq_len_() {
         // (and can hold) more than 64K.
         const int arch_cap = auto_max_seq_len_cap(mcfg.arch);
         const int auto_cap = arch_cap > 0 ? arch_cap : kAutoMaxSeqLenCap;
-        rt_.max_seq_len = std::min({model_ctx, std::max(max_by_vram, 4096), auto_cap});
+        rt_.max_seq_len = resolve_auto_max_seq_len(model_ctx, max_by_vram, arch_cap);
         IMP_LOG_INFO(
             "max_seq_len: auto → %d (model=%d, vram_cap=%d, auto_cap=%d, kv=%zu B/tok, attn_layers=%d/%d)",
             rt_.max_seq_len, model_ctx, max_by_vram, auto_cap, kv_bytes_per_token, kv_layer_count,
