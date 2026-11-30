@@ -342,6 +342,7 @@ struct ServerState {
     int max_batch_items = 512;  // cap on rerank documents / embeddings input (0=unlimited)
     int max_logit_bias = 1024;  // cap on logit_bias entries (0=unlimited)
     int max_images = 8;         // cap on image parts per request (0=unlimited)
+    int max_video_frames = 768;  // cap on video frames per request, all parts together (0=unlimited)
 
     // Rate limiting lives in its own unit so the CPU lane can test it
     // (#1614); ServerState cannot be constructed there.

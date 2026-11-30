@@ -649,11 +649,9 @@ json openai_to_anthropic_response(const json& oai, const std::string& anth_model
                 if (tc["function"].contains("arguments")) {
                     const auto& args = tc["function"]["arguments"];
                     if (args.is_string()) {
-                        try {
-                            input = json::parse(args.get<std::string>());
-                        } catch (...) {
+                        input = parse_bounded(args.get<std::string>());
+                        if (input.is_discarded())
                             input = json::object();
-                        }
                     } else if (args.is_object()) {
                         input = args;
                     }

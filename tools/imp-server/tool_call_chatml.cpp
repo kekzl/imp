@@ -98,7 +98,7 @@ bool parse_qwen36_xml_call(const std::string& body, ParsedToolCall& tc) {
             val.pop_back();
         // Only a whole JSON scalar literal coerces; "600acab9" stays a string (#2103).
         // validate_tool_call restores `val` for string-typed params.
-        json jv = json::parse(val, nullptr, false);
+        json jv = parse_bounded(val);
         if (jv.is_discarded() || !(jv.is_number() || jv.is_boolean() || jv.is_null()))
             jv = val;
         tc.raw_params.emplace_back(key, val);
@@ -180,7 +180,7 @@ bool parse_glm_arg_key_call(const std::string& body, ParsedToolCall& tc) {
 
 // Cohere2 action body: [{"tool_call_id": "0", "tool_name": NAME, "parameters": {...}}, ...].
 bool parse_cohere_action_calls(const std::string& body, std::vector<ParsedToolCall>& out) {
-    const json j = json::parse(body, nullptr, false);
+    const json j = parse_bounded(body);
     if (j.is_discarded() || !j.is_array() || j.empty())
         return false;
     std::vector<ParsedToolCall> calls;
@@ -319,7 +319,7 @@ void chatml_render_call(std::string& out, const std::string& name, const std::st
         // Qwen-Coder XML dialect: mirror the template's tool_calls branch (raw-text values,
         // non-strings stringified).
         out += "\n<tool_call>\n<function=" + name + ">\n";
-        json args_json = json::parse(args, nullptr, false);
+        json args_json = parse_bounded(args);
         if (!args_json.is_discarded() && args_json.is_object()) {
             for (auto it = args_json.begin(); it != args_json.end(); ++it) {
                 std::string val = it.value().is_string() ? it.value().get<std::string>()
@@ -330,7 +330,7 @@ void chatml_render_call(std::string& out, const std::string& name, const std::st
         out += "</function>\n</tool_call>";
         return;
     }
-    json call_obj = {{"name", name}, {"arguments", json::parse(args, nullptr, false)}};
+    json call_obj = {{"name", name}, {"arguments", parse_bounded(args)}};
     if (call_obj["arguments"].is_discarded())
         call_obj["arguments"] = args;
     out += "\n<tool_call>\n" + dump_safe(call_obj) + "\n</tool_call>";

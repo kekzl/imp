@@ -704,6 +704,21 @@ class MockHandler(BaseHTTPRequestHandler):
         if n_images > 8:
             self._send_error(400, "request carries more than 8 images, the server limit (--max-images-per-request)")
             return
+        videos = [
+            p
+            for m in messages
+            if isinstance(m, dict) and isinstance(m.get("content"), list)
+            for p in m["content"]
+            if isinstance(p, dict) and p.get("type") == "video"
+        ]
+        if len(videos) > 8:
+            self._send_error(400, "request carries more than 8 video parts, the server limit (--max-images-per-request)")
+            return
+        n_frames = sum(len(p["video"]) for p in videos if isinstance(p.get("video"), list))
+        if n_frames > 768:
+            self._send_error(400, f"request carries {n_frames} video frames, more than the server limit of 768 "
+                                  "(--max-video-frames-per-request)")
+            return
         # handlers_chat_params.cpp: assistant prefill (vLLM continue_final_message).
         if body.get("continue_final_message") is True:
             if body.get("add_generation_prompt") is True:

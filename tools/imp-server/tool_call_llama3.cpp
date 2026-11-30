@@ -55,7 +55,7 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_llama3(
             return {text, {}};
         trimmed = trimmed.substr(0, end_obj + 1);
         try {
-            json j = json::parse(trimmed);
+            json j = parse_bounded(trimmed);  // malformed or > 100 deep: plain content
             if (j.is_object() && j.contains("name") && j["name"].is_string() &&
                 !j["name"].get<std::string>().empty()) {
                 const char* key = j.contains("parameters")  ? "parameters"

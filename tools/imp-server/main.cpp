@@ -239,6 +239,7 @@ static int run_server(int argc, char** argv) {
     state.max_batch_items = args.max_batch_items;
     state.max_logit_bias = args.max_logit_bias;
     state.max_images = args.max_images;
+    state.max_video_frames = args.max_video_frames;
     {
         imp_server::responses::ResponseStoreLimits lim;
         lim.ttl_seconds = args.responses_store_ttl;

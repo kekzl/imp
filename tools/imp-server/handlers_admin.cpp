@@ -289,7 +289,7 @@ namespace {
 
 // Parses the admin body as a JSON object; on failure answers 400 and returns false.
 bool parse_admin_body(const httplib::Request& req, httplib::Response& res, json& out) {
-    out = json::parse(req.body, nullptr, /*allow_exceptions=*/false);
+    out = parse_bounded(req.body);
     if (!out.is_object()) {
         send_json_error(res, 400, "invalid_request_error", "request body must be a JSON object");
         return false;

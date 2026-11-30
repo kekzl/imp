@@ -481,6 +481,41 @@ class TestPerRequestCaps:
         assert r.status_code == 400
         assert "images" in r.json()["error"]["message"]
 
+    # Audit S-5: video frames counted before any read; parts <= 8, frames <= 768 per request.
+    def test_video_parts_above_cap(self, client, model):
+        part = {"type": "video", "video": ["data:image/png;base64,AAAA"] * 2, "fps": 2}
+        r = client.post("/v1/chat/completions", json={
+            "model": model,
+            "messages": [{"role": "user", "content": [part] * 9}],
+        })
+        assert r.status_code == 400, r.text
+        assert "video parts" in r.json()["error"]["message"]
+
+    def test_video_frames_above_cap(self, client, model):
+        part = {"type": "video", "video": ["data:image/png;base64,AAAA"] * 400, "fps": 2}
+        r = client.post("/v1/chat/completions", json={
+            "model": model,
+            "messages": [{"role": "user", "content": [part] * 2}],
+        })
+        assert r.status_code == 400, r.text
+        assert "video frames" in r.json()["error"]["message"]
+
+    # Audit S-1: 200000-deep JSON inside tool_calls arguments stays a string (as malformed JSON does);
+    # dump() recursed once per level and crashed the process.
+    def test_deep_tool_call_arguments_do_not_crash(self, client, model):
+        r = client.post("/v1/chat/completions", json={
+            "model": model,
+            "max_tokens": 1,
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {
+                    "name": "f", "arguments": "[" * 200000 + "]" * 200000}}]},
+                {"role": "tool", "tool_call_id": "c", "content": "ok"},
+            ],
+        })
+        assert r.status_code != 400 and (r.status_code < 500 or r.status_code == 503), r.text
+        assert client.get("/health").status_code == 200
+
     def test_rerank_documents_above_cap(self, client, model, is_mock):
         if is_mock:
             pytest.skip("the mock has no /rerank")

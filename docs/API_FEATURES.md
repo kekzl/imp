@@ -226,7 +226,7 @@ Refusal rules:
 
 | field | rule |
 |---|---|
-| `video` | 2..768 frame image URLs, same rules as `image_url` (data URI; `http(s)` only with `--allow-remote-images`), all frames the same size; wrong count, unreadable or mixed-size frames: `400` |
+| `video` | 2..768 frame image URLs, same rules as `image_url` (data URI; `http(s)` only with `--allow-remote-images`), all frames the same size; wrong count, unreadable or mixed-size frames: `400`; per request at most `--max-images-per-request` (8) video parts and `--max-video-frames-per-request` (768) frames, `400` before any frame is read |
 | `fps` | frame k sits at k/`fps` seconds; default 24 (HF `Qwen3VLProcessor` fallback) |
 | `timestamps` | one number per frame, seconds; overrides `fps` |
 

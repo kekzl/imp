@@ -65,7 +65,10 @@ void print_server_usage(const char* prog) {
             "  --max-n <n>            Cap on `n` completions per request (default 8, 0=unlimited)\n"
             "  --max-batch-items <n>  Cap on rerank documents / embeddings input (default 512)\n"
             "  --max-logit-bias <n>   Cap on logit_bias entries per request (default 1024)\n"
-            "  --max-images-per-request <n>  Cap on image parts per request (default 8, 0=unlimited)\n"
+            "  --max-images-per-request <n>  Cap on image parts per request, and on video parts (default 8,\n"
+            "                         0=unlimited)\n"
+            "  --max-video-frames-per-request <n>  Cap on video frames per request, all parts (default 768,\n"
+            "                         0=unlimited)\n"
             "  --http-read-timeout <s>     Socket read timeout (default 60)\n"
             "  --http-write-timeout <s>    Socket write timeout (default 600)\n"
             "  --http-keep-alive-max <n>   Requests per connection (default 100)\n"
@@ -158,6 +161,8 @@ ServerArgs parse_server_args(int argc, char** argv) {
             args.max_logit_bias = cli_int(arg, argv[++i]);
         } else if (std::strcmp(arg, "--max-images-per-request") == 0 && i + 1 < argc) {
             args.max_images = cli_int(arg, argv[++i]);
+        } else if (std::strcmp(arg, "--max-video-frames-per-request") == 0 && i + 1 < argc) {
+            args.max_video_frames = cli_int(arg, argv[++i]);
         } else if (std::strcmp(arg, "--http-read-timeout") == 0 && i + 1 < argc) {
             args.read_timeout = cli_int(arg, argv[++i]);
         } else if (std::strcmp(arg, "--http-write-timeout") == 0 && i + 1 < argc) {

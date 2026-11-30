@@ -46,7 +46,6 @@ bool reject_body_too_deep(const httplib::Request& req, httplib::Response& res) {
     // kMaxBodyNesting=100: every downstream parser (nlohmann included) is recursive and unbounded -
     // measured 50000 nested arrays parse fine, 100000 segfault (~100KB against the 100MiB body cap,
     // unauthenticated, and one process crash takes every in-flight stream with it).
-    constexpr int kMaxBodyNesting = 100;
     if (req.body.empty() || json_nesting_depth(req.body, kMaxBodyNesting) <= kMaxBodyNesting)
         return false;
 
@@ -55,7 +54,7 @@ bool reject_body_too_deep(const httplib::Request& req, httplib::Response& res) {
     return true;
 }
 
-int json_nesting_depth(const std::string& body, int stop_at) {
+int json_nesting_depth(std::string_view body, int stop_at) {
     int depth = 0, max_depth = 0;
     bool in_string = false, escaped = false;
     for (char c : body) {
