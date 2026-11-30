@@ -5,6 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <utility>
@@ -133,6 +136,92 @@ TEST(PhraseBan, RegexMatchEndsInNewTextInsideTheWindow) {
     const std::string split = std::string("gro") + "\xC3";  // first byte of U+00DF only
     EXPECT_EQ(word->match_start(split, 0, 0), std::nullopt);
     EXPECT_EQ(word->match_start(split + " Strasse", 0, 4), 5u);
+}
+
+// S-11: one step budget per scan, shared by all patterns; spent = no match, literal phrases still hit.
+TEST(PhraseBan, RegexStepBudgetIsSharedAndSpentMeansNoMatch) {
+    std::string why;
+    PhraseBanState s;
+    s.regex = {PhraseRegex::compile(R"((a|aa)+\d)", why), PhraseRegex::compile("c", why)};
+    ASSERT_NE(s.regex[0], nullptr) << why;
+    ASSERT_NE(s.regex[1], nullptr) << why;
+    const std::string text = std::string(40, 'a') + "c";
+    RegexBudget b;
+    EXPECT_EQ(phrase_hit(s, text, text.size() - 1, b), std::nullopt) << "the first pattern spent the budget";
+    EXPECT_EQ(b.left, 0u);
+    s.phrases = {"c"};
+    EXPECT_EQ(phrase_hit(s, text, text.size() - 1), 40u) << "literal phrases cost no budget";
+
+    // A benign match costs a few steps; a budget below them finds nothing.
+    const auto num = PhraseRegex::compile(R"(\b[0-9]{3}\b)", why);
+    ASSERT_NE(num, nullptr) << why;
+    RegexBudget full;
+    EXPECT_EQ(num->match_start("call 911 now", 0, 0, full), 5u);
+    const uint32_t spent = kRegexStepBudget - full.left;
+    EXPECT_GT(spent, 0u);
+    EXPECT_LT(spent, 64u);
+    RegexBudget tight{.left = spent - 1};
+    EXPECT_EQ(num->match_start("call 911 now", 0, 0, tight), std::nullopt);
+    EXPECT_EQ(tight.left, 0u);
+}
+
+// S-11 cost: kMaxBannedRegex catastrophic patterns over a kMaxBannedPhraseBytes window, one
+// phrase_hit per token as phrase_after_append_ runs it. Prints the median of 7 runs per text.
+TEST(PhraseBan, DISABLED_RegexWorstCaseScanBench) {
+    const std::vector<std::string> pats = {"(a|aa)+b",
+                                           "(a|aa)+\\d",
+                                           "(a+)+\\d",
+                                           "(a|a?)+\\d",
+                                           "(\\w+\\s?)+\\d",
+                                           "\\b(?:delve|tapestry)\\b",
+                                           "(?i)\\b(?:as an ai|i cannot|i'm sorry|delve|tapestry|testament|"
+                                           "realm|embark|intricate|nuanced|vibrant|seamless|leverage|"
+                                           "robust|pivotal|foster|underscore|showcase|journey|landscape)\\b"};
+    struct Text {
+        std::string name, body;
+    };
+    std::vector<Text> texts;
+    std::string prose;
+    while (prose.size() < kMaxBannedPhraseBytes)
+        prose += "the quick brown fox jumps over the lazy dog and keeps going ";
+    prose.resize(kMaxBannedPhraseBytes);
+    texts.push_back({"prose", prose});
+    texts.push_back({"a*255+cb", std::string(kMaxBannedPhraseBytes - 2, 'a') + "cb"});
+    for (int k : {12, 16, 18, 20, 22, 24, 26, 28}) {
+        std::string t;
+        while (t.size() + static_cast<size_t>(k) + 1 < kMaxBannedPhraseBytes - 1)
+            t += std::string(static_cast<size_t>(k), 'a') + "c";
+        t.resize(kMaxBannedPhraseBytes - 1, 'a');
+        texts.push_back({"(a*" + std::to_string(k) + "+c)*+b", t + "b"});
+    }
+    for (const auto& p : pats) {
+        std::string why;
+        PhraseBanState s;
+        for (int i = 0; i < kMaxBannedRegex; i++)
+            s.regex.push_back(PhraseRegex::compile(p, why));
+        ASSERT_NE(s.regex[0], nullptr) << why;
+        double worst = 0;
+        size_t sink = 0;
+        for (const auto& t : texts) {
+            std::vector<double> ms;
+            uint32_t steps = 0;
+            for (int run = 0; run < 7; run++) {
+                RegexBudget b;
+                const auto t0 = std::chrono::steady_clock::now();
+                const auto hit = phrase_hit(s, t.body, t.body.size() - 1, b);
+                ms.push_back(
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                sink += hit.value_or(0);
+                steps = kRegexStepBudget - b.left;
+            }
+            std::ranges::sort(ms);
+            worst = std::max(worst, ms[3]);
+            std::printf("BENCH pattern=%-12s x%d text=%-16s bytes=%zu steps=%u median_ms_per_token=%.3f\n",
+                        p.c_str(), kMaxBannedRegex, t.name.c_str(), t.body.size(), steps, ms[3]);
+        }
+        std::printf("BENCH pattern=%-12s worst_median_ms_per_token=%.3f (sink %zu)\n", p.c_str(), worst,
+                    sink);
+    }
 }
 
 }  // namespace
