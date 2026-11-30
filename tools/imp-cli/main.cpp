@@ -93,6 +93,11 @@ int main(int argc, char** argv) {
         print_usage(argv[0]);
         return 1;
     }
+    // Before the model load: a run without a prompt used to load 20 GB and exit 0.
+    if (const std::string bad = check_args(args); !bad.empty()) {
+        fprintf(stderr, "Error: %s\n", bad.c_str());
+        return 1;
+    }
 
     printf("IMP Inference Engine %s\n", imp_version());
 

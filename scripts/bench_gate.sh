@@ -37,8 +37,11 @@ run_bench >/dev/null 2>&1 || true
 
 ERR=$(mktemp)
 OUT=$(mktemp)
-# Numbers out of `--bench --json` (#1583), not out of the stderr table.
-run_bench --json >"$OUT" 2>"$ERR"
+# Numbers out of `--bench --json` (#1583), not out of the stderr table. A failed rep exits non-zero
+# with no JSON (AUDIT_UNCOVERED C-2); without the `|| rc=` set -e would exit here with no message.
+rc=0
+run_bench --json >"$OUT" 2>"$ERR" || rc=$?
+if [ "$rc" -ne 0 ]; then echo "::error::imp-cli --bench exited $rc (a failed rep, no numbers)"; tail -15 "$ERR"; exit 1; fi
 PP=$(jq -er '.prefill_tps // empty' "$OUT" 2>/dev/null || true)
 TG=$(jq -er '.decode_tps // empty' "$OUT" 2>/dev/null || true)
 rm -f "$OUT"

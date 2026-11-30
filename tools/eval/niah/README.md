@@ -8,12 +8,15 @@ commit: 89516523
 # KV-cache NIAH harness
 
 Runs an 8-config × 2-context × 5-depth × 3-seed Needle-in-a-Haystack
-retrieval test on Qwen3-8B Q8_0, comparing the KV-cache dtypes
+retrieval test on Qwen3-8B FP8 (SafeTensors, `--model /m/Qwen3-8B-FP8`), comparing the KV-cache dtypes
 FP16 / FP8 / NVFP4 / MXFP4-KV plus four FP8 sparse-attention arms. (The TurboQuant `tq_qjl_on` / `tq_qjl_off`
 configs were retired in Phase 5, 2026-05-17.)
 
-Output: `sample_results/niah_results.json` (raw) + `niah_summary.md`
-(aggregate accuracy + verdict).
+Output: `$TMPDIR/niah_bench/niah_results.json` (raw) + `niah_summary.md`
+(aggregate accuracy + verdict); `--out` overrides. `sample_results/` is a committed reference run.
+
+A run that exits non-zero or times out is counted as failed, not as a miss: no verdict over a
+cell with a failed run, exit 1. `niah_bench_test.py` checks this against a stub `docker`.
 
 ## Usage
 

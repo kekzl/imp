@@ -1,10 +1,29 @@
 #include "args.h"
 #include "runtime/config.h"
 #include "common/args_common.h"
+#include "model/chat_template.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+std::string check_args(const CliArgs& args) {
+    if (args.bench) {
+        if (args.bench_pp < 1)
+            return "--bench-pp must be >= 1, got " + std::to_string(args.bench_pp);
+        if (args.bench_reps < 1)
+            return "--bench-reps must be >= 1, got " + std::to_string(args.bench_reps);
+    }
+    if (args.chat_template != "auto" && args.chat_template != "none" &&
+        imp::ChatTemplate::parse_family(args.chat_template) == imp::ChatTemplateFamily::RAW)
+        return "--chat-template: unknown template '" + args.chat_template + "'";
+    // The decode route writes no calibration file (mode_perplexity.cpp).
+    if (args.perplexity_decode > 0 && !args.calibrate_out.empty())
+        return "--calibrate needs the prefill route; drop --perplexity-decode";
+    if (!args.bench && !args.interactive && args.perplexity_file.empty() && args.prompt.empty())
+        return "No prompt provided. Use --prompt, --prompt-file or --interactive";
+    return {};
+}
 
 void print_usage(const char* prog) {
     // Two-step print: only `prog` is a printf substitution; the rest is static help text emitted
@@ -90,7 +109,7 @@ void print_usage(const char* prog) {
         "  --stream-window <n>   Sliding-window size (default: model's sliding_window)\n"
         "  --dual-path-quant     FP8 attention + NVFP4 FFN (higher quality attention, faster FFN)\n"
         "  --no-nvfp4            Disable NVFP4 decode cache (override auto-detection)\n"
-        "  --stop <str>          Stop sequence (can specify multiple times, max 4)\n"
+        "  --stop <str>          Stop sequence (can specify multiple times, max 16)\n"
         "  --bench               Synthetic benchmark mode (like llama-bench)\n"
         "  --bench-pp <n>        Synthetic prompt token count (default: 512)\n"
         "  --bench-reps <n>      Repetitions to average (default: 3)\n"
@@ -203,10 +222,11 @@ CliArgs parse_args(int argc, char** argv) {
         } else if (std::strcmp(arg, "--stream-window") == 0 && i + 1 < argc) {
             args.streaming_window = cli_int(arg, argv[++i]);
         } else if (std::strcmp(arg, "--stop") == 0 && i + 1 < argc) {
-            if (args.stop_sequences.size() < 4)
+            if (args.stop_sequences.size() < kMaxStopSequences)
                 args.stop_sequences.emplace_back(argv[++i]);
-            else
-                ++i;  // skip value if at limit
+            else  // imp-server's cap and warning (handlers_chat_params.cpp)
+                fprintf(stderr, "Warning: more than %zu --stop strings; ignoring '%s'\n", kMaxStopSequences,
+                        argv[++i]);
         } else if (std::strcmp(arg, "--bench") == 0) {
             args.bench = true;
         } else if (std::strcmp(arg, "--bench-pp") == 0 && i + 1 < argc) {

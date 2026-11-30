@@ -393,12 +393,13 @@ else
             "$BIN" --model "$MODEL_PATH" --bench --bench-pp 512 --bench-reps $REPS \
                   --prefill-chunk-size "$BENCH_CHUNK" --max-tokens 256 --temperature 0 --json \
                   --set speculative.ngram=false >"$OUT" 2>"$ERR"
+            BENCH_RC=$?  # non-zero = a failed rep, no JSON (AUDIT_UNCOVERED C-2)
             gpu_sample_stop
             PP=$(jq -er '.prefill_tps // empty' "$OUT" 2>/dev/null || true)
             TG=$(jq -er '.decode_tps // empty' "$OUT" 2>/dev/null || true)
             rm -f "$OUT"
-            if [ -z "$PP" ] || [ -z "$TG" ]; then
-                fail "$BL_MODEL: could not parse bench output (see $ERR)"
+            if [ "$BENCH_RC" -ne 0 ] || [ -z "$PP" ] || [ -z "$TG" ]; then
+                fail "$BL_MODEL: bench exited $BENCH_RC, no numbers (see $ERR)"
                 tail -10 "$ERR"
             else
                 rm -f "$ERR"
@@ -447,13 +448,16 @@ else
             # hours-scale host drift; the spread is printed so a wide one reads as "host moved", not "diff
             # regressed".
             TRIALS="${IMP_VERIFY_TRIALS:-3}"
-            TG_ALL=""; PP_ALL=""
+            TG_ALL=""; PP_ALL=""; BAD_TRIALS=""
             gpu_sample_start
             for _t in $(seq 1 "$TRIALS"); do
                 OUT=$(mktemp)
                 "$BIN" --model "$MODEL_PATH" --bench --bench-pp 512 --bench-reps $REPS \
                       --prefill-chunk-size "${CHUNK_SIZE}" --max-tokens 128 --temperature 0 --json \
                       --set speculative.ngram=false >"$OUT" 2>"$ERR"
+                # A failed rep exits non-zero with no JSON (AUDIT_UNCOVERED C-2): fail, never a smaller median.
+                _rc=$?
+                if [ "$_rc" -ne 0 ]; then BAD_TRIALS="$BAD_TRIALS $_t:rc=$_rc"; tail -5 "$ERR"; fi
                 _tg=$(jq -er '.decode_tps // empty' "$OUT" 2>/dev/null || true)
                 _pp=$(jq -er '.prefill_tps // empty' "$OUT" 2>/dev/null || true)
                 rm -f "$OUT"
@@ -469,7 +473,9 @@ else
             PP=$(median "$PP_ALL" || true)
             TG=$(median "$TG_ALL" || true)
             TG_SPREAD=$(spread "$TG_ALL")
-            if [ -z "$PP" ] || [ -z "$TG" ]; then
+            if [ -n "$BAD_TRIALS" ]; then
+                fail "bench trial(s) exited non-zero:$BAD_TRIALS (see $ERR)"
+            elif [ -z "$PP" ] || [ -z "$TG" ]; then
                 fail "could not parse bench output (see $ERR)"
                 tail -15 "$ERR"
             else
@@ -513,8 +519,11 @@ else
                     "$BIN" --model "$MODEL_PATH" --bench --bench-pp "$PPLEN" --bench-reps $REPS \
                           --prefill-chunk-size 0 --max-tokens 1 --temperature 0 --max-seq-len 70000 \
                           --json >"$OUT2" 2>"$ERR2"
+                    PP_RC=$?
                     PPTPS=$(jq -er '.prefill_tps // empty' "$OUT2" 2>/dev/null || true)
                     rm -f "$ERR2" "$OUT2"
+                    # A length with a baseline key that fails to run is a finding, not a silent skip.
+                    if [ "$PP_RC" -ne 0 ]; then warn "long-ctx prefill pp${PPLEN}: bench exited $PP_RC, not evaluated"; continue; fi
                     [ -z "$PPTPS" ] && continue
                     PP_DELTA=$(awk -v cur="$PPTPS" -v base="$BL_PP" 'BEGIN{printf "%.2f", (cur-base)/base*100}')
                     PP_REG=$(awk -v d="$PP_DELTA" -v t="$PRE_THR" 'BEGIN{print (-d > t) ? 1 : 0}')
@@ -566,8 +575,12 @@ else
         "$BIN" --model "$VRAM_MODEL_PATH" --bench --bench-pp 128 --bench-reps 1 --max-tokens 8 \
               --temperature 0 --set speculative.ngram=false \
               >"$ERR_V" 2>&1
+        VRAM_RC=$?
         OWN_PEAK=$(grep -oP 'own_peak=\K[0-9]+' "$ERR_V" | tail -1)
-        if [ -z "$OWN_PEAK" ]; then
+        if [ "$VRAM_RC" -ne 0 ]; then
+            fail "VRAM bench exited $VRAM_RC (a failed rep): peak of an aborted run not compared"
+            tail -5 "$ERR_V"
+        elif [ -z "$OWN_PEAK" ]; then
             warn "could not read own_peak from the VRAM audit table — gate not evaluated"
         else
             DELTA=$(awk -v a="$OWN_PEAK" -v b="$BL_VRAM" 'BEGIN{printf "%.2f", (a-b)/b*100}')

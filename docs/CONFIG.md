@@ -95,8 +95,8 @@ Format auto-detection: a directory with `model.safetensors`/`model.safetensors.i
 | `--max-seq-len <n>` / `--min-kv-tokens <n>` | auto | KV context ceiling / floor in tokens |
 | `--vram-budget <mb>` | `0` (uncapped) | hard per-process VRAM cap, see below |
 | `--interactive` | off | interactive chat; refuses `--json` (a token stream is not one document) |
-| `--stop <str>` | - | repeatable, up to 4 |
-| `--chat-template <t>` | `auto` | `auto\|none\|chatml\|llama2\|llama3\|nemotron\|gemma\|deepseek_r1\|phi` |
+| `--stop <str>` | - | repeatable, up to 16 (more warn and are dropped); matched on the visible text, the stop string is not printed |
+| `--chat-template <t>` | `auto` | `auto\|none\|chatml\|llama2\|llama3\|nemotron\|gemma\|deepseek_r1\|phi`; an unknown name exits 1 |
 | `--temperature <f>` / `--top-p <f>` / `--top-k <n>` | model default | `generation_config.json`, else the arch preset (`src/model/model.cpp:219 0.6f, 0.95f, 20` on qwen3); `imp-server` resolves the same (#2462) |
 | `--min-p <f>` / `--typical-p <f>` | `0.0` (off) / `1.0` (off) | |
 | `--repeat-penalty <f>` / `--repeat-last-n <n>` | `1.0` (off) / `0` (all) | |

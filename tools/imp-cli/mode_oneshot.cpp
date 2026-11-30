@@ -2,6 +2,7 @@
 
 #include "common/exit_codes.h"
 #include "json_report.h"
+#include "outcome.h"
 #include "model/chat_template.h"
 #include "model/image_placeholders.h"
 #include "model/tokenizer.h"
@@ -23,9 +24,10 @@ namespace imp_cli {
 int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerateParams params,
                 const std::string& resolved_model) {
     ImpError err = IMP_SUCCESS;
-    // Single-shot mode with timing
+    // Single-shot mode with timing. Every error path returns: main owns and frees ctx and model.
     if (args.prompt.empty()) {
         fprintf(stderr, "No prompt provided. Use --prompt, --prompt-file or --interactive\n");
+        return 1;
     } else {
         // Load images if specified. The first replaces whatever was
         // pending, the rest append, so repeating --image builds a prompt
@@ -35,8 +37,6 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             err = (i == 0) ? imp_set_image(ctx, p) : imp_add_image(ctx, p);
             if (err != IMP_SUCCESS) {
                 fprintf(stderr, "Error loading image '%s': %s\n", p, imp_error_string(err));
-                imp_context_free(ctx);
-                imp_model_free(model);
                 return imp::tools::exit_code_for(err);
             }
             fprintf(stderr, "Image loaded: %s\n", p);
@@ -46,8 +46,6 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
         if (!args.video_frames.empty()) {
             auto fail = [&](const std::string& why) {
                 fprintf(stderr, "Error loading video: %s\n", why.c_str());
-                imp_context_free(ctx);
-                imp_model_free(model);
                 return 1;
             };
             if (!ctx->engine->has_qwen_vision())
@@ -122,8 +120,6 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             const auto expanded = imp::expand_vision_prompt(family, tokens, *tok, counts, videos);
             if (!expanded) {
                 fprintf(stderr, "Error placing image tokens: %s\n", expanded.error().c_str());
-                imp_context_free(ctx);
-                imp_model_free(model);
                 return 1;
             }
         } else if (have_template && ctx->engine->has_vision_input()) {
@@ -156,15 +152,8 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
         auto t_prefill_end = std::chrono::high_resolution_clock::now();
         if (err != IMP_SUCCESS) {
             fprintf(stderr, "Prefill error: %s\n", imp_error_string(err));
-            imp_context_free(ctx);
-            imp_model_free(model);
             return imp::tools::exit_code_for(err);
         }
-
-        // Compute max stop length for buffering
-        size_t max_stop_len = 0;
-        for (const auto& s : args.stop_sequences)
-            max_stop_len = std::max(max_stop_len, s.size());
 
         // Resolve think token IDs for output filtering. find_token("<think>") fails on Qwen3 BPE
         // where <think> is a regular vocab token (ID 123649, decodes to bytes not "<think>"); fall
@@ -185,11 +174,17 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
 
         auto t_decode_start = std::chrono::high_resolution_clock::now();
         std::vector<int32_t> output_ids;
-        std::string output_text;
-        // Exactly what stdout shows, for --json (#1583). Not
-        // tok->decode(output_ids): that one carries the hidden stop and
-        // think markers, so the document would disagree with the terminal.
-        std::string visible_text;
+        // stops.text() is exactly what stdout shows, for --json (#1583). Not tok->decode(output_ids):
+        // that one carries the hidden stop and think markers, so the document would disagree with the
+        // terminal. --stop matches visible text only and is never printed (imp-server contract).
+        StopFilter stops(args.stop_sequences);
+        const auto show = [&](const std::string& piece) {
+            const std::string out = stops.feed(piece);
+            if (!out.empty()) {
+                printf("%s", out.c_str());
+                fflush(stdout);
+            }
+        };
         if (ctx->active_request && !ctx->active_request->output_tokens.empty()) {
             int32_t first_tok = ctx->active_request->output_tokens.back();
             // Check stop conditions on first token
@@ -211,21 +206,22 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
                 } else if (!in_think) {
                     std::string piece = tok->decode_token(first_tok);
                     fprintf(stderr, "[tok=%d '%s'] ", first_tok, piece.c_str());
-                    printf("%s", piece.c_str());
-                    visible_text += piece;
-                    fflush(stdout);
-                    if (!args.stop_sequences.empty())
-                        output_text += piece;
+                    show(piece);
                 }
             }
         }
 
         // Decode remaining tokens
-        for (int step = 0; step < params.max_tokens; step++) {
+        ImpError decode_err = IMP_SUCCESS;
+        for (int step = 0; step < params.max_tokens && !stops.stopped(); step++) {
             int32_t token = 0;
             err = imp_decode_step(ctx, &params, &token);
-            if (err != IMP_SUCCESS)
+            if (err != IMP_SUCCESS) {
+                // A capacity refusal, cancel or engine error is not an answer: exit with its code.
+                if (!decode_stopped_normally(err, ctx->active_request == nullptr))
+                    decode_err = err;
                 break;
+            }
 
             // Hide stop tokens from the user but DON'T break the loop: the engine has authoritative stop
             // logic (think-state suppression, max_tokens budget), signalled by IMP_ERROR_INTERNAL on the
@@ -259,27 +255,12 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             // lifts the cap for callers that measure.
             if (args.token_trace || step < 10)
                 fprintf(stderr, "[tok=%d '%s'] ", token, piece.c_str());
-            if (!hide_token) {
-                printf("%s", piece.c_str());
-                visible_text += piece;
-                fflush(stdout);
-            }
-
-            // Check text-level stop sequences
-            if (!args.stop_sequences.empty()) {
-                output_text += piece;
-                bool stop_found = false;
-                for (const auto& stop : args.stop_sequences) {
-                    if (output_text.contains(stop)) {
-                        stop_found = true;
-                        break;
-                    }
-                }
-                if (stop_found)
-                    break;
-            }
+            if (!hide_token)
+                show(piece);
         }
         auto t_decode_end = std::chrono::high_resolution_clock::now();
+        if (const std::string tail = stops.flush(); !tail.empty())
+            printf("%s", tail.c_str());
         printf("\n");
 
         int n_output_tokens = static_cast<int>(output_ids.size());
@@ -297,12 +278,17 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
         fprintf(stderr, "pp %5d tokens in %8.2f ms  (%7.2f tok/s)\n", n_prompt_tokens, prefill_ms, pp_toks);
         fprintf(stderr, "tg %5d tokens in %8.2f ms  (%7.2f tok/s)\n", n_output_tokens, decode_ms, tg_toks);
         fprintf(stderr, "total   %8.2f ms\n", total_ms);
+        if (decode_err != IMP_SUCCESS) {
+            fprintf(stderr, "Decode error after %d tokens: %s\n", n_output_tokens,
+                    imp_error_string(decode_err));
+            return imp::tools::exit_code_for(decode_err);
+        }
 
         // The generated text is on stderr with everything else under
         // --json, so it has to come back in the document or the mode
         // would silently swallow the answer.
         if (args.json_out)
-            imp_cli::emit_generate({resolved_model, visible_text, n_prompt_tokens, n_output_tokens, pp_toks,
+            imp_cli::emit_generate({resolved_model, stops.text(), n_prompt_tokens, n_output_tokens, pp_toks,
                                     tg_toks, prefill_ms, decode_ms, total_ms});
 
         // Phase 3.5 telemetry: report MTP draft accuracy if measured.

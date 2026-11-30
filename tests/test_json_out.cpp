@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+
 #include "common/json_out.h"
 
 using imp_tools::JsonOut;
@@ -20,6 +22,13 @@ TEST(JsonOutTest, NumbersCarryTheRequestedPrecision) {
     JsonOut j;
     j.num("a", 1.0 / 3.0, 2).num("b", 1.0 / 3.0, 4);
     EXPECT_EQ(j.str(), "{\"a\":0.33,\"b\":0.3333}");
+}
+
+// AUDIT_UNCOVERED C-8: "%f" wrote nan / inf as bare tokens, which jq rejects.
+TEST(JsonOutTest, NonFiniteNumbersAreNull) {
+    JsonOut j;
+    j.num("a", std::nan(""), 2).num("b", HUGE_VAL).num("c", -HUGE_VAL);
+    EXPECT_EQ(j.str(), "{\"a\":null,\"b\":null,\"c\":null}");
 }
 
 TEST(JsonOutTest, BooleansAreUnquoted) {
