@@ -5,6 +5,7 @@
 // carries EXACTLY one JSON document" structural: stdout is redirected to stderr for the run
 // and the real stdout kept on a private fd, so a print site added later can't break the contract.
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <unistd.h>
@@ -29,6 +30,10 @@ public:
     }
     JsonOut& num(const std::string& k, double v, int prec = 4) {
         key(k);
+        if (!std::isfinite(v)) {  // JSON has no nan/inf token: a bare one breaks every jq reader
+            buf_ += "null";
+            return *this;
+        }
         char tmp[64];
         std::snprintf(tmp, sizeof(tmp), "%.*f", prec, v);
         buf_ += tmp;
