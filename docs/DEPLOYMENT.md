@@ -160,7 +160,7 @@ Codes above 9 are unused; `imp-quantize` returns 1 for usage errors (was 2), sam
 ## Auth and exposure
 
 ```bash
---api-key "$IMP_API_KEY"      # bearer auth on the inference endpoints
+--api-key-file /run/secrets/imp_key  # bearer auth on the inference endpoints (or IMP_API_KEY in the env)
 --metrics-require-auth        # fold /metrics behind the same key
 --trusted-proxy 10.0.0.5      # believe X-Forwarded-For from these peers only
 --cors-origins https://a.example  # browser origins allowed cross-origin (default: none)
@@ -172,6 +172,8 @@ Codes above 9 are unused; `imp-quantize` returns 1 for usage errors (was 2), sam
 
 - `docker-compose.full.yml` binds Open WebUI, Prometheus and Grafana to the same `IMP_BIND`; widening it there also takes `WEBUI_AUTH=true` and a `GRAFANA_PASSWORD` (defaults: no login, `admin/admin` plus anonymous viewer).
 - `tests/test_compose_bind.sh` fails on a published port without a `127.0.0.1` default.
+- Key off argv: `--api-key <key>` shows in `ps` and `/proc/<pid>/cmdline` to every local user; `--api-key-file <path>` (trailing whitespace dropped) and `IMP_API_KEY` in the environment (owner-only `/proc/<pid>/environ`) do not. Precedence `--api-key` > `--api-key-file` > `IMP_API_KEY`; the container entrypoint puts no key on argv.
+- Model swap is an operator trust decision: with `server.model_swap` (default on) any client past `--api-key` that names another `--models-dir` entry drains every other request (up to `server.model_swap_drain_ms`, 60000) and swaps; two clients alternating names thrash load and unload. Clients that must not evict each other: `--set server.model_swap=false`, or a models directory holding only the served model.
 
 **A web page cannot drive the server.** Every request passes these checks in order, the shape of Ollama's `allowedHostsMiddleware` plus its origin list (vLLM and llama.cpp server check neither Host nor Origin):
 
@@ -186,7 +188,7 @@ Behind a proxy that rewrites `Host` (the nginx example below), the built-in web 
 
 **Runtime LoRA loads stay in one directory:** `POST /admin/lora/load` resolves `path` (relative = under the directory) inside `--lora-dir`, default the models directory, and answers 400 `lora_path_refused` otherwise; with neither set it refuses every path. The loader checks the safetensors header (per-layer `lora_A`/`lora_B` keys, declared bytes inside the file) before it reads any payload, then reads only those tensors.
 
-**`--trusted-proxy` makes rate limiting work behind a proxy.** Without it `X-Forwarded-For` is ignored and every request from the proxy shares one bucket; with it the header is believed from those peers only - believing it from anyone else would let a client vary the header and bypass the limit (#1614).
+**`--trusted-proxy` makes rate limiting work behind a proxy.** Without it `X-Forwarded-For` is ignored and every request from the proxy shares one bucket; with it the header is believed from those peers only - believing it from anyone else would let a client vary the header and bypass the limit (#1614); the key is the right-most `X-Forwarded-For` hop not itself a listed proxy (hops left of it are client-written), and the nginx front below appends `$remote_addr` on the same host, so pair it with `--trusted-proxy 127.0.0.1`.
 
 Per-request work is capped independently of the rate limit (one request can ask for many units of it):
 
@@ -220,6 +222,7 @@ location / {
     proxy_pass         http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header   Connection "";
+    proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;  # the peer imp keys --rate-limit on
     proxy_buffering    off;        # required: SSE must not be buffered
     proxy_read_timeout 3600s;      # a long generation is one long response
     limit_conn         imp_conn 16; # per-peer connection cap, see below

@@ -28,7 +28,11 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <random>
 #include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <cuda_runtime.h>
 
@@ -51,7 +55,11 @@ ServerState::ServerState()
 ServerState::~ServerState() = default;
 
 std::string make_completion_id(ServerState& state) {
-    return "imp-" + std::to_string(state.next_id.fetch_add(1));
+    // Counter + 64 random bits (S-10): "imp-N" alone let any client name another client's request
+    // in POST /v1/requests/{id}/end_thinking. random_device = getrandom, as make_response_id.
+    std::random_device rd;
+    const uint64_t rnd = (static_cast<uint64_t>(rd()) << 32) ^ rd();
+    return std::format("imp-{}-{:016x}", state.next_id.fetch_add(1), rnd);
 }
 
 // Request id: ties a response/error body to its JSONL request-log line (#1561). Shares the
@@ -909,6 +917,23 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
     return "";
 }
 
+bool RequestLogger::open(const std::string& path) {
+    if (path.empty())
+        return true;
+    // 0600 (S-13): records hold full prompts and answers; ofstream applies the umask to 0666
+    // (0644 under umask 022). An existing file keeps its mode.
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd >= 0)
+        ::close(fd);
+    file.open(path, std::ios::app);
+    if (!file.is_open()) {
+        fprintf(stderr, "warning: --log-requests: failed to open %s\n", path.c_str());
+        return false;
+    }
+    enabled = true;
+    return true;
+}
+
 // Validate common sampling parameters. Returns false and sets error response if invalid.
 bool validate_sampling_params(const json& body, httplib::Response& res) {
     // messages must be an array (for chat completions)
@@ -944,39 +969,23 @@ bool validate_sampling_params(const json& body, httplib::Response& res) {
         }
     }
 
-    if (body.contains("max_tokens") && !body["max_tokens"].is_null()) {
-        int mt = body["max_tokens"].get<int>();
-        if (mt < 1) {
-            res.status = 400;
-            json err = {
-                {"error",
-                 {{"message", "\"max_tokens\" must be at least 1"}, {"type", "invalid_request_error"}}}};
-            res.set_content(dump_safe(err), "application/json");
+    // Range-checked before any get<int>() (S-15): a float outside int range is UB in that cast.
+    constexpr int64_t kIntMax = std::numeric_limits<int>::max();
+    for (const char* key : {"max_tokens", "max_completion_tokens", "n"}) {
+        // type_error.302 like the old get<int>(); main.cpp names the dialect's own field (bool included).
+        if (body.contains(key) && !body[key].is_null() && !body[key].is_number())
+            (void)body[key].get<int64_t>();
+    }
+    for (const char* key : {"max_tokens", "max_completion_tokens"}) {
+        if (const std::string msg = int_field_message(body, key, 1, kIntMax); !msg.empty()) {
+            send_json_error(res, 400, "invalid_request_error", msg);
             return false;
         }
     }
-
-    if (body.contains("max_completion_tokens") && !body["max_completion_tokens"].is_null()) {
-        int mt = body["max_completion_tokens"].get<int>();
-        if (mt < 1) {
-            res.status = 400;
-            json err = {{"error",
-                         {{"message", "\"max_completion_tokens\" must be at least 1"},
-                          {"type", "invalid_request_error"}}}};
-            res.set_content(dump_safe(err), "application/json");
-            return false;
-        }
-    }
-
-    if (body.contains("n")) {
-        int n = body["n"].get<int>();
-        if (n < 1 || n > 4) {
-            res.status = 400;
-            json err = {{"error",
-                         {{"message", "\"n\" must be between 1 and 4."}, {"type", "invalid_request_error"}}}};
-            res.set_content(dump_safe(err), "application/json");
-            return false;
-        }
+    if (const std::string msg = int_field_message(body, "n", 1, 4, "\"n\" must be between 1 and 4.");
+        !msg.empty()) {
+        send_json_error(res, 400, "invalid_request_error", msg);
+        return false;
     }
 
     if (const std::string range = out_of_range_message(body); !range.empty()) {

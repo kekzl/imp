@@ -104,7 +104,7 @@ public:
 
     // key(): X-Forwarded-For is trusted only from an operator-named peer - otherwise a client-
     // writable header would let one client become unlimited rate-limit buckets. A proxy appends, so
-    // the first element is the original client.
+    // the key is the right-most element not in trusted_proxies; the first one is client-written.
     std::string key(const std::string& remote_addr, const std::string& xff) const;
 
     // allow(): `now` is a parameter so the 60-second window and eviction sweep are testable without

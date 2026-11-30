@@ -136,8 +136,14 @@ void BatchingEngine::register_ids_(const std::shared_ptr<ServerRequest>& sr) {
         });
     }
     for (const auto& id : sr->public_ids) {
-        if (!id.empty())
-            by_public_id_[id] = sr;  // a reused client id names the newest request
+        if (id.empty())
+            continue;
+        // A live owner keeps its id (S-10): a second request sending the same X-Request-Id must not
+        // take over the end_thinking mapping. A finished or expired owner is replaced.
+        auto& slot = by_public_id_[id];
+        const auto owner = slot.lock();
+        if (!owner || owner->think_phase.load(std::memory_order_acquire) == ServerRequest::kThinkDone)
+            slot = sr;
     }
 }
 

@@ -296,8 +296,10 @@ TEST(WrongFieldTypeMessage, NestedShapes) {
 }
 
 TEST(OutOfRangeMessage, RejectsValuesThePenaltyKernelMisreads) {
-    EXPECT_EQ(out_of_range_message({{"repetition_penalty", 0}}), "\"repetition_penalty\" must be greater than 0");
-    EXPECT_EQ(out_of_range_message({{"repetition_penalty", -1.5}}), "\"repetition_penalty\" must be greater than 0");
+    EXPECT_EQ(out_of_range_message({{"repetition_penalty", 0}}),
+              "\"repetition_penalty\" must be greater than 0 and at most 10000");
+    EXPECT_EQ(out_of_range_message({{"repetition_penalty", -1.5}}),
+              "\"repetition_penalty\" must be greater than 0 and at most 10000");
     EXPECT_EQ(out_of_range_message({{"min_p", 5}}), "\"min_p\" must be between 0 and 1");
     EXPECT_EQ(out_of_range_message({{"min_p", -0.1}}), "\"min_p\" must be between 0 and 1");
     EXPECT_EQ(out_of_range_message({{"typical_p", 0}}), "\"typical_p\" must be greater than 0 and at most 1");

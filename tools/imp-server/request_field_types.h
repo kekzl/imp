@@ -2,6 +2,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -90,20 +92,21 @@ inline std::string wrong_field_type_message(const std::string& raw_body) {
     return "";
 }
 
-// Sampler ranges the parser passed through unchecked: the penalty kernel divides positive logits by
-// repetition_penalty (sampling_penalties.cu), so 0 gives inf and < 0 flips the penalty into a boost.
-// Penalty bounds follow OpenAI (-2..2). Returns "" or the 400 message. Non-numbers are left to the
-// type check above.
+// Sampler ranges, "" or the 400 message (non-numbers: type check above). repetition_penalty divides
+// logits (sampling_penalties.cu): 0 = inf, < 0 = boost; capped at 1e4 (S-17: 1e300 overflowed the float
+// cast, UB). Penalties follow OpenAI (-2..2).
+inline constexpr double kMaxRepetitionPenalty = 1e4;
 inline std::string out_of_range_message(const nlohmann::ordered_json& body) {
     struct Range {
         const char* key;
         double lo, hi;
         bool lo_open;  // true: the lower bound itself is invalid
     };
-    constexpr double kInf = std::numeric_limits<double>::infinity();
     static constexpr Range kRanges[] = {
-        {"repetition_penalty", 0.0, kInf, true}, {"min_p", 0.0, 1.0, false},
-        {"typical_p", 0.0, 1.0, true},           {"presence_penalty", -2.0, 2.0, false},
+        {"repetition_penalty", 0.0, kMaxRepetitionPenalty, true},
+        {"min_p", 0.0, 1.0, false},
+        {"typical_p", 0.0, 1.0, true},
+        {"presence_penalty", -2.0, 2.0, false},
         {"frequency_penalty", -2.0, 2.0, false},
     };
     for (const auto& r : kRanges) {
@@ -114,13 +117,45 @@ inline std::string out_of_range_message(const nlohmann::ordered_json& body) {
         if (v >= r.lo && v <= r.hi && !(r.lo_open && v == r.lo))
             continue;
         char buf[112];
-        if (r.hi == kInf)
-            snprintf(buf, sizeof(buf), "\"%s\" must be greater than %g", r.key, r.lo);
-        else if (r.lo_open)
+        if (r.lo_open)
             snprintf(buf, sizeof(buf), "\"%s\" must be greater than %g and at most %g", r.key, r.lo, r.hi);
         else
             snprintf(buf, sizeof(buf), "\"%s\" must be between %g and %g", r.key, r.lo, r.hi);
         return buf;
     }
     return "";
+}
+
+// Integer request field in [lo, hi] (S-15): get<int>() on 1e10 is UB (float-cast-overflow), on
+// 4294967297 wraps to 1, on 2.7 truncates (vLLM refuses a fraction). "" or the 400 message;
+// `range_msg` replaces the default "at least lo" / "at most hi" text.
+inline std::string int_field_message(const nlohmann::ordered_json& body, const char* key, int64_t lo,
+                                     int64_t hi, const char* range_msg = nullptr) {
+    const auto it = body.find(key);
+    if (it == body.end() || it->is_null())
+        return "";
+    const std::string q = std::string("\"") + key + "\"";
+    if (!it->is_number())
+        return "";  // the caller's type check (validate_sampling_params)
+    bool below = false, above = false;
+    if (it->is_number_unsigned()) {
+        const uint64_t u = it->get<uint64_t>();  // nlohmann parses every non-negative integer here
+        below = lo > 0 && u < static_cast<uint64_t>(lo);
+        above = hi < 0 || u > static_cast<uint64_t>(hi);
+    } else if (it->is_number_integer()) {
+        const int64_t i = it->get<int64_t>();
+        below = i < lo;
+        above = i > hi;
+    } else {
+        const double d = it->get<double>();
+        if (std::isfinite(d) && d != std::trunc(d))
+            return q + " must be an integer";
+        below = !(d >= static_cast<double>(lo));
+        above = !(d <= static_cast<double>(hi));
+    }
+    if (!below && !above)
+        return "";
+    if (range_msg)
+        return range_msg;
+    return q + (below ? " must be at least " + std::to_string(lo) : " must be at most " + std::to_string(hi));
 }

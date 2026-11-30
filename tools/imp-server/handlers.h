@@ -49,17 +49,8 @@ struct RequestLogger {
     std::mutex mtx;
     bool enabled = false;
 
-    bool open(const std::string& path) {
-        if (path.empty())
-            return true;
-        file.open(path, std::ios::app);
-        if (!file.is_open()) {
-            fprintf(stderr, "warning: --log-requests: failed to open %s\n", path.c_str());
-            return false;
-        }
-        enabled = true;
-        return true;
-    }
+    // Creates the file 0600 (S-13); false when it cannot be opened.
+    bool open(const std::string& path);
 
     void log(const json& record) {
         if (!enabled)
@@ -359,8 +350,10 @@ struct ServerState {
     // Prompt tokens of admitted requests until their first output token (#2408).
     QueuedTokenGate queued_tokens;
 
-    std::string rate_limit_key(const std::string& remote_addr, const std::string& xff) const {
-        return rate_limiter.key(remote_addr, xff);
+    // Rate-limit bucket and request-log identity of one request: X-Forwarded-For only via a
+    // --trusted-proxy peer (#1614). Every handler logs this, never the raw header (S-7).
+    std::string client_key(const httplib::Request& req) const {
+        return rate_limiter.key(req.remote_addr, req.get_header_value("X-Forwarded-For"));
     }
     bool check_rate_limit(const std::string& ip) { return rate_limiter.allow(ip); }
 

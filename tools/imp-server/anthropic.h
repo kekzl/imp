@@ -86,7 +86,7 @@ std::string disabled_thinking_effort(bool harmony,
 // through, not in Anthropic's enum, #1552; neither produced "stop_sequence", #1550).
 const char* anthropic_stop_reason(const std::string& openai_finish, bool stop_sequence_matched);
 
-// Generate an Anthropic message id (msg_XXXX). Uses the same atomic counter
+// Generate an Anthropic message id (msg_imp_<counter><64 random bits>). Uses the same atomic counter
 // semantics as make_completion_id; callers pass in a fresh integer.
 std::string make_message_id(uint64_t counter);
 

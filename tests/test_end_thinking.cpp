@@ -71,3 +71,22 @@ TEST(EndThinkingRegistry, RequestWithoutIdsIsNotRegistered) {
     be.submit(sr);
     EXPECT_EQ(be.end_thinking(""), ET::NotFound);
 }
+
+// S-10: a second request sending a live request's X-Request-Id does not take over its mapping
+// (before: "a reused client id names the newest request", so a client could aim at another's id).
+TEST(EndThinkingRegistry, ALiveIdIsNotTakenOverByASecondRequest) {
+    BatchingEngine be;
+    auto owner = make_sr({"imp-1-aaaa", "shared-trace"});
+    auto intruder = make_sr({"imp-2-bbbb", "shared-trace"});
+    be.submit(owner);
+    be.submit(intruder);
+    EXPECT_EQ(be.end_thinking("shared-trace"), ET::Ending);
+    EXPECT_TRUE(owner->end_thinking.load());
+    EXPECT_FALSE(intruder->end_thinking.load());
+    // A finished owner frees the id for the next request that sends it.
+    owner->push_finish("stop");
+    auto next = make_sr({"shared-trace"});
+    be.submit(next);
+    EXPECT_EQ(be.end_thinking("shared-trace"), ET::Ending);
+    EXPECT_TRUE(next->end_thinking.load());
+}

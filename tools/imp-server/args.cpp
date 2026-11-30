@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 void print_server_usage(const char* prog) {
     fprintf(stderr,
@@ -47,7 +50,9 @@ void print_server_usage(const char* prog) {
             "  --no-nvfp4            Disable NVFP4 decode cache (override auto-detection)\n"
             "  --mmproj <path>       Path to vision encoder GGUF (mmproj) for multimodal\n"
             "  --models-dir <path>   Directory to scan for .gguf models (auto-load on select)\n"
-            "  --api-key <key>       Require Bearer token authentication\n"
+            "  --api-key <key>       Require Bearer token authentication (visible in ps; prefer\n"
+            "                        --api-key-file or the IMP_API_KEY environment variable)\n"
+            "  --api-key-file <path> Read the key from a file (trailing whitespace dropped)\n"
             "  --metrics-require-auth  Also gate /metrics behind --api-key\n"
             "  --allow-remote-images Fetch http(s) image_url from request bodies (default: off).\n"
             "                        Off, the server never connects anywhere a caller names.\n"
@@ -88,6 +93,7 @@ void print_server_usage(const char* prog) {
 
 ServerArgs parse_server_args(int argc, char** argv) {
     ServerArgs args;
+    std::string api_key_file;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -127,6 +133,8 @@ ServerArgs parse_server_args(int argc, char** argv) {
             args.models_dir = argv[++i];
         } else if (std::strcmp(arg, "--api-key") == 0 && i + 1 < argc) {
             args.api_key = argv[++i];
+        } else if (std::strcmp(arg, "--api-key-file") == 0 && i + 1 < argc) {
+            api_key_file = argv[++i];
         } else if (std::strcmp(arg, "--metrics-require-auth") == 0) {
             args.metrics_require_auth = true;
         } else if (std::strcmp(arg, "--allow-remote-images") == 0) {
@@ -215,6 +223,22 @@ ServerArgs parse_server_args(int argc, char** argv) {
             cli_exit(1);
         }
     }
+
+    // S-12: argv is world-readable (ps, /proc/<pid>/cmdline); a file or IMP_API_KEY (environ is
+    // owner-only, vLLM reads VLLM_API_KEY the same way) keeps the key off it. --api-key wins.
+    if (args.api_key.empty() && !api_key_file.empty()) {
+        std::ifstream f(api_key_file);
+        std::string key((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        key.erase(key.find_last_not_of(" \t\r\n") + 1);
+        if (!f.is_open() || key.empty()) {
+            fprintf(stderr, "--api-key-file: cannot read a key from %s\n", api_key_file.c_str());
+            cli_exit(1);
+        }
+        args.api_key = std::move(key);
+    }
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): process start, before any thread exists
+    if (const char* env = std::getenv("IMP_API_KEY"); args.api_key.empty() && env && *env)
+        args.api_key = env;
 
     return args;
 }

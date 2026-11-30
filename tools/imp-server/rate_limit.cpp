@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <string_view>
 
 std::shared_ptr<QueuedTokenLease> admit_queued_tokens(const std::string& path, httplib::Response& res,
                                                       QueuedTokenGate& gate, int64_t n, int64_t cap) {
@@ -32,18 +33,32 @@ std::string RateLimiter::key(const std::string& remote_addr, const std::string& 
     if (xff.empty() || !trusted_proxies.contains(remote_addr))
         return remote_addr;
 
-    const size_t comma = xff.find(',');
-    std::string first = (comma == std::string::npos) ? xff : xff.substr(0, comma);
-    const size_t b = first.find_first_not_of(" \t");
-    const size_t e = first.find_last_not_of(" \t");
-    if (b == std::string::npos)
+    // Each trusted proxy appends the peer it saw, so the key is the right-most hop not in
+    // trusted_proxies (nginx real_ip_recursive); hops left of it are client-written (S-6).
+    // Every hop trusted: the left-most.
+    std::string pick;
+    size_t end = xff.size();
+    for (;;) {
+        const size_t comma = (end == 0) ? std::string::npos : xff.rfind(',', end - 1);
+        const size_t start = (comma == std::string::npos) ? 0 : comma + 1;
+        const std::string_view hop = std::string_view(xff).substr(start, end - start);
+        const size_t b = hop.find_first_not_of(" \t");
+        if (b != std::string_view::npos) {
+            pick = std::string(hop.substr(b, hop.find_last_not_of(" \t") - b + 1));
+            if (!trusted_proxies.contains(pick))
+                break;
+        }
+        if (comma == std::string::npos)
+            break;
+        end = comma;
+    }
+    if (pick.empty())
         return remote_addr;
-    first = first.substr(b, e - b + 1);
     // The value still comes off the wire and becomes a map key that outlives
     // the request.
-    if (first.size() > kMaxKeyLen)
-        first.resize(kMaxKeyLen);
-    return first;
+    if (pick.size() > kMaxKeyLen)
+        pick.resize(kMaxKeyLen);
+    return pick;
 }
 
 bool RateLimiter::allow(const std::string& k, std::chrono::steady_clock::time_point now) {

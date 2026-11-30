@@ -397,8 +397,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
     const std::string log_endpoint = req.path;
     // Same key the rate limiter uses: an untrusted X-Forwarded-For in the
     // request log is a forged identity in the audit trail (#1614).
-    std::string log_client_ip = state.rate_limit_key(req.remote_addr,
-                                                     req.get_header_value("X-Forwarded-For"));
+    std::string log_client_ip = state.client_key(req);
     const std::string log_client_request_id =
         sanitize_for_echo(req.get_header_value("X-Request-Id"), 128);
     const std::string log_raw_body = req.body;
