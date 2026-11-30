@@ -2,6 +2,7 @@
 
 #include "common/args_common.h"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -61,7 +62,7 @@ struct CliArgs : CommonArgs {
     bool no_streaming_kv_auto = false;   // --no-streaming-kv-auto: disable auto-StreamingLLM on KV pressure
     int streaming_sinks = 4;             // --stream-sinks: # of sink tokens to keep
     int streaming_window = 0;            // --stream-window: window size (0 = use ModelConfig::sliding_window)
-    std::vector<std::string> stop_sequences;  // --stop: text-level stop strings
+    std::vector<std::string> stop_sequences;  // --stop: text-level stop strings, <= kMaxStopSequences
     bool bench = false;                       // --bench: synthetic benchmark mode
     int bench_pp = 512;                       // --bench-pp: synthetic prompt token count
     int bench_reps = 3;                       // --bench-reps: repetitions to average
@@ -77,7 +78,14 @@ struct CliArgs : CommonArgs {
     std::vector<double> video_timestamps;
 };
 
+// imp-server's cap: further --stop strings are dropped with a warning.
+inline constexpr size_t kMaxStopSequences = 16;
+
 CliArgs parse_args(int argc, char** argv);
+
+// Flag combinations refused before the model loads (bench ranges, unknown template, no prompt).
+// Empty = ok, else the message; main() runs it after the [calibration] out_path fallback.
+std::string check_args(const CliArgs& args);
 
 // Bench / one-shot pins applied on top of the loaded config (see args.cpp).
 void apply_config_pins(imp::RuntimeConfig& runtime_cfg, const CliArgs& args);

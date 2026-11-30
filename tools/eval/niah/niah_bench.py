@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """NIAH retrieval-quality bench for KV cache dtypes.
 
-Runs KV-cache configs × contexts × depths × seeds on Qwen3-8B Q8_0,
+Runs KV-cache configs × contexts × depths × seeds on Qwen3-8B FP8 (SafeTensors),
 comparing FP16 / FP8 / NVFP4 / MXFP4-KV. Reports per-(config, ctx) accuracy.
 
-Per-prompt invocation: spawns `docker run imp:test imp-cli ... --prompt <P>
---max-tokens 64 --temperature 0 --seed 42`. Scores by substring match on
+Per-prompt invocation: spawns `docker run imp:test imp-cli ... --prompt-file <P>
+--max-tokens <--max-gen-tokens> --temperature 0 --seed 42`. Scores by substring match on
 "dolores park" in the generated text (case-insensitive). The needle and
 question are fixed.
+
+A run that exits non-zero or times out is FAILED, not a miss: it scores nothing, the summary
+counts it per cell, no verdict is drawn over a cell with failures, and the script exits 1.
 
 Usage:
   tools/eval/niah/niah_bench.py [--model PATH] [--out DIR] [--smoke] \\
@@ -63,7 +66,8 @@ CONFIGS = {
 DEFAULT_CTX     = [4096, 16384]
 DEFAULT_DEPTHS  = [0.0, 0.25, 0.50, 0.75, 0.95]
 DEFAULT_SEEDS   = [0, 1, 2]
-DEFAULT_MODEL   = "/m/Qwen3-8B-Q8_0.gguf"  # path inside container
+DEFAULT_MODEL   = "/m/Qwen3-8B-FP8"  # path inside container; SafeTensors (test models are not GGUF)
+DEFAULT_OUT     = str(Path(tempfile.gettempdir()) / "niah_bench")  # sample_results/ is a committed reference
 DEFAULT_HOST_MODELS_DIR = str(Path.home() / "models")
 DOCKER_IMAGE    = "imp:test"
 CHARS_PER_TOKEN = 4  # Qwen3 BPE rough approximation; safe upper bound for English prose
@@ -90,7 +94,7 @@ class Result:
     depth_pct: float
     seed: int
     generated: str
-    score: int                 # 0 or 1
+    score: int | None          # 0 or 1; None = the run failed (non-zero exit or timeout)
     wall_s: float
     returncode: int
 
@@ -163,12 +167,16 @@ def run_prompt(prompt: Prompt, model_path: str, host_models_dir: str) -> Result:
         finally:
             shutil.rmtree(pdir, ignore_errors=True)
         wall = time.time() - t0
-        # imp-cli --prompt mode does NOT echo the prompt to stdout, only the generation. Score on the
-        # full stdout: catches the needle whether the model surfaces it in <think> or the final answer.
-        score = 1 if ANSWER_KEY in proc.stdout.lower() else 0
+        # imp-cli --prompt mode does NOT echo the prompt to stdout, only the generation, and hides
+        # <think> tokens: a needle stated only inside the think block scores 0. A failed run
+        # (model missing, OOM, refused) is not a retrieval miss: score None.
+        if proc.returncode != 0:
+            score = None
+        else:
+            score = 1 if ANSWER_KEY in proc.stdout.lower() else 0
         # For the JSON record's human-readable generated field, keep the
-        # tail of stdout (last ~2 KB) so reviewers can spot-check.
-        gen = proc.stdout[-2048:].strip()
+        # tail of stdout (last ~2 KB) so reviewers can spot-check; of stderr when the run failed.
+        gen = (proc.stdout if score is not None else proc.stderr)[-2048:].strip()
         return Result(
             config=prompt.config, ctx_tokens=prompt.ctx_tokens,
             depth_pct=prompt.depth_pct, seed=prompt.seed,
@@ -179,19 +187,21 @@ def run_prompt(prompt: Prompt, model_path: str, host_models_dir: str) -> Result:
         return Result(
             config=prompt.config, ctx_tokens=prompt.ctx_tokens,
             depth_pct=prompt.depth_pct, seed=prompt.seed,
-            generated="<TIMEOUT>", score=0, wall_s=time.time() - t0,
+            generated="<TIMEOUT>", score=None, wall_s=time.time() - t0,
             returncode=-1,
         )
 
 
 def write_summary(results: list[Result], out_path: Path) -> None:
     """Emit a markdown table: rows = configs, cols = ctx lengths, cells = accuracy %."""
-    by_cell: dict[tuple[str, int], list[int]] = {}
+    by_cell: dict[tuple[str, int], list[int | None]] = {}
     for r in results:
         by_cell.setdefault((r.config, r.ctx_tokens), []).append(r.score)
     configs = sorted({r.config for r in results}, key=lambda c: list(CONFIGS).index(c))
     ctxs    = sorted({r.ctx_tokens for r in results})
-    lines = ["# NIAH Phase 2 results", "", "Cells = pass-rate over depth × seed.", ""]
+    n_failed = sum(r.score is None for r in results)
+    lines = ["# NIAH Phase 2 results", "",
+             "Cells = pass-rate over the depth × seed runs that completed; failed runs counted apart.", ""]
     head = "| Config | " + " | ".join(f"{c} tokens" for c in ctxs) + " |"
     sep  = "|---|" + "|".join("---:" for _ in ctxs) + "|"
     lines += [head, sep]
@@ -199,17 +209,32 @@ def write_summary(results: list[Result], out_path: Path) -> None:
         cells = []
         for ctx in ctxs:
             scores = by_cell.get((cfg, ctx), [])
-            cells.append(f"{100*sum(scores)/len(scores):.1f}%" if scores else "—")
+            done = [s for s in scores if s is not None]
+            failed = len(scores) - len(done)
+            cell = f"{100*sum(done)/len(done):.1f}%" if done else "—"
+            cells.append(cell + (f" ({failed} failed)" if failed else ""))
         lines.append(f"| {cfg} | " + " | ".join(cells) + " |")
+    if n_failed:
+        lines += ["", f"**{n_failed} of {len(results)} runs FAILED** (non-zero exit or timeout): "
+                      "see `generated` in niah_results.json."]
 
     def cell_pct(cfg: str, ctx: int) -> float:
         ss = by_cell.get((cfg, ctx), [])
         return 100 * sum(ss) / len(ss) if ss else float("nan")
 
+    def cell_complete(cfg: str, ctx: int) -> bool:
+        ss = by_cell.get((cfg, ctx), [])
+        return bool(ss) and all(s is not None for s in ss)
+
     # Slice 3 re-run: with the real MXFP4-KV kernel shipped in PR #249, the
     # Key quality question: nvfp4 vs mxfp4_kv (does UE8M0 vs E4M3 scale
     # encoding affect retrieval quality?). TurboQuant configs removed Phase 5.
-    if 16384 in ctxs and ("nvfp4", 16384) in by_cell and ("mxfp4_kv", 16384) in by_cell:
+    # No verdict over a cell with a failed run: all-failed cells used to compare 0 % vs 0 % as PASS.
+    verdict_cells = [("nvfp4", 16384), ("mxfp4_kv", 16384)]
+    if all(c in by_cell for c in verdict_cells) and not all(cell_complete(*c) for c in verdict_cells):
+        lines += ["", "## Path A verdict (16K context, nvfp4 vs mxfp4_kv)",
+                  "", "No verdict: a run in these cells failed."]
+    elif 16384 in ctxs and all(c in by_cell for c in verdict_cells):
         nvfp4_pct    = cell_pct("nvfp4",    16384)
         mxfp4_kv_pct = cell_pct("mxfp4_kv", 16384)
         delta_pp = mxfp4_kv_pct - nvfp4_pct
@@ -237,7 +262,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--host-models-dir", default=DEFAULT_HOST_MODELS_DIR)
-    ap.add_argument("--out", default="tools/eval/niah/sample_results")
+    ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--filler", default="tools/eval/niah/data/filler.txt")
     ap.add_argument("--config", action="append", default=None,
                     help=f"Config(s) to run (default: all of {list(CONFIGS)})")
@@ -281,7 +306,7 @@ def main() -> int:
         results.append(r)
         print(f"[{i:3d}/{len(prompts)}] {p.config:12s} ctx={p.ctx_tokens:>5d} "
               f"depth={p.depth_pct:.2f} seed={p.seed} → "
-              f"{'PASS' if r.score else 'FAIL'} "
+              f"{'RUN FAILED' if r.score is None else 'PASS' if r.score else 'FAIL'} "
               f"({r.wall_s:.1f}s rc={r.returncode})", file=sys.stderr)
 
     (out_dir / "niah_results.json").write_text(
@@ -290,6 +315,11 @@ def main() -> int:
     )
     write_summary(results, out_dir / "niah_summary.md")
     print(f"Wrote {out_dir}/niah_results.json and niah_summary.md", file=sys.stderr)
+    n_failed = sum(r.score is None for r in results)
+    if n_failed:
+        print(f"niah_bench: {n_failed} of {len(results)} runs failed (non-zero exit or timeout)",
+              file=sys.stderr)
+        return 1
     return 0
 
 

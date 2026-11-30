@@ -2,6 +2,7 @@
 
 #include "common/exit_codes.h"
 #include "json_report.h"
+#include "outcome.h"
 #include "memory/vram_query.h"
 
 #include <nvtx3/nvToolsExt.h>
@@ -105,6 +106,7 @@ int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::st
 
     // PP benchmark
     double pp_total_ms = 0;
+    int pp_done = 0;
     for (int rep = 0; rep < args.bench_reps; rep++) {
         if (const ImpError reset_err = imp_context_reset(ctx); reset_err != IMP_SUCCESS) {
             fprintf(stderr, "Context reset error on rep %d: %s\n", rep, imp_error_string(reset_err));
@@ -123,12 +125,14 @@ int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::st
         const double rep_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         fprintf(stderr, "pp rep %d %8.3f ms\n", rep, rep_ms);
         pp_total_ms += rep_ms;
+        ++pp_done;
     }
 
     // TG benchmark
     double tg_total_ms = 0;
+    int tg_done = 0;
     long long tg_graph_replays = 0;  // decode steps a captured graph served, timed loop only
-    for (int rep = 0; rep < args.bench_reps; rep++) {
+    for (int rep = 0; err == IMP_SUCCESS && rep < args.bench_reps; rep++) {
         if (const ImpError reset_err = imp_context_reset(ctx); reset_err != IMP_SUCCESS) {
             fprintf(stderr, "Context reset error on tg rep %d: %s\n", rep, imp_error_string(reset_err));
             return 1;
@@ -174,12 +178,21 @@ int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::st
                 fprintf(stderr, "Teacher-forced %d of %d tg inputs\n", n_forced - 1, tg_tokens);
         }
         tg_total_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        ++tg_done;
     }
 
-    double pp_avg_ms = pp_total_ms / args.bench_reps;
-    double tg_avg_ms = tg_total_ms / args.bench_reps;
-    double pp_toks = (pp_avg_ms > 0) ? (args.bench_pp / (pp_avg_ms / 1000.0)) : 0;
-    double tg_toks = (tg_avg_ms > 0) ? (tg_tokens / (tg_avg_ms / 1000.0)) : 0;
+    // A failed rep yields no numbers: no tok/s line for verify.sh to parse, no JSON for the gates.
+    if (err != IMP_SUCCESS) {
+        fprintf(stderr, "bench failed: %d of %d pp reps, %d of %d tg reps completed (%s)\n", pp_done,
+                args.bench_reps, tg_done, args.bench_reps, imp_error_string(err));
+        return imp::tools::exit_code_for(err);
+    }
+    const BenchAverage pp_avg = bench_average(pp_total_ms, pp_done, args.bench_pp);
+    const BenchAverage tg_avg = bench_average(tg_total_ms, tg_done, tg_tokens);
+    const double pp_avg_ms = pp_avg.avg_ms;
+    const double tg_avg_ms = tg_avg.avg_ms;
+    const double pp_toks = pp_avg.tok_s;
+    const double tg_toks = tg_avg.tok_s;
 
     fprintf(stderr, "pp %5d tokens  avg %8.2f ms  (%7.2f tok/s)  [%d reps]\n", args.bench_pp, pp_avg_ms,
             pp_toks, args.bench_reps);

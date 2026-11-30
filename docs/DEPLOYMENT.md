@@ -155,7 +155,7 @@ a supervisor can tell a bad argument from a full GPU without parsing prose.
 | 8 | cancelled | n/a |
 | 9 | capacity: the KV pool cannot fit this prompt | yes, shorter prompt or more VRAM |
 
-Codes above 9 are unused; `imp-quantize` returns 1 for usage errors (was 2), same as every other invalid argument.
+Codes above 9 are unused; `imp-quantize` returns 1 for usage errors (was 2), same as every other invalid argument. `imp-cli`: a one-shot decode that ends in a refusal, cancel or engine error, and a `--bench` with any failed rep, exit with that code and emit no `--json` document; a run without a prompt exits 1 before the model load.
 
 ## Auth and exposure
 
