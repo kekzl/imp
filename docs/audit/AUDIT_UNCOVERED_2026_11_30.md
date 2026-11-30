@@ -49,7 +49,7 @@ Medium findings became [`../ROADMAP.md`](../ROADMAP.md) rows B-162 .. B-168, one
 | B-167 | C-2 + C-3 | FIXED #3426 (+ C-4, C-5, C-6, C-8, C-9) |
 | B-168 | E-1 | FIXED #3426 (+ E-2, E-4, E-5) |
 
-Low findings still open: W-2 (per-message logprob / lens caps), T-4, O-5, C-7, E-3.
+Low findings still open: W-2 (per-message logprob / lens caps), O-5, C-7, E-3. T-4 fixed #3433.
 
 ## 4. Web UI import (`tools/imp-server/webui/index.html`)
 
