@@ -361,4 +361,29 @@ bool LoraAdapter::load(const std::string& path, int n_layers) {
     return true;
 }
 
+void LoraAdapter::init_empty(int n_layers, std::string name) {
+    layers_.assign(static_cast<size_t>(n_layers), {});
+    scale_ = 1.0f;
+    name_ = std::move(name);
+}
+
+bool LoraAdapter::add_f32(int layer, LoraProj p, const float* A, const float* B, int r, int K, int N) {
+    if (layer < 0 || layer >= static_cast<int>(layers_.size()) || r <= 0 || K <= 0 || N <= 0)
+        return false;
+    const int64_t na = static_cast<int64_t>(r) * K, nb = static_cast<int64_t>(N) * r;
+    DeviceOwned<void> da = upload_f16(reinterpret_cast<const uint8_t*>(A), static_cast<size_t>(na) * 4, "F32",
+                                      na);
+    DeviceOwned<void> db = upload_f16(reinterpret_cast<const uint8_t*>(B), static_cast<size_t>(nb) * 4, "F32",
+                                      nb);
+    if (!da || !db)
+        return false;
+    LoraWeights& w = layers_[static_cast<size_t>(layer)].proj[std::to_underlying(p)];
+    w = LoraWeights{da.get(), db.get(), r, K, N};
+    device_allocs_.push_back(std::move(da));
+    device_allocs_.push_back(std::move(db));
+    n_tensors_ += 2;
+    max_rank_ = std::max(max_rank_, r);
+    return true;
+}
+
 }  // namespace imp

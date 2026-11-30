@@ -145,8 +145,8 @@ UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, co
     int est_bs = cfg.kv_block_size.value_or(0) > 0 ? *cfg.kv_block_size : kKVBlockSize;
     int blocks_per_seq = (cfg.max_seq_len + est_bs - 1) / est_bs;
     int n_attn = 0;
-    for (int i = 0; i < mcfg.n_layers; i++)
-        if (model.layer(i).wq.data != nullptr)
+    for (int i = 0; i < model.executed_layers(); i++)  // the loop passes' copies count
+        if (model.executed_layer(i).wq.data != nullptr)
             n_attn++;
     if (n_attn == 0)
         n_attn = mcfg.n_layers;
@@ -160,8 +160,8 @@ UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, co
     if (mcfg.ssm_inner_size <= 0)
         return r;
     int n_ssm = 0;
-    for (int i = 0; i < mcfg.n_layers; i++)
-        if (model.layer(i).ssm_in.data != nullptr)
+    for (int i = 0; i < model.executed_layers(); i++)
+        if (model.executed_layer(i).ssm_in.data != nullptr)
             n_ssm++;
     // memory/ssm_state_size.h, the header SSMState::init reads (MEMORY.md D14/D15).
     const int n_heads = mcfg.ssm_dt_rank;

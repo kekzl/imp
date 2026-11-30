@@ -189,8 +189,8 @@ void GraphExecutor::rmsnorm_for_smallm_(const Tensor& h, const Tensor& w, Tensor
 }
 
 bool GraphExecutor::residual_fusion_ok_(int n) const {
-    return n >= 2 && n <= 32 && lora_ == nullptr && cvec_ == nullptr && sae_rows_.empty() &&
-           !model_->profile().gated_residual && !model_->config().parallel_block &&
+    return n >= 2 && n <= 32 && lora_ == nullptr && looped_ == nullptr && cvec_ == nullptr &&
+           sae_rows_.empty() && !model_->profile().gated_residual && !model_->config().parallel_block &&
            fp32_accum_buf_.get() == nullptr && !debug_forward_enabled();
 }
 

@@ -433,6 +433,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         offload_enter_(i, cfg.n_layers, stream);  // --gpu-layers: slot copy, prefetch next layer
 
         cur_layer_ = i;  // keys activation-calibration entries in gemm_via_handle_
+        looped_before_layer_(i, n, stream);  // Looped Qwen3.8 pass hooks, no-op otherwise
 
         // Layer-diff dump: Snapshot A — pre-attention layer input.
         dump_tensor_npy("A_pre_attn", view_tokens(h, n), stream, i, decode_step);

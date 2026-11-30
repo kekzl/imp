@@ -190,6 +190,10 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     F("rope.attn_factor", cfg.rope.attn_factor);
     F("rope.beta_fast", cfg.rope.beta_fast);
     F("rope.beta_slow", cfg.rope.beta_slow);
+    S("looped.adapter", cfg.looped.adapter);
+    I("looped.passes", cfg.looped.passes);
+    F("looped.cd_omega", cfg.looped.cd_omega);
+    S("looped.cd_ref", cfg.looped.cd_ref);
 
     // [vram]
     B("vram.lazy_commit", cfg.vram.lazy_commit);

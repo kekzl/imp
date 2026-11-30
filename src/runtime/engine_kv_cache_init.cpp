@@ -1,6 +1,7 @@
 // Engine init phase: paged KV cache allocation. Declaration in engine.h.
 
 #include "runtime/engine.h"
+#include "runtime/engine_looped.h"
 #include "memory/recurrent_snapshot_store.h"
 #include "runtime/engine_internal.h"
 #include "runtime/kv_fp8_scale_init.h"
@@ -96,9 +97,11 @@ struct KvShape {
 std::vector<int> map_kv_layers(const Model& model, int inkling_layers, int& n_attn_layers) {
     const auto& mcfg = model.config();
     n_attn_layers = 0;
-    std::vector<int> kv_layer_map(mcfg.n_layers, -1);
-    for (int i = 0; i < mcfg.n_layers && inkling_layers < 0; i++) {
-        if (model.layer(i).wq.data == nullptr || model.layer(i).gdn_gate.data != nullptr)
+    // Executed layers: a loop plan's pass copies get KV slots of their own before the list expands.
+    const int n_exec = model.executed_layers();
+    std::vector<int> kv_layer_map(n_exec, -1);
+    for (int i = 0; i < n_exec && inkling_layers < 0; i++) {
+        if (model.executed_layer(i).wq.data == nullptr || model.executed_layer(i).gdn_gate.data != nullptr)
             continue;
         // Gemma-4 KV sharing: the shared layer reads its source's slot and owns none.
         const int src = mcfg.kv_source(i);
@@ -107,11 +110,11 @@ std::vector<int> map_kv_layers(const Model& model, int inkling_layers, int& n_at
     if (inkling_layers >= 0) {
         n_attn_layers = inkling_layers;
     } else if (n_attn_layers == 0) {
-        n_attn_layers = mcfg.n_layers;
-        for (int i = 0; i < mcfg.n_layers; i++)
+        n_attn_layers = n_exec;
+        for (int i = 0; i < n_exec; i++)
             kv_layer_map[i] = i;
     }
-    IMP_LOG_INFO("KV cache layers: %d attention out of %d total", n_attn_layers, mcfg.n_layers);
+    IMP_LOG_INFO("KV cache layers: %d attention out of %d total", n_attn_layers, n_exec);
     return kv_layer_map;
 }
 
@@ -990,6 +993,10 @@ bool Engine::init_kv_cache() {
 
     // Dequant weights → FP16/FP8/NVFP4 caches
     executor_->pre_dequant_weights(stream_, vram_budget);
+    // After pre-dequant (layer-indexed weight caches are TensorID-keyed from here) and before the KV
+    // map and recurrent state, which were sized over the executed layers already.
+    if (!looped_engine_expand(looped_.get(), *model_, *executor_, stream_))
+        return false;
     dequant_done_ = true;
 
     // Requires two facts that exist only now: Phase 0 (inside pre_dequant) has

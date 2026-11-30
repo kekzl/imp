@@ -130,6 +130,10 @@ public:
     // case alpha/r fall back to the tensor shapes with scale=1). Returns
     // false with a logged reason on any parse/shape problem.
     [[nodiscard]] bool load(const std::string& path, int n_layers);
+    // Built in code instead of loaded (Looped Qwen3.8 folds its own pairs): n_layers empty slots at
+    // scale 1, then one F32 pair per call (A [r, K], B [N, r], uploaded F16). False on a bad pair.
+    void init_empty(int n_layers, std::string name);
+    [[nodiscard]] bool add_f32(int layer, LoraProj p, const float* A, const float* B, int r, int K, int N);
     // Before load(): a key lora_key_refusal names under t refuses the load before any device upload.
     void set_targets(const LoraTargets& t) { targets_ = t; }
     // Every loaded pair must match the base model's widths; `why` names the

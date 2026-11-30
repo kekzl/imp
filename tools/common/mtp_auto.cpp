@@ -146,12 +146,15 @@ void mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, in
 }
 
 void mtp_attach_external_head(Model& model, const RuntimeConfig& cfg, int requested_k) {
-    if (requested_k <= 0 || (model.mtp_ && model.mtp_->loaded))
+    if (requested_k <= 0)
         return;
+    // An explicit file wins over the checkpoint's own head (the calibrated Looped-Qwen3.8 head).
     if (!cfg.speculative.mtp_head.empty()) {
         (void)attach_mtp_head_file(model, cfg.speculative.mtp_head);
         return;
     }
+    if (model.mtp_ && model.mtp_->loaded)
+        return;
     if (!model.mtp_)
         return;
     // Incomplete embedded head: a neighbouring checkpoint whose head equals it byte for byte completes it.

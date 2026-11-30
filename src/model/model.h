@@ -4,6 +4,7 @@
 #include "memory/upload_reserve.h"
 #include "memory/weight_owned.h"
 #include "model/generation_config.h"
+#include "model/looped_plan.h"
 #include "model/model_config.h"
 #include "model/model_profile.h"
 #include <optional>
@@ -71,6 +72,19 @@ public:
     // Qwen4Exp PLE conv rows of one sequence: (kernel-1)*ngram_size rows x hc*d FP16. 0 without PLE.
     size_t ple_state_bytes() const;
     int n_layers() const { return static_cast<int>(layers_.size()); }
+
+    // Looped Qwen3.8 (model/looped_adapter.h): the loop plan, set before the resolvers (passes 1 = none).
+    void set_loop_plan(const LoopedPlan& p) { loop_plan_ = p; }
+    const LoopedPlan* loop_plan() const { return loop_plan_.passes > 1 ? &loop_plan_ : nullptr; }
+    // Layers of a kind (attention, else recurrent) the extra passes add while the list is the base one.
+    [[nodiscard]] int loop_pending_layers(bool attention) const;
+    // The layers the forward executes: before expand_loop() a view over the base list (pass copies read
+    // their base layer), after it the list itself. Sizing that runs before the expansion iterates these.
+    [[nodiscard]] int executed_layers() const;
+    [[nodiscard]] const TransformerLayer& executed_layer(int v) const;
+    // Inserts the extra passes' core layers after core_end - 1: copies sharing every weight pointer and
+    // TensorID, so it runs after pre-dequant; the per-layer config vectors follow. False with why.
+    [[nodiscard]] bool expand_loop(std::string* why);
 
     Tokenizer* tokenizer() const { return tokenizer_.get(); }
     void set_tokenizer(std::unique_ptr<Tokenizer> tok);
@@ -141,6 +155,8 @@ public:
     TensorID out_proj_id = kInvalidTensorID;  // registry handle for LM head (Task 3.5)
     TensorID tok_emb_id = kInvalidTensorID;   // registry handle for token embedding
     std::vector<TransformerLayer> layers_;
+    LoopedPlan loop_plan_{.passes = 1};
+    bool loop_expanded_ = false;
     // --gpu-layers plan read by upload_weights_gpu Pass 1: layer i's verbatim matmuls stay on host (#2298).
     std::vector<bool> upload_host_layers_;
     // Batch-shaped upload reserve: Pass 1 fits the batch to the weights it uploaded (#2393).

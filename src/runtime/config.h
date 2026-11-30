@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/config/looped.h"
 #include "core/dispatch_policy.h"  // the eight sections exec/ reads (F-10)
 
 // imp.conf: central runtime configuration, loaded once at startup from a
@@ -148,6 +149,8 @@ struct RuntimeConfig {
         float beta_fast = 32.0f;
         float beta_slow = 1.0f;
     } rope;
+
+    cfg::Looped looped;  // [looped], core/config/looped.h
 
     // VRAM budget-planner tuning. Governs compute_vram_budget() only;
     // pre-dequant phases keep their own internal reserve floors.

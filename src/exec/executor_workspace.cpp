@@ -1,5 +1,6 @@
 #include "exec/executor.h"
 #include "exec/forward_rows.h"
+#include "exec/looped_device.h"
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/diagnostics.h"
 #include "memory/device_alloc_all.h"

@@ -11,6 +11,7 @@
 #include "runtime/request.h"
 #include "runtime/dspark_drafter.h"
 #include "lora/lora_adapter.h"
+#include "runtime/engine_looped.h"  // ~Engine: looped_
 #include "exec/inkling_forward.h"  // InklingRuntime, kInklingLoraTargets
 #include "runtime/engine_internal.h"
 #include "runtime/think_stop_logic.h"
@@ -393,6 +394,10 @@ void Engine::invalidate_forward_graphs(const char* reason) {
 }
 
 int Engine::lora_load(const std::string& path) {
+    if (looped_) {
+        IMP_LOG_ERROR("lora: %s refused, the Looped adapter owns the LoRA slot", path.c_str());
+        return 0;
+    }
     if (!caps_.lora) {
         IMP_LOG_ERROR("lora: %s refused, the loaded forward applies no adapter", path.c_str());
         return 0;
@@ -439,6 +444,8 @@ int Engine::lora_load(const std::string& path) {
 }
 
 bool Engine::lora_set(int id) {
+    if (looped_)
+        return id == 0;  // the Looped adapter stays active
     if (id < 0 || id > static_cast<int>(lora_adapters_.size()))
         return false;
     if (id > 0 && !lora_adapters_[id - 1])
@@ -758,6 +765,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // loaded by now (the resolvers read layer().gdn_gate.data directly).
     model_->build_profile();
     init_inkling_limits_();
+    if (!looped_engine_init(*model_, runtime_config_.looped, &looped_))
+        return false;
     {
         const auto& mp = model_->profile();
         IMP_LOG_INFO("ModelProfile: moe=%d gdn=%d ssm=%d hybrid=%d dense=%d attn=%s", mp.is_moe, mp.is_gdn,
