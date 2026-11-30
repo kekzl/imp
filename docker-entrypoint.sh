@@ -46,10 +46,10 @@ elif [ "$CMD" = "imp-server" ]; then
     args+=(--host "0.0.0.0")
 fi
 
-# API key. The entrypoint translated fourteen env vars and not this one, so a
-# compose deployment had no way to turn authentication on at all (#1619).
+# API key (#1619): imp-server reads $IMP_API_KEY from its own environment. Never on argv,
+# which ps and /proc/<pid>/cmdline show to every local user (S-12).
 if [ -n "$IMP_API_KEY" ]; then
-    args+=(--api-key "$IMP_API_KEY")
+    export IMP_API_KEY
 fi
 
 # Trusted proxies for X-Forwarded-For (#1614). Behind a reverse proxy this is

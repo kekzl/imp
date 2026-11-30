@@ -269,11 +269,11 @@
   },
   "repetition_penalty=0": {
    "status": 400,
-   "error": "\"repetition_penalty\" must be greater than 0"
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=-0.5": {
    "status": 400,
-   "error": "\"repetition_penalty\" must be greater than 0"
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=1": {
    "params": {
@@ -1132,9 +1132,8 @@
    "error": "\"n\" must be between 1 and 4."
   },
   "n=2.7": {
-   "params": {
-    "n": 2
-   }
+   "status": 400,
+   "error": "\"n\" must be an integer"
   },
   "n=65": {
    "status": 400,
@@ -1149,7 +1148,8 @@
    "error": "\"n\" must be between 1 and 4."
   },
   "n=4294967297": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" must be between 1 and 4."
   },
   "n=\"x\"": {
    "status": 400,
@@ -1157,7 +1157,7 @@
   },
   "n=false": {
    "status": 400,
-   "error": "\"n\" must be between 1 and 4."
+   "error": "\"n\" must be a number, got boolean"
   },
   "top_logprobs=0": {
    "params": {}
@@ -1234,9 +1234,8 @@
    }
   },
   "max_tokens=2.7": {
-   "params": {
-    "max_tokens": 2
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be an integer"
   },
   "max_tokens=65": {
    "params": {
@@ -1253,9 +1252,8 @@
    "error": "\"max_tokens\" must be at least 1"
   },
   "max_tokens=4294967297": {
-   "params": {
-    "max_tokens": 1
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be at most 2147483647"
   },
   "max_tokens=\"x\"": {
    "status": 400,
@@ -1263,7 +1261,7 @@
   },
   "max_tokens=false": {
    "status": 400,
-   "error": "\"max_tokens\" must be at least 1"
+   "error": "\"max_tokens\" must be a number, got boolean"
   },
   "max_completion_tokens=0": {
    "status": 400,
@@ -1289,9 +1287,8 @@
    }
   },
   "max_completion_tokens=2.7": {
-   "params": {
-    "max_tokens": 2
-   }
+   "status": 400,
+   "error": "\"max_completion_tokens\" must be an integer"
   },
   "max_completion_tokens=65": {
    "params": {
@@ -1308,9 +1305,8 @@
    "error": "\"max_completion_tokens\" must be at least 1"
   },
   "max_completion_tokens=4294967297": {
-   "params": {
-    "max_tokens": 1
-   }
+   "status": 400,
+   "error": "\"max_completion_tokens\" must be at most 2147483647"
   },
   "max_completion_tokens=\"x\"": {
    "status": 400,
@@ -1318,7 +1314,7 @@
   },
   "max_completion_tokens=false": {
    "status": 400,
-   "error": "\"max_completion_tokens\" must be at least 1"
+   "error": "\"max_completion_tokens\" must be a number, got boolean"
   },
   "max_output_tokens=0": {
    "params": {}
@@ -2672,9 +2668,8 @@
    }
   },
   "max_tokens=2.7": {
-   "params": {
-    "max_tokens": 2
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be an integer"
   },
   "max_tokens=65": {
    "params": {
@@ -2691,9 +2686,8 @@
    "error": "\"max_tokens\" must be at least 1"
   },
   "max_tokens=4294967297": {
-   "params": {
-    "max_tokens": 1
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be at most 2147483647"
   },
   "max_tokens=\"x\"": {
    "status": 400,
@@ -2701,7 +2695,7 @@
   },
   "max_tokens=false": {
    "status": 400,
-   "error": "\"max_tokens\" must be at least 1"
+   "error": "\"max_tokens\" must be a number, got boolean"
   },
   "max_completion_tokens=0": {
    "params": {}
@@ -4041,9 +4035,8 @@
    }
   },
   "max_output_tokens=2.7": {
-   "params": {
-    "max_tokens": 2
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be an integer"
   },
   "max_output_tokens=65": {
    "params": {
@@ -4060,9 +4053,8 @@
    "error": "\"max_tokens\" must be at least 1"
   },
   "max_output_tokens=4294967297": {
-   "params": {
-    "max_tokens": 1
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be at most 2147483647"
   },
   "max_output_tokens=\"x\"": {
    "status": 400,
@@ -4070,7 +4062,7 @@
   },
   "max_output_tokens=false": {
    "status": 400,
-   "error": "\"max_tokens\" must be at least 1"
+   "error": "\"max_output_tokens\" must be a number, got boolean"
   },
   "best_of=0": {
    "params": {}
@@ -4607,11 +4599,11 @@
   },
   "repetition_penalty=0": {
    "status": 400,
-   "error": "\"repetition_penalty\" must be greater than 0"
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=-0.5": {
    "status": 400,
-   "error": "\"repetition_penalty\" must be greater than 0"
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=1": {
    "params": {}
@@ -5450,7 +5442,7 @@
   },
   "n=2.7": {
    "status": 400,
-   "error": "n>1 is not supported on /v1/completions; request one completion per call"
+   "error": "\"n\" must be an integer"
   },
   "n=65": {
    "status": 400,
@@ -5465,7 +5457,8 @@
    "error": "\"n\" must be between 1 and 4."
   },
   "n=4294967297": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" must be between 1 and 4."
   },
   "n=\"x\"": {
    "status": 400,
@@ -5473,7 +5466,7 @@
   },
   "n=false": {
    "status": 400,
-   "error": "\"n\" must be between 1 and 4."
+   "error": "\"n\" must be a number, got boolean"
   },
   "top_logprobs=0": {
    "params": {}
@@ -5550,9 +5543,8 @@
    }
   },
   "max_tokens=2.7": {
-   "params": {
-    "max_tokens": 2
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be an integer"
   },
   "max_tokens=65": {
    "params": {
@@ -5569,9 +5561,8 @@
    "error": "\"max_tokens\" must be at least 1"
   },
   "max_tokens=4294967297": {
-   "params": {
-    "max_tokens": 1
-   }
+   "status": 400,
+   "error": "\"max_tokens\" must be at most 2147483647"
   },
   "max_tokens=\"x\"": {
    "status": 400,
@@ -5579,7 +5570,7 @@
   },
   "max_tokens=false": {
    "status": 400,
-   "error": "\"max_tokens\" must be at least 1"
+   "error": "\"max_tokens\" must be a number, got boolean"
   },
   "max_completion_tokens=0": {
    "status": 400,
@@ -5599,7 +5590,8 @@
    "params": {}
   },
   "max_completion_tokens=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"max_completion_tokens\" must be an integer"
   },
   "max_completion_tokens=65": {
    "params": {}
@@ -5612,7 +5604,8 @@
    "error": "\"max_completion_tokens\" must be at least 1"
   },
   "max_completion_tokens=4294967297": {
-   "params": {}
+   "status": 400,
+   "error": "\"max_completion_tokens\" must be at most 2147483647"
   },
   "max_completion_tokens=\"x\"": {
    "status": 400,
@@ -5620,7 +5613,7 @@
   },
   "max_completion_tokens=false": {
    "status": 400,
-   "error": "\"max_completion_tokens\" must be at least 1"
+   "error": "\"max_completion_tokens\" must be a number, got boolean"
   },
   "max_output_tokens=0": {
    "params": {}

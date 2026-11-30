@@ -20,6 +20,8 @@ for name in imp-server imp-cli; do
 #!/usr/bin/env bash
 out=""
 for a in "$@"; do out="$out<$a>"; done
+# The key travels in the environment (S-12): show it apart from argv.
+[ -n "${IMP_API_KEY:-}" ] && out="$out{env IMP_API_KEY=$IMP_API_KEY}"
 echo "$out"
 STUB
     chmod +x "$STUB_DIR/$name"
@@ -137,6 +139,13 @@ check "leading flag prepends imp-server" '<--set><a.b=1><--version>' present "$O
 run IMP_MODEL=/models/m.gguf IMP_SET="a.b=1" -- echo hello
 check "foreign command is not rewritten" 'hello' present "$OUT"
 check "foreign command gets no flags"    '--set' absent  "$OUT"
+
+# S-12: argv is world-readable (ps, /proc/<pid>/cmdline); the key reaches imp-server through its
+# environment only.
+run IMP_API_KEY=s3cret-key -- imp-server
+check "IMP_API_KEY: not on argv"         "<s3cret-key>" absent  "$OUT"
+check "IMP_API_KEY: no --api-key flag"   "<--api-key>"  absent  "$OUT"
+check "IMP_API_KEY: in the environment"  "{env IMP_API_KEY=s3cret-key}" present "$OUT"
 
 # #1619: docker-compose.yml offered IMP_API_KEY with no entrypoint branch for it, so a
 # compose deployment could not turn on authentication at all, and every existing translation

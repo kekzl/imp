@@ -344,8 +344,7 @@ static int run_server(int argc, char** argv) {
 
         // Rate limiting (per-peer, everything but /health and /metrics)
         if (state.rate_limiter.limit > 0 && is_rate_limited_endpoint(req.path)) {
-            const std::string ip = state.rate_limit_key(req.remote_addr,
-                                                        req.get_header_value("X-Forwarded-For"));
+            const std::string ip = state.client_key(req);
             if (!state.check_rate_limit(ip)) {
                 // Both dialects call this rate_limit_error; only the envelope
                 // differs, and this site shipped the OpenAI one to every

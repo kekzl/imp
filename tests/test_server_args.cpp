@@ -6,6 +6,9 @@
 #include "args.h"
 #include "common/args_common.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -158,4 +161,26 @@ TEST(StrictCliNumbersDeathTest, MalformedValueExitsNamingTheFlag) {
     EXPECT_EXIT(parse({"--max-tokens", ""}), ::testing::ExitedWithCode(1), "--max-tokens expects an integer");
     EXPECT_EXIT(parse({"--think-budget", "high"}), ::testing::ExitedWithCode(1),
                 "--think-budget expects a number");
+}
+
+// S-12: argv is world-readable; the key also comes from --api-key-file or IMP_API_KEY.
+// Precedence: --api-key, then the file, then the environment.
+TEST(ServerArgs, ApiKeyFromFileOrEnvironmentNotOnlyArgv) {
+    const auto set_env = [](const char* v) {
+        if (v)
+            ::setenv("IMP_API_KEY", v, 1);  // NOLINT(concurrency-mt-unsafe): single-threaded test
+        else
+            ::unsetenv("IMP_API_KEY");  // NOLINT(concurrency-mt-unsafe): single-threaded test
+    };
+    const std::string path = testing::TempDir() + "imp_api_key_file";
+    std::ofstream(path) << "file-key \n";
+    set_env(nullptr);
+    EXPECT_EQ(parse({}).api_key, "");
+    EXPECT_EQ(parse({"--api-key-file", path}).api_key, "file-key") << "trailing whitespace dropped";
+    set_env("env-key");
+    EXPECT_EQ(parse({}).api_key, "env-key");
+    EXPECT_EQ(parse({"--api-key-file", path}).api_key, "file-key");
+    EXPECT_EQ(parse({"--api-key", "flag-key", "--api-key-file", path}).api_key, "flag-key");
+    set_env(nullptr);
+    std::remove(path.c_str());
 }

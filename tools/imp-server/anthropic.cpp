@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <random>
 #include <string_view>
 
 namespace imp_server::anthropic {
@@ -533,8 +534,12 @@ json anthropic_to_openai_body(const json& anth) {
 // ---------------------------------------------------------------------------
 
 std::string make_message_id(uint64_t counter) {
+    // 64 random bits after the counter (S-10): the id addresses end_thinking, so it must not be guessable.
+    std::random_device rd;
+    const uint64_t rnd = (static_cast<uint64_t>(rd()) << 32) ^ rd();
     char buf[48];
-    std::snprintf(buf, sizeof(buf), "msg_imp_%016llx", static_cast<unsigned long long>(counter));
+    std::snprintf(buf, sizeof(buf), "msg_imp_%016llx%016llx", static_cast<unsigned long long>(counter),
+                  static_cast<unsigned long long>(rnd));
     return std::string(buf);
 }
 

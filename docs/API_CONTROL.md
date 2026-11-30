@@ -15,7 +15,7 @@ Endpoint list and shared error rules: [`API.md`](API.md).
 
 | item | behaviour |
 |---|---|
-| `id` | chat `chatcmpl-...`, `/v1/messages` `msg_...` or its `request-id` header, `/v1/responses` `resp_...` (streaming), `/v1/completions` `cmpl-...`, or the client `X-Request-Id` on any dialect (the only id a non-streaming client holds). A reused `X-Request-Id` names the newest request |
+| `id` | chat `chatcmpl-...`, `/v1/messages` `msg_...` or its `request-id` header, `/v1/responses` `resp_...` (streaming), `/v1/completions` `cmpl-...`, or the client `X-Request-Id` on any dialect (the only id a non-streaming client holds). A reused `X-Request-Id` keeps naming the first request while it runs; server ids carry 64 random bits, so another client cannot guess them |
 | closer | `<think>` families: `"\n"` then `</think>`; gpt-oss Harmony: `<\|end\|><\|start\|>assistant<\|channel\|>final<\|message\|>` |
 | 200 | `{"id", "object": "request.end_thinking", "status"}`: `"ending"` (in a think block, or not admitted yet: applied once it is), `"already_closed"` (no open think block). Idempotent |
 | 404 | `code: "request_not_found"`, `param: "id"`: unknown or finished id; always on a model-less server |
