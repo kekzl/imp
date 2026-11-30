@@ -1298,6 +1298,8 @@ const newConv = (system = "") => ({ id: uid(), title: "", created: Date.now(), u
 const isDataImage = (u) => typeof u === "string" && u.length < 24e6 && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(u);
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const str = (v, max = 2e6) => (typeof v === "string" ? v.slice(0, max) : "");
+const CONTINUE_TEXT = "Continue exactly where your previous answer stopped. Do not repeat anything and do not add a preamble.";
+const IMPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 // One token's logit lens, from the wire ({rank, logprob, entropy, top}) or from storage
 // ([rank, logprob, entropy, [[token, logprob]]]); null when absent or malformed.
@@ -1340,7 +1342,8 @@ function sanitizeConv(c) {
     images = images.filter(isDataImage).slice(0, 8);
     if (images.length) o.images = images;
     if (num(m.imagesDropped)) o.imagesDropped = m.imagesDropped;
-    if (m.role === "user" && m.hidden === true) o.hidden = true;
+    // Hidden = the page's own "continue" turn only; any other hidden text would reach the model unseen.
+    if (m.role === "user" && m.hidden === true && o.content === CONTINUE_TEXT && !images.length) o.hidden = true;
     if (m.role === "assistant") {
       const r = str(m.reasoning ?? m.reasoning_content);
       if (r) o.reasoning = r;
@@ -1590,6 +1593,7 @@ el("import-file").addEventListener("change", async (e) => {
   e.target.value = "";
   if (!f) return;
   if (controller) return toast("Stop the answer first.");
+  if (f.size > IMPORT_MAX_BYTES) return toast(`${f.name} is ${(f.size / 1048576).toFixed(0)} MiB, the import limit is 64 MiB.`);
   let data;
   try { data = JSON.parse(await f.text()); } catch (err) { return toast("Not JSON: " + err.message); }
   // Our own export, an array of them, a bare OpenAI messages array, or a request body with messages.
@@ -2504,8 +2508,6 @@ async function energyNow() {
 }
 
 /* ---------- streaming ----------------------------------------------- */
-
-const CONTINUE_TEXT = "Continue exactly where your previous answer stopped. Do not repeat anything and do not add a preamble.";
 
 function wireMessages() {
   const messages = [];
