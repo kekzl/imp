@@ -7,7 +7,7 @@ commit: 2ee05933
 
 # imp - uncovered-areas audit - 2026-11-30
 
-Read-only audit of the five areas no earlier audit covered: four left as "Not examined" by [`AUDIT_SURFACES_2026_11_30.md`](AUDIT_SURFACES_2026_11_30.md) section 4 (web UI import, `tokenizer_regex`, OTLP `traceparent`) plus `tools/imp-cli` and `tools/eval`. Tree `2ee05933` (main after #3422); `tools/imp-server` citations re-pinned after #3423. Ledger first ([`SETTLED.md`](SETTLED.md), REFUTED rows of [`../ROADMAP.md`](../ROADMAP.md), the three earlier audits): no finding contradicts a SETTLED entry; per-request tokenization cost at the default `--max-input-tokens 0` is SETTLED F2-9 and is not re-reported, T-1 / T-2 are a cost factor F2-9 did not measure. No code changed, no GPU job (nothing with `--gpus`).
+Read-only audit of the five areas no earlier audit covered: three left as "Not examined" by [`AUDIT_SURFACES_2026_11_30.md`](AUDIT_SURFACES_2026_11_30.md) section 4 (web UI import, `tokenizer_regex`, OTLP `traceparent`) plus `tools/imp-cli` and `tools/eval`. Tree `2ee05933` (main after #3422); `tools/imp-server` citations re-pinned after #3423. Ledger first ([`SETTLED.md`](SETTLED.md), REFUTED rows of [`../ROADMAP.md`](../ROADMAP.md), the three earlier audits): no finding contradicts a SETTLED entry; per-request tokenization cost at the default `--max-input-tokens 0` is SETTLED F2-9 and is not re-reported, T-1 / T-2 are a cost factor F2-9 did not measure. No code changed, no GPU job (nothing with `--gpus`).
 
 Status vocabulary: MEASURED = CPU reproduction in Docker (section 2); CONFIRMED-BY-READER = input path and sink both read; SUSPECTED = mechanism read, effect not shown; REFUTED = anchor named.
 
