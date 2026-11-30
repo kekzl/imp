@@ -4,11 +4,33 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
-### Changed
+## [0.72.0] - 2026-11-30
 
+### Added
+- inkling: default context from the VRAM plan, 32768 -> 75776 on the 32 GB card with 2 slots, int8 decode projections and the vision tower (#3385)
+- config: runtime.inkling_slot_batch turns Inkling slot batching off, the control arm of #3389 (Inkling-2-Mini 2 streams 162.4 vs 137.2 tok/s each, 1 stream 228.3 vs 231.1) (#3392)
+
+### Changed
 - **Breaking:** `/v1/messages` without `thinking` uses the template default, as vLLM: a reasoning model returns
   a thinking block (Qwen3-8B-NVFP4: 1812 -> 6770 output tokens, 20 prompts). Send
-  `thinking: {"type": "disabled"}` to keep it off; `display` is ignored.
+  `thinking: {"type": "disabled"}` to keep it off; `display` is ignored. (#3387)
+- moe: Flash-Next host-expert decode +3.3 % pinned (103.82 -> 107.20 tok/s): the expert cache resolve routes the row itself (no top-k launch), tiered layers overlap the miss gather and skip empty tier requests (tier-served 60.71 -> 63.92 tok/s) (#3384)
+- inkling: decode rows of 2..8 slots run as one forward call, 2 concurrent streams 142-148 -> 162-179 tok/s each on Inkling-2-Mini (batched call of 2 / 3 / 4 slots 4.95 / 6.02 / 7.16 ms vs 7.87 / 11.79 / 15.91 ms), 1 stream unchanged (#3389)
+- inkling: the 2-stream batched step measured outside the forward (graph 5173.8 + LM head 318.5 + 29.4 + idle 85.1 of 5606.7 us), pinned step staging refuted (164.6 vs 164.3 tok/s per stream) (#3393)
+- attention: FP8 KV paged decode runs the grouped split-K and four-token kernels at head_dim 64/256/512 (Qwen3.8-27B FP8 KV, 32768-token dense decode 72.4 -> 84.2 tok/s) (#3395)
+- attention: FP4 KV paged decode runs the fast kernels at head_dim 64 and 512 and for MXFP4-KV (NVFP4 hd64 64/8 batch 8 x 32k 2725.9 -> 136.5 us, hd512 16/2 1 x 128k 618.4 -> 212.4 us) (#3397)
+- kv: Qwen3.8-Flash-Next takes NVFP4 KV and a 262144-token auto context by default, KV pool 95024 -> 262144 tokens (4 x 41k concurrent prompts all admitted, PPL +0.28 %) (#3396)
+- moe: host-resident experts prefill in 8192-row chunks, Qwen3.8-Flash-Next pp32768 2378 -> 4757 tok/s, 4 x 41k concurrent TTFT 83.5 -> 46.3 s (decode -1.7 %) (#3402)
+
+### Fixed
+- memcheck: small-M NVFP4 GEMM no longer reads 32 B past x on an empty split-K slice (K 128/256/512; test-quant memcheck 287 -> 2 errors, 305/305 pass), the serving mempool high-water resets (2 cudaErrorInvalidValue -> 0) (#3386)
+- server: a streamed request the KV pool cannot hold answers 503 capacity_error like non-streaming, not HTTP 200 + finish_reason length; a drop after the 200 streams the error body then [DONE] (vLLM) (#3390)
+- kv: a recurrent snapshot chain stays intact when its shadow block is promoted after the primary's reclaim and when a failed prefix allocation rolls back cached blocks (Qwen3.8-Flash-Next, 4 agent sessions: 13 of 791 turns re-prefilled their own prefix, mean TTFT 8436 ms) (#3394)
+
+### Internal
+- audit: CI pipeline analysis as an English record with the early after-numbers of #3375 (PR ccache save 53 -> 0 of n, push jobs queued > 60 s 219 of 669 -> 0 of 52), Build wall at n >= 20 open as B-145 (#3383)
+- verify: graphs gate asserts the decode replay counter (Qwen3-8B-NVFP4 graphs ON 512 of 512 steps, OFF 0; ON run without graphs = FAIL) instead of the ON/OFF ratio, 1.01x on native Linux against a 1.3x floor (#3388)
+- inkling: the parity reference generator lives in the repo, the greedy check passes a first difference at a reference near-tie (top-2 margin < 0.5) (#3391)
 
 ## [0.71.0] - 2026-11-28
 
