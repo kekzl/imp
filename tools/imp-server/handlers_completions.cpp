@@ -24,6 +24,42 @@
 
 namespace {
 
+// --log-requests / OTLP inputs, the ChatRequestContext log fields: /v1/completions and /infill
+// exported nothing before (AUDIT_UNCOVERED O-1).
+struct CompletionLog {
+    std::chrono::system_clock::time_point t_start;
+    std::string endpoint, client_ip, raw_body, client_request_id;
+    RequestSpan trace;
+};
+
+CompletionLog completion_log_(const httplib::Request& req, const ServerState& state) {
+    CompletionLog lg;
+    lg.t_start = std::chrono::system_clock::now();
+    lg.endpoint = req.path;
+    lg.client_ip = state.client_key(req);
+    lg.client_request_id = sanitize_for_echo(req.get_header_value("X-Request-Id"), 128);
+    lg.trace.traceparent = req.get_header_value("traceparent");
+    lg.raw_body = req.body;
+    return lg;
+}
+
+// One span + JSONL record per completion, at the metrics accounting point; response null when streamed.
+void log_completion_(ServerState& state, const CompletionLog& lg, const std::string& comp_id,
+                     const std::string& model, bool stream, double ms, double ttft_ms, int n_prompt,
+                     int n_out, const char* finish, const json& response, const ServerRequest& sr) {
+    RequestSpan sp = lg.trace;
+    sp.model = model;
+    sp.stream = stream;
+    sp.ttft_ms = stream && n_out > 0 ? ttft_ms : -1.0;
+    sp.queue_ms = sr.queue_ms.load(std::memory_order_relaxed);
+    if (const auto& r = sr.request) {
+        sp.cached_tokens = std::max(0, r->cached_tokens);
+        sp.set_spec(r->spec_drafted, r->spec_accepted, r->spec_verifies);
+    }
+    log_request_jsonl(state, /*skip=*/false, lg.t_start, comp_id, lg.endpoint, lg.client_ip, lg.raw_body, ms,
+                      n_prompt, n_out, finish, response, lg.client_request_id, &sp);
+}
+
 // CompletionCtx mirrors ChatRequestContext (handlers_internal.h) so /v1/completions parse/stream/
 // response are three phases instead of one 593-LOC body (#1905 file-size gate).
 struct CompletionCtx {
@@ -47,6 +83,7 @@ struct CompletionCtx {
     PromptLogprobsRequest plp;
     std::function<bool()> client_gone;  // req.is_connection_closed
     std::shared_ptr<ModelLease> lease;  // pins snap_tok until the stream body is done (C-2)
+    std::shared_ptr<const CompletionLog> log;
 };
 
 // SSE path. The body is the move-verbatim contents of the old `if (stream)`
@@ -76,7 +113,8 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
         "text/event-stream",
         [&state, server_req, comp_id, created, n_prompt_tokens, t_start, stop_sequences, max_stop_len,
          ignore_eos, echo, prompt, include_usage, snap_tok, snap_model_name, snap_is_think_model,
-         req_logprobs, infill, lease = c.lease](size_t /*offset*/, httplib::DataSink& sink) -> bool {
+         req_logprobs, infill, lease = c.lease,
+         log = c.log](size_t /*offset*/, httplib::DataSink& sink) -> bool {
             (void)lease;  // held, not read: snap_tok stays valid while this provider lives
             int n_output_tokens = 0;
             const char* finish = nullptr;
@@ -385,6 +423,9 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
                          comp_id.c_str(), n_prompt_tokens, n_output_tokens, ms, ttft_ms,
                          server_req->queue_ms.load(std::memory_order_relaxed));
             state.metrics.record_completion("/v1/completions", ms, ttft_ms, n_prompt_tokens, n_output_tokens);
+            log_completion_(state, *log, comp_id, snap_model_name, /*stream=*/true, ms, ttft_ms,
+                            n_prompt_tokens, n_output_tokens, openai_finish_reason(finish), json(),
+                            *server_req);
 
             return true;
         });
@@ -550,6 +591,8 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
         response["content"] = text;
         response["stop"] = true;
     }
+    log_completion_(state, *c.log, comp_id, snap_model_name, /*stream=*/false, ms, ttft_ms, n_prompt_tokens,
+                    n_output_tokens, openai_finish_reason(finish), response, *server_req);
 
     res.set_content(dump_safe(response), "application/json");
 }
@@ -728,7 +771,8 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
                              infill,
                              p.plp,
                              req.is_connection_closed,
-                             lease};
+                             lease,
+                             std::make_shared<const CompletionLog>(completion_log_(req, state))};
     if (p.stream) {
         if (answer_refusal_before_stream_(res, state, *server_req, cctx.client_gone))
             return;

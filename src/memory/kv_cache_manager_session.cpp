@@ -54,6 +54,23 @@ int KVCacheManager::expire_sessions(int64_t now_ms, int64_t ttl_ms) {
     return static_cast<int>(idle.size());
 }
 
+int KVCacheManager::release_idle_pins() {
+    const int before = reclaimable_cached_count_;
+    std::vector<int> idle;
+    for (const int owner : pin_fifo_)
+        if (!seq_blocks_.contains(owner))
+            idle.push_back(owner);
+    for (const int owner : idle) {
+        unpin_prefix(owner);
+        if (owner < 0)
+            forget_session_owner_(owner);
+    }
+    if (!idle.empty())
+        IMP_LOG_INFO("KV admission: %zu idle pin owner(s) released, %d blocks reclaimable again", idle.size(),
+                     reclaimable_cached_count_ - before);
+    return reclaimable_cached_count_ - before;
+}
+
 void KVCacheManager::forget_session_owner_(int owner) {
     auto it = session_of_owner_.find(owner);
     if (it == session_of_owner_.end())

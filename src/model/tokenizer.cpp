@@ -1,6 +1,7 @@
 #include "model/tokenizer.h"
 #include "core/logging.h"
 #include "model/json_util.h"  // shared JValue/JsonParser/jobj_find (was duplicated here)
+#include "model/special_match.h"
 #include "model/tokenizer_regex.h"
 #include "model/unicode_class.h"
 #include <algorithm>
@@ -799,6 +800,7 @@ static const std::string SPIECE_SPACE = "\xe2\x96\x81";
 // BPE, so rendered chat-template markers round-trip as their assigned token IDs.
 void Tokenizer::build_special_pieces() {
     special_pieces_.clear();
+    special_matcher_ = SpecialMatcher();
     if (token_types_.empty())
         return;
     for (size_t id = 0; id < token_types_.size() && id < vocab_.size(); ++id) {
@@ -828,6 +830,7 @@ void Tokenizer::build_special_pieces() {
     }
     std::sort(special_pieces_.begin(), special_pieces_.end(),
               [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+    special_matcher_ = SpecialMatcher(special_pieces_);
     IMP_LOG_INFO("Tokenizer: %zu special pieces cached for pre-split", special_pieces_.size());
 }
 
@@ -843,7 +846,7 @@ bool is_space_at(const std::string& s, size_t k, size_t* len) {
     return (unicode::cp_class(unicode::decode_utf8_at(s, k, len)) & unicode::kSpace) != 0;
 }
 
-std::vector<PieceChunk> split_on_special(const std::string& text,
+std::vector<PieceChunk> split_on_special(const std::string& text, const SpecialMatcher& matcher,
                                          const std::vector<std::pair<std::string, int32_t>>& specials,
                                          const std::vector<uint8_t>& strip) {
     std::vector<PieceChunk> out;
@@ -852,43 +855,31 @@ std::vector<PieceChunk> split_on_special(const std::string& text,
             out.push_back({text, -1});
         return out;
     }
-    // Candidates bucketed by first byte, each bucket in `specials` order (longest first).
-    std::vector<std::vector<int>> by_byte(256);
-    for (int s = 0; s < static_cast<int>(specials.size()); s++)
-        if (!specials[s].first.empty())
-            by_byte[static_cast<uint8_t>(specials[s].first[0])].push_back(s);
     size_t i = 0, cur = 0;
     while (i < text.size()) {
-        bool matched = false;
-        for (int s : by_byte[static_cast<uint8_t>(text[i])]) {
-            const auto& [piece, id] = specials[s];
-            size_t L = piece.size();
-            if (i + L > text.size())
-                continue;
-            if (std::memcmp(text.data() + i, piece.data(), L) == 0) {
-                const uint8_t st = id >= 0 && static_cast<size_t>(id) < strip.size() ? strip[id] : 0;
-                size_t left = i, len;
-                if (st & 1) {  // lstrip: drop the whitespace run before the token
-                    size_t k = cur;
-                    for (size_t p = cur; p < i; p += len)
-                        if (!is_space_at(text, p, &len))
-                            k = p + len;
-                    left = k;
-                }
-                if (left > cur)
-                    out.push_back({text.substr(cur, left - cur), -1});
-                out.push_back({"", id});
-                i += L;
-                if (st & 2)  // rstrip: drop the whitespace run after it
-                    while (i < text.size() && is_space_at(text, i, &len))
-                        i += len;
-                cur = i;
-                matched = true;
-                break;
-            }
-        }
-        if (!matched)
+        const int s = matcher.match(text, i);  // longest piece at i
+        if (s < 0) {
             i++;
+            continue;
+        }
+        const auto& [piece, id] = specials[s];
+        const uint8_t st = id >= 0 && static_cast<size_t>(id) < strip.size() ? strip[id] : 0;
+        size_t left = i, len;
+        if (st & 1) {  // lstrip: drop the whitespace run before the token
+            size_t k = cur;
+            for (size_t p = cur; p < i; p += len)
+                if (!is_space_at(text, p, &len))
+                    k = p + len;
+            left = k;
+        }
+        if (left > cur)
+            out.push_back({text.substr(cur, left - cur), -1});
+        out.push_back({"", id});
+        i += piece.size();
+        if (st & 2)  // rstrip: drop the whitespace run after it
+            while (i < text.size() && is_space_at(text, i, &len))
+                i += len;
+        cur = i;
     }
     if (text.size() > cur)
         out.push_back({text.substr(cur), -1});
@@ -905,7 +896,7 @@ std::vector<int32_t> Tokenizer::encode_spm(const std::string& text, bool no_pref
     // marker text as raw UTF-8, never emitting the trained single-token id. Recurses once with
     // the marker stripped so BPE runs on the clean substring.
     if (!special_pieces_.empty()) {
-        auto pieces = split_on_special(text, special_pieces_, strip_flags_);
+        auto pieces = split_on_special(text, special_matcher_, special_pieces_, strip_flags_);
         bool any_special = false;
         for (const auto& p : pieces)
             if (p.special_id >= 0) {
@@ -1079,7 +1070,7 @@ std::vector<int32_t> Tokenizer::encode_gemma4(const std::string& text) const {
     // 0. Pre-split on registered control / added tokens (e.g. <|tool_call>,
     //    <|channel>, <|tool>) so each is emitted as its single token id
     //    instead of being BPE'd as raw UTF-8.
-    auto pieces = split_on_special(text, special_pieces_, strip_flags_);
+    auto pieces = split_on_special(text, special_matcher_, special_pieces_, strip_flags_);
     std::vector<int32_t> out_ids;
     out_ids.reserve(text.size());
     for (const auto& p : pieces) {
@@ -1298,7 +1289,7 @@ std::vector<int32_t> Tokenizer::encode_gpt2(const std::string& text) const {
     // Pre-splits on registered control tokens: models like Qwen3.6/Hermes rely on
     // multi-character markers (e.g. <|im_start|>, <|tool_call>) the pre-tokenizer regex doesn't
     // always isolate cleanly; an explicit longest-match pass guarantees the round-trip.
-    auto pieces = split_on_special(text, special_pieces_, strip_flags_);
+    auto pieces = split_on_special(text, special_matcher_, special_pieces_, strip_flags_);
     std::vector<int32_t> out_ids;
     out_ids.reserve(text.size());
     std::unordered_map<std::string, std::vector<int32_t>> chunk_ids;  // per call: repeated words

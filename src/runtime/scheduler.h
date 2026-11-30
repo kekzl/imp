@@ -79,6 +79,8 @@ public:
 
 private:
     [[nodiscard]] bool kv_cancel_now_(Request& req, int blocks_needed, int cap) const;
+    // Idle pool, prompt fits the pool but not the allocatable blocks: release idle pins.
+    void release_idle_pins_if_blocked_(int blocks_needed);
     // Swap SWAPPED requests back in, oldest first; true while one still waits.
     [[nodiscard]] bool swap_in_waiting_();
     // Feeds FINISHED output lengths into decode_estimate_ (before schedule() erases them).
