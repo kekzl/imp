@@ -160,11 +160,11 @@ TEST(PreTokenizeSplitSequenceTest, MatchesHfOnDeepSeekShapedSteps) {
     EXPECT_EQ(split(" \xc2\xb2x"), (Chunks{" ", "\xc2\xb2", "x"}));  // U+00B2 is a Digits piece
 }
 
-// Kimi's tiktoken regex: [A&&[^B]] is A minus B, one code point, as a lookahead before [A].
-TEST(PreTokenizeSplitSequenceTest, ClassIntersectionBecomesLookahead) {
-    EXPECT_EQ(onig_to_pcre2("[a-z&&[^aeiou]]+"), "(?:(?![aeiou])[a-z])+");
-    EXPECT_EQ(onig_to_pcre2("[a-z&&[a-f]]"), "(?:(?=[a-f])[a-z])");
-    EXPECT_EQ(onig_to_pcre2("[\\w&&[^\\d]]"), "(?:(?![\\d])[\\p{L}\\p{M}\\p{N}\\p{Pc}])");
+// Kimi's tiktoken regex: [A&&[^B]] is A minus B, one code point, as a Perl extended class.
+TEST(PreTokenizeSplitSequenceTest, ClassIntersectionBecomesExtendedClass) {
+    EXPECT_EQ(onig_to_pcre2("[a-z&&[^aeiou]]+"), "(?[[a-z]&[^aeiou]])+");
+    EXPECT_EQ(onig_to_pcre2("[a-z&&[a-f]]"), "(?[[a-z]&[a-f]])");
+    EXPECT_EQ(onig_to_pcre2("[\\w&&[^\\d]]"), "(?[[\\p{L}\\p{M}\\p{N}\\p{Pc}]&[^\\d]])");
     auto cons = RegexPretokenizer::from_regexes({"[a-z&&[^aeiou]]+"}, nullptr);
     ASSERT_NE(cons, nullptr);
     EXPECT_EQ(cons->split("strength area"), (Chunks{"str", "e", "ngth", " a", "r", "ea"}));

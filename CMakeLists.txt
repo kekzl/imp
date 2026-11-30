@@ -248,6 +248,7 @@ set(IMP_MODEL_SOURCES
     src/model/weight_upload.cpp
     src/model/host_embedding.cpp
     src/model/tokenizer.cpp
+    src/model/special_match.cpp
     src/model/fim.cpp
     src/model/tokenizer_nfc.cpp
     src/model/tokenizer_regex.cpp
@@ -1473,6 +1474,7 @@ if(IMP_BUILD_TESTS)
         tests/test_tokenizer_pretok_json.cpp
         tests/test_tokenizer_tiktoken.cpp
         tests/test_tokenizer_robustness.cpp
+        tests/test_tokenizer_adversarial.cpp
         tests/test_chat_template.cpp
         tests/test_chat_template_continue.cpp
         tests/test_transcript_ids.cpp

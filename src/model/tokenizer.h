@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include <memory>
 
+#include "model/special_match.h"
+
 namespace imp {
 
 class RegexPretokenizer;  // tokenizer_regex.h
@@ -236,6 +238,7 @@ private:
     // pre-splits input on these literals and multi-character markers (e.g. <|tool_call>)
     // round-trip as their assigned single-token id instead of being BPE'd as raw bytes.
     std::vector<std::pair<std::string, int32_t>> special_pieces_;
+    SpecialMatcher special_matcher_;  // trie over special_pieces_, rebuilt with them
     void build_special_pieces();
 };
 

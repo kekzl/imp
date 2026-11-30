@@ -3,6 +3,7 @@
 // each step re-splits every piece of the previous one. Covers Split (Regex/String, all five
 // behaviors, invert), ByteLevel (use_regex), Digits, Punctuation, Whitespace, WhitespaceSplit.
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +31,9 @@ public:
 
     std::vector<std::string> split(const std::string& text) const;
     size_t n_steps() const;
+    // Process-wide count of pcre2_match errors (invalid UTF-8, match or 32 MiB heap limit); each one
+    // left the rest of a piece unsplit.
+    static uint64_t match_errors();
 
 private:
     std::vector<Step> steps_;
