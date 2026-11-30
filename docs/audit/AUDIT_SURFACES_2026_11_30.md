@@ -28,23 +28,25 @@ S-5 and V-1 are one defect class (video frames bypass `--max-images-per-request`
 
 Medium and high findings became [`../ROADMAP.md`](../ROADMAP.md) rows B-147 .. B-161; the low ones stay in the tables below.
 
-| row | finding(s) |
-|---|---|
-| B-147 | S-1 |
-| B-148 | S-2 |
-| B-149 | S-5 + V-1 |
-| B-150 | Q-1 |
-| B-151 | S-3 |
-| B-152 | S-4 |
-| B-153 | S-6 (+ S-7) |
-| B-154 | Q-2 |
-| B-155 | Q-3 + Q-10 |
-| B-156 | Q-4 + Q-5 |
-| B-157 | Q-7 |
-| B-158 | V-2 |
-| B-159 | V-3 |
-| B-160 | V-4 (+ V-5, V-6) |
-| B-161 | Q-16 + V-12 (coverage) |
+| row | finding(s) | status 2026-11-30 |
+|---|---|---|
+| B-147 | S-1 | FIXED #3413; now MEASURED: model-less server SIGSEGV on a 400252-byte body before, 503 after |
+| B-148 | S-2 | FIXED #3410 |
+| B-149 | S-5 + V-1 | FIXED #3413 (frame budget), #3412 (one live frame); remote fetch order open |
+| B-150 | Q-1 | FIXED #3411 |
+| B-151 | S-3 | FIXED #3417 (breaking) |
+| B-152 | S-4 | FIXED #3417 |
+| B-153 | S-6 (+ S-7) | OPEN, stopped as low value on a single-user host |
+| B-154 | Q-2 | OPEN, needs a GPU PPL A/B |
+| B-155 | Q-3 + Q-10 | FIXED #3414 |
+| B-156 | Q-4 + Q-5 | FIXED #3414 |
+| B-157 | Q-7 | FIXED #3414 |
+| B-158 | V-2 | FIXED #3412 |
+| B-159 | V-3 | FIXED #3415 (Inkling GPU path not run) |
+| B-160 | V-4 (+ V-5, V-6) | FIXED #3416 + #3420 (V-4 as 400, not a template re-render) |
+| B-161 | Q-16 + V-12 (coverage) | PARTLY #3412, #3414, #3418 |
+
+Low findings fixed on the way: S-11 #3419 (MEASURED, SUSPECTED before: 16 patterns 323 ms per token -> 0.49 ms), S-16 #3417, Q-6 / Q-8 / Q-11 / Q-13 #3418, Q-12 / Q-14 #3414, V-7 / V-8 #3415, V-10 / V-11 #3416. Left open: S-7 .. S-10, S-12 .. S-15, S-17, Q-9, Q-15, V-9, V-13.
 
 
 ## 4. HTTP API security (`tools/imp-server`, `src/api`, compose, `monitoring/`)
