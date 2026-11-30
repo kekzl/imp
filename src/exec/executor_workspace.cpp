@@ -1,4 +1,5 @@
 #include "exec/executor.h"
+#include "exec/forward_rows.h"
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/diagnostics.h"
 #include "memory/device_alloc_all.h"
@@ -190,12 +191,6 @@ bool alloc_v_norm_ones(const Model& model, void** buf) {
     return true;
 }
 
-// Rows per forward: min(seq, 4096). Chunked prefill never forwards more than the chunk; the
-// 2048 floor keeps decode batches and batched verify in range when the chunk is set small.
-int forward_rows(int seq_len, int prefill_chunk) {
-    const int rows = seq_len > 0 ? std::min(seq_len, 4096) : 4096;
-    return prefill_chunk > 0 ? std::min(rows, std::max(prefill_chunk, 2048)) : rows;
-}
 }  // namespace
 
 // Widest packed expert FFN width (MoE except Gemma-4), moved verbatim out of init().
@@ -317,9 +312,10 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
     // SSM state + cuBLAS S-matrix + workspace can exhaust 32 GB at
     // max_seq_len. Chunked-prefill on hybrids is supported (uniform attention
     // shapes across layers), but the cap keeps single-chunk prefills cheap;
-    // longer prompts fall into the chunked path via effective_chunk. Default 2048.
+    // longer prompts fall into the chunked path via effective_chunk. Default 2048; a larger
+    // prefill chunk (8192 with host-resident experts) lifts it.
     if (has_ssm_ && (has_moe_ || has_gdn_)) {
-        int capped = has_moe_ ? 2048 : 2048;
+        const int capped = hybrid_forward_rows_cap(prefill_chunk_);
         if (max_tokens_ > capped) {
             IMP_LOG_INFO("executor_workspace.cu:%d: Capping max_tokens %d → %d for SSM/GDN hybrid", __LINE__,
                          max_tokens_, capped);

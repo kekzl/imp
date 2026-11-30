@@ -354,6 +354,8 @@ void Engine::init_resolve_kv_dtype_policy_() {
             "(non-deterministic cuBLAS + FP8 round-trip → NaN).");
     }
 
+    rt_.host_expert_layers_est = estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
+                                                              vram_free_at_install_bytes());
     if (rt_.max_batch_size <= 0) {
         // Nothing of imp's is on the card yet: the capacity is the install snapshot.
         const size_t free_vram_now = vram_free_at_install_bytes();

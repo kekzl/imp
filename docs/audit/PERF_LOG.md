@@ -4,6 +4,25 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-11-30 · Host-resident experts prefill in 8192-row chunks (Qwen3.8-Flash-Next)
+
+Qwen3.8-Flash-Next-NVFP4, 48 MoE layers host-resident, RTX 5090 32 GB (myOS host), NVFP4 KV.
+
+- nsys pp16384 (chunk 2048): `expert_stage_touched_range_kernel` 73.8 % of GPU kernel time, 952 / 1904 us per
+  128-expert block (1 / 2 projections); grouped NVFP4 GEMMs 3.7 %. pp flat over length: 2048 / 8192 / 32768
+  tokens 2405.78 / 2570.74 / 2390.54 tok/s.
+- PCIe 5.0 x16 H2D, 112.6 MiB from pinned memory: `cudaMemcpyAsync` 54.3 GB/s, zero-copy kernel 51.9 GB/s.
+  Copy-engine prefetch of the misses was REFUTED as a bandwidth lever before it was built.
+- `imp-cli --bench-pp 32768`, `runtime.prefill_chunk_size` 2048 / 4096 / 8192: 2378.06 / 3447.55 / 4757.25 tok/s;
+  workspace 411 / 740 / 1398 MiB; expert cache 456 / 444 / 419 slots/layer.
+- Server, same image, chunk 2048 (control) vs 8192 (default with host-resident experts):
+  TTFT one 41k prompt 23.2 -> 12.6 s; 4 x 41k concurrent 83.5 -> 46.3 s; decode 1 stream (5 x 700 tokens,
+  3 alternating pairs) 146.57 / 146.59 / 146.50 -> 144.12 / 144.10 / 144.05 tok/s (-1.7 %) at 418 -> 395 slots/layer;
+  a 987 MiB VRAM hog under chunk 2048 reads 143.88 tok/s at 394 slots: the decode cost is the slots.
+  PPL 45k (deterministic) 4.5123 -> 4.4935. KV pool reached 16384 -> 13750 blocks.
+- Next: the device-args MoE path leaves `gathered` (expanded x d) and `expert_swiglu` unused and the GDN fused
+  M=1 buffer is charged per prefill row; trimming them returns part of the 987 MiB.
+
 ## 2026-11-29 · FP4 KV paged decode: fast kernels at head_dim 64 / 512, MXFP4-KV on them
 
 `PagedNvfp4Decode.LongContextMicrobench`, dev build of a9e6d328, RTX 5090 32 GB (myOS host), KV ring >= 400 MB

@@ -15,6 +15,7 @@
 //   step_async_graph_resume — for the CUDA-graph-captured decode path.
 
 #include "runtime/engine.h"
+#include "exec/forward_rows.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
@@ -457,8 +458,12 @@ int Engine::resolve_prefill_chunk_size_() const {
         // the sweet spot that still bounds workspace VRAM and multi-request
         // interleaving latency. Hybrids stay safe: step_prefill clamps to
         // executor max_tokens (256/512), and step_prefill_one clamps
-        // n × ctx_len into the attn-scores capacity.
-        return supports_chunked_prefill_() ? 2048 : 0;
+        // n × ctx_len into the attn-scores capacity. Host-resident experts: every chunk copies each
+        // touched expert into the stage buffer (73 % of Flash-Next prefill GPU time at 2048), so a
+        // larger chunk amortizes it.
+        if (!supports_chunked_prefill_())
+            return 0;
+        return rt_.host_expert_layers_est > 0 ? kHostExpertPrefillChunk : 2048;
     }
     if (explicit_val == 0)
         return 0;
