@@ -594,12 +594,15 @@ TEST(QuantizeCheckpointOut, ModeloptConfigJsonBlockDeclaresTheAlgorithm) {
     const std::string a4 = modelopt_config_json_block(excluded, /*kv_fp8=*/true, /*act_a16=*/false);
     EXPECT_NE(a4.find("\"quant_method\": \"modelopt\""), std::string::npos);
     EXPECT_NE(a4.find("\"quant_algo\": \"NVFP4\""), std::string::npos);
-    EXPECT_NE(a4.find("\"input_activations\""), std::string::npos) << "W4A4 declares the activation side";
+    // Q-15: no input_scale tensor is written; a declared activation scheme sends vLLM's W4A4 path to an
+    // input_scale it never loads, null routes NVFP4 to W4A16 (vLLM 0.31 ModelOptNvFp4Config).
+    EXPECT_NE(a4.find("\"input_activations\": null"), std::string::npos);
+    EXPECT_EQ(a4.find("\"input_activations\": {"), std::string::npos);
     EXPECT_NE(a4.find("\"kv_cache_scheme\""), std::string::npos);
     EXPECT_NE(a4.find("\"ignore\": [\"lm_head\", \"model.layers.0.mlp.gate\"]"), std::string::npos);
     const std::string a16 = modelopt_config_json_block(excluded, false, true);
     EXPECT_NE(a16.find("\"quant_algo\": \"W4A16_NVFP4\""), std::string::npos);
-    EXPECT_EQ(a16.find("\"input_activations\""), std::string::npos) << "weights only";
+    EXPECT_NE(a16.find("\"input_activations\": null"), std::string::npos) << "weights only";
     EXPECT_EQ(a16.find("\"kv_cache_scheme\""), std::string::npos);
     const auto patched = patch_config_json("{\"model_type\": \"flint\", \"hidden_size\": 2048}", a16);
     ASSERT_TRUE(patched.has_value()) << patched.error();

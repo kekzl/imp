@@ -140,6 +140,19 @@ TEST(VisionPreprocess, GarbageInputFailsCleanly) {
     EXPECT_FALSE(load_and_preprocess_image_from_memory(truncated, 4, mean, stdv, img));
 }
 
+// V-9: stb returns null for a resize it cannot do; the ignored return encoded the zero-filled buffer
+// as a valid image. A projector with image_size 0 must fail the image, not hand the encoder nothing.
+TEST(VisionPreprocess, FailedResizeFailsTheImage) {
+    auto png = make_png_rgb({{{{10, 20, 30}}, {{40, 50, 60}}}});
+    const float mean[3] = {0.5f, 0.5f, 0.5f};
+    const float stdv[3] = {0.5f, 0.5f, 0.5f};
+    ImageData img;
+    EXPECT_FALSE(load_and_preprocess_image_from_memory(png, 0, mean, stdv, img));
+    EXPECT_FALSE(load_and_preprocess_image_from_memory(png, -2, mean, stdv, img));
+    ASSERT_TRUE(load_and_preprocess_image_from_memory(png, 2, mean, stdv, img));  // control
+    EXPECT_EQ(img.pixels.size(), 3u * 2 * 2);
+}
+
 TEST(VisionPreprocess, FileEntryPointMatchesMemoryPath) {
     auto png = make_png_rgb({
         {{{255, 0, 0}}, {{0, 255, 0}}},

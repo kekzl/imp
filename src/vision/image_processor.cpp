@@ -58,10 +58,16 @@ SmartResize qwen_smart_resize(int height, int width, int factor, int64_t min_pix
 
 static bool preprocess_pixels(const uint8_t* rgb, int w, int h, int target_size, const float mean[3],
                               const float std[3], ImageData& out) {
-    // Resize to target_size x target_size using bilinear interpolation
+    // Square resize, stb default filters: Mitchell down, Catmull-Rom up (HF resamples bilinear, V-9).
+    // A failed resize fails the image (a 400) instead of encoding the zero-filled buffer.
+    if (target_size <= 0)
+        return false;
     std::vector<uint8_t> resized(static_cast<size_t>(target_size) * target_size * 3);
-    stbir_resize_uint8_linear(rgb, w, h, w * 3, resized.data(), target_size, target_size, target_size * 3,
-                              STBIR_RGB);
+    if (!stbir_resize_uint8_linear(rgb, w, h, w * 3, resized.data(), target_size, target_size,
+                                   target_size * 3, STBIR_RGB)) {
+        IMP_LOG_ERROR("image resize %dx%d -> %dx%d failed", w, h, target_size, target_size);
+        return false;
+    }
 
     // Convert to normalized FP16 in CHW layout
     out.width = target_size;

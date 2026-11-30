@@ -5,6 +5,7 @@
 # Usage: make test-quantize-repro. Env: IMP_QUANT_MODEL (default Qwen3-0.6B), IMP_MODELS_DIR
 # (default $HOME/models), IMP_TEST_IMG (default imp:test), IMP_REPRO_LOG_DIR (default
 # $HOME/.cache/imp/q9).
+# Exit: 0 PASS, 1 FAIL, 77 SKIP (no checkpoint; IMP_ALLOW_SKIP=1 turns a SKIP into 0).
 set -euo pipefail
 MODEL=${IMP_QUANT_MODEL:-Qwen3-0.6B}
 MODELS_DIR=${IMP_MODELS_DIR:-$HOME/models}
@@ -13,8 +14,9 @@ LOG_DIR=${IMP_REPRO_LOG_DIR:-$HOME/.cache/imp/q9}
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$LOG_DIR"
 if [ ! -f "$MODELS_DIR/$MODEL/model.safetensors" ]; then
-    echo "test-quantize-repro: SKIP, no BF16 checkpoint at $MODELS_DIR/$MODEL" >&2
-    exit 0
+    echo "test-quantize-repro: SKIP, no BF16 checkpoint at $MODELS_DIR/$MODEL (exit 77; IMP_ALLOW_SKIP=1 = exit 0)" >&2
+    [ "${IMP_ALLOW_SKIP:-0}" = "1" ] && exit 0
+    exit 77
 fi
 # Named volume: the image runs as uid 1001 and cannot write a host directory; removed on exit.
 VOL="imp-quantize-repro-$$"

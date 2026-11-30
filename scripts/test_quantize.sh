@@ -4,11 +4,19 @@
 # Usage: make test-quantize (or scripts/test_quantize.sh). Env: IMP_QUANT_MODEL (default
 # Qwen3-0.6B), IMP_MODELS_DIR (default $HOME/models), IMP_TEST_IMG (default imp:test),
 # IMP_QUANT_FORMAT (default modelopt, or vllm).
+# Exit: 0 PASS, 1 FAIL, 77 SKIP (no checkpoint; IMP_ALLOW_SKIP=1 turns a SKIP into 0).
 set -euo pipefail
 MODEL=${IMP_QUANT_MODEL:-Qwen3-0.6B}
 MODELS_DIR=${IMP_MODELS_DIR:-$HOME/models}
 IMG=${IMP_TEST_IMG:-imp:test}
 FORMAT=${IMP_QUANT_FORMAT:-modelopt}
+
+if [ ! -f "$MODELS_DIR/$MODEL/model.safetensors" ]; then
+    echo "test-quantize: SKIP, no BF16 checkpoint at $MODELS_DIR/$MODEL (exit 77; IMP_ALLOW_SKIP=1 = exit 0)" >&2
+    [ "${IMP_ALLOW_SKIP:-0}" = "1" ] && exit 0
+    exit 77
+fi
+
 # A named volume, not a bind mount: the image runs as uid 1001 and cannot
 # write into a host directory owned by the operator.
 VOL="imp-quantize-test-$$"
@@ -16,11 +24,6 @@ docker volume create "$VOL" >/dev/null
 trap 'docker volume rm -f "$VOL" >/dev/null 2>&1' EXIT
 # A fresh volume is root-owned; open it for the image's uid once.
 docker run --rm --user 0 -v "$VOL:/out" --entrypoint chmod "$IMG" 0777 /out
-
-if [ ! -f "$MODELS_DIR/$MODEL/model.safetensors" ]; then
-    echo "test-quantize: SKIP, no BF16 checkpoint at $MODELS_DIR/$MODEL" >&2
-    exit 0
-fi
 
 echo "== imp-quantize $MODEL -> NVFP4 ($FORMAT) =="
 docker run --rm --gpus all -v "$MODELS_DIR:/models:ro" -v "$VOL:/out" "$IMG" \

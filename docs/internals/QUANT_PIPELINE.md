@@ -87,7 +87,7 @@ Qwen3.6, Gemma-4); the own tile GEMM (`src/quant/nvfp4_gemm_tile.cu`) reads that
 | Recipe | `imp-quantize --format modelopt --lm-head source` |
 | What vLLM keys on | `quantization_config` in `config.json` with `quant_method: modelopt`; `imp-quantize` writes it beside `hf_quant_config.json` when one algorithm covers the checkpoint |
 | Without it | vLLM 0.33.0 loaded an NVFP4 Flint as unquantized ("Unquantized MoE backend") and ran out of memory on 32 GB |
-| `--act a16` | declares `quant_algo: W4A16_NVFP4` (weights only, vLLM takes its FP4 Marlin GEMM); `--act a4` (default) declares `NVFP4`; the tensors are the same |
+| `--act a16` | declares `quant_algo: W4A16_NVFP4` (weights only, vLLM takes its FP4 Marlin GEMM); `--act a4` (default) declares `NVFP4`; the tensors are the same. `config.json` carries `input_activations: null` under both: no `input_scale` is written, and vLLM 0.31 routes `NVFP4` with null activations to W4A16 (a declared scheme reads an `input_scale` never loaded) |
 | imp | reads both declarations; NVFP4 tensors with no declaration it knows are refused (`src/model/nvfp4_undeclared.h`) |
 
 ## Calibrating a checkpoint that fits no card
