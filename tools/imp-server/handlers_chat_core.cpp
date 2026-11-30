@@ -449,28 +449,19 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // Tokenize with chat template (with image tokens if vision is active)
     ctx.snap.chat_tpl.set_continue_final(ctx.params.continue_final);
     const bool qwen_vision_prompt = ctx.snap.have_template && !ctx.snap.qwen_patches.empty();
-    // mmproj (Gemma GGUF) takes the same marked-copy render: the hard-coded image turn dropped
-    // tools and thinking controls and moved every picture to the first user turn (audit V-4).
-    const bool mmproj_vision_prompt = ctx.snap.have_template && !ctx.snap.vision_images.empty();
+    const bool mmproj_vision_prompt = !qwen_vision_prompt && ctx.snap.have_template &&
+                                      ctx.snap.has_vision_request;
+    std::string mmproj_error = mmproj_vision_prompt ? mmproj_request_error(ctx.params) : std::string{};
     std::vector<imp::ChatMessage> vision_msgs;  // the marked copy; every other render sees none
-    if (qwen_vision_prompt || mmproj_vision_prompt)
+    if (qwen_vision_prompt)
         vision_msgs = ctx.params.chat_msgs;
     if (!ctx.params.vision_order.empty())
         imp::server::strip_vision_marks(ctx.params.chat_msgs);
-    if (qwen_vision_prompt || mmproj_vision_prompt) {
+    if (qwen_vision_prompt) {
         // One image pad per picture at its part's place (sizes come after smart_resize);
         // expand_vision_prompt then gives every placeholder its real token count.
         auto& msgs = vision_msgs;
-        const imp::MmprojImageTokens mm = mmproj_vision_prompt ? state.ctx->engine->mmproj_image_tokens()
-                                                               : imp::MmprojImageTokens{};
-        if (qwen_vision_prompt)
-            place_qwen_vision_blocks(ctx.params, ctx.snap, msgs);
-        else if (const std::string err = place_mmproj_vision_blocks(*ctx.snap.tok, mm,
-                                                                    ctx.snap.vision_images.size(), msgs);
-                 !err.empty()) {
-            send_json_error(res, 400, "invalid_request_error", err, "messages");
-            return false;
-        }
+        place_qwen_vision_blocks(ctx.params, ctx.snap, msgs);
         // Tools render as in a text request: a screenshot turn dropped all 25 definitions of an
         // agent's prompt (17325 tokens with and without tools, 22575 for the same turns as text).
         if (ctx.snap.tools_via_jinja)
@@ -486,17 +477,20 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
             ctx.snap.tokens = ctx.snap.chat_tpl.apply(*ctx.snap.tok, msgs, ctx.snap.suppress_thinking,
                                                       force_thinking, ctx.snap.reasoning_effort);
         }
-        const auto expanded = qwen_vision_prompt
-                                  ? imp::expand_vision_prompt(ctx.snap.vision_family, ctx.snap.tokens,
-                                                              *ctx.snap.tok, ctx.snap.qwen_image_tokens,
-                                                              ctx.snap.qwen_video_layouts)
-                                  : imp::expand_mmproj_image_placeholders(ctx.snap.tokens, mm,
-                                                                          static_cast<int>(
-                                                                              ctx.snap.vision_images.size()));
+        const auto expanded = imp::expand_vision_prompt(ctx.snap.vision_family, ctx.snap.tokens,
+                                                        *ctx.snap.tok, ctx.snap.qwen_image_tokens,
+                                                        ctx.snap.qwen_video_layouts);
         if (!expanded) {
             res.status = 400;
             json error = {{"error", {{"message", expanded.error()}, {"type", "invalid_request_error"}}}};
             res.set_content(dump_safe(error), "application/json");
+            return false;
+        }
+    } else if (mmproj_vision_prompt) {
+        if (mmproj_error.empty())
+            mmproj_error = render_mmproj_prompt(*state.ctx->engine, ctx.params, ctx.snap, force_thinking);
+        if (!mmproj_error.empty()) {
+            send_json_error(res, 400, "invalid_request_error", mmproj_error, "messages");
             return false;
         }
     } else if (ctx.snap.have_template && ctx.snap.tools_via_jinja) {
