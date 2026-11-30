@@ -1044,19 +1044,21 @@ TEST(FP8KVCache, SplitKHD256) {
     cudaMemcpy(h_o_nosplit.data(), d_o_nosplit, q_elems * sizeof(half), cudaMemcpyDeviceToHost);
     cudaMemcpy(h_o_splitk.data(), d_o_splitk, q_elems * sizeof(half), cudaMemcpyDeviceToHost);
 
-    float max_rel_err = 0.0f;
+    // 5 % relative plus an absolute floor of 1e-3 x max|ref|: outputs average random V over 128
+    // keys, some land at 1e-6 where FP16 rounding alone reads 59 % relative (abs 1e-6, max|ref| 0.087).
+    float max_ref = 0.0f, max_abs_err = 0.0f;
+    for (int i = 0; i < q_elems; i++)
+        max_ref = std::max(max_ref, std::abs(__half2float(h_o_nosplit[i])));
+    const float atol = 1e-3f * max_ref;
     int mismatches = 0;
     for (int i = 0; i < q_elems; i++) {
-        float ref = __half2float(h_o_nosplit[i]);
-        float test = __half2float(h_o_splitk[i]);
-        float denom = std::max(std::abs(ref), 1e-6f);
-        float rel_err = std::abs(test - ref) / denom;
-        max_rel_err = std::max(max_rel_err, rel_err);
-        if (rel_err > 0.05f)
-            mismatches++;
+        const float ref = __half2float(h_o_nosplit[i]);
+        const float abs_err = std::abs(__half2float(h_o_splitk[i]) - ref);
+        max_abs_err = std::max(max_abs_err, abs_err);
+        mismatches += abs_err > 0.05f * std::abs(ref) + atol ? 1 : 0;
     }
     EXPECT_EQ(mismatches, 0) << "HD=256 FP8 Split-K vs non-Split-K: " << mismatches << "/" << q_elems
-                             << " mismatches, max_rel_err=" << max_rel_err;
+                             << " mismatches, max_abs_err=" << max_abs_err << " (atol " << atol << ")";
 
     // Cleanup
     cudaFree(d_scratch);
