@@ -41,13 +41,15 @@ Medium findings became [`../ROADMAP.md`](../ROADMAP.md) rows B-162 .. B-168, one
 
 | row | finding(s) | status 2026-11-30 |
 |---|---|---|
-| B-162 | W-1 | OPEN |
-| B-163 | T-1 (+ T-3) | OPEN |
-| B-164 | T-2 | OPEN |
-| B-165 | O-1 (+ O-2) | OPEN |
-| B-166 | C-1 | OPEN |
-| B-167 | C-2 + C-3 | OPEN |
-| B-168 | E-1 | OPEN |
+| B-162 | W-1 | FIXED #3428 (+ W-2 file cap) |
+| B-163 | T-1 (+ T-3) | FIXED #3427 |
+| B-164 | T-2 | FIXED #3427 |
+| B-165 | O-1 (+ O-2) | PARTLY #3429 (O-2 open) |
+| B-166 | C-1 | FIXED #3426 |
+| B-167 | C-2 + C-3 | FIXED #3426 (+ C-4, C-5, C-6, C-8, C-9) |
+| B-168 | E-1 | FIXED #3426 (+ E-2, E-4, E-5) |
+
+Low findings still open: W-2 (per-message logprob / lens caps), T-4, O-2 .. O-5, C-7, E-3.
 
 ## 4. Web UI import (`tools/imp-server/webui/index.html`)
 

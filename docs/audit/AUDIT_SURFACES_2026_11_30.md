@@ -36,7 +36,7 @@ Medium and high findings became [`../ROADMAP.md`](../ROADMAP.md) rows B-147 .. B
 | B-150 | Q-1 | FIXED #3411 |
 | B-151 | S-3 | FIXED #3417 (breaking) |
 | B-152 | S-4 | FIXED #3417 |
-| B-153 | S-6 (+ S-7) | OPEN, stopped as low value on a single-user host |
+| B-153 | S-6 (+ S-7) | FIXED #3423 (breaking) |
 | B-154 | Q-2 | OPEN, needs a GPU PPL A/B |
 | B-155 | Q-3 + Q-10 | FIXED #3414 |
 | B-156 | Q-4 + Q-5 | FIXED #3414 |
@@ -44,9 +44,9 @@ Medium and high findings became [`../ROADMAP.md`](../ROADMAP.md) rows B-147 .. B
 | B-158 | V-2 | FIXED #3412 |
 | B-159 | V-3 | FIXED #3415 (Inkling GPU path not run) |
 | B-160 | V-4 (+ V-5, V-6) | FIXED #3416 + #3420 (V-4 as 400, not a template re-render) |
-| B-161 | Q-16 + V-12 (coverage) | PARTLY #3412, #3414, #3418 |
+| B-161 | Q-16 + V-12 (coverage) | PARTLY #3412, #3414, #3418, #3422 (open: mmproj test with real weights) |
 
-Low findings fixed on the way: S-11 #3419 (MEASURED, SUSPECTED before: 16 patterns 323 ms per token -> 0.49 ms), S-16 #3417, Q-6 / Q-8 / Q-11 / Q-13 #3418, Q-12 / Q-14 #3414, V-7 / V-8 #3415, V-10 / V-11 #3416. Left open: S-7 .. S-10, S-12 .. S-15, S-17, Q-9, Q-15, V-9, V-13.
+Low findings fixed on the way: S-11 #3419 (MEASURED, SUSPECTED before: 16 patterns 323 ms per token -> 0.49 ms), S-16 #3417, Q-6 / Q-8 / Q-11 / Q-13 #3418, Q-12 / Q-14 #3414, V-7 / V-8 #3415, V-10 / V-11 #3416, S-7 / S-10 / S-12 / S-13 / S-15 / S-17 #3423 (S-14 documented there), Q-15 #3422 (`input_activations` null), V-9 resize failure #3422 (filter and gemma4v aspect unchanged). Left open: S-8, S-9, Q-9, V-9 (filter, aspect), V-13.
 
 
 ## 4. HTTP API security (`tools/imp-server`, `src/api`, compose, `monitoring/`)
