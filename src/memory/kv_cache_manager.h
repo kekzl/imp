@@ -183,6 +183,9 @@ public:
     int close_session(const std::string& session_id);
     // Closes every session idle (no pin) for more than ttl_ms. ttl_ms <= 0: no-op. Returns count.
     int expire_sessions(int64_t now_ms, int64_t ttl_ms);
+    // Unpins every owner without a live sequence (sessions, finished cache_control prompts); sink pins
+    // of live sequences stay. Returns blocks made reclaimable. Admission's last resort on an idle pool.
+    int release_idle_pins();
     // Sessions holding a pin, and the per-session sum of their pinned blocks. Safe from any thread.
     int num_sessions() const { return num_sessions_.load(std::memory_order_relaxed); }
     int num_session_pinned_blocks() const { return session_pinned_blocks_.load(std::memory_order_relaxed); }

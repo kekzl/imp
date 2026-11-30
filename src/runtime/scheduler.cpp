@@ -136,6 +136,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                     if (kvc->ceiling_blocks() > total_now)
                         kvc->try_grow_to(total_now + std::max(admit_blocks, total_now / 4));
                 }
+                release_idle_pins_if_blocked_(blocks_needed);
                 // The clamp above still asks for the WHOLE pool; with nothing running no block comes back,
                 // so a prompt that fits admits on the prompt alone instead of queueing forever.
                 if (active_.empty() && !kv_manager_->can_allocate(admit_blocks) &&
@@ -318,6 +319,14 @@ bool Scheduler::kv_cancel_now_(Request& req, int blocks_needed, int cap) const {
     const auto waited =
         std::chrono::duration_cast<std::chrono::milliseconds>(now - req.kv_short_since).count();
     return !kv_short_wait(blocks_needed, cap, ceiling, waited);
+}
+
+// A pin is an eviction hint, not a reservation: on an idle pool only the session TTL freed it, so a
+// fitting 209k-token prompt waited 600 s per turn (Flash-Next, 13843 blocks, 1018 pinned).
+void Scheduler::release_idle_pins_if_blocked_(int blocks_needed) {
+    if (active_.empty() && !kv_manager_->can_allocate(blocks_needed) &&
+        blocks_needed <= kv_manager_->kv_cache()->total_blocks())
+        (void)kv_manager_->release_idle_pins();
 }
 
 bool Scheduler::has_pending() const { return !pending_.empty(); }
