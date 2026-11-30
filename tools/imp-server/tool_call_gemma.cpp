@@ -159,7 +159,7 @@ bool parse_gemma_value(const std::string& s, size_t& p, json& out) {
         return false;
     std::string tok = s.substr(start, p - start);
     // Only a whole JSON number coerces; stod/stoll read "600acab9" as 600 (#2103).
-    out = json::parse(tok, nullptr, false);
+    out = parse_bounded(tok);
     if (out.is_discarded() || !out.is_number())
         out = tok;
     return true;
@@ -189,7 +189,7 @@ bool parse_gemma_tool_call_body(const std::string& body_in, ParsedToolCall& tc) 
 
     // A JSON arguments object (the #2279 forced body, or a model writing JSON); Gemma's own syntax has
     // unquoted keys, so a body that parses as a JSON object is JSON.
-    json args = json::parse(body.substr(brace), nullptr, false);
+    json args = parse_bounded(std::string_view(body).substr(brace));
     bool ok = !args.is_discarded() && args.is_object();
     if (!ok) {
         size_t bp = brace;
@@ -305,7 +305,7 @@ ToolTagScan scan_gemma(const std::string& buf) {
 }
 
 void gemma_render_call(std::string& out, const std::string& name, const std::string& args, bool) {
-    json args_json = json::parse(args, nullptr, false);
+    json args_json = parse_bounded(args);
     std::string args_body;
     if (!args_json.is_discarded() && args_json.is_object()) {
         bool first = true;

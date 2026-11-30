@@ -3,13 +3,17 @@
 // client-controlled input. Reachable-without-a-server pieces here; the rest in the API battery.
 
 #include "handlers.h"
+#include "handlers_internal.h"
+#include "model/tokenizer.h"
 #include "rate_limit.h"
 #include "utils.h"
 
 #include <gtest/gtest.h>
+#include <httplib.h>
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -490,6 +494,144 @@ TEST(QueuedTokenGate, RefusalIs429OverloadedWithRetryAfterInEachDialect) {
     auto lease = admit_queued_tokens("/v1/chat/completions", ok, g, 950, 1000);
     ASSERT_NE(lease, nullptr) << "50 + 950 == cap";
     EXPECT_FALSE(ok.has_header("Retry-After"));
+}
+
+// ---------------------------------------------------------------------------
+// Audit S-1: JSON nested inside a request string, depth bound 100
+// ---------------------------------------------------------------------------
+
+std::string nested_array(int depth) { return std::string(depth, '[') + std::string(depth, ']'); }
+
+TEST(ParseBounded, AcceptsTheBoundAndDiscardsOneLevelPast) {
+    EXPECT_TRUE(parse_bounded(R"({"path":"a","n":[1,2]})").is_object());
+    EXPECT_TRUE(parse_bounded(nested_array(kMaxBodyNesting)).is_array());
+    EXPECT_TRUE(parse_bounded(nested_array(kMaxBodyNesting + 1)).is_discarded());
+    EXPECT_TRUE(parse_bounded(nested_array(200000)).is_discarded());
+    EXPECT_TRUE(parse_bounded("{not json").is_discarded()) << "malformed stays discarded";
+    // Brackets inside a string are text, same rule as the body guard.
+    EXPECT_TRUE(parse_bounded("\"" + std::string(200000, '[') + "\"").is_string());
+}
+
+struct ParsedChat {
+    bool ok = false;
+    int status = 0;
+    std::string body;
+    std::vector<imp::ChatMessage> msgs;
+    std::string image_error;
+    size_t videos = 0;
+};
+
+ParsedChat parse_chat(ServerState& state, const nlohmann::ordered_json& body) {
+    httplib::Request req;
+    req.body = body.dump();
+    httplib::Response res;
+    ChatRequestContext ctx;
+    ParsedChat out;
+    out.ok = parse_chat_request_params(req, res, state, ctx);
+    out.status = res.status;
+    out.body = res.body;
+    out.msgs = ctx.params.chat_msgs;
+    out.image_error = ctx.params.image_error;
+    out.videos = ctx.params.videos.size();
+    return out;
+}
+
+// The audit body: an assistant turn whose tool_calls arguments string holds 200000 balanced levels.
+// json::parse accepted it and dump() recursed once per level (stack overflow, process gone).
+nlohmann::ordered_json deep_arguments_body() {
+    const nlohmann::ordered_json call = {{"id", "c"},
+                                         {"type", "function"},
+                                         {"function", {{"name", "f"}, {"arguments", nested_array(200000)}}}};
+    return {{"model", "m"},
+            {"messages",
+             {{{"role", "user"}, {"content", "hi"}},
+              {{"role", "assistant"}, {"tool_calls", nlohmann::ordered_json::array({call})}},
+              {{"role", "tool"}, {"tool_call_id", "c"}, {"content", "ok"}}}}};
+}
+
+TEST(DeepToolCallArguments, FamilyReplayKeepsTheStringLikeMalformedArguments) {
+    auto state = std::make_unique<ServerState>();  // no template: ChatML replay
+    const ParsedChat p = parse_chat(*state, deep_arguments_body());
+    ASSERT_TRUE(p.ok) << p.body;
+    ASSERT_GE(p.msgs.size(), 2u);
+    EXPECT_EQ(p.msgs[1].role, "assistant");
+    EXPECT_NE(p.msgs[1].content.find(R"("arguments":")" + std::string(64, '[')), std::string::npos)
+        << "the arguments must replay as the client's string";
+}
+
+TEST(DeepToolCallArguments, RawTemplateKeepsTheStringInToolCalls) {
+    auto state = std::make_unique<ServerState>();
+    ASSERT_TRUE(state->chat_tpl.init(imp::ChatTemplateFamily::RAW, imp::Tokenizer{}));
+    state->have_template = true;
+    const ParsedChat p = parse_chat(*state, deep_arguments_body());
+    ASSERT_TRUE(p.ok) << p.body;
+    ASSERT_GE(p.msgs.size(), 2u);
+    const auto calls = nlohmann::ordered_json::parse(p.msgs[1].tool_calls_json);
+    ASSERT_TRUE(calls.is_array());
+    EXPECT_TRUE(calls[0]["function"]["arguments"].is_string());
+    // A shallow arguments string still becomes an object (vLLM behaviour for RAW templates).
+    auto shallow = deep_arguments_body();
+    shallow["messages"][1]["tool_calls"][0]["function"]["arguments"] = R"({"a":[1]})";
+    const ParsedChat q = parse_chat(*state, shallow);
+    ASSERT_TRUE(q.ok) << q.body;
+    EXPECT_TRUE(
+        nlohmann::ordered_json::parse(q.msgs[1].tool_calls_json)[0]["function"]["arguments"].is_object());
+}
+
+// ---------------------------------------------------------------------------
+// Audit S-5: video parts and frames counted before any frame is read
+// ---------------------------------------------------------------------------
+
+nlohmann::ordered_json video_body(int parts, int frames_per_part) {
+    const nlohmann::ordered_json part = {{"type", "video"},
+                                         {"video",
+                                          std::vector<std::string>(static_cast<size_t>(frames_per_part),
+                                                                   "data:image/png;base64,AAAA")},
+                                         {"fps", 2}};
+    return {{"model", "m"},
+            {"messages",
+             {{{"role", "user"},
+               {"content", std::vector<nlohmann::ordered_json>(static_cast<size_t>(parts), part)}}}}};
+}
+
+TEST(VideoBudget, PartsOverTheImageCapAre400) {
+    auto state = std::make_unique<ServerState>();  // max_images 8
+    const ParsedChat p = parse_chat(*state, video_body(9, 2));
+    EXPECT_FALSE(p.ok);
+    EXPECT_EQ(p.status, 400);
+    EXPECT_NE(p.body.find("more than 8 video parts"), std::string::npos) << p.body;
+    EXPECT_TRUE(parse_chat(*state, video_body(8, 2)).ok) << "8 parts is the cap, not over it";
+}
+
+TEST(VideoBudget, FramesOverTheRequestBudgetAre400) {
+    auto state = std::make_unique<ServerState>();  // max_video_frames 768
+    // Two parts of 400 frames: each legal alone (2..768), 800 together.
+    const ParsedChat p = parse_chat(*state, video_body(2, 400));
+    EXPECT_FALSE(p.ok);
+    EXPECT_EQ(p.status, 400);
+    EXPECT_NE(p.body.find("800 video frames"), std::string::npos) << p.body;
+    EXPECT_TRUE(parse_chat(*state, video_body(1, 768)).ok) << "one full video fits the default";
+    state->max_video_frames = 0;
+    EXPECT_TRUE(parse_chat(*state, video_body(2, 400)).ok) << "0 = no frame cap";
+}
+
+TEST(VideoBudget, RefusedBeforeAnyFrameIsRead) {
+    auto state = std::make_unique<ServerState>();
+    state->max_video_frames = 4;
+    // Remote frames without --allow-remote-images: a read sets image_error, so an empty one after the
+    // refusal proves no frame was read (a check after the read loop leaves it set).
+    auto body = video_body(1, 5);
+    for (auto& f : body["messages"][0]["content"][0]["video"])
+        f = "http://198.51.100.1/frame.png";
+    const ParsedChat p = parse_chat(*state, body);
+    EXPECT_FALSE(p.ok);
+    EXPECT_NE(p.body.find("--max-video-frames-per-request"), std::string::npos) << p.body;
+    EXPECT_EQ(p.image_error, "") << "a frame was read before the budget refusal";
+    EXPECT_EQ(p.videos, 0u);
+    // Control: within the budget the same frames are read and fail.
+    state->max_video_frames = 5;
+    const ParsedChat q = parse_chat(*state, body);
+    EXPECT_NE(q.image_error, "");
 }
 
 }  // namespace

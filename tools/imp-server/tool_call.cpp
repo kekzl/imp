@@ -28,7 +28,7 @@ public:
     void remember(const ParsedToolCall& tc) {
         if (tc.id.empty() || tc.raw_params.empty() || !tc.raw_body.contains("<parameter="))
             return;
-        json args = json::parse(tc.arguments, nullptr, false);
+        json args = parse_bounded(tc.arguments);
         if (!args.is_object() || args.size() != tc.raw_params.size())
             return;
         std::string text = "\n<tool_call>\n<function=" + tc.name + ">\n";
@@ -274,7 +274,9 @@ ToolTagScan scan_tool_tag(const std::string& buf, imp::ChatTemplateFamily family
 // parse or type error (the caller then tries the Qwen3.6 XML layout).
 static bool parse_chatml_json_call(const std::string& body, ParsedToolCall& tc) {
     try {
-        json j = json::parse(body);
+        json j = parse_bounded(body);
+        if (j.is_discarded())
+            return false;
         tc.name = j.value("name", "");
         if (j.contains("arguments")) {
             tc.arguments = dump_safe(j["arguments"]);
@@ -297,14 +299,12 @@ bool parse_stream_tool_body(const std::string& body, bool gemma_body, const std:
 
     if (!fn_name.empty()) {
         // Llama3: name came from the open tag, the body is the bare JSON args.
-        try {
-            json j = json::parse(body);
-            tc.name = fn_name;
-            tc.arguments = dump_safe(j);
-            return true;
-        } catch (...) {
+        const json j = parse_bounded(body);
+        if (j.is_discarded())
             return false;
-        }
+        tc.name = fn_name;
+        tc.arguments = dump_safe(j);
+        return true;
     }
 
     // ChatML: classic JSON body first ...
@@ -347,8 +347,7 @@ std::string reconstruct_tool_call_output(imp::ChatTemplateFamily family, const j
             args = dump_safe(fn["arguments"]);
 
         if (xml && render == chatml_render_call && tc.contains("id") && tc["id"].is_string() &&
-            xml_call_memory().recall(tc["id"].get<std::string>(), name, json::parse(args, nullptr, false),
-                                     result))
+            xml_call_memory().recall(tc["id"].get<std::string>(), name, parse_bounded(args), result))
             continue;
         render(result, name, args, xml);
     }
@@ -407,7 +406,7 @@ static void restore_string_params(ParsedToolCall& tc, const json& tools) {
     const json schema = find_tool_schema(tools, tc.name);
     if (!schema.is_object() || !schema.contains("properties") || !schema["properties"].is_object())
         return;
-    json args = json::parse(tc.arguments, nullptr, false);
+    json args = parse_bounded(tc.arguments);
     if (!args.is_object())
         return;
     bool changed = false;
@@ -423,7 +422,7 @@ static void restore_string_params(ParsedToolCall& tc, const json& tools) {
         if (args[key].is_string()) {
             if (allows("string"))
                 continue;
-            json parsed = json::parse(raw, nullptr, false);
+            json parsed = parse_bounded(raw);
             if ((parsed.is_array() && allows("array")) || (parsed.is_object() && allows("object"))) {
                 args[key] = std::move(parsed);
                 changed = true;
@@ -447,7 +446,7 @@ static void restore_string_params(ParsedToolCall& tc, const json& tools) {
 // GLM arg_key calls: the emitted text of each value, typed by its property schema as vLLM 0.33
 // _fix_arg_types; no tools, tool or property schema leaves the text. Rebuilt from raw_params: idempotent.
 static void coerce_glm_args(ParsedToolCall& tc, const json& tools) {
-    json args = json::parse(tc.arguments, nullptr, false);
+    json args = parse_bounded(tc.arguments);
     if (!args.is_object())
         return;
     const json schema = find_tool_schema(tools, tc.name);
@@ -476,7 +475,7 @@ void validate_tool_call(ParsedToolCall& tc, const json& tools) {
     if (!schema.is_object() || schema.empty())
         return;  // no schema to validate against — leave as-is
 
-    json args = json::parse(tc.arguments, nullptr, false);
+    json args = parse_bounded(tc.arguments);
     if (args.is_discarded() || !args.is_object()) {
         tc.valid = false;
         tc.error = "arguments are not a valid JSON object";

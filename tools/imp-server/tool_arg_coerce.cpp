@@ -1,6 +1,7 @@
 // Port of vLLM 0.33 tool_parsers/utils.py extract_types_from_schema / coerce_to_schema_type
 // (tool_arg_coerce.h). Python int() / float() / str.strip() / str.lower() semantics on ASCII.
 #include "tool_arg_coerce.h"
+#include "utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -135,7 +136,7 @@ bool finite_json(const json& j) {
 }
 
 bool parse_json(const std::string& text, json& out) {
-    json j = json::parse(text, nullptr, false);
+    json j = parse_bounded(text);
     if (j.is_discarded() || !finite_json(j))
         return false;
     out = std::move(j);

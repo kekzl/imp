@@ -67,6 +67,31 @@ static void read_vision_url(ServerState& state, const std::string& url, const ch
                     : std::string("could not read ") + what;
 }
 
+// Audit S-5: every video frame is read (remote: fetched) at parse time, so the whole request is counted
+// before the first read: <= max_parts video parts (--max-images-per-request), <= max_frames frames
+// (--max-video-frames-per-request, 768); 0 = no cap.
+static std::string video_budget_error(const json& messages, int max_parts, int max_frames) {
+    size_t parts = 0, frames = 0;
+    for (const auto& msg : messages) {
+        if (!msg.is_object() || !msg.contains("content") || !msg["content"].is_array())
+            continue;
+        for (const auto& part : msg["content"]) {
+            if (!part.is_object() || part.value("type", json()) != "video")
+                continue;
+            ++parts;
+            if (part.contains("video") && part["video"].is_array())
+                frames += part["video"].size();
+        }
+    }
+    if (max_parts > 0 && parts > static_cast<size_t>(max_parts))
+        return "request carries more than " + std::to_string(max_parts) +
+               " video parts, the server limit (--max-images-per-request)";
+    if (max_frames > 0 && frames > static_cast<size_t>(max_frames))
+        return "request carries " + std::to_string(frames) + " video frames, more than the server limit of " +
+               std::to_string(max_frames) + " (--max-video-frames-per-request)";
+    return "";
+}
+
 static std::string prior_reasoning(const json& msg) {
     if (msg.contains("reasoning_content") && msg["reasoning_content"].is_string())
         return msg["reasoning_content"].get<std::string>();
@@ -100,7 +125,7 @@ static imp::ChatMessage assistant_tool_call_message(const json& msg, imp::ChatTe
         if (!tc.contains("function") || !tc["function"].contains("arguments") ||
             !tc["function"]["arguments"].is_string())
             continue;
-        json args = json::parse(tc["function"]["arguments"].get<std::string>(), nullptr, false);
+        json args = parse_bounded(tc["function"]["arguments"].get<std::string>());
         if (!args.is_discarded())
             tc["function"]["arguments"] = std::move(args);
     }
@@ -162,6 +187,11 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
                      {{"message", "messages array exceeds maximum of 10000 entries"},
                       {"type", "invalid_request_error"}}}};
         res.set_content(dump_safe(err), "application/json");
+        return false;
+    }
+    if (const std::string err = video_budget_error(messages, state.max_images, state.max_video_frames);
+        !err.empty()) {
+        send_json_error(res, 400, "invalid_request_error", err);
         return false;
     }
 

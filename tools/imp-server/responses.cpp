@@ -1,6 +1,7 @@
 #include "responses.h"
 #include "sampling_fields.h"
 #include "spec_usage_keys.h"
+#include "utils.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -106,13 +107,13 @@ json local_shell_tool() {
 // `shell` function arguments -> local_shell_call action. A bare string runs through bash.
 json local_shell_action(const std::string& arguments) {
     json action = {{"type", "exec"}, {"command", json::array()}, {"env", json::object()}};
-    const json a = json::parse(arguments, nullptr, /*allow_exceptions=*/false);
+    const json a = parse_bounded(arguments);
     if (!a.is_object())
         return action;
     json command = a.value("command", json());
     // Qwen3.8-Flash-Next's XML call layout hands an array parameter over as its JSON text.
     if (command.is_string()) {
-        json parsed = json::parse(command.get<std::string>(), nullptr, /*allow_exceptions=*/false);
+        json parsed = parse_bounded(command.get<std::string>());
         if (parsed.is_array())
             command = std::move(parsed);
     }
@@ -358,7 +359,7 @@ CallShape ToolKinds::shape(const std::string& name) const {
 }
 
 std::string custom_tool_input(const std::string& arguments) {
-    const json a = json::parse(arguments, nullptr, /*allow_exceptions=*/false);
+    const json a = parse_bounded(arguments);
     if (a.is_object() && a.contains("input") && a["input"].is_string())
         return a["input"].get<std::string>();
     return arguments;  // the model ignored the wrapper: pass its text through
@@ -382,7 +383,7 @@ json tool_call_item(const ToolKinds& kinds, const std::string& item_id, const st
         case CallShape::kToolSearch: {
             item["type"] = "tool_search_call";
             item["execution"] = "client";
-            const json a = json::parse(arguments, nullptr, /*allow_exceptions=*/false);
+            const json a = parse_bounded(arguments);
             item["arguments"] = a.is_object() ? a : json::object();
             break;
         }

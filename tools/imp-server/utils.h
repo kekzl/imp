@@ -81,7 +81,19 @@ private:
 // where the stack dies - 50000 nested arrays parse fine, 100000 segfault, ~100KB vs a 100MiB body
 // cap). Scans left to right skipping string contents, stops once `stop_at` is exceeded so a
 // hostile body costs only as many bytes as needed to prove it hostile.
-int json_nesting_depth(const std::string& body, int stop_at);
+int json_nesting_depth(std::string_view body, int stop_at);
+
+// kMaxBodyNesting (#1607): JSON nesting bound for a request body and for JSON text inside it.
+inline constexpr int kMaxBodyNesting = 100;
+
+// parse_bounded: json::parse(text, nullptr, false) for JSON nested in a request or model string, which
+// the body guard skips; deeper than max_depth (100) = discarded like malformed text (dump() recurses
+// once per level: a 200000-deep tool_calls arguments string crashed the server, audit S-1).
+inline json parse_bounded(std::string_view text, int max_depth = kMaxBodyNesting) {
+    if (json_nesting_depth(text, max_depth) > max_depth)
+        return json(json::value_t::discarded);
+    return json::parse(text, nullptr, /*allow_exceptions=*/false);
+}
 
 // reject_body_too_deep (#1607): rejects an over-nested body with the dialect's own error
 // envelope. Cannot live in the pre-routing handler - httplib calls that before the body is read
