@@ -3,6 +3,8 @@
 // submits refuse immediately instead of parking on an undrained queue.
 // Death test: child is a fresh process with its own CUDA context, so the poisoned context
 // dies with it. Requires a real model: IMP_TEST_MODEL or default /models/Qwen3-8B-NVFP4-cortecs.
+// Opt-in (IMP_TEST_DEVICE_FAULT=1, make test-device-fault): the injected write through a null pointer
+// is a real MMU fault, the kernel logs it as Xid 31 on the desktop's GPU every run.
 #include <gtest/gtest.h>
 #include "imp/imp.h"
 #include "api/imp_internal.h"
@@ -132,6 +134,10 @@ bool pop_until_last(ServerRequest& sr, TokenEvent& ev, int ms) {
 }
 
 TEST(DeviceFaultSignalTest, FaultInsideAStepCancelsFaultsAndRefusesLaterRequests) {
+    const char* opt_in = std::getenv("IMP_TEST_DEVICE_FAULT");
+    if (opt_in == nullptr || std::strcmp(opt_in, "1") != 0)
+        GTEST_SKIP()
+            << "injects a device fault (kernel Xid 31): IMP_TEST_DEVICE_FAULT=1 or make test-device-fault";
     if (!model_exists())
         GTEST_SKIP() << "Model not found: " << model_path();
     imp_test::threadsafe_death_tests();

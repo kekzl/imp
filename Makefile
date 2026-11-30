@@ -35,7 +35,7 @@ BUILD_ARGS = --build-arg IMP_BUILD_TESTS=ON
 # script — inlining the sed breaks make's $(shell ...) paren matching.
 DEP_ARGS = $(shell scripts/dep_build_args.sh)
 
-.PHONY: bench-serve bench-serve-mock chat-goldens jinja-parity kernel-resources kernel-resources-dump kernel-resources-update kernel-resources-stats check-ptx-fallback check-alloc-pairs alloc-pairs-list check-test-lanes check-dead-inline check-log-fatal check-alloc-interpose interpose-build bench-competitive check-deps check-deps-online roofline-measure roofline-pin roofline-regress build bundle test-unit test-gpu test-fast test-all test-e2e test-server test-vision test-quantize test-quantize-repro test-perf test-bench test-golden test-agents test-agents-external test-niah test-rerank test-embed bench bench-agentic check-gpu verify verify-fast verify-inkling vram-touch-audit verify-chunked verify-north-star gen-perf-baseline install-hooks lint-image format format-check tidy sanitize asan coverage
+.PHONY: bench-serve bench-serve-mock chat-goldens jinja-parity kernel-resources kernel-resources-dump kernel-resources-update kernel-resources-stats check-ptx-fallback check-alloc-pairs alloc-pairs-list check-test-lanes check-dead-inline check-log-fatal check-alloc-interpose interpose-build bench-competitive check-deps check-deps-online roofline-measure roofline-pin roofline-regress build bundle test-unit test-gpu test-fast test-all test-e2e test-device-fault test-server test-vision test-quantize test-quantize-repro test-perf test-bench test-golden test-agents test-agents-external test-niah test-rerank test-embed bench bench-agentic check-gpu verify verify-fast verify-inkling vram-touch-audit verify-chunked verify-north-star gen-perf-baseline install-hooks lint-image format format-check tidy sanitize asan coverage
 
 # Check that nothing else is using the GPU. Delegates to
 # scripts/require_free_gpu.sh, the same guard the git hooks use, because
@@ -256,6 +256,12 @@ test-hybrid-restore: build
 # Every group runs even after a red one: the first red line used to end the target and hide the three
 # groups after it (#3188). The target fails at the end and names the red groups.
 E2E_FAILED = /tmp/imp-test-e2e-failed.$(shell id -u)
+# D-1 device-fault contract (DeviceFaultSignalTest): the child writes through a null pointer, a real MMU
+# fault the kernel logs as Xid 31 on the GPU the desktop runs on. Opt-in: no other target runs it.
+test-device-fault: build
+	$(GPU_DOCKER) -v $(HOME)/models:/models -e IMP_TEST_MODEL=/models/Qwen3-8B-NVFP4-cortecs \
+		-e IMP_TEST_DEVICE_FAULT=1 $(DOCKER_IMG) test-e2e --gtest_filter="DeviceFaultSignalTest.*"
+
 test-e2e: build
 	@: > $(E2E_FAILED)
 	$(GPU_DOCKER) -v $(HOME)/models:/models \
@@ -267,7 +273,7 @@ test-e2e: build
 		-e IMP_TEST_MODEL_MODELOPT_CODER=/models/Qwen3-Coder-30B-A3B-Instruct-FP4 \
 		-e IMP_TEST_MODEL_SSM=/models/Nemotron-3-Nano-30B-A3B-NVFP4 \
 		-e IMP_TEST_MODEL_NVFP4_MOE=/models/Qwen3-30B-A3B-NVFP4-Modelopt \
-		$(DOCKER_IMG) imp-tests --gtest_filter="PrimaryModelTest.*:GDNModelTest.*:EndToEndModelTest.*:Gemma4ModelTest.*:Gemma4GraphsTest.*:Gemma4SafeTensorsTest.*:SpecCaptureFidelityTest.*:DeviceFaultSignalTest.*:ServingSignalsTest.*:SamplerRowBansTest.*:*DetEvalE2ETest*:*MoePrefixHitE2ETest*:Mamba2BatchedDecodeTest.*:DecodeGraphCtxGrowthTest.*:PromptLogprobsE2ETest.*" \
+		$(DOCKER_IMG) imp-tests --gtest_filter="PrimaryModelTest.*:GDNModelTest.*:EndToEndModelTest.*:Gemma4ModelTest.*:Gemma4GraphsTest.*:Gemma4SafeTensorsTest.*:SpecCaptureFidelityTest.*:ServingSignalsTest.*:SamplerRowBansTest.*:*DetEvalE2ETest*:*MoePrefixHitE2ETest*:Mamba2BatchedDecodeTest.*:DecodeGraphCtxGrowthTest.*:PromptLogprobsE2ETest.*" \
 		|| echo model-battery >> $(E2E_FAILED)
 	@# The greedy regression locks, the degeneration battery, the prefix-cache
 	@# equivalence and the tokenizer/tensor-kind parity suites ran from NO
