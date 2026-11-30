@@ -122,7 +122,8 @@ no_audio             = false
 # Image-token budget for the Qwen3-VL encoder: the workspace is sized from it, so
 # it is a hard ceiling — a larger image is scaled down to fit, never refused.
 # 4096 patches ~ 1024x1024. Does not apply to the mmproj (SigLIP/gemma4v) path,
-# which is sized off the checkpoint's fixed image_size.
+# which is sized off the checkpoint's fixed image_size. Below 256 (min_pixels 65536 at
+# patch 16): rejected at load.
 vision_max_patches   = 4096
 # EVS video token pruning rate q in [0, 1) (vLLM video_prune/evs.py): a Qwen3-VL video keeps
 # max(tokens per frame pair, int(tokens * (1 - q))) tokens, dropping those least changed

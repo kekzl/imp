@@ -201,6 +201,14 @@ SmartResize qwen_video_smart_resize(int num_frames, int height, int width, int t
     return out;
 }
 
+int64_t qwen_video_max_pixels(int num_frames, int temporal_factor, int64_t pair_max_pixels) {
+    if (num_frames <= 0 || temporal_factor <= 0)
+        return 0;
+    // No shrink: t_bar*h*w <= bound. Shrink: h*w <= bound / num_frames.
+    const int64_t t_bar = round_to_factor(num_frames, temporal_factor);
+    return std::min<int64_t>(num_frames, t_bar) * pair_max_pixels;
+}
+
 QwenPatchifyConfig qwen_video_patchify_config() {
     QwenPatchifyConfig cfg;
     cfg.min_pixels = 4096;

@@ -74,6 +74,10 @@ struct QwenPatchifyConfig {
 SmartResize qwen_video_smart_resize(int num_frames, int height, int width, int temporal_factor, int factor,
                                     int64_t min_pixels, int64_t max_pixels);
 
+// max_pixels for qwen_video_smart_resize so one frame pair stays <= pair_max_pixels:
+// min(num_frames, t_bar) x pair_max_pixels. num_frames x pair let 5 frames give 1.25x (audit V-7).
+int64_t qwen_video_max_pixels(int num_frames, int temporal_factor, int64_t pair_max_pixels);
+
 // Qwen/Qwen3-VL-*-Instruct video_preprocessor_config.json: min 4096, max 25165824 over t*h*w.
 QwenPatchifyConfig qwen_video_patchify_config();
 

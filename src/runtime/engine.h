@@ -1251,17 +1251,17 @@ private:
     void inkling_fit_slots_();  // after the executor allocated its workspaces
     // Vision tower of an Inkling2 checkpoint (before the sequence slots take their VRAM), the CPU
     // half of an image request, and the encode of a request's pictures at its first prefill chunk
-    // (pictures that end before the resumed position stay unencoded).
+    // (pictures that end before the resumed position stay unencoded; false = the request fails).
     void inkling_load_vision_();
     [[nodiscard]] bool inkling_preprocess_image_(std::span<const uint8_t> data, QwenPatches& out) const;
-    void inkling_encode_images_(Request& req, int resume, cudaStream_t stream);
+    [[nodiscard]] bool inkling_encode_images_(Request& req, int resume, cudaStream_t stream);
     std::unique_ptr<InklingVision> inkling_vision_;
     bool inkling_lookahead_ = true;
     // Rows a decode step writes past its position (Inkling2-Loop lookahead: kInklingKvAhead), 0 elsewhere:
     // decode_prepare_kv_ holds the blocks for them.
     int kv_ahead_tokens_ = 0;
     // Prefill offset of a request chunk: on Inkling2-Loop the first chunk rewinds its slot to at most the
-    // offset the prefix cache gave (-1 = no free slot), else offset.
+    // offset the prefix cache gave (-1 = no free slot or its pictures failed to encode), else offset.
     int inkling_resume_(Request& req, int offset, cudaStream_t stream);
     // Scheduler prefix-reuse cap on Inkling2-Loop: binds req's slot, returns the blocks it may reuse; a
     // snapshot of the store that reaches further than the slot goes to req.recurrent_restore (B-111 S4).

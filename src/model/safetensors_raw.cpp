@@ -13,6 +13,47 @@
 
 namespace imp {
 
+namespace {
+
+// One header entry -> `t`, checked against the file: "" or the reason (without the path).
+std::string read_entry(const JMember& kv, const uint8_t* bytes, uint64_t data_offset, uint64_t file_size,
+                       RawTensor& t) {
+    const JValue& meta = kv.value;
+    if (meta.type != JType::OBJECT)
+        return "entry '" + kv.key + "' is not an object";
+    const JValue* dtype = jobj_find(meta, "dtype");
+    const JValue* shape = jobj_find(meta, "shape");
+    const JValue* offsets = jobj_find(meta, "data_offsets");
+    if (!dtype || dtype->type != JType::STRING || !shape || shape->type != JType::ARRAY || !offsets ||
+        offsets->type != JType::ARRAY || offsets->arr.size() != 2)
+        return "entry '" + kv.key + "' has a malformed descriptor";
+
+    t.name = kv.key;
+    t.dtype = dtype->str_val;
+    std::string err;
+    uint64_t numel = 0;
+    if (!safetensors_internal::validate_shape(shape->arr, &numel, &err))  // #1605, Q-4 (#3409)
+        return "tensor '" + t.name + "': " + err;
+    for (const auto& d : shape->arr)
+        t.shape.push_back(d.as_int());
+
+    const size_t width = safetensors_dtype_size(t.dtype);
+    if (width == 0)
+        return "tensor '" + t.name + "' has unsupported dtype '" + t.dtype + "'";
+    if (numel != 0 && width > UINT64_MAX / numel)
+        return "tensor '" + t.name + "': shape x dtype width overflows";
+    const uint64_t start = static_cast<uint64_t>(offsets->arr[0].num_val);
+    const uint64_t end = static_cast<uint64_t>(offsets->arr[1].num_val);
+    if (!safetensors_internal::validate_tensor_offsets(start, end, numel * width, data_offset, file_size,
+                                                       &err))
+        return "tensor '" + t.name + "': " + err;
+    t.data = bytes + data_offset + start;
+    t.nbytes = static_cast<size_t>(end - start);
+    return "";
+}
+
+}  // namespace
+
 RawSafeTensors::~RawSafeTensors() { close(); }
 
 RawSafeTensors& RawSafeTensors::operator=(RawSafeTensors&& o) noexcept {
@@ -91,42 +132,11 @@ std::string RawSafeTensors::open(const std::string& path) {
                         metadata_.emplace_back(m.key, m.value.str_val);
             continue;
         }
-        const JValue& meta = kv.value;
-        if (meta.type != JType::OBJECT) {
-            close();
-            return path + ": entry '" + kv.key + "' is not an object";
-        }
-        const JValue* dtype = jobj_find(meta, "dtype");
-        const JValue* shape = jobj_find(meta, "shape");
-        const JValue* offsets = jobj_find(meta, "data_offsets");
-        if (!dtype || dtype->type != JType::STRING || !shape || shape->type != JType::ARRAY || !offsets ||
-            offsets->type != JType::ARRAY || offsets->arr.size() != 2) {
-            close();
-            return path + ": entry '" + kv.key + "' has a malformed descriptor";
-        }
-
         RawTensor t;
-        t.name = kv.key;
-        t.dtype = dtype->str_val;
-        for (const auto& d : shape->arr)
-            t.shape.push_back(static_cast<int64_t>(d.num_val));
-
-        const size_t width = safetensors_dtype_size(t.dtype);
-        if (width == 0) {
+        if (err = read_entry(kv, bytes, data_offset, file_size, t); !err.empty()) {
             close();
-            return path + ": tensor '" + t.name + "' has unsupported dtype '" + t.dtype + "'";
+            return path + ": " + err;
         }
-        const uint64_t start = static_cast<uint64_t>(offsets->arr[0].num_val);
-        const uint64_t end = static_cast<uint64_t>(offsets->arr[1].num_val);
-        const uint64_t expected = static_cast<uint64_t>(t.numel()) * width;
-        if (!safetensors_internal::validate_tensor_offsets(start, end, expected, data_offset, file_size,
-                                                           &err)) {
-            close();
-            return std::string(path).append(": tensor '").append(t.name).append("': ").append(err);
-        }
-
-        t.data = bytes + data_offset + start;
-        t.nbytes = static_cast<size_t>(end - start);
         tensors_.push_back(std::move(t));
     }
     return "";

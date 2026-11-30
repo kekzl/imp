@@ -365,17 +365,25 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
 }
 
 // apply_one plus the range checks a binder cannot express; a value outside its range is
-// rejected and the previous one kept. runtime.video_pruning_rate: [0, 1), q = 1 keeps one pair.
+// rejected (`why` names the range) and the previous one kept. runtime.video_pruning_rate:
+// [0, 1), q = 1 keeps one pair. runtime.vision_max_patches: >= kMinVisionMaxPatches.
 bool apply_one_checked(RuntimeConfig& cfg, const std::string& dotted_key, const std::string& raw,
-                       bool& value_ok) {
+                       bool& value_ok, std::string& why) {
     const float rate_before = cfg.runtime.video_pruning_rate;
+    const int patches_before = cfg.runtime.vision_max_patches;
     const bool matched = apply_one(cfg, dotted_key, raw, &value_ok);
     const float q = cfg.runtime.video_pruning_rate;
-    if (!(q >= 0.0f && q < 1.0f)) {
+    const bool rate_bad = !(q >= 0.0f && q < 1.0f);
+    const bool patches_bad = cfg.runtime.vision_max_patches < kMinVisionMaxPatches;
+    if (rate_bad || patches_bad) {
         cfg.runtime.video_pruning_rate = rate_before;
+        cfg.runtime.vision_max_patches = patches_before;
         if (!cfg.explicit_keys.empty() && cfg.explicit_keys.back() == dotted_key)
             cfg.explicit_keys.pop_back();
         value_ok = false;
+        why = rate_bad ? "must be in [0, 1)"
+                       : "must be >= " + std::to_string(kMinVisionMaxPatches) +
+                             " (min_pixels 65536 / 16^2: a smaller picture is scaled up past the budget)";
     }
     return matched;
 }
@@ -509,8 +517,12 @@ bool RuntimeConfig::load_from_file(const std::string& path) {
             dotted += key;
         }
         bool value_ok = true;
-        if (!apply_one_checked(*this, dotted, val, value_ok))
+        std::string why;
+        if (!apply_one_checked(*this, dotted, val, value_ok, why))
             IMP_LOG_WARN("imp.conf: unknown key '%s' (value '%s') — ignoring", dotted.c_str(), val.c_str());
+        else if (!value_ok && !why.empty())
+            IMP_LOG_WARN("imp.conf: key '%s' = '%s' %s, the previous value is kept", dotted.c_str(),
+                         val.c_str(), why.c_str());
         else if (!value_ok)
             IMP_LOG_WARN("imp.conf: key '%s' has an unreadable value '%s' — the default is kept (#1627)",
                          dotted.c_str(), val.c_str());
@@ -529,8 +541,11 @@ std::vector<std::string> RuntimeConfig::apply_overrides(const std::vector<std::s
         std::string key = trim(kv.substr(0, eq));
         std::string val = trim(kv.substr(eq + 1));
         bool value_ok = true;
-        if (!apply_one_checked(*this, key, val, value_ok))
+        std::string why;
+        if (!apply_one_checked(*this, key, val, value_ok, why))
             rejected.push_back(kv + "  (no such key)");
+        else if (!value_ok && !why.empty())
+            rejected.push_back(kv + "  (" + why + "; the previous value is kept)");
         else if (!value_ok)
             rejected.push_back(kv + "  (value not readable for this key; the default is kept)");
     }

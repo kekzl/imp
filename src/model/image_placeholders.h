@@ -93,4 +93,10 @@ size_t combine_image_hash(size_t running, size_t next);
 // first embedding. `upto` is clamped, so a prefix-cache offset past the prompt is not special.
 int image_tokens_before(const std::vector<int32_t>& tokens, int32_t pad_id, int upto);
 
+// Prompt positions of pad_id in order, when they are exactly the pictures' rows: counts[k] > 0,
+// sum == pad count (picture k owns the next counts[k]). Else the reason: the request must fail,
+// not run text-only (audit V-3).
+[[nodiscard]] std::expected<std::vector<int>, std::string> image_pad_positions(
+    const std::vector<int32_t>& tokens, int32_t pad_id, const std::vector<int>& counts);
+
 }  // namespace imp

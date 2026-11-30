@@ -1,0 +1,97 @@
+// imp-quantize command line and --out preparation (#3409 Q-3, Q-10, Q-12): each guard runs
+// before the first write, so a wrong flag costs a message, not a source checkpoint.
+
+#include "../tools/imp-quantize/options.h"
+
+#include "common/exit_codes.h"
+
+#include "imp/error.h"
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+namespace imp::quantize {
+namespace {
+
+namespace fs = std::filesystem;
+
+std::optional<int> parse(std::vector<std::string> args, Options& opt) {
+    args.insert(args.begin(), "imp-quantize");
+    std::vector<char*> argv;
+    for (auto& a : args)
+        argv.push_back(a.data());
+    return parse_args(static_cast<int>(argv.size()), argv.data(), opt);
+}
+
+fs::path scratch_dir(const char* stem) {
+    const fs::path p = fs::temp_directory_path() /
+                       (std::string("imp_qopt_") + stem + "_" + std::to_string(getpid()));
+    fs::remove_all(p);
+    fs::create_directories(p);
+    return p;
+}
+
+void touch(const fs::path& p) { std::ofstream(p) << "x"; }
+
+// Q-12: std::stof threw on "x" (terminate) and took -20 / nan, failing in Cholesky after the load.
+TEST(QuantizeOptions, GptqDampRefusesNonNumbersAndNonPositive) {
+    const int invalid = imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);
+    for (const char* bad : {"x", "-20", "0", "nan", "inf", "1e999", ""}) {
+        Options opt;
+        EXPECT_EQ(parse({"--model", "m", "--out", "o", "--gptq-damp", bad}, opt), invalid) << bad;
+    }
+    Options opt;
+    EXPECT_EQ(parse({"--model", "m", "--out", "o", "--gptq-damp", "0.5"}, opt), std::nullopt);
+    EXPECT_FLOAT_EQ(opt.gptq_damp, 0.5f);
+}
+
+// Q-3: --out == --model overwrote the source shards in place, then failed copying config.json onto itself.
+TEST(QuantizeOptions, RefusesOutEqualToModel) {
+    const fs::path in = scratch_dir("same");
+    touch(in / "model.safetensors");
+    Options opt;
+    opt.in_dir = in.string();
+    opt.out_dir = (in / "." / "").string();  // a different spelling of the same directory
+    opt.force = true;                        // --force must not unlock it
+    EXPECT_NE(prepare_out_dir(opt).find("is the --model directory"), std::string::npos);
+    EXPECT_TRUE(fs::exists(in / "model.safetensors")) << "source shard removed";
+    fs::remove_all(in);
+}
+
+// Q-10: a non-empty --out kept the earlier export's hf_quant_config.json and shard index.
+TEST(QuantizeOptions, NonEmptyOutNeedsForceWhichRemovesTheEarlierExport) {
+    const fs::path root = scratch_dir("stale");
+    const fs::path in = root / "in", out = root / "out";
+    fs::create_directories(in);
+    fs::create_directories(out);
+    for (const char* f : {"hf_quant_config.json", "model.safetensors.index.json",
+                          "model-00002-of-00002.safetensors", "notes.txt"})
+        touch(out / f);
+    Options opt;
+    opt.in_dir = in.string();
+    opt.out_dir = out.string();
+    EXPECT_NE(prepare_out_dir(opt).find("not empty"), std::string::npos);
+    EXPECT_TRUE(fs::exists(out / "hf_quant_config.json"));
+
+    opt.force = true;
+    EXPECT_EQ(prepare_out_dir(opt), "");
+    EXPECT_FALSE(fs::exists(out / "hf_quant_config.json"));
+    EXPECT_FALSE(fs::exists(out / "model.safetensors.index.json"));
+    EXPECT_FALSE(fs::exists(out / "model-00002-of-00002.safetensors"));
+    EXPECT_TRUE(fs::exists(out / "notes.txt")) << "only the tool's own artefacts are removed";
+
+    opt.out_dir = (root / "fresh" / "nested").string();  // missing: created
+    opt.force = false;
+    EXPECT_EQ(prepare_out_dir(opt), "");
+    EXPECT_TRUE(fs::is_directory(opt.out_dir));
+    fs::remove_all(root);
+}
+
+}  // namespace
+}  // namespace imp::quantize

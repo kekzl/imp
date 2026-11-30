@@ -8,6 +8,7 @@
 #include "memory/kv_cache_manager.h"
 #include "memory/recurrent_snapshot_store.h"
 #include "memory/vram_query.h"
+#include "model/image_placeholders.h"
 #include "runtime/config.h"
 #include "runtime/engine.h"
 #include "runtime/model_source_bytes.h"
@@ -268,7 +269,8 @@ int Engine::inkling_resume_(Request& req, int offset, cudaStream_t stream) {
                      offset);
         req.prefill_offset = req.cached_tokens = r;
     }
-    inkling_encode_images_(req, r, stream);
+    if (!inkling_encode_images_(req, r, stream))
+        return -1;  // the caller cancels, like Qwen-VL's failed encode (engine_prefill.cpp)
     return r;
 }
 
@@ -447,27 +449,28 @@ bool Engine::inkling_preprocess_image_(std::span<const uint8_t> data, QwenPatche
     return true;
 }
 
-void Engine::inkling_encode_images_(Request& req, int resume, cudaStream_t stream) {
+bool Engine::inkling_encode_images_(Request& req, int resume, cudaStream_t stream) {
     if (!inkling_vision_ || req.qwen_patches.empty())
-        return;
+        return true;
     const std::vector<std::shared_ptr<QwenPatches>> pics = std::move(req.qwen_patches);
     req.qwen_patches.clear();  // host pixels are not needed after this call
-    // Prompt positions of the image tokens, in order: picture k owns the next tokens-of-k of them.
-    std::vector<int> at;
-    for (size_t i = 0; i < req.input_tokens.size(); ++i)
-        if (req.input_tokens[i] == qwen_image_pad_id_)
-            at.push_back(static_cast<int>(i));
-    size_t total = 0;
+    std::vector<int> counts;
     for (const auto& p : pics)
-        total += p ? static_cast<size_t>(p->tokens) : 0;
+        counts.push_back(p ? p->tokens : 0);
+    // Prompt positions of the image tokens, in order: picture k owns the next tokens-of-k of them.
+    const auto plan = image_pad_positions(req.input_tokens, qwen_image_pad_id_, counts);
+    if (!plan) {
+        IMP_LOG_ERROR("inkling2_loop: request %d: %s, cancelled", req.id, plan.error().c_str());
+        return false;
+    }
+    const std::vector<int>& at = *plan;
+    const size_t total = at.size();
     const size_t dim = static_cast<size_t>(inkling_vision_->config().out);
-    auto emb = std::make_shared<Buffer>(Buffer::device(std::max<size_t>(total, 1) * dim * sizeof(half)));
-    if (total == 0 || total != at.size() || !*emb) {
-        IMP_LOG_ERROR(
-            "inkling2_loop: request %d reserves %zu image tokens, its %zu picture(s) need %zu: "
-            "pictures dropped",
-            req.id, at.size(), pics.size(), total);
-        return;
+    auto emb = std::make_shared<Buffer>(Buffer::device(total * dim * sizeof(half)));
+    if (!*emb) {
+        IMP_LOG_ERROR("inkling2_loop: request %d: no device memory for %zu image tokens, cancelled", req.id,
+                      total);
+        return false;
     }
     size_t off = 0, encoded = 0;
     for (const auto& p : pics) {
@@ -476,8 +479,8 @@ void Engine::inkling_encode_images_(Request& req, int resume, cudaStream_t strea
         if (at[off + n - 1] >= resume) {
             if (!inkling_vision_->encode(p->rgb.data(), p->px_h, p->px_w, emb->as<half>() + off * dim,
                                          stream)) {
-                IMP_LOG_ERROR("inkling2_loop: request %d picture encode failed, pictures dropped", req.id);
-                return;
+                IMP_LOG_ERROR("inkling2_loop: request %d picture encode failed, cancelled", req.id);
+                return false;
             }
             ++encoded;
         }
@@ -488,6 +491,7 @@ void Engine::inkling_encode_images_(Request& req, int resume, cudaStream_t strea
     req.n_vision_tokens = static_cast<int>(total);
     IMP_LOG_INFO("inkling2_loop: seq %d, %zu picture(s), %zu image tokens, %zu encoded", req.id, pics.size(),
                  total, encoded);
+    return true;
 }
 
 }  // namespace imp

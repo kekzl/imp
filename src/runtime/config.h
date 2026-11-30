@@ -59,7 +59,7 @@ struct RuntimeConfig {
         bool no_audio = false;
         // Qwen3-VL patch budget, in 16x16 patches: ceiling that pulls the
         // preprocessor's max_pixels down and sizes every encoder workspace
-        // (not a refusal check). 4096 = 1024x1024.
+        // (not a refusal check). 4096 = 1024x1024. Below 256 (kMinVisionMaxPatches): rejected.
         int vision_max_patches = 4096;
         // EVS video token pruning rate q (vLLM video_prune/evs.py): a Qwen3-VL video keeps
         // max(tokens per frame pair, int(tokens * (1 - q))), the least changed tokens go.
@@ -349,6 +349,9 @@ inline constexpr int kDecodeBurst = 128;
 // split at the boundary (two eager chunks plus a sync per first turn). The finish-time
 // transcript snapshot splits nothing and ignores this floor.
 inline constexpr int kSnapshotMinPromptTokens = 256;
+// Floor of runtime.vision_max_patches: Qwen-VL min_pixels 65536 / 16^2 patches. Below it a small
+// picture is scaled up past the budget and every such request failed on the worker (audit V-8).
+inline constexpr int kMinVisionMaxPatches = 256;
 
 // ---- Pending-config handoff (tool-main → Engine) -----------------------
 //

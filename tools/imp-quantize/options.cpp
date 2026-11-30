@@ -8,8 +8,11 @@
 #include "imp/error.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
+#include <filesystem>
+#include <vector>
 
 namespace imp::quantize {
 
@@ -72,8 +75,17 @@ std::optional<int> parse_args(int argc, char** argv, Options& opt) {
             opt.fp8_score = next();
         else if (a == "--gptq")
             opt.gptq_file = next();
-        else if (a == "--gptq-damp")
-            opt.gptq_damp = std::stof(next());
+        else if (a == "--gptq-damp") {
+            const std::string v = next();
+            char* end = nullptr;
+            const double d = std::strtod(v.c_str(), &end);
+            if (v.empty() || *end != '\0' || !std::isfinite(d) || !(d > 0.0)) {
+                fprintf(stderr, "imp-quantize: --gptq-damp '%s': expected a finite number > 0\n", v.c_str());
+                return imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);
+            }
+            opt.gptq_damp = static_cast<float>(d);
+        } else if (a == "--force")
+            opt.force = true;
         else if (a == "--calib")
             opt.calib_file = next();
         else if (a == "--format") {
@@ -121,6 +133,36 @@ std::optional<int> parse_args(int argc, char** argv, Options& opt) {
         opt.lm_head = default_lm_head_export(opt.format);
     opt.quantize_lm_head = opt.lm_head == LmHeadExport::Nvfp4;
     return std::nullopt;
+}
+
+std::string prepare_out_dir(const Options& opt) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // A nested --out is allowed: the shard scan over --model is not recursive.
+    if (fs::exists(opt.out_dir, ec) && fs::equivalent(opt.in_dir, opt.out_dir, ec))
+        return "imp-quantize: --out " + opt.out_dir +
+               " is the --model directory: the export would overwrite "
+               "the source shards. Choose another --out.";
+    if (fs::exists(opt.out_dir, ec) && !fs::is_empty(opt.out_dir, ec)) {
+        if (!opt.force)
+            return "imp-quantize: --out " + opt.out_dir +
+                   " is not empty: files of an earlier export would "
+                   "mix with this one. Pass --force to replace them, or choose an empty --out.";
+        std::vector<fs::path> stale;
+        for (const auto& e : fs::directory_iterator(opt.out_dir, ec)) {
+            const std::string name = e.path().filename().string();
+            if (e.path().extension() == ".safetensors" || name == "model.safetensors.index.json" ||
+                name == "hf_quant_config.json")
+                stale.push_back(e.path());
+        }
+        for (const auto& p : stale)
+            if (fs::remove(p, ec); ec)
+                return "imp-quantize: cannot remove " + p.string() + ": " + ec.message();
+    }
+    fs::create_directories(opt.out_dir, ec);
+    if (ec)
+        return "cannot create " + opt.out_dir + ": " + ec.message();
+    return "";
 }
 
 }  // namespace imp::quantize

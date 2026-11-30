@@ -123,6 +123,17 @@ Fp8SourceAction fp8_source_action(const RawTensor& weight, bool gated, bool quan
                                                                : Fp8SourceAction::WidenToFullPrecision;
 }
 
+bool writer_quantizes(const RawTensor& t, const QuantizeContext& c) {
+    if (c.stacked)
+        return true;
+    if (keep_gdn_projection(t.name, c.keep_gdn_sel))
+        return false;
+    std::string why;
+    if (c.fp8_paired)
+        return fp8_source_action(t, c.gated, c.quantize_lm_head, why) == Fp8SourceAction::Quantize;
+    return !c.gated && should_quantize(t, c.quantize_lm_head, why);
+}
+
 size_t nvfp4_output_bytes(int64_t N, int64_t K) {
     if (N <= 0 || K <= 0)
         return 0;

@@ -6,8 +6,11 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace imp {
+
+struct JValue;
 
 // path: a single .safetensors file, or a directory (+config.json etc). load_mtp_head=true
 // parses+retains the model_mtp.safetensors sidecar (~1.57 GiB BF16 on Qwen3.6, later
@@ -60,6 +63,10 @@ bool validate_header_size(uint64_t file_size, uint64_t declared_header_size, std
 bool validate_tensor_offsets(uint64_t offset_start, uint64_t offset_end,
                              uint64_t expected_nbytes, uint64_t tensor_data_offset,
                              uint64_t file_size, std::string* err);
+
+// #1605: a JSON `shape` array. False on a dim whose double -> int64 cast is undefined (NaN, |d| >= 2^63),
+// a negative dim, or an element product above INT64_MAX. Shared by load_shard() and RawSafeTensors::open.
+bool validate_shape(const std::vector<JValue>& dims, uint64_t* numel, std::string* err);
 
 // One row of the SafeTensors wire-dtype table (#1604). wire_bytes is the on-disk element
 // width, qtype what it's mapped to; for a servable row the two widths MUST agree, or the

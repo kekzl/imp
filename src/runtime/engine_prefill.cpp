@@ -400,7 +400,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
     const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
     int total_input = static_cast<int>(req->input_tokens.size());
     int offset = inkling_resume_(*req, req->prefill_offset, pf_stream);
-    if (offset < 0) {  // Inkling: no sequence slot for it
+    if (offset < 0) {  // Inkling: no sequence slot for it, or its pictures failed to encode
         req->status = RequestStatus::CANCELLED;
         cancel_sequence_(req);
         return;

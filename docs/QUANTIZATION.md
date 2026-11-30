@@ -98,7 +98,7 @@ imp-cli --model ./Qwen3-1.7B-nvfp4 --prompt "Hello"
 
 | Flag | Effect |
 |---|---|
-| `--model <dir>` / `--out <dir>` | source checkpoint / destination |
+| `--model <dir>` / `--out <dir>` / `--force` | source checkpoint / destination, empty or missing, never the `--model` directory / write into a non-empty `--out` after removing its `*.safetensors`, `model.safetensors.index.json` and `hf_quant_config.json` |
 | `--calib <file>` | AWQ search using the calibration file; omit for round-to-nearest |
 | `--calib-weight abs\|sq` | search error weight, default `abs`; `sq` (2nd moment, needs an `IMPCAL02` or newer file) is 1.10% better on Qwen3-0.6B, 0.15 PPL worse on Qwen3-14B `BD` |
 | `--calib-groups <letters>` | subset of `ABCDEGKQSXY` (A=q/k/v or MLA q or q_a + kv_a, B=gate/up, C=o_proj, D=down_proj, E/G=GDN or Mamba2 out_proj/in_proj, K=MLA kv_b_proj, Q=MLA q_lora q_b_proj, S=shared-expert down, X=MoE expert gate/up, Y=per-expert down, gated experts only); default `ABCDEG` at `n_rep < 4`, `BDEG` at `n_rep >= 4` on dense models (GDN hybrids keep `ABCDEG`: Qwen3.8-27B ABCD 4.5986 vs BDEG 4.6136); measured per-arch defaults `glm4_moe_lite` `ABCDEGKQS`, `nemotron_h` `G`; K/Q/S/X/Y opt-in elsewhere, `gemma4` needs an explicit selector ([record](archive/plans/2026-10-04-awq-moe-experts.md)) |
