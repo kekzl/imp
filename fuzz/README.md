@@ -76,6 +76,7 @@ factor; a new corpus entry or a new target is.
 | `fuzz_gguf` | `load_gguf` on a real file | AUDIT_ARCH_2026 F1-1, F1-5, F1-7, F1-11 |
 | `fuzz_mmproj` | `vision_gguf_probe` on a real file (dry pass of the upload path) | AUDIT_ARCH_2026 F1-2 |
 | `fuzz_wav` | `decode_wav` on the buffer | none (added 2026-11-25, AUDIT_ARCH_2026_11_24 X-5) |
+| `fuzz_image_decode` | `decode_image` (PNG + JPEG) on the buffer | none (added 2026-11-30, AUDIT_SURFACES_2026_11_30 V-2 / V-12) |
 
 ## What these do not cover
 

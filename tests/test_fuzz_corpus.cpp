@@ -13,8 +13,11 @@
 #include <gtest/gtest.h>
 
 #include "fuzz_targets.h"
+#include "png_test_util.h"
 
 #include <cstdint>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -431,6 +434,26 @@ std::vector<std::string> wav_corpus() {
     };
 }
 
+std::vector<std::string> image_corpus() {
+    auto bytes = [](const std::vector<uint8_t>& v) { return std::string(v.begin(), v.end()); };
+    std::ifstream f(std::string(IMP_TEST_FIXTURES_DIR) + "/jpeg/baseline_420.jpg", std::ios::binary);
+    std::string jpg{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    // V-2: IHDR claims 16384x16384 (268 Mpx, 1.6 GB transient before the area cap).
+    std::string png_bomb = bytes(imp::test::make_png_rgb({{{{1, 2, 3}}}}));
+    for (int i = 0; i < 4; ++i)
+        png_bomb[16 + i] = png_bomb[20 + i] = static_cast<char>(16384u >> (24 - (8 * i)));
+    // V-2, JPEG side: SOF0 patched to 16384x4104 (67.2 Mpx), each side within the side cap.
+    std::string jpg_bomb = jpg;
+    const size_t sof = jpg.find("\xFF\xC0", 2);
+    if (sof != std::string::npos && sof + 9 < jpg.size()) {
+        jpg_bomb[sof + 5] = static_cast<char>(4104 >> 8);
+        jpg_bomb[sof + 6] = static_cast<char>(4104 & 0xFF);
+        jpg_bomb[sof + 7] = static_cast<char>(16384 >> 8);
+        jpg_bomb[sof + 8] = static_cast<char>(16384 & 0xFF);
+    }
+    return {bytes(imp::test::make_png_rgb({{{{1, 2, 3}}, {{4, 5, 6}}}})), png_bomb, jpg, jpg_bomb};
+}
+
 // Iteration counts: enough that the mutator reaches past the corpus, small
 // enough that the file stays inside the CPU lane's budget. The file-backed
 // targets get fewer because each execution writes and removes a temp file.
@@ -463,5 +486,9 @@ TEST(FuzzCorpus, GgufLoader) { run_target({"gguf", imp_fuzz_gguf, gguf_corpus()}
 TEST(FuzzCorpus, MmprojLoader) { run_target({"mmproj", imp_fuzz_mmproj, mmproj_corpus()}, 250, 0x5A5A); }
 
 TEST(FuzzCorpus, Wav) { run_target({"wav", imp_fuzz_wav, wav_corpus()}, 1500, 0x3A7E); }
+
+TEST(FuzzCorpus, ImageDecode) {
+    run_target({"image_decode", imp_fuzz_image_decode, image_corpus()}, 1500, 0x1A6E);
+}
 
 }  // namespace

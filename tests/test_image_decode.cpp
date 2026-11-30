@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -148,6 +149,89 @@ TEST(ImageDecode, OversizeJpegRefused) {
     jpg[sof + 8] = 20000 & 0xFF;
     DecodedImage img;
     EXPECT_FALSE(decode_image(jpg, img));
+    EXPECT_TRUE(img.rgb.empty());
+}
+
+// --- V-2 (AUDIT_SURFACES_2026_11_30): area cap from the header -----------------------------
+
+// Valid black PNG one row over the cap (1.3 MB file, 201 MB decoded without the cap): refused.
+// The control at 64x48 proves the file is decodable, so the refusal is the cap.
+TEST(ImageDecode, PngOverAreaCapRefused) {
+    static_assert(kMaxImagePixels == 8192LL * 8192LL);
+    DecodedImage img;
+    ASSERT_TRUE(decode_image(test::make_png_black(64, 48), img));
+    EXPECT_EQ(img.width, 64);
+    EXPECT_EQ(img.height, 48);
+    EXPECT_EQ(std::count(img.rgb.begin(), img.rgb.end(), 0), 64 * 48 * 3);
+    EXPECT_FALSE(decode_image(test::make_png_black(8192, 8193), img));
+    EXPECT_TRUE(img.rgb.empty());
+}
+
+// IHDR claiming 16384x16384 (268 Mpx, both sides at the side cap): refused at the header.
+TEST(ImageDecode, PngHeaderClaimingFullSideSquareRefused) {
+    std::vector<uint8_t> png = test::make_png_rgb({{{{1, 2, 3}}}});
+    for (int i = 0; i < 4; ++i)
+        png[16 + i] = png[20 + i] = static_cast<uint8_t>(16384u >> (24 - (8 * i)));
+    DecodedImage img;
+    EXPECT_FALSE(decode_image(png, img));
+    EXPECT_TRUE(img.rgb.empty());
+}
+
+// A long thin picture is within the area cap: the cap is area, not a tighter side.
+TEST(ImageDecode, PngAtFullSideWithinAreaDecodes) {
+    std::vector<std::vector<std::array<uint8_t, 3>>> rows(1, std::vector<std::array<uint8_t, 3>>(16384));
+    rows[0][16383] = {7, 8, 9};
+    DecodedImage img;
+    ASSERT_TRUE(decode_image(test::make_png_rgb(rows), img));
+    EXPECT_EQ(img.width, 16384);
+    EXPECT_EQ(img.height, 1);
+    EXPECT_EQ(img.rgb[(16383 * 3) + 2], 9);
+}
+
+// Baseline grayscale JPEG, every 8x8 block DC diff 0 + EOB (2 bits, one 1-bit Huffman code per
+// table): decodes to flat 128. 16384x4104 is a 263 KB file of 67.2 Mpx.
+std::vector<uint8_t> make_jpeg_gray(uint16_t w, uint16_t h) {
+    std::vector<uint8_t> j = {0xFF, 0xD8, 0xFF, 0xDB, 0x00, 67, 0x00};  // SOI, DQT table 0
+    j.insert(j.end(), 64, 1);
+    const uint8_t sof[] = {0xFF,
+                           0xC0,
+                           0x00,
+                           11,
+                           8,
+                           static_cast<uint8_t>(h >> 8),
+                           static_cast<uint8_t>(h),
+                           static_cast<uint8_t>(w >> 8),
+                           static_cast<uint8_t>(w),
+                           1,
+                           1,
+                           0x11,
+                           0};
+    j.insert(j.end(), std::begin(sof), std::end(sof));
+    for (const uint8_t tc : std::array<uint8_t, 2>{0x00, 0x10}) {  // DC 0, AC 0: one 1-bit code, symbol 0
+        const uint8_t dht[] = {0xFF, 0xC4, 0x00, 20, tc, 1};
+        j.insert(j.end(), std::begin(dht), std::end(dht));
+        j.insert(j.end(), 15, 0);
+        j.push_back(0);
+    }
+    const uint8_t sos[] = {0xFF, 0xDA, 0x00, 8, 1, 1, 0x00, 0, 63, 0};
+    j.insert(j.end(), std::begin(sos), std::end(sos));
+    const uint64_t bits = 2ULL * ((w + 7) / 8) * ((h + 7) / 8);
+    j.insert(j.end(), bits / 8, 0);
+    if (bits % 8)
+        j.push_back(static_cast<uint8_t>((1u << (8 - (bits % 8))) - 1));  // pad with 1 bits
+    j.insert(j.end(), {0xFF, 0xD9});
+    return j;
+}
+
+// Each side within 16384, area 67.2 Mpx (32 rows past the cap): refused. The 64x48 control proves
+// the stream decodes, so the refusal is the cap.
+TEST(ImageDecode, JpegOverAreaCapRefused) {
+    DecodedImage img;
+    ASSERT_TRUE(decode_image(make_jpeg_gray(64, 48), img));
+    EXPECT_EQ(img.width, 64);
+    EXPECT_EQ(img.height, 48);
+    EXPECT_EQ(std::count(img.rgb.begin(), img.rgb.end(), 128), 64 * 48 * 3);
+    EXPECT_FALSE(decode_image(make_jpeg_gray(16384, 4104), img));
     EXPECT_TRUE(img.rgb.empty());
 }
 

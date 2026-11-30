@@ -6,6 +6,7 @@
 #include "core/logging.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 namespace imp {
@@ -207,39 +208,74 @@ QwenPatchifyConfig qwen_video_patchify_config() {
     return cfg;
 }
 
-bool qwen_patchify_video(std::span<const uint8_t* const> frames, int width, int height,
-                         const QwenPatchifyConfig& cfg, std::vector<QwenPatches>& out) {
+bool qwen_patchify_video_from(size_t num_frames, int width, int height, const VideoFrameSource& frame,
+                              const QwenPatchifyConfig& cfg, std::vector<QwenPatches>& out) {
     out.clear();
-    if (frames.empty() || width <= 0 || height <= 0 || !patchify_config_ok(cfg))
+    if (num_frames == 0 || num_frames > static_cast<size_t>(INT_MAX) || width <= 0 || height <= 0 || !frame ||
+        !patchify_config_ok(cfg))
         return false;
-    for (const uint8_t* f : frames)
-        if (!f)
-            return false;
 
     const int T = cfg.temporal_patch_size;
     const int factor = cfg.patch_size * cfg.merge_size;
-    const SmartResize rs = qwen_video_smart_resize(static_cast<int>(frames.size()), height, width, T, factor,
+    const SmartResize rs = qwen_video_smart_resize(static_cast<int>(num_frames), height, width, T, factor,
                                                    cfg.min_pixels, cfg.max_pixels);
     if (!rs.ok)
         return false;
 
-    std::vector<std::vector<uint8_t>> resized(frames.size());
-    for (size_t f = 0; f < frames.size(); ++f)
-        if (!resize_rgb(frames[f], width, height, rs, resized[f]))
+    std::vector<std::vector<uint8_t>> resized(num_frames);
+    for (size_t f = 0; f < num_frames; ++f) {
+        const uint8_t* src = frame(f);
+        if (!src || !resize_rgb(src, width, height, rs, resized[f]))
             return false;
+    }
 
     // Odd tail: HF pads with copies of the last frame up to a multiple of T.
-    const size_t groups = (frames.size() + static_cast<size_t>(T) - 1) / static_cast<size_t>(T);
+    const size_t groups = (num_frames + static_cast<size_t>(T) - 1) / static_cast<size_t>(T);
     out.resize(groups);
     std::vector<const uint8_t*> temporal(static_cast<size_t>(T));
     for (size_t g = 0; g < groups; ++g) {
         for (int t = 0; t < T; ++t)
             temporal[static_cast<size_t>(t)] =
-                resized[std::min((g * static_cast<size_t>(T)) + static_cast<size_t>(t), frames.size() - 1)]
+                resized[std::min((g * static_cast<size_t>(T)) + static_cast<size_t>(t), num_frames - 1)]
                     .data();
         patchify_resized(temporal, rs, cfg, out[g]);
     }
     return true;
+}
+
+bool qwen_patchify_video(std::span<const uint8_t* const> frames, int width, int height,
+                         const QwenPatchifyConfig& cfg, std::vector<QwenPatches>& out) {
+    out.clear();
+    for (const uint8_t* f : frames)
+        if (!f)
+            return false;
+    return qwen_patchify_video_from(
+        frames.size(), width, height, [&](size_t f) { return frames[f]; }, cfg, out);
+}
+
+bool qwen_patchify_encoded_video(std::span<const std::span<const uint8_t>> frames,
+                                 const QwenPatchifyConfig& cfg, std::vector<QwenPatches>& out) {
+    out.clear();
+    DecodedImage cur;  // the one full-size frame; decode_image frees it before the next decode
+    if (frames.empty() || !decode_image(frames[0], cur)) {
+        IMP_LOG_ERROR("Qwen video: could not decode video frame 0 (%zu bytes)",
+                      frames.empty() ? 0 : frames[0].size());
+        return false;
+    }
+    const int w0 = cur.width, h0 = cur.height;
+    const auto source = [&](size_t f) -> const uint8_t* {
+        if (f > 0 && !decode_image(frames[f], cur)) {
+            IMP_LOG_ERROR("Qwen video: could not decode video frame %zu (%zu bytes)", f, frames[f].size());
+            return nullptr;
+        }
+        if (cur.width != w0 || cur.height != h0) {
+            IMP_LOG_ERROR("Qwen video: frame %zu is %dx%d, frame 0 is %dx%d", f, cur.width, cur.height, w0,
+                          h0);
+            return nullptr;
+        }
+        return cur.rgb.data();
+    };
+    return qwen_patchify_video_from(frames.size(), w0, h0, source, cfg, out);
 }
 
 bool decode_rgb(std::span<const uint8_t> data, std::vector<uint8_t>& rgb, int& width, int& height) {
