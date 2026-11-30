@@ -204,6 +204,9 @@ void handle_metrics(const httplib::Request& /*req*/, httplib::Response& res, Ser
     out += "# HELP imp_otlp_unsampled_requests_total Requests whose traceparent cleared the sampled flag (not exported)\n";
     out += "# TYPE imp_otlp_unsampled_requests_total counter\n";
     out += "imp_otlp_unsampled_requests_total " + std::to_string(state.tracer.unsampled_requests()) + "\n";
+    out += "# HELP imp_otlp_dropped_spans_total Spans dropped because the export queue held 8192\n";
+    out += "# TYPE imp_otlp_dropped_spans_total counter\n";
+    out += "imp_otlp_dropped_spans_total " + std::to_string(state.tracer.dropped_spans()) + "\n";
 
     out += "# HELP imp_constrained_eager_fallback_total Constrained requests that requested "
            "logprobs and fell back from the ConstrainedPipeline to eager decode\n";

@@ -144,7 +144,7 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
     // request log is a forged identity in the audit trail (#1614).
     ctx.log_client_ip = state.client_key(req);
     ctx.log_client_request_id = sanitize_for_echo(req.get_header_value("X-Request-Id"), 128);
-    ctx.trace.traceparent = req.get_header_value("traceparent");
+    ctx.trace.traceparent = traceparent_header(req);
     ctx.log_raw_body = req.body;
     ctx.client_gone = req.is_connection_closed;
     ctx.log_skip = g_in_anthropic_shim;

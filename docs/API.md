@@ -159,15 +159,15 @@ Every response echoes back the `X-Request-Id` header, refusals and unmatched rou
 - Generation endpoints answer with the server's own completion id when no client id was sent, so every generation response carries some id a caller can quote.
 - With `--log-requests`, the JSONL record carries the client id as `client_request_id` next to the server `req_id`, the join an agent framework needs to attribute its own latency to this hop.
 - With `server.otlp_endpoint` set (the full traces URL of an OTLP/HTTP collector, JSON encoding, `http://` only), every generation request is exported as an OpenTelemetry span: a SERVER span named after the endpoint (`/v1/chat/completions`, `/v1/messages`, ...).
-- Span attributes: `imp.request_id`, `imp.client_request_id`, `gen_ai.request.model`, `gen_ai.usage.input_tokens` / `output_tokens`, `imp.cached_tokens`, `gen_ai.response.finish_reasons`, `imp.stream`, `imp.queue_ms`, `imp.ttft_ms`.
+- Span attributes: `imp.request_id`, `imp.client_request_id`, `gen_ai.request.model`, `gen_ai.usage.input_tokens` / `output_tokens`, `imp.cached_tokens`, `gen_ai.response.finish_reasons`, `imp.stream`, `imp.queue_ms`, `imp.ttft_ms`. A stream that ends on an engine fault after its 200 (`capacity`, `internal_error`) has span status ERROR and `error.type`.
 - Child spans on the request's timeline: `queue`, `prefill`, `decode` (the last two for streaming requests, where the first token is observed).
-- A W3C `traceparent` request header puts the hop inside the caller's trace (its trace id, the caller's span as parent); without one a trace id is minted.
+- A W3C `traceparent` request header puts the hop inside the caller's trace (its trace id, the caller's span as parent); without one, or with two `traceparent` headers, a trace id is minted. A version above `00` (not `ff`) parses by the `00` layout; `tracestate` is not forwarded.
 - A header with the sampled flag clear (`...-00`) is honoured the way a parent-based sampler would: ids are minted, nothing is exported.
 - The JSONL record carries the same `trace_id` / `span_id` either way.
 - Only requests that reach generation are traced; a request refused before it (4xx, 429, 503) emits no span.
-- Export runs on a background thread in one-second batches; an unreachable collector costs one warning and dropped batches, never request latency.
+- Export runs on a background thread in one-second batches of at most 512 spans; an unreachable collector costs one warning and dropped batches, never request latency. The queue holds at most 8192 spans while a collector stalls; past that new spans are dropped and counted.
 - Measured 2026-09-02 on Qwen3.8-27B: median request latency 113.6 ms with the collector up, 111.5 ms with it stopped.
-- `/metrics` counts `imp_otlp_spans_exported_total`, `imp_otlp_export_failures_total`, `imp_otlp_unsampled_requests_total`.
+- `/metrics` counts `imp_otlp_spans_exported_total`, `imp_otlp_export_failures_total`, `imp_otlp_unsampled_requests_total`, `imp_otlp_dropped_spans_total`.
 - Service name: `server.otlp_service_name` (default `imp-server`).
 - Verified against Jaeger v2.20 (OTLP/HTTP receiver, GenAI view) with an OpenTelemetry-SDK client: the hop lands under the client's span with `queue` / `prefill` / `decode` children on its timeline.
 

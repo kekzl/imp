@@ -5,8 +5,10 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <iterator>
 #include <random>
 
 using json = nlohmann::ordered_json;
@@ -50,11 +52,13 @@ json attr_str_array(const std::string& k, const std::vector<std::string>& vs) {
 
 bool parse_traceparent(const std::string& header, TraceContext& ctx) {
     // version(2)-traceid(32)-parentid(16)-flags(2) = 55 chars
-    if (header.size() != 55 || header[2] != '-' || header[35] != '-' || header[52] != '-')
+    if (header.size() < 55 || header[2] != '-' || header[35] != '-' || header[52] != '-')
         return false;
     const std::string ver = header.substr(0, 2), tid = header.substr(3, 32), pid = header.substr(36, 16),
                       flags = header.substr(53, 2);
-    if (ver != "00" || !is_lower_hex(tid) || !is_lower_hex(pid) || !is_lower_hex(flags))
+    if (!is_lower_hex(ver) || ver == "ff" || !is_lower_hex(tid) || !is_lower_hex(pid) || !is_lower_hex(flags))
+        return false;
+    if (ver == "00" ? header.size() != 55 : (header.size() > 55 && header[55] != '-'))
         return false;
     if (all_zero(tid) || all_zero(pid))
         return false;
@@ -62,6 +66,10 @@ bool parse_traceparent(const std::string& header, TraceContext& ctx) {
     ctx.parent_id = pid;
     ctx.sampled = (std::stoi(flags, nullptr, 16) & 1) != 0;
     return true;
+}
+
+std::string traceparent_header(const httplib::Request& req) {
+    return req.get_header_value_count("traceparent") == 1 ? req.get_header_value("traceparent") : "";
 }
 
 bool traceparent_sampled(const std::string& header) {
@@ -123,9 +131,15 @@ std::vector<OtlpSpan> spans_for_request(const RequestSpan& r, const std::string&
         root.int_attrs.emplace_back("imp.spec_accepted", r.spec_accepted);
         root.int_attrs.emplace_back("imp.spec_verify_steps", r.spec_verify_steps);
     }
-    root.int_attrs.emplace_back("http.response.status_code", r.http_status);
+    // Only a request that got its 200 reaches the accounting point (a refusal emits no span).
+    root.int_attrs.emplace_back("http.response.status_code", 200);
     if (!r.finish_reason.empty())  // semconv: string[] (one per choice)
         root.str_array_attrs.push_back({"gen_ai.response.finish_reasons", {r.finish_reason}});
+    // A stream that ended on an engine fault after its 200: KV drop "capacity", failed step "internal_error".
+    if (r.finish_reason == "capacity" || r.finish_reason == "internal_error") {
+        root.status_code = 2;
+        root.str_attrs.emplace_back("error.type", r.finish_reason);
+    }
     root.bool_attrs.emplace_back("imp.stream", r.stream);
     if (r.queue_ms >= 0)
         root.int_attrs.emplace_back("imp.queue_ms", static_cast<int64_t>(r.queue_ms));
@@ -172,7 +186,7 @@ std::string otlp_json(const std::vector<OtlpSpan>& spans, const std::string& ser
                    {"kind", s.kind},
                    {"startTimeUnixNano", std::to_string(s.start_ns)},
                    {"endTimeUnixNano", std::to_string(s.end_ns)},
-                   {"status", json{{"code", 1}}}};
+                   {"status", json{{"code", s.status_code}}}};
         if (!s.parent_id.empty())
             js["parentSpanId"] = s.parent_id;
         json attrs = json::array();
@@ -195,13 +209,13 @@ std::string otlp_json(const std::vector<OtlpSpan>& spans, const std::string& ser
              {"scopeSpans",
               json::array({json{{"scope", json{{"name", "imp-server"}, {"version", service_version}}},
                                 {"spans", jspans}}})}}})}};
-    return body.dump();
+    return body.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 Tracer::~Tracer() { stop(); }
 
 void Tracer::init(const std::string& endpoint, const std::string& service_name,
-                  const std::string& service_version) {
+                  const std::string& service_version, Poster poster) {
     if (endpoint.empty())
         return;
     const auto scheme_end = endpoint.find("://");
@@ -215,6 +229,7 @@ void Tracer::init(const std::string& endpoint, const std::string& service_name,
     path_ = path_start == std::string::npos ? "/v1/traces" : endpoint.substr(path_start);
     service_ = service_name.empty() ? "imp-server" : service_name;
     version_ = service_version;
+    poster_ = std::move(poster);
     enabled_ = true;
     stop_ = false;
     thread_ = std::thread([this] { worker_(); });
@@ -235,6 +250,10 @@ std::pair<std::string, std::string> Tracer::record(const RequestSpan& r) {
     }
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (pending_.size() + spans.size() > kMaxPendingSpans) {
+            dropped_spans_ += spans.size();
+            return ids;
+        }
         for (auto& s : spans)
             pending_.push_back(std::move(s));
     }
@@ -243,6 +262,8 @@ std::pair<std::string, std::string> Tracer::record(const RequestSpan& r) {
 }
 
 bool Tracer::post_(const std::string& body) {
+    if (poster_)
+        return poster_(body);
     httplib::Client cli(host_);
     cli.set_connection_timeout(2, 0);
     cli.set_read_timeout(5, 0);
@@ -251,33 +272,47 @@ bool Tracer::post_(const std::string& body) {
     return res && res->status >= 200 && res->status < 300;
 }
 
+// One batch: a throw (bad_alloc, poster) counts as a failed batch; the worker thread must outlive it
+// (an escaped exception in a bare std::thread is std::terminate for the whole server).
+void Tracer::export_batch_(const std::vector<OtlpSpan>& batch) {
+    bool ok = false;
+    try {
+        ok = post_(otlp_json(batch, service_, version_));
+    } catch (...) {
+        ok = false;
+    }
+    if (ok) {
+        exported_spans_ += batch.size();
+        return;
+    }
+    failed_batches_++;
+    if (!warned_) {
+        warned_ = true;
+        IMP_LOG_WARN(
+            "tracing: OTLP export to %s%s failed (%zu spans dropped); further failures are "
+            "counted, not logged",
+            host_.c_str(), path_.c_str(), batch.size());
+    }
+}
+
 void Tracer::worker_() {
     for (;;) {
         std::vector<OtlpSpan> batch;
         {
             std::unique_lock<std::mutex> lk(mu_);
-            // Batch what arrives within a second (or 256 spans), then export.
+            // Batch what arrives within a second (or 256 spans), then export at most kMaxBatchSpans.
             cv_.wait_for(lk, std::chrono::seconds(1), [this] { return stop_ || pending_.size() >= 256; });
             if (pending_.empty()) {
                 if (stop_)
                     return;
                 continue;
             }
-            batch.swap(pending_);
+            const size_t n = std::min(pending_.size(), kMaxBatchSpans);
+            batch.assign(std::make_move_iterator(pending_.begin()),
+                         std::make_move_iterator(pending_.begin() + static_cast<std::ptrdiff_t>(n)));
+            pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(n));
         }
-        const std::string body = otlp_json(batch, service_, version_);
-        if (post_(body)) {
-            exported_spans_ += batch.size();
-        } else {
-            failed_batches_++;
-            if (!warned_) {
-                warned_ = true;
-                IMP_LOG_WARN(
-                    "tracing: OTLP export to %s%s failed (%zu spans dropped); further failures are "
-                    "counted, not logged",
-                    host_.c_str(), path_.c_str(), batch.size());
-            }
-        }
+        export_batch_(batch);
         if (stop_) {
             std::lock_guard<std::mutex> lk(mu_);
             if (pending_.empty())

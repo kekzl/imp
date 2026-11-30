@@ -38,7 +38,7 @@ CompletionLog completion_log_(const httplib::Request& req, const ServerState& st
     lg.endpoint = req.path;
     lg.client_ip = state.client_key(req);
     lg.client_request_id = sanitize_for_echo(req.get_header_value("X-Request-Id"), 128);
-    lg.trace.traceparent = req.get_header_value("traceparent");
+    lg.trace.traceparent = traceparent_header(req);
     lg.raw_body = req.body;
     return lg;
 }
