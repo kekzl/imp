@@ -5,6 +5,9 @@
 #include "core/process_diag.h"
 #include "model/model_arch.h"
 #include "runtime/engine_config.h"
+#include "runtime/resolver_estimates.h"
+#include "model/model_config.h"
+#include "model/model_profile.h"
 #include "runtime/process_diag_install.h"
 
 #include <cstdio>
@@ -546,4 +549,44 @@ TEST(DispatchPolicyFwd, NullReadsOneDefaultAndAWiredPolicyIsItself) {
     EXPECT_EQ(a.attention.fmha_prefill_threshold, imp::DispatchPolicy{}.attention.fmha_prefill_threshold);
     imp::DispatchPolicy wired;
     EXPECT_EQ(&imp::dispatch_policy_or_default(&wired), &wired);
+}
+
+// Nemotron-3-Nano-30B-A3B NVFP4 on 32 GB: 15.42 GiB of loaded experts fit 26.90 GiB free, the 2 B per
+// element formula over all 52 layers read 66 GB and left every MoE layer on the host path (batch 8).
+TEST(ResolverEstimates, LoadedExpertBytesDecideHostResidency) {
+    imp::ModelConfig c;
+    c.n_layers = 52;
+    c.d_model = 2688;
+    c.n_experts = 128;
+    c.expert_d_ff = 1856;
+    const size_t free = 26900ull << 20, experts = 15790ull << 20;
+    EXPECT_EQ(imp::estimated_host_expert_layers(c, 0, free, 0), 52);
+    EXPECT_EQ(imp::estimated_host_expert_layers(c, 0, free, experts), 0);
+    EXPECT_EQ(imp::estimated_host_expert_layers(c, 0, free, 66000ull << 20), 52);  // Flash-Next class
+    EXPECT_EQ(imp::estimated_host_expert_layers(c, 4, free, experts), 4);          // moe.force_host_experts
+    EXPECT_LT(imp::approx_weight_footprint_bytes(c, 0, experts), free);
+    EXPECT_EQ(imp::approx_weight_footprint_bytes(c, 52, experts),
+              imp::approx_weight_footprint_bytes(c, 52, 0));
+}
+
+// Gemma-4-26B-A4B: 25 windowed layers 8 x 256, 5 global layers 2 x 512. FP16 K+V: 225280 B/token, the
+// widest shape on every layer 491520 (auto context 17208 on 32 GB); SWA sizing leaves the globals, 20480.
+TEST(ResolverEstimates, PerLayerKvGeometry) {
+    imp::ModelConfig c;
+    c.n_layers = 30;
+    c.n_kv_heads = 8;
+    c.sliding_window = 1024;
+    for (int l = 0; l < 30; l++) {
+        const bool global = l % 6 == 5;
+        c.n_kv_heads_per_layer.push_back(global ? 2 : 8);
+        c.head_dim_per_layer.push_back(global ? 512 : 256);
+        c.swa_layers.push_back(global ? 0 : 1);
+    }
+    imp::ModelProfile p;
+    p.attn_variant = imp::ModelProfile::AttnVariant::GEMMA4_SWA;
+    EXPECT_EQ(imp::kv_elems_per_token_per_layer(c, p, 512, false) * 2, 225280u);
+    EXPECT_EQ(imp::kv_elems_per_token_per_layer(c, p, 512, true) * 2, 20480u);
+    c.head_dim_per_layer.clear();
+    EXPECT_EQ(imp::kv_elems_per_token_per_layer(c, p, 512, false),
+              0u);  // uniform model: caller keeps its formula
 }

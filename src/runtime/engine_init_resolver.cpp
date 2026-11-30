@@ -5,6 +5,7 @@
 
 #include "runtime/engine.h"
 #include "runtime/model_source_bytes.h"
+#include "runtime/resolver_estimates.h"
 #include "runtime/rope_override.h"
 
 #include <algorithm>
@@ -41,6 +42,8 @@ namespace {
 
 // CUBLAS_WORKSPACE_CONFIG for deterministic cuBLAS: 8 workspaces of 4096 KiB.
 constexpr const char kCublasDeterministicWorkspace[] = ":4096:8";
+
+}  // namespace
 
 // Crude pre-upload weight-footprint estimate (weights are still host/mmap at
 // resolver time, so cudaMemGetInfo reports the near-empty card). Shared by
@@ -97,13 +100,14 @@ size_t kv_elems_per_token_per_layer(const ModelConfig& mcfg, const ModelProfile&
     return elems;
 }
 
+namespace {
+
 // Whether the upload will pin the host-resident experts (weight_upload.cpp host_experts_pinnable),
 // from the loaded expert tensors: all of them count, the upload may still keep some on the card.
 bool host_pins_experts(const Model& model, int host_expert_pool_mib) {
     const size_t bytes = model_host_expert_bytes(model);
     return !host_expert_pool_caps(bytes, host_expert_pool_mib) && host_ram_holds(bytes);
 }
-
 
 }  // namespace
 

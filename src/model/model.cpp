@@ -369,7 +369,7 @@ int kv_pin_context_cost_factor(ModelArch arch, QType pinned) {
 // QWEN4_EXP at 262144: 4 x 41k concurrent prompts all admitted (FP16 KV at the 131072 cap: 2 of 4,
 // TTFT 46.9 / 95.2 s), expert cache unchanged at 408 slots/layer. NIAH 3/3 past 131072 on RTX 5090:
 // Qwen3.8-27B 235502 tok, Nemotron-3-Nano 248544, Qwen3-VL-4B and Qwen3-Coder-30B 235458 (NVFP4 KV).
-// Out: FLINT 0/3 at 235447 tok (NVFP4 KV); GEMMA4 untested (17208-token context on 32 GB).
+// Out: FLINT 0/3 at 235447 tok (NVFP4 KV); GEMMA4 untested past 131072 (33584-token context on 32 GB).
 int auto_max_seq_len_cap(ModelArch arch) {
     switch (arch) {
         case ModelArch::QWEN4_EXP:
