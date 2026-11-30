@@ -358,8 +358,9 @@ std::vector<std::string> gguf_corpus() {
 std::vector<std::string> mmproj_corpus() {
     auto clip = [](uint32_t n_dims, uint64_t offset, uint32_t block_count, uint32_t patch) {
         GgufWriter w;
-        w.header(1, 6);
+        w.header(1, 7);
         w.kv_str("general.architecture", "clip");
+        w.kv_str("clip.projector_type", "gemma3");  // past the projector allow-list to the tensor walk
         w.kv_u32("clip.vision.block_count", block_count);
         w.kv_u32("clip.vision.embedding_length", 8);
         w.kv_u32("clip.vision.attention.head_count", 2);

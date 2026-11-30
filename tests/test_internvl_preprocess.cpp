@@ -2,6 +2,7 @@
 // (tests/fixtures/internvl, tools/internvl_fixture/run_preprocess.sh; crop_to_patches false).
 
 #include "model/image_placeholders.h"
+#include "vision/image_decode.h"
 #include "vision/image_processor.h"
 
 #include <cuda_fp16.h>
@@ -45,9 +46,10 @@ TEST(InternVLPreprocess, TileMatchesHfWithinOneStep) {
     const auto png = read_bytes(kDir + "/synth_300x200.png");
     const auto want = read_bytes(kDir + "/pixels_448.u8");  // [3, 448, 448] CHW
     ASSERT_EQ(want.size(), 3u * 448 * 448) << "missing fixture " << kDir;
-    std::vector<uint8_t> rgb;
-    int w = 0, h = 0;
-    ASSERT_TRUE(decode_rgb(png, rgb, w, h));
+    DecodedImage img;
+    ASSERT_TRUE(decode_image(png, img));
+    const std::vector<uint8_t>& rgb = img.rgb;
+    const int w = img.width, h = img.height;
     ASSERT_EQ(w, 200);
     ASSERT_EQ(h, 300);
 

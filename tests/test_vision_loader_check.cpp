@@ -90,8 +90,17 @@ TEST(VisionLoaderCheck, RejectsQwen3VLMerger) {
 TEST(VisionLoaderCheck, AcceptsTheDialectsItReads) {
     EXPECT_EQ(vision_projector_reject_reason("gemma3"), "");
     EXPECT_EQ(vision_projector_reject_reason("gemma4v"), "");
-    // No projector_type key at all is the LLaVA-ish default, not a refusal.
-    EXPECT_EQ(vision_projector_reject_reason(""), "");
+}
+
+// Allow-list (audit V-6): an unlisted type loaded into the Gemma-3 encoder and its images were
+// silently ignored. A missing key is llama.cpp's LLaVA 'mlp' default, refused too.
+TEST(VisionLoaderCheck, RefusesEveryProjectorTheEncoderDoesNotImplement) {
+    for (const char* p : {"mlp", "ldp", "ldpv2", "resampler", "idefics3", "qwen2vl_merger", "qwen25vl_merger",
+                          "pixtral", "internvl", "llama4", "Gemma3", "gemma3 ", ""}) {
+        const std::string reason = vision_projector_reject_reason(p);
+        EXPECT_FALSE(reason.empty()) << "'" << p << "' accepted";
+        EXPECT_NE(reason.find("gemma3"), std::string::npos) << p;
+    }
 }
 
 // ---- Gate 2: completeness ----

@@ -206,8 +206,9 @@ ImpError imp_enable_mtp_spec_decode(ImpContext ctx, int k);
 // --- Vision (Multimodal) ---
 
 // Set an image for the next generation. Must be called after imp_context_create
-// and before imp_generate/imp_generate_streaming. Only valid when mmproj was
-// loaded during context creation. Pass NULL to clear the image.
+// and before imp_generate/imp_generate_streaming. Valid with an mmproj tower or a
+// Qwen3-VL / InternVL checkpoint; IMP_ERROR_UNSUPPORTED without a tower and on Inkling-2
+// (its images go through imp-server only). Pass NULL to clear the image.
 ImpError imp_set_image(ImpContext ctx, const char* image_path);
 
 // Set image from raw memory (e.g. decoded base64). Pass NULL/0 to clear.

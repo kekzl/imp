@@ -552,6 +552,14 @@ bool Engine::encode_image_for(Request& req) {
         return false;
     // One block of rows per picture, in prompt order: the k-th image token of the prompt takes
     // row k (launch_replace_vision_embeddings, across prefill chunks via vision_emb_offset).
+    const int64_t rows = static_cast<int64_t>(vision_.num_image_tokens()) *
+                         static_cast<int64_t>(req.images.size());
+    if (const std::string why = mmproj_placeholder_error(req.input_tokens, vision_.soft_token_id(), rows);
+        !why.empty()) {
+        IMP_LOG_ERROR("mmproj: %s, request %llu not served", why.c_str(),
+                      static_cast<unsigned long long>(req.id));
+        return false;
+    }
     const size_t per_image = vision_.embeddings_bytes();
     auto buf = std::make_shared<Buffer>(Buffer::device(per_image * req.images.size()));
     if (!*buf)

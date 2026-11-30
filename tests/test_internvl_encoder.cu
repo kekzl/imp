@@ -13,6 +13,7 @@
 #include "model/safetensors_loader.h"
 #include "vision/qwen3vl_pipeline.h"
 #include "vision/qwen3vl_vision_load.h"
+#include "vision/image_decode.h"
 #include "vision/image_processor.h"
 
 #include <cuda_fp16.h>
@@ -199,9 +200,11 @@ TEST(InternVLEncoder, RealTowerCatMatchesHfFp32) {
     const std::vector<uint8_t> hf_tile((std::istreambuf_iterator<char>(tf)),
                                        std::istreambuf_iterator<char>());
     ASSERT_EQ(hf_tile.size(), 3u * 448 * 448);
-    std::vector<uint8_t> rgb, tile;
-    int w = 0, h = 0;
-    ASSERT_TRUE(decode_rgb(jpg, rgb, w, h));
+    std::vector<uint8_t> tile;
+    DecodedImage img;
+    ASSERT_TRUE(decode_image(jpg, img));
+    const std::vector<uint8_t>& rgb = img.rgb;
+    const int w = img.width, h = img.height;
     InternVLPreprocessConfig pc;
     std::vector<half> unused;
     ASSERT_TRUE(internvl_preprocess(rgb.data(), w, h, pc, unused, &tile));

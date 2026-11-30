@@ -16,7 +16,7 @@
 
 namespace imp {
 
-// Empty when this loader can read `projector_type`; otherwise the reason,
+// Empty for the projector types the encoder implements (gemma3, gemma4v); otherwise the reason,
 // phrased for whoever has to pick a different flag.
 std::string vision_projector_reject_reason(const std::string& projector);
 

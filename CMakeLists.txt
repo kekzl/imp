@@ -626,6 +626,7 @@ set(IMP_VISION_SOURCES
     src/vision/vision_model.cpp
     src/vision/vision_loader.cpp
     src/vision/vision_loader_check.cpp
+    src/vision/mmproj_prompt.cpp
     src/vision/qwen3vl_vision_map.cpp
     src/vision/qwen3vl_vision_config.cpp
     src/vision/vision_family.cpp
@@ -1067,6 +1068,7 @@ if(IMP_BUILD_TESTS)
         tests/test_safetensors_writer.cpp
         tests/test_awq_calibration.cpp
         tests/test_vision_loader_check.cpp
+        tests/test_mmproj_prompt.cpp
         tests/test_qwen3vl_vision_map.cpp
         tests/test_qwen3vl_vision_config.cpp
         tests/test_vision_family.cpp
