@@ -4,9 +4,46 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-11-30
+
+### Added
+- model: Looped-Qwen3.8-27B adapter (looped.adapter): core layers 24..39 run 3 passes with their own KV / GDN state, teacher-forced PPL tracks the reference vLLM plugin (+4.3 % vs +3.7 % over the base); LoRA on GDN projections and the gated q_proj (#3407)
+
 ### Changed
-- **Breaking:** server: a loopback-bound imp-server answers 403 to a Host other than loopback/`--host` (add `--allowed-hosts`) and to a cross-origin POST (proxied web UI: list its origin in `--cors-origins`); `/admin/*` 415s non-JSON bodies; `/admin/lora/load` reads only inside `--lora-dir` (default the models directory)
+- **Breaking:** server: a loopback-bound imp-server answers 403 to a Host other than loopback/`--host` (add `--allowed-hosts`) and to a cross-origin POST (proxied web UI: list its origin in `--cors-origins`); `/admin/*` 415s non-JSON bodies; `/admin/lora/load` reads only inside `--lora-dir` (default the models directory) (#3417)
 - **Breaking:** server: `IMP_API_KEY` in the environment turns auth on (or `--api-key-file`); fractional, boolean or out-of-range `n` / `max_tokens` and `repetition_penalty` > 1e4 answer 400; request ids carry 64 random bits; also: right-most untrusted `X-Forwarded-For` hop, 0600 request log (#3423)
+- serving: Qwen3 / Qwen3-MoE / Qwen3.5-3.8 / Nemotron-H auto context ceiling 131072 -> 262144, VRAM-bound per card (Qwen3.8-27B NVFP4 on RTX 5090 262144, NIAH 3/3 at 235502 tokens) (#3404)
+- deps: Bump node in /tools in the docker group across 1 directory (#3398)
+- deps: Bump the github-actions group with 4 updates (#3400)
+- deps: Bump the docker-compose group with 2 updates (#3401)
+- deps: Bump httpx from 0.28.1 to 0.29.0 in /tests/api in the pip group across 1 directory (#3399)
+
+### Fixed
+- serving: auto batch and context from what the card holds: Nemotron-3-Nano batch 8 -> 32, Gemma-4-26B context 17208 -> 33584, Flint advertises the 78544 tokens its KV pool reaches (was 131072, 503 past ~85k), first-start DaisyRose 96448 -> 131728 (#3406)
+- compose: full stack binds 127.0.0.1 (3 of 3 published ports were on every interface), Prometheus lifecycle API off, Open WebUI passes IMP_API_KEY; static gate tests/test_compose_bind.sh (#3410)
+- quantize: imp-quantize keeps mlp.shared_expert_gate.weight ([1, hidden], Qwen3-Next / 3.5 / 3.6 MoE) unquantized instead of writing NVFP4 the loader reads as F32 (#3411)
+- vision: Qwen3-VL video decodes one frame at a time (peak full-size frames 768 -> 1), image decode refuses area > 64 Mpx at the header (#3412)
+- server: JSON inside request strings parses with a 100-level depth bound (200000-deep tool_calls arguments segfaulted imp-server), video capped at 768 frames and 8 parts per request before any frame is read (#3413)
+- quantize: 7 imp-quantize input/output guards: --out == --model and a non-empty --out refused, raw SafeTensors shape guard, per-channel FP8 refused, nothing-to-quantize before the first shard (#3414)
+- vision: unservable image requests fail early: Inkling cancels instead of answering text-only, a 5-frame 1080^2 Qwen3-VL video pair fits the 4096-patch budget (was 4624), runtime.vision_max_patches < 256 rejected at load (#3415)
+- vision: mmproj image requests render through the model's template (tools, thinking, picture in its own turn), 1 typed soft token = 400 instead of every image row shifted, 2-entry projector allow-list, Inkling C API image = UNSUPPORTED (#3416)
+- quantize: 4 imp-quantize audit rows: AWQ skips an FP16-overflowing candidate instead of aborting, fused Q+gate found across shards, source shards = the index's file set (stray consolidated.safetensors ignored), wide-GQA help prints n_rep >= 4 (was 5) (#3418)
+- phrase-ban: banned_regex scan has a 50000-step budget per token shared by all patterns: 16 catastrophic patterns over a 256 B window 323 -> 0.51 ms per token (#3419)
+- vision: mmproj image requests keep the hard-coded first-user-turn render and answer 400 for what it cannot carry (tools, enable_thinking, reasoning_effort, a picture outside the first user message) instead of the #3416 template re-render (-120 lines) (#3420)
+- quantize,vision: modelopt config.json declares input_activations null (no input_scale written), mmproj resize failure fails the image, test-quantize SKIP exits 77, test-vision in make verify, 7 CPU tests for imp-quantize orchestration (#3422)
+- cli,eval: failed imp-cli and niah_bench runs exit non-zero (a failed `--bench` rep read 1.5-3x high tok/s at exit 0; capacity exit 9, cancel 8), one-shot error paths free once (#3426)
+- webui: an imported hidden user turn stays hidden only when it is the page's own continue turn (exact CONTINUE_TEXT, no images), any other hidden text or picture shows; chat import refuses files over 64 MiB (#3428)
+- tokenizer: bound adversarial pre-split cost: special pieces on a byte trie (Nemotron-3-Nano list: 3 x 4 MiB adversarial scans 55 ms, the old loop took 1167.5 ms per 1 MiB), Kimi class intersection as one extended class (2 MiB of capitals one piece, was a 640 MiB match heap then an error), match limit scales with the piece (#3427)
+- kv: an idle pin never keeps a fitting prompt out of an idle KV pool: admission releases idle session and cache_control pins instead of waiting for the 600 s session TTL (Flash-Next, 209k-token turn: ttft 602.9 s) (#3425)
+- server: /v1/completions and /infill write the --log-requests record and the OTLP span like chat (3 of 3 requests logged, was 0 of 3: non-stream, stream, infill) (#3429)
+
+### Internal
+- kv: FP8KVCache.SplitKHD256 compares split-K against non-split with an absolute floor of 1e-3 x max|ref| (red on main: 5/4096 outputs near 1e-6 read 59 % relative at 1e-6 absolute) (#3405)
+- e2e: DeviceFaultSignalTest is opt-in (IMP_TEST_DEVICE_FAULT=1, make test-device-fault): its injected null-pointer write logged a kernel Xid 31 on the desktop GPU on every test-e2e run (#3408)
+- audit: surface audit of HTTP API security, imp-quantize and src/vision: 46 findings (4 high), 59 refuted candidates, backlog B-147..B-161 (#3409)
+- audit: close the surface audit: 13 of 15 backlog rows B-147..B-161 fixed or partly fixed by #3410-#3420, B-153 and B-154 stay open (#3421)
+- audit: webui import, tokenizer_regex, OTLP traceparent, imp-cli, tools/eval: 25 findings, 0 high, 8 medium, backlog B-162..B-168 (#3424)
+- audit: status of the 2026-11-30 audits: B-153, B-162..B-164, B-166..B-168 fixed (#3423, #3426-#3428), B-165 partly (#3429), B-161 partly (#3422); both reports indexed; breaking-change note for #3423 (#3430)
 
 ## [0.72.0] - 2026-11-30
 
