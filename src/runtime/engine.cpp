@@ -964,6 +964,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // capacity resolutions (A7 step 5.4), which otherwise land mid-serving.
     prewarm_spec_scratch_();
     MemAccount::instance().checkpoint("05_post_warmup");
+    clamp_auto_max_seq_len_to_reachable_kv_();
 
     // I2: from here on, asking the driver for memory is a defect
     // (docs/internals/MEMORY.md A3.2, AUDIT B8). Debug builds abort on a

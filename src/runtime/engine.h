@@ -1039,6 +1039,8 @@ private:
     // Init KV sizing inputs; warmup re-sizes the pool at its own measurement (#2436).
     KvReplanInput kv_replan_{};
     void apply_measured_library_reserve_();
+    // Auto max_seq_len down to what the KV pool reaches once init is done (engine_kv_replan.cpp).
+    void clamp_auto_max_seq_len_to_reachable_kv_();
     // Launch the cached graph for state.n_tokens (or warm up / capture one).
     // Returns true when the forward ran (replay or captured+launched); false
     // means the caller runs the eager forward itself (warmup, capture or

@@ -40,4 +40,19 @@ void Engine::apply_measured_library_reserve_() {
         commit_before, commit_after, r.commit_blocks, ceiling_before, kv_cache_raw_->ceiling_blocks());
 }
 
+// The init clamp reads the pool ceiling, planned before warmup, snapshots and graphs took their VRAM:
+// Flint-NVFP4 advertised 131072 from 8231 blocks, growth stopped at 5347 and a 98215-token prompt
+// waited 10 s for VRAM, then 503. Clamped here, the server answers 400 context_length_exceeded.
+void Engine::clamp_auto_max_seq_len_to_reachable_kv_() {
+    if (max_seq_len_explicit_ || kv_cache_raw_ == nullptr)
+        return;
+    const int reach_blocks = kv_cache_raw_->reachable_blocks();
+    const int reach = reach_blocks * kv_cache_raw_->block_size();
+    if (reach <= 0 || reach >= rt_.max_seq_len)
+        return;
+    IMP_LOG_INFO("max_seq_len: auto %d -> %d (the KV pool reaches %d of its %d-block ceiling after init)",
+                 rt_.max_seq_len, reach, reach_blocks, kv_cache_raw_->ceiling_blocks());
+    rt_.max_seq_len = reach;
+}
+
 }  // namespace imp

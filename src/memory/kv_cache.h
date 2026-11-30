@@ -171,6 +171,9 @@ public:
     // moves: only while no block is held and nothing captured one (init, #2436). False and
     // unchanged when refused (fixed pool, held block, key min/max on) or the new pool fails.
     [[nodiscard]] bool raise_ceiling(int ceiling_blocks);
+    // Blocks a growth could reach now: committed plus what free VRAM above the allocator headroom
+    // holds, at most the ceiling (the cap try_grow_to applies). A fixed pool: its blocks.
+    [[nodiscard]] int reachable_blocks() const;
 
     // Block allocation / deallocation
     int allocate_block();
@@ -317,6 +320,7 @@ private:
     void zero_fence_();
     // try_grow_to's free-VRAM cap: target lowered to what fits above the allocator headroom.
     int cap_by_free_vram_(int target, int base);
+    [[nodiscard]] bool spare_vram_now_(size_t& spare, size_t& free_now, size_t& headroom) const;
     int try_grow_to_(int wanted, bool honor_retry);
     // True while a refused growth's retry window (grow_retry_ms_) is open.
     [[nodiscard]] bool grow_refused_recently_() const;

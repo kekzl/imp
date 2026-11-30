@@ -1039,8 +1039,16 @@ bool Engine::init_kv_cache() {
     kv_replan_set_pool(kv_replan_, per_block_total_bytes, kv_ceiling_blocks, kv_ceiling_effective);
     kv_cache_raw_ = kv_cache.get();
     kv_manager_ = std::make_unique<KVCacheManager>(std::move(kv_cache));
-    if (!max_seq_len_explicit_)
-        clamp_auto_max_seq_len_to_pool(rt_.max_seq_len, std::max(max_blocks, kv_ceiling_effective), kv_bs);
+    if (!max_seq_len_explicit_) {
+        // Constant library reserve charged: warmup's measurement raises the ceiling (apply_measured_
+        // library_reserve_), so clamp at the zero-reserve ceiling and let the post-init clamp settle it.
+        // At the charged ceiling DaisyRose kept 89056 of a 158080-token pool on a first start.
+        int clamp_blocks = std::max(max_blocks, kv_ceiling_effective);
+        if (kv_replan_.armed)
+            clamp_blocks = std::max(clamp_blocks,
+                                    replan_kv_for_measured_reserve(kv_replan_, 0).ceiling_blocks);
+        clamp_auto_max_seq_len_to_pool(rt_.max_seq_len, clamp_blocks, kv_bs);
+    }
     log_kv_pool_residency(*kv_cache_raw_);
     if (swa_sizing_active_) {
         kv_manager_->enable_swa_sizing(swa_window_max_, swa_slack_tokens_);
