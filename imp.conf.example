@@ -13,7 +13,7 @@
 #   imp-cli --set kv_cache.dtype=fp8 --set runtime.cuda_graphs=never ...
 
 [runtime]
-# Context length; 0 = auto (capped at 128K, VRAM and the model's declared context).
+# Context length; 0 = auto (capped at 256K on Qwen/Nemotron-H families, else 128K, VRAM and the model's declared context).
 # max_seq_len          = 0
 # Concurrent sequences per decode batch; 0 = auto from the weight footprint.
 # max_batch_size       = 0

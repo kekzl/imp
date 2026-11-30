@@ -1,7 +1,7 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
+verified: 2026-11-30
 commit: 89516523
 -->
 
@@ -98,6 +98,8 @@ Every yellow status in [`FEATURES.md`](FEATURES.md); all tracked under #1680 unl
 | Flint loses 7.6 % perplexity to activation quantization: prefill and the MoE path round activations to NVFP4 (W4A4), Recursive's runtimes and vLLM keep them 16-bit (W4A16). PPL 13.841 (imp) vs 12.861 (same weights, W4A16 CPU reference) vs 12.717 (BF16), 4095 rows | Flint (`kekzle/Flint-NVFP4`) | `--set gemm.nvfp4_prompt_a16_attn=true --set gemm.nvfp4_prompt_a16_moe=true`: PPL 12.8211 for pp512 -56 %, pp4096 -53 %; stays opt-in (ROADMAP B-85) | - |
 | Flint: a turn resent from a prefix snapshot can diverge after the first sentence (`degen_suite.py` multi-turn resend check, 1 FAIL of 49; first 60 characters equal), the chunk-split numerics class of #2152 | Flint | `runtime.deterministic=true` is untested on this model | - |
 | Flint runs with FP16 KV and without speculation: no KV dtype is measured for it, the checkpoint has no MTP head | Flint | - | - |
+| Flint advertises more context than its KV pool reaches, and retrieves badly past 64k: on 32 GB, `max_model_len` 131072, pool growth capped by free VRAM at 5347 of 8231 planned blocks, a 98215-token prompt cancelled (503); NIAH 8k / 64k pass, 32k returns `ZEBR A-32000-50`, NVFP4 KV at 235447 tokens 0/3 (2026-11-30) | Flint-NVFP4 | prompts under ~85k tokens; auto context stays at the 128K cap | - |
+| Gemma-4-26B-A4B gets 17208 tokens of auto context on 32 GB: the KV pool sizes every layer at the widest geometry (8 KV heads x head_dim 512, 491520 B/token FP16), while 25 of 30 layers hold 8 x 256 in a 1024-token window and 5 hold 2 x 512; SWA sizing yields to prefix caching (2026-11-30) | Gemma-4-26B-A4B NVFP4 | `kv_cache.dtype=nvfp4`: 68832 tokens; `kv_cache.swa_sizing=on` | - |
 | Gemma-4 on the FP8-KV quality gate: baseline perplexity on the gate corpus is broken | Gemma-4-it | scores text only inside its own turn framing; raw prose after BOS reads 19312; the same prose plus its turn framing (below) reads 18.16 (UD-Q4_K_M), 26.06 (NVFP4 export), 26.99 (imp-quantize NVFP4), 704 tokens; stays FP16 KV unless opted in; gate corpus `tools/analysis/ppl_corpus_gemma4_turn.txt` | #2044 |
 | Declares no FP8 KV hint | Qwen3.6-35B, Qwen3.5 | FP16 KV by default | - |
 | Quantised KV is a default only for QWEN35, QWEN36_MOE and QWEN4_EXP, and it is a trade | Qwen3.8-27B-NVFP4, Qwen3.5-4B-mxfp4, Qwen3.6-35B-A3B-NVFP4, Qwen3.8-Flash-Next-NVFP4 | `kv_cache.dtype=auto` resolves to NVFP4 for those families: +0.29..0.35 % PPL (Qwen3.8-27B), +0.15..0.18 % (Qwen3.5-4B mxfp4), for `max_model_len` 48512 -> 131072 tokens on a 32 GB card [PROV: commit=982cd43 date=2026-08-24]; Qwen3.6-35B +0.09 % (6.7939 -> 6.7998, 45k deterministic) for a 112336 -> 358176-token KV ceiling, tg128 -1.2 % at 512 / +1.5 % at 16384 context, NIAH 9/9 to 52417 tokens (#2415); QWEN4_EXP 4.4999 -> 4.5123 (+0.28 %, 45k deterministic) for a 95024 -> 262144-token pool, auto `max_seq_len` 262144 (`docs/BIG_MODELS.md`); QWEN3_NEXT (ceiling +12 %) stays FP16; opt out `kv_cache.dtype=fp16`, opt in elsewhere `=nvfp4` | #2415 |
