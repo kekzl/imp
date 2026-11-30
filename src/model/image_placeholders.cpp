@@ -198,4 +198,25 @@ int image_tokens_before(const std::vector<int32_t>& tokens, int32_t pad_id, int 
     return n;
 }
 
+std::expected<std::vector<int>, std::string> image_pad_positions(const std::vector<int32_t>& tokens,
+                                                                 int32_t pad_id,
+                                                                 const std::vector<int>& counts) {
+    std::vector<int> at;
+    for (size_t i = 0; i < tokens.size(); ++i)
+        if (tokens[i] == pad_id)
+            at.push_back(static_cast<int>(i));
+    if (counts.empty())
+        return std::unexpected(std::string("no picture to place"));
+    size_t total = 0;
+    for (size_t k = 0; k < counts.size(); ++k) {
+        if (counts[k] <= 0)
+            return std::unexpected("picture " + std::to_string(k) + " has no tokens");
+        total += static_cast<size_t>(counts[k]);
+    }
+    if (total != at.size())
+        return std::unexpected("prompt reserves " + std::to_string(at.size()) + " image tokens, its " +
+                               std::to_string(counts.size()) + " picture(s) need " + std::to_string(total));
+    return at;
+}
+
 }  // namespace imp

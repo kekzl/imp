@@ -503,5 +503,26 @@ TEST(QwenVideoLayout, LayoutHelperBuildsTheHfStamps) {
     EXPECT_EQ(layout.stamp_ids[1], (std::vector<int32_t>{27, 16, 13, 17, 6486, 29}));
 }
 
+// Qwen3VLPipeline::preprocess_video's bound: every frame pair fits the encoder's patch budget,
+// or the request dies on the worker after admission (audit V-7: 5 x 1080^2 gave 4624 > 4096).
+TEST(QwenVideoPatchify, OddFrameCountKeepsEveryPairWithinThePatchBudget) {
+    constexpr int kBudget = 4096, kSide = 1080;  // runtime.vision_max_patches default, 16x16 patches
+    const int64_t pair_pixels = int64_t{kBudget} * 16 * 16;
+    EXPECT_EQ(qwen_video_max_pixels(5, 2, pair_pixels), 4 * pair_pixels) << "t_bar 4 < 5 frames";
+    EXPECT_EQ(qwen_video_max_pixels(3, 2, pair_pixels), 3 * pair_pixels) << "3 frames < t_bar 4";
+    for (int n : {5, 9}) {
+        std::vector<std::vector<uint8_t>> frames;
+        for (int f = 0; f < n; ++f)
+            frames.push_back(synth_frame(f, kSide, kSide));
+        QwenPatchifyConfig cfg = qwen_video_patchify_config();
+        cfg.max_pixels = std::min<int64_t>(cfg.max_pixels, qwen_video_max_pixels(n, 2, pair_pixels));
+        std::vector<QwenPatches> groups;
+        ASSERT_TRUE(qwen_patchify_video(ptrs(frames), kSide, kSide, cfg, groups)) << n;
+        ASSERT_EQ(groups.size(), static_cast<size_t>((n + 1) / 2)) << n;
+        for (const QwenPatches& g : groups)
+            EXPECT_LE(g.tokens, kBudget) << n << " frames: " << g.grid_h << "x" << g.grid_w << " patches";
+    }
+}
+
 }  // namespace
 }  // namespace imp

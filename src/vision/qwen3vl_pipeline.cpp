@@ -265,7 +265,9 @@ bool Qwen3VLPipeline::preprocess_video(std::span<const std::span<const uint8_t>>
     cfg.patch_size = img.patch_size;
     cfg.merge_size = img.merge_size;
     cfg.temporal_patch_size = img.temporal_patch_size;
-    cfg.max_pixels = std::min<int64_t>(cfg.max_pixels, static_cast<int64_t>(frames.size()) * max_pixels());
+    cfg.max_pixels = std::min<int64_t>(cfg.max_pixels,
+                                       qwen_video_max_pixels(static_cast<int>(frames.size()),
+                                                             cfg.temporal_patch_size, max_pixels()));
     const bool ok = qwen_patchify_encoded_video(frames, cfg, out);
     if (!ok)
         IMP_LOG_ERROR("Qwen3-VL pipeline: could not patchify %zu video frames", frames.size());
