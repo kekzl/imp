@@ -161,6 +161,25 @@ std::string mmproj_preprocess_images(imp::Engine& engine, const ChatRequestParam
     return {};
 }
 
+std::string place_mmproj_vision_blocks(const imp::Tokenizer& tok, const imp::MmprojImageTokens& ids,
+                                       size_t n_images, std::vector<imp::ChatMessage>& msgs) {
+    const std::string& soft = tok.token_text(ids.soft);
+    if (soft.empty() || tok.find_token(soft) != ids.soft)
+        return "the tokenizer has no text for the image soft token " + std::to_string(ids.soft);
+    const std::vector<std::string> blocks(n_images, soft);
+    if (imp::server::place_vision_blocks(msgs, blocks))
+        return {};
+    std::string lead;
+    for (const auto& b : blocks)
+        lead += b;
+    for (auto& m : msgs)
+        if (m.role == "user") {
+            m.content = lead + m.content;
+            return {};
+        }
+    return "image parts need a user message to ride in";
+}
+
 namespace {
 
 std::string preprocess_audio_parts(const imp::AudioPipeline& audio, const ChatRequestParams& params,

@@ -5,6 +5,7 @@
 // imp::expand_vision_prompt.
 
 #include "handlers_internal.h"
+#include "vision/mmproj_prompt.h"
 
 #include <string>
 
@@ -43,6 +44,12 @@ void place_qwen_vision_blocks(const ChatRequestParams& params, const ChatStateSn
 // image into snap.vision_images (CPU). Returns "" or the 400 message.
 std::string mmproj_preprocess_images(imp::Engine& engine, const ChatRequestParams& params,
                                      ChatStateSnapshot& snap);
+
+// mmproj prompt: mark k becomes one soft token, so the model's template (tools, thinking, effort)
+// renders picture k where its part sat (audit V-4); unpaired marks: all ahead of the first user
+// turn. imp::expand_mmproj_image_placeholders grows them after tokenizing. "" or the 400 message.
+std::string place_mmproj_vision_blocks(const imp::Tokenizer& tok, const imp::MmprojImageTokens& ids,
+                                       size_t n_images, std::vector<imp::ChatMessage>& msgs);
 
 // Before rendering: refuses input_audio without a tower (400 audio_unavailable), mixed with
 // images/video, or undecodable; else WAV -> log-mel into snap.audio_inputs (CPU), salts the prefix

@@ -278,16 +278,6 @@ bool qwen_patchify_encoded_video(std::span<const std::span<const uint8_t>> frame
     return qwen_patchify_video_from(frames.size(), w0, h0, source, cfg, out);
 }
 
-bool decode_rgb(std::span<const uint8_t> data, std::vector<uint8_t>& rgb, int& width, int& height) {
-    DecodedImage img;  // JPEG via libjpeg-turbo, bit-identical to Pillow (#2381)
-    if (!decode_image(data, img))
-        return false;
-    width = img.width;
-    height = img.height;
-    rgb = std::move(img.rgb);
-    return true;
-}
-
 namespace {
 
 // Pillow ImagingResample, BICUBIC (a = -0.5), 8 bpc: separable, horizontal pass first, the

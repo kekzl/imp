@@ -96,10 +96,6 @@ using VideoFrameSource = std::function<const uint8_t*(size_t frame)>;
 [[nodiscard]] bool qwen_patchify_encoded_video(std::span<const std::span<const uint8_t>> frames,
                                                const QwenPatchifyConfig& cfg, std::vector<QwenPatches>& out);
 
-// Decodes PNG/JPEG/... bytes to [h, w, 3] u8 (stb, 16384 px side cap). false on failure.
-[[nodiscard]] bool decode_rgb(std::span<const uint8_t> data, std::vector<uint8_t>& rgb, int& width,
-                              int& height);
-
 // InternVL (GotOcr2 processor, crop_to_patches false): one square tile. Resize to size x size with
 // Pillow 8-bit bicubic (== torchvision uint8 antialiased bicubic), rescale, normalise by
 // mean/std, patchify to [patches, 3*P*P] FP16 in raster patch order, (channel, row, col) inside a

@@ -41,6 +41,27 @@ constexpr int kPrefillChunkDecodeCapHybrid = 512;
 int step_decode_cap(int cap, bool hybrid, size_t n_riders) {
     return (hybrid && n_riders > 0 && cap > 0) ? std::min(cap, kPrefillChunkDecodeCapHybrid) : cap;
 }
+
+// Qwen patches encode once (the encode clears them), then a global mmproj image (C API / imp-cli)
+// needs all of its soft tokens or none (a later text turn): soft token k takes row k (audit V-5).
+template <class EncodeQwen>
+bool prefill_vision_ready(const Request& req, int offset, const VisionPipeline& mm,
+                          const EncodeQwen& encode_qwen) {
+    if (!req.qwen_patches.empty() && !encode_qwen()) {
+        IMP_LOG_ERROR("Qwen3-VL: image encode failed, cancelling request %llu",
+                      static_cast<unsigned long long>(req.id));
+        return false;
+    }
+    if (offset != 0 || req.vision_emb || !mm.has_input() || !mm.is_available())
+        return true;
+    const std::string why = mmproj_placeholder_error(req.input_tokens, mm.soft_token_id(),
+                                                     mm.num_image_tokens(),
+                                                     /*allow_none=*/true);
+    if (!why.empty())
+        IMP_LOG_ERROR("mmproj: %s, cancelling request %llu", why.c_str(),
+                      static_cast<unsigned long long>(req.id));
+    return why.empty();
+}
 }  // namespace
 
 void Engine::step_prefill(cudaStream_t stream) {
@@ -538,15 +559,10 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         if (req->vision_content_hash == 0 && vision_.has_input() && vision_.is_available())
             req->vision_content_hash = pending_image_hash_;
     }
-    // Not gated on `offset == 0`: `qwen_patches` is cleared by the encode, so
-    // this runs exactly once regardless of how the prompt is chunked.
-    {
-        if (!req->qwen_patches.empty() && !encode_qwen_image_for_(*req, pf_stream)) {
-            IMP_LOG_ERROR("Qwen3-VL: image encode failed — cancelling request %llu",
-                          static_cast<unsigned long long>(req->id));
-            req->status = RequestStatus::CANCELLED;
-            return;
-        }
+    if (!prefill_vision_ready(*req, offset, vision_,
+                              [&] { return encode_qwen_image_for_(*req, pf_stream); })) {
+        req->status = RequestStatus::CANCELLED;
+        return;
     }
 
     // Build InferenceState

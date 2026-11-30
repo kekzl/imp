@@ -19,13 +19,22 @@ int vision_blk_layer_index(const std::string& name) {
 }
 
 std::string vision_projector_reject_reason(const std::string& projector) {
+    // Allow-list: the encoder implements these two; any other type loaded as Gemma-3 SigLIP and a
+    // non-Gemma template then rendered 0 soft tokens, so its images were ignored (audit V-6).
+    if (projector == "gemma3" || projector == "gemma4v")
+        return {};
     if (projector == "qwen3vl_merger") {
         return "projector_type 'qwen3vl_merger': the mmproj GGUF loader reads the LLaVA/SigLIP "
                "layout (separate attn_q/attn_k/attn_v, one projection), and Qwen3-VL exports fused "
                "attn_qkv, DeepStack mergers and a two-layer merger. Drop --mmproj and point --model "
                "at the Qwen3-VL SafeTensors checkpoint, which imp loads natively.";
     }
-    return {};
+    const std::string named = projector.empty() ? "none (llama.cpp reads a missing key as LLaVA 'mlp')"
+                                                : "'" + projector + "'";
+    return "projector_type " + named +
+           ": the mmproj loader implements the Gemma-3 (gemma3) and Gemma-4 (gemma4v) SigLIP towers "
+           "only. Use the projector GGUF exported for a Gemma-3/4 model, or a SafeTensors checkpoint "
+           "whose vision tower imp loads natively (Qwen3-VL, InternVL, Inkling-2).";
 }
 
 namespace {

@@ -4,6 +4,7 @@
 #include "memory/vram_allocator.h"
 #include "vision/vision_model.h"
 #include "vision/vision_encoder.h"
+#include "vision/mmproj_prompt.h"
 #include "core/logging.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -62,6 +63,9 @@ public:
     half* embeddings() const noexcept { return d_embeddings_.data(); }
     int num_image_tokens() const noexcept { return model_ ? model_->config.num_image_tokens : 0; }
     int32_t soft_token_id() const noexcept { return soft_token_id_; }
+    MmprojImageTokens image_tokens() const noexcept {
+        return {soft_token_id_, boi_id_, eoi_id_, num_image_tokens()};
+    }
     const VisionModel* vision_model() const noexcept { return model_.get(); }
 
 private:
