@@ -1,5 +1,7 @@
 #include "usage.h"
 
+#include "awq_sites.h"
+
 #include <cstdio>
 
 void usage() {
@@ -33,8 +35,8 @@ void usage() {
         "                sq loses at wide GQA: Qwen3-14B BD 9.9068 abs vs 10.0563 sq)\n"
         "  --calib-groups ABCDEG\n"
         "                Which AWQ scale groups run. Default by GQA width:\n"
-        "                ABCDEG when n_rep < 5 or the model has GDN layers,\n"
-        "                BDEG on dense models with n_rep >= 5.\n"
+        "                ABCDEG when n_rep < %lld or the model has GDN layers,\n"
+        "                BDEG on dense models with n_rep >= %lld.\n"
         "                  A q,k,v  <- input_layernorm        C o_proj   <- v_proj\n"
         "                  B gate,up<- post_attention_norm    D down_proj<- up_proj\n"
         "                  G linear_attn.in_proj_* <- input_layernorm   (qwen3_5 GDN)\n"
@@ -99,5 +101,6 @@ void usage() {
         "                sum(dW H dW^T) of NVFP4 minus FP8; else a text file of\n"
         "                '<layer>.<group> <score>' lines (e.g. measured PPL gains)\n"
         "  --dry-run    report what would be quantized and how large the result\n"
-        "                will be, against what the card has left. Writes nothing.\n");
+        "                will be, against what the card has left. Writes nothing.\n",
+        static_cast<long long>(imp::awq::kAwqWideGqaRep), static_cast<long long>(imp::awq::kAwqWideGqaRep));
 }

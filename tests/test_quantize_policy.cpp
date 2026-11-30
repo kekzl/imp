@@ -6,7 +6,10 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace imp::quantize {
@@ -218,6 +221,66 @@ TEST(FusedGateQProj, DoesNotGuessWhenTheLayerHasNoOProj) {
     // "shape[0] is even" heuristic would flag every ordinary projection.
     std::vector<RawTensor> ts = {tensor("model.layers.3.self_attn.q_proj.weight", {8192, 2048})};
     EXPECT_TRUE(find_fused_gate_q_projections(ts).empty()) << "no reference — must not guess";
+}
+
+// Q-8 (#3409): a sharded checkpoint can put a layer's q_proj and o_proj in different files;
+// a per-shard call never sees the pair and --keep-attn-gate quantized the gate silently.
+TEST(FusedGateQProj, PairsQProjAndOProjAcrossShards) {
+    const std::vector<RawTensor> shard1 = {tensor("model.layers.3.self_attn.q_proj.weight", {8192, 2048})};
+    const std::vector<RawTensor> shard2 = {tensor("model.layers.3.self_attn.o_proj.weight", {2048, 4096})};
+    const auto found = find_fused_gate_q_projections(
+        std::vector<const std::vector<RawTensor>*>{&shard1, &shard2});
+    ASSERT_EQ(found.size(), 1u) << "q_proj in shard 1, o_proj in shard 2: still one gated layer";
+    EXPECT_EQ(found[0], &shard1[0]);
+}
+
+// Q-11 (#3409): the source index decides the shard set. A Mistral repo ships
+// consolidated.safetensors next to model-0000N-of-0000M; globbing read both.
+namespace fs = std::filesystem;
+
+fs::path shard_dir(const char* stem) {
+    const fs::path p = fs::temp_directory_path() /
+                       (std::string("imp_qshard_") + stem + "_" + std::to_string(getpid()));
+    fs::remove_all(p);
+    fs::create_directories(p);
+    for (const char* f :
+         {"consolidated.safetensors", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"})
+        std::ofstream(p / f) << "x";
+    return p;
+}
+
+void write_index(const fs::path& dir, const std::string& weight_map) {
+    std::ofstream(dir / "model.safetensors.index.json")
+        << R"({"metadata":{},"weight_map":)" << weight_map << "}";
+}
+
+TEST(SourceShardFiles, TakesExactlyTheIndexedFilesAndIgnoresAStrayShard) {
+    const fs::path dir = shard_dir("indexed");
+    write_index(
+        dir,
+        R"({"a.weight":"model-00002-of-00002.safetensors","b.weight":"model-00001-of-00002.safetensors",)"
+        R"("c.weight":"model-00001-of-00002.safetensors"})");
+    const auto got = source_shard_files(dir);
+    ASSERT_TRUE(got.has_value()) << got.error();
+    ASSERT_EQ(got->size(), 2u) << "consolidated.safetensors is not in the index";
+    EXPECT_EQ((*got)[0], dir / "model-00001-of-00002.safetensors");
+    EXPECT_EQ((*got)[1], dir / "model-00002-of-00002.safetensors");
+    fs::remove_all(dir);
+}
+
+TEST(SourceShardFiles, GlobsWithoutAnIndexAndRefusesABadOne) {
+    const fs::path dir = shard_dir("glob");
+    auto got = source_shard_files(dir);
+    ASSERT_TRUE(got.has_value()) << got.error();
+    EXPECT_EQ(got->size(), 3u) << "no index: every *.safetensors, as before";
+
+    write_index(dir, R"({"a.weight":"model-00003-of-00003.safetensors"})");
+    EXPECT_FALSE(source_shard_files(dir).has_value()) << "an index naming a missing shard";
+    write_index(dir, R"({"a.weight":"../model-00001-of-00002.safetensors"})");
+    EXPECT_FALSE(source_shard_files(dir).has_value()) << "a shard name escaping the directory";
+    write_index(dir, R"([1,2])");
+    EXPECT_FALSE(source_shard_files(dir).has_value()) << "a weight_map that is not an object";
+    fs::remove_all(dir);
 }
 
 // The --dry-run size forecast is this arithmetic, and the writing path asserts

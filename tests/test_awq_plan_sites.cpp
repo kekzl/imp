@@ -2,11 +2,13 @@
 // unit-offset flag): every field is silent-wrong if incorrect - missing group member, wrong
 // offset flag, or hardcoded layer prefix all still load successfully. Pure function, no GPU.
 
+#include "../tools/imp-quantize/awq.h"
 #include "../tools/imp-quantize/awq_sites.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -552,4 +554,24 @@ TEST(AwqSites, DeepseekV2MoeLayerHasNoMlpNormFold) {
     for (const auto& s : sites)
         ys += s.group == 'Y';
     EXPECT_EQ(ys, 2);
+}
+
+// Q-6 (#3409): an AWQ candidate whose scaled weight passes FP16 max became inf in scale_cols_kernel
+// and aborted in quantize_fp16_to_nvfp4 (IMP_CHECK isfinite) before the search could skip it.
+// Audit case: dead channel at the 1e-4 floor, amax/amean ~1000, s_max ~3100 at alpha 1.
+TEST(AwqSearchGuard, ColumnAbsmaxTakesTheLargestMagnitudeOverEveryMatrix) {
+    // FP16 bits: 0x5640 = 100, 0xD640 = -100, 0x3C00 = 1, 0xC500 = -5.
+    const std::vector<uint16_t> a = {0x3C00, 0xD640, 0xC500, 0x3C00};  // [2, 2]
+    const std::vector<uint16_t> b = {0x5640, 0x3C00};                  // [1, 2]
+    const auto m = column_absmax({{&a, 2}, {&b, 1}}, 2);
+    ASSERT_EQ(m.size(), 2u);
+    EXPECT_EQ(m[0], 100.0f) << "column 0: 1, -5, 100";
+    EXPECT_EQ(m[1], 100.0f) << "column 1: -100, 1, 1";
+}
+
+TEST(AwqSearchGuard, SkipsACandidateWhoseScaledWeightPassesFp16Max) {
+    EXPECT_TRUE(scaled_overflows_fp16({22.0f, 1.0f}, {3100.0f, 1.0f})) << "22 * 3100 = 68200 > 65504";
+    EXPECT_FALSE(scaled_overflows_fp16({21.0f, 1.0f}, {3100.0f, 1.0f})) << "21 * 3100 = 65100 fits";
+    EXPECT_FALSE(scaled_overflows_fp16({65504.0f}, {1.0f})) << "alpha 0 (s = 1) never skips a finite weight";
+    EXPECT_TRUE(scaled_overflows_fp16({1.0f}, {std::numeric_limits<float>::infinity()}));
 }

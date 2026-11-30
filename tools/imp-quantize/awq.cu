@@ -100,6 +100,7 @@ std::expected<SearchResult, std::string> search_group_scale(const std::vector<Gr
         return out;
     }
     const float floor_a = static_cast<float>(amean) * 1e-4f;
+    const std::vector<float> col_amax = column_absmax(mats, K);
 
     const size_t elems = static_cast<size_t>(max_rows) * static_cast<size_t>(K);
     DeviceBuf d_scaled, d_deq, d_s, d_w, d_partial;
@@ -149,6 +150,9 @@ std::expected<SearchResult, std::string> search_group_scale(const std::vector<Gr
                 for (auto& v : s)
                     v /= norm;
         }
+        if (scaled_overflows_fp16(col_amax, s))
+            continue;  // Q-6: inf in the scaled copy aborts quantize_fp16_to_nvfp4
+
         // Error weight: layer output error is sum_j dw_j^2 E[x_j^2] once cross terms drop, so E[x^2]
         // is the right weight ((E|x|)^2 under-weights a heavy-tailed channel by its variance).
         // Pre-IMPCAL02 calibration files carry no second moment (act_sq empty) and keep the old weight.
@@ -198,9 +202,8 @@ std::expected<SearchResult, std::string> search_group_scale(const std::vector<Gr
 
         if (step == 0)
             rtn_err = err_alpha;
-        // A large alpha can push scaled weights past FP16 range; the objective
-        // then reads inf/NaN. Dropping those candidates outright is clearer
-        // than relying on NaN comparisons to lose silently.
+        // FP16 overflow is skipped before quantizing (above); any other non-finite
+        // objective is dropped here rather than losing NaN comparisons silently.
         if (!std::isfinite(err_alpha))
             continue;
         if (!have_best || err_alpha < best_err) {

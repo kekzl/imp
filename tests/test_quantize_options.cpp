@@ -1,7 +1,9 @@
 // imp-quantize command line and --out preparation (#3409 Q-3, Q-10, Q-12): each guard runs
 // before the first write, so a wrong flag costs a message, not a source checkpoint.
 
+#include "../tools/imp-quantize/awq_sites.h"
 #include "../tools/imp-quantize/options.h"
+#include "../tools/imp-quantize/usage.h"
 
 #include "common/exit_codes.h"
 
@@ -91,6 +93,16 @@ TEST(QuantizeOptions, NonEmptyOutNeedsForceWhichRemovesTheEarlierExport) {
     EXPECT_EQ(prepare_out_dir(opt), "");
     EXPECT_TRUE(fs::is_directory(opt.out_dir));
     fs::remove_all(root);
+}
+
+// Q-13: the help text said n_rep >= 5 while default_groups switches at kAwqWideGqaRep = 4.
+TEST(QuantizeUsage, WideGqaThresholdIsTheConstant) {
+    testing::internal::CaptureStdout();
+    usage();
+    const std::string text = testing::internal::GetCapturedStdout();
+    const std::string rep = std::to_string(awq::kAwqWideGqaRep);
+    EXPECT_NE(text.find("ABCDEG when n_rep < " + rep + " "), std::string::npos) << text;
+    EXPECT_NE(text.find("BDEG on dense models with n_rep >= " + rep + "."), std::string::npos);
 }
 
 }  // namespace

@@ -1,8 +1,14 @@
 #include "tensor_policy.h"
 
+#include "model/json_util.h"
 #include "model/nvfp4_module_policy.h"
+#include "model/safetensors_loader.h"
 
+#include <algorithm>
+#include <fstream>
 #include <map>
+#include <set>
+#include <sstream>
 
 namespace imp::quantize {
 namespace {
@@ -144,26 +150,33 @@ size_t nvfp4_output_bytes(int64_t N, int64_t K) {
 }
 
 std::vector<const RawTensor*> find_fused_gate_q_projections(const std::vector<RawTensor>& tensors) {
+    return find_fused_gate_q_projections(std::vector<const std::vector<RawTensor>*>{&tensors});
+}
+
+std::vector<const RawTensor*> find_fused_gate_q_projections(
+    const std::vector<const std::vector<RawTensor>*>& shards) {
     static const std::string kQ = ".q_proj.weight";
     static const std::string kO = ".o_proj.weight";
     // Compared per LAYER, keyed on the shared prefix. Pairing a q_proj against
     // some other layer's o_proj would report the wrong set the moment a hybrid
     // gives its layers different head counts.
     std::map<std::string, int64_t> o_proj_cols;
-    for (const auto& t : tensors) {
-        if (t.shape.size() == 2 && ends_with(t.name, kO))
-            o_proj_cols[t.name.substr(0, t.name.size() - kO.size())] = t.shape[1];
-    }
+    for (const auto* tensors : shards)
+        for (const auto& t : *tensors) {
+            if (t.shape.size() == 2 && ends_with(t.name, kO))
+                o_proj_cols[t.name.substr(0, t.name.size() - kO.size())] = t.shape[1];
+        }
     std::vector<const RawTensor*> out;
-    for (const auto& t : tensors) {
-        if (t.shape.size() != 2 || !ends_with(t.name, kQ))
-            continue;
-        const auto it = o_proj_cols.find(t.name.substr(0, t.name.size() - kQ.size()));
-        // No o_proj for this layer means no reference; a bare "shape[0] is even"
-        // test would flag every ordinary projection, so say nothing instead.
-        if (it != o_proj_cols.end() && t.shape[0] == 2 * it->second)
-            out.push_back(&t);
-    }
+    for (const auto* tensors : shards)
+        for (const auto& t : *tensors) {
+            if (t.shape.size() != 2 || !ends_with(t.name, kQ))
+                continue;
+            const auto it = o_proj_cols.find(t.name.substr(0, t.name.size() - kQ.size()));
+            // No o_proj for this layer means no reference; a bare "shape[0] is even"
+            // test would flag every ordinary projection, so say nothing instead.
+            if (it != o_proj_cols.end() && t.shape[0] == 2 * it->second)
+                out.push_back(&t);
+        }
     return out;
 }
 
@@ -177,6 +190,46 @@ std::vector<const RawTensor*> find_stacked_expert_tensors(const std::vector<RawT
             out.push_back(&t);
     }
     return out;
+}
+
+std::expected<std::vector<std::filesystem::path>, std::string> source_shard_files(
+    const std::filesystem::path& in_dir) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> shards;
+    const fs::path index = in_dir / "model.safetensors.index.json";
+    std::error_code ec;
+    if (fs::exists(index, ec)) {
+        std::ifstream f(index, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        const std::string text = ss.str();
+        JsonParser parser(text);
+        const JValue root = parser.parse();
+        const JValue* wm = (f && parser.ok() && root.type == JType::OBJECT) ? jobj_find(root, "weight_map")
+                                                                            : nullptr;
+        if (!wm || wm->type != JType::OBJECT)
+            return std::unexpected("cannot read the weight_map of " + index.string());
+        std::set<std::string> names;
+        for (const auto& kv : wm->obj)
+            if (kv.value.type == JType::STRING)
+                names.insert(kv.value.str_val);
+        for (const auto& n : names) {
+            if (!safetensors_shard_name_is_safe(n))
+                return std::unexpected("shard name escapes the model directory: '" + n + "' in " +
+                                       index.string());
+            if (!fs::is_regular_file(in_dir / n, ec))
+                return std::unexpected(index.string() + " names a missing shard: " + n);
+            shards.push_back(in_dir / n);
+        }
+    } else {
+        for (const auto& e : fs::directory_iterator(in_dir, ec))
+            if (e.path().extension() == ".safetensors")
+                shards.push_back(e.path());
+    }
+    if (shards.empty())
+        return std::unexpected("no .safetensors files in " + in_dir.string());
+    std::ranges::sort(shards);
+    return shards;
 }
 
 }  // namespace imp::quantize

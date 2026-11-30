@@ -12,10 +12,13 @@
 #include "expert_destack.h"
 #include "quant_report.h"
 
+#include "core/fp_bits.h"
 #include "model/safetensors_raw.h"
 #include "quant/awq_norm_fold.h"
 #include "quant/calibration_stats.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <expected>
 #include <map>
@@ -88,6 +91,25 @@ struct SearchResult {
     double err_rtn = 0.0;   // objective at alpha = 0
     double err_best = 0.0;  // objective at the winning alpha
 };
+
+// Q-6 (#3409): per-column max |W| over a group; a candidate whose max |W_ij * s_j| passes FP16 max
+// 65504 would be inf after scale_cols_kernel and abort in the NVFP4 tensor-scale check, so it is skipped.
+[[nodiscard]] inline std::vector<float> column_absmax(const std::vector<GroupMatrix>& mats, int64_t K) {
+    std::vector<float> out(static_cast<size_t>(K), 0.0f);
+    for (const auto& m : mats)
+        for (size_t i = 0; i < m.data->size(); i++) {
+            float& o = out[i % static_cast<size_t>(K)];
+            o = std::max(o, std::fabs(half_to_float((*m.data)[i])));
+        }
+    return out;
+}
+[[nodiscard]] inline bool scaled_overflows_fp16(const std::vector<float>& col_absmax,
+                                                const std::vector<float>& s) {
+    for (size_t j = 0; j < col_absmax.size() && j < s.size(); j++)
+        if (!(col_absmax[j] * s[j] <= 65504.0f))
+            return true;
+    return false;
+}
 
 // Searches alpha over [0,1], returns the winning scale vector. All matrices share inner
 // dimension K; act_mean is [K]. act_sq is the per-channel second moment E[x^2], may be empty,
