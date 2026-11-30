@@ -198,5 +198,25 @@ TEST(TokenizerAdversarialTest, SpecialScanCostIndependentOfPieceCount) {
     }
 }
 
+// T-4: one ill-formed byte made the whole text one piece (PCRE2 refuses the subject). Well-formed
+// runs split as usual; each ill-formed maximal subpart is its own piece (raw bytes, round-trips).
+TEST(TokenizerAdversarialTest, IllFormedUtf8OnlyIsolatesTheBadBytes) {
+    using V = std::vector<std::string>;
+    auto gpt2 = RegexPretokenizer::from_regexes({kGpt2PretokRegex}, nullptr);
+    ASSERT_NE(gpt2, nullptr);
+    EXPECT_EQ(gpt2->split("\xFFhello world"), (V{"\xFF", "hello", " world"}));
+    // Truncated 3-byte char = one subpart; F0 80 = two (80 is no valid second byte after F0).
+    EXPECT_EQ(gpt2->split("a\xE2\x82 b\xF0\x80"
+                          "c"),
+              (V{"a", "\xE2\x82", " b", "\xF0", "\x80", "c"}));
+    EXPECT_EQ(gpt2->split("x\xE2\x82"), (V{"x", "\xE2\x82"}));
+    // Surrogates (ED A0..BF) and overlongs (C0, C1, E0 80..9F) are ill-formed too.
+    EXPECT_EQ(gpt2->split("p\xED\xA0\x80q\xC0\xAFr"),
+              (V{"p", "\xED", "\xA0", "\x80", "q", "\xC0", "\xAF", "r"}));
+    // Well-formed multi-byte text is untouched.
+    const std::string ok = "na\xC3\xAFve \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x98\x80!";
+    EXPECT_EQ(gpt2->split(ok), (V{"na\xC3\xAFve", " \xE4\xB8\xAD\xE6\x96\x87", " \xF0\x9F\x98\x80!"}));
+}
+
 }  // namespace
 }  // namespace imp
