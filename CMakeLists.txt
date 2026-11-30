@@ -360,6 +360,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/head_norm_rope.cu
     src/compute/rms_norm_rows.cu
     src/compute/lora_rows.cu
+    src/compute/looped_kernels.cu
     src/compute/layernorm.cu
     src/compute/layernorm_rowblock.cu
     src/compute/fp32_residual_norm.cu
@@ -467,6 +468,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_kv_cache_init.cpp
     src/runtime/engine_kv_fp8_scale.cpp
     src/runtime/engine_kv_replan.cpp
+    src/runtime/engine_looped.cpp
     src/runtime/engine_workspace_warmup.cpp
     src/runtime/engine_graph_decode.cpp
     src/runtime/engine_scheduler.cpp
@@ -569,11 +571,14 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_prompt_logprobs.cu
     src/exec/executor_lm_head_fp8.cpp
     src/exec/executor_lora.cu
+    src/exec/executor_looped.cu
     src/exec/executor_control_vector.cu
     src/exec/executor_logit_lens.cu
     src/exec/executor_sae.cu
     src/exec/sae_load.cpp
     src/lora/lora_adapter.cpp
+    src/model/looped_adapter.cpp
+    src/model/model_loop.cpp
     src/lora/control_vector.cpp
     src/quant/gpt_oss_mxfp4_convert.cpp
     src/exec/executor_ffn.cu
@@ -1012,6 +1017,7 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_head_graph.cpp
         tests/test_forward_profile.cpp
         tests/test_lora_dims.cpp
+        tests/test_looped_adapter.cpp
         tests/test_control_vector.cpp
         tests/test_sae.cpp
         tests/test_fim.cpp
@@ -1472,6 +1478,7 @@ if(IMP_BUILD_TESTS)
 
     imp_add_test_module(test-compute GPU SOURCES
         tests/test_gemm_lt_ex.cu
+        tests/test_looped_kernels.cu
         tests/test_cuda_fault_signal.cu
         tests/test_shortconv.cu
         tests/test_inkling_parity.cu

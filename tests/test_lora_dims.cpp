@@ -50,6 +50,57 @@ TEST(LoraDimsTest, FfnTargetsRefusedWithoutDenseFfn) {
     EXPECT_TRUE(lora_proj_expected(LoraProj::Q, moe, &K, &N));
 }
 
+// Qwen3.8-27B: q_proj carries a per-head output gate (24 x [q 256 | gate 256] = 12288 rows) and the
+// 48 GDN layers adapt linear_attn.{in_proj_qkv 10240, in_proj_z 6144, in_proj_b / in_proj_a 48, out_proj}.
+TEST(LoraDimsTest, Qwen38GatedQAndGdnProjections) {
+    LoraDims q38{5120, 6144, 1024, 17408};
+    q38.q_proj_out = 12288;
+    q38.gdn_qkv = 10240, q38.gdn_inner = 6144, q38.gdn_heads = 48;
+    struct Row {
+        LoraProj p;
+        int K, N;
+    };
+    const Row rows[] = {{LoraProj::Q, 5120, 12288},       {LoraProj::O, 6144, 5120},
+                        {LoraProj::GDN_QKV, 5120, 10240}, {LoraProj::GDN_Z, 5120, 6144},
+                        {LoraProj::GDN_B, 5120, 48},      {LoraProj::GDN_A, 5120, 48},
+                        {LoraProj::GDN_OUT, 6144, 5120}};
+    for (const Row& r : rows) {
+        int K = 0, N = 0;
+        ASSERT_TRUE(lora_proj_expected(r.p, q38, &K, &N)) << static_cast<int>(r.p);
+        EXPECT_EQ(K, r.K) << static_cast<int>(r.p);
+        EXPECT_EQ(N, r.N) << static_cast<int>(r.p);
+    }
+    int K = 0, N = 0;
+    EXPECT_FALSE(lora_proj_expected(LoraProj::GDN_QKV, kLlama3B, &K, &N));  // no GDN layers
+    ASSERT_TRUE(lora_proj_expected(LoraProj::Q, kLlama3B, &K, &N));
+    EXPECT_EQ(N, 3072);  // no gate: q_out
+}
+
+TEST(LoraDimsTest, GdnKeysMapToTheirProjections) {
+    struct Row {
+        const char* key;
+        LoraProj p;
+        bool is_A;
+    };
+    const Row rows[] = {
+        {"base_model.model.model.language_model.layers.24.linear_attn.in_proj_qkv.lora_A.weight",
+         LoraProj::GDN_QKV, true},
+        {"base_model.model.model.layers.3.linear_attn.in_proj_z.lora_B.weight", LoraProj::GDN_Z, false},
+        {"base_model.model.model.layers.3.linear_attn.in_proj_b.lora_A.weight", LoraProj::GDN_B, true},
+        {"base_model.model.model.layers.3.linear_attn.in_proj_a.lora_B.weight", LoraProj::GDN_A, false},
+        {"base_model.model.model.layers.3.linear_attn.out_proj.lora_A.weight", LoraProj::GDN_OUT, true},
+    };
+    for (const Row& r : rows) {
+        int layer = -1;
+        LoraProj proj{};
+        bool is_A = !r.is_A;
+        ASSERT_TRUE(lora_parse_key(r.key, &layer, &proj, &is_A)) << r.key;
+        EXPECT_EQ(proj, r.p) << r.key;
+        EXPECT_EQ(is_A, r.is_A) << r.key;
+        EXPECT_GE(layer, 0) << r.key;
+    }
+}
+
 // H-012: "layers.x" is a malformed index, not layer 0 (atoi), and "3x" is not layer 3.
 TEST(LoraDimsTest, MalformedLayerIndexIsNotMapped) {
     for (const char* key : {"base_model.model.model.layers.x.self_attn.q_proj.lora_A.weight",

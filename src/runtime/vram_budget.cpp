@@ -273,8 +273,8 @@ VRAMBudget compute_vram_budget(const Model& model, const EngineConfig& config, i
     size_t ssm_footprint = 0;
     if (mcfg.ssm_inner_size > 0) {
         int n_ssm = 0;
-        for (int i = 0; i < mcfg.n_layers; i++)
-            if (model.layer(i).ssm_in.data != nullptr)
+        for (int i = 0; i < model.executed_layers(); i++)  // the loop passes' copies hold state too
+            if (model.executed_layer(i).ssm_in.data != nullptr)
                 n_ssm++;
         if (n_ssm > 0) {
             // Uses memory/ssm_state_size.h, the same header SSMState::init allocates from: must

@@ -19,7 +19,22 @@
 
 namespace imp {
 
-enum class LoraProj : uint8_t { Q = 0, K, V, O, GATE, UP, DOWN, COUNT };
+// GDN_*: Qwen3.5 / 3.8 linear_attn.{in_proj_qkv, in_proj_z, in_proj_b, in_proj_a, out_proj}.
+enum class LoraProj : uint8_t {
+    Q = 0,
+    K,
+    V,
+    O,
+    GATE,
+    UP,
+    DOWN,
+    GDN_QKV,
+    GDN_Z,
+    GDN_B,
+    GDN_A,
+    GDN_OUT,
+    COUNT
+};
 
 struct LoraWeights {
     void* A = nullptr;  // device F16 [r, K]
@@ -37,6 +52,12 @@ struct LoraDims {
     int q_out = 0;    // n_heads * head_dim
     int kv_out = 0;   // n_kv_heads * head_dim
     int d_ff = 0;     // dense FFN width; 0 = the model has no dense FFN
+    // q_proj rows when they carry a per-head output gate (Qwen3.5: 12288 = 24 x [q 256 | gate 256]);
+    // 0 = q_out. The delta lands on the projection output before the q / gate split.
+    int q_proj_out = 0;
+    int gdn_qkv = 0;    // GDN in_proj_qkv rows (conv channels, 10240); 0 = no GDN layers
+    int gdn_inner = 0;  // GDN in_proj_z rows and out_proj input (6144)
+    int gdn_heads = 0;  // GDN in_proj_b / in_proj_a rows (48)
 };
 
 // Expected [K, N] of one projection's adapter; false when the model has no
@@ -44,7 +65,7 @@ struct LoraDims {
 [[nodiscard]] inline bool lora_proj_expected(LoraProj p, const LoraDims& d, int* K, int* N) {
     switch (p) {
         case LoraProj::Q:
-            *K = d.d_model, *N = d.q_out;
+            *K = d.d_model, *N = d.q_proj_out > 0 ? d.q_proj_out : d.q_out;
             return true;
         case LoraProj::K:
         case LoraProj::V:
@@ -60,6 +81,19 @@ struct LoraDims {
         case LoraProj::DOWN:
             *K = d.d_ff, *N = d.d_model;
             return d.d_ff > 0;
+        case LoraProj::GDN_QKV:
+            *K = d.d_model, *N = d.gdn_qkv;
+            return d.gdn_qkv > 0;
+        case LoraProj::GDN_Z:
+            *K = d.d_model, *N = d.gdn_inner;
+            return d.gdn_inner > 0;
+        case LoraProj::GDN_B:
+        case LoraProj::GDN_A:
+            *K = d.d_model, *N = d.gdn_heads;
+            return d.gdn_heads > 0;
+        case LoraProj::GDN_OUT:
+            *K = d.gdn_inner, *N = d.d_model;
+            return d.gdn_inner > 0;
         default:
             return false;
     }
@@ -67,17 +101,18 @@ struct LoraDims {
 
 // PEFT key "...layers.{i}.<proj>.lora_{A,B}..." -> (layer, proj, is_A); false for keys that
 // are not per-layer pairs. A malformed i ("x", "3x", overflow) yields layer -1: load() refuses.
-// <proj>: self_attn.{q,k,v,o}_proj, mlp.{gate,up,down}_proj, Inkling attn.{wq_du,wk_dv,wv_dv,wo_ud}.
+// <proj>: self_attn.{q,k,v,o}_proj, mlp.{gate,up,down}_proj, linear_attn.{in_proj_qkv,in_proj_z,
+// in_proj_b,in_proj_a,out_proj}, Inkling attn.{wq_du,wk_dv,wv_dv,wo_ud}.
 [[nodiscard]] bool lora_parse_key(const std::string& key, int* layer, LoraProj* proj, bool* is_A);
 
-[[nodiscard]] constexpr uint8_t lora_proj_bit(LoraProj p) {
-    return static_cast<uint8_t>(1u << std::to_underlying(p));
+[[nodiscard]] constexpr uint16_t lora_proj_bit(LoraProj p) {
+    return static_cast<uint16_t>(1u << std::to_underlying(p));
 }
 
 // The projections a forward applies an adapter to. strict: a lora tensor outside them refuses the
 // load (Inkling); otherwise an unmapped tensor is skipped with a WARN (#522 v1).
 struct LoraTargets {
-    uint8_t mask = 0x7F;  // every LoraProj
+    uint16_t mask = 0x0FFF;  // every LoraProj
     bool strict = false;
 };
 
@@ -95,6 +130,10 @@ public:
     // case alpha/r fall back to the tensor shapes with scale=1). Returns
     // false with a logged reason on any parse/shape problem.
     [[nodiscard]] bool load(const std::string& path, int n_layers);
+    // Built in code instead of loaded (Looped Qwen3.8 folds its own pairs): n_layers empty slots at
+    // scale 1, then one F32 pair per call (A [r, K], B [N, r], uploaded F16). False on a bad pair.
+    void init_empty(int n_layers, std::string name);
+    [[nodiscard]] bool add_f32(int layer, LoraProj p, const float* A, const float* B, int r, int K, int N);
     // Before load(): a key lora_key_refusal names under t refuses the load before any device upload.
     void set_targets(const LoraTargets& t) { targets_ = t; }
     // Every loaded pair must match the base model's widths; `why` names the

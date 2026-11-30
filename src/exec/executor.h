@@ -65,6 +65,9 @@ namespace imp {
 
 class LoraAdapter;
 struct LoraWeights;
+enum class LoraProj : uint8_t;
+struct LoopedDevice;
+struct LoopedFolded;
 
 // Nvfp4DecodeContext moved to exec/quant_pipeline.h (build-only; consumed by
 // the QuantPipeline phase-3 helpers).
@@ -608,6 +611,10 @@ public:
     // I2: rank scratch for an adapter of max_rank, sized when it loads so set_lora allocates nothing.
     [[nodiscard]] bool reserve_lora_scratch(int max_rank);
 
+    // Looped Qwen3.8 (model/looped_adapter.h): uploads the folded entries / mixers and the pass buffers
+    // after the model's layer list expanded, and rebuilds the recurrent slot map for it. Init only.
+    [[nodiscard]] bool looped_install(const LoopedFolded& f, cudaStream_t stream, std::string* why);
+
     // Control vector (roadmap row 114): h += scale * v_l after layer l on every forward;
     // nullptr = off. Caller (Engine) invalidates captured graphs around a change: the
     // pointer and scale are kernel arguments.
@@ -735,9 +742,16 @@ private:
 
     // LoRA (issue #522)
     const LoraAdapter* lora_ = nullptr;
-    DeviceOwned<void> lora_scratch_;  // fp32[max_rank] + fp16[max_tokens*max_rank]
+    DeviceOwned<void> lora_scratch_;  // fp32[kLoraRowsMax*max_rank] + fp16[max_tokens*max_rank]
+    // exec/looped_device.h; null = no loop. shared_ptr: deleter bound at creation, the type stays incomplete
+    // here.
+    std::shared_ptr<LoopedDevice> looped_;
+    // Looped hooks before executed layer `layer`: anchor save, pass entry, cross-pass mixer, LoopCD.
+    void looped_before_layer_(int layer, int n, cudaStream_t stream);
     size_t lora_scratch_sz_ = 0;
     void lora_delta_(const LoraWeights& w, const void* x, void* y, int n, cudaStream_t stream);
+    // The active adapter's (layer, p) delta into y; no-op without an adapter or that pair.
+    void lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream);
     void wire_inkling_lora_();  // InklingRuntime::lora = the active adapter + its scratch planes
     const ControlVectorDevice* cvec_ = nullptr;
     float cvec_scale_ = 0.0f;

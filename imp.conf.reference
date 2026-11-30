@@ -258,6 +258,20 @@ attn_factor = 1.0
 beta_fast   = 32.0
 beta_slow   = 1.0
 
+[looped]
+# Looped Qwen3.8 (sliderforthewin/Looped-Qwen3.8-27B, MIT): a gated-workspace adapter on a
+# Qwen3.8-27B checkpoint that runs core layers 24..39 `passes` times per token, each pass with
+# its own KV and GDN state (docs/MODELS.md). Path of the adapter's ckpt_*.safetensors; its
+# sibling .json holds the loop config. "" = off. The calibrated MTP head of the same release
+# loads with speculative.mtp_head.
+adapter  =
+# Passes over the core layers (1 = the base model; the adapter was trained up to 4).
+passes   = 3
+# LoopCD-Hidden weight before the coda; < 0 = auto (0.15 at passes >= 3, else 0).
+cd_omega = -1.0
+# LoopCD reference: prev (the second-to-last pass) or first (pass 0).
+cd_ref   = prev
+
 [vram]
 # Commit the slot-shaped pools on demand: the SSM/GDN state slab commits one
 # slot per admitted sequence, the engine arena commits as tenants take (the
@@ -733,8 +747,9 @@ mtp_batch_verify_k_wide = 3
 # drafts is followed by one of N + 2 drafts. 0 = off. Qwen3.8-27B-NVFP4 agent replay,
 # 1 chat, same text: +1.99 % tok/ms at 6, +2.84 % at 7, +2.12 % at 8 (9 rows).
 mtp_batch_verify_k_streak = 7
-# External MTP head for a checkpoint without one: a .safetensors file with the Qwen mtp.* tensors of the
-# same base model, read only when MTP is requested. ggml-org Qwen3.8-27B-Q4_K_M with the NVFP4 export's
+# External MTP head: a .safetensors file with the Qwen mtp.* tensors of the
+# same base model, read only when MTP is requested; replaces the checkpoint's own head (Looped-Qwen3.8's
+# calibrated model-mtp.safetensors). ggml-org Qwen3.8-27B-Q4_K_M with the NVFP4 export's
 # mtp.safetensors: 1 stream 77.2 / 77.5 -> 92.9 / 124.6 tok/s.
 # e.g. "/models/Qwen3.8-27B-NVFP4-vllm/mtp.safetensors". Empty: an incomplete embedded head is completed
 # from a directory next to the model whose head equals its tensors byte for byte.

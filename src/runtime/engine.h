@@ -431,6 +431,7 @@ private:
     CudaGraphRunner decode_graph_pool_[kMaxGraphPoolSize];  // index = n_sequences - 1
     std::vector<std::unique_ptr<LoraAdapter>> lora_adapters_;
     int active_lora_ = 0;
+    std::unique_ptr<struct LoopedEngine> looped_;  // runtime/engine_looped.h; user adapters refused
     std::vector<std::unique_ptr<ControlVectorDevice>> control_vectors_;
     int active_cvec_ = 0;  // ids never reused: the prefix salt is (id, scale)
     float active_cvec_scale_ = 0.0f;

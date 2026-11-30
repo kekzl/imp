@@ -455,6 +455,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
                 if (populated > 0)
                     kv_layers = populated;
             }
+            kv_layers += model_->loop_pending_layers(true);  // a loop plan's pass copies, 0 otherwise
             // The KV dtype is final here (init_resolve_kv_dtype_ runs before
             // this), so size with its real per-element cost instead of the
             // old FP16 guess: the NVFP4-KV default on QWEN35 is 4x smaller.
@@ -482,8 +483,8 @@ void Engine::init_resolve_kv_dtype_policy_() {
             // over-commits.
             size_t per_slot_state = 0;
             if (mcfg.ssm_inner_size > 0 && mcfg.ssm_state_size > 0) {
-                int n_ssm = (kv_layers < mcfg.n_layers) ? (mcfg.n_layers - kv_layers)
-                                                        : mcfg.n_layers;
+                const int n_exec = model_->executed_layers();
+                int n_ssm = (kv_layers < n_exec) ? (n_exec - kv_layers) : n_exec;
                 const int ssm_heads = mcfg.ssm_dt_rank > 0 ? mcfg.ssm_dt_rank : 1;
                 // memory/ssm_state_size.h, F32 h state: runs BEFORE
                 // init_resolve_ssm_dtype_ picks the storage dtype, so it
@@ -938,6 +939,7 @@ void Engine::init_compute_max_seq_len_() {
             if (populated > 0)
                 kv_layer_count = populated;
         }
+        kv_layer_count += model_->loop_pending_layers(true);  // a loop plan's pass copies, 0 otherwise
         // SWA-aware sizing (kv_cache.swa_sizing): sliding-window layers hold
         // only a fixed trailing window, so count only global layers for the
         // per-token cost. Mirrors the auto-mode prefix-caching yield

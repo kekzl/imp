@@ -25,8 +25,8 @@ __global__ void norm_fold_zero_kernel(unsigned long long* p, int n) {
 void GraphExecutor::norm_fold_begin_(int n, cudaStream_t stream) {
     norm_fold_slot_ = 0;
     norm_fold_.clear();
-    norm_fold_on_ = n == 1 && !calib_ && lora_ == nullptr && cvec_ == nullptr && sae_rows_.empty() &&
-                    compute_dtype_ == QType::F16 && !model_->config().parallel_block;
+    norm_fold_on_ = n == 1 && !calib_ && lora_ == nullptr && looped_ == nullptr && cvec_ == nullptr &&
+                    sae_rows_.empty() && compute_dtype_ == QType::F16 && !model_->config().parallel_block;
     if (!norm_fold_on_)
         return;
     const size_t bytes = sizeof(unsigned long long) *

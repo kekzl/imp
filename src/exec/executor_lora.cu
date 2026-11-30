@@ -20,11 +20,15 @@
 
 namespace imp {
 
+// Rows up to this run the graph-safe rows kernels (decode, batched decode, spec verify); above, cuBLAS
+// (prefill, never captured).
+constexpr int kLoraRowsMax = 32;
+
 bool GraphExecutor::reserve_lora_scratch(int max_rank) {
-    // Generic: fp32 [max_rank] for decode + fp16 [max_tokens x max_rank] for prefill. Inkling: fp32
-    // [rows][max_rank] per q / k / v stream (inkling_lora_scratch_bytes). Grow-only.
+    // Generic: fp32 [kLoraRowsMax x max_rank] for decode rows + fp16 [max_tokens x max_rank] for prefill.
+    // Inkling: fp32 [rows][max_rank] per q / k / v stream (inkling_lora_scratch_bytes). Grow-only.
     const size_t need = inkling_ ? inkling_lora_scratch_bytes(inkling_->rows_cap, max_rank)
-                                 : (sizeof(float) * static_cast<size_t>(max_rank)) +
+                                 : (sizeof(float) * kLoraRowsMax * static_cast<size_t>(max_rank)) +
                                        (sizeof(half) * static_cast<size_t>(max_tokens_) * max_rank);
     if (need <= lora_scratch_sz_)
         return true;
@@ -72,20 +76,22 @@ void GraphExecutor::wire_inkling_lora_() {
 void GraphExecutor::lora_delta_(const LoraWeights& w, const void* x, void* y, int n,
                                 cudaStream_t stream) {
     const float s = lora_->scale();
-    if (n == 1) {
+    // Decode rows (batched decode, spec verify) run inside captured graphs: the rows kernels, no cuBLAS.
+    if (n <= kLoraRowsMax) {
         LoraRowsArgs a;
         a.A = static_cast<const half*>(w.A), a.B = static_cast<const half*>(w.B);
         a.r = w.r, a.K = w.K, a.N = w.N, a.scale = s;
         a.x = static_cast<const half*>(x), a.ldx = w.K;
         a.y = static_cast<half*>(y), a.ldy = w.N;
-        a.rows = 1;
+        a.rows = n;
         a.t = static_cast<float*>(lora_scratch_.get());
         lora_delta_rows(a, stream);
         return;
     }
     // Prefill: t = x · A^T  (gemm computes C = alpha · A_in @ B_w^T + beta · C
     // with B_w row-major [N, K] — exactly A's [r, K] layout).
-    half* t_buf = reinterpret_cast<half*>(static_cast<float*>(lora_scratch_.get()) + lora_->max_rank());
+    half* t_buf = reinterpret_cast<half*>(static_cast<float*>(lora_scratch_.get()) +
+                                          (kLoraRowsMax * static_cast<size_t>(lora_->max_rank())));
     int64_t x_shape[2] = {n, w.K};
     int64_t a_shape[2] = {w.r, w.K};
     int64_t t_shape[2] = {n, w.r};
@@ -98,6 +104,11 @@ void GraphExecutor::lora_delta_(const LoraWeights& w, const void* x, void* y, in
     Tensor yt(y, QType::F16, 2, y_shape, true);
     gemm(xt, at, tt, 1.0f, 0.0f, stream);
     gemm(tt, bt, yt, s, 1.0f, stream);
+}
+
+void GraphExecutor::lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream) {
+    if (const LoraWeights* w = lora_ != nullptr ? lora_->get(layer, p) : nullptr)
+        lora_delta_(*w, x, y, n, stream);
 }
 
 }  // namespace imp
