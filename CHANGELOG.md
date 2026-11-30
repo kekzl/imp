@@ -4,6 +4,9 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** server: a loopback-bound imp-server answers 403 to a Host other than loopback/`--host` (add `--allowed-hosts`) and to a cross-origin POST (proxied web UI: list its origin in `--cors-origins`); `/admin/*` 415s non-JSON bodies; `/admin/lora/load` reads only inside `--lora-dir` (default the models directory)
+
 ## [0.72.0] - 2026-11-30
 
 ### Added

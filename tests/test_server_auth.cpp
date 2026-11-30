@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 #include "cors.h"
+#include "trust_boundary.h"
 #include "utils.h"
 
 #include <string>
@@ -103,4 +104,61 @@ TEST(CorsOrigins, WildcardAllowsAny) {
     EXPECT_EQ(cors_allow_origin(list, "https://b.example"), "*");
     EXPECT_EQ(cors_allow_origin(list, ""), "*");
     EXPECT_EQ(cors_allow_origin(parse_cors_origins("https://a.example,*"), "https://c.example"), "*");
+}
+
+// AUDIT_SURFACES S-3: Host (DNS rebinding), Origin (cross-site POST), /admin Content-Type.
+using imp_server::admin_content_type_ok;
+using imp_server::default_allowed_hosts;
+using imp_server::host_allowed;
+using imp_server::origin_allowed;
+
+TEST(TrustBoundary, LoopbackBindAcceptsOnlyLoopbackHosts) {
+    const auto allowed = default_allowed_hosts("127.0.0.1", {});
+    EXPECT_TRUE(allowed.empty());
+    for (const char* h : {"127.0.0.1:8080", "localhost:8080", "LOCALHOST", "[::1]:8080", "127.1.2.3",
+                          "a.localhost:1", "localhost.", ""})
+        EXPECT_TRUE(host_allowed(h, "127.0.0.1", allowed)) << h;
+    for (const char* h : {"evil.example", "evil.example:8080", "localhost.evil.example", "128.0.0.1:8080",
+                          "[::2]:8080", "0.0.0.0:8080", "127.0.0.1.evil.example"})
+        EXPECT_FALSE(host_allowed(h, "127.0.0.1", allowed)) << h;
+}
+
+TEST(TrustBoundary, AllowedHostsAddNamesAndWiderBindAllowsAny) {
+    const auto listed = default_allowed_hosts("127.0.0.1", parse_cors_origins("imp.example, Box.Lan"));
+    EXPECT_TRUE(host_allowed("imp.example:443", "127.0.0.1", listed));
+    EXPECT_TRUE(host_allowed("box.lan", "127.0.0.1", listed));
+    EXPECT_FALSE(host_allowed("evil.example", "127.0.0.1", listed));
+    EXPECT_TRUE(host_allowed("evil.example", "0.0.0.0", default_allowed_hosts("0.0.0.0", {})));
+    EXPECT_TRUE(host_allowed("evil.example", "::", default_allowed_hosts("::", {})));
+    EXPECT_TRUE(host_allowed("anything", "127.0.0.1", default_allowed_hosts("127.0.0.1", {"*"})));
+    // A wide bind with an explicit list checks it; the bind address itself always passes.
+    const auto wide = default_allowed_hosts("192.168.1.5", {"imp.lan"});
+    EXPECT_TRUE(host_allowed("192.168.1.5:8080", "192.168.1.5", wide));
+    EXPECT_TRUE(host_allowed("imp.lan", "192.168.1.5", wide));
+    EXPECT_FALSE(host_allowed("evil.example", "192.168.1.5", wide));
+}
+
+TEST(TrustBoundary, CrossOriginStateChangeRefused) {
+    const std::vector<std::string> none;
+    EXPECT_FALSE(origin_allowed("POST", "https://evil.example", "127.0.0.1:8080", none));
+    EXPECT_FALSE(origin_allowed("DELETE", "http://127.0.0.1:9999", "127.0.0.1:8080", none));
+    EXPECT_FALSE(origin_allowed("POST", "null", "127.0.0.1:8080", none));
+    EXPECT_FALSE(origin_allowed("POST", "http://127.0.0.1:8080", "", none));
+    // Same origin (the built-in web UI), no Origin (curl, SDKs), reads, and listed origins pass.
+    EXPECT_TRUE(origin_allowed("POST", "http://127.0.0.1:8080", "127.0.0.1:8080", none));
+    EXPECT_TRUE(origin_allowed("POST", "http://LocalHost:8080", "localhost:8080", none));
+    EXPECT_TRUE(origin_allowed("POST", "", "127.0.0.1:8080", none));
+    EXPECT_TRUE(origin_allowed("GET", "https://evil.example", "127.0.0.1:8080", none));
+    EXPECT_TRUE(origin_allowed("POST", "https://a.example", "127.0.0.1:8080", {"https://a.example"}));
+    EXPECT_TRUE(origin_allowed("POST", "null", "127.0.0.1:8080", {"null"}));
+    EXPECT_TRUE(origin_allowed("POST", "https://evil.example", "127.0.0.1:8080", {"*"}));
+}
+
+TEST(TrustBoundary, AdminTakesJsonOrNoBody) {
+    EXPECT_TRUE(admin_content_type_ok(""));
+    EXPECT_TRUE(admin_content_type_ok("application/json"));
+    EXPECT_TRUE(admin_content_type_ok("Application/JSON; charset=utf-8"));
+    EXPECT_FALSE(admin_content_type_ok("text/plain;charset=UTF-8"));
+    EXPECT_FALSE(admin_content_type_ok("application/x-www-form-urlencoded"));
+    EXPECT_FALSE(admin_content_type_ok("multipart/form-data; boundary=x"));
 }

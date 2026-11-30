@@ -6,6 +6,7 @@
 #include "handlers.h"
 #include "handlers_internal.h"
 #include "sampling_fields.h"
+#include "trust_boundary.h"
 #include "utils.h"
 #include "runtime/config.h"
 
@@ -323,7 +324,10 @@ void handle_lora_load(const httplib::Request& req, httplib::Response& res, Serve
         send_json_error(res, 400, "invalid_request_error", "'path' (non-empty string) is required", "path");
         return;
     }
-    const std::string path = body["path"].get<std::string>();
+    const std::string& req_path = body["path"].get_ref<const std::string&>();
+    const std::string path = std::filesystem::path(req_path).is_absolute()
+                                 ? req_path
+                                 : (std::filesystem::path(state.lora_dir) / req_path).string();
     std::string name;
     if (body.contains("name")) {
         if (!body["name"].is_string() || body["name"].get<std::string>().empty()) {
@@ -341,6 +345,11 @@ void handle_lora_load(const httplib::Request& req, httplib::Response& res, Serve
                             "name");
             return;
         }
+    }
+    // Inside --lora-dir before anything opens it or the engine parks (S-4); relative = under it.
+    if (const std::string why = imp_server::lora_path_refusal(state.lora_dir, req_path); !why.empty()) {
+        send_json_error(res, 400, "invalid_request_error", why, "path", "lora_path_refused");
+        return;
     }
 
     std::lock_guard<std::timed_mutex> lock(state.mtx);

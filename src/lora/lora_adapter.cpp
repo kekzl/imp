@@ -193,7 +193,89 @@ std::string first_key_refusal(const JValue& header, const LoraTargets& t) {
     return {};
 }
 
+// dtype, shape and data_offsets of one header entry into r.
+std::vector<int64_t> read_tensor_fields(const JValue& tv, LoraTensorRef& r) {
+    std::vector<int64_t> shape;
+    for (auto& [tk, tvv] : tv.obj) {
+        if (tk == "dtype")
+            r.dtype = tvv.str_val;
+        else if (tk == "shape" && tvv.type == JType::ARRAY)
+            for (auto& d : tvv.arr)
+                shape.push_back(d.as_int());
+        else if (tk == "data_offsets" && tvv.type == JType::ARRAY && tvv.arr.size() == 2) {
+            r.off0 = static_cast<uint64_t>(tvv.arr[0].num_val);
+            r.off1 = static_cast<uint64_t>(tvv.arr[1].num_val);
+        }
+    }
+    return shape;
+}
+
+// One entry: 2-D, range inside the payload, dims in int32, dtype x shape == declared bytes.
+std::string tensor_ref_refusal(const std::string& key, const JValue& tv, uint64_t payload_bytes,
+                               LoraTensorRef& r) {
+    const std::vector<int64_t> shape = read_tensor_fields(tv, r);
+    if (shape.size() != 2 || r.off1 <= r.off0 || r.off1 > payload_bytes)
+        return "tensor '" + key + "' bad shape/offsets";
+    // Dims arrive as JSON doubles narrowed to int64 (#1605 class): sign, ceiling and product
+    // are checked before anything is sized from them (AUDIT F1-6).
+    if (shape[0] <= 0 || shape[1] <= 0 || shape[0] > INT32_MAX || shape[1] > INT32_MAX ||
+        shape[0] > INT64_MAX / shape[1])
+        return "tensor '" + key + "' dims [" + std::to_string(shape[0]) + ", " + std::to_string(shape[1]) +
+               "] out of range";
+    r.rows = shape[0];
+    r.cols = shape[1];
+    const uint64_t elem = (r.dtype == "F32") ? 4 : (r.dtype == "F16" || r.dtype == "BF16") ? 2 : 0;
+    if (elem == 0 || r.off1 - r.off0 != static_cast<uint64_t>(r.rows * r.cols) * elem)
+        return "tensor '" + key + "' payload " + std::to_string(r.off1 - r.off0) +
+               " bytes does not match shape [" + std::to_string(r.rows) + ", " + std::to_string(r.cols) +
+               "] " + r.dtype;
+    return {};
+}
+
 }  // namespace
+
+std::string lora_plan_tensors(const std::string& header_json, uint64_t payload_bytes, int n_layers,
+                              const LoraTargets& t, std::vector<LoraTensorRef>* out) {
+    out->clear();
+    JsonParser p(header_json);
+    JValue root = p.parse();
+    if (!p.ok() || root.type != JType::OBJECT)
+        return "safetensors header JSON parse failed";
+    // A strict forward refuses the whole adapter, not the tensors it would skip.
+    if (std::string why = first_key_refusal(root, t); !why.empty())
+        return why;
+
+    uint64_t declared = 0;
+    for (auto& [key, tv] : root.obj) {
+        if (key == "__metadata__" || tv.type != JType::OBJECT)
+            continue;
+        LoraTensorRef r;
+        if (!lora_parse_key(key, &r.layer, &r.proj, &r.is_A)) {
+            if (key.contains("lora"))
+                IMP_LOG_WARN(
+                    "LoRA: unsupported tensor '%s' skipped (per-layer q/k/v/o/gate/up/down, GDN "
+                    "in_proj_*/out_proj)",
+                    key.c_str());
+            continue;
+        }
+        if (r.layer < 0)
+            return "tensor '" + key + "' has a malformed layer index";
+        if (r.layer >= n_layers)
+            return "tensor '" + key + "' layer out of range (n_layers=" + std::to_string(n_layers) + ")";
+        if (std::string why = tensor_ref_refusal(key, tv, payload_bytes, r); !why.empty())
+            return why;
+        // Each range is inside the payload; together they may not exceed it either (overlap = re-reads).
+        declared += r.off1 - r.off0;
+        if (declared > payload_bytes)
+            return "tensors declare " + std::to_string(declared) + " bytes, the payload holds " +
+                   std::to_string(payload_bytes);
+        r.key = key;
+        out->push_back(std::move(r));
+    }
+    if (out->empty())
+        return "no usable lora_A/lora_B pairs (keys ...layers.N.<proj>.lora_{A,B}.weight)";
+    return {};
+}
 
 bool LoraAdapter::load(const std::string& path, int n_layers) {
     namespace fs = std::filesystem;
@@ -230,104 +312,50 @@ bool LoraAdapter::load(const std::string& path, int n_layers) {
     }
     std::string hdr(hdr_len, '\0');
     f.read(hdr.data(), static_cast<std::streamsize>(hdr_len));
-    std::vector<uint8_t> data(fsize - 8 - hdr_len);
-    f.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
 
-    JsonParser p(hdr);
-    JValue root = p.parse();
-    if (!p.ok() || root.type != JType::OBJECT) {
-        IMP_LOG_ERROR("LoRA: safetensors header JSON parse failed");
-        return false;
-    }
-
-    // Before any upload: a strict forward refuses the whole adapter, not the tensors it would skip.
-    if (const std::string why = first_key_refusal(root, targets_); !why.empty()) {
+    std::vector<LoraTensorRef> plan;
+    if (const std::string why = lora_plan_tensors(hdr, fsize - 8 - hdr_len, n_layers, targets_, &plan);
+        !why.empty()) {
         IMP_LOG_ERROR("LoRA: %s refused: %s", st_path.c_str(), why.c_str());
         return false;
     }
     layers_.assign(static_cast<size_t>(n_layers), {});
+    payload_bytes_read_ = 0;
 
-    for (auto& [key, tv] : root.obj) {
-        if (key == "__metadata__" || tv.type != JType::OBJECT)
-            continue;
-        int layer = -1;
-        LoraProj proj{};
-        bool is_A = false;
-        if (!lora_parse_key(key, &layer, &proj, &is_A)) {
-            if (key.contains("lora"))
-                IMP_LOG_WARN(
-                    "LoRA: unsupported tensor '%s' skipped (per-layer q/k/v/o/gate/up/down, GDN "
-                    "in_proj_*/out_proj)",
-                    key.c_str());
-            continue;
-        }
-        if (layer < 0) {
-            IMP_LOG_ERROR("LoRA: tensor '%s' has a malformed layer index", key.c_str());
+    std::vector<uint8_t> buf;
+    for (const LoraTensorRef& t : plan) {
+        // Only the declared range of a planned tensor is read (S-4), never the whole payload.
+        buf.resize(t.off1 - t.off0);
+        f.seekg(static_cast<std::streamoff>(8 + hdr_len + t.off0));
+        if (!f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()))) {
+            IMP_LOG_ERROR("LoRA: tensor '%s' short read", t.key.c_str());
             return false;
         }
-        if (layer >= n_layers) {
-            IMP_LOG_ERROR("LoRA: tensor '%s' layer out of range (n_layers=%d)", key.c_str(), n_layers);
-            return false;
-        }
-
-        std::string dtype;
-        std::vector<int64_t> shape;
-        uint64_t off0 = 0, off1 = 0;
-        for (auto& [tk, tvv] : tv.obj) {
-            if (tk == "dtype")
-                dtype = tvv.str_val;
-            else if (tk == "shape" && tvv.type == JType::ARRAY)
-                for (auto& d : tvv.arr)
-                    shape.push_back(d.as_int());
-            else if (tk == "data_offsets" && tvv.type == JType::ARRAY && tvv.arr.size() == 2) {
-                off0 = static_cast<uint64_t>(tvv.arr[0].num_val);
-                off1 = static_cast<uint64_t>(tvv.arr[1].num_val);
-            }
-        }
-        if (shape.size() != 2 || off1 <= off0 || off1 > data.size()) {
-            IMP_LOG_ERROR("LoRA: tensor '%s' bad shape/offsets", key.c_str());
-            return false;
-        }
-        // Dims arrive as JSON doubles narrowed to int64 (#1605 class): sign, ceiling and product
-        // are checked before anything is sized from them, and the payload must match the shape
-        // before the host copy is allocated (AUDIT F1-6).
-        if (shape[0] <= 0 || shape[1] <= 0 || shape[0] > INT32_MAX || shape[1] > INT32_MAX ||
-            shape[0] > INT64_MAX / shape[1]) {
-            IMP_LOG_ERROR("LoRA: tensor '%s' dims [%lld, %lld] out of range", key.c_str(),
-                          static_cast<long long>(shape[0]), static_cast<long long>(shape[1]));
-            return false;
-        }
-        const int64_t numel = shape[0] * shape[1];
-        const uint64_t elem = (dtype == "F32") ? 4 : (dtype == "F16" || dtype == "BF16") ? 2 : 0;
-        if (elem == 0 || off1 - off0 != static_cast<uint64_t>(numel) * elem) {
-            IMP_LOG_ERROR("LoRA: tensor '%s' payload %llu bytes does not match shape [%lld, %lld] %s",
-                          key.c_str(), static_cast<unsigned long long>(off1 - off0),
-                          static_cast<long long>(shape[0]), static_cast<long long>(shape[1]), dtype.c_str());
-            return false;
-        }
-        DeviceOwned<void> owned = upload_f16(data.data() + off0, off1 - off0, dtype, numel);
+        payload_bytes_read_ += buf.size();
+        DeviceOwned<void> owned = upload_f16(buf.data(), buf.size(), t.dtype, t.rows * t.cols);
         void* dev = owned.get();
         if (!dev) {
-            IMP_LOG_ERROR("LoRA: tensor '%s' upload failed (dtype=%s)", key.c_str(), dtype.c_str());
+            IMP_LOG_ERROR("LoRA: tensor '%s' upload failed (dtype=%s)", t.key.c_str(), t.dtype.c_str());
             return false;
         }
         device_allocs_.push_back(std::move(owned));
 
-        LoraWeights& w = layers_[layer].proj[std::to_underlying(proj)];
+        LoraWeights& w = layers_[t.layer].proj[std::to_underlying(t.proj)];
         // A is [r, K], B is [N, r]: the rank is declared twice and has to agree
         // whichever tensor the file lists first.
-        const int r_here = static_cast<int>(is_A ? shape[0] : shape[1]);
+        const int r_here = static_cast<int>(t.is_A ? t.rows : t.cols);
         if (w.r != 0 && w.r != r_here) {
-            IMP_LOG_ERROR("LoRA: tensor '%s' rank %d disagrees with its pair (%d)", key.c_str(), r_here, w.r);
+            IMP_LOG_ERROR("LoRA: tensor '%s' rank %d disagrees with its pair (%d)", t.key.c_str(), r_here,
+                          w.r);
             return false;
         }
         w.r = r_here;
-        if (is_A) {
+        if (t.is_A) {
             w.A = dev;
-            w.K = static_cast<int>(shape[1]);
+            w.K = static_cast<int>(t.cols);
         } else {
             w.B = dev;
-            w.N = static_cast<int>(shape[0]);
+            w.N = static_cast<int>(t.rows);
         }
         n_tensors_++;
     }

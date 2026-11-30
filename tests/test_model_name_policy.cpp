@@ -6,6 +6,7 @@
 
 #include "model_name_policy.h"
 #include "model_scan.h"
+#include "trust_boundary.h"
 
 #include <gtest/gtest.h>
 
@@ -91,6 +92,31 @@ TEST_F(PathWithin, TraversalIsResolvedBeforeTheCompare) {
 
 TEST_F(PathWithin, TrailingSlashBase) {
     EXPECT_TRUE(path_within(base_.string() + "/", base_ / "sub" / "m.gguf"));
+}
+
+// AUDIT_SURFACES S-4: /admin/lora/load reads only inside --lora-dir; relative = under it.
+TEST_F(PathWithin, LoraPathConfinedToLoraDir) {
+    using imp_server::lora_path_refusal;
+    const std::string dir = base_.string();
+    EXPECT_EQ(lora_path_refusal(dir, (base_ / "sub").string()), "");
+    EXPECT_EQ(lora_path_refusal(dir, "sub"), "");
+    EXPECT_EQ(lora_path_refusal(dir, "sub/absent.safetensors"), "");  // load() reports the missing file
+    for (const std::string& p : {std::string("/etc/passwd"), (base_ / ".." / "x.safetensors").string(),
+                                 std::string("../x"), base_.string() + "2/m.safetensors"})
+        EXPECT_NE(lora_path_refusal(dir, p).find("--lora-dir"), std::string::npos) << p;
+    EXPECT_NE(lora_path_refusal("", (base_ / "sub").string()).find("--lora-dir"), std::string::npos);
+}
+
+TEST_F(PathWithin, LoraDirSymlinkOutIsRefused) {
+    std::error_code ec;
+    std::filesystem::create_directory_symlink("/etc", base_ / "out", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    EXPECT_NE(imp_server::lora_path_refusal(base_.string(), "out/passwd"), "");
+    // A directory inside whose adapter file links out is refused too.
+    std::filesystem::create_directories(base_ / "ad");
+    std::filesystem::create_symlink("/etc/passwd", base_ / "ad" / "adapter_model.safetensors", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    EXPECT_NE(imp_server::lora_path_refusal(base_.string(), "ad"), "");
 }
 
 // #2884: one bad entry under --models-dir threw filesystem_error out of scan_model_files and

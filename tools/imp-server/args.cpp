@@ -24,6 +24,8 @@ void print_server_usage(const char* prog) {
             "  --chat-template <t>   auto, none, chatml, llama2, llama3, nemotron, gemma\n"
             "  --lora NAME=PATH      Load a PEFT LoRA adapter (repeatable); select per request via \"lora\" "
             "field\n"
+            "  --lora-dir <dir>      POST /admin/lora/load reads only inside DIR (default: the models\n"
+            "                        directory; neither = runtime loading refused)\n"
             "  --control-vector NAME=PATH  Load a llama.cpp control vector GGUF (repeatable); select per "
             "request\n"
             "                        via \"control_vector\": NAME or {\"name\": NAME, \"scale\": s}\n"
@@ -62,6 +64,8 @@ void print_server_usage(const char* prog) {
             "                         believed for rate limiting (default: header ignored)\n"
             "  --cors-origins <list>  Comma-separated browser origins allowed cross-origin, '*' = any\n"
             "                         (default: none, same-origin only)\n"
+            "  --allowed-hosts <list> Comma-separated Host names accepted besides loopback and the bind\n"
+            "                         address, '*' = any (default: loopback bind = loopback only, else any)\n"
             "  --max-n <n>            Cap on `n` completions per request (default 8, 0=unlimited)\n"
             "  --max-batch-items <n>  Cap on rerank documents / embeddings input (default 512)\n"
             "  --max-logit-bias <n>   Cap on logit_bias entries per request (default 1024)\n"
@@ -153,6 +157,10 @@ ServerArgs parse_server_args(int argc, char** argv) {
             args.trusted_proxies = argv[++i];
         } else if (std::strcmp(arg, "--cors-origins") == 0 && i + 1 < argc) {
             args.cors_origins = argv[++i];
+        } else if (std::strcmp(arg, "--allowed-hosts") == 0 && i + 1 < argc) {
+            args.allowed_hosts = argv[++i];
+        } else if (std::strcmp(arg, "--lora-dir") == 0 && i + 1 < argc) {
+            args.lora_dir = argv[++i];
         } else if (std::strcmp(arg, "--max-n") == 0 && i + 1 < argc) {
             args.max_n = cli_int(arg, argv[++i]);
         } else if (std::strcmp(arg, "--max-batch-items") == 0 && i + 1 < argc) {

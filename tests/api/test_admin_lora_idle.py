@@ -103,10 +103,16 @@ class TestLoraRouteValidation:
         assert r.status_code == 404, r.text
         assert "never-loaded" in _err(r)["message"]
 
-    def test_load_without_model_is_409(self, client, has_model):
+    def test_load_without_model_is_409(self, has_model, tmp_path):
         if has_model:
             pytest.skip("model-less real lane only")
-        r = client.post("/admin/lora/load", json={"path": "/tmp/adapter"})
+        port = _free_port()
+        proc = _start(port, "--lora-dir", str(tmp_path))
+        try:
+            r = httpx.post(f"http://127.0.0.1:{port}/admin/lora/load",
+                           json={"path": str(tmp_path / "adapter")}, timeout=5)
+        finally:
+            _stop(proc)
         assert r.status_code == 409, r.text
         assert "no model loaded" in _err(r)["message"]
 

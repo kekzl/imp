@@ -286,6 +286,9 @@ struct ServerState {
     std::string models_dir;       // directory to scan for available .gguf files
     std::string api_key;          // if non-empty, require Bearer token auth
     std::vector<std::string> cors_origins;  // --cors-origins, empty = no CORS headers (#2402)
+    std::string bind_host;                  // --host, accepted as a Host header name (S-3)
+    std::vector<std::string> allowed_hosts;  // default_allowed_hosts(--host, --allowed-hosts)
+    std::string lora_dir;                    // --lora-dir, else models_dir; empty = no runtime load (S-4)
     // --metrics-require-auth: gate /metrics behind api_key too (#1207). Default
     // off — the Prometheus scrape in monitoring/ is unauthenticated — but the
     // endpoint discloses model name, d_model and cumulative token counts.

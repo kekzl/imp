@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-11-30
+commit: 299a885a
 -->
 
 # API
@@ -173,7 +173,7 @@ Every response echoes back the `X-Request-Id` header, refusals and unmatched rou
 
 ## Admin: idle unload and LoRA
 
-Both sit behind the same `--api-key` and `--rate-limit` as every other non-probe route. Set `--api-key` on any server reachable by others: `/admin/lora/load` reads a path on the server host.
+Both sit behind the same `--api-key` and `--rate-limit` as every other non-probe route, and refuse a cross-origin `Origin` (403) and a non-JSON `Content-Type` (415), see [`DEPLOYMENT.md`](DEPLOYMENT.md#auth-and-exposure). Set `--api-key` on any server reachable by others: `/admin/lora/load` reads a path inside `--lora-dir` (default the models directory).
 
 **`--idle-unload-seconds N`** (default 0 = off, #2199)
 
@@ -193,7 +193,7 @@ Both sit behind the same `--api-key` and `--rate-limit` as every other non-probe
 | status | when |
 |---|---|
 | 200 `{"id", "name", "path", "loaded": true}` | loaded; `name` defaults to the path's last component without extension |
-| 400 `lora_load_failed` | missing path, not a PEFT adapter, or shapes do not match the model |
+| 400 `lora_path_refused` / `lora_load_failed` | `path` outside `--lora-dir` (relative resolves under it) or no LoRA directory, nothing opened / missing path, not a PEFT adapter, or shapes do not match the model |
 | 400 | `path` missing or not a non-empty string, `name` empty |
 | 409 `lora_already_loaded` | the name is taken |
 | 409 | no model loaded, or operator-suspended |

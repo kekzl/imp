@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-11-30
+commit: 299a885a
 -->
 
 # Deployment
@@ -164,22 +164,31 @@ Codes above 9 are unused; `imp-quantize` returns 1 for usage errors (was 2), sam
 --metrics-require-auth        # fold /metrics behind the same key
 --trusted-proxy 10.0.0.5      # believe X-Forwarded-For from these peers only
 --cors-origins https://a.example  # browser origins allowed cross-origin (default: none)
+--allowed-hosts imp.example   # Host names accepted besides loopback and the bind address
+--lora-dir /models/loras      # the only tree POST /admin/lora/load reads
 ```
 
-**No default credential, no default refusal.** Without `--api-key` every
-endpoint is open to whoever can reach the port: the shipped compose file
-publishes on `127.0.0.1`; widening it is a two-part change, `IMP_BIND` plus `IMP_API_KEY` together (#1619).
+**No default credential.** Without `--api-key` every endpoint is open to whoever can reach the port: the shipped compose file publishes on `127.0.0.1`; widening it is a two-part change, `IMP_BIND` plus `IMP_API_KEY` together (#1619).
 
 - `docker-compose.full.yml` binds Open WebUI, Prometheus and Grafana to the same `IMP_BIND`; widening it there also takes `WEBUI_AUTH=true` and a `GRAFANA_PASSWORD` (defaults: no login, `admin/admin` plus anonymous viewer).
 - `tests/test_compose_bind.sh` fails on a published port without a `127.0.0.1` default.
 
-**`--trusted-proxy` makes rate limiting work behind a proxy.** Without it
-`X-Forwarded-For` is ignored and every request from the proxy shares one
-bucket; with it the header is believed from those peers only - believing it
-from anyone else would let a client vary the header and bypass the limit (#1614).
+**A web page cannot drive the server.** Every request passes these checks in order, the shape of Ollama's `allowedHostsMiddleware` plus its origin list (vLLM and llama.cpp server check neither Host nor Origin):
 
-Per-request work is capped independently of the rate limit (one request can
-ask for many units of it):
+| check | refused | default |
+|---|---|---|
+| `Host` header | 403 unless empty, a loopback name (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), the `--host` address, or in `--allowed-hosts` (`*` = any) | `--host` loopback: loopback names only (DNS rebinding); any other bind: every Host |
+| `Origin` on POST/PUT/DELETE/PATCH | 403 unless same-origin (`Origin` authority = `Host`) or listed in `--cors-origins` | no `Origin` (curl, SDKs, Open WebUI's backend) passes |
+| `Content-Type` on `/admin/*` | 415 unless `application/json` or absent | `curl -d` sends a form type: add `-H 'Content-Type: application/json'` |
+| `--api-key` | 401, before `--rate-limit` and `--max-concurrent`: a wrong key takes no rate budget or in-flight slot | off |
+
+Behind a proxy that rewrites `Host` (the nginx example below), the built-in web UI's POSTs carry the public origin: list it in `--cors-origins`. A proxy that forwards the public `Host` (`proxy_set_header Host $host`) needs that name in `--allowed-hosts` on a loopback bind.
+
+**Runtime LoRA loads stay in one directory:** `POST /admin/lora/load` resolves `path` (relative = under the directory) inside `--lora-dir`, default the models directory, and answers 400 `lora_path_refused` otherwise; with neither set it refuses every path. The loader checks the safetensors header (per-layer `lora_A`/`lora_B` keys, declared bytes inside the file) before it reads any payload, then reads only those tensors.
+
+**`--trusted-proxy` makes rate limiting work behind a proxy.** Without it `X-Forwarded-For` is ignored and every request from the proxy shares one bucket; with it the header is believed from those peers only - believing it from anyone else would let a client vary the header and bypass the limit (#1614).
+
+Per-request work is capped independently of the rate limit (one request can ask for many units of it):
 
 | flag | default | bounds |
 |---|---|---|
@@ -217,13 +226,7 @@ location / {
 }
 ```
 
-`proxy_buffering off` is the line people forget: with buffering on, streaming
-responses arrive in one lump at the end and every client reports TTFT equal
-to total latency. `limit_conn` is the connection-level backpressure imp
-itself does not have: `--max-concurrent`/`--rate-limit` run only after a
-request body is fully read, and the worker pool (`--max-concurrent + 8`
-threads, 60 s read timeout) can be tied up by a peer holding open connections
-that never finish a body - cap connections per peer at the proxy.
+`proxy_buffering off` is the line people forget: with buffering on, streaming responses arrive in one lump at the end and every client reports TTFT equal to total latency. `limit_conn` is the connection-level backpressure imp itself does not have: `--max-concurrent`/`--rate-limit` run only after a request body is fully read, and the worker pool (`--max-concurrent + 8` threads, 60 s read timeout) can be tied up by a peer holding open connections that never finish a body - cap connections per peer at the proxy.
 
 ## Health, metrics, lifecycle
 

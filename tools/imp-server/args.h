@@ -49,6 +49,11 @@ struct ServerArgs : CommonArgs {
     // --cors-origins: comma list of browser origins allowed cross-origin; "*" = any. Empty
     // (default) sends no Access-Control-Allow-* headers, same-origin only (#2402).
     std::string cors_origins;
+    // --allowed-hosts: Host names accepted besides loopback and the bind address, "*" = any. Empty:
+    // loopback bind = loopback only (DNS rebinding, S-3), wider bind = any.
+    std::string allowed_hosts;
+    // --lora-dir: the only tree POST /admin/lora/load reads (S-4). Empty = the models directory.
+    std::string lora_dir;
     // Per-request work multipliers. Each of these turns one HTTP request into
     // N units of engine work while counting as one against --rate-limit and
     // --max-concurrent (#1616).

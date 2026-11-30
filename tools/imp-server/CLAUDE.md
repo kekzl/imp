@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-11-30
+commit: 299a885a
 -->
 
 # tools/imp-server - the HTTP surface
@@ -45,6 +45,7 @@ make test-agents-external # real aider / Claude Code / OpenAI Agents SDK
 
 - A mock test proves nothing about the server.
 - CORS off unless `--cors-origins` lists the Origin (#2402). Policy: `cors_allow_origin` in `cors.h`, mirrored in `tests/api/mock_server.py`.
+- Host, cross-origin POST and `/admin/*` Content-Type refusals run before auth (S-3): `trust_boundary.h`, mirrored in `mock_server.py` `_trust_refused`. A test sending a foreign `Host` or `Origin` expects 403.
 
 ## Do not touch
 
