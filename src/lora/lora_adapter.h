@@ -119,6 +119,24 @@ struct LoraTargets {
 // Why load() refuses this safetensors key under t; empty = loaded, skipped or not a lora tensor.
 [[nodiscard]] std::string lora_key_refusal(const std::string& key, const LoraTargets& t);
 
+// One adapter tensor as the safetensors header declares it; offsets are relative to the payload.
+struct LoraTensorRef {
+    std::string key;
+    int layer = -1;
+    LoraProj proj{};
+    bool is_A = false;
+    std::string dtype;
+    int64_t rows = 0, cols = 0;
+    uint64_t off0 = 0, off1 = 0;
+};
+
+// Every header check of load(), before one payload byte is read (AUDIT_SURFACES S-4): >= 1 per-layer
+// lora_A/lora_B tensor, dtype x shape == declared bytes, inside payload_bytes, sum <= payload_bytes.
+// "" = ok and `out` holds the tensors to read; else the refusal.
+[[nodiscard]] std::string lora_plan_tensors(const std::string& header_json, uint64_t payload_bytes,
+                                            int n_layers, const LoraTargets& t,
+                                            std::vector<LoraTensorRef>* out);
+
 class LoraAdapter {
 public:
     LoraAdapter() = default;
@@ -153,6 +171,8 @@ public:
     float scale() const { return scale_; }
     int max_rank() const { return max_rank_; }
     const std::string& name() const { return name_; }
+    // Payload bytes the last load() read from disk: only the planned tensors' ranges (S-4).
+    uint64_t payload_bytes_read() const { return payload_bytes_read_; }
 
 private:
     struct LayerSlots {
@@ -164,6 +184,7 @@ private:
     float scale_ = 1.0f;
     int max_rank_ = 0;
     int n_tensors_ = 0;
+    uint64_t payload_bytes_read_ = 0;
     std::string name_;
 };
 

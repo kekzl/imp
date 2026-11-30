@@ -98,7 +98,7 @@ start_server() {  # start_server <extra imp-server args...>
     docker rm -f "$CTR" >/dev/null 2>&1 || true
     docker run -d --name "$CTR" --gpus all -v "$MODELS_DIR":/models:ro -v "$ADIR":/adapters:ro \
         "${DOCKER_EXTRA[@]}" -p "$PORT":"$PORT" "$IMG" imp-server --model "/models/$MODEL" --host 0.0.0.0 --port "$PORT" \
-        --max-concurrent 8 "$@" >/dev/null || return 1
+        --max-concurrent 8 --lora-dir /adapters "$@" >/dev/null || return 1
     local i
     for i in $(seq 1 120); do
         curl -s "$BASE/health" 2>/dev/null | grep -q '"model_loaded":true' && return 0

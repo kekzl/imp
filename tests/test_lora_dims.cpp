@@ -146,5 +146,61 @@ TEST(LoraDimsTest, MalformedLayerIndexRefusesTheLoad) {
     EXPECT_NE(log.find(key), std::string::npos) << log;
 }
 
+// AUDIT_SURFACES S-4: a base-model shard passes the header-size check; it is refused from its
+// header alone, with zero payload bytes read (the old load read the whole payload first).
+TEST(LoraDimsTest, BaseShardRefusedBeforeAnyPayloadRead) {
+    const std::string hdr =
+        "{\"model.layers.0.self_attn.q_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[64,64],"
+        "\"data_offsets\":[0,8192]}}";
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("imp_lora_base_shard_" + std::to_string(::getpid()) + ".safetensors");
+    {
+        std::ofstream f(path, std::ios::binary);
+        const uint64_t n = hdr.size();
+        f.write(reinterpret_cast<const char*>(&n), sizeof(n));
+        f.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+        const std::string payload(8192, '\0');
+        f.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+    LoraAdapter a;
+    testing::internal::CaptureStderr();
+    const bool ok = a.load(path.string(), 4);
+    const std::string log = testing::internal::GetCapturedStderr();
+    std::filesystem::remove(path);
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(a.payload_bytes_read(), 0u);
+    EXPECT_NE(log.find("no usable lora_A/lora_B"), std::string::npos) << log;
+}
+
+// The plan holds only the adapter pair: a 1 MiB non-LoRA tensor beside it is never read.
+TEST(LoraDimsTest, PlanReadsOnlyDeclaredLoraRanges) {
+    const std::string hdr =
+        "{\"__metadata__\":{\"format\":\"pt\"},"
+        "\"base_model.model.model.layers.1.self_attn.q_proj.lora_A.weight\":"
+        "{\"dtype\":\"F32\",\"shape\":[2,4],\"data_offsets\":[0,32]},"
+        "\"base_model.model.model.layers.1.self_attn.q_proj.lora_B.weight\":"
+        "{\"dtype\":\"F32\",\"shape\":[8,2],\"data_offsets\":[32,96]},"
+        "\"model.embed_tokens.weight\":"
+        "{\"dtype\":\"F16\",\"shape\":[512,1024],\"data_offsets\":[96,1048672]}}";
+    std::vector<LoraTensorRef> plan;
+    ASSERT_EQ(lora_plan_tensors(hdr, 1048672, 4, LoraTargets{}, &plan), "");
+    ASSERT_EQ(plan.size(), 2u);
+    uint64_t bytes = 0;
+    for (const LoraTensorRef& t : plan) {
+        EXPECT_EQ(t.layer, 1);
+        bytes += t.off1 - t.off0;
+    }
+    EXPECT_EQ(bytes, 96u);
+    // Ranges past the payload, and overlapping ranges that sum past it, are refused.
+    EXPECT_NE(lora_plan_tensors(hdr, 95, 4, LoraTargets{}, &plan), "");
+    const std::string overlap =
+        "{\"m.layers.0.self_attn.q_proj.lora_A.weight\":"
+        "{\"dtype\":\"F32\",\"shape\":[2,4],\"data_offsets\":[0,32]},"
+        "\"m.layers.0.self_attn.q_proj.lora_B.weight\":"
+        "{\"dtype\":\"F32\",\"shape\":[4,2],\"data_offsets\":[0,32]}}";
+    EXPECT_NE(lora_plan_tensors(overlap, 32, 4, LoraTargets{}, &plan).find("declare"), std::string::npos);
+    EXPECT_EQ(lora_plan_tensors(overlap, 64, 4, LoraTargets{}, &plan), "");
+}
+
 }  // namespace
 }  // namespace imp

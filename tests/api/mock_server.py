@@ -100,8 +100,10 @@ class MockConfig:
     def __init__(self, latency_ms=5, fail_rate=0.0, oom=False, idle_unload_seconds=0, fim=True,
                  responses_store_ttl=3600.0, responses_store_max_entries=1000,
                  responses_store_max_bytes=256 << 20, swap_models=None, cors_origins="",
-                 max_queued_tokens=0, prefill_ms=0, kv_capacity_tokens=0):
+                 max_queued_tokens=0, prefill_ms=0, kv_capacity_tokens=0, allowed_hosts=""):
         self.latency_ms = latency_ms
+        # --allowed-hosts (S-3): the mock binds loopback, so empty = loopback names only.
+        self.allowed_hosts = [h.strip(" \t").lower() for h in allowed_hosts.split(",") if h.strip(" \t")]
         # Prompts over this many tokens get the KV-capacity refusal (0 = off).
         self.kv_capacity_tokens = kv_capacity_tokens
         # --cors-origins (#2402): same parse as cors.h parse_cors_origins.
@@ -260,11 +262,44 @@ class MockHandler(BaseHTTPRequestHandler):
         self._send_error(404, f"Model '{model}' not found. Loaded: {self.config.current_model}")
         return False
 
+    def _trust_refused(self) -> bool:
+        """main.cpp pre-routing + trust_boundary.h (S-3): Host, Origin, /admin Content-Type."""
+        host = self.headers.get("Host", "")
+        name = host[1:host.find("]")] if host.startswith("[") else (
+            host.rsplit(":", 1)[0] if host.count(":") == 1 else host)
+        name = name.rstrip(".").lower()
+        loopback = (name in ("", "localhost", "::1") or name.endswith(".localhost")
+                    or re.fullmatch(r"127\.\d{1,3}\.\d{1,3}\.\d{1,3}", name) is not None)
+        allowed = self.config.allowed_hosts
+        status = msg = None
+        if not (loopback or "*" in allowed or name in allowed):
+            status, msg = 403, "Host header not allowed: add the name to --allowed-hosts"
+        else:
+            origin = self.headers.get("Origin", "")
+            cors = self.config.cors_origins
+            if origin and self.command in ("POST", "PUT", "DELETE", "PATCH") and not (
+                    "*" in cors or origin in cors
+                    or ("://" in origin and host and origin.split("://", 1)[1].lower() == host.lower())):
+                status, msg = 403, "cross-origin request refused: add the Origin to --cors-origins"
+            elif urlparse(self.path).path.startswith("/admin/"):
+                ct = self.headers.get("Content-Type", "")
+                if ct and ct.split(";", 1)[0].strip().lower() != "application/json":
+                    status, msg = 415, "/admin/* takes Content-Type: application/json (or no body)"
+        if status is None:
+            return False
+        self.close_connection = True
+        self._send_error(status, msg, "permission_error" if status == 403 else "invalid_request_error")
+        return True
+
     def do_OPTIONS(self):
+        if self._trust_refused():
+            return
         self.send_response(204)
         self.end_headers()
 
     def do_GET(self):
+        if self._trust_refused():
+            return
         path = urlparse(self.path).path
 
         if path == "/health":
@@ -410,6 +445,8 @@ class MockHandler(BaseHTTPRequestHandler):
             self._send_error(404, f"Unknown endpoint: {path}")
 
     def do_POST(self):
+        if self._trust_refused():
+            return
         path = urlparse(self.path).path
 
         # Read body
@@ -436,6 +473,9 @@ class MockHandler(BaseHTTPRequestHandler):
             self._handle_lora_load(raw_body)
         elif path == "/admin/lora/unload":
             self._handle_lora_unload(raw_body)
+        elif path == "/admin/resume":
+            # handlers_admin.cpp resume_locked: the mock never suspends.
+            self._send_json(200, {"suspended": False, "note": "not suspended"})
         elif re.fullmatch(r"/v1/sessions/[^/]+/close", path):
             sid = path[len("/v1/sessions/"):-len("/close")]
             if not _session_id_valid(sid):
@@ -1241,6 +1281,8 @@ class MockHandler(BaseHTTPRequestHandler):
         self._send_json(200, entry["response"])
 
     def do_DELETE(self):
+        if self._trust_refused():
+            return
         path = urlparse(self.path).path
         if not path.startswith("/v1/responses/"):
             self._send_error(404, f"Unknown endpoint: {path}")
@@ -1471,6 +1513,7 @@ def main():
     parser.add_argument("--idle-unload-seconds", type=str, default="0")
     parser.add_argument("--swap-model", action="append", default=[])
     parser.add_argument("--cors-origins", type=str, default="")
+    parser.add_argument("--allowed-hosts", type=str, default="")
     parser.add_argument("--max-queued-tokens", type=str, default="0")
     parser.add_argument("--prefill-ms", type=int, default=0)
     parser.add_argument("--kv-capacity-tokens", type=int, default=0)
@@ -1518,7 +1561,7 @@ def main():
                         responses_store_max_bytes=store["responses_store_max_mib"] << 20,
                         swap_models=args.swap_model, cors_origins=args.cors_origins,
                         max_queued_tokens=max_queued, prefill_ms=args.prefill_ms,
-                        kv_capacity_tokens=args.kv_capacity_tokens)
+                        kv_capacity_tokens=args.kv_capacity_tokens, allowed_hosts=args.allowed_hosts)
     handler_class = make_handler_class(config)
     server = ThreadedHTTPServer(("127.0.0.1", args.port), handler_class)
 

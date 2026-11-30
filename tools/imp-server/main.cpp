@@ -3,6 +3,7 @@
 #include "handlers.h"
 #include "client_error_log.h"
 #include "cors.h"
+#include "trust_boundary.h"
 #include "utils.h"
 #include "webui_asset.h"  // generated: IMP_WEBUI_HTML
 #include "model/hf_fetch.h"
@@ -224,6 +225,13 @@ static int run_server(int argc, char** argv) {
     if (!state.cors_origins.empty())
         printf("CORS: %zu allowed origin(s) (--cors-origins %s)\n", state.cors_origins.size(),
                args.cors_origins.c_str());
+    state.bind_host = args.host;
+    state.allowed_hosts = imp_server::default_allowed_hosts(args.host,
+                                                            parse_cors_origins(args.allowed_hosts));
+    if (state.allowed_hosts.empty())
+        printf("Host check: loopback names only (bound to %s; --allowed-hosts adds names)\n",
+               args.host.c_str());
+    state.lora_dir = args.lora_dir.empty() ? state.models_dir : args.lora_dir;
     state.metrics_require_auth = args.metrics_require_auth;
     state.max_concurrent = args.max_concurrent;
     state.request_timeout = args.request_timeout;
@@ -285,6 +293,26 @@ static int run_server(int argc, char** argv) {
         if (!state.cors_origins.empty() && acao != "*")
             res.set_header("Vary", "Origin");
 
+        // Trust boundary (S-3), every route incl. /health: a rebound DNS name reads nothing, a
+        // cross-site page changes nothing, /admin/* refuses form and text/plain bodies.
+        if (!imp_server::host_allowed(req.get_header_value("Host"), state.bind_host, state.allowed_hosts)) {
+            send_dialect_error(res, req.path, 403, "permission_error", "permission_error",
+                               "Host header not allowed: add the name to --allowed-hosts");
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        if (!imp_server::origin_allowed(req.method, req.get_header_value("Origin"),
+                                        req.get_header_value("Host"), state.cors_origins)) {
+            send_dialect_error(res, req.path, 403, "permission_error", "permission_error",
+                               "cross-origin request refused: add the Origin to --cors-origins");
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        if (req.path.starts_with("/admin/") &&
+            !imp_server::admin_content_type_ok(req.get_header_value("Content-Type"))) {
+            send_dialect_error(res, req.path, 415, "invalid_request_error", "invalid_request_error",
+                               "/admin/* takes Content-Type: application/json (or no body)");
+            return httplib::Server::HandlerResponse::Handled;
+        }
+
         // /metrics is exempt from auth/limits by default (stock Prometheus scrape works out of the box),
         // but leaks model name, d_model, and cumulative token counts - --metrics-require-auth folds it
         // back under the api_key check (#1207).
@@ -298,6 +326,20 @@ static int run_server(int argc, char** argv) {
             send_dialect_error(res, req.path, 503, "server_error", "overloaded_error",
                                "Server is shutting down");
             return httplib::Server::HandlerResponse::Handled;
+        }
+
+        // API-key enforcement uses a constant-time compare (api_key_matches/bearer_token_matches,
+        // utils.cpp, unit-tested in test-core). Accepts both OpenAI `Authorization: Bearer` and
+        // Anthropic `x-api-key` so either SDK works unmodified. Before admission (S-16): an
+        // unauthenticated flood takes no rate budget or in-flight slot and never sees a 429.
+        if (!state.api_key.empty()) {
+            std::string auth = req.get_header_value("Authorization");
+            std::string xkey = req.get_header_value("x-api-key");
+            if (!api_key_matches(auth, xkey, state.api_key)) {
+                send_dialect_error(res, req.path, 401, "invalid_request_error", "authentication_error",
+                                   "Invalid API key");
+                return httplib::Server::HandlerResponse::Handled;
+            }
         }
 
         // Rate limiting (per-peer, everything but /health and /metrics)
@@ -356,19 +398,6 @@ static int run_server(int argc, char** argv) {
                 return httplib::Server::HandlerResponse::Handled;
             }
             t_inflight_entered = true;
-        }
-
-        // API-key enforcement uses a constant-time compare (api_key_matches/bearer_token_matches,
-        // utils.cpp, unit-tested in test-core). Accepts both OpenAI `Authorization: Bearer` and
-        // Anthropic `x-api-key` so either SDK works unmodified.
-        if (!state.api_key.empty()) {
-            std::string auth = req.get_header_value("Authorization");
-            std::string xkey = req.get_header_value("x-api-key");
-            if (!api_key_matches(auth, xkey, state.api_key)) {
-                send_dialect_error(res, req.path, 401, "invalid_request_error", "authentication_error",
-                                   "Invalid API key");
-                return httplib::Server::HandlerResponse::Handled;
-            }
         }
 
         // Idle clock (#2199): every admitted POST except /admin/* counts as activity.
