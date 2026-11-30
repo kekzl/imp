@@ -11,12 +11,11 @@
 // members that must be searched against the weights they'll actually quantize.
 
 #include "awq.h"
+#include "fp8_source.h"
 
 #include "core/fp_bits.h"
 #include "model/json_util.h"
 #include "quant/awq_transform.h"
-
-#include <cuda_fp16.h>
 
 #include <algorithm>
 #include <cmath>
@@ -78,7 +77,10 @@ bool fetch_matrix(const std::map<std::string, const RawTensor*>& index, const St
         return false;
     shape.N = t.shape[0];
     shape.K = t.shape[1];
-    out = raw_to_fp16(t);
+    auto h = quantize::raw_to_fp16(t);
+    if (!h)
+        return false;
+    out = std::move(*h);
     auto rd = plan.row_div.find(name);
     if (rd != plan.row_div.end())
         awq_apply_matrix(out, shape.N, shape.K, rd->second, {});
@@ -340,23 +342,6 @@ std::expected<void, std::string> run_site(bool weight_sq,
 }
 
 }  // namespace
-
-std::vector<uint16_t> raw_to_fp16(const RawTensor& t) {
-    const int64_t n = t.numel();
-    std::vector<uint16_t> out(static_cast<size_t>(n));
-    const auto* src = static_cast<const uint16_t*>(t.data);
-    if (t.dtype == "F16") {
-        std::memcpy(out.data(), src, static_cast<size_t>(n) * 2);
-        return out;
-    }
-    for (int64_t i = 0; i < n; i++) {
-        // __half_raw, not memcpy over __half — the latter is a class with a
-        // protected member and the compiler is right to complain.
-        const __half_raw h(__float2half(bf16_to_float(src[i])));
-        out[static_cast<size_t>(i)] = h.x;
-    }
-    return out;
-}
 
 std::expected<Plan, std::string> build_plan(const std::map<std::string, const RawTensor*>& index,
                                             const CalibrationStats& stats,

@@ -77,6 +77,26 @@ TEST(QuantizePolicy, LmHeadNeedsTheFlag) {
     EXPECT_TRUE(quantizes(t, /*lm_head=*/true));
 }
 
+// Q-14 (#3409): an NVFP4 input wrote every shard as a copy, then exited 1 on n_quantized == 0.
+// The pre-write count asks this per tensor: an NVFP4 checkpoint answers false for every tensor.
+TEST(QuantizePolicy, WriterQuantizesNothingOfAnNvfp4Checkpoint) {
+    const std::string m = "model.layers.0.mlp.up_proj.";
+    const std::vector<RawTensor> nvfp4 = {tensor(m + "weight", {4096, 2048}, "U8"),
+                                          tensor(m + "weight_scale", {4096, 256}, "F8_E4M3"),
+                                          tensor(m + "weight_scale_2", {}, "F32"),
+                                          tensor("model.norm.weight", {4096})};
+    for (const auto& t : nvfp4)
+        EXPECT_FALSE(writer_quantizes(t, {})) << t.name;
+    EXPECT_TRUE(writer_quantizes(tensor(m + "weight", {4096, 4096}), {}));
+    QuantizeContext gated, fp8, stacked;
+    gated.gated = true;
+    fp8.fp8_paired = true;
+    stacked.stacked = true;
+    EXPECT_FALSE(writer_quantizes(tensor(m + "weight", {4096, 4096}), gated));
+    EXPECT_TRUE(writer_quantizes(tensor(m + "weight", {4096, 4096}, "F8_E4M3"), fp8));
+    EXPECT_TRUE(writer_quantizes(tensor("model.layers.0.mlp.experts.gate_up_proj", {8, 64, 64}), stacked));
+}
+
 TEST(QuantizePolicy, RefusesMisalignedKAndNonFloatDtypes) {
     EXPECT_FALSE(quantizes(tensor("model.layers.0.mlp.up_proj.weight", {4096, 100})))
         << "K must be a multiple of the 16-value micro-block";

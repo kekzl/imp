@@ -203,8 +203,50 @@ TEST(Fp8Source, PairsModeloptAndBlockScaledSources) {
     EXPECT_EQ(p.scale_of.at("m.up.weight")->name, "m.up.weight_scale_inv");
     EXPECT_EQ(p.consumed, (std::set<std::string>{"m.q_proj.weight_scale", "m.q_proj.input_scale",
                                                  "m.up.weight_scale_inv"}));
-    // No scale, or a weight_scale that is not a scalar: copied through, never guessed.
-    EXPECT_EQ(p.unpaired, (std::vector<std::string>{"m.down.weight", "m.gate.weight"}));
+    // No scale: copied through, never guessed. A non-scalar weight_scale: refused (Q-7).
+    EXPECT_EQ(p.unpaired, (std::vector<std::string>{"m.down.weight"}));
+    EXPECT_EQ(p.unsupported_scale, (std::vector<std::string>{"m.gate.weight"}));
+}
+
+// Q-7 (#3409): compressed-tensors FP8 per-channel (weight_scale [N,1]) was copied through raw at exit 0
+// under an NVFP4 declaration; the pairing now names it for main() to refuse.
+TEST(Fp8Source, RefusesAPerChannelWeightScale) {
+    const uint8_t w[4] = {};
+    const float s[2] = {1.0f, 1.0f};
+    RawTensor weight = make("F8_E4M3", {2, 2}, w);
+    weight.name = "m.o_proj.weight";
+    RawTensor scale = make("F32", {2, 1}, s);
+    scale.name = "m.o_proj.weight_scale";
+    const Fp8Pairing p = pair_fp8_scales({{weight.name, &weight}, {scale.name, &scale}});
+    EXPECT_EQ(p.unsupported_scale, (std::vector<std::string>{"m.o_proj.weight"}));
+    EXPECT_TRUE(p.unpaired.empty());
+    EXPECT_TRUE(p.scale_of.empty());
+}
+
+// Q-5 (#3409): every non-F16 dtype was read as BF16, an E4M3 tensor 2x its bytes past its end.
+TEST(Fp8Source, RawToFp16ReadsOnlyF16Bf16AndF32) {
+    const uint8_t e4m3[4] = {0x38, 0x38, 0x38, 0x38};
+    RawTensor fp8 = make("F8_E4M3", {2, 2}, e4m3);
+    fp8.nbytes = sizeof(e4m3);
+    const auto refused = raw_to_fp16(fp8);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_NE(refused.error().find("F8_E4M3"), std::string::npos);
+
+    const uint16_t bf16[2] = {0x3F80, 0xC000};  // 1.0, -2.0
+    RawTensor b = make("BF16", {2}, bf16);
+    b.nbytes = sizeof(bf16);
+    const auto hb = raw_to_fp16(b);
+    ASSERT_TRUE(hb.has_value());
+    EXPECT_EQ(fp16_to_float((*hb)[0]), 1.0f);
+    EXPECT_EQ(fp16_to_float((*hb)[1]), -2.0f);
+
+    const float f32[2] = {0.5f, -3.0f};  // widened explicitly, not half its floats reinterpreted
+    RawTensor f = make("F32", {2}, f32);
+    f.nbytes = sizeof(f32);
+    const auto hf = raw_to_fp16(f);
+    ASSERT_TRUE(hf.has_value());
+    EXPECT_EQ(fp16_to_float((*hf)[0]), 0.5f);
+    EXPECT_EQ(fp16_to_float((*hf)[1]), -3.0f);
 }
 
 }  // namespace

@@ -96,6 +96,35 @@ bool validate_tensor_offsets(uint64_t offset_start, uint64_t offset_end, uint64_
     return true;
 }
 
+bool validate_shape(const std::vector<JValue>& dims, uint64_t* numel, std::string* err) {
+    // Sign and running product checked BEFORE multiplication: a wrapped product passes the offset check.
+    uint64_t nelem = 1;
+    for (const JValue& d : dims) {
+        if (!(d.num_val >= -0x1p63 && d.num_val < 0x1p63)) {
+            if (err)
+                *err = "shape dimension is not representable as int64";
+            return false;
+        }
+        const int64_t dim = d.as_int();
+        const auto udim = static_cast<uint64_t>(dim);
+        if (dim < 0 || (udim != 0 && nelem > UINT64_MAX / udim)) {
+            if (err)
+                *err = "negative or overflowing shape dimension";
+            return false;
+        }
+        nelem *= udim;
+    }
+    // Tensor::numel() redoes this product in int64_t: above INT64_MAX is signed overflow there.
+    if (nelem > static_cast<uint64_t>(INT64_MAX)) {
+        if (err)
+            *err = "negative or overflowing shape dimension";
+        return false;
+    }
+    if (numel)
+        *numel = nelem;
+    return true;
+}
+
 }  // namespace safetensors_internal
 
 namespace {
@@ -476,27 +505,9 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
         int ndim = static_cast<int>(shape_val->arr.size());
         int64_t shape[kMaxDims] = {};
 
-        // #1605: every dim arrives as a JSON double narrowed to int64, so sign and the running
-        // product must be checked BEFORE multiplication, or a wrapped product yields a small
-        // expected_nbytes that passes the offset check (same guard gguf_tensor_byte_size() has).
+        // #1605: dims are JSON doubles narrowed to int64 (same guard as gguf_tensor_byte_size()).
         uint64_t nelem = 1;
-        bool bad_shape = false;
-        for (int d = 0; d < ndim; d++) {
-            int64_t dim = shape_val->arr[d].as_int();
-            if (dim < 0) {
-                bad_shape = true;
-                break;
-            }
-            uint64_t udim = static_cast<uint64_t>(dim);
-            if (udim != 0 && nelem > UINT64_MAX / udim) {
-                bad_shape = true;
-                break;
-            }
-            nelem *= udim;
-        }
-        // Tensor::numel() redoes this product in int64_t, so a value above
-        // INT64_MAX would be signed overflow there even though it fits here.
-        if (bad_shape || nelem > static_cast<uint64_t>(INT64_MAX)) {
+        if (!safetensors_internal::validate_shape(shape_val->arr, &nelem, nullptr)) {
             n_dropped_bad_shape++;
             warn_drop(tensor_name.c_str(), "negative or overflowing shape dimension");
             continue;

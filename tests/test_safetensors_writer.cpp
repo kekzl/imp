@@ -237,6 +237,34 @@ TEST(SafeTensorsRaw, RejectsTruncatedAndBogusFiles) {
     std::filesystem::remove(path);
 }
 
+// Q-4 (#3409): the loader's #1605 shape guard. Each shape passed validate_tensor_offsets before:
+// [2^32,2^32] wraps numel to 0, [-1,-16] multiplies to +16, 1e30 is a UB double -> int64 cast.
+TEST(SafeTensorsRaw, RejectsNegativeWrappingAndUnrepresentableDims) {
+    const std::string path = temp_path("shape");
+    auto write = [&](const std::string& shape, int data_end) {
+        const std::string hdr = R"({"w":{"dtype":"U8","shape":)" + shape + R"(,"data_offsets":[0,)" +
+                                std::to_string(data_end) + "]}}";
+        FILE* f = fopen(path.c_str(), "wb");
+        unsigned char len[8] = {};
+        for (int i = 0; i < 8; i++)
+            len[i] = static_cast<unsigned char>((hdr.size() >> (8 * i)) & 0xFF);
+        fwrite(len, 1, 8, f);
+        fwrite(hdr.data(), 1, hdr.size(), f);
+        const std::vector<unsigned char> data(16, 0);
+        fwrite(data.data(), 1, data.size(), f);
+        fclose(f);
+    };
+    write("[4,4]", 16);
+    ASSERT_EQ(RawSafeTensors().open(path), "");  // control: the same file with a sane shape opens
+    write("[4294967296,4294967296]", 0);
+    EXPECT_NE(RawSafeTensors().open(path), "");
+    write("[-1,-16]", 16);
+    EXPECT_NE(RawSafeTensors().open(path), "");
+    write("[1e30,0]", 0);
+    EXPECT_NE(RawSafeTensors().open(path), "");
+    std::filesystem::remove(path);
+}
+
 TEST(SafeTensorsWriter, DtypeSizesMatchTheLoadersTable) {
     EXPECT_EQ(safetensors_dtype_size("F32"), 4u);
     EXPECT_EQ(safetensors_dtype_size("F16"), 2u);

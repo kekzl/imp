@@ -24,10 +24,6 @@
 
 namespace imp::awq {
 
-// BF16/F16 raw tensor -> host FP16 bits. Shared by the plan builder and the
-// writer so both see bit-identical inputs.
-std::vector<uint16_t> raw_to_fp16(const RawTensor& t);
-
 // What the quantizer must do to each tensor before writing it. Empty maps mean
 // "no transform", which is what a checkpoint gets when round-to-nearest wins
 // every group.

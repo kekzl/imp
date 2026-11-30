@@ -107,7 +107,10 @@ std::expected<std::vector<uint16_t>, std::string> tensor_as_fp16(
             return std::unexpected(widened.error());
         out = std::move(*widened);
     } else {
-        out = awq::raw_to_fp16(t);
+        auto raw = quantize::raw_to_fp16(t);
+        if (!raw)
+            return std::unexpected(raw.error());
+        out = std::move(*raw);
     }
     awq_apply_matrix(out, t.shape[0], t.shape[1], plan_vec(plan.row_div, t.name),
                      plan_vec(plan.col_scale, t.name));
@@ -285,27 +288,6 @@ bool quantize_expert_stack(const RawTensor& t, const std::vector<quantize::Desta
     return true;
 }
 
-// Where the bytes that did NOT shrink went, largest first: the compression ratio answers
-// "did it work", not "why is it still this big". Every line is a role deliberately left at
-// source precision, so the table doubles as what could be traded (e.g. the embedding pair is a
-// quarter of the output on a modern vocabulary, which the ratio alone never reveals).
-void report_copied_breakdown(const std::map<std::string, size_t>& by_reason, size_t bytes_out) {
-    if (by_reason.empty() || bytes_out == 0)
-        return;
-    std::vector<std::pair<std::string, size_t>> rows(by_reason.begin(), by_reason.end());
-    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-    size_t total = 0;
-    for (const auto& [_, b] : rows)
-        total += b;
-    printf("\nkept at source precision: %.2f GiB, %.0f%% of the output", total / 1073741824.0,
-           100.0 * double(total) / double(bytes_out));
-    const double mib = 1024.0 * 1024.0;
-    for (size_t i = 0; i < rows.size() && i < 5; i++)
-        printf("\n      %8.0f MiB  %s", double(rows[i].second) / mib, rows[i].first.c_str());
-    if (rows.size() > 5)
-        printf("\n      %8s   (%zu smaller reasons)", "", rows.size() - 5);
-}
-
 // --gdn-proj-mxfp8 (#2475): a kept GDN / Mamba projection whose K splits into 32-blocks.
 bool mxfp8_target(const Options& opt, const RawTensor& t) {
     return opt.gdn_proj_mxfp8 && quantize::keep_gdn_projection(t.name, opt.keep_gdn_proj) &&
@@ -423,9 +405,8 @@ int main(int argc, char** argv) {
         if (const char* warn = quantize::portability_warning(opt.format,
                                                              opt.lm_head != quantize::LmHeadExport::Source))
             fprintf(stderr, "note: %s\n\n", warn);
-        fs::create_directories(opt.out_dir, ec);
-        if (ec) {
-            fprintf(stderr, "cannot create %s: %s\n", opt.out_dir.c_str(), ec.message().c_str());
+        if (const std::string err = quantize::prepare_out_dir(opt); !err.empty()) {
+            fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
     }
@@ -574,6 +555,15 @@ int main(int argc, char** argv) {
             for (const auto& t : src->tensors())
                 by_name[t.name] = &t;
         quantize::Fp8Pairing pairing = quantize::pair_fp8_scales(by_name);
+        if (!pairing.unsupported_scale.empty()) {
+            fprintf(
+                stderr,
+                "imp-quantize: %zu E4M3 weight(s) carry a non-scalar .weight_scale (per-channel FP8, first: "
+                "%s);\nonly a block grid (.weight_scale_inv) or a scalar .weight_scale can be widened. "
+                "Use the BF16 source.\n",
+                pairing.unsupported_scale.size(), pairing.unsupported_scale.front().c_str());
+            return 1;
+        }
         for (const auto& name : pairing.unpaired)
             fprintf(stderr,
                     "note: %s is E4M3 with neither .weight_scale_inv nor a scalar .weight_scale beside it,\n"
@@ -586,6 +576,19 @@ int main(int argc, char** argv) {
                 pairing.n_block, pairing.n_tensor);
         fp8_scale_of = std::move(pairing.scale_of);
         fp8_scale_names = std::move(pairing.consumed);
+    }
+
+    if (!opt.dry_run && std::ranges::none_of(opened, [&](const auto& src) {
+            return std::ranges::any_of(src->tensors(), [&](const RawTensor& t) {
+                return !fp8_scale_names.contains(t.name) &&
+                       quantize::writer_quantizes(t, {fp8_scale_of.contains(t.name),
+                                                      stacked_names.contains(t.name),
+                                                      gated_q_proj.contains(t.name), opt.keep_gdn_proj,
+                                                      opt.quantize_lm_head});
+            });
+        })) {
+        fprintf(stderr, "nothing to quantize, no shard written: is this already an NVFP4 checkpoint?\n");
+        return 1;
     }
 
     std::map<std::string, float> forced_scale;
@@ -956,10 +959,12 @@ int main(int argc, char** argv) {
         printf("\n%s", quantize::format_error_summary(tensor_errors, 5).c_str());
         if (const auto wrote = quantize::write_error_report(opt.out_dir, tensor_errors, plan.group_errors,
                                                             !opt.calib_file.empty());
-            !wrote)
+            !wrote) {
             fprintf(stderr, "\n%s\n", wrote.error().c_str());
+            return 1;  // Q-14: a checkpoint without its quant_report is not a finished export
+        }
     }
-    report_copied_breakdown(copied_bytes_by_reason, bytes_out);
+    quantize::report_copied_breakdown(copied_bytes_by_reason, bytes_out);
     quantize::report_card_fit(bytes_out, mx_widen_bytes);
     printf("\n");
     return 0;

@@ -52,9 +52,16 @@ struct Fp8Pairing {
     std::map<std::string, const RawTensor*> scale_of;
     std::set<std::string> consumed;
     std::vector<std::string> unpaired;  // E4M3 weight without a scale: copied through
+    // Q-7 (#3409): E4M3 weight beside a non-scalar `.weight_scale` (per-channel [N,1]): refused, since
+    // copied through raw it carries a scale the NVFP4 declaration routes as a micro-scale sibling.
+    std::vector<std::string> unsupported_scale;
     size_t n_block = 0, n_tensor = 0;
 };
 [[nodiscard]] Fp8Pairing pair_fp8_scales(const std::map<std::string, const RawTensor*>& by_name);
+
+// Q-5 (#3409): an unscaled F16/BF16/F32 tensor -> host FP16 bits (__float2half rounding), shared by
+// the AWQ planner and the writer. Any other dtype is an error: read as BF16 it was 2x its bytes.
+[[nodiscard]] std::expected<std::vector<uint16_t>, std::string> raw_to_fp16(const RawTensor& t);
 
 // Per-tensor when is_per_tensor_scale(scale), else block-scaled.
 [[nodiscard]] std::expected<std::vector<uint16_t>, std::string> fp8_scaled_to_fp16(const RawTensor& weight,

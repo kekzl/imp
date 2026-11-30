@@ -139,11 +139,39 @@ Fp8Pairing pair_fp8_scales(const std::map<std::string, const RawTensor*>& by_nam
             if (by_name.contains(base + ".input_scale"))
                 p.consumed.insert(base + ".input_scale");
             p.n_tensor++;
+        } else if (by_name.contains(base + ".weight_scale")) {
+            p.unsupported_scale.push_back(name);
         } else {
             p.unpaired.push_back(name);
         }
     }
     return p;
+}
+
+std::expected<std::vector<uint16_t>, std::string> raw_to_fp16(const RawTensor& t) {
+    const size_t n = static_cast<size_t>(t.numel());
+    const size_t width = t.dtype == "F32" ? 4 : (t.dtype == "F16" || t.dtype == "BF16") ? 2 : 0;
+    if (width == 0)
+        return std::unexpected("dtype " + t.dtype + " cannot be read as F16 (F16, BF16 or F32 only)");
+    if (t.nbytes != n * width)
+        return std::unexpected("holds " + std::to_string(t.nbytes) + " bytes for " + std::to_string(n) + " " +
+                               t.dtype + " values");
+    std::vector<uint16_t> out(n);
+    if (t.dtype == "F16") {
+        std::memcpy(out.data(), t.data, n * 2);
+        return out;
+    }
+    constexpr auto kRne = HalfSubnormal::kNearestEven;  // = __float2half, the pre-#3409 rounding
+    if (t.dtype == "F32") {
+        const auto* src = static_cast<const float*>(t.data);
+        for (size_t i = 0; i < n; i++)
+            out[i] = float_to_half_as<kRne>(src[i]);
+        return out;
+    }
+    const auto* src = static_cast<const uint16_t*>(t.data);
+    for (size_t i = 0; i < n; i++)
+        out[i] = float_to_half_as<kRne>(bf16_to_float(src[i]));
+    return out;
 }
 
 std::expected<std::vector<uint16_t>, std::string> fp8_scaled_to_fp16(const RawTensor& weight,

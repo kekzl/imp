@@ -1306,6 +1306,10 @@ if(IMP_BUILD_TESTS)
         # Mixed NVFP4 + FP8 export units, budget pick, MIXED_PRECISION table (row 101).
         tools/imp-quantize/fp8_keep.cpp
         tests/test_quantize_fp8_keep.cpp
+        # Q-3/Q-10/Q-12 (#3409): --out vs --model, a non-empty --out, --gptq-damp parsing.
+        tools/imp-quantize/options.cpp
+        tools/imp-quantize/usage.cpp
+        tests/test_quantize_options.cpp
         # Table of which consumers share an activation, which producer absorbs 1/s, and whether a
         # norm carries a unit offset: a pure function, so the CPU lane holds it. Wrong here means a
         # checkpoint that loads but is a different model.
