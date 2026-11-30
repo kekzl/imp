@@ -1282,6 +1282,8 @@ if(IMP_BUILD_TESTS)
         tests/test_weight_page_release.cpp
         tests/test_checkpoint_limits.cpp
         tests/test_exit_codes.cpp
+        # imp-cli exit status, bench averages, --stop filter, flag checks (AUDIT_UNCOVERED C-2..C-9).
+        tests/test_cli_outcome.cpp
         # imp-quantize's tensor-selection rule. The tool is not otherwise
         # covered, and this is the part of it that has already shipped a broken
         # checkpoint (#1159), so it is compiled into the CPU lane directly.

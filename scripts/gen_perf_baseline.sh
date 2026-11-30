@@ -48,11 +48,22 @@ run_trial() {
     local chunk="${3:-}"   # optional --prefill-chunk-size
     local chunk_arg=()
     [ -n "$chunk" ] && chunk_arg=(--prefill-chunk-size "$chunk")
-    # 2>/dev/null, not 2>&1: the human tables go to stderr under --json and
-    # would otherwise land in jq's stdin.
-    $CLI --model "$MODEL" --bench --bench-pp "$pp_size" --bench-reps "$REPS" \
-        "${chunk_arg[@]}" --max-tokens 128 --temperature 0 --json \
-        --set speculative.ngram=false 2>/dev/null | extract_tps "$prefix"
+    local out
+    out=$(bench_json --bench-pp "$pp_size" "${chunk_arg[@]}") || exit 1
+    printf '%s\n' "$out" | extract_tps "$prefix"
+}
+
+# One `--bench --json` run; a failed rep exits non-zero with no JSON (AUDIT_UNCOVERED C-2), and
+# no baseline is written from a run that failed. 2>/dev/null, not 2>&1: stderr holds the tables.
+bench_json() {
+    local out rc=0
+    out=$($CLI --model "$MODEL" --bench --bench-reps "$REPS" "$@" --max-tokens 128 --temperature 0 \
+        --json --set speculative.ngram=false 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "gen_perf_baseline: imp-cli --bench $* exited $rc (a failed rep); no baseline written" >&2
+        exit 1
+    fi
+    printf '%s\n' "$out"
 }
 
 pp128_samples=$(mktemp)
@@ -69,9 +80,7 @@ for trial in $(seq 1 "$N_TRIALS"); do
     # systematically higher decode rate (~2.5% on 8B, ~5% on 14B).
     # speculative.ngram=false matches verify.sh: the self-repetitive bench prompt (~99.9% accept)
     # would otherwise measure the batched verify GEMMs instead (restart-volatile).
-    gate_out=$($CLI --model "$MODEL" --bench --bench-pp 512 --bench-reps "$REPS" \
-        --prefill-chunk-size "$CHUNK_SIZE" --max-tokens 128 --temperature 0 --json \
-        --set speculative.ngram=false 2>/dev/null)
+    gate_out=$(bench_json --bench-pp 512 --prefill-chunk-size "$CHUNK_SIZE") || exit 1
     echo "$gate_out" | extract_tps prefill >> "$pp512_samples"
     echo "$gate_out" | extract_tps decode >> "$tg128_samples"
     # pp4096 with single-chunk (--prefill-chunk-size 0) so it crosses the

@@ -89,6 +89,8 @@ if want entrypoint; then
     echo "== Entrypoint =="
     run "docker-entrypoint.sh env -> argv"      bash tests/test_entrypoint.sh
     run "compose ports bind 127.0.0.1"           bash tests/test_compose_bind.sh
+    # Same shape: a harness driven against a stub docker on PATH. AUDIT_UNCOVERED E-1, ~0.1 s.
+    run "niah_bench: a failed imp-cli run fails the bench" python3 tools/eval/niah/niah_bench_test.py
 fi
 
 # GPU lock + per-worktree image tag used by the hooks and make GPU targets. No Docker, no GPU,
