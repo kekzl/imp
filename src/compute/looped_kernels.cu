@@ -127,38 +127,55 @@ __global__ void looped_rank_reduce_k(const float* __restrict__ partial, int spli
 enum class Combine : uint8_t { ENTRY, MIXER };
 
 // delta[row][c] = sum_j t[row][j] * Bt[j][c]; ENTRY: out = a + gs*(ns*rs - a) + gm*delta,
-// MIXER: x += dk*x + g*delta. Block = 256 columns x 8 rows, t rows in shared memory.
+// MIXER: x += dk*x + g*delta. Block = 64 columns x 4 rank slices (j = slice mod 4) x 8 rows, slices
+// summed in order 0..3: 80 blocks at d 5120 (256 columns per block: 20 blocks, 27.9 us per call).
+constexpr int kUpCols = 64;
+constexpr int kUpSlices = kThreads / kUpCols;
+
 template <Combine C>
 __global__ void looped_rank_up_k(const float* __restrict__ t, const float* __restrict__ Bt, int n, int d,
                                  int r, const float* __restrict__ g1, const float* __restrict__ g2,
                                  const half* __restrict__ anchor, const float* __restrict__ cat,
                                  const float* __restrict__ row_scale, half* __restrict__ out) {
     __shared__ float ts[kRowsPerBlock][kMaxRank];
+    __shared__ float red[kUpSlices][kRowsPerBlock][kUpCols];
     const int row0 = blockIdx.y * kRowsPerBlock;
     const int rows = min(kRowsPerBlock, n - row0);
     for (int i = threadIdx.x; i < rows * r; i += kThreads)
         ts[i / r][i % r] = t[(static_cast<size_t>(row0 + (i / r)) * r) + (i % r)];
     __syncthreads();
-    const int c = (blockIdx.x * kThreads) + threadIdx.x;
+    const int lc = threadIdx.x % kUpCols, sl = threadIdx.x / kUpCols;
+    const int c = (blockIdx.x * kUpCols) + lc;
+    float acc[kRowsPerBlock] = {};
+    if (c < d) {
+#pragma unroll 8
+        for (int j = sl; j < r; j += kUpSlices) {
+            const float b = Bt[(static_cast<size_t>(j) * d) + c];
+#pragma unroll
+            for (int q = 0; q < kRowsPerBlock; ++q)
+                acc[q] += ts[q][j] * b;
+        }
+    }
+#pragma unroll
+    for (int q = 0; q < kRowsPerBlock; ++q)
+        red[sl][q][lc] = acc[q];
+    __syncthreads();
     if (c >= d)
         return;
-    float acc[kRowsPerBlock] = {};
-    for (int j = 0; j < r; ++j) {
-        const float b = Bt[(static_cast<size_t>(j) * d) + c];
-#pragma unroll
-        for (int q = 0; q < kRowsPerBlock; ++q)
-            acc[q] += ts[q][j] * b;
-    }
     const float ga = g1[c], gb = g2[c];
-    for (int q = 0; q < rows; ++q) {
+    for (int q = sl; q < rows; q += kUpSlices) {
+        float delta = 0.0f;
+#pragma unroll
+        for (int s = 0; s < kUpSlices; ++s)
+            delta += red[s][q][lc];
         const size_t o = (static_cast<size_t>(row0 + q) * d) + c;
         if constexpr (C == Combine::ENTRY) {
             const float av = __half2float(anchor[o]);
             const float s_hat = cat[(static_cast<size_t>(row0 + q) * 2 * d) + c] * row_scale[row0 + q];
-            out[o] = __float2half(av + (ga * (s_hat - av)) + (gb * acc[q]));
+            out[o] = __float2half(av + (ga * (s_hat - av)) + (gb * delta));
         } else {
             const float xv = __half2float(out[o]);
-            out[o] = __float2half(xv + (gb * xv) + (ga * acc[q]));
+            out[o] = __float2half(xv + (gb * xv) + (ga * delta));
         }
     }
 }
@@ -218,7 +235,7 @@ void looped_entry(const LoopedEntryArgs& a, const LoopedScratch& s, cudaStream_t
                                                       s.row_scale);
     IMP_CUDA_CHECK_LAUNCH();
     rank_down(s.cat, a.A, a.n, 2 * a.d, a.r, s, stream);
-    const dim3 grid((a.d + kThreads - 1) / kThreads, (a.n + kRowsPerBlock - 1) / kRowsPerBlock);
+    const dim3 grid((a.d + kUpCols - 1) / kUpCols, (a.n + kRowsPerBlock - 1) / kRowsPerBlock);
     looped_rank_up_k<Combine::ENTRY><<<grid, kThreads, 0, stream>>>(s.t, a.B, a.n, a.d, a.r, a.gs, a.gm,
                                                                     a.anchor, s.cat, s.row_scale, a.out);
     IMP_CUDA_CHECK_LAUNCH();
@@ -231,7 +248,7 @@ void looped_mixer(const LoopedMixerArgs& a, const LoopedScratch& s, cudaStream_t
     looped_norm_k<<<a.n, kThreads, 0, stream>>>(a.m_prev, a.norm, a.d, s.cat);
     IMP_CUDA_CHECK_LAUNCH();
     rank_down(s.cat, a.A, a.n, a.d, a.r, s, stream);
-    const dim3 grid((a.d + kThreads - 1) / kThreads, (a.n + kRowsPerBlock - 1) / kRowsPerBlock);
+    const dim3 grid((a.d + kUpCols - 1) / kUpCols, (a.n + kRowsPerBlock - 1) / kRowsPerBlock);
     looped_rank_up_k<Combine::MIXER>
         <<<grid, kThreads, 0, stream>>>(s.t, a.B, a.n, a.d, a.r, a.g, a.dk, nullptr, nullptr, nullptr, a.x);
     IMP_CUDA_CHECK_LAUNCH();

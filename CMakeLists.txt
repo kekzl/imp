@@ -1498,6 +1498,7 @@ if(IMP_BUILD_TESTS)
     imp_add_test_module(test-compute GPU SOURCES
         tests/test_gemm_lt_ex.cu
         tests/test_looped_kernels.cu
+        tests/test_lora_rows.cu
         tests/test_cuda_fault_signal.cu
         tests/test_shortconv.cu
         tests/test_inkling_parity.cu
