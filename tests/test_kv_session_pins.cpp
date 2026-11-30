@@ -4,6 +4,8 @@
 
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
+#include "runtime/request.h"
+#include "runtime/scheduler.h"
 
 #include <cstdint>
 #include <memory>
@@ -175,6 +177,42 @@ TEST(KVSessionPins, BudgetZeroKeepsStreamingSinkPins) {
     ASSERT_TRUE(mgr->allocate_blocks(0, 20));
     EXPECT_EQ(mgr->evict_middle_blocks(0, /*n_sink_tokens=*/4, /*n_window_tokens=*/64), 14);
     EXPECT_EQ(mgr->num_pinned_blocks(), 1);
+}
+
+TEST(KVSessionPins, ReleaseIdlePinsKeepsLiveSequencePins) {
+    auto mgr = MakeManager(32);
+    mgr->set_prefix_caching_enabled(true);
+    SessionTurn(mgr.get(), 0, "A", 2, 100, 0);
+    ASSERT_TRUE(mgr->allocate_blocks(5, 20));
+    EXPECT_EQ(mgr->evict_middle_blocks(5, /*n_sink_tokens=*/4, /*n_window_tokens=*/64), 14);
+    EXPECT_EQ(mgr->num_pinned_blocks(), 3);  // 2 session + 1 sink of live seq 5
+    EXPECT_EQ(mgr->release_idle_pins(), 2);
+    EXPECT_EQ(mgr->num_pinned_blocks(), 1);
+    EXPECT_EQ(mgr->num_sessions(), 0);
+    EXPECT_EQ(mgr->num_session_pinned_blocks(), 0);
+}
+
+// 2026-11-30, Flash-Next 209k tokens: turn N's session pin kept turn N+1 (same prefix, near the pool
+// size) out of an idle pool until the 600 s TTL. 16-block pool, 4 pinned, turn 2 needs 14 > 12.
+TEST(KVSessionPins, PinNeverKeepsAFittingPromptOutOfAnIdlePool) {
+    auto mgr = MakeManager(16);
+    mgr->set_prefix_caching_enabled(true);
+    mgr->set_pin_budget_blocks(4);
+    SessionTurn(mgr.get(), 0, "A", 12, 100, 0);
+    ASSERT_EQ(mgr->num_pinned_blocks(), 4);
+    ASSERT_FALSE(mgr->can_allocate(14));
+    Scheduler sched(4);
+    sched.set_kv_manager(mgr.get());
+    auto turn2 = std::make_shared<Request>();
+    turn2->id = 1;
+    turn2->input_tokens = Tokens(14, 100);
+    turn2->max_tokens = 1;
+    turn2->session_id = "A";
+    sched.add_request(turn2);
+    std::vector<std::shared_ptr<Request>> prefill, decode;
+    sched.schedule(prefill, decode);
+    ASSERT_EQ(prefill.size(), 1u);
+    EXPECT_EQ(mgr->num_sessions(), 0);
 }
 
 }  // namespace
