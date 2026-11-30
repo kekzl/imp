@@ -49,6 +49,15 @@ TEST(QuantizePolicy, RefusesMlaLatentProjectionsAndTheRouter) {
     EXPECT_FALSE(quantizes(tensor("model.language_model.layers.0.router.proj.weight", {128, 2816})));
 }
 
+// `_gate.weight` is not `.gate.weight`: the [1, hidden] shared-expert gate passed the router
+// suffix test and was written as NVFP4, which the loader uploads as F32.
+TEST(QuantizePolicy, RefusesTheSharedExpertGate) {
+    EXPECT_FALSE(quantizes(tensor("model.layers.0.mlp.shared_expert_gate.weight", {1, 2048})));
+    EXPECT_FALSE(quantizes(tensor("model.language_model.layers.0.mlp.shared_expert_gate.weight", {1, 2560})));
+    // The shared expert's own projections stay quantized.
+    EXPECT_TRUE(quantizes(tensor("model.layers.0.mlp.shared_expert.gate_proj.weight", {512, 2048})));
+}
+
 // `gate_proj` is an expert projection, `gate` is the router. A substring test
 // instead of a suffix test would silently stop quantizing every expert.
 TEST(QuantizePolicy, GateProjIsNotTheRouter) {
