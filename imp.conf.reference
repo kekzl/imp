@@ -98,9 +98,9 @@ admission_decode_tokens = 0
 # matters more than reproducibility.
 warmup               = true
 # Override the model's max_seq_len (0 = auto-detect). Auto-detection caps at
-# 128K (bounded further by VRAM and the model's declared context). A model that
-# declares MORE than 128K needs this set explicitly to run past 128K — the auto
-# path never selects above the 128K ceiling. Long-context TTFT grows with the
+# 256K (262144) on Qwen3.5/3.8, Qwen3 / Qwen3-VL, Qwen3-MoE, Nemotron-H and
+# Flash-Next, at 128K on every other family, bounded further by VRAM and the
+# model's declared context. Past the cap, set this explicitly. Long-context TTFT grows with the
 # attention math (Qwen3-14B Q6_K measured ~3.7s at 32K, ~10s at 64K), so cap
 # it deliberately if long-transcript TTFT matters more than reach.
 max_seq_len          = 0
