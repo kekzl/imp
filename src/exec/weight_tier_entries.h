@@ -31,6 +31,7 @@ inline void bind_cache_entries(WeightHandle& h, const WeightCaches& wc) {
     };
     h.entries.fp16 = entry(wc.fp16);
     h.entries.fp8 = entry(wc.fp8);
+    h.entries.i8b32 = entry(wc.i8b32);
     h.entries.nvfp4 = entry(wc.nvfp4);
     h.entries.nvfp4_sfatom = entry(wc.nvfp4_sfatom);
     h.entries.nvfp4_prefill = entry(wc.nvfp4_sfatom_prefill);

@@ -40,6 +40,7 @@ struct ModelProfile {
     bool unit_softmax_scale = false;           // attention softmax scale 1.0
     bool outlier_sensitive_logits = false;     // deterministic GEMM, MMVQ, no BOS warmup
     bool fp8_ffn_proj_auto = false;            // fp8_ffn_proj=auto: FFN on the FP8 sidecar (Gemma-4 NVFP4)
+    bool i8_attn_proj_auto = false;            // i8_attn_proj=auto: q/k/v/o on the I8B32 decode copy
     // gpt-oss today:
     bool learned_attn_sinks = false;             // sink logits: cuBLAS prefill, no FA2 / chunk capture
     bool moe_expert_bias_glu = false;            // per-expert gate/up/down bias + clamped GLU

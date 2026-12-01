@@ -68,6 +68,7 @@ struct SaeDevice;              // src/exec/sae.h
 class LayerOffloadManager;     // src/memory/layer_offload.h
 class TokenRecycleTable;       // src/runtime/token_recycle_draft.h
 class ConstraintManager;       // src/runtime/constraint_manager.h
+class DecodeLogitsDiag;        // src/runtime/decode_logits_diag.h
 struct MtpRequestState;        // src/runtime/spec_request.h
 class RecurrentSnapshotStore;  // src/memory/recurrent_snapshot_store.h
 struct RuntimeConfig;          // src/runtime/config.h: complete only in the TUs that read a key
@@ -457,6 +458,9 @@ private:
     void sae_collect_(const std::vector<std::shared_ptr<Request>>& rows, cudaStream_t stream);
     void logit_lens_collect_(const std::vector<std::shared_ptr<Request>>& rows,
                              const std::vector<int32_t>& tokens, cudaStream_t stream);
+    // diagnostics.decode_logits_dump / _ref: one teacher-forced decode row (engine_logit_lens.cpp).
+    void decode_logits_diag_(const Request& req, const float* logits, int vocab, int32_t forced);
+    std::shared_ptr<DecodeLogitsDiag> decode_logits_diag_state_;  // shared_ptr: incomplete type here
     // Banned phrases (row 118, runtime/phrase_ban.h): token-0 logits saved at prefill, token 0 checked
     // and resampled on a hit, every decode append checked (true = rewound to the phrase start).
     void phrase_save_logits_(Request& req, const Tensor& logits, cudaStream_t stream);

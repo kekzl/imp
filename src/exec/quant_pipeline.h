@@ -20,6 +20,7 @@ class Model;
 class VRAMAllocator;
 struct ModelConfig;
 struct VRAMBudget;     // defined in runtime/vram_budget.h
+struct Fp8SidecarScope;  // exec/fp8_decode_sidecar.h
 struct WeightCaches;   // defined in exec/executor.h
 struct QuantScratch;
 struct MoEWorkspace;
@@ -117,6 +118,9 @@ private:
     // FP8 E4M3 decode sidecar for native-precision GDN/SSM projections
     // (SSM FP8 sidecar) — lives in pre_dequant_phase2_fp8_cache.cpp.
     void pre_dequant_phase2b_fp8_ssm_sidecar_(const ModelConfig& cfg, cudaStream_t stream);
+    // gemm.i8_attn_proj: I8B32 decode copies of the F16 q/k/v/o, called first by phase 2b (same file).
+    void pre_dequant_phase2b_i8b32_attn_(const ModelConfig& cfg, const Fp8SidecarScope& scope,
+                                         cudaStream_t stream);
     // Phase 2c: per-row FP8 E4M3 LM head (gemm.nvfp4_lm_head=fp8), pre_dequant_fp8_lm_head.cpp.
     void fp8_lm_head_cache_(cudaStream_t stream);
     void adopt_checkpoint_fp8_lm_head_(LmHeadMode mode);  // per-row FP8 checkpoint head (#2479)

@@ -119,6 +119,7 @@ enum class DensePath : unsigned char {
     GDN_INPUT_GEMV_NVFP4,     // gemv_nvfp4_gdn_input_fused, M=1
     GDN_INPUT_GEMV_FP8,       // gemv_fp8_gdn_input, M=1
     F16_NARROW,               // gemm_f16_narrow_{prefill,smallm}: GDN alpha + beta
+    GEMV_I8B32,               // gemv_i8b32_f16 on the gemm.i8_attn_proj copy, decode rows <= 16
     COUNT,
 };
 

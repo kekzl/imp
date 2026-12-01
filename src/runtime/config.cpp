@@ -216,6 +216,8 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     I("diagnostics.mtp_verify_pin", cfg.diagnostics.mtp_verify_pin);
     B("diagnostics.spec_capture_fidelity", cfg.diagnostics.spec_capture_fidelity);
     S("diagnostics.ppl_dump", cfg.diagnostics.ppl_dump);
+    S("diagnostics.decode_logits_dump", cfg.diagnostics.decode_logits_dump);
+    S("diagnostics.decode_logits_ref", cfg.diagnostics.decode_logits_ref);
     I("attention.sparse_topk_tokens", cfg.attention.sparse_topk_tokens);
     B("attention.qsa", cfg.attention.qsa);
     B("attention.qsa_force", cfg.attention.qsa_force);
@@ -268,6 +270,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("gemm.mxfp8_gdn_proj_prefill", cfg.gemm.mxfp8_gdn_proj_prefill);
     S("gemm.fp8_attn_proj", cfg.gemm.fp8_attn_proj);
     T("gemm.fp8_ffn_proj", cfg.gemm.fp8_ffn_proj);
+    T("gemm.i8_attn_proj", cfg.gemm.i8_attn_proj);
 
     // [gemma4] section: per-model knobs live in ModelConfig::Overrides::Gemma4,
     // populated by the GGUF/SafeTensors loader or the engine init resolver.

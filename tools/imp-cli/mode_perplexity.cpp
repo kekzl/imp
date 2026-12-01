@@ -7,15 +7,12 @@
 
 namespace imp_cli {
 
-namespace {
-
 // --perplexity-decode <n>: prefill tokens[0..n-1], then force tokens[n..] through the per-step decode
 // route (n == 1 rows, is_prefill off) and score each. Scored rows: n .. size-2, the window
 // `--perplexity --set diagnostics.ppl_first=<n>` scores on the prefill route.
-int run_perplexity_decode(ImpContext ctx, const CliArgs& args, const std::vector<int32_t>& toks,
-                          double* out_ppl, int* out_scored) {
+int perplexity_decode_nll(ImpContext ctx, const std::vector<int32_t>& toks, int pp, double* out_nll_sum,
+                          int* out_scored) {
     const int n = static_cast<int>(toks.size());
-    const int pp = args.perplexity_decode;
     if (pp < 1 || pp > n - 2) {
         fprintf(stderr, "Error: --perplexity-decode %d needs 1 <= n <= tokens - 2 (%d tokens)\n", pp, n);
         return 1;
@@ -46,20 +43,20 @@ int run_perplexity_decode(ImpContext ctx, const CliArgs& args, const std::vector
                 imp_forced_decode_count(ctx) - 1);
         return 1;
     }
-    *out_ppl = std::exp(nll_sum / scored);
+    *out_nll_sum = nll_sum;
     *out_scored = scored;
     return 0;
 }
-
-}  // namespace
 
 int run_perplexity(ImpContext ctx, const CliArgs& args, const std::vector<int32_t>& ppl_tokens,
                    const std::string& resolved_model) {
     double ppl = -1.0;
     if (args.perplexity_decode > 0) {
         int scored = 0;
-        if (run_perplexity_decode(ctx, args, ppl_tokens, &ppl, &scored) != 0)
+        double nll_sum = 0.0;
+        if (perplexity_decode_nll(ctx, ppl_tokens, args.perplexity_decode, &nll_sum, &scored) != 0)
             return 1;
+        ppl = std::exp(nll_sum / scored);
         printf("perplexity: %.4f  (%zu tokens, decode route, %d rows scored after %d prefilled)\n", ppl,
                ppl_tokens.size(), scored, args.perplexity_decode);
         if (args.json_out)

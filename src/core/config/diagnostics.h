@@ -49,6 +49,11 @@ struct Diagnostics {
     int mtp_verify_pin = 0;
     // Per-row NLL from --perplexity: "1" sparse / "full" to the debug log, a path ('/') to a file.
     std::string ppl_dump;
+    // Teacher-forced decode rows (imp-cli --teacher-force): decode_logits_dump writes every forced row's
+    // fp32 logits to this path; decode_logits_ref reads such a dump and logs KL(ref || this) and argmax
+    // agreement (runtime/decode_logits_diag.h, tools/analysis/decode_gate.sh). "" = off.
+    std::string decode_logits_dump;
+    std::string decode_logits_ref;
     std::string graph_dump_dir;
     // Skip building the NVFP4 decode cache (bisection/eval): decode runs the
     // pre-cache source-precision paths (dp4a GEMV for GGUF, FP16 GEMV

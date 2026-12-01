@@ -131,3 +131,30 @@ TEST(Fp8DecodeSidecar, IneligibleAndDuplicateWeightsAreSkipped) {
     layers.push_back(layers[0]);  // tied layer: same pointers
     EXPECT_EQ(plan_for(layers, fp8_sidecar_scope("off", false, "on", false)).bytes, kFfnBytes);
 }
+
+// gemm.i8_attn_proj (B-137): q / k / v / o leave the FP8 plan for the I8B32 plan, which charges 1 byte per
+// weight plus an fp16 scale per 32 and skips K % 256 != 0.
+TEST(Fp8DecodeSidecar, I8AttnTakesQkvoAwayFromFp8) {
+    const Fp8SidecarScope i8 = fp8_sidecar_scope("on", true, "on", false, "on", false);
+    EXPECT_TRUE(i8.attn_i8 && i8.ffn);
+    EXPECT_FALSE(i8.attn_qo || i8.attn_kv) << "no FP8 copy of an I8B32 weight";
+    EXPECT_FALSE(fp8_sidecar_scope("qo", false, "off", false, "auto", true).attn_qo);
+    EXPECT_TRUE(fp8_sidecar_scope("auto", false, "off", false, "auto", true).attn_i8);
+    EXPECT_FALSE(fp8_sidecar_scope("auto", false, "off", false, "off", true).attn_i8);
+    EXPECT_FALSE(fp8_sidecar_scope("auto", false, "off", false).attn_i8) << "default off";
+
+    std::vector<TransformerLayer> layers = {gemma4_like_layer(0x10000)};
+    const auto at = [&](int i) -> const TransformerLayer& { return layers[i]; };
+    const auto none = [](const void*) { return false; };
+    size_t scale_bytes = 0;
+    const Fp8SidecarPlan p = plan_i8b32_sidecar(1, at, i8, none, &scale_bytes);
+    EXPECT_EQ(p.entries.size(), 4u);
+    EXPECT_EQ(p.bytes, kAttnBytes);
+    EXPECT_EQ(scale_bytes, kAttnBytes / 16);
+    EXPECT_EQ(plan_for(layers, i8).bytes, kFfnBytes) << "FP8 keeps only the FFN";
+
+    EXPECT_TRUE(plan_i8b32_sidecar(1, at, fp8_sidecar_scope("on", false, "on", false), none, &scale_bytes)
+                    .entries.empty());
+    layers[0].wk.shape[1] = 2816 + 32;  // K % 256 != 0: gemv_i8b32_f16 refuses it
+    EXPECT_EQ(plan_i8b32_sidecar(1, at, i8, none, &scale_bytes).entries.size(), 3u);
+}

@@ -524,6 +524,15 @@ fp8_attn_proj        = "auto"
 # all-BF16 gemma-4-E4B-it (decode top-1 98.25 %) and every other arch;
 # "on" forces it for any arch, "off" disables (bool spellings map to on / off).
 fp8_ffn_proj         = "auto"
+# Int8 decode copy of the full-precision q/k/v/o with one fp16 scale per 32
+# values (I8B32, gemv_i8b32_f16), read by the decode rows (M = 1, or up to 16
+# generated / draft rows); prefill keeps the 16-bit source. 1.06 bytes per
+# weight, finer than the FP8 per-row grid; wins over fp8_attn_proj for q/k/v/o.
+# Gemma-4-26B-A4B NVFP4: decode 216.6 -> 245.6 tok/s, +1125 MiB after start,
+# decode KL 0.00097 nats, top-1 99.33 % (docs/ROADMAP.md B-137). "auto"
+# (default) = on for Gemma-4 NVFP4 checkpoints, off for every other arch;
+# "on" / "off" force it.
+i8_attn_proj         = "auto"
 # FP16-accumulate cuBLAS prefill GEMMs (CUBLAS_COMPUTE_16F). GeForce sm_120
 # runs FP32-accumulate tensor cores at 1/4 rate, so 32F caps prefill at
 # ~225 TFLOPS; 16F roughly doubles GEMM throughput (Qwen3-8B Q8_0 pp512
@@ -856,6 +865,11 @@ spec_trace           = false
 mtp_verify_pin       = 0
 # Path to dump per-token NLL from --perplexity ("" = off). Legacy env: IMP_PPL_DUMP.
 ppl_dump             = ""
+# imp-cli --teacher-force: write every forced decode row's fp32 logits to this
+# path ("" = off); decode_logits_ref reads such a dump and logs KL(ref || this)
+# mean / p99 / max and argmax agreement (tools/analysis/decode_gate.sh).
+decode_logits_dump   = ""
+decode_logits_ref    = ""
 # Host-side phase attribution for batched decode steps (build / forward /
 # sample / distribute / outside), logged every 256 steps.
 step_timing          = false
