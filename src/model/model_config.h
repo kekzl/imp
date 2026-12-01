@@ -215,8 +215,8 @@ struct ModelConfig {
     int awq_group_size = 128;
 
     // Author-declared KV-cache quant hint from Modelopt's hf_quant_config.json
-    // kv_cache_quant_algo. Informational only: the engine does not auto-flip KV dtype from it,
-    // since FP8 KV breaks some model families even with author opt-in.
+    // kv_cache_quant_algo (any quant_algo). kv_cache.dtype=auto honors "FP8" only for
+    // kv_fp8_hint_default_safe archs: FP8 KV breaks some families even with author opt-in.
     std::string kv_cache_quant_hint;
 
     // tri-state config flags (-1 = unset, 0 = false, 1 = true).
