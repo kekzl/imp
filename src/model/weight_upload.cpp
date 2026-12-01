@@ -803,6 +803,44 @@ bool upload_mtp_head(MtpHead& head, QType compute_dtype, float arch_norm_offset,
     return upload_mtp_weights(head, ctx);
 }
 
+// Model MTP head upload with a VRAM pre-check: a head that does not fit is skipped (spec-decode
+// off) BEFORE any of it uploads, since a refusal partway through strands what already uploaded.
+static void upload_mtp_head_checked(MtpHead& head, const UploadCtx& ctx) {
+    if (!head.loaded)
+        return;
+    size_t mtp_free = 0;
+    const size_t mtp_need = mtp_upload_peak_bytes(head);
+    // The margin covers the reserve every head allocation is checked against (checked_cuda_malloc):
+    // a dense model whose batch fit trimmed the KV reserve to the free VRAM failed all 15 tensors of
+    // the Qwen3.8-27B-Q8_0 head after passing a headroom-only check (B-140).
+    const size_t mtp_headroom = std::max(vram_allocator_headroom(vram_budget_total_bytes()), g_vram_reserve);
+    // A failed query skips the head as well (vram_fits is false then).
+    if (!vram_fits(mtp_need, mtp_headroom, 0, &mtp_free)) {
+        IMP_LOG_WARN(
+            "MTP head: needs %zu MiB plus %zu MiB upload reserve / allocator headroom, %zu MiB free. "
+            "Skipping the head, spec-decode disabled.",
+            mtp_need / (size_t{1024} * 1024), mtp_headroom / (size_t{1024} * 1024),
+            mtp_free / (size_t{1024} * 1024));
+        head.loaded = false;
+        return;
+    }
+    const size_t allocs_before = ctx.gpu_allocs.size();
+    size_t mtp_free_before = 0;
+    (void)vram_diag_mem_info(&mtp_free_before, nullptr);  // measurement for the log line below
+    if (!upload_mtp_weights(head, ctx)) {
+        IMP_LOG_WARN("MTP head: GPU upload failed — spec-decode disabled");
+        head.loaded = false;
+        return;
+    }
+    // What the device gave up, not the size on disk: the restacking copy makes it ~2.5x the file.
+    size_t mtp_free_after = 0;
+    (void)vram_diag_mem_info(&mtp_free_after, nullptr);
+    const size_t mtp_used = mtp_free_before > mtp_free_after ? mtp_free_before - mtp_free_after : 0;
+    IMP_LOG_INFO("MTP head: uploaded to GPU (%zu allocations, %zu MiB of device free, %.2f GiB on disk)",
+                 ctx.gpu_allocs.size() - allocs_before, mtp_used / (size_t{1024} * 1024),
+                 static_cast<double>(head.info.file_bytes) / (1024.0 * 1024.0 * 1024.0));
+}
+
 // GPTQ staging copy status: false + ERROR naming the buffer.
 static bool gptq_h2d_ok(cudaError_t e, const char* what) {
     if (e == cudaSuccess)
@@ -2117,6 +2155,8 @@ bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t 
     // --- Pass 1: Non-expert per-layer weights (expert weights are uploaded in Pass 2 below) ---
     if (!upload_pass1_layers(*this, ctx))
         return false;
+    if (mtp_head_joins_pass1(config_.n_experts) && mtp_)
+        upload_mtp_head_checked(*mtp_, ctx);
 
     // Sync Pass 1 before measuring free VRAM for expert budget
     if (!sync_upload(stream, "pass-1"))
@@ -2377,51 +2417,8 @@ bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t 
             IMP_LOG_INFO("NVFP4 prequant: uploaded %d scale tensors to GPU", scale_count);
     }
 
-    // MTP head weights (DeepSeek-V3/Qwen3.6 sidecar, optional), Phase 2 of MTP wiring; the
-    // consuming forward path is Phase 3+. Gates on VRAM here: if the upload fails, MTP is
-    // disabled rather than failing the whole model load.
-    if (mtp_ && mtp_->loaded) {
-        // Refuse a head that does not fit BEFORE uploading any of it. See
-        // mtp_upload_peak_bytes: a per-allocation refusal partway through
-        // strands everything already uploaded for the life of the process.
-        size_t mtp_free = 0;
-        const size_t mtp_need = mtp_upload_peak_bytes(*mtp_);
-        // The margin covers the reserve every head allocation is checked against (checked_cuda_malloc):
-        // a dense model whose batch fit trimmed the KV reserve to the free VRAM failed all 15 tensors of
-        // the Qwen3.8-27B-Q8_0 head after passing a headroom-only check (B-140).
-        const size_t mtp_headroom = std::max(vram_allocator_headroom(vram_budget_total_bytes()),
-                                             g_vram_reserve);
-        // A failed query skips the head as well (vram_fits is false then).
-        if (!vram_fits(mtp_need, mtp_headroom, 0, &mtp_free)) {
-            IMP_LOG_WARN(
-                "MTP head: needs %zu MiB plus %zu MiB upload reserve / allocator headroom, %zu MiB free. "
-                "Skipping the head, spec-decode disabled.",
-                mtp_need / (size_t{1024} * 1024), mtp_headroom / (size_t{1024} * 1024),
-                mtp_free / (size_t{1024} * 1024));
-            mtp_->loaded = false;
-        }
-    }
-    if (mtp_ && mtp_->loaded) {
-        size_t allocs_before = gpu_allocations_.size();
-        size_t mtp_free_before = 0;
-        (void)vram_diag_mem_info(&mtp_free_before, nullptr);  // measurement for the log line below
-        if (upload_mtp_weights(*mtp_, ctx)) {
-            // Report what the device actually gave up, not the size on disk:
-            // the restacking copy makes the second number roughly 2.5x the
-            // first, and the file size read like the whole cost.
-            size_t mtp_free_after = 0;
-            (void)vram_diag_mem_info(&mtp_free_after, nullptr);
-            const size_t mtp_used = mtp_free_before > mtp_free_after ? mtp_free_before - mtp_free_after : 0;
-            IMP_LOG_INFO(
-                "MTP head: uploaded to GPU (%zu allocations, %zu MiB of device free, "
-                "%.2f GiB on disk)",
-                gpu_allocations_.size() - allocs_before, mtp_used / (size_t{1024} * 1024),
-                static_cast<double>(mtp_->info.file_bytes) / (1024.0 * 1024.0 * 1024.0));
-        } else {
-            IMP_LOG_WARN("MTP head: GPU upload failed — spec-decode disabled");
-            mtp_->loaded = false;
-        }
-    }
+    if (!mtp_head_joins_pass1(config_.n_experts) && mtp_)
+        upload_mtp_head_checked(*mtp_, ctx);
 
     // Final sync
     if (!sync_upload(stream, "final"))
