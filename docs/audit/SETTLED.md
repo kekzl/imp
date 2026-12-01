@@ -405,7 +405,7 @@ that re-derives them pays for that work twice. See
 | F-3 (rest) | WON'T FIX **with a mechanism** — the chain's predicates include "did this tier work", so the model can only ever be replayed against a prefix | #1239 |
 | F-5 (rest) | WON'T FIX — no GPU runner, repo-owner decision 2026-08-03; the consequence is load-bearing and stated below | #1211 (dormant) |
 | F-9 | FIXED by repairing the estimator, **not** by persisting the result; R-16 REJECTED | #1228 |
-| F-10 | FIXED — the nine dispatch sections lifted into `core/DispatchPolicy`; `src/exec/` includes `runtime/config.h` **zero** times. **2026-11-24: the include edge stays closed, the rebuild cost moved**: `src/core/config/*` + `core/dispatch_policy.h` take 80 of 395 commits in 30 days behind 99 including files ([`AUDIT_ARCH_2026_11_24.md`](AUDIT_ARCH_2026_11_24.md) X-4, open) | #1227 |
+| F-10 | FIXED — the nine dispatch sections lifted into `core/DispatchPolicy`; `src/exec/` includes `runtime/config.h` **zero** times. **2026-11-24: the include edge stays closed, the rebuild cost moved**: `src/core/config/*` + `core/dispatch_policy.h` take 80 of 395 commits in 30 days behind 99 including files ([`AUDIT_ARCH_2026_11_24.md`](AUDIT_ARCH_2026_11_24.md) X-4, FIXED 2026-12-02 by B-123: TUs reaching `core/config/gemm.h` 139 -> 28, `runtime/config.h` no longer includes `core/dispatch_policy.h`) | #1227 |
 | F-12 | RE-SCOPED and closed — migratable consumers moved to the T2 arena; the residual is `VRAMAllocator`'s acquisition job for tiers sized *after* the upload | #1229-#1238 |
 | F-24 | Proposed extraction REFUTED on churn (2 % of commits); fan-in cut instead, 33 → 23 TUs | #1233 |
 
