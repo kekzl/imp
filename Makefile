@@ -400,6 +400,10 @@ test-vision: build
 		-e IMP_TEST_IMAGE_CAT=/models/gemma-3-4b-vl/test_cat_pil.png \
 		-e IMP_TEST_IMAGE_CAT_JPG=/models/gemma-3-4b-vl/test_cat.jpg $(DOCKER_IMG) test-e2e --gtest_filter="InternVLEncoder.*"
 	$(GPU_LOCKED) bash tools/internvl_fixture/internvl_e2e.sh $(DOCKER_IMG)
+	@# Gemma-4-26B-A4B NVFP4: SafeTensors tower vs HF fp32 (tests/fixtures/gemma4v), then 8 image requests + sight check.
+	$(GPU_DOCKER) -v $(HOME)/models:/models -e IMP_TEST_MODEL_GEMMA4_NVFP4=/models/Gemma-4-26B-A4B-it-NVFP4 \
+		$(DOCKER_IMG) test-e2e --gtest_filter="Gemma4vVisionSafeTensors.*"
+	$(GPU_LOCKED) bash tools/gemma4v_fixture/gemma4v_e2e.sh $(DOCKER_IMG)
 
 # Full benchmark suite: all baseline models (requires GPU to be free)
 bench: build check-gpu

@@ -62,9 +62,13 @@ static bool preprocess_pixels(const uint8_t* rgb, int w, int h, int target_size,
     // A failed resize fails the image (a 400) instead of encoding the zero-filled buffer.
     if (target_size <= 0)
         return false;
+    // Already the target square: copied, not filtered (Mitchell at scale 1 is not the identity; PIL's
+    // resize to the same size is, and HF Gemma4ImageProcessor skips it).
     std::vector<uint8_t> resized(static_cast<size_t>(target_size) * target_size * 3);
-    if (!stbir_resize_uint8_linear(rgb, w, h, w * 3, resized.data(), target_size, target_size,
-                                   target_size * 3, STBIR_RGB)) {
+    if (w == target_size && h == target_size)
+        std::copy_n(rgb, resized.size(), resized.begin());
+    else if (!stbir_resize_uint8_linear(rgb, w, h, w * 3, resized.data(), target_size, target_size,
+                                        target_size * 3, STBIR_RGB)) {
         IMP_LOG_ERROR("image resize %dx%d -> %dx%d failed", w, h, target_size, target_size);
         return false;
     }

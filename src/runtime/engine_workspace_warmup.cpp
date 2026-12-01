@@ -199,15 +199,17 @@ bool Engine::init_features() {
         if (!vision_.init(*config_.mmproj_path, mcfg.d_model, model_.get(), stream_))
             return false;
     }
-    // Qwen3-VL's tower came in with the checkpoint, so there is no mmproj path to key off: its
+    // A checkpoint's tower came in with the checkpoint, so there is no mmproj path to key off: its
     // presence IS the signal. A tower that fails to come up is not fatal, the text half of the
     // model works, and refusing to load entirely would be worse than "images are unavailable".
-    if (model_->vision_tower) {
-        const int budget =
-            Qwen3VLPipeline::patch_budget(*model_->vision_tower, runtime_config_.runtime.vision_max_patches);
+    // Gemma-4's serves through the mmproj pipeline; what is left is Qwen3-VL's or InternVL's.
+    if (VisionModel* tower = engine_internal::init_gemma4v_vision(vision_, *model_,
+                                                                  !config_.mmproj_path.value_or("").empty(),
+                                                                  stream_)) {
+        const int budget = Qwen3VLPipeline::patch_budget(*tower, runtime_config_.runtime.vision_max_patches);
         // Lazy only when the arena is: without a growable arena a deferred
         // take commits nothing later, it just delays the upload.
-        if (!qwen_vision_.init(*model_->vision_tower, budget, engine_arena().lazy())) {
+        if (!qwen_vision_.init(*tower, budget, engine_arena().lazy())) {
             IMP_LOG_WARN("Qwen3-VL vision tower failed to initialise — continuing text-only");
         } else if (model_->tokenizer()) {
             // Splice tokens come from the family layout: InternVL 1-D positions, Qwen3-VL M-RoPE.

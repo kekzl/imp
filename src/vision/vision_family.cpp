@@ -27,6 +27,7 @@ constexpr Entry kRegistry[] = {
     {"qwen4_exp_vision", VisionFamily::Qwen3VL},
     {"internvl_vision", VisionFamily::InternVL},
     {"inkling2_vision", VisionFamily::Inkling2},
+    {"gemma4_vision", VisionFamily::Gemma4},
 };
 // clang-format on
 
@@ -47,6 +48,8 @@ const char* vision_family_name(VisionFamily f) {
             return "InternVL";
         case VisionFamily::Inkling2:
             return "Inkling2";
+        case VisionFamily::Gemma4:
+            return "Gemma-4";
         case VisionFamily::None:
             break;
     }
@@ -54,7 +57,7 @@ const char* vision_family_name(VisionFamily f) {
 }
 
 bool vision_family_loadable(VisionFamily f) {
-    return f == VisionFamily::Qwen3VL || f == VisionFamily::InternVL;
+    return f == VisionFamily::Qwen3VL || f == VisionFamily::InternVL || f == VisionFamily::Gemma4;
 }
 
 namespace {

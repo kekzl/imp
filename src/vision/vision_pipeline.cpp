@@ -1,12 +1,15 @@
 #include "vision/vision_pipeline.h"
 #include "memory/device_owned.h"
 #include "memory/engine_arena.h"
+#include "vision/gemma4v_vision_load.h"
+#include "vision/qwen3vl_vision_upload.h"
 #include "vision/vision_loader.h"
 #include "vision/image_processor.h"
 #include "model/model.h"
 #include "model/tokenizer.h"
 
 #include <cmath>
+#include <tuple>
 #include <vector>
 
 namespace imp {
@@ -46,19 +49,45 @@ bool VisionPipeline::init(const std::string& mmproj_path, int lm_d_model, Model*
                           cudaStream_t stream) {
     taken_bytes_ = 0;
 
-    model_ = load_vision_gguf(mmproj_path);
+    owned_ = load_vision_gguf(mmproj_path);
+    model_ = owned_.get();
     if (!model_) {
         IMP_LOG_ERROR("Failed to load vision model: %s", mmproj_path.c_str());
         return false;
     }
+    return init_encoder_(model_->lm_d_model > 0 ? model_->lm_d_model : lm_d_model, text_model, stream);
+}
 
-    int lm_d = model_->lm_d_model > 0 ? model_->lm_d_model : lm_d_model;
+bool VisionPipeline::init_from_tower(VisionModel& tower, Model* text_model, cudaStream_t stream) {
+    taken_bytes_ = 0;
+    if (!tower.config.is_gemma4v || tower.lm_d_model <= 0) {
+        IMP_LOG_ERROR("Vision: init_from_tower takes a loaded gemma4v tower");
+        return false;
+    }
+    if (!tower.patch_embd_w.on_device) {
+        const auto up = upload_vision_tower_tensors(tower, gemma4v_visit_vision_tensors);
+        if (!up) {
+            IMP_LOG_ERROR("Vision: %s", up.error().c_str());
+            return false;
+        }
+        taken_bytes_ += *up;
+    }
+    model_ = &tower;
+    return init_encoder_(tower.lm_d_model, text_model, stream);
+}
+
+void VisionPipeline::drop_model_() {
+    encoder_.reset();
+    model_ = nullptr;
+    owned_.reset();
+}
+
+bool VisionPipeline::init_encoder_(int lm_d, Model* text_model, cudaStream_t stream) {
     lm_d_ = lm_d;
     encoder_ = std::make_unique<VisionEncoder>();
     if (!encoder_->init(*model_, lm_d, stream)) {
         IMP_LOG_ERROR("Failed to init vision encoder");
-        encoder_.reset();
-        model_.reset();
+        drop_model_();
         return false;
     }
 
@@ -73,8 +102,7 @@ bool VisionPipeline::init(const std::string& mmproj_path, int lm_d_model, Model*
     }
     if (!d_embeddings_.data()) {
         IMP_LOG_ERROR("Failed to allocate vision embedding buffer (%zu bytes)", emb_bytes);
-        encoder_.reset();
-        model_.reset();
+        drop_model_();
         return false;
     }
 
@@ -116,6 +144,18 @@ bool VisionPipeline::init(const std::string& mmproj_path, int lm_d_model, Model*
         if (eoi_id_ < 0 && mcfg.vocab_size > 256000)
             eoi_id_ = 256000;
         IMP_LOG_INFO("Vision tokens: soft=%d, boi=%d, eoi=%d", soft_token_id_, boi_id_, eoi_id_);
+    }
+    // A checkpoint's config.json names the ids (Gemma-4 image_token_id / boi / eoi): it wins.
+    const VisionConfig& vc = model_->config;
+    for (auto [cfg_id, id, what] : {std::tuple{vc.image_token_id, &soft_token_id_, "image_token_id"},
+                                    std::tuple{vc.boi_token_id, &boi_id_, "boi_token_id"},
+                                    std::tuple{vc.eoi_token_id, &eoi_id_, "eoi_token_id"}}) {
+        if (cfg_id < 0 || cfg_id == *id)
+            continue;
+        if (*id >= 0)
+            IMP_LOG_WARN("Vision: config.json %s %d, tokenizer string says %d; using the config", what,
+                         cfg_id, *id);
+        *id = cfg_id;
     }
 
     IMP_LOG_INFO("Vision encoder ready: %d image tokens -> %d-dim embeddings", n_img_tokens, lm_d);

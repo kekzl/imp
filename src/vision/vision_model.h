@@ -24,6 +24,9 @@ struct VisionConfig {
     // norm, 2D axial NEOX RoPE, sandwich post-norms, GeGLU FFN, scale-1 attn).
     bool is_gemma4v = false;
     float rope_theta = 0.0f;  // gemma4v vision RoPE base (100.0)
+    // gemma4v from SafeTensors (config.json root): splice / begin / end ids, -1 = by tokenizer string.
+    int32_t image_token_id = -1, boi_token_id = -1, eoi_token_id = -1;
+    bool gemma4v_standardize = false;  // vision_config.standardize: std_bias / std_scale tail
 
     // Qwen3-VL: dynamic resolution (no fixed image_size — num_patches varies per
     // image), fused QKV, plain (non-gated) MLP, and a two-layer patch merger

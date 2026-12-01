@@ -2,11 +2,13 @@
 
 #include "core/logging.h"
 #include "model/model.h"
+#include "vision/gemma4v_vision_load.h"
 #include "vision/internvl_vision.h"
 #include "vision/qwen3vl_vision_config.h"
 #include "vision/qwen3vl_vision_load.h"
 #include "vision/vision_family.h"
 
+#include <filesystem>
 #include <string_view>
 #include <utility>
 
@@ -75,18 +77,26 @@ void load_vision_tower_config(const JValue& root, std::unique_ptr<VisionModel>* 
     bool parsed = false;
     if (vision_family_loadable(family) && out_vision_tower) {
         const auto parsed_cfg = family == VisionFamily::InternVL ? parse_internvl_vision_config(root)
+                                : family == VisionFamily::Gemma4 ? parse_gemma4v_vision_config(root)
                                                                  : parse_qwen3vl_vision_config(*vc);
         if (parsed_cfg) {
             *out_vision_tower = std::make_unique<VisionModel>();
             (*out_vision_tower)->config = *parsed_cfg;
             parsed = true;
             const VisionConfig& c = (*out_vision_tower)->config;
-            IMP_LOG_INFO(
-                "%s vision tower: depth=%d hidden=%d heads=%d patch=%d merge=%d pos_grid=%dx%d out=%d "
-                "deepstack=%zu",
-                vision_family_name(family), c.num_layers, c.hidden_size, c.num_heads, c.patch_size,
-                c.merge_size, c.pos_embed_grid, c.pos_embed_grid, c.out_hidden_size,
-                c.deepstack_indexes.size());
+            if (c.is_gemma4v) {
+                IMP_LOG_INFO(
+                    "%s vision tower: depth=%d hidden=%d heads=%d ff=%d patch=%d pool=%d pos=%d rope=%.0f",
+                    vision_family_name(family), c.num_layers, c.hidden_size, c.num_heads, c.intermediate_size,
+                    c.patch_size, c.n_merge, c.pos_embed_grid, c.rope_theta);
+            } else {
+                IMP_LOG_INFO(
+                    "%s vision tower: depth=%d hidden=%d heads=%d patch=%d merge=%d pos_grid=%dx%d out=%d "
+                    "deepstack=%zu",
+                    vision_family_name(family), c.num_layers, c.hidden_size, c.num_heads, c.patch_size,
+                    c.merge_size, c.pos_embed_grid, c.pos_embed_grid, c.out_hidden_size,
+                    c.deepstack_indexes.size());
+            }
         } else {
             // Refusing beats loading a tower whose geometry we misread.
             IMP_LOG_WARN("%s vision_config rejected (%s), text-only", vision_family_name(family),
@@ -102,10 +112,54 @@ void load_vision_tower_config(const JValue& root, std::unique_ptr<VisionModel>* 
             vision_type.empty() ? "?" : vision_type.c_str());
 }
 
+// Gemma-4: processor_config.json (image geometry, pixel affine) beside config.json, then the tensors.
+static void load_gemma4v_tower_weights(const std::unordered_map<std::string, Tensor>& tensors, Model& model) {
+    VisionModel& tower = *model.vision_tower;
+    namespace fs = std::filesystem;
+    const fs::path src(model.source_path());
+    std::error_code ec;
+    const std::string dir = fs::is_directory(src, ec) ? src.string() : src.parent_path().string();
+    const std::string path = dir + "/processor_config.json";
+    JValue proc;
+    const bool have = fs::exists(path, ec) && parse_json_file(path, proc);
+    const JValue* ip = have ? jobj_find(proc, "image_processor") : nullptr;
+    if (!have)
+        IMP_LOG_WARN(
+            "Gemma-4 vision: no readable %s, image geometry from config.json vision_soft_tokens_per_image",
+            path.c_str());
+    auto fail = [&](const std::string& why) {
+        IMP_LOG_WARN("Gemma-4 vision tower not loaded (%s), continuing text-only", why.c_str());
+        model.vision_tower.reset();
+    };
+    if (have && !ip) {
+        fail(path + " has no image_processor");
+        return;
+    }
+    if (auto ok = apply_gemma4v_processor_config(ip, tower.config); !ok) {
+        fail(ok.error());
+        return;
+    }
+    if (ip)
+        log_unread_keys(path, "image_processor", *ip);
+    const auto loaded = load_gemma4v_vision_tensors(tensors, tower);
+    if (!loaded) {
+        fail(loaded.error());
+        return;
+    }
+    const VisionConfig& c = tower.config;
+    IMP_LOG_INFO(
+        "Vision tower (Gemma-4): %d tensors assigned, %d unknown; %dx%d px, %d tokens per image -> width %d",
+        loaded->assigned, loaded->unknown, c.image_size, c.image_size, c.num_image_tokens, tower.lm_d_model);
+}
+
 // Routes the vision tower's tensors through its family's loader. An incomplete tower is dropped
 // (text-only) rather than handed to the encoder with null slots.
 void load_vision_tower_weights(const std::unordered_map<std::string, Tensor>& tensors, Model& model) {
     VisionModel& tower = *model.vision_tower;
+    if (tower.config.is_gemma4v) {
+        load_gemma4v_tower_weights(tensors, model);
+        return;
+    }
     if (tower.config.is_internvl) {
         const auto used = load_internvl_vision_tensors(tensors, tower);
         if (used) {
