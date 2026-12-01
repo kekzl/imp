@@ -17,6 +17,7 @@
 #include "runtime/snapshot_host_default.h"
 #include "exec/executor.h"
 #include "memory/kv_cache.h"
+#include "core/device_info.h"  // device_under_wddm
 #include "core/logging.h"
 #include "compute/mmq_q8_imma.h"  // mmq_q8_imma_set_plane_budget
 #include "compute/sampling.h"     // SAMPLE_SCRATCH_BYTES (constrained-pipeline region)
@@ -229,18 +230,19 @@ void load_library_reserve(const KvInitCtx& c, const std::function<uint64_t()>& f
         // first forward claims nothing (AUDIT B70).
         c.rt.library_reserve_mb = static_cast<int>(remembered >> 20);
         IMP_LOG_INFO(
-            "library reserve: %d MiB from the measurement cache (%s) — the default "
-            "constant is %zu MiB",
-            c.rt.library_reserve_mb, path.c_str(), kMeasuredLibraryReserveBytes >> 20);
+            "library reserve: %d MiB from the measurement cache (%s); this host's default "
+            "is %zu MiB",
+            c.rt.library_reserve_mb, path.c_str(), library_reserve_default_bytes() >> 20);
     } else if (!path.empty()) {
-        // No entry: log the constant charge HERE, before pools are sized -
+        // No entry: log the default charge HERE, before pools are sized -
         // reporting only after the first forward would be too late, the KV
         // pool would already be sized around an unwanted reserve.
         IMP_LOG_INFO(
             "library reserve: no measurement for this model in %s — planning with the "
-            "%zu MiB constant. It is recorded after the first forward; mount that "
+            "%zu MiB %s default. It is recorded after the first forward; mount that "
             "path (or set vram.library_reserve_cache) to keep it across restarts.",
-            path.c_str(), kMeasuredLibraryReserveBytes >> 20);
+            path.c_str(), library_reserve_default_bytes() >> 20,
+            device_under_wddm() ? "WSL2/WDDM" : "native Linux");
     }
 }
 
@@ -319,7 +321,7 @@ ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, con
     // loader above writes the remembered measurement into the former only
     // (AUDIT B70).
     probe.library_reserve_bytes = c.rt.library_reserve_mb < 0
-                                      ? kMeasuredLibraryReserveBytes
+                                      ? library_reserve_default_bytes()
                                       : static_cast<size_t>(c.rt.library_reserve_mb) << 20;
     probe.n_kv_layers = kv.n_kv_layers;
     probe.n_swa_layers = kv.n_swa_layers;

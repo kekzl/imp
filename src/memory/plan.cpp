@@ -1,5 +1,7 @@
 #include "memory/plan.h"
 
+#include "core/device_info.h"
+
 #include <algorithm>
 #include <format>
 
@@ -35,6 +37,8 @@ int kv_pool_seqs(const ConcurrencyLimits& l, int batch) {
 }
 
 }  // namespace
+
+size_t library_reserve_default_bytes() { return library_reserve_default_bytes(device_under_wddm()); }
 
 size_t MemoryPlan::total() const {
     size_t sum = context_reserve + library_reserve + model_resident + optional_caches + engine_persistent +

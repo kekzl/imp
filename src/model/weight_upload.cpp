@@ -16,6 +16,7 @@
 #include "quant/dequant_awq.h"
 #include "core/config/lm_head_mode.h"
 #include "core/cuda_raii.h"
+#include "core/device_info.h"
 #include "core/fp_bits.h"
 #include "core/logging.h"
 #include "core/process_diag.h"
@@ -30,7 +31,6 @@
 #include <cmath>
 
 #ifdef __linux__
-#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -296,28 +296,6 @@ static bool upload_scale_slab(void* slab, const std::vector<NvFP4PreQuantWeight*
         scale_count++;
     }
     return true;
-}
-
-// WSL2 detection: cudaHostRegister on mmap'd memory can succeed but produce corrupted DMA
-// transfers on WSL2 (stale data from GPU reads). Detected at runtime to skip pinning and
-// fall back to pageable H2D copies.
-static bool is_wsl2() {
-#ifdef __linux__
-    static int cached = -1;
-    if (cached >= 0)
-        return cached;
-    std::ifstream f("/proc/version");
-    if (f) {
-        std::string line;
-        std::getline(f, line);
-        cached = (line.contains("microsoft") || line.contains("Microsoft") || line.contains("WSL")) ? 1 : 0;
-    } else {
-        cached = 0;
-    }
-    return cached;
-#else
-    return false;
-#endif
 }
 
 using wupload::float_to_fp16;
@@ -1694,7 +1672,8 @@ static bool upload_expert_weights(std::vector<TransformerLayer>& layers, int n_l
                 }
 
                 // Host path: pin memory for fast async DMA H2D during decode.
-                if (is_wsl2()) {
+                // WSL2: cudaHostRegister on mmap'd memory can succeed and DMA stale data.
+                if (device_under_wddm()) {
                     // WSL2: cudaHostRegister fails on mmap'd memory. Instead,
                     // allocate fresh pinned memory and copy mmap'd data there.
                     // This enables true async DMA H2D (no per-token CPU memcpy).

@@ -8,7 +8,7 @@
 #include "core/kv_dtype.h"
 #include "core/logging.h"
 #include "memory/vram_query.h"
-#include "memory/plan.h"  // kMeasuredLibraryReserveBytes
+#include "memory/plan.h"  // library_reserve_default_bytes
 #include "memory/ssm_state_size.h"
 #include <algorithm>
 #include <cuda_runtime.h>
@@ -259,7 +259,7 @@ VRAMBudget compute_vram_budget(const Model& model, const EngineConfig& config, i
     // fixed too (a 16 GiB budget request still let the library take its full ~3.9 GiB).
     {
         const size_t lib_reserve = config.library_reserve_mb.value_or(-1) < 0
-                                       ? kMeasuredLibraryReserveBytes
+                                       ? library_reserve_default_bytes()
                                        : (static_cast<size_t>(*config.library_reserve_mb) << 20);
         budget.library_reserve_bytes = lib_reserve;
         if (lib_reserve > budget.reserve_bytes) {

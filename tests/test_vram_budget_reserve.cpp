@@ -8,7 +8,7 @@
 
 #include "compute/nvfp4_sfatom_quant.h"
 #include "compute/mmq_q8_imma.h"
-#include "memory/plan.h"  // kMeasuredLibraryReserveBytes, plan_memory
+#include "memory/plan.h"  // library_reserve_default_bytes, plan_memory
 #include "runtime/plan_shadow.h"
 #include "memory/vram_query.h"
 #include "model/model.h"
@@ -374,14 +374,14 @@ TEST(VramBudgetReserve, ReserveIsFlooredAtTheLibraryCharge) {
     EngineConfig dflt = uncharged;
     dflt.library_reserve_mb = -1;
     VRAMBudget b_dflt = compute_vram_budget(m, dflt, 32, 128, 8 * GiB);
-    EXPECT_GE(b_dflt.reserve_bytes, kMeasuredLibraryReserveBytes)
+    EXPECT_GE(b_dflt.reserve_bytes, library_reserve_default_bytes())
         << "an unset library_reserve_mb must still charge the measured constant";
 
     // Exposed on its own: phase 3-moe charges it against live free VRAM (max'd into
     // reserve_bytes it is lost whenever the allocator headroom is larger).
     EXPECT_EQ(b_none.library_reserve_bytes, 0u);
     EXPECT_EQ(b_chg.library_reserve_bytes, 6000ull << 20);
-    EXPECT_EQ(b_dflt.library_reserve_bytes, kMeasuredLibraryReserveBytes);
+    EXPECT_EQ(b_dflt.library_reserve_bytes, library_reserve_default_bytes());
 }
 
 // V8 plan sufficiency ("no tier exceeded"): replaces a wrong live<=plan assertion that
@@ -497,7 +497,7 @@ TEST(VramBudgetReserve, LivePassMayExceedThePlanAtSmallContexts) {
     probe.weight_cache_demand = live.weight_cache_estimate_bytes;
     probe.mandatory_cache_bytes = live.mandatory_sf_bytes + live.mandatory_moe_bytes;
     probe.ssm_state_bytes = live.ssm_footprint_bytes;
-    probe.library_reserve_bytes = kMeasuredLibraryReserveBytes;
+    probe.library_reserve_bytes = library_reserve_default_bytes();
     probe.n_kv_layers = 36;
     probe.max_batch_size = 1;
     probe.max_seq_len = 896;

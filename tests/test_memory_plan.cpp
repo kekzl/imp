@@ -572,7 +572,7 @@ ShadowPlanProbe dense_probe() {
     p.ssm_state_bytes = 0;
     p.engine_persistent_bytes = 397 * kMiB;
     p.workspace_estimate_available = true;
-    p.library_reserve_bytes = kMeasuredLibraryReserveBytes;
+    p.library_reserve_bytes = kLibraryReserveWddmBytes;  // the 1536 MiB these numbers were logged at
     p.n_kv_layers = 36;
     p.max_batch_size = 8;
     p.max_seq_len = 4096;

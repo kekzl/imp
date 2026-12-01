@@ -131,7 +131,7 @@ No kernel launch wrapper takes a `StableSpan` today: every arena take outside `s
 // src/memory/plan.h - current fields, condensed
 struct PlanInput {
     ModelShape model; FeatureSet features; ConcurrencyLimits limits;
-    LibraryReserve library;          // measured constant, not a guess
+    LibraryReserve library;          // pin, else measurement cache, else per-host default (plan.h)
     size_t budget_bytes;             // --vram-budget, or the device total
     size_t context_bytes;            // CUDA primary context + driver (measured, ~1679.6 MiB)
     size_t forward_scratch_bytes;    // T4 high-water: a recorded warmup, else a conservative estimate
@@ -288,7 +288,7 @@ Nothing in the set was dropped.
 | # | Question | Note |
 |---|---|---|
 | 1 | WSL2 VMM spike | resolved GO (A3.1); gated migration step 7 only |
-| 2 | `LibraryReserve` calibration | the ~3.9 GiB constant is measured on this driver/CUDA/card; needs a boot-time self-check (assumed vs. actual after the first forward, on >10 % divergence) plus a documented re-measure procedure after a driver or CUDA bump |
+| 2 | `LibraryReserve` calibration | resolved 2026-12-01: `vram.library_reserve_mb` pin, else the measurement cache, else `library_reserve_default_bytes()` (`src/memory/plan.h`): 896 MiB native Linux, 1536 MiB when `/proc/version` names WSL (`device_under_wddm()`). Native cold starts 2026-12-01: 23-87 MiB on 6 models without an MTP head, 248-252 Flash-Next, 328-330 Inkling-2-Mini, 377-404 Qwen3.8-27B (117 at `speculative.mtp_k=0`), 676-727 Looped-Qwen3.8-27B (batch 19 / 20); WSL2 2026-11-24: up to 1251 MiB (Inkling-2-Mini). Every start reports its measurement against the charge (`library_reserve_verdict`): a default above it is an INFO (warmup re-sizes the KV pool, #2436), a pin above it or any charge below it by more than max(charge / 5, 256 MiB) the `MISMATCH` WARN. After a driver or CUDA bump: cold starts (`docker run --rm`, no cache mount), read `forward window X MiB, whole-init Y MiB` |
 
 ---
 

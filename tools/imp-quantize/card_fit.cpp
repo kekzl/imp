@@ -10,7 +10,7 @@ namespace imp::quantize {
 
 namespace {
 
-// What is gone from the card before imp allocates a single weight: kMeasuredLibraryReserveBytes
+// What is gone from the card before imp allocates a single weight: library_reserve_default_bytes()
 // (src/memory/plan.h, re-measure after a CUDA/driver bump) and the CUDA primary context size
 // for this WSL2/WDDM box. Both are measurements, not headroom guesses.
 constexpr size_t kContextBytes = 1680ull * 1024 * 1024;
@@ -22,7 +22,8 @@ void report_card_fit(size_t bytes_out, size_t mx_widen) {
     if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess || total_b == 0)
         return;  // no device visible: the size line above still stands on its own
     const double mib = 1024.0 * 1024.0;
-    const size_t overhead = kContextBytes + kMeasuredLibraryReserveBytes;
+    const size_t library = library_reserve_default_bytes();
+    const size_t overhead = kContextBytes + library;
     if (total_b <= overhead)
         return;
     const double budget = double(total_b - overhead) / mib;
@@ -32,7 +33,7 @@ void report_card_fit(size_t bytes_out, size_t mx_widen) {
         printf("\nMXFP8 projections are widened to BF16 at load: +%.0f MiB counted below",
                double(mx_widen) / mib);
     printf("\ncard: %.0f MiB total, less %.0f context and %.0f library reserve leaves %.0f MiB",
-           double(total_b) / mib, kContextBytes / mib, kMeasuredLibraryReserveBytes / mib, budget);
+           double(total_b) / mib, kContextBytes / mib, library / mib, budget);
     if (ckpt >= budget)
         printf(
             "\n      this checkpoint is %.0f MiB %s and does NOT fit: %.0f MiB short before"

@@ -5,6 +5,9 @@
 
 #include <cuda_runtime.h>
 
+#include <fstream>
+#include <string>
+
 namespace imp {
 namespace {
 
@@ -52,5 +55,23 @@ int device_sm_count() {
 int device_cc() { return device_info().cc; }
 
 bool device_is_sm120() { return device_info().cc >= 120; }
+
+bool proc_version_is_wsl(std::string_view proc_version) {
+    return proc_version.contains("microsoft") || proc_version.contains("Microsoft") ||
+           proc_version.contains("WSL");
+}
+
+bool device_under_wddm() {
+#ifdef __linux__
+    static const bool wddm = [] {
+        std::ifstream f("/proc/version");
+        std::string line;
+        return f && std::getline(f, line) && proc_version_is_wsl(line);
+    }();
+    return wddm;
+#else
+    return false;
+#endif
+}
 
 }  // namespace imp
