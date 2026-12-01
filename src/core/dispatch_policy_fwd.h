@@ -11,9 +11,11 @@ namespace imp {
 struct DispatchPolicy;
 
 namespace cfg {
+struct KVCache;  // NOLINT(bugprone-forward-declaration-namespace): the config section, not imp::KVCache
 struct Attention;
 struct MoE;
 struct GDN;
+struct GEMM;
 struct Speculative;
 struct Diagnostics;
 }  // namespace cfg

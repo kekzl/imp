@@ -7,6 +7,7 @@
 #include "model/model.h"
 #include "model/safetensors_loader.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "runtime/engine.h"
 
 #include <cuda_runtime.h>
@@ -62,7 +63,7 @@ TEST(Nvfp4PrefillCacheKnobTest, DecodeKnobKeepsTheSfAtomPrefillCache) {
         GTEST_SKIP() << "needs ~" << kNeededMiB << " MiB free, card has " << free_mib << " MiB";
 
     imp::RuntimeConfig rc;
-    rc.diagnostics.no_nvfp4_decode_cache = true;
+    rc.diagnostics->no_nvfp4_decode_cache = true;
     imp::set_pending_runtime_config(rc);
 
     std::shared_ptr<imp::Model> model = imp::load_safetensors(kNvfp4ModelDir, /*load_mtp_head=*/false);

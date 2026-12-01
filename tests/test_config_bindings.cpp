@@ -3,6 +3,7 @@
 // (cmake/config_key_table.cmake); tools/check_config_keys.py keeps reference and binder equal.
 
 #include "runtime/config.h"
+#include "core/dispatch_policy.h"
 
 #include <gtest/gtest.h>
 
@@ -37,15 +38,25 @@ std::vector<std::string> probes(const std::string& v) {
     return out;
 }
 
+// A section by value or boxed (cfg::SectionBox): the generated table reads both the same way.
+template <class T>
+const T* unboxed(const T* s) {
+    return s;
+}
+template <class T>
+const T* unboxed(const cfg::SectionBox<T>* s) {
+    return &**s;
+}
+
 struct KeyField {
     std::string key;
     std::string (*get)(const RuntimeConfig&);
     std::vector<std::string> (*candidates)(const RuntimeConfig&);
 };
 
-#define IMP_CONFIG_KEY(section, name)                                                         \
-    KeyField{#section "." #name, [](const RuntimeConfig& c) { return show(c.section.name); }, \
-             [](const RuntimeConfig& c) { return probes(c.section.name); }},
+#define IMP_CONFIG_KEY(section, name)                                                                    \
+    KeyField{#section "." #name, [](const RuntimeConfig& c) { return show(unboxed(&c.section)->name); }, \
+             [](const RuntimeConfig& c) { return probes(unboxed(&c.section)->name); }},
 const std::vector<KeyField> kKeys = {
 #include "config_example_keys.inc"
 };

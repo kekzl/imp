@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "runtime/config.h"
+#include "core/dispatch_policy.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/model_source_bytes.h"
 #include "core/process_diag.h"
@@ -43,29 +44,29 @@ TEST(RuntimeConfigTest, DefaultsAreSane) {
     EXPECT_FALSE(cfg.runtime.deterministic_gemm);
     EXPECT_EQ(cfg.runtime.cuda_graphs, "auto");
     EXPECT_TRUE(cfg.runtime.warmup);  // default ON: greedy request-order independence (docs/DETERMINISM.md)
-    EXPECT_EQ(cfg.kv_cache.dtype, "auto");
-    EXPECT_EQ(cfg.kv_cache.swa_sizing, "auto");
-    EXPECT_EQ(cfg.kv_cache.swa_sizing_mode(), SwaSizingMode::Auto);
-    EXPECT_EQ(cfg.moe.reserve_mib, 0);
-    EXPECT_FALSE(cfg.gdn.ref_kernel);
+    EXPECT_EQ(cfg.kv_cache->dtype, "auto");
+    EXPECT_EQ(cfg.kv_cache->swa_sizing, "auto");
+    EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::Auto);
+    EXPECT_EQ(cfg.moe->reserve_mib, 0);
+    EXPECT_FALSE(cfg.gdn->ref_kernel);
 }
 
 // kv_cache.block_size: the operator surface AUDIT_ARCH_2026 B-5 found missing.
 // 0 = auto stays the default; the value binds through --set like every key.
 TEST(RuntimeConfigTest, KvBlockSizeBindsAndDefaultsToAuto) {
     RuntimeConfig cfg;
-    EXPECT_EQ(cfg.kv_cache.block_size, 0);
+    EXPECT_EQ(cfg.kv_cache->block_size, 0);
     set_(cfg, {"kv_cache.block_size=32"});
-    EXPECT_EQ(cfg.kv_cache.block_size, 32);
+    EXPECT_EQ(cfg.kv_cache->block_size, 32);
 }
 
 // AUDIT_ARCH_2026 A2-9: the LM-head bisect key lives under diagnostics.*; the old
 // generation.* spelling is unknown and --set rejects it.
 TEST(RuntimeConfigTest, LmDequantBisectBindsUnderDiagnosticsOnly) {
     RuntimeConfig cfg;
-    EXPECT_FALSE(cfg.diagnostics.lm_dequant_fp16);
+    EXPECT_FALSE(cfg.diagnostics->lm_dequant_fp16);
     set_(cfg, {"diagnostics.lm_dequant_fp16=true"});
-    EXPECT_TRUE(cfg.diagnostics.lm_dequant_fp16);
+    EXPECT_TRUE(cfg.diagnostics->lm_dequant_fp16);
     EXPECT_EQ(cfg.apply_overrides({"generation.lm_dequant_fp16=true"}).size(), 1u);
 }
 
@@ -74,23 +75,23 @@ TEST(RuntimeConfigTest, LmDequantBisectBindsUnderDiagnosticsOnly) {
 TEST(RuntimeConfigTest, SwaSizingTriState) {
     RuntimeConfig cfg;
     set_(cfg, {"kv_cache.swa_sizing=on"});
-    EXPECT_EQ(cfg.kv_cache.swa_sizing_mode(), SwaSizingMode::On);
+    EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::On);
     set_(cfg, {"kv_cache.swa_sizing=off"});
-    EXPECT_EQ(cfg.kv_cache.swa_sizing_mode(), SwaSizingMode::Off);
+    EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::Off);
     set_(cfg, {"kv_cache.swa_sizing=auto"});
-    EXPECT_EQ(cfg.kv_cache.swa_sizing_mode(), SwaSizingMode::Auto);
+    EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::Auto);
     // Legacy bool spellings map to On/Off.
     set_(cfg, {"kv_cache.swa_sizing=true"});
-    EXPECT_EQ(cfg.kv_cache.swa_sizing_mode(), SwaSizingMode::On);
+    EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::On);
     set_(cfg, {"kv_cache.swa_sizing=false"});
-    EXPECT_EQ(cfg.kv_cache.swa_sizing_mode(), SwaSizingMode::Off);
+    EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::Off);
     // Unknown value falls back to Off (never silently forces sizing on).
     set_(cfg, {"kv_cache.swa_sizing=banana"});
-    EXPECT_EQ(cfg.kv_cache.swa_sizing_mode(), SwaSizingMode::Off);
+    EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::Off);
     // SWA snapshot budget: off by default, plain int binder.
-    EXPECT_EQ(RuntimeConfig{}.kv_cache.swa_snapshot_mb, 0);
+    EXPECT_EQ(RuntimeConfig{}.kv_cache->swa_snapshot_mb, 0);
     set_(cfg, {"kv_cache.swa_snapshot_mb=512"});
-    EXPECT_EQ(cfg.kv_cache.swa_snapshot_mb, 512);
+    EXPECT_EQ(cfg.kv_cache->swa_snapshot_mb, 512);
 }
 
 // An unset kv_cache.swa_snapshot_mb takes the arch default only where it matters: prefix caching on.
@@ -137,14 +138,14 @@ TEST(RuntimeConfigTest, KvPoolBlockCostCountsOnlyGrowingLayers) {
 // budget sizes SWA, so the resolver must exclude windowed layers too (Gemma-4: 15254 tokens).
 TEST(RuntimeConfigTest, SwaSizingWantedCoversSnapshotBudget) {
     RuntimeConfig cfg;
-    EXPECT_TRUE(cfg.kv_cache.swa_sizing_wanted(false));
-    EXPECT_FALSE(cfg.kv_cache.swa_sizing_wanted(true));
+    EXPECT_TRUE(cfg.kv_cache->swa_sizing_wanted(false));
+    EXPECT_FALSE(cfg.kv_cache->swa_sizing_wanted(true));
     set_(cfg, {"kv_cache.swa_snapshot_mb=512"});
-    EXPECT_TRUE(cfg.kv_cache.swa_sizing_wanted(true));
+    EXPECT_TRUE(cfg.kv_cache->swa_sizing_wanted(true));
     set_(cfg, {"kv_cache.swa_sizing=off"});
-    EXPECT_FALSE(cfg.kv_cache.swa_sizing_wanted(false));
+    EXPECT_FALSE(cfg.kv_cache->swa_sizing_wanted(false));
     set_(cfg, {"kv_cache.swa_sizing=on", "kv_cache.swa_snapshot_mb=0"});
-    EXPECT_TRUE(cfg.kv_cache.swa_sizing_wanted(true));
+    EXPECT_TRUE(cfg.kv_cache->swa_sizing_wanted(true));
 }
 
 // The long-context FP8-KV quality gate (kv_cache.dtype=auto): only arch families
@@ -318,8 +319,8 @@ reserve_mib = 30
     ASSERT_TRUE(cfg.load_from_file(f.path));
     EXPECT_TRUE(cfg.runtime.deterministic_gemm);
     EXPECT_EQ(cfg.runtime.cuda_graphs, "never");
-    EXPECT_EQ(cfg.kv_cache.dtype, "fp8");
-    EXPECT_EQ(cfg.moe.reserve_mib, 30);
+    EXPECT_EQ(cfg.kv_cache->dtype, "fp8");
+    EXPECT_EQ(cfg.moe->reserve_mib, 30);
 }
 
 TEST(RuntimeConfigTest, ParsesRopeAndVramSections) {
@@ -388,10 +389,10 @@ TEST(RuntimeConfigTest, ApplyOverrides) {
                   "moe.reserve_mib=30",
                   "gdn.ref_kernel=true",
               });
-    EXPECT_EQ(cfg.kv_cache.dtype, "fp8");
+    EXPECT_EQ(cfg.kv_cache->dtype, "fp8");
     EXPECT_EQ(cfg.runtime.cuda_graphs, "never");
-    EXPECT_EQ(cfg.moe.reserve_mib, 30);
-    EXPECT_TRUE(cfg.gdn.ref_kernel);
+    EXPECT_EQ(cfg.moe->reserve_mib, 30);
+    EXPECT_TRUE(cfg.gdn->ref_kernel);
 }
 
 TEST(RuntimeConfigTest, OverrideWinsOverFile) {
@@ -402,9 +403,9 @@ dtype = "fp16"
 
     RuntimeConfig cfg;
     EXPECT_TRUE(cfg.load_from_file(f.path));
-    EXPECT_EQ(cfg.kv_cache.dtype, "fp16");
+    EXPECT_EQ(cfg.kv_cache->dtype, "fp16");
     set_(cfg, {"kv_cache.dtype=fp8"});
-    EXPECT_EQ(cfg.kv_cache.dtype, "fp8");
+    EXPECT_EQ(cfg.kv_cache->dtype, "fp8");
 }
 
 TEST(RuntimeConfigTest, BoolParsingIsLenient) {
@@ -475,7 +476,7 @@ TEST(RuntimeConfigTest, MissingFileFallsBackToDefaults) {
     RuntimeConfig cfg;
     EXPECT_FALSE(cfg.load_from_file("/nonexistent/path/imp.conf"));
     // Defaults still in place.
-    EXPECT_EQ(cfg.kv_cache.dtype, "auto");
+    EXPECT_EQ(cfg.kv_cache->dtype, "auto");
 }
 
 }  // namespace
@@ -488,11 +489,11 @@ TEST(RuntimeConfigTest, MissingFileFallsBackToDefaults) {
 
 TEST(ConfigBadValue, BoolKeyRejectsANonBoolean) {
     imp::RuntimeConfig cfg;
-    const bool before = cfg.speculative.capture;
+    const bool before = cfg.speculative->capture;
     auto rejected = cfg.apply_overrides({"speculative.capture=disabled"});
     ASSERT_EQ(rejected.size(), 1u) << "an unreadable value must be reported";
     EXPECT_NE(rejected[0].find("value not readable"), std::string::npos) << rejected[0];
-    EXPECT_EQ(cfg.speculative.capture, before) << "and the default must be kept";
+    EXPECT_EQ(cfg.speculative->capture, before) << "and the default must be kept";
 }
 
 TEST(ConfigBadValue, IntKeyRejectsWordsAndTrailingGarbage) {
@@ -515,12 +516,12 @@ TEST(ConfigBadValue, EveryAcceptedBooleanSpellingStillWorks) {
     for (const char* v : {"true", "True", "1", "yes", "on"}) {
         imp::RuntimeConfig cfg;
         EXPECT_TRUE(cfg.apply_overrides({std::string("speculative.capture=") + v}).empty()) << v;
-        EXPECT_TRUE(cfg.speculative.capture) << v;
+        EXPECT_TRUE(cfg.speculative->capture) << v;
     }
     for (const char* v : {"false", "False", "0", "no", "off"}) {
         imp::RuntimeConfig cfg;
         EXPECT_TRUE(cfg.apply_overrides({std::string("speculative.capture=") + v}).empty()) << v;
-        EXPECT_FALSE(cfg.speculative.capture) << v;
+        EXPECT_FALSE(cfg.speculative->capture) << v;
     }
 }
 
@@ -528,7 +529,7 @@ TEST(ConfigBadValue, TriStateKeyKeepsItsThreeSpellings) {
     for (const char* v : {"auto", "on", "off"}) {
         imp::RuntimeConfig cfg;
         EXPECT_TRUE(cfg.apply_overrides({std::string("gemm.cublas_fp16_acc=") + v}).empty()) << v;
-        EXPECT_EQ(cfg.gemm.cublas_fp16_acc, v) << v;
+        EXPECT_EQ(cfg.gemm->cublas_fp16_acc, v) << v;
     }
     imp::RuntimeConfig cfg;
     EXPECT_EQ(cfg.apply_overrides({"gemm.cublas_fp16_acc=sometimes"}).size(), 1u);
@@ -537,12 +538,12 @@ TEST(ConfigBadValue, TriStateKeyKeepsItsThreeSpellings) {
 // B-141: gemm.fp8_ffn_proj defaults to "auto" (Gemma-4 NVFP4 on) and keeps --set =off as the opt-out;
 // the bool spellings of the former bool key map to on / off.
 TEST(ConfigBadValue, Fp8FfnProjIsTriStateWithAutoDefault) {
-    EXPECT_EQ(imp::RuntimeConfig{}.gemm.fp8_ffn_proj, "auto");
+    EXPECT_EQ(imp::RuntimeConfig{}.gemm->fp8_ffn_proj, "auto");
     for (const auto& [in, out] : {std::pair{"auto", "auto"}, std::pair{"on", "on"}, std::pair{"off", "off"},
                                   std::pair{"true", "on"}, std::pair{"false", "off"}}) {
         imp::RuntimeConfig cfg;
         EXPECT_TRUE(cfg.apply_overrides({std::string("gemm.fp8_ffn_proj=") + in}).empty()) << in;
-        EXPECT_EQ(cfg.gemm.fp8_ffn_proj, out) << in;
+        EXPECT_EQ(cfg.gemm->fp8_ffn_proj, out) << in;
     }
     imp::RuntimeConfig cfg;
     EXPECT_EQ(cfg.apply_overrides({"gemm.fp8_ffn_proj=sometimes"}).size(), 1u);
@@ -613,12 +614,12 @@ TEST(ResolverEstimates, PerLayerKvGeometry) {
 
 // B-137: gemm.i8_attn_proj is the same tri-state with an "auto" default.
 TEST(ConfigBadValue, I8AttnProjIsTriStateWithAutoDefault) {
-    EXPECT_EQ(imp::RuntimeConfig{}.gemm.i8_attn_proj, "auto");
+    EXPECT_EQ(imp::RuntimeConfig{}.gemm->i8_attn_proj, "auto");
     for (const auto& [in, out] :
          {std::pair{"auto", "auto"}, std::pair{"on", "on"}, std::pair{"off", "off"}}) {
         imp::RuntimeConfig cfg;
         EXPECT_TRUE(cfg.apply_overrides({std::string("gemm.i8_attn_proj=") + in}).empty()) << in;
-        EXPECT_EQ(cfg.gemm.i8_attn_proj, out) << in;
+        EXPECT_EQ(cfg.gemm->i8_attn_proj, out) << in;
     }
     imp::RuntimeConfig cfg;
     EXPECT_EQ(cfg.apply_overrides({"gemm.i8_attn_proj=qo"}).size(), 1u);

@@ -1,5 +1,7 @@
 #include "args.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
+#include "core/config/speculative.h"
 #include "common/args_common.h"
 #include "model/chat_template.h"
 
@@ -324,7 +326,7 @@ void apply_config_pins(imp::RuntimeConfig& runtime_cfg, const CliArgs& args) {
             if (ov.starts_with("kv_cache.growable_initial_pct"))
                 pct_set = true;
         if (!pct_set)
-            runtime_cfg.kv_cache.growable_initial_pct = 100;
+            runtime_cfg.kv_cache->growable_initial_pct = 100;
     }
 // Benchmark mode measures raw engine decode: MoE speculation would fold draft-acceptance
 // luck + grouped-GEMM restart variance into the gated tg signal (dense spec stays as-is,
@@ -335,7 +337,7 @@ if (args.bench) {
         if (ov.starts_with("speculative.moe"))
             user_set = true;
     if (!user_set)
-        runtime_cfg.speculative.moe = false;
+        runtime_cfg.speculative->moe = false;
     // The suffix drafter is NOT bench-neutral (frequency-voted adaptive drafts hit +170% tg128
     // on the bench prompt); pinned to the legacy scan so perf_baseline.json keeps raw-decode
     // semantics. An explicit --set speculative.suffix=... still wins.
@@ -344,7 +346,7 @@ if (args.bench) {
         if (ov.starts_with("speculative.suffix="))
             suffix_set = true;
     if (!suffix_set)
-        runtime_cfg.speculative.suffix = false;
+        runtime_cfg.speculative->suffix = false;
     // Recurrent snapshots (hybrid prefix caching) are dead weight in the single-shot bench but
     // their eager buffers shift the MoE expert offload budget; pinned off so hybrid GGUF baselines
     // are unaffected. An explicit --set server.recurrent_snapshot_mb=... still wins.
@@ -362,7 +364,7 @@ if (args.bench) {
         if (ov.starts_with("speculative.hybrid"))
             hybrid_set = true;
     if (!hybrid_set)
-        runtime_cfg.speculative.hybrid = false;
+        runtime_cfg.speculative->hybrid = false;
     // MTP auto (speculative.mtp_k=-1) would draft during the gated bench on any checkpoint
     // shipping a head, folding speculation into the raw-decode signal perf_baseline.json measures.
     // An explicit --set speculative.mtp_k=... still wins.
@@ -370,8 +372,8 @@ if (args.bench) {
     for (const auto& ov : args.config_overrides)
         if (ov.starts_with("speculative.mtp_k"))
             mtp_set = true;
-    if (!mtp_set && runtime_cfg.speculative.mtp_k < 0)
-        runtime_cfg.speculative.mtp_k = 0;
+    if (!mtp_set && runtime_cfg.speculative->mtp_k < 0)
+        runtime_cfg.speculative->mtp_k = 0;
     // A real-text bench prompt repeats n-grams, so n-gram drafts would fold acceptance into tg.
     // An explicit --set speculative.ngram=... still wins.
     bool ngram_set = false;
@@ -379,7 +381,7 @@ if (args.bench) {
         if (ov.starts_with("speculative.ngram="))
             ngram_set = true;
     if (!ngram_set && !args.bench_prompt_file.empty())
-        runtime_cfg.speculative.ngram = false;
+        runtime_cfg.speculative->ngram = false;
     // Graph-captured verify (#847) changes verify-step timing (and pads
     // chunks) — keep the canonical baseline on the eager verify path.
     // An explicit --set speculative.capture=… still wins.
@@ -388,7 +390,7 @@ if (args.bench) {
         if (ov.starts_with("speculative.capture"))
             capture_set = true;
     if (!capture_set)
-        runtime_cfg.speculative.capture = false;
+        runtime_cfg.speculative->capture = false;
     // SWA-aware KV sizing changes the KV layout and forces spec verify
     // eager on SWA models — keep the canonical baseline on full-length
     // KV. An explicit --set kv_cache.swa_sizing=… still wins.
@@ -397,7 +399,7 @@ if (args.bench) {
         if (ov.starts_with("kv_cache.swa_sizing"))
             swa_set = true;
     if (!swa_set)
-        runtime_cfg.kv_cache.swa_sizing = "off";
+        runtime_cfg.kv_cache->swa_sizing = "off";
 }
 // One-shot runs (--prompt/--bench) never re-see a prefix: the process exits after a single
 // generation, so prefix caching only costs hashing and blocks swa_sizing=auto KV savings on

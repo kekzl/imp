@@ -27,6 +27,8 @@
 #include "exec/executor.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 
 #include <algorithm>
 #include <chrono>
@@ -50,7 +52,7 @@ void Engine::prewarm_spec_scratch_() {
     // Plan row "MTP draft workspace", taken before Serving (Qwen3.8-27B: 360 MiB after init_complete
     // until #3038); arms MTP, so the scratch below is prewarmed for it too.
     take_planned_mtp_workspace_();
-    const auto& scfg = runtime_config_.speculative;
+    const auto& scfg = *runtime_config_.speculative;
     const bool spec_on = scfg.ngram || scfg.suffix || scfg.capture || mtp_spec_decode_enabled();
     if (!spec_on || !executor_)
         return;
@@ -81,7 +83,7 @@ void Engine::prewarm_spec_scratch_() {
 }
 
 int Engine::spec_capture_bucket_max_() const {
-    const auto& scfg = runtime_config_.speculative;
+    const auto& scfg = *runtime_config_.speculative;
     // kSpecDraftK / kSpecSuffixKMax size the matcher and recycling drafts; an MTP-only run keeps k + 1 rows.
     int k_max = (scfg.ngram || scfg.token_recycling) ? cfg::kSpecDraftK : 1;
     if (scfg.suffix && scfg.ngram)
@@ -120,7 +122,7 @@ int Engine::spec_capture_bucket_(int chunk_len) const {
 }
 
 bool Engine::spec_capture_ready_(int ctx_padded, int rows, bool paged_attn) {
-    const auto& scfg = runtime_config_.speculative;
+    const auto& scfg = *runtime_config_.speculative;
     if (!scfg.capture || spec_capture_doomed_)
         return false;
     // SSMState hybrids ARE capture-eligible (pad rows read chunk length from
@@ -183,7 +185,7 @@ bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out,
         // Not used for the batched verify: its eager forward mutates live
         // slots in place, so a second forward of the same state cannot be
         // staged.
-        if (runtime_config_.diagnostics.spec_capture_fidelity && model_ && !batched_verify) {
+        if (runtime_config_.diagnostics->spec_capture_fidelity && model_ && !batched_verify) {
             const bool hybrid_restore = state.ssm_state != nullptr && spec_state_scratch_ && rec_slot >= 0;
             const size_t vocab = static_cast<size_t>(model_->config_.vocab_size);
             std::vector<float> eager(vocab), graph(vocab);

@@ -1,4 +1,5 @@
 #include "runtime/config.h"
+#include "core/dispatch_policy.h"
 #include "core/logging.h"
 
 #include <cstdio>
@@ -171,17 +172,17 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     I("runtime.vram_budget_mb", cfg.runtime.vram_budget_mb);
 
     // [kv_cache]
-    S("kv_cache.dtype", cfg.kv_cache.dtype);
-    S("kv_cache.fp8_scale", cfg.kv_cache.fp8_scale);
-    B("kv_cache.fp8_scale_split", cfg.kv_cache.fp8_scale_split);
-    B("kv_cache.growable", cfg.kv_cache.growable);
-    I("kv_cache.growable_initial_pct", cfg.kv_cache.growable_initial_pct);
-    I("kv_cache.idle_release_s", cfg.kv_cache.idle_release_s);
-    S("kv_cache.swa_sizing", cfg.kv_cache.swa_sizing);
-    I("kv_cache.swa_snapshot_mb", cfg.kv_cache.swa_snapshot_mb);
-    I("kv_cache.host_spill_mb", cfg.kv_cache.host_spill_mb);
-    I("kv_cache.max_blocks", cfg.kv_cache.max_blocks);
-    I("kv_cache.block_size", cfg.kv_cache.block_size);
+    S("kv_cache.dtype", cfg.kv_cache->dtype);
+    S("kv_cache.fp8_scale", cfg.kv_cache->fp8_scale);
+    B("kv_cache.fp8_scale_split", cfg.kv_cache->fp8_scale_split);
+    B("kv_cache.growable", cfg.kv_cache->growable);
+    I("kv_cache.growable_initial_pct", cfg.kv_cache->growable_initial_pct);
+    I("kv_cache.idle_release_s", cfg.kv_cache->idle_release_s);
+    S("kv_cache.swa_sizing", cfg.kv_cache->swa_sizing);
+    I("kv_cache.swa_snapshot_mb", cfg.kv_cache->swa_snapshot_mb);
+    I("kv_cache.host_spill_mb", cfg.kv_cache->host_spill_mb);
+    I("kv_cache.max_blocks", cfg.kv_cache->max_blocks);
+    I("kv_cache.block_size", cfg.kv_cache->block_size);
 
     // [rope]
     S("rope.scaling", cfg.rope.scaling);
@@ -203,74 +204,74 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("vram.library_reserve_cache", cfg.vram.library_reserve_cache);
 
     // [attention]
-    S("attention.fp8_prefill", cfg.attention.fp8_prefill);
-    S("attention.fmha_fa2", cfg.attention.fmha_fa2);
-    B("attention.ra2_prefill", cfg.attention.ra2_prefill);
-    F("attention.apa_eps", cfg.attention.apa_eps);
-    I("attention.apa_min_kv", cfg.attention.apa_min_kv);
-    B("attention.apa_tile_cache", cfg.attention.apa_tile_cache);
-    I("attention.fmha_prefill_threshold", cfg.attention.fmha_prefill_threshold);
-    I("attention.attn_scores_mib", cfg.attention.attn_scores_mib);
-    B("attention.mla_absorb", cfg.attention.mla_absorb);
-    B("diagnostics.spec_trace", cfg.diagnostics.spec_trace);
-    I("diagnostics.mtp_verify_pin", cfg.diagnostics.mtp_verify_pin);
-    B("diagnostics.spec_capture_fidelity", cfg.diagnostics.spec_capture_fidelity);
-    S("diagnostics.ppl_dump", cfg.diagnostics.ppl_dump);
-    S("diagnostics.decode_logits_dump", cfg.diagnostics.decode_logits_dump);
-    S("diagnostics.decode_logits_ref", cfg.diagnostics.decode_logits_ref);
-    I("attention.sparse_topk_tokens", cfg.attention.sparse_topk_tokens);
-    B("attention.qsa", cfg.attention.qsa);
-    B("attention.qsa_force", cfg.attention.qsa_force);
-    B("attention.qsa_debug", cfg.attention.qsa_debug);
-    I("attention.sparse_prefill_topk_tokens", cfg.attention.sparse_prefill_topk_tokens);
+    S("attention.fp8_prefill", cfg.attention->fp8_prefill);
+    S("attention.fmha_fa2", cfg.attention->fmha_fa2);
+    B("attention.ra2_prefill", cfg.attention->ra2_prefill);
+    F("attention.apa_eps", cfg.attention->apa_eps);
+    I("attention.apa_min_kv", cfg.attention->apa_min_kv);
+    B("attention.apa_tile_cache", cfg.attention->apa_tile_cache);
+    I("attention.fmha_prefill_threshold", cfg.attention->fmha_prefill_threshold);
+    I("attention.attn_scores_mib", cfg.attention->attn_scores_mib);
+    B("attention.mla_absorb", cfg.attention->mla_absorb);
+    B("diagnostics.spec_trace", cfg.diagnostics->spec_trace);
+    I("diagnostics.mtp_verify_pin", cfg.diagnostics->mtp_verify_pin);
+    B("diagnostics.spec_capture_fidelity", cfg.diagnostics->spec_capture_fidelity);
+    S("diagnostics.ppl_dump", cfg.diagnostics->ppl_dump);
+    S("diagnostics.decode_logits_dump", cfg.diagnostics->decode_logits_dump);
+    S("diagnostics.decode_logits_ref", cfg.diagnostics->decode_logits_ref);
+    I("attention.sparse_topk_tokens", cfg.attention->sparse_topk_tokens);
+    B("attention.qsa", cfg.attention->qsa);
+    B("attention.qsa_force", cfg.attention->qsa_force);
+    B("attention.qsa_debug", cfg.attention->qsa_debug);
+    I("attention.sparse_prefill_topk_tokens", cfg.attention->sparse_prefill_topk_tokens);
 
     // [moe]
-    I("moe.force_host_experts", cfg.moe.force_host_experts);
-    B("moe.skip", cfg.moe.skip);
-    B("moe.no_expert_cache", cfg.moe.no_expert_cache);
-    I("moe.expert_cache_budget_pct", cfg.moe.expert_cache_budget_pct);
-    B("moe.pin_host_experts", cfg.moe.pin_host_experts);
-    B("moe.expert_cache_debug_parity", cfg.moe.expert_cache_debug_parity);
-    I("moe.reserve_mib", cfg.moe.reserve_mib);
-    I("moe.host_expert_pool_mib", cfg.moe.host_expert_pool_mib);
+    I("moe.force_host_experts", cfg.moe->force_host_experts);
+    B("moe.skip", cfg.moe->skip);
+    B("moe.no_expert_cache", cfg.moe->no_expert_cache);
+    I("moe.expert_cache_budget_pct", cfg.moe->expert_cache_budget_pct);
+    B("moe.pin_host_experts", cfg.moe->pin_host_experts);
+    B("moe.expert_cache_debug_parity", cfg.moe->expert_cache_debug_parity);
+    I("moe.reserve_mib", cfg.moe->reserve_mib);
+    I("moe.host_expert_pool_mib", cfg.moe->host_expert_pool_mib);
 
     // [gdn]
-    S("gdn.layout_override", cfg.gdn.layout_override);
-    B("gdn.ref_kernel", cfg.gdn.ref_kernel);
-    B("gdn.chunkwise_scan", cfg.gdn.chunkwise_scan);
-    B("gdn.chunkpar_scan", cfg.gdn.chunkpar_scan);
-    B("gdn.ssd_scan", cfg.gdn.ssd_scan);
-    B("gdn.state_bf16", cfg.gdn.state_bf16);
+    S("gdn.layout_override", cfg.gdn->layout_override);
+    B("gdn.ref_kernel", cfg.gdn->ref_kernel);
+    B("gdn.chunkwise_scan", cfg.gdn->chunkwise_scan);
+    B("gdn.chunkpar_scan", cfg.gdn->chunkpar_scan);
+    B("gdn.ssd_scan", cfg.gdn->ssd_scan);
+    B("gdn.state_bf16", cfg.gdn->state_bf16);
 
     // [gemm]
-    B("gemm.moe_imma_prefill", cfg.gemm.moe_imma_prefill);
-    B("gemm.nvfp4_decode_all", cfg.gemm.nvfp4_decode_all);
+    B("gemm.moe_imma_prefill", cfg.gemm->moe_imma_prefill);
+    B("gemm.nvfp4_decode_all", cfg.gemm->nvfp4_decode_all);
     if (!matched && dotted_key == "gemm.nvfp4_lm_head") {
         // auto|on|off|fp8; bool spellings map to on/off, anything else is a bad value (#1627)
         if (val == "auto" || val == "on" || val == "off" || val == "fp8") {
-            cfg.gemm.nvfp4_lm_head = val;
+            cfg.gemm->nvfp4_lm_head = val;
         } else {
             bool b = parse_bool(val, false, &value_ok_local);
-            cfg.gemm.nvfp4_lm_head = b ? "on" : "off";
+            cfg.gemm->nvfp4_lm_head = b ? "on" : "off";
         }
         matched = true;
     }
-    T("gemm.cublas_fp16_acc", cfg.gemm.cublas_fp16_acc);
-    B("gemm.nvfp4_lm_head_gdn", cfg.gemm.nvfp4_lm_head_gdn);
-    B("gemm.nvfp4_lm_head_cutlass", cfg.gemm.nvfp4_lm_head_cutlass);
-    B("gemm.nvfp4_lm_head_smallm", cfg.gemm.nvfp4_lm_head_smallm);
-    T("gemm.nvfp4_prompt_streamk", cfg.gemm.nvfp4_prompt_streamk);
-    I("gemm.fp8_smallm_max_m", cfg.gemm.fp8_smallm_max_m);
-    B("gemm.fp8_smallm_m1", cfg.gemm.fp8_smallm_m1);
-    B("gemm.fp8_static_act_scale", cfg.gemm.fp8_static_act_scale);
-    B("gemm.nvfp4_smallm_a4", cfg.gemm.nvfp4_smallm_a4);
-    B("gemm.nvfp4_prompt_a16_attn", cfg.gemm.nvfp4_prompt_a16_attn);
-    B("gemm.nvfp4_prompt_a16_moe", cfg.gemm.nvfp4_prompt_a16_moe);
-    S("gemm.nvfp4_gdn_proj_prefill", cfg.gemm.nvfp4_gdn_proj_prefill);
-    S("gemm.mxfp8_gdn_proj_prefill", cfg.gemm.mxfp8_gdn_proj_prefill);
-    S("gemm.fp8_attn_proj", cfg.gemm.fp8_attn_proj);
-    T("gemm.fp8_ffn_proj", cfg.gemm.fp8_ffn_proj);
-    T("gemm.i8_attn_proj", cfg.gemm.i8_attn_proj);
+    T("gemm.cublas_fp16_acc", cfg.gemm->cublas_fp16_acc);
+    B("gemm.nvfp4_lm_head_gdn", cfg.gemm->nvfp4_lm_head_gdn);
+    B("gemm.nvfp4_lm_head_cutlass", cfg.gemm->nvfp4_lm_head_cutlass);
+    B("gemm.nvfp4_lm_head_smallm", cfg.gemm->nvfp4_lm_head_smallm);
+    T("gemm.nvfp4_prompt_streamk", cfg.gemm->nvfp4_prompt_streamk);
+    I("gemm.fp8_smallm_max_m", cfg.gemm->fp8_smallm_max_m);
+    B("gemm.fp8_smallm_m1", cfg.gemm->fp8_smallm_m1);
+    B("gemm.fp8_static_act_scale", cfg.gemm->fp8_static_act_scale);
+    B("gemm.nvfp4_smallm_a4", cfg.gemm->nvfp4_smallm_a4);
+    B("gemm.nvfp4_prompt_a16_attn", cfg.gemm->nvfp4_prompt_a16_attn);
+    B("gemm.nvfp4_prompt_a16_moe", cfg.gemm->nvfp4_prompt_a16_moe);
+    S("gemm.nvfp4_gdn_proj_prefill", cfg.gemm->nvfp4_gdn_proj_prefill);
+    S("gemm.mxfp8_gdn_proj_prefill", cfg.gemm->mxfp8_gdn_proj_prefill);
+    S("gemm.fp8_attn_proj", cfg.gemm->fp8_attn_proj);
+    T("gemm.fp8_ffn_proj", cfg.gemm->fp8_ffn_proj);
+    T("gemm.i8_attn_proj", cfg.gemm->i8_attn_proj);
 
     // [gemma4] section: per-model knobs live in ModelConfig::Overrides::Gemma4,
     // populated by the GGUF/SafeTensors loader or the engine init resolver.
@@ -298,32 +299,32 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("paths.mmproj", cfg.paths.mmproj);
 
     // [diagnostics]
-    S("diagnostics.log_level", cfg.diagnostics.log_level);
-    B("diagnostics.debug_forward", cfg.diagnostics.debug_forward);
-    B("diagnostics.debug_template", cfg.diagnostics.debug_template);
-    S("diagnostics.dump_hidden_dir", cfg.diagnostics.dump_hidden_dir);
-    S("diagnostics.dump_final_logits_dir", cfg.diagnostics.dump_final_logits_dir);
-    S("diagnostics.dump_gdn_state_dir", cfg.diagnostics.dump_gdn_state_dir);
-    S("diagnostics.moe_expert_hist", cfg.diagnostics.moe_expert_hist);
-    S("diagnostics.moe_expert_trace", cfg.diagnostics.moe_expert_trace);
-    B("diagnostics.dump_tokens", cfg.diagnostics.dump_tokens);
-    I("diagnostics.ppl_first", cfg.diagnostics.ppl_first);
-    I("diagnostics.ppl_last", cfg.diagnostics.ppl_last);
-    B("diagnostics.profile", cfg.diagnostics.profile);
-    B("diagnostics.graph_diag", cfg.diagnostics.graph_diag);
-    S("diagnostics.graph_dump_dir", cfg.diagnostics.graph_dump_dir);
-    B("diagnostics.no_nvfp4_decode_cache", cfg.diagnostics.no_nvfp4_decode_cache);
-    B("diagnostics.log_gemm_algo", cfg.diagnostics.log_gemm_algo);
-    B("diagnostics.step_timing", cfg.diagnostics.step_timing);
-    B("diagnostics.worker_timing", cfg.diagnostics.worker_timing);
-    B("diagnostics.tool_fault_raw", cfg.diagnostics.tool_fault_raw);
-    B("diagnostics.audit_nvfp4_scales", cfg.diagnostics.audit_nvfp4_scales);
-    B("diagnostics.vram_audit", cfg.diagnostics.vram_audit);
-    B("diagnostics.vram_touch_audit", cfg.diagnostics.vram_touch_audit);
-    B("diagnostics.graph_slot_pool", cfg.diagnostics.graph_slot_pool);
-    B("diagnostics.i4_probe", cfg.diagnostics.i4_probe);
-    B("diagnostics.lm_dequant_fp16", cfg.diagnostics.lm_dequant_fp16);
-    S("diagnostics.vram_audit_dump", cfg.diagnostics.vram_audit_dump);
+    S("diagnostics.log_level", cfg.diagnostics->log_level);
+    B("diagnostics.debug_forward", cfg.diagnostics->debug_forward);
+    B("diagnostics.debug_template", cfg.diagnostics->debug_template);
+    S("diagnostics.dump_hidden_dir", cfg.diagnostics->dump_hidden_dir);
+    S("diagnostics.dump_final_logits_dir", cfg.diagnostics->dump_final_logits_dir);
+    S("diagnostics.dump_gdn_state_dir", cfg.diagnostics->dump_gdn_state_dir);
+    S("diagnostics.moe_expert_hist", cfg.diagnostics->moe_expert_hist);
+    S("diagnostics.moe_expert_trace", cfg.diagnostics->moe_expert_trace);
+    B("diagnostics.dump_tokens", cfg.diagnostics->dump_tokens);
+    I("diagnostics.ppl_first", cfg.diagnostics->ppl_first);
+    I("diagnostics.ppl_last", cfg.diagnostics->ppl_last);
+    B("diagnostics.profile", cfg.diagnostics->profile);
+    B("diagnostics.graph_diag", cfg.diagnostics->graph_diag);
+    S("diagnostics.graph_dump_dir", cfg.diagnostics->graph_dump_dir);
+    B("diagnostics.no_nvfp4_decode_cache", cfg.diagnostics->no_nvfp4_decode_cache);
+    B("diagnostics.log_gemm_algo", cfg.diagnostics->log_gemm_algo);
+    B("diagnostics.step_timing", cfg.diagnostics->step_timing);
+    B("diagnostics.worker_timing", cfg.diagnostics->worker_timing);
+    B("diagnostics.tool_fault_raw", cfg.diagnostics->tool_fault_raw);
+    B("diagnostics.audit_nvfp4_scales", cfg.diagnostics->audit_nvfp4_scales);
+    B("diagnostics.vram_audit", cfg.diagnostics->vram_audit);
+    B("diagnostics.vram_touch_audit", cfg.diagnostics->vram_touch_audit);
+    B("diagnostics.graph_slot_pool", cfg.diagnostics->graph_slot_pool);
+    B("diagnostics.i4_probe", cfg.diagnostics->i4_probe);
+    B("diagnostics.lm_dequant_fp16", cfg.diagnostics->lm_dequant_fp16);
+    S("diagnostics.vram_audit_dump", cfg.diagnostics->vram_audit_dump);
 
     // [calibration]
     B("calibration.enabled", cfg.calibration.enabled);
@@ -331,31 +332,31 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("calibration.hessian", cfg.calibration.hessian);
 
     // [speculative]
-    B("speculative.ngram", cfg.speculative.ngram);
-    B("speculative.sampled", cfg.speculative.sampled);
-    B("speculative.moe", cfg.speculative.moe);
-    B("speculative.token_recycling", cfg.speculative.token_recycling);
-    I("speculative.recycle_width", cfg.speculative.recycle_width);
-    B("speculative.suffix", cfg.speculative.suffix);
-    S("speculative.ngram_corpus", cfg.speculative.ngram_corpus);
-    S("speculative.dspark_model", cfg.speculative.dspark_model);
-    I("speculative.min_match", cfg.speculative.min_match);
-    I("speculative.max_match", cfg.speculative.max_match);
-    I("speculative.give_up_after", cfg.speculative.give_up_after);
-    B("speculative.hybrid", cfg.speculative.hybrid);
-    I("speculative.mtp_k", cfg.speculative.mtp_k);
-    S("speculative.mtp_head", cfg.speculative.mtp_head);
-    I("speculative.mtp_history_slots", cfg.speculative.mtp_history_slots);
-    I("speculative.mtp_kv_window", cfg.speculative.mtp_kv_window);
-    I("speculative.mtp_batch_verify", cfg.speculative.mtp_batch_verify);
-    I("speculative.mtp_batch_verify_k", cfg.speculative.mtp_batch_verify_k);
-    I("speculative.mtp_batch_verify_k_wide", cfg.speculative.mtp_batch_verify_k_wide);
-    I("speculative.mtp_batch_verify_k_streak", cfg.speculative.mtp_batch_verify_k_streak);
-    B("speculative.mtp_nvfp4_head", cfg.speculative.mtp_nvfp4_head);
-    I("speculative.mtp_draft_vocab", cfg.speculative.mtp_draft_vocab);
-    F("speculative.mtp_econ_min_emit", cfg.speculative.mtp_econ_min_emit);
+    B("speculative.ngram", cfg.speculative->ngram);
+    B("speculative.sampled", cfg.speculative->sampled);
+    B("speculative.moe", cfg.speculative->moe);
+    B("speculative.token_recycling", cfg.speculative->token_recycling);
+    I("speculative.recycle_width", cfg.speculative->recycle_width);
+    B("speculative.suffix", cfg.speculative->suffix);
+    S("speculative.ngram_corpus", cfg.speculative->ngram_corpus);
+    S("speculative.dspark_model", cfg.speculative->dspark_model);
+    I("speculative.min_match", cfg.speculative->min_match);
+    I("speculative.max_match", cfg.speculative->max_match);
+    I("speculative.give_up_after", cfg.speculative->give_up_after);
+    B("speculative.hybrid", cfg.speculative->hybrid);
+    I("speculative.mtp_k", cfg.speculative->mtp_k);
+    S("speculative.mtp_head", cfg.speculative->mtp_head);
+    I("speculative.mtp_history_slots", cfg.speculative->mtp_history_slots);
+    I("speculative.mtp_kv_window", cfg.speculative->mtp_kv_window);
+    I("speculative.mtp_batch_verify", cfg.speculative->mtp_batch_verify);
+    I("speculative.mtp_batch_verify_k", cfg.speculative->mtp_batch_verify_k);
+    I("speculative.mtp_batch_verify_k_wide", cfg.speculative->mtp_batch_verify_k_wide);
+    I("speculative.mtp_batch_verify_k_streak", cfg.speculative->mtp_batch_verify_k_streak);
+    B("speculative.mtp_nvfp4_head", cfg.speculative->mtp_nvfp4_head);
+    I("speculative.mtp_draft_vocab", cfg.speculative->mtp_draft_vocab);
+    F("speculative.mtp_econ_min_emit", cfg.speculative->mtp_econ_min_emit);
     // #1638: also read at engine_scheduler.cpp:1363 and :2882 ("kill switch for A/B").
-    B("speculative.capture", cfg.speculative.capture);
+    B("speculative.capture", cfg.speculative->capture);
 
     // Record what the operator actually chose. An "auto" default that resolves
     // into several keys reads this to leave an explicit setting alone (see
@@ -437,7 +438,7 @@ void seed_from_env(RuntimeConfig& cfg) {
         bool ok = true;
         const bool on = parse_bool(e, false, &ok);
         if (ok)
-            cfg.attention.fmha_fa2 = on ? "on" : "never";
+            cfg.attention->fmha_fa2 = on ? "on" : "never";
         else
             IMP_LOG_WARN("IMP_FMHA_FA2='%s' is not a boolean (0/1); ignored", e);
     }
@@ -445,12 +446,12 @@ void seed_from_env(RuntimeConfig& cfg) {
     // diagnostics.spec_trace / ppl_dump: presence-is-truth
     // (empty value counts as ON) to match old shell/getenv() habits.
     if (config_env("IMP_SPEC_TRACE"))
-        cfg.diagnostics.spec_trace = true;
+        cfg.diagnostics->spec_trace = true;
     if (const char* e = config_env("IMP_PPL_DUMP"))
-        cfg.diagnostics.ppl_dump = e;
+        cfg.diagnostics->ppl_dump = e;
     // diagnostics.worker_timing: IMP_WORKER_TIMING '1' (AUDIT_ARCH_2026 J-10).
     if (const char* e = config_env("IMP_WORKER_TIMING"))
-        cfg.diagnostics.worker_timing = parse_bool(e, cfg.diagnostics.worker_timing);
+        cfg.diagnostics->worker_timing = parse_bool(e, cfg.diagnostics->worker_timing);
 }
 
 }  // anonymous namespace
@@ -577,6 +578,13 @@ RuntimeConfig RuntimeConfig::load(const std::string& explicit_path,
             IMP_LOG_WARN("config override rejected: %s", b.c_str());
     return cfg;
 }
+
+RuntimeConfig::RuntimeConfig() = default;
+RuntimeConfig::~RuntimeConfig() = default;
+RuntimeConfig::RuntimeConfig(const RuntimeConfig&) = default;
+RuntimeConfig& RuntimeConfig::operator=(const RuntimeConfig&) = default;
+RuntimeConfig::RuntimeConfig(RuntimeConfig&&) = default;
+RuntimeConfig& RuntimeConfig::operator=(RuntimeConfig&&) = default;
 
 // ---- Pending-config handoff (tool main → Engine::init) ------------------
 //

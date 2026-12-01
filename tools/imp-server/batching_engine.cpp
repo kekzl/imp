@@ -1,5 +1,6 @@
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "runtime/scheduler.h"
 #include "batching_engine.h"
 #include <pthread.h>
@@ -321,7 +322,7 @@ void BatchingEngine::worker_loop() {
     imp::Engine* engine = ctx_->engine.get();
     imp::KVCacheManager* kv_mgr = engine->kv_manager();
     if (!g_wt.init_done) {
-        g_wt.enabled = engine->runtime_config().diagnostics.worker_timing;
+        g_wt.enabled = engine->runtime_config().diagnostics->worker_timing;
         g_wt.init_done = true;
     }
 

@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include "runtime/presets.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "core/process_diag.h"
 #include "runtime/process_diag_install.h"
 #include "runtime/engine.h"
@@ -289,7 +290,7 @@ int main(int argc, char** argv) {
         // diagnostics.dump_tokens: print the FULL corpus token stream (one id
         // per line on stderr) — cross-engine tokenizer forensics (#657) diffs
         // this against `llama-tokenize --ids` output.
-        if (runtime_cfg.diagnostics.dump_tokens) {
+        if (runtime_cfg.diagnostics->dump_tokens) {
             fprintf(stderr, "[DUMP_PPL_TOKENS] n=%d\n", n_tok);
             for (int ti = 0; ti < n_tok; ti++)
                 fprintf(stderr, "TOK %d %d\n", ti, ppl_tokens[ti]);

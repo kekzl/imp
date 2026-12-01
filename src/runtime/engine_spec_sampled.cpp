@@ -9,6 +9,7 @@
 #include "core/log_once.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 #include "runtime/engine_internal.h"
 
 namespace imp {
@@ -18,7 +19,7 @@ using engine_internal::greedy_request;
 const char* Engine::spec_sampling_refusal_(const Request& req) const {
     if (greedy_request(req))
         return nullptr;
-    if (!runtime_config_.speculative.sampled)
+    if (!runtime_config_.speculative->sampled)
         return "sampling_not_greedy";
     // MoE verify chunks shift the drawn distribution (expert GEMMs, docs/LIMITATIONS.md). GDN hybrids
     // verify: Qwen3.8-27B MTP vs eager coin length t=-0.38. Qwen3-30B-A3B P(H) t=+3.96 / +2.91 (2 seed sets).

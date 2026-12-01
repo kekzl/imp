@@ -1,5 +1,6 @@
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "memory/device_alloc_all.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/cuda_graph.h"
@@ -213,7 +214,7 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
                                                                 req->think_budget_tokens) -
                                            used);
             }
-            if (runtime_config_.diagnostics.spec_trace)
+            if (runtime_config_.diagnostics->spec_trace)
                 IMP_LOG_INFO("[burst-launch] REARM seed=%d pos=%d ctx=%d limit=%d", (int)first_token,
                              ctx - 1, ctx, step_limit);
             if (async_graph_runner_.rearm(first_token, /*position=*/ctx - 1, /*context_len=*/ctx, step_limit,
@@ -313,7 +314,7 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
         state_template.n_d_stop_mask_tokens = stop_mask_.n();
     }
 
-    if (runtime_config_.diagnostics.spec_trace)
+    if (runtime_config_.diagnostics->spec_trace)
         IMP_LOG_INFO("[burst-launch] FRESH seed=%d ctx=%d limit=%d remaining=%d", (int)first_token,
                      req->context_len(), step_limit, remaining);
     // Captures a ceiling for the WHOLE generation, not this burst (#1647):

@@ -4,6 +4,7 @@
 
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/logit_lens.h"
@@ -25,7 +26,7 @@ bool Engine::decode_eager_only_(const std::vector<std::shared_ptr<Request>>& row
     if (lens)
         executor_->set_lens_rows(std::move(idx));
     const bool sae = sae_arm_decode_(rows);  // SAE features and clamps (row 116) ride the same eager step
-    return lens || sae || runtime_config_.diagnostics.profile;
+    return lens || sae || runtime_config_.diagnostics->profile;
 }
 
 void Engine::logit_lens_arm_prefill_(const Request& req, int n_tokens) {
@@ -78,7 +79,7 @@ void Engine::logit_lens_collect_(const std::vector<std::shared_ptr<Request>>& ro
 }
 
 void Engine::decode_logits_diag_(const Request& req, const float* logits, int vocab, int32_t forced) {
-    const auto& d = runtime_config_.diagnostics;
+    const auto& d = *runtime_config_.diagnostics;
     if (d.decode_logits_dump.empty() && d.decode_logits_ref.empty())
         return;
     if (!decode_logits_diag_state_)

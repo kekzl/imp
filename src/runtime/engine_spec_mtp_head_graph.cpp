@@ -12,6 +12,7 @@
 #include "runtime/cuda_graph.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 #include "runtime/mtp_head_graph.h"
 
 #include <algorithm>
@@ -210,7 +211,7 @@ int Engine::mtp_head_pass_(const MtpPassTables& tab, const void* hidden, const N
     const int max_seq = mtp_ws_storage_->max_seq_len;  // head KV ring rows: bounds the scan smem only
     // Chain levels: one per draft past the first that a step of these m requests verifies.
     const int chain = std::clamp(bound_verify_step_depth(bv_, tab.m) - 1, 0, kMtpPassChainLevels);
-    const int draft_vocab = runtime_config_.speculative.mtp_draft_vocab;
+    const int draft_vocab = runtime_config_.speculative->mtp_draft_vocab;
     // Coupled drafts: every level's draw args go up before the pass (a replayed graph reads them too).
     const int draw_rows = (1 + chain) * tab.m;
     const int draw_top_k = draws != nullptr && n_draws >= draw_rows

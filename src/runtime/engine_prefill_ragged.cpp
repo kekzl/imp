@@ -18,6 +18,7 @@
 #include "runtime/engine.h"
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
+#include "core/config/gdn.h"
 #include "exec/inference_state.h"
 #include "memory/kv_cache.h"
 #include "core/logging.h"
@@ -51,7 +52,7 @@ bool Engine::prefill_ragged_enabled_() {
         }
         // GDN ragged rides the fused batched scan; the fp32out/ref routes
         // have no ragged entry (executor throws as defense in depth).
-        if (ok && has_gdn && runtime_config_.gdn.ref_kernel)
+        if (ok && has_gdn && runtime_config_.gdn->ref_kernel)
             ok = false;
         prefill_ragged_model_ok_ = ok ? 1 : 0;
         if (!ok)

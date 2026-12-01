@@ -6,6 +6,11 @@
 #include "runtime/engine_internal.h"
 #include "runtime/kv_fp8_scale_init.h"
 #include "runtime/config.h"
+#include "core/config/attention.h"
+#include "core/config/diagnostics.h"
+#include "core/config/gemm.h"
+#include "core/config/kv_cache.h"
+#include "core/config/speculative.h"
 #include "runtime/vram_budget.h"
 #include "memory/vram_query.h"
 #include "memory/library_reserve_cache.h"
@@ -135,7 +140,7 @@ const char* swa_sizing_off_reason(const KvInitCtx& c, int n_swa_layers, int n_kv
         return "StreamingLLM is enabled";
     if (c.rc.runtime.deterministic)
         return "deterministic mode (unbounded graph loop would be burst-chunked)";
-    if (!c.rc.kv_cache.swa_sizing_wanted(c.rt.use_prefix_caching))
+    if (!c.rc.kv_cache->swa_sizing_wanted(c.rt.use_prefix_caching))
         return "auto mode yields to prefix caching (freed window blocks cannot back "
                "prefix reuse; set kv_cache.swa_snapshot_mb to combine, or "
                "kv_cache.swa_sizing=on to force the KV savings)";
@@ -158,7 +163,7 @@ SwaGate resolve_swa_sizing(const KvInitCtx& c, const std::vector<int>& kv_layer_
                            int kv_bs, const GraphExecutor* executor,
                            const std::function<int()>& resolve_chunk) {
     SwaGate g;
-    if (c.rc.kv_cache.swa_sizing_mode() == SwaSizingMode::Off)
+    if (c.rc.kv_cache->swa_sizing_mode() == SwaSizingMode::Off)
         return g;
     for (int i = 0; i < c.mcfg.n_layers; i++) {
         if (kv_layer_map[i] < 0 || c.mcfg.layer_kv_shared(i))
@@ -170,14 +175,14 @@ SwaGate resolve_swa_sizing(const KvInitCtx& c, const std::vector<int>& kv_layer_
         }
     }
     if (const char* off_reason = swa_sizing_off_reason(c, g.n_layers, n_kv_layers, g.window_max)) {
-        IMP_LOG_INFO("kv_cache.swa_sizing=%s ignored: %s", c.rc.kv_cache.swa_sizing.c_str(), off_reason);
+        IMP_LOG_INFO("kv_cache.swa_sizing=%s ignored: %s", c.rc.kv_cache->swa_sizing.c_str(), off_reason);
         return SwaGate{};
     }
     g.active = true;
     // Slack must cover the deepest speculative rollback (verify
     // chunks roll back rejected drafts) plus the partial boundary
     // block. Sized from the spec config so the assert can't trip.
-    const auto& sc = c.rc.speculative;
+    const auto& sc = *c.rc.speculative;
     int spec_depth = std::max({cfg::kSpecDraftK, cfg::kSpecSuffixKMax, sc.mtp_k + 1});
     g.slack_tokens = std::max(2 * kv_bs, spec_depth + kv_bs);
     // Per sequence: the on-device decode burst (graph loop clamp). Once per pool: the
@@ -194,7 +199,7 @@ SwaGate resolve_swa_sizing(const KvInitCtx& c, const std::vector<int>& kv_layer_
     // Prefix caching cannot reuse freed window blocks. With a SWA
     // snapshot budget the two coexist (window restored at reuse
     // boundary); otherwise honor the forced opt-in by disabling it.
-    if (c.rt.use_prefix_caching && c.rc.kv_cache.swa_snapshot_mb <= 0) {
+    if (c.rt.use_prefix_caching && c.rc.kv_cache->swa_snapshot_mb <= 0) {
         c.rt.use_prefix_caching = false;
         IMP_LOG_INFO(
             "kv_cache.swa_sizing=on: prefix caching disabled (freed window "
@@ -250,10 +255,10 @@ void load_library_reserve(const KvInitCtx& c, const std::function<uint64_t()>& f
 // the plan prices it per block (#1103 silent-spill class, #2360). Same rule as the enable gate
 // below; per-layer geometry and SWA pools refuse it in enable_key_minmax.
 size_t sparse_minmax_plan_bytes(const KvInitCtx& c, int head_dim, bool swa_active) {
-    const auto& at = c.rc.attention;
+    const auto& at = *c.rc.attention;
     if ((at.sparse_topk_tokens > 0 || at.sparse_prefill_topk_tokens > 0) &&
         !sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.is_mla() && at.mla_absorb,
-                               c.rc.speculative.token_recycling, !c.ec.prefix_cache_path.empty()) &&
+                               c.rc.speculative->token_recycling, !c.ec.prefix_cache_path.empty()) &&
         c.mcfg.head_dim_per_layer.empty() && !swa_active)
         return KVCache::minmax_block_bytes(c.mcfg.n_kv_heads, head_dim);
     return 0;
@@ -315,7 +320,7 @@ ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, con
         probe.engine_persistent_resident_bytes = held;
         probe.workspace_estimate_available = true;
     }
-    probe.kv_growable_ceiling_blocks = c.rc.kv_cache.growable ? vb.kv_max_blocks : 0;
+    probe.kv_growable_ceiling_blocks = c.rc.kv_cache->growable ? vb.kv_max_blocks : 0;
     probe.vision_tower_unmodelled = !c.ec.mmproj_path.value_or("").empty();
     // Use rt.library_reserve_mb, NOT the runtime-config field: the
     // loader above writes the remembered measurement into the former only
@@ -536,7 +541,7 @@ int growable_initial_blocks(const RuntimeConfig& rc, int max_blocks, int kv_ceil
     if (kv_ceiling_blocks > 0) {
         // A buffer on purpose: the clamp above reads "what fits" wrong in both directions here, and
         // what the pool does not hold yet stays with the card's other tenants (kv_replan.h).
-        const int pct = rc.kv_cache.growable_initial_pct;
+        const int pct = rc.kv_cache->growable_initial_pct;
         const int initial = kv_initial_commit_blocks(max_blocks, pct, per_block_bytes);
         if (initial < max_blocks) {
             IMP_LOG_INFO(
@@ -674,11 +679,11 @@ void log_kv_pool_residency(KVCache& kv_cache) {
 // refuses per-layer geometry; a growable pool grows the metadata with it. A refusal disables
 // the feature loudly.
 void enable_sparse_key_minmax(const KvInitCtx& c, KVCache& kv_cache) {
-    const auto& at = c.rc.attention;
+    const auto& at = *c.rc.attention;
     if (at.sparse_topk_tokens <= 0 && at.sparse_prefill_topk_tokens <= 0)
         return;
     const char* refuse = sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.is_mla() && at.mla_absorb,
-                                               c.rc.speculative.token_recycling,
+                                               c.rc.speculative->token_recycling,
                                                !c.ec.prefix_cache_path.empty());
     if (refuse) {
         IMP_LOG_WARN("attention.sparse_topk_tokens=%d / sparse_prefill_topk_tokens=%d ignored: %s",
@@ -826,7 +831,7 @@ void init_swa_snapshots(const KvInitCtx& c, bool swa_active, KVCacheManager& kvm
                         VRAMAllocator& va) {
     if (!swa_active || !kvm.prefix_caching_enabled())
         return;
-    const int budget_mb = c.rc.kv_cache.swa_snapshot_mb;
+    const int budget_mb = c.rc.kv_cache->swa_snapshot_mb;
     if (budget_mb > 0 && kvm.enable_swa_snapshots()) {
         const size_t slab_bytes = kvm.swa_snapshot_bytes();
         slab = VramOwned<char>(va, slab_bytes, "swa_snapshot_slab");
@@ -949,7 +954,7 @@ bool Engine::init_kv_cache() {
                                                : 0,
                                            kv.swa_live_tokens, kv.n_swa_layers, &native_cache_demand(),
                                            ssm_reserved_slots, /*q8_imma_prefill=*/true,
-                                           runtime_config_.gemm.moe_imma_prefill);
+                                           runtime_config_.gemm->moe_imma_prefill);
     // Cap the IMMA prefill planes at what the pass just charged: they are taken
     // lazily on each Q8_0 weight's first prefill, so uncapped the cache would
     // take whatever KV leaves free, varying per start (#1899). Set before sizing.
@@ -1033,8 +1038,8 @@ bool Engine::init_kv_cache() {
     // The clamp above answers "what fits right now"; a growable pool keeps the
     // pre-clamp number as its ceiling and commits the clamped one, so a reading
     // skewed by another process still releasing VRAM is not final.
-    const int kv_ceiling_blocks = runtime_config_.kv_cache.growable ? std::min(kv_blocks_planned, ink_cap)
-                                                                    : 0;
+    const int kv_ceiling_blocks = runtime_config_.kv_cache->growable ? std::min(kv_blocks_planned, ink_cap)
+                                                                     : 0;
     // What the pool was actually built with; the retry loop below may lower it.
     int kv_ceiling_effective = kv_ceiling_blocks;
     max_blocks = inkling_initial_blocks_(growable_initial_blocks(runtime_config_, max_blocks,
@@ -1192,7 +1197,7 @@ void Engine::init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effectiv
         d_agl_block_tables_swa_ = ints(lay.agl_bt_swa);
     }
     // diagnostics.graph_slot_pool=false: capacity 0, so both graph runners take their per-burst fallback.
-    pool_bt_cap_ = runtime_config_.diagnostics.graph_slot_pool ? bt_cap : 0;
+    pool_bt_cap_ = runtime_config_.diagnostics->graph_slot_pool ? bt_cap : 0;
     rg_rows_cap_ = rt_.max_seq_len;
     rg_seq_cap_ = seq_cap;
     // M-RoPE position uploads (engine_qwen3vl.cpp) are sized once here, up to

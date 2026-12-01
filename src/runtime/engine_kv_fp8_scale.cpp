@@ -5,6 +5,7 @@
 #include "runtime/engine_internal.h"
 #include "runtime/kv_fp8_scale_init.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
 #include "runtime/request.h"
 #include "exec/executor.h"
 #include "memory/kv_cache_manager.h"
@@ -94,9 +95,9 @@ void log_fp8_kv_edge_counts(const std::vector<uint32_t>& hist, const std::vector
 }  // namespace
 
 Fp8KvScaleMode resolve_fp8_kv_scale_mode(const RuntimeConfig& rc) {
-    const auto mode = parse_fp8_kv_scale_mode(rc.kv_cache.fp8_scale);
+    const auto mode = parse_fp8_kv_scale_mode(rc.kv_cache->fp8_scale);
     if (!mode)
-        throw std::runtime_error("kv_cache.fp8_scale=\"" + rc.kv_cache.fp8_scale +
+        throw std::runtime_error("kv_cache.fp8_scale=\"" + rc.kv_cache->fp8_scale +
                                  "\" is not one of legacy|checkpoint|calibrate");
     return *mode;
 }
@@ -109,7 +110,7 @@ void apply_checkpoint_fp8_kv_scales(GraphExecutor& ex, const Model& model,
         return;
     const auto& mc = model.config();
     const int n_kv = static_cast<int>(ex.kv_scales().size());
-    const bool split = rc.kv_cache.fp8_scale_split;
+    const bool split = rc.kv_cache->fp8_scale_split;
     std::vector<Fp8KvScalePair> scales(n_kv, Fp8KvScalePair{0.0f, 0.0f});
     int present = 0;
     int below_one = 0;
@@ -149,7 +150,7 @@ uint64_t prefix_cache_fingerprint(uint64_t model_fingerprint, QType kv_dtype, co
     if (mode == Fp8KvScaleMode::Legacy)
         return model_fingerprint;
     // One FNV-1a step over the mode byte (+16 split): a cache written under another mode never matches.
-    const uint64_t tag = (static_cast<uint64_t>(mode) + 1u) + (rc.kv_cache.fp8_scale_split ? 16u : 0u);
+    const uint64_t tag = (static_cast<uint64_t>(mode) + 1u) + (rc.kv_cache->fp8_scale_split ? 16u : 0u);
     return (model_fingerprint ^ tag) * 0x100000001b3ULL;
 }
 
@@ -204,7 +205,7 @@ void calibrate_fp8_kv_scales(Engine& engine, QType kv_dtype, int prefill_chunk_s
 
     const std::vector<float>& amax = ex->kv_calibration_amax();  // [2l] K, [2l+1] V
     const float headroom = cfg::kKvFp8ScaleHeadroom;
-    const bool split = rc.kv_cache.fp8_scale_split;
+    const bool split = rc.kv_cache->fp8_scale_split;
     const size_t n_kv = amax.size() / 2;
     std::vector<Fp8KvScalePair> scales(n_kv);
     std::string per_layer;

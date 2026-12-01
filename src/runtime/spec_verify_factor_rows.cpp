@@ -10,6 +10,7 @@
 #include "memory/vram_allocator.h"
 #include "model/model.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 #include "runtime/spec_batch_verify_state.h"
 
 #include <algorithm>
@@ -22,7 +23,9 @@ static_assert(bound_verify_factor_row_bytes(1, 1, 1, 1, 128, 128, 0) ==
 static_assert(kMtpBoundVerifyMaxDepth - 1 <= kGdnFactorFoldMaxRows,
               "a partial accept folds up to depth - 1 rows in one gdn_factor_fold");
 
-bool mtp_bound_verify_factor_row(const RuntimeConfig& cfg) { return cfg.speculative.mtp_batch_verify_k >= 2; }
+bool mtp_bound_verify_factor_row(const RuntimeConfig& cfg) {
+    return cfg.speculative->mtp_batch_verify_k >= 2;
+}
 
 size_t mtp_bound_verify_factor_row_plan_bytes(const RuntimeConfig& cfg, const Model* model,
                                               int max_batch_size) {

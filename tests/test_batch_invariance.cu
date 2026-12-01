@@ -50,6 +50,8 @@
 #include "model/tokenizer.h"
 #include "quant/fp8_gemm_smallm.h"
 #include "runtime/config.h"
+#include "core/config/gemm.h"
+#include "core/config/kv_cache.h"
 #include "runtime/engine.h"
 #include "test_models.h"
 
@@ -371,7 +373,7 @@ TEST(BatchInvarianceTest, NativeNvfp4DecodeSoloVsBatched) {
         RuntimeConfig rc;
         rc.runtime.deterministic = true;
         rc.server.prefix_cache = false;
-        rc.gemm.nvfp4_lm_head = kLmHead;
+        rc.gemm->nvfp4_lm_head = kLmHead;
         set_pending_runtime_config(rc);
 
         Engine engine;
@@ -405,7 +407,7 @@ TEST(BatchInvarianceTest, NativeNvfp4DecodeSoloVsBatched) {
         RuntimeConfig rc;
         rc.runtime.deterministic = true;
         rc.server.prefix_cache = false;
-        rc.gemm.nvfp4_lm_head = kLmHead;
+        rc.gemm->nvfp4_lm_head = kLmHead;
         set_pending_runtime_config(rc);
 
         Engine engine;
@@ -425,10 +427,10 @@ TEST(BatchInvarianceTest, NativeNvfp4DecodeSoloVsBatched) {
         RuntimeConfig rc;
         rc.runtime.deterministic = true;
         rc.server.prefix_cache = false;
-        rc.gemm.nvfp4_smallm_a4 = false;
-        rc.gemm.nvfp4_lm_head = kLmHead;
-        rc.gemm.nvfp4_lm_head_smallm = false;
-        rc.gemm.nvfp4_lm_head_cutlass = false;
+        rc.gemm->nvfp4_smallm_a4 = false;
+        rc.gemm->nvfp4_lm_head = kLmHead;
+        rc.gemm->nvfp4_lm_head_smallm = false;
+        rc.gemm->nvfp4_lm_head_cutlass = false;
         set_pending_runtime_config(rc);
 
         Engine engine;
@@ -515,8 +517,8 @@ TEST(BatchInvarianceTest, Fp8DenseDecodeOwnSmallMVsCublasLt) {
         RuntimeConfig rc;
         rc.runtime.deterministic = true;
         rc.server.prefix_cache = false;
-        rc.gemm.fp8_smallm_max_m = max_m;
-        rc.gemm.fp8_smallm_m1 = m1;
+        rc.gemm->fp8_smallm_max_m = max_m;
+        rc.gemm->fp8_smallm_m1 = m1;
         set_pending_runtime_config(rc);
         EngineConfig cfg = batch_invariance_config();
         cfg.use_nvfp4_decode = -1;  // the server's auto: FP8 weights stay the decode tier
@@ -591,7 +593,7 @@ TEST(BatchInvarianceTest, Fp8DenseDecodeRowIndependentOfNeighbours) {
         RuntimeConfig rc;
         rc.runtime.deterministic = true;
         rc.server.prefix_cache = false;
-        rc.gemm.fp8_static_act_scale = static_scale;
+        rc.gemm->fp8_static_act_scale = static_scale;
         set_pending_runtime_config(rc);
         EngineConfig cfg = batch_invariance_config();
         cfg.use_nvfp4_decode = -1;
@@ -645,7 +647,7 @@ TEST(BatchInvarianceTest, Fp8KvDecodeRowIndependentOfNeighbours) {
     RuntimeConfig rc;
     rc.runtime.deterministic = true;
     rc.server.prefix_cache = false;
-    rc.kv_cache.dtype = "fp8";
+    rc.kv_cache->dtype = "fp8";
     set_pending_runtime_config(rc);
     EngineConfig cfg = batch_invariance_config();
     cfg.use_nvfp4_decode = -1;

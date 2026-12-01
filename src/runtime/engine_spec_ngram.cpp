@@ -33,6 +33,8 @@
 // =============================================================================
 
 #include "compute/json_constrain.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "memory/kv_cache_manager.h"
@@ -103,7 +105,7 @@ int stage_eager_replay_kv_len(int* d_ctx_len, int p0, int chunk_pad, int matched
 // draft-rich region only after the reasoning prose; a sticky give-up would
 // lock them out exactly there.
 void Engine::spec_maybe_rearm_(Request& req) const {
-    const auto& scfg = runtime_config_.speculative;
+    const auto& scfg = *runtime_config_.speculative;
     if (!req.spec_ngram_given_up || req.spec_acceptance_doomed || scfg.give_up_after <= 0)
         return;
     if (static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos < cfg::kSpecBurst)
@@ -135,7 +137,7 @@ bool Engine::spec_burst_launch_ok_(const Request& req) const {
     // IMP_SPEC_TRACE: dump every term. The launch decision decides WHICH
     // kernel mix (loop vs pooled/eager) serves the next tokens, so an
     // asymmetric term here shows up as a greedy flip between requests.
-    if (runtime_config_.diagnostics.spec_trace) {
+    if (runtime_config_.diagnostics->spec_trace) {
         IMP_LOG_INFO(
             "[burst-ok?] req=%d out=%zu pool_avail=%d offload=%d graphs=%d setup=%d parked=%d "
             "think=%d think_end=%d status=%d",
@@ -199,7 +201,8 @@ const char* Engine::spec_verify_gate_refusal_(const Request& req, bool ignore_th
     // Recurrent state (SSM/GDN) advances on every forwarded token. The
     // hybrid verify path (speculative.hybrid) rides SSMState's contiguous
     // per-sequence slab for snapshot/restore.
-    if (ssm_state_ && !runtime_config_.speculative.hybrid) return "recurrent_without_hybrid";
+    if (ssm_state_ && !runtime_config_.speculative->hybrid)
+        return "recurrent_without_hybrid";
     // MoE speculation engages only for native-NVFP4 experts: the batched
     // verify forward reads the NVFP4 expert cache directly. GGUF-MoE verify
     // re-dequants every activated expert per step, which is net-negative, so
@@ -222,18 +225,18 @@ bool Engine::spec_ngram_model_capable_uncached_() const {
     // LFM2 short conv (run_shortconv) and KDA (run_kda) write no verify snapshot: a rejected draft
     // would keep its window / state.
     if (ssm_state_ &&
-        (!runtime_config_.speculative.hybrid || model_->config().ssm_short_conv || model_->config().gdn_kda))
+        (!runtime_config_.speculative->hybrid || model_->config().ssm_short_conv || model_->config().gdn_kda))
         return false;
     // GGUF-MoE verify re-dequants every activated expert per step, so these
     // stay on the async conditional-graph loop, as does everything when
     // speculative.moe=false.
     if (model_->profile().is_moe &&
-        !(runtime_config_.speculative.moe && model_->profile().moe_experts_nvfp4))
+        !(runtime_config_.speculative->moe && model_->profile().moe_experts_nvfp4))
         return false;
     // Host-resident experts: verify rows 2..8 take the per-row decode path (run_moe_ffn, device cache
     // or host LRU); the staged path it replaces took 1.9 s per 6 tokens (2026-09-20). Only the MTP
     // source drafts there (step_spec_verify_). NVFP4-only: GGUF-MoE is refused above.
-    if (experts_on_host_ && runtime_config_.speculative.mtp_k <= 0)
+    if (experts_on_host_ && runtime_config_.speculative->mtp_k <= 0)
         return false;
     if (!supports_chunked_prefill_())
         return false;
@@ -243,7 +246,7 @@ bool Engine::spec_ngram_model_capable_uncached_() const {
 SuffixDraftIndex& Engine::spec_suffix_index_(const Request& req) {
     auto it = spec_suffix_idx_.find(req.id);
     if (it == spec_suffix_idx_.end()) {
-        const auto& scfg = runtime_config_.speculative;
+        const auto& scfg = *runtime_config_.speculative;
         it = spec_suffix_idx_
                  .emplace(req.id, SuffixDraftIndex(std::max(1, scfg.min_match), scfg.max_match))
                  .first;
@@ -929,7 +932,7 @@ void judge_spec_giveup(Request& req, const cfg::Speculative& scfg, bool offload,
 }  // namespace
 
 bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft) {
-    const auto& scfg = runtime_config_.speculative;
+    const auto& scfg = *runtime_config_.speculative;
     const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
 
     // Build the draft from the request's own token history. Predicted-output
@@ -988,7 +991,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // the decode-attn route (or its gates) is unavailable. Same
     // shallow-depth economics as above: at long context a depth-1 chain
     // does not pay for the verify.
-    if (runtime_config_.speculative.token_recycling && !experts_on_host_ && mc.empty()) {
+    if (runtime_config_.speculative->token_recycling && !experts_on_host_ && mc.empty()) {
         spec_recycle_feed_(*req);
         const bool mc_refused = spec_mc_refused_(*req);
         // Route (a) preconditions: per-row block tables exist only on the
@@ -1101,7 +1104,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
                             d_spec_context_len_,
                             d_spec_past_len_,
                             d_spec_chunk_len_};
-    fill_verify_state(state, ch, kv_cache_raw_, dev, !runtime_config_.diagnostics.spec_capture_fidelity,
+    fill_verify_state(state, ch, kv_cache_raw_, dev, !runtime_config_.diagnostics->spec_capture_fidelity,
                       ctx_tier);
     if (decode_attn_route)
         bind_decode_attn_route(state, ch, block_table, h_spec_row_tables_pinned_.as<int32_t>(),
@@ -1166,7 +1169,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // token_recycling the same lm-head pass also harvests each row's top-M
     // logit ids for the adjacency table (the model's own successor
     // candidates, Token Recycling's feed signal).
-    const int recycle_m = recycle_topm(runtime_config_.speculative.token_recycling);
+    const int recycle_m = recycle_topm(runtime_config_.speculative->token_recycling);
     // Stop mask (mirrors fill_sampling_params) at the request's state when the
     // chunk starts: a verified stop inside the think block is a rejected draft.
     const bool mask = stop_mask_active(*req, think_end_id_);
@@ -1180,7 +1183,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
         // no tokens emitted: leave the request exactly as before the step
         return spec_verify_abandon_(req->id, hybrid, rec_slot, ch.p0, /*count_miss=*/false, stream);
 
-    if (runtime_config_.diagnostics.spec_trace)
+    if (runtime_config_.diagnostics->spec_trace)
         trace_verify(ch, draft, mc, h_spec_argmax_.as<int32_t>(), executor_.get(), d_spec_logits_.get(),
                      h_spec_logits_, model_->config().vocab_size, stream);
 

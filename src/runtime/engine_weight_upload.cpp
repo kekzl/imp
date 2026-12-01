@@ -6,6 +6,7 @@
 #include "runtime/model_source_bytes.h"
 #include "exec/executor.h"
 #include "runtime/config.h"
+#include "core/dispatch_policy.h"
 #include "runtime/vram_budget.h"
 #include "core/cuda_raii.h"
 #include "core/logging.h"
@@ -215,13 +216,13 @@ bool Engine::init_weights() {
     // Fill the dispatch snapshot HERE, not earlier: init_resolve_* still mutates
     // runtime_config_ (deterministic_gemm, kv dtype, fp8 prefill, quant flags)
     // before this runs; filling earlier hands exec/ pre-resolution values, the wrong kernel running with no other symptom.
-    dispatch_policy_.kv_cache = runtime_config_.kv_cache;
-    dispatch_policy_.attention = runtime_config_.attention;
-    dispatch_policy_.moe = runtime_config_.moe;
-    dispatch_policy_.gdn = runtime_config_.gdn;
-    dispatch_policy_.gemm = runtime_config_.gemm;
-    dispatch_policy_.speculative = runtime_config_.speculative;
-    dispatch_policy_.diagnostics = runtime_config_.diagnostics;
+    dispatch_policy_.kv_cache = *runtime_config_.kv_cache;
+    dispatch_policy_.attention = *runtime_config_.attention;
+    dispatch_policy_.moe = *runtime_config_.moe;
+    dispatch_policy_.gdn = *runtime_config_.gdn;
+    dispatch_policy_.gemm = *runtime_config_.gemm;
+    dispatch_policy_.speculative = *runtime_config_.speculative;
+    dispatch_policy_.diagnostics = *runtime_config_.diagnostics;
     executor_->set_dispatch_policy(dispatch_policy_);
     // Before init(): allocate_workspaces() sizes the sparse decode budget in
     // BLOCKS, and the conversion from a token count needs the real block size.

@@ -5,6 +5,7 @@
 
 #include "imp/imp.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 
 #include <cuda_runtime.h>
 #include <gtest/gtest.h>
@@ -37,10 +38,10 @@ protected:
             return {};
         }
         imp::RuntimeConfig rc;
-        rc.speculative.ngram = false;
-        rc.speculative.suffix = false;
-        rc.speculative.token_recycling = false;
-        rc.speculative.mtp_k = 0;
+        rc.speculative->ngram = false;
+        rc.speculative->suffix = false;
+        rc.speculative->token_recycling = false;
+        rc.speculative->mtp_k = 0;
         imp::set_pending_runtime_config(rc);
         EXPECT_EQ(imp_model_load(path, IMP_FORMAT_GGUF, &model_), IMP_SUCCESS);
         ImpConfig cfg = imp_config_default();

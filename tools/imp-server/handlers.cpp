@@ -17,6 +17,8 @@
 #include "memory/kv_cache.h"
 #include "model/hf_hub.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 #include "runtime/think_stop_logic.h"
 #include "model/mtp_head.h"
 
@@ -145,7 +147,7 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
     if (state.model && state.model->model && state.model->model->mtp_head_available_unloaded_) {
         body["mtp_head_available"] = true;
         body["mtp_head_hint"] =
-            state.runtime_config.speculative.mtp_k == 0 && state.resolved_max_batch_size != 1
+            state.runtime_config.speculative->mtp_k == 0 && state.resolved_max_batch_size != 1
                 ? "this checkpoint ships an MTP head; speculative.mtp_k=auto left it unloaded "
                   "because this server takes concurrent requests and is not a GDN hybrid "
                   "(MTP drafts for one request at a time). "
@@ -765,7 +767,7 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
     imp::tools::mtp_auto_finalize(state.runtime_config, mtp_k, head_loaded, head_k_cap,
                                   imp::tools::mtp_auto_serving(engine_batch, gdn_hybrid));
     // The enable call below takes the RESOLVED depth, not the requested one.
-    mtp_k = state.runtime_config.speculative.mtp_k;
+    mtp_k = state.runtime_config.speculative->mtp_k;
     if (mtp_k <= 0)
         state.model->model->decline_mtp_head();
 
@@ -838,7 +840,7 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
     if (state.max_seq_len <= 0)
         state.max_seq_len = config.max_seq_len;
 
-    state.tool_fault_raw = state.ctx->engine->runtime_config().diagnostics.tool_fault_raw;
+    state.tool_fault_raw = state.ctx->engine->runtime_config().diagnostics->tool_fault_raw;
     state.sampling_defaults = imp::resolve_sampling_defaults(state.model->model->config().arch,
                                                              state.model->model->generation_config());
 
