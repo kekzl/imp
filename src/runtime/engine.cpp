@@ -5,6 +5,7 @@
 #include "runtime/constraint_manager.h"
 #include "runtime/kv_fp8_scale_init.h"
 #include "memory/buffer.h"
+#include "vision/gemma4v_vision_load.h"
 #include "vision/image_processor.h"
 #include "vision/qwen3vl_vision_load.h"
 #include "vision/vision_pipeline.h"
@@ -827,13 +828,15 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                                       engine_internal::apa_eps_for(*model_,
                                                                    runtime_config_.attention.apa_eps) > 0.0f,
                                       runtime_config_.attention.apa_tile_cache);
-        // The Qwen3-VL tower is engine-lifetime and an arena tenant but uploads
-        // during warmup, so its demand must be read off the model's shapes here.
-        // Gemma's mmproj tower stays outside the arena for now (docs/audit/SETTLED.md F-12).
-        size_t vision_bytes =
-            model_->vision_tower ? qwen3vl_vision_arena_bytes(*model_->vision_tower,
-                                                              runtime_config_.runtime.vision_max_patches)
-                                 : 0;
+        // A checkpoint's tower (Qwen3-VL, InternVL, Gemma-4) is engine-lifetime and an arena tenant but
+        // uploads during warmup, so its demand must be read off the model's shapes here. Gemma's mmproj tower
+        // stays outside the arena for now (docs/audit/SETTLED.md F-12).
+        size_t vision_bytes = 0;
+        if (model_->vision_tower)
+            vision_bytes = model_->vision_tower->config.is_gemma4v
+                               ? gemma4v_vision_arena_bytes(*model_->vision_tower)
+                               : qwen3vl_vision_arena_bytes(*model_->vision_tower,
+                                                            runtime_config_.runtime.vision_max_patches);
         if (!config_.mmproj_path.value_or("").empty())
             vision_bytes += vision_mmproj_arena_bytes(*config_.mmproj_path, model_->config_.d_model);
         // Gemma-4 audio tower + clip scratch: uploaded at warmup, an arena tenant like the Qwen3-VL tower.

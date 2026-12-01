@@ -46,6 +46,10 @@ std::expected<void, std::string> to_fp16(const Tensor& t, std::vector<half>& out
 }  // namespace
 
 std::expected<size_t, std::string> qwen3vl_upload_vision_tower(VisionModel& model) {
+    return upload_vision_tower_tensors(model, qwen3vl_visit_vision_tensors);
+}
+
+std::expected<size_t, std::string> upload_vision_tower_tensors(VisionModel& model, VisionTensorWalk walk) {
     // Collected first, applied last: on any failure every Tensor still points at the host
     // mapping, the only state the caller can safely drop the tower from. Arena takes are not
     // rewound on that path (a bump allocator), but a failed tower upload ends vision for this
@@ -61,7 +65,7 @@ std::expected<size_t, std::string> qwen3vl_upload_vision_tower(VisionModel& mode
     std::string err;
     bool ok = true;
 
-    qwen3vl_visit_vision_tensors(model, [&](Tensor& t, const std::string& what) {
+    walk(model, [&](Tensor& t, const std::string& what) {
         if (!ok)
             return;
         if (t.data == nullptr || t.on_device) {

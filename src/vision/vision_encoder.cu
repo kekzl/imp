@@ -1,4 +1,5 @@
 #include "vision/vision_encoder.h"
+#include "vision/gemma4v_encoder_kernels.h"
 #include "memory/engine_arena.h"
 #include "compute/gemm_lt_ex.h"
 #include "compute/warp_reduce.cuh"
@@ -289,38 +290,22 @@ __global__ void vision_rope2d_neox_kernel(half* __restrict__ qk, const int* __re
     }
 }
 
-// Add the two axial learned position tables (x=col, y=row) to the patch grid.
-// tbl is v.position_embd laid out [2, pos_size, D]: x-table at offset 0, y-table
-// at offset pos_size*D.
-__global__ void axial_pos_add_kernel(half* __restrict__ x, const half* __restrict__ tbl,
-                                     const int* __restrict__ pos_x, const int* __restrict__ pos_y, int np,
-                                     int D, int pos_size) {
-    int idx = (blockIdx.x * blockDim.x) + threadIdx.x;
-    if (idx >= np * D)
-        return;
-    int p = idx / D;
-    int d = idx % D;
-    float ex = __half2float(tbl[(static_cast<int64_t>(pos_x[p]) * D) + d]);
-    float ey = __half2float(tbl[((static_cast<int64_t>(pos_size) + pos_y[p]) * D) + d]);
-    x[idx] = __float2half(__half2float(x[idx]) + ex + ey);
-}
-
 // gemma4v projector tail fused in FP32: out = rmsnorm((x*scale_factor - std_bias)*std_scale).
 // Gemma vision activations are large (absmax ~3000); the sqrt(D) scale would overflow FP16
 // if materialized, so the whole tail runs in FP32 registers, only the RMS-normalized
 // (small) result is written back as FP16.
-__global__ void gemma4v_tail_norm_kernel(const half* __restrict__ x, const half* __restrict__ std_bias,
+__global__ void gemma4v_tail_norm_kernel(const float* __restrict__ x, const half* __restrict__ std_bias,
                                          const half* __restrict__ std_scale, half* __restrict__ out, int D,
                                          float scale_factor, float eps) {
     int row = blockIdx.x;
     int tid = threadIdx.x;
-    const half* x_row = x + (static_cast<int64_t>(row) * D);
+    const float* x_row = x + (static_cast<int64_t>(row) * D);
     half* o_row = out + (static_cast<int64_t>(row) * D);
     extern __shared__ float sv[];  // [D] FP32 scratch
     __shared__ float s_buf[32];
     float ss = 0.0f;
     for (int i = tid; i < D; i += blockDim.x) {
-        float v = __half2float(x_row[i]) * scale_factor;
+        float v = x_row[i] * scale_factor;
         if (std_bias && std_scale)
             v = (v - __half2float(std_bias[i])) * __half2float(std_scale[i]);
         sv[i] = v;
@@ -389,6 +374,7 @@ void VisionEncoder::free_buffers() {
     d_q_ = d_k_ = d_v_ = d_attn_out_ = {};
     d_attn_scores_ = d_ffn_ = d_pooled_ = d_gate_ = {};
     d_pos_x_ = d_pos_y_ = {};
+    d_resid32_ = d_proj32_ = {};
     taken_bytes_ = 0;
 }
 
@@ -406,6 +392,7 @@ size_t VisionEncoder::demand_bytes(const VisionConfig& cfg) {
     if (cfg.is_gemma4v) {
         total += static_cast<size_t>(np * ff) * sizeof(half);            // geglu gate
         total += static_cast<size_t>(np) * sizeof(int) * 2;              // axial pos x/y
+        total += static_cast<size_t>(np * hd) * sizeof(float) * 2;       // FP32 residual + projection out
     }
     return total;
 }
@@ -457,7 +444,10 @@ bool VisionEncoder::init(const VisionModel& model, int lm_d_model, cudaStream_t 
         int grid = cfg.image_size / cfg.patch_size;
         d_pos_x_ = take(np * sizeof(int)).as<int>();
         d_pos_y_ = take(np * sizeof(int)).as<int>();
-        if (!alloc(d_gate_, static_cast<int64_t>(np) * ff) || !d_pos_x_.data() || !d_pos_y_.data()) {
+        d_resid32_ = take(static_cast<size_t>(np) * hd * sizeof(float)).as<float>();
+        d_proj32_ = take(static_cast<size_t>(np) * hd * sizeof(float)).as<float>();
+        if (!alloc(d_gate_, static_cast<int64_t>(np) * ff) || !d_pos_x_.data() || !d_pos_y_.data() ||
+            !d_resid32_.data() || !d_proj32_.data()) {
             IMP_LOG_ERROR("Vision encoder: gemma4v workspace allocation failed");
             free_buffers();
             return false;
@@ -477,18 +467,8 @@ bool VisionEncoder::init(const VisionModel& model, int lm_d_model, cudaStream_t 
         }
     }
 
-    size_t total_mb = ((np * pd) + (np * hd * 4) +
-                       (np * hd) +  // patches + hidden/residual/q/attn_out + k/v overlap
-                       (static_cast<size_t>(nh) * np * np) +              // attention scores
-                       (static_cast<int64_t>(np) * ff) +                  // ffn
-                       (static_cast<int64_t>(cfg.num_image_tokens) * hd)  // pooled
-                       ) *
-                      sizeof(half) / (static_cast<int64_t>(1024) * 1024);
-
-    IMP_LOG_INFO(
-        "Vision encoder: workspace %.0f MiB "
-        "(patches=%d, hidden=%d, ffn=%d, attn_scores=%dx%dx%d)",
-        static_cast<double>(total_mb), np, hd, ff, nh, np, np);
+    IMP_LOG_INFO("Vision encoder: workspace %.1f MiB (patches=%d, hidden=%d, ffn=%d, attn_scores=%dx%dx%d)",
+                 static_cast<double>(taken_bytes_) / (1024.0 * 1024.0), np, hd, ff, nh, np, np);
 
     return true;
 }
@@ -812,17 +792,14 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
     extract_patches_kernel<<<np, 256, 0, stream>>>(d_pixels, d_patches_.data(), img, img, ps, grid, grid,
                                                    patch_dim);
     IMP_CUDA_CHECK_LAUNCH();
-    vision_gemm(d_patches_.data(), static_cast<const half*>(model_->patch_embd_w.data), d_hidden_.data(), np,
-                hd, patch_dim, 1.0f, 0.0f, stream);
+    g4v_gemm_f32out(d_patches_.data(), static_cast<const half*>(model_->patch_embd_w.data), d_resid32_.data(),
+                    np, hd, patch_dim, stream);
 
     // ---- Axial learned position embeddings (x=col, y=row tables) ----
     {
         int pos_size = static_cast<int>(model_->position_embd.shape[1]);  // 10240
-        int total = np * hd;
-        axial_pos_add_kernel<<<(total + 255) / 256, 256, 0, stream>>>(
-            d_hidden_.data(), static_cast<const half*>(model_->position_embd.data), d_pos_x_.data(),
-            d_pos_y_.data(), np, hd, pos_size);
-        IMP_CUDA_CHECK_LAUNCH();
+        g4v_axial_pos_add(d_resid32_.data(), static_cast<const half*>(model_->position_embd.data),
+                          d_pos_x_.data(), d_pos_y_.data(), np, hd, pos_size, stream);
     }
 
     // ---- 27 transformer layers ----
@@ -831,10 +808,8 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
         int rows = np * nh;
 
         // pre-attention RMSNorm (full-width, weighted)
-        vision_rmsnorm_opt_kernel<<<np, 256, 0, stream>>>(d_hidden_.data(),
-                                                          static_cast<const half*>(lw.ln1_w.data),
-                                                          d_residual_.data(), hd, eps);
-        IMP_CUDA_CHECK_LAUNCH();
+        g4v_rmsnorm_f32in(d_resid32_.data(), static_cast<const half*>(lw.ln1_w.data), d_residual_.data(), np,
+                          hd, eps, stream);
 
         // Q, K, V projections (no bias)
         vision_gemm(d_residual_.data(), static_cast<const half*>(lw.wq.data), d_q_.data(), np, hd, hd, 1.0f,
@@ -925,26 +900,15 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
                                                           .stream = stream}));
         }
 
-        // output projection (no bias) → d_residual_
-        vision_gemm(d_attn_out_.data(), static_cast<const half*>(lw.wo.data), d_residual_.data(), np, hd, hd,
-                    1.0f, 0.0f, stream);
-        // sandwich: post-attention RMSNorm BEFORE residual add
-        vision_rmsnorm_opt_kernel<<<np, 256, 0, stream>>>(d_residual_.data(),
-                                                          static_cast<const half*>(lw.attn_post_norm.data),
-                                                          d_residual_.data(), hd, eps);
-        IMP_CUDA_CHECK_LAUNCH();
-        {
-            int total = np * hd;
-            add_tensors_kernel<<<(total + 255) / 256, 256, 0, stream>>>(d_hidden_.data(), d_residual_.data(),
-                                                                        d_hidden_.data(), total);
-            IMP_CUDA_CHECK_LAUNCH();
-        }
+        // output projection (no bias, FP32 out); sandwich post-attention RMSNorm, then the residual add
+        g4v_gemm_f32out(d_attn_out_.data(), static_cast<const half*>(lw.wo.data), d_proj32_.data(), np, hd,
+                        hd, stream);
+        g4v_rmsnorm_add(d_resid32_.data(), d_proj32_.data(), static_cast<const half*>(lw.attn_post_norm.data),
+                        np, hd, eps, stream);
 
         // pre-FFN RMSNorm → GeGLU(up, gate) → down
-        vision_rmsnorm_opt_kernel<<<np, 256, 0, stream>>>(d_hidden_.data(),
-                                                          static_cast<const half*>(lw.ln2_w.data),
-                                                          d_residual_.data(), hd, eps);
-        IMP_CUDA_CHECK_LAUNCH();
+        g4v_rmsnorm_f32in(d_resid32_.data(), static_cast<const half*>(lw.ln2_w.data), d_residual_.data(), np,
+                          hd, eps, stream);
         vision_gemm(d_residual_.data(), static_cast<const half*>(lw.ffn_up_w.data), d_ffn_.data(), np, ff, hd,
                     1.0f, 0.0f, stream);
         vision_gemm(d_residual_.data(), static_cast<const half*>(lw.ffn_gate_w.data), d_gate_.data(), np, ff,
@@ -957,34 +921,24 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
                                                                         d_ffn_.data(), total);
             IMP_CUDA_CHECK_LAUNCH();
         }
-        vision_gemm(d_ffn_.data(), static_cast<const half*>(lw.ffn_down_w.data), d_residual_.data(), np, hd,
-                    ff, 1.0f, 0.0f, stream);
-        // sandwich: post-FFN RMSNorm BEFORE residual add
-        vision_rmsnorm_opt_kernel<<<np, 256, 0, stream>>>(d_residual_.data(),
-                                                          static_cast<const half*>(lw.ffn_post_norm.data),
-                                                          d_residual_.data(), hd, eps);
-        IMP_CUDA_CHECK_LAUNCH();
-        {
-            int total = np * hd;
-            add_tensors_kernel<<<(total + 255) / 256, 256, 0, stream>>>(d_hidden_.data(), d_residual_.data(),
-                                                                        d_hidden_.data(), total);
-            IMP_CUDA_CHECK_LAUNCH();
-        }
+        g4v_gemm_f32out(d_ffn_.data(), static_cast<const half*>(lw.ffn_down_w.data), d_proj32_.data(), np, hd,
+                        ff, stream);
+        // sandwich: post-FFN RMSNorm, then the residual add
+        g4v_rmsnorm_add(d_resid32_.data(), d_proj32_.data(), static_cast<const half*>(lw.ffn_post_norm.data),
+                        np, hd, eps, stream);
     }
 
     // ---- Pooler: avg-pool(n_merge) ----
     int pool = cfg.n_merge;
-    int out_h = grid / pool, out_w = grid / pool;
-    int n_pooled = out_h * out_w;
-    avg_pool_spatial_kernel<<<n_pooled, 256, 0, stream>>>(d_hidden_.data(), d_pooled_.data(), grid, grid, hd,
-                                                          pool, out_h, out_w);
-    IMP_CUDA_CHECK_LAUNCH();
+    int out_w = grid / pool;
+    int n_pooled = out_w * out_w;
+    g4v_avg_pool(d_resid32_.data(), d_proj32_.data(), grid, hd, pool, stream);
 
     // ---- Fused FP32 tail: ×√hd → (x-std_bias)*std_scale → pre-projection RMSNorm.
     // Gemma vision activations reach ~3000; ×√hd would overflow FP16 if stored, so
     // the whole tail runs in FP32 and only the RMS-normalized result is written. ----
     gemma4v_tail_norm_kernel<<<n_pooled, 256, hd * sizeof(float), stream>>>(
-        d_pooled_.data(), static_cast<const half*>(model_->std_bias.data),
+        d_proj32_.data(), static_cast<const half*>(model_->std_bias.data),
         static_cast<const half*>(model_->std_scale.data), d_pooled_.data(), hd, sqrtf(static_cast<float>(hd)),
         eps);
     IMP_CUDA_CHECK_LAUNCH();

@@ -46,6 +46,10 @@ private:
     StableSpan<half> d_gate_;         // [num_patches, intermediate_size] (gemma4v GeGLU gate)
     StableSpan<int> d_pos_x_;         // [num_patches] axial column index (gemma4v)
     StableSpan<int> d_pos_y_;         // [num_patches] axial row index (gemma4v)
+    // gemma4v residual stream and o_proj / down_proj outputs in FP32: FP16 there cost the worst row
+    // 0.995 cosine vs HF fp32 (activations reach 2766, Gemma-4-26B-A4B tower).
+    StableSpan<float> d_resid32_;  // [num_patches, hidden_size]
+    StableSpan<float> d_proj32_;   // [num_patches, hidden_size]
 
     // CUDA graph for the full encoder forward: topology fixed once model/workspace sizes are
     // known, only input/output pointers change across calls. Invalidated when those pointers
