@@ -32,6 +32,13 @@ namespace imp {
 // filed under its key ^ this: a slot with a draft never finds it.
 constexpr size_t kInklingNoDraftKey = 0x9e3779b97f4a7c15ull;
 
+// Context when it is neither asked nor auto, and the floor of auto under a --max-batch count (auto alone at
+// 4 slots: 12288 on the 32 GB card).
+constexpr int kInklingDefaultCtx = 32768;
+static int inkling_ctx_floor(const EngineConfig& c, int ctx) {
+    return c.max_batch_size > 0 ? std::min(kInklingDefaultCtx, ctx) : 0;
+}
+
 // Pictures reach the forward's history as image-pad ids, the cache keys as content: no cross-slot snapshot.
 static bool inkling_has_images(const Request& req) {
     return req.n_vision_tokens > 0 || !req.images.empty() || !req.qwen_patches.empty() || req.vision_emb;
@@ -41,13 +48,13 @@ static bool inkling_has_images(const Request& req) {
 // in the engine's slab (inkling_slab_, exec/inkling_slab.h, one allocation for every slot; the first 2 slots
 // also hold a 187 MiB lookahead region there: draft rings, lookahead planes),
 // full-attention K/V in the paged pool at 36 KiB per position (8 x 4 KiB + the draft's), capped at slots x
-// max_seq_len. Context unset and no --max-batch: the largest multiple of 2048 every slot fills (bound here,
-// cut to the KV plan in inkling_fit_context_; 32 GB card: 75776); --max-batch alone: 32768; at most
+// max_seq_len. Context unset: the largest multiple of 2048 every slot fills, a --max-batch count included
+// (bound here, cut to the KV plan in inkling_fit_context_; 32 GB card, 2 slots: 75776); at most
 // model_max_length (1048576). 2 slots by default, 4 at most.
 void Engine::init_inkling_limits_() {
     if (model_->config().arch != ModelArch::INKLING2)
         return;
-    constexpr int kInklingDefaultCtx = 32768, kInklingMaxSlots = 4;
+    constexpr int kInklingMaxSlots = 4;
     const int model_ctx = model_->config().max_seq_len > 0 ? model_->config().max_seq_len
                                                            : kInklingDefaultCtx;
     const int slots = config_.max_batch_size > 0 ? std::min(config_.max_batch_size, kInklingMaxSlots) : 2;
@@ -69,8 +76,10 @@ void Engine::init_inkling_limits_() {
     runtime_config_.runtime.prefill_chunk_decode_cap =
         std::min(std::max(runtime_config_.runtime.prefill_chunk_decode_cap, 1), 8);
     const int asked = config_.max_seq_len > 0 ? config_.max_seq_len : runtime_config_.runtime.max_seq_len;
-    inkling_ctx_auto_ = asked <= 0 && config_.max_batch_size <= 0;
-    const int unset = inkling_ctx_auto_ ? inkling_ctx_bound_(slots, model_ctx) : kInklingDefaultCtx;
+    inkling_ctx_auto_ = asked <= 0;
+    const int unset = inkling_ctx_auto_ ? std::max(inkling_ctx_bound_(slots, model_ctx),
+                                                   inkling_ctx_floor(config_, model_ctx))
+                                        : kInklingDefaultCtx;
     rt_.max_seq_len = std::min(asked > 0 ? asked : unset, model_ctx);
     runtime_config_.runtime.max_seq_len = rt_.max_seq_len;
     kv_ahead_tokens_ = kInklingKvAhead;
@@ -348,7 +357,7 @@ void Engine::inkling_fit_context_(int plan_blocks, size_t block_bytes, int kv_bs
     const size_t pool = static_cast<size_t>(plan_blocks) * block_bytes;
     const int fit = std::max(inkling_auto_context(pool, ec ? 0 : draft, block_bytes, block_bytes / kv_bs,
                                                   rt_.max_batch_size, rt_.max_seq_len),
-                             kInklingKvGrowTokens);
+                             std::max(kInklingKvGrowTokens, inkling_ctx_floor(config_, rt_.max_seq_len)));
     IMP_LOG_INFO(
         "inkling2_loop: auto context %d -> %d (plan pool %d blocks = %.0f MiB, draft %.0f MiB after it, "
         "%d slots)",

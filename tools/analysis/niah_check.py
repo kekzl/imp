@@ -37,8 +37,8 @@ def build_prompt(needle, target_tokens, depth):
     at = min(len(body), max(0, int(len(body) * depth)))
     body.insert(at, needle + " ")
     haystack = "".join(body)
-    q = (" Question: What is the secret vault access code mentioned earlier? "
-         "Answer with ONLY the code, nothing else.")
+    q = (" Question: What is the shipment reference number for the Hamburg depot mentioned in the report? "
+         "Answer with ONLY the reference number, nothing else.")
     return haystack + q
 
 
@@ -66,7 +66,7 @@ def main():
         for depth in depths:
             total += 1
             code = f"ZEBRA-{length}-{int(depth*100):02d}"
-            needle = f"The secret vault access code is {code}."
+            needle = f"The shipment reference number for the Hamburg depot is {code}."
             prompt = build_prompt(needle, length, depth)
             # Budget covers a thinking model's reasoning + the short answer;
             # /no_think suppresses it on models that honor the hint (Qwen3).
