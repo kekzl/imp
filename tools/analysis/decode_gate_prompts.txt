@@ -1,0 +1,20 @@
+chat Explain how a hash map handles collisions, with a short example in C.
+chat Write a short poem about autumn rain in a big city.
+chat What were the main causes of the First World War? Answer in a few paragraphs.
+chat A train leaves at 9:40 and arrives at 13:15. How long is the trip? Show your reasoning step by step.
+chat Summarize the plot of Romeo and Juliet for a ten-year-old.
+chat Write a Python function that returns the n-th Fibonacci number iteratively, and explain its complexity.
+chat Give me five tips for improving sleep quality, each with a one-sentence explanation.
+chat Translate into German and French: "The meeting has been moved to Thursday afternoon."
+chat Explain the difference between TCP and UDP and when to use each.
+chat Describe the water cycle as if you were a raindrop.
+chat Solve for x: 3x + 7 = 2x - 5. Then check the answer.
+chat Write a professional email declining a job offer politely.
+chat What is the difference between a virus and a bacterium?
+chat Write a SQL query that finds the three customers with the highest total order value, and explain it.
+chat Explain recursion to a beginner programmer using a real-world analogy.
+chat List the planets of the solar system with one interesting fact about each.
+chat Draft a short product description for a reusable stainless steel water bottle.
+chat Why is the sky blue? Give a physically accurate but simple explanation.
+chat Write a bash one-liner that counts the lines of all .cpp files in a directory tree, then explain each part.
+chat Compare renting and buying a home: list the main financial trade-offs.

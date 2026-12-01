@@ -17,6 +17,7 @@ namespace imp {
 
 struct Fp16CacheEntry;          // exec/weight_cache_entries.h
 struct FP8CacheEntry;           // exec/weight_caches.h
+struct I8B32CacheEntry;         // exec/weight_caches.h
 struct NvFP4CacheEntry;         // exec/weight_cache_entries.h
 struct NvFP4SfAtomCacheEntry;   // exec/weight_cache_entries.h
 struct MxFP8SfAtomCacheEntry;   // exec/weight_cache_entries.h
@@ -27,6 +28,7 @@ struct MxFP4SfAtomCacheEntry;   // exec/weight_cache_entries.h
 struct WeightCacheRefs {
     const Fp16CacheEntry* fp16 = nullptr;
     const FP8CacheEntry* fp8 = nullptr;
+    const I8B32CacheEntry* i8b32 = nullptr;  // gemm.i8_attn_proj decode copy
     const NvFP4CacheEntry* nvfp4 = nullptr;
     const NvFP4SfAtomCacheEntry* nvfp4_sfatom = nullptr;
     const NvFP4SfAtomCacheEntry* nvfp4_prefill = nullptr;  // nvfp4_sfatom_prefill

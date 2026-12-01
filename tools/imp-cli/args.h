@@ -23,6 +23,7 @@ struct CliArgs : CommonArgs {
     std::string perplexity_file;  // --perplexity <file>: teacher-forced PPL over the file's text
     // --perplexity-decode <n>: prefill n tokens, score the rest on the per-step decode route.
     int perplexity_decode = 0;
+    std::string teacher_force_file;  // --teacher-force <file>: mode_teacher_force.cpp
     // --calibrate <out>: collect per-channel activation magnitudes during the
     // --perplexity pass and write them for imp-quantize --calib.
     std::string calibrate_out;

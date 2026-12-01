@@ -26,6 +26,7 @@
 #include "quant/mxfp8_sfatom.h"
 #include "compute/gemm_q4k.h"
 #include "compute/gemm_q6k.h"
+#include "compute/gemv_i8b32.h"
 #include "compute/gemm_mxfp4_f16_tile.h"
 #include "compute/gemm_nvfp4_f16_tile.h"
 #include "compute/nvfp4_sfatom_quant.h"
@@ -226,6 +227,31 @@ static void log_mxfp8_prefill_copy_route(const WeightHandle& h, int M, float bet
         "GDN MXFP8 prefill route %s: %s [%lld x %lld] M=%d beta=%.1f primary_tier=%d source_qtype=%d",
         active ? "ACTIVE" : "DECLINED", tensor_kind_name(h.kind), (long long)h.shape[0],
         (long long)h.shape[1], M, beta, static_cast<int>(h.primary_tier), static_cast<int>(h.source_qtype));
+}
+
+// The MXFP8 prefill copy serves this call: F16 in/out, overwrite, no verify, 16-bit source, scratch fits.
+static bool mxfp8_prefill_copy_ok(const WeightHandle& h, const Tensor& input, const Tensor& output,
+                                  const GemmContext& ctx, const QuantScratch& qs) {
+    const int Mp = static_cast<int>(input.shape[0]);
+    const int Kp = static_cast<int>(input.shape[1]);
+    return ctx.beta == 0.0f && input.qtype == QType::F16 && output.qtype == QType::F16 &&
+           !ctx.mode.spec_verify && h.source_qtype == QType::F16 &&
+           (h.primary_tier == StorageTier::FP16 || h.primary_tier == StorageTier::Undefined) &&
+           qs.mxfp8_act_data.get() != nullptr && qs.mxfp8_act_sf.get() != nullptr &&
+           static_cast<size_t>(Mp) * Kp <= qs.mxfp8_act_data_size &&
+           mxfp8_sfatom_size(Mp, Kp) <= qs.mxfp8_act_sf_size;
+}
+
+// gemm.i8_attn_proj: decode rows (M = 1, or <= 16 generated / draft rows) read the I8B32 copy; a row's bits
+// do not depend on M. Prompt rows keep the 16-bit source. False = not served here.
+static bool i8b32_decode(const WeightHandle& h, const Tensor& input, Tensor& output, const GemmContext& ctx) {
+    const I8B32CacheEntry* i8 = h.entries.i8b32;
+    const int rows = static_cast<int>(input.shape[0]);
+    return i8 != nullptr && ctx.beta == 0.0f && input.qtype == QType::F16 && output.qtype == QType::F16 &&
+           (rows == 1 || (rows <= 16 && ctx.mode.decode_rows)) &&
+           gemv_i8b32_f16(i8->q, i8->scales, static_cast<const half*>(input.data),
+                          static_cast<half*>(output.data), static_cast<int>(h.shape[0]),
+                          static_cast<int>(h.shape[1]), rows, ctx.stream);
 }
 
 // Own MXFP8 GEMM on the quantized activation (column scale fused); false on refusal (N % 8 != 0), the caller
@@ -447,12 +473,7 @@ DensePath GraphExecutor::gemm_via_handle_(const WeightHandle& h, const Tensor& i
         const int Kp = static_cast<int>(input.shape[1]);
         const auto& cw = *h.entries.mxfp8_prefill;
         const auto& qs = qscratch_;
-        bool active = ctx.beta == 0.0f && input.qtype == QType::F16 && output.qtype == QType::F16 &&
-                      !ctx.mode.spec_verify && h.source_qtype == QType::F16 &&
-                      (h.primary_tier == StorageTier::FP16 || h.primary_tier == StorageTier::Undefined) &&
-                      qs.mxfp8_act_data.get() != nullptr && qs.mxfp8_act_sf.get() != nullptr &&
-                      static_cast<size_t>(Mp) * Kp <= qs.mxfp8_act_data_size &&
-                      mxfp8_sfatom_size(Mp, Kp) <= qs.mxfp8_act_sf_size;
+        bool active = mxfp8_prefill_copy_ok(h, input, output, ctx, qs);
         if (active) {
             quantize_fp16_to_mxfp8_sfatom(input.data, qs.mxfp8_act_data.get(), qs.mxfp8_act_sf.get(), Mp, Kp,
                                           ctx.stream);
@@ -476,6 +497,9 @@ DensePath GraphExecutor::gemm_via_handle_(const WeightHandle& h, const Tensor& i
         if (active)
             return DensePath::NVFP4_PREFILL_COPY;
     }
+
+    if (i8b32_decode(h, input, output, ctx))
+        return DensePath::GEMV_I8B32;
 
     // Phase 4b freed the source: rebuild it from a copy, never read source_data.
     if (h.source_released) {

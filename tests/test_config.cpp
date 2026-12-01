@@ -610,3 +610,16 @@ TEST(ResolverEstimates, PerLayerKvGeometry) {
     EXPECT_EQ(imp::kv_elems_per_token_per_layer(c, p, 512, false),
               0u);  // uniform model: caller keeps its formula
 }
+
+// B-137: gemm.i8_attn_proj is the same tri-state with an "auto" default.
+TEST(ConfigBadValue, I8AttnProjIsTriStateWithAutoDefault) {
+    EXPECT_EQ(imp::RuntimeConfig{}.gemm.i8_attn_proj, "auto");
+    for (const auto& [in, out] :
+         {std::pair{"auto", "auto"}, std::pair{"on", "on"}, std::pair{"off", "off"}}) {
+        imp::RuntimeConfig cfg;
+        EXPECT_TRUE(cfg.apply_overrides({std::string("gemm.i8_attn_proj=") + in}).empty()) << in;
+        EXPECT_EQ(cfg.gemm.i8_attn_proj, out) << in;
+    }
+    imp::RuntimeConfig cfg;
+    EXPECT_EQ(cfg.apply_overrides({"gemm.i8_attn_proj=qo"}).size(), 1u);
+}

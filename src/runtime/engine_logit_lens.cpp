@@ -10,6 +10,7 @@
 #include "model/model.h"
 #include "model/tokenizer.h"
 #include "runtime/request.h"
+#include "runtime/decode_logits_diag.h"
 
 #include <algorithm>
 
@@ -74,6 +75,17 @@ void Engine::logit_lens_collect_(const std::vector<std::shared_ptr<Request>>& ro
     }
     if (!ok)
         IMP_LOG_WARN("logit lens: readout failed for %zu row(s), entries left empty", reqs.size());
+}
+
+void Engine::decode_logits_diag_(const Request& req, const float* logits, int vocab, int32_t forced) {
+    const auto& d = runtime_config_.diagnostics;
+    if (d.decode_logits_dump.empty() && d.decode_logits_ref.empty())
+        return;
+    if (!decode_logits_diag_state_)
+        decode_logits_diag_state_ = std::make_shared<DecodeLogitsDiag>(d.decode_logits_dump,
+                                                                       d.decode_logits_ref);
+    // Called before take_forced: forced_pos is the scored token, the last one ends the forced run.
+    decode_logits_diag_state_->row(logits, vocab, forced, req.forced_pos + 1 == req.forced_decode.size());
 }
 
 }  // namespace imp
