@@ -1,7 +1,10 @@
 #include "model/json_util.h"
+#include "core/cuda_static_reset.h"
 #include "core/logging.h"
 
 #include <charconv>
+#include <mutex>
+#include <unordered_set>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -297,10 +300,89 @@ JValue JsonParser::parse_null() {
 
 const JValue* jobj_find(const JValue& obj, const std::string& key) {
     for (const auto& kv : obj.obj) {
-        if (kv.key == key)
+        if (kv.key == key) {
+            kv.value.read = true;
             return &kv.value;
+        }
     }
     return nullptr;
+}
+
+namespace {
+
+void mark_subtree_read(const JValue& v) {
+    for (const auto& m : v.obj) {
+        m.value.read = true;
+        mark_subtree_read(m.value);
+    }
+    for (const auto& e : v.arr)
+        mark_subtree_read(e);
+}
+
+void collect_unread_lines(const std::string& path, const std::string& section, const JValue& obj, bool top,
+                          std::vector<std::string>& out) {
+    constexpr size_t kMaxNames = 64;
+    std::string names;
+    size_t n_unread = 0, n_read = 0;
+    for (const auto& m : obj.obj) {
+        if (m.value.read) {
+            ++n_read;
+            continue;
+        }
+        if (n_unread < kMaxNames)
+            names += (n_unread == 0 ? ": " : ", ") + m.key;
+        ++n_unread;
+    }
+    if (n_unread > kMaxNames)
+        names += ", +" + std::to_string(n_unread - kMaxNames) + " more";
+    // A nested object nobody looked into (a tensor map walked by iteration) is not a section.
+    if (top || (n_read > 0 && n_unread > 0))
+        out.push_back(path + " [" + section + "]: " + std::to_string(n_unread) + " keys not read" + names);
+    if (!top && n_read == 0)
+        return;
+    for (const auto& m : obj.obj)
+        if (m.value.read && m.value.type == JType::OBJECT)
+            collect_unread_lines(path, section == "root" ? m.key : section + "." + m.key, m.value, false,
+                                 out);
+}
+
+std::mutex g_unread_mu;
+std::unordered_set<std::string> g_unread_logged;
+
+// ~Engine and imp_gpu_release() run this registry: the next model load logs its lines again.
+void unread_keys_rearm() {
+    const std::lock_guard<std::mutex> lk(g_unread_mu);
+    g_unread_logged.clear();
+}
+IMP_REGISTER_CUDA_STATIC_RESET(unread_keys_rearm);
+
+}  // namespace
+
+void jobj_mark_read(const JValue& obj, const std::string& key) {
+    for (const auto& kv : obj.obj) {
+        if (kv.key == key) {
+            kv.value.read = true;
+            mark_subtree_read(kv.value);
+        }
+    }
+}
+
+std::vector<std::string> unread_key_lines(const std::string& path, const std::string& section,
+                                          const JValue& obj) {
+    std::vector<std::string> out;
+    collect_unread_lines(path, section, obj, true, out);
+    return out;
+}
+
+void log_unread_keys(const std::string& path, const std::string& section, const JValue& obj) {
+    for (const std::string& line : unread_key_lines(path, section, obj)) {
+        {
+            const std::lock_guard<std::mutex> lk(g_unread_mu);
+            if (!g_unread_logged.insert(line).second)
+                continue;
+        }
+        IMP_LOG_INFO("%s", line.c_str());
+    }
 }
 
 bool jobj_get_float(const JValue& obj, const std::string& key, float& out) {

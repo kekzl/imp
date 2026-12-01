@@ -90,13 +90,15 @@ void note_audio_config(const JValue& root, bool has_vision, ModelConfig& cfg) {
     jobj_opt_string(*ac, "model_type", audio_type);
     // gemma4_audio with its tower loads in safetensors_loader (audio/gemma4_audio_model.h), which
     // says loudly when the tower is missing; any other audio type has no encoder here.
-    if (audio_type == "gemma4_audio")
+    if (audio_type == "gemma4_audio") {
         IMP_LOG_INFO("Audio modality declared (audio_config, model_type='gemma4_audio')");
-    else
+        jobj_mark_read(root, "audio_config");  // parse_gemma4_audio_config logs this section
+    } else {
         IMP_LOG_WARN(
             "Audio modality present (audio_config, model_type='%s') and unsupported: audio "
             "tensors are dropped at load and audio input cannot be sent. The model loads as text%s only.",
             audio_type.empty() ? "?" : audio_type.c_str(), has_vision ? "+vision" : "");
+    }
 }
 
 // sentence-transformers pooling module (<model_dir>/1_Pooling/config.json): only last-token
@@ -106,6 +108,7 @@ void note_st_pooling(const std::string& model_dir, ModelConfig& cfg) {
     if (!parse_json_file(model_dir + "/1_Pooling/config.json", pool))
         return;
     const JValue* last = jobj_find(pool, "pooling_mode_lasttoken");
+    log_unread_keys(model_dir + "/1_Pooling/config.json", "root", pool);
     if (!last || last->type != JType::NUMBER || last->num_val == 0.0)
         return;
     cfg.embed_last_token_pool = true;
@@ -171,6 +174,7 @@ bool HFConfigLoader::load_config(const std::string& model_dir, ModelConfig& cfg,
     load_vision_tower_config(root, out_vision_tower);
     note_audio_config(root, out_vision_tower && *out_vision_tower, cfg);
     note_st_pooling(model_dir, cfg);
+    log_unread_keys(path, "root", root);
     if (cfg.arch == ModelArch::GENERIC)
         cfg.arch_inferred_fallback = true;
     IMP_LOG_INFO("  arch=%s layers=%d d_model=%d heads=%d kv_heads=%d d_ff=%d vocab=%d",
@@ -219,6 +223,7 @@ bool HFConfigLoader::load_generation_config(const std::string& model_dir, Genera
         "generation_config.json: eos=%zu temp=%.3g top_p=%.3g top_k=%d "
         "rep_penalty=%.3g",
         cfg.eos_token_ids.size(), cfg.temperature, cfg.top_p, cfg.top_k, cfg.repetition_penalty);
+    log_unread_keys(path, "root", root);
     return true;
 }
 
@@ -336,6 +341,7 @@ bool HFConfigLoader::load_special_tokens_map(const std::string& model_dir, Speci
         "bos='%s' eos='%s' pad='%s' unk='%s'",
         out.additional_special_tokens.size(), out.bos_token.c_str(), out.eos_token.c_str(),
         out.pad_token.c_str(), out.unk_token.c_str());
+    log_unread_keys(path, "root", root);
     return true;
 }
 
@@ -375,6 +381,8 @@ bool HFConfigLoader::load_tokenizer_flags(const std::string& model_dir, Tokenize
         out.add_prefix_space < 0 ? "unset" : (out.add_prefix_space ? "true" : "false"),
         out.use_default_system_prompt < 0 ? "unset" : (out.use_default_system_prompt ? "true" : "false"),
         out.bos_token.c_str(), out.eos_token.c_str());
+    jobj_mark_read(root, "chat_template");  // load_chat_template reads it
+    log_unread_keys(path, "root", root);
     return true;
 }
 
@@ -508,6 +516,7 @@ bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config
             IMP_LOG_INFO("NVFP4 model (Model Optimizer): group_size=%d, kv_cache=%s, exclude=%zu modules",
                          cfg.group_size, cfg.kv_cache_quant_algo.c_str(), cfg.exclude_modules.size());
         }
+        log_unread_keys(path, "root", root);
         return true;
     }
 
@@ -565,6 +574,7 @@ bool HFConfigLoader::load_mxfp4_config(const std::string& model_dir, MxFP4Config
         cfg.block_size = bs;
 
     IMP_LOG_INFO("MXFP4 config: quant_method=%s block_size=%d", method.c_str(), cfg.block_size);
+    log_unread_keys(path, "quantization_config", *qc);
     return true;
 }
 
@@ -601,6 +611,7 @@ bool HFConfigLoader::load_awq_config(const std::string& model_dir, AWQConfig& cf
             cfg.zero_point = (zp->num_val != 0.0);
 
         jobj_opt_string(*base, "version", cfg.version);
+        log_unread_keys(path, nested_under_qc ? "quantization_config" : "root", *base);
         return true;
     };
 

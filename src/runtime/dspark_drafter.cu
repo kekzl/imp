@@ -502,6 +502,7 @@ std::string DSparkDrafter::load(VRAMAllocator& alloc, const std::string& dir, in
         !err.empty())
         return err;
     p->row0 = is_dflash_layout(cfg) ? 1 : 0;
+    log_unread_keys(dir + "/config.json", "root", cfg);
     if (p->d != target_d_model)
         return "hidden_size " + std::to_string(p->d) + " != target d_model " + std::to_string(target_d_model);
     for (int id : p->layer_ids)

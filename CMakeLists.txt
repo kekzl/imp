@@ -1053,6 +1053,8 @@ if(IMP_BUILD_TESTS)
         tests/test_llm_compressor_loader.cpp
         tests/test_nvfp4_quant_contract.cpp
         tests/test_hf_config_loader.cpp
+        # Loaders log the JSON keys they never looked up (unread_key_lines).
+        tests/test_json_unread_keys.cpp
         tests/test_lfm2_names.cpp
         # Host-placed token embedding: FP16 bits equal to the VRAM upload (#2484).
         tests/test_host_embedding.cpp

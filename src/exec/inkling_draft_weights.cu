@@ -96,7 +96,9 @@ bool parse_draft_config(const std::string& dir, InklingDraftConfig& c) {
     const JValue* tc = jobj_find(root, "text_config");
     if (tc && tc->type == JType::OBJECT)
         jobj_opt_int(*tc, "vocab_size", c.vocab_padded);
-    return draft_dims_ok(c) && parse_draft_lists(*mc, c);
+    const bool ok = draft_dims_ok(c) && parse_draft_lists(*mc, c);
+    log_unread_keys(dir + "/config.json", "mtp_config", *mc);
+    return ok;
 }
 
 template <class LayerT>

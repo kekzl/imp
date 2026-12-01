@@ -208,6 +208,7 @@ bool parse_vision_config(const std::string& dir, InklingVisionConfig& c) {
     jobj_opt_int(*vc, "posemb_grid_size", c.grid);
     jobj_opt_int(*vc, "projection_hidden_dim", c.proj_hidden);
     jobj_opt_int(*vc, "text_hidden_size", c.out);
+    log_unread_keys(dir + "/config.json", "vision_config", *vc);
     if (!vision_config_ok(c)) {
         IMP_LOG_ERROR("inkling vision: vision_config out of range");
         return false;

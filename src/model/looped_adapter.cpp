@@ -168,6 +168,7 @@ bool looped_read_plan_json(const std::string& ckpt_path, LoopedPlan* plan, std::
     int t_max = 0;
     jobj_opt_int(root, "T_max", t_max);
     plan->max_slot = t_max >= 2 ? t_max - 2 : -1;
+    log_unread_keys(jp.string(), "root", root);
     if (plan->core_start < 0 || plan->core_end <= plan->core_start || plan->core_end > 4096)
         return fail(why, "loop config core range is invalid");
     return true;

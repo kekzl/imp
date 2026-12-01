@@ -666,6 +666,7 @@ bool Tokenizer::load(const std::string& path) {
                  static_cast<int>(vocab_.size()), bos_id_, eos_ids_.empty() ? -1 : eos_ids_[0],
                  add_space_prefix_ ? "true" : "false",
                  pretok_summary(regex_pretok_.get(), ignore_merges_).c_str());
+    log_unread_keys(path, "root", root);
     return true;
 }
 

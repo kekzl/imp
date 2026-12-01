@@ -309,6 +309,8 @@ std::unique_ptr<Gemma4AudioModel> load_gemma4_audio_from_checkpoint(
             IMP_LOG_WARN("Audio: %s; audio input unavailable", cfg.error().c_str());
         return nullptr;
     }
+    // parse_gemma4_audio_config returned a config: audio_config is an object.
+    log_unread_keys(model_dir + "/config.json", "audio_config", *jobj_find(root, "audio_config"));
     if (!tensors.contains(std::string(kTower) + "output_proj.weight")) {
         IMP_LOG_WARN(
             "Audio: audio_config declares a gemma4_audio encoder but the checkpoint carries no "

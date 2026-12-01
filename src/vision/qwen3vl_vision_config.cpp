@@ -9,12 +9,7 @@ namespace imp {
 namespace {
 
 const JValue* find(const JValue& v, const char* key) {
-    if (v.type != JType::OBJECT)
-        return nullptr;
-    for (const auto& [k, val] : v.obj)
-        if (k == key)
-            return &val;
-    return nullptr;
+    return v.type == JType::OBJECT ? jobj_find(v, key) : nullptr;
 }
 
 // Missing and present-but-not-a-number are the same failure here: both mean the
