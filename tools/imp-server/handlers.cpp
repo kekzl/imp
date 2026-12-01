@@ -301,9 +301,10 @@ void set_context_fields(json& model, int tokens) {
 // null max_model_len that left clients sending prompts no load could take.
 json unloaded_model_json(const std::string& id, const std::string& path, const ServerState& state) {
     json model = model_entry(id, false);
-    set_context_fields(model,
-                       imp_server::advertised_context_tokens(imp_server::declared_context_tokens(path),
-                                                             state.runtime_config.runtime.max_seq_len));
+    const imp_server::DeclaredContext d = imp_server::declared_context(path);
+    set_context_fields(model, imp_server::advertised_context_tokens(d.tokens,
+                                                                    state.runtime_config.runtime.max_seq_len,
+                                                                    d.arch_cap));
     return model;
 }
 
