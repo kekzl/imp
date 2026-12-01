@@ -1,6 +1,6 @@
 // GraphExecutor attention helpers split from executor_attention.cpp (file-size gate): the separate
 // QK RMSNorm, the n == 1 dp4a QKV route, the wo Q8_1 input, the MLA q_lora Q projection, and the
-// Cohere2 parallel-block residual pair.
+// Cohere2 parallel-block residual pair, the I8B32 q|k|v decode launch.
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/executor_kernels.h"
@@ -8,6 +8,8 @@
 #include "memory/engine_arena.h"
 #include "compute/attention_paged.h"
 #include "compute/gemm.h"
+#include "compute/gemv_i8b32.h"
+#include "core/log_once.h"
 #include "compute/layernorm.h"
 #include "compute/mla_kv_assemble.h"
 #include "lora/lora_adapter.h"
@@ -124,6 +126,37 @@ void GraphExecutor::parallel_block_step_(int stage, int n, cudaStream_t stream) 
     } else {
         parallel_residual_merge(h, par_attn_buf_.data(), par_in_buf_.data(), count, stream);
     }
+}
+
+// The i8b32_decode rows of q, k and v in one launch (each row's bits as in three); declines launch nothing.
+bool GraphExecutor::try_i8b32_qkv_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
+                                   Tensor& k_out, Tensor& v_out, const GemmContext& ctx) {
+    const int rows = static_cast<int>(input.shape[0]);
+    if (calib_ || ctx.beta != 0.0f || input.qtype != QType::F16 || ly.wq_id == kInvalidTensorID ||
+        ly.wk_id == kInvalidTensorID || ly.wk.data == nullptr ||
+        !(rows == 1 || (rows <= 16 && ctx.mode.decode_rows)))
+        return false;
+    const bool has_v = ly.wv.data != nullptr && ly.wv_id != kInvalidTensorID;
+    const TensorID ids[3] = {ly.wq_id, ly.wk_id, ly.wv_id};
+    Tensor* const outs[3] = {&q_out, &k_out, &v_out};
+    const int K = static_cast<int>(input.shape[1]);
+    const int n = has_v ? 3 : 2;
+    I8B32Proj p[3];
+    for (int i = 0; i < n; ++i) {
+        const WeightHandle& h = registry_.handle(ids[i]);
+        const I8B32CacheEntry* e = h.entries.i8b32;
+        if (e == nullptr || h.shape[1] != K || outs[i]->qtype != QType::F16)
+            return false;
+        p[i] = {e->q, e->scales, static_cast<half*>(outs[i]->data), static_cast<int>(h.shape[0])};
+    }
+    if (!gemv_i8b32_multi_f16(p, n, static_cast<const half*>(input.data), K, rows, ctx.stream))
+        return false;
+    static LogOnce logged;  // activity proof, once
+    if (logged.first()) {
+        IMP_LOG_INFO("attention decode q|k|v I8B32 GEMV as one launch ACTIVE (K=%d, rows %d + %d + %d)", K,
+                     p[0].M, p[1].M, has_v ? p[2].M : 0);
+    }
+    return record_dense_if_(true, ids, n, DensePath::GEMV_I8B32);
 }
 
 }  // namespace imp

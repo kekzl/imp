@@ -60,6 +60,7 @@ Many "obvious" optimizations are proven failures on sm_120. If the installed CUD
 | **No D2H of MoE host-args under graph capture (PR #859)** | IMA on capture; WSL2 compute-sanitizer can't diagnose it | Hybrid-capture foundation - MoE args must stay device-side in captured regions. Sister bug: da_cache stack-UAF (PR #861). |
 | **Deterministic-GEMM cuBLAS algo is warmup-validated (PR #929)** | Intermittent `status 14` mid-run; void-GEMM continues on garbage | Det path must not take `results[0]` blindly; total algo failure THROWS. |
 | **Explicit MXFP4→FP16 decode-fallback VRAM reserve on GDN hybrids (PR #935)** | token-0 `!` garbage (silent alloc failure) | VRAM planner reserves the fallback up front + fail-loud - see `quant-formats`. |
+| **A PDL consumer reads the predecessor's output coherently (`__ldcg`, `cp.async.cg`), never `__ldg` (B-137, 2026-12-01)** | Gemma-4 greedy ids diverge run to run 5-160 tokens in (I8B32 q/k/v GEMV, x via `__ldg` after `griddepcontrol.wait`) | `src/compute/gemv_i8b32_kernel.cuh`; contract in `src/core/pdl_device.cuh`. Check: ids of two runs and of `runtime.no_pdl=true` equal. |
 
 ---
 

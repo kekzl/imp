@@ -9,6 +9,8 @@
 //   still run, so "not the immediate predecessor" proves nothing (#2340).
 // - pdl_wait() returns after the predecessor grid completed and flushed, which transitively covers
 //   every earlier grid, since each registered grid waits before it completes.
+// - after pdl_wait(), read what an earlier grid wrote with coherent loads (plain, __ldcg, cp.async.cg), not
+//   __ldg: the I8B32 GEMV's __ldg of x gave run-to-run different Gemma-4 greedy ids, __ldcg the non-PDL bits.
 // - pdl_trigger() (griddepcontrol.launch_dependents) affects scheduling only, never visibility:
 //   given the rule above it may sit anywhere, also before this grid's own wait.
 

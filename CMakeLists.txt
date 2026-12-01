@@ -1817,6 +1817,7 @@ if(IMP_BUILD_TESTS)
         tests/bench/test_gemm_nvfp4_f16_tile_bench.cu
         tests/bench/test_gemm_q45k_f16_tile_bench.cu
         tests/bench/test_gemm_q6k_f16_tile_bench.cu
+        tests/bench/test_i8b32_proj_bench.cu
         tests/bench/test_inkling_attn_paged_bench.cu
         tests/bench/test_inkling_kernels_bench.cu
         tests/bench/test_inkling_rows_bench.cu

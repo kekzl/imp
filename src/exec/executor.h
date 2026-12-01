@@ -1269,6 +1269,10 @@ private:
     [[nodiscard]] bool try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
                                               Tensor& k_out, Tensor& v_out, const GemmMode& mode,
                                               cudaStream_t stream, const NvFP4NormFoldIn& fold);
+    // gemm.i8_attn_proj decode rows: q|k|v (q|k on a K=V layer) in one gemv_i8b32_multi_f16 launch when
+    // every present projection has an I8B32 copy. False = nothing launched.
+    [[nodiscard]] bool try_i8b32_qkv_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
+                                      Tensor& k_out, Tensor& v_out, const GemmContext& ctx);
     // General form: 2..3 weights on one input (attention q|k|v adds the
     // striped k/v shapes to q's single-stripe wave). Outputs must have row
     // stride N.
