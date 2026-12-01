@@ -124,8 +124,7 @@ TEST(Gemma4vProcessorConfig, SquareGeometryAndPixelAffine) {
         EXPECT_NEAR(c->image_mean[ch], 0.5f, 1e-6f);
         EXPECT_NEAR(c->image_std[ch], 0.5f, 1e-6f);
     }
-    EXPECT_EQ(unread_key_lines("p.json", "image_processor", ip),
-              std::vector<std::string>{"p.json [image_processor]: 0 keys not read"});
+    EXPECT_TRUE(unread_key_lines("p.json", "image_processor", ip).empty());  // every key read: no line
 
     // 70 soft tokens: floor(sqrt(70)) = 8 cells a side -> 384 px, 64 tokens.
     auto c70 = parse_gemma4v_vision_config(parse(k26bConfig));
