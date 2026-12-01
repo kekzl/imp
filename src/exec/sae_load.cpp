@@ -41,6 +41,7 @@ bool load_sae_dir(const std::string& dir, int d_model, int n_layers, SaeHost& ou
     jobj_opt_string(cfg, "hf_hook_point_in", hook);
     jobj_opt_string(cfg, "architecture", arch);
     jobj_opt_int(cfg, "width", width);
+    log_unread_keys(dir + "/config.json", "root", cfg);
     if (arch != "jump_relu")
         return fail("architecture \"" + arch + "\" is not jump_relu");
     // "model.layers.N.output": the residual after decoder layer N.

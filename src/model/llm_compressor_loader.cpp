@@ -357,6 +357,7 @@ bool read_config_ignore_list(const std::string& model_dir, std::vector<std::stri
     if (!qc || qc->type != JType::OBJECT)
         return false;
     const JValue* ignore = jobj_find(*qc, "ignore");
+    log_unread_keys(model_dir + "/config.json", "quantization_config", *qc);  // scheme: recipe.yaml
     if (!ignore || ignore->type != JType::ARRAY)
         return false;
     out.clear();
@@ -435,6 +436,7 @@ bool parse_compressed_tensors_config(const std::string& model_dir, imp::HFConfig
     cfg.format = imp::HFConfigLoader::NvFP4Format::LLM_COMPRESSOR;
     IMP_LOG_INFO("NVFP4 model (compressed-tensors, config.json): group_size=%d, exclude=%zu modules",
                  cfg.group_size, cfg.exclude_modules.size());
+    log_unread_keys(model_dir + "/config.json", "quantization_config", *qc);
     return true;
 }
 

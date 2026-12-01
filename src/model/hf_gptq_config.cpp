@@ -41,6 +41,7 @@ bool HFConfigLoader::load_gptq_config(const std::string& model_dir, GPTQConfig& 
         IMP_LOG_INFO("  GPTQ: bits=%d group_size=%d desc_act=%s checkpoint_format=%s", cfg.bits,
                      cfg.group_size, cfg.desc_act ? "true" : "false",
                      cfg.checkpoint_format.empty() ? "unspecified" : cfg.checkpoint_format.c_str());
+        log_unread_keys(path, nested_under_qc ? "quantization_config" : "root", *base);
         return true;
     };
     return try_parse(model_dir + "/quantize_config.json", /*nested_under_qc=*/false) ||

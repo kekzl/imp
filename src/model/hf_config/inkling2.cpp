@@ -8,7 +8,10 @@ namespace imp {
 // Inkling2-Loop (thinkingmachines/Inkling-2-Mini): the generic keys cover layers, width and heads.
 // The lm_head is the first unpadded_vocab_size rows of the unembedding; everything arch-specific
 // (loop, distance bias, convs, experts) is read by model/inkling_weights.cu from the same file.
-bool parse_inkling2_config(const JValue& /*root*/, const JValue& eff, ModelConfig& cfg) {
+bool parse_inkling2_config(const JValue& root, const JValue& eff, ModelConfig& cfg) {
+    // inkling_weights.cu and inkling_draft_weights.cu read and log these sections.
+    jobj_mark_read(root, "text_config");
+    jobj_mark_read(root, "mtp_config");
     int vocab = 0;
     if (!jobj_get_int(eff, "unpadded_vocab_size", vocab) || vocab <= 0) {
         IMP_LOG_ERROR("config.json: Inkling2-Loop needs unpadded_vocab_size");

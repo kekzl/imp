@@ -278,6 +278,7 @@ bool parse_inkling_config(const std::string& dir, InklingConfig& cfg) {
                       cfg.head_dim <= 128 && cfg.d_rel <= 32 && cfg.passes >= 1 &&
                       cfg.loop_start % cfg.block_layers == 0 && cfg.loop_end > cfg.loop_start &&
                       cfg.loop_end <= cfg.n_layers;
+    log_unread_keys(dir + "/config.json", "text_config", *tc);
     if (!sane)
         IMP_LOG_ERROR("inkling: config outside what this build runs (sconv kernel, experts, head_dim, loop)");
     return sane;

@@ -24,6 +24,9 @@ struct JMember;
 
 struct JValue {
     JType type = JType::NUL;
+    // Set by jobj_find on a member value: log_unread_keys names the members never looked up.
+    // Here, not in JMember (a two-name structured binding); fills the padding after `type`.
+    mutable bool read = false;
     std::string str_val;
     double num_val = 0.0;
     std::vector<JValue> arr;
@@ -94,8 +97,20 @@ private:
     JValue parse_null();
 };
 
-// Object lookup by key. Returns nullptr if absent.
+// Object lookup by key. Returns nullptr if absent. Marks the member value read (JValue::read).
 const JValue* jobj_find(const JValue& obj, const std::string& key);
+
+// Marks `key` and its whole subtree read: another loader parses that part of the same file.
+void jobj_mark_read(const JValue& obj, const std::string& key);
+
+// One line per object: "<path> [<section>]: N keys not read: a, b". The first line is `obj`
+// itself; then each nested object with >= 1 key read and >= 1 not read ("<section>.<key>").
+// Section "root" drops its prefix. Arrays are not descended; at most 64 names per line.
+[[nodiscard]] std::vector<std::string> unread_key_lines(const std::string& path, const std::string& section,
+                                                        const JValue& obj);
+
+// Logs unread_key_lines at INFO; a line already logged since the last model load is skipped.
+void log_unread_keys(const std::string& path, const std::string& section, const JValue& obj);
 
 // Typed field accessors. Return false (and leave `out` untouched) on missing
 // key or wrong type.

@@ -174,14 +174,11 @@ void read_adapter_config(const std::string& cfg_path, int& cfg_r, float& alpha, 
         JsonParser p(js);
         JValue root = p.parse();
         if (p.ok() && root.type == JType::OBJECT) {
-            for (auto& [k, v] : root.obj) {
-                if (k == "r" && v.type == JType::NUMBER)
-                    cfg_r = static_cast<int>(v.num_val);
-                else if (k == "lora_alpha" && v.type == JType::NUMBER)
-                    alpha = static_cast<float>(v.num_val);
-                else if (k == "use_rslora" && v.type == JType::NUMBER)
-                    rslora = v.num_val != 0.0;
-            }
+            jobj_opt_int(root, "r", cfg_r);
+            jobj_opt_float(root, "lora_alpha", alpha);
+            if (const JValue* v = jobj_find(root, "use_rslora"); v && v->type == JType::NUMBER)
+                rslora = v->num_val != 0.0;
+            log_unread_keys(cfg_path, "root", root);
         }
     }
 }
