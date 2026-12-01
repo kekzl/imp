@@ -62,6 +62,11 @@ inline int upload_fitting_batch(const UploadReserve& r, int configured, size_t f
     return 0;
 }
 
+// Whether the MTP head uploads inside Pass 1, so the batch fit sizes slots beside it (B-144: after
+// the fit, Qwen3.8-27B-NVFP4-QAD's 810 MiB head met a 29-slot reserve of 11902 MiB, 12479 free). A
+// MoE head follows Pass 2 and takes what the device experts leave.
+[[nodiscard]] constexpr bool mtp_head_joins_pass1(int n_experts) { return n_experts <= 0; }
+
 inline std::string upload_batch_clamp_message(const UploadReserve& r, int configured, int fitted,
                                               size_t free_bytes, size_t weight_bytes) {
     constexpr double kMiB = 1024.0 * 1024.0;

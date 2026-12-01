@@ -103,3 +103,40 @@ TEST(UploadReserve, ClampMessageNamesConfiguredFittedAndPerSlotCost) {
     EXPECT_NE(m.find("KV reserve 2304 MiB"), std::string::npos) << m;
     EXPECT_NE(m.find("runtime.max_batch_size=104"), std::string::npos) << m;
 }
+
+namespace {
+
+// Qwen3.8-27B-NVFP4-QAD, runtime.deterministic (FP32 GDN state), max_seq_len 262144, NVFP4 KV (B-144):
+// "11902.00 MiB (workspace=562.89, kv=6433.61)" at 29 slots, "11135.99 (554.38, 6433.61)" at 24.
+UploadReserve qad_deterministic_reserve() {
+    UploadReserve r;
+    r.fixed_bytes = mib(562.89) + mib(256) + mib(256);
+    r.kv_bytes_per_seq = mib(4096);  // 262144 tokens x 16384 B
+    r.kv_cap_bytes = mib(6433.61);
+    r.state_bytes_per_slot = mib(151.5);
+    return r;
+}
+
+}  // namespace
+
+TEST(UploadReserve, Qwen38QadMtpHeadIsChargedBeforeTheBatchFit) {
+    const UploadReserve r = qad_deterministic_reserve();
+    EXPECT_NEAR(upload_reserve_bytes(r, 29) / double(kMiB), 11902.0, 0.01);
+    const size_t weights = mib(15046), head = mib(810);
+    const size_t free_bytes = weights + mib(12479);  // 12479 MiB free beside the weights at the head check
+    // Head after the fit: 29 slots keep their full reserve and the head is refused (810 + 11902 > 12479).
+    ASSERT_EQ(upload_fitting_batch(r, 29, free_bytes, weights), 29);
+    ASSERT_GT(head + upload_fit_reserve_bytes(r, 29, free_bytes, weights), free_bytes - weights);
+    // A dense model's head joins Pass 1: checked against the batch-1 reserve, then counted by the fit.
+    ASSERT_TRUE(mtp_head_joins_pass1(0));
+    EXPECT_LE(head + upload_reserve_bytes(r, 1), free_bytes - weights);
+    EXPECT_EQ(upload_fitting_batch(r, 29, free_bytes, weights + head), 29);
+    EXPECT_EQ(weights + head + upload_fit_reserve_bytes(r, 29, free_bytes, weights + head), free_bytes);
+    EXPECT_NE(upload_kv_trim_message(r, 29, free_bytes, weights + head).find("trimmed 6434 -> 6201 MiB"),
+              std::string::npos);
+}
+
+TEST(UploadReserve, MoeMtpHeadFollowsTheDeviceExperts) {
+    EXPECT_FALSE(mtp_head_joins_pass1(256));
+    EXPECT_TRUE(mtp_head_joins_pass1(0));
+}
