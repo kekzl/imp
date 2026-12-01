@@ -317,6 +317,8 @@
                         Tensor* qkv_outs[3] = {&q_target, &kk, &vv};
                         qkv_multi = dp4a_multi_m1_(qkv_ids, qkv_outs, 3, no, ctx, stream);
                     }
+                    if (!qkv_multi)
+                        qkv_multi = try_i8b32_qkv_(ly, no, q_target, kk, vv, ctx);
                     if (!qkv_multi) {
                         gemm_via_handle_(ly.wq_id, no, q_target, ctx);
                         if (ly.wk.data != nullptr)  // null: Gemma-4 KV-shared layer, Q only

@@ -4,6 +4,26 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-01 · I8B32 attention GEMV: q, k, v in one PDL launch (Gemma-4-26B-A4B NVFP4, B-137)
+
+Gemma-4-26B-A4B-it-NVFP4, RTX 5090, `gemm.i8_attn_proj` default on, 115 `i8_proj_kernel` calls per decode step.
+
+- Diagnosis, ncu over one eager step (caches flushed): achieved occupancy 8.2 % (1024 x 2816) to 48.3 % (8192 x
+  2816), SM active / elapsed cycles 0.53-0.79, long-scoreboard stall 8.7-35.5 warps per issue; the block scales
+  were loaded from DRAM one stage ahead of their use, which is why a deeper weight ring alone did nothing.
+- Bench `I8b32ProjHotCold.DISABLED_Bench` (graph of 400 launches, cold > 400 MB, every instance memcmp-equal):
+  q + k + v of a sliding layer, old kernel in three launches 21.76 us, shipped one launch 17.34 us; 8 / 12 ring
+  slots slower (4096 x 2816: 9.55 -> 12.09 / 12.67 us); x staged as a whole row in smem slower (2816 x 8192:
+  17.07 -> 22.58 us).
+- Shipped: one launch for q, k, v (q, k on K=V layers), PDL consumer (weights and scales before the wait),
+  scales in smem, x in the cp.async ring. Launches 115 -> 60 per step; ncu 1169.1 -> 924.4 us (56.4 -> 71.3 %).
+- `imp-cli --bench` pp512 tg128, 3 alternating rounds: 256.60 / 256.63 / 256.51 -> 269.25 / 269.16 / 269.17
+  tok/s (+4.9 %). Greedy ids, 20 prompts x 256, eager and graphs: 0 of 20 differ. Earlier session (main
+  243.44-245.69): no i8 launch at all (deletion mutant) 330.31 / 331.84.
+- Trap: x read with `__ldg` after `griddepcontrol.wait` gave 258.99 / 258.30 / 257.28 tok/s (main 243.84-245.22)
+  and ids that diverged run to run (stale x); `__ldcg` / `cp.async.cg` give the non-PDL bits
+  (rule in `core/pdl_device.cuh`).
+
 ## 2026-11-30 · Host-resident experts prefill in 8192-row chunks (Qwen3.8-Flash-Next)
 
 Qwen3.8-Flash-Next-NVFP4, 48 MoE layers host-resident, RTX 5090 32 GB (myOS host), NVFP4 KV.

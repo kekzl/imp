@@ -393,3 +393,81 @@ TEST(InklingDecode, I8B32ProjectionMatchesTheDequantizedGemm) {
             cudaFree(p);
     }
 }
+
+// gemv_i8b32_multi_f16 (q | k | v in one launch) writes the bits of one gemv_i8b32_f16 call per matrix, and
+// row r of an n-row call the bits of a 1-row call on x row r (the 1-row launch stages x in the cp.async
+// ring, n rows read it one stage ahead). Both stage widths (K 2816: 64 B, K 4096: 128 B), M % 8 != 0.
+TEST(InklingDecode, I8B32MultiLaunchAndRowCountKeepTheBits) {
+    uint32_t seed = 7u;
+    const auto rnd = [&]() {
+        seed = seed * 1664525u + 1013904223u;
+        return seed >> 8;
+    };
+    for (const int K : {2816, 4096}) {
+        const int Ms[3] = {520, 301, 136};
+        int8_t* d_q[3];
+        half* d_sc[3];
+        half* d_y[3];
+        half *d_x = nullptr, *d_y1 = nullptr;
+        for (int i = 0; i < 3; ++i) {
+            const size_t n = static_cast<size_t>(Ms[i]) * K;
+            std::vector<int8_t> q(n);
+            std::vector<half> sc(n / 32);
+            for (auto& v : q)
+                v = static_cast<int8_t>(static_cast<int>(rnd() % 255) - 127);
+            for (auto& v : sc)
+                v = __float2half_rn(1e-4f + 4e-3f * static_cast<float>(rnd() % 1000) / 1000.0f);
+            ASSERT_EQ(cudaMalloc(&d_q[i], n), cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&d_sc[i], n / 16), cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&d_y[i], static_cast<size_t>(16) * Ms[i] * 2), cudaSuccess);
+            cudaMemcpy(d_q[i], q.data(), n, cudaMemcpyHostToDevice);
+            cudaMemcpy(d_sc[i], sc.data(), n / 16, cudaMemcpyHostToDevice);
+        }
+        std::vector<half> x(static_cast<size_t>(16) * K);
+        for (auto& v : x)
+            v = __float2half_rn(static_cast<float>(rnd() % 2001) / 500.0f - 2.0f);
+        ASSERT_EQ(cudaMalloc(&d_x, x.size() * 2), cudaSuccess);
+        ASSERT_EQ(cudaMalloc(&d_y1, static_cast<size_t>(Ms[0]) * 2), cudaSuccess);
+        cudaMemcpy(d_x, x.data(), x.size() * 2, cudaMemcpyHostToDevice);
+        const auto fetch = [](const half* d, size_t count) {
+            std::vector<half> h(count);
+            cudaMemcpy(h.data(), d, count * 2, cudaMemcpyDeviceToHost);
+            return h;
+        };
+        // One launch over three matrices against three single calls.
+        const I8B32Proj p[3] = {{d_q[0], d_sc[0], d_y[0], Ms[0]},
+                                {d_q[1], d_sc[1], d_y[1], Ms[1]},
+                                {d_q[2], d_sc[2], d_y[2], Ms[2]}};
+        ASSERT_TRUE(gemv_i8b32_multi_f16(p, 3, d_x, K, 1));
+        for (int i = 0; i < 3; ++i) {
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            const std::vector<half> multi = fetch(d_y[i], Ms[i]);
+            ASSERT_TRUE(gemv_i8b32_f16(d_q[i], d_sc[i], d_x, d_y1, Ms[i], K, 1));
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            const std::vector<half> single = fetch(d_y1, Ms[i]);
+            EXPECT_EQ(std::memcmp(multi.data(), single.data(), Ms[i] * 2), 0) << "K " << K << " matrix " << i;
+        }
+        // Row r of a 5-row (8-row tile) and a 13-row (16-row tile) call against the 1-row call on x row r.
+        for (const int rows : {5, 13}) {
+            ASSERT_TRUE(gemv_i8b32_f16(d_q[0], d_sc[0], d_x, d_y[0], Ms[0], K, rows));
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            const std::vector<half> many = fetch(d_y[0], static_cast<size_t>(rows) * Ms[0]);
+            for (int r = 0; r < rows; ++r) {
+                ASSERT_TRUE(
+                    gemv_i8b32_f16(d_q[0], d_sc[0], d_x + (static_cast<size_t>(r) * K), d_y1, Ms[0], K, 1));
+                ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+                const std::vector<half> one = fetch(d_y1, Ms[0]);
+                EXPECT_EQ(std::memcmp(many.data() + (static_cast<size_t>(r) * Ms[0]), one.data(), Ms[0] * 2),
+                          0)
+                    << "K " << K << " rows " << rows << " row " << r;
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            cudaFree(d_q[i]);
+            cudaFree(d_sc[i]);
+            cudaFree(d_y[i]);
+        }
+        cudaFree(d_x);
+        cudaFree(d_y1);
+    }
+}
