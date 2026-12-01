@@ -289,13 +289,15 @@ kv_fraction       = 1.0
 # below the allocator headroom. Clamped to [0, 50]. 0 = the headroom alone;
 # 10 (the old default) = 3.2 GiB on a 32 GiB card.
 reserve_floor_pct = 0
-# What the libraries (cuBLASLt) claim on the FIRST forward pass, in MiB. -1 = the 1536 MiB
-# constant (measured 2026-10-31: 16-107 MiB on 12 models, Qwen3.8-Flash-Next 973-1032 MiB;
-# 3900 under CUTLASS + cuBLAS v2). This is a FIXED charge: it does not shrink
+# What the libraries (cuBLASLt, CUDA context growth) claim by the end of the FIRST forward
+# pass, in MiB. -1 = the host default: 896 MiB on native Linux (measured 2026-12-01: 23-87 MiB
+# on 6 models, 248-404 MiB Flash-Next / Qwen3.8-27B / Inkling-2-Mini, 676-727 MiB Looped-Qwen3.8-27B),
+# 1536 MiB under WSL2/WDDM (up to 1251 MiB, Inkling-2-Mini). This is a FIXED charge: it does not shrink
 # because --vram-budget asked for a smaller slice of the card, so it floors the
 # reserve above, which is otherwise all percentages. Before that floor existed
-# a 16 GiB budget scaled the reserve to 1.6 GiB against a real 3.9 GiB and the
-# plan overran the cap by the difference. Re-measure after a CUDA/driver bump.
+# a 16 GiB budget scaled the reserve to 1.6 GiB against a real 3.9 GiB (CUTLASS +
+# cuBLAS v2, until 2026-10-31) and the plan overran the cap by the difference.
+# Re-measure after a CUDA/driver bump.
 library_reserve_mb = -1
 # Where to remember what the first forward ACTUALLY claimed, so the SECOND start
 # on a model plans with the measured value instead of the constant above. The

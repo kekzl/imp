@@ -75,8 +75,8 @@ struct ConcurrencyLimits {
     int min_kv_tokens = 0;
 };
 
-// The fixed charge that is not imp's memory and cannot be planned away: ~3.9 GiB claimed
-// by CUDA/cuBLASLt (CUTLASS until 2026-10-31) on the first forward pass, invariant to batch and context
+// The fixed charge that is not imp's memory and cannot be planned away: what CUDA context growth
+// and cuBLASLt claim by the end of the first forward pass, invariant to batch and context
 // (A1.5). Carrying it as an explicit, named input is the difference between a plan and a
 // guess.
 struct LibraryReserve {
@@ -84,14 +84,20 @@ struct LibraryReserve {
     const char* source = "unset";
 };
 
-// The first-forward library claim varies by config (mmq_q8_imma's per-weight s8 planes
-// used to be miscounted here; they are planned separately now, VRAMBudget::
-// imma_plane_bytes). kMeasuredLibraryReserveBytes stays as the cold-start floor for
-// models with no recorded measurement: over-reserving costs KV, under-reserving spills
-// the card. Measured 2026-10-31 (cuBLASLt only, CUTLASS gone): 16-97 MiB on 12 models, Qwen3.8-Flash-Next
-// 973 MiB; 1536 covers it with margin (was 3900 under CUTLASS + cuBLAS v2). Re-measure after a driver or CUDA
-// bump; imp.conf vram.library_reserve_mb overrides it per host.
-constexpr size_t kMeasuredLibraryReserveBytes = 1536ull * 1024 * 1024;
+// The charge for a model with no recorded measurement (vram.library_reserve_cache) and no pin
+// (vram.library_reserve_mb), per driver model. Native Linux, 2026-12-01, 37 cold starts: 23-87 MiB
+// on 6 non-MTP models, 248-404 MiB Flash-Next/Qwen3.8-27B/Inkling-2-Mini, 676-727 MiB Looped-Qwen3.8-27B
+// (batch 19 / 20); 896 = max + 169, 3x that 51 MiB spread. WSL2/WDDM: up to 1251 MiB (Inkling-2-Mini,
+// 330 native), 1536 kept. Re-measure after a driver or CUDA bump.
+constexpr size_t kLibraryReserveNativeBytes = 896ull << 20;
+constexpr size_t kLibraryReserveWddmBytes = 1536ull << 20;
+
+constexpr size_t library_reserve_default_bytes(bool wddm) {
+    return wddm ? kLibraryReserveWddmBytes : kLibraryReserveNativeBytes;
+}
+
+// This host's default: library_reserve_default_bytes(device_under_wddm()).
+[[nodiscard]] size_t library_reserve_default_bytes();
 
 struct PlanInput {
     ModelShape model;

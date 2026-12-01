@@ -1,7 +1,7 @@
 #pragma once
 
 #include "memory/device_owned.h"
-#include "memory/plan.h"  // kMeasuredLibraryReserveBytes
+#include "memory/plan.h"  // library_reserve_default_bytes
 
 // Internal helpers shared across engine_*.cpp translation units.
 // Not part of any public API; included only by src/runtime/engine*.cpp.
@@ -178,13 +178,33 @@ inline void drop_audio_tower_if_disabled(Model& model, bool no_audio) {
     }
 }
 
-// The library reserve the PLAN charges: imp.conf's vram.library_reserve_mb, or
-// the measured default when unset. Shared because both the audit table and the
-// warmup reporter need the same number, and duplicating the ternary at two call
+// The library reserve the PLAN charges: imp.conf's vram.library_reserve_mb (or the measurement
+// cache's value, loaded into it), else this host's default. Shared because both the audit table
+// and the warmup reporter need the same number, and duplicating the ternary at two call
 // sites is how the two drift apart (AUDIT B41 is that drift, one level up).
-inline size_t library_reserve_charge(int library_reserve_mb) {
-    return library_reserve_mb < 0 ? kMeasuredLibraryReserveBytes
+inline size_t library_reserve_charge(int library_reserve_mb, bool wddm) {
+    return library_reserve_mb < 0 ? library_reserve_default_bytes(wddm)
                                   : (static_cast<size_t>(library_reserve_mb) << 20);
+}
+
+inline size_t library_reserve_charge(int library_reserve_mb) {
+    return library_reserve_mb < 0 ? library_reserve_default_bytes()
+                                  : (static_cast<size_t>(library_reserve_mb) << 20);
+}
+
+// How a start's measurement compares with its charge. Within: |diff| <= max(charge / 5, 256 MiB).
+// DefaultOver: the host default over-reserved, warmup re-sizes the KV pool to the measurement
+// (#2436), an INFO. PinnedOver: a pin or cached value over-reserved, nothing re-sizes it. Under:
+// caches and pools were sized against VRAM the libraries took. The last two WARN.
+enum class LibraryReserveVerdict { Within, DefaultOver, PinnedOver, Under };
+
+inline LibraryReserveVerdict library_reserve_verdict(size_t charged, size_t measured, bool default_charged) {
+    const size_t tol = std::max<size_t>(charged / 5, size_t{256} << 20);
+    if (measured > charged)
+        return measured - charged > tol ? LibraryReserveVerdict::Under : LibraryReserveVerdict::Within;
+    if (charged - measured <= tol)
+        return LibraryReserveVerdict::Within;
+    return default_charged ? LibraryReserveVerdict::DefaultOver : LibraryReserveVerdict::PinnedOver;
 }
 
 // The library reserve this start measured: max(forward window, whole-init residual), the residual

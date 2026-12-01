@@ -24,8 +24,9 @@
 #include "compute/mmq_q8_imma.h"  // mmq_q8_imma_plane_bytes_used
 #include "memory/engine_arena.h"
 #include "memory/mem_account.h"
-#include "memory/plan.h"       // kMeasuredLibraryReserveBytes
+#include "memory/plan.h"  // library_reserve_default_bytes
 #include "memory/vram_query.h"
+#include "core/device_info.h"  // device_under_wddm
 #include "core/logging.h"
 
 #include <cuda_runtime.h>
@@ -279,9 +280,9 @@ void Engine::build_banned_token_list() {
 // What the first forward pass actually claimed, against what the plan charged.
 //
 // The plan needs this number BEFORE the forward that produces it, so it can't measure
-// inline: the charge is a constant (kMeasuredLibraryReserveBytes, imp.conf override) that
-// AUDIT B41 found wrong in both directions. Measuring here and pinning the exact number is
-// stable per model + quant path and invariant to batch/context (M5).
+// inline: the charge is a per-host default (library_reserve_default_bytes, imp.conf override)
+// and a single constant was wrong in both directions (AUDIT B41). Measuring here and pinning the exact number
+// is stable per model + quant path and invariant to batch/context (M5).
 //
 // Free function: needs no Engine state beyond its two arguments, keeping engine.h (a
 // god-header at its size limit) from growing for a diagnostic. Returns SIZE_MAX if the
@@ -333,13 +334,25 @@ static void report_library_reserve(size_t charge, size_t forward_window, size_t 
     const size_t charged = engine_internal::library_reserve_charge(library_reserve_mb);
     const double chg_mib = charged / (1024.0 * 1024.0);
     const double use_mib = charge / (1024.0 * 1024.0);
-    const size_t tol = std::max<size_t>(charged / 5, 256ull * 1024 * 1024);
-    const size_t diff = charge > charged ? charge - charged : charged - charge;
-    if (diff <= tol) {
+    using V = engine_internal::LibraryReserveVerdict;
+    const V verdict = engine_internal::library_reserve_verdict(charged, charge, library_reserve_mb < 0);
+    if (verdict == V::Within) {
         IMP_LOG_INFO(
             "library reserve: charged %.0f MiB, this start measured %.0f MiB (within "
             "tolerance)",
             chg_mib, use_mib);
+        return;
+    }
+    if (verdict == V::DefaultOver) {
+        // The planned default for a model with nothing recorded: warmup applies the measurement
+        // next, and a persisted cache charges it on the next start. Nothing to pin.
+        IMP_LOG_INFO(
+            "library reserve: the %.0f MiB host default (%s) is %.0f MiB above this start's %.0f MiB "
+            "(forward window %.0f MiB / whole-init %.0f MiB); the KV pool is re-sized to the "
+            "measurement (#2436)",
+            chg_mib, device_under_wddm() ? "WSL2/WDDM" : "native Linux", chg_mib - use_mib, use_mib,
+            forward_window == SIZE_MAX ? 0.0 : forward_window / (1024.0 * 1024.0),
+            whole_init / (1024.0 * 1024.0));
         return;
     }
     IMP_LOG_WARN(
@@ -351,10 +364,10 @@ static void report_library_reserve(size_t charge, size_t forward_window, size_t 
         "differ by orders of magnitude (AUDIT B79).",
         chg_mib, use_mib, use_mib - chg_mib,
         forward_window == SIZE_MAX ? 0.0 : forward_window / (1024.0 * 1024.0), whole_init / (1024.0 * 1024.0),
-        charge > charged ? "The plan therefore under-reserved: caches and the KV pool were sized "
-                           "against VRAM that the libraries then took."
-                         : "The plan therefore over-reserved; a start that charged the constant "
-                           "re-sizes the KV pool to the measurement next (#2436).",
+        verdict == V::Under ? "The plan therefore under-reserved: caches and the KV pool were sized "
+                              "against VRAM that the libraries then took."
+                            : "The plan therefore over-reserved: the pinned or cached value is "
+                              "charged as set and nothing re-sizes the KV pool.",
         use_mib);
 }
 
