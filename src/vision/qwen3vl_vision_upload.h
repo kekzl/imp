@@ -9,6 +9,7 @@
 #include "vision/vision_model.h"
 
 #include <expected>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,11 @@ namespace imp {
 // tower outliving the arena cannot be read. Returns bytes uploaded, or an error when the
 // arena cannot serve the tower (plan under-reserved; no fallback for host-resident weights).
 [[nodiscard]] std::expected<size_t, std::string> qwen3vl_upload_vision_tower(VisionModel& model);
+
+// The same upload over any family's slot walk (gemma4v_visit_vision_tensors, qwen3vl_visit_vision_tensors).
+using VisionTensorWalk = void (*)(VisionModel&, const std::function<void(Tensor&, const std::string&)>&);
+[[nodiscard]] std::expected<size_t, std::string> upload_vision_tower_tensors(VisionModel& model,
+                                                                             VisionTensorWalk walk);
 
 // Point every tensor slot back at nothing. Call this when the device blocks the
 // upload handed out are released, so a tower that outlives them cannot be

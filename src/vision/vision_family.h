@@ -22,6 +22,7 @@ enum class VisionFamily {
     Qwen3VL,   // qwen3_vl, qwen3_5_moe (Qwen3.6), qwen3_5 / qwen3_5_vision (Qwen3.8), qwen4_exp_vision
     InternVL,  // internvl_vision (InternVL3.5)
     Inkling2,  // inkling2_vision: own encoder (vision/inkling_vision.h), not the Qwen3-VL pipeline
+    Gemma4,    // gemma4_vision: the gemma4v encoder behind the mmproj pipeline (vision/gemma4v_vision_load.h)
 };
 
 VisionFamily vision_family_of(std::string_view vision_model_type);
@@ -48,7 +49,8 @@ struct VisionPromptLayout {
     std::string_view frame_label{};
 };
 
-// None maps to the Qwen3-VL layout: a build without a tower renders no blocks.
+// None maps to the Qwen3-VL layout: a build without a tower renders no blocks. Gemma4 never asks: its
+// pictures render through the mmproj prompt (ChatTemplate::apply_with_image).
 const VisionPromptLayout& vision_prompt_layout(VisionFamily f);
 
 // One block per part in `order` ('i' image, 'v' video), content order. video_frames[k]: frames of

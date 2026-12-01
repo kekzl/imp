@@ -29,6 +29,11 @@ public:
     [[nodiscard]] bool init(const std::string& mmproj_path, int lm_d_model, Model* model,
                             cudaStream_t stream);
 
+    // Initialize from a gemma4v tower that came in with a SafeTensors checkpoint (Model::vision_tower,
+    // gemma4v_vision_load.h): uploads it to the T2 arena if still host-resident. The pipeline does
+    // not own the tower.
+    [[nodiscard]] bool init_from_tower(VisionModel& tower, Model* model, cudaStream_t stream);
+
     // Device bytes init() takes from the T2 arena, encoder included. Answerable
     // from the probed config before the mmproj is loaded, which is what lets
     // Engine::init size the arena for it.
@@ -66,10 +71,11 @@ public:
     MmprojImageTokens image_tokens() const noexcept {
         return {soft_token_id_, boi_id_, eoi_id_, num_image_tokens()};
     }
-    const VisionModel* vision_model() const noexcept { return model_.get(); }
+    const VisionModel* vision_model() const noexcept { return model_; }
 
 private:
-    std::unique_ptr<VisionModel> model_;
+    std::unique_ptr<VisionModel> owned_;  // the mmproj tower; a checkpoint's tower stays the Model's
+    VisionModel* model_ = nullptr;
     std::unique_ptr<VisionEncoder> encoder_;
     size_t taken_bytes_ = 0;
 
@@ -82,6 +88,9 @@ private:
     int32_t soft_token_id_ = -1;
     int32_t boi_id_ = -1;
     int32_t eoi_id_ = -1;
+
+    [[nodiscard]] bool init_encoder_(int lm_d, Model* text_model, cudaStream_t stream);
+    void drop_model_();
 
     // Internal: upload pixels and encode
     [[nodiscard]] bool encode_image(const half* h_pixels, int n_pixels, cudaStream_t stream);

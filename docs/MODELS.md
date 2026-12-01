@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-01
+commit: c4c3a607
 -->
 
 # Supported models
@@ -92,7 +92,7 @@ GDN models use FP16 prefill instead of FP8 (~8% slower than FP8 dense, but elimi
 | [Qwen3-Coder-Next-80B-A3B](https://huggingface.co/RedHatAI/Qwen3-Coder-Next-NVFP4) | NVFP4 | 21 GB + 36 GiB host | 252 (tg128) | SafeTensors (llm-compressor), `qwen3_next` (#2410): fused `in_proj_qkvz` / `in_proj_ba` split at load, 48 MoE layers host-resident. `ppl_corpus.txt` 6.0697 (deterministic). Decode graphs on since #2574 (66 tok/s eager) |
 | [Gemma-4-26B-A4B-it](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | Q4_K_M | 14 GB | 273 (tg128) | GGUF |
 | [Gemma-4-26B-A4B-it](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | Q5_K_M | 17 GB | 65 | GGUF, recommended for code-gen |
-| [Gemma-4-26B-A4B-it](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | NVFP4 | 18 GB | 269 | SafeTensors (Modelopt, 2026-11 revision): experts NVFP4, attention and dense MLP BF16; the dense MLP decodes from an FP8 copy by default (`gemm.fp8_ffn_proj`, +510.5 MiB, tg128 209 -> 219, B-141), q/k/v/o from an int8 copy with an fp16 scale per 32 (`gemm.i8_attn_proj`, +1124.9 MiB, tg128 215.7 -> 245.6; q, k, v as one PDL launch 256.6 -> 269.2, B-137). Deterministic PPL vs the earlier llm-compressor revision (all-NVFP4, 16 GB, tg128 304 vs 210): `ppl_4k.txt` 234.30 vs 385.82, `ppl_corpus_45k_gemma4_turn.txt` 15.10 vs 17.53; decode -31 % for it. |
+| [Gemma-4-26B-A4B-it](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | NVFP4 | 18 GB | 269 | SafeTensors (Modelopt, 2026-11 revision): experts NVFP4, attention and dense MLP BF16; the dense MLP decodes from an FP8 copy by default (`gemm.fp8_ffn_proj`, +510.5 MiB, tg128 209 -> 219, B-141), q/k/v/o from an int8 copy with an fp16 scale per 32 (`gemm.i8_attn_proj`, +1124.9 MiB, tg128 215.7 -> 245.6; q, k, v as one PDL launch 256.6 -> 269.2, B-137). Deterministic PPL vs the earlier llm-compressor revision (all-NVFP4, 16 GB, tg128 304 vs 210): `ppl_4k.txt` 234.30 vs 385.82, `ppl_corpus_45k_gemma4_turn.txt` 15.10 vs 17.53; decode -31 % for it. Text and images: the BF16 vision tower loads from the same checkpoint ([Vision](#vision)). |
 | [Nemotron-3-Nano-30B-A3B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-NVFP4) | NVFP4 | 18 GB | **386** | SafeTensors (Modelopt), Mamba2+attn+MoE. Was 148 and described as "arch-limited" until 2026-08-12: the limit was a CUDA-graph demotion for pure-SSM layers, not the architecture. Lifting it moved decode 127 → 386. |
 | [Nemotron-Labs-3-Elastic-30B-A3B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-3-Elastic-30B-A3B-NVFP4) | NVFP4 | 18 GB | **381** | SafeTensors (QAD), same arch as Nano; 70 → 381 with the same graph fix |
 | [Nemotron-3.5-Lightning-30B-A3B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4) | NVFP4+FP8 | 21 GB | **362** | SafeTensors (Modelopt **MIXED_PRECISION**), same arch as Nano at 1M context. First checkpoint here with native FP8 *weights*: 46 Mamba in/out projections FP8, 5935 expert tensors NVFP4. Measured before `gemm.fp8_native_prefill` (key removed 2026-11-14) (not re-measured here): the FP8 half got an FP16 companion at load - 1698 MiB of cache, init at 24.4 of 32.6 GB; prefill now runs FP8 x FP8 from the checkpoint bytes. Decode serves those weights from the checkpoint's own FP8 bytes - measured median +7.5% decode over 27 order-balanced pairs vs. routing decode through FP16. Its MTP head loads via `--mtp-spec-decode` (Nemotron layout) and drafts at 41% top-1 offline, matched by 39% on the serving path since the Mamba2 snapshot fix of 2026-08-20 - but a verify chunk emits only ~1.41 tokens and costs more than that, so k=1 still loses decode rate. Leave `speculative.mtp_k` at 0 here. Measured table in `docs/ROADMAP.md`. |
@@ -100,7 +100,7 @@ GDN models use FP16 prefill instead of FP8 (~8% slower than FP8 dense, but elimi
 
 ## Vision
 
-Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 keep their vision encoder (SigLIP) in a separate `mmproj.gguf`; Qwen3-VL and InternVL carry their tower in the checkpoint, so there is no second file and no second flag.
+Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 GGUF keep their vision encoder (SigLIP) in a separate `mmproj.gguf`; Qwen3-VL, InternVL and the Gemma-4-26B-A4B NVFP4 SafeTensors export carry their tower in the checkpoint, so there is no second file and no second flag.
 
 | Model | Quant | Format | Notes |
 |---|---|---|---|
@@ -112,16 +112,17 @@ Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 keep 
 | [Gemma-3-12B-it](https://huggingface.co/bartowski/google_gemma-3-12b-it-GGUF) | Q8_0 | GGUF | text + vision, `tg256` 129 |
 | [Gemma-3-27B-it](https://huggingface.co/unsloth/gemma-3-27b-it-GGUF) | Q4_K_M | GGUF | largest Gemma-3 |
 | [Gemma-4-26B-A4B-it](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | Q4_K_M | GGUF | text + vision via the gemma4v encoder (separate BF16 mmproj), `tg128` 273 - see [`internals/VISION_GEMMA4V_SPEC.md`](internals/VISION_GEMMA4V_SPEC.md) |
+| [Gemma-4-26B-A4B-it](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | NVFP4 (tower BF16) | SafeTensors | Tower from the checkpoint: `vision_config.model_type` `gemma4_vision`, 356 tensors (`model.vision_tower.*` + `model.embed_vision.*`) on the gemma4v encoder of the GGUF path, geometry from `processor_config.json` (`max_soft_tokens` 280 -> one 768 x 768 square, 256 tokens per image). 1351.7 MiB in the engine arena (tower 1092.5 FP16, workspace 254.4), planned before the KV pool: server auto context 29296 -> 22192 tokens on a 32 GB card, `runtime.no_vision` gives it back (29312). Worst-row embedding cosine vs HF fp32 on CPU 0.9992-0.9997 on four 768 px scenes, 0.9859 on a cat photo (HF's own BF16 tower: 0.845-0.980); `make test-vision` answers colors, count, text, shapes, cat, bus, pizza and a two-image request, `vision_sight_check.py` 8/8 (constant 2/8). Text unchanged: 10 of 10 greedy texts equal, tg128 259.18 vs 258.83 tok/s |
 
 Several images per request are supported on this tower (repeat `--image`, or several `image_url` parts), read in prompt order.
 
 `Qwen3VLForConditionalGeneration`, `Qwen3VLMoeForConditionalGeneration`, `Qwen3_5MoeForConditionalGeneration` and `Qwen3_5ForConditionalGeneration` are registered; the dense 4B, the Qwen3.6-35B MoE and the dense Qwen3.8-27B are validated end to end. A VL checkpoint also loads text-only: the tower is never run without an image.
 
-`vision_config.model_type` decides, matched against the family registry (`src/vision/vision_family.cpp`): `qwen3_vl`, `qwen3_5` and `qwen3_5_moe` name the Qwen3-VL tower, `internvl_vision` the InternVL one. Exact names rather than a shape fingerprint on purpose: a checkpoint that merely *resembles* a layout must keep hitting the loud text-only path.
+`vision_config.model_type` decides, matched against the family registry (`src/vision/vision_family.cpp`): `qwen3_vl`, `qwen3_5` and `qwen3_5_moe` name the Qwen3-VL tower, `internvl_vision` the InternVL one, `gemma4_vision` the Gemma-4 one. Exact names rather than a shape fingerprint on purpose: a checkpoint that merely *resembles* a layout must keep hitting the loud text-only path.
 
 ### What cannot see, and how you find out
 
-The list above is exhaustive: **a multimodal SafeTensors checkpoint from any other family loads text-only.** `Gemma-4-26B-A4B-it-NVFP4` and the Qwen3.5 MoE checkpoints carry a `vision_config`, but imp's SafeTensors loader only understands the Qwen3-VL and InternVL tower layouts - for everything else it logs
+The list above is exhaustive: **a multimodal SafeTensors checkpoint from any other family loads text-only.** A `vision_config` outside the Qwen3-VL, InternVL and Gemma-4 tower layouts, or a Gemma-4 tower the encoder refuses (`use_clipped_linears` on E2B / E4B), logs
 
 ```
 WARN Multimodal model detected (vision_config present, model_type='…').
@@ -129,7 +130,7 @@ WARN Multimodal model detected (vision_config present, model_type='…').
      will be skipped.
 ```
 
-and serves the language model alone. Gemma-4 *does* see images, but only through the GGUF + `--mmproj` pair in the table, not from its NVFP4 SafeTensors export.
+and serves the language model alone.
 
 Since #1198 this is visible from the client, not only the server log: a request carrying `image_url` parts the loaded model cannot use is refused with **400 `vision_unavailable`** instead of being answered from the text alone (a fluent description of a picture the model never received is indistinguishable from a real one).
 

@@ -635,6 +635,7 @@ set(IMP_VISION_SOURCES
     src/vision/qwen3vl_vision_load.cpp
     src/vision/qwen3vl_vision_grid.cpp
     src/vision/qwen3vl_vision_upload.cpp
+    src/vision/gemma4v_vision_load.cpp
     src/vision/qwen3vl_encoder_kernels.cu
     src/vision/inkling_vision.cu
     src/vision/qwen3vl_encoder.cpp
@@ -645,6 +646,7 @@ set(IMP_VISION_SOURCES
     src/vision/image_processor.cpp
     src/vision/image_decode.cpp
     src/vision/vision_encoder.cu
+    src/vision/gemma4v_encoder_kernels.cu
     src/vision/deepstack_inject.cu
     src/vision/video_evs.cpp
     src/vision/video_evs_kernels.cu
@@ -1080,6 +1082,8 @@ if(IMP_BUILD_TESTS)
         tests/test_vision_family.cpp
         tests/test_qwen3vl_vision_load.cpp
         tests/test_qwen3vl_vision_grid.cpp
+        # Gemma-4 vision tower from SafeTensors: config / processor parse, tensor map (no checkpoint).
+        tests/test_gemma4v_vision_load.cpp
         tests/test_sentencepiece_loader.cpp
         tests/test_vision_cache_keys.cpp
         tests/test_config.cpp
@@ -1777,6 +1781,8 @@ if(IMP_BUILD_TESTS)
         tests/test_qwen3vl_encoder.cu
         tests/test_internvl_encoder.cu
         tests/test_qwen3vl_pipeline.cu
+        # Gemma-4-26B-A4B SafeTensors vision tower vs HF fp32 (tests/fixtures/gemma4v).
+        tests/test_gemma4v_vision.cu
         tests/test_gemma4_audio_encoder.cu
     )
 

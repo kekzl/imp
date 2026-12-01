@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-01
+commit: c4c3a607
 -->
 
 # imp - Goal Definition
@@ -52,7 +52,7 @@ Leading on 5090, no exceptions (realigned 2026-06-06, #549/#550; gpt-oss-20b clo
 | Qwen3-14B | NVFP4 | sweet spot, the north-star model |
 | Qwen3-Coder-30B-A3B | NVFP4 | hero MoE |
 | Qwen3.8-Flash-Next | NVFP4 | 123.6 GiB GDN+MoE on one 32 GB card, experts in host RAM; no vLLM arm |
-| Gemma-4 26B-A4B (text+vision) | NVFP4 | multimodal + MoE hero |
+| Gemma-4 26B-A4B (text+vision) | NVFP4 | multimodal + MoE hero; tower from the SafeTensors checkpoint, 256 tokens per image ([MODELS](MODELS.md#vision)) |
 | Nemotron-H | NVFP4 | hybrid Mamba2+Attn+MoE flagship |
 | Qwen3.8-27B | NVFP4 | dense-GDN flagship, text + images, README default |
 | gpt-oss-20b | MXFP4 (official SafeTensors; only the GGUF is staged on this host) | experts converted to NVFP4 at load, Harmony channels, tg ~315-345, pp512 ~16-19k |

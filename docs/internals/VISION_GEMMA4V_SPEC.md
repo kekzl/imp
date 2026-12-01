@@ -1,8 +1,8 @@
 <!--
 layer: L2
 audience: kernel-devs
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-01
+commit: c4c3a607
 -->
 
 # Gemma-4 vision (gemma4v) encoder — implementation spec
@@ -65,3 +65,23 @@ out = mm_input_proj_w · g                      # [1152→2816], plain mul_mat, 
 5. Token count is DYNAMIC (252–280), not a fixed mm_tokens_per_image.
 
 Source: llama.cpp master `tools/mtmd/models/gemma4v.cpp` + `clip.cpp`.
+
+## SafeTensors source (`src/vision/gemma4v_vision_load.cpp`)
+
+HF `Gemma4VisionModel` + `Gemma4MultimodalEmbedder` (transformers 5.22.1) on the same encoder; `vision_config.model_type` `gemma4_vision`, family `Gemma4` in `src/vision/vision_family.cpp`.
+
+| checkpoint tensor | slot | note |
+|---|---|---|
+| `model.vision_tower.patch_embedder.input_proj.weight` [1152, 768] | `patch_embd_w` | HF patch order (row, col, channel), re-laid out at load to the kernel's (channel, row, col) |
+| `model.vision_tower.patch_embedder.position_embedding_table` [2, 10240, 1152] | `position_embd` | [0] = x (column), [1] = y (row) |
+| `model.vision_tower.encoder.layers.N.{input_layernorm, pre_feedforward_layernorm}` | `ln1_w`, `ln2_w` | |
+| `...self_attn.{q,k,v,o}_proj.linear.weight`, `q_norm`, `k_norm` | `wq wk wv wo q_norm k_norm` | HF attention `scaling = 1.0` (risk 1 holds) |
+| `...{post_attention, post_feedforward}_layernorm.weight` | `attn_post_norm`, `ffn_post_norm` | |
+| `...mlp.{gate,up,down}_proj.linear.weight` | `ffn_gate_w ffn_up_w ffn_down_w` | |
+| `model.vision_tower.std_bias`, `std_scale` | `std_bias std_scale` | `standardize: true` |
+| `model.embed_vision.embedding_projection.weight` [2816, 1152] | `mm_proj_w` | |
+
+- Refused at config parse: `use_clipped_linears` (E2B / E4B towers), `attention_bias`, GQA in the tower, `head_dim * heads != hidden_size`, a non-tanh GELU, `rms_norm_eps` other than 1e-6.
+- Image geometry from `processor_config.json` `image_processor`: one square of floor(sqrt(`max_soft_tokens`)) pooled cells a side, 280 -> 768 px, 48 x 48 patches, 256 tokens; HF's `get_aspect_ratio_preserving_size` picks the same for a square input. A non-square picture is resized to the square (HF keeps its aspect, up to 280 tokens).
+- Pixels: HF rescale 1/255, `do_normalize` false, tower `2 * (x - 0.5)`: folded into mean 0.5, std 0.5.
+- Precision (both sources): residual stream, patch embedding, o_proj / down_proj outputs, pooling and the tail in FP32; GEMM operands, q/k/v, GeGLU and attention scores FP16. All-FP16 gave a worst-row cosine of 0.9949 on a 768 px scene vs HF fp32 (activations reach 2766, `std_bias` up to 53760); now 0.9992-0.9997 on four scenes, 0.9859 on a cat photo, where FP16 pixels alone cost 0.9924 (HF emulation). HF's own BF16 tower: 0.845-0.980.

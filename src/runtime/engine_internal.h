@@ -8,6 +8,7 @@
 
 #include "audio/audio_pipeline.h"
 #include "vision/vision_model.h"
+#include "vision/vision_pipeline.h"
 #include "runtime/request.h"
 #include "compute/sampling.h"
 #include "model/tokenizer.h"
@@ -152,6 +153,21 @@ inline size_t audio_arena_bytes(Model& model) {
 inline void init_audio_pipeline(AudioPipeline& audio, Model& model) {
     if (model.audio_tower && !audio.init(*model.audio_tower))
         IMP_LOG_WARN("Gemma-4 audio tower failed to initialise: continuing without audio input");
+}
+
+// Gemma-4 SafeTensors tower: serves through the mmproj pipeline; an explicit --mmproj wins, a tower
+// that fails leaves the text model serving. Returns the checkpoint tower still to bring up (Qwen3-VL,
+// InternVL), nullptr when none is left.
+inline VisionModel* init_gemma4v_vision(VisionPipeline& vision, Model& model, bool have_mmproj,
+                                        cudaStream_t stream) {
+    VisionModel* tower = model.vision_tower.get();
+    if (!tower || !tower->config.is_gemma4v)
+        return tower;
+    if (have_mmproj)
+        IMP_LOG_WARN("vision: --mmproj given and the checkpoint carries a Gemma-4 tower; the mmproj wins");
+    else if (!vision.init_from_tower(*tower, &model, stream))
+        IMP_LOG_WARN("Gemma-4 vision tower failed to initialise, continuing text-only");
+    return nullptr;
 }
 
 // runtime.no_audio: same, for the Gemma-4 audio tower.
