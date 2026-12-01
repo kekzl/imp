@@ -168,8 +168,10 @@ int main(int argc, char** argv) {
     const imp::ModelProfile prof = imp::derive_model_profile(*model->model, model->model->config());
     const bool gdn_hybrid = prof.is_gdn && prof.is_hybrid && !prof.has_pure_ssm;
     // A chat run on a GDN hybrid verifies its MTP drafts on the bound path like a one-chat server
-    // (engine batch 2, one request). --bench, --perplexity and --mtp-spec-decode keep engine batch 1.
-    const bool chat_run = args.mtp_spec_decode_k <= 0 && !args.bench && args.perplexity_file.empty();
+    // (engine batch 2, one request). --bench, --perplexity, --teacher-force and --mtp-spec-decode keep
+    // engine batch 1.
+    const bool chat_run = args.mtp_spec_decode_k <= 0 && !args.bench && args.perplexity_file.empty() &&
+                          args.teacher_force_file.empty();
     const int engine_batch = chat_run ? imp::tools::mtp_auto_engine_batch(runtime_cfg, 1, gdn_hybrid, mtp_k,
                                                                           head_loaded, head_k_cap)
                                       : 1;
@@ -301,6 +303,11 @@ int main(int argc, char** argv) {
         config.max_seq_len = n_tok + 16;
         fprintf(stderr, "Perplexity: %d tokens from %s\n", n_tok, args.perplexity_file.c_str());
     }
+    if (!args.teacher_force_file.empty()) {
+        config.max_batch_size = 1;  // one request at a time; the context fits a prompt plus --max-tokens
+        if (args.max_seq_len <= 0)
+            config.max_seq_len = 4096;
+    }
 
     ImpContext ctx = nullptr;
     err = imp_context_create(model, &config, &ctx);
@@ -354,6 +361,12 @@ int main(int argc, char** argv) {
 
     if (!args.perplexity_file.empty()) {
         const int rc = imp_cli::run_perplexity(ctx, args, ppl_tokens, resolved_model);
+        imp_context_free(ctx);
+        imp_model_free(model);
+        return rc;
+    }
+    if (!args.teacher_force_file.empty()) {
+        const int rc = imp_cli::run_teacher_force(ctx, model, args);
         imp_context_free(ctx);
         imp_model_free(model);
         return rc;

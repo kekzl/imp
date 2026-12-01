@@ -17,10 +17,13 @@ std::string check_args(const CliArgs& args) {
     if (args.chat_template != "auto" && args.chat_template != "none" &&
         imp::ChatTemplate::parse_family(args.chat_template) == imp::ChatTemplateFamily::RAW)
         return "--chat-template: unknown template '" + args.chat_template + "'";
+    if (!args.teacher_force_file.empty() && (!args.perplexity_file.empty() || args.bench))
+        return "--teacher-force runs alone: drop --perplexity / --bench";
     // The decode route writes no calibration file (mode_perplexity.cpp).
     if (args.perplexity_decode > 0 && !args.calibrate_out.empty())
         return "--calibrate needs the prefill route; drop --perplexity-decode";
-    if (!args.bench && !args.interactive && args.perplexity_file.empty() && args.prompt.empty())
+    if (!args.bench && !args.interactive && args.perplexity_file.empty() && args.teacher_force_file.empty() &&
+        args.prompt.empty())
         return "No prompt provided. Use --prompt, --prompt-file or --interactive";
     return {};
 }
@@ -120,6 +123,9 @@ void print_usage(const char* prog) {
         "  --perplexity <file>   Compute teacher-forced perplexity over a text file and exit\n"
         "  --perplexity-decode <n>  With --perplexity: prefill the first n tokens, then score\n"
         "                        every later token on the per-step decode route (teacher-forced)\n"
+        "  --teacher-force <file>  Lines \"chat <text>\": greedy-generate --max-tokens tokens, print\n"
+        "                        \"ids <n_prompt> <ids>\"; lines \"ids <n_prefill> <ids>\": score the ids\n"
+        "                        after n_prefill on the decode route (tools/analysis/decode_gate.sh)\n"
         "  --calibrate <out>     With --perplexity: also write activation-calibration\n"
         "                        statistics to <out> (input for imp-quantize --calib)\n"
         "  --mmproj <path>       Path to vision encoder GGUF (mmproj) for Gemma-3/4;\n"
@@ -151,6 +157,8 @@ CliArgs parse_args(int argc, char** argv) {
             args.perplexity_file = argv[++i];
         } else if (std::strcmp(arg, "--perplexity-decode") == 0 && i + 1 < argc) {
             args.perplexity_decode = cli_int(arg, argv[++i]);
+        } else if (std::strcmp(arg, "--teacher-force") == 0 && i + 1 < argc) {
+            args.teacher_force_file = argv[++i];
         } else if (std::strcmp(arg, "--calibrate") == 0 && i + 1 < argc) {
             args.calibrate_out = argv[++i];
         } else if (std::strcmp(arg, "--prompt") == 0 && i + 1 < argc) {
@@ -310,7 +318,7 @@ void apply_config_pins(imp::RuntimeConfig& runtime_cfg, const CliArgs& args) {
     // 1701-token corpus on a 430-block pool started at 100 blocks, needed 107, and the growth was refused
     // on a VRAM-saturated host-expert model (Qwen3.8-Flash-Next, 1297 MiB free against 1303 MiB kept).
     // An explicit --set kv_cache.growable_initial_pct=... still wins.
-    if (!args.perplexity_file.empty()) {
+    if (!args.perplexity_file.empty() || !args.teacher_force_file.empty()) {
         bool pct_set = false;
         for (const auto& ov : args.config_overrides)
             if (ov.starts_with("kv_cache.growable_initial_pct"))

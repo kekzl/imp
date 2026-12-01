@@ -18,15 +18,19 @@ struct Fp8SidecarScope {
     bool attn_qo = false;  // q / o projections
     bool attn_kv = false;  // k / v projections
     bool ffn = false;      // dense FFN: w_gate / w_up / w_down and the shared-expert trio (gemm.fp8_ffn_proj)
+    bool attn_i8 = false;  // q / k / v / o on the I8B32 copy instead (gemm.i8_attn_proj): no FP8 attention
 };
 
-// attn_proj: "auto" (profile decides), "qo", "on", "off". ffn_proj: "auto" (profile decides: Gemma-4 NVFP4),
-// "on", "off".
+// attn_proj: "auto" (profile decides), "qo", "on", "off". ffn_proj, i8_proj: "auto" (profile decides), "on",
+// "off". i8_proj on takes q / k / v / o away from the FP8 sidecar.
 [[nodiscard]] inline Fp8SidecarScope fp8_sidecar_scope(const std::string& attn_proj, bool profile_attn_full,
-                                                       const std::string& ffn_proj, bool profile_ffn) {
-    const bool full = attn_proj == "on" || (attn_proj == "auto" && profile_attn_full);
+                                                       const std::string& ffn_proj, bool profile_ffn,
+                                                       const std::string& i8_proj = "off",
+                                                       bool profile_i8 = false) {
+    const bool i8 = i8_proj == "on" || (i8_proj == "auto" && profile_i8);
+    const bool full = !i8 && (attn_proj == "on" || (attn_proj == "auto" && profile_attn_full));
     const bool ffn = ffn_proj == "on" || (ffn_proj == "auto" && profile_ffn);
-    return {.attn_qo = full || attn_proj == "qo", .attn_kv = full, .ffn = ffn};
+    return {.attn_qo = full || (!i8 && attn_proj == "qo"), .attn_kv = full, .ffn = ffn, .attn_i8 = i8};
 }
 
 // Candidates of one layer, nullptr = not a target. SSM rows are always candidates: at decode the fused
@@ -85,6 +89,35 @@ template <class LayerAt, class Cached>
                 {w->data, n, static_cast<int>(w->shape[0]), static_cast<int>(w->shape[1])});
             plan.bytes += n;
             plan.rows += static_cast<size_t>(w->shape[0]);
+        }
+    }
+    return plan;
+}
+
+// I8B32 decode copy (gemm.i8_attn_proj): int8 codes [rows, K] then one fp16 scale per 32 values, one slab.
+// gemv_i8b32_f16 needs K % 256 == 0 (Gemma-4-26B: 2816, 4096, 8192). bytes = codes; scale_bytes = K / 16
+// per row. Same cached / shared-pointer rules as plan_fp8_sidecar.
+template <class LayerAt, class Cached>
+[[nodiscard]] Fp8SidecarPlan plan_i8b32_sidecar(int n_layers, const LayerAt& layer_at,
+                                                const Fp8SidecarScope& s, const Cached& cached,
+                                                size_t* scale_bytes) {
+    Fp8SidecarPlan plan;
+    *scale_bytes = 0;
+    if (!s.attn_i8)
+        return plan;
+    std::unordered_set<const void*> seen;
+    for (int i = 0; i < n_layers; ++i) {
+        const TransformerLayer& L = layer_at(i);
+        for (const Tensor* w : {&L.wq, &L.wk, &L.wv, &L.wo}) {
+            if (!fp8_sidecar_eligible(*w) || (w->shape[1] % 256) != 0 || cached(w->data) ||
+                !seen.insert(w->data).second)
+                continue;
+            const size_t n = static_cast<size_t>(w->shape[0]) * static_cast<size_t>(w->shape[1]);
+            plan.entries.push_back(
+                {w->data, n, static_cast<int>(w->shape[0]), static_cast<int>(w->shape[1])});
+            plan.bytes += n;
+            plan.rows += static_cast<size_t>(w->shape[0]);
+            *scale_bytes += (n / 32) * 2;
         }
     }
     return plan;

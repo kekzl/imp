@@ -153,6 +153,7 @@ const char* dense_path_name(DensePath p) {
         "gdn_input_gemv_nvfp4",
         "gdn_input_gemv_fp8",
         "f16_narrow",
+        "gemv_i8b32",
     };
     static_assert(std::size(kNames) == static_cast<size_t>(DensePath::COUNT), "one name per DensePath");
     const auto i = static_cast<size_t>(p);

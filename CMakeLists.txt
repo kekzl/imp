@@ -460,6 +460,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine.cpp
     src/runtime/engine_control_vector.cpp
     src/runtime/engine_logit_lens.cpp
+    src/runtime/decode_logits_diag.cpp
     src/runtime/engine_phrase_ban.cpp
     src/runtime/engine_sae.cpp
     src/runtime/phrase_regex.cpp
@@ -764,6 +765,7 @@ if(IMP_BUILD_TOOLS)
     tools/imp-cli/mode_interactive.cpp
     tools/imp-cli/mode_oneshot.cpp
     tools/imp-cli/mode_perplexity.cpp
+    tools/imp-cli/mode_teacher_force.cpp
     )
     target_link_libraries(imp-cli PRIVATE imp imp_warnings CUDA::nvtx3)
     if(IMP_ALLOC_INTERPOSE)
@@ -1196,6 +1198,8 @@ if(IMP_BUILD_TESTS)
         tests/test_weight_cache_entries.cpp
         # FP8 decode sidecar targets (gemm.fp8_attn_proj / fp8_ffn_proj) and their byte charge (B-141).
         tests/test_fp8_decode_sidecar.cpp
+        # Decode-quality gate math: KL of two logit rows, argmax, p99 (runtime/decode_logits_diag.h).
+        tests/test_decode_logits_diag.cpp
         # MoE routing result and MTP workspace: DeviceOwned owners, each buffer released once (I5).
         tests/test_routing_mtp_owners.cpp
         # HostTaskPool: load-time worker threads, every task runs before wait() returns.

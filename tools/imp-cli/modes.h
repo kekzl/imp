@@ -20,6 +20,16 @@ namespace imp_cli {
 int run_perplexity(ImpContext ctx, const CliArgs& args, const std::vector<int32_t>& ppl_tokens,
                    const std::string& resolved_model);
 
+// The decode route of one sequence: prefill toks[0..pp-1], force toks[pp..] through per-step decode,
+// sum of -log p over the toks.size() - 1 - pp scored rows. Non-zero = failed (message on stderr).
+int perplexity_decode_nll(ImpContext ctx, const std::vector<int32_t>& toks, int pp, double* out_nll_sum,
+                          int* out_scored);
+
+// --teacher-force <file>: "chat <text>" lines generate --max-tokens greedy tokens and print
+// "ids <n_prompt> <ids...>"; "ids <n_prefill> <ids...>" lines run perplexity_decode_nll
+// (tools/analysis/decode_gate.sh feeds the first output back as the second input).
+int run_teacher_force(ImpContext ctx, ImpModel model, const CliArgs& args);
+
 // --bench: synthetic pp/tg benchmark on a token ramp, llama-bench methodology.
 int run_bench(ImpContext ctx, ImpModel model, const CliArgs& args, const std::string& resolved_model);
 

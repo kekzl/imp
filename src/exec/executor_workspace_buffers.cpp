@@ -1400,6 +1400,9 @@ void GraphExecutor::free_buffers() {
         wcache_.fp8_overflow_data.reset();
         wcache_.fp8_ssm_sidecar_data.reset();
         wcache_.fp8_ssm_sidecar_row_scales.reset();
+        wcache_.i8b32.clear();  // views of the slab below
+        wcache_.i8b32_bytes = 0;
+        wcache_.i8b32_sidecar.reset();
         wcache_.lm_head_fp8 = FP8CacheEntry{};
         wcache_.lm_head_fp8_bulk.reset();
         wcache_.mtp_lm_head_nvfp4 = NvFP4CacheEntry{};

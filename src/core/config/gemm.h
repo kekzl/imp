@@ -98,6 +98,12 @@ struct GEMM {
     // Gemma-4-26B-A4B: decode +6.2 %, +514 MiB, top-1 99.06 % (docs/ROADMAP.md B-141). "auto" = on for
     // Gemma-4 NVFP4 checkpoints (ModelProfile::fp8_ffn_proj_auto), off elsewhere; "on" / "off" force it.
     std::string fp8_ffn_proj = "auto";
+    // Int8 decode copy of the full-precision q/k/v/o, one fp16 scale per 32 values (I8B32, gemv_i8b32_f16),
+    // decode rows only (M <= 16): 1.06 bytes per weight like the FP8 sidecar at a finer grid than its
+    // per-row E4M3. Gemma-4-26B-A4B NVFP4: decode +13.4 %, +1125 MiB, KL 0.00097, top-1 99.33 %
+    // (docs/ROADMAP.md B-137). Wins over fp8_attn_proj. "auto" = on for Gemma-4 NVFP4
+    // (ModelProfile::i8_attn_proj_auto), else off.
+    std::string i8_attn_proj = "auto";
 };
 
 // Former GEMM keys, values measured once and never moved (keys removed 2026-11-14).

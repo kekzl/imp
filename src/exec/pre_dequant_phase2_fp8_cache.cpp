@@ -10,6 +10,8 @@
 #include "exec/pre_dequant_internal.h"
 #include "core/dispatch_policy.h"
 #include "exec/fp8_decode_sidecar.h"
+#include "compute/gemv_i8b32.h"
+#include "exec/weight_caches.h"
 #include "quant/dequant_gpu.h"
 #include "quant/nvfp4_quant.h"
 #include "quant/fp8_quant.h"
@@ -240,6 +242,47 @@ void QuantPipeline::pre_dequant_phase2_fp8_cache_(
     deduct_budget(remaining_budget, wcache_->fp8_bytes + phase2_fp16_bytes);
 }
 
+// gemm.i8_attn_proj: int8 + fp16-per-32 copies of the F16 q/k/v/o for the decode rows (gemv_i8b32_f16,
+// M <= 16); prefill keeps the 16-bit source. Charged like the FP8 sidecar: after the KV plan, one slab.
+void QuantPipeline::pre_dequant_phase2b_i8b32_attn_(const ModelConfig& cfg, const Fp8SidecarScope& scope,
+                                                    cudaStream_t stream) {
+    size_t scale_bytes = 0;
+    const Fp8SidecarPlan plan = plan_i8b32_sidecar(
+        cfg.n_layers, [&](int i) -> const TransformerLayer& { return model_->layer(i); }, scope,
+        [&](const void* p) {
+            return wcache_->fp8.contains(p) || wcache_->nvfp4.contains(p) ||
+                   wcache_->nvfp4_sfatom.contains(p);
+        },
+        &scale_bytes);
+    if (plan.entries.empty())
+        return;
+    const size_t total = plan.bytes + scale_bytes;
+    auto slab = DeviceOwned<uint8_t>::allocate(vram_alloc_, total, "i8b32_decode_sidecar");
+    if (!slab.get()) {
+        IMP_LOG_WARN("i8_attn_proj: sidecar alloc failed (%.1f MiB): q/k/v/o decode reads the 16-bit weights",
+                     total / (1024.0 * 1024.0));
+        (void)cudaGetLastError();
+        return;
+    }
+    // Codes first (every K % 256 == 0, so each entry stays 16-byte aligned), then the scales.
+    auto* codes = reinterpret_cast<int8_t*>(slab.get());
+    auto* scales = reinterpret_cast<half*>(slab.get() + plan.bytes);
+    for (const auto& e : plan.entries) {
+        quantize_i8b32(static_cast<const half*>(e.ptr), codes, scales, static_cast<size_t>(e.rows), e.cols,
+                       stream);
+        wcache_->i8b32[e.ptr] = I8B32CacheEntry{.q = codes, .scales = scales};
+        codes += e.n_elems;
+        scales += e.n_elems / 32;
+    }
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+    wcache_->i8b32_bytes = total;
+    wcache_->i8b32_sidecar = std::move(slab);
+    IMP_LOG_INFO(
+        "i8b32 decode sidecar: %zu attention projections (%.1f MiB, int8 + fp16 per 32; "
+        "full-precision source retained for prefill)",
+        plan.entries.size(), total / (1024.0 * 1024.0));
+}
+
 // Phase 2b: FP8 E4M3 decode sidecar for GDN/Mamba in/out projections.
 // On native-NVFP4 hybrids these stay BF16 (decode as FP16 GEMVs, the largest decode
 // slice); NVFP4 regresses on these wide GDN shapes, so FP8 halves the bytes instead.
@@ -259,13 +302,15 @@ void QuantPipeline::pre_dequant_phase2b_fp8_ssm_sidecar_(const ModelConfig& cfg,
     const auto& gp = dispatch_policy().gemm;
     const auto& prof = model_->profile();
     const Fp8SidecarScope scope = fp8_sidecar_scope(gp.fp8_attn_proj, prof.fp8_attn_proj_full,
-                                                    gp.fp8_ffn_proj, prof.fp8_ffn_proj_auto);
+                                                    gp.fp8_ffn_proj, prof.fp8_ffn_proj_auto, gp.i8_attn_proj,
+                                                    prof.i8_attn_proj_auto);
+    pre_dequant_phase2b_i8b32_attn_(cfg, scope, stream);
     const bool attn_on = scope.attn_qo || scope.attn_kv;
     const Fp8SidecarPlan plan = plan_fp8_sidecar(
         cfg.n_layers, [&](int i) -> const TransformerLayer& { return model_->layer(i); }, scope,
         [&](const void* p) {
             return wcache_->fp8.contains(p) || wcache_->nvfp4.contains(p) ||
-                   wcache_->nvfp4_sfatom.contains(p);
+                   wcache_->nvfp4_sfatom.contains(p) || wcache_->i8b32.contains(p);
         });
     const std::vector<Fp8SidecarEntry>& entries = plan.entries;
     const size_t total_bytes = plan.bytes;

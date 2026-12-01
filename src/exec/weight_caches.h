@@ -34,6 +34,13 @@ struct FP8CacheEntry {
     bool native_source = false;
 };
 
+// I8B32 decode copy of a 16-bit weight (gemm.i8_attn_proj): q [N, K] int8, scales [N, K / 32] fp16
+// (gemv_i8b32.h). A view into WeightCaches::i8b32_sidecar.
+struct I8B32CacheEntry {
+    const int8_t* q = nullptr;
+    const half* scales = nullptr;
+};
+
 // Packed FP4 (2 per byte) plus one FP8 scale per 16 of an NVFP4 entry; 0 when empty.
 inline size_t nvfp4_result_bytes(const NvFP4QuantResult& r) {
     return r.packed_data ? (static_cast<size_t>(r.N) * r.K / 2) + (static_cast<size_t>(r.N) * (r.K / 16)) : 0;
@@ -83,6 +90,10 @@ struct WeightCaches {
     // carry per-row scales (d_row_scales into the bulk below, d_scale = null).
     DeviceOwned<uint8_t> fp8_ssm_sidecar_data;      // VRAMAllocator
     DeviceOwned<float> fp8_ssm_sidecar_row_scales;  // plain family
+    // I8B32 decode copies (gemm.i8_attn_proj), keyed by the F16 source: one slab, codes then scales.
+    std::unordered_map<const void*, I8B32CacheEntry> i8b32;
+    DeviceOwned<uint8_t> i8b32_sidecar;  // VRAMAllocator tag "i8b32_decode_sidecar"
+    size_t i8b32_bytes = 0;
     // FP8 E4M3 per-row LM head (gemm.nvfp4_lm_head=fp8): weight.data null = absent. Kept out of
     // `fp8` so the registry never tiers the head on it. One bulk: [vocab*d_model] codes, then scales.
     FP8CacheEntry lm_head_fp8;
