@@ -131,9 +131,9 @@ TEST(MtpProbe, StaysQuietWithoutAHead) {
 // speculative.mtp_head: a valid Qwen-layout mtp.* file (d_model 8, F16 zeros) attaches to a model of the
 // same d_model and is refused for another d_model or for a file without a head.
 static void write_qwen_mtp_file(const fs::path& file, int d, char fill = 0,
-                                const std::vector<std::string>& skip = {}) {
+                                const std::vector<std::string>& skip = {}, int extra_rows = 0) {
     const int hd = 4, heads = 2, ff = 16;
-    const std::vector<std::pair<std::string, std::vector<int>>> t = {
+    std::vector<std::pair<std::string, std::vector<int>>> t = {
         {"mtp.pre_fc_norm_embedding.weight", {d}},
         {"mtp.pre_fc_norm_hidden.weight", {d}},
         {"mtp.fc.weight", {d, 2 * d}},
@@ -150,6 +150,8 @@ static void write_qwen_mtp_file(const fs::path& file, int d, char fill = 0,
         {"mtp.layers.0.mlp.up_proj.weight", {ff, d}},
         {"mtp.layers.0.mlp.down_proj.weight", {d, ff}},
     };
+    if (extra_rows > 0)  // a trunk tensor sharing the shard, as in DaisyRose-27B-NVFP4's last shard
+        t.push_back({"model.language_model.layers.63.mlp.down_proj.weight", {extra_rows, d}});
     std::string h = "{";
     size_t off = 0;
     for (const auto& [name, shape] : t) {
@@ -190,6 +192,23 @@ TEST(MtpExternalHead, AttachesAMatchingQwenHeadOnly) {
     write_single_file(d.p / "x.safetensors", R"({"model.embed_tokens.weight":{"dtype":"BF16"}})");
     EXPECT_FALSE(imp::attach_mtp_head_file(match, (d.p / "missing.safetensors").string()));
     EXPECT_FALSE(imp::attach_mtp_head_file(other, (d.p / "x.safetensors").string()));
+}
+
+// B-144: a head attached from a shared shard is charged its 15 mtp.* tensors (816 F16 elements at
+// d_model 8), not the shard: the 2.82 GiB DaisyRose shard made the QAD default server skip its head.
+TEST(MtpExternalHead, ChargesTheHeadNotItsShard) {
+    TempDir d("attach_shard");
+    write_qwen_mtp_file(d.p / "head.safetensors", 8);
+    write_qwen_mtp_file(d.p / "shard.safetensors", 8, 0, {}, /*extra_rows=*/4096);
+    ASSERT_GT(fs::file_size(d.p / "shard.safetensors"), fs::file_size(d.p / "head.safetensors") + 65536);
+    imp::Model head_only, shared;
+    head_only.config_.d_model = 8;
+    shared.config_.d_model = 8;
+    ASSERT_TRUE(imp::attach_mtp_head_file(head_only, (d.p / "head.safetensors").string()));
+    ASSERT_TRUE(imp::attach_mtp_head_file(shared, (d.p / "shard.safetensors").string()));
+    EXPECT_EQ(head_only.mtp_->info.file_bytes, size_t{816 * 2});
+    EXPECT_EQ(shared.mtp_->info.file_bytes, size_t{816 * 2});
+    EXPECT_EQ(imp::mtp_upload_peak_bytes(*shared.mtp_), size_t{816 * 2});
 }
 
 // An incomplete embedded head (nvidia/Qwen3.8-27B-NVFP4-QAD: no fc, norm, pre_fc_norm_*) is completed
