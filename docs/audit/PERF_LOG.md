@@ -16,11 +16,13 @@ Gemma-4-26B-A4B-it-NVFP4, RTX 5090, `gemm.i8_attn_proj` default on, 115 `i8_proj
   slots slower (4096 x 2816: 9.55 -> 12.09 / 12.67 us); x staged as a whole row in smem slower (2816 x 8192:
   17.07 -> 22.58 us).
 - Shipped: one launch for q, k, v (q, k on K=V layers), PDL consumer (weights and scales before the wait),
-  scales in smem, x in the cp.async ring. Launches 115 -> 60 per step; ncu 1287.3 -> 1024.6 us (51.5 -> 64.6 %).
-- `imp-cli --bench` pp512 tg128, 3 alternating rounds: 243.44 / 244.04 / 245.69 -> 254.94 / 252.42 / 256.46
-  tok/s; no i8 launch at all (deletion mutant) 330.31 / 331.84. Greedy ids, 20 prompts x 256: 0 of 20 differ.
-- Trap: x read with `__ldg` after `griddepcontrol.wait` gave 258.99 / 258.30 / 257.28 tok/s and ids that
-  diverged run to run (stale x); `__ldcg` / `cp.async.cg` give the non-PDL bits (rule in `core/pdl_device.cuh`).
+  scales in smem, x in the cp.async ring. Launches 115 -> 60 per step; ncu 1169.1 -> 924.4 us (56.4 -> 71.3 %).
+- `imp-cli --bench` pp512 tg128, 3 alternating rounds: 256.60 / 256.63 / 256.51 -> 269.25 / 269.16 / 269.17
+  tok/s (+4.9 %). Greedy ids, 20 prompts x 256, eager and graphs: 0 of 20 differ. Earlier session (main
+  243.44-245.69): no i8 launch at all (deletion mutant) 330.31 / 331.84.
+- Trap: x read with `__ldg` after `griddepcontrol.wait` gave 258.99 / 258.30 / 257.28 tok/s (main 243.84-245.22)
+  and ids that diverged run to run (stale x); `__ldcg` / `cp.async.cg` give the non-PDL bits
+  (rule in `core/pdl_device.cuh`).
 
 ## 2026-11-30 · Host-resident experts prefill in 8192-row chunks (Qwen3.8-Flash-Next)
 
