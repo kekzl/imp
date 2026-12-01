@@ -244,7 +244,13 @@ bool attach_mtp_head_file(Model& model, const std::string& path) {
         IMP_LOG_WARN("speculative.mtp_head %s: unreadable, no MTP head", path.c_str());
         return false;
     }
-    MtpHead head = dispatch_mtp_head(tensors, path, size);
+    // The VRAM pre-check charges the head, not its shard: DaisyRose-27B-NVFP4's 2.82 GiB shard holds
+    // 176 tensors, 15 of them the 810 MiB head (B-144: the QAD default server skipped it on file size).
+    size_t head_bytes = 0;
+    for (const auto& [name, t] : tensors)
+        if (name_is_mtp_tensor(name))
+            head_bytes += t.nbytes();
+    MtpHead head = dispatch_mtp_head(tensors, path, head_bytes);
     const int64_t d = model.config().d_model;
     if (!head.loaded || head.layout != MtpLayout::Qwen || head.fc.ndim != 2 || head.fc.shape[0] != d ||
         head.fc.shape[1] != 2 * d) {
