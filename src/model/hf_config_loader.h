@@ -90,7 +90,7 @@ struct HFConfigLoader {
     // or recipe.yaml (llm-compressor) — see `format` field for which.
     struct NvFP4Config {
         int group_size = 16;                       // micro-scale group (default: 16 for NVFP4)
-        std::string kv_cache_quant_algo;           // "FP8" or empty (modelopt only)
+        std::string kv_cache_quant_algo;           // "FP8" or empty (modelopt only, any quant_algo)
         std::vector<std::string> exclude_modules;  // e.g. ["lm_head"]
         NvFP4Format format = NvFP4Format::MODELOPT;
         // Modelopt quant_algo:MIXED_PRECISION: a per-tensor quantized_layers table instead of one
@@ -101,6 +101,8 @@ struct HFConfigLoader {
         int n_fp8_tensors = 0;
         int n_other_tensors = 0;  // an algorithm this build does not recognise
     };
+    // True: an NVFP4 checkpoint. False on a Modelopt file with another quant_algo (FP8) still fills
+    // kv_cache_quant_algo: the KV hint is the file's, not the weight format's.
     [[nodiscard]] static bool load_nvfp4_config(const std::string& model_dir, NvFP4Config& cfg);
 
     // True if config.json declares a vision_config this build can build a tower from. Must

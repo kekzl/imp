@@ -436,13 +436,24 @@ bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config
         if (!quant || quant->type != JType::OBJECT)
             return false;
 
+        // The KV hint belongs to the file, not to NVFP4: read it before the algorithm check so an
+        // FP8 export delivers it too (Qwen3-8B-FP8 quant_algo FP8 ran FP16 KV).
+        const JValue* kv_algo = jobj_find(*quant, "kv_cache_quant_algo");
+        if (kv_algo && kv_algo->type == JType::STRING)
+            cfg.kv_cache_quant_algo = kv_algo->str_val;
+
+        // Not NVFP4: weights load by their own dtype (FP8 via F8_E4M3 + weight_scale, no config).
+        const auto not_nvfp4 = [&] {
+            log_unread_keys(path, "root", root);
+            return false;
+        };
         const JValue* algo = jobj_find(*quant, "quant_algo");
         if (!algo || algo->type != JType::STRING)
-            return false;
+            return not_nvfp4();
         const bool plain_nvfp4 = modelopt_algo_is_plain_nvfp4(algo->str_val);
         const bool mixed = (algo->str_val == "MIXED_PRECISION");
         if (!plain_nvfp4 && !mixed)
-            return false;
+            return not_nvfp4();
 
         // Read first so the per-tensor table below can override it: on a
         // MIXED_PRECISION export the group size belongs to the NVFP4 entries,
@@ -459,7 +470,7 @@ bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config
                     "MIXED_PRECISION quant config without a quantized_layers table — "
                     "treating %s as unquantized",
                     path.c_str());
-                return false;
+                return not_nvfp4();
             }
             for (const auto& [tensor_name, spec] : layers->obj) {
                 (void)tensor_name;
@@ -482,14 +493,10 @@ bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config
                     "MIXED_PRECISION quant config names no NVFP4 tensor (fp8=%d other=%d) — "
                     "not an NVFP4 checkpoint, treating %s as unquantized",
                     cfg.n_fp8_tensors, cfg.n_other_tensors, path.c_str());
-                return false;
+                return not_nvfp4();
             }
             cfg.mixed_precision = true;
         }
-
-        const JValue* kv_algo = jobj_find(*quant, "kv_cache_quant_algo");
-        if (kv_algo && kv_algo->type == JType::STRING)
-            cfg.kv_cache_quant_algo = kv_algo->str_val;
 
         const JValue* exclude = jobj_find(*quant, "exclude_modules");
         if (exclude && exclude->type == JType::ARRAY) {

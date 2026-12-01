@@ -335,8 +335,9 @@ void collect_unread_lines(const std::string& path, const std::string& section, c
     }
     if (n_unread > kMaxNames)
         names += ", +" + std::to_string(n_unread - kMaxNames) + " more";
-    // A nested object nobody looked into (a tensor map walked by iteration) is not a section.
-    if (top || (n_read > 0 && n_unread > 0))
+    // A nested object nobody looked into (a tensor map walked by iteration) is not a section;
+    // a fully read object prints nothing (special_tokens_map.json "0 keys not read": 5 of 8 heroes).
+    if (n_unread > 0 && (top || n_read > 0))
         out.push_back(path + " [" + section + "]: " + std::to_string(n_unread) + " keys not read" + names);
     if (!top && n_read == 0)
         return;

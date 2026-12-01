@@ -1,4 +1,5 @@
 #include "model/llm_compressor_loader.h"
+#include "core/logging.h"
 #include "model/hf_config_loader.h"
 #include "model/nvfp4_module_policy.h"
 #include <gtest/gtest.h>
@@ -82,6 +83,15 @@ TEST(LlmCompressorTranslate, SkipsVisualPrefix) {
     auto t = translate_name("model.visual.blocks.0.attn.q_proj.weight", c);
     EXPECT_EQ(t.action, NameTranslation::SKIP);
     EXPECT_EQ(c.vision_skipped, 1);
+}
+
+// Qwen3.8-27B-NVFP4-vllm: its 15 MTP tensors were logged as "15 vision tensors skipped".
+TEST(LlmCompressorTranslate, MtpIsCountedUnderItsOwnName) {
+    TranslationCounters c{};
+    EXPECT_EQ(translate_name("mtp.fc.weight", c).action, NameTranslation::SKIP);
+    EXPECT_EQ(translate_name("model.mtp.layers.0.self_attn.q_proj.weight", c).action, NameTranslation::SKIP);
+    EXPECT_EQ(c.mtp_skipped, 2);
+    EXPECT_EQ(c.vision_skipped, 0);
 }
 
 // Phase 2: layer_scalar is now emitted (not skipped) — weight_map.cpp routes
@@ -782,6 +792,34 @@ TEST(LlmCompressorFormatDetect, ModeloptW4A16IsTheNvfp4Layout) {
     std::ofstream(dir + "/hf_quant_config.json") << R"({"quantization":{"quant_algo":"W4A8_AWQ"}})";
     imp::HFConfigLoader::NvFP4Config cfg;
     EXPECT_FALSE(imp::HFConfigLoader::load_nvfp4_config(dir, cfg)) << "another algorithm is not NVFP4";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+// Qwen3-8B-FP8's hf_quant_config.json verbatim: not NVFP4 (weights load by dtype), but its
+// kv_cache_quant_algo FP8 is the file's hint. The early return dropped it: FP16 KV on a QWEN3.
+TEST(LlmCompressorFormatDetect, ModeloptFp8StillDeliversTheKvHint) {
+    const std::string dir = tmpdir() + "/fmt_fp8_kv_" + std::to_string(::getpid());
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir + "/hf_quant_config.json")
+        << R"({"producer":{"name":"modelopt","version":"0.35.0"},"quantization":{"quant_algo":"FP8",)"
+        << R"("kv_cache_quant_algo":"FP8","exclude_modules":["lm_head"]}})";
+    imp::HFConfigLoader::NvFP4Config cfg;
+    const imp::LogLevel saved = imp::log_get_level();
+    imp::log_set_level(imp::LogLevel::INFO);
+    testing::internal::CaptureStderr();
+    testing::internal::CaptureStdout();
+    EXPECT_FALSE(imp::HFConfigLoader::load_nvfp4_config(dir, cfg)) << "FP8 weights are not NVFP4";
+    const std::string log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+    imp::log_set_level(saved);
+    EXPECT_EQ(cfg.kv_cache_quant_algo, "FP8");
+    EXPECT_FALSE(cfg.mixed_precision);
+    EXPECT_TRUE(cfg.exclude_modules.empty()) << "exclude_modules is NVFP4's, not read for FP8";
+    // The file gets its unread-keys lines like an NVFP4 one (main: none).
+    EXPECT_NE(log.find("hf_quant_config.json [root]: 1 keys not read: producer"), std::string::npos) << log;
+    EXPECT_NE(log.find("hf_quant_config.json [quantization]: 1 keys not read: exclude_modules"),
+              std::string::npos)
+        << log;
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
 }
