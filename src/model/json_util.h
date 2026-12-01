@@ -103,7 +103,7 @@ const JValue* jobj_find(const JValue& obj, const std::string& key);
 // Marks `key` and its whole subtree read: another loader parses that part of the same file.
 void jobj_mark_read(const JValue& obj, const std::string& key);
 
-// One line per object: "<path> [<section>]: N keys not read: a, b". The first line is `obj`
+// One line per object with N >= 1: "<path> [<section>]: N keys not read: a, b". The first is `obj`
 // itself; then each nested object with >= 1 key read and >= 1 not read ("<section>.<key>").
 // Section "root" drops its prefix. Arrays are not descended; at most 64 names per line.
 [[nodiscard]] std::vector<std::string> unread_key_lines(const std::string& path, const std::string& section,

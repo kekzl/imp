@@ -142,7 +142,11 @@ NameTranslation translate_name(const std::string& in, TranslationCounters& count
 
     // Step 1: skip patterns (vision tower / multimodal projector / MTP head).
     if (name_is_skipped(out, keep_vision)) {
-        counters.vision_skipped++;
+        // Each under its own name: Qwen3.8-27B-NVFP4-vllm's 15 MTP tensors read as "15 vision".
+        if (name_is_vision(out))
+            counters.vision_skipped++;
+        else
+            counters.mtp_skipped++;
         return {NameTranslation::SKIP, ""};
     }
 
@@ -196,9 +200,9 @@ NameTranslation translate_name(const std::string& in, TranslationCounters& count
 void log_summary(const TranslationCounters& c) {
     IMP_LOG_INFO(
         "llm-compressor format: %d suffix renames, %d prefix strips, "
-        "%d vision tensors skipped, %d vision tensors kept, %d Gemma-4 extras emitted, "
-        "%d pass-through",
-        c.suffix_renames, c.prefix_strips, c.vision_skipped, c.vision_kept, c.gemma4_extras,
+        "%d vision tensors skipped, %d vision tensors kept, %d MTP tensors outside the main map, "
+        "%d Gemma-4 extras emitted, %d pass-through",
+        c.suffix_renames, c.prefix_strips, c.vision_skipped, c.vision_kept, c.mtp_skipped, c.gemma4_extras,
         c.passed_through);
 }
 

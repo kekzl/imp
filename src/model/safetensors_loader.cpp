@@ -399,6 +399,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
         madvise(mmap_base, file_size, MADV_SEQUENTIAL);
     }
     int n_sparse_unused = 0;
+    int n_host_table = 0;
     size_t sparse_willneed_bytes = 0;
 
     shard.mmap_base = mmap_base;
@@ -452,6 +453,12 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
             continue;
         if (sparse && imp::llm_compressor::name_is_unused(tensor_name, keep_vision, /*keep_mtp=*/true)) {
             n_sparse_unused++;
+            continue;
+        }
+        // NGramTable reads ple.ple_embedding.* host-side from the file; in the main map its 3 I64
+        // buffers (Qwen3.8-Flash-Next shard 1) were 3 WARN "dropping tensor".
+        if (imp::llm_compressor::name_is_ple_host_table(tensor_name)) {
+            n_host_table++;
             continue;
         }
 
@@ -608,6 +615,9 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
         IMP_LOG_INFO("SafeTensors %s: sparse map, %d unused tensors skipped, WILLNEED on %zu of %zu MiB",
                      path.c_str(), n_sparse_unused, sparse_willneed_bytes >> 20, file_size >> 20);
     }
+    if (n_host_table > 0)
+        IMP_LOG_INFO("SafeTensors %s: %d ple.ple_embedding tensors left to the n-gram table reader",
+                     path.c_str(), n_host_table);
 
     return true;
 }
@@ -761,6 +771,7 @@ static bool load_sharded(const std::string& model_dir, std::unordered_map<std::s
         tcounters.prefix_strips += c.prefix_strips;
         tcounters.vision_skipped += c.vision_skipped;
         tcounters.vision_kept += c.vision_kept;
+        tcounters.mtp_skipped += c.mtp_skipped;
         tcounters.gemma4_extras += c.gemma4_extras;
         tcounters.passed_through += c.passed_through;
         IMP_LOG_INFO("Loaded shard: %s (%zu tensors total)", shard_list[i].c_str(), tensor_map.size());
@@ -1109,9 +1120,9 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
     // For the single-file paths (single_file mode or directory fallback to model.safetensors),
     // emit the summary here. The sharded path (load_sharded) emits its own summary internally
     // with its own counters — tcounters is only populated by the two load_shard calls above.
-    if (llm_compressor_format &&
-        (tcounters.suffix_renames + tcounters.prefix_strips + tcounters.vision_skipped +
-         tcounters.vision_kept + tcounters.gemma4_extras + tcounters.passed_through) > 0) {
+    if (llm_compressor_format && (tcounters.suffix_renames + tcounters.prefix_strips +
+                                  tcounters.vision_skipped + tcounters.vision_kept + tcounters.mtp_skipped +
+                                  tcounters.gemma4_extras + tcounters.passed_through) > 0) {
         imp::llm_compressor::log_summary(tcounters);
     }
 
@@ -1325,7 +1336,6 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
         cfg.is_nvfp4_prequant = true;
         cfg.nvfp4_group_size = nvfp4_cfg.group_size;
         cfg.is_llm_compressor_nvfp4 = (nvfp4_cfg.format == HFConfigLoader::NvFP4Format::LLM_COMPRESSOR);
-        cfg.kv_cache_quant_hint = nvfp4_cfg.kv_cache_quant_algo;
         cfg.nvfp4_exclude_modules = nvfp4_cfg.exclude_modules;
         std::string refusal;
         if (nvfp4_inventory_refuses(tensor_map, cfg, &refusal)) {
@@ -1334,13 +1344,15 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
         }
         IMP_LOG_INFO("NVFP4 pre-quantized: %zu scratch entries (group_size=%d)", model->nvfp4_scratch_.size(),
                      nvfp4_cfg.group_size);
-        if (!cfg.kv_cache_quant_hint.empty()) {
-            IMP_LOG_INFO(
-                "Model author declared kv_cache_quant_algo=%s; with kv_cache.dtype=auto "
-                "(default) imp honors it for arch families verified safe for long-context "
-                "FP8 KV, else keeps FP16. Force with --kv-fp8 or opt out with kv_cache.dtype=fp16.",
-                cfg.kv_cache_quant_hint.c_str());
-        }
+    }
+    // Any Modelopt quant_algo carries the KV hint, not only NVFP4 (Qwen3-8B-FP8 ran FP16 KV).
+    cfg.kv_cache_quant_hint = nvfp4_cfg.kv_cache_quant_algo;
+    if (!cfg.kv_cache_quant_hint.empty()) {
+        IMP_LOG_INFO(
+            "Model author declared kv_cache_quant_algo=%s; with kv_cache.dtype=auto "
+            "(default) imp honors it for arch families verified safe for long-context "
+            "FP8 KV, else keeps FP16. Force with --kv-fp8 or opt out with kv_cache.dtype=fp16.",
+            cfg.kv_cache_quant_hint.c_str());
     }
 
     // Cross-checks the author's tie_word_embeddings flag against actual lm_head.weight

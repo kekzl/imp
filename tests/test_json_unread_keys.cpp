@@ -29,11 +29,19 @@ TEST(JsonUnreadKeys, ReportsTheTwoKeysNotRead) {
               std::vector<std::string>{"f.json [root]: 2 keys not read: b, d"});
 }
 
-TEST(JsonUnreadKeys, AllReadStillPrintsTheTopLine) {
+// A fully read object prints no line; a section under it with unread keys still does.
+TEST(JsonUnreadKeys, AllReadPrintsNothing) {
     const JValue root = parse(R"({"a": 1})");
     (void)imp::jobj_find(root, "a");
-    EXPECT_EQ(imp::unread_key_lines("f.json", "root", root),
-              std::vector<std::string>{"f.json [root]: 0 keys not read"});
+    EXPECT_TRUE(imp::unread_key_lines("f.json", "root", root).empty());
+
+    const JValue nested = parse(R"({"a": 1, "cfg": {"p": 1, "q": 2}})");
+    (void)imp::jobj_find(nested, "a");
+    const JValue* cfg = imp::jobj_find(nested, "cfg");
+    ASSERT_NE(cfg, nullptr);
+    (void)imp::jobj_find(*cfg, "p");
+    EXPECT_EQ(imp::unread_key_lines("f.json", "root", nested),
+              std::vector<std::string>{"f.json [cfg]: 1 keys not read: q"});
 }
 
 // A nested object the loader reads gets its own section; one it never opens is one key.
@@ -68,8 +76,7 @@ TEST(JsonUnreadKeys, MarkReadCoversTheSubtree) {
     ASSERT_NE(owned, nullptr);
     (void)imp::jobj_find(*owned, "p");
     imp::jobj_mark_read(root, "owned");
-    EXPECT_EQ(imp::unread_key_lines("f.json", "root", root),
-              std::vector<std::string>{"f.json [root]: 0 keys not read"});
+    EXPECT_TRUE(imp::unread_key_lines("f.json", "root", root).empty());
 }
 
 TEST(JsonUnreadKeys, NamesCappedAt64) {

@@ -311,6 +311,27 @@ TEST(SafeTensorsHostileHeader, I16TensorIsDroppedNotRetyped) {
         << "The tensor must not survive into the map. Captured: " << captured;
 }
 
+// Qwen3.8-Flash-Next shard 1: three I64 ple.ple_embedding buffers NGramTable reads from the file
+// itself were 3 WARN "dropping tensor" + a "dropped 3 malformed" summary. Now one INFO count.
+TEST(SafeTensorsHostileHeader, NgramHostTableIsLeftToItsReaderWithoutWarn) {
+    const std::string header =
+        "{\"model.language_model.layers.1.ple.ple_embedding.layer_multipliers\": "
+        "{\"dtype\": \"I64\", \"shape\": [2], \"data_offsets\": [0, 16]}}";
+    std::string path = write_temp_blob(header, 16);
+    ASSERT_FALSE(path.empty());
+
+    const LogLevel saved = log_get_level();
+    log_set_level(LogLevel::INFO);
+    std::string captured = load_and_capture(path);
+    log_set_level(saved);
+    std::remove(path.c_str());
+
+    EXPECT_EQ(captured.find("dropping tensor"), std::string::npos) << captured;
+    EXPECT_EQ(captured.find("malformed"), std::string::npos) << captured;
+    EXPECT_NE(captured.find("1 ple.ple_embedding tensors left to the n-gram table reader"), std::string::npos)
+        << captured;
+}
+
 // ---- #1603: no lenient branch for an unknown dtype ----
 
 TEST(SafeTensorsHostileHeader, UnknownDtypeWithUnboundedOffsetStartIsDropped) {
