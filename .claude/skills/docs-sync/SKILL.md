@@ -27,7 +27,7 @@ description: Keep docs and config examples coherent after a change - ARCHITECTUR
 | `docs/GOAL.md` | north star (Qwen3-14B Q6_K @ctx2048 -> 175 tok/s) + hardware scope | goal or scope changes |
 | `docs/BENCHMARKS.md` | reproducible SHA-anchored table; `**Toolchain (current: \`vX.Y.Z\`):**` line parsed by `check-release.sh` | a publishable number; a release |
 | `docs/FEATURES.md`, `docs/LIMITATIONS.md`, `docs/DESIGN_DECISIONS.md` | what exists / what does not / why | feature ships, limitation opens or closes, decision made or reversed |
-| `docs/ROADMAP.md` | verdict ledgers (fact + number + decision per row) and the `B-nn` backlog ledger, citations drift-gated by `check_doc_citations.py` (#1772) | a lever is measured, shipped, refuted or closed; a backlog item opens or closes; investigation goes to `docs/plans/YYYY-MM-DD-<topic>.md`, a closed plan to `docs/archive/plans/` |
+| `docs/ROADMAP.md` | OPEN rows only (fact + number + decision + next step, state cell <= 600 chars) and the open `B-nn` backlog, citations drift-gated by `check_doc_citations.py` (#1772) | a lever is measured, shipped, refuted or closed; a backlog item opens or closes: a closed row moves verbatim to the newest `docs/archive/ROADMAP_LEDGER_*.md` in the same PR, a partial slice replaces the state cell (old text to the archive); investigation goes to `docs/plans/YYYY-MM-DD-<topic>.md`, a closed plan to `docs/archive/plans/` |
 | `docs/plans/` | records with closure marks (docs-layers) | an item closes |
 | `tests/perf_baseline*.json` | perf + peak-VRAM gate | intentional perf/VRAM move (`scripts/gen_perf_baseline.sh`) |
 | `docs/MODELS.md`, `docs/DEPLOYMENT.md`, `docs/API.md`, `docs/QUICKSTART.md` | supported models; container/compose; HTTP contract (request tracing, priority); worked example (`kekzle/Qwen3.8-27B-NVFP4-vllm`) | new arch/model/quant; new flag or env; new endpoint field |
@@ -45,7 +45,7 @@ description: Keep docs and config examples coherent after a change - ARCHITECTUR
 | New arch / model / quant | `docs/MODELS.md` (+ README if headline) |
 | New endpoint field, header or env | `docs/API.md`, `docs/DEPLOYMENT.md`, `tests/api/mock_server.py` mirrors the contract |
 | Structural refactor | `ARCHITECTURE.md` if the narrative broke, then `python3 scripts/check_doc_citations.py .` (the #1782 scheduler split cost a CI roundtrip on a `ROADMAP.md` citation) |
-| A lever measured (shipped or refuted) | `docs/ROADMAP.md` ledger row; harness in `tools/analysis/`; record in `docs/plans/` if the investigation is longer than three lines |
+| A lever measured (shipped or refuted) | a row in the newest `docs/archive/ROADMAP_LEDGER_*.md` (closed), `docs/ROADMAP.md` only while open; harness in `tools/analysis/`; record in `docs/plans/` if the investigation is longer than three lines |
 | Any L0-L2 doc edited | bump `verified:`/`commit:` in its header (docs-layers) |
 
 ## Common mistakes
