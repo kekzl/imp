@@ -15,6 +15,7 @@
 #include <httplib.h>
 
 #include <string>
+#include <utility>
 
 using json = nlohmann::ordered_json;
 
@@ -130,5 +131,54 @@ TEST(CapabilityRefusal, MessagesAndResponsesCarryTheGatedFields) {
     for (const auto& [k, v] : ext.items()) {
         EXPECT_EQ(from_messages.value(k, json()), v) << "/v1/messages drops " << k;
         EXPECT_EQ(from_responses.value(k, json()), v) << "/v1/responses drops " << k;
+    }
+}
+
+// B-171: logit_lens and sae_features ride chat logprobs, which /v1/messages and /v1/responses do not
+// return; there they are a 400 unsupported_feature naming the route, not 200 without them.
+TEST(CapabilityRefusal, MessagesAndResponsesRefuseChatOnlyFields) {
+    const json user = {{"role", "user"}, {"content", "hi"}};
+    const json anth_base = {{"model", "m"}, {"max_tokens", 8}, {"messages", json::array({user})}};
+    const json rsp_base = {{"model", "m"}, {"input", "hi"}};
+    const std::pair<const char*, json> asks[] = {{"logit_lens", 2},
+                                                 {"logit_lens", true},
+                                                 {"sae_features", 4}};
+    for (const auto& [field, ask] : asks) {
+        json anth = anth_base;
+        json rsp = rsp_base;
+        anth[field] = ask;
+        rsp[field] = ask;
+        try {
+            (void)imp_server::anthropic::anthropic_to_openai_body(anth);
+            ADD_FAILURE() << "/v1/messages accepted " << field;
+        } catch (const RouteUnsupported& e) {
+            EXPECT_STREQ(e.field, field);
+            EXPECT_NE(std::string(e.what()).find("/v1/messages"), std::string::npos) << e.what();
+            httplib::Response res;
+            send_anthropic_error(res, 400, "invalid_request_error", e.what(), "req_1", e.field,
+                                 "unsupported_feature");
+            const json body = json::parse(res.body);
+            EXPECT_EQ(body["type"], "error");
+            EXPECT_EQ(body["error"]["param"], field);
+            EXPECT_EQ(body["error"]["code"], "unsupported_feature");
+        }
+        try {
+            (void)imp_server::responses::responses_to_openai_body(rsp);
+            ADD_FAILURE() << "/v1/responses accepted " << field;
+        } catch (const RouteUnsupported& e) {
+            EXPECT_STREQ(e.field, field);
+            EXPECT_NE(std::string(e.what()).find("/v1/responses"), std::string::npos) << e.what();
+        }
+    }
+    // Off values ask for nothing: accepted.
+    for (const json& off : {json(false), json(0)}) {
+        json anth = anth_base;
+        json rsp = rsp_base;
+        for (const char* k : kChatOnlyKeys) {
+            anth[k] = off;
+            rsp[k] = off;
+        }
+        EXPECT_NO_THROW((void)imp_server::anthropic::anthropic_to_openai_body(anth));
+        EXPECT_NO_THROW((void)imp_server::responses::responses_to_openai_body(rsp));
     }
 }

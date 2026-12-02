@@ -134,13 +134,7 @@ std::string Utf8Stitch::feed(const std::string& piece) {
 void send_json_error(httplib::Response& res, int status, const char* type, const std::string& message,
                      const char* param, const char* code) {
     json e = {{"message", message}, {"type", type}};
-    // Emitted only when supplied: OpenAI's own envelope carries them as null
-    // rather than absent, but a client that checks `"code" in err` should not
-    // see a key that says nothing.
-    if (param)
-        e["param"] = param;
-    if (code)
-        e["code"] = code;
+    add_error_param_code(e, param, code);
     json err = {{"error", std::move(e)}};
     res.status = status;
     res.set_content(dump_safe(err), "application/json");
@@ -170,8 +164,9 @@ long long kv_capacity_ceiling_tokens(int total_blocks, int ceiling_blocks, int b
 bool is_anthropic_path(const std::string& path) { return path.starts_with("/v1/messages"); }
 
 void send_anthropic_error(httplib::Response& res, int status, const char* type, const std::string& message,
-                          const std::string& request_id) {
+                          const std::string& request_id, const char* param, const char* code) {
     json e = {{"type", type}, {"message", message}};
+    add_error_param_code(e, param, code);
     json err = {{"type", "error"}, {"error", std::move(e)}};
     if (!request_id.empty()) {
         err["request_id"] = request_id;
