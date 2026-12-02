@@ -458,13 +458,13 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/request.cpp
     src/runtime/batch.cpp
     src/runtime/engine.cpp
-    src/runtime/steering_control_vector.cpp
-    src/runtime/steering_logit_lens.cpp
+    src/runtime/steering/steering_control_vector.cpp
+    src/runtime/steering/steering_logit_lens.cpp
     src/runtime/decode_logits_diag.cpp
     src/runtime/engine_phrase_ban.cpp
-    src/runtime/steering_sae.cpp
+    src/runtime/steering/steering_sae.cpp
     src/runtime/phrase_regex.cpp
-    src/runtime/steering_cfg.cpp
+    src/runtime/steering/steering_cfg.cpp
     src/runtime/engine_init_resolver.cpp
     src/runtime/engine_weight_upload.cpp
     src/runtime/engine_kv_cache_init.cpp
@@ -477,7 +477,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_prefill.cpp
     src/runtime/prefill_graph_cache.cpp
     src/runtime/engine_embed.cpp
-    src/runtime/steering_prompt_logprobs.cpp
+    src/runtime/steering/steering_prompt_logprobs.cpp
     src/runtime/engine_decode_pipeline.cpp
     src/runtime/engine_prefill_ragged.cpp
     src/runtime/engine_qwen3vl.cpp

@@ -2,7 +2,7 @@
 // forward (every position of a request with clamps, the sampled position of one with sae_top),
 // read the features out after the step.
 
-#include "runtime/request_steering.h"
+#include "runtime/steering/request_steering.h"
 #include "memory/vram_allocator.h"
 #include "core/logging.h"
 #include "exec/executor.h"

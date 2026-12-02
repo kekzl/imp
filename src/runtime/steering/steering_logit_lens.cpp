@@ -2,7 +2,7 @@
 // after the step sampled. Raw model distribution per layer: penalties, bias and constraints are not
 // applied (the sampled token's logprob in output_logprobs is the processed one).
 
-#include "runtime/request_steering.h"
+#include "runtime/steering/request_steering.h"
 #include "memory/vram_allocator.h"
 #include "runtime/config.h"
 #include "core/config/diagnostics.h"

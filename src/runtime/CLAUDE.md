@@ -2,7 +2,7 @@
 layer: L3
 audience: agents
 verified: 2026-12-02
-commit: c2a693dc
+commit: cbb96863
 -->
 
 # src/runtime - engine, scheduler, config, KV
@@ -17,6 +17,7 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 - Internal errors throw; `src/api/imp_api.cpp` translates to `ImpError`. No status returns.
 - Never size from a live `cudaMemGetInfo` reading.
 - A request ends through `Engine::cancel_request` (server, C API, warmup) or `finish_request`; no caller frees its KV or slot by hand. A new id-keyed table is a row in `request_tables.h`.
+- A component split off `Engine` (B-172, `docs/plans/2026-12-02-engine-split.md`) lives in `<component>/`, held by value, and reads engine state through `EngineServices` (references), never an `Engine*`.
 
 ## Entry points
 
@@ -26,6 +27,7 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 - `engine_kv_cache_init.cpp`: KV block geometry, pool sizing
 - `engine_graph_decode.cpp`, `cuda_graph.cu`: capture and replay
 - `config.h` / `config.cpp`: every key with default and rationale
+- `steering/`: `RequestSteering` (CFG, SAE, logit lens, control vectors, prompt logprobs)
 
 ## Test
 

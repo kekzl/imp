@@ -1,6 +1,6 @@
 // Prompt logprobs (#2207): per-chunk device gather into Request::prompt_lp.
 
-#include "runtime/request_steering.h"
+#include "runtime/steering/request_steering.h"
 #include "memory/vram_allocator.h"
 #include "runtime/prompt_lp_chunk.h"
 #include "runtime/request.h"
