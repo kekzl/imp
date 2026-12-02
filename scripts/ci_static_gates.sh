@@ -30,23 +30,29 @@ want() {  # no filter = everything; IMP_GATE_SKIP="a b" drops sections either wa
     case " $SELECTED " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
 
-# Base for the CCN pin ratchet: IMP_GATE_BASE (CI: PR base sha), else merge-base with
+# Base for the CCN and class-size pin ratchets: IMP_GATE_BASE (CI: PR base sha), else merge-base with
 # origin/main. Set but unresolvable fails; no origin/main (tarball checkout) skips with a note.
-ccn_pins_vs_base() {
+# $1 = baseline toml, $2 = its checker; both take --base-config.
+pins_vs_base() {
+    local cfg="$1" checker="$2"
     local base="${IMP_GATE_BASE:-}" tmp rc
     case "$base" in *[!0]*) ;; *) base="" ;; esac  # push of a new ref: before = 000...0
     if [ -z "$base" ]; then
         if ! base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
-            echo "        skip: no IMP_GATE_BASE and no origin/main to diff the CCN pins against"
+            echo "        skip: no IMP_GATE_BASE and no origin/main to diff the $cfg pins against"
             return 0
         fi
     fi
+    if ! git cat-file -e "$base:$cfg" 2>/dev/null && git cat-file -e "$base" 2>/dev/null; then
+        echo "        skip: $cfg is new in this change, nothing to diff against"
+        return 0
+    fi
     tmp="$(mktemp)"
-    if ! git show "$base:tools/complexity_baseline.toml" > "$tmp" 2>/dev/null; then
-        echo "        IMP_GATE_BASE=$base: tools/complexity_baseline.toml unreadable at that commit"
+    if ! git show "$base:$cfg" > "$tmp" 2>/dev/null; then
+        echo "        IMP_GATE_BASE=$base: $cfg unreadable at that commit"
         rm -f "$tmp"; return 1
     fi
-    python3 tools/check_complexity.py --base-config "$tmp"; rc=$?
+    python3 "$checker" --base-config "$tmp"; rc=$?
     rm -f "$tmp"; return "$rc"
 }
 
@@ -62,7 +68,10 @@ if want filesize; then
     run "that gate still parses what it must"   python3 tools/check_function_size.py --selftest
     run "CCN > 25 ratchet (#2210)"              python3 tools/check_complexity.py
     run "that gate still counts what it must"   python3 tools/check_complexity.py --selftest
-    run "CCN pins only shrink vs the base"      ccn_pins_vs_base
+    run "CCN pins only shrink vs the base"      pins_vs_base tools/complexity_baseline.toml tools/check_complexity.py
+    run "member functions per class ratchet"    python3 tools/check_class_size.py
+    run "that gate still counts what it must"   python3 tools/check_class_size.py --selftest
+    run "class pins only shrink vs the base"    pins_vs_base tools/class_size_baseline.toml tools/check_class_size.py
     run "tidy findings gate still counts"       python3 tools/check_tidy_findings.py --selftest
     run "tidy lane still maps a header to its TUs" bash scripts/tidy_lane.sh --selftest
     run "deterministic-mode sites vs the doc"   python3 tools/check_determinism_sites.py
