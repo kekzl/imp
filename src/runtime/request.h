@@ -247,7 +247,8 @@ struct Request {
     // its own conversation freed to keep decoding). The engine only WARNs, which the caller
     // never sees; surfaced as usage.prompt_tokens_details.evicted_tokens (roadmap gap 6).
     int evicted_kv_tokens = 0;
-    // KV swapped to host while SWAPPED (#2486): engine-owned (engine_kv_swap.cpp), null otherwise.
+    // KV swapped to host while SWAPPED (#2486): engine-owned (kv_pressure/kv_pressure_swap.cpp), null
+    // otherwise.
     std::shared_ptr<struct KvSwapState> kv_swap;
     // Hybrid (SSM/GDN) prefix caching: snapshot of the recurrent state at
     // exactly `cached_tokens` tokens, set at admission when the prompt prefix

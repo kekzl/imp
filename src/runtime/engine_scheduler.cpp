@@ -534,111 +534,28 @@ bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs) {
     }
 
     kv_valve_check_();
-    streaming_evict_(*req, kv_bs);
+    kv_pressure_.streaming_evict(*req, kv_bs);
     return true;
 }
 
 bool Engine::kv_valve_rescues_(Request& req, int kv_bs) {
     if (!rt_.streaming_kv)
         kv_valve_check_();
-    return rt_.streaming_kv && streaming_evict_(req, kv_bs) > 0;
+    return rt_.streaming_kv && kv_pressure_.streaming_evict(req, kv_bs) > 0;
 }
 
 void Engine::kv_valve_check_() {
-    // Auto-activate StreamingLLM when KV cache is nearly exhausted.
-    // Only fires once (guards on !streaming_kv_enabled). Every KV dtype's
-    // decode kernels skip the -1 sentinels (#1704), so every pool has the valve.
-    // Never under SWA sizing (streaming_kv_auto is cleared at init there).
-    if (!rt_.streaming_kv && rt_.streaming_kv_auto) {
-        // Reclaimable prefix-cache blocks are free for this purpose: the
-        // allocator takes them before it fails. Counting only the free list
-        // against blocks LIVE sequences hold fires falsely on a pool that is
-        // mostly cached-but-reclaimable, and the one-way graph demotion below
-        // then costs real decode throughput for the rest of the process.
-        auto st = kv_manager_->stats();
-        int reclaimable = kv_manager_->num_reclaimable_cached_blocks();
-        int pool_total = kv_cache_raw_ ? kv_cache_raw_->total_blocks()
-                                       : st.total_blocks + st.free_blocks + st.cached_blocks;
-        // O(live sequences), so only read once the 10 % line is crossed.
-        const int unmet = st.free_blocks + reclaimable < pool_total / 10 ? scheduler_->active_unmet_kv_blocks() : 0;
-        // A pool below its ceiling is not under pressure, it is under-committed:
-        // pressure on the committed part is the growth trigger, and the valve
-        // reads the pool after the growth. Without this a pool starting at 25 %
-        // (kv_cache.growable_initial_pct) armed StreamingLLM and demoted graphs
-        // once while filling and once more near its real end.
-        if (kv_cache_raw_ && kv_cache_raw_->ceiling_blocks() > pool_total &&
-            kv_pressure_demotes_graphs(st.free_blocks, reclaimable, pool_total, unmet)) {
-            kv_cache_raw_->try_grow_to(pool_total + std::max(64, pool_total / 4));
-            st = kv_manager_->stats();
-            reclaimable = kv_manager_->num_reclaimable_cached_blocks();
-            pool_total = kv_cache_raw_->total_blocks();
-        }
-        if (kv_valve_armed_(st.free_blocks, reclaimable, pool_total, unmet, st.active_sequences)) {
-            rt_.streaming_kv = true;
-            streaming_kv_auto_enables_.fetch_add(1, std::memory_order_relaxed);
-            int n_sinks = (config_.streaming_kv_n_sinks > 0) ? config_.streaming_kv_n_sinks : 4;
-            int win = (rt_.streaming_kv_window > 0) ? rt_.streaming_kv_window
-                                                    : model_->config().sliding_window;
-            if (win <= 0)
-                win = 4096;
-            rt_.streaming_kv_window = win;
-            executor_->set_streaming_kv(n_sinks, win);
-            IMP_LOG_WARN(
-                "KV cache >90%% full (%d free + %d reclaimable of %d blocks, live sequences need "
-                "%d more) - auto-enabling StreamingLLM (sinks=%d, window=%d, kv_cache.dtype=%s)",
-                st.free_blocks, reclaimable, pool_total, unmet, n_sinks, win,
-                kv_cache_raw_ ? qtype_name(kv_cache_raw_->qtype()) : "unknown");
+    switch (kv_pressure_.valve_check(*scheduler_,
+                                     graph_demotion_ == GraphDemotionReason::StreamingKvKvPressure)) {
+        case KvPressure::ValveAction::Armed:
             demote_graphs_(GraphDemotionReason::StreamingKvKvPressure);
-        }
-    } else if (rt_.streaming_kv && graph_demotion_ == GraphDemotionReason::StreamingKvKvPressure) {
-        // The way back (AUDIT_ARCH_2026 C-3): the valve above armed
-        // StreamingLLM and dropped graphs on a pool that was momentarily
-        // full. Once a fifth of it is free again and no live sequence
-        // carries an evicted window (a sentinel in a block table would be
-        // read by a replayed graph), both are undone. Runs only while the
-        // auto-arm is the demotion reason, so a configured StreamingLLM stays.
-        auto st = kv_manager_->stats();
-        const int reclaimable = kv_manager_->num_reclaimable_cached_blocks();
-        const int pool_total = kv_cache_raw_ ? kv_cache_raw_->total_blocks()
-                                             : st.total_blocks + st.free_blocks + st.cached_blocks;
-        if (kv_pressure_repromotes_graphs(st.free_blocks, reclaimable, pool_total,
-                                          scheduler_->active_evicted_count())) {
-            rt_.streaming_kv = false;
-            executor_->set_streaming_kv(0, 0);
-            IMP_LOG_INFO(
-                "KV cache pressure cleared (%d free + %d reclaimable of %d blocks, no live "
-                "sequence evicted) - StreamingLLM auto-enable lifted",
-                st.free_blocks, reclaimable, pool_total);
+            break;
+        case KvPressure::ValveAction::Lifted:
             promote_graphs_();
-        }
+            break;
+        case KvPressure::ValveAction::None:
+            break;
     }
-}
-
-int Engine::streaming_evict_(Request& req, int kv_bs) {
-    // StreamingLLM smart KV cache: once context exceeds the threshold,
-    // free middle blocks while keeping sinks + window. The decode kernel
-    // skips the freed (-1 sentinel) slots via its own n_sinks logic.
-    if (!rt_.streaming_kv)
-        return 0;
-    int n_sinks = (config_.streaming_kv_n_sinks > 0) ? config_.streaming_kv_n_sinks : 4;
-    int win = (rt_.streaming_kv_window > 0) ? rt_.streaming_kv_window : model_->config().sliding_window;
-    if (n_sinks <= 0 || win <= 0)
-        return 0;
-    int threshold = (config_.streaming_kv_threshold > 0) ? config_.streaming_kv_threshold
-                                                         : (n_sinks + win + (2 * kv_bs));
-    if (req.context_len() <= threshold)
-        return 0;
-    // Idempotent: returns 0 once this sequence is fully
-    // streamed, so accumulating gives the total context this
-    // request lost — which is what the caller is told.
-    const int freed = kv_manager_->evict_middle_blocks(req.id, n_sinks, win);
-    if (freed > 0) {
-        req.evicted_kv_tokens += freed * kv_bs;
-        // Pins the graph demotion while this sequence lives: a
-        // sentinel now sits in its block table (graph_eligibility.h).
-        streaming_kv_evicted_blocks_.fetch_add(static_cast<uint64_t>(freed), std::memory_order_relaxed);
-    }
-    return freed;
 }
 
 void Engine::step_decode(cudaStream_t dec_stream) {

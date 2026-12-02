@@ -13,12 +13,12 @@ void Engine::publish_metrics_snapshot() {
     constexpr auto rx = std::memory_order_relaxed;
     s.kv_pressure_rejections = kv_pressure_rejections_.load(rx);
     s.kv_pool_growths = kv_cache_raw_ ? kv_cache_raw_->growths() : 0;
-    s.streaming_kv_auto_enables = streaming_kv_auto_enables_.load(rx);
-    s.streaming_kv_evicted_blocks = streaming_kv_evicted_blocks_.load(rx);
+    s.streaming_kv_auto_enables = kv_pressure_.counters().auto_enables.load(rx);
+    s.streaming_kv_evicted_blocks = kv_pressure_.counters().evicted_blocks.load(rx);
     s.graph_repromotions = graph_repromotions_.load(rx);
     s.prefix_cache_evictions = kv_manager_ ? kv_manager_->cached_block_evictions() : 0;
     s.mixed_decode_steps = mixed_decode_steps_.load(rx);
-    s.kv_swaps_out = kv_swaps_out_.load(rx);
+    s.kv_swaps_out = kv_pressure_.counters().swaps_out.load(rx);
     s.kv_pool_floored = kv_pool_floored_;
     s.graph_demotion = graph_demotion_;
     s.decode_graph_replays = graph_.loop().tokens_delivered;

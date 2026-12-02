@@ -42,7 +42,7 @@ bool Engine::phrase_after_append_(Request& req, cudaStream_t stream) {
 bool Engine::decode_kv_exhausted_(std::shared_ptr<Request>& req, int blocks_needed, int blocks_have,
                                   int ctx_len) {
     // Admission reserved an expected length (#2486): overrun swaps to host, not cancel.
-    if (kv_swap_out_(*req))
+    if (kv_pressure_.swap_out(*req))
         return false;
     // KV exhausted: append_block already reclaimed cached blocks, so
     // the free pool AND all reclaimable cached blocks are empty.

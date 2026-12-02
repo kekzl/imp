@@ -514,7 +514,8 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/stop/stop_vocab.cpp
     src/runtime/stop/stop_slots.cpp
     src/runtime/stop/stop_snapshots.cpp
-    src/runtime/engine_kv_swap.cpp
+    src/runtime/kv_pressure/kv_pressure_valve.cpp
+    src/runtime/kv_pressure/kv_pressure_swap.cpp
     src/runtime/stop_mask.cpp
     src/runtime/banned_tokens.cpp
     src/runtime/ngram_draft.cpp

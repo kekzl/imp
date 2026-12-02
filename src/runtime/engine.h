@@ -10,6 +10,7 @@
 #include "runtime/cuda_graph.h"
 #include "runtime/prefill_graph_cache.h"
 #include "runtime/decode_graph/decode_graph_runner.h"
+#include "runtime/kv_pressure/kv_pressure.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
@@ -226,8 +227,6 @@ private:
     KVCache* kv_cache_raw_ = nullptr;  // Non-owning pointer (owned by kv_manager_)
     bool kv_pool_floored_ = false;     // the pool is the rescue floor, not a size
     std::atomic<uint64_t> kv_pressure_rejections_{0};
-    std::atomic<uint64_t> streaming_kv_auto_enables_{0};
-    std::atomic<uint64_t> streaming_kv_evicted_blocks_{0};
     std::atomic<uint64_t> graph_repromotions_{0};
     // Inkling2-Loop per-slot conv state and sliding K/V rings (exec/inkling_slab.h): before executor_, whose
     // forwards view it, so it is freed after them.
@@ -508,6 +507,8 @@ private:
     // Decode pipeline, constrained pipeline, async graph loop (decode_graph/); after stop_ and spec_,
     // which it holds by reference.
     DecodeGraphRunner graph_{services_, stop_, spec_.mtp(), mrope_};
+    // StreamingLLM valve, middle-block eviction, KV swap to host (kv_pressure/); writes rt_ (the valve).
+    KvPressure kv_pressure_{services_, rt_, config_};
     // The init-time Engine fields the decode graph launches read (serving pool views, SWA burst cap).
     [[nodiscard]] DecodeGraphRunner::LaunchInputs launch_inputs_() const;
     // The Engine state StopAndSnapshot's prefix-snapshot decisions read (chunking, C-API picture).
@@ -699,20 +700,10 @@ private:
     [[nodiscard]] bool decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs);
     [[nodiscard]] bool decode_kv_exhausted_(std::shared_ptr<Request>& req, int blocks_needed, int blocks_have,
                                             int ctx_len);
-    // The >90 % valve (arm StreamingLLM, or lift it) and the middle-block eviction (blocks freed).
+    // The >90 % valve (kv_pressure_.valve_check) plus the graph demotion or promotion it decided.
     // rescues: on an append that found the pool dry, arm and evict before the cancel; true = freed.
     void kv_valve_check_();
-    int streaming_evict_(Request& req, int kv_bs);
     [[nodiscard]] bool kv_valve_rescues_(Request& req, int kv_bs);
-    // KV swap (#2486, engine_kv_swap.cpp): out = KV to pinned host + SWAPPED, in = blocks back;
-    // false = nothing changed. wire: scheduler hook + admission mode. valve: never while swap answers.
-    [[nodiscard]] bool kv_swap_supported_() const;
-    void wire_kv_swap_();
-    [[nodiscard]] bool kv_valve_armed_(int free_blocks, int reclaimable, int pool_total, int unmet,
-                                       int live) const;
-    [[nodiscard]] bool kv_swap_out_(Request& req);
-    [[nodiscard]] bool kv_swap_in_(Request& req);
-    std::atomic<uint64_t> kv_swaps_out_{0};
     // One token per decode row of `logits` (row i = valid_decode[i]) with
     // each request's own sampling state (async batched sampler, device
     // penalty histories, per-row constraints, sync-only rows).
