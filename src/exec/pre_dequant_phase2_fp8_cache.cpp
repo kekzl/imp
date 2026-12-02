@@ -242,8 +242,9 @@ void QuantPipeline::pre_dequant_phase2_fp8_cache_(
     deduct_budget(remaining_budget, wcache_->fp8_bytes + phase2_fp16_bytes);
 }
 
-// gemm.i8_attn_proj: int8 + fp16-per-32 copies of the F16 q/k/v/o for the decode rows (gemv_i8b32_f16,
-// M <= 16); prefill keeps the 16-bit source. Charged like the FP8 sidecar: after the KV plan, one slab.
+// gemm.i8_attn_proj / i8_ffn_proj: int8 + fp16-per-32 copies of the F16 q/k/v/o / FFN trio for the decode
+// rows (gemv_i8b32_f16, M <= 16); prefill keeps the 16-bit source. Charged like the FP8 sidecar: after the KV
+// plan, one slab.
 void QuantPipeline::pre_dequant_phase2b_i8b32_attn_(const ModelConfig& cfg, const Fp8SidecarScope& scope,
                                                     cudaStream_t stream) {
     size_t scale_bytes = 0;
@@ -259,7 +260,7 @@ void QuantPipeline::pre_dequant_phase2b_i8b32_attn_(const ModelConfig& cfg, cons
     const size_t total = plan.bytes + scale_bytes;
     auto slab = DeviceOwned<uint8_t>::allocate(vram_alloc_, total, "i8b32_decode_sidecar");
     if (!slab.get()) {
-        IMP_LOG_WARN("i8_attn_proj: sidecar alloc failed (%.1f MiB): q/k/v/o decode reads the 16-bit weights",
+        IMP_LOG_WARN("i8b32 decode sidecar alloc failed (%.1f MiB): decode reads the 16-bit weights",
                      total / (1024.0 * 1024.0));
         (void)cudaGetLastError();
         return;
@@ -278,7 +279,7 @@ void QuantPipeline::pre_dequant_phase2b_i8b32_attn_(const ModelConfig& cfg, cons
     wcache_->i8b32_bytes = total;
     wcache_->i8b32_sidecar = std::move(slab);
     IMP_LOG_INFO(
-        "i8b32 decode sidecar: %zu attention projections (%.1f MiB, int8 + fp16 per 32; "
+        "i8b32 decode sidecar: %zu projections (%.1f MiB, int8 + fp16 per 32; "
         "full-precision source retained for prefill)",
         plan.entries.size(), total / (1024.0 * 1024.0));
 }
@@ -303,7 +304,8 @@ void QuantPipeline::pre_dequant_phase2b_fp8_ssm_sidecar_(const ModelConfig& cfg,
     const auto& prof = model_->profile();
     const Fp8SidecarScope scope = fp8_sidecar_scope(gp.fp8_attn_proj, prof.fp8_attn_proj_full,
                                                     gp.fp8_ffn_proj, prof.fp8_ffn_proj_auto, gp.i8_attn_proj,
-                                                    prof.i8_attn_proj_auto);
+                                                    prof.i8_attn_proj_auto, gp.i8_ffn_proj,
+                                                    prof.i8_ffn_proj_auto);
     pre_dequant_phase2b_i8b32_attn_(cfg, scope, stream);
     const bool attn_on = scope.attn_qo || scope.attn_kv;
     const Fp8SidecarPlan plan = plan_fp8_sidecar(

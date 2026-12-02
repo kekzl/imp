@@ -105,6 +105,11 @@ struct GEMM {
     // Nemotron-3-Nano NVFP4: decode +2.9 %, +66-141 MiB, KL 0.00059, top-1 99.22 %. Wins over fp8_attn_proj.
     // "auto" = on for every Gemma-4 and Nemotron-H NVFP4 (ModelProfile::i8_attn_proj_auto), else off.
     std::string i8_attn_proj = "auto";
+    // The same I8B32 decode copy for the dense FFN trio (w_gate / w_up / w_down and the shared-expert slots);
+    // takes them away from fp8_ffn_proj. BF16 E4B (q/k/v/o already i8): decode +41.6 %, +3334-3346 MiB, KL
+    // 0.00016, top-1 99.63 %; Gemma-4-26B NVFP4 vs its FP8 FFN: top-1 98.92 %, decode -4.3 %. "auto" = on for
+    // 16-bit Gemma-4 (ModelProfile::i8_ffn_proj_auto), else off; "on" / "off" force it.
+    std::string i8_ffn_proj = "auto";
 };
 
 // Former GEMM keys, values measured once and never moved (keys removed 2026-11-14).

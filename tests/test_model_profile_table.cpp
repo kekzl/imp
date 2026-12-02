@@ -143,6 +143,14 @@ TEST(ModelProfileTable, ArchKeyedFieldsAndSwaWindows) {
         EXPECT_EQ(imp::fp8_sidecar_scope("auto", q.fp8_attn_proj_full, "auto", q.fp8_ffn_proj_auto).ffn,
                   r->gemma4);
         EXPECT_FALSE(imp::fp8_sidecar_scope("auto", q.fp8_attn_proj_full, "off", q.fp8_ffn_proj_auto).ffn);
+        // gemm.i8_ffn_proj=auto: the FFN trio from the I8B32 copy on 16-bit Gemma-4 only (B-137); the NVFP4
+        // Gemma-4 keeps its FP8 FFN copy.
+        EXPECT_EQ(p.i8_ffn_proj_auto, r->gemma4) << "16-bit checkpoint";
+        EXPECT_FALSE(q.i8_ffn_proj_auto);
+        EXPECT_EQ(imp::fp8_sidecar_scope("auto", p.fp8_attn_proj_full, "auto", p.fp8_ffn_proj_auto, "auto",
+                                         p.i8_attn_proj_auto, "auto", p.i8_ffn_proj_auto)
+                      .ffn_i8,
+                  r->gemma4);
         EXPECT_EQ(p.deny_cublas_fp16_acc, r->gemma3 || r->gemma4 || r->gpt_oss);
         EXPECT_EQ(p.is_llama4, r->llama4);
         EXPECT_EQ(p.is_encoder, r->encoder);

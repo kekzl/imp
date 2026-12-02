@@ -538,6 +538,14 @@ fp8_ffn_proj         = "auto"
 # and every Nemotron-H NVFP4 checkpoint, off for every other arch; "on" / "off"
 # force it.
 i8_attn_proj         = "auto"
+# The same I8B32 decode copy for the dense FFN trio (w_gate / w_up / w_down,
+# shared-expert slots included; K % 256 != 0 stays 16-bit); takes it away from
+# fp8_ffn_proj. BF16 gemma-4-E4B-it with i8 q/k/v/o: decode 149.8 -> 212.1
+# tok/s, +3334-3346 MiB after start (sidecar 595.0 -> 3941.9 MiB), KL 0.00016
+# nats, top-1 99.63 %. Gemma-4-26B-A4B NVFP4 against its FP8 FFN copy: top-1
+# 98.92 %, decode 255.9 -> 245.0 tok/s. "auto" (default) = on for 16-bit
+# Gemma-4 checkpoints, off for every other; "on" / "off" force it.
+i8_ffn_proj          = "auto"
 # FP16-accumulate cuBLAS prefill GEMMs (CUBLAS_COMPUTE_16F). GeForce sm_120
 # runs FP32-accumulate tensor cores at 1/4 rate, so 32F caps prefill at
 # ~225 TFLOPS; 16F roughly doubles GEMM throughput (Qwen3-8B Q8_0 pp512
