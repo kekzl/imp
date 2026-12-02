@@ -101,7 +101,7 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
         // Reports KV capacity, not occupancy (invariant I7): callers need it before sending a long
         // prompt; harnesses need it to refuse measuring a clamped server.
         if (state.ctx && state.ctx->engine) {
-            kv_floored = state.ctx->engine->kv_pool_floored();
+            kv_floored = state.ctx->engine->metrics_snapshot().kv_pool_floored;
             if (const auto* kv = state.ctx->engine->kv_cache()) {
                 kv_blocks = kv->total_blocks();
                 kv_block_size = kv->block_size();

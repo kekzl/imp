@@ -266,7 +266,7 @@ TEST_F(RaggedPrefillTest, MixedDecodeRidersMatchSeparateSteps) {
         Engine engine;
         ASSERT_TRUE(engine.init(tm.model, ragged_engine_config()));
         mixed_out = run_staggered(engine, prompts, 8);
-        mixed_steps = engine.mixed_decode_steps();
+        mixed_steps = engine.metrics_snapshot().mixed_decode_steps;
         tm.cleanup();
     }
     {
@@ -276,7 +276,7 @@ TEST_F(RaggedPrefillTest, MixedDecodeRidersMatchSeparateSteps) {
         Engine engine;
         ASSERT_TRUE(engine.init(tm.model, ragged_engine_config()));
         plain_out = run_staggered(engine, prompts, 8);
-        EXPECT_EQ(engine.mixed_decode_steps(), 0u);
+        EXPECT_EQ(engine.metrics_snapshot().mixed_decode_steps, 0u);
         tm.cleanup();
     }
     EXPECT_GE(mixed_steps, 1u) << "no step carried riders: the late pair's prefill ran without the decoders";

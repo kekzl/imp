@@ -86,7 +86,8 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
 json capacity_error_envelope_(const ServerState& state, bool recurrent) {
     // floored: the pool fell back to its rescue floor (a few hundred tokens) - "shorten the prompt"
     // is not actionable there, it's a startup fault. Name which situation this is.
-    const bool floored = state.ctx && state.ctx->engine && state.ctx->engine->kv_pool_floored();
+    const bool floored = state.ctx && state.ctx->engine &&
+                         state.ctx->engine->metrics_snapshot().kv_pool_floored;
     const char* msg =
         recurrent ? "No recurrent-state slot could be committed for this request: the card has no VRAM left "
                     "above the allocator headroom (a lazily loaded vision tower or another tenant took it). "

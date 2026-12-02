@@ -72,7 +72,7 @@ TEST(EngineIntegrationTest, ConfigNeverIsHonouredWithoutExperts) {
 
     Engine engine;
     ASSERT_TRUE(engine.init(tm.model, cfg));
-    EXPECT_EQ(engine.graph_demotion_reason(), GraphDemotionReason::ConfigNever);
+    EXPECT_EQ(engine.metrics_snapshot().graph_demotion, GraphDemotionReason::ConfigNever);
 
     tm.cleanup();
 }
@@ -94,7 +94,7 @@ TEST(EngineIntegrationTest, ConfigAutoDoesNotClaimTheNeverReason) {
 
     Engine engine;
     ASSERT_TRUE(engine.init(tm.model, cfg));
-    EXPECT_NE(engine.graph_demotion_reason(), GraphDemotionReason::ConfigNever);
+    EXPECT_NE(engine.metrics_snapshot().graph_demotion, GraphDemotionReason::ConfigNever);
 
     tm.cleanup();
 }
