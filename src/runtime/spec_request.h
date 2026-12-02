@@ -16,7 +16,7 @@ namespace imp {
 // Wire ceiling for a per-request depth. The real bound is the device chain
 // buffer (kMtpMaxChainK, src/compute/mtp_forward.h); this header stays free
 // of the CUDA include chain, so the two are tied by a static_assert in
-// engine_spec_mtp.cpp instead of an include.
+// spec/spec_mtp.cpp instead of an include.
 inline constexpr int kSpecRequestMaxMtpK = 16;
 
 enum class SpecDecline {
@@ -74,7 +74,7 @@ constexpr const char* spec_decline_detail(SpecDecline d) {
 struct MtpRequestState {
     // Request::spec_mtp_k. -1 = the caller said nothing, take the server default.
     int requested_k = -1;
-    // Engine::mtp_spec_decode_k(): the depth this process armed. 0 = none.
+    // MtpDrafter::k(): the depth this process armed. 0 = none.
     int armed_k = 0;
     // The checkpoint carries MTP tensors (loaded or not).
     bool head_present = false;

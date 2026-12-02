@@ -5,6 +5,7 @@
 
 #include "model/model.h"
 #include "runtime/config.h"
+#include "runtime/dspark_drafter.h"  // ~SpecDecoder destroys dspark_
 #include "runtime/request.h"
 #include "runtime/token_recycle_draft.h"
 #include "core/config/speculative.h"  // kRecycleSlots, kSpecBurst, kSpecMissBurst
@@ -17,7 +18,7 @@ namespace imp {
 SpecDecoder::SpecDecoder(EngineServices svc) : svc_(svc) {}
 SpecDecoder::~SpecDecoder() = default;
 
-// Model-level gates, split out of Engine::spec_verify_gates_ok_ so spec_ngram_enabled_
+// Model-level gates, split out of Engine::spec_verify_gates_ok_ so ngram_enabled
 // can ask the same question without the per-request checks. Nothing here
 // depends on a request, so a false answer means "this model never speculates,
 // whatever the flag says".
@@ -41,6 +42,24 @@ void SpecDecoder::resolve_model_capable(bool recurrent, bool experts_on_host, bo
             return false;
         return chunked_prefill;
     }();
+}
+
+SpecDrafterState SpecDecoder::drafter_state(const Request& req) const {
+    SpecDrafterState s;
+    s.model_capable = model_capable_;
+    // "speculative": false means no speculation at all, not just "no
+    // n-gram speculation" - it must also stop MTP and recycling (#1639).
+    const bool forced_off = req.spec_override == 0;
+    s.ngram_on = req.spec_override >= 0 ? req.spec_override == 1 : svc_.rc.speculative->ngram;
+    // The head is a per-request contract, not a process-wide switch: a
+    // request may lower its depth or turn it off, and asking for it on a
+    // process that armed nothing is a DECLINE with a reason rather than a
+    // silent plain decode (spec_request.h). The rule is shared with the
+    // server so the two cannot disagree about what a request asked for.
+    s.mtp_on = mtp_.request_k(req) > 0;
+    s.recycling_on = !forced_off && svc_.rc.speculative->token_recycling;
+    s.dspark_on = !forced_off && dspark_ != nullptr;
+    return s;
 }
 
 SuffixDraftIndex& SpecDecoder::suffix_index(const Request& req) {

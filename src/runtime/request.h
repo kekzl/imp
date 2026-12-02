@@ -160,7 +160,7 @@ struct Request {
     int spec_recycle_fed = 0;
     // Per-request n-gram speculation override (tri-state): -1 = use the global speculative.ngram
     // default, 0 = force OFF, 1 = force ON. Lets requests opt in/out independently on the same
-    // server. Resolved via Engine::spec_ngram_enabled_.
+    // server. Resolved via SpecDecoder::ngram_enabled.
     // Per-request `"speculative": true/false`: -1 = unset, 0 = off, 1 = on. Named for the field,
     // not one drafter: false disables n-gram, MTP head, AND token recycling (#1639); true enables
     // whatever the model and operator config allow (cannot conjure an MTP head the checkpoint lacks).

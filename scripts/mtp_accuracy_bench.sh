@@ -13,7 +13,7 @@ MODEL=${MTP_MODEL:-$HOME/models/Qwen3.8-27B-NVFP4-vllm}
 MAX_TOKENS=${MTP_MAX_TOKENS:-128}
 K=${MTP_K:-1}
 
-# mtp_accuracy_ (Engine::mtp_accuracy_, engine_scheduler.cpp) scores only EAGER decode steps
+# mtp_accuracy_ (MtpDrafter::mtp_accuracy_, spec/spec_mtp_decode.cpp) scores only EAGER decode steps
 # (head's depth-1 draft vs the main model's next token); with the verify loop running, or the
 # economics guard unbinding the head, it sees almost nothing.
 # speculative.hybrid=false removes the verify loop on a hybrid so this measures teacher-forced

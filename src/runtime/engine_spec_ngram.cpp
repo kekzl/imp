@@ -29,7 +29,7 @@
 // the slab and re-forwards the accepted prefix. Draft sources: the
 // suffix/ngram matcher first; when it has no match and an MTP head is
 // enabled (--mtp-spec-decode / speculative.mtp_k), the pending MTP chain
-// fills the chunk (engine_spec_mtp.cpp).
+// fills the chunk (spec/spec_mtp.cpp).
 // =============================================================================
 
 #include "compute/json_constrain.h"
@@ -158,7 +158,7 @@ const char* Engine::spec_verify_gate_refusal_(const Request& req, bool ignore_th
     // the rest of the generation, #847), so verifies between forcing points
     // are legal there; the accept loop ends a chunk at the budget (spec_accept_rows think_left).
     if (!ignore_think && req.think_budget > 0.0f && req.in_think_block) {
-        if (!(mtp_spec_decode_enabled() && mtp_bound(mtp_active_, mtp_pool_, req.id)))
+        if (!spec_.mtp().holds_eager(req))
             return "think_budget_in_block";
         // Forcing due: the eager step must run NOW to force </think>; a
         // verify would emit past the exhausted budget instead.
@@ -879,15 +879,15 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     auto& [draft, draft_start] = nd;
     // The history matcher is the n-gram source, so it answers to the n-gram
     // flag alone. The step is entered whenever ANY drafter is enabled
-    // (spec_any_drafter_enabled_), letting MTP and token recycling reach the
+    // (SpecDecoder::any_drafter_enabled), letting MTP and token recycling reach the
     // verify with `speculative.ngram=false` without dragging the matcher in.
     // Host-resident experts: MTP drafts only (k + 1 rows, SpecDecoder::resolve_model_capable).
-    const bool ngram_source_on = spec_ngram_enabled_(*req) && !experts_on_host_;
+    const bool ngram_source_on = spec_.ngram_enabled(*req) && !experts_on_host_;
     if (ngram_source_on)  // off: fall through to the MTP / recycling sources below
         nd = scfg.suffix ? suffix_draft(spec_.suffix_index(*req), spec_.suffix_indexes(), *req, pred_end, k)
                          : history_draft(*req, k, scfg);
-    if (dspark_)  // the block drafter replaces the matcher (engine_dspark.cpp)
-        nd = {dspark_draft_(*req), -1};
+    if (spec_.dspark_on())  // the block drafter replaces the matcher (spec/spec_dspark.cpp)
+        nd = {spec_.dspark_draft(*req), -1};
     const bool draft_from_prediction = draft_start >= pred_begin && draft_start < pred_end;
     // #964 stage 2, depth-aware long-context gate: a verify step's cost
     // rises with context, so a 1-token draft stops paying past a
@@ -907,8 +907,8 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     std::vector<std::vector<int32_t>> mc;  // multi-candidate rows (route a, token recycling)
     int mc_depth = 0;
     bool draft_from_mtp = false;
-    if (draft.empty() && mtp_spec_decode_enabled()) {
-        draft = mtp_take_draft_(*req);
+    if (draft.empty() && spec_.mtp().enabled()) {
+        draft = spec_.mtp().take_draft(*req);
         draft_from_mtp = !draft.empty();
     }
     // Token-Recycling fallback: adjacency draft from the last emitted token.
@@ -927,7 +927,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
         // decode-attn verify route; the grouped rows are incompatible with
         // the linear-draft penalty replication and the MTP row consumer.
         const bool mc_route_ok = decode_attn_route_ok(*model_, ssm_state_ != nullptr, swa_sizing_active_) &&
-                                 !mc_refused && !mtp_spec_decode_enabled();
+                                 !mc_refused && !spec_.mtp().enabled();
         if (draft.empty())
             recycle_draft(spec_.recycle_table(), *req, scfg, k, offload_mgr_ != nullptr, mc_route_ok,
                           ssm_state_ != nullptr, *model_, draft, mc, mc_depth);
@@ -948,9 +948,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
         // this request: a burst desyncs the MTP cache for the rest of the
         // generation (#847 sync gate). True = step handled by the burst
         // launch; false = no usable draft, normal decode step.
-        return !req->spec_ngram_given_up &&
-               !(mtp_spec_decode_enabled() && mtp_bound(mtp_active_, mtp_pool_, req->id)) &&
-               spec_burst_launch_ok_(*req) &&
+        return !req->spec_ngram_given_up && !spec_.mtp().holds_eager(*req) && spec_burst_launch_ok_(*req) &&
                try_launch_async_graph_loop(req, req->output_tokens.back(), stream,
                                            spec_.effective_miss_burst(*req));
     }
@@ -1161,10 +1159,10 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
 
     // MTP bookkeeping runs BEFORE the hybrid re-forward below: it consumes
     // this chunk's hidden rows, which the re-forward overwrites.
-    if (mtp_spec_decode_enabled())
-        mtp_post_verify_update_(*req, emitted, ch.mc_on ? mc_row0 : 0);
+    if (spec_.mtp().enabled())
+        spec_.mtp().post_verify_update(*req, emitted, ch.mc_on ? mc_row0 : 0);
     // rows 0..matched: the anchor and the accepted drafts
-    dspark_post_verify_(ch.mc_on ? 0 : emitted, ch.p0);
+    spec_.dspark_post_verify(ch.mc_on ? 0 : emitted, ch.p0);
 
     // Drop KV for rejected draft positions: keep t0 + matched drafts.
     kv_manager_->rollback(req->id, ch.p0 + 1 + matched);
@@ -1182,9 +1180,9 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     account_verify(*req, ch.K, matched, emitted, draft_from_prediction);
     if (draft_from_mtp)
         mtp_verify_econ(
-            mtp_active_, scfg, emitted, ch.K, matched, [&] { return mtp_request_k_(*req); },
-            [&] { return mtp_chain_k_(); }, [&](const char* why) { mtp_unbind_(why); });
-    judge_spec_giveup(*req, scfg, offload_mgr_ != nullptr, dspark_ != nullptr);
+            spec_.mtp().active(), scfg, emitted, ch.K, matched, [&] { return spec_.mtp().request_k(*req); },
+            [&] { return spec_.mtp().chain_k(); }, [&](const char* why) { spec_.mtp().unbind(why); });
+    judge_spec_giveup(*req, scfg, offload_mgr_ != nullptr, spec_.dspark_on());
 
     return true;
 }

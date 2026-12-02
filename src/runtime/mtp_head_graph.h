@@ -1,5 +1,5 @@
 #pragma once
-// CUDA graphs of the batched MTP head pass (Engine::mtp_head_pass_, the MTP head graph): one per
+// CUDA graphs of the batched MTP head pass (MtpDrafter::head_pass, the MTP head graph): one per
 // (fed rows, requests, chain). First use eager (cuBLASLt picks and caches the shapes' algos), second use
 // captured, then replayed; the scan nodes' smem follows the pass's largest position
 // (mtp_scan_nodes_set_rows).

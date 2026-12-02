@@ -293,15 +293,15 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
                                     tg_toks, prefill_ms, decode_ms, total_ms});
 
         // Phase 3.5 telemetry: report MTP draft accuracy if measured.
-        if (imp::Engine* engine = ctx->engine.get(); engine && engine->mtp_spec_decode_enabled()) {
-            auto acc = engine->mtp_accuracy();
+        if (imp::Engine* engine = ctx->engine.get(); engine && engine->spec().mtp().enabled()) {
+            auto acc = engine->spec().mtp().accuracy();
             if (acc.total > 0) {
                 fprintf(stderr, "mtp     %d / %d drafts matched (%.1f%% accept rate)\n", acc.matches,
                         acc.total, 100.0f * acc.rate());
             }
             // Per-lookahead chain accept (K>1 measurement). chain_accept_[0]
             // duplicates mtp accuracy above; print [1..] only when present.
-            auto chain = engine->mtp_chain_accept();
+            auto chain = engine->spec().mtp().chain_accept();
             for (size_t k = 1; k < chain.size(); ++k) {
                 if (chain[k].total > 0) {
                     fprintf(stderr, "mtp[k=%zu] %d / %d drafts matched (%.1f%% accept @ +%zu lookahead)\n", k,

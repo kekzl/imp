@@ -1,7 +1,7 @@
 #pragma once
 
 // State of the batched speculative verify (engine_spec_batch_verify.cpp) and
-// of the per-request MTP bindings (engine_spec_mtp.cpp), kept out of
+// of the per-request MTP bindings (spec/spec_mtp.cpp), kept out of
 // engine.h: docs/archive/plans/2026-09-11-batched-mtp-verify.md.
 
 #include "memory/host_pinned.h"
@@ -63,7 +63,7 @@ struct BatchVerifyState {
     mutable const char* last_refusal = nullptr;  // one log line per distinct reason
 };
 
-// One request's MTP binding: the ACTIVE one lives in Engine::mtp_active_
+// One request's MTP binding: the ACTIVE one lives in MtpDrafter::mtp_active_
 // (req >= 0); others park in MtpBindPool::binds while another request is
 // active. With one KV slot (batched verify off) a new request evicts the
 // parked one.
@@ -125,7 +125,7 @@ inline void mtp_econ_count(MtpBind& b, int emitted, int rows, bool batched) {
     b.econ_batched += batched ? 1 : 0;
 }
 
-// Would req_id's prompt take a head KV slot (mtp_acquire_slot_): bound already, fewer than bind_cap
+// Would req_id's prompt take a head KV slot (MtpDrafter::acquire_slot): bound already, fewer than bind_cap
 // requests bound, or a parked binding to evict. The ACTIVE binding never yields its slot, so a prompt
 // arriving behind it drafts nothing and may ride the ragged prefill forward instead of the serial one.
 // History-only slots (bind_cap < slots) never let a second request bind.

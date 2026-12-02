@@ -51,9 +51,9 @@ namespace imp {
 void Engine::prewarm_spec_scratch_() {
     // Plan row "MTP draft workspace", taken before Serving (Qwen3.8-27B: 360 MiB after init_complete
     // until #3038); arms MTP, so the scratch below is prewarmed for it too.
-    take_planned_mtp_workspace_();
+    spec_.mtp().take_planned_workspace([this] { prewarm_spec_state_scratch_(); });
     const auto& scfg = *runtime_config_.speculative;
-    const bool spec_on = scfg.ngram || scfg.suffix || scfg.capture || mtp_spec_decode_enabled();
+    const bool spec_on = scfg.ngram || scfg.suffix || scfg.capture || spec_.mtp().enabled();
     if (!spec_on || !executor_)
         return;
 
@@ -82,14 +82,20 @@ void Engine::prewarm_spec_scratch_() {
                  table_cap, spec_capture_ctx_cap_);
 }
 
+// API glue (imp_enable_mtp_spec_decode): the workspace is SpecDecoder's, the hybrid verify scratch it
+// prewarms in the same labelled scope is still Engine's (B-172 step 4c).
+bool Engine::enable_mtp_spec_decode(int k) {
+    return spec_.mtp().enable(k, [this] { prewarm_spec_state_scratch_(); });
+}
+
 int Engine::spec_capture_bucket_max_() const {
     const auto& scfg = *runtime_config_.speculative;
     // kSpecDraftK / kSpecSuffixKMax size the matcher and recycling drafts; an MTP-only run keeps k + 1 rows.
     int k_max = (scfg.ngram || scfg.token_recycling) ? cfg::kSpecDraftK : 1;
     if (scfg.suffix && scfg.ngram)
         k_max = std::max(k_max, cfg::kSpecSuffixKMax);
-    if (mtp_spec_decode_enabled())
-        k_max = std::max(k_max, mtp_spec_decode_k());
+    if (spec_.mtp().enabled())
+        k_max = std::max(k_max, spec_.mtp().k());
     return k_max + 1;
 }
 

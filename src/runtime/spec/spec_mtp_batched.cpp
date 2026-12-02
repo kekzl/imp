@@ -1,14 +1,15 @@
 // Batched feeds of the MTP head: the batched verify's ragged pass over every bound request's emitted pairs
-// (mtp_batched_feed_), and the MTP carry, which keeps a bound request's head cache in step through
-// batched decode by carrying its hidden rows (mtp_carry_rows_) until their next token is known
-// (mtp_carry_flush_). Pairing convention and the binding invariant: engine_spec_mtp.cpp.
+// (mtp_batched_feed), and the MTP carry, which keeps a bound request's head cache in step through
+// batched decode by carrying its hidden rows (mtp_carry_rows) until their next token is known
+// (mtp_carry_flush). Pairing convention and the binding invariant: spec_mtp.cpp.
+
+#include "runtime/spec/spec_decoder.h"
 
 #include "compute/mtp_forward.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "model/model.h"
 #include "quant/nvfp4_quant.h"
-#include "runtime/engine.h"
 #include "runtime/engine_internal.h"
 #include "runtime/mtp_head_graph.h"
 #include "runtime/request.h"
@@ -22,7 +23,7 @@ namespace imp {
 static_assert(kMtpCarryRows <= kMtpFeedRows, "a full carry feeds the head in one mtp_feed_batch pass");
 
 namespace {
-// The unbind reason of a failed Engine::mtp_head_pass_ (its negative returns).
+// The unbind reason of a failed MtpDrafter::head_pass (its negative returns).
 const char* mtp_head_pass_failure(int code) {
     switch (code) {
         case -1:
@@ -35,67 +36,82 @@ const char* mtp_head_pass_failure(int code) {
 }
 }  // namespace
 
-void Engine::mtp_batched_feed_(const std::vector<std::shared_ptr<Request>>& reqs,
-                               const std::vector<int>& rows, const std::vector<int>& emitted,
-                               cudaStream_t stream) {
-    auto* ws = mtp_ws_storage_.get();
-    if (ws == nullptr || !model_ || !model_->mtp_ || !model_->mtp_->loaded)
-        return;
-    const int N = static_cast<int>(reqs.size());
-    if (ws->feed_rows_cap <= 0 || ws->d_b_h_final == nullptr) {
-        for (int g = 0; g < N; ++g)
-            if (mtp_bound(mtp_active_, mtp_pool_, reqs[g]->id))
-                mtp_post_verify_update_(*reqs[g], emitted[g], rows[g]);
-        return;
-    }
-    int n_rows_total = 0;
-    for (int g = 0; g < N; ++g)
-        n_rows_total = std::max(n_rows_total, rows[g] + emitted[g]);
-    Tensor h = executor_->view_hidden(std::max(1, n_rows_total));
-    if (h.data == nullptr)
-        return;
+struct MtpDrafter::FeedRows {
     std::vector<int32_t> toks;
     std::vector<int> src, slots, pos, last_row, bound_g;
-    // Drafts past the first (bv_.depth >= 2): chained head rows per bound request at its next position.
+    // Drafts past the first (bv.depth >= 2): chained head rows per bound request at its next position.
     std::vector<int> chain_slot, chain_pos;
+};
+
+// The pass rows of batched_feed: each bound request's emitted (token, hidden row) pairs at its head slot.
+void MtpDrafter::collect_feed_rows(const std::vector<std::shared_ptr<Request>>& reqs,
+                                   const std::vector<int>& rows, const std::vector<int>& emitted,
+                                   FeedRows& out) {
+    auto* ws = mtp_ws_storage_.get();
+    const int N = static_cast<int>(reqs.size());
     for (int g = 0; g < N; ++g) {
         Request& req = *reqs[g];
         // Plain batched steps before this verify (speculative.mtp_batch_verify); a failed feed unbinds.
-        mtp_carry_flush_(req);
+        carry_flush(req);
         if (emitted[g] <= 0 || req.status != RequestStatus::DECODING ||
             !mtp_bound(mtp_active_, mtp_pool_, req.id))
             continue;
-        mtp_activate_(req.id);
+        activate(req.id);
         const int p0 = req.context_len() - emitted[g] - 1;
         if (ws->mtp_pos != p0) {
-            mtp_unbind_("desync before batched feed");
+            unbind("desync before batched feed");
             continue;
         }
-        if (static_cast<int>(toks.size()) + emitted[g] > ws->feed_rows_cap) {
-            mtp_unbind_("batched feed rows full");
+        if (static_cast<int>(out.toks.size()) + emitted[g] > ws->feed_rows_cap) {
+            unbind("batched feed rows full");
             continue;
         }
         const int32_t* t = req.output_tokens.data() + req.output_tokens.size() -
                            static_cast<size_t>(emitted[g]);
         for (int j = 0; j < emitted[g]; ++j) {
-            toks.push_back(t[j]);
-            src.push_back(rows[g] + j);
-            slots.push_back(ws->cur_slot);
-            pos.push_back(ws->mtp_pos + j);
+            out.toks.push_back(t[j]);
+            out.src.push_back(rows[g] + j);
+            out.slots.push_back(ws->cur_slot);
+            out.pos.push_back(ws->mtp_pos + j);
         }
-        last_row.push_back(static_cast<int>(toks.size()) - 1);
-        bound_g.push_back(g);
-        chain_slot.push_back(ws->cur_slot);
-        chain_pos.push_back(ws->mtp_pos + emitted[g]);
+        out.last_row.push_back(static_cast<int>(out.toks.size()) - 1);
+        out.bound_g.push_back(g);
+        out.chain_slot.push_back(ws->cur_slot);
+        out.chain_pos.push_back(ws->mtp_pos + emitted[g]);
     }
+}
+
+void MtpDrafter::batched_feed(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& rows,
+                              const std::vector<int>& emitted, const BatchVerifyState& bv,
+                              cudaStream_t stream) {
+    auto* ws = mtp_ws_storage_.get();
+    if (ws == nullptr || !svc_.model || !svc_.model->mtp_ || !svc_.model->mtp_->loaded)
+        return;
+    const int N = static_cast<int>(reqs.size());
+    if (ws->feed_rows_cap <= 0 || ws->d_b_h_final == nullptr) {
+        for (int g = 0; g < N; ++g)
+            if (mtp_bound(mtp_active_, mtp_pool_, reqs[g]->id))
+                post_verify_update(*reqs[g], emitted[g], rows[g]);
+        return;
+    }
+    int n_rows_total = 0;
+    for (int g = 0; g < N; ++g)
+        n_rows_total = std::max(n_rows_total, rows[g] + emitted[g]);
+    Tensor h = svc_.executor->view_hidden(std::max(1, n_rows_total));
+    if (h.data == nullptr)
+        return;
+    FeedRows fr;
+    collect_feed_rows(reqs, rows, emitted, fr);
+    const std::vector<int32_t>& toks = fr.toks;
+    const std::vector<int>& bound_g = fr.bound_g;
     if (bound_g.empty())
         return;
     const int n = static_cast<int>(toks.size());
     const int m = static_cast<int>(bound_g.size());
     auto fail_all = [&](const char* why) {
         for (int g : bound_g) {
-            mtp_activate_(reqs[g]->id);
-            mtp_unbind_(why);
+            activate(reqs[g]->id);
+            unbind(why);
         }
     };
     // Timing (host wall through the draft D2H sync below), logged every 100
@@ -104,15 +120,16 @@ void Engine::mtp_batched_feed_(const std::vector<std::shared_ptr<Request>>& reqs
     static long long t_calls = 0, t_rows = 0;
     const auto t0 = std::chrono::steady_clock::now();
     // The next drafts per request land in ws->d_chain_tokens: m rows per draft level (the step depth of m).
-    if (std::max(bv_.depth, bound_verify_step_depth(bv_, m)) * m > imp::kMtpChainSlots * imp::kMtpMaxChainK ||
+    if (std::max(bv.depth, bound_verify_step_depth(bv, m)) * m > imp::kMtpChainSlots * imp::kMtpMaxChainK ||
         ws->d_chain_tokens == nullptr) {
         fail_all("batched draft: too many rows");
         return;
     }
     // Every table of the pass (feed rows, draft gather rows, chain rows) in one pinned H2D.
     imp::MtpPassTables tab;
-    if (!imp::mtp_head_pass_upload(*ws, toks.data(), src.data(), slots.data(), pos.data(), n, last_row.data(),
-                                   chain_slot.data(), chain_pos.data(), m, stream, tab)) {
+    if (!imp::mtp_head_pass_upload(*ws, toks.data(), fr.src.data(), fr.slots.data(), fr.pos.data(), n,
+                                   fr.last_row.data(), fr.chain_slot.data(), fr.chain_pos.data(), m, stream,
+                                   tab)) {
         fail_all("batched feed failed");
         return;
     }
@@ -121,11 +138,10 @@ void Engine::mtp_batched_feed_(const std::vector<std::shared_ptr<Request>>& reqs
     const int32_t* h_out = nullptr;
     // Sampled requests' drafts draw with their verify rows' seeds (agent replay: 2.981 -> 3.461 tokens per
     // step).
-    const std::vector<VerifySampling> draws = engine_internal::draft_row_draws(reqs, bound_g,
-                                                                               kMtpBoundVerifyMaxDepth,
-                                                                               model_->config_.vocab_size);
-    const int n_out = mtp_head_pass_(tab, h.data, mtp_draft_lm_head_nvfp4_(head_view), stream, &h_out,
-                                     draws.empty() ? nullptr : draws.data(), static_cast<int>(draws.size()));
+    const std::vector<VerifySampling> draws = engine_internal::draft_row_draws(
+        reqs, bound_g, kMtpBoundVerifyMaxDepth, svc_.model->config_.vocab_size);
+    const int n_out = head_pass(tab, h.data, draft_lm_head_nvfp4(head_view), bv, stream, &h_out,
+                                draws.empty() ? nullptr : draws.data(), static_cast<int>(draws.size()));
     if (n_out < 0) {
         fail_all(mtp_head_pass_failure(n_out));
         return;
@@ -143,21 +159,21 @@ void Engine::mtp_batched_feed_(const std::vector<std::shared_ptr<Request>>& reqs
         int32_t drafts[kMtpBoundVerifyMaxDepth];
         for (int lv = 0; lv < levels; ++lv)
             drafts[lv] = h_out[(static_cast<size_t>(lv) * m) + i];
-        mtp_batched_set_draft_(*reqs[g], emitted[g], {drafts, static_cast<size_t>(levels)});
+        batched_set_draft(*reqs[g], emitted[g], {drafts, static_cast<size_t>(levels)});
     }
 }
 
 // A bound request after the batched feed: its emitted tokens join the head history, the drafts (cut at the
 // first invalid token and at the request's own mtp_k) become its pending chain for the next verify.
-void Engine::mtp_batched_set_draft_(const Request& req, int emitted, std::span<const int32_t> drafts) {
+void MtpDrafter::batched_set_draft(const Request& req, int emitted, std::span<const int32_t> drafts) {
     auto* ws = mtp_ws_storage_.get();
-    const int vocab_size = model_->config_.vocab_size;
-    mtp_activate_(req.id);
+    const int vocab_size = svc_.model->config_.vocab_size;
+    activate(req.id);
     const int32_t* t = req.output_tokens.data() + req.output_tokens.size() - static_cast<size_t>(emitted);
     mtp_active_.history.insert(mtp_active_.history.end(), t, t + emitted);
     ws->mtp_pos += emitted;
     mtp_active_.pending.clear();
-    const size_t cap = std::min(drafts.size(), static_cast<size_t>(std::max(mtp_request_k_(req), 1)));
+    const size_t cap = std::min(drafts.size(), static_cast<size_t>(std::max(request_k(req), 1)));
     for (size_t i = 0; i < cap && drafts[i] >= 0 && drafts[i] < vocab_size; ++i)
         mtp_active_.pending.push_back(drafts[i]);
     if (mtp_active_.pending.empty()) {
@@ -169,26 +185,26 @@ void Engine::mtp_batched_set_draft_(const Request& req, int emitted, std::span<c
     mtp_pool_.pending_prediction = mtp_active_.pending.front();
 }
 
-void Engine::mtp_carry_rows_(const std::vector<std::shared_ptr<Request>>& rows, int pos_bias,
-                             cudaStream_t stream) {
+void MtpDrafter::carry_rows(const std::vector<std::shared_ptr<Request>>& rows, int pos_bias,
+                            cudaStream_t stream) {
     auto* ws = mtp_ws_storage_.get();
     if (ws == nullptr || ws->d_carry == nullptr || rows.size() < 2 ||
         (mtp_active_.req < 0 && mtp_pool_.binds.empty()))
         return;
     const int n = static_cast<int>(rows.size());
     const size_t row_bytes = static_cast<size_t>(imp::mtp_h_prev_cols(*ws)) * sizeof(__half);
-    Tensor h = executor_->view_mtp_hidden(n);
+    Tensor h = svc_.executor->view_mtp_hidden(n);
     if (h.data == nullptr)
         return;
     for (int g = 0; g < n; ++g) {
         const Request& req = *rows[g];
         if (req.status != RequestStatus::DECODING || !mtp_bound(mtp_active_, mtp_pool_, req.id))
             continue;
-        mtp_activate_(req.id);
+        activate(req.id);
         const int pos = req.context_len() - 1 + pos_bias;
         int idx = mtp_carry_index(ws->mtp_pos, mtp_active_.carry_n, pos);
         if (idx >= ws->carry_rows_cap) {
-            mtp_carry_flush_(req);
+            carry_flush(req);
             if (mtp_active_.req != req.id)
                 continue;  // the feed failed and unbound it
             idx = mtp_carry_index(ws->mtp_pos, mtp_active_.carry_n, pos);
@@ -208,11 +224,11 @@ void Engine::mtp_carry_rows_(const std::vector<std::shared_ptr<Request>>& rows, 
     }
 }
 
-void Engine::mtp_carry_flush_(const Request& req, int draft_k) {
+void MtpDrafter::carry_flush(const Request& req, int draft_k) {
     auto* ws = mtp_ws_storage_.get();
     if (ws == nullptr || ws->d_carry == nullptr || !mtp_bound(mtp_active_, mtp_pool_, req.id))
         return;
-    mtp_activate_(req.id);
+    activate(req.id);
     const int n = mtp_carry_feedable(ws->mtp_pos, mtp_active_.carry_n, req.context_len());
     if (n <= 0)
         return;
@@ -237,15 +253,15 @@ void Engine::mtp_carry_flush_(const Request& req, int draft_k) {
     const bool draft = draft_k > 0 && left == 0 && req.status == RequestStatus::DECODING;
     const int k_live = mtp_active_.k_live;  // the chain depth the request's next lone verify resumes at
     mtp_active_.k_live = draft ? draft_k : k_live;
-    const bool fed = mtp_feed_pairs_(toks.data(), base, n, /*chain_after=*/draft);
+    const bool fed = feed_pairs(toks.data(), base, n, /*chain_after=*/draft);
     mtp_active_.k_live = k_live;
     if (!fed) {
-        mtp_unbind_("carried feed failed (kv cap or forward error)");
+        unbind("carried feed failed (kv cap or forward error)");
         return;
     }
     if (left > 0 && cudaMemcpyAsync(base, base + (static_cast<size_t>(n) * row_bytes),
                                     static_cast<size_t>(left) * row_bytes, cudaMemcpyDeviceToDevice,
-                                    decode_stream()) != cudaSuccess) {
+                                    svc_.decode_stream) != cudaSuccess) {
         mtp_active_.carry_n = -1;
         return;
     }

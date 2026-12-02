@@ -795,8 +795,7 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
     }
     // head_present: true when the checkpoint ships MTP tensors this load declined to upload, so a
     // concurrency-driven decline is distinguishable from "no head at all".
-    state.armed_mtp_k.store(state.ctx ? state.ctx->engine->mtp_spec_decode_k() : 0,
-                            std::memory_order_relaxed);
+    state.armed_mtp_k.store(state.ctx ? state.ctx->engine->spec().mtp().k() : 0, std::memory_order_relaxed);
     state.mtp_head_loaded.store(state.model->model->mtp_ && state.model->model->mtp_->loaded,
                                 std::memory_order_relaxed);
     state.mtp_head_present.store(state.mtp_head_loaded.load(std::memory_order_relaxed) ||

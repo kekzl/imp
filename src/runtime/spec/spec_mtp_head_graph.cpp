@@ -1,6 +1,8 @@
-// The batched MTP head pass (Engine::mtp_head_pass_): feed, draft LM head, chain, drafts D2H. With
+// The batched MTP head pass (MtpDrafter::head_pass): feed, draft LM head, chain, drafts D2H. With
 // the MTP head graph one CUDA graph per (fed rows, requests, chain) replays it instead of ~56
 // launches; cache and bound in mtp_head_graph.h.
+
+#include "runtime/spec/spec_decoder.h"
 
 #include "compute/gemm.h"
 #include "compute/mtp_forward.h"
@@ -10,7 +12,6 @@
 #include "model/model.h"
 #include "quant/nvfp4_quant.h"
 #include "runtime/cuda_graph.h"
-#include "runtime/engine.h"
 #include "runtime/config.h"
 #include "core/config/speculative.h"
 #include "runtime/mtp_head_graph.h"
@@ -171,7 +172,7 @@ int run_head_pass(const HeadPassInputs& in, const MtpPassTables& tab, int chain,
                                          0, in.draw_top_k))
         return -2;
     // Draft lv + 1 per bound request: (draft lv, the head's own final-norm row) at the request's next
-    // position in one more ragged pass, the device chain of mtp_feed_pairs_ batched over requests (drafts
+    // position in one more ragged pass, the device chain of mtp_feed_pairs batched over requests (drafts
     // never leave the device). Level 1 reads the last fed row, levels 2+ the chain's own rows 0..m-1.
     for (int lv = 1; lv <= chain; ++lv) {
         const bool ok = mtp_feed_rows_multislot_dev(
@@ -199,9 +200,9 @@ int run_head_pass(const HeadPassInputs& in, const MtpPassTables& tab, int chain,
 
 }  // namespace
 
-int Engine::mtp_head_pass_(const MtpPassTables& tab, const void* hidden, const NvFP4QuantResult* head,
-                           cudaStream_t stream, const int32_t** drafts, const VerifySampling* draws,
-                           int n_draws) {
+int MtpDrafter::head_pass(const MtpPassTables& tab, const void* hidden, const NvFP4QuantResult* head,
+                          const BatchVerifyState& bv, cudaStream_t stream, const int32_t** drafts,
+                          const VerifySampling* draws, int n_draws) {
     if (mtp_head_graphs_ == nullptr) {
         mtp_head_graphs_.reset(new MtpHeadGraphs{});
         mtp_head_graphs_->h_out.resize(kMtpHeadOutInts);
@@ -210,16 +211,17 @@ int Engine::mtp_head_pass_(const MtpPassTables& tab, const void* hidden, const N
     // The chained KV row is speculative: the next feed starts at that position and overwrites it.
     const int max_seq = mtp_ws_storage_->max_seq_len;  // head KV ring rows: bounds the scan smem only
     // Chain levels: one per draft past the first that a step of these m requests verifies.
-    const int chain = std::clamp(bound_verify_step_depth(bv_, tab.m) - 1, 0, kMtpPassChainLevels);
-    const int draft_vocab = runtime_config_.speculative->mtp_draft_vocab;
+    const int chain = std::clamp(bound_verify_step_depth(bv, tab.m) - 1, 0, kMtpPassChainLevels);
+    const int draft_vocab = svc_.rc.speculative->mtp_draft_vocab;
     // Coupled drafts: every level's draw args go up before the pass (a replayed graph reads them too).
     const int draw_rows = (1 + chain) * tab.m;
     const int draw_top_k = draws != nullptr && n_draws >= draw_rows
-                               ? executor_->stage_draft_draws(draws, draw_rows, tab.m, head, draft_vocab,
-                                                              stream)
+                               ? svc_.executor->stage_draft_draws(draws, draw_rows, tab.m, head, draft_vocab,
+                                                                  stream)
                                : 0;
     // The head takes the target's post-norm hidden.
-    const HeadPassInputs in{*model_,     *executor_, *mtp_ws_storage_, hidden, head, &model_->output_norm(),
+    const HeadPassInputs in{*svc_.model, *svc_.executor, *mtp_ws_storage_,
+                            hidden,      head,           &svc_.model->output_norm(),
                             draft_vocab, draw_top_k};
     auto run = [&](int feed_max, int chain_max) {
         return run_head_pass(in, tab, chain, feed_max, chain_max, stream);

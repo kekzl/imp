@@ -252,7 +252,7 @@ TEST_F(ViewOrOwnedTest, TypedHandleTakesATypedSpan) {
     EXPECT_EQ(count_of(&slots_[0]), 1);
 }
 
-// The static shape (s_h_normed in engine_scheduler.cpp): no release at scope exit, one in reset.
+// The static shape (s_h_normed in spec/spec_mtp_decode.cpp): no release at scope exit, one in reset.
 TEST_F(ViewOrOwnedTest, LeakedStaticHandleReleasesOnlyInReset) {
     {
         LeakedStatic<ViewOrOwned<void>> s;

@@ -942,15 +942,15 @@ bool Engine::init_kv_cache() {
     rt_.kv_ceiling_seqs =
         kv_ceiling_seqs(admitted_batch(rt_.max_batch_size, runtime_config_.runtime.max_batch_size),
                         experts_on_host_ && executor_ && executor_->expert_cache_nvfp4_slots());
-    // MTP draft workspace: allocated at the end of init (take_planned_mtp_workspace_), so both passes
-    // size KV without it; the live pass sees it as already spent.
-    mtp_workspace_planned_bytes_ = mtp_workspace_plan_bytes_();
+    // MTP draft workspace: allocated at the end of init (SpecDecoder::take_planned_mtp_workspace), so both
+    // passes size KV without it; the live pass sees it as already spent.
+    const size_t mtp_workspace_planned_bytes = spec_.mtp().plan_workspace();
     const size_t live_free = effective_free_vram();
     EngineConfig plan_cfg = resolved_engine_config(config_, rt_);  // the planner prices what runs (rt_)
     plan_cfg.use_cuda_graphs = rt_.cuda_graphs;
     auto vram_budget = compute_vram_budget(*model_, plan_cfg, n_kv_layers, head_dim,
-                                           live_free > mtp_workspace_planned_bytes_
-                                               ? live_free - mtp_workspace_planned_bytes_
+                                           live_free > mtp_workspace_planned_bytes
+                                               ? live_free - mtp_workspace_planned_bytes
                                                : 0,
                                            kv.swa_live_tokens, kv.n_swa_layers, &native_cache_demand(),
                                            ssm_reserved_slots, /*q8_imma_prefill=*/true,
@@ -965,7 +965,7 @@ bool Engine::init_kv_cache() {
     const size_t spec_decode_bytes = spec_state_scratch_plan_bytes_(vram_budget.ssm_footprint_bytes,
                                                                     ssm_reserved_slots);
     ShadowPlanProbe probe = build_shadow_probe(ctx, vram_budget, kv, executor_.get(), distributable,
-                                               spec_decode_bytes, mtp_workspace_planned_bytes_,
+                                               spec_decode_bytes, mtp_workspace_planned_bytes,
                                                ssm_reserved_slots);
     PlanResult plan = plan_memory(shadow_plan_input(probe));
     IMP_LOG_INFO("%s", shadow_plan_report(probe, plan, vram_budget.kv_max_blocks).c_str());
