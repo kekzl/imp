@@ -87,7 +87,7 @@ struct ExecShape {
     // min(cfg::kSpecCaptureCtxCap, max_seq_len) as spec/spec_verify_capture.cpp
     // computes it. 0 = the captured-verify path is off, charge nothing.
     int capture_ctx_cap = 0;
-    // The RESOLVED KV block size (Engine::init_resolve_kv_block_size_), not kKVBlockSize:
+    // The RESOLVED KV block size (resolve_kv_block_size, runtime/init/init_resolver.cpp), not kKVBlockSize:
     // the two differ on n_kv_heads<=4 models and under kv_cache.block_size, and the split-K
     // partials are sized in blocks (AUDIT B-7). 0 = 16.
     int kv_block_size = 0;

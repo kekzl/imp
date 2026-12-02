@@ -465,7 +465,9 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/steering/steering_sae.cpp
     src/runtime/phrase_regex.cpp
     src/runtime/steering/steering_cfg.cpp
-    src/runtime/engine_init_resolver.cpp
+    src/runtime/init/init_resolver.cpp
+    src/runtime/init/init_plan.cpp
+    src/runtime/init/init_inkling.cpp
     src/runtime/engine_weight_upload.cpp
     src/runtime/engine_kv_cache_init.cpp
     src/runtime/engine_kv_fp8_scale.cpp

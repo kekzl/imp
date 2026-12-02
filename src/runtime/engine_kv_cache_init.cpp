@@ -489,7 +489,7 @@ int size_kv_from_residual(VRAMBudget& vb, const EngineConfig& ec, const KvShape&
     // holds less than one max_seq_len sequence - load reports success while
     // every full-length request is cancelled at admission (#1251).
     // Only warn for an operator-set max_seq_len: an AUTO value is expected to
-    // be undercut by this clamp (init_compute_max_seq_len_ sizes from raw
+    // be undercut by this clamp (resolve_max_seq_len sizes from raw
     // free VRAM on purpose, then clamped to the built pool), so warning there would bury real faults.
     if (vram_budget_bytes() == 0 && max_seq_len_explicit &&
         kv_pool_verdict(sizing, ec.max_seq_len, kv_bs) == KvPoolVerdict::ShortOfOneSequence) {
@@ -901,21 +901,22 @@ void log_gpu_memory(VRAMAllocator& alloc) {
 bool Engine::init_kv_cache() {
     const auto& mcfg = model_->config();
     const KvInitCtx ctx{*model_, mcfg, config_, rt_, runtime_config_};
+    const InitResolveCtx ictx{*model_, config_, runtime_config_, rt_, init_plan_};
     KvShape kv;
     kv.head_dim = mcfg.head_dim > 0 ? mcfg.head_dim : (mcfg.d_model / mcfg.n_heads);
-    kv.layer_map = map_kv_layers(*model_, inkling_kv_layers_(), kv.n_kv_layers);
+    kv.layer_map = map_kv_layers(*model_, inkling_kv_layers(ictx, executor_.get()), kv.n_kv_layers);
     const int n_kv_layers = kv.n_kv_layers;
     const int head_dim = kv.head_dim;
 
-    // Resolved in init_resolve_kv_block_size_() before the executor sizes its
+    // Resolved in resolve_kv_block_size (init/init_resolver.cpp) before the executor sizes its
     // workspaces - anything sized there needs the real value, not kKVBlockSize.
     // Fallback keeps this function correct if that resolver was skipped.
     if (rt_.kv_block_size <= 0)
         rt_.kv_block_size = kKVBlockSize;
     const int kv_bs = rt_.kv_block_size;
     kv.kv_bs = kv_bs;
-    // A decode step's table holds kv_ahead_tokens_ more rows (Inkling lookahead).
-    int blocks_per_seq = (rt_.max_seq_len + kv_ahead_tokens_ + kv_bs - 1) / kv_bs;
+    // A decode step's table holds kv_ahead_tokens more rows (Inkling lookahead).
+    int blocks_per_seq = (rt_.max_seq_len + init_plan_.kv_ahead_tokens + kv_bs - 1) / kv_bs;
 
     const SwaGate swa = resolve_swa_sizing(ctx, kv.layer_map, n_kv_layers, kv_bs, executor_.get(),
                                            [this] { return resolve_prefill_chunk_size_(); });
@@ -934,7 +935,7 @@ bool Engine::init_kv_cache() {
 
     // VRAM budget: KV charges the full measured cache demand, phase 3 floors at
     // it (no held-back reserve, AUDIT B62).
-    const auto fingerprint = [this] { return model_fingerprint_(); };
+    const auto fingerprint = [this] { return model_fingerprint(*model_); };
     load_library_reserve(ctx, fingerprint, library_reserve_key_, library_reserve_cache_path_);
 
     // Reserved pool slots: mc verify W-1 + batched-verify spares (recomputed after the clamp).
@@ -952,7 +953,7 @@ bool Engine::init_kv_cache() {
                                            live_free > mtp_workspace_planned_bytes
                                                ? live_free - mtp_workspace_planned_bytes
                                                : 0,
-                                           kv.swa_live_tokens, kv.n_swa_layers, &native_cache_demand(),
+                                           kv.swa_live_tokens, kv.n_swa_layers, &native_cache_demand(ictx),
                                            ssm_reserved_slots, /*q8_imma_prefill=*/true,
                                            runtime_config_.gemm->moe_imma_prefill);
     // Cap the IMMA prefill planes at what the pass just charged: they are taken
@@ -969,17 +970,17 @@ bool Engine::init_kv_cache() {
                                                ssm_reserved_slots);
     PlanResult plan = plan_memory(shadow_plan_input(probe));
     IMP_LOG_INFO("%s", shadow_plan_report(probe, plan, vram_budget.kv_max_blocks).c_str());
-    clamp_max_batch_to_plan_(probe, plan, ssm_reserved_slots, vram_budget);
+    clamp_max_batch_to_plan(ictx, scheduler_.get(), probe, plan, ssm_reserved_slots, vram_budget);
     // Mode-2 weight caches stop at the plan's grant and leave its KV pool free (vram_budget.h).
     apply_plan_to_weight_caches(vram_budget, plan, probe.distributable_bytes, mcfg.is_nvfp4_prequant);
     const int plan_blocks = kv_blocks_from_plan(resolved_engine_config(config_, rt_), plan, vram_budget);
     // Inkling2-Loop: an auto context shrinks to what the plan's pool holds for every slot, and the pool never
     // outgrows every slot at max_seq_len, whatever is free.
-    inkling_fit_context_(plan_blocks,
-                         cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
-                                                  kv.layer_block_bytes),
-                         kv_bs);
-    const int ink_cap = inkling_pool_cap_(kv_bs);
+    inkling_fit_context(ictx, executor_.get(), plan_blocks,
+                        cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
+                                                 kv.layer_block_bytes),
+                        kv_bs);
+    const int ink_cap = inkling_pool_cap(executor_.get(), rt_, kv_bs);
     int max_blocks = std::min(plan_blocks, ink_cap);
     kv_replan_arm(kv_replan_, probe, vram_budget, max_blocks, plan.ok,
                   rt_.library_reserve_mb < 0 && config_.kv_cache_max_blocks.value_or(0) <= 0);
@@ -1030,9 +1031,9 @@ bool Engine::init_kv_cache() {
                                       : std::max(max_blocks, vram_budget.kv_max_blocks);
     max_blocks = size_kv_from_residual(vram_budget, resolved_engine_config(config_, rt_), kv,
                                        per_block_total_bytes, swa_fixed_bytes, max_blocks, kv_blocks_planned,
-                                       max_seq_len_explicit_, kv_pool_floored_);
+                                       init_plan_.max_seq_len_explicit, kv_pool_floored_);
     if (!kv_pool_fits_vram_budget(resolved_engine_config(config_, rt_), kv_bs, per_block_total_bytes,
-                                  max_blocks, max_seq_len_explicit_))
+                                  max_blocks, init_plan_.max_seq_len_explicit))
         return false;
 
     // The clamp above answers "what fits right now"; a growable pool keeps the
@@ -1042,10 +1043,11 @@ bool Engine::init_kv_cache() {
                                                                      : 0;
     // What the pool was actually built with; the retry loop below may lower it.
     int kv_ceiling_effective = kv_ceiling_blocks;
-    max_blocks = inkling_initial_blocks_(growable_initial_blocks(runtime_config_, max_blocks,
-                                                                 kv_ceiling_blocks, kv_bs,
-                                                                 per_block_total_bytes),
-                                         kv_ceiling_blocks, kv_bs);
+    max_blocks = inkling_initial_blocks(executor_.get(), rt_,
+                                        growable_initial_blocks(runtime_config_, max_blocks,
+                                                                kv_ceiling_blocks, kv_bs,
+                                                                per_block_total_bytes),
+                                        kv_ceiling_blocks, kv_bs);
     log_kv_pool_summary(ctx, kv, max_blocks);
 
     std::unique_ptr<KVCache> kv_cache = allocate_kv_pool(ctx, kv, &vram_alloc_, vram_budget.swa_max_blocks,
@@ -1053,7 +1055,7 @@ bool Engine::init_kv_cache() {
     kv_replan_set_pool(kv_replan_, per_block_total_bytes, kv_ceiling_blocks, kv_ceiling_effective);
     kv_cache_raw_ = kv_cache.get();
     kv_manager_ = std::make_unique<KVCacheManager>(std::move(kv_cache));
-    if (!max_seq_len_explicit_) {
+    if (!init_plan_.max_seq_len_explicit) {
         // Constant library reserve charged: warmup's measurement raises the ceiling (apply_measured_
         // library_reserve_), so clamp at the zero-reserve ceiling and let the post-init clamp settle it.
         // At the charged ceiling DaisyRose kept 89056 of a 158080-token pool on a first start.

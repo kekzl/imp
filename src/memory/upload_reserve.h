@@ -32,7 +32,7 @@ inline size_t upload_reserve_kv_bytes(const UploadReserve& r, int batch) {
 }
 
 // KV the reserve keeps at the least: the batch-1 term Pass 1 uploads against. The paged pool is
-// sized by the memory plan later, which clamps the batch itself (clamp_max_batch_to_plan_).
+// sized by the memory plan later, which clamps the batch itself (clamp_max_batch_to_plan).
 inline size_t upload_reserve_kv_floor(const UploadReserve& r) { return upload_reserve_kv_bytes(r, 1); }
 
 inline size_t upload_reserve_bytes(const UploadReserve& r, int batch) {

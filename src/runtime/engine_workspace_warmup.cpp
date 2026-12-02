@@ -36,17 +36,6 @@
 
 namespace imp {
 
-bool Engine::init_chat_template_(ChatTemplateFamily family, const Tokenizer& tok) {
-    const std::string& jinja = tok.chat_template_str();
-    // RAW without a checkpoint template: raw prompts, nothing to init. RAW with one (Cohere2): its Jinja.
-    if (family == ChatTemplateFamily::RAW && jinja.empty())
-        return true;
-    if (chat_template_.init(family, tok, jinja))
-        return true;
-    return !jinja.empty() && ChatTemplate::detect_family(jinja) == ChatTemplateFamily::RAW &&
-           chat_template_.init(ChatTemplateFamily::RAW, tok, jinja);
-}
-
 bool Engine::init_features() {
     const auto& mcfg = model_->config();
 
@@ -59,7 +48,7 @@ bool Engine::init_features() {
                 IMP_LOG_INFO("No chat template in metadata, using %s default for %s",
                              chat_template_family_name(family), model_arch_name(mcfg.arch));
         }
-        if (!init_chat_template_(family, *tok))
+        if (!init_chat_template(chat_template_, family, *tok))
             // A failed template init leaves chat_template_ inert, so every /v1/chat/completions
             // request falls back to raw concatenation (no role markers), which looks like a
             // model-quality problem, not a load problem (#1206 marked init() [[nodiscard]]).
@@ -197,35 +186,6 @@ static void report_library_reserve(size_t charge, size_t forward_window, size_t 
         use_mib);
 }
 
-int Engine::graph_prewarm_sizes_() {
-    // Each prewarm row holds its own recurrent slot. On a lazy slab the rows beyond what the card
-    // can commit threw out of context create (Qwen3.6-35B-A3B at defaults: slot 1 of 26), where
-    // serving would have admitted them one by one; prewarm only the sizes whose slots commit.
-    int n = std::min(rt_.max_batch_size, (int)kMaxGraphPoolSize);
-    if (ssm_state_ && ssm_state_->lazy()) {
-        int committed = 0;
-        while (committed < n && ssm_state_->ensure_slot(committed))
-            ++committed;
-        if (committed < n)
-            IMP_LOG_WARN(
-                "graph prewarm: %d of %d recurrent slots commit on this card; prewarming %d "
-                "batch sizes (the rest capture on first use)",
-                committed, n, committed);
-        n = committed;
-    }
-    if (!rt_.cuda_graphs || n <= 1)
-        return 0;
-    // F16 experts: sizes 2+ never capture (B-170), the ladder would cost one thrown capture each.
-    if (executor_->moe_batch_decode_uncapturable()) {
-        IMP_LOG_INFO(
-            "graph prewarm: batch size 1 only, F16 experts run decode batches of 2..%d eager "
-            "(host-args MoE path)",
-            n);
-        return 1;
-    }
-    return n;
-}
-
 void Engine::warmup() {
     // Skip warmup for MXFP4 models: the warmup forward pass triggers illegal memory access via
     // kernel paths that bypass the FP16 cache and treat raw MXFP4 data as FP16 weights.
@@ -358,7 +318,7 @@ void Engine::warmup() {
     // ~1000-token prompt so max_ctx sits in the 1024 pow2 bucket, keeping the growth-only
     // re-capture trigger (engine_scheduler.cpp) quiet for real requests up to that context. Runs
     // before reset_kv_calibration below so synthetic tokens leave no calibration trace.
-    const int prewarm_n = graph_prewarm_sizes_();
+    const int prewarm_n = graph_prewarm_sizes(rt_, ssm_state_.get(), *executor_);
     if (prewarm_n > 0) {
         const auto t0 = std::chrono::steady_clock::now();
         const int n = prewarm_n;

@@ -18,6 +18,7 @@
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/stop/stop_and_snapshot.h"
+#include "runtime/init/engine_init_plan.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/suffix_draft.h"
@@ -180,7 +181,7 @@ public:
     const RecurrentSnapshotStore* recurrent_snapshots() const noexcept { return recurrent_snapshots_.get(); }
     Model* model() const noexcept { return model_.get(); }
     // Effective context window allocated by the engine (VRAM-aware auto-sizing
-    // in init_compute_max_seq_len_), may be < the model's declared max context.
+    // in init/init_resolver.cpp), may be < the model's declared max context.
     // Callers MUST gate prompt length on this, not model().config().max_seq_len,
     // or an over-long prompt overruns the KV/position buffers (SIGSEGV).
     int max_seq_len() const noexcept { return rt_.max_seq_len; }
@@ -189,7 +190,7 @@ public:
     VRAMAllocator& vram_allocator() noexcept { return vram_alloc_; }
 
     // Per-Engine RuntimeConfig (replaces the RuntimeConfig::current()
-    // singleton). Engine::init snapshots the loaded config; engine_init_resolver
+    // singleton). Engine::init snapshots the loaded config; init/init_resolver.cpp
     // mutates it in place for arch-specific defaults; GraphExecutor reads a
     // non-owning pointer set via set_dispatch_policy().
     const RuntimeConfig& runtime_config() const noexcept { return runtime_config_; }
@@ -204,8 +205,8 @@ private:
     // process-wide singleton). Initialized from take_pending_runtime_config()
     // at the start of Engine::init(); tool mains stash the loaded config via
     // set_pending_runtime_config() first, embeddings without one get an
-    // env-seeded default. Mutated in-place afterward by engine_init_resolver
-    // helpers for arch-specific defaults (deterministic_gemm, prefill_graph).
+    // env-seeded default. Mutated in-place afterward by the init/
+    // resolvers for arch-specific defaults (deterministic_gemm, prefill_graph).
     // Owned through a pointer so engine.h needs no runtime/config.h (X-4): a TU that reads a key
     // includes it. runtime_config_ = *runtime_config_owner_, bound in Engine().
     std::unique_ptr<RuntimeConfig> runtime_config_owner_;
@@ -220,18 +221,6 @@ private:
     EngineConfig config_;    // what the operator set plus the imp.conf bridge; init writes none of it (C-9)
     EngineRuntimeState rt_;  // every field init resolves (batch, context, KV, quant stack); serving flags
 
-    // compute_native_cache_demand(*model_) is a pure function of the
-    // checkpoint's tensor shapes (stable pre- and post-upload by contract).
-    // Scan once, reuse everywhere (auto batch/ctx sizing, VRAM planning).
-    const NativeCacheDemand& native_cache_demand() {
-        if (!native_cache_demand_valid_) {
-            native_cache_demand_ = compute_native_cache_demand(*model_);
-            native_cache_demand_valid_ = true;
-        }
-        return native_cache_demand_;
-    }
-    NativeCacheDemand native_cache_demand_{};
-    bool native_cache_demand_valid_ = false;
     std::unique_ptr<Scheduler> scheduler_;
     std::unique_ptr<KVCacheManager> kv_manager_;
     KVCache* kv_cache_raw_ = nullptr;  // Non-owning pointer (owned by kv_manager_)
@@ -274,9 +263,6 @@ private:
     std::unique_ptr<struct LoopedEngine> looped_;  // runtime/engine_looped.h; user adapters refused
     // Pool graph for n_seq rows: graphs on, pool slot exists, and no 2+ row F16-expert MoE (B-170).
     [[nodiscard]] bool decode_graph_usable_(int n_seq) const;
-    // DSpark block drafter (speculative.dspark_model): spec_.load_dspark, then the batch clamp to one
-    // sequence (rt_, runtime_config_, scheduler_), engine_weight_upload.cpp.
-    [[nodiscard]] bool init_dspark_();
     // Banned phrases glue (StopAndSnapshot::phrase_after_append decides): drains the decode pipeline,
     // resyncs the penalty history, then rewinds. true = rewound to the phrase start.
     [[nodiscard]] bool phrase_after_append_(Request& req, cudaStream_t stream);
@@ -350,11 +336,9 @@ private:
     std::unique_ptr<LayerOffloadManager> offload_mgr_;
     bool experts_on_host_ = false;
     bool dequant_done_ = false;
-    // max_seq_len came from the operator (--max-seq-len / runtime.max_seq_len /
-    // C-API), not the auto resolver. The KV pool check needs the two apart: an
-    // auto value is a projection the measured residual may undercut; an
-    // explicit one is a request that must be honoured or refused out loud.
-    bool max_seq_len_explicit_ = false;
+    // What the init resolve phase decided beyond rt_ (runtime/init/engine_init_plan.h): explicit
+    // max_seq_len, Inkling2-Loop context and lookahead, KV rows ahead of a decode step.
+    EngineInitPlan init_plan_;
     // One-shot guard for the resolved-dispatch summary (#1205).
     bool dispatch_dump_done_ = false;
     // Why CUDA graphs were turned off, if they were. First reason wins: a model
@@ -495,8 +479,6 @@ private:
     // Init KV sizing inputs; warmup re-sizes the pool at its own measurement (#2436).
     KvReplanInput kv_replan_{};
     void apply_measured_library_reserve_();
-    // Auto max_seq_len down to what the KV pool reaches once init is done (engine_kv_replan.cpp).
-    void clamp_auto_max_seq_len_to_reachable_kv_();
     EngineCapabilities caps_;  // set at the end of init beside spec_.resolve_model_capable; all false before
     // After runtime_config_, rt_ and caps_ (services_ binds them; references only, so a later member
     // binds too); components are destroyed before vram_alloc_.
@@ -565,28 +547,12 @@ private:
     size_t effective_free_vram() const;
 
     // ── Init sub-phases ────────────────────────────────────────────
+    // The resolve phase before them (RoPE, dtypes, quant flags, batch, context, Inkling limits) is free
+    // functions in runtime/init/ that write rt_, the RuntimeConfig keys they settle and init_plan_.
     [[nodiscard]] bool init_weights();
     [[nodiscard]] bool init_kv_cache();
-    // Plan rejected: lower max_batch_size to the largest batch the plan fits
-    // when the batch-shaped SSM/GDN state is the overrun (MEMORY.md D14).
-    void clamp_max_batch_to_plan_(ShadowPlanProbe& probe, PlanResult& plan, int& ssm_reserved_slots,
-                                  VRAMBudget& vram_budget);
     [[nodiscard]] bool init_features();
-    // init(family), else an unrecognised checkpoint template (GLM-4.7) renders as its own Jinja.
-    [[nodiscard]] bool init_chat_template_(ChatTemplateFamily family, const Tokenizer& tok);
     void warmup();
-    // Decode graph pool sizes the warmup ladder captures: 0 = none, 1 = only size 1 (F16 experts).
-    [[nodiscard]] int graph_prewarm_sizes_();
-    // Config-resolution helpers for the front half of init() — each one
-    // mutates rt_ / RuntimeConfig in place, then init() executes
-    // init_weights / init_kv_cache / init_features. Order matters: see the
-    // call sequence in init() for which flag each one resolves.
-    void init_inkling_limits_();
-    void inkling_fit_slots_();  // after the executor allocated its workspaces
-    bool inkling_lookahead_ = true;
-    // Rows a decode step writes past its position (Inkling2-Loop lookahead: kInklingKvAhead), 0 elsewhere:
-    // decode_prepare_kv_ holds the blocks for them.
-    int kv_ahead_tokens_ = 0;
     // Prefill offset of a request chunk: on Inkling2-Loop the first chunk rewinds its slot to at most the
     // offset the prefix cache gave (-1 = no free slot or its pictures failed to encode), else offset.
     int inkling_resume_(Request& req, int offset, cudaStream_t stream);
@@ -600,37 +566,14 @@ private:
     std::unordered_map<size_t, int> inkling_snap_origin_;  // snapshot key -> the slot that saved it (log)
     // Unbinds slots whose request the engine no longer holds (a teardown that was skipped).
     void inkling_unbind_stale_();
-    // init_kv_cache on Inkling2-Loop: pool layers (-1 = another arch), the block cap (INT_MAX = none), the
-    // blocks committed at start, and binding the built pool to the slots (throws when it does not fit).
-    [[nodiscard]] int inkling_kv_layers_() const;
-    [[nodiscard]] int inkling_pool_cap_(int kv_bs) const;
-    [[nodiscard]] int inkling_initial_blocks_(int max_blocks, int ceiling, int kv_bs) const;
+    // init_kv_cache on Inkling2-Loop: binds the built pool to the slots (throws when it does not fit).
     void inkling_attach_pool_();
-    // Auto context (no runtime.max_seq_len, no --max-batch): an upper bound before the upload sizes the
-    // workspaces, the KV plan's pool then cuts it to what every slot fills.
-    [[nodiscard]] int inkling_ctx_bound_(int slots, int model_ctx) const;
-    void inkling_fit_context_(int plan_blocks, size_t block_bytes, int kv_bs);
-    bool inkling_ctx_auto_ = false;
-    void init_apply_rope_override_();
     // One-shot "which kernels did this model actually resolve to" summary,
     // read back from compute/dispatch_record.h after the first step that has
     // seen both a prefill and a decode (#1205); after it, one more dense GEMM line per step that
     // recorded a new exit (decode routes, captured graphs).
     void log_resolved_dispatch_once_();
 
-    void init_resolve_kv_dtype_policy_();
-    void init_resolve_prefill_graph_();
-    void init_resolve_ssm_dtype_();
-    void init_resolve_fp8_prefill_();
-    void init_resolve_quant_flags_();
-    void init_resolve_kv_block_size_();
-    void init_resolve_sparse_attention_();
-    void init_compute_max_seq_len_();
-
-    // Stable identity hash of the loaded model (config scalars + a sample of
-    // real weight bytes) used to gate the persisted prefix cache so KV from a
-    // different model/tokenizer/quant is never restored. See kv_cache_manager.
-    uint64_t model_fingerprint_() const;
     // step_prefill_one sub-phase: allocate KV blocks for `req`. Handles
     // prefix-cache reuse + eviction fallback. Returns false on
     // unrecoverable allocation failure (caller cancels request). On

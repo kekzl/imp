@@ -1,6 +1,7 @@
 // Engine init phase: weight upload to VRAM via Model::upload_weights_gpu
 // (src/model/weight_upload.cpp, pre-dequant via executor_pre_dequant.cpp). Also
-// reserves L2 cache, tunes cudaMallocAsync, sizes the expert-upload VRAM reserve, wires StreamingLLM / host-offload guards, and hashes the model identity for the persisted prefix cache.
+// reserves L2 cache, tunes cudaMallocAsync, sizes the expert-upload VRAM reserve, and wires StreamingLLM /
+// host-offload guards.
 
 #include "runtime/engine.h"
 #include "runtime/model_source_bytes.h"
@@ -24,53 +25,6 @@
 #include <vector>
 
 namespace imp {
-
-// Stable model identity hash: FNV-1a over config scalars + weight bytes
-// (LM head, embeddings, layer-0/mid Q proj) - distinguishes same-shape fine-tunes.
-// Gates the persisted prefix cache only (cold path, twice per process).
-uint64_t Engine::model_fingerprint_() const {
-    auto fnv = [](uint64_t h, const void* p, size_t n) {
-        const auto* b = static_cast<const uint8_t*>(p);
-        for (size_t i = 0; i < n; ++i) {
-            h ^= b[i];
-            h *= 0x100000001b3ULL;
-        }
-        return h;
-    };
-    uint64_t h = 0xcbf29ce484222325ULL;
-    const auto& c = model_->config();
-    const uint32_t ids[] = {
-        static_cast<uint32_t>(std::to_underlying(c.arch)), static_cast<uint32_t>(c.n_layers),
-        static_cast<uint32_t>(c.n_heads), static_cast<uint32_t>(c.n_kv_heads),
-        static_cast<uint32_t>(c.d_model), static_cast<uint32_t>(c.d_ff),
-        static_cast<uint32_t>(c.vocab_size), static_cast<uint32_t>(c.head_dim),
-        static_cast<uint32_t>(c.n_experts), static_cast<uint32_t>(c.n_experts_active),
-        static_cast<uint32_t>(c.is_nvfp4_prequant), static_cast<uint32_t>(c.is_mxfp4_prequant)};
-    h = fnv(h, ids, sizeof(ids));
-    h = fnv(h, &c.rope_theta, sizeof(c.rope_theta));
-
-    auto sample = [&](const Tensor& t) {
-        if (!t.data || t.dropped_source)  // freed after load (FP8 LM head, GDN sources)
-            return;
-        size_t n = std::min<size_t>(t.nbytes(), 512);
-        if (n == 0)
-            return;
-        std::vector<uint8_t> buf(n);
-        if (t.on_device) {
-            if (cudaMemcpy(buf.data(), t.data, n, cudaMemcpyDeviceToHost) != cudaSuccess)
-                return;
-        } else {
-            std::memcpy(buf.data(), t.data, n);
-        }
-        h = fnv(h, buf.data(), n);
-    };
-    sample(model_->output_proj());
-    sample(model_->token_embedding());
-    sample(model_->layer(0).wq);
-    if (c.n_layers > 1)
-        sample(model_->layer(c.n_layers / 2).wq);
-    return h;
-}
 
 // Bytes of model on disk, the one comparison that can tell a weight upload
 // from a card someone else is on. A checkpoint directory sums its weight
@@ -182,7 +136,7 @@ UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, co
 }
 
 // Applies the batch weight upload fitted (#2393) to EngineConfig, the runtime config and the
-// admission cap, as clamp_max_batch_to_plan_ does. No-op when the configured batch fit.
+// admission cap, as clamp_max_batch_to_plan does. No-op when the configured batch fit.
 void apply_upload_batch_fit(int fitted, int& engine_batch, int& runtime_batch, Scheduler* sched) {
     if (fitted < 1 || fitted >= engine_batch)
         return;
@@ -213,9 +167,10 @@ bool Engine::init_weights() {
     // Initialize graph executor (Phase 1: compute sizes, no GPU allocation)
     executor_ = std::make_unique<GraphExecutor>();
     executor_->set_vram_allocator(&vram_alloc_);
-    // Fill the dispatch snapshot HERE, not earlier: init_resolve_* still mutates
+    // Fill the dispatch snapshot HERE, not earlier: the init resolvers still mutate
     // runtime_config_ (deterministic_gemm, kv dtype, fp8 prefill, quant flags)
-    // before this runs; filling earlier hands exec/ pre-resolution values, the wrong kernel running with no other symptom.
+    // before this runs; filling earlier hands exec/ pre-resolution values, the wrong kernel running with no
+    // other symptom.
     dispatch_policy_.kv_cache = *runtime_config_.kv_cache;
     dispatch_policy_.attention = *runtime_config_.attention;
     dispatch_policy_.moe = *runtime_config_.moe;
@@ -358,7 +313,7 @@ bool Engine::init_weights() {
     // in the MoE block below: SSM/GDN models have no experts, so nesting it there
     // silently ignored an explicit "never" for exactly those models.
     // Runs first of the upload-time sites so its reason wins in demote_graphs_ (keeps the first
-    // reason); only Inkling's init_inkling_limits_ demotes earlier.
+    // reason); only Inkling's resolve_inkling_limits demotes earlier.
     // Unknown values now warn instead of silently resolving to "auto" (AUDIT.md G1).
     {
         const std::string& g = runtime_config_.runtime.cuda_graphs;
@@ -398,13 +353,13 @@ bool Engine::init_weights() {
 
     // Phase 2: allocate GPU workspace
     media_.load_inkling_vision();
-    executor_->set_inkling_lookahead(inkling_lookahead_);
+    executor_->set_inkling_lookahead(init_plan_.inkling_lookahead);
     executor_->set_inkling_slab(&inkling_slab_);
     if (!executor_->allocate_workspaces(experts_on_host_)) {
         IMP_LOG_ERROR("executor workspace allocation failed, refusing to load (audit C-11)");
         return false;
     }
-    inkling_fit_slots_();
+    fit_inkling_slots(executor_.get(), rt_, runtime_config_, scheduler_.get());
 
     // Layer offloading: one forward at a time owns the two staging slots, none captured.
     if (layer_offload_blocks_graphs(config_.gpu_layers)) {
@@ -429,23 +384,8 @@ bool Engine::init_weights() {
             "(host-resident weights refault on demand)",
             static_cast<double>(dropped) / (1024.0 * 1024.0 * 1024.0));
 
-    return init_dspark_();  // the drafter before the KV pool plans the rest
-}
-
-// DSpark (spec/spec_dspark.cpp) drafts for one sequence: clamp the batch before the KV pool and the
-// decode graphs are sized.
-bool Engine::init_dspark_() {
-    if (!spec_.load_dspark(offload_mgr_ != nullptr))
-        return false;
-    if (spec_.dspark_on() && rt_.max_batch_size != 1) {
-        IMP_LOG_INFO("max_batch_size %d -> 1: speculative.dspark_model drafts for one sequence",
-                     rt_.max_batch_size);
-        rt_.max_batch_size = 1;
-        runtime_config_.runtime.max_batch_size = 1;
-        if (scheduler_)
-            scheduler_->clamp_max_batch_size(1);
-    }
-    return true;
+    // The DSpark drafter and its batch clamp before the KV pool plans the rest.
+    return init_dspark(spec_, offload_mgr_ != nullptr, rt_, runtime_config_, scheduler_.get());
 }
 
 }  // namespace imp

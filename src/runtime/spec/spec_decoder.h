@@ -111,7 +111,8 @@ public:
 
     // ── DSpark block drafter (speculative.dspark_model, spec_dspark.cpp) ──
     // Loads the drafter and arms the executor feature tap; true when none is configured. offloaded =
-    // --gpu-layers is on (refused). Engine::init_dspark_ clamps the batch to one sequence after it.
+    // --gpu-layers is on (refused). init_dspark (init/init_plan.cpp) clamps the batch to one sequence after
+    // it.
     [[nodiscard]] bool load_dspark(bool offloaded);
     [[nodiscard]] bool dspark_on() const noexcept { return dspark_ != nullptr; }
     void dspark_prefill_feed(const Request& req, int offset, int n);

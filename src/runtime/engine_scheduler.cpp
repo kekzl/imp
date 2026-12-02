@@ -485,8 +485,8 @@ bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs) {
         return false;
     }
     int ctx_len = req->context_len();
-    // kv_ahead_tokens_: rows the step may write past its own (Inkling lookahead), freed with the sequence.
-    int blocks_needed = (ctx_len + kv_ahead_tokens_ + kv_bs - 1) / kv_bs;
+    // init_plan_.kv_ahead_tokens: rows past the step's own (Inkling lookahead), freed with the sequence.
+    int blocks_needed = (ctx_len + init_plan_.kv_ahead_tokens + kv_bs - 1) / kv_bs;
     const auto& block_table = kv_manager_->block_table(req->id);
     int blocks_have = static_cast<int>(block_table.size());
 

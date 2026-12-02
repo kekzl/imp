@@ -129,8 +129,8 @@ Engine::~Engine() {
     if (kv_manager_ && !config_.prefix_cache_path.empty() && kv_manager_->prefix_caching_enabled() &&
         !ssm_state_) {
         kv_manager_->save_prefix_cache(config_.prefix_cache_path,
-                                       prefix_cache_fingerprint(model_fingerprint_(), rt_.kv_cache_dtype,
-                                                                runtime_config_),
+                                       prefix_cache_fingerprint(model_fingerprint(*model_),
+                                                                rt_.kv_cache_dtype, runtime_config_),
                                        stream_);
     }
 
@@ -665,9 +665,8 @@ void Engine::constraints_return_(std::shared_ptr<ConstraintManager> cm) {
         constraint_pool_.push_back(std::move(cm));
 }
 
-// Initialization decomposed into sub-phases: init_apply_rope_override_ /
-// init_resolve_kv_dtype_policy_ / init_resolve_ssm_dtype_ / init_resolve_fp8_prefill_ /
-// init_resolve_quant_flags_ / init_compute_max_seq_len_ live in runtime/engine_init_resolver.cpp.
+// Initialization: the resolve phase (RoPE override, KV/SSM dtype policies, quant flags, max_seq_len) runs as
+// free functions over InitResolveCtx in runtime/init/ (engine_init_plan.h); the allocating phases follow.
 
 bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     if (!model)
@@ -692,7 +691,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // Takes the pending RuntimeConfig stashed by tool main (imp-cli/imp-server)
     // via set_pending_runtime_config(), or a freshly loaded env-seeded default
     // if none was set (library/test embeddings). Every Engine::* method reads
-    // runtime_config_ from here on; engine_init_resolver_ helpers mutate it in place.
+    // runtime_config_ from here on; the runtime/init/ resolvers mutate it in place.
     runtime_config_ = take_pending_runtime_config();
     mtp_verify_depth_follows_k(runtime_config_);  // embedders that skip tools/common/mtp_auto.cpp
 
@@ -733,7 +732,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // currently re-derive GDN/SSM/MoE classification inline. The layers are
     // loaded by now (the resolvers read layer().gdn_gate.data directly).
     model_->build_profile();
-    init_inkling_limits_();
+    const InitResolveCtx init_ctx{*model_, config_, runtime_config_, rt_, init_plan_};
+    resolve_inkling_limits(init_ctx, [this] { demote_graphs_(GraphDemotionReason::InklingOwnForward); });
     if (!looped_engine_init(*model_, runtime_config_.looped, &looped_))
         return false;
     {
@@ -742,16 +742,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                      mp.is_ssm, mp.is_hybrid, mp.is_dense, attn_variant_name(mp.attn_variant));
     }
 
-    init_apply_rope_override_();
-    init_resolve_kv_dtype_policy_();
-    init_resolve_prefill_graph_();
-    init_resolve_ssm_dtype_();
-    init_resolve_fp8_prefill_();
-    init_resolve_quant_flags_();
-    init_resolve_kv_block_size_();
-    init_resolve_sparse_attention_();
-
-    init_compute_max_seq_len_();
+    // The resolve phase writes rt_, the RuntimeConfig keys it settles and init_plan_ (runtime/init/).
+    resolve_engine_init(init_ctx, scheduler_.get());
 
     // Phase-0 VRAM audit harness: lifecycle checkpoints bracket each init
     // sub-phase so the device free-VRAM delta measures that phase's cost with
@@ -814,7 +806,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
         // unknown yet; assume true, guessing high costs nothing, low exhausts the arena.
         const int kv_bs = rt_.kv_block_size > 0 ? rt_.kv_block_size : 16;
         const size_t batch_pool_bytes = GPUBatchPool::demand_bytes(
-            rt_.max_batch_size, (rt_.max_seq_len + kv_ahead_tokens_ + kv_bs - 1) / kv_bs,
+            rt_.max_batch_size, (rt_.max_seq_len + init_plan_.kv_ahead_tokens + kv_bs - 1) / kv_bs,
             /*with_swa_tables=*/true);
         // *9/8 for 256-byte alignment padding across the arena's takes (integer
         // identical to t + t/8, just one expression instead of two).
@@ -955,7 +947,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // capacity resolutions (A7 step 5.4), which otherwise land mid-serving.
     spec_.prewarm_scratch();
     MemAccount::instance().checkpoint("05_post_warmup");
-    clamp_auto_max_seq_len_to_reachable_kv_();
+    clamp_auto_max_seq_len_to_reachable_kv(init_plan_, kv_cache_raw_, rt_);
 
     // I2: from here on, asking the driver for memory is a defect
     // (docs/internals/MEMORY.md A3.2, AUDIT B8). Debug builds abort on a

@@ -192,7 +192,7 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
     const int kv_bs = engine->kv_cache()->block_size();
     const int min_snap = imp::kSnapshotMinPromptTokens;
 
-    // The engine RESOLVES the requested dtype (init_resolve_ssm_dtype_), so the
+    // The engine RESOLVES the requested dtype (resolve_ssm_dtype), so the
     // arm asserts against what it got, not against what it asked for.
     const QType h_dtype = ssm->h_dtype();
     const int n_layers = ssm->n_ssm_layers();
