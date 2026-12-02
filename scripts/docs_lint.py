@@ -121,7 +121,9 @@ PROSE_WORDS_RE = re.compile(
 MAX_SENTENCES = _PROSE["paragraph"]["max_sentences"]
 SENTENCE_END_RE = re.compile(r"[.!?](?=\s)")
 ABBREV_RE = re.compile(r"\b(?:e\.g|i\.e|vs|etc|cf|approx|incl|resp|no|Fig|Sec)\.", re.I)
-DOCS_MAX_LINES = _DOCS_LIMITS["docs"]
+DOCS_MAX_TOKENS = _DOCS_LIMITS["doc_tokens"]
+DOCS_MAX_LINE_CHARS = _DOCS_LIMITS["line_chars"]
+DOCS_LONG_LINE_PINS = _DOCS_LIMITS.get("long_lines", {})
 
 README_MAX_LINES = _DOCS_LIMITS["readme"]
 CLAUDE_ROOT_MAX_TOKENS = 2000
@@ -358,7 +360,7 @@ def check_file(path: pathlib.Path, rel: str, errors: list, warnings: list) -> No
             if anchor.lower() not in _anchors(dest):
                 errors.append(f"{rel}:{i}: dead anchor -> {target}#{anchor}")
 
-    check_prose(rel, lines, errors)
+    check_prose(rel, lines, errors, warnings)
 
 
 def _slug(heading: str) -> str:
@@ -397,13 +399,15 @@ def _is_docs_page(rel: str) -> bool:
             (rel.startswith("docs/") and "/" not in rel[len("docs/"):]))
 
 
-def check_prose(rel: str, lines: list, errors: list) -> None:
-    """8. prose rules from tools/docs_lint.toml; 9. docs line limit."""
-    if _is_docs_page(rel) and len(lines) > DOCS_MAX_LINES:
-        errors.append(f"{rel}: {len(lines)} lines > {DOCS_MAX_LINES}")
+def check_prose(rel: str, lines: list, errors: list, warnings: list) -> None:
+    """8. prose rules from tools/docs_lint.toml; 9. docs size: page tokens, line length."""
+    page = _is_docs_page(rel)
+    if page and (t := approx_tokens("\n".join(lines))) > DOCS_MAX_TOKENS:
+        errors.append(f"{rel}: ~{t} tokens > {DOCS_MAX_TOKENS}; split it by topic")
     fence = comment = False
     par: list = []
     start = 0
+    long_lines: list = []
 
     def flush():
         text = ABBREV_RE.sub("", " ".join(par))
@@ -423,6 +427,8 @@ def check_prose(rel: str, lines: list, errors: list) -> None:
         if comment or s.startswith("<!--"):
             comment = "-->" not in s
             continue
+        if page and len(ln) > DOCS_MAX_LINE_CHARS:
+            long_lines.append(i)
         m = PROSE_WORDS_RE.search(re.sub(r"`[^`]*`", "", s))
         if m:
             errors.append(f"{rel}:{i}: '{m.group(0)}' (tools/docs_lint.toml)")
@@ -433,6 +439,13 @@ def check_prose(rel: str, lines: list, errors: list) -> None:
             start = i
         par.append(s)
     flush()
+    pin = DOCS_LONG_LINE_PINS.get(rel, 0)
+    if len(long_lines) > pin:
+        errors.append(f"{rel}: {len(long_lines)} lines > {DOCS_MAX_LINE_CHARS} chars (pin {pin}), "
+                      f"lines {', '.join(map(str, long_lines[:8]))}; link the detail out")
+    elif len(long_lines) < pin:
+        warnings.append(f"{rel}: {len(long_lines)} lines > {DOCS_MAX_LINE_CHARS} chars, lower the pin "
+                        f"{pin} -> {len(long_lines)} (tools/filesize_thresholds.toml)")
 
 
 def check_generated_blocks(errors: list) -> None:

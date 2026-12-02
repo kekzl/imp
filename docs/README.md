@@ -14,7 +14,7 @@ commit: 89516523
 | **L2** | kernel work: PTX, MMA, occupancy, roofline | [`internals/`](internals/) |
 | **L3** | AI agents working on the tree | `CLAUDE.md`, per directory |
 
-Gate: `scripts/docs_lint.py` (frontmatter, links, anchors, provenance, prose rules in `tools/docs_lint.toml`, line limits in `tools/filesize_thresholds.toml`). A doc links downward; it does not repeat.
+Gate: `scripts/docs_lint.py` (frontmatter, links, anchors, provenance, prose rules in `tools/docs_lint.toml`, size limits in `tools/filesize_thresholds.toml`: page tokens, line length). A doc links downward; it does not repeat.
 
 ## Start here (L1)
 

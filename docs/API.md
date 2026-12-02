@@ -68,7 +68,8 @@ so a streaming fix lands in all of them at once.
 ### Defaults, and where they differ from OpenAI
 
 A request with no sampling fields uses imp defaults, not OpenAI's (#1596):
-they suit local models better than `temperature 1.0` with no truncation, so an identical request returns different output than against the OpenAI API.
+they suit local models better than `temperature 1.0` with no truncation, so an
+identical request returns different output than against the OpenAI API.
 
 | field | imp | OpenAI | to get OpenAI's behaviour |
 |---|---|---|---|

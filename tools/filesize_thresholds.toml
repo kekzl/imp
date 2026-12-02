@@ -37,11 +37,25 @@ hard = 800
 warn = 500
 hard = 700
 
-# Docs: raw line limits, enforced by scripts/docs_lint.py (not by check_filesize.py).
-# readme = README.md; docs = every in-scope docs/*.md and docs/internals/*.md.
+# Docs, enforced by scripts/docs_lint.py (not by check_filesize.py). readme = README.md lines.
+# docs/*.md and docs/internals/*.md: doc_tokens (~4 chars each) bounds the page, line_chars bounds one
+# table row or paragraph line outside code fences; a raw line count let a page stay at 300 by
+# joining lines (7 pages sat at exactly 300, API.md rows up to 1441 chars, 2026-12-02).
 [thresholds.docs]
 readme = 159
-docs = 300
+doc_tokens = 12000
+line_chars = 1000
+
+# Lines over line_chars a page held on 2026-12-02: more = error, fewer = lower the pin.
+[thresholds.docs.long_lines]
+"docs/API.md" = 5
+"docs/BENCHMARKS.md" = 3
+"docs/DESIGN_DECISIONS.md" = 3
+"docs/DETERMINISM.md" = 4
+"docs/LIMITATIONS.md" = 6
+"docs/MODELS.md" = 8
+"docs/TROUBLESHOOTING.md" = 1
+"docs/internals/MEMORY.md" = 3
 
 [classify]
 # A .cu under one of these path prefixes is a hot-path "kernel" TU (stricter
