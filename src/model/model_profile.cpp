@@ -11,6 +11,10 @@ namespace {
 bool i8_attn_proj_auto(bool is_gemma4, const ModelConfig& cfg) {
     return is_gemma4 || (cfg.arch == ModelArch::NEMOTRON_H_MOE && cfg.is_nvfp4_prequant);
 }
+// The dense FFN trio from the I8B32 copy too, 16-bit Gemma-4 only: E4B (q/k/v/o already i8) decode 149.8 ->
+// 212.1 tok/s, top-1 99.63 %. Gemma-4-26B NVFP4 keeps its FP8 FFN copy: i8 there gave top-1 98.92 %, 245.0
+// vs 255.9 tok/s.
+bool i8_ffn_proj_auto(bool is_gemma4, const ModelConfig& cfg) { return is_gemma4 && !cfg.is_nvfp4_prequant; }
 }  // namespace
 
 ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
@@ -72,6 +76,7 @@ ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
     // top-1 99.06 %. Not the all-BF16 E4B: top-1 98.25 % over 5096 decode positions (B-141).
     p.fp8_ffn_proj_auto = is_gemma4 && cfg.is_nvfp4_prequant;
     p.i8_attn_proj_auto = i8_attn_proj_auto(is_gemma4, cfg);
+    p.i8_ffn_proj_auto = i8_ffn_proj_auto(is_gemma4, cfg);
 
     p.learned_attn_sinks = is_gpt_oss || cfg.arch == ModelArch::FLINT;
     p.swa_snapshot_default_mb = cfg.arch == ModelArch::FLINT ? 256 : 0;

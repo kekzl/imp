@@ -272,6 +272,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("gemm.fp8_attn_proj", cfg.gemm->fp8_attn_proj);
     T("gemm.fp8_ffn_proj", cfg.gemm->fp8_ffn_proj);
     T("gemm.i8_attn_proj", cfg.gemm->i8_attn_proj);
+    T("gemm.i8_ffn_proj", cfg.gemm->i8_ffn_proj);
 
     // [gemma4] section: per-model knobs live in ModelConfig::Overrides::Gemma4,
     // populated by the GGUF/SafeTensors loader or the engine init resolver.

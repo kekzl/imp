@@ -158,3 +158,33 @@ TEST(Fp8DecodeSidecar, I8AttnTakesQkvoAwayFromFp8) {
     layers[0].wk.shape[1] = 2816 + 32;  // K % 256 != 0: gemv_i8b32_f16 refuses it
     EXPECT_EQ(plan_i8b32_sidecar(1, at, i8, none, &scale_bytes).entries.size(), 3u);
 }
+
+// gemm.i8_ffn_proj (B-137): the FFN trio leaves the FP8 plan for the I8B32 plan; w_down (K = 2112) has
+// K % 256 != 0 and stays 16-bit.
+TEST(Fp8DecodeSidecar, I8FfnTakesTheFfnAwayFromFp8) {
+    const Fp8SidecarScope both = fp8_sidecar_scope("off", false, "on", true, "on", false, "on", false);
+    EXPECT_TRUE(both.attn_i8 && both.ffn_i8);
+    EXPECT_FALSE(both.ffn) << "no FP8 copy of an I8B32 weight";
+    EXPECT_TRUE(fp8_sidecar_scope("off", false, "auto", true, "off", false, "auto", true).ffn_i8);
+    EXPECT_FALSE(fp8_sidecar_scope("off", false, "auto", true, "off", false, "auto", false).ffn_i8);
+    EXPECT_TRUE(fp8_sidecar_scope("off", false, "auto", true, "off", false, "auto", false).ffn)
+        << "FP8 keeps it";
+    EXPECT_FALSE(fp8_sidecar_scope("off", false, "auto", true, "off", false, "off", true).ffn_i8);
+    EXPECT_FALSE(fp8_sidecar_scope("off", false, "on", false).ffn_i8) << "default off";
+
+    std::vector<TransformerLayer> layers = {gemma4_like_layer(0x10000)};
+    const auto at = [&](int i) -> const TransformerLayer& { return layers[i]; };
+    const auto none = [](const void*) { return false; };
+    size_t scale_bytes = 0;
+    const Fp8SidecarPlan p = plan_i8b32_sidecar(1, at, both, none, &scale_bytes);
+    constexpr size_t kGateUpBytes = 2 * 2112ull * 2816;
+    EXPECT_EQ(p.entries.size(), 6u);
+    EXPECT_EQ(p.bytes, kAttnBytes + kGateUpBytes);
+    EXPECT_EQ(scale_bytes, (kAttnBytes + kGateUpBytes) / 16);
+    EXPECT_TRUE(plan_for(layers, both).entries.empty()) << "FP8 plans nothing";
+
+    const Fp8SidecarScope ffn_only = fp8_sidecar_scope("off", false, "off", false, "off", false, "on", false);
+    EXPECT_EQ(plan_i8b32_sidecar(1, at, ffn_only, none, &scale_bytes).bytes, kGateUpBytes);
+    layers = {gemma4_like_layer(0x10000, /*shared=*/true)};  // shared-expert slots count as the FFN
+    EXPECT_EQ(plan_i8b32_sidecar(1, at, ffn_only, none, &scale_bytes).bytes, kGateUpBytes);
+}

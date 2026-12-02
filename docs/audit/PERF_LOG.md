@@ -4,6 +4,21 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-02 · I8B32 FFN GEMV default on 16-bit Gemma-4 (B-137)
+
+RTX 5090, main 615278cc + `gemm.i8_ffn_proj`, `tools/analysis/decode_gate.sh`, 5100 forced rows, 3 alternating
+trials x 10 x 300 tokens.
+
+- gemma-4-E4B-it (BF16), ref = main default (i8 q/k/v/o), arm `--set gemm.i8_ffn_proj=on`: KL mean 0.000164, p99
+  0.002104, max 0.017561 nats, top-1 5081 / 5100 (99.63 %); math 30 / 30, tools 4 / 20 in both. Decode ref
+  149.84 / 149.84 / 149.61, arm 211.91 / 212.19 / 212.24 tok/s (149.76 -> 212.11, +41.6 %). VRAM after start
+  14526-14528 -> 17862-17872 MiB; sidecar 132 projections 595.0 MiB -> 258 projections 3941.9 MiB.
+- Same model, ref `gemm.i8_attn_proj=off` (pure BF16), arm i8 q/k/v/o + FFN: KL mean 0.000301, top-1 5069 / 5100
+  (99.39 %); decode 146.24 -> 222.09 tok/s (+51.9 %, third arm trial 226.16); VRAM 14025-14070 -> 17935-18044 MiB.
+- Gemma-4-26B-A4B-it-NVFP4, ref = main default (FP8 FFN copy), arm i8 FFN: KL mean 0.003183, p99 0.058074, max
+  0.530844 nats, top-1 5045 / 5100 (98.92 %, fails the 99 % gate); decode 255.92 -> 245.04 tok/s (-4.3 %).
+- `ModelProfile::i8_ffn_proj_auto` = Gemma-4 without NVFP4 prequant; the NVFP4 26B keeps its FP8 FFN copy.
+
 ## 2026-12-02 · I8B32 attention GEMV default on Nemotron-3-Nano-30B NVFP4 (B-137)
 
 Nemotron-3-Nano-30B-A3B-NVFP4 (attention q/k/v/o BF16), RTX 5090, main a1f2b33f, `tools/analysis/decode_gate.sh`,
