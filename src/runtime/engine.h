@@ -273,56 +273,14 @@ public:
     // Stepping thread only: step(), init() and the server worker's idle tick call it.
     void publish_metrics_snapshot();
     KVCache* kv_cache() const noexcept { return kv_cache_raw_; }
-    // True when the KV pool fell back to its rescue floor (a few hundred
-    // tokens, not a full context); every prompt past it is cancelled at
-    // admission. Permanent for the process (pool sized once at init); the
-    // server reads this since /health and /v1/models do not reflect it.
-    [[nodiscard]] bool kv_pool_floored() const noexcept { return kv_pool_floored_; }
-    // KV-pressure events, for /metrics (#1641). Counted in the engine, where
-    // the decision is made; the server reads them at scrape time.
-    uint64_t kv_pressure_rejections() const noexcept {
-        return kv_pressure_rejections_.load(std::memory_order_relaxed);
-    }
-    // Requests swapped to host instead of cancelled on a dry pool, process total (#2486).
-    uint64_t kv_swaps_out() const noexcept { return kv_swaps_out_.load(std::memory_order_relaxed); }
-    // Steps whose decoders rode the ragged prefill forward
-    // (mixed step); the test and /metrics read it.
-    uint64_t mixed_decode_steps() const noexcept {
-        return mixed_decode_steps_.load(std::memory_order_relaxed);
-    }
+    // Counters (KV pressure, swaps, growths, StreamingLLM, graph demotion and replays, prefill
+    // graphs, kv_pool_floored) are fields of metrics_snapshot(), not accessors (B-172 step 1).
     // Most sequences one ragged prefill forward carried since the last reset (tests, #2198).
     int ragged_prefill_max_seqs() const noexcept {
         return ragged_prefill_max_seqs_.load(std::memory_order_relaxed);
     }
     void reset_ragged_prefill_max_seqs() noexcept {
         ragged_prefill_max_seqs_.store(0, std::memory_order_relaxed);
-    }
-    // Counted by the pool itself, not mirrored here: growth is decided in
-    // KVCache::try_grow_to and a second copy is a second thing to keep in sync.
-    uint64_t kv_pool_growths() const noexcept { return kv_cache_raw_ ? kv_cache_raw_->growths() : 0; }
-    const PrefillGraphCache& prefill_graphs() const noexcept { return prefill_graphs_; }
-    // StreamingLLM auto-enable events (pool >90% full). Each one also demotes
-    // CUDA graphs until the pressure clears (promote_graphs_), so it is the
-    // preemption signal an operator wants as a counter, not as a WARN line.
-    uint64_t streaming_kv_auto_enables() const noexcept {
-        return streaming_kv_auto_enables_.load(std::memory_order_relaxed);
-    }
-    // Blocks StreamingLLM evicted, process total. The demotion stays pinned only
-    // while a live sequence carries evicted KV (Scheduler::active_evicted_count).
-    uint64_t streaming_kv_evicted_blocks() const noexcept {
-        return streaming_kv_evicted_blocks_.load(std::memory_order_relaxed);
-    }
-    // Times the mid-run demotion was lifted again.
-    uint64_t graph_repromotions() const noexcept {
-        return graph_repromotions_.load(std::memory_order_relaxed);
-    }
-    // Counted by the manager (the reclaim is decided there), read here so
-    // /metrics needs no manager handle.
-    uint64_t prefix_cache_evictions() const noexcept {
-        return kv_manager_ ? kv_manager_->cached_block_evictions() : 0;
-    }
-    const KVHostSpill* kv_host_spill() const noexcept {
-        return kv_manager_ ? kv_manager_->host_spill() : nullptr;
     }
     const RecurrentSnapshotStore* recurrent_snapshots() const noexcept { return recurrent_snapshots_.get(); }
     Model* model() const noexcept { return model_.get(); }
@@ -342,19 +300,6 @@ public:
     // non-owning pointer set via set_dispatch_policy().
     const RuntimeConfig& runtime_config() const noexcept { return runtime_config_; }
 
-    // Why CUDA graphs are off, or None if they are on. Readable so a test can
-    // assert the *reason* rather than the resolved bool: several inputs can
-    // turn graphs off, and "off for the reason asked for" is the property that
-    // distinguishes an honoured setting from a coincidence.
-    GraphDemotionReason graph_demotion_reason() const noexcept { return graph_demotion_; }
-    // Decode steps a captured graph served: per-step replays (all batch sizes) plus graph-loop tokens.
-    // verify's graphs gate reads it (imp-cli --bench); the ON/OFF tok/s ratio is 1.02x on native Linux.
-    long long decode_graph_replays() const noexcept {
-        long long n = graph_loop_tokens_;
-        for (const auto& r : decode_graph_pool_)
-            n += r.replay_count();
-        return n;
-    }
     RuntimeConfig& mutable_runtime_config() noexcept { return runtime_config_; }
 
 private:

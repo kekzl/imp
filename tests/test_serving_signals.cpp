@@ -54,6 +54,17 @@ std::shared_ptr<ServerRequest> make_request(ImpContext ctx, const std::string& p
     return sr;
 }
 
+// The request's last event can arrive before the step that sent it publishes its counters; a publish
+// after this call started (the step's end, or the 10 ms idle tick) carries that step. Without a
+// stepping thread nothing publishes and the snapshot is already current: 200 ms, then the latest.
+imp::EngineMetricsSnapshot settled(const imp::Engine* engine) {
+    const uint64_t p0 = engine->metrics_snapshot().publishes;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (engine->metrics_snapshot().publishes == p0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return engine->metrics_snapshot();
+}
+
 // Pops every event of one request; false when the deadline passes first.
 bool drain(Served& r, int timeout_ms) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -145,7 +156,7 @@ TEST(ServingSignalsTest, ARequestInsideItsPromiseNeverArmsTheValve) {
     BatchingEngine be;
     be.start(m.ctx);
     auto* engine = m.ctx->engine.get();
-    ASSERT_EQ(engine->graph_demotion_reason(), imp::GraphDemotionReason::None)
+    ASSERT_EQ(settled(engine).graph_demotion, imp::GraphDemotionReason::None)
         << "the model must be graph-eligible for this test to say anything";
 
     Served a{make_request(m.ctx, long_prompt(), 400, 1.0f)};
@@ -154,10 +165,10 @@ TEST(ServingSignalsTest, ARequestInsideItsPromiseNeverArmsTheValve) {
     EXPECT_EQ(a.finish, "length")
         << "33 of 35 blocks must fit; a capacity cancel means the pool sizing moved";
     EXPECT_EQ(a.tokens, 400);
-    EXPECT_EQ(engine->streaming_kv_auto_enables(), 0u) << "the valve fired on a promise the pool keeps";
-    EXPECT_EQ(engine->streaming_kv_evicted_blocks(), 0u);
+    EXPECT_EQ(settled(engine).streaming_kv_auto_enables, 0u) << "the valve fired on a promise the pool keeps";
+    EXPECT_EQ(settled(engine).streaming_kv_evicted_blocks, 0u);
     EXPECT_EQ(a.sr->request->evicted_kv_tokens, 0);
-    EXPECT_EQ(engine->graph_demotion_reason(), imp::GraphDemotionReason::None);
+    EXPECT_EQ(settled(engine).graph_demotion, imp::GraphDemotionReason::None);
     be.stop();
 }
 
@@ -181,8 +192,9 @@ TEST(ServingSignalsTest, QuantizedKvPressureArmsTheValveAndTheRequestFinishes) {
     ASSERT_TRUE(drain(r, 180000)) << "the request never finished";
     EXPECT_EQ(r.finish, "length") << "the valve did not hold the pool";
     EXPECT_EQ(r.tokens, 600);
-    EXPECT_EQ(engine->streaming_kv_auto_enables(), 1u) << "the valve did not fire on the quantised pool";
-    EXPECT_GT(engine->streaming_kv_evicted_blocks(), 0u) << "armed, but nothing was evicted";
+    EXPECT_EQ(settled(engine).streaming_kv_auto_enables, 1u)
+        << "the valve did not fire on the quantised pool";
+    EXPECT_GT(settled(engine).streaming_kv_evicted_blocks, 0u) << "armed, but nothing was evicted";
     EXPECT_GT(r.sr->request->evicted_kv_tokens, 0);
 
     // AUDIT_ARCH_2026 C-3: the evicting sequence is gone, so the next request must find the
@@ -195,7 +207,7 @@ TEST(ServingSignalsTest, QuantizedKvPressureArmsTheValveAndTheRequestFinishes) {
     EXPECT_EQ(b.finish, "length");
     EXPECT_EQ(b.sr->request->evicted_kv_tokens, 0) << "StreamingLLM outlived the sequence it evicted";
     EXPECT_EQ(engine->executor()->streaming_window(), 0) << "StreamingLLM stayed armed";
-    EXPECT_EQ(engine->graph_repromotions(), 1u) << "the graph demotion outlived the evicting sequence";
+    EXPECT_EQ(settled(engine).graph_repromotions, 1u) << "the graph demotion outlived the evicting sequence";
     be.stop();
 }
 
@@ -225,8 +237,8 @@ TEST(ServingSignalsTest, APromptFillingThePoolToItsLastRowArmsTheValveNotACancel
     ASSERT_TRUE(drain(r, 120000)) << "the request never finished";
     EXPECT_EQ(r.finish, "length") << "the dry append cancelled instead of arming the valve";
     EXPECT_EQ(r.tokens, 100);
-    EXPECT_EQ(engine->streaming_kv_auto_enables(), 1u);
-    EXPECT_GT(engine->streaming_kv_evicted_blocks(), 0u);
+    EXPECT_EQ(settled(engine).streaming_kv_auto_enables, 1u);
+    EXPECT_GT(settled(engine).streaming_kv_evicted_blocks, 0u);
     EXPECT_GT(r.sr->request->evicted_kv_tokens, 0);
     be.stop();
 }
@@ -307,7 +319,8 @@ TEST(ServingSignalsTest, KvOverrunSwapsToHostInsteadOfCancelling) {
     be.submit(b.sr);
     ASSERT_TRUE(drain(a, 300000));
     ASSERT_TRUE(drain(b, 300000));
-    EXPECT_GE(m.ctx->engine->kv_swaps_out(), 1u) << "the pool never ran dry: the test exercised nothing";
+    EXPECT_GE(settled(m.ctx->engine.get()).kv_swaps_out, 1u)
+        << "the pool never ran dry: the test exercised nothing";
     for (const Served* r : {&a, &b}) {
         EXPECT_EQ(r->finish, "length");
         EXPECT_EQ(r->tokens, 300);
@@ -333,7 +346,7 @@ TEST(ServingSignalsTest, FirstShortPromptsReplayPrewarmedPrefillGraphs) {
     Loaded m;
     ASSERT_TRUE(m.open(/*max_batch_size=*/1, /*kv_blocks=*/0));
     auto* eng = m.ctx->engine.get();
-    ASSERT_GE(eng->prefill_graphs().captures(), 64) << "the prewarm captured nothing";
+    ASSERT_GE(settled(eng).prefill_graph_captures, 64) << "the prewarm captured nothing";
     BatchingEngine be;
     be.start(m.ctx);
     imp::Tokenizer* tok = eng->model()->tokenizer();
@@ -360,13 +373,13 @@ TEST(ServingSignalsTest, FirstShortPromptsReplayPrewarmedPrefillGraphs) {
         }
         return ms;
     };
-    const int captures0 = eng->prefill_graphs().captures();
-    const int replays0 = eng->prefill_graphs().replays();
+    const int captures0 = settled(eng).prefill_graph_captures;
+    const int replays0 = settled(eng).prefill_graph_replays;
     std::vector<double> first;
     for (int k = 0; k < 5; k++)
         first.push_back(ttft_of(20 + k, k));  // five lengths no request had before
-    EXPECT_EQ(eng->prefill_graphs().captures(), captures0) << "a first request captured: not prewarmed";
-    EXPECT_GE(eng->prefill_graphs().replays() - replays0, 5) << "a first request ran eager";
+    EXPECT_EQ(settled(eng).prefill_graph_captures, captures0) << "a first request captured: not prewarmed";
+    EXPECT_GE(settled(eng).prefill_graph_replays - replays0, 5) << "a first request ran eager";
     std::vector<double> warm;
     for (int k = 0; k < 10; k++)
         warm.push_back(ttft_of(24, 100 + k));
@@ -396,7 +409,7 @@ TEST(ServingSignalsTest, AdmissionDoesNotWaitForKvGrowth) {
     ASSERT_EQ(imp_context_create(m.model, &config, &m.ctx), IMP_SUCCESS);
     BatchingEngine be;
     be.start(m.ctx);
-    const uint64_t growths0 = m.ctx->engine->kv_pool_growths();
+    const uint64_t growths0 = settled(m.ctx->engine.get()).kv_pool_growths;
     std::vector<double> queue;
     for (int r = 0; r < 12; r++) {
         std::string p = "List " + std::to_string(r) + ":";
@@ -408,7 +421,8 @@ TEST(ServingSignalsTest, AdmissionDoesNotWaitForKvGrowth) {
         queue.push_back(s.sr->queue_ms.load());
     }
     be.stop();
-    EXPECT_GE(m.ctx->engine->kv_pool_growths() - growths0, 2u) << "the pool never grew: nothing exercised";
+    EXPECT_GE(settled(m.ctx->engine.get()).kv_pool_growths - growths0, 2u)
+        << "the pool never grew: nothing exercised";
     EXPECT_GE(m.ctx->engine->kv_cache()->growths_ahead(), 2u) << "growth ran on the admission path";
     for (size_t r = 1; r < queue.size(); r++)
         EXPECT_LT(queue[r], 15.0) << "request " << r << " waited in the queue for the KV pool to grow";

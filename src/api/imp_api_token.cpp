@@ -109,7 +109,7 @@ int imp_forced_decode_count(ImpContext ctx) {
 long long imp_decode_graph_replays(ImpContext ctx) {
     if (!ctx || !ctx->engine)
         return -1;
-    return ctx->engine->decode_graph_replays();
+    return ctx->engine->metrics_snapshot().decode_graph_replays;
 }
 
 ImpError imp_forced_decode_nll(ImpContext ctx, double* out_nll_sum, int* out_n) {

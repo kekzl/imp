@@ -4,6 +4,8 @@
 // counters it mutates into one value struct per step; a scrape copies that struct and touches no
 // live engine field. Header-only, no CUDA, so the CPU lane drives the cell with threads.
 
+#include "runtime/graph_eligibility.h"
+
 #include <cstdint>
 #include <mutex>
 
@@ -33,12 +35,23 @@ struct SpecStats {
 // Trivially copyable: one memcpy under the cell lock on each side.
 struct EngineMetricsSnapshot {
     uint64_t publishes = 0;  // set by the cell, 1 after the first publish
-    uint64_t kv_pressure_rejections = 0;
-    uint64_t kv_pool_growths = 0;
+    uint64_t kv_pressure_rejections = 0;  // KV-pressure admission refusals (#1641)
+    uint64_t kv_pool_growths = 0;         // KVCache::growths(), counted by the pool
+    // StreamingLLM auto-enables (pool > 90 % full); each also demotes CUDA graphs until the pressure clears.
     uint64_t streaming_kv_auto_enables = 0;
-    uint64_t prefix_cache_evictions = 0;
-    uint64_t mixed_decode_steps = 0;
-    uint64_t kv_swaps_out = 0;
+    uint64_t streaming_kv_evicted_blocks = 0;  // blocks StreamingLLM evicted, process total
+    uint64_t graph_repromotions = 0;           // times a mid-run graph demotion was lifted again
+    uint64_t prefix_cache_evictions = 0;       // KVCacheManager::cached_block_evictions()
+    uint64_t mixed_decode_steps = 0;           // steps whose decoders rode the ragged prefill forward
+    uint64_t kv_swaps_out = 0;                 // requests swapped to host instead of cancelled (#2486)
+    // KV pool fell back to its rescue floor at init: every prompt past it is cancelled at admission.
+    bool kv_pool_floored = false;
+    // Why CUDA graphs are off (None = on): tests assert the reason, not the resolved bool.
+    GraphDemotionReason graph_demotion = GraphDemotionReason::None;
+    // Decode steps a captured graph served: per-step replays plus graph-loop tokens (verify's graphs gate).
+    long long decode_graph_replays = 0;
+    int prefill_graph_captures = 0;
+    int prefill_graph_replays = 0;
 
     bool has_kv = false;  // KV pool present
     int kv_total_blocks = 0;
