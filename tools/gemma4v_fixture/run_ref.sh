@@ -22,6 +22,8 @@ for f in "$@"; do
     args+=(/extra/"$(basename "$f")")
 done
 docker volume create imp-g4vision-pip >/dev/null
+# A new volume is root-owned and the install below runs as the caller: hand it over first.
+docker run --rm -v imp-g4vision-pip:/pip "$PY_IMG" chown "$(id -u):$(id -g)" /pip
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONPATH=/pip/site \
     -v imp-g4vision-pip:/pip -v "$HERE":/h:ro -v "$MODEL":/model:ro -v "$OUT":/out "${mounts[@]}" "$PY_IMG" \
-    bash -c "python -c 'import transformers' 2>/dev/null || pip -q install --target /pip/site $PY_INDEX $PY_PKGS >/dev/null 2>&1; python /h/gen_ref.py /model /out ${args[*]}"
+    bash -c "python -c 'import transformers' 2>/dev/null || pip -q install --target /pip/site $PY_INDEX $PY_PKGS >/dev/null 2>&1 || { echo 'pip install into imp-g4vision-pip failed' >&2; exit 1; }; python /h/gen_ref.py /model /out ${args[*]}"
