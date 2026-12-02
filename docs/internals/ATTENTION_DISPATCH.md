@@ -31,7 +31,7 @@ The outer gate is decided **per layer**, not per model (the part the old snippet
 | otherwise | `attention_prefill_dispatch` → the FMHA chain below |
 
 [PROV: commit=7360fbb7 date=2026-07-16 hw=RTX5090 model=none (hd=512 kernel) quant=FP16 cuda=unknown
-       path=attention_cublas_prefill_sliced cmd=`test_attention_fmha_hd512.cu` DISABLED benches
+       path=attention_cublas_prefill_sliced cmd=`test_attention_fmha_hd512.cpp` DISABLED benches
        n=unknown note=isolated kernel A/B from the #1042 PR body, not an e2e figure]
 
 Learned sinks (gpt-oss) are pre-gated at `attention_dispatch.cpp:49 if (has_sinks) {`: they route only to the two sink-capable tiers, in code order: (1) `fmha_sm120_fa2_prefill` (gated by `attention.fmha_fa2 == "on"`), then (2) the FP16 WMMA FMHA `fmha_sm120_prefill`. If both decline the dispatch **throws** rather than falling through to a sink-blind kernel (#992).

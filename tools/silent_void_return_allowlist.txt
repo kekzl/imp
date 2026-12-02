@@ -11,7 +11,7 @@
 src/compute/mmq_q8_imma_scratch.cu  # 1  fallback imma_act_prealloc: no IMMA activation scratch, Q8 prefill dequantizes + FP16 GEMM
 src/compute/sampling_penalties.cu  # 1  fallback logit_bias_prealloc: no device slots, logit_bias applied by per-token copies
 src/exec/activation_calibrator.cu  # 2  fallback calib_shape_change: a mismatched batch is not counted, the entry keeps its first shape
-src/exec/activation_calibrator_hessian.cu  # 1  fallback calib_hessian_vram: no Hessian for that weight, imp-quantize rounds it RTN
+src/exec/activation_calibrator_hessian.cpp  # 1  fallback calib_hessian_vram: no Hessian for that weight, imp-quantize rounds it RTN
 src/exec/executor_attention_internal.h  # 1  fallback l2_persist_query: no KV L2-persistence hint, output unchanged
 src/exec/executor_debug.h  # 3  fallback debug_dump: a diagnostics dump is skipped, forward output unchanged
 src/exec/executor_forward_moe.cu  # 1  fallback calib_moe_experts: experts get no calibration statistic, AWQ leaves them unscaled

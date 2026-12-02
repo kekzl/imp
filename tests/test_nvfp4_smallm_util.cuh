@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_nvfp4_smallm.cu and tests/bench/test_nvfp4_smallm_bench.cu.
+// Shared by tests/test_nvfp4_smallm.cpp and tests/bench/test_nvfp4_smallm_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_fp8_proj_stream.cu and tests/bench/test_fp8_proj_stream_bench.cu.
+// Shared by tests/test_fp8_proj_stream.cpp and tests/bench/test_fp8_proj_stream_bench.cpp.
 #include <gtest/gtest.h>
 #include "compute/gemm.h"
 #include "quant/fp8_quant.h"

@@ -12,7 +12,7 @@
 # Three bugs fixed 2026-09-02, together good for 32 of 53 hits:
 #   - the harness class was [a-zA-Z_]*, so a harness with a DIGIT in its name
 #     (`run_fa2`, `run_pv256`) never matched and every caller was flagged. That
-#     is what the 21 hits in tests/test_fmha_fp8.cu were, not "its own harness
+#     is what the 21 hits in tests/test_fmha_fp8.cpp were, not "its own harness
 #     under a different name".
 #   - a single-line `TEST(...) { run_x(); }` never sees a line-initial `}`, so
 #     it stayed open and was judged against the NEXT block's body.

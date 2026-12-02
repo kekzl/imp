@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_gemm_f16_narrow_smallm.cu and tests/bench/test_gemm_f16_narrow_smallm_bench.cu.
+// Shared by tests/test_gemm_f16_narrow_smallm.cpp and tests/bench/test_gemm_f16_narrow_smallm_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

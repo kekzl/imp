@@ -13,7 +13,7 @@
 namespace imp {
 namespace {
 
-// ── GPU tensor helpers (same pattern as test_activation.cu) ────────────────
+// ── GPU tensor helpers (same pattern as test_activation.cpp) ────────────────
 
 Tensor make_gpu_fp16(const float* host_data, std::initializer_list<int64_t> shape_list) {
     Tensor t;

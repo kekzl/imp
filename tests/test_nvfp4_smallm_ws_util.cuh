@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_nvfp4_smallm_ws.cu and tests/bench/test_nvfp4_smallm_ws_bench.cu.
+// Shared by tests/test_nvfp4_smallm_ws.cpp and tests/bench/test_nvfp4_smallm_ws_bench.cpp.
 #include "quant/nvfp4_gemm.h"
 #include "quant/nvfp4_quant.h"
 

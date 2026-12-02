@@ -1,5 +1,5 @@
 #pragma once
-// GGUF block formats reference, independent of imp, that tests/test_gguf_dequant_ref.cu
+// GGUF block formats reference, independent of imp, that tests/test_gguf_dequant_ref.cpp
 // checks every format against. Per format: a byte-level LCG builder (never imp's quantizer)
 // and an fp64 reference dequant from ggml-common.h/ggml-quants.c (never imp).
 // kFormats ties both per QType; a format with no row here is an untested numerics path

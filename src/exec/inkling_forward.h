@@ -140,7 +140,7 @@ public:
     [[nodiscard]] bool run(half* h, int T, int pos0, cudaStream_t s, const int32_t* ids = nullptr,
                            int32_t image_token = -1);
 
-    // Decode across slots (inkling_forward_batch.cu): one row each of n = 2..kGraphRows sequences, row r on
+    // Decode across slots (inkling_forward_batch.cpp): one row each of n = 2..kGraphRows sequences, row r on
     // peers[r] (forwards of one slab layout and K/V pool, each with its block table set) at its position
     // pos[r] with token ids[r]; rows[r] = its embedding in, its final state out, as run(h, 1, ...). One call
     // over this forward's per-call buffers and captured steps; its own sequence stays as it is unless it is

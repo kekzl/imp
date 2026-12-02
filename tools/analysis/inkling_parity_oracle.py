@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference dumps for tests/test_inkling_parity.cu (INKLING_ORACLE, IMP_TEST_INKLING_ORACLE).
+"""Reference dumps for tests/test_inkling_parity.cpp (INKLING_ORACLE, IMP_TEST_INKLING_ORACLE).
 
 transformers' Inkling2-Loop on the CPU (BF16; NVFP4 / MXFP8 experts dequantized on load by transformers'
 inkling2_loop conversion). Per prompt (sky, paris): <name>_prompt.json {"ids"}, <name>_hidden.npy fp32

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate fp64 spot-check goldens for tests/test_gpt_oss_yarn_ref.cu.
+"""Generate fp64 spot-check goldens for tests/test_gpt_oss_yarn_ref.cpp.
 
 Independent YaRN-scaled RoPE reference (numpy fp64), derived from the YaRN
 paper / HF GptOssRotaryEmbedding semantics — NOT from imp. The C++ test

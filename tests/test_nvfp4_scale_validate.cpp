@@ -1,4 +1,4 @@
-// Host-only cases of tests/test_nvfp4_compressed_tensors_ref.cu, in test-core (CPU lane): no CUDA call.
+// Host-only cases of tests/test_nvfp4_compressed_tensors_ref.cpp, in test-core (CPU lane): no CUDA call.
 #include "quant/nvfp4_quant.h"
 
 #include <gtest/gtest.h>

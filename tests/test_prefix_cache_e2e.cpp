@@ -370,7 +370,7 @@ TEST_F(PrefixCacheE2ETest, HybridSnapshotRestoreMatchesFresh) {
     // different computation (restore forwards [B,snap)+[snap,end), cold takes [0,snap)+[snap,end)).
     // On a GDN model this is not rounding: one extra chunk boundary in a 3299-token prompt moved
     // recurrent state 0.34 relative L2/layer and flipped the greedy continuation (SETTLED.md,
-    // test_hybrid_restore_chain.cu). Pinning runtime.prefill_chunk_size to the restore point gives
+    // test_hybrid_restore_chain.cpp). Pinning runtime.prefill_chunk_size to the restore point gives
     // the cold arm the SAME boundaries.
     go_cold();
     ASSERT_GT(ext_cached, 0);
@@ -388,7 +388,7 @@ TEST_F(PrefixCacheE2ETest, HybridSnapshotRestoreMatchesFresh) {
 // A turn that resends the whole transcript must restore there (cached_tokens == that position).
 // Tokens are not compared against a cold arm here: the warm state's history (turn-1 chunks,
 // then one token per decode step) has no cold chunking that reproduces it (SETTLED.md
-// 2026-09-09); the state itself is measured in test_hybrid_restore_chain.cu.
+// 2026-09-09); the state itself is measured in test_hybrid_restore_chain.cpp.
 TEST_F(PrefixCacheE2ETest, HybridTranscriptRestoreContinuesAtReplyEnd) {
     if (!(model_ && model_->model && model_->model->config().ssm_inner_size > 0))
         GTEST_SKIP() << "SKIPPED ON A DENSE CHECKPOINT: transcript snapshots are a hybrid path; "

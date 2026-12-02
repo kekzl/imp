@@ -190,8 +190,8 @@ set(IMP_MEMORY_SOURCES
     src/memory/mem_account.cpp
     src/memory/kv_cache.cu
     src/memory/kv_cache_grow.cpp
-    src/memory/kv_cache_minmax.cu
-    src/memory/kv_cache_scales.cu
+    src/memory/kv_cache_minmax.cpp
+    src/memory/kv_cache_scales.cpp
     src/memory/kv_cache_manager.cpp
     src/memory/kv_cache_manager_spill.cpp
     src/memory/kv_cache_manager_session.cpp
@@ -236,7 +236,7 @@ set(IMP_MODEL_SOURCES
     src/model/hf_fetch_repo.cpp
     src/model/weight_map.cpp
     src/model/lfm2_names.cpp
-    src/model/inkling_weights.cu
+    src/model/inkling_weights.cpp
     src/model/weight_map_arch.cpp
     src/model/bailing_hybrid_tensors.cpp
     src/model/kimi_linear_tensors.cpp
@@ -329,7 +329,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/weight_dispatch.cpp
     src/compute/gemm_dp4a.cu
     src/compute/gemv_dp4a_rows.cu
-    src/compute/moe_decode_select.cu
+    src/compute/moe_decode_select.cpp
     src/compute/gemm_grouped.cpp
     src/compute/ggml_mmvq.cu
     src/compute/gemm_moe_fused.cu
@@ -543,7 +543,7 @@ set(IMP_EXEC_SOURCES
     src/exec/gemm_dispatch_uncached.cpp
     src/exec/executor_gemm_released.cpp
     src/exec/activation_calibrator.cu
-    src/exec/activation_calibrator_hessian.cu
+    src/exec/activation_calibrator_hessian.cpp
     src/exec/gemm_kernel_registry.cpp
     src/exec/gemm_kernel_nvfp4_sfatom.cpp
     src/exec/gemm_kernel_gguf.cpp
@@ -572,10 +572,10 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_draft_draws.cpp
     src/exec/executor_prompt_logprobs.cu
     src/exec/executor_lm_head_fp8.cpp
-    src/exec/executor_lora.cu
-    src/exec/executor_looped.cu
+    src/exec/executor_lora.cpp
+    src/exec/executor_looped.cpp
     src/exec/executor_control_vector.cu
-    src/exec/executor_logit_lens.cu
+    src/exec/executor_logit_lens.cpp
     src/exec/executor_sae.cu
     src/exec/sae_load.cpp
     src/lora/lora_adapter.cpp
@@ -587,18 +587,18 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_ffn_graph.cpp
     src/exec/ffn_graph_cache.cpp
     src/exec/executor_ssm_gdn.cu
-    src/exec/gdn_ragged.cu
-    src/exec/executor_kda.cu
+    src/exec/gdn_ragged.cpp
+    src/exec/executor_kda.cpp
     src/exec/executor_shortconv.cpp
     src/compute/inkling_conv_state.cu
     src/exec/inkling_draft.cu
     src/exec/inkling_draft_weights.cu
     src/exec/inkling_draft_head.cu
-    src/exec/inkling_forward.cu
-    src/exec/inkling_forward_spec.cu
-    src/exec/inkling_forward_batch.cu
+    src/exec/inkling_forward.cpp
+    src/exec/inkling_forward_spec.cpp
+    src/exec/inkling_forward_batch.cpp
     src/exec/inkling_forward_snapshot.cpp
-    src/exec/inkling_forward_moe.cu
+    src/exec/inkling_forward_moe.cpp
     src/exec/inkling_forward_attn.cu
     src/exec/inkling_registry.cpp
     src/exec/executor_gated_residual.cpp
@@ -746,13 +746,8 @@ set_source_files_properties(
     src/compute/gemm_dp4a.cu
     src/compute/gemv_dp4a_rows.cu
     PROPERTIES COMPILE_OPTIONS "-static-global-template-stub=false")
-# Moved from nvcc (host pass -std=c++23: no FMA contraction); g++ -march=x86-64-v3 contracted 6 sites here (#2209).
-set_source_files_properties(
-    src/exec/executor_attention.cpp
-    src/exec/executor_attention_helpers.cpp
-    src/exec/executor_workspace_buffers.cpp
-    src/exec/executor_sparse_prefill.cpp
-    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+# Host-only TUs moved from nvcc keep its host-pass rounding: -ffp-contract=off (list + reason there).
+include(from_nvcc_sources)
 
 # --- Tools ---
 if(IMP_BUILD_TOOLS)
@@ -810,9 +805,9 @@ if(IMP_BUILD_TOOLS)
     if(IMP_BUILD_BENCH)
         add_executable(imp-bench
             tools/imp-bench/main.cpp
-            tools/imp-bench/bench_gemm.cu
-            tools/imp-bench/bench_q8_imma.cu
-            tools/imp-bench/bench_attention.cu
+            tools/imp-bench/bench_gemm.cpp
+            tools/imp-bench/bench_q8_imma.cpp
+            tools/imp-bench/bench_attention.cpp
             tools/imp-bench/bench_e2e.cpp
         )
         target_link_libraries(imp-bench PRIVATE imp imp_warnings)
@@ -873,9 +868,19 @@ if(IMP_BUILD_SERVER)
     # https image_url (#2429): httplib's default is OpenSSL-if-found; a missing libssl-dev must fail
     # the build, not compile the SSLClient out.
     set(HTTPLIB_REQUIRE_OPENSSL ON CACHE BOOL "" FORCE)
+    # Split mode (upstream split.py at configure, python3): httplib.cc compiles once instead of the
+    # inline implementation in each of 36 includers (5.6 s each, 14 % of a clean build's job-seconds).
+    # The CPPHTTPLIB_* defines stay PUBLIC on httplib::httplib, so the .cc and its users match.
+    set(HTTPLIB_COMPILE ON CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(httplib)
 
-    # Web UI: generated header, regenerated whenever the page changes.
+    # Web UI: generated header, regenerated whenever the page changes. DEPENDS_EXPLICIT_ONLY: without
+    # it Ninja gives the command order-only deps on every imp-server link dependency, and the 11
+    # imp-server TUs waited for libimp (header ready at 99 s, ran at 231 s of a 252 s build).
+    set(IMP_WEBUI_EXPLICIT_ONLY "")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
+        set(IMP_WEBUI_EXPLICIT_ONLY DEPENDS_EXPLICIT_ONLY)
+    endif()
     set(IMP_WEBUI_PAGE ${CMAKE_CURRENT_SOURCE_DIR}/tools/imp-server/webui/index.html)
     set(IMP_WEBUI_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/webui_asset.h)
     add_custom_command(
@@ -883,6 +888,7 @@ if(IMP_BUILD_SERVER)
         COMMAND ${CMAKE_COMMAND} -DIN=${IMP_WEBUI_PAGE} -DOUT=${IMP_WEBUI_HEADER}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_webui.cmake
         DEPENDS ${IMP_WEBUI_PAGE} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_webui.cmake
+        ${IMP_WEBUI_EXPLICIT_ONLY}
         COMMENT "Embedding web UI into imp-server"
         VERBATIM)
 
@@ -1506,141 +1512,141 @@ if(IMP_BUILD_TESTS)
     target_link_libraries(test-text PRIVATE nlohmann_json::nlohmann_json)
 
     imp_add_test_module(test-compute GPU SOURCES
-        tests/test_gemm_lt_ex.cu
-        tests/test_looped_kernels.cu
-        tests/test_lora_rows.cu
+        tests/test_gemm_lt_ex.cpp
+        tests/test_looped_kernels.cpp
+        tests/test_lora_rows.cpp
         tests/test_cuda_fault_signal.cu
-        tests/test_shortconv.cu
-        tests/test_inkling_parity.cu
-        tests/test_inkling_cross_slot.cu
+        tests/test_shortconv.cpp
+        tests/test_inkling_parity.cpp
+        tests/test_inkling_cross_slot.cpp
         tests/test_inkling_slot_batch.cu
-        tests/test_inkling_phrase_rewind.cu
-        tests/test_inkling_draft.cu
-        tests/test_inkling_kernels.cu
-        tests/test_inkling_lora.cu
-        tests/test_inkling_attn_paged.cu
+        tests/test_inkling_phrase_rewind.cpp
+        tests/test_inkling_draft.cpp
+        tests/test_inkling_kernels.cpp
+        tests/test_inkling_lora.cpp
+        tests/test_inkling_attn_paged.cpp
         # D-14: the drafters' norm + RoPE and fp32-in RMSNorm are one kernel each (equal bits per arm).
         tests/test_drafter_norm_primitives.cu
-        tests/test_inkling_quality.cu
-        tests/test_swiglu_quantize_sfatom.cu
+        tests/test_inkling_quality.cpp
+        tests/test_swiglu_quantize_sfatom.cpp
         tests/test_nvfp4_tile_swiglu_quant.cu
-        tests/test_ffn_graph_cache_gpu.cu
-        tests/test_rope.cu
+        tests/test_ffn_graph_cache_gpu.cpp
+        tests/test_rope.cpp
         # The fused QK-norm + RoPE decode kernel (#1957) had no test reference
         # at all: nothing in the tree named qknorm_rope_fused.
-        tests/test_qknorm_rope_fused.cu
-        tests/test_mrope.cu
-        tests/test_gpt_oss_yarn_ref.cu
-        tests/test_layernorm.cu
+        tests/test_qknorm_rope_fused.cpp
+        tests/test_mrope.cpp
+        tests/test_gpt_oss_yarn_ref.cpp
+        tests/test_layernorm.cpp
         tests/test_fp32_residual_norm.cu
-        tests/test_mla.cu
-        tests/test_activation.cu
-        tests/test_embedding.cu
-        tests/test_gemm.cu
-        tests/test_gated_residual_decode.cu
-        tests/test_gemm_capture_fp16_sm120.cu
-        tests/test_gemm_capture_probe.cu
-        tests/test_gemm_f16_narrow_smallm.cu
-        tests/test_gemm_f16_narrow_prefill.cu
-        tests/test_moe_router_fused.cu
-        tests/test_moe_router_decode.cu
+        tests/test_mla_kernels.cpp
+        tests/test_activation.cpp
+        tests/test_embedding.cpp
+        tests/test_gemm.cpp
+        tests/test_gated_residual_decode.cpp
+        tests/test_gemm_capture_fp16_sm120.cpp
+        tests/test_gemm_capture_probe.cpp
+        tests/test_gemm_f16_narrow_smallm.cpp
+        tests/test_gemm_f16_narrow_prefill.cpp
+        tests/test_moe_router_fused.cpp
+        tests/test_moe_router_decode.cpp
         tests/test_gemm_f16_tile.cu
         tests/test_gemm_q6k_f16_tile.cu
         tests/test_gemm_mxfp4_f16_tile.cu
         tests/test_gemm_nvfp4_f16_tile.cu
         tests/test_gemm_q45k_f16_tile.cu
-        tests/test_gemv_dp4a_multi.cu
-        tests/test_gemm_dp4a.cu
-        tests/test_gemm_kernel_registry.cu
-        tests/test_nvfp4_prompt_streamk.cu
-        tests/test_fp8_gemm.cu
-        tests/test_fp8_proj_stream.cu
-        tests/test_mmvq.cu
-        tests/test_softmax.cu
+        tests/test_gemv_dp4a_multi.cpp
+        tests/test_gemm_dp4a.cpp
+        tests/test_gemm_kernel_registry.cpp
+        tests/test_nvfp4_prompt_streamk.cpp
+        tests/test_fp8_gemm.cpp
+        tests/test_fp8_proj_stream.cpp
+        tests/test_mmvq.cpp
+        tests/test_softmax.cpp
         tests/test_sampling.cu
         tests/test_sampling_advanced.cu
-        tests/test_sampling_verify_rows.cu
+        tests/test_sampling_verify_rows.cpp
         tests/test_sampling_topk_radix.cu
-        tests/test_penalty_hist_append.cu
-        tests/test_rowwise_topm.cu
-        tests/test_prompt_logprobs_rows.cu
+        tests/test_penalty_hist_append.cpp
+        tests/test_rowwise_topm.cpp
+        tests/test_prompt_logprobs_rows.cpp
         tests/test_executor_kernels.cu
-        tests/test_hadamard.cu
+        tests/test_hadamard.cpp
     )
 
     imp_add_test_module(test-attention GPU SOURCES
-        tests/test_attention_fmha_sm120.cu
-        tests/test_attention_fmha_hd512.cu
-        tests/test_attention_fa2_hd512.cu
-        tests/test_attention_crosspath.cu
+        tests/test_attention_fmha_sm120.cpp
+        tests/test_attention_fmha_hd512.cpp
+        tests/test_attention_fa2_hd512.cpp
+        tests/test_attention_crosspath.cpp
         tests/test_gpt_oss_sinks_ref.cu
-        tests/test_fmha_fp8.cu
+        tests/test_fmha_fp8.cpp
         tests/test_attention_ra2.cu
-        tests/test_paged_attention.cu
-        tests/test_attention_paged_oracle.cu
-        tests/test_qsa_indexer.cu
-        tests/test_attention_paged_reduce.cu
+        tests/test_paged_attention.cpp
+        tests/test_attention_paged_oracle.cpp
+        tests/test_qsa_indexer.cpp
+        tests/test_attention_paged_reduce.cpp
         tests/test_attention_chunked.cu
-        tests/test_sparse_attn_select.cu
-        tests/test_sparse_prefill.cu
+        tests/test_sparse_attn_select.cpp
+        tests/test_sparse_prefill.cpp
     )
 
     imp_add_test_module(test-quant GPU SOURCES
-        tests/test_quant.cu
-        tests/test_quant_integration.cu
-        tests/test_dequant_awq_gpu.cu
-        tests/test_dequant_gptq_gpu.cu
-        tests/test_gguf_dequant_ref.cu
-        tests/test_gpt_oss_mxfp4_convert_ref.cu
-        tests/test_nvfp4_quant_ref.cu
-        tests/test_nvfp4_quant_hw.cu
-        tests/test_nvfp4_compressed_tensors_ref.cu
-        tests/test_nvfp4_outlier_ref.cu
-        tests/test_nvfp4_gemv_kpar_loop.cu
-        tests/test_nvfp4_gemm_batched.cu
+        tests/test_quant.cpp
+        tests/test_quant_integration.cpp
+        tests/test_dequant_awq_gpu.cpp
+        tests/test_dequant_gptq_gpu.cpp
+        tests/test_gguf_dequant_ref.cpp
+        tests/test_gpt_oss_mxfp4_convert_ref.cpp
+        tests/test_nvfp4_quant_ref.cpp
+        tests/test_nvfp4_quant_hw.cpp
+        tests/test_nvfp4_compressed_tensors_ref.cpp
+        tests/test_nvfp4_outlier_ref.cpp
+        tests/test_nvfp4_gemv_kpar_loop.cpp
+        tests/test_nvfp4_gemm_batched.cpp
         tests/test_lm_head_draft_rows.cu
-        tests/test_nvfp4_gemv_gemma3_dims.cu
-        tests/test_nvfp4_norm_fold.cu
-        tests/test_nvfp4_gemv_gdn_input.cu
-        tests/test_fp8_gemv_fold.cu
-        tests/test_nvfp4_gemm_graph_capture.cu
+        tests/test_nvfp4_gemv_gemma3_dims.cpp
+        tests/test_nvfp4_norm_fold.cpp
+        tests/test_nvfp4_gemv_gdn_input.cpp
+        tests/test_fp8_gemv_fold.cpp
+        tests/test_nvfp4_gemm_graph_capture.cpp
         # tests/test_turboquant.cu removed (TurboQuant retired Phase 5, 2026-05-17)
         tests/test_grouped_nvfp4_args.cu
         tests/test_gemm_grouped_nvfp4_tile.cu
         tests/test_gemm_grouped_nvfp4_decode.cu
-        tests/test_grouped_nvfp4_ref.cu
+        tests/test_grouped_nvfp4_ref.cpp
         tests/test_nvfp4_gemm_alpha.cu
-        tests/test_mxfp8_gemm.cu
-        tests/test_nvfp4_smallm.cu
-        tests/test_nvfp4_smallm_v2.cu
-        tests/test_nvfp4_smallm_ws.cu
-        tests/test_nvfp4_static_act_scale.cu
-        tests/test_nvfp4_merged_scale_spread.cu
-        tests/test_nvfp4_batched_smallm_equiv.cu
+        tests/test_mxfp8_gemm.cpp
+        tests/test_nvfp4_smallm.cpp
+        tests/test_nvfp4_smallm_v2.cpp
+        tests/test_nvfp4_smallm_ws.cpp
+        tests/test_nvfp4_static_act_scale.cpp
+        tests/test_nvfp4_merged_scale_spread.cpp
+        tests/test_nvfp4_batched_smallm_equiv.cpp
         tests/test_nvfp4_gemm_tile.cu
         tests/test_gemm_mxfp8_tile.cu
-        tests/test_gemm_fp8_tile.cu
-        tests/test_fp8_gemm_smallm.cu
-        tests/test_fp8_act_rows.cu
+        tests/test_gemm_fp8_tile.cpp
+        tests/test_fp8_gemm_smallm.cpp
+        tests/test_fp8_act_rows.cpp
         tests/test_gemm_mxfp4_tile.cu
-        tests/test_quantize_fp16_nvfp4_moe_native.cu
-        tests/test_prefill_row_invariance.cu
+        tests/test_quantize_fp16_nvfp4_moe_native.cpp
+        tests/test_prefill_row_invariance.cpp
         # Export round trip: quantize like the exporter, decode by the format's own rule, bound the
         # error. Needs the real kernel (not the CPU lane); fold algebra is covered by the AWQ
         # calibration tests in test-core.
-        tests/test_quantize_nvfp4_roundtrip.cu
+        tests/test_quantize_nvfp4_roundtrip.cpp
         tools/imp-quantize/checkpoint_out.cpp
         tools/imp-quantize/quant_report.cpp
-        tests/test_mxf4nvf4_qkt_validate.cu
-        tests/test_mmq_q8_imma.cu
-        tests/test_q8_planes_only.cu
-        tests/test_mmq_q8_imma_q5k.cu
-        tests/test_mmq_q8_imma_q4k_moe.cu
-        tests/test_mmq_q8_imma_q6k.cu
-        tests/test_mmq_imma_gguf_smallm.cu
-        tests/test_mmq_q8_imma_reuse.cu
-        tests/test_mmq_q8_imma_tail.cu
-        tests/test_weight_dispatch.cu
+        tests/test_mxf4nvf4_qkt_validate.cpp
+        tests/test_mmq_q8_imma.cpp
+        tests/test_q8_planes_only.cpp
+        tests/test_mmq_q8_imma_q5k.cpp
+        tests/test_mmq_q8_imma_q4k_moe.cpp
+        tests/test_mmq_q8_imma_q6k.cpp
+        tests/test_mmq_imma_gguf_smallm.cpp
+        tests/test_mmq_q8_imma_reuse.cpp
+        tests/test_mmq_q8_imma_tail.cpp
+        tests/test_weight_dispatch.cpp
     )
     # Probe, microbench and reference TUs: callers only in test-quant, 0 in src/ or tools/.
     # Compiled like libimp (static, PIC, no -rdc); never part of libimp or a shipped binary.
@@ -1660,19 +1666,19 @@ if(IMP_BUILD_TESTS)
     set_target_properties(imp_test_kernels PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_link_libraries(test-quant PRIVATE imp_test_kernels)
     # GPTQ (row 101): imp-quantize's kernel against a synthetic Hessian, needs the GPU.
-    target_sources(test-quant PRIVATE tools/imp-quantize/gptq.cu tests/test_gptq_nvfp4.cu)
+    target_sources(test-quant PRIVATE tools/imp-quantize/gptq.cu tests/test_gptq_nvfp4.cpp)
     target_include_directories(test-quant PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools/imp-quantize)
 
     imp_add_test_module(test-kv GPU SOURCES
-        tests/test_fp8_kv_cache.cu
+        tests/test_fp8_kv_cache.cpp
         tests/test_kv_cache_write.cu
         tests/test_kv_gather.cu
         tests/test_fp8_kv_static_scale.cu
-        tests/test_kv_block_copy.cu
-        tests/test_kv_host_spill_gpu.cu
-        tests/test_vmm_backend.cu
-        tests/test_touch_audit.cu
-        tests/test_device_alloc_all.cu
+        tests/test_kv_block_copy.cpp
+        tests/test_kv_host_spill_gpu.cpp
+        tests/test_vmm_backend.cpp
+        tests/test_touch_audit.cpp
+        tests/test_device_alloc_all.cpp
         tests/test_capture_abort.cu
         tests/test_prefix_cache_equiv.cpp
         tests/test_kv_cache_gpu.cpp
@@ -1683,35 +1689,35 @@ if(IMP_BUILD_TESTS)
 
     imp_add_test_module(test-moe-gdn GPU SOURCES
         tests/test_moe.cu
-        tests/test_gpt_oss_moe_fused_bias.cu
-        tests/test_moe_executor.cu
-        tests/test_expert_cache.cu
-        tests/test_activation_calibrator_experts.cu
-        tests/test_gdn.cu
-        tests/test_gdn_batched.cu
-        tests/test_gdn_ragged_riders.cu
-        tests/test_kda.cu
-        tests/test_moe_group_topk.cu
-        tests/test_ple_batched.cu
-        tests/test_gdn_verify_snapshot.cu
-        tests/test_gdn_verify_two_drafts.cu
-        tests/test_mtp_feed_batch.cu
-        tests/test_mtp_body_nvfp4.cu
-        tests/test_ssm.cu
-        tests/test_ssm_scan_reg.cu
-        tests/test_ssm_scan_ssd.cu
-        tests/test_ssm_conv_split.cu
-        tests/test_ssm_batched_decode.cu
+        tests/test_gpt_oss_moe_fused_bias.cpp
+        tests/test_moe_executor.cpp
+        tests/test_expert_cache.cpp
+        tests/test_activation_calibrator_experts.cpp
+        tests/test_gdn.cpp
+        tests/test_gdn_batched.cpp
+        tests/test_gdn_ragged_riders.cpp
+        tests/test_kda.cpp
+        tests/test_moe_group_topk.cpp
+        tests/test_ple_batched.cpp
+        tests/test_gdn_verify_snapshot.cpp
+        tests/test_gdn_verify_two_drafts.cpp
+        tests/test_mtp_feed_batch.cpp
+        tests/test_mtp_body_nvfp4.cpp
+        tests/test_ssm.cpp
+        tests/test_ssm_scan_reg.cpp
+        tests/test_ssm_scan_ssd.cpp
+        tests/test_ssm_conv_split.cpp
+        tests/test_ssm_batched_decode.cpp
         tests/test_json_constrain.cu
-        tests/test_schema_constrain.cu
-        tests/test_tool_call_constrain.cu
-        tests/test_grammar_regex_mask.cu
+        tests/test_schema_constrain.cpp
+        tests/test_tool_call_constrain.cpp
+        tests/test_grammar_regex_mask.cpp
     )
 
     imp_add_test_module(test-e2e WITH_STUB GPU SOURCES
-        tests/test_forward_pass.cu
-        tests/test_engine_integration.cu
-        tests/test_prefill_ragged.cu
+        tests/test_forward_pass.cpp
+        tests/test_engine_integration.cpp
+        tests/test_prefill_ragged.cpp
         tests/test_e2e.cpp
         tests/test_e2e_models.cpp
         tests/test_e2e_greedy_lock.cpp
@@ -1736,13 +1742,13 @@ if(IMP_BUILD_TESTS)
         tests/test_weight_registry_preservation.cpp
         tests/test_vram_budget_reserve.cpp
         tests/test_e2e_llm_compressor.cpp
-        tests/test_chunked_prefill.cu
+        tests/test_chunked_prefill.cpp
         tests/test_nvfp4_prefill_cache_knob.cpp
         tests/test_gguf_dead_weight_forms.cpp
         tests/test_q8_drop_source_e2e.cpp
         tests/test_vram_ledger_e2e.cpp
         tests/test_spec_capture_fidelity.cpp
-        tests/test_dspark_drafter.cu
+        tests/test_dspark_drafter.cpp
         # MTP must not change greedy output. The fidelity test above gates the
         # captured graph, not the speculation; this gates the accept path.
         tests/test_mtp_greedy_identity.cpp
@@ -1751,39 +1757,39 @@ if(IMP_BUILD_TESTS)
         tests/test_engine_relaunch.cpp
         tests/test_serving_signals.cpp
         tests/test_batching_engine_fault.cu
-        tests/test_suspend_resume.cu
-        tests/test_warm_cache.cu
+        tests/test_suspend_resume.cpp
+        tests/test_warm_cache.cpp
         tests/test_lora.cpp
         tests/test_prefix_cache_e2e.cpp
         # #2257: prompt_logprobs chunk logits released after the pass (IMP_TEST_MODEL).
         tests/test_prompt_logprobs_e2e.cpp
         # Chained recurrent restores: 30 growing turns against a cold prefill of
         # the same prompt, compared on the state slab rather than on tokens.
-        tests/test_hybrid_restore_chain.cu
+        tests/test_hybrid_restore_chain.cpp
         # Engine-level batch invariance of the batched GDN decode: eight rows vs solo, greedy.
-        tests/test_hybrid_batched_decode.cu
+        tests/test_hybrid_batched_decode.cpp
         # Engine::cancel_request on a real checkpoint: audit C-1 (GDN slot), C-4 (tables), C-5 (burst).
         tests/test_cancel_lifecycle.cpp
         # #2198 shared scoring: rows restoring one recurrent snapshot in one ragged forward.
-        tests/test_hybrid_shared_score.cu
+        tests/test_hybrid_shared_score.cpp
         # Row-batched sampler keeps each row's own banned list through the penalty stash (#2019).
-        tests/test_sampler_row_bans.cu
-        tests/test_batch_invariance.cu
+        tests/test_sampler_row_bans.cpp
+        tests/test_batch_invariance.cpp
         # Decode-graph buckets on a GDN hybrid: one captured graph per batch size, two paths to the
         # recurrent slot (captured scalar at n==1, device slot table at n>1). Covers capture+replay of
         # bucket i against bucket 1 on a recurrent model.
-        tests/test_gdn_graph_buckets.cu
+        tests/test_gdn_graph_buckets.cpp
         tests/test_determinism_e2e.cpp
-        tests/test_deepstack_inject.cu
-        tests/test_video_evs_kernels.cu
-        tests/test_vision_chunk_offset.cu
-        tests/test_vision_golden.cu
-        tests/test_qwen3vl_encoder.cu
-        tests/test_internvl_encoder.cu
-        tests/test_qwen3vl_pipeline.cu
+        tests/test_deepstack_inject.cpp
+        tests/test_video_evs_kernels.cpp
+        tests/test_vision_chunk_offset.cpp
+        tests/test_vision_golden.cpp
+        tests/test_qwen3vl_encoder.cpp
+        tests/test_internvl_encoder.cpp
+        tests/test_qwen3vl_pipeline.cpp
         # Gemma-4-26B-A4B SafeTensors vision tower vs HF fp32 (tests/fixtures/gemma4v).
-        tests/test_gemma4v_vision.cu
-        tests/test_gemma4_audio_encoder.cu
+        tests/test_gemma4v_vision.cpp
+        tests/test_gemma4_audio_encoder.cpp
     )
 
     # test_batching_engine_fault.cu drives the server BatchingEngine
@@ -1799,25 +1805,25 @@ if(IMP_BUILD_TESTS)
     # Timing, probe and bandwidth-floor cases (TEST_SUITE_AUDIT P1, P2): built with every other
     # module, run by make test-bench (and make test-perf), not by imp-tests or make test-gpu.
     imp_add_test_module(test-bench GPU SOURCES
-        tests/test_mxf4nvf4_probe.cu
-        tests/test_mxf4nvf4_mma_bench.cu
-        tests/test_mma_peak_saturated.cu
-        tests/test_mxf4nvf4_mma_variants_bench.cu
-        tests/test_fp4_pv_bench.cu
-        tests/test_tma_block_scale_bench.cu
-        tests/test_fmha_v_load_bench.cu
+        tests/test_mxf4nvf4_probe.cpp
+        tests/test_mxf4nvf4_mma_bench.cpp
+        tests/test_mma_peak_saturated.cpp
+        tests/test_mxf4nvf4_mma_variants_bench.cpp
+        tests/test_fp4_pv_bench.cpp
+        tests/test_tma_block_scale_bench.cpp
+        tests/test_fmha_v_load_bench.cpp
         tests/test_gemv_hot_cold_bench.cu
-        tests/bench/test_attention_fmha_hd512_bench.cu
-        tests/bench/test_attention_paged_oracle_bench.cu
-        tests/bench/test_fmha_fp8_bench.cu
+        tests/bench/test_attention_fmha_hd512_bench.cpp
+        tests/bench/test_attention_paged_oracle_bench.cpp
+        tests/bench/test_fmha_fp8_bench.cpp
         tests/bench/test_fp8_gemm_bench.cu
-        tests/bench/test_fp8_gemm_smallm_bench.cu
-        tests/bench/test_fp8_proj_stream_bench.cu
-        tests/bench/test_gemm_capture_fp16_sm120_bench.cu
-        tests/bench/test_gemm_f16_narrow_prefill_bench.cu
-        tests/bench/test_gemm_f16_narrow_smallm_bench.cu
+        tests/bench/test_fp8_gemm_smallm_bench.cpp
+        tests/bench/test_fp8_proj_stream_bench.cpp
+        tests/bench/test_gemm_capture_fp16_sm120_bench.cpp
+        tests/bench/test_gemm_f16_narrow_prefill_bench.cpp
+        tests/bench/test_gemm_f16_narrow_smallm_bench.cpp
         tests/bench/test_gemm_f16_tile_bench.cu
-        tests/bench/test_gemm_fp8_tile_bench.cu
+        tests/bench/test_gemm_fp8_tile_bench.cpp
         tests/bench/test_gemm_grouped_nvfp4_decode_bench.cu
         tests/bench/test_gemm_grouped_nvfp4_tile_bench.cu
         tests/bench/test_gemm_mxfp4_f16_tile_bench.cu
@@ -1826,16 +1832,16 @@ if(IMP_BUILD_TESTS)
         tests/bench/test_gemm_q45k_f16_tile_bench.cu
         tests/bench/test_gemm_q6k_f16_tile_bench.cu
         tests/bench/test_i8b32_proj_bench.cu
-        tests/bench/test_inkling_attn_paged_bench.cu
-        tests/bench/test_inkling_kernels_bench.cu
-        tests/bench/test_inkling_rows_bench.cu
-        tests/bench/test_mmq_q8_imma_tail_bench.cu
-        tests/bench/test_moe_router_fused_bench.cu
-        tests/bench/test_nvfp4_batched_smallm_equiv_bench.cu
+        tests/bench/test_inkling_attn_paged_bench.cpp
+        tests/bench/test_inkling_kernels_bench.cpp
+        tests/bench/test_inkling_rows_bench.cpp
+        tests/bench/test_mmq_q8_imma_tail_bench.cpp
+        tests/bench/test_moe_router_fused_bench.cpp
+        tests/bench/test_nvfp4_batched_smallm_equiv_bench.cpp
         tests/bench/test_nvfp4_gemm_tile_bench.cu
-        tests/bench/test_nvfp4_smallm_bench.cu
+        tests/bench/test_nvfp4_smallm_bench.cpp
         tests/bench/test_nvfp4_smallm_v2_bench.cu
-        tests/bench/test_nvfp4_smallm_ws_bench.cu
+        tests/bench/test_nvfp4_smallm_ws_bench.cpp
     )
     target_link_libraries(test-bench PRIVATE imp_test_kernels)
 

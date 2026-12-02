@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_inkling_kernels.cu and tests/bench/test_inkling_kernels_bench.cu.
+// Shared by tests/test_inkling_kernels.cpp and tests/bench/test_inkling_kernels_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

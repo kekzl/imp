@@ -1,4 +1,4 @@
-// Host-only cases of tests/test_sparse_prefill.cu, in test-core (CPU lane): no CUDA call.
+// Host-only cases of tests/test_sparse_prefill.cpp, in test-core (CPU lane): no CUDA call.
 #include <gtest/gtest.h>
 #include "exec/sparse_attn_select.h"
 

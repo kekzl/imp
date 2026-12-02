@@ -1,4 +1,4 @@
-// Timing cases of tests/test_fp8_gemm.cu, built into test-bench (make test-bench), not into the default GPU
+// Timing cases of tests/test_fp8_gemm.cpp, built into test-bench (make test-bench), not into the default GPU
 // run.
 #include <gtest/gtest.h>
 #include "compute/gemm.h"

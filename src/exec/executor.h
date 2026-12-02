@@ -76,7 +76,7 @@ struct LoopedFolded;
 // a DAG for visualization/debugging only; this executor hardcodes the
 // standard forward pass for efficiency. No graph walking at runtime.
 struct GemmContext;  // defined in gemm_context.h
-struct KdaScanArgs;  // defined in compute/kda.h; only executor_kda.cu builds one
+struct KdaScanArgs;  // defined in compute/kda.h; only executor_kda.cpp builds one
 struct LmHeadFacts;  // defined in exec/lm_head_route.h
 struct VRAMBudget;   // defined in runtime/vram_budget.h; only pre_dequant_weights() names it
 class GraphExecutor {
@@ -1491,7 +1491,7 @@ private:
     bool inkling_lookahead_ = true;
     InklingSlab* inkling_slab_ = nullptr;  // not owned: the engine's
     void run_gdn(int layer, const InferenceState& state, cudaStream_t stream);
-    // GDN-slot layer: Kimi Delta Attention when cfg.gdn_kda (executor_kda.cu), else run_gdn.
+    // GDN-slot layer: Kimi Delta Attention when cfg.gdn_kda (executor_kda.cpp), else run_gdn.
     void run_recurrent_mixer_(int layer, const InferenceState& state, cudaStream_t stream);
     void run_kda(int layer, const InferenceState& state, cudaStream_t stream);
     // proj_in_xbc: the q|k|v rows are already in ssm_xBC_buf_ (kda_split_qkv_), no copy of proj.

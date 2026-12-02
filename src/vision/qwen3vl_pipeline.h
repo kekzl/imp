@@ -74,7 +74,7 @@ public:
     // Largest image, in pixels, this pipeline's patch budget allows.
     int64_t max_pixels() const;
 
-    // Test seam, no production caller: tests/test_qwen3vl_pipeline.cu (GPU). The server and CLI
+    // Test seam, no production caller: tests/test_qwen3vl_pipeline.cpp (GPU). The server and CLI
     // encode via preprocess + encode_patches_to; encode_rgb is reachable only from here.
     [[nodiscard]] bool encode_file(const std::string& path, Qwen3VLImage& out, cudaStream_t stream);
 

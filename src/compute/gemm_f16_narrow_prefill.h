@@ -22,7 +22,7 @@ size_t gemm_f16_narrow_prefill_workspace_bytes(int M, int n_total, int split);
 [[nodiscard]] bool gemm_f16_narrow_prefill(const half* A, int M, int K, const half* W0, half* C0, int N0, const half* W1,
                              half* C1, int N1, void* ws, size_t ws_bytes, cudaStream_t stream);
 
-// Grid-shape knobs for the sweep in tests/test_gemm_f16_narrow_prefill.cu: the split-K cap
+// Grid-shape knobs for the sweep in tests/test_gemm_f16_narrow_prefill.cpp: the split-K cap
 // (power of two, <= 8), the CTA count the split reaches for, the row tile (32 or 64). 0 = default.
 void gemm_f16_narrow_prefill_tune(int max_split, int target_ctas, int bm = 0);
 
