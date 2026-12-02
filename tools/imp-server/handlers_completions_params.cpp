@@ -5,6 +5,7 @@
 
 #include "completion_prompt.h"
 #include "handlers_internal.h"
+#include "ignored_body_keys.h"
 #include "utils.h"
 
 #include <algorithm>
@@ -24,6 +25,7 @@ bool parse_completions_request_params(const httplib::Request& req, httplib::Resp
         send_json_error(res, 400, "invalid_request_error", std::string("Invalid JSON: ") + e.what());
         return false;
     }
+    log_ignored_body_keys(body, infill ? BodyDialect::Infill : BodyDialect::Completions, req.path);
 
     // Validate sampling parameters
     if (!validate_sampling_params(body, res))
