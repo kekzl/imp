@@ -1464,6 +1464,8 @@ if(IMP_BUILD_TESTS)
             tests/test_base64.cpp
             # Request-field parsing golden, every dialect through its real parse path (#2461).
             tests/test_sampling_params_golden.cpp
+            # Top-level request fields a route never reads, checked against the golden above.
+            tests/test_ignored_body_keys.cpp
             # CLI and server sampling defaults agree per arch (#2462).
             tests/test_sampling_defaults_parity.cpp
             # POST /v1/requests/{id}/end_thinking id registry on a never-started BatchingEngine (#2420).

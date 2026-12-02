@@ -5,6 +5,7 @@
 #include "runtime/engine.h"
 #include "handlers.h"
 #include "handlers_internal.h"
+#include "ignored_body_keys.h"
 #include "utils.h"
 #include "tool_call.h"
 #include "tool_call_dialect.h"
@@ -162,6 +163,9 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
         send_json_error(res, 400, "invalid_request_error", std::string("Invalid JSON: ") + e.what());
         return false;
     }
+    // A shim body is built from fields its dialect read; its own route logged what it dropped.
+    if (!g_in_anthropic_shim)
+        log_ignored_body_keys(body, BodyDialect::Chat, req.path);
 
     // Validate sampling parameters
     if (!validate_sampling_params(body, res))

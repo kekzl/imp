@@ -5,6 +5,7 @@
 #include "handlers.h"
 #include "handlers_internal.h"
 #include "request_field_types.h"
+#include "ignored_body_keys.h"
 #include "stream_driver.h"
 #include "utils.h"
 #include "tool_call.h"
@@ -461,6 +462,7 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
         send_json_error(res, 400, "invalid_request_error", "Request body must be a JSON object");
         return;
     }
+    log_ignored_body_keys(body, BodyDialect::Responses, req.path);
 
     RspStoreCtx store_ctx;
     if (!resolve_store_fields(body, state, res, store_ctx))

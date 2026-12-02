@@ -10,6 +10,7 @@
 
 #include "runtime/request.h"
 #include "request_field_types.h"
+#include "ignored_body_keys.h"
 
 #include <chrono>
 #include <cstdio>
@@ -421,6 +422,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
                              request_id);
         return;
     }
+    log_ignored_body_keys(anth_body, BodyDialect::Messages, req.path);
 
     // Anthropic requires max_tokens — if it's missing, supply a sane default
     // matching the server's chat-completions default (handled downstream).
