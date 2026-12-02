@@ -434,7 +434,7 @@ void expect_near_tie_only(const std::vector<GreedyRun>& baseline, const std::vec
 }
 
 // json: both arms json_mode, so the MTP arm's verify keeps a row only if the mask allows it
-// (engine_spec_constrained.cpp).
+// (spec/spec_constrained.cpp).
 void mtp_identity(bool json) {
     const std::string dir = model_or("IMP_TEST_MODEL_MTP", "/models/Qwen3.8-27B-NVFP4-vllm");
     if (!present(dir))
@@ -489,7 +489,7 @@ void mtp_identity(bool json) {
             << text.substr(0, 120) << "\"";
     }
 
-    const auto stats = ctx->engine->spec_stats();
+    const auto stats = ctx->engine->spec().stats();
     imp_context_free(ctx);
     imp_model_free(model);
 
@@ -541,7 +541,7 @@ void block_drafter_identity(const std::string& drafter, const char* tag) {
     std::vector<GreedyRun> speculated;
     for (const char* p : prompts())
         speculated.push_back(greedy_run(model, ctx, p, kGenTokens, /*want_margins=*/false));
-    const auto stats = ctx->engine->spec_stats();
+    const auto stats = ctx->engine->spec().stats();
     imp_context_free(ctx);
     imp_model_free(model);
 
@@ -587,7 +587,7 @@ void ngram_identity(const std::string& dir, const char* tag, size_t needed_mib) 
     std::vector<GreedyRun> speculated;
     for (const char* p : prompts())
         speculated.push_back(greedy_run(model, ctx, p, kGenTokens, /*want_margins=*/false));
-    const auto stats = ctx->engine->spec_stats();
+    const auto stats = ctx->engine->spec().stats();
     imp_context_free(ctx);
     imp_model_free(model);
 

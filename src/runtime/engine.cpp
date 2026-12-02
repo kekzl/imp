@@ -172,7 +172,7 @@ Engine::~Engine() {
         d_hist_pos_[p] = nullptr;
     }
     d_pipe_hist_.reset();
-    log_spec_stats_();
+    spec_.log_stats();
     free_spec_buffers_();
     prefill_pool_.reset();
     pf_staging_evt_.reset();
@@ -241,7 +241,7 @@ void Engine::release_request_tables_(Request& req, bool finished) {
                                      mtp_carry_flush_(*fin);
                                  mtp_release_(id);
                              }},
-            .spec_suffix_index = spec_suffix_idx_,
+            .spec_suffix_index = spec_.suffix_indexes(),
             .inkling_slot = {.name = "inkling_slot",
                              .holds =
                                  [this](int id) {
@@ -586,7 +586,7 @@ void Engine::finish_request_release_(std::shared_ptr<Request>& req) {
     // Server visibility: the engine outlives requests, so cumulative
     // speculation telemetry is logged per request end (no-op when idle).
     if (spec_any_drafter_enabled_(*req))
-        log_spec_stats_();
+        spec_.log_stats();
 }
 
 void Engine::cancel_sequence_(const std::shared_ptr<Request>& req) {
@@ -1011,7 +1011,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
 
     // Model + profile + ssm_state_ are final here and none of the inputs can
     // change afterwards, so the answer is taken once, off the per-step path.
-    spec_ngram_model_capable_flag_ = spec_ngram_model_capable_uncached_();
+    spec_.resolve_model_capable(ssm_state_ != nullptr, experts_on_host_, supports_chunked_prefill_());
     // An Inkling2-Loop executor holds its sequence slots: its forward replaces the layer loop.
     caps_ = derive_capabilities({.model_loaded = true,
                                  .layer_loop_replaced = executor_->inkling_slots() != nullptr,
@@ -1022,7 +1022,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                                  .batched_recurrent_decode = static_cast<bool>(d_ssm_seq_slots_)});
     install_ngram_corpus(runtime_config_.speculative->ngram_corpus, model_->tokenizer(),
                          runtime_config_.speculative->min_match, runtime_config_.speculative->max_match,
-                         spec_suffix_idx_);
+                         spec_.suffix_indexes());
 
     publish_metrics_snapshot();  // /metrics reads only published state (C-13)
     return true;

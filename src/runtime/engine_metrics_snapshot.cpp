@@ -66,7 +66,7 @@ void Engine::publish_metrics_snapshot() {
         s.moe_imb_layers = m.layers;
         s.moe_imb_experts = m.experts;
     }
-    s.spec = spec_stats_;
+    s.spec = spec_.stats();
     metrics_cell_.publish(s);
 }
 

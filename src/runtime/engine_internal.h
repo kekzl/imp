@@ -81,7 +81,7 @@ inline VerifySampling verify_sampling_for(const Request& req, int vocab_size) {
     return s;
 }
 
-// Batched verify draws, T rows per request (engine_spec_sampled.cpp): a sampled request's row j draws with
+// Batched verify draws, T rows per request (spec/spec_sampled.cpp): a sampled request's row j draws with
 // its params and the seed of output index size() + j, a greedy one's rows argmax (top_k 0). Empty: all
 // greedy.
 std::vector<VerifySampling> verify_row_draws(const std::vector<std::shared_ptr<Request>>& reqs, int T,

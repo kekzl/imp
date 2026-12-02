@@ -40,7 +40,7 @@ constexpr bool spec_ngram_source(const SpecDrafterState& s) {
 struct MtpBindState {
     bool mtp_armed = false;         // mtp_spec_decode_enabled() and a workspace
     bool constrained = false;       // constrained, verify refuses it (sampled or constrained=off)
-    bool sampling_refused = false;  // spec_sampling_refusal_ said no
+    bool sampling_refused = false;  // SpecDecoder::sampling_refusal said no
 };
 
 constexpr bool mtp_binds_request(const MtpBindState& s) {

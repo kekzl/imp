@@ -42,7 +42,7 @@ namespace imp {
 namespace {
 // Per-row conditions the batched verify replicates: rep / freq / presence
 // penalties over the unbounded window (per-row device histories), no logit
-// shaping, no constraint FSM, no logprobs. Sampling: spec_sampling_refusal_.
+// shaping, no constraint FSM, no logprobs. Sampling: SpecDecoder::sampling_refusal.
 bool batch_verify_row_ok(const Request& r) {
     if ((r.lane_needs_now() & lane_refuses::kBatchVerifyRow) != 0)
         return false;  // a bounded penalty window slides per chunk row; not replicated either
@@ -316,7 +316,7 @@ int Engine::batch_verify_draft_(Request& req, int depth, int32_t* out, bool& fro
     // The request's suffix index with every output token appended.
     auto synced_index = [&]() -> SuffixDraftIndex& {
         const int pred_end = static_cast<int>(req.input_tokens.size() + req.prediction_tokens.size());
-        SuffixDraftIndex& idx = spec_suffix_index_(req);
+        SuffixDraftIndex& idx = spec_.suffix_index(req);
         const int out_indexed = std::clamp(idx.size() - pred_end, 0,
                                            static_cast<int>(req.output_tokens.size()));
         idx.append(std::span(req.output_tokens).subspan(static_cast<size_t>(out_indexed)));
@@ -384,7 +384,7 @@ const char* Engine::batch_verify_refusal_(const std::vector<std::shared_ptr<Requ
                 continue;
             if (!batch_verify_row_ok(*r))
                 return "row_shaped";
-            if (const char* sampled = spec_sampling_refusal_(*r))
+            if (const char* sampled = spec_.sampling_refusal(*r))
                 return sampled;
             if (think_closer_pending_(*r))
                 return "think_forcing_due";
@@ -804,7 +804,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     log_step_price(N, T, fwd_ms, head_ms, emit_total);
     spec_trace_emit_batch_step(runtime_config_.diagnostics->spec_trace, T, fwd_ms, head_ms, id_of, n_draft,
                                matched_of, emitted_of);
-    spec_stats_record_(
+    spec_.record(
         any_mtp, drafted_total, acc_total, emit_total,
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - verify_t0).count(),
         /*sampled=*/!row_draw.empty());
