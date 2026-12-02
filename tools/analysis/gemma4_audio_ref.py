@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Reference tensors for tests/test_gemma4_audio_encoder.cu: HF Gemma4AudioFeatureExtractor,
+# Reference tensors for tests/test_gemma4_audio_encoder.cpp: HF Gemma4AudioFeatureExtractor,
 # Gemma4AudioModel and the audio embedder on CPU in fp32 (transformers 5.22.1, torch CPU).
 # No GPU. Container only, e.g. with torch/transformers/numpy installed under /pip/site:
 #   docker run --rm -e PYTHONPATH=/pip/site -v <pip>:/pip -v $PWD/tools/analysis:/t:ro \

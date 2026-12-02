@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_fp8_gemm_smallm.cu and tests/bench/test_fp8_gemm_smallm_bench.cu.
+// Shared by tests/test_fp8_gemm_smallm.cpp and tests/bench/test_fp8_gemm_smallm_bench.cpp.
 #include "compute/gemm.h"
 #include "core/tensor.h"
 #include "quant/fp8_gemm_smallm.h"

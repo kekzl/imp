@@ -1,5 +1,5 @@
 // LoRA delta over row-strided fp16 buffers: t = x . A^T, y += scale * t . B^T (compute/lora_rows.h).
-// The decode GEMV of executor_lora.cu is the rows = 1 case of these kernels.
+// The decode GEMV of executor_lora.cpp is the rows = 1 case of these kernels.
 
 #include "compute/lora_rows.h"
 

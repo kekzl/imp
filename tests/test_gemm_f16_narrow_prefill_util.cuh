@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_gemm_f16_narrow_prefill.cu and tests/bench/test_gemm_f16_narrow_prefill_bench.cu.
+// Shared by tests/test_gemm_f16_narrow_prefill.cpp and tests/bench/test_gemm_f16_narrow_prefill_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

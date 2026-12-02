@@ -1,7 +1,7 @@
 #pragma once
 
 // Shared synthetic model builders for GPU tests.
-// Used by test_forward_pass.cu, test_engine_integration.cu, test_moe_executor.cu.
+// Used by test_forward_pass.cpp, test_engine_integration.cpp, test_moe_executor.cpp.
 
 #include "model/model.h"
 #include "core/tensor.h"

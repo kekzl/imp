@@ -1,4 +1,4 @@
-// Timing cases of tests/test_nvfp4_smallm_v2.cu, built into test-bench (make test-bench), not into the
+// Timing cases of tests/test_nvfp4_smallm_v2.cpp, built into test-bench (make test-bench), not into the
 // default GPU run.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>

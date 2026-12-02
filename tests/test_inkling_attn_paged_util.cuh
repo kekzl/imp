@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_inkling_attn_paged.cu and tests/bench/test_inkling_attn_paged_bench.cu.
+// Shared by tests/test_inkling_attn_paged.cpp and tests/bench/test_inkling_attn_paged_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

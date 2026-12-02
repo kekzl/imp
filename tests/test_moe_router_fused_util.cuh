@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_moe_router_fused.cu and tests/bench/test_moe_router_fused_bench.cu.
+// Shared by tests/test_moe_router_fused.cpp and tests/bench/test_moe_router_fused_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

@@ -1,5 +1,5 @@
 #pragma once
-// Inkling2-Loop text model shape (config.json, read by model/inkling_weights.cu). CUDA-free: the engine's
+// Inkling2-Loop text model shape (config.json, read by model/inkling_weights.cpp). CUDA-free: the engine's
 // KV sizing and the CPU tests read it too.
 
 #include <vector>

@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_mmq_q8_imma_tail.cu and tests/bench/test_mmq_q8_imma_tail_bench.cu.
+// Shared by tests/test_mmq_q8_imma_tail.cpp and tests/bench/test_mmq_q8_imma_tail_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

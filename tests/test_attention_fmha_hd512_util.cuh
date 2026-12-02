@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_attention_fmha_hd512.cu and tests/bench/test_attention_fmha_hd512_bench.cu.
+// Shared by tests/test_attention_fmha_hd512.cpp and tests/bench/test_attention_fmha_hd512_bench.cpp.
 
 #include <cuda_fp16.h>
 #include <cstdint>

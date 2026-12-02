@@ -1,6 +1,6 @@
 // Suspend-to-RAM weight snapshot plumbing, CPU-only: key canonicalization, /proc/meminfo
 // parsing, WeightUploadLog record/evict semantics, pending-arm slot. D2H capture + warm
-// restore need a GPU + real model (test_suspend_resume.cu).
+// restore need a GPU + real model (test_suspend_resume.cpp).
 
 #include <gtest/gtest.h>
 

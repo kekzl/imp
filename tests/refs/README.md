@@ -49,11 +49,11 @@ Generators:
 
 | file | golden | consumed by |
 |---|---|---|
-| `gen_attention_crosspath_golden.py` | `attention_crosspath_golden.h` | `tests/test_attention_crosspath.cu` |
-| `gen_nvfp4_outlier_golden.py` | `nvfp4_outlier_golden.h` | `tests/test_nvfp4_outlier_ref.cu` |
-| `gen_yarn_rope_golden.py` | `yarn_rope_golden.h` | `tests/test_gpt_oss_yarn_ref.cu` |
-| `gen_kda_golden.py` | `kda_golden.h` | `tests/test_kda_reference.cpp` (host ref; `tests/test_kda.cu` judges the GPU scans against it) |
-| `gen_moe_group_topk_golden.py` | `moe_group_topk_golden.h` | `tests/test_moe_group_limit.cpp`, `tests/test_moe_group_topk.cu` |
+| `gen_attention_crosspath_golden.py` | `attention_crosspath_golden.h` | `tests/test_attention_crosspath.cpp` |
+| `gen_nvfp4_outlier_golden.py` | `nvfp4_outlier_golden.h` | `tests/test_nvfp4_outlier_ref.cpp` |
+| `gen_yarn_rope_golden.py` | `yarn_rope_golden.h` | `tests/test_gpt_oss_yarn_ref.cpp` |
+| `gen_kda_golden.py` | `kda_golden.h` | `tests/test_kda_reference.cpp` (host ref; `tests/test_kda.cpp` judges the GPU scans against it) |
+| `gen_moe_group_topk_golden.py` | `moe_group_topk_golden.h` | `tests/test_moe_group_limit.cpp`, `tests/test_moe_group_topk.cpp` |
 | `gen_ling3_template_golden.py` | `ling3_template_golden.h` | `tests/test_ling3_chat_template.cpp` |
 | `gen_kimi_template_golden.py` | `kimi_template_golden.h` | `tests/test_kimi_chat_template.cpp` (HF transformers `render_jinja_template`) |
 | `gen_inkling_template_golden.py` | `inkling_template_golden.h` | `tests/test_inkling_chat_template.cpp` (HF transformers `render_jinja_template`, effort levels) |
@@ -63,7 +63,7 @@ Generators:
 | `gen_jinja_parity.py` | `tests/fixtures/jinja_parity/*.json` | `tests/test_jinja_parity.cpp` |
 | `gen_tokenizer_golden.py` | `tokenizer_golden_qwen3.h` | `tests/test_tokenizer_compat.cpp` |
 | `gen_qwen3_embedding_ref.py` | `qwen3_embedding_ref.json` | `tools/analysis/embed_check.py` (`make test-embed`) |
-| `tests/test_vision_golden.cu` (dump mode = its own generator) | `vision_encoder_golden.h` | `tests/test_vision_golden.cu` |
+| `tests/test_vision_golden.cpp` (dump mode = its own generator) | `vision_encoder_golden.h` | `tests/test_vision_golden.cpp` |
 | `gen_reference.py` | — (none committed) | **dormant** (TEST_AUDIT (retired) §7) — HF layer-by-layer dump infra for future use; no test consumes it |
 
 gpt-oss YaRN goldens (P2.7): the generator reimplements YaRN-scaled RoPE

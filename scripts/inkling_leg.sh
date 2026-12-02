@@ -74,7 +74,7 @@ selftest() {
     expect on  "engine"            - src/runtime/engine_inkling.cpp
     expect on  "hf config"         - src/model/hf_config/inkling2.cpp
     expect on  "test"              - tests/test_inkling_slab_layout.cpp
-    expect on  "bench test"        - tests/bench/test_inkling_kernels_bench.cu
+    expect on  "bench test"        - tests/bench/test_inkling_kernels_bench.cpp
     expect on  "leg scripts"       - scripts/inkling_perf.sh
     expect on  "block pool"        - src/memory/block_pool.cpp
     expect on  "allocation"        - src/memory/device_alloc_all.cpp

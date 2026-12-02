@@ -1,6 +1,6 @@
 #pragma once
-// Shared by tests/test_nvfp4_batched_smallm_equiv.cu and
-// tests/bench/test_nvfp4_batched_smallm_equiv_bench.cu.
+// Shared by tests/test_nvfp4_batched_smallm_equiv.cpp and
+// tests/bench/test_nvfp4_batched_smallm_equiv_bench.cpp.
 #include <gtest/gtest.h>
 
 #include "core/tensor.h"

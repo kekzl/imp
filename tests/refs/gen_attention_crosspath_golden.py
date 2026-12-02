@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate fp64 spot-check goldens for tests/test_attention_crosspath.cu.
+"""Generate fp64 spot-check goldens for tests/test_attention_crosspath.cpp.
 
 The C++ test generates Q/K/V with the IDENTICAL integer-LCG + f32
 multiply-only recipe below (bit-exact across numpy/C++ — no libm calls),
@@ -29,7 +29,7 @@ N_SPOTS = 64
 
 # (name, Sq, Skv, NH, NKV, HD, causal, sliding_window, softcap, amp)
 #
-# Two tiers (see tests/test_attention_crosspath.cu):
+# Two tiers (see tests/test_attention_crosspath.cpp):
 #   amp=2 "mild": score sigma ~0.6, softmax moderately diffuse — every path
 #     must hold its class tolerance; catches layout/indexing/routing bugs.
 #   amp=8 "sharp": score sigma ~9, near-one-hot softmax — only the f32-score

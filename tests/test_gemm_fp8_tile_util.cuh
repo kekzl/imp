@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_gemm_fp8_tile.cu and tests/bench/test_gemm_fp8_tile_bench.cu.
+// Shared by tests/test_gemm_fp8_tile.cpp and tests/bench/test_gemm_fp8_tile_bench.cpp.
 #include "compute/gemm.h"
 #include "core/tensor.h"
 #include "quant/nvfp4_gemm_tile.h"

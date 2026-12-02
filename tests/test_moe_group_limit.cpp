@@ -86,7 +86,7 @@ float round_to_half(float x) {
     return std::nearbyint(x * s) / s;
 }
 
-// The kernel reads the expert bias as FP16 (tests/test_moe_group_topk.cu): same selection.
+// The kernel reads the expert bias as FP16 (tests/test_moe_group_topk.cpp): same selection.
 TEST(MoeGroupLimit, SelectionStableUnderFp16Bias) {
     Inputs in = inputs();
     for (auto& b : in.bias)

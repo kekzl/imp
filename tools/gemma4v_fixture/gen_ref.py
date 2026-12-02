@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Gemma-4 vision references for tests/test_gemma4v_vision.cu: HF Gemma4ImageProcessor, Gemma4VisionModel and
+# Gemma-4 vision references for tests/test_gemma4v_vision.cpp: HF Gemma4ImageProcessor, Gemma4VisionModel and
 # Gemma4MultimodalEmbedder in fp32 on CPU from the checkpoint's BF16 tower (transformers 5.22.1, torch CPU).
 # Container only (tools/gemma4v_fixture/run_ref.sh). Also writes the synthetic fixture images.
 #   gen_ref.py <model_dir> <out_dir> [--images-only] [extra.jpg ...]

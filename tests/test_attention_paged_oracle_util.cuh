@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_attention_paged_oracle.cu and tests/bench/test_attention_paged_oracle_bench.cu.
+// Shared by tests/test_attention_paged_oracle.cpp and tests/bench/test_attention_paged_oracle_bench.cpp.
 
 #include "compute/attention_paged.h"
 #include "core/tensor.h"

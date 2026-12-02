@@ -1,7 +1,7 @@
 // InternVL vision tower, CPU half: config parse, checkpoint-name loader, and a double-precision
 // reference forward checked per stage against the pinned HF FP32 modules
 // (tests/fixtures/internvl, tools/internvl_fixture/run_encoder.sh). The GPU encoder is checked
-// against the same HF stages in test_internvl_encoder.cu.
+// against the same HF stages in test_internvl_encoder.cpp.
 
 #include "internvl_tiny_config.h"
 #include "safetensors_fixture.h"

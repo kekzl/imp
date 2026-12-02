@@ -1,5 +1,5 @@
 #pragma once
-// Shared by tests/test_gemm_capture_fp16_sm120.cu and tests/bench/test_gemm_capture_fp16_sm120_bench.cu.
+// Shared by tests/test_gemm_capture_fp16_sm120.cpp and tests/bench/test_gemm_capture_fp16_sm120_bench.cpp.
 #include <gtest/gtest.h>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>

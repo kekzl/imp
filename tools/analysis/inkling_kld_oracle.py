@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference logits for tests/test_inkling_quality.cu (InklingQuality.KldAgainstTheReference).
+"""Reference logits for tests/test_inkling_quality.cpp (InklingQuality.KldAgainstTheReference).
 
 transformers' Inkling2-Loop on the CPU (BF16, experts dequantized) over wikitext-2 test, llama-perplexity
 style: consecutive chunks of 512 tokens, rows 256..511 kept. Writes ids.json and chunk_NN_logits.npy
