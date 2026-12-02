@@ -101,8 +101,9 @@ struct GEMM {
     // Int8 decode copy of the full-precision q/k/v/o, one fp16 scale per 32 values (I8B32, gemv_i8b32_f16),
     // decode rows only (M <= 16): 1.06 bytes per weight like the FP8 sidecar at a finer grid than its
     // per-row E4M3. Gemma-4-26B-A4B NVFP4: decode +13.4 %, +1125 MiB, KL 0.00097, top-1 99.33 %
-    // (docs/ROADMAP.md B-137); BF16 E4B: decode +7.5 %, +562-703 MiB, KL 0.00014, top-1 99.75 %. Wins over
-    // fp8_attn_proj. "auto" = on for every Gemma-4 (ModelProfile::i8_attn_proj_auto), else off.
+    // (docs/ROADMAP.md B-137); BF16 E4B: decode +7.5 %, +562-703 MiB, KL 0.00014, top-1 99.75 %;
+    // Nemotron-3-Nano NVFP4: decode +2.9 %, +66-141 MiB, KL 0.00059, top-1 99.22 %. Wins over fp8_attn_proj.
+    // "auto" = on for every Gemma-4 and Nemotron-H NVFP4 (ModelProfile::i8_attn_proj_auto), else off.
     std::string i8_attn_proj = "auto";
 };
 

@@ -4,6 +4,19 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-02 · I8B32 attention GEMV default on Nemotron-3-Nano-30B NVFP4 (B-137)
+
+Nemotron-3-Nano-30B-A3B-NVFP4 (attention q/k/v/o BF16), RTX 5090, main a1f2b33f, `tools/analysis/decode_gate.sh`,
+arms `--set gemm.i8_attn_proj=on` and `--set gemm.fp8_attn_proj=on` vs ref.
+
+- Quality, 5100 forced rows: i8 KL mean 0.000594, p99 0.011037, max 0.156579 nats, top-1 5060 / 5100 (99.22 %);
+  fp8 KL mean 0.002920, p99 0.048580, max 1.109655 nats, top-1 5026 / 5100 (98.55 %, fails the 99 % gate).
+- Tasks: math 30 / 30, tools 19 / 20 in all three arms.
+- Speed, 3 alternating trials x 10 x 300 tokens: ref 408.78 / 391.96 / 397.47, i8 415.81 / 400.41 / 417.06, fp8
+  423.17 / 411.69 / 422.48 tok/s (ref -> i8 mean 399.40 -> 411.09, +2.9 %). VRAM after start ref 24777 / 24754 /
+  24756, i8 24843 / 24885 / 24897 MiB.
+- i8 passes, fp8 does not: `ModelProfile::i8_attn_proj_auto` adds Nemotron-H NVFP4 checkpoints.
+
 ## 2026-12-02 · Host expert tier warms its arena after load (Qwen3.8-Flash-Next, B-60)
 
 Qwen3.8-Flash-Next-NVFP4, RTX 5090, 91 GiB host RAM, `--set moe.host_expert_pool_mib=61450` (tier-served: 67159 units x
