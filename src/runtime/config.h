@@ -30,8 +30,8 @@ struct RuntimeConfig {
     ~RuntimeConfig();
     RuntimeConfig(const RuntimeConfig&);
     RuntimeConfig& operator=(const RuntimeConfig&);
-    RuntimeConfig(RuntimeConfig&&);
-    RuntimeConfig& operator=(RuntimeConfig&&);
+    RuntimeConfig(RuntimeConfig&&) noexcept;
+    RuntimeConfig& operator=(RuntimeConfig&&) noexcept;
 
     struct Runtime {
         bool deterministic_gemm = false;

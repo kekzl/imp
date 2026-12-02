@@ -348,7 +348,7 @@ TEST_P(KVHostSpillGpuTest, GrowablePoolBlockRoundTripsThroughTheBatchCopy) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Dtypes, KVHostSpillGpuTest, ::testing::Values(QType::F16, QType::INT8, QType::NVFP4),
-                         [](const auto& info) { return std::string(qtype_name(info.param)); });
+                         [](const auto& pinfo) { return std::string(qtype_name(pinfo.param)); });
 
 }  // namespace
 }  // namespace imp

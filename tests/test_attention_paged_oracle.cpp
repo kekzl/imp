@@ -535,16 +535,17 @@ protected:
         std::vector<int> bt(num_blocks);
         for (int i = 0; i < num_blocks; i++)
             bt[i] = i;
-        int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+        int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
         int ctx = kv_len;
-        int* d_ctx = (int*)up(&ctx, sizeof(int));
+        int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
         void* d_q = up(Qh.data(), q_elems * sizeof(half));
         void* d_o = nullptr;
         cudaMalloc(&d_o, q_elems * sizeof(half));
 
         PathCtx c{stream_, kv_len,  n_heads, n_kv_heads, head_dim, num_blocks,
                   scale,   q_elems, &Kh,     &Vh,        &ref,     f16_tensor(d_q, {1, 1, n_heads, head_dim}),
-                  d_o,     d_bt,    d_ctx};
+                  d_o,     d_bt,    d_ctx,   {},         {},       {},
+                  {}};
 
         ErrStats e = Path::run(c);
         EXPECT_EQ(e.nan_count, 0) << Path::name() << " paged: non-finite output (decode-corruption guard)";
@@ -611,9 +612,9 @@ protected:
         bt[2] = -1;  // sink_end_block = 2, window_start_block = 5: blocks 2..4 are evicted
         bt[3] = -1;
         bt[4] = -1;
-        int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+        int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
         int ctx = kv_len;
-        int* d_ctx = (int*)up(&ctx, sizeof(int));
+        int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
         void* d_q = up(Qh.data(), q_elems * sizeof(half));
         void* d_o = nullptr;
         cudaMalloc(&d_o, q_elems * sizeof(half));
@@ -621,7 +622,8 @@ protected:
         PathCtx c{stream_,  kv_len,     n_heads,   n_kv_heads,
                   head_dim, num_blocks, scale,     q_elems,
                   &Kh,      &Vh,        &ref_live, f16_tensor(d_q, {1, 1, n_heads, head_dim}),
-                  d_o,      d_bt,       d_ctx};
+                  d_o,      d_bt,       d_ctx,     {},
+                  {},       {},         {}};
         c.sliding_window = window;
         c.n_sinks = n_sinks;
         ErrStats a = Path::run(c);
@@ -783,16 +785,17 @@ TEST(PagedSplitKFallback, MatchesSplitKAndReferenceAtLongContext) {
     std::vector<int> bt(num_blocks);
     for (int i = 0; i < num_blocks; i++)
         bt[i] = i;
-    int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+    int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
     int ctx = kv_len;
-    int* d_ctx = (int*)up(&ctx, sizeof(int));
+    int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
     void* d_q = up(Qh.data(), q_elems * sizeof(half));
     void* d_o = nullptr;
     cudaMalloc(&d_o, q_elems * sizeof(half));
 
     PathCtx c{stream, kv_len,  n_heads, n_kv_heads, head_dim, num_blocks,
               scale,  q_elems, &Kh,     &Vh,        &ref,     f16_tensor(d_q, {1, 1, n_heads, head_dim}),
-              d_o,    d_bt,    d_ctx};
+              d_o,    d_bt,    d_ctx,   {},         {},       {},
+              {}};
 
     const SentinelScratch sk(paged_splitk_bytes(1, n_heads, head_dim, 64));
 
@@ -870,16 +873,17 @@ TEST(PagedFp8Multitok, MatchesReferenceAtSingleSplit) {
             std::vector<int> bt(num_blocks);
             for (int i = 0; i < num_blocks; i++)
                 bt[i] = i;
-            int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+            int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
             int ctx = kv_len;
-            int* d_ctx = (int*)up(&ctx, sizeof(int));
+            int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
             void* d_q = up(Qh.data(), q_elems * sizeof(half));
             void* d_o = nullptr;
             cudaMalloc(&d_o, q_elems * sizeof(half));
             PathCtx c{stream,   kv_len,     n_heads, n_kv_heads,
                       head_dim, num_blocks, scale,   q_elems,
                       &Kh,      &Vh,        &ref,    f16_tensor(d_q, {1, 1, n_heads, head_dim}),
-                      d_o,      d_bt,       d_ctx};
+                      d_o,      d_bt,       d_ctx,   {},
+                      {},       {},         {}};
             process_diag_set_paged_fp8_multitok(1);
             ErrStats e_plain = PathFP8::run(c);
             EXPECT_EQ(e_plain.nan_count, 0) << "kv_len " << kv_len;
@@ -960,7 +964,7 @@ TEST(PagedFp8Multitok, GroupedSplitRowsMatchReferenceAndIgnoreNeighbours) {
         rng = rng * 1664525u + 1013904223u;
         std::swap(bt[i], bt[rng % (uint32_t)(i + 1)]);
     }
-    int* d_bt = (int*)up(bt.data(), bt.size() * sizeof(int));
+    int* d_bt = static_cast<int*>(up(bt.data(), bt.size() * sizeof(int)));
     struct Shape {
         int head_dim, n_heads, n_kv_heads;
     };
@@ -1008,7 +1012,7 @@ TEST(PagedFp8Multitok, GroupedSplitRowsMatchReferenceAndIgnoreNeighbours) {
             }
             void* d_k = up(Kq.data(), Kq.size());
             void* d_v = up(Vq.data(), Vq.size());
-            int* d_ctx = (int*)up(ctx, sizeof(ctx));
+            int* d_ctx = static_cast<int*>(up(ctx, sizeof(ctx)));
             Tensor K = raw_tensor(d_k, QType::FP8_E4M3,
                                   {batch * max_blocks, BLOCK_SIZE, n_kv_heads, head_dim});
             Tensor V = raw_tensor(d_v, QType::FP8_E4M3,
@@ -1098,16 +1102,17 @@ TEST(PagedNvfp4Multitok, MatchesReferenceBothRoutes) {
             std::vector<int> bt(num_blocks);
             for (int i = 0; i < num_blocks; i++)
                 bt[i] = i;
-            int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+            int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
             int ctx = kv_len;
-            int* d_ctx = (int*)up(&ctx, sizeof(int));
+            int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
             void* d_q = up(Qh.data(), q_elems * sizeof(half));
             void* d_o = nullptr;
             cudaMalloc(&d_o, q_elems * sizeof(half));
             PathCtx c{stream,   kv_len,     n_heads, n_kv_heads,
                       head_dim, num_blocks, scale,   q_elems,
                       &Kh,      &Vh,        &ref,    f16_tensor(d_q, {1, 1, n_heads, head_dim}),
-                      d_o,      d_bt,       d_ctx};
+                      d_o,      d_bt,       d_ctx,   {},
+                      {},       {},         {}};
             // The FP4 launchers ignore force_splitk_fallback: no scratch is the single-split route.
             c.splitk = force_fallback ? PagedSplitKScratch{}
                                       : PagedSplitKScratch{.ptr = d_scratch, .size = scratch_bytes};
@@ -1205,15 +1210,16 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
                     }
                 std::vector<double> ref;
                 ref_decode_f64(Qh, Kl, Vl, ref, (int)live.size(), sh.nh, sh.nkv, sh.hd, scale);
-                int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+                int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
                 int ctx = kv_len;
-                int* d_ctx = (int*)up(&ctx, sizeof(int));
+                int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
                 void* d_q = up(Qh.data(), q_elems * sizeof(half));
                 void* d_o = nullptr;
                 cudaMalloc(&d_o, q_elems * sizeof(half));
                 PathCtx c{stream, kv_len,  sh.nh, sh.nkv, sh.hd, num_blocks,
                           scale,  q_elems, &Kh,   &Vh,    &ref,  f16_tensor(d_q, {1, 1, sh.nh, sh.hd}),
-                          d_o,    d_bt,    d_ctx};
+                          d_o,    d_bt,    d_ctx, {},     {},    {},
+                          {}};
                 c.splitk = {.ptr = d_scratch, .size = scratch_bytes};
                 c.sliding_window = window;
                 c.n_sinks = n_sinks;
@@ -1234,8 +1240,9 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
                     max_abs = std::max(max_abs, (double)std::fabs(o_mt[i]));
                     max_diff = std::max(max_diff, (double)std::fabs(o_mt[i] - o_mma[i]));
                 }
-                if (kase != 3)
+                if (kase != 3) {
                     EXPECT_LT(e_mma.max_rel, PathNVFP4::envelope()) << e_mma.str();
+                }
                 EXPECT_LT(max_diff, 0.01 * max_abs) << "MMA vs multitok";
                 if (ratio_served && kv_len >= 128)  // >= 64 tokens per split, >= 2 splits
                     EXPECT_GT(max_diff, 0.0) << "MMA output equals multitok: the MMA kernel did not run";
@@ -1310,22 +1317,23 @@ static void fp4_multitok_head_dim_sweep() {
                         }
                     std::vector<double> ref;
                     ref_decode_f64(Qh, Kl, Vl, ref, (int)live.size(), sh.nh, sh.nkv, hd, scale);
-                    int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+                    int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
                     int ctx = kv_len;
-                    int* d_ctx = (int*)up(&ctx, sizeof(int));
+                    int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
                     void* d_q = up(Qh.data(), q_elems * sizeof(half));
                     void* d_o = nullptr;
                     cudaMalloc(&d_o, q_elems * sizeof(half));
                     PathCtx c{stream, kv_len,  sh.nh, sh.nkv, hd,   num_blocks,
                               scale,  q_elems, &Kh,   &Vh,    &ref, f16_tensor(d_q, {1, 1, sh.nh, hd}),
-                              d_o,    d_bt,    d_ctx};
+                              d_o,    d_bt,    d_ctx, {},     {},   {},
+                              {}};
                     c.sliding_window = window;
                     c.n_sinks = n_sinks;
                     // head 0, split 1: partial (m, l, o) row 1 of (2 + hd) floats; 0xFFFFFFFF reads NaN.
                     const size_t probe_bytes = (size_t)2 * (2 + hd) * sizeof(float);
                     auto split1_written = [&]() {
                         float m = 0.0f;
-                        cudaMemcpy(&m, (const float*)d_scratch + (2 + hd), sizeof(float),
+                        cudaMemcpy(&m, static_cast<const float*>(d_scratch) + (2 + hd), sizeof(float),
                                    cudaMemcpyDeviceToHost);
                         return std::isfinite(m);
                     };
@@ -1355,8 +1363,9 @@ static void fp4_multitok_head_dim_sweep() {
                             const bool split = split1_written();
                             if (unsplit)
                                 EXPECT_FALSE(split) << "hpc " << hpc << ": the unsplit arm wrote the scratch";
-                            else if (kv_len >= 333)
+                            else if (kv_len >= 333) {
                                 EXPECT_TRUE(split) << "hpc " << hpc << ": the split arm did not split";
+                            }
                             line += " | hpc " + std::to_string(hpc) + (split ? " split " : " ") + e_mt.str();
                         }
                         process_diag_set_paged_nvfp4_hpc(0);
@@ -1411,17 +1420,18 @@ TEST(PagedF16Multitok, MatchesReferenceBothRoutes) {
                 std::vector<int> bt(num_blocks);
                 for (int i = 0; i < num_blocks; i++)
                     bt[i] = i;
-                int* d_bt = (int*)up(bt.data(), num_blocks * sizeof(int));
+                int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
                 int ctx = kv_len;
-                int* d_ctx = (int*)up(&ctx, sizeof(int));
+                int* d_ctx = static_cast<int*>(up(&ctx, sizeof(int)));
                 void* d_q = up(Qh.data(), q_elems * sizeof(half));
                 void* d_o = nullptr;
                 cudaMalloc(&d_o, q_elems * sizeof(half));
-                PathCtx c{stream,        kv_len,      sh.n_heads,
-                          sh.n_kv_heads, sh.head_dim, num_blocks,
-                          scale,         q_elems,     &Kh,
-                          &Vh,           &ref,        f16_tensor(d_q, {1, 1, sh.n_heads, sh.head_dim}),
-                          d_o,           d_bt,        d_ctx};
+                PathCtx c{
+                    stream,      kv_len,     sh.n_heads, sh.n_kv_heads,
+                    sh.head_dim, num_blocks, scale,      q_elems,
+                    &Kh,         &Vh,        &ref,       f16_tensor(d_q, {1, 1, sh.n_heads, sh.head_dim}),
+                    d_o,         d_bt,       d_ctx,      {},
+                    {},          {},         {}};
                 c.splitk = {.ptr = d_scratch, .size = scratch_bytes};
                 process_diag_set_paged_f16_multitok(1);
                 ErrStats e_plain = PathF16::run(c);

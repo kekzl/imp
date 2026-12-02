@@ -583,8 +583,8 @@ RuntimeConfig::RuntimeConfig() = default;
 RuntimeConfig::~RuntimeConfig() = default;
 RuntimeConfig::RuntimeConfig(const RuntimeConfig&) = default;
 RuntimeConfig& RuntimeConfig::operator=(const RuntimeConfig&) = default;
-RuntimeConfig::RuntimeConfig(RuntimeConfig&&) = default;
-RuntimeConfig& RuntimeConfig::operator=(RuntimeConfig&&) = default;
+RuntimeConfig::RuntimeConfig(RuntimeConfig&&) noexcept = default;
+RuntimeConfig& RuntimeConfig::operator=(RuntimeConfig&&) noexcept = default;
 
 // ---- Pending-config handoff (tool main → Engine::init) ------------------
 //

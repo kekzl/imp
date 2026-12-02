@@ -324,7 +324,7 @@ TEST(MmqQ8Imma, MoeGroupedQ51) {
         const uint8_t* qs = bp + 8;
         if (i < 16)
             return (qs[i] & 0xF) | (((qh >> i) & 1u) << 4);
-        return (qs[i - 16] >> 4) | (((qh >> (i)) & 1u) << 4);
+        return (qs[i - 16] >> 4) | (((qh >> i) & 1u) << 4);
     };
     double err2 = 0, ref2 = 0;
     for (int e = 0; e < ne; ++e) {

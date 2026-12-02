@@ -36,7 +36,7 @@ std::vector<half> features(int rows, int cols) {
 const std::vector<int32_t> kRefIds = {305, 6174, 432, 374,
                                       374, 264,  374};  // block row r -> position C + r + 1
 
-constexpr imp::DSparkOptions kEager16{.fp8 = false, .graph = false};
+constexpr imp::DSparkOptions kEager16{.fp8 = false, .graph = false, .target_path = {}};
 
 class DSparkDrafterTest : public ::testing::Test {
 protected:
@@ -89,7 +89,9 @@ TEST_F(DSparkDrafterTest, ContextInTwoPartsAndRollback) {
 
 TEST_F(DSparkDrafterTest, Fp8WeightsTrackReference) {
     imp::DSparkDrafter f8;
-    ASSERT_TRUE(f8.load(va_, drafter_dir(), 4096, 36, 256, stream_, {.fp8 = true, .graph = false}).empty());
+    ASSERT_TRUE(
+        f8.load(va_, drafter_dir(), 4096, 36, 256, stream_, {.fp8 = true, .graph = false, .target_path = {}})
+            .empty());
     EXPECT_LT(f8.device_bytes(), dr_.device_bytes() * 6 / 10);
     f8.append_ctx(rows(0), f8.feature_dim(), kCtx, 0, stream_);
     const std::vector<int32_t> ids = f8.propose(785, kCtx, stream_);
@@ -106,7 +108,9 @@ TEST_F(DSparkDrafterTest, Fp8WeightsTrackReference) {
 // reads moves 12 -> 24 -> 12.
 TEST_F(DSparkDrafterTest, GraphReplayFollowsContextLength) {
     imp::DSparkDrafter g;
-    ASSERT_TRUE(g.load(va_, drafter_dir(), 4096, 36, 256, stream_, {.fp8 = false, .graph = true}).empty());
+    ASSERT_TRUE(
+        g.load(va_, drafter_dir(), 4096, 36, 256, stream_, {.fp8 = false, .graph = true, .target_path = {}})
+            .empty());
     g.append_ctx(rows(0), g.feature_dim(), kCtx / 2, 0, stream_);
     const std::vector<int32_t> eager12 = g.propose(785, kCtx / 2, stream_);
     ASSERT_EQ(eager12.size(), kRefIds.size());

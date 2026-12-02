@@ -73,8 +73,7 @@ protected:
             if (std::isnan(a))
                 ++n_nan;
             float d = std::fabs(a - b);
-            if (d > max_abs_diff)
-                max_abs_diff = d;
+            max_abs_diff = std::max(max_abs_diff, d);
         }
         EXPECT_EQ(n_nan, 0) << "batched GEMM produced NaNs (N=" << N << " K=" << K << " M=" << M << ")";
         EXPECT_LT(max_abs_diff, 0.5f)

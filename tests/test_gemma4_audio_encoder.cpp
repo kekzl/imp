@@ -96,7 +96,7 @@ protected:
         ASSERT_EQ(pipeline_.taken_bytes(), demand) << "demand_bytes and init drifted apart";
     }
 
-    AudioFeatures hf_features() const {
+    static AudioFeatures hf_features() {
         const std::string r = ref_dir();
         AudioFeatures f;
         f.mel = read_f32(r + "/features.f32");

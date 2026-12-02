@@ -42,12 +42,12 @@ struct RowsFixture {
         cudaFree(d_slots);
         cudaFree(d_out);
     }
-    void upload(const std::vector<float>& rows_logits) {
+    void upload(const std::vector<float>& rows_logits) const {
         ASSERT_EQ(cudaMemcpy(d_logits, rows_logits.data(), sizeof(float) * rows_logits.size(),
                              cudaMemcpyHostToDevice),
                   cudaSuccess);
     }
-    std::vector<int32_t> run(const VerifySampling& s, int row0) {
+    std::vector<int32_t> run(const VerifySampling& s, int row0) const {
         EXPECT_EQ(sample_verify_rows(d_logits, n_rows, vocab, s, row0, h_args, d_args, d_slots, d_out,
                                      nullptr),
                   cudaSuccess);

@@ -273,7 +273,7 @@ static const ArchEntry& lookup_arch(ModelArch arch) {
 }
 
 // One row per enumerator 0..GENERIC, every loader trait stated: a short row fails the build (B-120).
-constexpr bool arch_rows_complete() {
+static constexpr bool arch_rows_complete() {
     for (int i = 0; i <= static_cast<int>(ModelArch::GENERIC); i++) {
         int rows = 0;
         for (const auto& e : kArchRegistry) {

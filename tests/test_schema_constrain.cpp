@@ -45,7 +45,7 @@ TEST(SchemaConstrainTest, PatternEnforcementMasksCorrectly) {
     float* d = nullptr;
     cudaMalloc(&d, vocab * sizeof(float));
     cudaMemcpy(d, h.data(), vocab * sizeof(float), cudaMemcpyHostToDevice);
-    sc.apply_mask(d, vocab, 0);
+    sc.apply_mask(d, vocab, nullptr);
     cudaDeviceSynchronize();
     cudaMemcpy(h.data(), d, vocab * sizeof(float), cudaMemcpyDeviceToHost);
     cudaFree(d);
@@ -89,7 +89,7 @@ TEST(SchemaConstrainTest, ObjectOpenQuotePrefixedKeyMasked) {
     float* d = nullptr;
     cudaMalloc(&d, vocab * sizeof(float));
     cudaMemcpy(d, h.data(), vocab * sizeof(float), cudaMemcpyHostToDevice);
-    sc.apply_mask(d, vocab, 0);
+    sc.apply_mask(d, vocab, nullptr);
     cudaDeviceSynchronize();
     cudaMemcpy(h.data(), d, vocab * sizeof(float), cudaMemcpyDeviceToHost);
     cudaFree(d);
@@ -123,7 +123,7 @@ static std::vector<bool> schema_allowed(SchemaConstrainer& sc, int n) {
     float* d = nullptr;
     cudaMalloc(&d, n * sizeof(float));
     cudaMemcpy(d, h.data(), n * sizeof(float), cudaMemcpyHostToDevice);
-    sc.apply_mask(d, n, 0);
+    sc.apply_mask(d, n, nullptr);
     cudaDeviceSynchronize();
     cudaMemcpy(h.data(), d, n * sizeof(float), cudaMemcpyDeviceToHost);
     cudaFree(d);
@@ -566,7 +566,7 @@ TEST(SchemaConstrainTest, ModelVocabLargerThanTokenizerMasksPadding) {
     float* d = nullptr;
     cudaMalloc(&d, model_vocab * sizeof(float));
     cudaMemcpy(d, h.data(), model_vocab * sizeof(float), cudaMemcpyHostToDevice);
-    sc.apply_mask(d, model_vocab, 0);
+    sc.apply_mask(d, model_vocab, nullptr);
     cudaDeviceSynchronize();
     cudaMemcpy(h.data(), d, model_vocab * sizeof(float), cudaMemcpyDeviceToHost);
     cudaFree(d);

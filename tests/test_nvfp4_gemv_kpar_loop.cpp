@@ -100,8 +100,7 @@ TEST_F(GemvKparLoopRepro, PerRowLoopMatchesSingleCallAtGemma4GateUpDims) {
             float d = std::fabs(a - b);
             if (d > 0.5f)
                 ++n_large_diff;
-            if (d > max_abs_diff)
-                max_abs_diff = d;
+            max_abs_diff = std::max(max_abs_diff, d);
             sum_sq_loop += a * a;
             sum_sq_single += b * b;
         }
@@ -188,8 +187,7 @@ TEST_F(GemvKparLoopRepro, PerRowLoopMatchesSingleCallAtGemma4DownDims) {
         float d = std::fabs(a - b);
         if (d > 0.5f)
             ++n_large_diff;
-        if (d > max_abs_diff)
-            max_abs_diff = d;
+        max_abs_diff = std::max(max_abs_diff, d);
     }
 
     EXPECT_LT(max_abs_diff, 0.5f) << "Per-row gemv_kpar loop diverges from gemm_nvfp4 single-call at "

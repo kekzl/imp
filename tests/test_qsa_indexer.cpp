@@ -217,8 +217,9 @@ TEST(QsaIndexer, SelectMatchesCpuTopk) {
         const int k = std::min(topk, nb);
         std::vector<int> want(order.begin(), order.begin() + k);
         std::sort(want.begin(), want.end());
-        if (r == 2)
+        if (r == 2) {
             ASSERT_EQ(want.back(), k - 1) << "all-tie row must take the lowest block indices";
+        }
         ASSERT_EQ(cnt[r], k * g.ratio + (p + 1 - nb * g.ratio)) << "row " << r;
         for (int i = 0; i < k; ++i)
             for (int j = 0; j < g.ratio; ++j)

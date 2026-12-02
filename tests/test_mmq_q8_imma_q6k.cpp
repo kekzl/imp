@@ -127,7 +127,7 @@ inline int q6_element(const uint8_t* bp, int i) {
     const uint8_t qlb = bp[ql_idx];
     const uint8_t low4 = (quad >= 2) ? ((qlb >> 4) & 0xF) : (qlb & 0xF);
     const uint8_t high2 = (bp[128 + qh_idx] >> (quad * 2)) & 0x3;
-    return static_cast<int>((high2 << 4) | low4) - 32;
+    return ((high2 << 4) | low4) - 32;
 }
 }  // namespace q6k_helpers
 

@@ -11,7 +11,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
-#include <algorithm>
 #include <string>
 #include <vector>
 #include <utility>
@@ -44,13 +43,15 @@ inline const char* dump_hidden_dir() { return imp::process_diag_dump_hidden_dir(
 }
 
 // Debug D2H: async copy on `stream`, then sync. false = ERROR logged, the caller skips its dump.
-[[nodiscard]] inline bool debug_d2h_async(void* dst, const void* src, size_t bytes, cudaStream_t stream, const char* who) {
+[[nodiscard]] inline bool debug_d2h_async(void* dst, const void* src, size_t bytes, cudaStream_t stream,
+                                          const char* who) {
     return debug_cuda_ok(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToHost, stream), who) &&
            debug_cuda_ok(cudaStreamSynchronize(stream), who);
 }
 
 // Debug D2H: sync `stream`, then a blocking copy. false = ERROR logged, the caller skips its dump.
-[[nodiscard]] inline bool debug_sync_d2h(void* dst, const void* src, size_t bytes, cudaStream_t stream, const char* who) {
+[[nodiscard]] inline bool debug_sync_d2h(void* dst, const void* src, size_t bytes, cudaStream_t stream,
+                                         const char* who) {
     return debug_cuda_ok(cudaStreamSynchronize(stream), who) &&
            debug_cuda_ok(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost), who);
 }
@@ -151,9 +152,10 @@ inline void dump_tensor_npy(const char* tag, const Tensor& t, cudaStream_t strea
     char fname[512];
     std::snprintf(fname, sizeof(fname), "%s/imp_step%02d_L%02d_%s.npy", dir, step, layer, tag);
     if (bad > 0) {
-        IMP_LOG_WARN("[DUMP_NPY] %s: %zu/%zu values are not finite — this view likely covers "
-                     "workspace beyond the valid region; do not diff it against another model",
-                     fname, bad, n);
+        IMP_LOG_WARN(
+            "[DUMP_NPY] %s: %zu/%zu values are not finite — this view likely covers "
+            "workspace beyond the valid region; do not diff it against another model",
+            fname, bad, n);
     }
     write_npy_fp32(fname, host.data(), rows, cols);
 }

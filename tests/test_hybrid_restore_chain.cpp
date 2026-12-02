@@ -114,8 +114,7 @@ void diff_span(const void* a, const void* b, size_t n, QType dtype, double* out_
     for (size_t i = 0; i < n; ++i) {
         const double x = elem(a, i, dtype), y = elem(b, i, dtype);
         const double d = std::fabs(x - y);
-        if (d > max_abs)
-            max_abs = d;
+        max_abs = std::max(max_abs, d);
         num += d * d;
         den += y * y;
     }
@@ -253,8 +252,9 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
         }
         EXPECT_EQ(req->status, RequestStatus::FINISHED)
             << "request did not finish (status " << static_cast<int>(req->status) << ")";
-        if (out_state)
+        if (out_state) {
             EXPECT_TRUE(captured) << "recurrent slab was never captured: the run proves nothing";
+        }
         if (out_cached)
             *out_cached = req->cached_tokens;
         return req->output_tokens;
@@ -321,8 +321,9 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
         }
         if (cached > 0)
             ++restores;
-        if (t == 0)
+        if (t == 0) {
             EXPECT_EQ(cached, 0) << "the first turn cannot hit a cache it is populating";
+        }
     }
     ASSERT_FALSE(cps.empty());
     EXPECT_GE(restores, kTurns - 4)
@@ -498,8 +499,9 @@ TEST_P(HybridRestoreChainTest, TranscriptRestoreStateStaysClose) {
             }
         }
         EXPECT_EQ(req->status, RequestStatus::FINISHED);
-        if (out_state)
+        if (out_state) {
             EXPECT_TRUE(captured);
+        }
         if (out_cached)
             *out_cached = req->cached_tokens;
         return req->output_tokens;

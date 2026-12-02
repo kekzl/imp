@@ -90,7 +90,7 @@ struct CacheCleanup {
     std::string path;
     explicit CacheCleanup(std::string p) : path(std::move(p)) { remove(); }
     ~CacheCleanup() { remove(); }
-    void remove() {
+    void remove() const {
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }

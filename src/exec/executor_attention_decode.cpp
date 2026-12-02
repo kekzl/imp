@@ -49,8 +49,7 @@
                 effective_rope_dim = hd;
             } else {
                 effective_rope_dim = (cfg.rope_dim > 0) ? cfg.rope_dim : hd;
-                if (effective_rope_dim > hd)
-                    effective_rope_dim = hd;
+                effective_rope_dim = std::min(effective_rope_dim, hd);
             }
             const int pairs = effective_rope_dim / 2;
             const float inv_scaling = 1.0f / layer_rope_freq_scale;

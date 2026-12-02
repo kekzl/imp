@@ -7,7 +7,7 @@
 #include <cuda_fp8.h>
 #include <cstdint>
 
-#if defined(__CUDACC__)
+#ifdef __CUDACC__
 #define IMP_FP8_ROW_HD __host__ __device__
 #else
 #define IMP_FP8_ROW_HD

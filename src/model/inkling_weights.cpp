@@ -292,7 +292,7 @@ bool load_inkling_weights(const std::string& dir, InklingWeights& w, VRAMAllocat
     std::string file;
     for (const auto& e : std::filesystem::directory_iterator(dir)) {
         const std::string n = e.path().filename().string();
-        if (n.rfind("model-", 0) == 0 && n.size() > 12 && n.substr(n.size() - 12) == ".safetensors")
+        if (n.starts_with("model-") && n.size() > 12 && n.substr(n.size() - 12) == ".safetensors")
             file = e.path().string();
     }
     Loader L{{}, w};
@@ -318,11 +318,11 @@ bool load_inkling_weights(const std::string& dir, InklingWeights& w, VRAMAllocat
         const std::vector<float> qm = L.host_f32(llm + "middle_cycle_cross_pass_queries", 2 * nl * H);
         const std::vector<float> kv = L.host_f32(llm + "middle_cycle_cross_pass_kv_queries", 2 * nl * H);
         std::vector<float> m(static_cast<size_t>(4 * nl * H));
-        for (int64_t l = 0; l < nl; ++l) {
-            std::memcpy(&m[(l * 4 + 0) * H], &qm[(l * 2 + 0) * H], H * sizeof(float));
-            std::memcpy(&m[(l * 4 + 1) * H], &kv[(l * 2 + 0) * H], H * sizeof(float));
-            std::memcpy(&m[(l * 4 + 2) * H], &kv[(l * 2 + 1) * H], H * sizeof(float));
-            std::memcpy(&m[(l * 4 + 3) * H], &qm[(l * 2 + 1) * H], H * sizeof(float));
+        for (int64_t li = 0; li < nl; ++li) {
+            std::memcpy(&m[(li * 4 + 0) * H], &qm[(li * 2 + 0) * H], H * sizeof(float));
+            std::memcpy(&m[(li * 4 + 1) * H], &kv[(li * 2 + 0) * H], H * sizeof(float));
+            std::memcpy(&m[(li * 4 + 2) * H], &kv[(li * 2 + 1) * H], H * sizeof(float));
+            std::memcpy(&m[(li * 4 + 3) * H], &qm[(li * 2 + 1) * H], H * sizeof(float));
         }
         w.msg_query = L.upload(m);
     }

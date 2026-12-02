@@ -117,7 +117,7 @@ struct Shape {
     }
     NvFP4QuantResult W() const { return w.q(N, K, kWTs); }
     NvFP4QuantResult X() const { return x.q(kMaxM, K, 1.0f); }
-    void upload_x(const std::vector<uint8_t>& p, const std::vector<uint8_t>& s) {
+    void upload_x(const std::vector<uint8_t>& p, const std::vector<uint8_t>& s) const {
         ASSERT_EQ(cudaMemcpy(x.p, p.data(), p.size(), cudaMemcpyHostToDevice), cudaSuccess);
         ASSERT_EQ(cudaMemcpy(x.s, s.data(), s.size(), cudaMemcpyHostToDevice), cudaSuccess);
     }

@@ -46,6 +46,7 @@ TEST(Fp8GemmSmallMBench, DISABLED_VsCublasLt) {
         while (t < 3e5)
             t += one();
         std::vector<double> v;
+        v.reserve(31);
         for (int i = 0; i < 31; ++i)
             v.push_back(one());
         std::sort(v.begin(), v.end());

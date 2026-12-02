@@ -96,7 +96,7 @@ struct Case {
         cudaMemset(ws.p, 0, ws_bytes);
     }
 
-    bool run(cudaStream_t s = nullptr, size_t ws_limit = SIZE_MAX) {
+    bool run(cudaStream_t s = nullptr, size_t ws_limit = SIZE_MAX) const {
         const size_t b = std::min(ws_bytes, ws_limit);
         return gemm_f16_narrow_prefill(static_cast<const half*>(dA.p), M, K, static_cast<const half*>(dW0.p),
                                        static_cast<half*>(dC0.p), N0,

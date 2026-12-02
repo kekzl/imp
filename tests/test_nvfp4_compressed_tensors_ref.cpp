@@ -58,16 +58,12 @@ uint8_t f32_to_fp8_e4m3_bits(float val) {
     (void)std::frexp(abs_val, &exp);  // mantissa in [0.5, 1), only the exponent is used
     // Want (1 + man/8) * 2^(e-7) ≈ abs_val, where exp_field = e (in [1,15]).
     int exp_field = exp - 1 + 7;  // because frexp yields m*2^e, m in [.5,1) → 2^(e-1) is the leading bit
-    if (exp_field <= 0)
-        exp_field = 0;
-    if (exp_field > 15)
-        exp_field = 15;
+    exp_field = std::max(exp_field, 0);
+    exp_field = std::min(exp_field, 15);
     float scaled = abs_val / std::ldexp(1.0f, exp_field - 7);
     int man = static_cast<int>(std::round((scaled - 1.0f) * 8.0f));
-    if (man < 0)
-        man = 0;
-    if (man > 7)
-        man = 7;
+    man = std::max(man, 0);
+    man = std::min(man, 7);
     if (exp_field == 15 && man == 7)
         man = 6;  // saturate NaN slot to max normal
     return static_cast<uint8_t>((sign << 7) | ((exp_field & 0x0F) << 3) | (man & 0x07));
@@ -258,8 +254,7 @@ TEST_F(NvFP4CompressedTensorsRef, TwoLevelScalingVaryingPerBlock) {
     float max_abs_diff = 0.0f;
     for (int n = 0; n < N; ++n) {
         float diff = std::fabs(__half2float(h_y[n]) - y_ref_f32[n]);
-        if (diff > max_abs_diff)
-            max_abs_diff = diff;
+        max_abs_diff = std::max(max_abs_diff, diff);
     }
     EXPECT_LT(max_abs_diff, 1e-2f);
 

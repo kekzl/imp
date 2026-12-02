@@ -233,8 +233,9 @@ TEST_F(NvFP4SmallMV2Test, RepeatedLaunchesBitwiseStable) {
         void *d_y = nullptr, *d_ws = nullptr;
         ASSERT_EQ(cudaMalloc(&d_y, y_bytes * launches), cudaSuccess);
         const int stripes = s.count == 1 ? imp::gemm_nvfp4_smallm_v2_stripes(s.N[0], s.K) : 1;
-        if (s.count == 1)
+        if (s.count == 1) {
             ASSERT_EQ(cudaMalloc(&d_ws, imp::gemm_nvfp4_smallm_v2_workspace_bytes(s.N[0], s.K)), cudaSuccess);
+        }
         for (int back_to_back = 0; back_to_back < 2; ++back_to_back) {
             if (back_to_back && stripes != 1)
                 continue;  // striped shapes share one partials workspace; only stream order keeps that safe
@@ -255,8 +256,9 @@ TEST_F(NvFP4SmallMV2Test, RepeatedLaunchesBitwiseStable) {
                     ASSERT_TRUE(
                         imp::gemm_nvfp4_smallm_v2_multi_a4(sib, s.count, X[set].q, s.M, s.K, nullptr));
                 }
-                if (!back_to_back)
+                if (!back_to_back) {
                     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+                }
             }
             ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
             std::vector<uint16_t> all(y_elems * launches);

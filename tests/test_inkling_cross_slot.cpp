@@ -37,8 +37,7 @@ TEST(InklingCrossSlot, RestoredPrefixMatchesAFreshRun) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> sky = read_ids(std::string(oracle) + "/sky_prompt.json");
     const std::vector<int32_t> paris = read_ids(std::string(oracle) + "/paris_prompt.json");
     ASSERT_FALSE(sky.empty());
@@ -135,8 +134,7 @@ TEST(InklingCrossSlot, RestoredDraftDraftsAsTheSlotThatRanThePrefix) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> sky = read_ids(std::string(oracle) + "/sky_prompt.json");
     const std::vector<int32_t> paris = read_ids(std::string(oracle) + "/paris_prompt.json");
     ASSERT_FALSE(sky.empty());

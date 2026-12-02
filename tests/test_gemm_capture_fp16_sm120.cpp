@@ -10,6 +10,7 @@
 #include "compute/gemm.h"
 #include "core/tensor.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -47,8 +48,7 @@ double max_abs_diff(const std::vector<float>& a, const std::vector<float>& b) {
     double m = 0.0;
     for (size_t i = 0; i < a.size(); ++i) {
         double d = std::abs((double)a[i] - (double)b[i]);
-        if (d > m)
-            m = d;
+        m = std::max(m, d);
     }
     return m;
 }
@@ -74,7 +74,7 @@ TEST_F(GemmCaptureSm120, Correctness_128x128x32_alpha1_beta0) {
     upload_fp16(dB.data, B);
     cudaMemset(dD.data, 0, M * N * sizeof(__half));
 
-    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD.data, M, N, K, 1.0f, 0.0f, 0));
+    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD.data, M, N, K, 1.0f, 0.0f, nullptr));
     cudaDeviceSynchronize();
 
     auto got = download_fp16(dD.data, M * N);
@@ -102,7 +102,7 @@ TEST_F(GemmCaptureSm120, Correctness_NarrowN_2048x32x2560) {
     upload_fp16(dB.data, B);
     cudaMemset(dD.data, 0, M * N * sizeof(__half));
 
-    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD.data, M, N, K, 1.0f, 0.0f, 0));
+    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD.data, M, N, K, 1.0f, 0.0f, nullptr));
     cudaDeviceSynchronize();
 
     auto got = download_fp16(dD.data, M * N);
@@ -130,7 +130,7 @@ TEST_F(GemmCaptureSm120, Correctness_256x256x256_alpha_beta) {
     upload_fp16(dB.data, B);
     upload_fp16(dD.data, D);
 
-    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD.data, M, N, K, 0.7f, 0.3f, 0));
+    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD.data, M, N, K, 0.7f, 0.3f, nullptr));
     cudaDeviceSynchronize();
 
     auto got = download_fp16(dD.data, M * N);
@@ -157,7 +157,7 @@ TEST_F(GemmCaptureSm120, Correctness_VsCublas_512x2048x2560) {
     cudaMemset(dD_cublas.data, 0, M * N * sizeof(__half));
 
     // WMMA path
-    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD_wmma.data, M, N, K, 1.0f, 0.0f, 0));
+    ASSERT_TRUE(gemm_capture_fp16_sm120(dA.data, dB.data, dD_wmma.data, M, N, K, 1.0f, 0.0f, nullptr));
 
     // cuBLASLt via gemm(): build minimal Tensor wrappers around the device pointers.
     Tensor tA{}, tB{}, tC{};

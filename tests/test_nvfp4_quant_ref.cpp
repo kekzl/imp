@@ -43,8 +43,8 @@ TEST(Nvfp4QuantRefTest, RoundTripGaussian1024) {
 
     cudaMemcpy(d_input, h_input.data(), N * sizeof(half), cudaMemcpyHostToDevice);
 
-    nvfp4_quant_linear_fp16(d_input, d_nvfp4, d_sf, N, 0);
-    nvfp4_dequant_linear_fp16(d_nvfp4, d_sf, d_output, N, 0);
+    nvfp4_quant_linear_fp16(d_input, d_nvfp4, d_sf, N, nullptr);
+    nvfp4_dequant_linear_fp16(d_nvfp4, d_sf, d_output, N, nullptr);
     cudaDeviceSynchronize();
 
     std::vector<half> h_output(N);
@@ -72,8 +72,7 @@ TEST(Nvfp4QuantRefTest, RoundTripGaussian1024) {
                                   << "% of input RMS — quant math likely wrong.";
 
     // Informational — not a failure condition.
-    std::cout << "[  INFO    ] NVFP4 round-trip relative RMSE: " << (rel_err_rms * 100.0f) << "%"
-              << std::endl;
+    std::cout << "[  INFO    ] NVFP4 round-trip relative RMSE: " << (rel_err_rms * 100.0f) << "%" << '\n';
 }
 
 // Representable-value invariance: if every input is already exactly in
@@ -104,8 +103,8 @@ TEST(Nvfp4QuantRefTest, RepresentableValuesAreBitExact) {
 
     cudaMemcpy(d_input, h_input.data(), N * sizeof(half), cudaMemcpyHostToDevice);
 
-    nvfp4_quant_linear_fp16(d_input, d_nvfp4, d_sf, N, 0);
-    nvfp4_dequant_linear_fp16(d_nvfp4, d_sf, d_output, N, 0);
+    nvfp4_quant_linear_fp16(d_input, d_nvfp4, d_sf, N, nullptr);
+    nvfp4_dequant_linear_fp16(d_nvfp4, d_sf, d_output, N, nullptr);
     cudaDeviceSynchronize();
 
     std::vector<half> h_output(N);

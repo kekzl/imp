@@ -16,8 +16,7 @@
 #include "core/qtype.h"
 #include "iq3s_grid_ref.h"
 
-namespace imp {
-namespace gguf_ref {
+namespace imp::gguf_ref {
 
 // Deterministic byte-level LCG (Numerical Recipes constants), independent of imp; fills
 // raw quant bytes and picks scale halfs.
@@ -41,7 +40,9 @@ inline uint16_t f16_bits(half h) {
 }
 inline half f16_from_bits(uint16_t b) {
     half h;
-    std::memcpy(&h, &b, 2);
+    __half_raw r{};
+    r.x = b;
+    h = half(r);
     return h;
 }
 // fp64 value of an f16, computed via the half->float path the GPU also uses.
@@ -100,7 +101,7 @@ inline void ref_dequant_q6_k(const uint8_t* blk, double* out) {
         uint8_t ql_byte = ql[ql_idx];
         uint8_t low4 = (quad >= 2) ? ((ql_byte >> 4) & 0xF) : (ql_byte & 0xF);
         uint8_t high2 = (qh[qh_idx] >> (quad * 2)) & 0x3;
-        int q6 = static_cast<int>((high2 << 4) | low4) - 32;
+        int q6 = ((high2 << 4) | low4) - 32;
         out[i] = dd * static_cast<double>(sc[i >> 4]) * static_cast<double>(q6);
     }
 }
@@ -274,8 +275,8 @@ inline void ref_dequant_q5_0(const uint8_t* blk, double* out) {
     for (int j = 0; j < 16; ++j) {
         const uint8_t xh_0 = static_cast<uint8_t>((qh >> j) << 4) & 0x10;
         const uint8_t xh_1 = static_cast<uint8_t>(qh >> (j + 12)) & 0x10;
-        const int x0 = static_cast<int>((qs[j] & 0x0F) | xh_0) - 16;
-        const int x1 = static_cast<int>((qs[j] >> 4) | xh_1) - 16;
+        const int x0 = ((qs[j] & 0x0F) | xh_0) - 16;
+        const int x1 = ((qs[j] >> 4) | xh_1) - 16;
         out[j] = dd * static_cast<double>(x0);
         out[j + 16] = dd * static_cast<double>(x1);
     }
@@ -296,8 +297,8 @@ inline void ref_dequant_q5_1(const uint8_t* blk, double* out) {
     for (int j = 0; j < 16; ++j) {
         const uint8_t xh_0 = static_cast<uint8_t>((qh >> j) << 4) & 0x10;
         const uint8_t xh_1 = static_cast<uint8_t>(qh >> (j + 12)) & 0x10;
-        const int x0 = static_cast<int>((qs[j] & 0x0F) | xh_0);
-        const int x1 = static_cast<int>((qs[j] >> 4) | xh_1);
+        const int x0 = (qs[j] & 0x0F) | xh_0;
+        const int x1 = (qs[j] >> 4) | xh_1;
         out[j] = dd * static_cast<double>(x0) + mm;
         out[j + 16] = dd * static_cast<double>(x1) + mm;
     }
@@ -728,5 +729,4 @@ inline void ref_dequant_all(const std::vector<uint8_t>& buf, int N, int K, QType
                   &out[(size_t)r * K + (size_t)b * f.block_elems]);
 }
 
-}  // namespace gguf_ref
-}  // namespace imp
+}  // namespace imp::gguf_ref

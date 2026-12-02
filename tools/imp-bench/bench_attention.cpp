@@ -1,3 +1,4 @@
+#include "bench.h"
 #include "compute/attention.h"
 #include "compute/attention_tc.h"
 #include "compute/attention_paged.h"
@@ -17,12 +18,14 @@
 
 namespace imp {
 
+namespace {
 struct AttentionConfig {
     const char* name;
     int n_heads;
     int n_kv_heads;
     int head_dim;
 };
+}  // namespace
 
 // Run attention with a specific kernel path and return avg time in ms
 static float bench_kernel(const AttentionConfig& cfg, int seq_len, bool use_dispatch, cudaStream_t stream) {
@@ -364,12 +367,14 @@ bool bench_paged_attention() {
     return true;
 }
 
+namespace {
 // Batched paged decode (serving shape): B rows x ctx tokens, shuffled block tables, R disjoint
 // KV sets rotated per call so the working set (>= 512 MB) exceeds the 96 MB L2.
 struct BatchedDecodeShape {
     const char* name;
     int n_heads, n_kv_heads, head_dim, sliding_window, batch, ctx;
 };
+}  // namespace
 
 // fp8: K/V as E4M3 bytes (paged_attention_decode_fp8, kv_scale 0.05), else F16.
 static double bench_paged_decode_batched_kernel(const BatchedDecodeShape& s, bool fp8, cudaStream_t stream,

@@ -43,7 +43,7 @@ std::vector<float> read_npy(const std::string& path, std::vector<int64_t>& shape
                                                 (static_cast<unsigned char>(magic[9]) << 8));
     std::string hdr(hlen, ' ');
     f.read(hdr.data(), hlen);
-    if (hdr.find("'<f4'") == std::string::npos || hdr.find("False") == std::string::npos)
+    if (!hdr.contains("'<f4'") || !hdr.contains("False"))
         return out;
     const size_t lp = hdr.find('(', hdr.find("shape")), rp = hdr.find(')', lp);
     std::stringstream ss(hdr.substr(lp + 1, rp - lp - 1));
@@ -79,8 +79,7 @@ TEST_P(InklingParity, ResidualStreamAndLogitsMatchTheReference) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::string base = std::string(oracle) + "/" + GetParam();
     const std::vector<int32_t> ids = read_ids(base + "_prompt.json");
     std::vector<int64_t> hs, ls;
@@ -162,8 +161,7 @@ TEST_P(InklingParity, GreedyContinuationMatchesTheReference) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::string base = std::string(oracle) + "/" + GetParam();
     std::vector<int32_t> ids = read_ids(base + "_prompt.json");
     const std::vector<int32_t> want = read_ids(base + "_greedy.json");
@@ -215,8 +213,7 @@ TEST(InklingRewind, ResumedPrefixMatchesAFreshRun) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> sky = read_ids(std::string(oracle) + "/sky_prompt.json");
     const std::vector<int32_t> paris = read_ids(std::string(oracle) + "/paris_prompt.json");
     ASSERT_FALSE(sky.empty());
@@ -274,8 +271,7 @@ TEST(InklingRewind, ARequestBindsToTheFreeSlotWithTheLongestPrefix) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> sky = read_ids(std::string(oracle) + "/sky_prompt.json");
     ASSERT_FALSE(sky.empty());
     std::vector<int32_t> a, other;
@@ -323,8 +319,7 @@ TEST(InklingVisionParity, MergedFeaturesMatchTheReference) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     {
         InklingVision vis;
         ASSERT_TRUE(vis.load(model, fx.va));
@@ -384,8 +379,7 @@ TEST(InklingLookahead, RejectedRowsLeaveNoTrace) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     std::vector<int32_t> t = read_ids(std::string(oracle) + "/paris_prompt.json");
     const std::vector<int32_t> g = read_ids(std::string(oracle) + "/paris_greedy.json");
     ASSERT_FALSE(t.empty());
@@ -448,12 +442,12 @@ TEST(InklingLookahead, CheckpointInsideACallIsTheRowsState) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> sky = read_ids(std::string(oracle) + "/sky_prompt.json");
     const std::vector<int32_t> paris = read_ids(std::string(oracle) + "/paris_prompt.json");
     ASSERT_FALSE(sky.empty());
     std::vector<int32_t> t;
+    t.reserve(268);
     for (size_t i = 0; i < 268; ++i)
         t.push_back(sky[i % sky.size()]);
     const int P = 249;  // anchor of a call that covers 249..256: position 256 is its last row
@@ -504,14 +498,14 @@ TEST(InklingRewind, CheckpointsBehindTheResumeWindowAreFreed) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> p = read_ids(std::string(oracle) + "/sky_prompt.json");
     const std::vector<int32_t> q = read_ids(std::string(oracle) + "/paris_prompt.json");
     ASSERT_FALSE(p.empty());
     ASSERT_FALSE(q.empty());
     const int N = 9000;
     std::vector<int32_t> a;
+    a.reserve(N);
     for (int i = 0; i < N; ++i)
         a.push_back(p[static_cast<size_t>(i) % p.size()]);
     std::vector<int> cuts;
@@ -561,8 +555,7 @@ TEST(InklingPagedKv, ShuffledPoolBlocksAreBitEqual) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> p = read_ids(std::string(oracle) + "/sky_prompt.json");
     ASSERT_FALSE(p.empty());
     const int P = 2061, N = P + 160, ctx = 4096;
@@ -646,8 +639,7 @@ TEST(InklingServePath, PoolRuntimeIsBitEqualToTheContiguousForward) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const std::vector<int32_t> p = read_ids(std::string(oracle) + "/paris_prompt.json");
     ASSERT_FALSE(p.empty());
     const int P = 525, N = P + 96, ctx = 4096, kSeq = 1, kOther = 2;
@@ -735,8 +727,7 @@ TEST(InklingRewind, SideStreamsDoNotChangeTheRows) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     std::vector<int32_t> t = read_ids(std::string(oracle) + "/paris_prompt.json");
     const std::vector<int32_t> g = read_ids(std::string(oracle) + "/paris_greedy.json");
     ASSERT_FALSE(t.empty());
@@ -770,8 +761,7 @@ TEST(InklingRewind, FusedConvSitesAreBitEqual) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     std::vector<int32_t> t = read_ids(std::string(oracle) + "/paris_prompt.json");
     const std::vector<int32_t> g = read_ids(std::string(oracle) + "/paris_greedy.json");
     ASSERT_FALSE(t.empty());
@@ -810,8 +800,7 @@ TEST(InklingRewind, FixedShapeKernelsAreBitEqual) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     std::vector<int32_t> t = read_ids(std::string(oracle) + "/paris_prompt.json");
     const std::vector<int32_t> g = read_ids(std::string(oracle) + "/paris_greedy.json");
     ASSERT_FALSE(t.empty());
@@ -858,8 +847,7 @@ TEST(InklingPrefill, GroupedExpertsMatchTheSlotForm) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     std::vector<int32_t> t = read_ids(std::string(oracle) + "/paris_prompt.json");
     const std::vector<int32_t> g = read_ids(std::string(oracle) + "/paris_greedy.json");
     ASSERT_FALSE(t.empty());

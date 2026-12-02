@@ -1,3 +1,4 @@
+#include "bench.h"
 #include "model/model.h"
 #include "exec/executor.h"
 #include "compute/gemm.h"

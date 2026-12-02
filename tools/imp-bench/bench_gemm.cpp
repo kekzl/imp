@@ -1,3 +1,4 @@
+#include "bench.h"
 #include "compute/gemm.h"
 #include "compute/nvfp4_sfatom_quant.h"
 #include "quant/quant_gemm.h"
@@ -14,18 +15,21 @@
 #include <cstdint>
 #include <vector>
 #include <cstdlib>
+#include <random>
 
 namespace imp {
 
 static constexpr int kWarmupIters = 5;
 static constexpr int kTimedIters = 20;
 
+namespace {
 struct GemmSize {
     int64_t M;
     int64_t N;
     int64_t K;
     const char* label;
 };
+}  // namespace
 
 static const GemmSize kSizes[] = {
     {1, 4096, 4096, "M=1, N=4096, K=4096"},        // GEMV-like, single token
@@ -36,20 +40,22 @@ static const GemmSize kSizes[] = {
 static constexpr int kNumSizes = sizeof(kSizes) / sizeof(kSizes[0]);
 
 // Fill a host buffer with random FP16 values in [-1, 1].
+static std::mt19937& bench_rng() {
+    static std::mt19937 rng(42);
+    return rng;
+}
+
 static void fill_random_fp16(half* buf, int64_t n) {
-    for (int64_t i = 0; i < n; ++i) {
-        // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded bench fill
-        float val = 2.0f * (static_cast<float>(rand()) / RAND_MAX) - 1.0f;
-        buf[i] = __float2half(val);
-    }
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    for (int64_t i = 0; i < n; ++i)
+        buf[i] = __float2half(dist(bench_rng()));
 }
 
 // Fill a host buffer with random bytes (for packed INT4 weights).
 static void fill_random_bytes(uint8_t* buf, int64_t n) {
-    for (int64_t i = 0; i < n; ++i) {
-        // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded bench fill
-        buf[i] = static_cast<uint8_t>(rand() & 0xFF);
-    }
+    std::uniform_int_distribution<int> dist(0, 255);
+    for (int64_t i = 0; i < n; ++i)
+        buf[i] = static_cast<uint8_t>(dist(bench_rng()));
 }
 
 // Benchmark FP16 cuBLAS GEMM for a single size. Returns average latency in ms.

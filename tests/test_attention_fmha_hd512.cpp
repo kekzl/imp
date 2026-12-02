@@ -59,8 +59,7 @@ void ref_attention_f64(const std::vector<half>& Q, const std::vector<half>& K, c
                     sc = (double)softcap * std::tanh(sc / (double)softcap);
                 bool masked = (causal && j > abs_row) || (sw > 0 && (abs_row - j) >= sw);
                 s[j] = masked ? -1e300 : sc;
-                if (s[j] > m)
-                    m = s[j];
+                m = std::max(m, s[j]);
             }
             double denom = 0.0;
             for (int j = 0; j < Skv; j++) {

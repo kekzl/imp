@@ -28,8 +28,7 @@ TEST(InklingDraftModel, DraftsFollowTheReferenceContinuation) {
     if (!model || !oracle)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const int V = fx.w.cfg.vocab, H = fx.w.cfg.hidden;
     // The LM head as the engine holds it: per-row E4M3 with row scales.
     void* d_w8 = nullptr;
@@ -83,8 +82,7 @@ TEST(InklingDraftModel, ReplacedRowsLeaveNoTraceInTheDraft) {
     if (!model)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const int V = fx.w.cfg.vocab, H = fx.w.cfg.hidden, cap = InklingForward::kGrid, P = 40, R = 8;
     void* d_w8 = nullptr;
     float *d_sc = nullptr, *d_feat = nullptr;
@@ -155,8 +153,7 @@ TEST(InklingDraftModel, LocalLayerRingMatchesFullContext) {
     if (!model)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const int V = fx.w.cfg.vocab, H = fx.w.cfg.hidden, cap = InklingForward::kGrid, ctx = 16384;
     const int back = 3 * cap;
     void* d_w8 = nullptr;
@@ -239,8 +236,7 @@ TEST(InklingDraftModel, SlabRingsDraftAsOwnRings) {
     if (!model)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const int V = fx.w.cfg.vocab, H = fx.w.cfg.hidden, cap = InklingForward::kGrid, ctx = 16384;
     const int back = InklingForward::kSeg + InklingForward::kSlack;
     void* d_w8 = nullptr;

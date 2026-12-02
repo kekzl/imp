@@ -144,6 +144,8 @@ static constexpr double kFp8RelTol = 0.03;
 // Test class
 // ---------------------------------------------------------------------------
 
+namespace {
+
 class ChunkedPrefillTest : public ::testing::Test {
 protected:
     // IMP_TEST_MODEL_QWEN4B / IMP_TEST_MODEL_LLAMA override the model paths, deliberately not the
@@ -196,6 +198,8 @@ protected:
         return p;
     }
 };
+
+}  // namespace
 
 // FP16 KV: greedy (temp=0) generation must produce identical text for chunk=0 vs
 // chunk=64/128/512/1024.

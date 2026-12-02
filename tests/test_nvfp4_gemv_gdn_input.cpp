@@ -37,7 +37,7 @@ protected:
             cudaStreamDestroy(stream_);
     }
 
-    std::vector<half> host_weight(int N, int K, int seed) {
+    static std::vector<half> host_weight(int N, int K, int seed) {
         std::vector<half> h(static_cast<size_t>(N) * K);
         for (size_t i = 0; i < h.size(); ++i)
             h[i] = __float2half(((static_cast<int>(i * 17u + seed) % 31) - 15) * 0.01f);

@@ -61,7 +61,7 @@ struct DevBatch {
     half* y = nullptr;
     int rows = 0;
     int H = 0;
-    void free_all() {
+    void free_all() const {
         cudaFree(conv), cudaFree(f), cudaFree(beta), cudaFree(neg_a), cudaFree(dtb), cudaFree(y);
     }
 };
@@ -192,6 +192,7 @@ TEST(KdaScan, ChunkRaggedSlotsMatchReference) {
     const int H = 2;
     const std::vector<int> lens = {70, 5, 129};
     std::vector<Case> cases;
+    cases.reserve(lens.size());
     for (size_t i = 0; i < lens.size(); ++i)
         cases.push_back(make_case(77 + i, lens[i], H));
     DevBatch b = upload(cases);
@@ -230,6 +231,7 @@ TEST(KdaScan, ChunkRaggedSlotsMatchReference) {
 TEST(KdaScan, RecurrentBatchedBf16Decode) {
     const int H = 2, n_seq = 3, steps = 3;
     std::vector<Case> full;
+    full.reserve(n_seq);
     for (int i = 0; i < n_seq; ++i)
         full.push_back(make_case(500 + i, steps, H));
     const size_t slab = static_cast<size_t>(H) * kD * kD;
@@ -271,7 +273,7 @@ TEST(KdaScan, RecurrentBatchedBf16Decode) {
         if (t + 1 == steps) {
             const auto y = to_host(b.y, static_cast<size_t>(n_seq) * H * kD);
             for (int i = 0; i < n_seq; ++i) {
-                Case whole = full[slots[i]];
+                const Case& whole = full[slots[i]];
                 std::vector<double> rs, ro;
                 reference(whole, full[0], rs, ro);
                 const size_t per = static_cast<size_t>(H) * kD;

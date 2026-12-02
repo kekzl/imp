@@ -10,7 +10,7 @@
 
 #include "quant/dequant_gptq.h"
 
-#if defined(__CUDACC__)
+#ifdef __CUDACC__
 #define IMP_AWQ_HD __host__ __device__
 #else
 #define IMP_AWQ_HD

@@ -8,8 +8,7 @@
 
 #include <cuda_runtime.h>
 
-namespace imp {
-namespace test {
+namespace imp::test {
 
 inline bool HasCudaDevice() {
     int count = 0;
@@ -17,8 +16,7 @@ inline bool HasCudaDevice() {
     return err == cudaSuccess && count > 0;
 }
 
-}  // namespace test
-}  // namespace imp
+}  // namespace imp::test
 
 #define SKIP_IF_NO_CUDA()                               \
     do {                                                \

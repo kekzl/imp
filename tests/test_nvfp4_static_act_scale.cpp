@@ -152,8 +152,9 @@ std::vector<float> smallm_y(const std::vector<half>& x, const Weight& w, int M, 
     EXPECT_EQ(cudaMalloc(&xs, size_t(M) * K / 16), cudaSuccess);
     EXPECT_EQ(cudaMalloc(&dy, size_t(M) * N * sizeof(half)), cudaSuccess);
     const size_t wsb = gemm_nvfp4_smallm_v2_workspace_bytes(N, K);
-    if (wsb > 0)
+    if (wsb > 0) {
         EXPECT_EQ(cudaMalloc(&ws, wsb), cudaSuccess);
+    }
     quantize_fp16_to_nvfp4_into(dx, M, K, xq, xs, qs, nullptr);
     NvFP4QuantResult xr;
     xr.packed_data = xq;
@@ -405,8 +406,9 @@ TEST(Nvfp4TinyBlockScaleTest, SfAtomBytesEqualPlainQuantize) {
                floor_blocks);
         EXPECT_EQ(ap, rp) << "SfAtom packed vs plain, s=" << s;
         EXPECT_EQ(bad_s, 0u) << "SfAtom scale bytes vs plain, s=" << s;
-        if (s == 1.0f)  // the regime under test: blocks 0 and 1 plus the 2^-10 .. 2^-7 rows clamp
+        if (s == 1.0f) {  // the regime under test: blocks 0 and 1 plus the 2^-10 .. 2^-7 rows clamp
             EXPECT_GT(floor_blocks, size_t(M) * 2);
+        }
     }
     cudaFree(dx);
     cudaFree(a);

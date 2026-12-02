@@ -61,8 +61,9 @@ TEST(InklingPhraseRewind, SeekReplaysTheRowsOfTheFirstRun) {
     if (!have_model())
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
+    if (!fx.loaded) {
         ASSERT_TRUE(fx.load(std::getenv("IMP_TEST_MODEL_INKLING")));
+    }
     const std::vector<int32_t> p = read_ids(oracle_dir() + "/paris_prompt.json");
     ASSERT_FALSE(p.empty());
     const int P = 525, N = 820, kServed = 561, kGridPos = 768;
@@ -126,8 +127,9 @@ TEST(InklingPhraseRewind, BannedTokenResamplesAfterTheKeptText) {
     if (!have_model())
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
+    if (!fx.loaded) {
         ASSERT_TRUE(fx.load(std::getenv("IMP_TEST_MODEL_INKLING")));
+    }
     const std::vector<int32_t> ids = read_ids(oracle_dir() + "/paris_prompt.json");
     ASSERT_FALSE(ids.empty());
     const int T = static_cast<int>(ids.size()), V = fx.w.cfg.vocab, kSnap = 8, kBan = 12, kOut = 16;

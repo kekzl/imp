@@ -50,7 +50,7 @@ protected:
         ASSERT_EQ(cudaStreamSynchronize(stream_), cudaSuccess) << "quantize failed for N=" << N << " K=" << K;
     }
 
-    half* make_vec(int n, float scale) {
+    static half* make_vec(int n, float scale) {
         std::vector<half> h(static_cast<size_t>(n));
         for (int i = 0; i < n; ++i)
             h[i] = __float2half(((i * 23) % 29 - 14) * scale);

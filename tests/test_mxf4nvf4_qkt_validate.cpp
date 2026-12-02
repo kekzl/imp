@@ -24,7 +24,7 @@ static void run_and_compare(const std::vector<half>& h_Q, const std::vector<half
     cudaMemcpy(d_K, h_K.data(), N * K * sizeof(half), cudaMemcpyHostToDevice);
     cudaMemset(d_D, 0, M * N * sizeof(float));
 
-    bool ok = qkt_mxf4nvf4_validate(d_Q, d_K, d_D, 0);
+    bool ok = qkt_mxf4nvf4_validate(d_Q, d_K, d_D, nullptr);
     cudaDeviceSynchronize();
     ASSERT_TRUE(ok);
 
@@ -53,7 +53,7 @@ TEST(Mxf4nvf4QkTest, UniformInputs_AllOnes) {
     cudaMemcpy(d_K, h_K.data(), N * K * sizeof(half), cudaMemcpyHostToDevice);
     cudaMemset(d_D, 0, M * N * sizeof(float));
 
-    bool ok = qkt_mxf4nvf4_validate(d_Q, d_K, d_D, 0);
+    bool ok = qkt_mxf4nvf4_validate(d_Q, d_K, d_D, nullptr);
     cudaDeviceSynchronize();
     ASSERT_TRUE(ok);
 

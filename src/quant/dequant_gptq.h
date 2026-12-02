@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <string>
 
-#if defined(__CUDACC__)
+#ifdef __CUDACC__
 #define IMP_GPTQ_HD __host__ __device__
 #else
 #define IMP_GPTQ_HD

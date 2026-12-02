@@ -133,7 +133,7 @@ protected:
         ref_meanstd(k_cache_h, block_id, row_elems, slots, mean, sd);
         // fp16 carrier: one ulp at the |value| <= 16 fill range is 0.0156.
         for (int e = 0; e < row_elems; e++) {
-            const __half2 v = mm[static_cast<size_t>(block_id) * row_elems + e];
+            const __half2& v = mm[static_cast<size_t>(block_id) * row_elems + e];
             ASSERT_NEAR(__low2float(v), mean[e], 0.05f) << what << " mean block " << block_id << " e " << e;
             ASSERT_NEAR(__high2float(v), sd[e], 0.05f) << what << " std block " << block_id << " e " << e;
         }
@@ -194,7 +194,7 @@ TEST_F(SparseMinMaxTest, PrefillSpanThenDecodeMerge) {
         auto mm = dread(d_mm, static_cast<size_t>(n_blocks_pool) * row_elems);
         for (int e = 0; e < row_elems; e++) {
             const float v = fill_val(7, e);
-            const __half2 got = mm[static_cast<size_t>(3) * row_elems + e];
+            const __half2& got = mm[static_cast<size_t>(3) * row_elems + e];
             ASSERT_FLOAT_EQ(__low2float(got), v) << "reuse re-init mean e " << e;
             ASSERT_FLOAT_EQ(__high2float(got), 0.0f) << "reuse re-init std e " << e;
         }
@@ -479,8 +479,8 @@ protected:
     // Metadata built so block b's score equals weight[b] on every head (mean=weight[b], std=0 on
     // dim 0, 0 elsewhere; q=1 on dim 0), giving score(b)==weight[b] exactly. engage_blocks
     // defaults to budget_blocks (kSparseMinCtx off).
-    void run_select(const std::vector<float>& weight, int ctx_len, int budget_blocks, int sink_blocks,
-                    int recent_blocks, std::vector<int>& out_bt, int& out_ctx, int engage_blocks = 0) {
+    static void run_select(const std::vector<float>& weight, int ctx_len, int budget_blocks, int sink_blocks,
+                           int recent_blocks, std::vector<int>& out_bt, int& out_ctx, int engage_blocks = 0) {
         if (engage_blocks <= 0)
             engage_blocks = budget_blocks;
         const int table_blocks = std::max(budget_blocks, engage_blocks);
@@ -1072,7 +1072,7 @@ TEST(SparseScoreSplit, QwenShapeScoresMatchReference) {
                 const int kvh = h / (nh / nkv);
                 double sum = 0.0;
                 for (int d = 0; d < hd; d++) {
-                    const __half2 m = mm[(static_cast<size_t>(b + 7) * row_elems) + (kvh * hd) + d];
+                    const __half2& m = mm[(static_cast<size_t>(b + 7) * row_elems) + (kvh * hd) + d];
                     const double mean = __low2float(m), sd = __high2float(m);
                     const double qv = __half2float(q[(((static_cast<size_t>(s) * nh) + h) * hd) + d]);
                     sum += (qv * mean) + (std::fabs(qv) * coef * sd);

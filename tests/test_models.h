@@ -19,7 +19,7 @@ namespace imp_test {
 // Load format from the path: a `.gguf` file is GGUF, anything else a SafeTensors directory
 // (the test models are SafeTensors since 2026-10-30; a fixed IMP_FORMAT_GGUF failed them all).
 inline ImpModelFormat model_format(const std::string& path) {
-    const bool gguf = path.size() >= 5 && path.compare(path.size() - 5, 5, ".gguf") == 0;
+    const bool gguf = path.size() >= 5 && path.ends_with(".gguf");
     return gguf ? IMP_FORMAT_GGUF : IMP_FORMAT_SAFETENSORS;
 }
 

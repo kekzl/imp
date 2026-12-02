@@ -47,6 +47,7 @@ TEST(MoeGroupTopk, KernelMatchesLingGate) {
     cudaMemcpy(w.data(), r.expert_weights.data, n * sizeof(float), cudaMemcpyDeviceToHost);
     for (int tk = 0; tk < gold::kTokens; ++tk) {
         std::vector<std::pair<int, float>> row;
+        row.reserve(gold::kTopK);
         for (int k = 0; k < gold::kTopK; ++k)
             row.emplace_back(idx[(tk * gold::kTopK) + k], w[(tk * gold::kTopK) + k]);
         std::sort(row.begin(), row.end());

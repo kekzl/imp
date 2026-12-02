@@ -4,8 +4,7 @@
 
 #include <cstdint>
 
-namespace imp {
-namespace gguf_ref {
+namespace imp::gguf_ref {
 
 static const uint32_t kRefIq3sGrid[512] = {
     0x01010101, 0x01010103, 0x01010105, 0x0101010b, 0x0101010f, 0x01010301, 0x01010303, 0x01010305,
@@ -74,5 +73,4 @@ static const uint32_t kRefIq3sGrid[512] = {
     0x0f090307, 0x0f090501, 0x0f090b01, 0x0f0b0505, 0x0f0b0905, 0x0f0d0105, 0x0f0d0703, 0x0f0f0101,
 };
 
-}  // namespace gguf_ref
-}  // namespace imp
+}  // namespace imp::gguf_ref

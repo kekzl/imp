@@ -598,7 +598,7 @@ TEST_F(WeightDispatchTest, NVFP4_SFATOM_GemmMatchesDirect) {
     h.shape[1] = K;
     h.payload.nvfp4_sfatom.weight = const_cast<void*>(cw.data);
     h.payload.nvfp4_sfatom.sf = cw.scale_factors;
-    h.payload.nvfp4_sfatom.global_scale = const_cast<float*>(&cw.tensor_scale);
+    h.payload.nvfp4_sfatom.global_scale = &cw.tensor_scale;
 
     int64_t xshape[2] = {M, K}, yshape[2] = {M, N};
     Tensor x_t(d_x, QType::F16, 2, xshape, true);

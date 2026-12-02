@@ -22,7 +22,7 @@ static std::vector<bool> schema_allowed(SchemaConstrainer& sc, int n) {
     float* d = nullptr;
     cudaMalloc(&d, n * sizeof(float));
     cudaMemcpy(d, h.data(), n * sizeof(float), cudaMemcpyHostToDevice);
-    sc.apply_mask(d, n, 0);
+    sc.apply_mask(d, n, nullptr);
     cudaDeviceSynchronize();
     cudaMemcpy(h.data(), d, n * sizeof(float), cudaMemcpyDeviceToHost);
     cudaFree(d);
@@ -41,7 +41,7 @@ TEST(SchemaConstrainTest, ToolCallEnvelopeAndNameBinding) {
     std::vector<std::string> toks = {"<unk>", "<s>", "</s>"};
     std::string chars = "<>tol_ca\n{\"nme:usrgd,1}/x";
     for (char c : chars)
-        toks.push_back(std::string(1, c));
+        toks.emplace_back(1, c);
     auto id = [&](char c) {
         for (size_t i = 3; i < toks.size(); i++)
             if (toks[i][0] == c)
@@ -137,7 +137,7 @@ TEST(SchemaConstrainTest, ToolCallHoistedDefsEnforced) {
     std::vector<std::string> toks = {"<unk>", "<s>", "</s>"};
     std::string chars = "<>tol_ca\n{\"nme:d,rguspx1}/z";
     for (char c : chars)
-        toks.push_back(std::string(1, c));
+        toks.emplace_back(1, c);
     auto id = [&](char c) {
         for (size_t i = 3; i < toks.size(); i++)
             if (toks[i][0] == c)
@@ -201,11 +201,11 @@ TEST(SchemaConstrainTest, ToolCallStrictOptionalEnforced) {
     std::vector<std::string> toks = {"<unk>", "<s>", "</s>"};
     std::string chars = "{\"name:d,rgus1}\n</tol_c>x";
     for (char c : chars)
-        toks.push_back(std::string(1, c));
+        toks.emplace_back(1, c);
     const int opener_id = static_cast<int>(toks.size());
-    toks.push_back("<tool_call>");
+    toks.emplace_back("<tool_call>");
     const int free_id = static_cast<int>(toks.size());
-    toks.push_back("FREE");
+    toks.emplace_back("FREE");
     auto id = [&](char c) {
         for (size_t i = 3; i < 3 + chars.size(); i++)
             if (toks[i][0] == c)
@@ -283,11 +283,11 @@ TEST(SchemaConstrainTest, ToolCallStrictParallelReArms) {
     std::vector<std::string> toks = {"<unk>", "<s>", "</s>"};
     std::string chars = "{\"name:d,rgus1}\n</tol_c>x";
     for (char c : chars)
-        toks.push_back(std::string(1, c));
+        toks.emplace_back(1, c);
     const int opener_id = static_cast<int>(toks.size());
-    toks.push_back("<tool_call>");
+    toks.emplace_back("<tool_call>");
     const int free_id = static_cast<int>(toks.size());
-    toks.push_back("FREE");
+    toks.emplace_back("FREE");
     auto id = [&](char c) {
         for (size_t i = 3; i < 3 + chars.size(); i++)
             if (toks[i][0] == c)
@@ -350,7 +350,7 @@ TEST(SchemaConstrainTest, Llama3BareArgsForcedEnvelope) {
     std::vector<std::string> toks = {"<unk>", "<s>", "</s>"};
     std::string chars = "<functio=ad>/{\":1}x";
     for (char c : chars)
-        toks.push_back(std::string(1, c));
+        toks.emplace_back(1, c);
     auto id = [&](char c) {
         for (size_t i = 3; i < toks.size(); i++)
             if (toks[i][0] == c)
@@ -407,7 +407,7 @@ static std::vector<std::string> xml_test_vocab(std::string& chars) {
     std::vector<std::string> toks = {"<unk>", "<s>", "</s>"};
     chars = "<>=/\ntol_cafunirdepmshvx{1";
     for (char c : chars)
-        toks.push_back(std::string(1, c));
+        toks.emplace_back(1, c);
     return toks;
 }
 
@@ -764,9 +764,9 @@ TEST(SchemaConstrainTest, XmlToolCallStrictOptionalEnforced) {
     std::string chars;
     auto toks = xml_test_vocab(chars);
     const int opener_id = static_cast<int>(toks.size());
-    toks.push_back("<tool_call>");
+    toks.emplace_back("<tool_call>");
     const int free_id = static_cast<int>(toks.size());
-    toks.push_back("FREE");
+    toks.emplace_back("FREE");
     auto id = [&](char c) {
         for (size_t i = 3; i < 3 + chars.size(); i++)
             if (toks[i][0] == c)
@@ -826,9 +826,9 @@ TEST(SchemaConstrainTest, XmlToolCallStrictParallelReArms) {
     std::string chars;
     auto toks = xml_test_vocab(chars);
     const int opener_id = static_cast<int>(toks.size());
-    toks.push_back("<tool_call>");
+    toks.emplace_back("<tool_call>");
     const int free_id = static_cast<int>(toks.size());
-    toks.push_back("FREE");
+    toks.emplace_back("FREE");
     auto id = [&](char c) {
         for (size_t i = 3; i < 3 + chars.size(); i++)
             if (toks[i][0] == c)

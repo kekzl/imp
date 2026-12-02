@@ -96,6 +96,7 @@ TEST(GemmF16NarrowPrefill, BenchVsCublas) {
         for (const auto& t : tunes) {
             gemm_f16_narrow_prefill_tune(t.split, t.target, t.bm);
             std::vector<float> tt;
+            tt.reserve(kWindows);
             for (int w = 0; w < kWindows; ++w)
                 tt.push_back(window_us([&]() { (void)c.run(s); }, kReps));
             printf("    split<=%d target %3d bm %d: %.2f us\n", t.split, t.target, t.bm, median(tt));
@@ -132,9 +133,10 @@ TEST(GemmF16NarrowPrefill, BenchVsCublas) {
                     const float r = __half2float(p ? ref1[i] : ref0[i]);
                     const float g = __half2float(p ? got1[i] : got0[i]);
                     n_diff += (r != g) ? 1 : 0;
-                    if (!acc16)  // FP16 accumulate drifts 1e-2..5e-2 from fp64 itself: reported, not gated
+                    if (!acc16) {  // FP16 accumulate drifts 1e-2..5e-2 from fp64 itself: reported, not gated
                         EXPECT_NEAR(g, r, 1e-2 + 4e-3 * std::fabs(r))
                             << sh.name << " pair " << p << " at " << i;
+                    }
                 }
             double mc, rc;
             err(ref0, mc, rc);

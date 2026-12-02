@@ -19,7 +19,6 @@ namespace imp {
 namespace {
 
 using test::DenseTestModel;
-using test::free_tensor;
 using test::make_random_weight;
 using test::MoETestModel;
 
