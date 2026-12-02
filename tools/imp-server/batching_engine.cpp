@@ -388,9 +388,9 @@ void BatchingEngine::worker_loop() {
                     }
                     // Control vector (roadmap row 114): engine-global like the adapter, same barrier.
                     const auto& want_req = *pending_queue_.front()->request;
-                    if (want_req.cvec_id != engine->active_control_vector() ||
+                    if (want_req.cvec_id != engine->steering().active_control_vector() ||
                         (want_req.cvec_id != 0 &&
-                         want_req.cvec_scale != engine->active_control_vector_scale())) {
+                         want_req.cvec_scale != engine->steering().active_control_vector_scale())) {
                         if (!active_requests_.empty())
                             break;
                         if (!engine->control_vector_set(want_req.cvec_id, want_req.cvec_scale)) {

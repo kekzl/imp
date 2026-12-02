@@ -1002,7 +1002,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             continue;
         valid_decode.push_back(req);
     }
-    cfg_pair_rows_(valid_decode);  // guidance pairs run together or not at all (row 117)
+    steering_.cfg_pair_rows(valid_decode);  // guidance pairs run together or not at all (row 117)
 
     if (!valid_decode.empty()) {
         step_decode_forward(valid_decode, dec_stream);
@@ -1428,7 +1428,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
     std::vector<int32_t> tokens;
     Tensor decode_logits_out;
 
-    const bool profiling = decode_eager_only_(valid_decode);  // also arms the logit lens (row 115)
+    const bool profiling = steering_.arm_decode(valid_decode);  // lens + SAE rows (rows 115, 116)
     int graph_idx = gpu_batch.n_sequences - 1;
     if (!profiling && decode_graph_usable_(gpu_batch.n_sequences)) {
         auto& graph_runner = decode_graph_pool_[graph_idx];
@@ -1517,7 +1517,8 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
             tp2 = std::chrono::steady_clock::now();
         // Eager sampling (handles all modes: greedy, top-k/p, penalties,
         // force_token, constraints, logprobs, mirostat)
-        cfg_combine_rows_(valid_decode, logits_out, dec_stream);  // guidance pairs (row 117), before sampling
+        steering_.cfg_combine_rows(valid_decode, logits_out,
+                                   dec_stream);  // guidance pairs (row 117), before sampling
         if (!piped)
             tokens = sample_decode_rows_(state, valid_decode, logits_out, dec_stream);
         if (s_timing)
@@ -1527,7 +1528,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
     } else {
         executor_->forward_logits(state, decode_logits_out, dec_stream);
         mtp_carry_rows_(valid_decode, 0, dec_stream);
-        cfg_combine_rows_(valid_decode, decode_logits_out, dec_stream);
+        steering_.cfg_combine_rows(valid_decode, decode_logits_out, dec_stream);
         if (s_timing)
             tp2 = std::chrono::steady_clock::now();
         tokens = sample_decode_rows_(state, valid_decode, decode_logits_out, dec_stream);
@@ -1706,7 +1707,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
     }
 
     // Process outputs: logprobs extraction + token distribution
-    cfg_mirror_tokens_(valid_decode, tokens);  // a guidance shadow appends its owner's token
+    steering_.cfg_mirror_tokens(valid_decode, tokens);  // a guidance shadow appends its owner's token
     step_decode_process_outputs(valid_decode, tokens, decode_logits_out, needs_logprobs, needs_constrained,
                                 dec_stream);
     if (s_timing) {
@@ -1772,7 +1773,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
 
             float* h_logits = h_base + (static_cast<size_t>(slot) * vocab_size);
             if (req->forcing())
-                decode_logits_diag_(*req, h_logits, vocab_size, req->scored_token(tokens[i]));
+                steering_.decode_logits_diag(*req, h_logits, vocab_size, req->scored_token(tokens[i]));
             // A forcing step emits forced_decode[forced_pos] below, so that token is the scored one.
             req->output_logprobs.push_back(build_logprob_info(h_logits, vocab_size,
                                                               req->scored_token(tokens[i]), req->top_logprobs,
@@ -1782,8 +1783,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
         }
     }
 
-    logit_lens_collect_(valid_decode, tokens, dec_stream);  // after the logits_ reads above; disarms the lens
-    sae_collect_(valid_decode, dec_stream);                 // SAE features (row 116); disarms the SAE
+    steering_.collect(valid_decode, tokens, dec_stream);  // lens + SAE, after the logits_ reads above
 
     // Distribute sampled tokens back to requests
     for (int i = 0; i < static_cast<int>(valid_decode.size()); i++)

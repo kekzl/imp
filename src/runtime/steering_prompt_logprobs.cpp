@@ -1,6 +1,7 @@
 // Prompt logprobs (#2207): per-chunk device gather into Request::prompt_lp.
 
-#include "runtime/engine.h"
+#include "runtime/request_steering.h"
+#include "memory/vram_allocator.h"
 #include "runtime/prompt_lp_chunk.h"
 #include "runtime/request.h"
 #include "exec/executor.h"
@@ -17,8 +18,8 @@ namespace imp {
 
 static_assert(kMaxPromptLogprobs <= kPlpMaxTopN, "prompt_logprobs_rows caps top-N at kPlpMaxTopN");
 
-void Engine::prompt_logprobs_chunk_(Request& req, int offset, int chunk_len, cudaStream_t stream) {
-    if (req.prompt_logprobs < 0 || !executor_)
+void RequestSteering::prompt_logprobs_chunk(Request& req, int offset, int chunk_len, cudaStream_t stream) {
+    if (req.prompt_logprobs < 0 || !svc_.executor)
         return;
     const int n_prompt = static_cast<int>(req.input_tokens.size());
     // The last prompt row has no prompt target (it predicts the first output token).
@@ -47,12 +48,12 @@ void Engine::prompt_logprobs_chunk_(Request& req, int offset, int chunk_len, cud
         const int r = std::max(rows, s.rows);
         const int t = std::max(top_n, s.top_n);
         s = PromptLpScratch{};
-        s.targets = VramOwned<int32_t>(vram_alloc_, static_cast<size_t>(r), "prompt_lp_targets");
-        s.rank = VramOwned<int32_t>(vram_alloc_, static_cast<size_t>(r), "prompt_lp_rank");
-        s.lp = VramOwned<float>(vram_alloc_, static_cast<size_t>(r), "prompt_lp_lp");
+        s.targets = VramOwned<int32_t>(svc_.vram, static_cast<size_t>(r), "prompt_lp_targets");
+        s.rank = VramOwned<int32_t>(svc_.vram, static_cast<size_t>(r), "prompt_lp_rank");
+        s.lp = VramOwned<float>(svc_.vram, static_cast<size_t>(r), "prompt_lp_lp");
         if (t > 0) {
-            s.top_ids = VramOwned<int32_t>(vram_alloc_, static_cast<size_t>(r) * t, "prompt_lp_top_ids");
-            s.top_lp = VramOwned<float>(vram_alloc_, static_cast<size_t>(r) * t, "prompt_lp_top_lp");
+            s.top_ids = VramOwned<int32_t>(svc_.vram, static_cast<size_t>(r) * t, "prompt_lp_top_ids");
+            s.top_lp = VramOwned<float>(svc_.vram, static_cast<size_t>(r) * t, "prompt_lp_top_lp");
         }
         if (!s.targets || !s.rank || !s.lp || (t > 0 && (!s.top_ids || !s.top_lp))) {
             IMP_LOG_ERROR("prompt_logprobs: scratch allocation failed (%d rows, top %d)", r, t);
@@ -65,13 +66,13 @@ void Engine::prompt_logprobs_chunk_(Request& req, int offset, int chunk_len, cud
 
     // Logits chunk for one LM-head GEMM per chunk (#2257). Scoped to this call: freed on every exit,
     // no VRAM held between passes. Failed allocation = per-batch driver.
-    const int vocab = model_->config().vocab_size;
+    const int vocab = svc_.model->config().vocab_size;
     // Largest chunk first, halved until twice its bytes fit above the allocator headroom.
     int want = prompt_lp_chunk_rows(rows, vocab, std::numeric_limits<size_t>::max());
     while (want > 0 && !vram_fits(2 * static_cast<size_t>(want) * static_cast<size_t>(vocab) * sizeof(float),
-                                  vram_alloc_.headroom()))
+                                  svc_.vram.headroom()))
         want /= 2;
-    VramOwned<float> logits(vram_alloc_, static_cast<size_t>(want) * static_cast<size_t>(vocab),
+    VramOwned<float> logits(svc_.vram, static_cast<size_t>(want) * static_cast<size_t>(vocab),
                             "prompt_lp_logits");
     const int logit_rows = logits ? want : 0;
 
@@ -79,10 +80,10 @@ void Engine::prompt_logprobs_chunk_(Request& req, int offset, int chunk_len, cud
     const size_t ntop = nrows * static_cast<size_t>(top_n);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(s.targets.get(), req.input_tokens.data() + offset + 1,
                                        nrows * sizeof(int32_t), cudaMemcpyHostToDevice, stream));
-    executor_->prompt_logprobs_partial(s.targets.get(), rows, top_n, s.lp.get(), s.rank.get(),
-                                       top_n > 0 ? s.top_ids.get() : nullptr,
-                                       top_n > 0 ? s.top_lp.get() : nullptr, logits.get(),
-                                       std::min(rows, logit_rows), stream);
+    svc_.executor->prompt_logprobs_partial(s.targets.get(), rows, top_n, s.lp.get(), s.rank.get(),
+                                           top_n > 0 ? s.top_ids.get() : nullptr,
+                                           top_n > 0 ? s.top_lp.get() : nullptr, logits.get(),
+                                           std::min(rows, logit_rows), stream);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(out.token_lp.data() + offset, s.lp.get(), nrows * sizeof(float),
                                        cudaMemcpyDeviceToHost, stream));
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(out.rank.data() + offset, s.rank.get(), nrows * sizeof(int32_t),

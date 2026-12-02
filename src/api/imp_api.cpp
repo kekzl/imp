@@ -303,7 +303,7 @@ ImpError imp_control_vector_load(ImpContext ctx, const char* path, int32_t* out_
     return imp::api_guard("imp_control_vector_load", [&]() -> ImpError {
         if (!ctx || !ctx->engine || !path || !out_id)
             return IMP_ERROR_INVALID_ARG;
-        const int id = ctx->engine->control_vector_load(path);
+        const int id = ctx->engine->steering().control_vector_load(path);
         if (id <= 0)
             return IMP_ERROR_INVALID_MODEL;
         *out_id = id;
@@ -315,7 +315,7 @@ ImpError imp_sae_load(ImpContext ctx, const char* dir, int32_t* out_width) {
     return imp::api_guard("imp_sae_load", [&]() -> ImpError {
         if (!ctx || !ctx->engine || !dir || !out_width)
             return IMP_ERROR_INVALID_ARG;
-        const int width = ctx->engine->sae_load(dir);
+        const int width = ctx->engine->steering().sae_load(dir);
         if (width <= 0)
             return IMP_ERROR_INVALID_MODEL;
         *out_width = width;

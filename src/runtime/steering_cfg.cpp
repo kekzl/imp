@@ -5,7 +5,9 @@
 // shadow appends the owner's token. A shadow never stops on its own (ignore_eos); it is released
 // when its owner finishes or is cancelled.
 
+#include "runtime/request_steering.h"
 #include "runtime/engine.h"
+#include "memory/vram_allocator.h"
 #include "runtime/cfg_guidance.h"
 #include "runtime/request.h"
 #include "compute/cfg_combine.h"
@@ -34,15 +36,13 @@ std::shared_ptr<Request> cfg_partner(const Request& r) {
 
 }  // namespace
 
-void Engine::cfg_admit_(std::shared_ptr<Request> req) {
-    if (req->cfg && req->cfg->shadow && !caps_.cfg) {
+std::shared_ptr<Request> RequestSteering::cfg_admit(std::shared_ptr<Request> req) {
+    if (req->cfg && req->cfg->shadow && !svc_.caps.cfg) {
         IMP_LOG_WARN("cfg: req %d runs unguided, the model cannot decode the pair in one step", req->id);
         req->cfg.reset();
     }
-    if (!req->cfg || !req->cfg->shadow) {  // plain request, or a shadow
-        scheduler_->add_request(std::move(req));
-        return;
-    }
+    if (!req->cfg || !req->cfg->shadow)  // plain request, or a shadow
+        return req;
     std::shared_ptr<Request> shadow = req->cfg->shadow;
     shadow->cfg = std::make_shared<CfgState>();
     shadow->cfg->owner = req;
@@ -50,13 +50,24 @@ void Engine::cfg_admit_(std::shared_ptr<Request> req) {
     shadow->max_tokens = req->max_tokens + 8;
     shadow->trace_id = req->trace_id.empty() ? std::string() : req->trace_id + "-cfg";
     cfg_shadows_.push_back(shadow);
-    add_request(shadow);  // prefills now; the owner joins once the shadow's logits are saved
-    cfg_held_.push_back(std::move(req));
+    return shadow;  // prefills now; the owner joins once the shadow's logits are saved
 }
 
-void Engine::cfg_tick_() {
+void RequestSteering::cfg_hold(std::shared_ptr<Request> owner) { cfg_held_.push_back(std::move(owner)); }
+
+std::shared_ptr<Request> RequestSteering::cfg_find(
+    const std::function<bool(const std::shared_ptr<Request>&)>& pick) const {
+    for (const auto* list : {&cfg_held_, &cfg_shadows_})
+        for (const auto& r : *list)
+            if (pick(r))
+                return r;
+    return nullptr;
+}
+
+RequestSteering::CfgTick RequestSteering::cfg_tick() {
+    CfgTick out;
     if (cfg_held_.empty() && cfg_shadows_.empty())
-        return;
+        return out;
     // Owners whose shadow prefilled join the scheduler; cancelled ones are dropped.
     std::erase_if(cfg_held_, [&](std::shared_ptr<Request>& owner) {
         if (cfg_done(*owner))
@@ -69,7 +80,7 @@ void Engine::cfg_tick_() {
         } else if (!shadow->cfg->ready) {
             return false;
         }
-        scheduler_->add_request(owner);
+        out.schedule.push_back(owner);
         return true;
     });
     // Shadows of finished or cancelled owners are released.
@@ -79,18 +90,13 @@ void Engine::cfg_tick_() {
         const auto owner = shadow->cfg->owner.lock();
         if (owner && !cfg_done(*owner))
             return false;
-        if (shadow->status == RequestStatus::DECODING) {
-            finish_request(shadow);
-        } else {
-            // Not decoding: no lane holds it (the pair decodes per step), so no lane is collected.
-            if (!cancel_request(shadow, CancelLanes::None))
-                shadow->status = RequestStatus::CANCELLED;  // the engine holds nothing for it
-        }
+        out.end.push_back(shadow);
         return true;
     });
+    return out;
 }
 
-void Engine::cfg_pair_rows_(std::vector<std::shared_ptr<Request>>& rows) {
+void RequestSteering::cfg_pair_rows(std::vector<std::shared_ptr<Request>>& rows) {
     if (std::none_of(rows.begin(), rows.end(), [](const auto& r) { return r->cfg != nullptr; }))
         return;
     std::unordered_map<int, const Request*> in_step;
@@ -111,8 +117,8 @@ void Engine::cfg_pair_rows_(std::vector<std::shared_ptr<Request>>& rows) {
     });
 }
 
-void Engine::cfg_combine_rows_(const std::vector<std::shared_ptr<Request>>& rows, const Tensor& logits,
-                               cudaStream_t stream) const {
+void RequestSteering::cfg_combine_rows(const std::vector<std::shared_ptr<Request>>& rows,
+                                       const Tensor& logits, cudaStream_t stream) const {
     if (logits.data == nullptr ||
         std::none_of(rows.begin(), rows.end(), [](const auto& r) { return r->cfg; }))
         return;
@@ -128,8 +134,8 @@ void Engine::cfg_combine_rows_(const std::vector<std::shared_ptr<Request>>& rows
     }
 }
 
-void Engine::cfg_mirror_tokens_(const std::vector<std::shared_ptr<Request>>& rows,
-                                std::vector<int32_t>& tokens) const {
+void RequestSteering::cfg_mirror_tokens(const std::vector<std::shared_ptr<Request>>& rows,
+                                        std::vector<int32_t>& tokens) const {
     for (size_t j = 0; j < rows.size() && j < tokens.size(); ++j) {
         if (!rows[j]->cfg || rows[j]->cfg->shadow)
             continue;  // not a shadow
@@ -140,7 +146,7 @@ void Engine::cfg_mirror_tokens_(const std::vector<std::shared_ptr<Request>>& row
     }
 }
 
-void Engine::cfg_prefill_logits_(Request& req, const Tensor& logits, cudaStream_t stream) {
+void RequestSteering::cfg_prefill_logits(Request& req, const Tensor& logits, cudaStream_t stream) {
     if (!req.cfg || logits.data == nullptr)
         return;
     const auto v = static_cast<size_t>(logits.shape[logits.ndim - 1]);
@@ -156,7 +162,7 @@ void Engine::cfg_prefill_logits_(Request& req, const Tensor& logits, cudaStream_
     if (ul.size() != v)
         return;
     if (cfg_scratch_.count() < v)
-        cfg_scratch_ = VramOwned<float>(vram_alloc_, v, "cfg_uncond_logits");
+        cfg_scratch_ = VramOwned<float>(svc_.vram, v, "cfg_uncond_logits");
     if (!cfg_scratch_)
         return;
     IMP_CUDA_CHECK_LOG(
@@ -165,10 +171,23 @@ void Engine::cfg_prefill_logits_(Request& req, const Tensor& logits, cudaStream_
                 stream);
 }
 
-void Engine::cfg_first_token_(Request& req) {
+void RequestSteering::cfg_first_token(Request& req) {
     // The owner's first token replaces the one the shadow's own prefill sampled.
     if (req.cfg && req.cfg->shadow && !req.output_tokens.empty())
         req.cfg->shadow->output_tokens.assign(1, req.output_tokens.front());
+}
+
+// Engine side of the tick: schedules held owners, ends shadows (finish, cancel are Engine's).
+void Engine::cfg_tick_() {
+    RequestSteering::CfgTick t = steering_.cfg_tick();
+    for (auto& owner : t.schedule)  // their shadow prefilled
+        scheduler_->add_request(std::move(owner));
+    for (auto& shadow : t.end) {  // their owner finished or was cancelled
+        if (shadow->status == RequestStatus::DECODING)
+            finish_request(shadow);
+        else if (!cancel_request(shadow, CancelLanes::None))  // not decoding: no lane holds it
+            shadow->status = RequestStatus::CANCELLED;        // the engine holds nothing for it
+    }
 }
 
 }  // namespace imp

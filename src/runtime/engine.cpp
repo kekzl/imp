@@ -1,7 +1,6 @@
 #include "runtime/engine.h"
 #include "memory/recurrent_snapshot_store.h"
 #include "runtime/token_recycle_draft.h"
-#include "lora/control_vector.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/kv_fp8_scale_init.h"
 #include "memory/buffer.h"
@@ -276,10 +275,8 @@ std::shared_ptr<Request> Engine::held_request_(int id) const {
     if (scheduler_)
         if (auto r = scheduler_->find(id); live(r))
             return r;
-    for (const auto* list : {&cfg_held_, &cfg_shadows_})  // guidance: owners held, shadows
-        for (const auto& r : *list)
-            if (live(r))
-                return r;
+    if (auto r = steering_.cfg_find(live))  // guidance: owners held, shadows
+        return r;
     for (const auto* lane : {&async_graph_req_, &cpipe_.req})
         if (live(*lane))
             return *lane;
@@ -480,7 +477,7 @@ size_t Engine::prefix_salt_(const Request& req) const {
     size_t salt = req.cache_key_tokens.empty() ? req.vision_content_hash : 0;
     if (active_lora_ != 0)
         salt ^= (static_cast<size_t>(active_lora_) + 1) * 0x9E3779B97F4A7C15ULL;
-    salt ^= control_vector_salt_();  // steered KV must not serve an unsteered prompt
+    salt ^= steering_.control_vector_salt();   // steered KV must not serve an unsteered prompt
     for (const auto& [id, v] : req.sae_clamp)  // SAE clamps edit the prompt's residual too (row 116)
         salt = (salt ^ (static_cast<size_t>(id) * 0x9E3779B97F4A7C15ULL) ^ std::bit_cast<uint32_t>(v)) *
                0xBF58476D1CE4E5B9ULL;
@@ -1052,7 +1049,7 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         // (eager decode, no ragged prefill, no speculation).
         if (req->logit_lens > 0 && !caps_.logit_lens)
             req->logit_lens = 0;
-        if ((req->sae_top > 0 || !req->sae_clamp.empty()) && !sae_) {
+        if ((req->sae_top > 0 || !req->sae_clamp.empty()) && !steering_.has_sae()) {
             req->sae_top = 0;
             req->sae_clamp.clear();
         }
@@ -1107,7 +1104,13 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         bind_cache_key_tokens_(*req);  // after the fold: keys see the GPU-path pad ids
         req->prefix_salt = prefix_salt_(*req);
         req->lane_needs = req->admission_lane_needs();  // the lanes' one table (runtime/lane_needs.h)
-        cfg_admit_(std::move(req));  // the scheduler, or held until its guidance shadow prefilled
+        // The scheduler, or held until its guidance shadow prefilled (row 117).
+        if (auto shadow = steering_.cfg_admit(req); shadow != req) {
+            add_request(shadow);
+            steering_.cfg_hold(std::move(req));
+        } else {
+            scheduler_->add_request(std::move(req));
+        }
     }
 }
 

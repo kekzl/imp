@@ -15,6 +15,7 @@
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_metrics_snapshot.h"
+#include "runtime/request_steering.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/suffix_draft.h"
@@ -63,12 +64,9 @@ struct EncoderWorkspace;   // src/compute/encoder_forward.h
 struct NvFP4QuantResult;   // src/quant/nvfp4_quant.h
 class DSparkDrafter;       // src/runtime/dspark_drafter.h
 class LoraAdapter;         // src/lora/lora_adapter.h
-struct ControlVectorDevice;    // src/lora/control_vector.h
-struct SaeDevice;              // src/exec/sae.h
 class LayerOffloadManager;     // src/memory/layer_offload.h
 class TokenRecycleTable;       // src/runtime/token_recycle_draft.h
 class ConstraintManager;       // src/runtime/constraint_manager.h
-class DecodeLogitsDiag;        // src/runtime/decode_logits_diag.h
 struct MtpRequestState;        // src/runtime/spec_request.h
 class RecurrentSnapshotStore;  // src/memory/recurrent_snapshot_store.h
 struct RuntimeConfig;          // src/runtime/config.h: complete only in the TUs that read a key
@@ -119,17 +117,13 @@ public:
     [[nodiscard]] bool lora_unload(int id);  // frees it; slot stays empty, ids never reused (prefix salt = id)
     int active_lora() const { return active_lora_; }
 
-    // Control vectors (row 114): id >= 1 or 0; one active engine-wide, set() re-captures graphs.
-    int control_vector_load(const std::string& path);
+    // Control vector (row 114) activation: RequestSteering::control_vector_select, then the graph re-capture.
     [[nodiscard]] bool control_vector_set(int id, float scale);
-    int active_control_vector() const { return active_cvec_; }
-    float active_control_vector_scale() const { return active_cvec_scale_; }
+    // CFG, control vectors, SAE, logit lens, prompt logprobs (B-172 step 2, runtime/request_steering.h).
+    RequestSteering& steering() noexcept { return steering_; }
 
     // Lens, SAE, LoRA, control vector, phrase ban, CFG on this load (C-6); add_request drops the rest.
     [[nodiscard]] const EngineCapabilities& capabilities() const { return caps_; }
-    // SAE (row 116): one Gemma Scope layout dir per engine; width, 0 = refused.
-    int sae_load(const std::string& dir);
-    [[nodiscard]] int sae_width() const;
 
     // Reset batch pool upload cache (call on context_reset to prevent
     // stale block table pointers when KV blocks are reused)
@@ -378,18 +372,8 @@ private:
     std::vector<std::unique_ptr<LoraAdapter>> lora_adapters_;
     int active_lora_ = 0;
     std::unique_ptr<struct LoopedEngine> looped_;  // runtime/engine_looped.h; user adapters refused
-    std::vector<std::unique_ptr<ControlVectorDevice>> control_vectors_;
-    int active_cvec_ = 0;  // ids never reused: the prefix salt is (id, scale)
-    float active_cvec_scale_ = 0.0f;
-    size_t control_vector_salt_() const;
-    // Decode forward must run eager: diagnostics.profile, or a logit lens row (its stash is armed here).
-    [[nodiscard]] bool decode_eager_only_(const std::vector<std::shared_ptr<Request>>& rows);
     // Pool graph for n_seq rows: graphs on, pool slot exists, and no 2+ row F16-expert MoE (B-170).
     [[nodiscard]] bool decode_graph_usable_(int n_seq) const;
-    // Logit lens (row 115): prefill stashes the chunk's last row; collect reads every armed row out after
-    // sampling into output_lens and disarms. Both are no-ops without a lens request.
-    void logit_lens_arm_prefill_(const Request& req, int n_tokens);
-    std::unique_ptr<SaeDevice> sae_;
     // DSpark block drafter (speculative.dspark_model, engine_dspark.cpp): its context rows come from the
     // executor feature tap into dspark_feat_ ([executor max tokens, feature_dim] FP16).
     std::unique_ptr<DSparkDrafter> dspark_;
@@ -400,14 +384,6 @@ private:
     void dspark_prefill_feed_(const Request& req, int offset, int n);
     std::vector<int32_t> dspark_draft_(const Request& req);
     void dspark_post_verify_(int rows, int pos0);
-    [[nodiscard]] bool sae_arm_decode_(const std::vector<std::shared_ptr<Request>>& rows);
-    void sae_arm_prefill_(const Request& req, int n_tokens, bool last_chunk, cudaStream_t stream);
-    void sae_collect_(const std::vector<std::shared_ptr<Request>>& rows, cudaStream_t stream);
-    void logit_lens_collect_(const std::vector<std::shared_ptr<Request>>& rows,
-                             const std::vector<int32_t>& tokens, cudaStream_t stream);
-    // diagnostics.decode_logits_dump / _ref: one teacher-forced decode row (engine_logit_lens.cpp).
-    void decode_logits_diag_(const Request& req, const float* logits, int vocab, int32_t forced);
-    std::shared_ptr<DecodeLogitsDiag> decode_logits_diag_state_;  // shared_ptr: incomplete type here
     // Banned phrases (row 118, runtime/phrase_ban.h): token-0 logits saved at prefill, token 0 checked
     // and resampled on a hit, every decode append checked (true = rewound to the phrase start).
     void phrase_save_logits_(Request& req, const Tensor& logits, cudaStream_t stream);
@@ -424,21 +400,10 @@ private:
     PhraseRecurrent& phrase_rec_of_(int req_id);
     void phrase_release_(int req_id);
     void phrase_snapshot_(Request& req, int slot, int consumed, cudaStream_t stream);
+    // Guidance glue: RequestSteering::cfg_tick decides, this schedules owners and ends shadows.
+    void cfg_tick_();
     void decode_append_row_(std::shared_ptr<Request>& req, int32_t next_token, Tokenizer* tok,
                             cudaStream_t stream);
-    // Classifier-free guidance (row 117, runtime/cfg_guidance.h): owner held until its shadow prefilled,
-    // pair rows filtered together, owner row combined before sampling, shadow takes the owner token.
-    void cfg_admit_(std::shared_ptr<Request> req);
-    void cfg_tick_();
-    void cfg_pair_rows_(std::vector<std::shared_ptr<Request>>& rows);
-    void cfg_combine_rows_(const std::vector<std::shared_ptr<Request>>& rows, const Tensor& logits,
-                           cudaStream_t stream) const;
-    void cfg_mirror_tokens_(const std::vector<std::shared_ptr<Request>>& rows,
-                            std::vector<int32_t>& tokens) const;
-    void cfg_prefill_logits_(Request& req, const Tensor& logits, cudaStream_t stream);
-    void cfg_first_token_(Request& req);
-    std::vector<std::shared_ptr<Request>> cfg_held_, cfg_shadows_;
-    VramOwned<float> cfg_scratch_;  // [vocab] the shadow's first-token logits
     size_t prefix_salt_(const Request& req) const;
     void bind_cache_key_tokens_(Request& req) const;  // Request::cache_key_tokens at admission
     int last_decode_max_blocks_per_graph_[kMaxGraphPoolSize] = {};
@@ -723,16 +688,6 @@ private:
     void embed_prepare_(Request& req) const;  // engine_embed.cpp: append the end token
     void embed_finish_(Request& req) const;   // mean pool: divide by the token count
 
-    // Prompt logprobs (#2207) for the chunk hidden_ holds, rows [offset, offset+chunk_len) of the
-    // prompt, into req.prompt_lp (host). Call after every read of the chunk's logits; synchronizes.
-    void prompt_logprobs_chunk_(Request& req, int offset, int chunk_len, cudaStream_t stream);
-    // Device scratch sized to the largest chunk: rows x (12 + 8 * top_n) bytes.
-    struct PromptLpScratch {
-        int rows = 0;
-        int top_n = 0;
-        VramOwned<int32_t> targets, rank, top_ids;
-        VramOwned<float> lp, top_lp;
-    } prompt_lp_scratch_;
 
     // ── Pre-allocated prefill metadata (eliminates per-request cudaMalloc) ──
     VramOwned<char> prefill_pool_;
@@ -1039,6 +994,9 @@ private:
     [[nodiscard]] bool spec_ngram_model_capable_uncached_() const;
     bool spec_ngram_model_capable_flag_ = false;
     EngineCapabilities caps_;  // set beside the flag above; all false before init
+    // After runtime_config_ and caps_ (its EngineServices binds them); destroyed before vram_alloc_.
+    RequestSteering steering_{
+        EngineServices{runtime_config_, caps_, vram_alloc_, model_, executor_, stream_}};
     // Which gate refuses, or nullptr when none does. See the definition in
     // engine_spec_ngram.cpp for why the reason is a string and not a bool.
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
