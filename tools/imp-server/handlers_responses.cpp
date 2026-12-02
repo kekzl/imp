@@ -473,6 +473,9 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
     json oai_body;
     try {
         oai_body = rsp::responses_to_openai_body(body);
+    } catch (const RouteUnsupported& e) {
+        send_json_error(res, 400, "invalid_request_error", e.what(), e.field, "unsupported_feature");
+        return;
     } catch (const std::exception& e) {
         const std::string field = wrong_field_type_message(req.body);
         send_json_error(res, 400, "invalid_request_error", field.empty() ? std::string(e.what()) : field);

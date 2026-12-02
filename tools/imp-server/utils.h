@@ -106,6 +106,16 @@ bool reject_body_too_deep(const httplib::Request& req, httplib::Response& res);
 // when bytes remain; `max` yields to a whole character when none fits within it.
 size_t utf8_chunk_len(const std::string& s, size_t off, size_t max);
 
+// `param`/`code` of an error object, emitted only when supplied: OpenAI's own envelope carries them
+// as null rather than absent, but a client that checks `"code" in err` should not see a key that
+// says nothing.
+inline void add_error_param_code(json& e, const char* param, const char* code) {
+    if (param)
+        e["param"] = param;
+    if (code)
+        e["code"] = code;
+}
+
 // send_json_error: sends the OpenAI error envelope via dump_safe, so an invalid-UTF-8 byte
 // echoed into the message (e.g. a parse-error what()) cannot throw and turn a 400 into a bare
 // 500. `param`/`code` are optional but make the error machine-readable (#1595) - without them a
@@ -147,8 +157,10 @@ bool is_anthropic_path(const std::string& path);
 // not_found_error, request_too_large, rate_limit_error, api_error, overloaded_error,
 // timeout_error) - server_error/capacity_error are not among them and were emitted at seven
 // sites (#1556). request_id (#1561) is what support/log correlation asks for first.
+// `param`/`code` as send_json_error: emitted only when supplied.
 void send_anthropic_error(httplib::Response& res, int status, const char* type, const std::string& message,
-                          const std::string& request_id = {});
+                          const std::string& request_id = {}, const char* param = nullptr,
+                          const char* code = nullptr);
 
 // anthropic_error_type_for: translates an OpenAI-dialect error.type to Anthropic's, since the
 // non-streaming /v1/messages path forwards the OpenAI handler's type verbatim otherwise (#1556).
