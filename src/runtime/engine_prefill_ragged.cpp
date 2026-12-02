@@ -35,7 +35,7 @@ bool Engine::prefill_ragged_enabled_() {
     if (ppl_capture_.active || swa_sizing_active_)
         return false;
     // The CLI's engine-global image has no per-request owner — serial only.
-    if (vision_.has_input())
+    if (media_.has_vision_input())
         return false;
     // PLE: the n-gram context and conv rows are staged for one sequence per prefill.
     if (model_->ngram_table() != nullptr)

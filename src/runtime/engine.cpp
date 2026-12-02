@@ -187,7 +187,7 @@ Engine::~Engine() {
         mtp_spec_k_ = 0;
     }
     // stream_, prefill_done_, decode_done_ cleaned up by CudaStream/CudaEvent RAII
-    // vision_ cleaned up by VisionPipeline RAII
+    // media_ (vision and audio pipelines) cleaned up by RAII
 }
 
 
@@ -492,11 +492,11 @@ void Engine::bind_cache_key_tokens_(Request& req) const {
         return;
     int32_t pad = -1;
     if (!req.qwen_patches.empty())
-        pad = qwen_image_pad_id_;
+        pad = media_.image_pad_id();
     else if (!req.images.empty())
-        pad = vision_.soft_token_id();
+        pad = media_.mmproj().soft_token_id();
     else if (!req.audios.empty())
-        pad = audio_.audio_token_id();
+        pad = media_.audio().audio_token_id();
     if (pad < 0)
         return;
     req.cache_key_tokens = vision_cache_key_tokens(req.input_tokens, pad, req.vision_part_hashes,
@@ -689,10 +689,6 @@ void Engine::constraints_return_(std::shared_ptr<ConstraintManager> cm) {
     constexpr size_t kMaxConstraintPool = 8;
     if (constraint_pool_.size() < kMaxConstraintPool)
         constraint_pool_.push_back(std::move(cm));
-}
-
-bool Engine::preprocess_image(std::span<const uint8_t> data, ImageData& out) {
-    return vision_.preprocess(data, out);
 }
 
 // Initialization decomposed into sub-phases: init_apply_rope_override_ /
@@ -1097,9 +1093,9 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         }
         // Video: one pad id on the GPU path, types kept for M-RoPE. Before the salt and the
         // prefix lookup, so every cache key sees the folded sequence.
-        if (qwen_video_pad_id_ >= 0 && (!req->qwen_patches.empty() || !qwen_pending_patches_.empty()))
-            req->qwen_token_types = fold_video_pads(req->input_tokens, qwen_image_pad_id_,
-                                                    qwen_video_pad_id_);
+        if (media_.video_pad_id() >= 0 && (!req->qwen_patches.empty() || media_.has_pending_qwen()))
+            req->qwen_token_types = fold_video_pads(req->input_tokens, media_.image_pad_id(),
+                                                    media_.video_pad_id());
         phrase_ban_init_(*req);  // banned phrases: think seed and own logit_bias, after the seeding above
         bind_cache_key_tokens_(*req);  // after the fold: keys see the GPU-path pad ids
         req->prefix_salt = prefix_salt_(*req);

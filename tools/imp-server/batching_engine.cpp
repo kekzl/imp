@@ -409,13 +409,13 @@ void BatchingEngine::worker_loop() {
                     // workspace, must not run concurrently with step()). Result lands in request->vision_emb;
                     // the
                     // request then batches with text like any other, no engine pause.
-                    if (!sr->request->images.empty() && !engine->encode_image_for(*sr->request)) {
+                    if (!sr->request->images.empty() && !engine->media().encode_image_for(*sr->request)) {
                         sr->request->status = imp::RequestStatus::CANCELLED;
                         sr->push_finish("image_encode_failed");
                         continue;
                     }
                     // Audio clips: same worker, same splice buffer (vision_emb at the audio token).
-                    if (!sr->request->audios.empty() && !engine->encode_audio_for(*sr->request)) {
+                    if (!sr->request->audios.empty() && !engine->media().encode_audio_for(*sr->request)) {
                         sr->request->status = imp::RequestStatus::CANCELLED;
                         sr->push_finish("audio_encode_failed");
                         continue;

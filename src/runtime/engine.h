@@ -9,9 +9,7 @@
 #include "core/cuda_raii.h"
 #include "runtime/cuda_graph.h"
 #include "runtime/prefill_graph_cache.h"
-#include "vision/vision_pipeline.h"
-#include "vision/qwen3vl_pipeline.h"
-#include "audio/audio_pipeline.h"
+#include "runtime/media/media_frontend.h"
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_metrics_snapshot.h"
@@ -51,7 +49,6 @@
 
 namespace imp {
 
-struct ImageData;  // src/vision/image_processor.h (per-request vision)
 struct QwenPatches;      // src/vision/image_processor.h
 struct Request;          // runtime/request.h: complete only in the TUs that read it
 struct VerifySampling;   // compute/sampling.h
@@ -139,49 +136,20 @@ public:
     [[nodiscard]] bool begin_perplexity_capture(std::span<const int32_t> tokens);
     [[nodiscard]] bool end_perplexity_capture(double* out_ppl);
 
-    // Image tokens the pending Qwen3-VL image expands to, 0 when none. The
-    // caller needs this BEFORE tokenizing, because the chat template emits one
-    // placeholder and the prompt has to hold this many.
-    int pending_image_tokens() const;
-    // The same total, split per pending image — what `expand_image_placeholders`
-    // needs, since each placeholder expands to its OWN picture's count.
-    std::vector<int> pending_image_token_counts() const;
+    // Image, video and audio intake (B-172 step 3, runtime/media/): pending CLI pictures, per-request
+    // encode, the mmproj / Qwen3-VL / audio pipelines.
+    MediaFrontend& media() noexcept { return media_; }
+    const MediaFrontend& media() const noexcept { return media_; }
     // Server path: CPU-only patchify (safe off the batch worker) and the token
-    // count the prompt must reserve for it.
+    // count the prompt must reserve for it. Inkling2 or Qwen3-VL/InternVL.
     [[nodiscard]] bool preprocess_image_qwen(std::span<const uint8_t> data, QwenPatches& out) const;
     int image_tokens_of(const QwenPatches& patches) const;
-    static constexpr size_t kQwenVideoMaxFrames = 768;  // video: 2..768 frames -> 1 QwenPatches per pair
-    [[nodiscard]] bool preprocess_video_qwen(std::span<const std::span<const uint8_t>> frames,
-                                             std::vector<QwenPatches>& groups) const;
-    void add_pending_qwen_video(std::vector<QwenPatches> groups, size_t content_hash);  // CLI, after images
     // Dynamic-resolution in-checkpoint tower: the Qwen3-VL pipeline or the Inkling2 encoder.
-    bool has_qwen_vision() const noexcept { return qwen_vision_.is_ready() || inkling_vision_ != nullptr; }
+    bool has_qwen_vision() const noexcept { return media_.qwen().is_ready() || inkling_vision_ != nullptr; }
     [[nodiscard]] VisionFamily vision_family() const noexcept {
-        return inkling_vision_ ? VisionFamily::Inkling2 : qwen_vision_.family();
+        return inkling_vision_ ? VisionFamily::Inkling2 : media_.qwen().family();
     }
-    // Vision: set image for next generation. Returns false if no mmproj loaded.
-    // `set_` replaces whatever was pending; `add_` appends, which only the
-    // Qwen3-VL tower supports (the mmproj tower holds exactly one image).
-    [[nodiscard]] bool set_image(const std::string& path);
-    [[nodiscard]] bool set_image_from_memory(std::span<const uint8_t> data);
-    [[nodiscard]] bool add_image(const std::string& path);
-    [[nodiscard]] bool add_image_from_memory(std::span<const uint8_t> data);
-    void clear_image();
-    bool has_vision() const noexcept { return vision_.is_available() || has_qwen_vision(); }
-    bool has_vision_input() const noexcept { return vision_.has_input(); }
-    // Per-request vision (server batched path). preprocess_image is CPU-only
-    // (safe off the worker). encode_image_for runs the GPU encode into
-    // req->vision_emb: MUST be called from the batch worker (serialized,
-    // shares the encoder workspace). False when no vision model or image.
-    [[nodiscard]] bool preprocess_image(std::span<const uint8_t> data, ImageData& out);
-    [[nodiscard]] bool encode_image_for(Request& req);
-    // Gemma-4 audio: is_ready(), token ids and preprocess() (WAV -> log-mel, CPU, any thread).
-    // encode_audio_for: GPU encode of req.audios into req.vision_emb (spliced at the audio soft
-    // token), batch worker only; false without a tower.
-    const AudioPipeline& audio() const noexcept { return audio_; }
-    [[nodiscard]] bool encode_audio_for(Request& req);
-    // mmproj splice and marker ids, soft tokens per picture (0 without a tower): the server's render check.
-    [[nodiscard]] MmprojImageTokens mmproj_image_tokens() const noexcept { return vision_.image_tokens(); }
+    bool has_vision() const noexcept { return media_.mmproj().is_available() || has_qwen_vision(); }
 
     // Enable MTP-based speculative decoding. K = draft length (1-4 typical).
     // Requires model->mtp_->loaded. Allocates the MTP workspace via the VRAM
@@ -600,39 +568,6 @@ private:
 
     ChatTemplate chat_template_;
 
-    // ── Extracted subsystems ─────────────────────────────────────────
-    VisionPipeline vision_;
-    // Qwen3-VL's tower rides in the model checkpoint, not in a separate mmproj
-    // GGUF, and its token count is per-image — so it gets its own pipeline
-    // rather than a mode inside `vision_`.
-    Qwen3VLPipeline qwen_vision_;
-    // Gemma-4 audio tower from the checkpoint (model->audio_tower); per-clip token counts.
-    AudioPipeline audio_;
-    // Moves the CLI's single pending image onto the first request that reserves
-    // placeholders for it. The server bypasses this and sets
-    // `Request::qwen_patches` itself, because it admits images concurrently.
-    [[nodiscard]] bool attach_qwen_image_(Request& req);
-    // Batch-worker half: patches -> this request's own device buffers.
-    // Takes the stream the CALLER will read the result on: encoding on the
-    // engine's own stream and reading on the prefill stream is unsynchronised,
-    // and the freshly allocated buffer may be RECYCLED memory still holding
-    // the previous request's image, so the race surfaces as a wrong answer,
-    // not garbage.
-    [[nodiscard]] bool encode_qwen_image_for_(Request& req, cudaStream_t stream);
-    // Prompt-side half: where the image sits and what it costs in positions.
-    // kept[v]: ascending kept token indices of req.qwen_video_evs[v] (EVS; empty = nothing pruned).
-    [[nodiscard]] bool build_qwen_layout_(Request& req, const std::vector<Qwen3VLImage>& shapes,
-                                          const std::vector<std::vector<int32_t>>& kept);
-
-    // CLI only: images preprocessed on the caller's thread, in the order they
-    // were given, waiting for the next request that has placeholders for them.
-    std::vector<std::shared_ptr<QwenPatches>> qwen_pending_patches_;
-    // Hash over ALL pending images, stamped onto the request that picks them
-    // up. Combined rather than per-image because the prefix cache asks one
-    // question, "same tokens and same pictures?", and two requests differing
-    // only in the order of two images must not share a prefix.
-    size_t pending_image_hash_ = 0;
-    int32_t qwen_image_pad_id_ = -1, qwen_video_pad_id_ = -1, qwen_vision_end_id_ = -1;
     // Constraint FSM state lives per-request (Request::constraints): a
     // single engine-global manager clobbers FSMs across concurrent
     // prefill/finish and drops enforcement at decode batch>1. The pool
@@ -966,7 +901,8 @@ private:
     // vram_alloc_.
     EngineServices services_{runtime_config_, rt_, caps_, vram_alloc_, model_, executor_, stream_};
     RequestSteering steering_{services_};
-    MropeBinder mrope_{services_};  // Qwen3-VL family: per-step M-RoPE positions
+    MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
+    MediaFrontend media_{services_};  // image, video, audio intake
     // Which gate refuses, or nullptr when none does. See the definition in
     // engine_spec_ngram.cpp for why the reason is a string and not a bool.
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;

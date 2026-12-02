@@ -550,17 +550,18 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
 
     // First chunk of a request is where its image becomes device-resident: the
     // layout needs the prompt's final token sequence, which only exists now.
-    // CLI leaves the image pending on the engine; server puts it on the request; both end up in `encode_qwen_image_for_`.
+    // CLI leaves the image pending on the engine; server puts it on the request; both end up in
+    // `MediaFrontend::encode_qwen_image_for`.
     if (offset == 0) {
-        (void)attach_qwen_image_(*req);
+        (void)media_.attach_qwen_image(*req);
         // The legacy global-image path (imp_set_image + mmproj pipeline) never
         // puts anything on the request, so the prefix-cache guard can't see it.
         // Stamp the hash here, or a session switching pictures matches stale blocks.
-        if (req->vision_content_hash == 0 && vision_.has_input() && vision_.is_available())
-            req->vision_content_hash = pending_image_hash_;
+        if (req->vision_content_hash == 0 && media_.mmproj().has_input() && media_.mmproj().is_available())
+            req->vision_content_hash = media_.pending_image_hash();
     }
-    if (!prefill_vision_ready(*req, offset, vision_,
-                              [&] { return encode_qwen_image_for_(*req, pf_stream); })) {
+    if (!prefill_vision_ready(*req, offset, media_.mmproj(),
+                              [&] { return media_.encode_qwen_image_for(*req, pf_stream); })) {
         req->status = RequestStatus::CANCELLED;
         return;
     }
@@ -630,13 +631,13 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         state.vision_embeddings = req->vision_emb->as<half>();
         state.vision_token_id = req->vision_token_id;
         state.n_vision_tokens = req->n_vision_tokens;
-    } else if (vision_.has_input() && vision_.is_available() && offset == 0) {
+    } else if (media_.mmproj().has_input() && media_.mmproj().is_available() && offset == 0) {
         // Global path: the C-API (imp_set_image) / imp-cli set ONE image on the
         // engine for the next generation with no per-request embeddings, so
         // bind the global ones (imp_prefill_with_params builds a bare request).
-        state.vision_embeddings = vision_.embeddings();
-        state.vision_token_id = vision_.soft_token_id();
-        state.n_vision_tokens = vision_.num_image_tokens();
+        state.vision_embeddings = media_.mmproj().embeddings();
+        state.vision_token_id = media_.mmproj().soft_token_id();
+        state.n_vision_tokens = media_.mmproj().num_image_tokens();
     }
 
     // Prefill forward, graph-replayed where it can be (see can_capture): offset-0 chunks, the last

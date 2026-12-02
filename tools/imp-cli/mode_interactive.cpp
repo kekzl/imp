@@ -100,7 +100,7 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
             // loaded picture was never referenced.
             const int pending_img_tokens = imp_pending_image_tokens(ctx);
             if (pending_img_tokens > 0) {
-                const std::vector<int> counts = ctx->engine->pending_image_token_counts();
+                const std::vector<int> counts = ctx->engine->media().pending_image_token_counts();
                 const imp::VisionFamily family = ctx->engine->vision_family();
                 std::vector<imp::ChatMessage> msgs = history;
                 msgs.back().content = imp::vision_prompt_blocks(family, std::string(counts.size(), 'i')) +
@@ -112,7 +112,7 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
                     history.pop_back();
                     continue;
                 }
-            } else if (ctx->engine->has_vision_input()) {
+            } else if (ctx->engine->media().has_vision_input()) {
                 tokens = chat_tpl.apply_with_image(*tok, history, 256);
             } else {
                 tokens = chat_tpl.apply(*tok, history);

@@ -538,10 +538,10 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
                     // client sampled itself (no decoder here). Frame k sits at k/F s or timestamps[k].
                     const json frames = part.value("video", json());
                     if (!frames.is_array() || frames.size() < 2 ||
-                        frames.size() > imp::Engine::kQwenVideoMaxFrames) {
+                        frames.size() > imp::MediaFrontend::kQwenVideoMaxFrames) {
                         send_json_error(res, 400, "invalid_request_error",
                                         "a video part needs \"video\": an array of 2.." +
-                                            std::to_string(imp::Engine::kQwenVideoMaxFrames) +
+                                            std::to_string(imp::MediaFrontend::kQwenVideoMaxFrames) +
                                             " frame image URLs");
                         return false;
                     }

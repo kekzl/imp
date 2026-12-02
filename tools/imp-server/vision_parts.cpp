@@ -74,9 +74,9 @@ std::string qwen_preprocess_vision_parts(imp::Engine& engine, const ChatRequestP
     for (const char kind : params.vision_order) {
         if (kind == 'v' && !layout.frame_label.empty()) {
             const ChatVideoInput& v = params.videos[nv++];
-            if (v.frames.size() < 2 || v.frames.size() > imp::Engine::kQwenVideoMaxFrames)
+            if (v.frames.size() < 2 || v.frames.size() > imp::MediaFrontend::kQwenVideoMaxFrames)
                 return "Failed to process video frames (JPEG or PNG, 2.." +
-                       std::to_string(imp::Engine::kQwenVideoMaxFrames) + " frames)";
+                       std::to_string(imp::MediaFrontend::kQwenVideoMaxFrames) + " frames)";
             for (const auto& frame : v.frames) {
                 auto patches = std::make_shared<imp::QwenPatches>();
                 if (!engine.preprocess_image_qwen(frame, *patches) || engine.image_tokens_of(*patches) <= 0)
@@ -91,9 +91,9 @@ std::string qwen_preprocess_vision_parts(imp::Engine& engine, const ChatRequestP
             const ChatVideoInput& v = params.videos[nv++];
             std::vector<std::span<const uint8_t>> spans(v.frames.begin(), v.frames.end());
             std::vector<imp::QwenPatches> groups;
-            if (!engine.preprocess_video_qwen(spans, groups) || groups.empty())
+            if (!engine.media().preprocess_video_qwen(spans, groups) || groups.empty())
                 return "Failed to process video frames (same size, JPEG or PNG, 2.." +
-                       std::to_string(imp::Engine::kQwenVideoMaxFrames) + " frames)";
+                       std::to_string(imp::MediaFrontend::kQwenVideoMaxFrames) + " frames)";
             const int per_group = engine.image_tokens_of(groups[0]);
             if (per_group <= 0)
                 return "Failed to process video frames";
@@ -153,7 +153,7 @@ std::string mmproj_preprocess_images(imp::Engine& engine, const ChatRequestParam
                                      ChatStateSnapshot& snap) {
     for (const auto& bytes : params.images) {
         auto img = std::make_shared<imp::ImageData>();
-        if (!engine.preprocess_image(bytes, *img))
+        if (!engine.media().preprocess_image(bytes, *img))
             return "Failed to process image " + std::to_string(snap.vision_images.size() + 1) +
                    " (accepted formats: JPEG, PNG)";
         snap.vision_images.push_back(std::move(img));
@@ -169,7 +169,7 @@ std::string mmproj_request_error(const ChatRequestParams& params) {
 std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& params,
                                  ChatStateSnapshot& snap, bool force_thinking) {
     const int n_images = static_cast<int>(snap.vision_images.size());
-    const imp::MmprojImageTokens mm = engine.mmproj_image_tokens();
+    const imp::MmprojImageTokens mm = engine.media().mmproj_image_tokens();
     snap.tokens = snap.chat_tpl.apply_with_image(*snap.tok, params.chat_msgs, mm.per_image,
                                                  snap.suppress_thinking, force_thinking,
                                                  snap.reasoning_effort, n_images);
@@ -215,7 +215,7 @@ std::string add_audio_placeholders(const imp::AudioPipeline& audio, const imp::T
 // "" or the 400 message; *code is set for the no-tower refusal.
 std::string audio_parts_error(const imp::Engine* engine, ChatRequestParams& params, ChatStateSnapshot& snap,
                               const char** code) {
-    if (engine == nullptr || !engine->audio().is_ready()) {
+    if (engine == nullptr || !engine->media().audio().is_ready()) {
         *code = "audio_unavailable";
         return "This model cannot hear audio: it is loaded without an audio tower, so the " +
                std::to_string(params.audios.size()) +
@@ -226,9 +226,10 @@ std::string audio_parts_error(const imp::Engine* engine, ChatRequestParams& para
         return "input_audio cannot be combined with image or video parts in one request";
     if (!params.audio_error.empty())
         return params.audio_error;
-    if (std::string err = preprocess_audio_parts(engine->audio(), params, snap); !err.empty())
+    if (std::string err = preprocess_audio_parts(engine->media().audio(), params, snap); !err.empty())
         return err;
-    return add_audio_placeholders(engine->audio(), *snap.tok, params.chat_msgs, snap.audio_inputs.size());
+    return add_audio_placeholders(engine->media().audio(), *snap.tok, params.chat_msgs,
+                                  snap.audio_inputs.size());
 }
 
 }  // namespace
@@ -252,7 +253,7 @@ bool expand_audio_parts(httplib::Response& res, const imp::Engine* engine, ChatS
     counts.reserve(snap.audio_inputs.size());
     for (const auto& a : snap.audio_inputs)
         counts.push_back(a->n_tokens);
-    const imp::AudioPipeline& audio = engine->audio();
+    const imp::AudioPipeline& audio = engine->media().audio();
     auto r = imp::expand_audio_placeholders(snap.tokens, audio.audio_token_id(), audio.boa_token_id(),
                                             audio.eoa_token_id(), counts);
     if (r)
