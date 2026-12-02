@@ -45,7 +45,7 @@ all 9 clusters; `ssm_state_`, `kv_cache_raw_` in 8).
 
 | # | step | moves | Engine after (estimate) | size |
 |---|---|---|---|---|
-| 1 | counter getters -> `EngineMetricsSnapshot` (14: `kv_pool_floored`, `kv_pressure_rejections`, `kv_swaps_out`, `mixed_decode_steps`, `ragged_prefill_max_seqs` + `reset_`, `kv_pool_growths`, `prefill_graphs`, `streaming_kv_auto_enables`, `streaming_kv_evicted_blocks`, `graph_repromotions`, `prefix_cache_evictions`, `decode_graph_replays`, `graph_demotion_reason`); `kv_host_spill()` has no caller: delete | 15 | ~317 | S, 32 call sites |
+| 1 | ~~counter getters -> `EngineMetricsSnapshot` (14: `kv_pool_floored`, `kv_pressure_rejections`, `kv_swaps_out`, `mixed_decode_steps`, `ragged_prefill_max_seqs` + `reset_`, `kv_pool_growths`, `prefill_graphs`, `streaming_kv_auto_enables`, `streaming_kv_evicted_blocks`, `graph_repromotions`, `prefix_cache_evictions`, `decode_graph_replays`, `graph_demotion_reason`); `kv_host_spill()` has no caller: delete~~ DONE 2026-12-02 (#3469): 12 getters into fields, `ragged_prefill_max_seqs` + `reset_` stay (per-wave test reset) | 13 | 319 measured | S, 32 call sites |
 | 2 | steering -> `RequestSteering` (CFG, SAE, logit lens, control vector, phrase ban, prompt logprobs): 20 exported hooks collapse to per-phase calls (admit, prefill logits, tick, append, release) | 28 + 2 inline | ~287 | M |
 | 3 | model adapters -> `Qwen3VlFrontend` (21 + 5 vision accessors), `InklingRuntime` (16); audio/embed (4) join the frontend or stay | 41 + 5 | ~241 | M, two PRs |
 | 4 | speculation -> `SpecDecoder`, three PRs: (a) n-gram, recycle, stats, constrained, sampled; (b) MTP, head graph, DSpark, MTP batched; (c) batch verify, capture, buffers | 74 + 9 inline | ~158 | L |
