@@ -213,6 +213,45 @@ TEST(HostExpertTier, ExchangeMovesHitsOutAndTakesVictimsIn) {
     EXPECT_FALSE(tier.exchange(many, 4, v4, none, wb4));
 }
 
+TEST(HostExpertTier, WarmFillsFreeUnitsInKeyOrderAndCountsApart) {
+    constexpr size_t pb = 4096, mb = 256;
+    const size_t unit = HostExpertTier::unit_bytes(pb, mb);
+    Arena arena(unit * 5);
+    constexpr int kKeys = 8;
+    std::vector<std::vector<char>> pk, ms;
+    for (int k = 0; k < kKeys; ++k) {
+        pk.push_back(pattern(pb, k));
+        ms.push_back(pattern(mb, 50 + k));
+    }
+    HostExpertTier tier(arena.p, arena.p, arena.bytes, unit, kKeys, 2, /*scratch_units=*/1);
+    ASSERT_EQ(tier.units(), 4);
+    for (int k = 0; k < kKeys; ++k)
+        if (k != 1)  // key 1 has no source (a non-tiered layer): warm skips it
+            tier.set_source(k, {pk[k].data(), pb, ms[k].data(), mb});
+    HostExpertTier::UnitView v[4];
+    const int k2[] = {2};  // resident before the warm-up: not loaded twice
+    ASSERT_TRUE(tier.acquire(k2, 1, v));
+
+    EXPECT_EQ(tier.warm(2), 2);  // keys 0, 3
+    EXPECT_EQ(tier.warm(2), 1);  // key 4 takes the last free unit
+    EXPECT_EQ(tier.warm(2), 0);  // arena full
+    const auto s = tier.stats();
+    EXPECT_EQ(s.warm_units, 3u);
+    EXPECT_EQ(s.warm_bytes, 3 * (pb + mb));
+    EXPECT_EQ(s.misses, 1u);
+    EXPECT_EQ(s.bytes_read, pb + mb);  // only the acquire of key 2
+    EXPECT_EQ(s.copies, 2u);
+
+    const int all[] = {0, 2, 3, 4};
+    ASSERT_TRUE(tier.acquire(all, 4, v));
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(0, std::memcmp(v[i].packed, pk[all[i]].data(), pb)) << "key " << all[i];
+        EXPECT_EQ(0, std::memcmp(v[i].ms, ms[all[i]].data(), mb)) << "key " << all[i];
+    }
+    EXPECT_EQ(tier.stats().misses, 1u);
+    EXPECT_EQ(tier.stats().hits, 4u);
+}
+
 TEST(HostExpertTier, LoadsFromMappedFileAtAlignedAndUnalignedOffsets) {
     char path[] = "/tmp/imp_host_expert_tier_XXXXXX";
     const int fd = mkstemp(path);

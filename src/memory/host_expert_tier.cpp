@@ -409,6 +409,45 @@ bool HostExpertTier::acquire(const int* keys, int n, UnitView* out, bool transie
     return true;
 }
 
+int HostExpertTier::warm(int max_units) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!files_bound_)
+        bind_files();
+    std::vector<std::pair<int, int>> loads;  // (unit, key)
+    const int n_keys = static_cast<int>(src_.size());
+    while (static_cast<int>(loads.size()) < max_units && warm_cursor_ < n_keys) {
+        const int u = tail_;
+        if (u < 0 || key_of_[u] >= 0)
+            break;  // free units sit at the cold end: none left
+        const int k = warm_cursor_++;
+        if (src_[k].packed == nullptr || unit_of_[k] >= 0)
+            continue;
+        key_of_[u] = k;
+        unit_of_[k] = u;
+        touch_(u);
+        loads.emplace_back(u, k);
+    }
+    if (loads.empty())
+        return 0;
+    Stats before;
+    {
+        std::lock_guard<std::mutex> sl(stats_mu_);
+        before = stats_;
+    }
+    load_all_(loads);
+    // load_() counts into the serving counters; the warm-up reports apart.
+    std::lock_guard<std::mutex> sl(stats_mu_);
+    stats_.warm_units += loads.size();
+    stats_.warm_bytes += stats_.bytes_read - before.bytes_read;
+    stats_.warm_ms += stats_.read_ms - before.read_ms;
+    stats_.bytes_read = before.bytes_read;
+    stats_.read_ms = before.read_ms;
+    stats_.direct_reads = before.direct_reads;
+    stats_.buffered_reads = before.buffered_reads;
+    stats_.copies = before.copies;
+    return static_cast<int>(loads.size());
+}
+
 HostExpertTier::Stats HostExpertTier::stats() const {
     std::lock_guard<std::mutex> lk(mu_);
     std::lock_guard<std::mutex> lk2(stats_mu_);

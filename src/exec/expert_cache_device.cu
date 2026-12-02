@@ -428,8 +428,10 @@ bool DeviceExpertCache::init(const Model& model, ExpertLRUCache& cache, VRAMAllo
         "(%d slots/layer, tables %.1f MiB, %d layer(s) from the host expert tier)",
         layers_ready_, n_layers, slots, tables_bytes_ / (1024.0 * 1024.0),
         static_cast<int>(std::count(tiered_.begin(), tiered_.end(), 1)));
-    if (tier_)
+    if (tier_) {
         tier_thread_ = std::thread([this] { tier_serve_(); });
+        tier_warm_thread_ = std::thread([this] { tier_warm_(); });
+    }
     return true;
 }
 
@@ -594,8 +596,10 @@ void DeviceExpertCache::destroy() {
                 static_cast<unsigned long long>(s.buffered_reads), static_cast<unsigned long long>(s.copies),
                 static_cast<unsigned long long>(s.writebacks));
     }
+    tier_stop_.store(true, std::memory_order_release);
+    if (tier_warm_thread_.joinable())
+        tier_warm_thread_.join();
     if (tier_thread_.joinable()) {
-        tier_stop_.store(true, std::memory_order_release);
         tier_thread_.join();
         if (tier_timing_.calls > 0)
             IMP_LOG_INFO("Host expert tier: %llu decode requests, %.1f ms serving, %.1f ms between them",
