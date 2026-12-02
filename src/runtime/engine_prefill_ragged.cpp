@@ -92,9 +92,9 @@ void Engine::mixed_collect_riders_(std::vector<std::shared_ptr<Request>>& riders
     // GDN hybrids ride too: riders decode on their live slots through one batched
     // decode conv + scan per layer (exec/gdn_ragged.h); Mamba2 never reaches here (model gate).
     const char* why = nullptr;
-    if (bd_pipe_.in_flight)
+    if (graph_.pipe().in_flight)
         why = "decode pipeline in flight";
-    else if (cpipe_.active)
+    else if (graph_.constrained().active)
         why = "constrained pipeline";
     else if (offload_mgr_)
         why = "MoE offload";

@@ -9,6 +9,7 @@
 #include "core/cuda_raii.h"
 #include "runtime/cuda_graph.h"
 #include "runtime/prefill_graph_cache.h"
+#include "runtime/decode_graph/decode_graph_runner.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
@@ -327,7 +328,7 @@ private:
     // during continuous batching (key = n_sequences). Sized 64 to cover the
     // server's default max_batch_size without extra VRAM (a CudaGraphRunner
     // is a few empty pointers until first capture).
-    static constexpr int kMaxGraphPoolSize = 64;
+    static constexpr int kMaxGraphPoolSize = DecodeGraphRunner::kMaxGraphPoolSize;
     CudaGraphRunner decode_graph_pool_[kMaxGraphPoolSize];  // index = n_sequences - 1
     std::vector<std::unique_ptr<LoraAdapter>> lora_adapters_;
     int active_lora_ = 0;
@@ -376,47 +377,6 @@ private:
     // Request-id key of the batch at the last (re)capture; read under runtime.deterministic only.
     uint64_t last_decode_batch_key_per_graph_[kMaxGraphPoolSize] = {};
 
-    // ── Pipelined batched decode (one step in flight) ────────────────
-    // Step N+1 (device token-chain + forward-graph replay + sampler enqueue
-    // into the other slot-parity half) is enqueued BEFORE step N's tokens
-    // are read back; the host then event-waits on step N's gather only and
-    // does its bookkeeping while the GPU runs N+1. See step_decode_pipeline_.
-    struct BatchedDecodePipeline {
-        bool in_flight = false, draining_release = false;  // draining: finish spans include the final token
-        int parity = 0;    // slot-set parity of the IN-FLIGHT step
-        int n = 0;
-        int graph_idx = -1;
-        std::vector<std::shared_ptr<Request>> rows;  // batch composition (order fixed)
-        GPUBatch gpu;                                // pool pointers of the entered batch
-        InferenceState base_state;                   // sampling-field template (entry copy)
-        // Rows that host-finished while a chained step was still in flight:
-        // their KV must stay allocated until that step's writes completed
-        // (the chained forward writes their next KV slot), so free_sequence
-        // et al. are deferred to the drain (finish_request_release_).
-        std::vector<std::shared_ptr<Request>> deferred_release;
-        // #1003: chained steps since the last spec-yield probe — the chain
-        // breaks every N steps so the plain path's round-robin verify can run.
-        int steps_since_spec_yield = 0;
-    };
-    BatchedDecodePipeline bd_pipe_;
-    // Mapped-pinned block-table patch staging for the chain-advance kernel
-    // (parity-alternated so a set is never rewritten while a kernel may
-    // still read it). Allocated lazily on first pipeline entry.
-    PinnedBuffer h_bt_patch_off_[2];  // mapped (T5b); d_* below is .device()
-    PinnedBuffer h_bt_patch_val_[2];
-    int* d_bt_patch_off_[2] = {nullptr, nullptr};
-    int* d_bt_patch_val_[2] = {nullptr, nullptr};
-    int bt_patch_cap_ = 0;
-    // Per-row device output-token history for penalty rows: the server
-    // defaults to repetition_penalty 1.05, so the common serving row DOES
-    // carry penalties — chained steps sample against this history (host
-    // upload at entry, advance-kernel append per step). Mapped-pinned
-    // per-row append positions, parity-alternated like the patches.
-    VramOwned<int32_t> d_pipe_hist_;
-    int pipe_hist_stride_ = 0;
-    PinnedBuffer h_hist_pos_[2];  // mapped (T5b)
-    int* d_hist_pos_[2] = {nullptr, nullptr};
-
     // Serial offset-0 prefill graphs (runtime.prefill_graph) keyed by (chunk_len, block count, FP8
     // KV calibration generation, recurrent slot or -1): the recurrent kernels bake their slot's
     // state pointers into the graph. One runner per short length (runtime.prefill_graph_prewarm).
@@ -426,10 +386,9 @@ private:
     // T5b (memory/host_pinned.h): pinned staging for the graph-captured
     // greedy sample. NOT the executor's same-named member — see AUDIT B59.
     PinnedBuffer h_sample_pinned_;
-    // Async conditional graph loop
+    // Async conditional graph loop (its block tables: graph_, DecodeGraphRunner::AsyncTables)
     CudaGraphConditionalRunner async_graph_runner_;
     std::shared_ptr<Request> async_graph_req_;
-    int* async_d_block_tables_ = nullptr;
     std::vector<int32_t> async_pending_tokens_;
     int async_pending_cursor_ = 0;
     long long graph_loop_tokens_ = 0;  // tokens the conditional graph loop delivered (decode_graph_replays)
@@ -437,46 +396,6 @@ private:
     // the runner stays "parked" with its captured graph + block-table buffer
     // so the next burst of the SAME request can rearm instead of recapture.
     int async_parked_req_id_ = -1;
-    int async_bt_capacity_ = 0;  // block-table slots baked into the graph
-    int* async_d_block_tables_swa_ = nullptr;  // SWA-group mirror (kv_cache.swa_sizing)
-    // The two views point into the serving metadata pool (d_agl_block_tables_*) or at these
-    // owners, which hold a table only when the fallback allocated it (two allocations).
-    DeviceOwned<int> async_bt_own_, async_bt_swa_own_;
-    // Drops the async loop's block tables: nulls the views, resets the owners. The one release
-    // for the teardown sites (scheduler, rearm rebuild, warmup, ~Engine).
-    void release_async_block_tables_();
-
-    // Pipelined constrained decode (json_mode / json_schema, single sequence).
-    // Constrained requests can't run the conditional graph loop (the grammar
-    // FSM lives on the host), but the eager path leaves the GPU idle during
-    // every host turnaround (FSM update + mask compute + relaunch). This mode
-    // keeps the host FSM authoritative and hides its latency instead: each
-    // tick enqueues [mask + sample + advance] for the in-flight forward AND
-    // the NEXT forward (which reads the freshly sampled token from device
-    // memory), so the GPU is already deep in forward N+1 while the host
-    // processes token N.
-    struct ConstrainedPipeline {
-        bool active = false;
-        std::shared_ptr<Request> req;
-        CudaGraphRunner runner;  // captures forward_logits only
-        InferenceState state{};  // stable device pointers for the whole run
-        Tensor logits;           // fixed-address logits view (workspace buffer)
-        int32_t* d_token = nullptr;  // SAMPLE_SCRATCH_BYTES (token + multi-block sampler scratch)
-        int* d_pos = nullptr;        // [1] current position
-        int* d_ctx = nullptr;        // [1] current context length
-        int* d_bt = nullptr;         // uploaded block table
-        int* d_bt_swa = nullptr;     // SWA-group mirror (kv_cache.swa_sizing)
-        // d_bt / d_token / d_pos / d_ctx point into the serving metadata pool (d_cp_*) or at
-        // these four owners, which are empty on the pool path.
-        DeviceOwned<void> own[4];
-        int32_t* d_banned = nullptr;  // banned token ids (engine-owned d_banned_tokens_, not freed here)
-        PinnedBuffer h_token;  // pinned landing for the sampled token (T5b)
-        CudaEvent ev;                // sampled-token-ready event
-        int budget = 0;              // tokens coverable by pre-allocated KV
-        int produced = 0;            // tokens harvested by this pipeline
-        bool forward_in_flight = false;
-    };
-    ConstrainedPipeline cpipe_;
 
     // Teacher-forced perplexity capture (begin/end_perplexity_capture).
     // Device buffers of length n; step_prefill_one writes per-position NLL
@@ -606,7 +525,7 @@ private:
     int* d_rg_ssm_slots_ = nullptr;
     int* d_agl_block_tables_ = nullptr;  // try_launch_async_graph_loop
     int* d_agl_block_tables_swa_ = nullptr;
-    int* d_cp_block_tables_ = nullptr;  // constrained pipeline (cpipe_)
+    int* d_cp_block_tables_ = nullptr;  // constrained pipeline (graph_.constrained())
     int32_t* d_cp_token_ = nullptr;     // SAMPLE_SCRATCH_BYTES
     int* d_cp_pos_ = nullptr;
     int* d_cp_ctx_ = nullptr;
@@ -647,7 +566,6 @@ private:
     // Find/assign the slot for req_id; evicts a slot whose owner is not in
     // the current batch when full. Returns -1 only if the pool is absent.
     int penalty_hist_slot_(int req_id, const std::vector<std::shared_ptr<Request>>& batch);
-    void log_pipeline_gate_once_(const std::vector<std::shared_ptr<Request>>& rows);
     // One-time diagnoses per engine (audit C-12): a swapped-in model logs them again.
     struct LogLatches {
         bool spec_gate = false;           // why n-gram speculation is off (engine_scheduler.cpp)
@@ -876,13 +794,17 @@ private:
     // (engine_spec_mtp.cpp): this header is at its hard-review ceiling.
     MtpRequestState mtp_request_state_(const Request& req) const;
     EngineCapabilities caps_;  // set at the end of init beside spec_.resolve_model_capable; all false before
-    // After runtime_config_, rt_ and caps_ (services_ binds them); components are destroyed before
-    // vram_alloc_.
-    EngineServices services_{runtime_config_, rt_, caps_, vram_alloc_, model_, executor_, stream_};
+    // After runtime_config_, rt_ and caps_ (services_ binds them; references only, so a later member
+    // binds too); components are destroyed before vram_alloc_.
+    EngineServices services_{
+        runtime_config_, rt_,         caps_,         vram_alloc_,        model_,       executor_,
+        stream_,         kv_manager_, kv_cache_raw_, decode_batch_pool_, offload_mgr_, swa_sizing_active_};
     RequestSteering steering_{services_};
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
     SpecDecoder spec_{services_};     // speculation: draft sources, verify gates, counters
+    // Decode pipeline, constrained pipeline, async loop tables (decode_graph/).
+    DecodeGraphRunner graph_{services_};
     // Which gate refuses, or nullptr when none does. See the definition in
     // engine_spec_ngram.cpp for why the reason is a string and not a bool.
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
@@ -1207,8 +1129,6 @@ private:
     // one format. Idempotent: calling it once graphs are already off keeps the
     // original reason and logs nothing further.
     void demote_graphs_(GraphDemotionReason reason);
-    // NVFP4 prequant MoE: logs decode-cache coverage, demotes graphs on an uncovered device layer.
-    void check_moe_decode_cache_coverage_();
     // Lifts a mid-run demotion (engine_scheduler.cpp). Init-time reasons stay.
     void promote_graphs_();
 
@@ -1216,13 +1136,12 @@ private:
     //         -1 = graph exhausted/generation done (check scheduler for more work)
     int step_async_graph_resume();
 
-    // Pipelined constrained decode (see ConstrainedPipeline). Launch after the
+    // Pipelined constrained decode (state: DecodeGraphRunner::ConstrainedPipeline). Launch after the
     // first decode step of an eligible json/schema request; one tick harvests
     // one token. Returns: 0 = inactive/exhausted (fall through to eager),
     // 1 = produced a token and continues, -1 = generation finished.
     [[nodiscard]] bool try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaStream_t stream);
     int step_constrained_pipeline();
-    void teardown_constrained_pipeline(bool synchronize);
 
     // Schedule prefill/decode batches and reconfigure green contexts.
     // Returns true if there is work to do (batches non-empty).
@@ -1311,22 +1230,7 @@ private:
                                      bool needs_logprobs, bool needs_constrained, cudaStream_t stream,
                                      bool allow_loop = true);
 
-    // ── Pipelined batched decode (bd_pipe_) ──────────────────────────
-    // Static per-row / per-batch eligibility for the one-step-in-flight
-    // pipeline (the clean serving case; see engine_decode_pipeline.cpp).
-    [[nodiscard]] bool pipeline_row_eligible_(const Request& r) const;
-    [[nodiscard]] bool pipeline_batch_eligible_(const std::vector<std::shared_ptr<Request>>& rows) const;
-    // Build the per-row sampling InferenceState for a CHAINED step (seed one
-    // step ahead of the host-visible output count; rep/freq/presence
-    // penalties read the device-side history including the in-flight token).
-    InferenceState pipeline_row_state_(Request& req, int row_idx) const;
-    // Lazily allocate the mapped-pinned patch/pos staging + the per-row
-    // device history. False = allocation failed (pipeline stays off).
-    [[nodiscard]] bool pipeline_staging_ensure_();
-    // Append KV blocks needed for the chained step (host ctx + 1) and stage
-    // the block-table patches into the mapped-pinned set of `parity`.
-    // Returns -1 on allocation failure / stride overflow, else patch count.
-    int pipeline_prebook_kv_(int parity);
+    // ── Pipelined batched decode, host half (state, eligibility, staging: graph_) ──
     // Enqueue the next chained step: advance kernel + graph replay + per-row
     // sampler enqueue (slot parity `parity`) + async gather. False = could
     // not enqueue (nothing was put on the stream beyond the advance guard).
@@ -1361,15 +1265,6 @@ public:
 
 private:
     // ── CUDA graph helpers ───────────────────────────────────────────
-    // Pre-allocate KV blocks and check preconditions for graph loop.
-    // Returns remaining tokens (>0 = ok, <=0 = cannot use graph).
-    // step_limit > 0 books KV for that burst only; 0 books the whole
-    // remaining generation.
-    int prepare_graph_loop(std::shared_ptr<Request>& req, int step_limit = 0);
-    // Graph loop refused: PLE host n-gram rows, host-resident experts (async loop only) and
-    // teacher-forced requests (the host substitutes every token) decode per step.
-    [[nodiscard]] bool graph_loop_blocked_(const Request& r, bool experts_matter) const;
-
     // Build InferenceState + CudaGraphConditionalRunner::Config for graph loop.
     CudaGraphConditionalRunner::Config build_graph_config(const Request& req, int remaining) const;
 

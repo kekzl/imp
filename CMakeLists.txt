@@ -483,6 +483,8 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/media/media_frontend.cpp
     src/runtime/media/media_inkling.cpp
     src/runtime/qwen3vl/mrope_binder.cpp
+    src/runtime/decode_graph/decode_graph_runner.cpp
+    src/runtime/decode_graph/decode_graph_pipeline.cpp
     src/runtime/engine_spec_ngram.cpp
     src/runtime/spec/spec_stats.cpp
     src/runtime/engine_metrics_snapshot.cpp

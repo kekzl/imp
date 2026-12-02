@@ -484,7 +484,7 @@ void Engine::warmup() {
     decode_batch_pool_.reset_upload_cache();
     if (async_graph_runner_.is_setup())
         async_graph_runner_.cleanup();
-    release_async_block_tables_();  // pool views are dropped, only a fallback allocation is freed
+    graph_.release_async_block_tables();  // pool views are dropped, only a fallback allocation is freed
     async_graph_req_ = nullptr;
     async_pending_tokens_.clear();
     async_pending_cursor_ = 0;

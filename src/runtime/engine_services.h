@@ -16,6 +16,10 @@ namespace imp {
 struct RuntimeConfig;
 class Model;
 class VRAMAllocator;
+class KVCacheManager;
+class KVCache;
+class GPUBatchPool;
+class LayerOffloadManager;
 
 struct EngineServices {
     const RuntimeConfig& rc;
@@ -25,6 +29,11 @@ struct EngineServices {
     const std::shared_ptr<Model>& model;
     const std::unique_ptr<GraphExecutor>& executor;
     const CudaStream& decode_stream;  // uploads at load, decode-row arming
+    const std::unique_ptr<KVCacheManager>& kv_manager;        // block tables: decode graph pre-booking
+    KVCache* const& kv_cache;                                 // kv_manager's cache (block size)
+    const GPUBatchPool& decode_batch_pool;                    // pipeline gate, block-table stride
+    const std::unique_ptr<LayerOffloadManager>& offload_mgr;  // pipeline gate
+    const bool& swa_sizing_active;                            // kv_cache.swa_sizing (init_kv_cache)
 };
 
 }  // namespace imp

@@ -1091,7 +1091,8 @@ bool Engine::init_kv_cache() {
 
     IMP_CUDA_CHECK_BOOL(cudaStreamSynchronize(stream_));
 
-    check_moe_decode_cache_coverage_();
+    graph_.check_moe_decode_cache_coverage(
+        [this] { demote_graphs_(GraphDemotionReason::MoeDecodeCacheIncomplete); });
 
     build_post_cache_gemm_buffers(resolved_engine_config(config_, rt_), *executor_, stream_);
 
@@ -1141,8 +1142,8 @@ bool Engine::init_kv_cache() {
         // The constrained pipeline's pinned landing for the sampled token and
         // its ready event: engine-lifetime, so a first json request does not
         // allocate while serving (I2 gate phase B counted the lazy acquire).
-        cpipe_.h_token = PinnedBuffer::acquire(cuda_host_pinned_allocator(), sizeof(int32_t));
-        (void)cpipe_.ev.create(cudaEventDisableTiming);  // stays null on failure
+        graph_.constrained().h_token = PinnedBuffer::acquire(cuda_host_pinned_allocator(), sizeof(int32_t));
+        (void)graph_.constrained().ev.create(cudaEventDisableTiming);  // stays null on failure
     }
 
     log_gpu_memory(vram_alloc_);

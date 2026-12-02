@@ -147,11 +147,11 @@ Engine::~Engine() {
     // slots, so an outstanding lease here means something still holds
     // addresses into memory about to go away. The pool logs that as an error.
     graph_slot_pool().close();
-    release_async_block_tables_();
+    graph_.release_async_block_tables();
     // The constrained pipeline's pinned landing and event outlive one
     // pipeline (teardown keeps them); this is their one release.
-    cpipe_.h_token.reset();
-    cpipe_.ev.reset();
+    graph_.constrained().h_token.reset();
+    graph_.constrained().ev.reset();
     // VramOwned members: reset() here keeps the release order of the hand-written frees it replaced.
     swa_snap_slab_.reset();
     d_ssm_seq_slots_.reset();
@@ -161,17 +161,7 @@ Engine::~Engine() {
     d_embed_pool_scratch_.reset();
     d_token_is_whitespace_.reset();
     abandon_decode_pipeline();
-    for (int p = 0; p < 2; ++p) {
-        // T5b owners release themselves; the d_* mirrors are views into them, so
-        // they only need nulling (memory/host_pinned.h).
-        h_bt_patch_off_[p].reset();
-        h_bt_patch_val_[p].reset();
-        h_hist_pos_[p].reset();
-        d_bt_patch_off_[p] = nullptr;
-        d_bt_patch_val_[p] = nullptr;
-        d_hist_pos_[p] = nullptr;
-    }
-    d_pipe_hist_.reset();
+    graph_.free_pipeline_staging();
     spec_.log_stats();
     free_spec_buffers_();
     prefill_pool_.reset();
@@ -277,7 +267,7 @@ std::shared_ptr<Request> Engine::held_request_(int id) const {
             return r;
     if (auto r = steering_.cfg_find(live))  // guidance: owners held, shadows
         return r;
-    for (const auto* lane : {&async_graph_req_, &cpipe_.req})
+    for (const auto* lane : {&async_graph_req_, &graph_.constrained().req})
         if (live(*lane))
             return *lane;
     return nullptr;
@@ -291,7 +281,7 @@ void Engine::async_graph_abandon_() {
     // Stream sync, not the done flag: the burst has no device-side abort, it runs to its limit.
     async_graph_runner_.finish_burst_blocking(decode_stream());
     async_graph_runner_.cleanup();
-    release_async_block_tables_();
+    graph_.release_async_block_tables();
     async_parked_req_id_ = -1;
     async_graph_req_ = nullptr;
     async_pending_tokens_.clear();
@@ -310,8 +300,8 @@ bool Engine::cancel_request(const std::shared_ptr<Request>& req, CancelLanes lan
             return true;  // its last token was in the collected step: finished and released there
         if (async_graph_req_ == req || async_parked_req_id_ == req->id)
             async_graph_abandon_();
-        if (cpipe_.active && cpipe_.req == req)
-            teardown_constrained_pipeline(/*synchronize=*/true);
+        if (graph_.constrained().active && graph_.constrained().req == req)
+            graph_.teardown_constrained(/*synchronize=*/true);
     }
     // 2. Terminal status first: finish_request and every lane's harvest refuse a CANCELLED request.
     req->status = RequestStatus::CANCELLED;
@@ -358,8 +348,8 @@ void Engine::invalidate_graphs() {
     // The pipelined constrained decode holds a captured forward graph plus
     // request-specific device state, same invalidation requirement as the
     // conditional runner.
-    if (cpipe_.active)
-        teardown_constrained_pipeline(/*synchronize=*/true);
+    if (graph_.constrained().active)
+        graph_.teardown_constrained(/*synchronize=*/true);
 
     // Captured verify-chunk graphs (#847) baked the forward as well (incl.
     // any active LoRA kernels/pointers), recapture costs two verify steps.
@@ -523,7 +513,8 @@ void Engine::finish_request(std::shared_ptr<Request>& req) {
 
 // KV/slot release half of finish_request, split out so pipelined batched
 // decode can mark a row FINISHED while deferring the KV free until the
-// in-flight chained step (which still writes this row's next slot) completes (bd_pipe_.deferred_release).
+// in-flight chained step (which still writes this row's next slot) completes
+// (graph_.pipe().deferred_release).
 void Engine::finish_request_release_(std::shared_ptr<Request>& req) {
     // Publish under the salt the prefill looked these blocks up with (image
     // hash, adapter); an image request without a hash was refused the cache
@@ -538,7 +529,7 @@ void Engine::finish_request_release_(std::shared_ptr<Request>& req) {
         if (req->output_tokens.size() > 1 && !runtime_config_.runtime.deterministic) {
             // Pipelined rows (drain): the chained step forwarded the final token
             // too, so its KV row and state are there and the span includes it.
-            const size_t keep = bd_pipe_.draining_release ? 0 : 1;
+            const size_t keep = graph_.pipe().draining_release ? 0 : 1;
             // Cache keys of the forwarded span (pictures keyed by content, Request::key_tokens).
             const auto keys = req->key_tokens();
             std::vector<int32_t> forwarded;

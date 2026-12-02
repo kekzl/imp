@@ -5,7 +5,7 @@
 //
 // Prefill execution lives in engine_prefill.cpp (serial chunked path) and
 // engine_prefill_ragged.cpp (cross-sequence ragged path); the pipelined
-// batched decode (bd_pipe_) lives in engine_decode_pipeline.cpp.
+// batched decode lives in engine_decode_pipeline.cpp (state: decode_graph/decode_graph_runner.h).
 //
 // Decode chain:
 //   step_decode → decode_build_inference_state_ → step_decode_forward
@@ -137,7 +137,7 @@ bool Engine::step_impl_() {
         // No schedulable work — but an in-flight pipelined step may still
         // hold tokens + deferred KV (all rows finished last step). Drain so
         // nothing leaks while the engine idles.
-        if (bd_pipe_.in_flight)
+        if (graph_.pipe().in_flight)
             drain_decode_pipeline();
         return false;
     }
@@ -145,7 +145,7 @@ bool Engine::step_impl_() {
     // A pipelined decode step in flight shares workspace 0 with prefill and
     // pins the batch composition — collect it before any prefill work or
     // when this step has no decode batch to continue it with.
-    if (bd_pipe_.in_flight && (!sched_prefill_batch_.empty() || sched_decode_batch_.empty()))
+    if (graph_.pipe().in_flight && (!sched_prefill_batch_.empty() || sched_decode_batch_.empty()))
         drain_decode_pipeline();
 
     // Process prefill requests.
@@ -351,7 +351,7 @@ int Engine::step_async_graph_resume() {
             async_parked_req_id_ = saved_req->id;
         } else {
             async_graph_runner_.cleanup();
-            release_async_block_tables_();
+            graph_.release_async_block_tables();
             async_parked_req_id_ = -1;
         }
         async_graph_req_ = nullptr;
@@ -788,7 +788,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
     // successor (composition permitting) and collect it. This IS this
     // call's decode step; the spec/SSM/KV logic below belongs to the
     // per-step path and runs again once the pipeline drains.
-    if (bd_pipe_.in_flight) {
+    if (graph_.pipe().in_flight) {
         step_decode_pipeline_(dec_stream);
         return;
     }
@@ -1502,7 +1502,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         // reading step N's tokens back. Falls through to the legacy
         // synchronous collect for every non-clean case.
         bool piped = false;
-        if (!needs_logprobs && !needs_constrained && pipeline_batch_eligible_(valid_decode)) {
+        if (!needs_logprobs && !needs_constrained && graph_.batch_eligible(valid_decode)) {
             piped = pipeline_enter_(valid_decode, gpu_batch, graph_idx, state, logits_out,
                                     dec_stream, tokens);
             if (!log_latch_.pipeline_entered) {
@@ -1511,7 +1511,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
                              (int)valid_decode.size(), piped ? "ENTERED" : "enter DECLINED");
             }
         } else if (valid_decode.size() >= 2) {
-            log_pipeline_gate_once_(valid_decode);
+            graph_.log_gate_once(valid_decode);
         }
         if (s_timing)
             tp2 = std::chrono::steady_clock::now();
@@ -1896,7 +1896,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
     // tokens + greedy/top-k/top-p only: penalties or any host-side sampling
     // feature stays on the eager path.
     if (allow_loop && decode_graph_pool_[0].graph_path_available() && valid_decode.size() == 1 &&
-        !offload_mgr_ && rt_.cuda_graphs && !async_graph_runner_.is_setup() && !cpipe_.active &&
+        !offload_mgr_ && rt_.cuda_graphs && !async_graph_runner_.is_setup() && !graph_.constrained().active &&
         needs_constrained) {
         auto& dreq = valid_decode[0];
         // rep/freq/presence penalties and think_budget ARE supported (uploaded

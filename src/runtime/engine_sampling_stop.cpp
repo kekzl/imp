@@ -767,13 +767,13 @@ void Engine::decode_append_row_(std::shared_ptr<Request>& req, int32_t next_toke
         req->constraints->update(next_token);
 
     if (should_stop(*req, next_token) || static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
-        if (bd_pipe_.in_flight) {
+        if (graph_.pipe().in_flight) {
             // A chained step is in flight and still WRITES this row's
             // next KV slot: mark FINISHED (stream delivery proceeds)
             // but defer the KV/slot release to the pipeline drain.
             req->status = RequestStatus::FINISHED;
             req->release_pending = true;
-            bd_pipe_.deferred_release.push_back(req);
+            graph_.pipe().deferred_release.push_back(req);
         } else {
             finish_request(req);
         }
