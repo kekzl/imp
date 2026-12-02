@@ -1,13 +1,15 @@
-// engine_spec_constrained.cpp: speculative verify for greedy constrained requests (row argmax mask-checked).
+// spec_constrained.cpp: speculative verify for greedy constrained requests (row argmax mask-checked).
 //
 // The masked argmax of a verify row equals its unmasked argmax exactly when the request's mask allows
-// that token. step_spec_verify_ keeps a row only if spec_constraint_allows_ says so in the FSM state
+// that token. step_spec_verify_ keeps a row only if constraint_allows says so in the FSM state
 // after the tokens emitted before it; the first disallowed row ends the chunk at the token before it.
 
 #include "exec/executor_sampling_internal.h"
 #include "exec/inference_state.h"
+#include "memory/vram_allocator.h"
+#include "model/model.h"
 #include "runtime/constraint_manager.h"
-#include "runtime/engine.h"
+#include "runtime/spec/spec_decoder.h"
 #include "runtime/request.h"
 
 #include <cuda_runtime.h>
@@ -18,23 +20,20 @@ namespace {
 bool greedy(const Request& req) { return req.temperature <= 0.0f || req.top_k == 1; }
 }  // namespace
 
-bool Engine::spec_constrained_refused_(const Request& req) const {
-    return req.wants_constraints() && !greedy(req);
-}
+bool SpecDecoder::constrained_refused(const Request& req) { return req.wants_constraints() && !greedy(req); }
 
-bool Engine::spec_constraint_allows_(const Request& req, int32_t tok, cudaStream_t stream) {
+bool SpecDecoder::constraint_allows(const Request& req, int32_t tok, cudaStream_t stream) {
     if (!req.constraints || !req.constraints->is_active())
         return true;
-    const int vocab = model_->config().vocab_size;
+    const int vocab = svc_.model->config().vocab_size;
     if (tok < 0 || tok >= vocab)
         return false;
-    if (!spec_probe_row_) {
-        spec_probe_row_ = VramOwned<char>(vram_alloc_, static_cast<size_t>(vocab) * sizeof(float),
-                                          "spec_probe_row");
-        if (!spec_probe_row_)
+    if (!probe_row_) {
+        probe_row_ = VramOwned<char>(svc_.vram, static_cast<size_t>(vocab) * sizeof(float), "spec_probe_row");
+        if (!probe_row_)
             return false;
     }
-    auto* row = reinterpret_cast<float*>(spec_probe_row_.get());
+    auto* row = reinterpret_cast<float*>(probe_row_.get());
     InferenceState st;
     st.json_constrainer = req.constraints->json_constrainer();
     st.schema_constrainer = req.constraints->schema_constrainer();

@@ -15,4 +15,4 @@ threshold = 60
 "src/exec/inkling_forward.h::InklingForward" = 84
 "src/memory/kv_cache.h::KVCache" = 91
 "src/memory/kv_cache_manager.h::KVCacheManager" = 78
-"src/runtime/engine.h::Engine" = 270
+"src/runtime/engine.h::Engine" = 256

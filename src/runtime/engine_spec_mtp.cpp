@@ -146,8 +146,8 @@ void Engine::mtp_release_(int req_id) {
 
 bool Engine::mtp_feed_wanted_(const Request& req) const {
     return mtp_binds_request({.mtp_armed = mtp_spec_decode_enabled() && mtp_ws_storage_ != nullptr,
-                              .constrained = spec_constrained_refused_(req),
-                              .sampling_refused = spec_sampling_refusal_(req) != nullptr});
+                              .constrained = SpecDecoder::constrained_refused(req),
+                              .sampling_refused = spec_.sampling_refusal(req) != nullptr});
 }
 
 bool Engine::mtp_holds_eager_(const Request& req) const {
@@ -172,7 +172,7 @@ void Engine::mtp_unbind_if_behind_(int req_id, int cur_pos) {
 
 SpecDrafterState Engine::spec_drafter_state_(const Request& req) const {
     SpecDrafterState s;
-    s.model_capable = spec_ngram_model_capable_();
+    s.model_capable = spec_.model_capable();
     // "speculative": false means no speculation at all, not just "no
     // n-gram speculation" - it must also stop MTP and recycling (#1639).
     const bool forced_off = req.spec_override == 0;

@@ -810,7 +810,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             return;
     }
     if (decode_batch.size() == 1 && spec_any_drafter_enabled_(*decode_batch[0])) {
-        spec_maybe_rearm_(*decode_batch[0]);
+        spec_.maybe_rearm(*decode_batch[0]);
         if (spec_verify_gates_ok_(*decode_batch[0])) {
             if (step_spec_verify_(decode_batch[0], dec_stream))
                 return;
@@ -818,7 +818,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                    spec_burst_launch_ok_(*decode_batch[0])) {
             // Given-up request: hand it straight to the loop (no eager probe
             // step). Doomed = acceptance verdict final → run unbounded;
-            // otherwise bounded so spec_maybe_rearm_ can re-probe later.
+            // otherwise bounded so SpecDecoder::maybe_rearm can re-probe later.
             auto& sreq = decode_batch[0];
             const int lim = sreq->spec_acceptance_doomed ? 0 : cfg::kSpecBurst;
             if (try_launch_async_graph_loop(sreq, sreq->output_tokens.back(), dec_stream, lim))
@@ -899,7 +899,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             // head must be an eligible candidate here.
             if (!spec_any_drafter_enabled_(*r))
                 continue;
-            spec_maybe_rearm_(*r);
+            spec_.maybe_rearm(*r);
             if (!spec_verify_gates_ok_(*r))
                 continue;
             const int id = r->id;
@@ -1830,7 +1830,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
             // run to completion).
             int spec_limit = 0;
             if (spec_ngram_enabled_(*dreq)) {
-                spec_limit = dreq->spec_ngram_given_up ? cfg::kSpecBurst : spec_effective_miss_burst_(*dreq);
+                spec_limit = dreq->spec_ngram_given_up ? cfg::kSpecBurst : spec_.effective_miss_burst(*dreq);
                 spec_limit = std::max(spec_limit, 0);
             }
             // #754: streaming requests run the loop too, since

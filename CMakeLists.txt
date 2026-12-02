@@ -484,10 +484,10 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/media/media_inkling.cpp
     src/runtime/qwen3vl/mrope_binder.cpp
     src/runtime/engine_spec_ngram.cpp
-    src/runtime/engine_spec_stats.cpp
+    src/runtime/spec/spec_stats.cpp
     src/runtime/engine_metrics_snapshot.cpp
-    src/runtime/engine_spec_sampled.cpp
-    src/runtime/engine_spec_constrained.cpp
+    src/runtime/spec/spec_sampled.cpp
+    src/runtime/spec/spec_constrained.cpp
     src/runtime/engine_spec_buffers.cpp
     src/runtime/engine_spec_capture.cpp
     src/runtime/dspark_drafter.cu
@@ -495,7 +495,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_dspark.cpp
     src/runtime/engine_inkling.cpp
     src/exec/executor_inkling.cu
-    src/runtime/engine_spec_recycle.cpp
+    src/runtime/spec/spec_decoder.cpp
     src/runtime/engine_spec_mtp.cpp
     src/runtime/engine_spec_mtp_batched.cpp
     src/runtime/engine_spec_mtp_head_graph.cpp

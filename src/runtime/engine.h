@@ -15,6 +15,7 @@
 #include "runtime/engine_metrics_snapshot.h"
 #include "runtime/steering/request_steering.h"
 #include "runtime/qwen3vl/mrope_binder.h"
+#include "runtime/spec/spec_decoder.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/suffix_draft.h"
@@ -215,11 +216,11 @@ public:
     // A graph burst (running or parked) still references req_id: false after cancel_request(Wait) (C-5).
     [[nodiscard]] bool graph_burst_holds(int req_id) const;
 
-    // Speculative-decode counters (#1321), engine thread and tests only; /metrics reads them
-    // through metrics_snapshot(). Types in engine_metrics_snapshot.h.
+    // Speculation (B-172 step 4, runtime/spec/): counters via spec().stats(), engine thread and tests
+    // only; /metrics reads them through metrics_snapshot(). Types in engine_metrics_snapshot.h.
     using SpecSourceStats = imp::SpecSourceStats;
     using SpecStats = imp::SpecStats;
-    const SpecStats& spec_stats() const noexcept { return spec_stats_; }
+    const SpecDecoder& spec() const noexcept { return spec_; }
     // Copy the stepping thread published at the end of the last step (or init, or an idle tick):
     // the only engine state another thread may read while the engine runs (C-13).
     EngineMetricsSnapshot metrics_snapshot() const { return metrics_cell_.read(); }
@@ -337,7 +338,6 @@ private:
     // executor feature tap into dspark_feat_ ([executor max tokens, feature_dim] FP16).
     std::unique_ptr<DSparkDrafter> dspark_;
     VramOwned<char> dspark_feat_;
-    VramOwned<char> spec_probe_row_;  // [vocab] float, spec_constraint_allows_
     int dspark_req_ = -1;  // request whose context the drafter holds
     [[nodiscard]] bool init_dspark_();
     void dspark_prefill_feed_(const Request& req, int offset, int n);
@@ -875,39 +875,18 @@ private:
     // The inputs mtp_resolve_request needs, read off this engine. Out of line
     // (engine_spec_mtp.cpp): this header is at its hard-review ceiling.
     MtpRequestState mtp_request_state_(const Request& req) const;
-    // The model-level half of spec_verify_gates_ok_: facts that cannot change
-    // between requests or between steps, computed once and cached.
-    // spec_ngram_enabled_ sits on the per-step decode path; recomputing this
-    // there (it reaches into supports_chunked_prefill_) would put avoidable
-    // work on the hot path of every model.
-    [[nodiscard]] bool spec_ngram_model_capable_() const { return spec_ngram_model_capable_flag_; }
-    // Computed ONCE at the end of Engine::init, never lazily: a lazy cache
-    // filled on the first call would lock in the answer before `ssm_state_`
-    // and the model profile are final.
-    [[nodiscard]] bool spec_ngram_model_capable_uncached_() const;
-    bool spec_ngram_model_capable_flag_ = false;
-    EngineCapabilities caps_;  // set beside the flag above; all false before init
+    EngineCapabilities caps_;  // set at the end of init beside spec_.resolve_model_capable; all false before
     // After runtime_config_, rt_ and caps_ (services_ binds them); components are destroyed before
     // vram_alloc_.
     EngineServices services_{runtime_config_, rt_, caps_, vram_alloc_, model_, executor_, stream_};
     RequestSteering steering_{services_};
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
+    SpecDecoder spec_{services_};     // speculation: draft sources, verify gates, counters
     // Which gate refuses, or nullptr when none does. See the definition in
     // engine_spec_ngram.cpp for why the reason is a string and not a bool.
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
     [[nodiscard]] bool spec_verify_gates_ok_(const Request& req, bool ignore_think = false) const;
-    // Sampled verify (speculative.sampled), engine_spec_sampled.cpp. Refusal: nullptr = verify may run.
-    const char* spec_sampling_refusal_(const Request& req) const;
-    // A constrained request the verify cannot serve: a sampled one.
-    [[nodiscard]] bool spec_constrained_refused_(const Request& req) const;
-    // Does req's constraint mask, in its current FSM state, allow `tok`? apply_mask over a zero row,
-    // one float back; false on any error (the caller then stops accepting).
-    [[nodiscard]] bool spec_constraint_allows_(const Request& req, int32_t tok, cudaStream_t stream);
-    // Multi-candidate chunks: refused under penalties (not replicated) and sampling (draws per candidate).
-    [[nodiscard]] bool spec_mc_refused_(const Request& req) const;
-    // Arms executor_->set_verify_sampling for the chunk starting at this step; false (armed off) when greedy.
-    [[nodiscard]] bool spec_arm_verify_sampling_(const Request& req);
     // MTP binds at prefill only a request that can verify (spec_gates.h mtp_binds_request).
     [[nodiscard]] bool mtp_feed_wanted_(const Request& req) const;
     // The MTP head is bound to this request: its per-step feed needs every token on the host (no async loop).
@@ -922,29 +901,8 @@ private:
     // Feed the carried rows whose next token is known; draft_k > 0: when that is all of them, draft too.
     void mtp_carry_flush_(const Request& req, int draft_k = 0);
     [[nodiscard]] bool spec_burst_launch_ok_(const Request& req) const;
-    int spec_effective_miss_burst_(const Request& req) const;
-    void spec_maybe_rearm_(Request& req) const;
     [[nodiscard]] bool ensure_spec_buffers_(int chunk_cap, int max_blocks);
     void free_spec_buffers_();
-    void log_spec_stats_() const;
-    // One verify step's tally, aggregate plus per draft source.
-    void spec_stats_record_(bool from_mtp, long long drafted, long long accepted, long long emitted,
-                            double wall_ms, bool sampled = false) noexcept;
-    // Per-request suffix index (speculative.suffix): lazily built over
-    // input ++ prediction, extended with output tokens as they land.
-    // Erased when the request finishes.
-    SuffixDraftIndex& spec_suffix_index_(const Request& req);
-    std::unordered_map<int, SuffixDraftIndex> spec_suffix_idx_;
-    // Token-Recycling adjacency table (speculative.token_recycling):
-    // engine-scoped, cross-request, lazily sized to the model vocab.
-    // Fed in step_spec_verify_ (prompt bigrams once, then new output
-    // tokens incrementally); drafts a linear successor chain when the
-    // suffix/n-gram/MTP sources come up empty.
-    TokenRecycleTable& spec_recycle_table_();
-    void spec_recycle_feed_(Request& req);
-    std::unique_ptr<TokenRecycleTable> spec_recycle_;
-    // (speculative.recycle_loop removed: measured a loss on every prompt
-    // class tried, see CHANGELOG. The eager token-recycling drafter above stays.)
     // Device/pinned staging for the verify chunk (lazy-init, K+1 capacity).
     // #1055: tokens/positions/row-ctx-lens + the 3 length scalars live in ONE
     // device block (d_spec_stage_) with a pinned host twin, one H2D per
@@ -1011,8 +969,6 @@ private:
     [[nodiscard]] bool pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows);  // ends a chain
     // Returns true when it handled the step (tokens emitted for every row).
     [[nodiscard]] bool step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream);
-    // Session telemetry (logged when a request finishes).
-    SpecStats spec_stats_{};
     EngineMetricsCell metrics_cell_;  // publish_metrics_snapshot() writes, metrics_snapshot() reads
 
     // ── SWA-aware KV sizing (kv_cache.swa_sizing) ────────────────────
