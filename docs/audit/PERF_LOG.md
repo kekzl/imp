@@ -4,6 +4,18 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-02 · I8B32 attention GEMV default on the all-BF16 gemma-4-E4B-it (B-137)
+
+gemma-4-E4B-it (BF16), RTX 5090, main a1f2b33f, `tools/analysis/decode_gate.sh` arm `--set gemm.i8_attn_proj=on`
+vs ref (`auto` = off for this checkpoint before this change).
+
+- Quality, 20 prompts x 255 forced rows (5100), deterministic, graphs off: KL mean 0.000140, p99 0.001860, max
+  0.012802 nats; top-1 5087 / 5100 (99.75 %). Control ref vs ref KL 0, top-1 100 %.
+- Tasks: math 30 / 30 both arms, tools 4 / 20 both arms.
+- Speed, 3 alternating trials x 10 requests x 300 tokens: ref 137.50 / 136.44 / 136.13 tok/s, on 148.11 / 146.32 /
+  146.62 tok/s (mean 136.69 -> 147.02, +7.6 %). VRAM after start 14403 / 14448 / 14628 -> 14965 / 15151 / 15194 MiB.
+- Owner gate (KL mean < 0.01, top-1 >= 99 %, tasks within 1) passed: `ModelProfile::i8_attn_proj_auto` = every Gemma-4.
+
 ## 2026-12-01 · I8B32 attention GEMV: q, k, v in one PDL launch (Gemma-4-26B-A4B NVFP4, B-137)
 
 Gemma-4-26B-A4B-it-NVFP4, RTX 5090, `gemm.i8_attn_proj` default on, 115 `i8_proj_kernel` calls per decode step.
