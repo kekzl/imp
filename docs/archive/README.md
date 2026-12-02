@@ -31,6 +31,7 @@ full text of each is in git history; the recipe for reading one is below.
 | [`KERNELS_REFUTED_2026.md`](KERNELS_REFUTED_2026.md) | refuted FA2 occupancy follow-up | `docs/internals/KERNELS.md` |
 | [`ROADMAP_LEDGER_2026_09_28.md`](ROADMAP_LEDGER_2026_09_28.md) | `docs/ROADMAP.md` closed rows, Closed, 2026 bar, lever ledger, batch=1, MoE offload, quantizer, competitive records, known limitations, shelved | `docs/ROADMAP.md` |
 | [`ROADMAP_LEDGER_2026_10_15.md`](ROADMAP_LEDGER_2026_10_15.md) | Now / Next / Later rows closed, refuted or superseded in place up to 2026-10-15 (80 rows) | `docs/ROADMAP.md` |
+| [`ROADMAP_LEDGER_2026_12_02.md`](ROADMAP_LEDGER_2026_12_02.md) | Next / Later rows and backlog rows (`B-nn`) closed up to 2026-12-02 (123 rows), full text of the open backlog rows shortened that day | `docs/ROADMAP.md` |
 | [`PERFORMANCE_2026_05.md`](PERFORMANCE_2026_05.md) | 2026-05 prefill and KV-dtype comparison tables, moved out of `docs/PERF.md` 2026-09-05 (#1919) | `docs/PERF.md` |
 
 Moved here from `audit/` on 2026-08-11 so that `audit/` holds only the ledgers
