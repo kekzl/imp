@@ -109,6 +109,26 @@ class TestResponsesNonStream:
                        json={"model": model, "input": "x", "speculative": value})
             assert r.status_code != 400, r.text
 
+    # B-171: no output slot on this route = 400 unsupported_feature, not 200 without the field.
+    @pytest.mark.nomodel
+    @pytest.mark.parametrize("field,value", [("logprobs", True), ("top_logprobs", 3), ("n", 2),
+                                             ("prediction", {"type": "content", "content": "abc"})])
+    def test_chat_only_field_is_refused(self, model, field, value):
+        with httpx.Client(base_url=conftest.BASE_URL, timeout=30.0) as c:
+            r = c.post("/v1/responses", json={"model": model, "input": "x", field: value})
+            assert r.status_code == 400, r.text
+            assert r.json()["error"].get("code") == "unsupported_feature", r.text
+            assert r.json()["error"].get("param") == field, r.text
+
+    # B-171: top_k and the imp sampling fields reach the shared parser, so its range check fires here too.
+    @pytest.mark.nomodel
+    @pytest.mark.parametrize("field,value", [("min_p", 1.5), ("top_k", "x")])
+    def test_sampling_field_reaches_the_parser(self, model, field, value):
+        with httpx.Client(base_url=conftest.BASE_URL, timeout=30.0) as c:
+            r = c.post("/v1/responses", json={"model": model, "input": "x", field: value})
+            assert r.status_code == 400, r.text
+            assert field in r.json()["error"]["message"], r.text
+
     # regex and grammar (this PR's additions) must reach model lookup (404/503 on a weightless
     # server), same as /v1/chat/completions already accepts them.
     @pytest.mark.nomodel

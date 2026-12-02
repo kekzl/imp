@@ -146,6 +146,21 @@ class TestMessagesValidation:
         r = client.post("/v1/messages", json=_msg(model=model, speculative=value))
         assert r.status_code != 400, r.text
 
+    # B-171: no output slot on this route = 400 unsupported_feature, not 200 without the field.
+    @pytest.mark.parametrize("field,value", [("logprobs", True), ("top_logprobs", 3), ("n", 2),
+                                             ("prediction", {"type": "content", "content": "abc"})])
+    def test_chat_only_field_is_refused(self, client, model, field, value):
+        r = client.post("/v1/messages", json=_msg(model=model, **{field: value}))
+        _assert_anthropic_error(r, 400)
+        assert r.json()["error"].get("code") == "unsupported_feature", r.text
+        assert r.json()["error"].get("param") == field, r.text
+
+    # B-171: the imp sampling fields reach the shared parser, so its range check fires here too.
+    def test_sampling_field_out_of_range(self, client, model):
+        r = client.post("/v1/messages", json=_msg(model=model, min_p=1.5))
+        _assert_anthropic_error(r, 400)
+        assert "min_p" in r.json()["error"]["message"]
+
     @pytest.mark.parametrize("temperature", [-0.1, 2.5])
     def test_temperature_out_of_range(self, client, model, temperature):
         """imp validates [0,2] here, not Anthropic's [0,1] — the OpenAI bound is

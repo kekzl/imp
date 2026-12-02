@@ -1887,49 +1887,68 @@
    "error": "\"top_p\" must be a number, got object"
   },
   "min_p=0.5": {
-   "params": {}
+   "params": {
+    "min_p": 0.5
+   }
   },
   "min_p=0": {
    "params": {}
   },
   "min_p=-0.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=1": {
-   "params": {}
+   "params": {
+    "min_p": 1.0
+   }
   },
   "min_p=1.0": {
-   "params": {}
+   "params": {
+    "min_p": 1.0
+   }
   },
   "min_p=2": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be a number, got string"
   },
   "min_p=true": {
-   "params": {}
+   "params": {
+    "min_p": 1.0
+   }
   },
   "min_p=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be a number, got array"
   },
   "min_p={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be a number, got object"
   },
   "typical_p=0.5": {
-   "params": {}
+   "params": {
+    "typical_p": 0.5
+   }
   },
   "typical_p=0": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=-0.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=1": {
    "params": {}
@@ -1938,313 +1957,477 @@
    "params": {}
   },
   "typical_p=2": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be a number, got string"
   },
   "typical_p=true": {
    "params": {}
   },
   "typical_p=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be a number, got array"
   },
   "typical_p={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be a number, got object"
   },
   "repetition_penalty=0.5": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 0.5,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=0": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=-0.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=1": {
-   "params": {}
+   "params": {
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=1.0": {
-   "params": {}
+   "params": {
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=2": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 2.0,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=2.5": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 2.5,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=100": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 100.0,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be a number, got string"
   },
   "repetition_penalty=true": {
-   "params": {}
+   "params": {
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be a number, got array"
   },
   "repetition_penalty={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be a number, got object"
   },
   "frequency_penalty=0.5": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 0.5
+   }
   },
   "frequency_penalty=0": {
    "params": {}
   },
   "frequency_penalty=-0.5": {
-   "params": {}
+   "params": {
+    "frequency_penalty": -0.5
+   }
   },
   "frequency_penalty=1": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 1.0
+   }
   },
   "frequency_penalty=1.0": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 1.0
+   }
   },
   "frequency_penalty=2": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 2.0
+   }
   },
   "frequency_penalty=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be between -2 and 2"
   },
   "frequency_penalty=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be between -2 and 2"
   },
   "frequency_penalty=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be a number, got string"
   },
   "frequency_penalty=true": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 1.0
+   }
   },
   "frequency_penalty=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be a number, got array"
   },
   "frequency_penalty={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be a number, got object"
   },
   "presence_penalty=0.5": {
-   "params": {}
+   "params": {
+    "presence_penalty": 0.5
+   }
   },
   "presence_penalty=0": {
    "params": {}
   },
   "presence_penalty=-0.5": {
-   "params": {}
+   "params": {
+    "presence_penalty": -0.5
+   }
   },
   "presence_penalty=1": {
-   "params": {}
+   "params": {
+    "presence_penalty": 1.0
+   }
   },
   "presence_penalty=1.0": {
-   "params": {}
+   "params": {
+    "presence_penalty": 1.0
+   }
   },
   "presence_penalty=2": {
-   "params": {}
+   "params": {
+    "presence_penalty": 2.0
+   }
   },
   "presence_penalty=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be between -2 and 2"
   },
   "presence_penalty=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be between -2 and 2"
   },
   "presence_penalty=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be a number, got string"
   },
   "presence_penalty=true": {
-   "params": {}
+   "params": {
+    "presence_penalty": 1.0
+   }
   },
   "presence_penalty=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be a number, got array"
   },
   "presence_penalty={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be a number, got object"
   },
   "dry_multiplier=0.5": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 0.5
+   }
   },
   "dry_multiplier=0": {
    "params": {}
   },
   "dry_multiplier=-0.5": {
-   "params": {}
+   "params": {
+    "dry_multiplier": -0.5
+   }
   },
   "dry_multiplier=1": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 1.0
+   }
   },
   "dry_multiplier=1.0": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 1.0
+   }
   },
   "dry_multiplier=2": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 2.0
+   }
   },
   "dry_multiplier=2.5": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 2.5
+   }
   },
   "dry_multiplier=100": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 100.0
+   }
   },
   "dry_multiplier=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_multiplier=true": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 1.0
+   }
   },
   "dry_multiplier=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "dry_multiplier={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "dry_base=0.5": {
-   "params": {}
+   "params": {
+    "dry_base": 0.5
+   }
   },
   "dry_base=0": {
-   "params": {}
+   "params": {
+    "dry_base": 0.0
+   }
   },
   "dry_base=-0.5": {
-   "params": {}
+   "params": {
+    "dry_base": -0.5
+   }
   },
   "dry_base=1": {
-   "params": {}
+   "params": {
+    "dry_base": 1.0
+   }
   },
   "dry_base=1.0": {
-   "params": {}
+   "params": {
+    "dry_base": 1.0
+   }
   },
   "dry_base=2": {
-   "params": {}
+   "params": {
+    "dry_base": 2.0
+   }
   },
   "dry_base=2.5": {
-   "params": {}
+   "params": {
+    "dry_base": 2.5
+   }
   },
   "dry_base=100": {
-   "params": {}
+   "params": {
+    "dry_base": 100.0
+   }
   },
   "dry_base=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_base=true": {
-   "params": {}
+   "params": {
+    "dry_base": 1.0
+   }
   },
   "dry_base=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "dry_base={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "mirostat_tau=0.5": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 0.5
+   }
   },
   "mirostat_tau=0": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 0.0
+   }
   },
   "mirostat_tau=-0.5": {
-   "params": {}
+   "params": {
+    "mirostat_tau": -0.5
+   }
   },
   "mirostat_tau=1": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 1.0
+   }
   },
   "mirostat_tau=1.0": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 1.0
+   }
   },
   "mirostat_tau=2": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 2.0
+   }
   },
   "mirostat_tau=2.5": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 2.5
+   }
   },
   "mirostat_tau=100": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 100.0
+   }
   },
   "mirostat_tau=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "mirostat_tau=true": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 1.0
+   }
   },
   "mirostat_tau=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "mirostat_tau={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "mirostat_eta=0.5": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 0.5
+   }
   },
   "mirostat_eta=0": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 0.0
+   }
   },
   "mirostat_eta=-0.5": {
-   "params": {}
+   "params": {
+    "mirostat_eta": -0.5
+   }
   },
   "mirostat_eta=1": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 1.0
+   }
   },
   "mirostat_eta=1.0": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 1.0
+   }
   },
   "mirostat_eta=2": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 2.0
+   }
   },
   "mirostat_eta=2.5": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 2.5
+   }
   },
   "mirostat_eta=100": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 100.0
+   }
   },
   "mirostat_eta=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "mirostat_eta=true": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 1.0
+   }
   },
   "mirostat_eta=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "mirostat_eta={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "think_budget=0.5": {
    "params": {}
   },
   "think_budget=0": {
-   "params": {}
+   "params": {
+    "think_budget": 0.0
+   }
   },
   "think_budget=-0.5": {
-   "params": {}
+   "params": {
+    "think_budget": -0.5
+   }
   },
   "think_budget=1": {
-   "params": {}
+   "params": {
+    "think_budget": 1.0
+   }
   },
   "think_budget=1.0": {
-   "params": {}
+   "params": {
+    "think_budget": 1.0
+   }
   },
   "think_budget=2": {
-   "params": {}
+   "params": {
+    "think_budget": 2.0
+   }
   },
   "think_budget=2.5": {
-   "params": {}
+   "params": {
+    "think_budget": 2.5
+   }
   },
   "think_budget=100": {
-   "params": {}
+   "params": {
+    "think_budget": 100.0
+   }
   },
   "think_budget=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"think_budget\" must be a number, got string"
   },
   "think_budget=true": {
-   "params": {}
+   "params": {
+    "think_budget": 1.0
+   }
   },
   "think_budget=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"think_budget\" must be a number, got array"
   },
   "think_budget={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"think_budget\" must be a number, got object"
   },
   "top_k=0": {
    "params": {
@@ -2432,106 +2615,165 @@
    "params": {}
   },
   "repeat_last_n=1": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 1
+   }
   },
   "repeat_last_n=-1": {
-   "params": {}
+   "params": {
+    "repeat_last_n": -1
+   }
   },
   "repeat_last_n=3": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 3
+   }
   },
   "repeat_last_n=7": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 7
+   }
   },
   "repeat_last_n=2.7": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 2
+   }
   },
   "repeat_last_n=65": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 65
+   }
   },
   "repeat_last_n=2147483647": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 2147483647
+   }
   },
   "repeat_last_n=-2147483648": {
-   "params": {}
+   "params": {
+    "repeat_last_n": -2147483648
+   }
   },
   "repeat_last_n=4294967297": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 1
+   }
   },
   "repeat_last_n=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "repeat_last_n=false": {
    "params": {}
   },
   "dry_allowed_length=0": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 0
+   }
   },
   "dry_allowed_length=1": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 1
+   }
   },
   "dry_allowed_length=-1": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": -1
+   }
   },
   "dry_allowed_length=3": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 3
+   }
   },
   "dry_allowed_length=7": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 7
+   }
   },
   "dry_allowed_length=2.7": {
    "params": {}
   },
   "dry_allowed_length=65": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 65
+   }
   },
   "dry_allowed_length=2147483647": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 2147483647
+   }
   },
   "dry_allowed_length=-2147483648": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": -2147483648
+   }
   },
   "dry_allowed_length=4294967297": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 1
+   }
   },
   "dry_allowed_length=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_allowed_length=false": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 0
+   }
   },
   "dry_penalty_last_n=0": {
    "params": {}
   },
   "dry_penalty_last_n=1": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 1
+   }
   },
   "dry_penalty_last_n=-1": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": -1
+   }
   },
   "dry_penalty_last_n=3": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 3
+   }
   },
   "dry_penalty_last_n=7": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 7
+   }
   },
   "dry_penalty_last_n=2.7": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 2
+   }
   },
   "dry_penalty_last_n=65": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 65
+   }
   },
   "dry_penalty_last_n=2147483647": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 2147483647
+   }
   },
   "dry_penalty_last_n=-2147483648": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": -2147483648
+   }
   },
   "dry_penalty_last_n=4294967297": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 1
+   }
   },
   "dry_penalty_last_n=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_penalty_last_n=false": {
    "params": {}
@@ -2540,34 +2782,53 @@
    "params": {}
   },
   "mirostat=1": {
-   "params": {}
+   "params": {
+    "mirostat": 1
+   }
   },
   "mirostat=-1": {
-   "params": {}
+   "params": {
+    "mirostat": -1
+   }
   },
   "mirostat=3": {
-   "params": {}
+   "params": {
+    "mirostat": 3
+   }
   },
   "mirostat=7": {
-   "params": {}
+   "params": {
+    "mirostat": 7
+   }
   },
   "mirostat=2.7": {
-   "params": {}
+   "params": {
+    "mirostat": 2
+   }
   },
   "mirostat=65": {
-   "params": {}
+   "params": {
+    "mirostat": 65
+   }
   },
   "mirostat=2147483647": {
-   "params": {}
+   "params": {
+    "mirostat": 2147483647
+   }
   },
   "mirostat=-2147483648": {
-   "params": {}
+   "params": {
+    "mirostat": -2147483648
+   }
   },
   "mirostat=4294967297": {
-   "params": {}
+   "params": {
+    "mirostat": 1
+   }
   },
   "mirostat=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "mirostat=false": {
    "params": {}
@@ -2582,28 +2843,35 @@
    "params": {}
   },
   "n=3": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=7": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=65": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=2147483647": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=-2147483648": {
    "params": {}
   },
   "n=4294967297": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=false": {
    "params": {}
@@ -2612,34 +2880,42 @@
    "params": {}
   },
   "top_logprobs=1": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=-1": {
    "params": {}
   },
   "top_logprobs=3": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=7": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=65": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=2147483647": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=-2147483648": {
    "params": {}
   },
   "top_logprobs=4294967297": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=false": {
    "params": {}
@@ -2809,34 +3085,53 @@
    "params": {}
   },
   "thinking_token_budget=1": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 1
+   }
   },
   "thinking_token_budget=-1": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": -1
+   }
   },
   "thinking_token_budget=3": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 3
+   }
   },
   "thinking_token_budget=7": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 7
+   }
   },
   "thinking_token_budget=2.7": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 2
+   }
   },
   "thinking_token_budget=65": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 65
+   }
   },
   "thinking_token_budget=2147483647": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 2147483647
+   }
   },
   "thinking_token_budget=-2147483648": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": -2147483648
+   }
   },
   "thinking_token_budget=4294967297": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 1
+   }
   },
   "thinking_token_budget=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "thinking_token_budget=false": {
    "params": {}
@@ -2858,28 +3153,36 @@
    "error": "\"stream\" must be a boolean, got string"
   },
   "ignore_eos=true": {
-   "params": {}
+   "params": {
+    "ignore_eos": true
+   }
   },
   "ignore_eos=false": {
    "params": {}
   },
   "ignore_eos=1": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is number"
   },
   "ignore_eos=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is string"
   },
   "cache_prompt=true": {
-   "params": {}
+   "params": {
+    "cache_prompt": true
+   }
   },
   "cache_prompt=false": {
    "params": {}
   },
   "cache_prompt=1": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is number"
   },
   "cache_prompt=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is string"
   },
   "echo=true": {
    "params": {}
@@ -2894,16 +3197,19 @@
    "params": {}
   },
   "logprobs=true": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "logprobs=false": {
    "params": {}
   },
   "logprobs=1": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "logprobs=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "{\"stop\":\"END\"}": {
    "params": {}
@@ -2955,18 +3261,26 @@
    }
   },
   "{\"stream\":true,\"n\":2}": {
-   "params": {
-    "stream": true
-   }
+   "status": 400,
+   "error": "\"n\" is not served on /v1/messages: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "{\"logprobs\":true,\"top_logprobs\":25}": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "{\"logprobs\":true,\"top_logprobs\":-3}": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/messages: this route returns no logprobs, /v1/chat/completions does"
   },
   "{\"logit_bias\":{\"5\":10}}": {
-   "params": {}
+   "params": {
+    "logit_bias": [
+     [
+      5,
+      10.0
+     ]
+    ]
+   }
   },
   "{\"temperature\":null}": {
    "params": {}
@@ -3033,7 +3347,8 @@
    "params": {}
   },
   "{\"prediction\":{\"type\":\"content\",\"content\":\"abc\"}}": {
-   "params": {}
+   "status": 400,
+   "error": "\"prediction\" is not served on /v1/messages: Predicted Outputs report their tokens in /v1/chat/completions usage only"
   },
   "{\"metadata\":{\"user_id\":\"u\"}}": {
    "params": {}
@@ -3064,10 +3379,27 @@
     "temperature": 0.20000000298023224,
     "top_p": 0.5,
     "top_k": 9,
+    "min_p": 0.10000000149011612,
+    "typical_p": 0.8999999761581421,
+    "repetition_penalty": 1.2000000476837158,
+    "frequency_penalty": 0.30000001192092896,
+    "presence_penalty": -0.30000001192092896,
+    "repeat_last_n": 64,
+    "dry_multiplier": 0.800000011920929,
+    "dry_base": 2.0,
+    "dry_allowed_length": 3,
+    "dry_penalty_last_n": 128,
+    "mirostat": 2,
+    "mirostat_tau": 4.0,
+    "mirostat_eta": 0.20000000298023224,
+    "think_budget": 0.25,
     "seed": 4,
     "priority": -2,
+    "ignore_eos": true,
     "top_p_explicit": true,
-    "top_k_explicit": true
+    "top_k_explicit": true,
+    "rep_pen_explicit": true,
+    "cache_prompt": true
    }
   }
  },
@@ -3237,49 +3569,68 @@
    "error": "\"top_p\" must be a number, got object"
   },
   "min_p=0.5": {
-   "params": {}
+   "params": {
+    "min_p": 0.5
+   }
   },
   "min_p=0": {
    "params": {}
   },
   "min_p=-0.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=1": {
-   "params": {}
+   "params": {
+    "min_p": 1.0
+   }
   },
   "min_p=1.0": {
-   "params": {}
+   "params": {
+    "min_p": 1.0
+   }
   },
   "min_p=2": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be between 0 and 1"
   },
   "min_p=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be a number, got string"
   },
   "min_p=true": {
-   "params": {}
+   "params": {
+    "min_p": 1.0
+   }
   },
   "min_p=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be a number, got array"
   },
   "min_p={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"min_p\" must be a number, got object"
   },
   "typical_p=0.5": {
-   "params": {}
+   "params": {
+    "typical_p": 0.5
+   }
   },
   "typical_p=0": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=-0.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=1": {
    "params": {}
@@ -3288,385 +3639,604 @@
    "params": {}
   },
   "typical_p=2": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be greater than 0 and at most 1"
   },
   "typical_p=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be a number, got string"
   },
   "typical_p=true": {
    "params": {}
   },
   "typical_p=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be a number, got array"
   },
   "typical_p={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"typical_p\" must be a number, got object"
   },
   "repetition_penalty=0.5": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 0.5,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=0": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=-0.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be greater than 0 and at most 10000"
   },
   "repetition_penalty=1": {
-   "params": {}
+   "params": {
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=1.0": {
-   "params": {}
+   "params": {
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=2": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 2.0,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=2.5": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 2.5,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=100": {
-   "params": {}
+   "params": {
+    "repetition_penalty": 100.0,
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be a number, got string"
   },
   "repetition_penalty=true": {
-   "params": {}
+   "params": {
+    "rep_pen_explicit": true
+   }
   },
   "repetition_penalty=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be a number, got array"
   },
   "repetition_penalty={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"repetition_penalty\" must be a number, got object"
   },
   "frequency_penalty=0.5": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 0.5
+   }
   },
   "frequency_penalty=0": {
    "params": {}
   },
   "frequency_penalty=-0.5": {
-   "params": {}
+   "params": {
+    "frequency_penalty": -0.5
+   }
   },
   "frequency_penalty=1": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 1.0
+   }
   },
   "frequency_penalty=1.0": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 1.0
+   }
   },
   "frequency_penalty=2": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 2.0
+   }
   },
   "frequency_penalty=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be between -2 and 2"
   },
   "frequency_penalty=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be between -2 and 2"
   },
   "frequency_penalty=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be a number, got string"
   },
   "frequency_penalty=true": {
-   "params": {}
+   "params": {
+    "frequency_penalty": 1.0
+   }
   },
   "frequency_penalty=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be a number, got array"
   },
   "frequency_penalty={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"frequency_penalty\" must be a number, got object"
   },
   "presence_penalty=0.5": {
-   "params": {}
+   "params": {
+    "presence_penalty": 0.5
+   }
   },
   "presence_penalty=0": {
    "params": {}
   },
   "presence_penalty=-0.5": {
-   "params": {}
+   "params": {
+    "presence_penalty": -0.5
+   }
   },
   "presence_penalty=1": {
-   "params": {}
+   "params": {
+    "presence_penalty": 1.0
+   }
   },
   "presence_penalty=1.0": {
-   "params": {}
+   "params": {
+    "presence_penalty": 1.0
+   }
   },
   "presence_penalty=2": {
-   "params": {}
+   "params": {
+    "presence_penalty": 2.0
+   }
   },
   "presence_penalty=2.5": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be between -2 and 2"
   },
   "presence_penalty=100": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be between -2 and 2"
   },
   "presence_penalty=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be a number, got string"
   },
   "presence_penalty=true": {
-   "params": {}
+   "params": {
+    "presence_penalty": 1.0
+   }
   },
   "presence_penalty=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be a number, got array"
   },
   "presence_penalty={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"presence_penalty\" must be a number, got object"
   },
   "dry_multiplier=0.5": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 0.5
+   }
   },
   "dry_multiplier=0": {
    "params": {}
   },
   "dry_multiplier=-0.5": {
-   "params": {}
+   "params": {
+    "dry_multiplier": -0.5
+   }
   },
   "dry_multiplier=1": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 1.0
+   }
   },
   "dry_multiplier=1.0": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 1.0
+   }
   },
   "dry_multiplier=2": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 2.0
+   }
   },
   "dry_multiplier=2.5": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 2.5
+   }
   },
   "dry_multiplier=100": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 100.0
+   }
   },
   "dry_multiplier=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_multiplier=true": {
-   "params": {}
+   "params": {
+    "dry_multiplier": 1.0
+   }
   },
   "dry_multiplier=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "dry_multiplier={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "dry_base=0.5": {
-   "params": {}
+   "params": {
+    "dry_base": 0.5
+   }
   },
   "dry_base=0": {
-   "params": {}
+   "params": {
+    "dry_base": 0.0
+   }
   },
   "dry_base=-0.5": {
-   "params": {}
+   "params": {
+    "dry_base": -0.5
+   }
   },
   "dry_base=1": {
-   "params": {}
+   "params": {
+    "dry_base": 1.0
+   }
   },
   "dry_base=1.0": {
-   "params": {}
+   "params": {
+    "dry_base": 1.0
+   }
   },
   "dry_base=2": {
-   "params": {}
+   "params": {
+    "dry_base": 2.0
+   }
   },
   "dry_base=2.5": {
-   "params": {}
+   "params": {
+    "dry_base": 2.5
+   }
   },
   "dry_base=100": {
-   "params": {}
+   "params": {
+    "dry_base": 100.0
+   }
   },
   "dry_base=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_base=true": {
-   "params": {}
+   "params": {
+    "dry_base": 1.0
+   }
   },
   "dry_base=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "dry_base={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "mirostat_tau=0.5": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 0.5
+   }
   },
   "mirostat_tau=0": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 0.0
+   }
   },
   "mirostat_tau=-0.5": {
-   "params": {}
+   "params": {
+    "mirostat_tau": -0.5
+   }
   },
   "mirostat_tau=1": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 1.0
+   }
   },
   "mirostat_tau=1.0": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 1.0
+   }
   },
   "mirostat_tau=2": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 2.0
+   }
   },
   "mirostat_tau=2.5": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 2.5
+   }
   },
   "mirostat_tau=100": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 100.0
+   }
   },
   "mirostat_tau=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "mirostat_tau=true": {
-   "params": {}
+   "params": {
+    "mirostat_tau": 1.0
+   }
   },
   "mirostat_tau=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "mirostat_tau={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "mirostat_eta=0.5": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 0.5
+   }
   },
   "mirostat_eta=0": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 0.0
+   }
   },
   "mirostat_eta=-0.5": {
-   "params": {}
+   "params": {
+    "mirostat_eta": -0.5
+   }
   },
   "mirostat_eta=1": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 1.0
+   }
   },
   "mirostat_eta=1.0": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 1.0
+   }
   },
   "mirostat_eta=2": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 2.0
+   }
   },
   "mirostat_eta=2.5": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 2.5
+   }
   },
   "mirostat_eta=100": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 100.0
+   }
   },
   "mirostat_eta=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "mirostat_eta=true": {
-   "params": {}
+   "params": {
+    "mirostat_eta": 1.0
+   }
   },
   "mirostat_eta=[]": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is array"
   },
   "mirostat_eta={}": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is object"
   },
   "think_budget=0.5": {
    "params": {}
   },
   "think_budget=0": {
-   "params": {}
+   "params": {
+    "think_budget": 0.0
+   }
   },
   "think_budget=-0.5": {
-   "params": {}
+   "params": {
+    "think_budget": -0.5
+   }
   },
   "think_budget=1": {
-   "params": {}
+   "params": {
+    "think_budget": 1.0
+   }
   },
   "think_budget=1.0": {
-   "params": {}
+   "params": {
+    "think_budget": 1.0
+   }
   },
   "think_budget=2": {
-   "params": {}
+   "params": {
+    "think_budget": 2.0
+   }
   },
   "think_budget=2.5": {
-   "params": {}
+   "params": {
+    "think_budget": 2.5
+   }
   },
   "think_budget=100": {
-   "params": {}
+   "params": {
+    "think_budget": 100.0
+   }
   },
   "think_budget=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"think_budget\" must be a number, got string"
   },
   "think_budget=true": {
-   "params": {}
+   "params": {
+    "think_budget": 1.0
+   }
   },
   "think_budget=[]": {
-   "params": {}
+   "status": 400,
+   "error": "\"think_budget\" must be a number, got array"
   },
   "think_budget={}": {
-   "params": {}
+   "status": 400,
+   "error": "\"think_budget\" must be a number, got object"
   },
   "top_k=0": {
-   "params": {}
+   "params": {
+    "top_k": 0,
+    "top_k_explicit": true
+   }
   },
   "top_k=1": {
-   "params": {}
+   "params": {
+    "top_k": 1,
+    "top_k_explicit": true
+   }
   },
   "top_k=-1": {
-   "params": {}
+   "params": {
+    "top_k": -1,
+    "top_k_explicit": true
+   }
   },
   "top_k=3": {
-   "params": {}
+   "params": {
+    "top_k": 3,
+    "top_k_explicit": true
+   }
   },
   "top_k=7": {
-   "params": {}
+   "params": {
+    "top_k": 7,
+    "top_k_explicit": true
+   }
   },
   "top_k=2.7": {
-   "params": {}
+   "params": {
+    "top_k": 2,
+    "top_k_explicit": true
+   }
   },
   "top_k=65": {
-   "params": {}
+   "params": {
+    "top_k": 65,
+    "top_k_explicit": true
+   }
   },
   "top_k=2147483647": {
-   "params": {}
+   "params": {
+    "top_k": 2147483647,
+    "top_k_explicit": true
+   }
   },
   "top_k=-2147483648": {
-   "params": {}
+   "params": {
+    "top_k": -2147483648,
+    "top_k_explicit": true
+   }
   },
   "top_k=4294967297": {
-   "params": {}
+   "params": {
+    "top_k": 1,
+    "top_k_explicit": true
+   }
   },
   "top_k=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_k\" must be a number, got string"
   },
   "top_k=false": {
-   "params": {}
+   "params": {
+    "top_k": 0,
+    "top_k_explicit": true
+   }
   },
   "seed=0": {
-   "params": {}
+   "params": {
+    "seed": 0
+   }
   },
   "seed=1": {
-   "params": {}
+   "params": {
+    "seed": 1
+   }
   },
   "seed=-1": {
    "params": {}
   },
   "seed=3": {
-   "params": {}
+   "params": {
+    "seed": 3
+   }
   },
   "seed=7": {
-   "params": {}
+   "params": {
+    "seed": 7
+   }
   },
   "seed=2.7": {
-   "params": {}
+   "params": {
+    "seed": 2
+   }
   },
   "seed=65": {
-   "params": {}
+   "params": {
+    "seed": 65
+   }
   },
   "seed=2147483647": {
-   "params": {}
+   "params": {
+    "seed": 2147483647
+   }
   },
   "seed=-2147483648": {
-   "params": {}
+   "params": {
+    "seed": -2147483648
+   }
   },
   "seed=4294967297": {
-   "params": {}
+   "params": {
+    "seed": 1
+   }
   },
   "seed=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"seed\" must be a number, got string"
   },
   "seed=false": {
-   "params": {}
+   "params": {
+    "seed": 0
+   }
   },
   "priority=0": {
    "params": {}
@@ -3727,106 +4297,165 @@
    "params": {}
   },
   "repeat_last_n=1": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 1
+   }
   },
   "repeat_last_n=-1": {
-   "params": {}
+   "params": {
+    "repeat_last_n": -1
+   }
   },
   "repeat_last_n=3": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 3
+   }
   },
   "repeat_last_n=7": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 7
+   }
   },
   "repeat_last_n=2.7": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 2
+   }
   },
   "repeat_last_n=65": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 65
+   }
   },
   "repeat_last_n=2147483647": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 2147483647
+   }
   },
   "repeat_last_n=-2147483648": {
-   "params": {}
+   "params": {
+    "repeat_last_n": -2147483648
+   }
   },
   "repeat_last_n=4294967297": {
-   "params": {}
+   "params": {
+    "repeat_last_n": 1
+   }
   },
   "repeat_last_n=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "repeat_last_n=false": {
    "params": {}
   },
   "dry_allowed_length=0": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 0
+   }
   },
   "dry_allowed_length=1": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 1
+   }
   },
   "dry_allowed_length=-1": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": -1
+   }
   },
   "dry_allowed_length=3": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 3
+   }
   },
   "dry_allowed_length=7": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 7
+   }
   },
   "dry_allowed_length=2.7": {
    "params": {}
   },
   "dry_allowed_length=65": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 65
+   }
   },
   "dry_allowed_length=2147483647": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 2147483647
+   }
   },
   "dry_allowed_length=-2147483648": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": -2147483648
+   }
   },
   "dry_allowed_length=4294967297": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 1
+   }
   },
   "dry_allowed_length=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_allowed_length=false": {
-   "params": {}
+   "params": {
+    "dry_allowed_length": 0
+   }
   },
   "dry_penalty_last_n=0": {
    "params": {}
   },
   "dry_penalty_last_n=1": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 1
+   }
   },
   "dry_penalty_last_n=-1": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": -1
+   }
   },
   "dry_penalty_last_n=3": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 3
+   }
   },
   "dry_penalty_last_n=7": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 7
+   }
   },
   "dry_penalty_last_n=2.7": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 2
+   }
   },
   "dry_penalty_last_n=65": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 65
+   }
   },
   "dry_penalty_last_n=2147483647": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 2147483647
+   }
   },
   "dry_penalty_last_n=-2147483648": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": -2147483648
+   }
   },
   "dry_penalty_last_n=4294967297": {
-   "params": {}
+   "params": {
+    "dry_penalty_last_n": 1
+   }
   },
   "dry_penalty_last_n=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "dry_penalty_last_n=false": {
    "params": {}
@@ -3835,34 +4464,53 @@
    "params": {}
   },
   "mirostat=1": {
-   "params": {}
+   "params": {
+    "mirostat": 1
+   }
   },
   "mirostat=-1": {
-   "params": {}
+   "params": {
+    "mirostat": -1
+   }
   },
   "mirostat=3": {
-   "params": {}
+   "params": {
+    "mirostat": 3
+   }
   },
   "mirostat=7": {
-   "params": {}
+   "params": {
+    "mirostat": 7
+   }
   },
   "mirostat=2.7": {
-   "params": {}
+   "params": {
+    "mirostat": 2
+   }
   },
   "mirostat=65": {
-   "params": {}
+   "params": {
+    "mirostat": 65
+   }
   },
   "mirostat=2147483647": {
-   "params": {}
+   "params": {
+    "mirostat": 2147483647
+   }
   },
   "mirostat=-2147483648": {
-   "params": {}
+   "params": {
+    "mirostat": -2147483648
+   }
   },
   "mirostat=4294967297": {
-   "params": {}
+   "params": {
+    "mirostat": 1
+   }
   },
   "mirostat=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "mirostat=false": {
    "params": {}
@@ -3877,28 +4525,35 @@
    "params": {}
   },
   "n=3": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=7": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=65": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=2147483647": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=-2147483648": {
    "params": {}
   },
   "n=4294967297": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "n=false": {
    "params": {}
@@ -3907,34 +4562,42 @@
    "params": {}
   },
   "top_logprobs=1": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=-1": {
    "params": {}
   },
   "top_logprobs=3": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=7": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=65": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=2147483647": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=-2147483648": {
    "params": {}
   },
   "top_logprobs=4294967297": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"top_logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "top_logprobs=false": {
    "params": {}
@@ -4104,34 +4767,53 @@
    "params": {}
   },
   "thinking_token_budget=1": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 1
+   }
   },
   "thinking_token_budget=-1": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": -1
+   }
   },
   "thinking_token_budget=3": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 3
+   }
   },
   "thinking_token_budget=7": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 7
+   }
   },
   "thinking_token_budget=2.7": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 2
+   }
   },
   "thinking_token_budget=65": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 65
+   }
   },
   "thinking_token_budget=2147483647": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 2147483647
+   }
   },
   "thinking_token_budget=-2147483648": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": -2147483648
+   }
   },
   "thinking_token_budget=4294967297": {
-   "params": {}
+   "params": {
+    "thinking_token_budget": 1
+   }
   },
   "thinking_token_budget=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be number, but is string"
   },
   "thinking_token_budget=false": {
    "params": {}
@@ -4153,28 +4835,36 @@
    "error": "\"stream\" must be a boolean, got string"
   },
   "ignore_eos=true": {
-   "params": {}
+   "params": {
+    "ignore_eos": true
+   }
   },
   "ignore_eos=false": {
    "params": {}
   },
   "ignore_eos=1": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is number"
   },
   "ignore_eos=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is string"
   },
   "cache_prompt=true": {
-   "params": {}
+   "params": {
+    "cache_prompt": true
+   }
   },
   "cache_prompt=false": {
    "params": {}
   },
   "cache_prompt=1": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is number"
   },
   "cache_prompt=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "[json.exception.type_error.302] type must be boolean, but is string"
   },
   "echo=true": {
    "params": {}
@@ -4189,16 +4879,19 @@
    "params": {}
   },
   "logprobs=true": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "logprobs=false": {
    "params": {}
   },
   "logprobs=1": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "logprobs=\"x\"": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "{\"stop\":\"END\"}": {
    "params": {}
@@ -4244,18 +4937,26 @@
    }
   },
   "{\"stream\":true,\"n\":2}": {
-   "params": {
-    "stream": true
-   }
+   "status": 400,
+   "error": "\"n\" is not served on /v1/responses: this route returns one completion, /v1/chat/completions returns n choices"
   },
   "{\"logprobs\":true,\"top_logprobs\":25}": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "{\"logprobs\":true,\"top_logprobs\":-3}": {
-   "params": {}
+   "status": 400,
+   "error": "\"logprobs\" is not served on /v1/responses: this route returns no logprobs, /v1/chat/completions does"
   },
   "{\"logit_bias\":{\"5\":10}}": {
-   "params": {}
+   "params": {
+    "logit_bias": [
+     [
+      5,
+      10.0
+     ]
+    ]
+   }
   },
   "{\"temperature\":null}": {
    "params": {}
@@ -4311,7 +5012,8 @@
    }
   },
   "{\"prediction\":{\"type\":\"content\",\"content\":\"abc\"}}": {
-   "params": {}
+   "status": 400,
+   "error": "\"prediction\" is not served on /v1/responses: Predicted Outputs report their tokens in /v1/chat/completions usage only"
   },
   "{\"metadata\":{\"user_id\":\"u\"}}": {
    "params": {}
@@ -4341,8 +5043,28 @@
    "params": {
     "temperature": 0.20000000298023224,
     "top_p": 0.5,
+    "top_k": 9,
+    "min_p": 0.10000000149011612,
+    "typical_p": 0.8999999761581421,
+    "repetition_penalty": 1.2000000476837158,
+    "frequency_penalty": 0.30000001192092896,
+    "presence_penalty": -0.30000001192092896,
+    "repeat_last_n": 64,
+    "dry_multiplier": 0.800000011920929,
+    "dry_base": 2.0,
+    "dry_allowed_length": 3,
+    "dry_penalty_last_n": 128,
+    "mirostat": 2,
+    "mirostat_tau": 4.0,
+    "mirostat_eta": 0.20000000298023224,
+    "think_budget": 0.25,
+    "seed": 4,
     "priority": -2,
-    "top_p_explicit": true
+    "ignore_eos": true,
+    "top_p_explicit": true,
+    "top_k_explicit": true,
+    "rep_pen_explicit": true,
+    "cache_prompt": true
    }
   }
  },
