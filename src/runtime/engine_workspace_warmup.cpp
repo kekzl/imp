@@ -372,6 +372,35 @@ static void report_library_reserve(size_t charge, size_t forward_window, size_t 
         use_mib);
 }
 
+int Engine::graph_prewarm_sizes_() {
+    // Each prewarm row holds its own recurrent slot. On a lazy slab the rows beyond what the card
+    // can commit threw out of context create (Qwen3.6-35B-A3B at defaults: slot 1 of 26), where
+    // serving would have admitted them one by one; prewarm only the sizes whose slots commit.
+    int n = std::min(rt_.max_batch_size, (int)kMaxGraphPoolSize);
+    if (ssm_state_ && ssm_state_->lazy()) {
+        int committed = 0;
+        while (committed < n && ssm_state_->ensure_slot(committed))
+            ++committed;
+        if (committed < n)
+            IMP_LOG_WARN(
+                "graph prewarm: %d of %d recurrent slots commit on this card; prewarming %d "
+                "batch sizes (the rest capture on first use)",
+                committed, n, committed);
+        n = committed;
+    }
+    if (!rt_.cuda_graphs || n <= 1)
+        return 0;
+    // F16 experts: sizes 2+ never capture (B-170), the ladder would cost one thrown capture each.
+    if (executor_->moe_batch_decode_uncapturable()) {
+        IMP_LOG_INFO(
+            "graph prewarm: batch size 1 only, F16 experts run decode batches of 2..%d eager "
+            "(host-args MoE path)",
+            n);
+        return 1;
+    }
+    return n;
+}
+
 void Engine::warmup() {
     // Skip warmup for MXFP4 models: the warmup forward pass triggers illegal memory access via
     // kernel paths that bypass the FP16 cache and treat raw MXFP4 data as FP16 weights.
@@ -504,21 +533,8 @@ void Engine::warmup() {
     // ~1000-token prompt so max_ctx sits in the 1024 pow2 bucket, keeping the growth-only
     // re-capture trigger (engine_scheduler.cpp) quiet for real requests up to that context. Runs
     // before reset_kv_calibration below so synthetic tokens leave no calibration trace.
-    // Each prewarm row holds its own recurrent slot. On a lazy slab the rows beyond what the card
-    // can commit threw out of context create (Qwen3.6-35B-A3B at defaults: slot 1 of 26), where
-    // serving would have admitted them one by one; prewarm only the sizes whose slots commit.
-    int prewarm_n = std::min(rt_.max_batch_size, (int)kMaxGraphPoolSize);
-    if (ssm_state_ && ssm_state_->lazy()) {
-        int committed = 0;
-        while (committed < prewarm_n && ssm_state_->ensure_slot(committed))
-            ++committed;
-        if (committed < prewarm_n)
-            IMP_LOG_WARN("graph prewarm: %d of %d recurrent slots commit on this card; prewarming %d "
-                         "batch sizes (the rest capture on first use)",
-                         committed, prewarm_n, committed);
-        prewarm_n = committed;
-    }
-    if (rt_.cuda_graphs && prewarm_n > 1) {
+    const int prewarm_n = graph_prewarm_sizes_();
+    if (prewarm_n > 0) {
         const auto t0 = std::chrono::steady_clock::now();
         const int n = prewarm_n;
         const int anchor_budget = (3 * n) + 8;
