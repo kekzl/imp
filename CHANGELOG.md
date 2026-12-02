@@ -4,6 +4,33 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-02
+
+### Added
+- model: 20 checkpoint and adapter JSON loaders log the keys they never read, one INFO line per file and section (Looped-Qwen3.8-27B ckpt_final.json: 9 loop_config keys) (#3444)
+- vision: Gemma-4-26B-A4B-it-NVFP4 sees through its own SafeTensors vision tower (356 tensors, 1351.7 MiB planned before the KV pool), worst-row embedding cosine vs HF fp32 0.9992-0.9997 on four scenes, 0.9859 on a photo (#3446)
+
+### Changed
+- lora: Looped-Qwen3.8-27B decode 46.91 -> 57.29 tok/s (RTX 5090, MTP off): LoRA rank-down 12.23 -> 1.84 us per call (16-byte loads, 4 in flight), mixer rank-up 27.93 -> 5.25 us (64 columns x 4 rank slices) (#3434)
+- gemm: gemm.i8_attn_proj decodes Gemma-4-26B-A4B NVFP4's BF16 q/k/v/o from an int8 copy with an fp16 scale per 32 (default on): tg128 215.7 -> 245.6 tok/s, +1125 MiB, decode KL 0.00097, top-1 99.33 % (FP8 q/o 98.88 % fails) [BACKLOG-B-137] (#3439)
+- gemm: Gemma-4-26B-A4B NVFP4 decodes q, k, v in one I8B32 launch as a PDL consumer: tg128 256.6 -> 269.2 tok/s (+4.9 %), 115 -> 60 launches per step, greedy ids bit-equal [BACKLOG-B-137] (#3442)
+- config: RuntimeConfig boxes its 7 dispatch sections, runtime/config.h no longer reaches core/config/*.h: a speculative key rebuilds 100 -> 52 objects, a gemm key 99 -> 28, TUs reaching speculative.h 96 -> 49 [BACKLOG-B-123] (#3448)
+
+### Fixed
+- server: OTLP export worker survives a throwing batch and caps its queue at 8192 spans, 512 per body (a stalled collector built one body of every span); engine-fault streams export span status ERROR; traceparent versions above 00 parse (#3432)
+- tokenizer: one ill-formed UTF-8 byte no longer makes the whole text one pre-token piece (0xFF before 16 MiB of "hello world ": 1 -> 2796206 pieces, clean text 252.9 -> 251.0 ms median); the bad bytes stay their own pieces and round-trip (#3433)
+- server: /v1/models lists an unloaded model at its family's auto context ceiling (Qwen3.8-27B, Qwen3-Coder-30B, Nemotron-3-Nano 131072 -> 262144, Gemma-4 stays 131072), as the loader caps it since #3404 (#3437)
+- inkling: runtime.max_batch_size alone sizes the context for its slots instead of a flat 32768 (Inkling-2-Mini, RTX 5090, 1 slot: 32768 -> 159744-173904 tokens, NIAH 6/6 at 143248; 3-4 slots keep 32768 as the floor) (#3438)
+- mtp: an MTP head attached from a shared shard is charged its 810 MiB, not the 2.82 GiB shard (Qwen3.8-27B-NVFP4-QAD, RTX 5090, --max-batch 24: head skipped, 85.26 / 88.75 -> 130.60 / 131.39 tok/s) (#3440)
+- mtp: a dense model's MTP head uploads before the batch fit, which now counts it (Qwen3.8-27B-NVFP4-QAD and -vllm, RTX 5090, deterministic, mtp_k=2, auto batch: head skipped, 86.64 / 91.35 -> 154.77 / 158.09 tok/s) (#3441)
+- model: Qwen3-8B-FP8 (Modelopt quant_algo FP8) honors its kv_cache_quant_algo=FP8 hint: FP16 -> FP8 KV, server KV blocks 7898 -> 14920, deterministic PPL 10.7754 -> 10.7375 (#3445)
+- memory: a cold start charges a 896 MiB library reserve on native Linux instead of 1536 (measured 23-727 MiB over 10 models), 1536 kept under WSL2: Qwen3.8-27B-NVFP4 auto batch 8 -> 16 at 262144 tokens, Inkling-2-Mini context 61440 -> 71680, no MISMATCH warning (#3447)
+
+### Internal
+- compute: CudaFaultSignalTest's injected write to 0x10 is opt-in like #3408 (IMP_TEST_DEVICE_FAULT=1, make test-device-fault): every test-compute run logged a kernel Xid 31 on the desktop GPU (default run 0 Xid, opt-in 2/2 passed, 1 Xid) (#3435)
+- roadmap: B-169 REFUTED, per-layer decode fusions under the Looped adapter (ceiling with every gate removed 57.29 -> 58.09 tok/s, +1.4 %); LIMITATIONS row names 0.24 ms, not the 0.33 ms RMSNorm kernel time (#3436)
+- roadmap: B-137 context cost REFUTED: freeing Gemma-4-26B-A4B NVFP4's BF16 q/k/v/o for an int8 prefill rebuild lifts the server ceiling 28480 -> 37568 tokens but fails the decode gate (top-1 98.86 %) and slows pp512 by 8.5 % (#3443)
+
 ## [0.73.0] - 2026-11-30
 
 ### Added
