@@ -533,8 +533,10 @@ fp8_ffn_proj         = "auto"
 # Gemma-4-26B-A4B NVFP4: decode 216.6 -> 245.6 tok/s, +1125 MiB after start,
 # decode KL 0.00097 nats, top-1 99.33 % (docs/ROADMAP.md B-137); BF16
 # gemma-4-E4B-it: decode 136.7 -> 147.0 tok/s, +562-703 MiB, KL 0.00014 nats,
-# top-1 99.75 %. "auto" (default) = on for every Gemma-4 checkpoint, off for
-# every other arch; "on" / "off" force it.
+# top-1 99.75 %; Nemotron-3-Nano-30B NVFP4: decode 399.4 -> 411.1 tok/s, +66-141
+# MiB, KL 0.00059 nats, top-1 99.22 %. "auto" (default) = on for every Gemma-4
+# and every Nemotron-H NVFP4 checkpoint, off for every other arch; "on" / "off"
+# force it.
 i8_attn_proj         = "auto"
 # FP16-accumulate cuBLAS prefill GEMMs (CUBLAS_COMPUTE_16F). GeForce sm_120
 # runs FP32-accumulate tensor cores at 1/4 rate, so 32F caps prefill at

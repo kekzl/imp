@@ -4,6 +4,15 @@
 
 namespace imp {
 
+namespace {
+// BF16 q/k/v/o decode from the I8B32 copy (B-137, docs/audit/PERF_LOG.md): Gemma-4-26B-A4B NVFP4 216.6 ->
+// 245.6 tok/s, top-1 99.33 %; all-BF16 E4B 136.7 -> 147.0, top-1 99.75 %; Nemotron-3-Nano NVFP4 399.4 ->
+// 411.1, top-1 99.22 % (its FP8 per-row copy failed at 98.55 %).
+bool i8_attn_proj_auto(bool is_gemma4, const ModelConfig& cfg) {
+    return is_gemma4 || (cfg.arch == ModelArch::NEMOTRON_H_MOE && cfg.is_nvfp4_prequant);
+}
+}  // namespace
+
 ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
     ModelProfile p;
 
@@ -62,10 +71,7 @@ ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
     // Gemma-4 NVFP4 checkpoints (26B-A4B leaves the dense MLP BF16): FP8 decode sidecar, decode +7.0 %,
     // top-1 99.06 %. Not the all-BF16 E4B: top-1 98.25 % over 5096 decode positions (B-141).
     p.fp8_ffn_proj_auto = is_gemma4 && cfg.is_nvfp4_prequant;
-    // BF16 q/k/v/o decode from the I8B32 copy (B-137), every Gemma-4: 26B-A4B NVFP4 decode 216.6 -> 245.6
-    // tok/s, KL 0.00097, top-1 99.33 %; all-BF16 E4B decode 136.7 -> 147.0 tok/s (mean of 3), KL 0.00014,
-    // top-1 99.75 %.
-    p.i8_attn_proj_auto = is_gemma4;
+    p.i8_attn_proj_auto = i8_attn_proj_auto(is_gemma4, cfg);
 
     p.learned_attn_sinks = is_gpt_oss || cfg.arch == ModelArch::FLINT;
     p.swa_snapshot_default_mb = cfg.arch == ModelArch::FLINT ? 256 : 0;
