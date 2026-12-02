@@ -113,7 +113,7 @@ struct PromptRowsRig {
             << "variant " << variant;
         return to_host(d_y, small);
     }
-    std::vector<__half> to_host(__half* d_y, int m) {
+    std::vector<__half> to_host(__half* d_y, int m) const {
         EXPECT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
         std::vector<__half> h(size_t(m) * N);
         cudaMemcpy(h.data(), d_y, h.size() * sizeof(__half), cudaMemcpyDeviceToHost);

@@ -188,7 +188,9 @@ TEST(InternVLEncoder, RealTowerCatMatchesHfFp32) {
     std::vector<float> ref(raw.size());
     for (size_t i = 0; i < raw.size(); ++i) {
         half h;
-        std::memcpy(&h, &raw[i], sizeof(h));
+        __half_raw hr{};
+        hr.x = raw[i];
+        h = half(hr);
         ref[i] = __half2float(h);
     }
     const double rl = rel_l2(got, ref);

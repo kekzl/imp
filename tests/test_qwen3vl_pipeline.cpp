@@ -189,7 +189,9 @@ std::vector<float> read_16bit(const std::string& path, bool bf16) {
             std::memcpy(&out[i], &u, sizeof(float));
         } else {
             __half h;
-            std::memcpy(&h, &b, sizeof(b));
+            __half_raw r{};
+            r.x = b;
+            h = __half(r);
             out[i] = __half2float(h);
         }
     }

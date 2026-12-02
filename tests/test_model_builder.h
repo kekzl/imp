@@ -13,8 +13,7 @@
 #include <random>
 #include <memory>
 
-namespace imp {
-namespace test {
+namespace imp::test {
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -405,5 +404,4 @@ struct Q8DenseTestModel {
     }
 };
 
-}  // namespace test
-}  // namespace imp
+}  // namespace imp::test

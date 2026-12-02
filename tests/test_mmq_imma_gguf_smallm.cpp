@@ -65,7 +65,7 @@ struct Q8Raw {
     int w_base_off = 0;
 
     // out[M][N] after one call; resid is the beta=1 base (zeros for beta 0).
-    bool run(int M, bool beta1, const std::vector<__half>& resid, std::vector<__half>& out) {
+    bool run(int M, bool beta1, const std::vector<__half>& resid, std::vector<__half>& out) const {
         cudaMemcpy(d_out, resid.data(), resid.size() * 2, cudaMemcpyHostToDevice);
         const bool ok = mmq_gguf_imma_smallm_gemm(d_w, QType::Q8_0, d_x, d_out, M, N, K, nullptr,
                                                   beta1 ? 1.0f : 0.0f);

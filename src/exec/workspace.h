@@ -99,9 +99,9 @@ public:
     int shared_max_tokens() const { return shared_workspace_max_tokens_; }
     // The process graph epoch (core/graph_epoch.h), bumped whenever shared_workspace_ is
     // (re)allocated or freed: every graph runner compares it before replay (I3).
-    uint64_t generation() const { return graph_epoch(); }
+    static uint64_t generation() { return graph_epoch(); }
     // An executor scratch a captured graph can bake moved (small-M regrow): same invalidation.
-    void bump_generation() { (void)bump_graph_epoch(); }
+    static void bump_generation() { (void)bump_graph_epoch(); }
 
     // --- moved lifecycle methods ---
     [[nodiscard]] bool allocate_persistent_workspace(int max_tokens);

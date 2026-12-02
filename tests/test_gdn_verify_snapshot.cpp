@@ -109,7 +109,7 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
     cudaMemset(d_snap, 0xFF, 2 * h_elems * sizeof(StateT));
     cudaMemcpy(d_snap_n, &snap_row, sizeof(int), cudaMemcpyHostToDevice);
 
-    half* const y16 = reinterpret_cast<half*>(d_y);
+    half* const y16 = d_y;
     auto scan = [&](int v, StateT* h, int n, StateT* snap, const int* snap_n, int64_t off = 0) {
         if constexpr (std::is_same_v<StateT, float>) {
             if (v == kFusedF32)
@@ -126,7 +126,7 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                     .head_dim_ssm = kHeadDim,
                                     .state_size = kStateSize,
                                     .n_groups = kGroups,
-                                    .stream = 0,
+                                    .stream = nullptr,
                                     .grouped_layout = 0,
                                     .d_real_n = nullptr,
                                     .h_snap = snap,
@@ -146,7 +146,7 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                         .head_dim_ssm = kHeadDim,
                                         .state_size = kStateSize,
                                         .n_groups = kGroups,
-                                        .stream = 0,
+                                        .stream = nullptr,
                                         .grouped_layout = 0,
                                         .d_real_n = nullptr,
                                         .h_snap = snap,
@@ -167,7 +167,7 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                  .head_dim_ssm = kHeadDim,
                                  .state_size = kStateSize,
                                  .n_groups = kGroups,
-                                 .stream = 0,
+                                 .stream = nullptr,
                                  .grouped_layout = 0,
                                  .d_real_n = nullptr,
                                  .h_snap = snap,

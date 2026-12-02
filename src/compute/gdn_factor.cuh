@@ -17,10 +17,9 @@ namespace imp {
 inline constexpr int kGdnFactorPad = 4;
 
 // Floats per (sequence, head) row of a factor buffer.
-inline constexpr int gdn_factor_floats_per_head(int state_size, int head_dim) {
+constexpr int gdn_factor_floats_per_head(int state_size, int head_dim) {
     return kGdnFactorPad + state_size + head_dim;
 }
-
 
 // Rows one fold applies in order: the bound verify at 8 drafts folds up to 7 matched drafts.
 inline constexpr int kGdnFactorFoldMaxRows = 7;

@@ -4,8 +4,7 @@
 // head_dim=64 theta=150000.0 factor=32.0 beta_fast=32.0 beta_slow=1.0 n_ctx_orig=4096
 #pragma once
 #include <cstdint>
-namespace imp {
-namespace yarn_golden {
+namespace imp::yarn_golden {
 constexpr int kHeadDim = 64;
 constexpr double kTheta = 150000;
 constexpr double kFactor = 32;
@@ -276,5 +275,4 @@ constexpr YarnRow kRows[256] = {
   {131071, 30, 1.3443470911081186, 0.077403699321387326},
   {131071, 31, 1.3455163353649897, 0.053350026293006385},
 };
-}  // namespace yarn_golden
-}  // namespace imp
+}  // namespace imp::yarn_golden

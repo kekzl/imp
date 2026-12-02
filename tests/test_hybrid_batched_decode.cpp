@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace imp {
@@ -131,7 +132,7 @@ void HybridBatchedDecodeTest::rows_decode_independently_of_their_order() {
         EXPECT_EQ(imp_tokenize(model_, kPrompts[i], toks.data(), &n, static_cast<int>(toks.size())),
                   IMP_SUCCESS);
         toks.resize(n > 0 ? n : 0);
-        req->input_tokens = toks;
+        req->input_tokens = std::move(toks);
         req->max_tokens = kGreedy;
         req->temperature = 0.0f;
         req->top_p = 1.0f;
@@ -173,6 +174,7 @@ void HybridBatchedDecodeTest::rows_decode_independently_of_their_order() {
 
     // Batched arm: all eight admitted before the first step.
     std::vector<std::shared_ptr<Request>> batch;
+    batch.reserve(kRows);
     for (int i = 0; i < kRows; ++i)
         batch.push_back(make_req(i));
     for (auto& r : batch)
@@ -200,6 +202,7 @@ void HybridBatchedDecodeTest::rows_decode_independently_of_their_order() {
     // Row invariance, the rounding-proof half: eight copies of ONE prompt in one batch must
     // decode identically (same tokens, same kernels, same M), whatever they differ from solo by.
     std::vector<std::shared_ptr<Request>> same;
+    same.reserve(kRows);
     for (int i = 0; i < kRows; ++i)
         same.push_back(make_req(0));
     for (auto& r : same)
@@ -294,7 +297,7 @@ TEST_F(HybridBatchedDecodeTest, BatchedLogitDeltaVsSolo) {
         EXPECT_EQ(imp_tokenize(model_, kPrompts[i], toks.data(), &n, static_cast<int>(toks.size())),
                   IMP_SUCCESS);
         toks.resize(n > 0 ? n : 0);
-        req->input_tokens = toks;
+        req->input_tokens = std::move(toks);
         req->max_tokens = kSteps;
         req->temperature = 0.0f;
         req->top_p = 1.0f;
@@ -365,6 +368,7 @@ TEST_F(HybridBatchedDecodeTest, BatchedLogitDeltaVsSolo) {
     };
     if (!dump_mode) {
         std::vector<std::shared_ptr<Request>> batch;
+        batch.reserve(kRows);
         for (int i = 0; i < kRows; ++i)
             batch.push_back(make_req(i));
         for (auto& r : batch)
@@ -373,6 +377,7 @@ TEST_F(HybridBatchedDecodeTest, BatchedLogitDeltaVsSolo) {
         report("mixed", batch, -1);
     }
     std::vector<std::shared_ptr<Request>> same;
+    same.reserve(kRows);
     for (int i = 0; i < kRows; ++i)
         same.push_back(make_req(0));
     for (auto& r : same)
@@ -500,6 +505,7 @@ TEST_F(HybridBatchedDecodeTest, ThinkCloseRepeatsBatchedVsSolo) {
         solo.push_back(one[0]);
     }
     std::vector<std::shared_ptr<Request>> batch;
+    batch.reserve(kRows);
     for (int i = 0; i < kRows; ++i)
         batch.push_back(make_req(i));
     if (stagger) {
@@ -563,8 +569,9 @@ TEST_F(HybridBatchedDecodeTest, ThinkCloseRepeatsBatchedVsSolo) {
     // Asserted for the pipeline path (IMP_TEST_NOLP=1): the think-budget force must land once
     // per row. Pre-fix the chained step repeated "\n" and "</think>" (8 of 8 rows closed at
     // 103 and 104 with a 100-token budget, solo once at 101); the eager path never did.
-    if (looped_solo == 0)
+    if (looped_solo == 0) {
         EXPECT_EQ(looped_batched, 0) << "batched rows closed their think block more than once";
+    }
 }
 
 }  // namespace imp

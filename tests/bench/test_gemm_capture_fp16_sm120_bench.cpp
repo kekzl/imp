@@ -32,13 +32,13 @@ double bench_wmma(const __half* A, const __half* B, __half* D, int M, int N, int
     // Warmup
     for (int i = 0; i < 3; ++i)
         // timing loop: the launch status is not under test
-        (void)gemm_capture_fp16_sm120(A, B, D, M, N, K, 1.0f, 0.0f, 0);
+        (void)gemm_capture_fp16_sm120(A, B, D, M, N, K, 1.0f, 0.0f, nullptr);
     cudaDeviceSynchronize();
 
     cudaEventRecord(start);
     for (int i = 0; i < iters; ++i)
         // timing loop: the launch status is not under test
-        (void)gemm_capture_fp16_sm120(A, B, D, M, N, K, 1.0f, 0.0f, 0);
+        (void)gemm_capture_fp16_sm120(A, B, D, M, N, K, 1.0f, 0.0f, nullptr);
     cudaEventRecord(stop);
     cudaEventSynchronize(stop);
     float ms = 0.0f;

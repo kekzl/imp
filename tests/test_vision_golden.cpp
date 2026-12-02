@@ -204,6 +204,7 @@ void emit_golden(const char* arch, const std::vector<float>& emb, int num_tokens
     // per-token L2 for a few evenly spaced tokens
     std::vector<int> tok_idx;
     const int n_tok = std::min(8, num_tokens);
+    tok_idx.reserve(n_tok);
     for (int k = 0; k < n_tok; k++)
         tok_idx.push_back(static_cast<int>(static_cast<long>(k) * (num_tokens - 1) / std::max(1, n_tok - 1)));
 

@@ -17,13 +17,13 @@
 namespace imp {
 
 __device__ __forceinline__ void pdl_wait() {
-#if defined(__CUDA_ARCH__)
+#ifdef __CUDA_ARCH__
     asm volatile("griddepcontrol.wait;" ::: "memory");
 #endif
 }
 
 __device__ __forceinline__ void pdl_trigger() {
-#if defined(__CUDA_ARCH__)
+#ifdef __CUDA_ARCH__
     asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
 #endif
 }

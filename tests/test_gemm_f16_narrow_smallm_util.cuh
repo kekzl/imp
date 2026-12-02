@@ -71,7 +71,7 @@ struct Case {
         cudaMemset(ws.p, 0, ws_bytes);
     }
 
-    bool run(cudaStream_t s = nullptr) {
+    bool run(cudaStream_t s = nullptr) const {
         return gemm_f16_narrow_smallm(static_cast<const half*>(dA.p), M, K, static_cast<const half*>(dW0.p),
                                       static_cast<half*>(dC0.p), N0,
                                       N1 > 0 ? static_cast<const half*>(dW1.p) : nullptr,

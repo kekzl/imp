@@ -14,7 +14,7 @@ namespace {
 // writes scale at offset X, dequant reads the same X); works even without a matching MMA.
 class Nvfp4QuantHwTest : public ::testing::Test {
 protected:
-    void run_roundtrip(int batch, int heads, int tokens, int head_dim, float sigma) {
+    static void run_roundtrip(int batch, int heads, int tokens, int head_dim, float sigma) {
         const int64_t in_elems = (int64_t)batch * heads * tokens * head_dim;
         const int64_t nvfp4_bytes = in_elems / 2;
         // HW scale layout rounds tokens up to 64 per batch-head block. 8 scales
@@ -124,7 +124,7 @@ protected:
 
         std::cout << "[  INFO    ] HW round-trip (b=" << batch << " h=" << heads << " t=" << tokens
                   << " d=" << head_dim << " σ=" << sigma << "): RMSE " << (rel * 100.0) << "% of input RMS"
-                  << std::endl;
+                  << '\n';
 
         // Self-consistency bound: if the scale layout formula matches on both
         // sides, round-trip should be equivalent to the linear-layout case.

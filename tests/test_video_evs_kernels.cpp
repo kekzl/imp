@@ -72,8 +72,9 @@ void run_dissim_case(int groups, int tpg, int dim) {
     const auto want = host_dissim(emb, groups, tpg, dim);
     for (int j = 0; j < n; ++j)
         EXPECT_NEAR(got[j], want[j], 1e-4f) << "row " << j << " dim " << dim;
-    if (groups > 2)
+    if (groups > 2) {
         EXPECT_NEAR(got[(2 * tpg) + 1], 0.0f, 1e-5f);
+    }
 }
 
 TEST(VideoEvsKernels, DissimilarityMatchesHostCosine) {

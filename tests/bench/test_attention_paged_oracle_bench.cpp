@@ -52,8 +52,8 @@ TEST(PagedF16Decode, ServingShapeMicrobench) {
     void* d_q = up(Qh.data(), q_elems * sizeof(half));
     void* d_k = up(Kc.data(), kv_elems * sizeof(half));
     void* d_v = up(Vc.data(), kv_elems * sizeof(half));
-    int* d_bt = (int*)up(bt.data(), bt.size() * sizeof(int));
-    int* d_ctx = (int*)up(ctx.data(), ctx.size() * sizeof(int));
+    int* d_bt = static_cast<int*>(up(bt.data(), bt.size() * sizeof(int)));
+    int* d_ctx = static_cast<int*>(up(ctx.data(), ctx.size() * sizeof(int)));
     void* d_o = nullptr;
     cudaMalloc(&d_o, q_elems * sizeof(half));
     Tensor Q = f16_tensor(d_q, {batch, 1, n_heads, head_dim});
@@ -186,15 +186,15 @@ TEST(PagedNvfp4Decode, LongContextMicrobench) {
     cudaMalloc(&d_ks, ring * sc_bytes);
     cudaMalloc(&d_vs, ring * sc_bytes);
     for (int r = 0; r < ring; r++) {
-        cudaMemcpy((uint8_t*)d_k + r * kv_bytes, Kq.data(), kv_bytes, cudaMemcpyHostToDevice);
-        cudaMemcpy((uint8_t*)d_v + r * kv_bytes, Vq.data(), kv_bytes, cudaMemcpyHostToDevice);
-        cudaMemcpy((uint8_t*)d_ks + r * sc_bytes, Ks.data(), sc_bytes, cudaMemcpyHostToDevice);
-        cudaMemcpy((uint8_t*)d_vs + r * sc_bytes, Vs.data(), sc_bytes, cudaMemcpyHostToDevice);
+        cudaMemcpy(static_cast<uint8_t*>(d_k) + r * kv_bytes, Kq.data(), kv_bytes, cudaMemcpyHostToDevice);
+        cudaMemcpy(static_cast<uint8_t*>(d_v) + r * kv_bytes, Vq.data(), kv_bytes, cudaMemcpyHostToDevice);
+        cudaMemcpy(static_cast<uint8_t*>(d_ks) + r * sc_bytes, Ks.data(), sc_bytes, cudaMemcpyHostToDevice);
+        cudaMemcpy(static_cast<uint8_t*>(d_vs) + r * sc_bytes, Vs.data(), sc_bytes, cudaMemcpyHostToDevice);
     }
-    int* d_bt_ring = (int*)up(bt.data(), bt.size() * sizeof(int));
+    int* d_bt_ring = static_cast<int*>(up(bt.data(), bt.size() * sizeof(int)));
     int* d_bt = d_bt_ring;
     int ring_pos = 0;
-    int* d_ctx = (int*)up(ctx.data(), ctx.size() * sizeof(int));
+    int* d_ctx = static_cast<int*>(up(ctx.data(), ctx.size() * sizeof(int)));
     void* d_o = nullptr;
     cudaMalloc(&d_o, q_elems * sizeof(half));
     Tensor Q = f16_tensor(d_q, {batch, 1, n_heads, head_dim});
@@ -217,8 +217,8 @@ TEST(PagedNvfp4Decode, LongContextMicrobench) {
                                       .K_cache = &K,
                                       .V_cache = &V,
                                       .O = &O,
-                                      .K_scales = (const uint8_t*)d_ks,
-                                      .V_scales = (const uint8_t*)d_vs,
+                                      .K_scales = static_cast<const uint8_t*>(d_ks),
+                                      .V_scales = static_cast<const uint8_t*>(d_vs),
                                       .block_tables = d_bt,
                                       .context_lens = d_ctx,
                                       .block_size = BLOCK_SIZE,
@@ -339,8 +339,8 @@ TEST(PagedFp8Decode, ServingShapeMicrobench) {
     void* d_q = up(Qh.data(), q_elems * sizeof(half));
     void* d_k = up(Kq.data(), kv_bytes);
     void* d_v = up(Vq.data(), kv_bytes);
-    int* d_bt = (int*)up(bt.data(), bt.size() * sizeof(int));
-    int* d_ctx = (int*)up(ctx.data(), ctx.size() * sizeof(int));
+    int* d_bt = static_cast<int*>(up(bt.data(), bt.size() * sizeof(int)));
+    int* d_ctx = static_cast<int*>(up(ctx.data(), ctx.size() * sizeof(int)));
     void* d_o = nullptr;
     cudaMalloc(&d_o, q_elems * sizeof(half));
     Tensor Q = f16_tensor(d_q, {batch, 1, n_heads, head_dim});
@@ -479,8 +479,8 @@ TEST(PagedFp8Decode, HeadDimSweepMicrobench) {
                 for (size_t i = 0; i < bt.size(); i++)
                     bt[i] = (int)i;
                 void* d_q = up(Qh.data(), q_elems * sizeof(half));
-                int* d_bt_ring = (int*)up(bt.data(), bt.size() * sizeof(int));
-                int* d_ctx = (int*)up(ctx.data(), ctx.size() * sizeof(int));
+                int* d_bt_ring = static_cast<int*>(up(bt.data(), bt.size() * sizeof(int)));
+                int* d_ctx = static_cast<int*>(up(ctx.data(), ctx.size() * sizeof(int)));
                 void* d_o = nullptr;
                 cudaMalloc(&d_o, q_elems * sizeof(half));
                 Tensor Q = f16_tensor(d_q, {batch, 1, m.n_heads, hd});

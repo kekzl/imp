@@ -368,6 +368,7 @@ std::vector<std::vector<int32_t>> run_pipelined_batch(Engine& engine, bool pipel
     EXPECT_TRUE(all_done()) << "batch did not finish after " << steps << " steps (pipeline=" << pipeline
                             << ")";
     std::vector<std::vector<int32_t>> outputs;
+    outputs.reserve(reqs.size());
     for (auto& r : reqs)
         outputs.push_back(r->output_tokens);
     return outputs;

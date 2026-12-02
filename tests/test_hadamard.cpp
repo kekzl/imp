@@ -93,8 +93,7 @@ TEST_P(HadamardTest, MatchesCPUReference) {
         float gpu_val = __half2float(h_out_fp16[i]);
         float ref_val = h_ref[i];
         float err = fabsf(gpu_val - ref_val);
-        if (err > max_err)
-            max_err = err;
+        max_err = std::max(max_err, err);
     }
 
     // FP16 has ~1e-3 precision for values in [-1, 1] range.
@@ -185,8 +184,7 @@ TEST_P(HadamardTest, InvolutionProperty) {
         float orig = h_input[i];
         float roundtrip = __half2float(h_out[i]);
         float err = fabsf(roundtrip - orig);
-        if (err > max_err)
-            max_err = err;
+        max_err = std::max(max_err, err);
     }
 
     // Two FP16 roundtrips through WHT should accumulate small error.

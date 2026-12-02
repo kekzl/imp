@@ -118,6 +118,7 @@ TEST(RowwiseTopM, AnExhaustedArenaLeavesTheOutputAloneInsteadOfCorruptingTheCont
     cudaFree(d_logits);
     cudaFree(d_out);
     imp::engine_arena_close();
-    if (had_arena)
+    if (had_arena) {
         ASSERT_EQ(imp::engine_arena_open(imp::cuda_malloc_backend(), 64ull << 20), imp::MemError::Ok);
+    }
 }

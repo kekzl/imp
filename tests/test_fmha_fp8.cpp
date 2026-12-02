@@ -366,8 +366,8 @@ const Fa2Case kCases[] = {
 // clang-format on
 
 INSTANTIATE_TEST_SUITE_P(Shapes, FmhaFA2Prefill, ::testing::ValuesIn(kCases),
-                         [](const ::testing::TestParamInfo<Fa2Case>& info) {
-                             return std::string(info.param.name);
+                         [](const ::testing::TestParamInfo<Fa2Case>& pinfo) {
+                             return std::string(pinfo.param.name);
                          });
 
 }  // namespace

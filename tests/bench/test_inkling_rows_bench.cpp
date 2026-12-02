@@ -27,8 +27,7 @@ TEST(InklingRows, DISABLED_CallCostCurveBench) {
     if (!model)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const int H = fx.w.cfg.hidden, kPrompt = 600, kReps = 15, kMaxT = 16;
     InklingDense8 d8;
     ASSERT_TRUE(build_inkling_dense8(fx.w, fx.va, d8));
@@ -92,8 +91,7 @@ TEST(InklingRows, DISABLED_SlotBatchCostBench) {
     if (!model)
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     const int H = fx.w.cfg.hidden, kSlots = 4, kPrompt = 600, kReps = 15, ctx = 8192;
     InklingDense8 d8;
     ASSERT_TRUE(build_inkling_dense8(fx.w, fx.va, d8));
@@ -115,7 +113,7 @@ TEST(InklingRows, DISABLED_SlotBatchCostBench) {
     {
         std::vector<InklingForward> f(kSlots);
         for (int i = 0; i < kSlots; ++i) {
-            ASSERT_TRUE(f[static_cast<size_t>(i)].init(fx.w, fx.va, 1024, ctx, i ? &f[0] : nullptr, false,
+            ASSERT_TRUE(f[static_cast<size_t>(i)].init(fx.w, fx.va, 1024, ctx, i ? f.data() : nullptr, false,
                                                        slab + sl.slot_bytes * static_cast<size_t>(i)));
             f[static_cast<size_t>(i)].set_dense8(&d8);
         }
@@ -170,7 +168,7 @@ TEST(InklingRows, DISABLED_SlotBatchCostBench) {
                         for (int r = 0; r < N; ++r)
                             ASSERT_TRUE(p[static_cast<size_t>(r)]->run(rows[static_cast<size_t>(r)], 1,
                                                                        pos[static_cast<size_t>(r)], s,
-                                                                       &tok[0]));
+                                                                       tok.data()));
                     }
                     cudaEventRecord(b, s);
                     ASSERT_EQ(cudaEventSynchronize(b), cudaSuccess);

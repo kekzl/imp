@@ -130,7 +130,7 @@ struct Stepper {
         cudaFree(d_h);
         cudaStreamDestroy(s);
     }
-    std::vector<float> step(InklingForward& f, int32_t tok, int pos) {
+    std::vector<float> step(InklingForward& f, int32_t tok, int pos) const {
         const int H = w.cfg.hidden;
         std::vector<float> out(static_cast<size_t>(H));
         cudaMemcpyAsync(d_id, &tok, sizeof tok, cudaMemcpyHostToDevice, s);

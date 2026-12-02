@@ -97,7 +97,7 @@ struct MoeQuantFixture {
         d_sfa_ptrs->upload(ptrs);
         d_packed = std::make_unique<DevBuf>(static_cast<size_t>(expanded) * kK / 2);
     }
-    void clear() {
+    void clear() const {
         ASSERT_EQ(cudaMemset(d_sfa->p, 0, d_sfa->n), cudaSuccess);
         ASSERT_EQ(cudaMemset(d_packed->p, 0, d_packed->n), cudaSuccess);
     }

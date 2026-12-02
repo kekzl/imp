@@ -40,7 +40,7 @@ bool read_npy2(const std::string& path, std::vector<float>& out, int64_t& rows, 
                                                 (static_cast<unsigned char>(magic[9]) << 8));
     std::string hdr(hlen, ' ');
     f.read(hdr.data(), hlen);
-    if (hdr.find("'<f4'") == std::string::npos || hdr.find("False") == std::string::npos)
+    if (!hdr.contains("'<f4'") || !hdr.contains("False"))
         return false;
     const size_t lp = hdr.find('(', hdr.find("shape")), cm = hdr.find(',', lp), rp = hdr.find(')', lp);
     if (lp == std::string::npos || cm == std::string::npos || rp == std::string::npos)
@@ -134,8 +134,7 @@ TEST(InklingQuality, KldAgainstTheReference) {
     // The process's one load (inkling_fixture.h): a second 17.61 GiB copy does not fit a 32 GB card
     // beside the one the static fixture holds until exit.
     inkling_test::Fixture& fx = inkling_test::fixture();
-    if (!fx.loaded)
-        ASSERT_TRUE(fx.load(model));
+    ASSERT_TRUE(fx.loaded || fx.load(model));
     VRAMAllocator& va = fx.va;
     const InklingWeights& w = fx.w;
     const InklingConfig& c = w.cfg;

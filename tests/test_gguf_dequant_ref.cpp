@@ -188,6 +188,7 @@ GemvStats gemv_eval(const std::vector<half>& gpu, const std::vector<double>& ref
 // TYPED_TEST over GGUF block formats (R8): one shared skeleton (build synthetic blocks, run
 // dequant_gpu, compare to fp64 ref over 4 scale modes) dispatches on QType; only the
 // per-format fp64 reference differs and stays in its own function.
+namespace {
 template <QType QT>
 struct QTypeTag {
     static constexpr QType value = QT;
@@ -195,6 +196,8 @@ struct QTypeTag {
 
 template <typename T>
 class GgufDequant : public ::testing::Test {};
+
+}  // namespace
 
 // Every QType dequant_gpu_supported() accepts; six (Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q8_K)
 // shipped with no numerical check at any level until AUDIT_ARCH_2026 D-5.
@@ -398,8 +401,9 @@ void run_dp4a_rows(const char* name, QType qt, int N, int K) {
     std::vector<double> wref;
     ref_dequant_all(buf, N, K, qt, wref);
     for (int pass = 1; pass <= 2; ++pass) {
-        if (pass == 2)
+        if (pass == 2) {
             ASSERT_TRUE(gemv_dp4a_rows(qt, dW, q8, d8, dy, N, K, kR, true, nullptr)) << name;
+        }
         cudaDeviceSynchronize();
         for (int r = 0; r < kR; ++r) {
             std::vector<half> hy(N);

@@ -124,12 +124,14 @@ TEST(GemmF16NarrowPrefill, RefusesUnsupportedShapes) {
     const half* A = static_cast<const half*>(c.dA.p);
     const half* W0 = static_cast<const half*>(c.dW0.p);
     half* C0 = static_cast<half*>(c.dC0.p);
-    EXPECT_FALSE(gemm_f16_narrow_prefill(A, 0, 5120, W0, C0, 48, nullptr, nullptr, 0, c.ws.p, c.ws_bytes, 0));
     EXPECT_FALSE(
-        gemm_f16_narrow_prefill(A, 64, 5128, W0, C0, 48, nullptr, nullptr, 0, c.ws.p, c.ws_bytes, 0));
+        gemm_f16_narrow_prefill(A, 0, 5120, W0, C0, 48, nullptr, nullptr, 0, c.ws.p, c.ws_bytes, nullptr));
     EXPECT_FALSE(
-        gemm_f16_narrow_prefill(A, 64, 5120, W0, C0, 44, nullptr, nullptr, 0, c.ws.p, c.ws_bytes, 0));
-    EXPECT_FALSE(gemm_f16_narrow_prefill(A, 64, 5120, W0, C0, 48, W0, C0, 96, c.ws.p, c.ws_bytes, 0));
-    EXPECT_FALSE(gemm_f16_narrow_prefill(A, 64, 5120, W0, C0, 48, nullptr, C0, 48, c.ws.p, c.ws_bytes, 0));
+        gemm_f16_narrow_prefill(A, 64, 5128, W0, C0, 48, nullptr, nullptr, 0, c.ws.p, c.ws_bytes, nullptr));
+    EXPECT_FALSE(
+        gemm_f16_narrow_prefill(A, 64, 5120, W0, C0, 44, nullptr, nullptr, 0, c.ws.p, c.ws_bytes, nullptr));
+    EXPECT_FALSE(gemm_f16_narrow_prefill(A, 64, 5120, W0, C0, 48, W0, C0, 96, c.ws.p, c.ws_bytes, nullptr));
+    EXPECT_FALSE(
+        gemm_f16_narrow_prefill(A, 64, 5120, W0, C0, 48, nullptr, C0, 48, c.ws.p, c.ws_bytes, nullptr));
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

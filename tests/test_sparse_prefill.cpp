@@ -204,6 +204,7 @@ TEST_F(SparsePrefillTest, BudgetSelectsSinkRecentAndTheNeedleInOrder) {
     EXPECT_EQ(past, 7 * kBS + (kPast - (kNBlocks - 1) * kBS));
     const auto t = table_host(8);
     std::vector<int> logical;
+    logical.reserve(t.size());
     for (int phys : t)
         logical.push_back(kNBlocks - 1 - phys);
     EXPECT_TRUE(std::is_sorted(logical.begin(), logical.end()));

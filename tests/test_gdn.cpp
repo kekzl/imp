@@ -4,6 +4,7 @@
 #include "compute/gdn.h"
 
 #include <vector>
+#include <algorithm>
 #include <cmath>
 #include <type_traits>
 
@@ -499,22 +500,19 @@ TEST(GDNScanTest, ChunkBoundaryHandoff) {
     float max_diff_chunk1 = 0;
     for (int i = 0; i < chunk * inner; i++) {
         float d = std::abs(__half2float(y_full[i]) - __half2float(y_chunk1[i]));
-        if (d > max_diff_chunk1)
-            max_diff_chunk1 = d;
+        max_diff_chunk1 = std::max(max_diff_chunk1, d);
     }
     // Y_full[chunk..n_tok] vs Y_chunk2
     float max_diff_chunk2 = 0;
     for (int i = 0; i < chunk * inner; i++) {
         float d = std::abs(__half2float(y_full[chunk * inner + i]) - __half2float(y_chunk2[i]));
-        if (d > max_diff_chunk2)
-            max_diff_chunk2 = d;
+        max_diff_chunk2 = std::max(max_diff_chunk2, d);
     }
     // state_full vs state_mid (after chunk 2)
     float max_diff_state = 0;
     for (int i = 0; i < state_floats; i++) {
         float d = std::abs(state_full[i] - state_mid_host[i]);
-        if (d > max_diff_state)
-            max_diff_state = d;
+        max_diff_state = std::max(max_diff_state, d);
     }
 
     std::printf("\n  ChunkBoundaryHandoff: max_diff Y_chunk1 = %.6e\n", max_diff_chunk1);
@@ -560,14 +558,12 @@ TEST(GDNScanTest, ChunkBoundaryHandoff) {
     float max_diff_cw_y = 0;
     for (int i = 0; i < n_tok * inner; i++) {
         float d = std::abs(__half2float(y_full[i]) - __half2float(y_cw[i]));
-        if (d > max_diff_cw_y)
-            max_diff_cw_y = d;
+        max_diff_cw_y = std::max(max_diff_cw_y, d);
     }
     float max_diff_cw_state = 0;
     for (int i = 0; i < state_floats; i++) {
         float d = std::abs(state_full[i] - state_cw_host[i]);
-        if (d > max_diff_cw_state)
-            max_diff_cw_state = d;
+        max_diff_cw_state = std::max(max_diff_cw_state, d);
     }
     std::printf("  ChunkBoundaryHandoff: max_diff Y_chunkwise = %.6e\n", max_diff_cw_y);
     std::printf("  ChunkBoundaryHandoff: max_diff state_chunkwise = %.6e\n", max_diff_cw_state);
@@ -684,14 +680,12 @@ TEST(GDNScanTest, ChunkwiseProtoMatchesFused) {
     float max_diff_y = 0;
     for (int i = 0; i < n_tok * inner; i++) {
         float d = std::abs(__half2float(y_ref[i]) - __half2float(y_cw[i]));
-        if (d > max_diff_y)
-            max_diff_y = d;
+        max_diff_y = std::max(max_diff_y, d);
     }
     float max_diff_state = 0;
     for (int i = 0; i < state_floats; i++) {
         float d = std::abs(state_ref[i] - state_cw[i]);
-        if (d > max_diff_state)
-            max_diff_state = d;
+        max_diff_state = std::max(max_diff_state, d);
     }
 
     std::printf("\n  ChunkwiseProto: max_diff Y = %.6e\n", max_diff_y);

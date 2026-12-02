@@ -206,7 +206,7 @@ protected:
         std::vector<PathResult> results;
 
         {  // 1. cuBLAS materialized (the executor's historic short-prefill reference)
-            PathResult r{"cublas"};
+            PathResult r{"cublas", false, {}};
             clear_o();
             attention_cublas_prefill({.Q = &Q2,
                                       .K = &K2,
@@ -227,7 +227,7 @@ protected:
             results.push_back(std::move(r));
         }
         {  // 2. WMMA FMHA (fmha_sm120)
-            PathResult r{"fmha_sm120_f16"};
+            PathResult r{"fmha_sm120_f16", false, {}};
             clear_o();
             r.ran = fmha_sm120_prefill(Q4, K4, V4, O4, scale, causal, sw, softcap, stream_);
             if (r.ran)
@@ -235,7 +235,7 @@ protected:
             results.push_back(std::move(r));
         }
         {  // 3. FA2 register-resident, f16 QK (the short-prefill production path, #525)
-            PathResult r{"fa2_f16"};
+            PathResult r{"fa2_f16", false, {}};
             clear_o();
             r.ran = fmha_sm120_fa2_prefill(Q4, K4, V4, O4, scale, causal, sw, softcap, stream_, 0);
             if (r.ran)
@@ -243,7 +243,7 @@ protected:
             results.push_back(std::move(r));
         }
         {  // 4. flash_attention_blackwell (the dispatcher's final tier)
-            PathResult r{"blackwell"};
+            PathResult r{"blackwell", false, {}};
             clear_o();
             r.ran = flash_attention_blackwell(Q4, K4, V4, O4, scale, causal, sw, softcap, stream_, 0);
             if (r.ran)
@@ -260,8 +260,9 @@ protected:
         // hd=128 is the production hot shape: register-resident paths must not silently decline.
         // Gated on Sq>=16: 1-/2-token prefill legitimately routes to the decode path instead.
         for (auto& r : results)
-            if (HD == 128 && Sq >= 16 && (r.name == "fa2_f16" || r.name == "fmha_sm120_f16"))
+            if (HD == 128 && Sq >= 16 && (r.name == "fa2_f16" || r.name == "fmha_sm120_f16")) {
                 EXPECT_TRUE(r.ran) << r.name << " declined hd=128 config " << name;
+            }
 
         // f32-score-chain paths: exact-ish QK accumulation + f32 softmax —
         // these track the fp64 reference even on sharp data.

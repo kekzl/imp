@@ -96,7 +96,7 @@ struct Dev {
               static_cast<void*>(ws), static_cast<void*>(bm), static_cast<void*>(am), static_cast<void*>(y)})
             cudaFree(p);
     }
-    void upload(const std::vector<half>& h, int M) {
+    void upload(const std::vector<half>& h, int M) const {
         ASSERT_EQ(cudaMemcpy(x, h.data(), size_t(M) * kK * sizeof(half), cudaMemcpyHostToDevice),
                   cudaSuccess);
     }
@@ -122,8 +122,9 @@ std::vector<uint16_t> run(Dev& d, const std::vector<half>& h, int M, bool per_ro
     } else {
         static void* ws = nullptr;
         const size_t ws_bytes = gemm_tile_streamk_workspace_bytes();
-        if (route == Route::kTileStreamK && !ws)
+        if (route == Route::kTileStreamK && !ws) {
             EXPECT_EQ(cudaMalloc(&ws, ws_bytes), cudaSuccess);
+        }
         const bool sk = route == Route::kTileStreamK;
         EXPECT_TRUE(gemm_fp8_tile({.a_data = d.x8,
                                    .w_data = d.w,
@@ -181,7 +182,7 @@ TEST(Fp8ActRowsTest, QuantizeMatchesHostRule) {
             const uint8_t got = q[size_t(r) * kK + k];
             const uint8_t want = fp8_rows::encode(__half2float(bt.b[size_t(r) * kK + k]), inv);
             bad += (got & 0x80) != (want & 0x80) && (got & 0x7f) && (want & 0x7f);
-            bad += std::abs(int(got & 0x7f) - int(want & 0x7f)) > 1;
+            bad += std::abs((got & 0x7f) - (want & 0x7f)) > 1;
         }
     }
     EXPECT_EQ(bad, 0);
@@ -244,7 +245,9 @@ TEST(Fp8ActRowsTest, PerRowNoWorseThanBatchWide) {
         double e = 0.0;
         for (int n = 0; n < kN; ++n) {
             half h;
-            std::memcpy(&h, &y[n], sizeof(h));
+            __half_raw raw{};
+            raw.x = y[n];
+            h = half(raw);
             e += std::fabs(double(__half2float(h)) - ref[n]);
         }
         return e / kN;

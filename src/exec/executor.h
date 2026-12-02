@@ -268,8 +268,8 @@ public:
     // Writes to d_result (must be SAMPLE_SCRATCH_BYTES) and async-copies to
     // h_pinned. No host-device sync; order via an event.
     // Eager (not captured): a sampler that enqueued nothing throws (#2307).
-    void masked_sample_async(const InferenceState& state, const Tensor& logits, int32_t* d_result,
-                             int32_t* h_pinned, cudaStream_t stream);
+    static void masked_sample_async(const InferenceState& state, const Tensor& logits, int32_t* d_result,
+                                    int32_t* h_pinned, cudaStream_t stream);
 
     // Set centralized VRAM allocator for budget-tracked allocations.
     // Must be called before allocate_workspaces() / pre_dequant_weights().

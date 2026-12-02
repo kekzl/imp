@@ -33,6 +33,7 @@ const char* model_dir() { return std::getenv("IMP_TEST_MODEL_INKLING"); }
 
 std::vector<int32_t> prompt() {
     std::vector<int32_t> ids;
+    ids.reserve(kPrompt + kSteps);
     for (int i = 0; i < kPrompt + kSteps; ++i)
         ids.push_back(1000 + (i * 7919) % 50000);
     return ids;
@@ -168,8 +169,9 @@ TEST(InklingLora, ZeroDeltaLeavesTheForwardUnchanged) {
     if (!model_dir())
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
+    if (!fx.loaded) {
         ASSERT_TRUE(fx.load(model_dir()));
+    }
     LoraAdapter a;
     a.set_targets(kInklingLoraTargets);
     ASSERT_TRUE(a.load(write_adapter(make_pairs(fx.w.cfg, true), "inkling_lora_zero"), fx.w.cfg.n_layers));
@@ -197,8 +199,9 @@ TEST(InklingLora, DeltaMatchesTheMergedWeights) {
     if (!model_dir())
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
+    if (!fx.loaded) {
         ASSERT_TRUE(fx.load(model_dir()));
+    }
     const std::vector<Pair> pairs = make_pairs(fx.w.cfg, false);
     LoraAdapter a;
     a.set_targets(kInklingLoraTargets);
@@ -211,6 +214,7 @@ TEST(InklingLora, DeltaMatchesTheMergedWeights) {
     const std::vector<float> base = run(fx.w, fx.va, nullptr);
     const std::vector<float> lora = run(fx.w, fx.va, &sc.l);
     std::vector<std::vector<half>> orig;
+    orig.reserve(pairs.size());
     for (const Pair& p : pairs)
         orig.push_back(merge(fx.w, p, a.scale()));
     const std::vector<float> merged = run(fx.w, fx.va, nullptr);
@@ -230,8 +234,9 @@ TEST(InklingLora, AnAdapterOnOtherModulesRefusesTheLoad) {
     if (!model_dir())
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING not set";
     Fixture& fx = fixture();
-    if (!fx.loaded)
+    if (!fx.loaded) {
         ASSERT_TRUE(fx.load(model_dir()));
+    }
     std::vector<Pair> q = make_pairs(fx.w.cfg, true);
     q.resize(1);
     const std::string dir = write_adapter(q, "inkling_lora_experts",

@@ -86,8 +86,7 @@ MxfpBuf build_mxfp4(int ne, int64_t n_rows_total, int64_t K, Lcg& g, int exp_lo,
             int bias = static_cast<int>(g.byte()) % 5;  // 0..4 octave row bias
             for (int64_t bk = 0; bk < kb32; bk++) {
                 int u = exp_lo + (g.byte() % span) + bias;
-                if (u > 254)
-                    u = 254;
+                u = std::min(u, 254);
                 sp[bk] = static_cast<uint8_t>(u);
             }
             // plant a single hot block per expert to make the tensor scale wide

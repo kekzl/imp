@@ -92,6 +92,7 @@ TEST(InklingAttnPaged, DISABLED_DecodeHotColdBench) {
                 cudaEventSynchronize(t1);
                 cudaEventElapsedTime(&ms_h, t0, t1);
                 std::vector<inkling::AttnArgs> rot;
+                rot.reserve(copies);
                 for (int c = 0; c < copies; ++c)
                     rot.push_back(args_for(arm, c));
                 cudaEventRecord(t0);

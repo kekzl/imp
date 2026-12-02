@@ -18,8 +18,8 @@
 //   gemma4v mmproj    : mmproj-gemma4-26b-bf16.gguf (1194827840 bytes)
 //
 // Regeneration (host stays clean; run on the 5090 in the test container):
-//   IMP_TEST_MMPROJ=/models/gemma-3-4b-vl/mmproj-F16.gguf \
-//   IMP_TEST_MMPROJ_GEMMA4=/models/gemma-3-4b-vl/mmproj-gemma4-26b-bf16.gguf \
+//   IMP_TEST_MMPROJ=/models/gemma-3-4b-vl/mmproj-F16.gguf
+//   IMP_TEST_MMPROJ_GEMMA4=/models/gemma-3-4b-vl/mmproj-gemma4-26b-bf16.gguf
 //   IMP_VISION_GOLDEN_DUMP=1 imp-tests --gtest_filter='VisionGolden.*'
 //   then paste the emitted blocks below (overwrite the matching arch).
 // See tests/refs/README.md.

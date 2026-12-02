@@ -98,6 +98,7 @@ protected:
     // every row carries different content and a different length.
     std::vector<std::vector<int32_t>> distinct_prompts(int n_seqs) const {
         std::vector<std::vector<int32_t>> out;
+        out.reserve(n_seqs);
         for (int i = 0; i < n_seqs; ++i)
             out.emplace_back(tokens_.begin(), tokens_.end() - i);
         return out;

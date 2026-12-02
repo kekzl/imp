@@ -69,9 +69,9 @@ TEST_P(ConstrainMaskTest, ModelVocabLargerThanTokenizerMasksPadding) {
 
     ASSERT_EQ(cudaGetLastError(), cudaSuccess) << "test setup left a CUDA error behind";
     if (c.kind == MaskKind::kRegex)
-        rc.apply_mask(d, model_vocab, 0);
+        rc.apply_mask(d, model_vocab, nullptr);
     else
-        gc.apply_mask(d, model_vocab, 0);
+        gc.apply_mask(d, model_vocab, nullptr);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess)
         << "apply_mask raised a CUDA error: the allow-list upload is sized from the model "
            "vocabulary while the buffer is sized from the tokenizer";
@@ -94,7 +94,7 @@ INSTANTIATE_TEST_SUITE_P(
         MaskCase{"Grammar", MaskKind::kGrammar, "root ::= \"Paris\"",
                  "'Paris' is the only production and must survive the mask",
                  "'Lyon' is not in the grammar and must be masked", " leaked through the grammar mask"}),
-    [](const ::testing::TestParamInfo<MaskCase>& info) { return std::string(info.param.name); });
+    [](const ::testing::TestParamInfo<MaskCase>& pinfo) { return std::string(pinfo.param.name); });
 
 }  // namespace
 }  // namespace imp
