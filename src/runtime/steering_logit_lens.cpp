@@ -2,7 +2,8 @@
 // after the step sampled. Raw model distribution per layer: penalties, bias and constraints are not
 // applied (the sampled token's logprob in output_logprobs is the processed one).
 
-#include "runtime/engine.h"
+#include "runtime/request_steering.h"
+#include "memory/vram_allocator.h"
 #include "runtime/config.h"
 #include "core/config/diagnostics.h"
 #include "core/logging.h"
@@ -12,30 +13,43 @@
 #include "model/tokenizer.h"
 #include "runtime/request.h"
 #include "runtime/decode_logits_diag.h"
+#include "exec/sae.h"
+#include "lora/control_vector.h"
 
 #include <algorithm>
 
 namespace imp {
 
-bool Engine::decode_eager_only_(const std::vector<std::shared_ptr<Request>>& rows) {
+RequestSteering::RequestSteering(EngineServices svc) : svc_(svc) {}
+
+// Here: the complete ControlVectorDevice, SaeDevice and DecodeLogitsDiag the unique_ptrs free.
+RequestSteering::~RequestSteering() = default;
+
+void RequestSteering::collect(const std::vector<std::shared_ptr<Request>>& rows,
+                              const std::vector<int32_t>& tokens, cudaStream_t stream) {
+    lens_collect_(rows, tokens, stream);  // after the logits reads; disarms the lens
+    sae_collect_(rows, stream);           // SAE features (row 116); disarms the SAE
+}
+
+bool RequestSteering::arm_decode(const std::vector<std::shared_ptr<Request>>& rows) {
     std::vector<int> idx;  // decode: hidden_ row i is rows[i]
     for (int i = 0; i < static_cast<int>(rows.size()); ++i)
         if (rows[i]->logit_lens > 0)
             idx.push_back(i);
     const bool lens = !idx.empty();
     if (lens)
-        executor_->set_lens_rows(std::move(idx));
+        svc_.executor->set_lens_rows(std::move(idx));
     const bool sae = sae_arm_decode_(rows);  // SAE features and clamps (row 116) ride the same eager step
-    return lens || sae || runtime_config_.diagnostics->profile;
+    return lens || sae || svc_.rc.diagnostics->profile;
 }
 
-void Engine::logit_lens_arm_prefill_(const Request& req, int n_tokens) {
+void RequestSteering::arm_prefill_lens(const Request& req, int n_tokens) {
     if (req.logit_lens > 0 && n_tokens > 0)
-        executor_->set_lens_rows({n_tokens - 1});  // the chunk's last row predicts the first output token
+        svc_.executor->set_lens_rows({n_tokens - 1});  // the chunk's last row predicts the first output token
 }
 
-void Engine::logit_lens_collect_(const std::vector<std::shared_ptr<Request>>& rows,
-                                 const std::vector<int32_t>& tokens, cudaStream_t stream) {
+void RequestSteering::lens_collect_(const std::vector<std::shared_ptr<Request>>& rows,
+                                    const std::vector<int32_t>& tokens, cudaStream_t stream) {
     std::vector<Request*> reqs;
     std::vector<int32_t> targets;
     int top_n = 0;
@@ -47,13 +61,13 @@ void Engine::logit_lens_collect_(const std::vector<std::shared_ptr<Request>>& ro
         top_n = std::max(top_n, rows[i]->logit_lens);
     }
     if (reqs.empty()) {
-        executor_->set_lens_rows({});
+        svc_.executor->set_lens_rows({});
         return;
     }
     LogitLensResult out;
-    const bool ok = executor_->logit_lens_readout(targets, top_n, out, stream);
-    executor_->set_lens_rows({});
-    Tokenizer* tok = model_->tokenizer();
+    const bool ok = svc_.executor->logit_lens_readout(targets, top_n, out, stream);
+    svc_.executor->set_lens_rows({});
+    Tokenizer* tok = svc_.model->tokenizer();
     for (int r = 0; r < static_cast<int>(reqs.size()); ++r) {
         // One entry per output token even on a failed readout: output_lens stays parallel to output_tokens.
         auto& step = reqs[r]->output_lens.emplace_back();
@@ -78,12 +92,12 @@ void Engine::logit_lens_collect_(const std::vector<std::shared_ptr<Request>>& ro
         IMP_LOG_WARN("logit lens: readout failed for %zu row(s), entries left empty", reqs.size());
 }
 
-void Engine::decode_logits_diag_(const Request& req, const float* logits, int vocab, int32_t forced) {
-    const auto& d = *runtime_config_.diagnostics;
+void RequestSteering::decode_logits_diag(const Request& req, const float* logits, int vocab, int32_t forced) {
+    const auto& d = *svc_.rc.diagnostics;
     if (d.decode_logits_dump.empty() && d.decode_logits_ref.empty())
         return;
     if (!decode_logits_diag_state_)
-        decode_logits_diag_state_ = std::make_shared<DecodeLogitsDiag>(d.decode_logits_dump,
+        decode_logits_diag_state_ = std::make_unique<DecodeLogitsDiag>(d.decode_logits_dump,
                                                                        d.decode_logits_ref);
     // Called before take_forced: forced_pos is the scored token, the last one ends the forced run.
     decode_logits_diag_state_->row(logits, vocab, forced, req.forced_pos + 1 == req.forced_decode.size());

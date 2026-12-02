@@ -2,7 +2,8 @@
 // forward (every position of a request with clamps, the sampled position of one with sae_top),
 // read the features out after the step.
 
-#include "runtime/engine.h"
+#include "runtime/request_steering.h"
+#include "memory/vram_allocator.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/sae.h"
@@ -13,17 +14,17 @@
 
 namespace imp {
 
-int Engine::sae_load(const std::string& dir) {
-    if (!model_ || !executor_)
+int RequestSteering::sae_load(const std::string& dir) {
+    if (!svc_.model || !svc_.executor)
         return 0;
-    if (!caps_.sae) {  // gated residual (hc_count x d_model) or an own forward: no layer the SAE reads
+    if (!svc_.caps.sae) {  // gated residual (hc_count x d_model) or an own forward: no layer the SAE reads
         IMP_LOG_ERROR("sae: %s refused, the loaded forward has no residual stream it is shaped for",
                       dir.c_str());
         return 0;
     }
     SaeHost host;
     std::string why;
-    if (!load_sae_dir(dir, model_->config().d_model, model_->n_layers(), host, &why)) {
+    if (!load_sae_dir(dir, svc_.model->config().d_model, svc_.model->n_layers(), host, &why)) {
         IMP_LOG_ERROR("%s", why.c_str());
         return 0;
     }
@@ -31,9 +32,9 @@ int Engine::sae_load(const std::string& dir) {
     dev->layer = host.layer;
     dev->d_model = host.d_model;
     dev->width = host.width;
-    cudaStream_t s = decode_stream();
+    cudaStream_t s = svc_.decode_stream;
     auto up = [&](VramOwned<float>& dst, const std::vector<float>& src, const char* tag) {
-        dst = VramOwned<float>(vram_alloc_, src.size(), tag);
+        dst = VramOwned<float>(svc_.vram, src.size(), tag);
         return dst && cudaMemcpyAsync(dst.get(), src.data(), src.size() * sizeof(float),
                                       cudaMemcpyHostToDevice, s) == cudaSuccess;
     };
@@ -47,12 +48,10 @@ int Engine::sae_load(const std::string& dir) {
         return 0;
     }
     sae_ = std::move(dev);
-    executor_->set_sae(sae_.get());
+    svc_.executor->set_sae(sae_.get());
     IMP_LOG_INFO("sae: %s loaded, layer %d, width %d", dir.c_str(), sae_->layer, sae_->width);
     return sae_->width;
 }
-
-int Engine::sae_width() const { return sae_ ? sae_->width : 0; }
 
 namespace {
 
@@ -60,7 +59,7 @@ bool wants_sae(const Request& r) { return r.sae_top > 0 || !r.sae_clamp.empty();
 
 }  // namespace
 
-bool Engine::sae_arm_decode_(const std::vector<std::shared_ptr<Request>>& rows) {
+bool RequestSteering::sae_arm_decode_(const std::vector<std::shared_ptr<Request>>& rows) {
     if (!sae_)
         return false;
     std::vector<SaeRowSpec> spec;  // decode: hidden_ row i is rows[i]
@@ -68,12 +67,13 @@ bool Engine::sae_arm_decode_(const std::vector<std::shared_ptr<Request>>& rows) 
         if (wants_sae(*rows[i]))
             spec.push_back({i, rows[i]->sae_top > 0, rows[i]->sae_clamp});
     const bool on = !spec.empty();
-    if (on || executor_->sae_armed())  // never leave an earlier arm on a foreign forward
-        executor_->set_sae_rows(std::move(spec), decode_stream());
+    if (on || svc_.executor->sae_armed())  // never leave an earlier arm on a foreign forward
+        svc_.executor->set_sae_rows(std::move(spec), svc_.decode_stream);
     return on;
 }
 
-void Engine::sae_arm_prefill_(const Request& req, int n_tokens, bool last_chunk, cudaStream_t stream) {
+void RequestSteering::arm_prefill_sae(const Request& req, int n_tokens, bool last_chunk,
+                                      cudaStream_t stream) {
     if (!sae_)
         return;
     std::vector<SaeRowSpec> spec;
@@ -86,16 +86,16 @@ void Engine::sae_arm_prefill_(const Request& req, int n_tokens, bool last_chunk,
                 spec.push_back({i, last_chunk && req.sae_top > 0 && i == n_tokens - 1, req.sae_clamp});
         }
     }
-    if (!spec.empty() || executor_->sae_armed())
-        executor_->set_sae_rows(std::move(spec), stream);
+    if (!spec.empty() || svc_.executor->sae_armed())
+        svc_.executor->set_sae_rows(std::move(spec), stream);
 }
 
-void Engine::sae_collect_(const std::vector<std::shared_ptr<Request>>& rows, cudaStream_t stream) {
-    if (!sae_ || !executor_->sae_armed())
+void RequestSteering::sae_collect_(const std::vector<std::shared_ptr<Request>>& rows, cudaStream_t stream) {
+    if (!sae_ || !svc_.executor->sae_armed())
         return;
     SaeReadout out;
-    const bool ok = executor_->sae_readout(out, stream);
-    executor_->set_sae_rows({}, stream);
+    const bool ok = svc_.executor->sae_readout(out, stream);
+    svc_.executor->set_sae_rows({}, stream);
     int r = 0;  // readout rows come in row order: one per request with sae_top
     for (const auto& req : rows) {
         if (req->sae_top <= 0)

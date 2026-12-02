@@ -717,7 +717,8 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         }
     };
 
-    sae_arm_prefill_(*req, state.n_tokens, is_last_chunk, pf_stream);  // SAE clamps/features (row 116)
+    steering_.arm_prefill_sae(*req, state.n_tokens, is_last_chunk,
+                              pf_stream);  // SAE clamps/features (row 116)
     if (!is_last_chunk) {
         Tensor logits_out;
 
@@ -732,7 +733,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
                                               ppl_capture_.d_nll.get(), pf_stream,
                                               ppl_capture_.d_match.get());
         }
-        prompt_logprobs_chunk_(*req, offset, chunk_len, pf_stream);
+        steering_.prompt_logprobs_chunk(*req, offset, chunk_len, pf_stream);
 
         // Embedding pooling for this chunk (#1005): hidden_ still holds it.
         if (req->embedding_request)
@@ -830,11 +831,11 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
             sampler_enqueued_or_throw(sample_enqueued, "step_prefill_one");
             next_token = *h_sample_pinned_.as<int32_t>();
         } else if (req->needs_prefill_logits()) {
-            logit_lens_arm_prefill_(*req, state.n_tokens);
+            steering_.arm_prefill_lens(*req, state.n_tokens);
             executor_->forward_logits(state, prefill_logits_out, pf_stream);
             phrase_save_logits_(*req, prefill_logits_out, pf_stream);  // before sampling shapes them
-            cfg_prefill_logits_(*req, prefill_logits_out,
-                                pf_stream);  // guidance: save (shadow) or combine (owner)
+            steering_.cfg_prefill_logits(*req, prefill_logits_out,
+                                         pf_stream);  // guidance: save (shadow) or combine (owner)
             auto sampled = executor_->sample_from_logits(prefill_logits_out, state, pf_stream);
             next_token = sampled[0];
 
@@ -862,9 +863,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
                                                               next_token, req->top_logprobs,
                                                               model_->tokenizer()));
         }
-        logit_lens_collect_({req}, {next_token},
-                            pf_stream);  // after the logits_ reads above; disarms the lens
-        sae_collect_({req}, pf_stream);  // SAE features of the first output token; disarms the SAE
+        steering_.collect({req}, {next_token}, pf_stream);  // lens + SAE of token 0, after the logits_ reads
 
         // Teacher-forced NLL for the LAST chunk (imp_perplexity), after
         // sampling + logprob extraction: the partial pass overwrites logits_,
@@ -874,11 +873,11 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
                                               ppl_capture_.d_nll.get(), pf_stream,
                                               ppl_capture_.d_match.get());
         }
-        prompt_logprobs_chunk_(*req, offset, chunk_len, pf_stream);
+        steering_.prompt_logprobs_chunk(*req, offset, chunk_len, pf_stream);
 
         next_token = phrase_first_token_(*req, next_token, pf_stream);  // banned phrase in token 0: resampled
         req->output_tokens.push_back(next_token);
-        cfg_first_token_(*req);  // a guidance owner hands its first token to its shadow
+        steering_.cfg_first_token(*req);  // a guidance owner hands its first token to its shadow
         track_think_state(*req, next_token);
 
         Tokenizer* tok = model_->tokenizer();
