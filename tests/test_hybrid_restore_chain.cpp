@@ -241,7 +241,7 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
                 break;
             (void)engine->step();
             if (!captured && out_state && !req->output_tokens.empty()) {
-                const int slot = engine->recurrent_slot(req->id);
+                const int slot = engine->stop_snapshot().recurrent_slot(req->id);
                 if (slot >= 0) {
                     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
                     IMP_CUDA_CHECK_LOG(
@@ -489,7 +489,7 @@ TEST_P(HybridRestoreChainTest, TranscriptRestoreStateStaysClose) {
                 break;
             (void)engine->step();
             if (!captured && out_state && !req->output_tokens.empty()) {
-                const int slot = engine->recurrent_slot(req->id);
+                const int slot = engine->stop_snapshot().recurrent_slot(req->id);
                 if (slot >= 0) {
                     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
                     IMP_CUDA_CHECK_LOG(

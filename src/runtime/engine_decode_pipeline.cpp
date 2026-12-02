@@ -64,8 +64,9 @@ bool Engine::pipeline_enqueue_next_(int parity, cudaStream_t stream) {
         // Per-row sampling state for a CHAINED step (seed one step ahead of the host-visible
         // output count; penalties read the device-side history including the in-flight token).
         InferenceState per = bd.base_state;
-        fill_sampling_params(*bd.rows[i], per);
-        graph_.finish_row_state(*bd.rows[i], i, per, think_end_id_, think_newline_id_);
+        stop_.fill_sampling_params(*bd.rows[i], per);
+        graph_.finish_row_state(*bd.rows[i], i, per, stop_.vocab().think_end_id,
+                                stop_.vocab().think_newline_id);
         Tensor seq_logits = logits.slice(i, i + 1);
         if (!executor_->sample_single_from_logits_async(seq_logits, per, i, stream)) {
             // Statically unreachable (eligibility excludes every decline
@@ -95,7 +96,7 @@ bool Engine::pipeline_enter_(std::vector<std::shared_ptr<Request>>& rows, const 
     for (int i = 0; i < n; ++i) {
         auto& req = rows[i];
         InferenceState per = state;
-        fill_sampling_params(*req, per);
+        stop_.fill_sampling_params(*req, per);
         req->pipe_inflight_force = per.force_token;  // the entry step is the first in-flight one
         per.seed = compute_step_seed(*req);
         per.penalty_tokens = nullptr;
@@ -259,8 +260,9 @@ void Engine::pipeline_collect_process_(cudaStream_t stream) {
             continue;  // finished/cancelled while this step was in flight — discard
         const int32_t next_token = toks[i];
         req->output_tokens.push_back(next_token);
-        track_think_state(*req, next_token);
-        if (should_stop(*req, next_token) || static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
+        stop_.track_think_state(*req, next_token);
+        if (stop_.should_stop(*req, next_token) ||
+            static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
             // The successor step (if chained) still writes this row's next
             // KV slot — defer the release until no step references it.
             req->status = RequestStatus::FINISHED;

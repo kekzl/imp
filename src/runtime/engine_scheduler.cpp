@@ -304,8 +304,8 @@ int Engine::step_async_graph_resume() {
         bool generation_done = false;
         if (token >= 0) {
             req->output_tokens.push_back(token);
-            track_think_state(*req, token);
-            bool is_stop = should_stop(*req, token);
+            stop_.track_think_state(*req, token);
+            bool is_stop = stop_.should_stop(*req, token);
             generation_done = is_stop || static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
             if (!generation_done)
                 return 1;
@@ -812,7 +812,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                    // the </think> token. Launching the loop here instead
                    // produced 1-token budget-stopped loops with a full
                    // recapture each, and </think> was never forced.
-                   !think_end_due_(*decode_batch[0])) {
+                   !stop_.think_end_due(*decode_batch[0])) {
             // Budgeted think interior: the loop handles the budget device-
             // side in bounded bursts so the host catches the think→answer
             // transition and resumes verification in the draft-rich answer
@@ -1073,7 +1073,7 @@ void Engine::decode_build_inference_state_(GPUBatch& gpu_batch,
     state.max_context_len = max_ctx;
     state.is_prefill = false;
     mrope_.bind_decode(state, valid_decode, dec_stream);
-    fill_sampling_params(*valid_decode[0], state);
+    stop_.fill_sampling_params(*valid_decode[0], state);
 
     // Derive per-step seed: mix request seed with output count so each
     // decode step gets a different random draw.  Without this, seed=-1
@@ -1083,11 +1083,11 @@ void Engine::decode_build_inference_state_(GPUBatch& gpu_batch,
 
     // Penalties (single-sequence only)
     if (gpu_batch.n_sequences == 1) {
-        upload_penalties(*valid_decode[0], state, dec_stream);
+        stop_.upload_penalties(*valid_decode[0], state, dec_stream);
     }
 
     // Recurrent state
-    (void)fill_recurrent_state(*valid_decode[0], state, false, dec_stream);  // reset=false cannot fail
+    (void)stop_.fill_recurrent_state(*valid_decode[0], state, false, dec_stream);  // reset=false cannot fail
 
     // Check if any request needs logprobs or constrained mode
     // ONE flag for "this batch is driven by a host-side constraint FSM":
@@ -1171,7 +1171,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
     for (int i = 0; i < n; i++) {
         auto& req = valid_decode[i];
         InferenceState per_state = state;
-        fill_sampling_params(*req, per_state);
+        stop_.fill_sampling_params(*req, per_state);
         // Per-step seed (same fix as single-sequence path)
         per_state.seed = compute_step_seed(*req);
         per_state.penalty_tokens = nullptr;
@@ -1195,12 +1195,12 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
                 per_state.penalty_tokens = d_penalty_hist_.get() + ((size_t)slot * penalty_hist_cap_);
                 per_state.n_penalty_tokens = need;
                 pen_row_slot[i] = slot;
-            } else if (d_penalty_tokens_ && (size_t)need <= d_penalty_tokens_capacity_) {
+            } else if (stop_.penalty().d_tokens && (size_t)need <= stop_.penalty().capacity) {
                 // No slot pool: the old shared-buffer upload path.
-                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_penalty_tokens_.get(), req->output_tokens.data(),
+                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(stop_.penalty().d_tokens.get(), req->output_tokens.data(),
                                                    (size_t)need * sizeof(int32_t), cudaMemcpyHostToDevice,
                                                    dec_stream));
-                per_state.penalty_tokens = d_penalty_tokens_.get();
+                per_state.penalty_tokens = stop_.penalty().d_tokens.get();
                 per_state.n_penalty_tokens = need;
             }
         }
@@ -1271,18 +1271,18 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
     for (int i : sync_rows) {
         auto& req = valid_decode[i];
         InferenceState per_state = state;
-        fill_sampling_params(*req, per_state);
+        stop_.fill_sampling_params(*req, per_state);
         per_state.seed = compute_step_seed(*req);
         per_state.penalty_tokens = nullptr;
         per_state.n_penalty_tokens = 0;
         bool req_needs_pen = (req->repetition_penalty != 1.0f || req->frequency_penalty != 0.0f ||
                               req->presence_penalty != 0.0f);
-        if (req_needs_pen && !req->output_tokens.empty() && d_penalty_tokens_) {
+        if (req_needs_pen && !req->output_tokens.empty() && stop_.penalty().d_tokens) {
             size_t rn = req->output_tokens.size();
-            if (rn <= d_penalty_tokens_capacity_) {
-                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_penalty_tokens_.get(), req->output_tokens.data(),
+            if (rn <= stop_.penalty().capacity) {
+                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(stop_.penalty().d_tokens.get(), req->output_tokens.data(),
                                                    rn * sizeof(int32_t), cudaMemcpyHostToDevice, dec_stream));
-                per_state.penalty_tokens = d_penalty_tokens_.get();
+                per_state.penalty_tokens = stop_.penalty().d_tokens.get();
                 per_state.n_penalty_tokens = static_cast<int>(rn);
             }
         }
@@ -1630,7 +1630,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
         // matching per token but only fires in the eager step_decode path,
         // so route through it whenever the request started inside a think
         // block on a model that lacks single-token think markers.
-        const bool needs_eager_for_text_think = dreq->in_think_block && think_end_id_ < 0;
+        const bool needs_eager_for_text_think = dreq->in_think_block && stop_.vocab().think_end_id < 0;
         if (async_compatible && !needs_eager_for_text_think && dreq->status == RequestStatus::DECODING &&
             !dreq->output_tokens.empty()) {
             int32_t last_token = dreq->output_tokens.back();

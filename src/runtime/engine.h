@@ -17,6 +17,7 @@
 #include "runtime/steering/request_steering.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/spec/spec_decoder.h"
+#include "runtime/stop/stop_and_snapshot.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/suffix_draft.h"
@@ -34,7 +35,6 @@
 #include "memory/vram_allocator.h"
 #include "vision/inkling_vision.h"
 #include "memory/vram_owned.h"
-#include "runtime/stop_mask.h"
 #include "exec/executor_fwd.h"
 #include "exec/inference_state.h"
 #include "memory/device_owned.h"
@@ -110,6 +110,10 @@ public:
     [[nodiscard]] bool control_vector_set(int id, float scale);
     // CFG, control vectors, SAE, logit lens, prompt logprobs (B-172 step 2, runtime/steering/).
     RequestSteering& steering() noexcept { return steering_; }
+    // Stop vocabulary, think state, sampling params, recurrent slots, prefix snapshots, banned
+    // phrases (B-172 step 5, runtime/stop/).
+    StopAndSnapshot& stop_snapshot() noexcept { return stop_; }
+    const StopAndSnapshot& stop_snapshot() const noexcept { return stop_; }
 
     // Lens, SAE, LoRA, control vector, phrase ban, CFG on this load (C-6); add_request drops the rest.
     [[nodiscard]] const EngineCapabilities& capabilities() const { return caps_; }
@@ -136,8 +140,6 @@ public:
     // Only valid when the loaded model is encoder-only (profile().is_encoder).
     [[nodiscard]] bool encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out);
     bool is_encoder_model() const { return encoder_ws_storage_ != nullptr; }
-    // The model has a reasoning closer id the engine can force (</think> or Harmony <|end|>, #2420).
-    [[nodiscard]] bool think_closer_available() const noexcept { return think_end_id_ >= 0; }
     // Tokens one encoder_embed call can take, [CLS]/[SEP] included (0 = not an encoder).
     int encoder_max_tokens() const;
 
@@ -145,12 +147,11 @@ public:
     Scheduler* scheduler() const noexcept { return scheduler_.get(); }
     KVCacheManager* kv_manager() const noexcept { return kv_manager_.get(); }
 
-    // The recurrent (SSM/GDN) state pool, or nullptr without one, and the
-    // slot a request holds (-1 once released at finish). Readable so a test
+    // The recurrent (SSM/GDN) state pool, or nullptr without one (the slot a request holds:
+    // stop_snapshot().recurrent_slot). Readable so a test
     // can compare STATE across two prefill routes: a chained snapshot restore
     // and a cold prefill can diverge in state before it crosses an argmax.
     SSMState* ssm_state() const noexcept { return ssm_state_.get(); }
-    int recurrent_slot(int req_id) const;
     // A graph burst (running or parked) still references req_id: false after cancel_request(Wait) (C-5).
     [[nodiscard]] bool graph_burst_holds(int req_id) const;
 
@@ -184,7 +185,6 @@ public:
     // or an over-long prompt overruns the KV/position buffers (SIGSEGV).
     int max_seq_len() const noexcept { return rt_.max_seq_len; }
     const ChatTemplate& chat_template() const noexcept { return chat_template_; }
-    const std::vector<int32_t>& banned_token_ids() const { return banned_token_ids_; }
     GraphExecutor* executor() const noexcept { return executor_.get(); }
     VRAMAllocator& vram_allocator() noexcept { return vram_alloc_; }
 
@@ -277,22 +277,9 @@ private:
     // DSpark block drafter (speculative.dspark_model): spec_.load_dspark, then the batch clamp to one
     // sequence (rt_, runtime_config_, scheduler_), engine_weight_upload.cpp.
     [[nodiscard]] bool init_dspark_();
-    // Banned phrases (row 118, runtime/phrase_ban.h): token-0 logits saved at prefill, token 0 checked
-    // and resampled on a hit, every decode append checked (true = rewound to the phrase start).
-    void phrase_save_logits_(Request& req, const Tensor& logits, cudaStream_t stream);
-    int32_t phrase_first_token_(Request& req, int32_t token, cudaStream_t stream, bool resample = false);
+    // Banned phrases glue (StopAndSnapshot::phrase_after_append decides): drains the decode pipeline,
+    // resyncs the penalty history, then rewinds. true = rewound to the phrase start.
     [[nodiscard]] bool phrase_after_append_(Request& req, cudaStream_t stream);
-    void phrase_rewind_(Request& req, size_t pos, cudaStream_t stream);
-    void phrase_ban_init_(Request& req) const;
-    VramOwned<float> phrase_scratch_;  // [vocab] token-0 logits for a resample
-    struct PhraseRecurrent;            // hybrids: recurrent slabs + replay logprobs, engine_phrase_ban.cpp
-    struct PhraseRecurrentFree {
-        void operator()(PhraseRecurrent* p) const;
-    };
-    std::unordered_map<int, std::unique_ptr<PhraseRecurrent, PhraseRecurrentFree>> phrase_rec_;
-    PhraseRecurrent& phrase_rec_of_(int req_id);
-    void phrase_release_(int req_id);
-    void phrase_snapshot_(Request& req, int slot, int consumed, cudaStream_t stream);
     // Guidance glue: RequestSteering::cfg_tick decides, this schedules owners and ends shadows.
     void cfg_tick_();
     void decode_append_row_(std::shared_ptr<Request>& req, int32_t next_token, Tokenizer* tok,
@@ -344,11 +331,8 @@ private:
     // ── Model-specific state ─────────────────────────────────────────
     std::unique_ptr<SSMState> ssm_state_;
 
-    // Recurrent (SSM/GDN) state-slot allocator. One slot per concurrent
-    // sequence (capacity == config.max_batch_size). Slots MUST be unique
-    // among live sequences: the recurrent state IS the sequence's memory, so
-    // a shared slot leaks one request's context into another.
-    std::vector<int> free_recurrent_slots_;           // available slot ids
+    // Recurrent (SSM/GDN) state slot of each live sequence; the allocator and its free list are
+    // StopAndSnapshot's (stop/stop_slots.cpp).
     RecurrentSlotMap recurrent_slot_of_;              // req.id -> slot
     // Device-side slot table for BATCHED GDN decode: max_batch_size ints,
     // allocated once beside the SSM state, refilled per step. Stable POINTER
@@ -356,7 +340,6 @@ private:
     // in the step can change without forcing a re-capture.
     VramOwned<int> d_ssm_seq_slots_;
     std::vector<int> h_ssm_seq_slots_, h_seq_ids_;  // per decode row: recurrent slot, request id
-    bool recurrent_slots_initialized_ = false;
     // Recurrent-state snapshots (hybrid prefix caching): LRU store of
     // per-sequence SSM/GDN state slabs keyed by the chained KV block hash of
     // the block-aligned prompt prefix they cover. Saved once per prefill,
@@ -364,10 +347,6 @@ private:
     // shared history (dense models need KV blocks only; hybrids also need
     // the recurrent state at the skip boundary).
     std::unique_ptr<RecurrentSnapshotStore> recurrent_snapshots_;
-    // SWA window snapshots (kv_cache.swa_snapshot_mb): packed windowed-layer
-    // KV per prefix hash, makes prefix caching valid under SWA sizing.
-    std::unique_ptr<RecurrentSnapshotStore> swa_snapshots_;
-    VramOwned<char> swa_snap_slab_;  // pack/save scratch, swa_snapshot_bytes()
     // Hybrid decode fairness: round-robin rotation state for the batch-1
     // recurrent decode (quantum-based; see step_decode).
     int hybrid_active_req_ = -1;    // request id currently holding the decode slice
@@ -395,18 +374,6 @@ private:
     // (SfAtom slab + nvfp4_moe): held after weight upload until
     // pre_dequant_weights builds the caches. Plain cudaMalloc (not the async
     // pool) so the release is immediately visible to cudaMemGetInfo readers.
-    // The banned-token list is built once at warmup; one engine-owned copy,
-    // uploaded once, serves all three graph paths (AUDIT B28).
-    // VramOwned, not a raw pointer plus cudaFree in engine.cpp: pairs the
-    // alloc/free in one place. Frees through the allocator that produced it,
-    // once, in its own destructor.
-    VramOwned<int32_t> d_banned_tokens_;
-    // Upload d_banned_tokens_ if not already resident. Returns nullptr when
-    // the list is empty or the upload failed; callers then simply mask nothing.
-    const int32_t* banned_tokens_device_(cudaStream_t stream);
-
-    // Stop ids masked on the steps should_stop would suppress one (stop_mask.h).
-    StopMask stop_mask_;
 
     ChatTemplate chat_template_;
 
@@ -482,7 +449,6 @@ private:
     // break overhead; resets to 8 on a successful verify.
     int spec_rr_yield_interval_ = 8;
 
-    VramOwned<int32_t> d_penalty_tokens_;
     // Per-request device-resident penalty histories for the n>1 decode loop
     // (#1755). A slot holds the history on device; one kernel appends each
     // step's sampled tokens from the sample slots. req_id-keyed with lazy
@@ -510,7 +476,6 @@ private:
     // consumed synchronously per chunk (host accumulation on the request) so
     // interleaved chunks of concurrent embedding requests can share it.
     VramOwned<float> d_embed_pool_scratch_;
-    size_t d_penalty_tokens_capacity_ = 0;
 
     // Device buffers: encoder_workspace_free in ~Engine. MTP spec-decode state: spec_ (spec/spec_decoder.h).
     std::unique_ptr<EncoderWorkspace, EncoderWorkspaceDeleter> encoder_ws_storage_;  // #836
@@ -544,22 +509,38 @@ private:
     EngineCapabilities caps_;  // set at the end of init beside spec_.resolve_model_capable; all false before
     // After runtime_config_, rt_ and caps_ (services_ binds them; references only, so a later member
     // binds too); components are destroyed before vram_alloc_.
-    EngineServices services_{
-        runtime_config_, rt_,         caps_,         vram_alloc_,        model_,       executor_,
-        stream_,         kv_manager_, kv_cache_raw_, decode_batch_pool_, offload_mgr_, swa_sizing_active_,
-        ssm_state_};
+    EngineServices services_{runtime_config_,
+                             rt_,
+                             caps_,
+                             vram_alloc_,
+                             model_,
+                             executor_,
+                             stream_,
+                             kv_manager_,
+                             kv_cache_raw_,
+                             decode_batch_pool_,
+                             offload_mgr_,
+                             swa_sizing_active_,
+                             ssm_state_,
+                             recurrent_slot_of_,
+                             recurrent_snapshots_,
+                             chat_template_};
     RequestSteering steering_{services_};
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
     SpecDecoder spec_{services_};     // speculation: draft sources, verify gates, counters
     // Decode pipeline, constrained pipeline, async loop tables (decode_graph/).
     DecodeGraphRunner graph_{services_};
+    // Stop vocabulary and think state, sampling params, recurrent slots, prefix snapshots, phrase bans
+    // (stop/).
+    StopAndSnapshot stop_{services_};
+    // The Engine state StopAndSnapshot's prefix-snapshot decisions read (chunking, C-API picture).
+    [[nodiscard]] SnapshotInputs snapshot_inputs_() const;
     // Which gate refuses, or nullptr when none does. See the definition in
     // engine_spec_ngram.cpp for why the reason is a string and not a bool.
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
     [[nodiscard]] bool spec_verify_gates_ok_(const Request& req, bool ignore_think = false) const;
     [[nodiscard]] bool spec_burst_launch_ok_(const Request& req) const;
-    int recurrent_slot_for_(int req_id) const;
     // ── Batched speculative verify (speculative.batch_verify), engine_spec_batch_verify.cpp ──
     // Engine glue over spec_.verifier().bv() (spec/spec_verifier.h): the refusal reads the think
     // budget, the step emits through should_stop / finish_request, the slot adoption parks the loop.
@@ -583,9 +564,6 @@ private:
     // decode loop clamps its step budget to this (no host trim mid-burst).
     // The prefill chunk is charged once per pool (trimmed on enqueue).
     int swa_burst_cap_tokens_ = 0;
-
-    // ── Banned tokens (special/control tokens that must not be generated) ──
-    std::vector<int32_t> banned_token_ids_;
 
     // ── Stream helpers ───────────────────────────────────────────────
     cudaStream_t prefill_stream() const;
@@ -693,15 +671,7 @@ private:
                                        InferenceState& state, bool& needs_logprobs,
                                        bool& needs_constrained);
 
-    // Build banned_token_ids_: special/control tokens that must never appear
-    // in generated output (e.g. <|im_start|>, <|endoftext|>). Scans tokenizer
-    // for control-tagged tokens (authoritative GGUF token_types) or falls back
-    // to heuristic patterns. Excludes stop/EOS/think/channel tokens.
-    void build_banned_token_list();
-
     // ── Inference helpers ────────────────────────────────────────────
-    bool is_stop_token(int32_t token) const;
-
     // Whether the model arch + KV dtype combination supports chunked prefill.
     // Returns true for full-attention models (Qwen3, Llama, Mistral) and
     // hybrid GDN+MoE / Mamba2+MoE models (Qwen3.5/3.6, Nemotron-H) with FP16,
@@ -713,49 +683,6 @@ private:
     // 0 -> 0 (single chunk); > 0 -> that value if supported, else 0 with WARN.
     int resolve_prefill_chunk_size_() const;
 
-    // Track <think>/<\/think> state and check if generation should stop.
-    // Suppresses stop tokens while inside a think block (like llama.cpp).
-    void track_think_state(Request& req, int32_t token) const;
-    bool should_stop(Request& req, int32_t token) const;
-    // A forced think end is due this step: budget exhausted or the client ended the block (#2420).
-    [[nodiscard]] bool think_end_due_(const Request& req) const;
-    // Reasoning tokens left before the budget forces the closer (think_logic::think_tokens_left).
-    [[nodiscard]] int think_tokens_left_(const Request& req) const;
-    // think_end_due_ or a forced Harmony opener mid-way: only the eager step may run (#2420).
-    [[nodiscard]] bool think_closer_pending_(const Request& req) const;
-
-    // Think token IDs (cached from chat template init, -1 if not a think model);
-    // think_newline_id_ = the "\n" a forced think end emits before </think>.
-    int32_t think_start_id_ = -1, think_end_id_ = -1, think_newline_id_ = -1;
-    // gpt-oss Harmony reasoning: the analysis channel carries chain-of-thought
-    // and closes with <|end|> (mapped to think_end_id_ above); there is no
-    // <think> opener. Set so the answer-headroom budget can force the analysis
-    // -> final channel switch instead of letting reasoning eat all of
-    // max_tokens and return an empty final channel (finish=length).
-    bool harmony_reasoning_ = false;
-    // Forced final-channel opener for the Harmony answer-headroom budget:
-    // <|end|><|start|>assistant<|channel|>final<|message|> as token ids. Empty
-    // unless harmony_reasoning_. Forcing just <|end|> is not enough: gpt-oss
-    // re-opens the analysis channel; forcing the whole opener commits it to the
-    // answer channel so the final content is non-empty under a tight budget.
-    std::vector<int32_t> harmony_force_seq_;
-
-    // Per-token "decodes to whitespace-only (or empty)" mask, built once for
-    // think models. Used by the post-</think> grace so a whitespace/newline
-    // token right after the close does not count as real answer content and
-    // prematurely release the grace. Host vector + device mirror for the GPU
-    // conditional-graph loop; size == vocab.
-    std::vector<uint8_t> token_is_whitespace_;
-    VramOwned<uint8_t> d_token_is_whitespace_;
-    [[nodiscard]] bool token_is_whitespace(int32_t token) const {
-        return token >= 0 && token < static_cast<int32_t>(token_is_whitespace_.size()) &&
-               token_is_whitespace_[token];
-    }
-    void upload_penalties(const Request& req, InferenceState& state, cudaStream_t stream);
-    void fill_sampling_params(Request& req, InferenceState& state) const;
-    // False only on a reset whose transcript-snapshot tail block is gone (caller cancels).
-    [[nodiscard]] bool fill_recurrent_state(const Request& req, InferenceState& state, bool reset, cudaStream_t stream);
-    int acquire_recurrent_slot_(int req_id);   // distinct free slot for a new sequence
     // Every table keyed by request id (runtime/request_tables.h, 7 rows), built on first use.
     // Finish and cancel release through release_request_tables_ only.
     RequestTableList request_tables_;
@@ -765,33 +692,9 @@ private:
     [[nodiscard]] std::shared_ptr<Request> held_request_(int id) const;
     // Ends the async graph loop: waits out an in-flight burst, frees the runner and its tables.
     void async_graph_abandon_();
-    // Scheduler admission gate: the slot the next acquire will hand out is
-    // committed (lazy SSM slab), or there is no slab to commit. False leaves
-    // the request pending for the next round.
-    [[nodiscard]] bool recurrent_slot_admissible_();
-    // After warmup: the graph prewarm captured a decode graph per batch size
-    // and touched every recurrent slot doing so. Hand the free ones back so
-    // the lazy slab starts serving at zero committed slots.
-    void trim_recurrent_slots_after_warmup_();
     // Teardown for a request the engine itself ends mid-step (KV exhaustion, failed prefill): no
     // lane references it there. Releases through release_request_tables_, like finish_request.
     void cancel_sequence_(const std::shared_ptr<Request>& req);
-    // Recurrent-state snapshots (hybrid prefix caching, engine_sampling_stop.cpp):
-    // admission hook (longest restorable prefix, in blocks) + save/position helpers.
-    int hybrid_prefix_reuse_limit_(Request& req);
-    void maybe_save_recurrent_snapshot_(const Request& req, int snap_end, cudaStream_t stream);
-    // Transcript snapshot at request finish (hybrids, always on): the state after
-    // every forwarded token, keyed by transcript_snapshot_key(); the partial tail block stays
-    // cached with it and fill_recurrent_state clones it on the restore.
-    [[nodiscard]] bool transcript_snapshot_active_() const;
-    void maybe_save_transcript_snapshot_(const Request& req, std::span<const int32_t> tokens, cudaStream_t stream);
-    // SWA window snapshots (kv_cache.swa_snapshot_mb, engine_sampling_stop.cpp):
-    // same admission/save pattern as the hybrid pair, but the state is the
-    // packed windowed-layer KV instead of the recurrent slab.
-    int swa_prefix_reuse_limit_(Request& req);
-    int snapshot_end_(const Request& req, int offset = 0) const;  // next hybrid/SWA save position, 0 = none
-    void maybe_save_swa_snapshot_span_(int seq_id, std::span<const int32_t> tokens, cudaStream_t stream,
-                                       bool hard_sync, int tail_rows = 1);
     void finish_request(std::shared_ptr<Request>& req);
 
     // ── step() sub-phases ─────────────────────────────────────────────

@@ -76,7 +76,8 @@ public:
         // d_bt / d_token / d_pos / d_ctx point into the serving metadata pool (d_cp_*) or at
         // these four owners, which are empty on the pool path.
         DeviceOwned<void> own[4];
-        int32_t* d_banned = nullptr;  // banned token ids (engine-owned d_banned_tokens_, not freed here)
+        int32_t* d_banned =
+            nullptr;  // banned token ids (engine-owned StopVocab::d_banned_ids, not freed here)
         PinnedBuffer h_token;         // pinned landing for the sampled token (T5b)
         CudaEvent ev;                 // sampled-token-ready event
         int budget = 0;               // tokens coverable by pre-allocated KV

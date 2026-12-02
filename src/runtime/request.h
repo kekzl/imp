@@ -252,7 +252,7 @@ struct Request {
     // Hybrid (SSM/GDN) prefix caching: snapshot of the recurrent state at
     // exactly `cached_tokens` tokens, set at admission when the prompt prefix
     // matches a stored snapshot. Restored into the request's recurrent slot
-    // on the first prefill chunk instead of zeroing (engine_sampling_stop).
+    // on the first prefill chunk instead of zeroing (stop/stop_slots.cpp).
     std::shared_ptr<const struct RecurrentSnapshotEntry> recurrent_restore;
     // Finished inside a hybrid verify chunk past its stop row: the recurrent slab holds rows
     // the transcript does not, so the finish-time transcript snapshot is skipped.

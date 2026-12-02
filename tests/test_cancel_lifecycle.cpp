@@ -165,7 +165,7 @@ TEST_F(CancelLifecycleHybridTest, CancelOfAQueuedRequestKeepsTheRunningSequences
     for (int i = 0; i < 64 && a->output_tokens.size() < 4; ++i)
         (void)engine->step();
     ASSERT_EQ(a->status, RequestStatus::DECODING);
-    const int slot = engine->recurrent_slot(a->id);
+    const int slot = engine->stop_snapshot().recurrent_slot(a->id);
     ASSERT_GE(slot, 0);
 
     // Ids are sequential: within cap requests one aliases A's slot. The others are cancelled too.
@@ -179,7 +179,8 @@ TEST_F(CancelLifecycleHybridTest, CancelOfAQueuedRequestKeepsTheRunningSequences
             ASSERT_TRUE(engine->cancel_request(b));
     }
     ASSERT_NE(queued, nullptr);
-    ASSERT_EQ(engine->recurrent_slot(queued->id), -1) << "the queued request already holds a slot";
+    ASSERT_EQ(engine->stop_snapshot().recurrent_slot(queued->id), -1)
+        << "the queued request already holds a slot";
 
     ASSERT_TRUE(engine->cancel_request(queued));
     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
@@ -190,7 +191,7 @@ TEST_F(CancelLifecycleHybridTest, CancelOfAQueuedRequestKeepsTheRunningSequences
     const auto nonzero = std::count_if(slab.begin(), slab.end(), [](uint8_t v) { return v != 0; });
     EXPECT_GT(nonzero, 0) << "request " << a->id << "'s recurrent slot " << slot
                           << " was zeroed by the cancel of request " << queued->id;
-    EXPECT_EQ(engine->recurrent_slot(a->id), slot);
+    EXPECT_EQ(engine->stop_snapshot().recurrent_slot(a->id), slot);
 
     for (int i = 0; i < 256 && a->status != RequestStatus::FINISHED; ++i)
         (void)engine->step();

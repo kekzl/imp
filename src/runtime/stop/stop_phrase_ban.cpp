@@ -3,16 +3,20 @@
 // that token at that position. Position 0 resamples from the prefill's saved logits instead of a
 // second forward over the prompt's last token. Hybrids restore a recurrent slab saved after the
 // prefill or every kPhraseSnapEvery tokens and re-forward the kept tokens after it. Inkling does the same
-// with its slot's conv state (B-111 S6), or its own grid checkpoint when that is closer.
+// with its slot's conv state (B-111 S6), or its own grid checkpoint when that is closer. The decode
+// pipeline drain and the penalty-history resync before a rewind are Engine::phrase_after_append_.
 
-#include "runtime/engine.h"
+#include "runtime/stop/stop_and_snapshot.h"
 #include "runtime/engine_internal.h"
 #include "runtime/phrase_ban.h"
 #include "runtime/phrase_regex.h"
 #include "runtime/request.h"
 #include "core/logging.h"
 #include "exec/executor.h"
+#include "exec/inference_state.h"
 #include "exec/inkling_forward.h"
+#include "memory/kv_cache_manager.h"
+#include "memory/ssm_state.h"
 #include "model/model.h"
 #include "model/tokenizer.h"
 
@@ -68,25 +72,25 @@ PhraseSource phrase_source(const PhraseBanState& s, const InklingForward* ink,
 
 // Hybrids: per request, the recurrent slabs of PhraseBanState::snap_consumed and the logprobs and
 // lens of the tokens a rewind replays.
-struct Engine::PhraseRecurrent {
+struct StopAndSnapshot::PhraseRecurrent {
     std::array<VramOwned<uint8_t>, kPhraseSnapSlots> slab;
     std::vector<TokenLogprobInfo> replay_lp;
     std::vector<std::vector<LogitLensLayer>> replay_lens;
 };
 
-void Engine::PhraseRecurrentFree::operator()(PhraseRecurrent* p) const { delete p; }
+void StopAndSnapshot::PhraseRecurrentFree::operator()(PhraseRecurrent* p) const { delete p; }
 
-Engine::PhraseRecurrent& Engine::phrase_rec_of_(int req_id) {
+StopAndSnapshot::PhraseRecurrent& StopAndSnapshot::phrase_rec_of_(int req_id) {
     auto& p = phrase_rec_[req_id];
     if (!p)
         p.reset(new PhraseRecurrent());
     return *p;
 }
 
-void Engine::phrase_release_(int req_id) {
+void StopAndSnapshot::phrase_release(int req_id) {
     if (!phrase_rec_.contains(req_id))
         return;
-    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(decode_stream()));  // a snapshot copy may still be queued
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(svc_.decode_stream));  // a snapshot copy may still be queued
     phrase_rec_.erase(req_id);
 }
 
@@ -96,10 +100,10 @@ size_t Request::deliverable_tokens() const {
     return std::min(phrase->safe, output_tokens.size());
 }
 
-void Engine::phrase_ban_init_(Request& req) const {
+void StopAndSnapshot::phrase_ban_init(Request& req) const {
     if (!req.phrase)
         return;
-    if (!caps_.phrase_ban) {  // the server answers 400 first; direct API users get no ban
+    if (!svc_.caps.phrase_ban) {  // the server answers 400 first; direct API users get no ban
         IMP_LOG_WARN("phrase ban: req %d dropped, the loaded forward cannot rewind", req.id);
         req.phrase.reset();
         return;
@@ -117,29 +121,29 @@ void Engine::phrase_ban_init_(Request& req) const {
     s.think_tail0 = req.think_text_tail;
 }
 
-void Engine::phrase_save_logits_(Request& req, const Tensor& logits, cudaStream_t stream) {
+void StopAndSnapshot::phrase_save_logits(Request& req, const Tensor& logits, cudaStream_t stream) {
     if (!req.phrase || logits.data == nullptr)
         return;
     const auto v = static_cast<size_t>(logits.shape[logits.ndim - 1]);
     req.phrase->first_logits.resize(v);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(req.phrase->first_logits.data(), logits.data, v * sizeof(float),
                                        cudaMemcpyDeviceToHost, stream));
-    if (ssm_state_ || inkling_slot_of(executor_.get(), req.id))
+    if (svc_.ssm_state || inkling_slot_of(svc_.executor.get(), req.id))
         phrase_snapshot_(req, 0, 0, stream);  // the prefill's final state, no output token in it yet
     IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
 }
 
 // Copies the request's recurrent slab into slab `slot`, recorded as holding `consumed` output tokens.
 // Slot 0 failing to allocate drops the ban: no rewind could restore a state.
-void Engine::phrase_snapshot_(Request& req, int slot, int consumed, cudaStream_t stream) {
+void StopAndSnapshot::phrase_snapshot_(Request& req, int slot, int consumed, cudaStream_t stream) {
     PhraseRecurrent& rec = phrase_rec_of_(req.id);
     auto& slab = rec.slab[static_cast<size_t>(slot)];
-    InklingForward* ink = ssm_state_ ? nullptr : inkling_slot_of(executor_.get(), req.id);
-    const size_t bytes = ssm_state_ ? ssm_state_->per_seq_bytes() : ink ? ink->conv_state_bytes() : 0;
+    InklingForward* ink = svc_.ssm_state ? nullptr : inkling_slot_of(svc_.executor.get(), req.id);
+    const size_t bytes = svc_.ssm_state ? svc_.ssm_state->per_seq_bytes() : ink ? ink->conv_state_bytes() : 0;
     // Inkling: the slot must stand at the state's position (no step of this request in flight).
     const bool at = !ink || ink->position() == static_cast<int>(req.input_tokens.size()) + consumed;
     if (slab.count() < bytes && at)
-        slab = VramOwned<uint8_t>(vram_alloc_, bytes, "phrase_ban_recurrent");
+        slab = VramOwned<uint8_t>(svc_.vram, bytes, "phrase_ban_recurrent");
     if (!slab || bytes == 0 || !at) {
         IMP_LOG_WARN("phrase ban: req %d, no %.1f MiB recurrent snapshot after %d tokens%s", req.id,
                      static_cast<double>(bytes) / (1024.0 * 1024.0), consumed,
@@ -154,16 +158,16 @@ void Engine::phrase_snapshot_(Request& req, int slot, int consumed, cudaStream_t
     if (ink)
         ink->conv_snapshot(reinterpret_cast<float*>(slab.get()), stream);
     else
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(slab.get(), ssm_state_->seq_base(recurrent_slot_for_(req.id)),
-                                           bytes, cudaMemcpyDeviceToDevice, stream));
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(slab.get(), svc_.ssm_state->seq_base(decode_slot(req.id)), bytes,
+                                           cudaMemcpyDeviceToDevice, stream));
     req.phrase->snap_consumed[static_cast<size_t>(slot)] = consumed;
 }
 
-int32_t Engine::phrase_first_token_(Request& req, int32_t token, cudaStream_t stream, bool resample) {
+int32_t StopAndSnapshot::phrase_first_token(Request& req, int32_t token, cudaStream_t stream, bool resample) {
     if (!req.phrase)
         return token;
     PhraseBanState& s = *req.phrase;
-    Tokenizer* tok = model_->tokenizer();
+    Tokenizer* tok = svc_.model->tokenizer();
     const auto v = static_cast<int>(s.first_logits.size());
     std::string text = tok->decode_token(token);
     // resample: the caller already banned `token` at position 0 (a phrase that starts there).
@@ -175,7 +179,7 @@ int32_t Engine::phrase_first_token_(Request& req, int32_t token, cudaStream_t st
         }
         // Resample position 0 from the saved prefill logits with this position's bans.
         if (phrase_scratch_.count() < s.first_logits.size())
-            phrase_scratch_ = VramOwned<float>(vram_alloc_, s.first_logits.size(), "phrase_ban_logits");
+            phrase_scratch_ = VramOwned<float>(svc_.vram, s.first_logits.size(), "phrase_ban_logits");
         if (!phrase_scratch_)
             break;
         IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(phrase_scratch_.get(), s.first_logits.data(), v * sizeof(float),
@@ -186,15 +190,15 @@ int32_t Engine::phrase_first_token_(Request& req, int32_t token, cudaStream_t st
         upload_penalties(req, st, stream);
         const int64_t shape[2] = {1, v};
         const Tensor lg(phrase_scratch_.get(), QType::F32, 2, shape, true);
-        token = executor_->sample_from_logits(lg, st, stream)[0];
+        token = svc_.executor->sample_from_logits(lg, st, stream)[0];
         text = tok->decode_token(token);
         const size_t pos = req.output_tokens.size();  // 0: the token is pushed by the caller
         if (req.logprobs) {
-            executor_->ensure_logits_pinned(v);
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(executor_->h_logits_pinned(), phrase_scratch_.get(),
+            svc_.executor->ensure_logits_pinned(v);
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(svc_.executor->h_logits_pinned(), phrase_scratch_.get(),
                                                v * sizeof(float), cudaMemcpyDeviceToHost, stream));
             IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-            auto info = engine_internal::build_logprob_info(executor_->h_logits_pinned(), v, token,
+            auto info = engine_internal::build_logprob_info(svc_.executor->h_logits_pinned(), v, token,
                                                             req.top_logprobs, tok);
             if (req.output_logprobs.size() > pos)
                 req.output_logprobs[pos] = std::move(info);
@@ -215,16 +219,16 @@ int32_t Engine::phrase_first_token_(Request& req, int32_t token, cudaStream_t st
     return token;
 }
 
-bool Engine::phrase_after_append_(Request& req, cudaStream_t stream) {
+std::optional<size_t> StopAndSnapshot::phrase_after_append(Request& req, cudaStream_t stream) {
     if (!req.phrase)
-        return false;
+        return std::nullopt;
     PhraseBanState& s = *req.phrase;
     const size_t prev = s.text.size();
-    s.text += model_->tokenizer()->decode_token(req.output_tokens.back());
+    s.text += svc_.model->tokenizer()->decode_token(req.output_tokens.back());
     s.tok_end.push_back(static_cast<uint32_t>(s.text.size()));
     const size_t n_out = req.output_tokens.size();
-    const InklingForward* ink = ssm_state_ ? nullptr : inkling_slot_of(executor_.get(), req.id);
-    if ((ssm_state_ || ink) && n_out > 1 &&
+    const InklingForward* ink = svc_.ssm_state ? nullptr : inkling_slot_of(svc_.executor.get(), req.id);
+    if ((svc_.ssm_state || ink) && n_out > 1 &&
         (n_out - 1) % kPhraseSnapEvery == 0)  // the forward just run read n_out - 1
         phrase_snapshot_(req, phrase_snapshot_slot(s.snap_consumed), static_cast<int>(n_out - 1), stream);
     if (s.replaying()) {  // a kept token re-forwarded: its original logprobs and lens, no new match
@@ -240,7 +244,7 @@ bool Engine::phrase_after_append_(Request& req, cudaStream_t stream) {
             rec.replay_lens.clear();
         }
         phrase_bias_at(req, n_out);
-        return false;
+        return std::nullopt;
     }
     const auto hit = s.rewinds < kMaxPhraseRewinds ? phrase_hit(s, s.text, prev) : std::optional<size_t>{};
     const size_t pos = hit ? phrase_token_at(s.tok_end, *hit) : 0;
@@ -253,25 +257,23 @@ bool Engine::phrase_after_append_(Request& req, cudaStream_t stream) {
     if (!hit || pos < s.safe || stuck) {  // a delivered token is never taken back
         s.safe = std::max(s.safe, phrase_safe_tokens(s.tok_end, s.text.size(), s.max_len));
         phrase_bias_at(req, req.output_tokens.size());
-        return false;
+        return std::nullopt;
     }
     IMP_LOG_DEBUG("phrase ban: req %d rewinds %zu -> %zu tokens (ban id %d at %zu)", req.id,
                   req.output_tokens.size(), pos, req.output_tokens[pos], pos);
     s.bans.emplace_back(static_cast<int>(pos), req.output_tokens[pos]);
     s.rewinds++;
-    phrase_rewind_(req, pos, stream);
-    return pos > 0;  // position 0 was resampled in place: the caller goes on with the new token
+    return pos;
 }
 
-void Engine::phrase_rewind_(Request& req, size_t pos, cudaStream_t stream) {
+void StopAndSnapshot::phrase_rewind(Request& req, size_t pos, cudaStream_t stream) {
     PhraseBanState& s = *req.phrase;
-    drain_decode_pipeline();
     // Hybrids and Inkling: the recurrent state cannot step back, so restore the latest slab at or before
     // pos - 1 and re-forward the kept tokens after it (replay) before sampling pos.
     size_t keep = pos;
     const int n_in = static_cast<int>(req.input_tokens.size());
-    InklingForward* ink = ssm_state_ ? nullptr : inkling_slot_of(executor_.get(), req.id);
-    if (ssm_state_ || ink) {
+    InklingForward* ink = svc_.ssm_state ? nullptr : inkling_slot_of(svc_.executor.get(), req.id);
+    if (svc_.ssm_state || ink) {
         auto& rec = phrase_rec_of_(req.id);
         const PhraseSource from = phrase_source(s, ink, rec.slab, n_in, pos, req.id);
         const int consumed = from.consumed;
@@ -289,8 +291,8 @@ void Engine::phrase_rewind_(Request& req, size_t pos, cudaStream_t stream) {
             if (c > static_cast<int>(pos))
                 c = -1;
         if (!ink)
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ssm_state_->seq_base(recurrent_slot_for_(req.id)), from.src,
-                                               ssm_state_->per_seq_bytes(), cudaMemcpyDeviceToDevice,
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(svc_.ssm_state->seq_base(decode_slot(req.id)), from.src,
+                                               svc_.ssm_state->per_seq_bytes(), cudaMemcpyDeviceToDevice,
                                                stream));
         else if (!ink->seek(n_in + consumed, static_cast<const float*>(from.src), stream))
             throw std::runtime_error("phrase ban: req " + std::to_string(req.id) +
@@ -307,9 +309,6 @@ void Engine::phrase_rewind_(Request& req, size_t pos, cudaStream_t stream) {
         req.output_sae.resize(keep);
     s.text.resize(keep > 0 ? s.tok_end[keep - 1] : 0);
     s.tok_end.resize(keep);
-    for (auto& hs : penalty_hist_state_)  // the device history holds the dropped tokens
-        if (hs.req_id == req.id)
-            hs.synced = -1;
     // Think state: back to its add_request seed, replayed over the kept tokens.
     req.in_think_block = s.in_think0;
     req.think_exit_idx = s.think_exit0;
@@ -327,12 +326,12 @@ void Engine::phrase_rewind_(Request& req, size_t pos, cudaStream_t stream) {
     if (pos > 0) {
         // The next step re-forwards output[keep - 1] at its position; after the replay it samples
         // pos with the ban.
-        kv_manager_->rollback(req.id, n_in + static_cast<int>(keep) - 1);
+        svc_.kv_manager->rollback(req.id, n_in + static_cast<int>(keep) - 1);
         phrase_bias_at(req, keep);
         return;
     }
-    kv_manager_->rollback(req.id, n_in);  // the prompt stays; token 0 comes from the saved logits
-    req.output_tokens.push_back(phrase_first_token_(req, s.bans.back().second, stream, /*resample=*/true));
+    svc_.kv_manager->rollback(req.id, n_in);  // the prompt stays; token 0 comes from the saved logits
+    req.output_tokens.push_back(phrase_first_token(req, s.bans.back().second, stream, /*resample=*/true));
 }
 
 }  // namespace imp

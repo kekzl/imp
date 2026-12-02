@@ -21,10 +21,6 @@ namespace imp {
 // CUDA graph decode launches (async conditional loop, constrained pipeline): Engine glue over the
 // state and table mechanics in decode_graph/decode_graph_runner.h.
 
-const int32_t* Engine::banned_tokens_device_(cudaStream_t stream) {
-    return upload_id_list_once(d_banned_tokens_, banned_token_ids_, vram_alloc_, "banned_tokens", stream);
-}
-
 CudaGraphConditionalRunner::Config Engine::build_graph_config(const Request& req, int remaining) const {
     Tokenizer* tok = model_->tokenizer();
     CudaGraphConditionalRunner::Config gcfg;
@@ -36,7 +32,7 @@ CudaGraphConditionalRunner::Config Engine::build_graph_config(const Request& req
     // Banned tokens (<pad>, <unk>) also stop the graph loop: ban_logits_kernel
     // sets them to -1e30 before sampling, but this catches any that leak through
     // (FP32 precision edge cases with 262K vocab) as a safety net.
-    for (int32_t bid : banned_token_ids_) {
+    for (int32_t bid : stop_.vocab().banned_ids) {
         gcfg.stop_ids.push_back(bid);
     }
     gcfg.temperature = req.temperature;
@@ -57,13 +53,13 @@ CudaGraphConditionalRunner::Config Engine::build_graph_config(const Request& req
     // Think tracking (post_decode_step_kernel, device-side): enabled whenever
     // think_end_id_ >= 0, so reasoning models use the conditional loop instead of
     // eager decode. Mirrors the eager should_stop grace window; budget is opt-in.
-    if (think_end_id_ >= 0) {
-        gcfg.think_start_id = think_start_id_;
-        gcfg.think_end_id = think_end_id_;
+    if (stop_.vocab().think_end_id >= 0) {
+        gcfg.think_start_id = stop_.vocab().think_start_id;
+        gcfg.think_end_id = stop_.vocab().think_end_id;
         gcfg.initial_in_think = req.in_think_block;
         gcfg.think_grace_tokens = think_logic::kMinAnswerAfterThink;
-        gcfg.token_is_whitespace = d_token_is_whitespace_.get();
-        gcfg.vocab_size = static_cast<int>(token_is_whitespace_.size());
+        gcfg.token_is_whitespace = stop_.vocab().d_token_is_whitespace.get();
+        gcfg.vocab_size = static_cast<int>(stop_.vocab().token_is_whitespace.size());
         if (req.think_budget > 0.0f) {
             // Device counter starts at 0 every launch; bounded bursts relaunch mid-think,
             // so the per-launch limit is the REMAINING budget (full grant per burst would
@@ -73,9 +69,10 @@ CudaGraphConditionalRunner::Config Engine::build_graph_config(const Request& req
                                                       runtime_config_.runtime.think_max_tokens,
                                                       req.think_budget_tokens);
             bool thinking_now = false;
-            const int used = think_logic::count_reasoning_tokens(
-                req.output_tokens, think_start_id_, think_end_id_, req.started_in_think,
-                thinking_now);
+            const int used = think_logic::count_reasoning_tokens(req.output_tokens,
+                                                                 stop_.vocab().think_start_id,
+                                                                 stop_.vocab().think_end_id,
+                                                                 req.started_in_think, thinking_now);
             gcfg.think_budget_limit = std::max(1, full - used);
         }
     }
@@ -101,7 +98,7 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
     // answer, Qwen3.8-27B 2026-09-15). Covers every launch site, the burst hooks included.
     // A client end (#2420) and a Harmony opener mid-way belong to the eager step too: the device
     // loop samples freely and would run past them.
-    if (think_closer_pending_(*req))
+    if (stop_.think_closer_pending(*req))
         return false;
 
     int remaining = graph_.prepare_graph_loop(*req, swa_burst_cap_tokens_, step_limit);
@@ -118,11 +115,12 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
             // Remaining think budget for this launch (the device counter
             // restarts at 0 per launch; see build_graph_config).
             int think_limit = 0;
-            if (req->think_budget > 0.0f && think_end_id_ >= 0) {
+            if (req->think_budget > 0.0f && stop_.vocab().think_end_id >= 0) {
                 bool thinking_now = false;
-                const int used = think_logic::count_reasoning_tokens(
-                    req->output_tokens, think_start_id_, think_end_id_, req->started_in_think,
-                    thinking_now);
+                const int used = think_logic::count_reasoning_tokens(req->output_tokens,
+                                                                     stop_.vocab().think_start_id,
+                                                                     stop_.vocab().think_end_id,
+                                                                     req->started_in_think, thinking_now);
                 think_limit = std::max(1,
                                        think_logic::think_limit(req->max_tokens, req->think_budget,
                                                                 runtime_config_.runtime.think_answer_reserve,
@@ -169,18 +167,19 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
 
     // Recurrent state for SSM/GDN layers: pointers are constant for
     // single-sequence decode, so they're safe to bake into the graph.
-    (void)fill_recurrent_state(*req, state_template, /*reset=*/false, stream);  // reset=false cannot fail
+    (void)stop_.fill_recurrent_state(*req, state_template, /*reset=*/false,
+                                     stream);  // reset=false cannot fail
     mrope_.bind_single(state_template, *req);
 
     // Upload banned tokens to device for graph-captured logit masking
-    if (const int32_t* d_banned = banned_tokens_device_(stream)) {
+    if (const int32_t* d_banned = stop_.banned_tokens_device(stream)) {
         state_template.d_banned_tokens = const_cast<int32_t*>(d_banned);
-        state_template.n_d_banned_tokens = static_cast<int>(banned_token_ids_.size());
+        state_template.n_d_banned_tokens = static_cast<int>(stop_.vocab().banned_ids.size());
     }
     // Stop mask id list; the runner supplies the per-step flag (cuda_graph.cu).
-    if (const int32_t* d_mask = stop_mask_.device(vram_alloc_, stream)) {
+    if (const int32_t* d_mask = stop_.vocab().stop_mask.device(vram_alloc_, stream)) {
         state_template.d_stop_mask_tokens = d_mask;
-        state_template.n_d_stop_mask_tokens = stop_mask_.n();
+        state_template.n_d_stop_mask_tokens = stop_.vocab().stop_mask.n();
     }
 
     if (runtime_config_.diagnostics->spec_trace)
@@ -276,8 +275,8 @@ bool Engine::try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaS
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(p.d_pos, &pos, sizeof(int), cudaMemcpyHostToDevice, stream));
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(p.d_ctx, &ctx, sizeof(int), cudaMemcpyHostToDevice, stream));
 
-    // Engine-owned copy, uploaded at init (build_banned_token_list).
-    p.d_banned = const_cast<int32_t*>(banned_tokens_device_(stream));
+    // Engine-owned copy, uploaded at init (StopAndSnapshot::init_vocabulary).
+    p.d_banned = const_cast<int32_t*>(stop_.banned_tokens_device(stream));
 
     // Decode workspace (mirrors step_decode_forward).
     executor_->resize_workspace(1, stream);
@@ -295,11 +294,11 @@ bool Engine::try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaS
     st.max_blocks_per_seq = max_blocks_per_seq;
     st.is_prefill = false;
     st.h_seq_ids = &req->id;  // p.req holds the request for the whole run
-    (void)fill_recurrent_state(*req, st, /*reset=*/false, stream);  // reset=false cannot fail
+    (void)stop_.fill_recurrent_state(*req, st, /*reset=*/false, stream);  // reset=false cannot fail
     mrope_.bind_single(st, *req);
     if (p.d_banned) {
         st.d_banned_tokens = p.d_banned;
-        st.n_d_banned_tokens = static_cast<int>(banned_token_ids_.size());
+        st.n_d_banned_tokens = static_cast<int>(stop_.vocab().banned_ids.size());
     }
     // Sampling params (seed refreshed per tick).
     st.temperature = req->temperature;
@@ -360,22 +359,22 @@ int Engine::step_constrained_pipeline() {
     // Think-budget enforcement (mirrors fill_sampling_params): when the
     // reasoning budget is exhausted mid-think, force </think> this step.
     p.state.force_token = -1;
-    if (think_end_due_(*req))
-        p.state.force_token = think_end_id_;
+    if (stop_.think_end_due(*req))
+        p.state.force_token = stop_.vocab().think_end_id;
     // Stop mask (mirrors fill_sampling_params): the host drives this sampler
     // per tick, so the list swap is enough, no device flag.
     p.state.d_banned_tokens = p.d_banned;
-    p.state.n_d_banned_tokens = p.d_banned ? static_cast<int>(banned_token_ids_.size()) : 0;
-    if (p.state.force_token < 0 && stop_mask_active(*req, think_end_id_)) {
-        if (const int32_t* d_mask = stop_mask_.device(vram_alloc_, stream)) {
+    p.state.n_d_banned_tokens = p.d_banned ? static_cast<int>(stop_.vocab().banned_ids.size()) : 0;
+    if (p.state.force_token < 0 && stop_mask_active(*req, stop_.vocab().think_end_id)) {
+        if (const int32_t* d_mask = stop_.vocab().stop_mask.device(vram_alloc_, stream)) {
             p.state.d_banned_tokens = d_mask;
-            p.state.n_d_banned_tokens = stop_mask_.n();
+            p.state.n_d_banned_tokens = stop_.vocab().stop_mask.n();
         }
     }
     // Token-history penalties: per-tick upload, exactly like the eager path.
     p.state.penalty_tokens = nullptr;
     p.state.n_penalty_tokens = 0;
-    upload_penalties(*req, p.state, stream);
+    stop_.upload_penalties(*req, p.state, stream);
     executor_->masked_sample_async(p.state, p.logits, p.d_token, p.h_token.as<int32_t>(), stream);
     launch_pipeline_advance(p.d_pos, p.d_ctx, stream);
     IMP_CUDA_CHECK_LOG(cudaEventRecord(p.ev, stream));
@@ -396,12 +395,12 @@ int Engine::step_constrained_pipeline() {
     // 4. Harvest: mirrors step_decode_process_outputs for one token.
     req->output_tokens.push_back(token);
     p.produced++;
-    track_think_state(*req, token);
+    stop_.track_think_state(*req, token);
     if (req->constraints)
         req->constraints->update(token);
     kv_manager_->touch(req->id);
 
-    bool done = should_stop(*req, token) ||
+    bool done = stop_.should_stop(*req, token) ||
                 static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
     if (done) {
         graph_.teardown_constrained(/*synchronize=*/true);

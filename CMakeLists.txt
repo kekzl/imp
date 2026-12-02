@@ -461,7 +461,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/steering/steering_control_vector.cpp
     src/runtime/steering/steering_logit_lens.cpp
     src/runtime/decode_logits_diag.cpp
-    src/runtime/engine_phrase_ban.cpp
+    src/runtime/stop/stop_phrase_ban.cpp
     src/runtime/steering/steering_sae.cpp
     src/runtime/phrase_regex.cpp
     src/runtime/steering/steering_cfg.cpp
@@ -507,6 +507,10 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/spec/spec_batch_verify.cpp
     src/runtime/spec_verify_factor_rows.cpp
     src/runtime/engine_sampling_stop.cpp
+    src/runtime/stop/stop_think.cpp
+    src/runtime/stop/stop_vocab.cpp
+    src/runtime/stop/stop_slots.cpp
+    src/runtime/stop/stop_snapshots.cpp
     src/runtime/engine_kv_swap.cpp
     src/runtime/stop_mask.cpp
     src/runtime/banned_tokens.cpp

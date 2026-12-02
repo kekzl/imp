@@ -133,17 +133,18 @@ void Engine::ragged_finish_row_(std::shared_ptr<Request>& req, const Tensor& row
     InferenceState sst;
     sst.is_prefill = true;
     sst.n_sequences = 1;
-    fill_sampling_params(*req, sst);
-    upload_penalties(*req, sst, stream);
+    stop_.fill_sampling_params(*req, sst);
+    stop_.upload_penalties(*req, sst, stream);
     auto sampled = executor_->sample_from_logits(row, sst, stream);
     const int32_t next_token = sampled[0];
     if (req->mirostat == 2)
         req->mirostat_mu = sst.mirostat_mu;
 
     req->output_tokens.push_back(next_token);
-    track_think_state(*req, next_token);
+    stop_.track_think_state(*req, next_token);
 
-    if (should_stop(*req, next_token) || static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
+    if (stop_.should_stop(*req, next_token) ||
+        static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
         finish_request(req);
     } else {
         req->status = RequestStatus::DECODING;
@@ -216,7 +217,7 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
             chunk_len = keep_prompt_tail(eff, total_input - offset);
             is_last = false;
         }
-        const int snap_end = snapshot_end_(*req, offset);
+        const int snap_end = stop_.snapshot_end(*req, offset, snapshot_inputs_());
         if (const int c = snapshot_chunk_len(offset, chunk_len, is_last, snap_end); c != chunk_len) {
             chunk_len = c;  // both sides >= kMinPromptChunkRows (#2562)
             is_last = false;
@@ -247,7 +248,7 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
         // Reset (or snapshot-restore) the recurrent state on the first chunk;
         // later chunks carry it forward. Captures the slot for the batched
         // scan / per-seq conv.
-        if (!fill_recurrent_state(*req, state, /*reset=*/(offset == req->cached_tokens), stream)) {
+        if (!stop_.fill_recurrent_state(*req, state, /*reset=*/(offset == req->cached_tokens), stream)) {
             cancel_sequence_(req);
             req->status = RequestStatus::CANCELLED;
             continue;
@@ -447,9 +448,9 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
         IMP_LOG_DEBUG("Ragged prefill: req %d chunk [%d, %d) of %d", req->id, g.offset, req->prefill_offset,
                       static_cast<int>(req->input_tokens.size()));
         if (g.snap_end > 0 && req->prefill_offset == g.snap_end) {
-            maybe_save_recurrent_snapshot_(*req, g.snap_end, stream);
-            maybe_save_swa_snapshot_span_(req->id, req->key_tokens(), stream, /*hard_sync=*/false,
-                                          kMinPromptChunkRows);
+            stop_.maybe_save_recurrent_snapshot(*req, g.snap_end, stream);
+            stop_.maybe_save_swa_snapshot_span(req->id, req->key_tokens(), stream, /*hard_sync=*/false,
+                                               kMinPromptChunkRows);
         }
         if (g.is_last)
             ragged_finish_row_(req, logits_out.slice(s, s + 1), stream);
@@ -465,7 +466,7 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
         dstate.is_prefill = false;
         dstate.n_sequences = 1;
         dstate.kv_cache = kv_cache_raw_;
-        fill_sampling_params(*(*riders)[0], dstate);
+        stop_.fill_sampling_params(*(*riders)[0], dstate);
         dstate.seed = engine_internal::compute_step_seed(*(*riders)[0]);
         Tensor rider_logits = logits_out.slice(n_pf, n_pf + n_riders);
         auto tokens = sample_decode_rows_(dstate, *riders, rider_logits, stream);

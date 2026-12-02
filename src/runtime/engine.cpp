@@ -150,13 +150,13 @@ Engine::~Engine() {
     graph_.constrained().h_token.reset();
     graph_.constrained().ev.reset();
     // VramOwned members: reset() here keeps the release order of the hand-written frees it replaced.
-    swa_snap_slab_.reset();
+    stop_.swa_snap_slab().reset();
     d_ssm_seq_slots_.reset();
     mrope_.free_buffers();
-    d_penalty_tokens_.reset();
+    stop_.penalty().d_tokens.reset();
     d_penalty_hist_.reset();  // had no release before; the owner also frees at member teardown
     d_embed_pool_scratch_.reset();
-    d_token_is_whitespace_.reset();
+    stop_.vocab().d_token_is_whitespace.reset();
     abandon_decode_pipeline();
     graph_.free_pipeline_staging();
     spec_.log_stats();
@@ -203,8 +203,8 @@ void Engine::release_request_tables_(Request& req, bool finished) {
             .verify_spare_of = spec_.verifier().bv().spare_of,
             .verify_spare_free = spec_.verifier().bv().free,
             .phrase_ban_state = {.name = "phrase_ban_state",
-                                 .holds = [this](int id) { return phrase_rec_.contains(id); },
-                                 .release = [this](int id, const Request*) { phrase_release_(id); }},
+                                 .holds = [this](int id) { return stop_.phrase_holds(id); },
+                                 .release = [this](int id, const Request*) { stop_.phrase_release(id); }},
             .snapshot_protection = {.name = "snapshot_protection",
                                     .holds = {},
                                     .release =
@@ -213,7 +213,7 @@ void Engine::release_request_tables_(Request& req, bool finished) {
                                                 recurrent_snapshots_->unprotect(id);
                                         }},
             .recurrent_slot_of = recurrent_slot_of_,
-            .recurrent_slot_free = free_recurrent_slots_,
+            .recurrent_slot_free = stop_.free_slots(),
             .mtp_bind = {
                 .name = "mtp_bind",
                 .holds = [this](int id) { return mtp_bound(spec_.mtp().active(), spec_.mtp().pool(), id); },
@@ -534,10 +534,10 @@ void Engine::finish_request_release_(std::shared_ptr<Request>& req) {
             // generated blocks are unusable under SWA sizing (reuse limit stops
             // at the last snapshot boundary). Must run before free_sequence
             // recycles the blocks; hard_sync because they're re-allocatable the moment it returns.
-            maybe_save_swa_snapshot_span_(req->id, forwarded, stream_, /*hard_sync=*/true);
+            stop_.maybe_save_swa_snapshot_span(req->id, forwarded, stream_, /*hard_sync=*/true);
             // Hybrid twin: the recurrent state over the same span, so the next
             // turn restores at the end of this reply instead of at the prompt boundary.
-            maybe_save_transcript_snapshot_(*req, forwarded, stream_);
+            stop_.maybe_save_transcript_snapshot(*req, forwarded, stream_, snapshot_inputs_());
             inkling_save_snapshot_(*req, forwarded, stream_);
         } else {
             kv_manager_->register_block_hashes(req->id, req->key_tokens(), req->prefix_salt);
@@ -1071,7 +1071,7 @@ void Engine::add_request(std::shared_ptr<Request> req) {
             return !op.empty() && in.size() >= op.size() &&
                    std::equal(op.begin(), op.end(), in.end() - op.size());
         };
-        if (harmony_reasoning_ && !opens_final()) {
+        if (stop_.vocab().harmony_reasoning && !opens_final()) {
             req->started_in_think = true;
             req->in_think_block = true;
         }
@@ -1080,7 +1080,8 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         if (media_.video_pad_id() >= 0 && (!req->qwen_patches.empty() || media_.has_pending_qwen()))
             req->qwen_token_types = fold_video_pads(req->input_tokens, media_.image_pad_id(),
                                                     media_.video_pad_id());
-        phrase_ban_init_(*req);  // banned phrases: think seed and own logit_bias, after the seeding above
+        stop_.phrase_ban_init(
+            *req);  // banned phrases: think seed and own logit_bias, after the seeding above
         bind_cache_key_tokens_(*req);  // after the fold: keys see the GPU-path pad ids
         req->prefix_salt = prefix_salt_(*req);
         req->lane_needs = req->admission_lane_needs();  // the lanes' one table (runtime/lane_needs.h)

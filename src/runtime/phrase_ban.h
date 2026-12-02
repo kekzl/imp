@@ -2,7 +2,7 @@
 
 // Banned phrases (roadmap row 118): a text match on the decoded output rewinds the request to
 // the phrase's first token and bans that token at that position. Pure helpers and the per-request
-// state here; the engine side is runtime/engine_phrase_ban.cpp.
+// state here; the engine side is runtime/stop/stop_phrase_ban.cpp.
 
 #include <algorithm>
 #include <array>

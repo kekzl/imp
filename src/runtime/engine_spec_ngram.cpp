@@ -111,7 +111,8 @@ bool Engine::spec_burst_launch_ok_(const Request& req) const {
             "think=%d think_end=%d status=%d",
             req.id, req.output_tokens.size(), (int)decode_graph_pool_[0].graph_path_available(),
             (int)(offload_mgr_ != nullptr), (int)rt_.cuda_graphs, (int)async_graph_runner_.is_setup(),
-            (int)async_parked_req_id_, (int)req.in_think_block, (int)think_end_id_, (int)req.status);
+            (int)async_parked_req_id_, (int)req.in_think_block, (int)stop_.vocab().think_end_id,
+            (int)req.status);
     }
     if (!decode_graph_pool_[0].graph_path_available() || offload_mgr_ || !rt_.cuda_graphs)
         return false;
@@ -122,7 +123,7 @@ bool Engine::spec_burst_launch_ok_(const Request& req) const {
     if (async_graph_runner_.is_setup() && async_parked_req_id_ < 0)
         return false;
     // Text-fallback think tracking needs host-side per-token matching.
-    if (req.in_think_block && think_end_id_ < 0)
+    if (req.in_think_block && stop_.vocab().think_end_id < 0)
         return false;
     if (req.output_tokens.empty() || req.status != RequestStatus::DECODING)
         return false;
@@ -162,7 +163,7 @@ const char* Engine::spec_verify_gate_refusal_(const Request& req, bool ignore_th
             return "think_budget_in_block";
         // Forcing due: the eager step must run NOW to force </think>; a
         // verify would emit past the exhausted budget instead.
-        if (think_tokens_left_(req) == 0)
+        if (stop_.think_tokens_left(req) == 0)
             return "think_budget_in_block";
     }
     if (req.status != RequestStatus::DECODING || req.output_tokens.empty()) return "not_decoding";
@@ -182,17 +183,7 @@ const char* Engine::spec_verify_gate_refusal_(const Request& req, bool ignore_th
 }
 
 bool Engine::spec_verify_gates_ok_(const Request& req, bool ignore_think) const {
-    return !think_closer_pending_(req) && spec_verify_gate_refusal_(req, ignore_think) == nullptr;
-}
-
-// Slot of a decode request (acquired at prefill). The modulo fallback is legacy:
-// fill_recurrent_state throws for an id without a slot instead of using it.
-int Engine::recurrent_slot_for_(int req_id) const {
-    auto it = recurrent_slot_of_.find(req_id);
-    if (it != recurrent_slot_of_.end())
-        return it->second;
-    const int cap = ssm_state_ ? ssm_state_->max_sequences() : 0;
-    return cap > 0 ? req_id % cap : 0;
+    return !stop_.think_closer_pending(req) && spec_verify_gate_refusal_(req, ignore_think) == nullptr;
 }
 
 namespace {
@@ -1058,12 +1049,12 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     if (hybrid) {
         if (!spec_.verifier().ensure_state_scratch())
             return decline();
-        rec_slot = recurrent_slot_for_(req->id);
+        rec_slot = stop_.decode_slot(req->id);
         if (!cuda_ok(cudaMemcpyAsync(vb.state_scratch.get(), ssm_state_->seq_base(rec_slot),
                                      ssm_state_->per_seq_bytes(), cudaMemcpyDeviceToDevice, stream),
                      "state snapshot D2D"))
             return decline();
-        (void)fill_recurrent_state(*req, state, /*reset=*/false, stream);  // reset=false cannot fail
+        (void)stop_.fill_recurrent_state(*req, state, /*reset=*/false, stream);  // reset=false cannot fail
         arm_first_row_snapshot(state, vb.state_snap.get(), vb.d_snap_n, vb.state_scratch.get(), ch,
                                vb.state_snap2_off, stream);
     }
@@ -1084,7 +1075,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     int n_hist = 0;
     if (penalties) {
         InferenceState pstate;
-        upload_penalties(*req, pstate, stream);
+        stop_.upload_penalties(*req, pstate, stream);
         if (pstate.penalty_tokens == nullptr) {
             // Upload failed: an unpenalized verify would diverge from the
             // eager path; fall back to the normal step.
@@ -1101,9 +1092,10 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     const int recycle_m = recycle_topm(runtime_config_.speculative->token_recycling);
     // Stop mask (mirrors fill_sampling_params) at the request's state when the
     // chunk starts: a verified stop inside the think block is a rejected draft.
-    const bool mask = stop_mask_active(*req, think_end_id_);
-    const int32_t* d_ban = mask ? stop_mask_.device(vram_alloc_, stream) : banned_tokens_device_(stream);
-    const int n_ban = banned_count(d_ban, mask, stop_mask_, banned_token_ids_);
+    const bool mask = stop_mask_active(*req, stop_.vocab().think_end_id);
+    const int32_t* d_ban = mask ? stop_.vocab().stop_mask.device(vram_alloc_, stream)
+                                : stop_.banned_tokens_device(stream);
+    const int n_ban = banned_count(d_ban, mask, stop_.vocab().stop_mask, stop_.vocab().banned_ids);
     const bool sampled = spec_.arm_verify_sampling(
         *req);  // rows draw instead of argmax (spec/spec_sampled.cpp)
     if (!verify_argmax(*executor_, *req, ch.chunk_len, vb.d_argmax.get(), d_hist, n_hist, vb.d_tokens + 1,
@@ -1129,8 +1121,8 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     const int32_t* am = vb.h_argmax.as<int32_t>() + mc_row0;
     const auto emit = [&](int j, int32_t tokj) {
         req->output_tokens.push_back(tokj);
-        track_think_state(*req, tokj);
-        const bool hard_stop = should_stop(*req, tokj) ||
+        stop_.track_think_state(*req, tokj);
+        const bool hard_stop = stop_.should_stop(*req, tokj) ||
                                static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
         // Per-request FSM; must advance before finish_request returns the
         // manager to the pool, and before the next row's mask probe.
@@ -1149,7 +1141,7 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // matched = accepted draft tokens (their KV entries are valid).
     const auto [matched, emitted] = spec_accept_rows(am, acc->data(), acc_len, ch.chunk_len - mc_row0,
                                                      req->think_budget > 0.0f, req->in_think_block,
-                                                     think_tokens_left_(*req), emit, extends);
+                                                     stop_.think_tokens_left(*req), emit, extends);
     touch_if_live(*kv_manager_, *req);
 
     commit_mc_winner(kv_cache_raw_, block_table, ch, mc_row0, matched, *req, sched_prefill_batch_,

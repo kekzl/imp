@@ -67,7 +67,7 @@ inline constexpr CapabilityName kCapabilityNames[] = {
         .lora = f.model_loaded && (!f.layer_loop_replaced || f.own_forward_lora),
         .control_vector = residual,
         // Rewind = KVCacheManager::rollback + ssm_state_ slabs; an own forward keeps its own sliding K/V and
-        // conv state and must seek them back itself (engine_phrase_ban.cpp, InklingForward::seek).
+        // conv state and must seek them back itself (stop/stop_phrase_ban.cpp, InklingForward::seek).
         .phrase_ban = loop || (f.model_loaded && f.layer_loop_replaced && f.own_forward_rewind),
         // Two rows of one step: each row needs its own recurrent slot; an own forward binds one slot
         // per sequence (run_inkling_ decodes each row on the slot its request id is bound to).

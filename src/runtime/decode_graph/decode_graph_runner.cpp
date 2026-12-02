@@ -178,7 +178,7 @@ void DecodeGraphRunner::teardown_constrained(bool synchronize) {
     p.d_token = nullptr;
     p.d_pos = nullptr;
     p.d_ctx = nullptr;
-    p.d_banned = nullptr;  // engine-owned (d_banned_tokens_)
+    p.d_banned = nullptr;  // engine-owned (StopVocab::d_banned_ids)
     // h_token and ev stay for the next pipeline; ~Engine releases them.
     p.req = nullptr;
     p.active = false;

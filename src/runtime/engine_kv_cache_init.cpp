@@ -1081,13 +1081,13 @@ bool Engine::init_kv_cache() {
 
     init_recurrent_state(
         ctx, *kv_manager_, ssm_reserved_slots, &vram_alloc_, scheduler_.get(),
-        [this] { return recurrent_slot_admissible_(); },
-        [this](Request& r) { return hybrid_prefix_reuse_limit_(r); },
+        [this] { return stop_.recurrent_slot_admissible(*scheduler_); },
+        [this](Request& r) { return stop_.hybrid_prefix_reuse_limit(r, snapshot_inputs_()); },
         {ssm_state_, d_ssm_seq_slots_, h_ssm_seq_slots_, recurrent_snapshots_});
     init_swa_snapshots(
         ctx, swa_sizing_active_, *kv_manager_, scheduler_.get(),
-        [this](Request& r) { return swa_prefix_reuse_limit_(r); }, swa_snapshots_, swa_snap_slab_,
-        vram_alloc_);
+        [this](Request& r) { return stop_.swa_prefix_reuse_limit(r, snapshot_inputs_()); },
+        stop_.swa_snapshots(), stop_.swa_snap_slab(), vram_alloc_);
 
     IMP_CUDA_CHECK_BOOL(cudaStreamSynchronize(stream_));
 
@@ -1106,11 +1106,12 @@ bool Engine::init_kv_cache() {
                                             stream_))  // init-time staging
         IMP_LOG_WARN("spec-batch: staging buffers unavailable - batched verify stays off");
     {
-        d_penalty_tokens_capacity_ = static_cast<size_t>(rt_.max_seq_len);
-        d_penalty_tokens_ = VramOwned<int32_t>(vram_alloc_, d_penalty_tokens_capacity_, "penalty_tokens");
-        if (!d_penalty_tokens_) {
+        PenaltyUpload& pen = stop_.penalty();
+        pen.capacity = static_cast<size_t>(rt_.max_seq_len);
+        pen.d_tokens = VramOwned<int32_t>(vram_alloc_, pen.capacity, "penalty_tokens");
+        if (!pen.d_tokens) {
             IMP_LOG_WARN("Failed to pre-allocate penalty token buffer");
-            d_penalty_tokens_capacity_ = 0;
+            pen.capacity = 0;
         }
         // Batched-decode penalty histories (see engine.h). max_batch_size
         // slots x max_seq_len tokens; 32 x 4096 = 512 KiB, 64 x 131072 = 32 MiB.

@@ -224,7 +224,7 @@ bool Engine::prefill_allocate_kv_blocks_(std::shared_ptr<Request>& req, int kv_b
         // (scheduler pre-allocates every admitted request) but must stay guarded for a caller that skips
         // admission. Attention-only: keep >= kMinPromptChunkRows rows to re-prefill (prompt_tail.h).
         const int max_reuse = (recurrent_snapshots_ && ssm_state_)
-                                  ? hybrid_prefix_reuse_limit_(*req)
+                                  ? stop_.hybrid_prefix_reuse_limit(*req, snapshot_inputs_())
                                   : prompt_reuse_cap_blocks(total_input, kv_bs);
         prefix_reused = kv_manager_->allocate_blocks_with_prefix(req->id, req->key_tokens(), max_reuse,
                                                                  req->prefix_salt,
@@ -269,10 +269,11 @@ bool Engine::prefill_allocate_kv_blocks_(std::shared_ptr<Request>& req, int kv_b
             }
         }
 
-        // hybrid_prefix_reuse_limit_ attached a snapshot valid only if the
+        // StopAndSnapshot::hybrid_prefix_reuse_limit attached a snapshot valid only if the
         // prefill resumes at its OWN boundary. Since the skip here is
         // `prefix_reused - 1` blocks then clamped, a mismatch could pair a
-        // restore at block b with a prefill resuming at b-1 (state one block ahead of its KV) - dropping costs a prefill, keeping corrupts silently.
+        // restore at block b with a prefill resuming at b-1 (state one block ahead of its KV) - dropping
+        // costs a prefill, keeping corrupts silently.
         if (req->recurrent_restore && req->recurrent_restore->n_tokens != req->cached_tokens) {
             IMP_LOG_WARN(
                 "PrefixCache: seq %d snapshot boundary %d != %d skipped tokens - discarding the "
@@ -472,7 +473,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
     // Snapshot boundary (hybrid recurrent state / SWA window): end a chunk at a block-aligned
     // prompt position so state there can be captured; both sides keep >= kMinPromptChunkRows rows
     // (snapshot_boundary.h, #2560, #2562).
-    const int snap_end = snapshot_end_(*req, offset);
+    const int snap_end = stop_.snapshot_end(*req, offset, snapshot_inputs_());
     const int snap_chunk = snapshot_chunk_len(offset, chunk_len, is_last_chunk, snap_end);
     if (snap_chunk != chunk_len) {
         chunk_len = snap_chunk;
@@ -497,8 +498,8 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         if (req->swa_restore && offset > 0 && offset == req->cached_tokens) {
             const auto rt0 = std::chrono::steady_clock::now();
             const auto& entry = *req->swa_restore;
-            const bool ok = entry.data && entry.n_tokens == offset && swa_snapshots_ &&
-                            swa_snapshots_->entry_bytes() == kv_manager_->swa_snapshot_bytes() &&
+            const bool ok = entry.data && entry.n_tokens == offset && stop_.swa_snapshots() &&
+                            stop_.swa_snapshots()->entry_bytes() == kv_manager_->swa_snapshot_bytes() &&
                             kv_manager_->swa_snapshot_restore(req->id, offset, entry.data, pf_stream);
             req->swa_restore.reset();
             if (!ok) {
@@ -597,7 +598,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
     state.prefill_offset = offset;  // absolute pos of state.positions[0]
     state.prefill_req_id = req->id;
     state.h_seq_ids = &req->id;
-    fill_sampling_params(*req, state);
+    stop_.fill_sampling_params(*req, state);
 
     // Constraints via the per-request ConstraintManager: prepared once on
     // first need, later chunks reuse the state (the old engine-global manager
@@ -613,12 +614,12 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
     }
 
     // Penalties
-    upload_penalties(*req, state, pf_stream);
+    stop_.upload_penalties(*req, state, pf_stream);
 
     // Reset on the first chunk of a new request so previous-request state
     // doesn't leak in; subsequent chunks must NOT reset. First chunk starts at
     // cached_tokens (>0 on a prefix-cache hit: "reset" restores the snapshot instead of zeroing).
-    if (!fill_recurrent_state(*req, state, /*reset=*/(offset == req->cached_tokens), pf_stream)) {
+    if (!stop_.fill_recurrent_state(*req, state, /*reset=*/(offset == req->cached_tokens), pf_stream)) {
         // Not KV pressure: the transcript snapshot's tail block is gone (#1641 class).
         cancel_sequence_(req);
         req->status = RequestStatus::CANCELLED;
@@ -754,9 +755,9 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         // The chunk ended exactly at the snapshot boundary: capture the
         // recurrent state / SWA window now, before the next chunk advances it.
         if (snap_end > 0 && req->prefill_offset == snap_end) {
-            maybe_save_recurrent_snapshot_(*req, snap_end, pf_stream);
-            maybe_save_swa_snapshot_span_(req->id, req->key_tokens(), pf_stream, /*hard_sync=*/false,
-                                          kMinPromptChunkRows);
+            stop_.maybe_save_recurrent_snapshot(*req, snap_end, pf_stream);
+            stop_.maybe_save_swa_snapshot_span(req->id, req->key_tokens(), pf_stream, /*hard_sync=*/false,
+                                               kMinPromptChunkRows);
         }
     } else if (!req->score_token_ids.empty()) {
         // Rerank scoring (/v1/rerank): a cross-encoder reads its verdict from
@@ -834,7 +835,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         } else if (req->needs_prefill_logits()) {
             steering_.arm_prefill_lens(*req, state.n_tokens);
             executor_->forward_logits(state, prefill_logits_out, pf_stream);
-            phrase_save_logits_(*req, prefill_logits_out, pf_stream);  // before sampling shapes them
+            stop_.phrase_save_logits(*req, prefill_logits_out, pf_stream);  // before sampling shapes them
             steering_.cfg_prefill_logits(*req, prefill_logits_out,
                                          pf_stream);  // guidance: save (shadow) or combine (owner)
             auto sampled = executor_->sample_from_logits(prefill_logits_out, state, pf_stream);
@@ -876,10 +877,11 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         }
         steering_.prompt_logprobs_chunk(*req, offset, chunk_len, pf_stream);
 
-        next_token = phrase_first_token_(*req, next_token, pf_stream);  // banned phrase in token 0: resampled
+        next_token = stop_.phrase_first_token(*req, next_token,
+                                              pf_stream);  // banned phrase in token 0: resampled
         req->output_tokens.push_back(next_token);
         steering_.cfg_first_token(*req);  // a guidance owner hands its first token to its shadow
-        track_think_state(*req, next_token);
+        stop_.track_think_state(*req, next_token);
 
         Tokenizer* tok = model_->tokenizer();
         IMP_LOG_DEBUG("Prefill -> token %d (ctx=%d): id=%d [%s]", (int)req->output_tokens.size(),
@@ -895,7 +897,8 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         if (req->constraints)
             req->constraints->update(next_token);
 
-        if (should_stop(*req, next_token) || static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
+        if (stop_.should_stop(*req, next_token) ||
+            static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
             finish_request(req);
         } else {
             req->status = RequestStatus::DECODING;

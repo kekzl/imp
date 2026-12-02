@@ -183,11 +183,12 @@ const char* Engine::batch_verify_refusal_(const std::vector<std::shared_ptr<Requ
                 return "row_shaped";
             if (const char* sampled = spec_.sampling_refusal(*r))
                 return sampled;
-            if (think_closer_pending_(*r))
+            if (stop_.think_closer_pending(*r))
                 return "think_forcing_due";
             if (r->think_budget > 0.0f && r->in_think_block &&
-                think_logic::should_force_think_end(r->think_budget, think_end_id_, r->max_tokens,
-                                                    r->output_tokens, think_start_id_, r->started_in_think,
+                think_logic::should_force_think_end(r->think_budget, stop_.vocab().think_end_id,
+                                                    r->max_tokens, r->output_tokens,
+                                                    stop_.vocab().think_start_id, r->started_in_think,
                                                     runtime_config_.runtime.think_answer_reserve,
                                                     runtime_config_.runtime.think_max_tokens,
                                                     r->think_budget_tokens))
@@ -257,7 +258,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     const int T = D + 1;
     std::vector<int> live(N), spare(N);
     for (int g = 0; g < N; ++g) {
-        live[g] = recurrent_slot_for_(reqs[g]->id);
+        live[g] = stop_.decode_slot(reqs[g]->id);
         if (live[g] < 0)
             return decline("no_live_slot");
         spare[g] = spec_.verifier().acquire_spare_slot(reqs[g]->id);
@@ -482,15 +483,17 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     std::vector<uint8_t> row_alt(static_cast<size_t>(n_rows), 0);
     bool any_alt = false;
     for (int g = 0; g < N; ++g) {
-        if (stop_mask_active(*reqs[g], think_end_id_)) {
+        if (stop_mask_active(*reqs[g], stop_.vocab().think_end_id)) {
             std::fill_n(row_alt.begin() + (static_cast<ptrdiff_t>(T) * g), T, 1);
             any_alt = true;
         }
     }
-    const int32_t* d_ban = banned_tokens_device_(stream);
-    const int n_ban = d_ban ? static_cast<int>(banned_token_ids_.size()) : 0;
-    const int32_t* d_alt = (any_alt && stop_mask_.n() > 0) ? stop_mask_.device(vram_alloc_, stream) : nullptr;
-    const int n_alt = d_alt ? stop_mask_.n() : 0;
+    const int32_t* d_ban = stop_.banned_tokens_device(stream);
+    const int n_ban = d_ban ? static_cast<int>(stop_.vocab().banned_ids.size()) : 0;
+    const int32_t* d_alt = (any_alt && stop_.vocab().stop_mask.n() > 0)
+                               ? stop_.vocab().stop_mask.device(vram_alloc_, stream)
+                               : nullptr;
+    const int n_alt = d_alt ? stop_.vocab().stop_mask.n() : 0;
     const std::vector<VerifySampling> row_draw =
         engine_internal::verify_row_draws(reqs, T, model_->config().vocab_size);
     executor_->set_verify_sampling_rows(row_draw.data(), static_cast<int>(row_draw.size()));
@@ -530,8 +533,8 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         const int32_t* dr = draft.data() + (static_cast<size_t>(g) * D);
         const auto emit = [&](int, int32_t tok) {
             req->output_tokens.push_back(tok);
-            track_think_state(*req, tok);
-            const bool hard_stop = should_stop(*req, tok) ||
+            stop_.track_think_state(*req, tok);
+            const bool hard_stop = stop_.should_stop(*req, tok) ||
                                    static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
             if (req->constraints)
                 req->constraints->update(tok);
@@ -541,7 +544,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         };
         const auto [matched, emitted] = spec_accept_rows(h_am + (static_cast<size_t>(T) * g), dr, nd, nd + 1,
                                                          req->think_budget > 0.0f, req->in_think_block,
-                                                         think_tokens_left_(*req), emit,
+                                                         stop_.think_tokens_left(*req), emit,
                                                          [](int) { return true; });
         row0[g] = T * g;
         emitted_of[g] = emitted;
