@@ -3,9 +3,11 @@
 // Image, video and audio intake (B-172 step 3): the mmproj, Qwen3-VL/InternVL and Gemma-4 audio
 // pipelines, the CLI's pending pictures, and the per-request encode into Request::vision_emb.
 // Held by value in Engine; reaches shared engine state only through EngineServices, never a
-// back-pointer. Inkling2's tower stays on Engine, which dispatches between the two.
+// back-pointer. Inkling2's own tower lives here too; the rest of Inkling2 stays on Engine.
 
 #include "runtime/engine_services.h"
+#include "vision/inkling_vision.h"
+#include "vision/vision_family.h"
 #include "vision/vision_pipeline.h"
 #include "vision/qwen3vl_pipeline.h"
 #include "audio/audio_pipeline.h"
@@ -34,6 +36,23 @@ public:
     // Load: the mmproj file (empty = none; false only when it fails), then the checkpoint's towers.
     // `lazy`: the engine arena defers its commits, so the Qwen3-VL tower may too.
     [[nodiscard]] bool init(const std::string& mmproj_path, bool lazy);
+    // Vision tower of an Inkling2 checkpoint, after the weights and before the sequence slots take
+    // their VRAM; text only when it does not load.
+    void load_inkling_vision();
+
+    // Server path: CPU-only patchify (safe off the batch worker) and the token
+    // count the prompt must reserve for it. Inkling2 or Qwen3-VL/InternVL.
+    [[nodiscard]] bool preprocess_image_qwen(std::span<const uint8_t> data, QwenPatches& out) const;
+    int image_tokens_of(const QwenPatches& patches) const;
+    // Dynamic-resolution in-checkpoint tower: the Qwen3-VL pipeline or the Inkling2 encoder.
+    bool has_qwen_vision() const noexcept { return qwen_vision_.is_ready() || inkling_vision_ != nullptr; }
+    [[nodiscard]] VisionFamily vision_family() const noexcept {
+        return inkling_vision_ ? VisionFamily::Inkling2 : qwen_vision_.family();
+    }
+    bool has_vision() const noexcept { return vision_.is_available() || has_qwen_vision(); }
+    // Inkling2: encodes a request's pictures at its first prefill chunk (pictures that end before the
+    // resumed position stay unencoded); true without a tower or pictures, false = the request fails.
+    [[nodiscard]] bool inkling_encode_images(Request& req, int resume, cudaStream_t stream);
 
     // Image tokens the pending Qwen3-VL image expands to, 0 when none. The
     // caller needs this BEFORE tokenizing, because the chat template emits one
@@ -74,7 +93,6 @@ public:
     const Qwen3VLPipeline& qwen() const noexcept { return qwen_vision_; }
     int32_t image_pad_id() const noexcept { return qwen_image_pad_id_; }
     int32_t video_pad_id() const noexcept { return qwen_video_pad_id_; }
-    void set_image_pad_id(int32_t id) noexcept { qwen_image_pad_id_ = id; }  // Inkling2's loader
     bool has_pending_qwen() const noexcept { return !qwen_pending_patches_.empty(); }
     size_t pending_image_hash() const noexcept { return pending_image_hash_; }
 
@@ -95,6 +113,8 @@ private:
     // kept[v]: ascending kept token indices of req.qwen_video_evs[v] (EVS; empty = nothing pruned).
     [[nodiscard]] bool build_qwen_layout_(Request& req, const std::vector<Qwen3VLImage>& shapes,
                                           const std::vector<std::vector<int32_t>>& kept);
+    // Inkling2's CPU half: decode, box-average down to the encoder's token budget.
+    [[nodiscard]] bool inkling_preprocess_image_(std::span<const uint8_t> data, QwenPatches& out) const;
 
     EngineServices svc_;
     VisionPipeline vision_;
@@ -104,6 +124,7 @@ private:
     Qwen3VLPipeline qwen_vision_;
     // Gemma-4 audio tower from the checkpoint (model->audio_tower); per-clip token counts.
     AudioPipeline audio_;
+    std::unique_ptr<InklingVision> inkling_vision_;  // Inkling2 checkpoints only
     // CLI only: images preprocessed on the caller's thread, in the order they
     // were given, waiting for the next request that has placeholders for them.
     std::vector<std::shared_ptr<QwenPatches>> qwen_pending_patches_;

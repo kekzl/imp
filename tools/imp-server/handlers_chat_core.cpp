@@ -221,11 +221,11 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         if (state.think_start_id >= 0) {
             ctx.snap.stop_token_ids.push_back(state.think_start_id);
         }
-        model_has_vision = state.ctx && state.ctx->engine->has_vision();
+        model_has_vision = state.ctx && state.ctx->engine->media().has_vision();
         ctx.snap.has_vision_request = (!ctx.params.images.empty() || !ctx.params.videos.empty()) &&
                                       model_has_vision;
     }
-    if (!ctx.params.videos.empty() && !(state.ctx && state.ctx->engine->has_qwen_vision())) {
+    if (!ctx.params.videos.empty() && !(state.ctx && state.ctx->engine->media().has_qwen_vision())) {
         send_json_error(
             res, 400, "invalid_request_error",
             "This model cannot take video parts: video input needs a Qwen3-VL or InternVL checkpoint.",
@@ -344,7 +344,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         // token ids (every image token shares one id). Folded in content order.
         ctx.snap.vision_content_hash = vision_parts_hash(ctx.params, state.ctx->engine.get(),
                                                          &ctx.snap.vision_part_hashes);
-        if (state.ctx->engine->has_qwen_vision()) {
+        if (state.ctx->engine->media().has_qwen_vision()) {
             // Dynamic resolution: patchify now (CPU only) so each placeholder expands to its own
             // picture's (or frame pair's) token count before the prompt is tokenized.
             if (const std::string err = qwen_preprocess_vision_parts(*state.ctx->engine, ctx.params,

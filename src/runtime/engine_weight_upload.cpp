@@ -397,7 +397,7 @@ bool Engine::init_weights() {
     // (mandatory_sf_bytes / mandatory_moe_bytes), per invariant I4.
 
     // Phase 2: allocate GPU workspace
-    inkling_load_vision_();
+    media_.load_inkling_vision();
     executor_->set_inkling_lookahead(inkling_lookahead_);
     executor_->set_inkling_slab(&inkling_slab_);
     if (!executor_->allocate_workspaces(experts_on_host_)) {

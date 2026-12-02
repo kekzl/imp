@@ -65,7 +65,7 @@ void bind_vision_parts(imp::Request& req, const ChatStateSnapshot& snap) {
 
 std::string qwen_preprocess_vision_parts(imp::Engine& engine, const ChatRequestParams& params,
                                          ChatStateSnapshot& snap) {
-    snap.vision_family = engine.vision_family();
+    snap.vision_family = engine.media().vision_family();
     const imp::VisionPromptLayout& layout = imp::vision_prompt_layout(snap.vision_family);
     if (layout.video_block.empty() && layout.frame_label.empty() && !params.videos.empty())
         return "video parts need a vision model that takes video";
@@ -79,9 +79,10 @@ std::string qwen_preprocess_vision_parts(imp::Engine& engine, const ChatRequestP
                        std::to_string(imp::MediaFrontend::kQwenVideoMaxFrames) + " frames)";
             for (const auto& frame : v.frames) {
                 auto patches = std::make_shared<imp::QwenPatches>();
-                if (!engine.preprocess_image_qwen(frame, *patches) || engine.image_tokens_of(*patches) <= 0)
+                if (!engine.media().preprocess_image_qwen(frame, *patches) ||
+                    engine.media().image_tokens_of(*patches) <= 0)
                     return "Failed to process video frames (JPEG or PNG)";
-                snap.qwen_image_tokens.push_back(engine.image_tokens_of(*patches));
+                snap.qwen_image_tokens.push_back(engine.media().image_tokens_of(*patches));
                 snap.qwen_patches.push_back(std::move(patches));
             }
             snap.video_frame_counts.push_back(static_cast<int>(v.frames.size()));
@@ -94,7 +95,7 @@ std::string qwen_preprocess_vision_parts(imp::Engine& engine, const ChatRequestP
             if (!engine.media().preprocess_video_qwen(spans, groups) || groups.empty())
                 return "Failed to process video frames (same size, JPEG or PNG, 2.." +
                        std::to_string(imp::MediaFrontend::kQwenVideoMaxFrames) + " frames)";
-            const int per_group = engine.image_tokens_of(groups[0]);
+            const int per_group = engine.media().image_tokens_of(groups[0]);
             if (per_group <= 0)
                 return "Failed to process video frames";
             const imp::Tokenizer* tok = snap.tok;
@@ -115,9 +116,9 @@ std::string qwen_preprocess_vision_parts(imp::Engine& engine, const ChatRequestP
             continue;
         }
         auto patches = std::make_shared<imp::QwenPatches>();
-        if (!engine.preprocess_image_qwen(params.images[ni++], *patches))
+        if (!engine.media().preprocess_image_qwen(params.images[ni++], *patches))
             return "Failed to process image (accepted formats: JPEG, PNG)";
-        const int tokens = engine.image_tokens_of(*patches);
+        const int tokens = engine.media().image_tokens_of(*patches);
         if (tokens <= 0)
             return "Failed to process image (accepted formats: JPEG, PNG)";
         snap.qwen_image_tokens.push_back(tokens);

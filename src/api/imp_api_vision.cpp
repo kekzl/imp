@@ -36,11 +36,11 @@ ImageEntryVerdict image_entry_verdict(ImageTower tower, bool append) noexcept {
 namespace {
 
 imp::ImageTower image_tower_of(const imp::Engine& e) {
-    if (e.vision_family() == imp::VisionFamily::Inkling2)
+    if (e.media().vision_family() == imp::VisionFamily::Inkling2)
         return imp::ImageTower::Inkling;
-    if (e.has_qwen_vision())
+    if (e.media().has_qwen_vision())
         return imp::ImageTower::Qwen;
-    return e.has_vision() ? imp::ImageTower::Mmproj : imp::ImageTower::None;
+    return e.media().has_vision() ? imp::ImageTower::Mmproj : imp::ImageTower::None;
 }
 
 ImpError check_vision_ready(ImpContext ctx, const char* fn, bool append) {

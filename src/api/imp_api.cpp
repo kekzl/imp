@@ -487,7 +487,7 @@ static std::vector<int32_t> tokenize_prompt(ImpContext ctx, const char* prompt,
                                             const ImpGenerateParams* params) {
     auto* tok = ctx->model_handle->model->tokenizer();
     const auto& tmpl = ctx->engine->chat_template();
-    bool has_img = ctx->engine->has_vision() && ctx->engine->media().has_vision_input();
+    bool has_img = ctx->engine->media().has_vision() && ctx->engine->media().has_vision_input();
 
     // Tokenize the prompt, injecting image tokens if a vision image is set.
     if (params->apply_chat_template && !tmpl.is_raw()) {
