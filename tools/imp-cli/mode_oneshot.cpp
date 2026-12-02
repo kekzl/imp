@@ -49,7 +49,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
                 fprintf(stderr, "Error loading video: %s\n", why.c_str());
                 return 1;
             };
-            if (!ctx->engine->has_qwen_vision())
+            if (!ctx->engine->media().has_qwen_vision())
                 return fail("--video-frames needs a Qwen3-VL model");
             if (args.image_paths.empty())
                 ctx->engine->media().clear_image();
@@ -73,7 +73,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             if (!ctx->engine->media().preprocess_video_qwen(spans, groups) || groups.empty())
                 return fail("could not preprocess " + std::to_string(bytes.size()) + " frames");
             imp::Tokenizer* vtok = model->model->tokenizer();
-            video_layout = imp::qwen_video_layout(ctx->engine->image_tokens_of(groups[0]), seconds, 2,
+            video_layout = imp::qwen_video_layout(ctx->engine->media().image_tokens_of(groups[0]), seconds, 2,
                                                   [&](const std::string& s) { return vtok->encode(s); });
             fprintf(stderr, "Video loaded: %zu frames -> %zu frame pairs of %d tokens\n", bytes.size(),
                     groups.size(), video_layout.tokens_per_group);
@@ -110,7 +110,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             const bool has_video = !video_layout.stamp_ids.empty();
             if (has_video)
                 counts.resize(counts.size() - video_layout.stamp_ids.size());
-            const imp::VisionFamily family = ctx->engine->vision_family();
+            const imp::VisionFamily family = ctx->engine->media().vision_family();
             const std::string blocks = imp::vision_prompt_blocks(family, std::string(counts.size(), 'i') +
                                                                              (has_video ? "v" : ""));
             std::vector<imp::ChatMessage> msgs = {{"user", blocks + args.prompt}};

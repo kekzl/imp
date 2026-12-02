@@ -804,7 +804,7 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
                                  std::memory_order_relaxed);
     state.caps_bits.store(state.ctx ? state.ctx->engine->capabilities().bits() : 0u,
                           std::memory_order_relaxed);
-    state.vision_ok.store(state.ctx && state.ctx->engine->has_vision(), std::memory_order_relaxed);
+    state.vision_ok.store(state.ctx && state.ctx->engine->media().has_vision(), std::memory_order_relaxed);
 
     // A trailing "/" still yields a non-empty id (#756); an HF cache snapshot dir is listed as
     // <org>/<name>, so a client sending the repo id matches instead of swapping (model_id_for_path).

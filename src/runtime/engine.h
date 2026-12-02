@@ -137,19 +137,9 @@ public:
     [[nodiscard]] bool end_perplexity_capture(double* out_ppl);
 
     // Image, video and audio intake (B-172 step 3, runtime/media/): pending CLI pictures, per-request
-    // encode, the mmproj / Qwen3-VL / audio pipelines.
+    // encode, the mmproj / Qwen3-VL / Inkling2 / audio towers.
     MediaFrontend& media() noexcept { return media_; }
     const MediaFrontend& media() const noexcept { return media_; }
-    // Server path: CPU-only patchify (safe off the batch worker) and the token
-    // count the prompt must reserve for it. Inkling2 or Qwen3-VL/InternVL.
-    [[nodiscard]] bool preprocess_image_qwen(std::span<const uint8_t> data, QwenPatches& out) const;
-    int image_tokens_of(const QwenPatches& patches) const;
-    // Dynamic-resolution in-checkpoint tower: the Qwen3-VL pipeline or the Inkling2 encoder.
-    bool has_qwen_vision() const noexcept { return media_.qwen().is_ready() || inkling_vision_ != nullptr; }
-    [[nodiscard]] VisionFamily vision_family() const noexcept {
-        return inkling_vision_ ? VisionFamily::Inkling2 : media_.qwen().family();
-    }
-    bool has_vision() const noexcept { return media_.mmproj().is_available() || has_qwen_vision(); }
 
     // Enable MTP-based speculative decoding. K = draft length (1-4 typical).
     // Requires model->mtp_->loaded. Allocates the MTP workspace via the VRAM
@@ -1066,13 +1056,6 @@ private:
     // call sequence in init() for which flag each one resolves.
     void init_inkling_limits_();
     void inkling_fit_slots_();  // after the executor allocated its workspaces
-    // Vision tower of an Inkling2 checkpoint (before the sequence slots take their VRAM), the CPU
-    // half of an image request, and the encode of a request's pictures at its first prefill chunk
-    // (pictures that end before the resumed position stay unencoded; false = the request fails).
-    void inkling_load_vision_();
-    [[nodiscard]] bool inkling_preprocess_image_(std::span<const uint8_t> data, QwenPatches& out) const;
-    [[nodiscard]] bool inkling_encode_images_(Request& req, int resume, cudaStream_t stream);
-    std::unique_ptr<InklingVision> inkling_vision_;
     bool inkling_lookahead_ = true;
     // Rows a decode step writes past its position (Inkling2-Loop lookahead: kInklingKvAhead), 0 elsewhere:
     // decode_prepare_kv_ holds the blocks for them.

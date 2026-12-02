@@ -27,7 +27,7 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 - `engine_kv_cache_init.cpp`: KV block geometry, pool sizing
 - `engine_graph_decode.cpp`, `cuda_graph.cu`: capture and replay
 - `config.h` / `config.cpp`: every key with default and rationale
-- `steering/`: `RequestSteering` (CFG, SAE, logit lens, control vectors, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio intake); shared state: `engine_services.h`
+- `steering/`: `RequestSteering` (CFG, SAE, logit lens, control vectors, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio intake, Inkling2 tower); shared state: `engine_services.h`
 
 ## Test
 

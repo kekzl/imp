@@ -280,7 +280,7 @@ int Engine::inkling_resume_(Request& req, int offset, cudaStream_t stream) {
                      offset);
         req.prefill_offset = req.cached_tokens = r;
     }
-    if (!inkling_encode_images_(req, r, stream))
+    if (!media_.inkling_encode_images(req, r, stream))
         return -1;  // the caller cancels, like Qwen-VL's failed encode (engine_prefill.cpp)
     return r;
 }
@@ -394,127 +394,6 @@ void Engine::inkling_attach_pool_() {
         inkling_init_snapshots_();
         scheduler_->set_prefix_reuse_limit([this](Request& r) { return inkling_prefix_reuse_limit_(r); });
     }
-}
-
-void Engine::inkling_load_vision_() {
-    if (model_->config().arch != ModelArch::INKLING2 || model_->inkling_dir.empty() || !model_->tokenizer())
-        return;
-    if (runtime_config_.runtime.no_vision) {
-        IMP_LOG_INFO("runtime.no_vision: inkling vision tower not loaded (1133 MiB), text only");
-        return;
-    }
-    auto v = std::make_unique<InklingVision>();
-    const int32_t pad = model_->tokenizer()->find_token(
-        std::string(vision_prompt_layout(VisionFamily::Inkling2).image_pad));
-    if (pad < 0 || !v->load(model_->inkling_dir, vram_alloc_)) {
-        IMP_LOG_WARN("inkling2_loop: vision tower not loaded, continuing text-only");
-        return;
-    }
-    media_.set_image_pad_id(pad);
-    inkling_vision_ = std::move(v);
-}
-
-bool Engine::preprocess_image_qwen(std::span<const uint8_t> data, QwenPatches& out) const {
-    if (inkling_vision_)
-        return inkling_preprocess_image_(data, out);
-    return media_.qwen().is_ready() && media_.qwen().preprocess(data, out);
-}
-
-int Engine::image_tokens_of(const QwenPatches& patches) const {
-    if (inkling_vision_)
-        return patches.tokens;
-    return media_.qwen().merged_tokens_of(patches);
-}
-
-bool Engine::inkling_preprocess_image_(std::span<const uint8_t> data, QwenPatches& out) const {
-    DecodedImage img;
-    if (!inkling_vision_ || !decode_image(data, img) || img.width < 1 || img.height < 1)
-        return false;
-    int rows = 0, cols = 0;
-    inkling_vision_->grid(img.height, img.width, rows, cols);
-    // The checkpoint's processor never resizes; a picture over the encoder's token budget is
-    // box-averaged down to the largest size that fits.
-    int w = img.width, h = img.height;
-    while (rows * cols > InklingVision::kMaxTokens) {
-        const double s = std::sqrt(static_cast<double>(InklingVision::kMaxTokens) / (rows * cols)) * 0.999;
-        w = std::max(1, static_cast<int>(w * s));
-        h = std::max(1, static_cast<int>(h * s));
-        inkling_vision_->grid(h, w, rows, cols);
-    }
-    out = QwenPatches{};
-    if (w == img.width && h == img.height) {
-        out.rgb = std::move(img.rgb);
-    } else {
-        out.rgb.resize(static_cast<size_t>(w) * h * 3);
-        for (int y = 0; y < h; ++y) {
-            const int y0 = static_cast<int>(static_cast<int64_t>(y) * img.height / h);
-            const int y1 = std::max(y0 + 1, static_cast<int>(static_cast<int64_t>(y + 1) * img.height / h));
-            for (int x = 0; x < w; ++x) {
-                const int x0 = static_cast<int>(static_cast<int64_t>(x) * img.width / w);
-                const int x1 = std::max(x0 + 1,
-                                        static_cast<int>(static_cast<int64_t>(x + 1) * img.width / w));
-                uint32_t acc[3] = {0, 0, 0};
-                for (int yy = y0; yy < y1; ++yy)
-                    for (int xx = x0; xx < x1; ++xx)
-                        for (int ch = 0; ch < 3; ++ch)
-                            acc[ch] += img.rgb[(static_cast<size_t>(yy) * img.width + xx) * 3 + ch];
-                const uint32_t n = static_cast<uint32_t>((y1 - y0) * (x1 - x0));
-                for (int ch = 0; ch < 3; ++ch)
-                    out.rgb[(static_cast<size_t>(y) * w + x) * 3 + ch] = static_cast<uint8_t>(
-                        (acc[ch] + n / 2) / n);
-            }
-        }
-    }
-    out.px_h = h, out.px_w = w;
-    out.grid_h = rows, out.grid_w = cols;
-    out.tokens = rows * cols;
-    out.features = 3;
-    return true;
-}
-
-bool Engine::inkling_encode_images_(Request& req, int resume, cudaStream_t stream) {
-    if (!inkling_vision_ || req.qwen_patches.empty())
-        return true;
-    const std::vector<std::shared_ptr<QwenPatches>> pics = std::move(req.qwen_patches);
-    req.qwen_patches.clear();  // host pixels are not needed after this call
-    std::vector<int> counts;
-    for (const auto& p : pics)
-        counts.push_back(p ? p->tokens : 0);
-    // Prompt positions of the image tokens, in order: picture k owns the next tokens-of-k of them.
-    const auto plan = image_pad_positions(req.input_tokens, media_.image_pad_id(), counts);
-    if (!plan) {
-        IMP_LOG_ERROR("inkling2_loop: request %d: %s, cancelled", req.id, plan.error().c_str());
-        return false;
-    }
-    const std::vector<int>& at = *plan;
-    const size_t total = at.size();
-    const size_t dim = static_cast<size_t>(inkling_vision_->config().out);
-    auto emb = std::make_shared<Buffer>(Buffer::device(total * dim * sizeof(half)));
-    if (!*emb) {
-        IMP_LOG_ERROR("inkling2_loop: request %d: no device memory for %zu image tokens, cancelled", req.id,
-                      total);
-        return false;
-    }
-    size_t off = 0, encoded = 0;
-    for (const auto& p : pics) {
-        const size_t n = static_cast<size_t>(p->tokens);
-        // Rows before the resumed position are never read: the forward kept that prefix.
-        if (at[off + n - 1] >= resume) {
-            if (!inkling_vision_->encode(p->rgb.data(), p->px_h, p->px_w, emb->as<half>() + off * dim,
-                                         stream)) {
-                IMP_LOG_ERROR("inkling2_loop: request %d picture encode failed, cancelled", req.id);
-                return false;
-            }
-            ++encoded;
-        }
-        off += n;
-    }
-    req.vision_emb = std::move(emb);
-    req.vision_token_id = media_.image_pad_id();
-    req.n_vision_tokens = static_cast<int>(total);
-    IMP_LOG_INFO("inkling2_loop: seq %d, %zu picture(s), %zu image tokens, %zu encoded", req.id, pics.size(),
-                 total, encoded);
-    return true;
 }
 
 }  // namespace imp

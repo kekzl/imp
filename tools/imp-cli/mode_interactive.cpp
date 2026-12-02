@@ -52,7 +52,7 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
     }
 
     printf("Interactive mode. Type 'quit' to exit.\n");
-    if (ctx->engine->has_vision()) {
+    if (ctx->engine->media().has_vision()) {
         printf("Vision enabled. Use '/image <path>' to load an image.\n");
     }
 
@@ -101,7 +101,7 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
             const int pending_img_tokens = imp_pending_image_tokens(ctx);
             if (pending_img_tokens > 0) {
                 const std::vector<int> counts = ctx->engine->media().pending_image_token_counts();
-                const imp::VisionFamily family = ctx->engine->vision_family();
+                const imp::VisionFamily family = ctx->engine->media().vision_family();
                 std::vector<imp::ChatMessage> msgs = history;
                 msgs.back().content = imp::vision_prompt_blocks(family, std::string(counts.size(), 'i')) +
                                       msgs.back().content;
