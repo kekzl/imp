@@ -392,7 +392,7 @@ test-vision: build
 	$(GPU_DOCKER) -v $(HOME)/models:/models -v $(PWD):/work -w /work \
 		-e IMP_TEST_MODEL_QWEN3VL=/models/Qwen3-VL-4B-Instruct \
 		-e IMP_TEST_IMAGE_ALT=/work/tests/fixtures/vision_test_green_bar.png \
-		$(DOCKER_IMG) test-e2e --gtest_filter="*Qwen3VLPipeline*"
+		$(DOCKER_IMG) test-e2e --gtest_filter="*Qwen3VLPipeline*:MropeDecodeGraphTest.*"
 	@# Video: 8 client frames through imp-cli and imp-server, both answers must name a red panda.
 	$(GPU_LOCKED) bash tools/qwen3vl_video_fixture/red_panda_e2e.sh $(DOCKER_IMG)
 	@# InternVL3.5: encoder per stage vs HF FP32, then bus/cat/pizza through imp-cli and imp-server.
