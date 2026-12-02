@@ -163,7 +163,6 @@ skip_dirs = ["apa"]
 "src/runtime/config.cpp::bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::string& raw, bool* value_ok = nullptr)" = 28
 "src/runtime/cuda_graph.cu::bool CudaGraphConditionalRunner::setup(GraphExecutor* executor, const InferenceState& state_template, int32_t first_token, Config config, cudaStream_t stream)" = 62
 "src/runtime/engine.cpp::bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config)" = 43
-"src/runtime/engine_graph_decode.cpp::bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t first_token, cudaStream_t stream, int step_limit)" = 27
 "src/runtime/engine_init_resolver.cpp::void Engine::init_resolve_kv_dtype_policy_()" = 84
 "src/runtime/engine_init_resolver.cpp::void Engine::init_resolve_quant_flags_()" = 40
 "src/runtime/engine_prefill.cpp::bool Engine::prefill_upload_metadata_(std::shared_ptr<Request>& req, const std::vector<int>& block_table, const std::vector<int>& swa_block_table, int chunk_len, int offset, int ctx_len, cudaStream_t pf_stream, int32_t*& d_token_ids, int*& d_positions, int*& d_block_tables, int*& d_block_tables_swa, int*& d_context_lens, bool& pf_pool_used)" = 33

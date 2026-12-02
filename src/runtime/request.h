@@ -273,7 +273,7 @@ struct Request {
     std::string session_id;
 
     // SSE streaming request: the client consumes tokens as they are produced via the async
-    // conditional graph loop. step_async_graph_resume polls the mapped ring buffer (device
+    // conditional graph loop. DecodeGraphRunner::resume_loop polls the mapped ring buffer (device
     // publishes each token behind __threadfence_system + a separate poll counter) (#754).
     bool stream = false;
 

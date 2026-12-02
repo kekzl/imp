@@ -1,6 +1,6 @@
 // Async graph loop tables, KV pre-booking for the graph loops, constrained-pipeline teardown and the
-// MoE decode-cache coverage check (B-172 step 6). The launches themselves are Engine glue in
-// engine_graph_decode.cpp.
+// MoE decode-cache coverage check (B-172 step 6). The launches: decode_graph_loop.cpp,
+// decode_graph_constrained.cpp.
 
 #include "runtime/decode_graph/decode_graph_runner.h"
 

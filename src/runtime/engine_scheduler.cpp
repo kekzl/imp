@@ -5,14 +5,15 @@
 //
 // Prefill execution lives in engine_prefill.cpp (serial chunked path) and
 // engine_prefill_ragged.cpp (cross-sequence ragged path); the pipelined
-// batched decode lives in engine_decode_pipeline.cpp (state: decode_graph/decode_graph_runner.h).
+// batched decode, the async graph loop and the constrained pipeline live in
+// decode_graph/decode_graph_runner.h (release glue: engine_decode_pipeline.cpp).
 //
 // Decode chain:
 //   step_decode → decode_build_inference_state_ → step_decode_forward
 //               → step_decode_process_outputs
 //
 // Async graph resume:
-//   step_async_graph_resume — for the CUDA-graph-captured decode path.
+//   DecodeGraphRunner::resume_loop — for the CUDA-graph-captured decode path.
 
 #include "runtime/engine.h"
 #include "exec/forward_rows.h"
@@ -29,7 +30,6 @@
 #include "model/image_placeholders.h"
 #include "memory/kv_cache.h"
 #include "compute/sampling.h"
-#include "core/cuda_errors.h"
 #include "core/logging.h"
 
 #include <algorithm>
@@ -39,7 +39,6 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
-#include <thread>
 #include <vector>
 #include <utility>
 
@@ -87,20 +86,23 @@ bool Engine::step_impl_() {
     if (s_ot)
         o0 = std::chrono::steady_clock::now();
     // Fast path: async conditional graph loop completed on GPU.
-    int async_result = step_async_graph_resume();
+    std::shared_ptr<Request> lane_done;  // a lane finished its request: Engine finishes it
+    int async_result = graph_.resume_loop(lane_done);
     if (async_result == 1)
         return true;  // still running
     if (async_result == -1) {
+        finish_request(lane_done);
         return scheduler_->has_pending() || scheduler_->active_count() > 0;
     }
 
     // Fast path: pipelined constrained decode (json/schema) — one token/tick.
     if (s_ot)
         o1 = std::chrono::steady_clock::now();
-    int cp_result = step_constrained_pipeline();
+    int cp_result = graph_.step_constrained(lane_done);
     if (cp_result == 1)
         return true;
     if (cp_result == -1) {
+        finish_request(lane_done);
         return scheduler_->has_pending() || scheduler_->active_count() > 0;
     }
 
@@ -233,121 +235,6 @@ void Engine::log_resolved_dispatch_once_() {
     IMP_LOG_INFO("Resolved dispatch: attn_prefill=%s attn_decode=%s moe_prefill=%s graphs=%s", prefill,
                  attn_decode_path_name(r.attn_decode), moe, graphs);
     IMP_LOG_INFO("%s", dispatch_record::dense_log_line(r, /*first=*/true).c_str());
-}
-
-// =====================================================================
-// step_async_graph_resume — handle async conditional graph loop
-// Returns: 0 = no graph active, 1 = still running, -1 = generation done
-// =====================================================================
-
-int Engine::step_async_graph_resume() {
-    if (async_graph_runner_.is_setup() && async_graph_req_) {
-        // Ended under the burst (a cancel that could not wait, CancelLanes::Abandon): no
-        // token is appended and nothing finishes it; the burst is waited out before step_schedule.
-        if (async_graph_req_->status != RequestStatus::DECODING) {
-            IMP_LOG_INFO("AsyncGraphLoop: seq %d is %s, burst abandoned", async_graph_req_->id,
-                         request_status_name(async_graph_req_->status));
-            async_graph_abandon_();
-            return 0;
-        }
-        auto& req = async_graph_req_;
-
-        // Incremental harvest (#754): poll the mapped ring buffer instead of
-        // blocking until the whole burst retires, so tokens reach the caller
-        // (server SSE / imp_decode_step) as the device loop produces them.
-        // The micro-poll waits for AT LEAST one new token per step() so the
-        // imp_decode_step zero-token retry bound (8) never trips; the device
-        // loop runs ahead regardless, this only throttles the host to the
-        // same per-token cadence as eager decode.
-        if (async_pending_cursor_ >= static_cast<int>(async_pending_tokens_.size()) &&
-            async_graph_runner_.launch_in_flight()) {
-            cudaStream_t dec_stream = decode_stream();
-            // Safety valve: a graph that errors out never reaches the stop
-            // kernel and thus never publishes done — fall back to a blocking
-            // sync (which surfaces the error) instead of polling forever.
-            // 30 s dwarfs any legitimate inter-token gap (decode ≤ ~100 ms).
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            int polls = 0;
-            while (async_graph_runner_.poll_new_tokens(async_pending_tokens_) == 0) {
-                if (async_graph_runner_.try_finish_burst(dec_stream)) {
-                    // Burst retired between polls — drain the tail and stop.
-                    async_graph_runner_.poll_new_tokens(async_pending_tokens_);
-                    break;
-                }
-                // A device fault never publishes done: every 50 polls (~10 ms) ask the stream for a
-                // sticky error instead of waiting out the 30 s valve. Idle/NotReady are ignored.
-                if (++polls % 50 == 0 && cuda_error_is_unrecoverable(cudaStreamQuery(dec_stream))) {
-                    IMP_LOG_ERROR("AsyncGraphLoop: CUDA context poisoned during a burst");
-                    async_graph_runner_.finish_burst_blocking(dec_stream);
-                    break;
-                }
-                if (std::chrono::steady_clock::now() > deadline) {
-                    IMP_LOG_ERROR("AsyncGraphLoop: no token for 30 s and no done flag — "
-                                  "forcing blocking burst finish");
-                    async_graph_runner_.finish_burst_blocking(dec_stream);
-                    async_graph_runner_.poll_new_tokens(async_pending_tokens_);
-                    break;
-                }
-                // Burst still running, no new token yet (decode steps are
-                // ~3-7 ms; polling every 200 µs keeps SSE latency negligible
-                // without spinning a core).
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
-            }
-        }
-
-        int32_t token = -1;
-        if (async_pending_cursor_ < static_cast<int>(async_pending_tokens_.size())) {
-            token = async_pending_tokens_[async_pending_cursor_++];
-            graph_loop_tokens_++;
-        }
-
-        bool generation_done = false;
-        if (token >= 0) {
-            req->output_tokens.push_back(token);
-            stop_.track_think_state(*req, token);
-            bool is_stop = stop_.should_stop(*req, token);
-            generation_done = is_stop || static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
-            if (!generation_done)
-                return 1;
-        }
-
-        auto saved_req = async_graph_req_;
-
-        // Keep the captured graph + block-table buffer parked so the next
-        // burst of this request rearms instead of recapturing (~10-20 ms per
-        // capture). Fully torn down on request finish or when a different
-        // request launches (the FRESH path cleans a foreign park). Not gated
-        // on spec_.ngram_enabled: the KV reservation clamps every burst to
-        // ~128 steps regardless (#1636), so a spec-OFF generation relaunches
-        // just as often.
-        const bool park = saved_req && !generation_done;
-        if (park) {
-            async_parked_req_id_ = saved_req->id;
-        } else {
-            async_graph_runner_.cleanup();
-            graph_.release_async_block_tables();
-            async_parked_req_id_ = -1;
-        }
-        async_graph_req_ = nullptr;
-        async_pending_tokens_.clear();
-        async_pending_cursor_ = 0;
-
-        if (generation_done) {
-            finish_request(saved_req);
-            return -1;
-        }
-
-        IMP_LOG_DEBUG("AsyncGraphLoop: graph tokens exhausted, continuing with step decode");
-    }
-
-    // Clean up stale async graph state
-    if (async_graph_req_ && !async_graph_runner_.is_setup()) {
-        async_graph_req_ = nullptr;
-        async_pending_tokens_.clear();
-        async_pending_cursor_ = 0;
-    }
-
-    return 0;
 }
 
 // =====================================================================
@@ -795,7 +682,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             // otherwise bounded so SpecDecoder::maybe_rearm can re-probe later.
             auto& sreq = decode_batch[0];
             const int lim = sreq->spec_acceptance_doomed ? 0 : cfg::kSpecBurst;
-            if (try_launch_async_graph_loop(sreq, sreq->output_tokens.back(), dec_stream, lim))
+            if (graph_.launch_loop(sreq, sreq->output_tokens.back(), dec_stream, lim, launch_inputs_()))
                 return;
         } else if (decode_batch[0]->think_budget > 0.0f && decode_batch[0]->in_think_block &&
                    // An MTP-bound request must stay on the eager path: the
@@ -821,8 +708,8 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             // give-up on the first real probe after </think>).
             auto& sreq = decode_batch[0];
             constexpr int think_burst = std::min(32, cfg::kSpecBurst);
-            if (try_launch_async_graph_loop(sreq, sreq->output_tokens.back(), dec_stream,
-                                            think_burst))
+            if (graph_.launch_loop(sreq, sreq->output_tokens.back(), dec_stream, think_burst,
+                                   launch_inputs_()))
                 return;
         } else {
             // One-time diagnosis: say WHY speculation is inactive (gates are
@@ -1465,7 +1352,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         // false only without a decode fn; capture/replay failures fall back to eager inside execute().
         (void)graph_runner.execute(dec_stream);
         spec_.mtp().carry_rows(valid_decode, 0,
-                               dec_stream);  // before pipeline_enter_ chains a forward over the hidden
+                               dec_stream);  // before graph_.enter chains a forward over the hidden
 
         if (logits_out.data == nullptr) {
             logits_out = executor_->get_logits_view(gpu_batch.n_sequences);
@@ -1477,8 +1364,9 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         // synchronous collect for every non-clean case.
         bool piped = false;
         if (!needs_logprobs && !needs_constrained && graph_.batch_eligible(valid_decode)) {
-            piped = pipeline_enter_(valid_decode, gpu_batch, graph_idx, state, logits_out,
-                                    dec_stream, tokens);
+            piped = graph_.enter(valid_decode, gpu_batch, graph_idx, graph_runner,
+                                 last_decode_max_ctx_per_graph_[graph_idx], state, logits_out, dec_stream,
+                                 tokens);
             if (!log_latch_.pipeline_entered) {
                 log_latch_.pipeline_entered = true;
                 IMP_LOG_INFO("decode-pipeline: first eligible batch n=%d -> %s",
@@ -1606,7 +1494,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
         // A PARKED runner (burst-hybrid speculation) is setup but idle: it
         // must be allowed back in here, or bursts only ever fire once. A park
         // for a DIFFERENT request is torn down inside the launch.
-        (!async_graph_runner_.is_setup() || async_parked_req_id_ >= 0)) {
+        (!graph_.loop().runner.is_setup() || graph_.loop().parked_req_id >= 0)) {
         auto& dreq = valid_decode[0];
         // forward_decode_async only implements banned_tokens + rep/freq/presence
         // penalties device-side. Any sampling feature that requires host-side
@@ -1644,7 +1532,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
                 spec_limit = std::max(spec_limit, 0);
             }
             // #754: streaming requests run the loop too, since
-            // step_async_graph_resume polls the mapped ring buffer and
+            // DecodeGraphRunner::resume_loop polls the mapped ring buffer and
             // surfaces tokens per-step while the burst is still running, so
             // SSE stays real per-token.
             //
@@ -1693,7 +1581,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
                     launch_limit = slice_left;
             }
             // Opportunistic: false = not launched, the next step() decodes eagerly.
-            (void)try_launch_async_graph_loop(dreq, last_token, dec_stream, launch_limit);
+            (void)graph_.launch_loop(dreq, last_token, dec_stream, launch_limit, launch_inputs_());
         }
     }
 
@@ -1706,8 +1594,8 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
     // tokens + greedy/top-k/top-p only: penalties or any host-side sampling
     // feature stays on the eager path.
     if (allow_loop && decode_graph_pool_[0].graph_path_available() && valid_decode.size() == 1 &&
-        !offload_mgr_ && rt_.cuda_graphs && !async_graph_runner_.is_setup() && !graph_.constrained().active &&
-        needs_constrained) {
+        !offload_mgr_ && rt_.cuda_graphs && !graph_.loop().runner.is_setup() &&
+        !graph_.constrained().active && needs_constrained) {
         auto& dreq = valid_decode[0];
         // rep/freq/presence penalties and think_budget ARE supported (uploaded
         // or forced per tick like the eager path): the server defaults
@@ -1722,7 +1610,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
             model_->ngram_table() == nullptr && !experts_on_host_;
         if (pipeline_compatible && dreq->status == RequestStatus::DECODING && !dreq->output_tokens.empty()) {
             // Opportunistic: false = not launched, the next step() decodes eagerly.
-            (void)try_launch_constrained_pipeline(dreq, dec_stream);
+            (void)graph_.launch_constrained(dreq, dec_stream, launch_inputs_());
         }
     }
 }

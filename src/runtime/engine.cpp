@@ -136,10 +136,10 @@ Engine::~Engine() {
 
     gemm_cleanup();
     sampling_cleanup();
-    if (async_graph_runner_.is_setup()) {
-        async_graph_runner_.cleanup();
+    if (graph_.loop().runner.is_setup()) {
+        graph_.loop().runner.cleanup();
     }
-    async_graph_runner_.drop_spare();
+    graph_.loop().runner.drop_spare();
     // Strictly after the runner teardown above: closing the pool frees the
     // slots, so an outstanding lease here means something still holds
     // addresses into memory about to go away. The pool logs that as an error.
@@ -260,25 +260,15 @@ std::shared_ptr<Request> Engine::held_request_(int id) const {
             return r;
     if (auto r = steering_.cfg_find(live))  // guidance: owners held, shadows
         return r;
-    for (const auto* lane : {&async_graph_req_, &graph_.constrained().req})
+    for (const auto* lane : {&graph_.loop().req, &graph_.constrained().req})
         if (live(*lane))
             return *lane;
     return nullptr;
 }
 
 bool Engine::graph_burst_holds(int req_id) const {
-    return async_parked_req_id_ == req_id || (async_graph_req_ && async_graph_req_->id == req_id);
-}
-
-void Engine::async_graph_abandon_() {
-    // Stream sync, not the done flag: the burst has no device-side abort, it runs to its limit.
-    async_graph_runner_.finish_burst_blocking(decode_stream());
-    async_graph_runner_.cleanup();
-    graph_.release_async_block_tables();
-    async_parked_req_id_ = -1;
-    async_graph_req_ = nullptr;
-    async_pending_tokens_.clear();
-    async_pending_cursor_ = 0;
+    const auto& lp = graph_.loop();
+    return lp.parked_req_id == req_id || (lp.req && lp.req->id == req_id);
 }
 
 bool Engine::cancel_request(const std::shared_ptr<Request>& req, CancelLanes lanes) {
@@ -291,8 +281,8 @@ bool Engine::cancel_request(const std::shared_ptr<Request>& req, CancelLanes lan
         drain_decode_pipeline();
         if (req->status == RequestStatus::FINISHED)
             return true;  // its last token was in the collected step: finished and released there
-        if (async_graph_req_ == req || async_parked_req_id_ == req->id)
-            async_graph_abandon_();
+        if (graph_.loop().req == req || graph_.loop().parked_req_id == req->id)
+            graph_.abandon_loop();
         if (graph_.constrained().active && graph_.constrained().req == req)
             graph_.teardown_constrained(/*synchronize=*/true);
     }
@@ -330,13 +320,13 @@ void Engine::invalidate_graphs() {
     // The conditional graph runner MUST be invalidated: it captures the full
     // decode loop including token feedback, stop conditions, and request-specific
     // KV block pointers.
-    if (async_graph_runner_.is_setup()) {
-        async_graph_runner_.cleanup();
+    if (graph_.loop().runner.is_setup()) {
+        graph_.loop().runner.cleanup();
     }
-    async_graph_runner_.drop_spare();
-    async_graph_req_ = nullptr;
-    async_pending_tokens_.clear();
-    async_pending_cursor_ = 0;
+    graph_.loop().runner.drop_spare();
+    graph_.loop().req = nullptr;
+    graph_.loop().pending_tokens.clear();
+    graph_.loop().pending_cursor = 0;
 
     // The pipelined constrained decode holds a captured forward graph plus
     // request-specific device state, same invalidation requirement as the
@@ -1012,9 +1002,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     return true;
 }
 
-// prepare_graph_loop: moved to engine_speculative.cpp
-// build_graph_config: moved to engine_speculative.cpp
-// try_launch_async_graph_loop: moved to engine_speculative.cpp
+// prepare_graph_loop, the loop config and launch: decode_graph/ (DecodeGraphRunner)
 
 void Engine::add_request(std::shared_ptr<Request> req) {
     if (scheduler_) {

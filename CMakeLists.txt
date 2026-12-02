@@ -472,7 +472,6 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_kv_replan.cpp
     src/runtime/engine_looped.cpp
     src/runtime/engine_workspace_warmup.cpp
-    src/runtime/engine_graph_decode.cpp
     src/runtime/engine_scheduler.cpp
     src/runtime/engine_prefill.cpp
     src/runtime/prefill_graph_cache.cpp
@@ -485,6 +484,8 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/qwen3vl/mrope_binder.cpp
     src/runtime/decode_graph/decode_graph_runner.cpp
     src/runtime/decode_graph/decode_graph_pipeline.cpp
+    src/runtime/decode_graph/decode_graph_loop.cpp
+    src/runtime/decode_graph/decode_graph_constrained.cpp
     src/runtime/engine_spec_ngram.cpp
     src/runtime/spec/spec_stats.cpp
     src/runtime/engine_metrics_snapshot.cpp

@@ -110,17 +110,17 @@ bool Engine::spec_burst_launch_ok_(const Request& req) const {
             "[burst-ok?] req=%d out=%zu pool_avail=%d offload=%d graphs=%d setup=%d parked=%d "
             "think=%d think_end=%d status=%d",
             req.id, req.output_tokens.size(), (int)decode_graph_pool_[0].graph_path_available(),
-            (int)(offload_mgr_ != nullptr), (int)rt_.cuda_graphs, (int)async_graph_runner_.is_setup(),
-            (int)async_parked_req_id_, (int)req.in_think_block, (int)stop_.vocab().think_end_id,
+            (int)(offload_mgr_ != nullptr), (int)rt_.cuda_graphs, (int)graph_.loop().runner.is_setup(),
+            (int)graph_.loop().parked_req_id, (int)req.in_think_block, (int)stop_.vocab().think_end_id,
             (int)req.status);
     }
     if (!decode_graph_pool_[0].graph_path_available() || offload_mgr_ || !rt_.cuda_graphs)
         return false;
     // A runner that is setup but NOT parked is in flight: blocked. Parked
-    // for a DIFFERENT request is fine: try_launch_async_graph_loop tears the
+    // for a DIFFERENT request is fine: DecodeGraphRunner::launch_loop tears the
     // stale park down and rebuilds (a parked warmup request would otherwise
     // lock every later server request out of the loop entirely).
-    if (async_graph_runner_.is_setup() && async_parked_req_id_ < 0)
+    if (graph_.loop().runner.is_setup() && graph_.loop().parked_req_id < 0)
         return false;
     // Text-fallback think tracking needs host-side per-token matching.
     if (req.in_think_block && stop_.vocab().think_end_id < 0)
@@ -941,8 +941,8 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
         // generation (#847 sync gate). True = step handled by the burst
         // launch; false = no usable draft, normal decode step.
         return !req->spec_ngram_given_up && !spec_.mtp().holds_eager(*req) && spec_burst_launch_ok_(*req) &&
-               try_launch_async_graph_loop(req, req->output_tokens.back(), stream,
-                                           spec_.effective_miss_burst(*req));
+               graph_.launch_loop(req, req->output_tokens.back(), stream, spec_.effective_miss_burst(*req),
+                                  launch_inputs_());
     }
 
     // Verify chunk. Linear: [t0, d1..dK], positions p0..p0+K. Multi-candidate

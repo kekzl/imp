@@ -23,11 +23,11 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 
 - `engine.cpp`: lifecycle, suspend/resume, top-level step
 - `engine_scheduler.cpp`, `scheduler.cpp`: admission, continuous batching
-- `engine_prefill.cpp`, `engine_prefill_ragged.cpp`: prefill; `engine_decode_pipeline.cpp`: pipelined batched decode
+- `engine_prefill.cpp`, `engine_prefill_ragged.cpp`: prefill; `engine_decode_pipeline.cpp`: pipelined batched decode release glue
 - `engine_kv_cache_init.cpp`: KV block geometry, pool sizing
-- `engine_graph_decode.cpp`, `cuda_graph.cu`: capture and replay
+- `cuda_graph.cu`: capture and replay
 - `config.h` / `config.cpp`: every key with default and rationale
-- `steering/`: `RequestSteering` (CFG, SAE, logit lens, control vectors, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio intake, Inkling2 tower); `spec/`: `SpecDecoder` (n-gram/suffix, recycling, sampled + constrained verify gates, counters, DSpark), `MtpDrafter` (MTP head, head graph, batched feed), `SpecVerifier` (verify buffers, state scratch, captured chunk, batched-verify state); `decode_graph/`: `DecodeGraphRunner` (decode pipeline state, async-loop tables, constrained pipeline); `stop/`: `StopAndSnapshot` (stop vocabulary, think state, sampling params, recurrent slots, prefix snapshots, banned phrases); shared state: `engine_services.h`
+- `steering/`: `RequestSteering` (CFG, SAE, logit lens, control vectors, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio intake, Inkling2 tower); `spec/`: `SpecDecoder` (n-gram/suffix, recycling, sampled + constrained verify gates, counters, DSpark), `MtpDrafter` (MTP head, head graph, batched feed), `SpecVerifier` (verify buffers, state scratch, captured chunk, batched-verify state); `decode_graph/`: `DecodeGraphRunner` (decode pipeline entry, chaining and collect, async graph loop launch and harvest, constrained pipeline); `stop/`: `StopAndSnapshot` (stop vocabulary, think state, sampling params, recurrent slots, prefix snapshots, banned phrases); shared state: `engine_services.h`
 
 ## Test
 

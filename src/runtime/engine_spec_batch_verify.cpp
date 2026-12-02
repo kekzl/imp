@@ -147,10 +147,10 @@ void Engine::bound_verify_adopt_slot_(int req_id, int role, int live, int slot) 
         return;
     recurrent_slot_of_[req_id] = slot;
     bv.spare_of[req_id] = live;
-    if (async_parked_req_id_ == req_id) {  // its parked graph loop baked the old live slot
-        async_graph_runner_.cleanup();
+    if (graph_.loop().parked_req_id == req_id) {  // its parked graph loop baked the old live slot
+        graph_.loop().runner.cleanup();
         graph_.release_async_block_tables();
-        async_parked_req_id_ = -1;
+        graph_.loop().parked_req_id = -1;
     }
 }
 

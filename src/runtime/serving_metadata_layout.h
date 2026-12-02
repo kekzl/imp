@@ -15,7 +15,7 @@ struct ServingMetadataLayout {
     size_t pf_tok = 0, pf_pos = 0, pf_bt = 0, pf_bt_swa = 0, pf_ctx = 0;
     // Ragged prefill (engine_prefill_ragged.cpp): rows in total, seq_cap tables.
     size_t rg_tok = 0, rg_pos = 0, rg_bt = 0, rg_ctx = 0, rg_soff = 0, rg_slots = 0;
-    // Async single-sequence graph loop (engine_graph_decode.cpp): one table.
+    // Async single-sequence graph loop (decode_graph/decode_graph_loop.cpp): one table.
     size_t agl_bt = 0, agl_bt_swa = 0;
     // Constrained pipeline: table, sampled token + sampler scratch, pos, ctx.
     size_t cp_bt = 0, cp_token = 0, cp_pos = 0, cp_ctx = 0;

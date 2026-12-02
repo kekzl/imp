@@ -334,12 +334,12 @@ void Engine::warmup() {
     for (int i = 0; i < kMaxGraphPoolSize; i++)
         decode_graph_pool_[i].invalidate();
     decode_batch_pool_.reset_upload_cache();
-    if (async_graph_runner_.is_setup())
-        async_graph_runner_.cleanup();
+    if (graph_.loop().runner.is_setup())
+        graph_.loop().runner.cleanup();
     graph_.release_async_block_tables();  // pool views are dropped, only a fallback allocation is freed
-    async_graph_req_ = nullptr;
-    async_pending_tokens_.clear();
-    async_pending_cursor_ = 0;
+    graph_.loop().req = nullptr;
+    graph_.loop().pending_tokens.clear();
+    graph_.loop().pending_cursor = 0;
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
     {
         cudaError_t e = cudaGetLastError();

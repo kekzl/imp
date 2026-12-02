@@ -96,7 +96,7 @@ protected:
 }  // namespace
 
 // C-5 + C-4: Wait collects the burst before KV and tables go. Mutants: drop the
-// async_graph_abandon_() call in cancel_request (burst still holds the id), or the
+// graph_.abandon_loop() call in cancel_request (burst still holds the id), or the
 // release_request_tables_ call (block table still allocated).
 TEST_F(CancelLifecycleTest, CancelDuringAGraphBurstWaitsItOutAndReleasesEveryTable) {
     Engine* engine = create(/*max_batch=*/2, /*graphs=*/true);
@@ -129,7 +129,7 @@ TEST_F(CancelLifecycleTest, CancelDuringAGraphBurstWaitsItOutAndReleasesEveryTab
 
 // C-5: a cancel that could not wait (CancelLanes::Abandon) leaves the burst running; the next
 // harvest must append nothing and finish nothing. Mutant: drop the status check at the top of
-// step_async_graph_resume (the burst's tokens land on the cancelled request).
+// DecodeGraphRunner::resume_loop (the burst's tokens land on the cancelled request).
 TEST_F(CancelLifecycleTest, AbandonedBurstAppendsNoTokenAfterTheCancel) {
     Engine* engine = create(/*max_batch=*/2, /*graphs=*/true);
     ASSERT_NE(engine, nullptr);

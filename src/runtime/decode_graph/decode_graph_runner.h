@@ -1,11 +1,10 @@
 #pragma once
 
 // Decode graph state (B-172 step 6, docs/plans/2026-12-02-engine-split.md): the pipelined batched
-// decode (one step in flight), the constrained single-row pipeline and the async graph loop's block
-// tables, with the mechanics that need no stop check, sampling policy or request finish. Held by
-// value in Engine; reads engine state through EngineServices, never an Engine*. The steps that call
-// should_stop, fill_sampling_params or finish_request stay Engine glue (engine_decode_pipeline.cpp,
-// engine_graph_decode.cpp) until step 5 moves those.
+// decode (one step in flight), the constrained single-row pipeline and the async graph loop, with
+// their launches and host steps. Held by value in Engine; reads engine state through EngineServices
+// and its sibling components (stop, MTP, M-RoPE) by reference, never an Engine*. A finish goes back
+// to Engine (out-param, deferred-release list); the release glue stays in engine_decode_pipeline.cpp.
 
 #include "runtime/engine_services.h"
 #include "core/cuda_raii.h"
@@ -27,10 +26,40 @@
 namespace imp {
 
 struct Request;
+class StopAndSnapshot;
+class MtpDrafter;
+class MropeBinder;
 
 class DecodeGraphRunner {
 public:
     static constexpr int kMaxGraphPoolSize = 64;  // decode graph pool, index = n_sequences - 1
+
+    // Engine fields the launches read, filled per launch by Engine::launch_inputs_ (init-time values).
+    struct LaunchInputs {
+        int swa_burst_cap = 0;  // SWA group's sized burst span (prepare_graph_loop)
+        int pool_bt_cap = 0;    // ints per serving-pool block-table region
+        int* agl_bt = nullptr;  // serving pool: async loop tables
+        int* agl_bt_swa = nullptr;
+        int* cp_bt = nullptr;  // serving pool: constrained pipeline
+        int32_t* cp_token = nullptr;
+        int* cp_pos = nullptr;
+        int* cp_ctx = nullptr;
+        bool experts_on_host = false;  // loop_blocked
+    };
+
+    // Async conditional graph loop: the runner, the request of the running burst, its harvested
+    // tokens, and the park (a bounded burst keeps its graph for the same request's next launch).
+    struct AsyncLoop {
+        CudaGraphConditionalRunner runner;
+        std::shared_ptr<Request> req;
+        std::vector<int32_t> pending_tokens;
+        int pending_cursor = 0;
+        long long tokens_delivered = 0;  // tokens the loop delivered (decode_graph_replays)
+        // Burst-hybrid speculation: after a bounded (step_limit) burst drains,
+        // the runner stays "parked" with its captured graph + block-table buffer
+        // so the next burst of the SAME request can rearm instead of recapture.
+        int parked_req_id = -1;
+    };
 
     // Pipelined batched decode: step N+1 (device token chain + forward-graph replay + sampler
     // enqueue into the other slot-parity half) is enqueued BEFORE step N's tokens are read back;
@@ -94,7 +123,9 @@ public:
         DeviceOwned<int> own, swa_own;
     };
 
-    explicit DecodeGraphRunner(EngineServices svc) : svc_(svc) {}
+    // stop, mtp, mrope: sibling members of Engine, bound in its member initializer (not used there).
+    DecodeGraphRunner(EngineServices svc, StopAndSnapshot& stop, MtpDrafter& mtp, MropeBinder& mrope)
+        : svc_(svc), stop_(stop), mtp_(mtp), mrope_(mrope) {}
     DecodeGraphRunner(const DecodeGraphRunner&) = delete;
     DecodeGraphRunner& operator=(const DecodeGraphRunner&) = delete;
 
@@ -122,13 +153,45 @@ public:
     void finish_row_state(Request& req, int row_idx, InferenceState& per, int32_t think_end_id,
                           int32_t think_newline_id) const;
     void free_pipeline_staging();
+    // Enqueue the next chained step: advance kernel + replay of `runner` + per-row sampler enqueue
+    // (slot parity `parity`) + async gather. False = could not enqueue (nothing put on the stream
+    // beyond the advance guard).
+    [[nodiscard]] bool enqueue_next(int parity, CudaGraphRunner& runner, int captured_max_ctx,
+                                    cudaStream_t stream);
+    // Entry from step_decode_forward: gather step N async, chain N+1 (replay of `runner`) if
+    // possible, wait N's event and return its tokens. False = caller must use the legacy
+    // synchronous collect path.
+    [[nodiscard]] bool enter(std::vector<std::shared_ptr<Request>>& rows, const GPUBatch& gpu_batch,
+                             int graph_idx, CudaGraphRunner& runner, int captured_max_ctx,
+                             const InferenceState& state, const Tensor& logits, cudaStream_t stream,
+                             std::vector<int32_t>& tokens_out);
+    // The chain continues only with the EXACT same composition and order (any join/leave/cancel
+    // changes the set), no prefill this step, and the static gates still holding.
+    [[nodiscard]] bool chain_continues(const std::vector<std::shared_ptr<Request>>& decode_batch,
+                                       bool prefill_empty) const;
+    // Collect the in-flight step and distribute its tokens (rows no longer DECODING have their
+    // token discarded). Marks newly stopped rows FINISHED with deferred KV release.
+    void collect_in_flight();
+    [[nodiscard]] bool any_row_decoding() const;
+    // Nothing in flight any more: the per-step path sees every token it forced.
+    void stop_chain();
+    // Back to the non-pipelined state: sample parity 0, no rows.
+    void clear_chain();
 
-    // ── Constrained pipeline ─────────────────────────────────────────
+    // ── Constrained pipeline (decode_graph_constrained.cpp) ──────────
     ConstrainedPipeline& constrained() noexcept { return cpipe_; }
     const ConstrainedPipeline& constrained() const noexcept { return cpipe_; }
     void teardown_constrained(bool synchronize);
+    // Launch after the first decode step of an eligible json/schema request. False = eager.
+    [[nodiscard]] bool launch_constrained(const std::shared_ptr<Request>& req, cudaStream_t stream,
+                                          const LaunchInputs& in);
+    // One tick harvests one token. 0 = inactive/exhausted (fall through to eager), 1 = produced a
+    // token and continues, -1 = generation finished: `finished` is the request Engine finishes.
+    int step_constrained(std::shared_ptr<Request>& finished);
 
-    // ── Async graph loop (decode_graph_runner.cpp) ───────────────────
+    // ── Async graph loop (decode_graph_runner.cpp, decode_graph_loop.cpp) ──
+    AsyncLoop& loop() noexcept { return loop_; }
+    const AsyncLoop& loop() const noexcept { return loop_; }
     // Pre-allocate KV blocks and check preconditions for graph loop.
     // Returns remaining tokens (>0 = ok, <=0 = cannot use graph).
     // step_limit > 0 books KV for that burst only; 0 books the whole
@@ -148,6 +211,15 @@ public:
     // Drops the async loop's block tables: nulls the views, resets the owners. The one release
     // for the teardown sites (scheduler, rearm rebuild, warmup, ~Engine).
     void release_async_block_tables();
+    // Launch (or rearm a parked runner of the same request) for up to step_limit steps (0 = the
+    // whole remaining generation). False = the per-step path decodes.
+    [[nodiscard]] bool launch_loop(const std::shared_ptr<Request>& req, int32_t first_token,
+                                   cudaStream_t stream, int step_limit, const LaunchInputs& in);
+    // Harvest one token of the running burst. 0 = no loop active, 1 = still running, -1 = generation
+    // done: `finished` is the request Engine finishes.
+    int resume_loop(std::shared_ptr<Request>& finished);
+    // Ends the async graph loop: waits out an in-flight burst, frees the runner and its tables.
+    void abandon_loop();
 
     // NVFP4 prequant MoE: logs the decode-cache coverage that decides decode graph capture; `demote`
     // runs first when a device-resident layer is uncovered (#2180). Init time, once per load.
@@ -158,8 +230,17 @@ private:
     // the block-table patches into the mapped-pinned set of `parity`.
     // Returns -1 on allocation failure / stride overflow, else patch count.
     int prebook_kv_(int parity);
+    // Fast relaunch of the parked runner for the same request: reseeds device state instead of
+    // recapturing (~10-20 ms per capture). False = cannot rearm; the caller tears down and rebuilds.
+    [[nodiscard]] bool rearm_parked_(const std::shared_ptr<Request>& req, int32_t first_token, int step_limit,
+                                     cudaStream_t stream);
+    // Build the CudaGraphConditionalRunner::Config for a graph loop over `remaining` steps.
+    CudaGraphConditionalRunner::Config loop_config_(const Request& req, int remaining) const;
 
     EngineServices svc_;
+    StopAndSnapshot& stop_;  // sampling params, stop/think checks, banned ids, recurrent state
+    MtpDrafter& mtp_;        // chained rows' MTP carry
+    MropeBinder& mrope_;     // Qwen3-VL single-row M-RoPE positions
     BatchedPipeline pipe_;
     // Mapped-pinned block-table patch staging for the chain-advance kernel
     // (parity-alternated so a set is never rewritten while a kernel may
@@ -181,7 +262,8 @@ private:
 
     ConstrainedPipeline cpipe_;
 
-    // Async conditional graph loop: the tables of the running or parked launch.
+    // Async conditional graph loop: the runner state and the tables of the running or parked launch.
+    AsyncLoop loop_;
     AsyncTables async_;
 };
 

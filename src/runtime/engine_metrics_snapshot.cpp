@@ -21,7 +21,7 @@ void Engine::publish_metrics_snapshot() {
     s.kv_swaps_out = kv_swaps_out_.load(rx);
     s.kv_pool_floored = kv_pool_floored_;
     s.graph_demotion = graph_demotion_;
-    s.decode_graph_replays = graph_loop_tokens_;
+    s.decode_graph_replays = graph_.loop().tokens_delivered;
     for (const auto& r : decode_graph_pool_)
         s.decode_graph_replays += r.replay_count();
     s.prefill_graph_captures = prefill_graphs_.captures();
