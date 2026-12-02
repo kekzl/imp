@@ -1,8 +1,8 @@
 <!--
 layer: L2
 audience: kernel-devs
-verified: 2026-11-28
-commit: e1a701b1
+verified: 2026-12-02
+commit: a1f2b33f
 -->
 
 # CI pipeline analysis kekzl/imp (as of 2026-11-27)
@@ -303,6 +303,42 @@ Early after-numbers, runs since the merge at 2026-11-28T00:35:22Z: 3 PR runs, 4 
 | M2 | Push jobs with queue > 60 s, cancelled push runs | 219 of 669 jobs, 6 runs | 0 of 52 jobs, 0 runs |
 | M3 | Release step `Build and push`, step `Build the release tarball` | 1236-1967 s, 30-44 s | 1407 s, 37 s (n=1) |
 | M6 | Step `Install clang-tidy`, `Initialize containers` | 12 s, 32 s | step gone, 27-39 s |
+
+### 7.2 Measurement after #3375, n >= 20 (2026-12-02, BACKLOG-B-145)
+
+Runs of `ci.yml` created after 2026-11-28T00:35:22Z with a completed `Build` job: 80 PR runs (79 success), 77 push runs (77 success). The `after_3375.sh` and `build_rows.sh` scripts were not recoverable (`/mnt/data/scratch/pipeline_analysis/` is gone), so the metrics were rebuilt from `gh api repos/kekzl/imp/actions/runs/<id>/jobs` and the Build logs:
+
+- `end_rel` = `Build` job `completed_at` minus run `createdAt`.
+- Code run = step `Build` (compile) has conclusion success; docs-only runs skip it.
+- Compile core = duration of step `Build`.
+- ccache misses = `Cacheable calls` minus first `Hits` of the `ccache stats` step.
+- Only runs with `Build` = success count.
+
+Code runs (compile step ran), seconds:
+
+| Group | n | `Build` end_rel median / p90 | Compile core median / p90 |
+|---|---|---|---|
+| PR, before #3375 (section 3.1) | 58 | 435 / 746 | 278 / 538 |
+| PR, after #3375 | 68 | 336 / 768 | 218 / 543 |
+| PR, after #3375 and before #3450 | 66 | 336 / 708 | 218 / 529 |
+| PR, after #3450 (cfdc1483, 2026-12-02T10:10:49Z) | 2 | 720 / 1030 | 379 / 511 |
+| Push main, before #3375 (section 3.1) | 52 | not measured | not measured |
+| Push main, after #3375 | 66 | 373 / 891 | 208 / 620 |
+| Push main, after #3375 and before #3450 | 63 | 346 / 827 | 192 / 629 |
+| Push main, after #3450 | 3 | 1141 / 1179 | 423 / 531 |
+| Docs-only PR, after #3375 | 11 | 95 / 120 | not run |
+| Docs-only push, after #3375 | 11 | 85 / 95 | not run |
+
+The before column for pushes has no end_rel (section 3.1 reports push steps only). The after-#3450 groups (2 PR, 3 push) are too small for a median; the #3450 effect is not measurable yet.
+
+Compile core against ccache misses (code runs after #3375, split at 50 misses; median misses PR 53.5, push 50; p90 PR 233, push 237):
+
+| Group | Misses <= 50: n, end_rel, compile | Misses > 50: n, end_rel, compile |
+|---|---|---|
+| PR | 34, 141 s, 31 s | 34, 542 s, 404 s |
+| Push | 33, 191 s, 34 s | 33, 714 s, 423 s |
+
+Reading: PR median end_rel 435 -> 336 s (-99 s, target was -38 s), p90 746 -> 768 s (unchanged within the spread). The spread is the misses: runs with <= 50 misses finish in 141 s (PR), runs with > 50 in 542 s. Compile core median 278 -> 218 s. Next levers M12 (`-G Ninja`) and S2 (header fan-in) stay open, but the p90 tail is cold-cache runs, not the compile graph.
 
 ## 8 Open questions
 

@@ -131,8 +131,9 @@ TEST(ModelProfileTable, ArchKeyedFieldsAndSwaWindows) {
         nvfp4.is_nvfp4_prequant = true;
         const ModelProfile q = profile_for(arch, nvfp4);
         EXPECT_EQ(q.fp8_ffn_proj_auto, r->gemma4);
-        // gemm.i8_attn_proj=auto: q/k/v/o decode from the I8B32 copy on Gemma-4 NVFP4 only (B-137).
-        EXPECT_FALSE(p.i8_attn_proj_auto) << "16-bit checkpoint";
+        // gemm.i8_attn_proj=auto: q/k/v/o decode from the I8B32 copy on every Gemma-4, BF16 E4B included
+        // (B-137).
+        EXPECT_EQ(p.i8_attn_proj_auto, r->gemma4) << "16-bit checkpoint";
         EXPECT_EQ(q.i8_attn_proj_auto, r->gemma4);
         EXPECT_EQ(imp::fp8_sidecar_scope("auto", q.fp8_attn_proj_full, "auto", q.fp8_ffn_proj_auto, "auto",
                                          q.i8_attn_proj_auto)

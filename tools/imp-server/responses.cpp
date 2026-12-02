@@ -420,6 +420,7 @@ json responses_to_openai_body(const json& rsp) {
     // into `input` by continue_conversation(); reaching here unresolved is a handler bug.
     if (rsp.contains("previous_response_id") && !rsp["previous_response_id"].is_null())
         throw std::invalid_argument("previous_response_id was not resolved against the response store");
+    refuse_chat_only_keys(rsp, "/v1/responses");
 
     json oai;
     if (rsp.contains("model"))

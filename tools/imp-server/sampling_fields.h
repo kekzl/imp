@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <variant>
@@ -158,6 +159,28 @@ inline void pass_sampling_keys(const nlohmann::ordered_json& from, uint8_t via, 
     for (const auto& k : kSamplingKeys)
         if ((k.via & via) != 0 && from.contains(k.key))
             to[k.key] = from[k.key];
+}
+
+// A field this dialect cannot serve (B-171): the handler answers 400 code unsupported_feature, param = field.
+struct RouteUnsupported : std::invalid_argument {
+    const char* field;
+    RouteUnsupported(const char* f, const char* route)
+        : std::invalid_argument("\"" + std::string(f) + "\" is not served on " + route +
+                                ": its output rides the logprobs content entries of /v1/chat/completions"),
+          field(f) {}
+};
+
+// Chat-only imp extensions: their output rides chat logprobs, which /v1/messages and /v1/responses
+// do not return. Asked for (not null, false or 0) = RouteUnsupported.
+inline constexpr const char* kChatOnlyKeys[] = {"logit_lens", "sae_features"};
+inline void refuse_chat_only_keys(const nlohmann::ordered_json& body, const char* route) {
+    for (const char* key : kChatOnlyKeys) {
+        const auto it = body.find(key);
+        if (it == body.end() || it->is_null() || (it->is_boolean() && !it->get<bool>()) ||
+            (it->is_number_integer() && it->get<int64_t>() == 0))
+            continue;
+        throw RouteUnsupported(key, route);
+    }
 }
 
 // session_id (#2407): 1-128 chars of [A-Za-z0-9._:-], so it is also a /v1/sessions/{id}/close

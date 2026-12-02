@@ -356,6 +356,7 @@ std::string nearest_reasoning_effort(const std::string& want, const std::vector<
 }
 
 json anthropic_to_openai_body(const json& anth) {
+    refuse_chat_only_keys(anth, "/v1/messages");
     json oai = json::object();
 
     // Core fields ----------------------------------------------------------

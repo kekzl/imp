@@ -16,8 +16,9 @@ namespace imp_server::anthropic {
 using json = nlohmann::ordered_json;
 
 // Transforms an Anthropic /v1/messages request body into an equivalent OpenAI
-// /v1/chat/completions body, feedable back into handle_chat_completions unchanged. Throws
-// nothing; malformed fields default to OpenAI-sensible values.
+// /v1/chat/completions body, feedable back into handle_chat_completions unchanged. Malformed
+// fields default to OpenAI-sensible values; a chat-only field (logit_lens, sae_features) throws
+// RouteUnsupported (sampling_fields.h).
 json anthropic_to_openai_body(const json& anth);
 
 // output_config.effort levels against the loaded template's reasoning_effort list: the
