@@ -16,6 +16,7 @@
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_metrics_snapshot.h"
 #include "runtime/steering/request_steering.h"
+#include "runtime/qwen3vl/mrope_binder.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/suffix_draft.h"
@@ -607,39 +608,6 @@ private:
     Qwen3VLPipeline qwen_vision_;
     // Gemma-4 audio tower from the checkpoint (model->audio_tower); per-clip token counts.
     AudioPipeline audio_;
-    // [3, n] device scratch for M-RoPE positions, refilled per step. Two
-    // buffers: a captured decode graph bakes in the POINTER, so growing one
-    // shared buffer would reallocate it and leave replayed graphs reading
-    // freed memory. The decode buffer is sized once to the batch ceiling and
-    // never moves; only the prefill one grows.
-    VramOwned<int32_t> d_mrope_prefill_;
-    int mrope_prefill_cap_ = 0;
-    VramOwned<int32_t> d_mrope_decode_;
-    int mrope_decode_cap_ = 0;
-    // Binds M-RoPE onto a SINGLE-request decode state (graph templates, the
-    // speculative chunk). Generated text needs only the scalar delta, so this
-    // is the whole binding for every decode path.
-    void bind_mrope_single_(InferenceState& state, const Request& req, cudaStream_t stream);
-    void free_mrope_buffers_();
-    std::vector<int32_t> h_mrope_scratch_;
-    // Uploads `h_mrope_scratch_` ([3, n]) and points `state.mrope` at it, with
-    // the section split from the model config. No-op for a model without
-    // M-RoPE, which is how every text-only model keeps the unchanged path.
-    void bind_mrope_(InferenceState& state, int n_tokens, VramOwned<int32_t>& buf, int& cap, bool fixed,
-                     cudaStream_t stream);
-    // The prompt's own (t, h, w) rows for one prefill chunk.
-    // Ragged prefill: concatenate the per-request M-RoPE axis rows of K
-    // chunks into one [3, total_rows] device array (engine_qwen3vl.cpp).
-    void bind_mrope_prefill_ragged_(InferenceState& state,
-                                    const std::vector<std::shared_ptr<Request>>& reqs,
-                                    const std::vector<int>& offsets, const std::vector<int>& lens,
-                                    int total_rows, cudaStream_t stream);
-    void bind_mrope_prefill_(InferenceState& state, const Request& req, int offset, int chunk_len,
-                             cudaStream_t stream);
-    // One token per request: its position plus that request's continuation
-    // delta, replicated across all three axes (generated text is not an image).
-    void bind_mrope_decode_(InferenceState& state, const std::vector<std::shared_ptr<Request>>& reqs,
-                            cudaStream_t stream);
     // Moves the CLI's single pending image onto the first request that reserves
     // placeholders for it. The server bypasses this and sets
     // `Request::qwen_patches` itself, because it admits images concurrently.
@@ -994,9 +962,11 @@ private:
     [[nodiscard]] bool spec_ngram_model_capable_uncached_() const;
     bool spec_ngram_model_capable_flag_ = false;
     EngineCapabilities caps_;  // set beside the flag above; all false before init
-    // After runtime_config_ and caps_ (its EngineServices binds them); destroyed before vram_alloc_.
-    RequestSteering steering_{
-        EngineServices{runtime_config_, caps_, vram_alloc_, model_, executor_, stream_}};
+    // After runtime_config_, rt_ and caps_ (services_ binds them); components are destroyed before
+    // vram_alloc_.
+    EngineServices services_{runtime_config_, rt_, caps_, vram_alloc_, model_, executor_, stream_};
+    RequestSteering steering_{services_};
+    MropeBinder mrope_{services_};  // Qwen3-VL family: per-step M-RoPE positions
     // Which gate refuses, or nullptr when none does. See the definition in
     // engine_spec_ngram.cpp for why the reason is a string and not a bool.
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;

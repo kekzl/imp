@@ -421,7 +421,7 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
             ro.push_back(g.offset);
             rl.push_back(g.chunk_len);
         }
-        bind_mrope_prefill_ragged_(state, rr, ro, rl, total, stream);
+        mrope_.bind_prefill_ragged(state, rr, ro, rl, total, stream);
     }
 
     executor_->resize_workspace(total, stream);

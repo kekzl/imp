@@ -481,6 +481,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_decode_pipeline.cpp
     src/runtime/engine_prefill_ragged.cpp
     src/runtime/engine_qwen3vl.cpp
+    src/runtime/qwen3vl/mrope_binder.cpp
     src/runtime/engine_audio.cpp
     src/runtime/engine_spec_ngram.cpp
     src/runtime/engine_spec_stats.cpp

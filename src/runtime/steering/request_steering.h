@@ -5,8 +5,7 @@
 // Held by value in Engine; reaches shared engine state only through EngineServices, never a
 // back-pointer. Banned phrases stay on Engine: they rewind the sampler, stop and KV state.
 
-#include "runtime/engine_capabilities.h"
-#include "core/cuda_raii.h"
+#include "runtime/engine_services.h"
 #include "memory/vram_owned.h"
 #include "exec/executor_fwd.h"
 
@@ -23,23 +22,9 @@ namespace imp {
 
 struct Request;
 struct Tensor;
-struct RuntimeConfig;
 struct ControlVectorDevice;
 struct SaeDevice;
-class Model;
 class DecodeLogitsDiag;
-class VRAMAllocator;
-
-// The engine state a component reads, as references to the owning members: bound in Engine's
-// constructor, valid once Engine::init filled the pointers.
-struct EngineServices {
-    const RuntimeConfig& rc;
-    const EngineCapabilities& caps;
-    VRAMAllocator& vram;
-    const std::shared_ptr<Model>& model;
-    const std::unique_ptr<GraphExecutor>& executor;
-    const CudaStream& decode_stream;  // uploads at load, decode-row arming
-};
 
 class RequestSteering {
 public:

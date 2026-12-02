@@ -155,7 +155,7 @@ Engine::~Engine() {
     // VramOwned members: reset() here keeps the release order of the hand-written frees it replaced.
     swa_snap_slab_.reset();
     d_ssm_seq_slots_.reset();
-    free_mrope_buffers_();
+    mrope_.free_buffers();
     d_penalty_tokens_.reset();
     d_penalty_hist_.reset();  // had no release before; the owner also frees at member teardown
     d_embed_pool_scratch_.reset();
