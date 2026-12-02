@@ -145,16 +145,12 @@ void Engine::bind_mrope_decode_(InferenceState& state, const std::vector<std::sh
     // One offset per token, because a batch mixes an image request (negative
     // offset) with text requests (zero). The kernel adds it to the device
     // `positions` it already reads, so this path and the single-sequence one
-    // compute the same number from the same source.
+    // compute the same number from the same source. Bound on every step, all-text
+    // batches too: a pool graph captured without the pointer replays images at text positions.
     const int n = static_cast<int>(reqs.size());
-    bool any = false;
     h_mrope_scratch_.assign(static_cast<size_t>(n), 0);
-    for (int i = 0; i < n; ++i) {
+    for (int i = 0; i < n; ++i)
         h_mrope_scratch_[static_cast<size_t>(i)] = reqs[i]->mrope_pos_delta;
-        any = any || reqs[i]->mrope_pos_delta != 0;
-    }
-    if (!any)
-        return;  // all text: identical to the unbound path, bit for bit
 
     if (!d_mrope_decode_ || n > mrope_decode_cap_) {
         if (d_mrope_decode_ && mrope_decode_cap_ > 0) {

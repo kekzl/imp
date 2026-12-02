@@ -1789,6 +1789,8 @@ if(IMP_BUILD_TESTS)
         tests/test_qwen3vl_encoder.cpp
         tests/test_internvl_encoder.cpp
         tests/test_qwen3vl_pipeline.cpp
+        # Batched decode graphs honour the M-RoPE continuation delta (Qwen3-VL).
+        tests/test_mrope_decode_graph.cpp
         # Gemma-4-26B-A4B SafeTensors vision tower vs HF fp32 (tests/fixtures/gemma4v).
         tests/test_gemma4v_vision.cpp
         tests/test_gemma4_audio_encoder.cpp
