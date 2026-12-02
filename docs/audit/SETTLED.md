@@ -695,6 +695,9 @@ report's status lines so the fourth occurrence fails CI instead of costing a day
   failures gave the true set — **two**. Measure fan-in with reverse BFS over the include graph;
   a forward walk with memoisation silently poisons its cache on include cycles and reported
   2 of 463 TUs.
+  **2026-12-02, owner:** `Engine` gets split for cohesion, not rebuild cost (B-172,
+  `docs/plans/2026-12-02-engine-split.md`). The rebuild verdict above stands; the plan claims no
+  compile-time gain and keeps components by value (no pimpl on the decode path).
 
 ## H — AUDIT_ARCH_2026 dispatch queue: what closed and on what evidence
 

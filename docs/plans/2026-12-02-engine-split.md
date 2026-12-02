@@ -1,0 +1,78 @@
+# Engine split: from 332 member functions to under 100
+
+**Goal:** `Engine` (`src/runtime/engine.h`) declares 332 member functions and 224 fields; the
+class-size ratchet (#3467) pins it. Owner 2026-12-02: a class over 200 functions gets its concerns
+moved into their own classes. Each step below is one PR (speculation: three) that lowers the pin in
+`tools/class_size_baseline.toml`.
+
+**Not the goal:** rebuild time. F-24 (`docs/audit/SETTLED.md`) measured that extraction saves no
+rebuilds: 2 % of `engine.h` commits touch spec lines only, and a component held by value keeps
+`engine.h` including its header. This plan claims cohesion, not compile time.
+
+Measured 2026-12-02 on `4a2763a2` with `tools/analysis/class_split_map.py` (cluster table in the
+appendix). `own` = fields no other cluster touches; `iface` = methods other clusters call.
+
+## Clusters
+
+| cluster | TUs | meth | body LOC | fields | own | iface | called from |
+|---|---|---|---|---|---|---|---|
+| speculation | `engine_spec_*` (12), `engine_dspark` | 74 | 2669 | 81 | 40 | 29 | scheduler 15, core 6, init 4, prefill 4 |
+| model adapters | `engine_inkling`, `engine_qwen3vl`, `engine_audio`, `engine_embed` | 41 | 884 | 32 | 5 | 19 | init 7, prefill 7, core 3 |
+| core | `engine.cpp` | 29 | 839 | 49 | 7 | 14 | init 11, scheduler 11, steering 9, prefill 9 |
+| steering | `engine_cfg`, `_sae`, `_logit_lens`, `_control_vector`, `_phrase_ban`, `_prompt_logprobs` | 28 | 645 | 19 | 7 | 20 | prefill 9, scheduler 8, core 4 |
+| scheduler | `engine_scheduler`, `_kv_swap`, `_metrics_snapshot` | 28 | 1814 | 67 | 20 | 11 | init 7, prefill 6, sampling 6 |
+| decode graph | `engine_graph_decode`, `_decode_pipeline` | 23 | 1016 | 52 | 13 | 13 | scheduler 10, core 5, init 5 |
+| init | `engine_init_resolver`, `_kv_cache_init`, `_weight_upload`, `_workspace_warmup`, `_kv_replan` | 22 | 1882 | 94 | 11 | 14 | core 14 |
+| sampling / stop | `engine_sampling_stop` | 22 | 657 | 26 | 1 | 18 | prefill 18, decode graph 11, speculation 11, scheduler 9 |
+| prefill | `engine_prefill`, `_prefill_ragged` | 10 | 1264 | 48 | 5 | 1 | scheduler 1 |
+| inline (header bodies) | `engine.h` | 54 | - | - | - | 19 | 49 of them public accessors |
+
+Fields by clusters touching them: 109 one, 60 two, 17 three, 34 four or more, 4 none. The 34
+shared ones are the coordination state (`runtime_config_`, `model_`, `kv_manager_`, `executor_` in
+all 9 clusters; `ssm_state_`, `kv_cache_raw_` in 8).
+
+## Rules for every step
+
+| rule | why |
+|---|---|
+| component held **by value** in `Engine`, no pimpl, no virtual call on the decode path | F-24: pimpl adds an indirection on the decode path for a measured 42 % ceiling of churn |
+| shared state reaches a component as one `EngineServices` struct of references (the 4+-cluster fields), built once in `Engine::init` | a back-pointer to `Engine` would keep the coupling the split removes |
+| the component's own fields move with it; a field 2-3 clusters touch stays on `Engine` until its last user moved | `own` column above |
+| callers outside `src/runtime/` go through `engine.<component>()` accessors, no forwarding methods left on `Engine` | a forwarder keeps the count |
+| acceptance: pin lowered by the measured count, `make dev-test`, `make verify-fast` inside the perf gate (8 % decode / 8 % prefill), check-degeneration battery, `make check-alloc-interpose` when a buffer moves | behaviour-neutral refactor |
+
+## Steps
+
+| # | step | moves | Engine after (estimate) | size |
+|---|---|---|---|---|
+| 1 | counter getters -> `EngineMetricsSnapshot` (14: `kv_pool_floored`, `kv_pressure_rejections`, `kv_swaps_out`, `mixed_decode_steps`, `ragged_prefill_max_seqs` + `reset_`, `kv_pool_growths`, `prefill_graphs`, `streaming_kv_auto_enables`, `streaming_kv_evicted_blocks`, `graph_repromotions`, `prefix_cache_evictions`, `decode_graph_replays`, `graph_demotion_reason`); `kv_host_spill()` has no caller: delete | 15 | ~317 | S, 32 call sites |
+| 2 | steering -> `RequestSteering` (CFG, SAE, logit lens, control vector, phrase ban, prompt logprobs): 20 exported hooks collapse to per-phase calls (admit, prefill logits, tick, append, release) | 28 + 2 inline | ~287 | M |
+| 3 | model adapters -> `Qwen3VlFrontend` (21 + 5 vision accessors), `InklingRuntime` (16); audio/embed (4) join the frontend or stay | 41 + 5 | ~241 | M, two PRs |
+| 4 | speculation -> `SpecDecoder`, three PRs: (a) n-gram, recycle, stats, constrained, sampled; (b) MTP, head graph, DSpark, MTP batched; (c) batch verify, capture, buffers | 74 + 9 inline | ~158 | L |
+| 5 | sampling / stop / snapshots -> `StopAndSnapshot` service: 18 of 22 methods are called by 6 clusters, so it takes its inputs explicitly | 22 | ~136 | M |
+| 6 | decode graph pipeline -> `DecodeGraphRunner` (async graph loop, block-table patching, constrained pipeline) | 23 | ~113 | M |
+| 7 | init resolvers -> `EngineInitPlan` (resolve phases on a plan struct; last, because it writes the fields the components above own) | 22 | ~91 | M |
+
+Left on `Engine` after step 7: scheduler 28, prefill 10, core 29, ~25 public accessors, plus one
+accessor per component (7): ~98. Under 100 but over the 60 threshold; a scheduler/prefill split is
+decided after step 7 on the same map.
+
+Order: steps 1-3 have the fewest shared fields per method and no hot-path call sites beyond hooks;
+4 is the largest and gets three slices; 5-7 touch the decode step and run last.
+
+## Appendix: cluster table
+
+```
+python3 tools/analysis/class_split_map.py Engine src/runtime/engine.h \
+  --cluster speculation='engine_spec_|engine_dspark' \
+  --cluster steering='engine_(cfg|sae|logit_lens|control_vector|phrase_ban|prompt_logprobs)\.' \
+  --cluster init='engine_(init_resolver|kv_cache_init|weight_upload|workspace_warmup|kv_replan)\.' \
+  --cluster decode_graph='engine_(graph_decode|decode_pipeline)\.' \
+  --cluster prefill='engine_prefill' \
+  --cluster scheduler='engine_(scheduler|kv_swap|metrics_snapshot)\.' \
+  --cluster sampling_stop='engine_sampling_stop\.' \
+  --cluster model_adapters='engine_(inkling|qwen3vl|audio|embed)\.' \
+  --cluster core='engine\.cpp'
+```
+
+`GraphExecutor` (327, pinned) gets its own map and plan after step 2 here.
