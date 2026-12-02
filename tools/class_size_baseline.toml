@@ -1,0 +1,18 @@
+# Class-size ratchet baseline for tools/check_class_size.py: member functions per class body.
+#
+# A class over `threshold` needs a pin; every pin is a CEILING (growth by 1 fails, shrinking is a
+# NOTE). Pins only shrink: scripts/ci_static_gates.sh passes the base branch's copy as
+# --base-config; an added or raised pin fails. Lower pins with `--update`.
+# Key: `path::Class` (nested: `path::Outer::Inner`). Lines below the baseline header are generated.
+# Counts match clang's AST (explicit CXXMethod/Constructor/Destructor/FunctionTemplate decls) for
+# Engine 332, GraphExecutor 327, KVCache 91, KVCacheManager 78, Tokenizer 55, ChatTemplate 47
+# (2026-12-02). 1099 classes; 5 over 60, 27 over 20.
+
+threshold = 60
+
+[baseline]
+"src/exec/executor.h::GraphExecutor" = 327
+"src/exec/inkling_forward.h::InklingForward" = 84
+"src/memory/kv_cache.h::KVCache" = 91
+"src/memory/kv_cache_manager.h::KVCacheManager" = 78
+"src/runtime/engine.h::Engine" = 332
