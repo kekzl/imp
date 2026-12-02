@@ -1013,6 +1013,10 @@ public:
     // must not attempt prefill-graph capture at all (#874).
     [[nodiscard]] bool moe_prefill_uncapturable() const;
 
+    // F16 experts (BF16 checkpoints): every M > 1 MoE forward, batched decode included, runs the
+    // host-args legacy path, so decode graphs for 2+ sequences are never attempted (B-170).
+    [[nodiscard]] bool moe_batch_decode_uncapturable() const;
+
 private:
     // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
     // StoragePlan; fills the long-lived caches below by reference in build().

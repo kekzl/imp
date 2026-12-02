@@ -374,6 +374,10 @@ bool GraphExecutor::moe_prefill_uncapturable() const {
     return false;
 }
 
+bool GraphExecutor::moe_batch_decode_uncapturable() const {
+    return has_moe_ && pre_dequant_internal::has_f16_experts(*model_);
+}
+
 // [calibration] keeps the gather: the per-expert statistics read moe_.gathered.
 bool GraphExecutor::moe_skip_gather_(int layer, const MoeFfnContext& ctx) const {
     return !calib_ && moe_grouped_will_use_device_args_(layer, ctx);

@@ -61,7 +61,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-172), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-169](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-172), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-170](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -76,7 +76,6 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-145 | CI: the `Build` wall effect of #3375 (M1-M10, S4) is measured on 3 PR / 4 push runs only; PR `Build` end_rel before 435 s / 746 s median / p90 (n=58) | OPEN: re-run `after_3375.sh` + the `build_rows.sh` jq programs at >= 20 PR and >= 20 push runs after 2026-11-28T00:35:22Z, report the compile core with the ccache misses; next levers M12 (`-G Ninja`), S2 (header fan-in) | [`audit/CI_PIPELINE_ANALYSIS_2026_11_27.md`](audit/CI_PIPELINE_ANALYSIS_2026_11_27.md) 7.1, #3375 |
 | B-154 | `imp-quantize`: the activation pre-scale (x64 / x16 / x8) is documented modelopt-safe (`act_prescale.h`), but `plan_fused_scales` runs after it for every format, so GLM `up_proj` x64 sets `gate_proj`'s tensor scale and pushes its micro-scales toward the 2^-9 clamp | OPEN: needs a PPL A/B on GLM-4.7-Flash (GPU) before any claim | AUDIT_SURFACES Q-2 |
 | B-161 | Coverage of `imp-quantize` and vision paths | PARTLY 2026-11-30: `fuzz_image_decode` (#3412), imp-quantize CPU tests (#3414, #3418, #3422), `scripts/test_quantize.sh` SKIP exits 77, `test-vision` in `make verify`. Open: an mmproj test with real weights | AUDIT_SURFACES Q-16, V-12 |
-| B-170 | Ling-3.0-tiny: CUDA graph capture throws in the MoE host-args path and logs at ERROR each time: 15 lines in one run of 8 cut + 10 x 300-token requests (main bff1a4c8); decode falls back to per-step, replies coherent | OPEN, found 2026-12-02: skip the capture when the load takes the host-args MoE path, or log once per load through `IMP_FALLBACK_WARN` (B-108 policy) | `src/runtime/cuda_graph.cu:368 forward threw during capture`, `src/exec/executor_forward_moe_internal.h:30 not graph-capturable` |
 | B-171 | `/v1/messages` and `/v1/responses` drop `logit_lens` and `sae_features` without a word: the route table carries only the 7 generation-changing extension fields; Inkling-2-Mini `/v1/messages` with `logit_lens: 2` -> 200, no lens, no log line, where `/v1/chat/completions` answers 400 | OPEN, found 2026-12-02: a 400 naming the route (as `unsupported_feature`), or a WARN per request listing the dropped keys (as #3444 does for unread checkpoint JSON keys) | `tools/imp-server/sampling_fields.h:123 Generation-changing`, `tools/imp-server/chat_extensions.cpp:29 sae_features` |
 
 ## Not gaps
@@ -87,7 +86,7 @@ Continuous batching, prefix caching, per-request LoRA, embeddings, the three API
 
 | closed row or section | closed or moved | archive anchor | detail record |
 |---|---|---|---|
-| Next 100, 127, 133; Later: all 28 rows; Backlog: 87 closed rows, B-55 .. B-169 | 2026-12-02 | [ledger](archive/ROADMAP_LEDGER_2026_12_02.md) | PR numbers in each row |
+| Next 100, 127, 133; Later: all 28 rows; Backlog: 88 closed rows, B-55 .. B-170 | 2026-12-02 | [ledger](archive/ROADMAP_LEDGER_2026_12_02.md) | PR numbers in each row |
 | Now 16-24, 57, 58, 69, 70, 78, 81, 83, 86, 88, 90, 96, 104-106 (all) | 2026-10-15 | [Now](archive/ROADMAP_LEDGER_2026_10_15.md#now-23-rows) | PR numbers in each row |
 | Next: 42 of 43 rows (all but 100) | 2026-10-15 | [Next](archive/ROADMAP_LEDGER_2026_10_15.md#next-42-rows) | PR numbers in each row |
 | Later: 15 closed or refuted rows | 2026-10-15 | [Later](archive/ROADMAP_LEDGER_2026_10_15.md#later-15-rows) | PR numbers in each row |

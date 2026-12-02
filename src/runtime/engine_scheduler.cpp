@@ -1332,6 +1332,13 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
     return result;
 }
 
+bool Engine::decode_graph_usable_(int n_seq) const {
+    if (!rt_.cuda_graphs || n_seq <= 0 || n_seq > kMaxGraphPoolSize || !decode_batch_pool_.is_allocated())
+        return false;
+    // F16 experts: a 2+ row MoE forward reads routing on the host, its capture would throw (B-170).
+    return n_seq == 1 || !executor_->moe_batch_decode_uncapturable();
+}
+
 void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode,
                                  cudaStream_t dec_stream) {
     const bool s_timing = runtime_config_.diagnostics->step_timing && valid_decode.size() > 1;
@@ -1423,8 +1430,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
 
     const bool profiling = decode_eager_only_(valid_decode);  // also arms the logit lens (row 115)
     int graph_idx = gpu_batch.n_sequences - 1;
-    if (rt_.cuda_graphs && !profiling && gpu_batch.n_sequences > 0 && graph_idx < kMaxGraphPoolSize &&
-        decode_batch_pool_.is_allocated()) {
+    if (!profiling && decode_graph_usable_(gpu_batch.n_sequences)) {
         auto& graph_runner = decode_graph_pool_[graph_idx];
 
         // Pow-2 bucket the max_blocks_per_seq before comparing. The decode

@@ -439,6 +439,8 @@ private:
     size_t control_vector_salt_() const;
     // Decode forward must run eager: diagnostics.profile, or a logit lens row (its stash is armed here).
     [[nodiscard]] bool decode_eager_only_(const std::vector<std::shared_ptr<Request>>& rows);
+    // Pool graph for n_seq rows: graphs on, pool slot exists, and no 2+ row F16-expert MoE (B-170).
+    [[nodiscard]] bool decode_graph_usable_(int n_seq) const;
     // Logit lens (row 115): prefill stashes the chunk's last row; collect reads every armed row out after
     // sampling into output_lens and disarms. Both are no-ops without a lens request.
     void logit_lens_arm_prefill_(const Request& req, int n_tokens);
@@ -1247,6 +1249,8 @@ private:
     // init(family), else an unrecognised checkpoint template (GLM-4.7) renders as its own Jinja.
     [[nodiscard]] bool init_chat_template_(ChatTemplateFamily family, const Tokenizer& tok);
     void warmup();
+    // Decode graph pool sizes the warmup ladder captures: 0 = none, 1 = only size 1 (F16 experts).
+    [[nodiscard]] int graph_prewarm_sizes_();
     // Config-resolution helpers for the front half of init() — each one
     // mutates rt_ / RuntimeConfig in place, then init() executes
     // init_weights / init_kv_cache / init_features. Order matters: see the
