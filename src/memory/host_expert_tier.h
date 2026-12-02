@@ -69,6 +69,8 @@ public:
         uint64_t hits = 0, misses = 0, bytes_read = 0, direct_reads = 0, buffered_reads = 0, copies = 0,
                  writebacks = 0;
         double read_ms = 0;
+        uint64_t warm_units = 0, warm_bytes = 0;  // warm() loads, kept out of the counters above
+        double warm_ms = 0;
     };
 
     // Bytes one unit needs for a source of `packed_bytes` + `ms_bytes`, with O_DIRECT slack.
@@ -104,6 +106,11 @@ public:
     void bind_files(const std::string* maps_text = nullptr);
     Stats stats() const;
 
+    // Load-time warm-up (B-60): fills up to max_units free LRU units with the next unread keys in key
+    // order, under the same lock as acquire() / exchange(). Returns units filled, 0 = arena full or every
+    // key read. Call repeatedly from a background thread.
+    [[nodiscard]] int warm(int max_units);
+
 private:
     void load_(int unit, int key);
     void load_all_(const std::vector<std::pair<int, int>>& loads);  // (unit, key), on the pool
@@ -127,6 +134,7 @@ private:
     std::vector<int32_t> leaving_;               // units handed out by the last exchange()
     int head_ = -1, tail_ = -1;
     uint32_t epoch_now_ = 0;
+    int warm_cursor_ = 0;  // next key warm() considers
     bool files_bound_ = false;
     HostFileMap files_;
     HostTaskPool pool_;

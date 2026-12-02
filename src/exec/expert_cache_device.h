@@ -262,6 +262,8 @@ private:
     TierMailbox* tier_mb_d_ = nullptr;
     uint32_t* d_tier_seq_ = nullptr;  // device: last posted request
     std::thread tier_thread_;
+    std::thread tier_warm_thread_;  // fills the empty tier arena from the checkpoint after load (B-60)
+    void tier_warm_();
     std::atomic<bool> tier_stop_{false};
     int n_experts_ = 0;
     int host_pool_mib_ = -1;

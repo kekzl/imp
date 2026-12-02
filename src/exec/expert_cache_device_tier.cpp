@@ -270,6 +270,21 @@ void DeviceExpertCache::tier_serve_() {
     }
 }
 
+// The arena is pinned empty at load; without this the first requests read every unit from the
+// checkpoint on the decode path (Flash-Next 6 x 400 tokens: 58.75 GiB into a 60.01 GiB arena, B-60).
+// 16 units per lock hold: a decode miss waits for at most one batch of preads.
+void DeviceExpertCache::tier_warm_() {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!tier_stop_.load(std::memory_order_acquire) && tier_->warm(16) > 0) {}
+    const HostExpertTier::Stats s = tier_->stats();
+    IMP_LOG_INFO("Host expert tier: warm-up %s, %llu of %d unit(s), %.2f GiB in %.1f s (%.1f s reading)",
+                 tier_stop_.load(std::memory_order_acquire) ? "stopped" : "done",
+                 static_cast<unsigned long long>(s.warm_units), tier_->units(),
+                 s.warm_bytes / (1024.0 * 1024.0 * 1024.0),
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                 s.warm_ms / 1000.0);
+}
+
 const DevExpertSrc* DeviceExpertCache::tier_stage_src_(int layer, const int32_t* expert_offsets, int e0,
                                                        int n, int p0, int p1, cudaStream_t stream) {
     cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
