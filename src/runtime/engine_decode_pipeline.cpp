@@ -56,7 +56,7 @@ bool Engine::pipeline_enqueue_next_(int parity, cudaStream_t stream) {
                               last_decode_max_ctx_per_graph_[bd.graph_idx], stream))
         return false;
     // The chained step's input is the in-flight token, one past the host-visible context.
-    mtp_carry_rows_(bd.rows, 1, stream);
+    spec_.mtp().carry_rows(bd.rows, 1, stream);
 
     executor_->set_sample_parity(parity);
     Tensor logits = executor_->get_logits_view(n);

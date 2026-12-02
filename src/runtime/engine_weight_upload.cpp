@@ -432,4 +432,20 @@ bool Engine::init_weights() {
     return init_dspark_();  // the drafter before the KV pool plans the rest
 }
 
+// DSpark (spec/spec_dspark.cpp) drafts for one sequence: clamp the batch before the KV pool and the
+// decode graphs are sized.
+bool Engine::init_dspark_() {
+    if (!spec_.load_dspark(offload_mgr_ != nullptr))
+        return false;
+    if (spec_.dspark_on() && rt_.max_batch_size != 1) {
+        IMP_LOG_INFO("max_batch_size %d -> 1: speculative.dspark_model drafts for one sequence",
+                     rt_.max_batch_size);
+        rt_.max_batch_size = 1;
+        runtime_config_.runtime.max_batch_size = 1;
+        if (scheduler_)
+            scheduler_->clamp_max_batch_size(1);
+    }
+    return true;
+}
+
 }  // namespace imp

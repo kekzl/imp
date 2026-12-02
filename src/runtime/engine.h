@@ -53,30 +53,19 @@ namespace imp {
 
 struct QwenPatches;      // src/vision/image_processor.h
 struct Request;          // runtime/request.h: complete only in the TUs that read it
-struct VerifySampling;   // compute/sampling.h
 struct ShadowPlanProbe;  // src/runtime/plan_shadow.h
 struct PlanResult;       // src/memory/plan.h
-struct MtpDraftWorkspace;  // src/compute/mtp_forward.h
-struct MtpPassTables;      // src/compute/mtp_forward.h
-struct MtpHeadGraphs;      // src/runtime/mtp_head_graph.h
-struct MtpWorkspaceShape;  // src/compute/mtp_workspace_bytes.h
 struct EncoderWorkspace;   // src/compute/encoder_forward.h
-struct NvFP4QuantResult;   // src/quant/nvfp4_quant.h
-class DSparkDrafter;       // src/runtime/dspark_drafter.h
 class LoraAdapter;         // src/lora/lora_adapter.h
 class LayerOffloadManager;     // src/memory/layer_offload.h
 class TokenRecycleTable;       // src/runtime/token_recycle_draft.h
 class ConstraintManager;       // src/runtime/constraint_manager.h
-struct MtpRequestState;        // src/runtime/spec_request.h
 class RecurrentSnapshotStore;  // src/memory/recurrent_snapshot_store.h
 struct RuntimeConfig;          // src/runtime/config.h: complete only in the TUs that read a key
 
-// Typed owners of the forward-declared workspaces: operator() = delete, in engine.cpp.
-struct MtpDraftWorkspaceDeleter { void operator()(MtpDraftWorkspace* ws) const noexcept; };
+// Typed owner of the forward-declared workspace: operator() = delete, in engine.cpp. The MTP owners
+// live in spec/spec_decoder.h.
 struct EncoderWorkspaceDeleter { void operator()(EncoderWorkspace* ws) const noexcept; };
-struct MtpHeadGraphsDeleter {
-    void operator()(MtpHeadGraphs* g) const noexcept;
-};  // engine_spec_mtp_head_graph.cpp
 
 class Engine {
 public:
@@ -143,15 +132,11 @@ public:
     MediaFrontend& media() noexcept { return media_; }
     const MediaFrontend& media() const noexcept { return media_; }
 
-    // Enable MTP-based speculative decoding. K = draft length (1-4 typical).
-    // Requires model->mtp_->loaded. Allocates the MTP workspace via the VRAM
-    // allocator. False when the head is absent or the workspace alloc fails.
+    // Enable MTP-based speculative decoding (MtpDrafter::enable): K = draft length (1-4 typical).
+    // Engine glue: the hybrid verify scratch it prewarms is still Engine's (step 4c). False when the head
+    // is absent or the workspace alloc fails. State and counters: spec().mtp().enabled(), k(), accuracy().
     [[nodiscard]] bool enable_mtp_spec_decode(int k);
-    [[nodiscard]] bool mtp_spec_decode_enabled() const noexcept { return mtp_spec_k_ > 0; }
-    int  mtp_spec_decode_k() const noexcept { return mtp_spec_k_; }
 
-    // mtp_draft_one: one draft step. Not for direct production use; wired
-    // into the decode loop internally.
     // Encoder embedder (#836): pooled + L2-normalized embedding for `tokens`.
     // Only valid when the loaded model is encoder-only (profile().is_encoder).
     [[nodiscard]] bool encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out);
@@ -160,37 +145,6 @@ public:
     [[nodiscard]] bool think_closer_available() const noexcept { return think_end_id_ >= 0; }
     // Tokens one encoder_embed call can take, [CLS]/[SEP] included (0 = not an encoder).
     int encoder_max_tokens() const;
-
-    [[nodiscard]] bool mtp_draft_one(int prev_token_id, const void* d_h_prev,
-                       int hidden_dim, int vocab_size, int* out_token_id,
-                       const int32_t* d_prev_token = nullptr,
-                       int32_t* d_out_token = nullptr);
-
-    // Feed one prefill chunk's (token, hidden) pairs into the MTP-side KV
-    // cache so the head enters decode with the same context as the main
-    // model. Call right after the chunk forward (hidden_ holds only this
-    // chunk). Pairs follow the DeepSeek MTP convention (emb(t_{i+1}), h_i);
-    // the LAST chunk's final pair uses the just-sampled next_token and seeds
-    // the pending draft chain. Handles bind/reuse via longest-common-prefix
-    // truncation, unbinds on an uncoverable gap. Best-effort: failure just
-    // disables MTP drafting for this request.
-    void mtp_prefill_feed_chunk(const Request& req, int offset, int chunk_len,
-                                int next_token /* -1 on non-last chunks */);
-
-    // Tracks MTP next-token prediction accuracy against the actual sampled
-    // token. Populated by step_decode when mtp_spec_decode_enabled() and the
-    // batch is single-sequence. Informational only, does not affect generation.
-    struct MtpAccuracy {
-        int matches = 0;
-        int total   = 0;
-        float rate() const { return total > 0 ? static_cast<float>(matches) / total : 0.0f; }
-    };
-    MtpAccuracy mtp_accuracy() const noexcept { return mtp_accuracy_; }
-    // Per-lookahead accept rate: chain_accept_[k] tracks drafts that were the
-    // (k+1)-th in a chain at draft time. chain_accept_[0] == mtp_accuracy_;
-    // chain_accept_[1] predicts 2 steps ahead, etc.
-    std::vector<MtpAccuracy> mtp_chain_accept() const noexcept { return mtp_chain_accept_; }
-    void mtp_accuracy_reset() noexcept;  // also resets MTP KV cache pos
 
     // Capture-fidelity tallies (diagnostics.spec_capture_fidelity). checked is
     // the number of cached-graph replays compared against an eager forward of
@@ -221,6 +175,7 @@ public:
     // only; /metrics reads them through metrics_snapshot(). Types in engine_metrics_snapshot.h.
     using SpecSourceStats = imp::SpecSourceStats;
     using SpecStats = imp::SpecStats;
+    SpecDecoder& spec() noexcept { return spec_; }
     const SpecDecoder& spec() const noexcept { return spec_; }
     // Copy the stepping thread published at the end of the last step (or init, or an idle tick):
     // the only engine state another thread may read while the engine runs (C-13).
@@ -335,15 +290,9 @@ private:
     std::unique_ptr<struct LoopedEngine> looped_;  // runtime/engine_looped.h; user adapters refused
     // Pool graph for n_seq rows: graphs on, pool slot exists, and no 2+ row F16-expert MoE (B-170).
     [[nodiscard]] bool decode_graph_usable_(int n_seq) const;
-    // DSpark block drafter (speculative.dspark_model, engine_dspark.cpp): its context rows come from the
-    // executor feature tap into dspark_feat_ ([executor max tokens, feature_dim] FP16).
-    std::unique_ptr<DSparkDrafter> dspark_;
-    VramOwned<char> dspark_feat_;
-    int dspark_req_ = -1;  // request whose context the drafter holds
+    // DSpark block drafter (speculative.dspark_model): spec_.load_dspark, then the batch clamp to one
+    // sequence (rt_, runtime_config_, scheduler_), engine_weight_upload.cpp.
     [[nodiscard]] bool init_dspark_();
-    void dspark_prefill_feed_(const Request& req, int offset, int n);
-    std::vector<int32_t> dspark_draft_(const Request& req);
-    void dspark_post_verify_(int rows, int pos0);
     // Banned phrases (row 118, runtime/phrase_ban.h): token-0 logits saved at prefill, token 0 checked
     // and resampled on a hit, every decode append checked (true = rewound to the phrase start).
     void phrase_save_logits_(Request& req, const Tensor& logits, cudaStream_t stream);
@@ -579,116 +528,8 @@ private:
     VramOwned<float> d_embed_pool_scratch_;
     size_t d_penalty_tokens_capacity_ = 0;
 
-    // ── MTP spec-decode ──────────────────────────────────────────
-    // Workspace + draft length for MTP-driven speculative decoding. Active
-    // when mtp_spec_k_ > 0 AND the loaded model has model->mtp_->loaded.
-    // Defined in <compute/mtp_forward.h>; forward-declared to avoid include.
-    int mtp_spec_k_ = 0;
-    // Plan row "MTP draft workspace" (init_kv_cache), taken before Serving by take_planned_mtp_workspace_.
-    size_t mtp_workspace_planned_bytes_ = 0;
-    [[nodiscard]] bool mtp_workspace_shape_(MtpWorkspaceShape& s) const;
-    [[nodiscard]] size_t mtp_workspace_plan_bytes_() const;
-    void take_planned_mtp_workspace_();
-    // Device buffers: mtp_workspace_free / encoder_workspace_free in ~Engine.
-    std::unique_ptr<MtpDraftWorkspace, MtpDraftWorkspaceDeleter> mtp_ws_storage_;
+    // Device buffers: encoder_workspace_free in ~Engine. MTP spec-decode state: spec_ (spec/spec_decoder.h).
     std::unique_ptr<EncoderWorkspace, EncoderWorkspaceDeleter> encoder_ws_storage_;  // #836
-
-    // Rolling MTP-draft-accuracy across the active session.
-    // mtp_pool_.pending_prediction is the prediction made at the end of the
-    // PREVIOUS decode step; compared to the actual next_token at the start
-    // of the CURRENT step. -1 = no pending prediction (start of session,
-    // batch>1, prediction call failed, etc).
-    MtpAccuracy mtp_accuracy_{};
-    // K>1 chain measurement: window of pending predictions. Each entry is
-    // (prediction, lookahead_at_draft, intended_position). When the engine
-    // generates a token at intended_position, the matching entry is verified
-    // and chain_accept_[lookahead] is incremented.
-    struct MtpChainEntry {
-        int prediction = 0;
-        int lookahead = 0;
-        int intended_position = 0;
-    };
-    std::vector<MtpChainEntry> mtp_pending_chain_;
-    std::vector<MtpAccuracy> mtp_chain_accept_;
-
-    // ── MTP verify consumer (#847), engine_spec_mtp.cpp ──
-    // The MTP head is a draft SOURCE for step_spec_verify_: when the
-    // suffix/ngram matcher has no draft, the pending MTP chain fills the
-    // verify chunk. The single MTP workspace tracks ONE request at a time
-    // (batch-1 gate, same as the verify loop itself).
-    // Sync invariant: ws->mtp_pos == req->context_len() - 1; pair i is
-    // (emb(t_{i+1}), h_i), so after P pairs the head is ready to draft the
-    // token after t_P. mtp_active_.history holds tokens t_0..t_P (size ==
-    // mtp_pos + 1), letting a follow-up request resume the cache over a
-    // shared prefix via longest-common-prefix match.
-    // ── Per-request bindings (batched verify, spec_batch_verify_state.h) ──
-    // The fields above describe the ACTIVE binding (mtp_active_.req and its
-    // workspace KV slot); other live requests keep theirs parked in
-    // mtp_pool_; mtp_activate_ swaps one in (selecting its KV slot).
-    MtpBind mtp_active_;  // the active binding (req >= 0)
-    MtpBindPool mtp_pool_;
-    void mtp_activate_(int req_id);   // park the active one, load req_id's (must be bound)
-    int mtp_acquire_slot_(const Request& req, int offset);  // mtp_pick_slot over the free slots, -1 = none
-    // First prefill chunk takes a head slot; false = the request drafts nothing.
-    [[nodiscard]] bool mtp_bind_prompt_(const Request& req, int offset);
-    void mtp_release_(int req_id);    // request end: binding dropped, slot freed, history kept
-    // After a batched verify: one ragged head pass over every bound
-    // request's emitted (token, hidden-row) pairs, then one LM-head pass over
-    // the last pair of each -> the next draft per request. rows[g] = the
-    // request's first hidden row in the chunk, emitted[g] its emitted count.
-    void mtp_batched_feed_(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& rows,
-                           const std::vector<int>& emitted, cudaStream_t stream);
-    // The NVFP4 draft LM head (speculative.mtp_nvfp4_head) the lone and batched chains read, or nullptr.
-    [[nodiscard]] const NvFP4QuantResult* mtp_draft_lm_head_nvfp4_(NvFP4QuantResult& view) const;
-    // The batched head pass over tables already on the device: feed, draft LM head and, per verify depth past
-    // 1 and the KV has room, one more feed + LM head for the next draft per request (a graph replay with
-    // the MTP head graph), then the drafts' D2H + sync into *drafts. Returns the draft count (m per
-    // level); -1 = feed, -2 = LM head, -3 = D2H failed.
-    // draws: n_draws draft_row_draws() rows of the bound requests (coupled MTP drafts), 0 =
-    // argmax.
-    [[nodiscard]] int mtp_head_pass_(const MtpPassTables& tab, const void* hidden,
-                                     const NvFP4QuantResult* head, cudaStream_t stream,
-                                     const int32_t** drafts, const VerifySampling* draws = nullptr,
-                                     int n_draws = 0);
-    std::unique_ptr<MtpHeadGraphs, MtpHeadGraphsDeleter> mtp_head_graphs_;
-    void mtp_batched_set_draft_(const Request& req, int emitted, std::span<const int32_t> drafts);
-    // True when the request's context advanced without MTP pairs (async-loop
-    // burst, chunked-prefill gap): drafting stays off for the request.
-    // Economics guard: an MTP-filled verify step costs ~2x a loop step plus K
-    // chain forwards plus the hybrid partial-accept replay, so the classic
-    // acceptance_poor gate (<15%) never fires at MTP's 44-90% accept even
-    // when the step economics lose outright. Tracks emitted-per-MTP-verify
-    // and dooms MTP drafting for the request when the average can't beat the
-    // break-even (1 + f*k, priced on the k that actually RAN, not the
-    // configured ceiling).
-    // Adaptive chain depth (AIMD): a fully accepted chain steps toward the
-    // configured mtp_spec_k_, any rejection steps toward 1. Draft-poor
-    // prompts converge to k=1, draft-rich prompts keep the deep chain.
-    // 0 = not bound yet (falls back to mtp_spec_k_).
-    int mtp_chain_k_() const noexcept;  // live adaptive depth, floor 1
-    // The depth THIS request resolved to: its own `speculative.mtp_k`, or the
-    // server default, bounded by what the process armed. 0 = no MTP drafting
-    // for this request. This is the AIMD ceiling; a caller that asked for
-    // mtp_k=1 on a k=2 server must not ride the ladder back up to 2.
-    int mtp_request_k_(const Request& req) const;
-    // Per-request form of the adaptive depth: the live chain, clamped to the
-    // request's ceiling. 0 when the request declined the head.
-    int mtp_chain_k_(const Request& req) const;
-    // Consume the pending MTP chain as the verify draft for req (empty when
-    // MTP is off / unbound / stale / KV-cap reached).
-    std::vector<int32_t> mtp_take_draft_(const Request& req);
-    // After a verify step: feed the emitted tokens' (token, hidden-row)
-    // pairs, then chain-draft the next mtp_spec_k_ tokens for the next
-    // verify step. Must run BEFORE the hybrid partial-accept re-forward
-    // (it reads this chunk's hidden rows).
-    // row0: hidden-buffer row offset of the rows that produced the emitted
-    // tokens: 0 for the linear chunk, the winning candidate's first row for
-    // a multi-candidate chunk.
-    void mtp_post_verify_update_(const Request& req, int emitted, int row0 = 0);
-    // Shared helper: run pair catch-up + chain draft from host token list.
-    [[nodiscard]] bool mtp_feed_pairs_(const int32_t* tokens, const void* d_hidden_rows,
-                         int n_pairs, bool chain_after);
-    void mtp_unbind_(const char* why);
 
     // ── n-gram (prompt-lookup) speculative decoding ─────────────────
     // Drafts come from suffix matches against the request's own context
@@ -767,32 +608,6 @@ private:
     // forward (a doom inside the forward means the capture path itself threw).
     [[nodiscard]] bool spec_captured_forward_(InferenceState& state, Tensor& logits_out, cudaStream_t stream);
     void free_spec_graphs_();
-    // Effective n-gram speculation state for a request: honors the per-request
-    // tri-state override (Request::spec_override), else the global default.
-    [[nodiscard]] bool spec_ngram_enabled_(const Request& req) const {
-        // A model that can never speculate must not look "enabled": the
-        // decode loop chops itself into miss_burst bursts whenever this says
-        // yes, and a model whose gates always fail made greedy output depend
-        // on request history via those burst boundaries (#1299). This is
-        // what makes spec_verify_gates_ok_'s "GGUF-MoE stays on the async
-        // loop" comment true.
-        return spec_ngram_source(spec_drafter_state_(req));
-    }
-    // Does ANY drafter exist for this request? The verify step is shared
-    // (n-gram/suffix matcher, MTP head, token recycling all feed the same
-    // chunk), so ENTERING the step must ask this, not "is the n-gram source
-    // on" - conflating them silently disabled MTP when ngram=false.
-    [[nodiscard]] bool spec_any_drafter_enabled_(const Request& req) const {
-        return spec_any_drafter(spec_drafter_state_(req));
-    }
-    // The configuration half, split out so the rule itself lives in
-    // spec_gates.h as a pure function and CI can test its truth table without
-    // a GPU. The engine supplies the state; it does not own the rule. Out of line
-    // (engine_spec_mtp.cpp) so this header needs no complete Request.
-    SpecDrafterState spec_drafter_state_(const Request& req) const;
-    // The inputs mtp_resolve_request needs, read off this engine. Out of line
-    // (engine_spec_mtp.cpp): this header is at its hard-review ceiling.
-    MtpRequestState mtp_request_state_(const Request& req) const;
     EngineCapabilities caps_;  // set at the end of init beside spec_.resolve_model_capable; all false before
     // After runtime_config_, rt_ and caps_ (services_ binds them; references only, so a later member
     // binds too); components are destroyed before vram_alloc_.
@@ -809,19 +624,6 @@ private:
     // engine_spec_ngram.cpp for why the reason is a string and not a bool.
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
     [[nodiscard]] bool spec_verify_gates_ok_(const Request& req, bool ignore_think = false) const;
-    // MTP binds at prefill only a request that can verify (spec_gates.h mtp_binds_request).
-    [[nodiscard]] bool mtp_feed_wanted_(const Request& req) const;
-    // The MTP head is bound to this request: its per-step feed needs every token on the host (no async loop).
-    [[nodiscard]] bool mtp_holds_eager_(const Request& req) const;
-    [[nodiscard]] bool mtp_takes_prompt_(const Request& req) const;  // binds the head: serial prefill
-    void mtp_unbind_if_behind_(int req_id, int cur_pos);  // concurrent server: batched steps unbind
-    // the MTP carry: after a batched decode forward, copy each bound row's hidden row into its slot's
-    // carry (input position context_len - 1 + pos_bias; 1 = a chained pipeline step); a full carry feeds
-    // first.
-    void mtp_carry_rows_(const std::vector<std::shared_ptr<Request>>& rows, int pos_bias,
-                         cudaStream_t stream);
-    // Feed the carried rows whose next token is known; draft_k > 0: when that is all of them, draft too.
-    void mtp_carry_flush_(const Request& req, int draft_k = 0);
     [[nodiscard]] bool spec_burst_launch_ok_(const Request& req) const;
     [[nodiscard]] bool ensure_spec_buffers_(int chunk_cap, int max_blocks);
     void free_spec_buffers_();

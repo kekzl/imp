@@ -1005,7 +1005,7 @@ ImpError imp_context_reset(ImpContext ctx) {
         ctx->engine->reset_batch_pool_cache();
 
         // Reset MTP-side KV cache + accuracy telemetry for a clean new session.
-        ctx->engine->mtp_accuracy_reset();
+        ctx->engine->spec().mtp().accuracy_reset();
 
         return sync_err == cudaSuccess ? IMP_SUCCESS : IMP_ERROR_CUDA;
     });

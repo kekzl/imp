@@ -205,7 +205,7 @@ struct MtpDraftWorkspace {
     void* d_b_act      = nullptr;  // [rows, d_ff]
 
     // Post-norm feed scratch: [prenorm_rows_cap,H] FP16, the fed
-    // hidden rows after the target's final norm. Sized once at enable time (engine_spec_mtp.cpp)
+    // hidden rows after the target's final norm. Sized once at enable time (spec/spec_mtp_workspace.cpp)
     // to the widest feed a prefill chunk can produce.
     void* d_prenorm_rows = nullptr;
     int prenorm_rows_cap = 0;
@@ -218,7 +218,7 @@ struct MtpDraftWorkspace {
     const void* nv_m[8] = {};
     float nv_ts[8] = {};
     // the MTP carry: per KV slot [carry_rows_cap, h_prev cols] FP16, a bound request's target hidden
-    // rows from batched decode steps until the head takes them (engine_spec_mtp_batched.cpp, 2.5 MiB per
+    // rows from batched decode steps until the head takes them (spec/spec_mtp_batched.cpp, 2.5 MiB per
     // slot on Qwen3.8).
     void* d_carry = nullptr;
     int carry_rows_cap = 0;

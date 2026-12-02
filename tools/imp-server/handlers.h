@@ -263,10 +263,10 @@ struct ServerState {
     // resolved_max_batch_size: the CURRENT load's resolved batch size. Feeds speculative.mtp_k=auto
     // and /health's decline reason; both read the raw CLI flag before 2026-08-29 (see id 465).
     int resolved_max_batch_size = 0;
-    // armed_mtp_k: MTP depth armed by the CURRENT load (Engine::mtp_spec_decode_k()), read lock-free
+    // armed_mtp_k: MTP depth armed by the CURRENT load (engine.spec().mtp().k()), read lock-free
     // so /health and per-request validation avoid state.mtx (#888). Written once per load under the swap
     // lock.
-    std::atomic<int> armed_mtp_k{0};        // Engine::mtp_spec_decode_k()
+    std::atomic<int> armed_mtp_k{0};            // engine.spec().mtp().k()
     std::atomic<bool> mtp_head_present{false};  // checkpoint ships MTP tensors
     std::atomic<bool> mtp_head_loaded{false};   // ... and this process uploaded them
     std::atomic<uint32_t> caps_bits{0};         // Engine::capabilities().bits() of this load (C-6)

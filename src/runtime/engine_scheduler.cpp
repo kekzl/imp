@@ -25,18 +25,12 @@
 #include "memory/buffer.h"
 #include "runtime/batch.h"
 #include "runtime/think_stop_logic.h"
-#include "compute/mtp_forward.h"
 #include "compute/dispatch_record.h"  // resolved-path summary (#1205)
 #include "model/image_placeholders.h"
 #include "memory/kv_cache.h"
 #include "compute/sampling.h"
-#include "compute/layernorm.h"
 #include "core/cuda_errors.h"
-#include "core/cuda_static_reset.h"
 #include "core/logging.h"
-#include "memory/engine_arena.h"
-#include "memory/leaked_static.h"
-#include "memory/view_or_owned.h"
 
 #include <algorithm>
 #include <climits>
@@ -53,7 +47,6 @@ namespace imp {
 
 using engine_internal::build_logprob_info;
 using engine_internal::compute_step_seed;
-using engine_internal::copy_d2h_sync;
 
 // =====================================================================
 // step() — main inference loop
@@ -84,25 +77,6 @@ struct OutsideTiming {
     int n = 0;
 };
 OutsideTiming g_ot;
-
-// Post-norm hidden for the MTP chain draft: one [1, d_model] FP16 row, a T2 arena slice or a
-// private allocation when the arena is closed (bare test); re-taken when d_model outgrows it.
-LeakedStatic<ViewOrOwned<void>> s_h_normed;
-
-void* mtp_prenorm_scratch(size_t need) {
-    if (*s_h_normed && need <= s_h_normed->bytes())
-        return s_h_normed->get();
-    // I3-not-bakeable: 2 eager readers on the decode stream (rmsnorm, mtp_draft_step via
-    // mtp_draft_one); the captured MTP head pass (mtp_head_pass_) takes the verify hidden rows instead.
-    (void)s_h_normed->reset();
-    (void)s_h_normed->set_view(engine_arena().take_bytes(need));
-    if (!*s_h_normed)
-        (void)s_h_normed->set_owned(DeviceOwned<void>::allocate_plain(need));
-    return s_h_normed->get();
-}
-
-void engine_scheduler_reset_static_cuda_state() { (void)s_h_normed->reset(); }
-IMP_REGISTER_CUDA_STATIC_RESET(engine_scheduler_reset_static_cuda_state);
 }  // namespace
 
 bool Engine::step_impl_() {
@@ -343,7 +317,7 @@ int Engine::step_async_graph_resume() {
         // burst of this request rearms instead of recapturing (~10-20 ms per
         // capture). Fully torn down on request finish or when a different
         // request launches (the FRESH path cleans a foreign park). Not gated
-        // on spec_ngram_enabled_: the KV reservation clamps every burst to
+        // on spec_.ngram_enabled: the KV reservation clamps every burst to
         // ~128 steps regardless (#1636), so a spec-OFF generation relaunches
         // just as often.
         const bool park = saved_req && !generation_done;
@@ -809,7 +783,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
         if (step_spec_verify_batched_(decode_batch, dec_stream))
             return;
     }
-    if (decode_batch.size() == 1 && spec_any_drafter_enabled_(*decode_batch[0])) {
+    if (decode_batch.size() == 1 && spec_.any_drafter_enabled(*decode_batch[0])) {
         spec_.maybe_rearm(*decode_batch[0]);
         if (spec_verify_gates_ok_(*decode_batch[0])) {
             if (step_spec_verify_(decode_batch[0], dec_stream))
@@ -831,7 +805,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                    // feeding forever, #847). This think-burst was the one loop
                    // site missing the MTP exclusion the process_outputs
                    // launch has.
-                   !(mtp_spec_decode_enabled() && mtp_bound(mtp_active_, mtp_pool_, decode_batch[0]->id)) &&
+                   !spec_.mtp().holds_eager(*decode_batch[0]) &&
                    spec_verify_gates_ok_(*decode_batch[0], /*ignore_think=*/true) &&
                    spec_burst_launch_ok_(*decode_batch[0]) &&
                    // Budget exhausted → the EAGER step must run: it forces
@@ -871,7 +845,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                     r.logit_bias.size(), (int)r.logprobs, (int)r.json_mode, (int)!r.json_schema.empty(),
                     r.think_budget, (int)(ssm_state_ != nullptr), (int)model_->profile().is_moe,
                     (int)model_->profile().moe_experts_nvfp4, (int)runtime_config_.speculative->moe,
-                    (int)mtp_spec_decode_enabled(), (int)supports_chunked_prefill_());
+                    (int)spec_.mtp().enabled(), (int)supports_chunked_prefill_());
             }
         }
     }
@@ -888,7 +862,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
     const SpecBatchRrState rr_state{ssm_state_ != nullptr, static_cast<int>(decode_batch.size()),
                                     std::any_of(decode_batch.begin(), decode_batch.end(),
                                                 [this](const auto& r) {
-                                                    return spec_any_drafter_enabled_(*r);
+                                                    return spec_.any_drafter_enabled(*r);
                                                 })};
     if (spec_batch_rr_active(rr_state)) {
         int cand = -1;
@@ -897,7 +871,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             auto& r = decode_batch[i];
             // Same widening per row: a request whose only drafter is the MTP
             // head must be an eligible candidate here.
-            if (!spec_any_drafter_enabled_(*r))
+            if (!spec_.any_drafter_enabled(*r))
                 continue;
             spec_.maybe_rearm(*r);
             if (!spec_verify_gates_ok_(*r))
@@ -1490,8 +1464,8 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
             [this, &state, &logits_out](cudaStream_t s) { executor_->forward_logits(state, logits_out, s); });
         // false only without a decode fn; capture/replay failures fall back to eager inside execute().
         (void)graph_runner.execute(dec_stream);
-        mtp_carry_rows_(valid_decode, 0,
-                        dec_stream);  // before pipeline_enter_ chains a forward over the hidden
+        spec_.mtp().carry_rows(valid_decode, 0,
+                               dec_stream);  // before pipeline_enter_ chains a forward over the hidden
 
         if (logits_out.data == nullptr) {
             logits_out = executor_->get_logits_view(gpu_batch.n_sequences);
@@ -1527,7 +1501,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
             decode_logits_out = logits_out;
     } else {
         executor_->forward_logits(state, decode_logits_out, dec_stream);
-        mtp_carry_rows_(valid_decode, 0, dec_stream);
+        spec_.mtp().carry_rows(valid_decode, 0, dec_stream);
         steering_.cfg_combine_rows(valid_decode, decode_logits_out, dec_stream);
         if (s_timing)
             tp2 = std::chrono::steady_clock::now();
@@ -1538,173 +1512,9 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
 
     gpu_private.free();  // no-op on the pool path
 
-    // Measures MTP-draft prediction accuracy without changing generation.
-    // Single-sequence only (batch=1 simplifies hidden-state addressing).
-    // Skipped when MTP is disabled or the workspace lacks attention dims.
-    if (mtp_spec_decode_enabled() && model_ && model_->mtp_ && model_->mtp_->loaded &&
-        gpu_batch.n_sequences == 1 && !tokens.empty()) {
-        const int32_t next_token = tokens[0];
-        if (mtp_pool_.pending_prediction >= 0) {
-            mtp_accuracy_.total++;
-            bool match = (mtp_pool_.pending_prediction == next_token);
-            if (match) mtp_accuracy_.matches++;
-        }
-        // K-chain measurement: verify pending predictions, then draft fresh.
-        // Current position is the index of the token we just emitted (=
-        // length of input + already-emitted output minus 1).
-        const int cur_pos = valid_decode[0]->context_len() - 1;
-        // Verify any pending predictions whose intended position is cur_pos.
-        if (!mtp_pending_chain_.empty()) {
-            // Drop stale (intended < cur_pos): shouldn't happen in K=1 path
-            // but possible if the engine skips/restarts mid-chain.
-            mtp_pending_chain_.erase(
-                std::remove_if(mtp_pending_chain_.begin(), mtp_pending_chain_.end(),
-                               [cur_pos](const MtpChainEntry& e) {
-                                   return e.intended_position < cur_pos;
-                               }),
-                mtp_pending_chain_.end());
-            for (auto it = mtp_pending_chain_.begin(); it != mtp_pending_chain_.end();) {
-                if (it->intended_position == cur_pos) {
-                    if (static_cast<int>(mtp_chain_accept_.size()) <= it->lookahead) {
-                        mtp_chain_accept_.resize(it->lookahead + 1);
-                    }
-                    mtp_chain_accept_[it->lookahead].total++;
-                    if (it->prediction == next_token) {
-                        mtp_chain_accept_[it->lookahead].matches++;
-                    }
-                    it = mtp_pending_chain_.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        }
-
-        // Verify-consumer sync gate (#847): the chain feed below appends a
-        // (next_token, h) pair at ws->mtp_pos — valid only while the cache
-        // exactly covers the pre-step context. After an async-loop burst
-        // (device-side tokens, no host hiddens) the cache is stale — skip
-        // feeding so it never desynchronizes silently.
-        auto* ws_gate = mtp_ws_storage_.get();
-        // A parked binding (batched verify serves several requests) becomes
-        // the active one before the sync gate reads its cache position.
-        if (mtp_bound(mtp_active_, mtp_pool_, valid_decode[0]->id))
-            mtp_activate_(valid_decode[0]->id);
-        // Decoded in a batch since the last feed: the carried rows catch the head up (the MTP carry);
-        // a step without a row (loop burst, carry off) leaves it behind for good.
-        mtp_carry_flush_(*valid_decode[0]);
-        mtp_unbind_if_behind_(valid_decode[0]->id, cur_pos);
-        // Depth for THIS request: 0 when it declined the head
-        // (`"speculative": {"mtp_k": 0}` or `"speculative": false`), which is
-        // the one case where the process has a head armed and must not draft.
-        const int mtp_req_k = mtp_chain_k_(*valid_decode[0]);
-        const bool mtp_synced = ws_gate != nullptr && mtp_req_k > 0 &&
-                                mtp_active_.req == valid_decode[0]->id &&
-                                ws_gate->mtp_pos == cur_pos;  // the head KV ring takes any position
-        Tensor h_view = executor_->view_mtp_hidden(1);  // [1, d_model], or [1, hc * d_model] (Qwen4Exp)
-        if (h_view.data != nullptr && mtp_synced) {
-            const int hidden_dim = model_->config_.d_model;
-            const int vocab_size = model_->config_.vocab_size;
-
-            // Apply the main model's output norm before passing h_prev to MTP: the head was
-            // trained on post-RMSNorm hiddens (vLLM feed); HC heads (hc_count > 0) take it raw.
-            const bool s_pre_norm_h = ws_gate->hc_count == 0;
-            const void* h_for_mtp = h_view.data;
-            if (void* normed = s_pre_norm_h ? mtp_prenorm_scratch(hidden_dim * sizeof(__half)) : nullptr) {
-                int64_t hd_shape[2] = {1, hidden_dim};
-                Tensor in_view (h_view.data, QType::F16, 2, hd_shape, true);
-                Tensor out_view(normed, QType::F16, 2, hd_shape, true);
-                imp::rmsnorm(in_view, model_->output_norm(), out_view,
-                             model_->config_.rms_norm_eps, decode_stream(),
-                             model_->config_.norm_weight_offset);
-                h_for_mtp = normed;
-            }
-
-            // K-chain draft. K=mtp_chain_k_(req) (adaptive, <= the depth this
-            // REQUEST resolved to, itself <= mtp_spec_k_).
-            // For each step k=0..K-1:
-            //   - input: (prev_token_k, h_prev_k)
-            //   - output: prediction_k, ws.d_h_final updated for next iter
-            //   - chain: prev_token_{k+1} = prediction_k, h_prev_{k+1} = d_h_final
-            //
-            // Cache roll-back: each chained call appends to MTP KV cache. Only
-            // the first chain step's append should persist (it represents what
-            // the main model actually does next). Roll back to mtp_pos_saved
-            // after K-1 speculative steps so the real cache stays aligned.
-            auto* ws = mtp_ws_storage_.get();
-            const int K = mtp_req_k;
-            const int mtp_pos_before = ws->mtp_pos;
-            int chain_prev_tok = next_token;
-            const void* chain_h_prev = h_for_mtp;
-            std::vector<int32_t> chain_preds;
-            chain_preds.reserve(K);
-            // Device-side chain, the same one mtp_feed_pairs_ uses: each step's
-            // argmax lands in ws->d_chain_tokens[k] and feeds step k+1's
-            // embedding lookup on device, so ONE drain replaces K host
-            // round-trips (each drafted token would otherwise end in a
-            // cudaStreamSynchronize while the GPU idles).
-            const bool device_chain = ws->d_chain_tokens != nullptr && ws->n_experts == 0 &&
-                                      K <= imp::kMtpMaxChainK;
-            if (device_chain) {
-                int launched = 0;
-                for (int k = 0; k < K; ++k) {
-                    const bool first = (k == 0);
-                    if (!mtp_draft_one(first ? chain_prev_tok : -1, first ? chain_h_prev : ws->d_h_final,
-                                       hidden_dim, vocab_size, nullptr,
-                                       first ? nullptr : ws->d_chain_tokens + k - 1,
-                                       ws->d_chain_tokens + k)) {
-                        break;
-                    }
-                    launched++;
-                }
-                int32_t h_chain[imp::kMtpMaxChainK];
-                if (launched > 0 && copy_d2h_sync(h_chain, ws->d_chain_tokens, static_cast<size_t>(launched) * sizeof(int32_t),
-                                                  decode_stream()) == cudaSuccess) {
-                    for (int k = 0; k < launched; ++k) {
-                        const int prediction = h_chain[k];
-                        if (prediction < 0 || prediction >= vocab_size)
-                            break;  // NaN-logits guard: keep the valid prefix
-                        mtp_pending_chain_.push_back(MtpChainEntry{prediction, k, cur_pos + 1 + k});
-                        chain_preds.push_back(prediction);
-                        if (k == 0)
-                            mtp_pool_.pending_prediction = prediction;
-                    }
-                }
-            } else {
-                for (int k = 0; k < K; ++k) {
-                    int prediction = -1;
-                    if (!mtp_draft_one(chain_prev_tok, chain_h_prev, hidden_dim, vocab_size, &prediction))
-                        break;
-                    mtp_pending_chain_.push_back(MtpChainEntry{prediction, k, cur_pos + 1 + k});
-                    chain_preds.push_back(prediction);
-                    // For k=0 only, also feed pending_prediction_ (legacy 1-step
-                    // accuracy counter remains in sync with chain_accept_[0]).
-                    if (k == 0)
-                        mtp_pool_.pending_prediction = prediction;
-                    // Chain: next iter uses this prediction + the MTP's own h_final.
-                    chain_prev_tok = prediction;
-                    chain_h_prev = imp::mtp_chain_hidden(*ws);
-                }
-            }
-            // Roll back the speculative cache writes from K-1 chained steps.
-            // The first chained step (k=0) IS the real "next step" prediction
-            // and matches what would have been drafted in K=1 mode, keep it.
-            ws->mtp_pos = std::min(ws->mtp_pos, mtp_pos_before + 1);
-            // Verify-consumer bookkeeping (#847): the kept pair covers
-            // next_token; the chain IS the draft for the next verify step.
-            mtp_active_.history.push_back(next_token);
-            if (!chain_preds.empty()) {
-                mtp_active_.pending = std::move(chain_preds);
-                mtp_active_.draft_ctx = static_cast<int>(mtp_active_.history.size());
-            } else {
-                mtp_active_.pending.clear();
-                mtp_active_.draft_ctx = -1;
-            }
-        } else {
-            mtp_pool_.pending_prediction = -1;
-        }
-    } else {
-        mtp_pool_.pending_prediction = -1;  // batch>1 or MTP off → clear pending
-    }
+    // MTP accuracy + per-step chain draft (spec/spec_mtp_decode.cpp): single-sequence steps only.
+    spec_.mtp().track_decode(gpu_batch.n_sequences == 1 && !tokens.empty() ? valid_decode[0].get() : nullptr,
+                             tokens.empty() ? -1 : tokens[0]);
 
     // Process outputs: logprobs extraction + token distribution
     steering_.cfg_mirror_tokens(valid_decode, tokens);  // a guidance shadow appends its owner's token
@@ -1808,7 +1618,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
                                       // is bound to this request (a never-verifying one is not bound).
                                       // n-gram speculation runs the loop in kSpecMissBurst bursts and
                                       // probes for drafts between them.
-                                      !mtp_holds_eager_(*dreq);
+                                      !spec_.mtp().holds_eager(*dreq);
         // Text-fallback think tracking: when <think>/</think> are not single
         // control-token IDs (NVFP4 SafeTensors for Qwen3 / Qwen3.5 / Qwen3.6
         // ship them as added_tokens with special=False, leaving think_end_id_
@@ -1829,7 +1639,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
             // miss_burst; given-up requests the long re-probe burst (0 =
             // run to completion).
             int spec_limit = 0;
-            if (spec_ngram_enabled_(*dreq)) {
+            if (spec_.ngram_enabled(*dreq)) {
                 spec_limit = dreq->spec_ngram_given_up ? cfg::kSpecBurst : spec_.effective_miss_burst(*dreq);
                 spec_limit = std::max(spec_limit, 0);
             }
@@ -1904,8 +1714,8 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
         // (repetition_penalty 1.05, think_budget 0.5) must not block the
         // pipeline. min_p/typical_p/mirostat/DRY/logit_bias stay eager.
         const bool pipeline_compatible =
-            (dreq->lane_needs_now() & lane_refuses::kConstrainedPipeline) == 0 && !mtp_holds_eager_(*dreq) &&
-            dreq->constraints && dreq->constraints->is_active() &&
+            (dreq->lane_needs_now() & lane_refuses::kConstrainedPipeline) == 0 &&
+            !spec_.mtp().holds_eager(*dreq) && dreq->constraints && dreq->constraints->is_active() &&
             // The pipeline enqueues the next forward before the host sees the token: a
             // PLE model needs the token on the host first, host-resident experts need the
             // device cache's take-over before each step (both in prepare_decode_step_host).

@@ -744,9 +744,9 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
 
         // MTP: feed this chunk's (token, hidden) pairs while the executor's
         // hidden_ buffer still holds it (feed-only forwards, no lm_head).
-        if (mtp_spec_decode_enabled())
-            mtp_prefill_feed_chunk(*req, offset, chunk_len, /*next_token=*/-1);
-        dspark_prefill_feed_(*req, offset, chunk_len);
+        if (spec_.mtp().enabled())
+            spec_.mtp().prefill_feed_chunk(*req, offset, chunk_len, /*next_token=*/-1);
+        spec_.dspark_prefill_feed(*req, offset, chunk_len);
 
         req->prefill_offset = offset + chunk_len;
         IMP_LOG_DEBUG("Chunked prefill: req %d chunk [%d, %d) of %d", req->id, offset, offset + chunk_len,
@@ -888,9 +888,9 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         // MTP: feed the last chunk's (token, hidden) pairs, earlier chunks
         // were fed inside the chunked-prefill branch above; the final pair
         // uses the just-sampled next_token and seeds the pending draft chain.
-        if (mtp_spec_decode_enabled())
-            mtp_prefill_feed_chunk(*req, offset, chunk_len, next_token);
-        dspark_prefill_feed_(*req, offset, chunk_len);
+        if (spec_.mtp().enabled())
+            spec_.mtp().prefill_feed_chunk(*req, offset, chunk_len, next_token);
+        spec_.dspark_prefill_feed(*req, offset, chunk_len);
 
         if (req->constraints)
             req->constraints->update(next_token);

@@ -153,7 +153,7 @@ int Engine::spec_snap_rows_() const {
 bool Engine::spec_state_scratch_wanted_() const {
     const auto& scfg = *runtime_config_.speculative;
     const bool mtp = scfg.mtp_k != 0 && model_ && model_->mtp_ && model_->mtp_->loaded;
-    return scfg.ngram || scfg.suffix || scfg.capture || mtp || mtp_spec_decode_enabled();
+    return scfg.ngram || scfg.suffix || scfg.capture || mtp || spec_.mtp().enabled();
 }
 
 // KV plan charge for the scratch: (1 + snapshot rows) x (pool footprint / pool slots), 0 without recurrent

@@ -327,22 +327,22 @@ int Engine::batch_verify_draft_(Request& req, int depth, int32_t* out, bool& fro
         NgramDraft sd = synced_index().draft(kSuffixShadowDrafts, kSuffixShadowDrafts, &match);
         bv_.sfx_shadow.trace_draft(req.id, req.output_tokens, std::move(sd.tokens), match);
     }
-    if (mtp_spec_decode_enabled()) {
-        auto d = mtp_take_draft_(req);
+    if (spec_.mtp().enabled()) {
+        auto d = spec_.mtp().take_draft(req);
         // Plain batched steps since its last draft (speculative.mtp_batch_verify): the carried rows catch
         // the head up to the context end and draft the next tokens (the request's own mtp_k bounds the
         // chain).
-        if (d.empty() && bv_.bound_only && mtp_bound(mtp_active_, mtp_pool_, req.id) &&
-            mtp_active_.carry_n > 0) {
-            mtp_carry_flush_(req, /*draft_k=*/std::clamp(mtp_request_k_(req), 1, depth));
-            d = mtp_take_draft_(req);
+        if (d.empty() && bv_.bound_only && mtp_bound(spec_.mtp().active(), spec_.mtp().pool(), req.id) &&
+            spec_.mtp().active().carry_n > 0) {
+            spec_.mtp().carry_flush(req, /*draft_k=*/std::clamp(spec_.mtp().request_k(req), 1, depth));
+            d = spec_.mtp().take_draft(req);
         }
         if (!d.empty()) {
             from_mtp = true;
             return take(d);
         }
     }
-    if (!spec_ngram_enabled_(req) || req.spec_ngram_given_up)
+    if (!spec_.ngram_enabled(req) || req.spec_ngram_given_up)
         return 0;
     const auto& scfg = *runtime_config_.speculative;
     NgramDraft nd;
@@ -367,9 +367,10 @@ const char* Engine::batch_verify_refusal_(const std::vector<std::shared_ptr<Requ
         if (!ssm_state_)
             return "off";
         if (const char* mode = batch_mode_refusal(bv_, static_cast<int>(batch.size()),
-                                                  bound_rows(batch, mtp_active_, mtp_pool_),
-                                                  mtp_spec_decode_enabled(),
-                                                  bound_solo(bv_, mtp_active_, mtp_pool_, batch)))
+                                                  bound_rows(batch, spec_.mtp().active(), spec_.mtp().pool()),
+                                                  spec_.mtp().enabled(),
+                                                  bound_solo(bv_, spec_.mtp().active(), spec_.mtp().pool(),
+                                                             batch)))
             return mode;
         if (ssm_state_->n_reserved() <= 0)
             return "no_spare_slots";
@@ -418,7 +419,7 @@ bool Engine::pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows)
         return false;
     graph_.pipe().steps_since_spec_yield = 0;
     return std::any_of(rows.begin(), rows.end(), [this](const auto& r) {
-        return r->status == RequestStatus::DECODING && spec_any_drafter_enabled_(*r) &&
+        return r->status == RequestStatus::DECODING && spec_.any_drafter_enabled(*r) &&
                !r->spec_ngram_given_up;
     });
 }
@@ -447,7 +448,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         }
         return false;
     };
-    const bool solo = bound_solo(bv_, mtp_active_, mtp_pool_, reqs);
+    const bool solo = bound_solo(bv_, spec_.mtp().active(), spec_.mtp().pool(), reqs);
     if (N + static_cast<int>(solo) < 2)
         return decline("fewer_than_two_decoding");
 
@@ -750,7 +751,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         id_of[g] = req->id;
         // The binding's economics tally (judged at its lone verifies); a finished request has none.
         if (from_mtp[g] && nd > 0)
-            if (MtpBind* b = mtp_find_bind(mtp_active_, mtp_pool_, req->id))
+            if (MtpBind* b = mtp_find_bind(spec_.mtp().active(), spec_.mtp().pool(), req->id))
                 mtp_econ_count(*b, emitted, nd, /*batched=*/true);
         // Device penalty history: the emitted tokens are rows T*g.. of the
         // pinned argmax buffer, in order.
@@ -796,8 +797,8 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     // in one head pass (the chunk's hidden rows are still in place).
     const auto feed_t0 = std::chrono::steady_clock::now();
     bv_.streak = mtp_bound_verify_streak_next(full_nd, bv_.streak_depth);
-    if (mtp_spec_decode_enabled())
-        mtp_batched_feed_(reqs, row0, emitted_of, stream);
+    if (spec_.mtp().enabled())
+        spec_.mtp().batched_feed(reqs, row0, emitted_of, bv_, stream);
     const double fwd_ms = std::chrono::duration<double, std::milli>(feed_t0 - verify_t0).count();
     const double head_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - feed_t0).count();

@@ -16,19 +16,23 @@ namespace imp {
 
 using engine_internal::greedy_request;
 
-const char* SpecDecoder::sampling_refusal(const Request& req) const {
+const char* spec_sampling_refusal(const EngineServices& svc, const Request& req) {
     if (greedy_request(req))
         return nullptr;
-    if (!svc_.rc.speculative->sampled)
+    if (!svc.rc.speculative->sampled)
         return "sampling_not_greedy";
     // MoE verify chunks shift the drawn distribution (expert GEMMs, docs/LIMITATIONS.md). GDN hybrids
     // verify: Qwen3.8-27B MTP vs eager coin length t=-0.38. Qwen3-30B-A3B P(H) t=+3.96 / +2.91 (2 seed sets).
-    if (svc_.model->profile().is_moe)
+    if (svc.model->profile().is_moe)
         return "sampling_verify_numerics";
     // The row sampler holds at most SAMPLE_MAX_TOP_K candidates per row; the eager path sorts past it.
-    if (sample_effective_top_k(req.top_k, svc_.model->config().vocab_size) > SAMPLE_MAX_TOP_K)
+    if (sample_effective_top_k(req.top_k, svc.model->config().vocab_size) > SAMPLE_MAX_TOP_K)
         return "sampling_top_k_large";
     return nullptr;
+}
+
+const char* SpecDecoder::sampling_refusal(const Request& req) const {
+    return spec_sampling_refusal(svc_, req);
 }
 
 bool SpecDecoder::mc_refused(const Request& req) {

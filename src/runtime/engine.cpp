@@ -9,7 +9,6 @@
 #include "vision/qwen3vl_vision_load.h"
 #include "vision/vision_pipeline.h"
 #include "runtime/request.h"
-#include "runtime/dspark_drafter.h"
 #include "lora/lora_adapter.h"
 #include "runtime/engine_looped.h"  // ~Engine: looped_
 #include "exec/inkling_forward.h"  // InklingRuntime, kInklingLoraTargets
@@ -24,7 +23,6 @@
 #include "memory/weight_snapshot.h"
 #include "runtime/batch.h"
 #include "runtime/spec_corpus.h"
-#include "compute/mtp_forward.h"
 #include "compute/rope.h"  // rope_yarn_corr_dims (MTP rope-scaling parity)
 #include "compute/encoder_forward.h"
 #include "memory/kv_cache.h"
@@ -81,7 +79,6 @@ void start_kv_grow_ahead(KVCache* kv, int idle_release_s) {
 }
 }  // namespace
 
-void MtpDraftWorkspaceDeleter::operator()(MtpDraftWorkspace* ws) const noexcept { delete ws; }
 void EncoderWorkspaceDeleter::operator()(EncoderWorkspace* ws) const noexcept { delete ws; }
 
 Engine::Engine()
@@ -171,17 +168,12 @@ Engine::~Engine() {
         imp::encoder_workspace_free(*encoder_ws_storage_);
         encoder_ws_storage_.reset();
     }
-    if (mtp_ws_storage_) {
-        imp::mtp_workspace_free(*mtp_ws_storage_);
-        mtp_ws_storage_.reset();
-        mtp_spec_k_ = 0;
-    }
+    spec_.mtp().free_workspace();
     // stream_, prefill_done_, decode_done_ cleaned up by CudaStream/CudaEvent RAII
     // media_ (vision and audio pipelines) cleaned up by RAII
 }
 
-
-// (mtp_prefill_prompt -> per-chunk mtp_prefill_feed_chunk in engine_spec_mtp.cpp.)
+// (mtp_prefill_prompt -> per-chunk MtpDrafter::prefill_feed_chunk in spec/spec_mtp.cpp.)
 
 bool Engine::encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out) {
     if (encoder_ws_storage_ == nullptr || !model_) {
@@ -222,15 +214,16 @@ void Engine::release_request_tables_(Request& req, bool finished) {
                                         }},
             .recurrent_slot_of = recurrent_slot_of_,
             .recurrent_slot_free = free_recurrent_slots_,
-            .mtp_bind = {.name = "mtp_bind",
-                         .holds = [this](int id) { return mtp_bound(mtp_active_, mtp_pool_, id); },
-                         .release =
-                             [this](int id, const Request* fin) {
-                                 // Finish only: the slot's history covers the whole answer for the next turn.
-                                 if (fin != nullptr)
-                                     mtp_carry_flush_(*fin);
-                                 mtp_release_(id);
-                             }},
+            .mtp_bind = {
+                .name = "mtp_bind",
+                .holds = [this](int id) { return mtp_bound(spec_.mtp().active(), spec_.mtp().pool(), id); },
+                .release =
+                    [this](int id, const Request* fin) {
+                        // Finish only: the slot's history covers the whole answer for the next turn.
+                        if (fin != nullptr)
+                            spec_.mtp().carry_flush(*fin);
+                        spec_.mtp().release(id);
+                    }},
             .spec_suffix_index = spec_.suffix_indexes(),
             .inkling_slot = {.name = "inkling_slot",
                              .holds =
@@ -576,7 +569,7 @@ void Engine::finish_request_release_(std::shared_ptr<Request>& req) {
     release_request_tables_(*req, /*finished=*/true);
     // Server visibility: the engine outlives requests, so cumulative
     // speculation telemetry is logged per request end (no-op when idle).
-    if (spec_any_drafter_enabled_(*req))
+    if (spec_.any_drafter_enabled(*req))
         spec_.log_stats();
 }
 

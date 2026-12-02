@@ -36,7 +36,7 @@ TEST(BatchVerifyPredicates, OnlyTheFirstPromptTakesTheSingleHeadSlot) {
     pool.initialized = true;
     EXPECT_FALSE(mtp_slot_available(active, pool, 1, 8));
     pool.free_slots.push_back(0);
-    active.req = -1;  // mtp_unbind_: the slot goes back to the pool
+    active.req = -1;  // MtpDrafter::unbind: the slot goes back to the pool
     EXPECT_TRUE(mtp_slot_available(active, pool, 1, 8));
     pool.free_slots.clear();
     pool.binds[3] = MtpBind{};

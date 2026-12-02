@@ -29,12 +29,12 @@ check() {
         echo "check_spec_rr_wiring: anchor '$a' not found in $1" >&2
         exit 2
     fi
-    if ! printf '%s\n' "$blk" | grep -q 'spec_any_drafter_enabled_'; then
-        echo "FAIL: $what must select by 'can anyone draft' (spec_any_drafter_enabled_)" >&2
+    if ! printf '%s\n' "$blk" | grep -q 'spec_\.any_drafter_enabled'; then
+        echo "FAIL: $what must select by 'can anyone draft' (spec_.any_drafter_enabled)" >&2
         FAIL=1
     fi
-    if printf '%s\n' "$blk" | grep -q 'spec_ngram_enabled_'; then
-        echo "FAIL: spec_ngram_enabled_ is back in $what: with the documented MTP pair" \
+    if printf '%s\n' "$blk" | grep -q 'spec_\.ngram_enabled'; then
+        echo "FAIL: spec_.ngram_enabled is back in $what: with the documented MTP pair" \
              "(mtp_k=2, ngram=false) it selects no row and batch>1 speculation never fires" >&2
         FAIL=1
     fi

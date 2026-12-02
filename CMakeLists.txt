@@ -494,13 +494,15 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_spec_capture.cpp
     src/runtime/dspark_drafter.cu
     src/compute/dspark_attention.cu
-    src/runtime/engine_dspark.cpp
+    src/runtime/spec/spec_dspark.cpp
     src/runtime/engine_inkling.cpp
     src/exec/executor_inkling.cu
     src/runtime/spec/spec_decoder.cpp
-    src/runtime/engine_spec_mtp.cpp
-    src/runtime/engine_spec_mtp_batched.cpp
-    src/runtime/engine_spec_mtp_head_graph.cpp
+    src/runtime/spec/spec_mtp.cpp
+    src/runtime/spec/spec_mtp_workspace.cpp
+    src/runtime/spec/spec_mtp_decode.cpp
+    src/runtime/spec/spec_mtp_batched.cpp
+    src/runtime/spec/spec_mtp_head_graph.cpp
     src/runtime/engine_spec_batch_verify.cpp
     src/runtime/spec_verify_factor_rows.cpp
     src/runtime/engine_sampling_stop.cpp

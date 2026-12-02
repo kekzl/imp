@@ -65,13 +65,15 @@ bool Engine::prefill_ragged_enabled_() {
 
 // The prompt that takes the MTP head prefills serially: the head feeds from its hidden rows per chunk.
 bool Engine::prefill_ragged_req_ok_(const Request& req) const {
-    return req.ragged_prefill_allowed() && !mtp_takes_prompt_(req);
+    return req.ragged_prefill_allowed() &&
+           !spec_.mtp().takes_prompt(req, static_cast<int>(sched_prefill_batch_.size()),
+                                     bv_.bound_only ? bv_.cap_seq : 1);
 }
 
 bool Engine::mixed_rider_ok_(const Request& r) const {
     // A decoder bound to the MTP head stays on the decode step, where its per-token feed runs.
     if (r.status != RequestStatus::DECODING || r.output_tokens.empty() || !r.ragged_prefill_allowed() ||
-        mtp_holds_eager_(r))
+        spec_.mtp().holds_eager(r))
         return false;
     // A hybrid rider needs its live recurrent slot in the ragged slot table.
     if (ssm_state_ && !recurrent_slot_of_.contains(r.id))

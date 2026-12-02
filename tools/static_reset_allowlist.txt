@@ -12,8 +12,6 @@
 
 src/compute/mmq_q8_imma_scratch.cu::g_imma_weights  reset-by=mmq_q8_imma_release_all  src/compute/mmq_q8_imma.cu frees every plane and clears the map; its registered hook mmq_q8_imma_reset_static_cuda_state calls it
 src/compute/mmq_q8_imma_scratch.cu::g_last_quant  reset-by=mmq_q8_imma_release_all  it calls imma_act_forget(); the memo also compares g_imma_act.gen before it is trusted
-src/runtime/engine_scheduler.cpp::g_ot  host timing sums (diagnostics.step_timing), holds no device resource
-src/runtime/engine_scheduler.cpp::g_step_timing  host timing sums (diagnostics.step_timing), holds no device resource
 
 # Log-once rule (C-12/D-10): a process-static flag named *logged*/*warned*/*once*/*said*/*noted*/*reported*.
 #   <path>::<name><two spaces>log-once: <reason>
