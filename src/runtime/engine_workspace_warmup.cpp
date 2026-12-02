@@ -195,36 +195,9 @@ bool Engine::init_features() {
         (void)stop_mask_.device(vram_alloc_, decode_stream());  // upload in the loading phase (I2)
     }
 
-    // Vision
-    if (!config_.mmproj_path.value_or("").empty()) {
-        if (!vision_.init(*config_.mmproj_path, mcfg.d_model, model_.get(), stream_))
-            return false;
-    }
-    // A checkpoint's tower came in with the checkpoint, so there is no mmproj path to key off: its
-    // presence IS the signal. A tower that fails to come up is not fatal, the text half of the
-    // model works, and refusing to load entirely would be worse than "images are unavailable".
-    // Gemma-4's serves through the mmproj pipeline; what is left is Qwen3-VL's or InternVL's.
-    if (VisionModel* tower = engine_internal::init_gemma4v_vision(vision_, *model_,
-                                                                  !config_.mmproj_path.value_or("").empty(),
-                                                                  stream_)) {
-        const int budget = Qwen3VLPipeline::patch_budget(*tower, runtime_config_.runtime.vision_max_patches);
-        // Lazy only when the arena is: without a growable arena a deferred
-        // take commits nothing later, it just delays the upload.
-        if (!qwen_vision_.init(*tower, budget, engine_arena().lazy())) {
-            IMP_LOG_WARN("Qwen3-VL vision tower failed to initialise — continuing text-only");
-        } else if (model_->tokenizer()) {
-            // Splice tokens come from the family layout: InternVL 1-D positions, Qwen3-VL M-RoPE.
-            const VisionPromptLayout& layout = vision_prompt_layout(qwen_vision_.family());
-            const std::string pad(layout.image_pad);
-            qwen_image_pad_id_ = model_->tokenizer()->find_token(pad);
-            if (qwen_image_pad_id_ < 0)
-                IMP_LOG_WARN("vision: no %s in the tokenizer, images unavailable", pad.c_str());
-            qwen_video_pad_id_ = model_->tokenizer()->find_token(std::string(layout.video_pad));
-            qwen_vision_end_id_ = model_->tokenizer()->find_token(std::string(layout.end));
-        }
-    }
-    // Gemma-4 audio tower, same rule: a tower that fails leaves the text model serving.
-    engine_internal::init_audio_pipeline(audio_, *model_);
+    // Vision and audio towers (runtime/media/): only a failing --mmproj fails the load.
+    if (!media_.init(config_.mmproj_path.value_or(""), engine_arena().lazy()))
+        return false;
 
     // Pinned sample buffer for CUDA graphs
     if (!h_sample_pinned_) {

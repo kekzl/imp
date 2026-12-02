@@ -52,7 +52,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             if (!ctx->engine->has_qwen_vision())
                 return fail("--video-frames needs a Qwen3-VL model");
             if (args.image_paths.empty())
-                ctx->engine->clear_image();
+                ctx->engine->media().clear_image();
             std::vector<std::vector<uint8_t>> bytes;
             size_t hash = 0;
             for (const auto& path : args.video_frames) {
@@ -70,14 +70,14 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             if (seconds.size() != bytes.size() || !(args.video_fps > 0.0))
                 return fail("need one timestamp per frame, or --video-fps > 0");
             std::vector<imp::QwenPatches> groups;
-            if (!ctx->engine->preprocess_video_qwen(spans, groups) || groups.empty())
+            if (!ctx->engine->media().preprocess_video_qwen(spans, groups) || groups.empty())
                 return fail("could not preprocess " + std::to_string(bytes.size()) + " frames");
             imp::Tokenizer* vtok = model->model->tokenizer();
             video_layout = imp::qwen_video_layout(ctx->engine->image_tokens_of(groups[0]), seconds, 2,
                                                   [&](const std::string& s) { return vtok->encode(s); });
             fprintf(stderr, "Video loaded: %zu frames -> %zu frame pairs of %d tokens\n", bytes.size(),
                     groups.size(), video_layout.tokens_per_group);
-            ctx->engine->add_pending_qwen_video(std::move(groups), hash);
+            ctx->engine->media().add_pending_qwen_video(std::move(groups), hash);
         }
 
         imp::Tokenizer* tok = model->model->tokenizer();
@@ -106,7 +106,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             // knowable until the image is resized. Render one block per image, then expand each to what
             // its own encoder pass produced.
             // Pending = the images first, then the video's frame pairs (one video block).
-            std::vector<int> counts = ctx->engine->pending_image_token_counts();
+            std::vector<int> counts = ctx->engine->media().pending_image_token_counts();
             const bool has_video = !video_layout.stamp_ids.empty();
             if (has_video)
                 counts.resize(counts.size() - video_layout.stamp_ids.size());
@@ -123,7 +123,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
                 fprintf(stderr, "Error placing image tokens: %s\n", expanded.error().c_str());
                 return 1;
             }
-        } else if (have_template && ctx->engine->has_vision_input()) {
+        } else if (have_template && ctx->engine->media().has_vision_input()) {
             std::vector<imp::ChatMessage> msgs = {{"user", args.prompt}};
             tokens = chat_tpl.apply_with_image(*tok, msgs, 256);
         } else if (have_template) {

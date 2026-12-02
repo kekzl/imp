@@ -1,16 +1,20 @@
-// The engine side of Qwen3-VL: image entry points, per-request attachment and the prompt layout
+// Image, video and audio intake (B-172 step 3), moved out of engine_qwen3vl.cpp, engine_audio.cpp
+// and engine.cpp: entry points, per-request attachment and encode, the Qwen3-VL prompt layout
 // (M-RoPE binding per step: runtime/qwen3vl/mrope_binder.h).
 
-#include "runtime/engine.h"
+#include "runtime/media/media_frontend.h"
 
 #include <fstream>
 
 #include "memory/buffer.h"
 #include "core/logging.h"
 #include "exec/inference_state.h"
+#include "runtime/config.h"
 #include "runtime/engine_internal.h"
 #include "model/image_placeholders.h"
+#include "model/model.h"
 #include "model/mrope_positions.h"
+#include "model/tokenizer.h"
 #include "runtime/request.h"
 #include "vision/video_evs.h"
 #include "vision/video_evs_kernels.h"
@@ -19,14 +23,45 @@
 
 namespace imp {
 
+bool MediaFrontend::init(const std::string& mmproj_path, bool lazy) {
+    Model& model = *svc_.model;
+    if (!mmproj_path.empty()) {
+        if (!vision_.init(mmproj_path, model.config().d_model, &model, svc_.decode_stream))
+            return false;
+    }
+    // A checkpoint's tower came in with the checkpoint, so there is no mmproj path to key off: its
+    // presence IS the signal. A tower that fails to come up is not fatal, the text half of the
+    // model works, and refusing to load entirely would be worse than "images are unavailable".
+    // Gemma-4's serves through the mmproj pipeline; what is left is Qwen3-VL's or InternVL's.
+    if (VisionModel* tower = engine_internal::init_gemma4v_vision(vision_, model, !mmproj_path.empty(),
+                                                                  svc_.decode_stream)) {
+        const int budget = Qwen3VLPipeline::patch_budget(*tower, svc_.rc.runtime.vision_max_patches);
+        // Lazy only when the arena is: without a growable arena a deferred
+        // take commits nothing later, it just delays the upload.
+        if (!qwen_vision_.init(*tower, budget, lazy)) {
+            IMP_LOG_WARN("Qwen3-VL vision tower failed to initialise — continuing text-only");
+        } else if (model.tokenizer()) {
+            // Splice tokens come from the family layout: InternVL 1-D positions, Qwen3-VL M-RoPE.
+            const VisionPromptLayout& layout = vision_prompt_layout(qwen_vision_.family());
+            const std::string pad(layout.image_pad);
+            qwen_image_pad_id_ = model.tokenizer()->find_token(pad);
+            if (qwen_image_pad_id_ < 0)
+                IMP_LOG_WARN("vision: no %s in the tokenizer, images unavailable", pad.c_str());
+            qwen_video_pad_id_ = model.tokenizer()->find_token(std::string(layout.video_pad));
+            qwen_vision_end_id_ = model.tokenizer()->find_token(std::string(layout.end));
+        }
+    }
+    // Gemma-4 audio tower, same rule: a tower that fails leaves the text model serving.
+    engine_internal::init_audio_pipeline(audio_, model);
+    return true;
+}
+
 // ── Image entry points ────────────────────────────────────────────────
-// Here rather than in engine.cpp because they are the Qwen3-VL half of the
-// vision surface and belong next to the layout code above.
 
 // Set-image is CPU-only for Qwen3-VL: it patchifies and stops there. That is
 // what lets the caller learn the token count before tokenizing, and it keeps
 // GPU work off whichever thread happened to call.
-bool Engine::set_image(const std::string& path) {
+bool MediaFrontend::set_image(const std::string& path) {
     if (qwen_vision_.is_ready()) {
         std::ifstream f(path, std::ios::binary);
         if (!f) {
@@ -37,15 +72,15 @@ bool Engine::set_image(const std::string& path) {
                                          std::istreambuf_iterator<char>());
         return set_image_from_memory(bytes);
     }
-    return vision_.set_image(path, stream_);
+    return vision_.set_image(path, svc_.decode_stream);
 }
 
-bool Engine::set_image_from_memory(std::span<const uint8_t> data) {
+bool MediaFrontend::set_image_from_memory(std::span<const uint8_t> data) {
     clear_image();
     return add_image_from_memory(data);
 }
 
-bool Engine::add_image(const std::string& path) {
+bool MediaFrontend::add_image(const std::string& path) {
     if (!qwen_vision_.is_ready())
         return false;  // the mmproj tower takes one image; there is nothing to add to
     std::ifstream f(path, std::ios::binary);
@@ -57,7 +92,7 @@ bool Engine::add_image(const std::string& path) {
     return add_image_from_memory(bytes);
 }
 
-bool Engine::add_image_from_memory(std::span<const uint8_t> data) {
+bool MediaFrontend::add_image_from_memory(std::span<const uint8_t> data) {
     if (qwen_vision_.is_ready()) {
         auto patches = std::make_shared<QwenPatches>();
         if (!qwen_vision_.preprocess(data, *patches))
@@ -70,23 +105,17 @@ bool Engine::add_image_from_memory(std::span<const uint8_t> data) {
     // has to reach the request either way: see the note at the prefill
     // guard. It holds exactly one image, so adding replaces.
     pending_image_hash_ = image_content_hash(data);
-    return vision_.set_image_from_memory(data, stream_);
+    return vision_.set_image_from_memory(data, svc_.decode_stream);
 }
 
-void Engine::clear_image() {
+void MediaFrontend::clear_image() {
     qwen_pending_patches_.clear();
     pending_image_hash_ = 0;
     vision_.clear_image();
 }
 
-bool Engine::preprocess_image_qwen(std::span<const uint8_t> data, QwenPatches& out) const {
-    if (inkling_vision_)
-        return inkling_preprocess_image_(data, out);
-    return qwen_vision_.is_ready() && qwen_vision_.preprocess(data, out);
-}
-
-bool Engine::preprocess_video_qwen(std::span<const std::span<const uint8_t>> frames,
-                                   std::vector<QwenPatches>& groups) const {
+bool MediaFrontend::preprocess_video_qwen(std::span<const std::span<const uint8_t>> frames,
+                                          std::vector<QwenPatches>& groups) const {
     if (!qwen_vision_.is_ready())
         return false;
     if (frames.size() < 2 || frames.size() > kQwenVideoMaxFrames) {
@@ -96,19 +125,13 @@ bool Engine::preprocess_video_qwen(std::span<const std::span<const uint8_t>> fra
     return qwen_vision_.preprocess_video(frames, groups);
 }
 
-void Engine::add_pending_qwen_video(std::vector<QwenPatches> groups, size_t content_hash) {
+void MediaFrontend::add_pending_qwen_video(std::vector<QwenPatches> groups, size_t content_hash) {
     for (auto& g : groups)
         qwen_pending_patches_.push_back(std::make_shared<QwenPatches>(std::move(g)));
     pending_image_hash_ = combine_image_hash(pending_image_hash_, content_hash);
 }
 
-int Engine::image_tokens_of(const QwenPatches& patches) const {
-    if (inkling_vision_)
-        return patches.tokens;
-    return qwen_vision_.merged_tokens_of(patches);
-}
-
-int Engine::pending_image_tokens() const {
+int MediaFrontend::pending_image_tokens() const {
     int n = 0;
     for (const auto& p : qwen_pending_patches_)
         if (p)
@@ -116,7 +139,7 @@ int Engine::pending_image_tokens() const {
     return n;
 }
 
-std::vector<int> Engine::pending_image_token_counts() const {
+std::vector<int> MediaFrontend::pending_image_token_counts() const {
     std::vector<int> counts;
     counts.reserve(qwen_pending_patches_.size());
     for (const auto& p : qwen_pending_patches_)
@@ -203,7 +226,7 @@ bool evs_prune_qwen_videos(const Qwen3VLPipeline& vision, const std::vector<Vide
 // Turns a request's CPU-preprocessed image into its own device buffers and its
 // own (t, h, w) layout. Runs on the batch worker: it drives the GPU, so it
 // cannot be on an HTTP thread.
-bool Engine::encode_qwen_image_for_(Request& req, cudaStream_t stream) {
+bool MediaFrontend::encode_qwen_image_for(Request& req, cudaStream_t stream) {
     if (req.qwen_patches.empty() || !qwen_vision_.is_ready() || qwen_image_pad_id_ < 0)
         return false;
 
@@ -291,8 +314,8 @@ bool Engine::encode_qwen_image_for_(Request& req, cudaStream_t stream) {
 // The prompt-side half: which positions hold the image, and what that costs the
 // M-RoPE sequence. Kept apart from the encode because it is pure bookkeeping
 // over the token ids and fails for entirely different reasons.
-bool Engine::build_qwen_layout_(Request& req, const std::vector<Qwen3VLImage>& shapes,
-                                const std::vector<std::vector<int32_t>>& kept) {
+bool MediaFrontend::build_qwen_layout_(Request& req, const std::vector<Qwen3VLImage>& shapes,
+                                       const std::vector<std::vector<int32_t>>& kept) {
     // Token types: from add_request's fold when the prompt held a video, else image pads only.
     std::vector<uint8_t> types = req.qwen_token_types;
     if (types.size() != req.input_tokens.size()) {
@@ -342,9 +365,9 @@ bool Engine::build_qwen_layout_(Request& req, const std::vector<Qwen3VLImage>& s
     auto delta_buf = std::make_shared<Buffer>(Buffer::device(sizeof(int)));
     if (!*delta_buf)
         return false;
-    // stream_: a legacy-stream copy is not ordered before the forward that reads it (#2275).
+    // Decode stream: a legacy-stream copy is not ordered before the forward that reads it (#2275).
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(delta_buf->ptr(), &req.mrope_pos_delta, sizeof(int),
-                                       cudaMemcpyHostToDevice, stream_));
+                                       cudaMemcpyHostToDevice, svc_.decode_stream));
     req.mrope_delta_dev = std::move(delta_buf);
     req.vision_token_id = qwen_image_pad_id_;
     req.n_vision_tokens = expected;
@@ -362,7 +385,7 @@ bool Engine::build_qwen_layout_(Request& req, const std::vector<Qwen3VLImage>& s
 // CLI path: one pending image on the engine, moved onto the first request
 // that reserves placeholders for it. The server does not use this: it sets
 // `req.qwen_patches` directly, because it admits image requests concurrently.
-bool Engine::attach_qwen_image_(Request& req) {
+bool MediaFrontend::attach_qwen_image(Request& req) {
     if (qwen_pending_patches_.empty() || !req.qwen_patches.empty() || req.vision_emb)
         return false;
     bool has_pad = false;
@@ -380,7 +403,7 @@ bool Engine::attach_qwen_image_(Request& req) {
     return true;
 }
 
-bool Engine::encode_image_for(Request& req) {
+bool MediaFrontend::encode_image_for(Request& req) {
     if (req.images.empty() || !vision_.is_available())
         return false;
     // One block of rows per picture, in prompt order: the k-th image token of the prompt takes
@@ -398,12 +421,45 @@ bool Engine::encode_image_for(Request& req) {
     if (!*buf)
         return false;
     for (size_t i = 0; i < req.images.size(); ++i)
-        if (!vision_.encode_to(*req.images[i], buf->as<half>() + (i * (per_image / sizeof(half))), stream_))
+        if (!vision_.encode_to(*req.images[i], buf->as<half>() + (i * (per_image / sizeof(half))),
+                               svc_.decode_stream))
             return false;
     req.vision_emb = std::move(buf);
     req.vision_token_id = vision_.soft_token_id();
     req.n_vision_tokens = vision_.num_image_tokens() * static_cast<int>(req.images.size());
     req.images.clear();  // host pixels no longer needed after encode
+    return true;
+}
+
+bool MediaFrontend::preprocess_image(std::span<const uint8_t> data, ImageData& out) {
+    return vision_.preprocess(data, out);
+}
+
+// Audio input: features on the handler thread (AudioPipeline::preprocess), encode on the batch
+// worker, spliced like mmproj images (vision_emb at the audio soft token).
+bool MediaFrontend::encode_audio_for(Request& req) {
+    if (req.audios.empty() || !audio_.is_ready() || !req.images.empty())
+        return false;
+    // One block of rows per clip, prompt order: the k-th audio token of the prompt takes row k.
+    size_t total = 0;
+    for (const auto& a : req.audios)
+        total += static_cast<size_t>(a->n_tokens);
+    const size_t row = static_cast<size_t>(audio_.lm_d());
+    auto buf = std::make_shared<Buffer>(Buffer::device(total * row * sizeof(half)));
+    if (total == 0 || !*buf)
+        return false;
+    size_t at = 0;
+    for (const auto& a : req.audios) {
+        if (!audio_.encode_to(*a, buf->as<half>() + (at * row), svc_.decode_stream)) {
+            IMP_LOG_ERROR("audio encode failed (clip of %d frames, %d tokens)", a->n_frames, a->n_tokens);
+            return false;
+        }
+        at += static_cast<size_t>(a->n_tokens);
+    }
+    req.vision_emb = std::move(buf);
+    req.vision_token_id = audio_.audio_token_id();
+    req.n_vision_tokens = static_cast<int>(total);
+    req.audios.clear();
     return true;
 }
 

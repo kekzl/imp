@@ -410,8 +410,20 @@ void Engine::inkling_load_vision_() {
         IMP_LOG_WARN("inkling2_loop: vision tower not loaded, continuing text-only");
         return;
     }
-    qwen_image_pad_id_ = pad;
+    media_.set_image_pad_id(pad);
     inkling_vision_ = std::move(v);
+}
+
+bool Engine::preprocess_image_qwen(std::span<const uint8_t> data, QwenPatches& out) const {
+    if (inkling_vision_)
+        return inkling_preprocess_image_(data, out);
+    return media_.qwen().is_ready() && media_.qwen().preprocess(data, out);
+}
+
+int Engine::image_tokens_of(const QwenPatches& patches) const {
+    if (inkling_vision_)
+        return patches.tokens;
+    return media_.qwen().merged_tokens_of(patches);
 }
 
 bool Engine::inkling_preprocess_image_(std::span<const uint8_t> data, QwenPatches& out) const {
@@ -469,7 +481,7 @@ bool Engine::inkling_encode_images_(Request& req, int resume, cudaStream_t strea
     for (const auto& p : pics)
         counts.push_back(p ? p->tokens : 0);
     // Prompt positions of the image tokens, in order: picture k owns the next tokens-of-k of them.
-    const auto plan = image_pad_positions(req.input_tokens, qwen_image_pad_id_, counts);
+    const auto plan = image_pad_positions(req.input_tokens, media_.image_pad_id(), counts);
     if (!plan) {
         IMP_LOG_ERROR("inkling2_loop: request %d: %s, cancelled", req.id, plan.error().c_str());
         return false;
@@ -498,7 +510,7 @@ bool Engine::inkling_encode_images_(Request& req, int resume, cudaStream_t strea
         off += n;
     }
     req.vision_emb = std::move(emb);
-    req.vision_token_id = qwen_image_pad_id_;
+    req.vision_token_id = media_.image_pad_id();
     req.n_vision_tokens = static_cast<int>(total);
     IMP_LOG_INFO("inkling2_loop: seq %d, %zu picture(s), %zu image tokens, %zu encoded", req.id, pics.size(),
                  total, encoded);

@@ -57,7 +57,7 @@ ImpError check_vision_ready(ImpContext ctx, const char* fn, bool append) {
 }  // namespace
 
 int imp_pending_image_tokens(ImpContext ctx) {
-    return (ctx && ctx->engine) ? ctx->engine->pending_image_tokens() : 0;
+    return (ctx && ctx->engine) ? ctx->engine->media().pending_image_tokens() : 0;
 }
 
 ImpError imp_set_image(ImpContext ctx, const char* image_path) {
@@ -66,13 +66,13 @@ ImpError imp_set_image(ImpContext ctx, const char* image_path) {
     if (!ctx->engine)
         return IMP_ERROR_INTERNAL;
     if (!image_path) {
-        ctx->engine->clear_image();
+        ctx->engine->media().clear_image();
         return IMP_SUCCESS;
     }
     if (ImpError e = check_vision_ready(ctx, "imp_set_image", false); e != IMP_SUCCESS)
         return e;
     try {
-        return ctx->engine->set_image(image_path) ? IMP_SUCCESS : IMP_ERROR_INTERNAL;
+        return ctx->engine->media().set_image(image_path) ? IMP_SUCCESS : IMP_ERROR_INTERNAL;
     } catch (const std::exception& e) {
         IMP_LOG_ERROR("imp_set_image: %s", e.what());
         return IMP_ERROR_INTERNAL;
@@ -85,13 +85,14 @@ ImpError imp_set_image_from_memory(ImpContext ctx, const uint8_t* data, size_t l
     if (!ctx->engine)
         return IMP_ERROR_INTERNAL;
     if (!data || len == 0) {
-        ctx->engine->clear_image();
+        ctx->engine->media().clear_image();
         return IMP_SUCCESS;
     }
     if (ImpError e = check_vision_ready(ctx, "imp_set_image_from_memory", false); e != IMP_SUCCESS)
         return e;
     try {
-        return ctx->engine->set_image_from_memory(std::span(data, len)) ? IMP_SUCCESS : IMP_ERROR_INTERNAL;
+        return ctx->engine->media().set_image_from_memory(std::span(data, len)) ? IMP_SUCCESS
+                                                                                : IMP_ERROR_INTERNAL;
     } catch (const std::exception& e) {
         IMP_LOG_ERROR("imp_set_image_from_memory: %s", e.what());
         return IMP_ERROR_INTERNAL;
@@ -107,7 +108,7 @@ ImpError imp_add_image(ImpContext ctx, const char* image_path) {
     if (ImpError e = check_vision_ready(ctx, "imp_add_image", true); e != IMP_SUCCESS)
         return e;
     try {
-        return ctx->engine->add_image(image_path) ? IMP_SUCCESS : IMP_ERROR_INTERNAL;
+        return ctx->engine->media().add_image(image_path) ? IMP_SUCCESS : IMP_ERROR_INTERNAL;
     } catch (const std::exception& e) {
         IMP_LOG_ERROR("imp_add_image: %s", e.what());
         return IMP_ERROR_INTERNAL;
@@ -120,7 +121,8 @@ ImpError imp_add_image_from_memory(ImpContext ctx, const uint8_t* data, size_t l
     if (ImpError e = check_vision_ready(ctx, "imp_add_image_from_memory", true); e != IMP_SUCCESS)
         return e;
     try {
-        return ctx->engine->add_image_from_memory(std::span(data, len)) ? IMP_SUCCESS : IMP_ERROR_INTERNAL;
+        return ctx->engine->media().add_image_from_memory(std::span(data, len)) ? IMP_SUCCESS
+                                                                                : IMP_ERROR_INTERNAL;
     } catch (const std::exception& e) {
         IMP_LOG_ERROR("imp_add_image_from_memory: %s", e.what());
         return IMP_ERROR_INTERNAL;

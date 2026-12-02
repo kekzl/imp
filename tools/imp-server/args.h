@@ -62,7 +62,7 @@ struct ServerArgs : CommonArgs {
     int max_logit_bias = 1024;  // --max-logit-bias: cap on logit_bias entries (#1617)
     int max_images = 8;         // --max-images-per-request: cap on image parts (AUDIT_ARCH_2026 F2-4)
     int max_video_frames =
-        768;  // --max-video-frames-per-request: one full video part (engine.h kQwenVideoMaxFrames)
+        768;  // --max-video-frames-per-request: one full video part (media_frontend.h kQwenVideoMaxFrames)
     // Connection-level limits. Everything here was whatever the build-time
     // cpp-httplib happened to default to (#1622).
     int read_timeout = 60;     // --http-read-timeout: seconds
