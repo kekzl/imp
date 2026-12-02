@@ -61,7 +61,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-171), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-169](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-172), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-169](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -77,6 +77,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-154 | `imp-quantize`: the activation pre-scale (x64 / x16 / x8) is documented modelopt-safe (`act_prescale.h`), but `plan_fused_scales` runs after it for every format, so GLM `up_proj` x64 sets `gate_proj`'s tensor scale and pushes its micro-scales toward the 2^-9 clamp | OPEN: needs a PPL A/B on GLM-4.7-Flash (GPU) before any claim | AUDIT_SURFACES Q-2 |
 | B-161 | Coverage of `imp-quantize` and vision paths | PARTLY 2026-11-30: `fuzz_image_decode` (#3412), imp-quantize CPU tests (#3414, #3418, #3422), `scripts/test_quantize.sh` SKIP exits 77, `test-vision` in `make verify`. Open: an mmproj test with real weights | AUDIT_SURFACES Q-16, V-12 |
 | B-170 | Ling-3.0-tiny: CUDA graph capture throws in the MoE host-args path and logs at ERROR each time: 15 lines in one run of 8 cut + 10 x 300-token requests (main bff1a4c8); decode falls back to per-step, replies coherent | OPEN, found 2026-12-02: skip the capture when the load takes the host-args MoE path, or log once per load through `IMP_FALLBACK_WARN` (B-108 policy) | `src/runtime/cuda_graph.cu:368 forward threw during capture`, `src/exec/executor_forward_moe_internal.h:30 not graph-capturable` |
+| B-171 | `/v1/messages` and `/v1/responses` drop `logit_lens` and `sae_features` without a word: the route table carries only the 7 generation-changing extension fields; Inkling-2-Mini `/v1/messages` with `logit_lens: 2` -> 200, no lens, no log line, where `/v1/chat/completions` answers 400 | OPEN, found 2026-12-02: a 400 naming the route (as `unsupported_feature`), or a WARN per request listing the dropped keys (as #3444 does for unread checkpoint JSON keys) | `tools/imp-server/sampling_fields.h:123 Generation-changing`, `tools/imp-server/chat_extensions.cpp:29 sae_features` |
 
 ## Not gaps
 
