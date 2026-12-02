@@ -17,6 +17,7 @@
 #include "runtime/engine_internal.h"
 #include "runtime/think_stop_logic.h"
 #include "runtime/config.h"
+#include "core/dispatch_policy.h"
 #include "core/process_diag.h"
 #include "runtime/process_diag_install.h"
 #include "runtime/vram_budget.h"
@@ -743,7 +744,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // cudaMemGetInfo-based decision below (weight upload gates, cache budgets,
     // KV clamp, workspaces) reads through vram_budget_mem_get_info.
     vram_budget_install(config_.vram_budget_mb.value_or(0));
-    vram_i4_probe_enable(runtime_config_.diagnostics.i4_probe);
+    vram_i4_probe_enable(runtime_config_.diagnostics->i4_probe);
 
     // Publishes THIS engine's RuntimeConfig to the process_diag snapshot that
     // leaf kernels read, so exec/ and the kernels agree (a mismatch, e.g.
@@ -788,10 +789,10 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // Phase-0 VRAM audit harness: lifecycle checkpoints bracket each init
     // sub-phase so the device free-VRAM delta measures that phase's cost with
     // full coverage. Gated, default off.
-    if (runtime_config_.diagnostics.vram_audit) {
+    if (runtime_config_.diagnostics->vram_audit) {
         MemAccount::instance().set_enabled(true);
-        if (!runtime_config_.diagnostics.vram_audit_dump.empty())
-            MemAccount::instance().set_dump_path(runtime_config_.diagnostics.vram_audit_dump);
+        if (!runtime_config_.diagnostics->vram_audit_dump.empty())
+            MemAccount::instance().set_dump_path(runtime_config_.diagnostics->vram_audit_dump);
     }
     MemAccount::instance().checkpoint("00_pre_init");
     // Everything already resident before imp allocates anything: CUDA primary
@@ -816,18 +817,18 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
         // capture_ctx_cap mirrors engine_spec_capture.cpp: the chunk-capture
         // scratch is sized from min(the configured cap, max_seq_len), and is
         // charged only when speculation can actually take that path.
-        const int capture_cap = runtime_config_.speculative.capture
+        const int capture_cap = runtime_config_.speculative->capture
                                     ? (rt_.max_seq_len > 0
                                            ? std::min(cfg::kSpecCaptureCtxCap, rt_.max_seq_len)
                                            : cfg::kSpecCaptureCtxCap)
                                     : 0;
         const auto d = exec_t2_demand(*model_, rt_.max_seq_len, rt_.max_batch_size,
                                       fp8_act_scratch_needed(*model_, rt_.use_fp8_prefill),
-                                      runtime_config_.attention.mla_absorb, capture_cap, rt_.kv_block_size,
-                                      runtime_config_.attention.ra2_prefill,
+                                      runtime_config_.attention->mla_absorb, capture_cap, rt_.kv_block_size,
+                                      runtime_config_.attention->ra2_prefill,
                                       engine_internal::apa_eps_for(*model_,
-                                                                   runtime_config_.attention.apa_eps) > 0.0f,
-                                      runtime_config_.attention.apa_tile_cache);
+                                                                   runtime_config_.attention->apa_eps) > 0.0f,
+                                      runtime_config_.attention->apa_tile_cache);
         // A checkpoint's tower (Qwen3-VL, InternVL, Gemma-4) is engine-lifetime and an arena tenant but
         // uploads during warmup, so its demand must be read off the model's shapes here. Gemma's mmproj tower
         // stays outside the arena for now (docs/audit/SETTLED.md F-12).
@@ -884,7 +885,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     }
     // T2 slot pool for the conditional graph loop (A7 step 5.3).
     graph_slot_pool_open_for(cuda_malloc_backend(), rt_.max_seq_len,
-                             runtime_config_.diagnostics.graph_slot_pool);
+                             runtime_config_.diagnostics->graph_slot_pool);
     gemm_init();
     // grouped-3x prewarm takes grouped NVFP4 staging + workspace slices from the T2
     // arena so the grouped NVFP4 GEMM never grows mid-capture. Gated on the
@@ -963,7 +964,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     }
     // Optional tier: false = off (budget 0, or logged with the reason); serving runs without it.
     (void)kv_manager_->enable_host_spill(
-        static_cast<size_t>(std::max(0, runtime_config_.kv_cache.host_spill_mb)) << 20, spill_auto);
+        static_cast<size_t>(std::max(0, runtime_config_.kv_cache->host_spill_mb)) << 20, spill_auto);
     wire_kv_swap_();
     executor_->set_ffn_graphs_enabled(rt_.cuda_graphs);
     prefill_graphs_.set_short_max(runtime_config_.runtime.prefill_graph_prewarm);
@@ -994,7 +995,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // serving-phase acquisition; release builds count it per tag and log once,
     // since a production server must not die over an accounting bug.
     set_alloc_phase(AllocPhase::Serving);
-    start_kv_grow_ahead(kv_cache_raw_, runtime_config_.kv_cache.idle_release_s);
+    start_kv_grow_ahead(kv_cache_raw_, runtime_config_.kv_cache->idle_release_s);
     // Arm the CUDA-side watermarks too: the phase guard only sees Backend
     // traffic, these see every cudaMallocAsync and every graph-owned
     // allocation regardless of who made it (AUDIT B8).
@@ -1013,7 +1014,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                                              engine_arena().high_water());
     MemAccount::instance().sampler_start(2000);
     MemAccount::instance().report("init_complete");
-    touch_audit_ = TouchAudit::start(runtime_config_.diagnostics.vram_touch_audit, vram_alloc_);
+    touch_audit_ = TouchAudit::start(runtime_config_.diagnostics->vram_touch_audit, vram_alloc_);
 
     // Model + profile + ssm_state_ are final here and none of the inputs can
     // change afterwards, so the answer is taken once, off the per-step path.
@@ -1026,8 +1027,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                                  .gated_residual = model_->profile().gated_residual,
                                  .recurrent_state = ssm_state_ != nullptr,
                                  .batched_recurrent_decode = static_cast<bool>(d_ssm_seq_slots_)});
-    install_ngram_corpus(runtime_config_.speculative.ngram_corpus, model_->tokenizer(),
-                         runtime_config_.speculative.min_match, runtime_config_.speculative.max_match,
+    install_ngram_corpus(runtime_config_.speculative->ngram_corpus, model_->tokenizer(),
+                         runtime_config_.speculative->min_match, runtime_config_.speculative->max_match,
                          spec_suffix_idx_);
 
     publish_metrics_snapshot();  // /metrics reads only published state (C-13)

@@ -18,6 +18,8 @@
 #include "model/mtp_head.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "compute/gdn_factor.cuh"
@@ -138,13 +140,13 @@ void stage_group_tables(int32_t* tab, int table_cap, int T, int g, const std::ve
 namespace {
 // Mamba2 layers have no grouped verify scan (run_ssm decodes the slot table one token per row).
 bool grouped_verify_model(const RuntimeConfig& cfg, const Model* model) {
-    return cfg.speculative.hybrid && model != nullptr && model->config().ssm_inner_size > 0 &&
+    return cfg.speculative->hybrid && model != nullptr && model->config().ssm_inner_size > 0 &&
            !model->profile().has_pure_ssm;
 }
 }  // namespace
 
 int mtp_bound_verify_config_rows(const RuntimeConfig& cfg) {
-    const auto& scfg = cfg.speculative;
+    const auto& scfg = *cfg.speculative;
     if (scfg.mtp_batch_verify < 2 || scfg.mtp_k == 0 || !scfg.hybrid)
         return 0;
     const int rows = std::min(scfg.mtp_batch_verify, std::max(1, scfg.mtp_history_slots));
@@ -159,28 +161,28 @@ int mtp_bound_verify_rows(const RuntimeConfig& cfg, const Model* model, int max_
 }
 
 void mtp_verify_depth_follows_k(RuntimeConfig& cfg) {
-    if (cfg.speculative.mtp_k <= 0)
+    if (cfg.speculative->mtp_k <= 0)
         return;
     if (!cfg.was_set("speculative.mtp_batch_verify_k"))
-        cfg.speculative.mtp_batch_verify_k = std::min(cfg.speculative.mtp_batch_verify_k,
-                                                      cfg.speculative.mtp_k);
+        cfg.speculative->mtp_batch_verify_k = std::min(cfg.speculative->mtp_batch_verify_k,
+                                                       cfg.speculative->mtp_k);
     // mtp_k caps what a request keeps of a pass: a deeper streak would draft rows nobody verifies.
-    cfg.speculative.mtp_batch_verify_k_streak = std::min(cfg.speculative.mtp_batch_verify_k_streak,
-                                                         cfg.speculative.mtp_k);
+    cfg.speculative->mtp_batch_verify_k_streak = std::min(cfg.speculative->mtp_batch_verify_k_streak,
+                                                          cfg.speculative->mtp_k);
 }
 
 int mtp_bound_verify_top_depth(const RuntimeConfig& cfg) {
     const bool factor_row = mtp_bound_verify_factor_row(cfg);
-    const int depth = mtp_bound_verify_depth(cfg.speculative.mtp_batch_verify_k, factor_row);
-    return std::max(mtp_bound_verify_streak_depth(cfg.speculative.mtp_batch_verify_k_streak, depth,
+    const int depth = mtp_bound_verify_depth(cfg.speculative->mtp_batch_verify_k, factor_row);
+    return std::max(mtp_bound_verify_streak_depth(cfg.speculative->mtp_batch_verify_k_streak, depth,
                                                   factor_row),
-                    mtp_bound_verify_pin_depth(cfg.diagnostics.mtp_verify_pin, depth, factor_row));
+                    mtp_bound_verify_pin_depth(cfg.diagnostics->mtp_verify_pin, depth, factor_row));
 }
 
-int mtp_draft_kv_slots(const RuntimeConfig& cfg) { return std::max(1, cfg.speculative.mtp_history_slots); }
+int mtp_draft_kv_slots(const RuntimeConfig& cfg) { return std::max(1, cfg.speculative->mtp_history_slots); }
 
 int mtp_bind_cap(const RuntimeConfig& cfg, bool carry_live) {
-    return carry_live ? std::max(1, cfg.speculative.mtp_history_slots) : 1;
+    return carry_live ? std::max(1, cfg.speculative->mtp_history_slots) : 1;
 }
 
 int batch_verify_spare_slots(const RuntimeConfig& cfg, const Model* model, int max_batch_size) {
@@ -202,12 +204,12 @@ bool Engine::ensure_batch_verify_bufs_(cudaStream_t stream) {
         bv_.factor_row = bound_verify_factor_row_alloc(model_->config(), ssm_state_.get(), vram_alloc_, bv_,
                                                        cap_seq, levels, stream);
         if (!bv_.factor_row)
-            runtime_config_.speculative.mtp_batch_verify_k = 1;
+            runtime_config_.speculative->mtp_batch_verify_k = 1;
     }
-    const int depth = mtp_bound_verify_depth(runtime_config_.speculative.mtp_batch_verify_k, bv_.factor_row);
+    const int depth = mtp_bound_verify_depth(runtime_config_.speculative->mtp_batch_verify_k, bv_.factor_row);
     const int streak_depth = mtp_bound_verify_streak_depth(
-        runtime_config_.speculative.mtp_batch_verify_k_streak, depth, bv_.factor_row);
-    const int pin_depth = mtp_bound_verify_pin_depth(runtime_config_.diagnostics.mtp_verify_pin, depth,
+        runtime_config_.speculative->mtp_batch_verify_k_streak, depth, bv_.factor_row);
+    const int pin_depth = mtp_bound_verify_pin_depth(runtime_config_.diagnostics->mtp_verify_pin, depth,
                                                      bv_.factor_row);
     const int cap_rows = (std::max(streak_depth, pin_depth) + 1) * cap_seq;
     const size_t stage_ints = batch_verify_stage_ints(cap_rows, cap_seq);
@@ -235,7 +237,7 @@ bool Engine::ensure_batch_verify_bufs_(cudaStream_t stream) {
     bv_.depth = depth;
     bv_.streak_depth = streak_depth;
     bv_.pin = pin_depth;
-    bv_.wide_depth = mtp_bound_verify_wide_depth(runtime_config_.speculative.mtp_batch_verify_k_wide, depth,
+    bv_.wide_depth = mtp_bound_verify_wide_depth(runtime_config_.speculative->mtp_batch_verify_k_wide, depth,
                                                  bv_.factor_row);
     bv_.bound_only = true;
     IMP_LOG_INFO(
@@ -320,7 +322,7 @@ int Engine::batch_verify_draft_(Request& req, int depth, int32_t* out, bool& fro
         idx.append(std::span(req.output_tokens).subspan(static_cast<size_t>(out_indexed)));
         return idx;
     };
-    if (runtime_config_.diagnostics.spec_trace && runtime_config_.speculative.suffix) {
+    if (runtime_config_.diagnostics->spec_trace && runtime_config_.speculative->suffix) {
         int match = 0;
         NgramDraft sd = synced_index().draft(kSuffixShadowDrafts, kSuffixShadowDrafts, &match);
         bv_.sfx_shadow.trace_draft(req.id, req.output_tokens, std::move(sd.tokens), match);
@@ -342,7 +344,7 @@ int Engine::batch_verify_draft_(Request& req, int depth, int32_t* out, bool& fro
     }
     if (!spec_ngram_enabled_(req) || req.spec_ngram_given_up)
         return 0;
-    const auto& scfg = runtime_config_.speculative;
+    const auto& scfg = *runtime_config_.speculative;
     NgramDraft nd;
     if (scfg.suffix) {
         nd = synced_index().draft(depth, std::max(depth, cfg::kSpecSuffixKMax));
@@ -772,7 +774,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         fold_of[g] = bound_verify_factor_row_folds(bv_.factor_row, done, matched, D);
         if (mtp_bound_verify_full_accept(nd, matched, done))
             full_nd = std::max(full_nd, nd);
-        if (runtime_config_.diagnostics.spec_trace)
+        if (runtime_config_.diagnostics->spec_trace)
             bv_.sfx_shadow.trace_step(req->id, N, T, nd, matched, emitted, req->output_tokens, done);
         bound_verify_adopt_slot_(req->id, role, live[g], spare[g]);
         if (nd > 0) {
@@ -800,7 +802,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     const double head_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - feed_t0).count();
     log_step_price(N, T, fwd_ms, head_ms, emit_total);
-    spec_trace_emit_batch_step(runtime_config_.diagnostics.spec_trace, T, fwd_ms, head_ms, id_of, n_draft,
+    spec_trace_emit_batch_step(runtime_config_.diagnostics->spec_trace, T, fwd_ms, head_ms, id_of, n_draft,
                                matched_of, emitted_of);
     spec_stats_record_(
         any_mtp, drafted_total, acc_total, emit_total,

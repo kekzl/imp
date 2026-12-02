@@ -5,6 +5,10 @@
 // engine-less callers. CPU-only: no CUDA/Model/Engine.
 
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/gdn.h"
+#include "core/config/gemm.h"
+#include "core/config/moe.h"
 #include "core/logging.h"
 
 #include <utility>
@@ -23,25 +27,25 @@ namespace {
 // process_diag_install(); a field added there and not here is not covered.
 RuntimeConfig make_non_default() {
     RuntimeConfig c;
-    c.diagnostics.debug_forward = true;
-    c.diagnostics.debug_template = true;
-    c.diagnostics.graph_diag = true;
-    c.diagnostics.log_gemm_algo = true;
-    c.diagnostics.audit_nvfp4_scales = true;
-    c.diagnostics.dump_hidden_dir = "/var/tmp/imp-hidden";
-    c.diagnostics.graph_dump_dir = "/var/tmp/imp-graphs";
+    c.diagnostics->debug_forward = true;
+    c.diagnostics->debug_template = true;
+    c.diagnostics->graph_diag = true;
+    c.diagnostics->log_gemm_algo = true;
+    c.diagnostics->audit_nvfp4_scales = true;
+    c.diagnostics->dump_hidden_dir = "/var/tmp/imp-hidden";
+    c.diagnostics->graph_dump_dir = "/var/tmp/imp-graphs";
 
     c.runtime.no_pdl = true;
     c.runtime.prefill_graph = false;
     c.runtime.deterministic_gemm = true;
 
-    c.gemm.cublas_fp16_acc = "on";
-    c.gemm.nvfp4_prompt_streamk = "on";
+    c.gemm->cublas_fp16_acc = "on";
+    c.gemm->nvfp4_prompt_streamk = "on";
 
-    c.moe.force_host_experts = 7;
-    c.moe.host_expert_pool_mib = 12345;
+    c.moe->force_host_experts = 7;
+    c.moe->host_expert_pool_mib = 12345;
 
-    c.gdn.layout_override = "blocked";
+    c.gdn->layout_override = "blocked";
     return c;
 }
 
@@ -102,21 +106,21 @@ TEST(ProcessDiag, DefaultConfigMatchesBuiltInDefaults) {
     process_diag_install(RuntimeConfig{});
 
     const RuntimeConfig d;
-    EXPECT_EQ(process_diag_debug_forward(), d.diagnostics.debug_forward);
-    EXPECT_EQ(process_diag_graph_diag(), d.diagnostics.graph_diag);
+    EXPECT_EQ(process_diag_debug_forward(), d.diagnostics->debug_forward);
+    EXPECT_EQ(process_diag_graph_diag(), d.diagnostics->graph_diag);
     EXPECT_EQ(process_diag_no_pdl(), d.runtime.no_pdl);
     EXPECT_EQ(process_diag_prefill_graph_enabled(), d.runtime.prefill_graph);
     EXPECT_EQ(process_diag_deterministic_gemm(), d.runtime.deterministic_gemm);
     EXPECT_EQ(process_diag_nvfp4_cublaslt_min_m(), imp::cfg::kNvfp4CublasltMinM);
-    EXPECT_EQ(process_diag_moe_force_host_experts(), d.moe.force_host_experts);
-    EXPECT_EQ(process_diag_moe_host_expert_pool_mib(), d.moe.host_expert_pool_mib);
-    EXPECT_EQ(process_diag_gdn_layout_override(), d.gdn.layout_override);
+    EXPECT_EQ(process_diag_moe_force_host_experts(), d.moe->force_host_experts);
+    EXPECT_EQ(process_diag_moe_host_expert_pool_mib(), d.moe->host_expert_pool_mib);
+    EXPECT_EQ(process_diag_gdn_layout_override(), d.gdn->layout_override);
 
     // "auto" (the default) maps to OFF — the arch resolvers promote it later.
-    EXPECT_EQ(d.gemm.cublas_fp16_acc, "auto");
+    EXPECT_EQ(d.gemm->cublas_fp16_acc, "auto");
     EXPECT_FALSE(process_diag_cublas_fp16_acc());
     // NVFP4 prompt stream-K: "auto" is off on every model, a prefix-cache resend must not move.
-    EXPECT_EQ(d.gemm.nvfp4_prompt_streamk, "auto");
+    EXPECT_EQ(d.gemm->nvfp4_prompt_streamk, "auto");
     EXPECT_FALSE(process_diag_nvfp4_prompt_streamk());
 }
 
@@ -124,12 +128,12 @@ TEST(ProcessDiag, DefaultConfigMatchesBuiltInDefaults) {
 TEST(ProcessDiag, DumpHiddenDirShorthandResolves) {
     ProcessDiagGuard restore;
     RuntimeConfig c;
-    c.diagnostics.dump_hidden_dir = "1";
+    c.diagnostics->dump_hidden_dir = "1";
     process_diag_install(c);
     ASSERT_NE(process_diag_dump_hidden_dir(), nullptr);
     EXPECT_EQ(std::string(process_diag_dump_hidden_dir()), "/tmp");
 
-    c.diagnostics.dump_hidden_dir = "all";
+    c.diagnostics->dump_hidden_dir = "all";
     process_diag_install(c);
     ASSERT_NE(process_diag_dump_hidden_dir(), nullptr);
     EXPECT_EQ(std::string(process_diag_dump_hidden_dir()), "/tmp");
@@ -161,11 +165,11 @@ TEST(LogLevel, FromStringRejectsAnythingElse) {
 TEST(ProcessDiag, InstallAppliesTheConfiguredLogLevel) {
     ProcessDiagGuard restore;
     RuntimeConfig c;
-    c.diagnostics.log_level = "debug";
+    c.diagnostics->log_level = "debug";
     process_diag_install(c);
     EXPECT_EQ(log_get_level(), LogLevel::DEBUG);
 
-    c.diagnostics.log_level = "error";
+    c.diagnostics->log_level = "error";
     process_diag_install(c);
     EXPECT_EQ(log_get_level(), LogLevel::ERROR);
 }
@@ -173,11 +177,11 @@ TEST(ProcessDiag, InstallAppliesTheConfiguredLogLevel) {
 TEST(ProcessDiag, InstallKeepsTheCurrentLevelOnAnUnknownWord) {
     ProcessDiagGuard restore;
     RuntimeConfig c;
-    c.diagnostics.log_level = "warn";
+    c.diagnostics->log_level = "warn";
     process_diag_install(c);
     ASSERT_EQ(log_get_level(), LogLevel::WARN);
 
-    c.diagnostics.log_level = "louder-please";
+    c.diagnostics->log_level = "louder-please";
     process_diag_install(c);
     EXPECT_EQ(log_get_level(), LogLevel::WARN) << "an unknown word must not silently reset the level";
 }

@@ -1,5 +1,6 @@
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
 #include "core/logging.h"
 
 #include <algorithm>
@@ -14,7 +15,7 @@ void Engine::apply_measured_library_reserve_() {
         return;
     // Whole MiB, as the cache stores it and the next start charges it.
     const size_t measured = (measured_library_reserve_ >> 20) << 20;
-    kv_replan_.initial_pct = runtime_config_.kv_cache.growable_initial_pct;
+    kv_replan_.initial_pct = runtime_config_.kv_cache->growable_initial_pct;
     const KvReplan r = replan_kv_for_measured_reserve(kv_replan_, measured);
     const size_t charged = kv_replan_.probe.library_reserve_bytes;
     kv_replan_.armed = false;  // once per start

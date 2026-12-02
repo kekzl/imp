@@ -8,6 +8,7 @@
 #include "model/tokenizer.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "vision/vision_family.h"
 #include "runtime/request.h"
 
@@ -137,7 +138,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             }
         }
         int n_prompt_tokens = static_cast<int>(tokens.size());
-        if (ctx->engine->runtime_config().diagnostics.dump_tokens) {
+        if (ctx->engine->runtime_config().diagnostics->dump_tokens) {
             fprintf(stderr, "[DUMP_TOKENS] n=%d:", n_prompt_tokens);
             for (int ti = 0; ti < n_prompt_tokens && ti < 20; ti++)
                 fprintf(stderr, " %d", tokens[ti]);

@@ -5,6 +5,7 @@
 
 #include "core/logging.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 #include "runtime/graph_eligibility.h"
 
 #include <algorithm>
@@ -38,11 +39,11 @@ inline RecycleMcShape recycle_mc_shape(int recycle_width, int recycle_depth, int
 inline void apply_offload_recycling_default(RuntimeConfig& rc, int gpu_layers) {
     if (!layer_offload_blocks_graphs(gpu_layers) || rc.was_set("speculative.token_recycling"))
         return;
-    rc.speculative.token_recycling = true;
+    rc.speculative->token_recycling = true;
     if (!rc.was_set("speculative.recycle_width"))
-        rc.speculative.recycle_width = kOffloadRecycleWidth;
+        rc.speculative->recycle_width = kOffloadRecycleWidth;
     IMP_LOG_INFO("speculative.token_recycling: auto -> on, width %d (layer offload)",
-                 rc.speculative.recycle_width);
+                 rc.speculative->recycle_width);
 }
 
 }  // namespace imp

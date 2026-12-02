@@ -1,7 +1,8 @@
 #pragma once
 
 #include "core/config/looped.h"
-#include "core/dispatch_policy.h"  // the eight sections exec/ reads (F-10)
+#include "core/config/section_box.h"  // the 7 dispatch sections, boxed (B-123)
+#include "core/dispatch_policy_fwd.h"
 
 // imp.conf: central runtime configuration, loaded once at startup from a
 // TOML file plus CLI-flag overrides.
@@ -24,6 +25,14 @@ namespace imp {
 // kv_cache.swa_sizing tri-state (legacy bool literals map to On/Off).
 
 struct RuntimeConfig {
+    // Out of line (config.cpp): the 7 boxed sections are complete types only there.
+    RuntimeConfig();
+    ~RuntimeConfig();
+    RuntimeConfig(const RuntimeConfig&);
+    RuntimeConfig& operator=(const RuntimeConfig&);
+    RuntimeConfig(RuntimeConfig&&);
+    RuntimeConfig& operator=(RuntimeConfig&&);
+
     struct Runtime {
         bool deterministic_gemm = false;
         // Full run-to-run reproducibility for temp=0 agent evals: removes
@@ -126,7 +135,7 @@ struct RuntimeConfig {
         int admission_decode_tokens = 0;
     } runtime;
 
-    cfg::KVCache kv_cache;
+    cfg::SectionBox<cfg::KVCache> kv_cache;
 
     // Runtime RoPE-scaling override: stretches a model's usable context past
     // its native window without editing the checkpoint. Sets the same
@@ -187,13 +196,13 @@ struct RuntimeConfig {
         std::string library_reserve_cache;
     } vram;
 
-    cfg::Attention attention;
+    cfg::SectionBox<cfg::Attention> attention;
 
-    cfg::MoE moe;
+    cfg::SectionBox<cfg::MoE> moe;
 
-    cfg::GDN gdn;
+    cfg::SectionBox<cfg::GDN> gdn;
 
-    cfg::GEMM gemm;
+    cfg::SectionBox<cfg::GEMM> gemm;
 
     // Model-specific knobs (e.g. Gemma4) live in ModelConfig::Overrides, not
     // here: see src/model/model_config.h.
@@ -284,9 +293,9 @@ struct RuntimeConfig {
     // non-recurrent requests (MoE additionally needs native-NVFP4 experts,
     // see `moe` below); everything else falls back cleanly, so default-ON
     // is a no-op elsewhere.
-    cfg::Speculative speculative;
+    cfg::SectionBox<cfg::Speculative> speculative;
 
-    cfg::Diagnostics diagnostics;
+    cfg::SectionBox<cfg::Diagnostics> diagnostics;
 
     // Collects per-input-channel activation magnitudes during a forward
     // pass for imp-quantize's AWQ scale search (not an inference feature: a

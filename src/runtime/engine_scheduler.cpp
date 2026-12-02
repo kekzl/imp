@@ -19,6 +19,8 @@
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 #include "runtime/decode_graph_ctx.h"
 #include "memory/buffer.h"
 #include "runtime/batch.h"
@@ -106,7 +108,7 @@ IMP_REGISTER_CUDA_STATIC_RESET(engine_scheduler_reset_static_cuda_state);
 bool Engine::step_impl_() {
     mixed_served_this_step_ = false;
     cfg_tick_();  // guidance: release held owners, end shadows of finished owners (row 117)
-    const bool s_ot = runtime_config_.diagnostics.step_timing;
+    const bool s_ot = runtime_config_.diagnostics->step_timing;
     std::chrono::steady_clock::time_point o0, o1, o2, o3, o4;
     if (s_ot)
         o0 = std::chrono::steady_clock::now();
@@ -519,8 +521,8 @@ bool Engine::end_perplexity_capture(double* out_ppl) {
     const int n = ppl_capture_.n;
     // diagnostics.ppl_first/ppl_last: llama-perplexity comparability (see
     // config.h). Row i predicts token i+1; count rows [first, last].
-    const int first = std::clamp(runtime_config_.diagnostics.ppl_first, 0, n - 2);
-    const int cfg_last = runtime_config_.diagnostics.ppl_last;
+    const int first = std::clamp(runtime_config_.diagnostics->ppl_first, 0, n - 2);
+    const int cfg_last = runtime_config_.diagnostics->ppl_last;
     const int last = (cfg_last < 0) ? n - 2 : std::clamp(cfg_last, first, n - 2);
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
 
@@ -549,7 +551,8 @@ bool Engine::end_perplexity_capture(double* out_ppl) {
     // and single-shot runs (#655).
     // A value containing '/' is a file path: "<row> <nll>" per row 0..n-2, %.6f, no debug log level needed
     // (tools/analysis/ppl_vs_vllm.py reads it).
-    if (const std::string& path = runtime_config_.diagnostics.ppl_dump; path.find('/') != std::string::npos) {
+    if (const std::string& path = runtime_config_.diagnostics->ppl_dump;
+        path.find('/') != std::string::npos) {
         if (FILE* f = std::fopen(path.c_str(), "w")) {
             for (int i = 0; i < n - 1; ++i)
                 std::fprintf(f, "%d %.6f\n", i, h_nll_pos[i]);
@@ -864,13 +867,11 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                     "think_budget=%.2f ssm=%d moe=%d moe_nvfp4=%d spec_moe=%d mtp=%d "
                     "chunked_prefill=%d)",
                     why ? why : "nothing (raced)", r.temperature, r.top_k, r.repetition_penalty,
-                    r.frequency_penalty,
-                    r.presence_penalty, r.dry_multiplier, r.mirostat, r.logit_bias.size(),
-                    (int)r.logprobs, (int)r.json_mode, (int)!r.json_schema.empty(), r.think_budget,
-                    (int)(ssm_state_ != nullptr),
-                    (int)model_->profile().is_moe, (int)model_->profile().moe_experts_nvfp4,
-                    (int)runtime_config_.speculative.moe, (int)mtp_spec_decode_enabled(),
-                    (int)supports_chunked_prefill_());
+                    r.frequency_penalty, r.presence_penalty, r.dry_multiplier, r.mirostat,
+                    r.logit_bias.size(), (int)r.logprobs, (int)r.json_mode, (int)!r.json_schema.empty(),
+                    r.think_budget, (int)(ssm_state_ != nullptr), (int)model_->profile().is_moe,
+                    (int)model_->profile().moe_experts_nvfp4, (int)runtime_config_.speculative->moe,
+                    (int)mtp_spec_decode_enabled(), (int)supports_chunked_prefill_());
             }
         }
     }
@@ -1333,7 +1334,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
 
 void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode,
                                  cudaStream_t dec_stream) {
-    const bool s_timing = runtime_config_.diagnostics.step_timing && valid_decode.size() > 1;
+    const bool s_timing = runtime_config_.diagnostics->step_timing && valid_decode.size() > 1;
     std::chrono::steady_clock::time_point tp0, tp1, tp2, tp3;
     if (s_timing) {
         tp0 = std::chrono::steady_clock::now();

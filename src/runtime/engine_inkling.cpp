@@ -10,6 +10,8 @@
 #include "memory/vram_query.h"
 #include "model/image_placeholders.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
+#include "core/config/speculative.h"
 #include "runtime/engine.h"
 #include "runtime/model_source_bytes.h"
 #include "runtime/prompt_tail.h"
@@ -65,10 +67,10 @@ void Engine::init_inkling_limits_() {
     // The checkpoint's draft runs inside the forward (exec/inkling_draft.h), not as engine speculation;
     // an explicit speculative.mtp_k = 0 turns it off.
     inkling_lookahead_ = !(runtime_config_.was_set("speculative.mtp_k") &&
-                           runtime_config_.speculative.mtp_k == 0);
-    runtime_config_.speculative.mtp_k = 0;
-    runtime_config_.speculative.ngram = false;
-    runtime_config_.speculative.capture = false;
+                           runtime_config_.speculative->mtp_k == 0);
+    runtime_config_.speculative->mtp_k = 0;
+    runtime_config_.speculative->ngram = false;
+    runtime_config_.speculative->capture = false;
     runtime_config_.runtime.prefill_graph = false;
     runtime_config_.runtime.prefill_batch = false;
     // Prefill runs at about 440 rows/s here and a decode step waits for the whole chunk: 8 rows per
@@ -84,11 +86,11 @@ void Engine::init_inkling_limits_() {
     runtime_config_.runtime.max_seq_len = rt_.max_seq_len;
     kv_ahead_tokens_ = kInklingKvAhead;
     // The forward writes its pool K/V as fp16: no other dtype (before the dtype resolver reads either).
-    const std::string& kv_dt = runtime_config_.kv_cache.dtype;
+    const std::string& kv_dt = runtime_config_.kv_cache->dtype;
     if (config_.kv_cache_dtype != QType::F16 || (kv_dt != "auto" && kv_dt != "fp16" && !kv_dt.empty()))
         IMP_LOG_WARN("inkling2_loop: KV cache fp16, kv_cache.dtype %s ignored", kv_dt.c_str());
     rt_.kv_cache_dtype = QType::F16;
-    runtime_config_.kv_cache.dtype = "fp16";
+    runtime_config_.kv_cache->dtype = "fp16";
     // What Inkling forces over the operator's EngineConfig (config_ keeps it, C-9).
     IMP_LOG_INFO(
         "inkling2_loop: up to %d sequences (asked %d), context %d (asked %d), K/V fp16 in the paged pool "

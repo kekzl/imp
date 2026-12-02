@@ -7,6 +7,8 @@
 #include "memory/kv_cache_manager.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 #include "runtime/spec_trace.h"
 #include "runtime/ngram_draft.h"
 #include "runtime/request.h"
@@ -77,7 +79,7 @@ bool Engine::ensure_spec_buffers_(int chunk_cap, int max_blocks) {
     // Allocated here (not lazily at the trace site) to avoid a serving-phase
     // allocation (docs/internals/MEMORY.md A3.2; the check_alloc_pairs gate
     // would flag it). Off by default: memory is taken only when asked for.
-    if (runtime_config_.diagnostics.spec_trace && !d_spec_logits_) {
+    if (runtime_config_.diagnostics->spec_trace && !d_spec_logits_) {
         const size_t v = static_cast<size_t>(model_->config().vocab_size);
         const size_t bytes = static_cast<size_t>(chunk_cap) * v * sizeof(float);
         // VramOwned, not vram_alloc_.allocate() plus a matching free in
@@ -149,7 +151,7 @@ int Engine::spec_snap_rows_() const {
 }
 
 bool Engine::spec_state_scratch_wanted_() const {
-    const auto& scfg = runtime_config_.speculative;
+    const auto& scfg = *runtime_config_.speculative;
     const bool mtp = scfg.mtp_k != 0 && model_ && model_->mtp_ && model_->mtp_->loaded;
     return scfg.ngram || scfg.suffix || scfg.capture || mtp || mtp_spec_decode_enabled();
 }

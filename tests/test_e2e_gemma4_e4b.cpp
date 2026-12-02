@@ -9,6 +9,8 @@
 
 #include "imp/imp.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
+#include "core/config/speculative.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -45,11 +47,11 @@ protected:
             GTEST_SKIP() << "Set IMP_TEST_MODEL_GEMMA4_E4B and IMP_TEST_GEMMA4_E4B_REF";
         ref_ = ref;
         imp::RuntimeConfig rc;
-        rc.speculative.ngram = false;
-        rc.speculative.suffix = false;
-        rc.speculative.token_recycling = false;
-        rc.speculative.mtp_k = 0;
-        rc.kv_cache.dtype = "fp16";
+        rc.speculative->ngram = false;
+        rc.speculative->suffix = false;
+        rc.speculative->token_recycling = false;
+        rc.speculative->mtp_k = 0;
+        rc.kv_cache->dtype = "fp16";
         imp::set_pending_runtime_config(rc);
         ASSERT_EQ(imp_model_load(model, IMP_FORMAT_SAFETENSORS, &model_), IMP_SUCCESS);
         ImpConfig cfg = imp_config_default();

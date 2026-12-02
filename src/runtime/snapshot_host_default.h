@@ -5,6 +5,7 @@
 
 #include "core/logging.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -24,11 +25,11 @@ inline constexpr int kHostSpillAutoMaxMb = 16384;
 // Resolves kv_cache.host_spill_mb < 0 in place; true when it was auto.
 [[nodiscard]] inline bool apply_host_spill_auto(RuntimeConfig& rc, bool prefix_caching, size_t avail_bytes,
                                                 size_t headroom_bytes) {
-    if (rc.kv_cache.host_spill_mb >= 0)
+    if (rc.kv_cache->host_spill_mb >= 0)
         return false;
-    rc.kv_cache.host_spill_mb = prefix_caching ? host_spill_auto_mb(avail_bytes, headroom_bytes) : 0;
+    rc.kv_cache->host_spill_mb = prefix_caching ? host_spill_auto_mb(avail_bytes, headroom_bytes) : 0;
     IMP_LOG_INFO("kv_cache.host_spill_mb: auto -> %d (host RAM available %.1f GiB, %.1f GiB kept free%s)",
-                 rc.kv_cache.host_spill_mb, avail_bytes / (1024.0 * 1024.0 * 1024.0),
+                 rc.kv_cache->host_spill_mb, avail_bytes / (1024.0 * 1024.0 * 1024.0),
                  headroom_bytes / (1024.0 * 1024.0 * 1024.0), prefix_caching ? "" : ", prefix caching off");
     return true;
 }
@@ -38,14 +39,14 @@ inline constexpr int kSnapshotHostPerSpillDivisor = 2;
 
 // server.recurrent_snapshot_host_mb follows kv_cache.host_spill_mb / 2 unless the operator set it.
 inline void apply_snapshot_host_spill_default(RuntimeConfig& rc) {
-    if (rc.kv_cache.host_spill_mb <= 0 || rc.was_set("server.recurrent_snapshot_host_mb"))
+    if (rc.kv_cache->host_spill_mb <= 0 || rc.was_set("server.recurrent_snapshot_host_mb"))
         return;
-    const int want = rc.kv_cache.host_spill_mb / kSnapshotHostPerSpillDivisor;
+    const int want = rc.kv_cache->host_spill_mb / kSnapshotHostPerSpillDivisor;
     if (want <= rc.server.recurrent_snapshot_host_mb)
         return;
     rc.server.recurrent_snapshot_host_mb = want;
     IMP_LOG_INFO("server.recurrent_snapshot_host_mb: auto -> %d (kv_cache.host_spill_mb=%d)", want,
-                 rc.kv_cache.host_spill_mb);
+                 rc.kv_cache->host_spill_mb);
 }
 
 // Host tier bytes for RecurrentSnapshotStore::init, the default above applied first.

@@ -2,6 +2,8 @@
 // draft per verify step. Drafter: runtime/dspark_drafter.h; reference: tools/analysis/dspark_reference.py.
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "model/model.h"
@@ -17,7 +19,7 @@
 namespace imp {
 
 bool Engine::init_dspark_() {
-    const std::string& dir = runtime_config_.speculative.dspark_model;
+    const std::string& dir = runtime_config_.speculative->dspark_model;
     if (dir.empty())
         return true;
     const auto& mc = model_->config();
@@ -95,12 +97,12 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 std::vector<int32_t> Engine::dspark_draft_(const Request& req) {
     if (!dspark_ || req.id != dspark_req_ || req.output_tokens.empty())
         return {};
-    if (runtime_config_.diagnostics.spec_trace)
+    if (runtime_config_.diagnostics->spec_trace)
         IMP_LOG_INFO("[dspark] draft anchor=%d pos=%d ctx_rows=%d next_pos=%d", req.output_tokens.back(),
                      req.context_len() - 1, dspark_->ctx_rows(), dspark_->next_pos());
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<int32_t> draft = dspark_->propose(req.output_tokens.back(), req.context_len() - 1, stream_);
-    if (runtime_config_.diagnostics.spec_trace) {
+    if (runtime_config_.diagnostics->spec_trace) {
         std::string ids;
         for (int32_t id : draft)
             ids += " " + std::to_string(id);

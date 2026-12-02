@@ -8,6 +8,7 @@
 #include "model/chat_template.h"
 #include "model/tokenizer.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 #include "runtime/engine.h"
 #include "runtime/request.h"
 #include <cuda_runtime.h>
@@ -52,12 +53,12 @@ imp::RuntimeConfig arm_config(int mtp_k) {
     // run of the same prompt would prefill at a different chunk shape, moving a near-tie
     // (AUDIT_QWEN38_NVFP4.md P7). Every run here must be cold.
     rc.server.prefix_cache = false;
-    rc.speculative.ngram = false;
-    rc.speculative.suffix = false;
-    rc.speculative.token_recycling = false;
-    rc.speculative.mtp_k = mtp_k;
-    rc.speculative.mtp_econ_min_emit = 0.0f;
-    rc.speculative.give_up_after = 0;
+    rc.speculative->ngram = false;
+    rc.speculative->suffix = false;
+    rc.speculative->token_recycling = false;
+    rc.speculative->mtp_k = mtp_k;
+    rc.speculative->mtp_econ_min_emit = 0.0f;
+    rc.speculative->give_up_after = 0;
     return rc;
 }
 
@@ -527,7 +528,7 @@ void block_drafter_identity(const std::string& drafter, const char* tag) {
         return;
 
     imp::RuntimeConfig rc = arm_config(0);
-    rc.speculative.dspark_model = drafter;
+    rc.speculative->dspark_model = drafter;
     imp::set_pending_runtime_config(rc);
     ImpModel model = nullptr;
     ASSERT_EQ(imp_model_load_ex(dir.c_str(), IMP_FORMAT_SAFETENSORS, /*load_mtp_head=*/0, &model),
@@ -573,7 +574,7 @@ void ngram_identity(const std::string& dir, const char* tag, size_t needed_mib) 
         return;
 
     imp::RuntimeConfig rc = arm_config(0);
-    rc.speculative.ngram = true;
+    rc.speculative->ngram = true;
     imp::set_pending_runtime_config(rc);
     ImpModel model = nullptr;
     ASSERT_EQ(imp_model_load_ex(dir.c_str(), IMP_FORMAT_SAFETENSORS, /*load_mtp_head=*/0, &model),

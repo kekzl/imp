@@ -14,6 +14,12 @@
 #include <string>
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
+#include "core/config/attention.h"
+#include "core/config/gdn.h"
+#include "core/config/gemm.h"
+#include "core/config/kv_cache.h"
+#include "core/config/moe.h"
+#include "core/config/speculative.h"
 #include "runtime/vram_budget.h"
 #include "runtime/offload_spec_defaults.h"
 #include "model/model_arch.h"
@@ -213,7 +219,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
     // fp8/int8/int4/nvfp4/mxfp4 force that dtype.
     const QType kv_cli_pin = rt_.kv_cache_dtype;
     if (rt_.kv_cache_dtype == QType::F16) {
-        const std::string& kv_str = runtime_config_.kv_cache.dtype;
+        const std::string& kv_str = runtime_config_.kv_cache->dtype;
         if (kv_str == "fp8") {
             rt_.kv_cache_dtype = QType::FP8_E4M3;
         } else if (kv_str == "int8") {
@@ -267,7 +273,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
     // from FP16 to NVFP4) without the pin itself being touched. Evaluated
     // before the head_dim/sink fallbacks below, so this reports the user's
     // choice, not a fallback's.
-    const bool kv_dtype_pinned = kv_dtype_is_explicit_pin(kv_cli_pin, runtime_config_.kv_cache.dtype);
+    const bool kv_dtype_pinned = kv_dtype_is_explicit_pin(kv_cli_pin, runtime_config_.kv_cache->dtype);
     if (kv_dtype_pinned) {
         const int factor = kv_pin_context_cost_factor(mcfg.arch, rt_.kv_cache_dtype);
         if (factor > 1) {
@@ -360,7 +366,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
     // touches the FP8 KV there. Non-FA2 configs (learned sinks/hd=64,
     // heterogeneous per-layer shapes like gemma-4) still need it.
     const bool fa2_hd_ok = mcfg.head_dim == 128 || mcfg.head_dim == 256;
-    const bool fa2_serves_attention = fa2_hd_ok && runtime_config_.attention.fmha_fa2 != "never";
+    const bool fa2_serves_attention = fa2_hd_ok && runtime_config_.attention->fmha_fa2 != "never";
     if (rt_.kv_cache_dtype == QType::FP8_E4M3 && fa2_serves_attention &&
         !runtime_config_.runtime.deterministic_gemm) {
         IMP_LOG_INFO("FP8 KV cache: FA2 serves all attention (hd=128/256) — skipping the legacy "
@@ -383,14 +389,14 @@ void Engine::init_resolve_kv_dtype_policy_() {
     }
 
     const size_t expert_bytes = model_ ? model_host_expert_bytes(*model_) : 0;
-    rt_.host_expert_layers_est = estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
+    rt_.host_expert_layers_est = estimated_host_expert_layers(mcfg, runtime_config_.moe->force_host_experts,
                                                               vram_free_at_install_bytes(), expert_bytes);
     if (rt_.max_batch_size <= 0) {
         // Nothing of imp's is on the card yet: the capacity is the install snapshot.
         const size_t free_vram_now = vram_free_at_install_bytes();
         size_t approx_weight_bytes = approx_weight_footprint_bytes(
             mcfg,
-            estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts, free_vram_now,
+            estimated_host_expert_layers(mcfg, runtime_config_.moe->force_host_experts, free_vram_now,
                                          expert_bytes),
             expert_bytes);
         // Weight-footprint tier: kept as a FLOOR so this never regresses
@@ -434,7 +440,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
             if (mcfg.is_nvfp4_prequant)
                 upload_bytes = nvfp4_weight_reserve_bytes(
                                    approx_weight_bytes,
-                                   estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
+                                   estimated_host_expert_layers(mcfg, runtime_config_.moe->force_host_experts,
                                                                 free_vram_now, expert_bytes),
                                    model_source_bytes(model_->source_path())) +
                                native_cache_demand().total();
@@ -462,7 +468,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
             // Sliding-window layers hold a fixed live span per slot (window + slack + burst: 721 tokens at
             // window 513 on Flint), priced here at 2x the window instead of kRefCtxTokens.
             int swa_layers = 0, swa_window = 0;
-            if (runtime_config_.kv_cache.swa_sizing_wanted(rt_.use_prefix_caching))
+            if (runtime_config_.kv_cache->swa_sizing_wanted(rt_.use_prefix_caching))
                 for (int l = 0; l < mcfg.n_layers; ++l)
                     if (const int w = layer_swa_window(mcfg, model_->profile(), l);
                         w > 0 && !mcfg.layer_kv_shared(l)) {
@@ -508,10 +514,10 @@ void Engine::init_resolve_kv_dtype_policy_() {
                 auto_batch = std::clamp(std::max(tier, fit), 1, kMaxAutoBatch);
             }
         }
-        const int host_layers = estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
+        const int host_layers = estimated_host_expert_layers(mcfg, runtime_config_.moe->force_host_experts,
                                                              free_vram_now, expert_bytes);
         const bool host_pins = host_layers > 0 && model_ &&
-                               host_pins_experts(*model_, runtime_config_.moe.host_expert_pool_mib);
+                               host_pins_experts(*model_, runtime_config_.moe->host_expert_pool_mib);
         if (const int b = auto_batch_for_host_experts(auto_batch, host_layers, host_pins); b != auto_batch) {
             IMP_LOG_INFO(
                 "max_batch_size: auto → %d (%d MoE layer(s) host-resident, %s; VRAM-derived value "
@@ -532,7 +538,7 @@ void Engine::init_resolve_kv_dtype_policy_() {
 
     // Qwen4Exp QSA keeps ONE sequence's indexer keys (executor_qsa.cpp): with attention.qsa a
     // second sequence would select blocks from the first one's keys. PLE state is per slot.
-    if (model_ && model_->ngram_table() != nullptr && runtime_config_.attention.qsa &&
+    if (model_ && model_->ngram_table() != nullptr && runtime_config_.attention->qsa &&
         rt_.max_batch_size > 1) {
         IMP_LOG_WARN(
             "max_batch_size %d -> 1: attention.qsa holds one sequence's indexer keys. "
@@ -590,26 +596,26 @@ void Engine::init_resolve_ssm_dtype_() {
     // depend on the prefill chunk partition. BF16 state rounds at every chunk end; the
     // chunkpar/chunkwise scans block 64 rows from the chunk start (#2556).
     if (has_gdn_for_dtype && process_diag_deterministic() &&
-        (runtime_config_.gdn.state_bf16 || runtime_config_.gdn.chunkpar_scan ||
-         runtime_config_.gdn.chunkwise_scan)) {
-        runtime_config_.gdn.state_bf16 = false;
-        runtime_config_.gdn.chunkpar_scan = false;
-        runtime_config_.gdn.chunkwise_scan = false;
+        (runtime_config_.gdn->state_bf16 || runtime_config_.gdn->chunkpar_scan ||
+         runtime_config_.gdn->chunkwise_scan)) {
+        runtime_config_.gdn->state_bf16 = false;
+        runtime_config_.gdn->chunkpar_scan = false;
+        runtime_config_.gdn->chunkwise_scan = false;
         IMP_LOG_INFO(
             "runtime.deterministic: GDN state FP32, fused scan (state_bf16, chunkpar_scan, "
             "chunkwise_scan off)");
     }
     // The Mamba2 SSD scan blocks 64 rows from the chunk start, same partition dependence.
     if (process_diag_deterministic())
-        runtime_config_.gdn.ssd_scan = false;
+        runtime_config_.gdn->ssd_scan = false;
     // gdn.state_bf16: BF16 recurrent state for GDN (halves the state traffic
     // that dominates batched decode; FP32 arithmetic in registers). Only the
     // fused scan supports it, and only at HD=SS=128: the executor drops the
     // chunkwise route when the pool is BF16, and ref_kernel has no BF16
     // kernel, so that combo keeps FP32 rather than serving a scan that corrupts.
-    if (has_gdn_for_dtype && runtime_config_.gdn.state_bf16) {
+    if (has_gdn_for_dtype && runtime_config_.gdn->state_bf16) {
         const int hd = (mcfg.ssm_dt_rank > 0) ? mcfg.ssm_inner_size / mcfg.ssm_dt_rank : 0;
-        if (runtime_config_.gdn.ref_kernel) {
+        if (runtime_config_.gdn->ref_kernel) {
             IMP_LOG_WARN("gdn.state_bf16 ignored: gdn.ref_kernel has no BF16-state kernel");
         } else if (hd != 128 || mcfg.ssm_state_size != 128) {
             IMP_LOG_WARN("gdn.state_bf16 ignored: no BF16 kernel for HD=%d SS=%d", hd,
@@ -626,7 +632,7 @@ void Engine::init_resolve_ssm_dtype_() {
 // produce garbage decode with FP8 weight cache active: accumulated
 // dequant error through deep narrow-GQA stacks.
 void Engine::init_resolve_fp8_prefill_() {
-    const bool no_fp8_prefill = (runtime_config_.attention.fp8_prefill == "never");
+    const bool no_fp8_prefill = (runtime_config_.attention->fp8_prefill == "never");
     const bool is_nvfp4_native = model_->config().is_nvfp4_prequant;
     if (is_nvfp4_native && !rt_.use_fp8_prefill) {
         IMP_LOG_INFO("FP8 prefill: disabled for native NVFP4 (NVFP4 tile GEMM used instead)");
@@ -638,7 +644,7 @@ void Engine::init_resolve_fp8_prefill_() {
         int sm = (sm_major * 10) + sm_minor;
         if (!sm_ok) {
             IMP_LOG_WARN("FP8 prefill: auto → DISABLED (compute capability query failed)");
-        } else if (sm >= 120 && runtime_config_.attention.fp8_prefill != "always") {
+        } else if (sm >= 120 && runtime_config_.attention->fp8_prefill != "always") {
             IMP_LOG_INFO(
                 "FP8 prefill: auto → DISABLED on sm_%d (cuBLAS 13.4 FP8 returns "
                 "NOT_SUPPORTED at non-aligned M on consumer Blackwell; "
@@ -667,7 +673,7 @@ void Engine::init_resolve_quant_flags_() {
     // rate with PPL flat on Qwen3-8B. Denied for Gemma-3/4 (PPL cost) and
     // gpt-oss (FP16 residual-overflow sensitivity, same hazard class as f16
     // accumulators). "on"/"off" bypass this and apply at install time.
-    if (runtime_config_.gemm.cublas_fp16_acc == "auto") {
+    if (runtime_config_.gemm->cublas_fp16_acc == "auto") {
         const auto& prof = model_->profile();
         const bool deny = prof.deny_cublas_fp16_acc;
         process_diag_set_cublas_fp16_acc(!deny);
@@ -676,10 +682,10 @@ void Engine::init_resolve_quant_flags_() {
     }
 
     // NVFP4 decode mode
-    rt_.nvfp4_decode_all = runtime_config_.gemm.nvfp4_decode_all;
+    rt_.nvfp4_decode_all = runtime_config_.gemm->nvfp4_decode_all;
     rt_.q8_drop_source = true;  // Phase 4c frees dense Q8_0 sources behind their IMMA planes
     rt_.q4k_in_place = true;    // dense Q4_K prefills on IMMA from the GGUF blocks, no FP16 copy
-    const LmHeadMode head_mode = lm_head_mode(runtime_config_.gemm.nvfp4_lm_head);
+    const LmHeadMode head_mode = lm_head_mode(runtime_config_.gemm->nvfp4_lm_head);
     const bool head_fp8_rows = model_->output_proj_row_scales().data != nullptr;  // #2479
     rt_.fp8_lm_head = lm_head_builds_fp8(head_mode, model_->output_proj().qtype, head_fp8_rows);
     rt_.lm_head_source_only = lm_head_serves_source(head_mode, model_->output_proj().qtype, head_fp8_rows);
@@ -871,9 +877,9 @@ void Engine::init_resolve_sparse_attention_() {
     // First reader of speculative.token_recycling (the sparse refusal below): offload default first.
     apply_offload_recycling_default(runtime_config_, config_.gpu_layers);
     const auto& mcfg = model_->config();
-    auto& acfg = runtime_config_.attention;
+    auto& acfg = *runtime_config_.attention;
     const char* refuse = sparse_minmax_refusal(rt_.kv_cache_dtype, mcfg.is_mla() && acfg.mla_absorb,
-                                               runtime_config_.speculative.token_recycling,
+                                               runtime_config_.speculative->token_recycling,
                                                !config_.prefix_cache_path.empty());
     if (!refuse && !mcfg.head_dim_per_layer.empty())
         refuse = "per-layer KV geometry";
@@ -899,7 +905,7 @@ void Engine::init_compute_max_seq_len_() {
                                                  rt_.use_prefix_caching,
                                                  model_->profile().swa_snapshot_default_mb);
         mb > 0) {
-        runtime_config_.kv_cache.swa_snapshot_mb = mb;
+        runtime_config_.kv_cache->swa_snapshot_mb = mb;
         IMP_LOG_INFO("kv_cache.swa_snapshot_mb: unset -> %d (arch=%s: SWA sizing with prefix caching)", mb,
                      model_arch_name(mcfg.arch));
     }
@@ -947,7 +953,7 @@ void Engine::init_compute_max_seq_len_() {
         // gate is resolved in init_kv_cache; a decline there clamps
         // conservatively, never OOMs.
         bool swa_excluded = false;
-        if (runtime_config_.kv_cache.swa_sizing_wanted(rt_.use_prefix_caching)) {
+        if (runtime_config_.kv_cache->swa_sizing_wanted(rt_.use_prefix_caching)) {
             int swa_layers = 0;
             for (int l = 0; l < mcfg.n_layers; l++)
                 if (layer_swa_window(mcfg, model_->profile(), l) > 0 && !mcfg.layer_kv_shared(l))
@@ -985,7 +991,8 @@ void Engine::init_compute_max_seq_len_() {
         size_t free_for_kv = free_vram;
         if (mcfg.is_nvfp4_prequant) {
             const size_t expert_bytes = model_host_expert_bytes(*model_);
-            const int host_layers = estimated_host_expert_layers(mcfg, runtime_config_.moe.force_host_experts,
+            const int host_layers = estimated_host_expert_layers(mcfg,
+                                                                 runtime_config_.moe->force_host_experts,
                                                                  free_vram, expert_bytes);
             size_t reserved = nvfp4_weight_reserve_bytes(approx_weight_footprint_bytes(mcfg, host_layers,
                                                                                        expert_bytes),
@@ -997,7 +1004,7 @@ void Engine::init_compute_max_seq_len_() {
             // before the KV plan, and takes moe.expert_cache_budget_pct of it. KV only
             // ever sees the remainder.
             if (host_layers > 0) {
-                const int pct = runtime_config_.moe.expert_cache_budget_pct;
+                const int pct = runtime_config_.moe->expert_cache_budget_pct;
                 const int taken = (pct > 0) ? std::clamp(pct, 1, 90) : kExpertCacheAutoPctHostResident;
                 free_for_kv = free_for_kv / 100 * (100 - taken);
             }

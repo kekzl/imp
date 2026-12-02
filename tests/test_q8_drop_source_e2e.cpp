@@ -3,6 +3,7 @@
 
 #include "imp/imp.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 
 #include <cuda_runtime.h>
 #include <gtest/gtest.h>
@@ -25,10 +26,10 @@ struct Arm {
 Arm run_arm() {
     Arm arm;
     imp::RuntimeConfig rc;
-    rc.speculative.ngram = false;
-    rc.speculative.suffix = false;
-    rc.speculative.token_recycling = false;
-    rc.speculative.mtp_k = 0;
+    rc.speculative->ngram = false;
+    rc.speculative->suffix = false;
+    rc.speculative->token_recycling = false;
+    rc.speculative->mtp_k = 0;
     imp::set_pending_runtime_config(rc);
     ImpModel model = nullptr;
     ImpContext ctx = nullptr;

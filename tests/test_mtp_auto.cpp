@@ -10,6 +10,8 @@
 
 #include "common/mtp_auto.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
+#include "core/config/speculative.h"
 #include "../tools/imp-cli/args.h"
 
 namespace imp {
@@ -20,8 +22,8 @@ constexpr int kServingAutoBatch = 0;
 
 TEST(MtpAuto, DefaultIsTheAutoSentinel) {
     RuntimeConfig cfg;
-    EXPECT_EQ(cfg.speculative.mtp_k, -1) << "auto is the shipped default";
-    EXPECT_TRUE(cfg.speculative.ngram);
+    EXPECT_EQ(cfg.speculative->mtp_k, -1) << "auto is the shipped default";
+    EXPECT_TRUE(cfg.speculative->ngram);
 }
 
 TEST(MtpAuto, SingleStreamWithHeadTakesThePair) {
@@ -29,16 +31,16 @@ TEST(MtpAuto, SingleStreamWithHeadTakesThePair) {
     const int k = tools::mtp_auto_request_k(cfg);
     EXPECT_EQ(k, tools::kMtpAutoK);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true);
-    EXPECT_EQ(cfg.speculative.mtp_k, tools::kMtpAutoK);
-    EXPECT_FALSE(cfg.speculative.ngram) << "the measured recommendation is the pair";
+    EXPECT_EQ(cfg.speculative->mtp_k, tools::kMtpAutoK);
+    EXPECT_FALSE(cfg.speculative->ngram) << "the measured recommendation is the pair";
 }
 
 TEST(MtpAuto, NoHeadFallsBackWithTheMatcherIntact) {
     RuntimeConfig cfg;
     const int k = tools::mtp_auto_request_k(cfg);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/false);
-    EXPECT_EQ(cfg.speculative.mtp_k, 0);
-    EXPECT_TRUE(cfg.speculative.ngram) << "ngram off with nothing drafting is worse than the default";
+    EXPECT_EQ(cfg.speculative->mtp_k, 0);
+    EXPECT_TRUE(cfg.speculative->ngram) << "ngram off with nothing drafting is worse than the default";
 }
 
 // A concurrent GDN-hybrid server takes the pair (batch > 1 never verifies there).
@@ -49,8 +51,8 @@ TEST(MtpAuto, ConcurrentHybridTakesThePair) {
     const auto serving = tools::mtp_auto_serving(kServingAutoBatch, /*gdn_hybrid=*/true);
     EXPECT_EQ(serving, tools::MtpAutoServing::ConcurrentHybrid);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/0, serving);
-    EXPECT_EQ(cfg.speculative.mtp_k, 7) << "the bound verify stages up to 7 drafts per request (streak)";
-    EXPECT_FALSE(cfg.speculative.ngram);
+    EXPECT_EQ(cfg.speculative->mtp_k, 7) << "the bound verify stages up to 7 drafts per request (streak)";
+    EXPECT_FALSE(cfg.speculative->ngram);
 }
 
 // A concurrent hybrid server keeps its KV pool: the NVFP4 draft head copy holds rows [0, 98304) only
@@ -59,17 +61,17 @@ TEST(MtpAuto, ConcurrentHybridKeepsThePool) {
     RuntimeConfig cfg;
     const int k = tools::mtp_auto_request_k(cfg);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, 0, tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_TRUE(cfg.speculative.mtp_nvfp4_head) << "1 chat: 204.26 vs 198.04 tok/s on the FP8 head";
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k, 4);
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 98304) << "drafts score the first 98304 rows";
+    EXPECT_TRUE(cfg.speculative->mtp_nvfp4_head) << "1 chat: 204.26 vs 198.04 tok/s on the FP8 head";
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k, 4);
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 98304) << "drafts score the first 98304 rows";
 }
 
 TEST(MtpAuto, SingleStreamKeepsTheFullDraft) {
     RuntimeConfig cfg;
     tools::mtp_auto_finalize(cfg, tools::mtp_auto_request_k(cfg), /*head_loaded=*/true);
-    EXPECT_TRUE(cfg.speculative.mtp_nvfp4_head) << "1 chat at 50k: 138 vs 123 tok/s";
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k, 2);
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 0);
+    EXPECT_TRUE(cfg.speculative->mtp_nvfp4_head) << "1 chat at 50k: 138 vs 123 tok/s";
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k, 2);
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 0);
 }
 
 TEST(MtpAuto, ConcurrentPoolDefaultsYieldToTheOperator) {
@@ -78,9 +80,9 @@ TEST(MtpAuto, ConcurrentPoolDefaultsYieldToTheOperator) {
         cfg.apply_overrides({"speculative.mtp_nvfp4_head=true", "speculative.mtp_batch_verify_k=2"}).empty());
     tools::mtp_auto_finalize(cfg, tools::mtp_auto_request_k(cfg), /*head_loaded=*/true, 0,
                              tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_TRUE(cfg.speculative.mtp_nvfp4_head);
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k, 2);
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 98304) << "an unset prefix follows the server default";
+    EXPECT_TRUE(cfg.speculative->mtp_nvfp4_head);
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k, 2);
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 98304) << "an unset prefix follows the server default";
 }
 
 TEST(MtpAuto, FullDraftVocabTurnsTheHeadCopyOff) {
@@ -88,8 +90,8 @@ TEST(MtpAuto, FullDraftVocabTurnsTheHeadCopyOff) {
     ASSERT_TRUE(cfg.apply_overrides({"speculative.mtp_draft_vocab=0"}).empty());
     tools::mtp_auto_finalize(cfg, tools::mtp_auto_request_k(cfg), /*head_loaded=*/true, 0,
                              tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_FALSE(cfg.speculative.mtp_nvfp4_head) << "the 682 MiB full copy is KV pool: 1990 blocks";
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 0);
+    EXPECT_FALSE(cfg.speculative->mtp_nvfp4_head) << "the 682 MiB full copy is KV pool: 1990 blocks";
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 0);
 }
 
 TEST(MtpAuto, HeadOffKeepsTheFp8PrefixDraft) {
@@ -97,8 +99,8 @@ TEST(MtpAuto, HeadOffKeepsTheFp8PrefixDraft) {
     ASSERT_TRUE(cfg.apply_overrides({"speculative.mtp_nvfp4_head=false"}).empty());
     tools::mtp_auto_finalize(cfg, tools::mtp_auto_request_k(cfg), /*head_loaded=*/true, 0,
                              tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_FALSE(cfg.speculative.mtp_nvfp4_head);
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 98304) << "the FP8 head scores the first 98304 rows";
+    EXPECT_FALSE(cfg.speculative->mtp_nvfp4_head);
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 98304) << "the FP8 head scores the first 98304 rows";
 }
 
 TEST(MtpAuto, HostSpillKeepsBothDraftsAndThePrefixCopy) {
@@ -106,19 +108,19 @@ TEST(MtpAuto, HostSpillKeepsBothDraftsAndThePrefixCopy) {
     ASSERT_TRUE(cfg.apply_overrides({"kv_cache.host_spill_mb=16384"}).empty());
     tools::mtp_auto_finalize(cfg, tools::mtp_auto_request_k(cfg), /*head_loaded=*/true, 0,
                              tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_GT(cfg.speculative.mtp_k, 0);
-    EXPECT_TRUE(cfg.speculative.mtp_nvfp4_head);
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k, 4) << "spill restores evicted prefixes";
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 98304);
+    EXPECT_GT(cfg.speculative->mtp_k, 0);
+    EXPECT_TRUE(cfg.speculative->mtp_nvfp4_head);
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k, 4) << "spill restores evicted prefixes";
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 98304);
 }
 
 TEST(MtpAuto, ExplicitDepthOnAConcurrentHybridKeepsThePoolToo) {
     RuntimeConfig cfg;
     ASSERT_TRUE(cfg.apply_overrides({"speculative.mtp_k=2"}).empty());
     tools::mtp_auto_finalize(cfg, 2, /*head_loaded=*/true, 0, tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_TRUE(cfg.speculative.mtp_nvfp4_head);
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 98304);
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k, 2);
+    EXPECT_TRUE(cfg.speculative->mtp_nvfp4_head);
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 98304);
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k, 2);
 }
 
 // mtp_k=auto on a concurrent hybrid drafts what the bound verify stages; unset, the verify depth follows a
@@ -129,7 +131,7 @@ TEST(MtpAuto, AutoDepthAndVerifyDepthFollowEachOther) {
         EXPECT_TRUE(cfg.apply_overrides(sets).empty());
         tools::mtp_auto_finalize(cfg, tools::mtp_auto_request_k(cfg), /*head_loaded=*/true, 0,
                                  tools::MtpAutoServing::ConcurrentHybrid);
-        return std::pair{cfg.speculative.mtp_k, cfg.speculative.mtp_batch_verify_k};
+        return std::pair{cfg.speculative->mtp_k, cfg.speculative->mtp_batch_verify_k};
     };
     EXPECT_EQ(resolve({}), (std::pair{7, 4})) << "the streak key reaches 7 drafts";
     EXPECT_EQ(resolve({"speculative.mtp_batch_verify_k_streak=0"}), (std::pair{4, 4}));
@@ -151,17 +153,17 @@ TEST(MtpAuto, AutoDepthAndVerifyDepthFollowEachOther) {
     RuntimeConfig cap;
     tools::mtp_auto_finalize(cap, tools::mtp_auto_request_k(cap), /*head_loaded=*/true,
                              /*head_auto_k_cap=*/1, tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_EQ(cap.speculative.mtp_k, 1) << "the head's own cap outranks the verify depth";
-    EXPECT_EQ(cap.speculative.mtp_batch_verify_k, 1);
+    EXPECT_EQ(cap.speculative->mtp_k, 1) << "the head's own cap outranks the verify depth";
+    EXPECT_EQ(cap.speculative->mtp_batch_verify_k, 1);
 }
 
 TEST(MtpAuto, MtpOffLeavesThePoolKeysAlone) {
     RuntimeConfig cfg;
     ASSERT_TRUE(cfg.apply_overrides({"speculative.mtp_k=0"}).empty());
     tools::mtp_auto_finalize(cfg, 0, /*head_loaded=*/true, 0, tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_TRUE(cfg.speculative.mtp_nvfp4_head);
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k, 4);
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 0);
+    EXPECT_TRUE(cfg.speculative->mtp_nvfp4_head);
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k, 4);
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 0);
 }
 
 // Off a GDN hybrid, batch > 1 round-robin verifies with the matcher: the pair would turn it off.
@@ -171,8 +173,8 @@ TEST(MtpAuto, ConcurrentNonHybridDeclines) {
     const auto serving = tools::mtp_auto_serving(kServingAutoBatch, /*gdn_hybrid=*/false);
     EXPECT_EQ(serving, tools::MtpAutoServing::ConcurrentOther);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/0, serving);
-    EXPECT_EQ(cfg.speculative.mtp_k, 0);
-    EXPECT_TRUE(cfg.speculative.ngram);
+    EXPECT_EQ(cfg.speculative->mtp_k, 0);
+    EXPECT_TRUE(cfg.speculative->ngram);
 }
 
 // A one-chat GDN hybrid verifies on the bound path: engine batch 2, admission and decode stay 1.
@@ -186,8 +188,8 @@ TEST(MtpAuto, OneChatHybridTakesTheBoundVerifyBatch) {
     const auto serving = tools::mtp_auto_serving(batch, /*gdn_hybrid=*/true);
     EXPECT_EQ(serving, tools::MtpAutoServing::ConcurrentHybrid);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/0, serving);
-    EXPECT_EQ(cfg.speculative.mtp_k, 7) << "agent replay 1 chat: 205.58 vs 69.28 tok/s on the chain";
-    EXPECT_EQ(cfg.speculative.mtp_draft_vocab, 98304);
+    EXPECT_EQ(cfg.speculative->mtp_k, 7) << "agent replay 1 chat: 205.58 vs 69.28 tok/s on the chain";
+    EXPECT_EQ(cfg.speculative->mtp_draft_vocab, 98304);
 }
 
 // imp-cli resolves through mtp_auto_after_load: a chat run takes the batch, depth and pool of the lane.
@@ -201,15 +203,15 @@ TEST(MtpAuto, AfterLoadTakesTheServingOfTheEngineBatch) {
                                          tools::mtp_auto_serving(batch, /*gdn_hybrid=*/true)),
               7);
     const RuntimeConfig pending = take_pending_runtime_config();
-    EXPECT_EQ(pending.speculative.mtp_k, 7) << "the engine takes the resolved config";
-    EXPECT_EQ(pending.speculative.mtp_draft_vocab, 98304);
+    EXPECT_EQ(pending.speculative->mtp_k, 7) << "the engine takes the resolved config";
+    EXPECT_EQ(pending.speculative->mtp_draft_vocab, 98304);
     EXPECT_EQ(pending.runtime.max_batch_size, 1);
 
     RuntimeConfig chain;
     EXPECT_EQ(tools::mtp_auto_after_load(chain, k, /*head_loaded=*/true, /*explicit_flag=*/0),
               tools::kMtpAutoK)
         << "the default serving stays the single-stream chain";
-    EXPECT_EQ(take_pending_runtime_config().speculative.mtp_draft_vocab, 0);
+    EXPECT_EQ(take_pending_runtime_config().speculative->mtp_draft_vocab, 0);
 }
 
 // A reload (resume, idle unload, swap) resolves auto again: plain probe 179.66 -> 133.63 tok/s without.
@@ -218,7 +220,7 @@ TEST(MtpAuto, ReloadResolvesAgainstTheStartupConfig) {
     std::unique_ptr<RuntimeConfig> startup;
     auto load = [&](bool gdn_hybrid, bool head_loaded) {
         tools::mtp_auto_restore_startup(cfg, startup);
-        EXPECT_EQ(cfg.speculative.mtp_k, -1) << "auto again, not the previous load's depth";
+        EXPECT_EQ(cfg.speculative->mtp_k, -1) << "auto again, not the previous load's depth";
         const int k = tools::mtp_auto_request_k(cfg);
         const int batch = tools::mtp_auto_engine_batch(cfg, kSingleStream, gdn_hybrid, k, head_loaded);
         tools::mtp_auto_finalize(cfg, k, head_loaded, /*head_auto_k_cap=*/0,
@@ -226,15 +228,15 @@ TEST(MtpAuto, ReloadResolvesAgainstTheStartupConfig) {
         return batch;
     };
     EXPECT_EQ(load(/*gdn_hybrid=*/true, /*head_loaded=*/true), 2);
-    EXPECT_EQ(cfg.speculative.mtp_k, 7);
+    EXPECT_EQ(cfg.speculative->mtp_k, 7);
     EXPECT_EQ(load(true, true), 2) << "the resumed one-chat server keeps the bound verify";
-    EXPECT_EQ(cfg.speculative.mtp_k, 7);
+    EXPECT_EQ(cfg.speculative->mtp_k, 7);
     EXPECT_EQ(cfg.runtime.max_batch_size, 1);
     EXPECT_EQ(load(false, false), 1) << "a head-less model";
-    EXPECT_EQ(cfg.speculative.mtp_k, 0);
+    EXPECT_EQ(cfg.speculative->mtp_k, 0);
     EXPECT_EQ(load(true, true), 2) << "swapping back drafts again";
-    EXPECT_EQ(cfg.speculative.mtp_k, 7);
-    EXPECT_FALSE(cfg.speculative.ngram);
+    EXPECT_EQ(cfg.speculative->mtp_k, 7);
+    EXPECT_FALSE(cfg.speculative->ngram);
 }
 
 // Everything else keeps its batch and its runtime.max_batch_size.
@@ -273,7 +275,7 @@ TEST(MtpAuto, ConcurrentHybridKeepsTheHeadDecline) {
     const int k = tools::mtp_auto_request_k(cfg);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/-1,
                              tools::MtpAutoServing::ConcurrentHybrid);
-    EXPECT_EQ(cfg.speculative.mtp_k, 0);
+    EXPECT_EQ(cfg.speculative->mtp_k, 0);
 }
 
 TEST(MtpAuto, DeterminismOutranksTheSpeedup) {
@@ -287,8 +289,8 @@ TEST(MtpAuto, ExplicitDepthIsUntouched) {
     ASSERT_TRUE(cfg.apply_overrides({"speculative.mtp_k=3"}).empty());
     EXPECT_EQ(tools::mtp_auto_request_k(cfg), 3);
     tools::mtp_auto_finalize(cfg, 3, /*head_loaded=*/true);
-    EXPECT_EQ(cfg.speculative.mtp_k, 3);
-    EXPECT_TRUE(cfg.speculative.ngram) << "an explicit depth does not drag ngram with it";
+    EXPECT_EQ(cfg.speculative->mtp_k, 3);
+    EXPECT_TRUE(cfg.speculative->ngram) << "an explicit depth does not drag ngram with it";
 }
 
 TEST(MtpAuto, ExplicitOffStaysOff) {
@@ -296,8 +298,8 @@ TEST(MtpAuto, ExplicitOffStaysOff) {
     ASSERT_TRUE(cfg.apply_overrides({"speculative.mtp_k=0"}).empty());
     EXPECT_EQ(tools::mtp_auto_request_k(cfg), 0);
     tools::mtp_auto_finalize(cfg, 0, /*head_loaded=*/true);
-    EXPECT_EQ(cfg.speculative.mtp_k, 0);
-    EXPECT_TRUE(cfg.speculative.ngram);
+    EXPECT_EQ(cfg.speculative->mtp_k, 0);
+    EXPECT_TRUE(cfg.speculative->ngram);
 }
 
 TEST(MtpAuto, ExplicitNgramSurvivesTheAutoPair) {
@@ -305,8 +307,8 @@ TEST(MtpAuto, ExplicitNgramSurvivesTheAutoPair) {
     ASSERT_TRUE(cfg.apply_overrides({"speculative.ngram=true"}).empty());
     const int k = tools::mtp_auto_request_k(cfg);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true);
-    EXPECT_EQ(cfg.speculative.mtp_k, tools::kMtpAutoK);
-    EXPECT_TRUE(cfg.speculative.ngram) << "auto must not overrule a key the operator set";
+    EXPECT_EQ(cfg.speculative->mtp_k, tools::kMtpAutoK);
+    EXPECT_TRUE(cfg.speculative->ngram) << "auto must not overrule a key the operator set";
 }
 
 // A head with its own auto depth (qwen4_exp: 1) caps auto only; explicit settings and the tool flag pass.
@@ -315,13 +317,13 @@ TEST(MtpAuto, HeadAutoKCapClampsAutoOnly) {
     const int k = tools::mtp_auto_request_k(cfg);
     ASSERT_GT(k, 1);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/1);
-    EXPECT_EQ(cfg.speculative.mtp_k, 1);
-    EXPECT_FALSE(cfg.speculative.ngram) << "the auto pair still turns the matcher off";
+    EXPECT_EQ(cfg.speculative->mtp_k, 1);
+    EXPECT_FALSE(cfg.speculative->ngram) << "the auto pair still turns the matcher off";
 
     RuntimeConfig pinned;
     ASSERT_TRUE(pinned.apply_overrides({"speculative.mtp_k=2"}).empty());
     tools::mtp_auto_finalize(pinned, 2, /*head_loaded=*/true, /*head_auto_k_cap=*/1);
-    EXPECT_EQ(pinned.speculative.mtp_k, 2);
+    EXPECT_EQ(pinned.speculative->mtp_k, 2);
 
     RuntimeConfig flag;
     EXPECT_EQ(tools::mtp_auto_after_load(flag, 2, /*head_loaded=*/true, /*explicit_flag=*/2,
@@ -335,12 +337,12 @@ TEST(MtpAuto, HeadAutoDeclineTurnsAutoOff) {
     const int k = tools::mtp_auto_request_k(cfg);
     ASSERT_GT(k, 0);
     tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/-1);
-    EXPECT_EQ(cfg.speculative.mtp_k, 0);
+    EXPECT_EQ(cfg.speculative->mtp_k, 0);
 
     RuntimeConfig pinned;
     ASSERT_TRUE(pinned.apply_overrides({"speculative.mtp_k=1"}).empty());
     tools::mtp_auto_finalize(pinned, 1, /*head_loaded=*/true, /*head_auto_k_cap=*/-1);
-    EXPECT_EQ(pinned.speculative.mtp_k, 1);
+    EXPECT_EQ(pinned.speculative->mtp_k, 1);
 }
 
 // The gated bench measures RAW decode: auto drafting with an MTP head would
@@ -350,7 +352,7 @@ TEST(MtpAuto, BenchModePinsAutoOff) {
     CliArgs args;
     args.bench = true;
     apply_config_pins(cfg, args);
-    EXPECT_EQ(cfg.speculative.mtp_k, 0);
+    EXPECT_EQ(cfg.speculative->mtp_k, 0);
     EXPECT_EQ(tools::mtp_auto_request_k(cfg), 0);
 }
 
@@ -361,33 +363,33 @@ TEST(MtpAuto, BenchModeKeepsAnExplicitDepth) {
     args.config_overrides = {"speculative.mtp_k=2"};
     ASSERT_TRUE(cfg.apply_overrides(args.config_overrides).empty());
     apply_config_pins(cfg, args);
-    EXPECT_EQ(cfg.speculative.mtp_k, 2) << "an explicit --set outranks the bench pin";
+    EXPECT_EQ(cfg.speculative->mtp_k, 2) << "an explicit --set outranks the bench pin";
 }
 
 TEST(MtpAuto, NonBenchRunKeepsAuto) {
     RuntimeConfig cfg;
     CliArgs args;
     apply_config_pins(cfg, args);
-    EXPECT_EQ(cfg.speculative.mtp_k, -1) << "only --bench pins the sentinel away";
+    EXPECT_EQ(cfg.speculative->mtp_k, -1) << "only --bench pins the sentinel away";
 }
 
 // --perplexity is one request of a known length: its KV pool is committed up front, not grown.
 TEST(CliConfigPins, PerplexityCommitsItsKvPoolUpFront) {
     RuntimeConfig plain;
     apply_config_pins(plain, CliArgs{});
-    EXPECT_EQ(plain.kv_cache.growable_initial_pct, 25) << "only --perplexity pins the commit";
+    EXPECT_EQ(plain.kv_cache->growable_initial_pct, 25) << "only --perplexity pins the commit";
 
     RuntimeConfig cfg;
     CliArgs args;
     args.perplexity_file = "corpus.txt";
     apply_config_pins(cfg, args);
-    EXPECT_EQ(cfg.kv_cache.growable_initial_pct, 100);
+    EXPECT_EQ(cfg.kv_cache->growable_initial_pct, 100);
 
     RuntimeConfig set;
     args.config_overrides = {"kv_cache.growable_initial_pct=10"};
     ASSERT_TRUE(set.apply_overrides(args.config_overrides).empty());
     apply_config_pins(set, args);
-    EXPECT_EQ(set.kv_cache.growable_initial_pct, 10) << "an explicit --set outranks the pin";
+    EXPECT_EQ(set.kv_cache->growable_initial_pct, 10) << "an explicit --set outranks the pin";
 }
 
 TEST(ConfigExplicitKeys, RecordsWhatTheOperatorSet) {

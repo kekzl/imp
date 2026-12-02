@@ -10,6 +10,8 @@
 #include "imp/imp.h"
 #include "api/imp_internal.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
+#include "core/config/speculative.h"
 #include "runtime/engine.h"
 
 #include <cuda_runtime.h>
@@ -46,11 +48,11 @@ size_t device_free_mib() {
 // MTP as the only drafter, guards pinned off so the verify path keeps running.
 imp::RuntimeConfig mtp_config(bool fidelity) {
     imp::RuntimeConfig rc;
-    rc.speculative.ngram = false;
-    rc.speculative.mtp_k = 1;
-    rc.speculative.mtp_econ_min_emit = 0.0f;
-    rc.speculative.give_up_after = 0;
-    rc.diagnostics.spec_capture_fidelity = fidelity;
+    rc.speculative->ngram = false;
+    rc.speculative->mtp_k = 1;
+    rc.speculative->mtp_econ_min_emit = 0.0f;
+    rc.speculative->give_up_after = 0;
+    rc.diagnostics->spec_capture_fidelity = fidelity;
     return rc;
 }
 
@@ -58,11 +60,11 @@ imp::RuntimeConfig mtp_config(bool fidelity) {
 // head, which the cheapest nemotron_h checkpoint on this box does not carry.
 imp::RuntimeConfig suffix_config() {
     imp::RuntimeConfig rc;
-    rc.speculative.ngram = true;
-    rc.speculative.suffix = true;
-    rc.speculative.min_match = 1;
-    rc.speculative.mtp_k = 0;
-    rc.speculative.give_up_after = 0;
+    rc.speculative->ngram = true;
+    rc.speculative->suffix = true;
+    rc.speculative->min_match = 1;
+    rc.speculative->mtp_k = 0;
+    rc.speculative->give_up_after = 0;
     return rc;
 }
 

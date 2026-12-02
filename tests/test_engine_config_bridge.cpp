@@ -3,6 +3,7 @@
 // All 8 bridged fields are std::optional: unset takes imp.conf, any set value wins.
 
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
 #include "runtime/engine_config.h"
 
 #include <gtest/gtest.h>
@@ -20,8 +21,8 @@ RuntimeConfig tuned_conf() {
     rc.runtime.vram_budget_mb = 4096;
     rc.paths.mmproj = "/models/mmproj.gguf";
     rc.vram.library_reserve_mb = 900;
-    rc.kv_cache.max_blocks = 512;
-    rc.kv_cache.block_size = 32;
+    rc.kv_cache->max_blocks = 512;
+    rc.kv_cache->block_size = 32;
     return rc;
 }
 

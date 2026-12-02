@@ -4,6 +4,7 @@
 #include "runtime/engine.h"
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "memory/buffer.h"
 #include "runtime/batch.h"
 #include "compute/mtp_forward.h"
@@ -79,7 +80,7 @@ bool Engine::pipeline_batch_eligible_(const std::vector<std::shared_ptr<Request>
     const int n = static_cast<int>(rows.size());
     if (n < 2 || n > kMaxGraphPoolSize)
         return false;
-    if (!rt_.cuda_graphs || runtime_config_.diagnostics.profile)
+    if (!rt_.cuda_graphs || runtime_config_.diagnostics->profile)
         return false;
     if (!decode_batch_pool_.is_allocated())
         return false;
@@ -118,7 +119,7 @@ void Engine::log_pipeline_gate_once_(const std::vector<std::shared_ptr<Request>>
     IMP_LOG_INFO(
         "decode-pipeline: not entering — n=%d graphs=%d profile=%d pool=%d offload=%d "
         "ple=%d swa=%d streaming_kv=%d sampler_ready=%d rows_ok=%d",
-        (int)rows.size(), (int)rt_.cuda_graphs, (int)runtime_config_.diagnostics.profile,
+        (int)rows.size(), (int)rt_.cuda_graphs, (int)runtime_config_.diagnostics->profile,
         (int)decode_batch_pool_.is_allocated(), (int)(offload_mgr_ != nullptr),
         (int)(model_->ngram_table() != nullptr), (int)swa_sizing_active_, (int)rt_.streaming_kv,
         (int)executor_->sample_pipeline_ready(), (int)rows_ok);

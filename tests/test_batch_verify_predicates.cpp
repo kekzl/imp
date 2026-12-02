@@ -4,6 +4,7 @@
 #include "model/model.h"
 #include "model/mtp_head.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 #include "runtime/spec_batch_verify_state.h"
 #include "runtime/spec_gates.h"
 
@@ -13,12 +14,12 @@ namespace {
 // MTP draft KV slots and bindings: the history slots, one binding without the carry scratch.
 TEST(BatchVerifyPredicates, HistorySlotsBoundTheHeadSlotsAndBindings) {
     RuntimeConfig cfg;
-    const int h = cfg.speculative.mtp_history_slots;
+    const int h = cfg.speculative->mtp_history_slots;
     EXPECT_EQ(h, 4);
     EXPECT_EQ(mtp_draft_kv_slots(cfg), h);
     EXPECT_EQ(mtp_bind_cap(cfg), h) << "the carry: every history slot can bind";
     EXPECT_EQ(mtp_bind_cap(cfg, /*carry_live=*/false), 1) << "carry scratch refused";
-    cfg.speculative.mtp_history_slots = 0;
+    cfg.speculative->mtp_history_slots = 0;
     EXPECT_EQ(mtp_draft_kv_slots(cfg), 1);
 }
 
@@ -195,28 +196,28 @@ TEST(BatchVerifyPredicates, BoundVerifyKeepsTheHistorySlotsAndOneSparePerRow) {
     m.mtp_ = std::make_unique<MtpHead>();
     m.mtp_->loaded = true;
     RuntimeConfig cfg;
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify, 4) << "default on: 2-4 chats verify together";
-    const int h = cfg.speculative.mtp_history_slots;
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify, 4) << "default on: 2-4 chats verify together";
+    const int h = cfg.speculative->mtp_history_slots;
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 4);
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k, 4) << "default: 4 drafts, 5 rows per request";
-    EXPECT_EQ(cfg.speculative.mtp_batch_verify_k_wide, 3)
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k, 4) << "default: 4 drafts, 5 rows per request";
+    EXPECT_EQ(cfg.speculative->mtp_batch_verify_k_wide, 3)
         << "default: 3 drafts once 4 requests share the step";
     EXPECT_EQ(batch_verify_spare_slots(cfg, &m, 32), 4) << "factor row: one spare per row";
-    cfg.speculative.mtp_batch_verify_k = 1;
+    cfg.speculative->mtp_batch_verify_k = 1;
     EXPECT_EQ(batch_verify_spare_slots(cfg, &m, 32), 4) << "one draft: one spare per row";
     EXPECT_EQ(mtp_draft_kv_slots(cfg), h) << "not one head KV slot per batch slot";
     EXPECT_EQ(mtp_bind_cap(cfg), h);
-    cfg.speculative.mtp_batch_verify = 8;
+    cfg.speculative->mtp_batch_verify = 8;
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), h) << "capped at the requests that can bind";
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 3), 3);
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 1), 0) << "batch of one: the single verify";
-    cfg.speculative.mtp_batch_verify = 1;
+    cfg.speculative->mtp_batch_verify = 1;
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 0);
     EXPECT_EQ(batch_verify_spare_slots(cfg, &m, 32), 0);
-    cfg.speculative.mtp_batch_verify = 4;
-    cfg.speculative.mtp_k = 0;
+    cfg.speculative->mtp_batch_verify = 4;
+    cfg.speculative->mtp_k = 0;
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 0) << "imp-cli --bench pins mtp_k=0: no spares priced";
-    cfg.speculative.mtp_k = -1;
+    cfg.speculative->mtp_k = -1;
     m.mtp_->loaded = false;
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 0) << "no head, no spares";
     m.mtp_->loaded = true;
@@ -225,7 +226,7 @@ TEST(BatchVerifyPredicates, BoundVerifyKeepsTheHistorySlotsAndOneSparePerRow) {
     dense.mtp_->loaded = true;
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &dense, 32), 0) << "no grouped verify scan to batch";
     EXPECT_EQ(mtp_bound_verify_config_rows(cfg), 4) << "the config half does not see the model";
-    cfg.speculative.hybrid = false;
+    cfg.speculative->hybrid = false;
     EXPECT_EQ(mtp_bound_verify_config_rows(cfg), 0);
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 0);
 }
@@ -236,7 +237,7 @@ TEST(BatchVerifyPredicates, UnsetVerifyDepthFollowsASmallerDraftDepth) {
         RuntimeConfig cfg;
         EXPECT_TRUE(cfg.apply_overrides(sets).empty());
         mtp_verify_depth_follows_k(cfg);
-        return cfg.speculative.mtp_batch_verify_k;
+        return cfg.speculative->mtp_batch_verify_k;
     };
     EXPECT_EQ(depth({}), 4) << "mtp_k=auto is not a depth";
     EXPECT_EQ(depth({"speculative.mtp_k=0"}), 4);
@@ -313,9 +314,9 @@ TEST(BatchVerifyPredicates, AcceptedDraftsPickTheSlotHoldingTheirState) {
     EXPECT_EQ(bound_verify_factor_row_bytes(48, 4, 2, 48, 128, 128, 10240), (8u * 3379200u) + 48u);
     RuntimeConfig cfg;
     EXPECT_TRUE(mtp_bound_verify_factor_row(cfg));
-    cfg.speculative.mtp_batch_verify_k = 1;
+    cfg.speculative->mtp_batch_verify_k = 1;
     EXPECT_FALSE(mtp_bound_verify_factor_row(cfg)) << "one draft: nothing to factor";
-    cfg.speculative.mtp_batch_verify_k = 2;
+    cfg.speculative->mtp_batch_verify_k = 2;
     EXPECT_TRUE(mtp_bound_verify_factor_row(cfg)) << "two drafts: factor rows";
     // Stage: 3 ints per row, 3 per request (seq, out, snapshot), 2 row counts.
     EXPECT_EQ(batch_verify_stage_ints(12, 4), 36u + 12u + 2u);

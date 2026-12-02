@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-02
+commit: c2a693dc
 -->
 
 # src/runtime - engine, scheduler, config, KV
@@ -12,6 +12,7 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 ## Invariants
 
 - `RuntimeConfig` (`config.h`) is the only config surface, one per engine, no process-global config. Env vars seeded in `config.cpp` only (list: root `CLAUDE.md`).
+- Its 7 dispatch sections are `cfg::SectionBox` (`rc.gemm->key`, `*rc.gemm`): a TU that reads one includes `core/config/<section>.h` itself (B-123).
 - Unknown `--set` key = error.
 - Internal errors throw; `src/api/imp_api.cpp` translates to `ImpError`. No status returns.
 - Never size from a live `cudaMemGetInfo` reading.

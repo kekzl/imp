@@ -25,6 +25,7 @@
 #include "memory/ssm_state.h"
 #include "model/model.h"
 #include "runtime/config.h"
+#include "core/config/gdn.h"
 #include "runtime/engine.h"
 #include "runtime/request.h"
 #include "runtime/snapshot_boundary.h"
@@ -172,8 +173,8 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
 
     const ChainArm arm = GetParam();
     RuntimeConfig rc;
-    rc.gdn.state_bf16 = arm.state_bf16;
-    rc.gdn.chunkpar_scan = arm.chunkpar;
+    rc.gdn->state_bf16 = arm.state_bf16;
+    rc.gdn->chunkpar_scan = arm.chunkpar;
     rc.runtime.deterministic = true;
     set_pending_runtime_config(rc);
 
@@ -434,8 +435,8 @@ TEST_P(HybridRestoreChainTest, TranscriptRestoreStateStaysClose) {
 
     const ChainArm arm = GetParam();
     RuntimeConfig rc;
-    rc.gdn.state_bf16 = arm.state_bf16;
-    rc.gdn.chunkpar_scan = arm.chunkpar;
+    rc.gdn->state_bf16 = arm.state_bf16;
+    rc.gdn->chunkpar_scan = arm.chunkpar;
     rc.runtime.deterministic = true;
     set_pending_runtime_config(rc);
 

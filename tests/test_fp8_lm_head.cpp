@@ -5,6 +5,7 @@
 #include "core/config/lm_head_mode.h"
 #include "quant/fp8_row_quant.h"
 #include "runtime/config.h"
+#include "core/config/gemm.h"
 
 #include <gtest/gtest.h>
 
@@ -133,16 +134,16 @@ TEST(Fp8LmHead, PerRowRoundTripOnSyntheticHead) {
 
 TEST(Fp8LmHead, ConfigValueSelectsFp8AndKeepsTheOtherSpellings) {
     RuntimeConfig cfg;
-    EXPECT_EQ(cfg.gemm.nvfp4_lm_head, "auto");
-    EXPECT_EQ(lm_head_mode(cfg.gemm.nvfp4_lm_head), LmHeadMode::Auto);
+    EXPECT_EQ(cfg.gemm->nvfp4_lm_head, "auto");
+    EXPECT_EQ(lm_head_mode(cfg.gemm->nvfp4_lm_head), LmHeadMode::Auto);
     // #2166: auto builds the FP8 head from a 16-bit source; on = NVFP4.
     EXPECT_TRUE(lm_head_mode_fp8(LmHeadMode::Auto, QType::F16));
     EXPECT_TRUE(lm_head_mode_fp8(LmHeadMode::Fp8, QType::F16));
     EXPECT_FALSE(lm_head_mode_fp8(LmHeadMode::Nvfp4, QType::F16));
     EXPECT_FALSE(lm_head_mode_fp8(LmHeadMode::Source, QType::F16));
     ASSERT_TRUE(cfg.apply_overrides({"gemm.nvfp4_lm_head=fp8"}).empty());
-    EXPECT_EQ(cfg.gemm.nvfp4_lm_head, "fp8");
-    EXPECT_EQ(lm_head_mode(cfg.gemm.nvfp4_lm_head), LmHeadMode::Fp8);
+    EXPECT_EQ(cfg.gemm->nvfp4_lm_head, "fp8");
+    EXPECT_EQ(lm_head_mode(cfg.gemm->nvfp4_lm_head), LmHeadMode::Fp8);
     const std::pair<const char*, LmHeadMode> cases[] = {
         {"auto", LmHeadMode::Auto},  {"on", LmHeadMode::Nvfp4},     {"off", LmHeadMode::Source},
         {"true", LmHeadMode::Nvfp4}, {"false", LmHeadMode::Source}, {"1", LmHeadMode::Nvfp4},
@@ -151,7 +152,7 @@ TEST(Fp8LmHead, ConfigValueSelectsFp8AndKeepsTheOtherSpellings) {
     for (const auto& [v, mode] : cases) {
         RuntimeConfig c;
         ASSERT_TRUE(c.apply_overrides({std::string("gemm.nvfp4_lm_head=") + v}).empty()) << v;
-        EXPECT_EQ(lm_head_mode(c.gemm.nvfp4_lm_head), mode) << v;
+        EXPECT_EQ(lm_head_mode(c.gemm->nvfp4_lm_head), mode) << v;
     }
     RuntimeConfig bad;
     EXPECT_EQ(bad.apply_overrides({"gemm.nvfp4_lm_head=fp16"}).size(), 1u) << "unknown value is rejected";

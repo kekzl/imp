@@ -1,5 +1,6 @@
 // --gpu-layers turns token recycling on (width 4) unless the operator set the key (offload_spec_defaults.h).
 
+#include "core/config/speculative.h"
 #include "runtime/offload_spec_defaults.h"
 
 #include <gtest/gtest.h>
@@ -9,33 +10,33 @@ namespace {
 
 TEST(OffloadSpecDefaults, OffloadTurnsRecyclingOnAtWidthEight) {
     RuntimeConfig rc;
-    ASSERT_FALSE(rc.speculative.token_recycling);
+    ASSERT_FALSE(rc.speculative->token_recycling);
     apply_offload_recycling_default(rc, /*gpu_layers=*/0);
-    EXPECT_TRUE(rc.speculative.token_recycling);
-    EXPECT_EQ(rc.speculative.recycle_width, kOffloadRecycleWidth);
+    EXPECT_TRUE(rc.speculative->token_recycling);
+    EXPECT_EQ(rc.speculative->recycle_width, kOffloadRecycleWidth);
     EXPECT_EQ(kOffloadRecycleWidth, 8);
 }
 
 TEST(OffloadSpecDefaults, ResidentModelKeepsTheDefaults) {
     RuntimeConfig rc;
-    const int width = rc.speculative.recycle_width;
+    const int width = rc.speculative->recycle_width;
     apply_offload_recycling_default(rc, /*gpu_layers=*/-1);
-    EXPECT_FALSE(rc.speculative.token_recycling);
-    EXPECT_EQ(rc.speculative.recycle_width, width);
+    EXPECT_FALSE(rc.speculative->token_recycling);
+    EXPECT_EQ(rc.speculative->recycle_width, width);
 }
 
 TEST(OffloadSpecDefaults, OperatorKeysWin) {
     RuntimeConfig off;  // speculative.token_recycling=false set explicitly
     off.explicit_keys.push_back("speculative.token_recycling");
     apply_offload_recycling_default(off, 20);
-    EXPECT_FALSE(off.speculative.token_recycling);
+    EXPECT_FALSE(off.speculative->token_recycling);
 
     RuntimeConfig wide;  // speculative.recycle_width=2 set explicitly
-    wide.speculative.recycle_width = 2;
+    wide.speculative->recycle_width = 2;
     wide.explicit_keys.push_back("speculative.recycle_width");
     apply_offload_recycling_default(wide, 20);
-    EXPECT_TRUE(wide.speculative.token_recycling);
-    EXPECT_EQ(wide.speculative.recycle_width, 2);
+    EXPECT_TRUE(wide.speculative->token_recycling);
+    EXPECT_EQ(wide.speculative->recycle_width, 2);
 }
 
 // Resident: width * (1 + depth) <= 17; offload: <= 64 rows.

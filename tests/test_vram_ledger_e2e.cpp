@@ -5,6 +5,7 @@
 #include "imp/imp.h"
 #include "test_models.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 
 #include <gtest/gtest.h>
 
@@ -28,7 +29,7 @@ TEST(VramLedgerE2E, Mxfp4GdnNativeHoldsNoFp16Cache) {
     if (!std::filesystem::exists(kModel))
         GTEST_SKIP() << "model not present at " << kModel;
     imp::RuntimeConfig rc;
-    rc.diagnostics.vram_audit = true;
+    rc.diagnostics->vram_audit = true;
     imp::set_pending_runtime_config(rc);
     ImpModel model = nullptr;
     ImpContext ctx = nullptr;

@@ -1,6 +1,7 @@
 #include "runtime/engine_config.h"
 
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
 
 #include <algorithm>
 
@@ -23,9 +24,9 @@ void bridge_runtime_config(EngineConfig& ec, const RuntimeConfig& rc) {
     if (!ec.library_reserve_mb)
         ec.library_reserve_mb = rc.vram.library_reserve_mb;
     if (!ec.kv_cache_max_blocks)
-        ec.kv_cache_max_blocks = std::max(rc.kv_cache.max_blocks, 0);
+        ec.kv_cache_max_blocks = std::max(rc.kv_cache->max_blocks, 0);
     if (!ec.kv_block_size)
-        ec.kv_block_size = std::max(rc.kv_cache.block_size, 0);
+        ec.kv_block_size = std::max(rc.kv_cache->block_size, 0);
 }
 
 EngineRuntimeState seed_runtime_state(const EngineConfig& ec) {

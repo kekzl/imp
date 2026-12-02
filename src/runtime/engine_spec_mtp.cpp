@@ -17,6 +17,7 @@
 #include "model/model.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "core/config/speculative.h"
 #include "runtime/engine_internal.h"
 #include "runtime/request.h"
 #include "runtime/spec_batch_verify_state.h"  // mtp_bound_verify_rows
@@ -175,14 +176,14 @@ SpecDrafterState Engine::spec_drafter_state_(const Request& req) const {
     // "speculative": false means no speculation at all, not just "no
     // n-gram speculation" - it must also stop MTP and recycling (#1639).
     const bool forced_off = req.spec_override == 0;
-    s.ngram_on = req.spec_override >= 0 ? req.spec_override == 1 : runtime_config_.speculative.ngram;
+    s.ngram_on = req.spec_override >= 0 ? req.spec_override == 1 : runtime_config_.speculative->ngram;
     // The head is a per-request contract, not a process-wide switch: a
     // request may lower its depth or turn it off, and asking for it on a
     // process that armed nothing is a DECLINE with a reason rather than a
     // silent plain decode (spec_request.h). The rule is shared with the
     // server so the two cannot disagree about what a request asked for.
     s.mtp_on = mtp_resolve_request(mtp_request_state_(req)).k > 0;
-    s.recycling_on = !forced_off && runtime_config_.speculative.token_recycling;
+    s.recycling_on = !forced_off && runtime_config_.speculative->token_recycling;
     s.dspark_on = !forced_off && dspark_ != nullptr;
     return s;
 }
@@ -586,7 +587,7 @@ bool Engine::mtp_workspace_shape_(MtpWorkspaceShape& s) const {
 
     // Head KV ring rows per slot (speculative.mtp_kv_window, at least 2 feed passes), at most the model
     // context.
-    const int window = std::max(runtime_config_.speculative.mtp_kv_window, 2 * imp::kMtpFeedRows);
+    const int window = std::max(runtime_config_.speculative->mtp_kv_window, 2 * imp::kMtpFeedRows);
     s.max_seq_len = model_->config_.max_seq_len > 0 ? std::min(model_->config_.max_seq_len, window) : window;
 
     // Batched verify: one KV slot per batch slot, else the single one. With
@@ -616,7 +617,7 @@ bool Engine::mtp_workspace_shape_(MtpWorkspaceShape& s) const {
 size_t Engine::mtp_workspace_plan_bytes_() const {
     // The resolved depth (server and imp-cli auto re-publish it before Engine::init) and an uploaded
     // head: init() then takes the workspace itself (take_planned_mtp_workspace_).
-    if (runtime_config_.speculative.mtp_k <= 0 || !model_ || !model_->mtp_ || !model_->mtp_->loaded)
+    if (runtime_config_.speculative->mtp_k <= 0 || !model_ || !model_->mtp_ || !model_->mtp_->loaded)
         return 0;
     MtpWorkspaceShape s;
     return mtp_workspace_shape_(s) ? mtp_workspace_bytes(s) : 0;
@@ -625,7 +626,7 @@ size_t Engine::mtp_workspace_plan_bytes_() const {
 void Engine::take_planned_mtp_workspace_() {
     if (mtp_workspace_planned_bytes_ == 0 || mtp_ws_storage_ != nullptr)
         return;
-    if (!enable_mtp_spec_decode(runtime_config_.speculative.mtp_k))
+    if (!enable_mtp_spec_decode(runtime_config_.speculative->mtp_k))
         IMP_LOG_WARN("MTP workspace: the plan reserved %.1f MiB but enable failed; the server retries once",
                      static_cast<double>(mtp_workspace_planned_bytes_) / (1024.0 * 1024.0));
 }
@@ -828,7 +829,7 @@ void Engine::mtp_accuracy_reset() noexcept {
     }
 }
 const imp::NvFP4QuantResult* Engine::mtp_draft_lm_head_nvfp4_(imp::NvFP4QuantResult& view) const {
-    return runtime_config_.speculative.mtp_nvfp4_head && executor_ && executor_->lm_head_nvfp4_view(view)
+    return runtime_config_.speculative->mtp_nvfp4_head && executor_ && executor_->lm_head_nvfp4_view(view)
                ? &view
                : nullptr;
 }

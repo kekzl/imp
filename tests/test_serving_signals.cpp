@@ -10,6 +10,7 @@
 #include "model/model.h"
 #include "model/tokenizer.h"
 #include "runtime/config.h"
+#include "core/config/kv_cache.h"
 #include "runtime/engine.h"
 #include "exec/executor.h"
 #include "test_models.h"
@@ -89,7 +90,7 @@ struct Loaded {
             // valve test pins F16 the way an operator would; the quantised valve
             // test keeps the resolver's choice.
             imp::RuntimeConfig rc;
-            rc.kv_cache.dtype = kv_dtype;
+            rc.kv_cache->dtype = kv_dtype;
             imp::set_pending_runtime_config(rc);
         }
         ImpConfig config = imp_config_default();
@@ -293,7 +294,7 @@ TEST(ServingSignalsTest, KvOverrunSwapsToHostInsteadOfCancelling) {
         GTEST_SKIP() << "Model not found: " << model_path();
     Loaded m;
     imp::RuntimeConfig rc;
-    rc.kv_cache.dtype = "fp16";
+    rc.kv_cache->dtype = "fp16";
     rc.runtime.admission_decode_tokens = 32;
     imp::set_pending_runtime_config(rc);
     // ~120-token prompts = 8 blocks each; 300 generated = 19 more; 2 x 27 > 40.
@@ -384,7 +385,7 @@ TEST(ServingSignalsTest, AdmissionDoesNotWaitForKvGrowth) {
     if (!model_exists())
         GTEST_SKIP() << "Model not found: " << model_path();
     imp::RuntimeConfig rc;
-    rc.kv_cache.growable_initial_pct = 1;  // max(16, 1 %) blocks: every prompt below grows the pool
+    rc.kv_cache->growable_initial_pct = 1;  // max(16, 1 %) blocks: every prompt below grows the pool
     imp::set_pending_runtime_config(rc);
     Loaded m;
     if (imp_model_load(model_path(), imp_test::model_format(model_path()), &m.model) != IMP_SUCCESS)

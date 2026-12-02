@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """AUDIT_ARCH_2026_11_24 X-4 / B-123 gate: config sections stay behind a narrow include fan-in.
 
-A header that includes core/dispatch_policy.h or runtime/config.h hands every config/core section
-(core/config/*.h) to each of its includers: engine.h did, so a gemm key recompiled 70 more TUs
-(139 TUs reached core/config/gemm.h on 2026-11-27, 95 after). Fails on:
+A header that includes core/dispatch_policy.h or runtime/config.h hands its sections to each of
+its includers: engine.h did, so a gemm key recompiled 70 more TUs (139 TUs reached
+core/config/gemm.h on 2026-11-27, 95 after); runtime/config.h boxes its 7 dispatch sections
+(cfg::SectionBox) since 2026-12-02, 95 -> 28. Fails on:
   1. a header under src/ or tools/ that includes either one and is not in ALLOW
   2. an ALLOW row whose include is gone (the list only shrinks)
+  3. runtime/config.h including a core/config/ header outside CONFIG_H_OK
 A TU that reads one section includes core/config/<section>.h and core/dispatch_policy_fwd.h.
 
 Usage:
@@ -24,11 +26,13 @@ HEADERS = (".h", ".cuh", ".hpp")
 WIDE = ("core/dispatch_policy.h", "runtime/config.h")
 # (header, included) -> reason.
 ALLOW = {
-    ("src/runtime/config.h", "core/dispatch_policy.h"): "RuntimeConfig holds every section by value",
     ("src/runtime/snapshot_host_default.h", "runtime/config.h"): "inline sizing over RuntimeConfig, 3 TUs",
     ("src/runtime/rope_override.h", "runtime/config.h"): "takes RuntimeConfig::Rope, 2 TUs",
     ("src/runtime/offload_spec_defaults.h", "runtime/config.h"): "inline defaults over RuntimeConfig, 3 TUs",
 }
+# The core/config/ headers runtime/config.h may include: a by-value section and the box.
+CONFIG_H = "src/runtime/config.h"
+CONFIG_H_OK = ("core/config/looped.h", "core/config/section_box.h")
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.M)
 
 
@@ -38,6 +42,8 @@ def check(files: dict[str, str]) -> list[str]:
         if not path.endswith(HEADERS):
             continue
         for inc in INCLUDE.findall(files[path]):
+            if path == CONFIG_H and inc.startswith("core/config/") and inc not in CONFIG_H_OK:
+                errors.append(f"{path}: includes {inc}; hold the section as cfg::SectionBox<cfg::X>")
             if inc not in WIDE:
                 continue
             seen.add((path, inc))
@@ -69,6 +75,9 @@ def selftest() -> int:
         ("the forward header is fine", {"src/exec/b.h": '#include "core/dispatch_policy_fwd.h"\n'}, 0),
         ("one section header is fine", {"src/exec/c.cuh": '#include "core/config/attention.h"\n'}, 0),
         ("stale allow row", {"src/runtime/rope_override.h": "int x;\n"}, 1),
+        ("config.h includes the policy again", {CONFIG_H: '#include "core/dispatch_policy.h"\n'}, 1),
+        ("config.h unboxes a section", {CONFIG_H: '#include "core/config/gemm.h"\n'}, 1),
+        ("config.h keeps looped and the box", {CONFIG_H: "".join(f'#include "{h}"\n' for h in CONFIG_H_OK)}, 0),
     ]
     bad = 0
     for name, extra, want in cases:
