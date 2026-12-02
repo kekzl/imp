@@ -1018,7 +1018,7 @@ ImpError imp_enable_mtp_spec_decode(ImpContext ctx, int k) {
     if (!ctx->engine) return IMP_ERROR_INTERNAL;
     if (k <= 0) return IMP_ERROR_INVALID_ARG;
     return imp::api_guard("imp_enable_mtp_spec_decode", [&]() -> ImpError {
-        return ctx->engine->enable_mtp_spec_decode(k) ? IMP_SUCCESS : IMP_ERROR_INVALID_ARG;
+        return ctx->engine->spec().enable_mtp(k) ? IMP_SUCCESS : IMP_ERROR_INVALID_ARG;
     });
 }
 

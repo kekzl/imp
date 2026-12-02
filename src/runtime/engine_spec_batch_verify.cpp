@@ -10,6 +10,8 @@
 // (docs/archive/plans/2026-09-11-batched-mtp-verify.md).
 // Attention rows take the decode-attention route with per-row block tables
 // and context lengths, the same shape as the multi-candidate chunk.
+// Engine glue (B-172 step 4c): buffers, spare slots and drafts live in spec/spec_batch_verify.cpp
+// (SpecVerifier, SpecDecoder::batch_draft); this step emits through should_stop / finish_request.
 
 #include "core/log_once.h"
 #include "core/logging.h"
@@ -137,165 +139,14 @@ void stage_group_tables(int32_t* tab, int table_cap, int T, int g, const std::ve
 }
 }  // namespace
 
-namespace {
-// Mamba2 layers have no grouped verify scan (run_ssm decodes the slot table one token per row).
-bool grouped_verify_model(const RuntimeConfig& cfg, const Model* model) {
-    return cfg.speculative->hybrid && model != nullptr && model->config().ssm_inner_size > 0 &&
-           !model->profile().has_pure_ssm;
-}
-}  // namespace
-
-int mtp_bound_verify_config_rows(const RuntimeConfig& cfg) {
-    const auto& scfg = *cfg.speculative;
-    if (scfg.mtp_batch_verify < 2 || scfg.mtp_k == 0 || !scfg.hybrid)
-        return 0;
-    const int rows = std::min(scfg.mtp_batch_verify, std::max(1, scfg.mtp_history_slots));
-    return rows >= 2 ? rows : 0;
-}
-
-int mtp_bound_verify_rows(const RuntimeConfig& cfg, const Model* model, int max_batch_size) {
-    if (!grouped_verify_model(cfg, model) || !model->mtp_ || !model->mtp_->loaded)
-        return 0;
-    const int rows = std::min(mtp_bound_verify_config_rows(cfg), max_batch_size);
-    return rows >= 2 ? rows : 0;
-}
-
-void mtp_verify_depth_follows_k(RuntimeConfig& cfg) {
-    if (cfg.speculative->mtp_k <= 0)
-        return;
-    if (!cfg.was_set("speculative.mtp_batch_verify_k"))
-        cfg.speculative->mtp_batch_verify_k = std::min(cfg.speculative->mtp_batch_verify_k,
-                                                       cfg.speculative->mtp_k);
-    // mtp_k caps what a request keeps of a pass: a deeper streak would draft rows nobody verifies.
-    cfg.speculative->mtp_batch_verify_k_streak = std::min(cfg.speculative->mtp_batch_verify_k_streak,
-                                                          cfg.speculative->mtp_k);
-}
-
-int mtp_bound_verify_top_depth(const RuntimeConfig& cfg) {
-    const bool factor_row = mtp_bound_verify_factor_row(cfg);
-    const int depth = mtp_bound_verify_depth(cfg.speculative->mtp_batch_verify_k, factor_row);
-    return std::max(mtp_bound_verify_streak_depth(cfg.speculative->mtp_batch_verify_k_streak, depth,
-                                                  factor_row),
-                    mtp_bound_verify_pin_depth(cfg.diagnostics->mtp_verify_pin, depth, factor_row));
-}
-
-int mtp_draft_kv_slots(const RuntimeConfig& cfg) { return std::max(1, cfg.speculative->mtp_history_slots); }
-
-int mtp_bind_cap(const RuntimeConfig& cfg, bool carry_live) {
-    return carry_live ? std::max(1, cfg.speculative->mtp_history_slots) : 1;
-}
-
-int batch_verify_spare_slots(const RuntimeConfig& cfg, const Model* model, int max_batch_size) {
-    return mtp_bound_verify_rows(cfg, model, max_batch_size);  // one spare per bound row
-}
-
-bool Engine::ensure_batch_verify_bufs_(cudaStream_t stream) {
-    const int cap_seq = mtp_bound_verify_rows(runtime_config_, model_.get(), rt_.max_batch_size);
-    if (cap_seq <= 0)
-        return true;  // nothing to stage, and that is not a failure
-    if (bv_.d_stage)
-        return true;
-    const int table_cap = decode_batch_pool_.is_allocated() ? decode_batch_pool_.max_blocks_per_seq() : 0;
-    if (table_cap <= 0)
-        return false;
-    // Factor rows: the pool reserved one spare per row, so without its rows the step verifies 1 draft.
-    if (mtp_bound_verify_factor_row(runtime_config_)) {
-        const int levels = mtp_bound_verify_top_depth(runtime_config_) - 1;
-        bv_.factor_row = bound_verify_factor_row_alloc(model_->config(), ssm_state_.get(), vram_alloc_, bv_,
-                                                       cap_seq, levels, stream);
-        if (!bv_.factor_row)
-            runtime_config_.speculative->mtp_batch_verify_k = 1;
-    }
-    const int depth = mtp_bound_verify_depth(runtime_config_.speculative->mtp_batch_verify_k, bv_.factor_row);
-    const int streak_depth = mtp_bound_verify_streak_depth(
-        runtime_config_.speculative->mtp_batch_verify_k_streak, depth, bv_.factor_row);
-    const int pin_depth = mtp_bound_verify_pin_depth(runtime_config_.diagnostics->mtp_verify_pin, depth,
-                                                     bv_.factor_row);
-    const int cap_rows = (std::max(streak_depth, pin_depth) + 1) * cap_seq;
-    const size_t stage_ints = batch_verify_stage_ints(cap_rows, cap_seq);
-    const size_t table_ints = static_cast<size_t>(cap_rows) * table_cap;
-    auto pin = [](PinnedBuffer& b, size_t bytes) {
-        b = PinnedBuffer::acquire(cuda_host_pinned_allocator(), bytes);
-        return !b.empty();
-    };
-    bv_.d_stage = VramOwned<int32_t>(vram_alloc_, stage_ints, "spec_batch_stage");
-    bv_.d_row_tables = VramOwned<int32_t>(vram_alloc_, table_ints, "spec_batch_row_tables");
-    bv_.d_argmax = VramOwned<int32_t>(vram_alloc_, static_cast<size_t>(cap_rows), "spec_batch_argmax");
-    const bool ok = bv_.d_stage && bv_.d_row_tables && bv_.d_argmax &&
-                    pin(bv_.h_stage, stage_ints * sizeof(int32_t)) &&
-                    pin(bv_.h_row_tables, table_ints * sizeof(int32_t)) &&
-                    pin(bv_.h_argmax, static_cast<size_t>(cap_rows) * sizeof(int32_t));
-    if (!ok) {
-        IMP_LOG_WARN("spec-batch: buffer allocation failed (%d rows x %d blocks) - batched verify off",
-                     cap_rows, table_cap);
-        free_batch_verify_bufs_();
-        return false;
-    }
-    bv_.cap_seq = cap_seq;
-    bv_.cap_rows = cap_rows;
-    bv_.table_cap = table_cap;
-    bv_.depth = depth;
-    bv_.streak_depth = streak_depth;
-    bv_.pin = pin_depth;
-    bv_.wide_depth = mtp_bound_verify_wide_depth(runtime_config_.speculative->mtp_batch_verify_k_wide, depth,
-                                                 bv_.factor_row);
-    bv_.bound_only = true;
-    IMP_LOG_INFO(
-        "speculative.mtp_batch_verify: bound requests verify together while <= %d decode, %d draft(s) "
-        "each, %d after a full accept, %d from %d requests up "
-        "(%d spare recurrent slots%s)",
-        cap_seq, depth, streak_depth, bv_.wide_depth, kMtpBoundVerifyWideRows,
-        batch_verify_spare_slots(runtime_config_, model_.get(), rt_.max_batch_size),
-        bv_.factor_row ? ", the drafts before the last also as factor rows" : "");
-    return true;
-}
-
-void Engine::free_batch_verify_bufs_() {
-    bv_.d_stage.reset();
-    bv_.d_row_tables.reset();
-    bv_.d_argmax.reset();
-    free_factored_rows(bv_);
-    bv_.h_stage = PinnedBuffer{};
-    bv_.h_row_tables = PinnedBuffer{};
-    bv_.h_argmax = PinnedBuffer{};
-    bv_.cap_seq = bv_.cap_rows = bv_.table_cap = 0;
-    bv_.depth = bv_.wide_depth = bv_.streak_depth = 1;
-    bv_.streak = bv_.pin = 0;
-    bv_.factor_row = false;
-    bv_.fac_levels = 0;
-}
-
-// Spare slots are the reserved pool slots past the multi-candidate ones.
-// Committed on first use (lazy pool), held for the request's lifetime.
-int Engine::acquire_spare_slot_(int req_id) {
-    auto it = bv_.spare_of.find(req_id);
-    if (it != bv_.spare_of.end())
-        return it->second;
-    if (!ssm_state_)
-        return -1;
-    if (!bv_.initialized) {
-        bv_.free.clear();
-        for (int i = ssm_state_->n_reserved() - 1; i >= 0; --i)
-            bv_.free.push_back(ssm_state_->reserved_slot(i));
-        bv_.initialized = true;
-    }
-    if (bv_.free.empty())
-        return -1;
-    const int slot = bv_.free.back();
-    if (!ssm_state_->ensure_slot(slot))
-        return -1;  // stays free; the step falls back to plain decode
-    bv_.free.pop_back();
-    bv_.spare_of[req_id] = slot;
-    return slot;
-}
-
 // A verify left the state after 1 + matched rows in `slot` (role from bound_verify_kept_slot, 0 = the live
 // slot already): that slot becomes the live one and the old live slot takes its place as the spare.
 void Engine::bound_verify_adopt_slot_(int req_id, int role, int live, int slot) {
+    BatchVerifyState& bv = spec_.verifier().bv();
     if (role == 0)
         return;
     recurrent_slot_of_[req_id] = slot;
-    bv_.spare_of[req_id] = live;
+    bv.spare_of[req_id] = live;
     if (async_parked_req_id_ == req_id) {  // its parked graph loop baked the old live slot
         async_graph_runner_.cleanup();
         graph_.release_async_block_tables();
@@ -303,73 +154,18 @@ void Engine::bound_verify_adopt_slot_(int req_id, int role, int live, int slot) 
     }
 }
 
-// Up to depth draft tokens for the request's next positions: the pending
-// MTP chain (bound request), else the suffix / n-gram draft. 0 = no draft
-// (the request's draft rows are pads that are never accepted).
-int Engine::batch_verify_draft_(Request& req, int depth, int32_t* out, bool& from_mtp) {
-    from_mtp = false;
-    auto take = [&](const std::vector<int32_t>& d) {
-        const int n = std::min(depth, static_cast<int>(d.size()));
-        std::copy_n(d.begin(), n, out);
-        return n;
-    };
-    // The request's suffix index with every output token appended.
-    auto synced_index = [&]() -> SuffixDraftIndex& {
-        const int pred_end = static_cast<int>(req.input_tokens.size() + req.prediction_tokens.size());
-        SuffixDraftIndex& idx = spec_.suffix_index(req);
-        const int out_indexed = std::clamp(idx.size() - pred_end, 0,
-                                           static_cast<int>(req.output_tokens.size()));
-        idx.append(std::span(req.output_tokens).subspan(static_cast<size_t>(out_indexed)));
-        return idx;
-    };
-    if (runtime_config_.diagnostics->spec_trace && runtime_config_.speculative->suffix) {
-        int match = 0;
-        NgramDraft sd = synced_index().draft(kSuffixShadowDrafts, kSuffixShadowDrafts, &match);
-        bv_.sfx_shadow.trace_draft(req.id, req.output_tokens, std::move(sd.tokens), match);
-    }
-    if (spec_.mtp().enabled()) {
-        auto d = spec_.mtp().take_draft(req);
-        // Plain batched steps since its last draft (speculative.mtp_batch_verify): the carried rows catch
-        // the head up to the context end and draft the next tokens (the request's own mtp_k bounds the
-        // chain).
-        if (d.empty() && bv_.bound_only && mtp_bound(spec_.mtp().active(), spec_.mtp().pool(), req.id) &&
-            spec_.mtp().active().carry_n > 0) {
-            spec_.mtp().carry_flush(req, /*draft_k=*/std::clamp(spec_.mtp().request_k(req), 1, depth));
-            d = spec_.mtp().take_draft(req);
-        }
-        if (!d.empty()) {
-            from_mtp = true;
-            return take(d);
-        }
-    }
-    if (!spec_.ngram_enabled(req) || req.spec_ngram_given_up)
-        return 0;
-    const auto& scfg = *runtime_config_.speculative;
-    NgramDraft nd;
-    if (scfg.suffix) {
-        nd = synced_index().draft(depth, std::max(depth, cfg::kSpecSuffixKMax));
-    } else {
-        std::vector<int32_t> history;
-        history.reserve(req.input_tokens.size() + req.prediction_tokens.size() + req.output_tokens.size());
-        history.insert(history.end(), req.input_tokens.begin(), req.input_tokens.end());
-        history.insert(history.end(), req.prediction_tokens.begin(), req.prediction_tokens.end());
-        history.insert(history.end(), req.output_tokens.begin(), req.output_tokens.end());
-        nd = ngram_draft(history, depth, std::max(1, scfg.min_match), scfg.max_match);
-    }
-    return take(nd.tokens);
-}
-
 // Which gate refuses the batched verify for this batch, or nullptr. Logged
 // once per reason: a batch that never verifies must not look like one that
 // does (the pipeline gates had the same blind spot, #1646).
 const char* Engine::batch_verify_refusal_(const std::vector<std::shared_ptr<Request>>& batch) const {
+    const BatchVerifyState& bv = spec_.verifier().bv();
     const char* why = [&]() -> const char* {
         if (!ssm_state_)
             return "off";
-        if (const char* mode = batch_mode_refusal(bv_, static_cast<int>(batch.size()),
+        if (const char* mode = batch_mode_refusal(bv, static_cast<int>(batch.size()),
                                                   bound_rows(batch, spec_.mtp().active(), spec_.mtp().pool()),
                                                   spec_.mtp().enabled(),
-                                                  bound_solo(bv_, spec_.mtp().active(), spec_.mtp().pool(),
+                                                  bound_solo(bv, spec_.mtp().active(), spec_.mtp().pool(),
                                                              batch)))
             return mode;
         if (ssm_state_->n_reserved() <= 0)
@@ -399,8 +195,8 @@ const char* Engine::batch_verify_refusal_(const std::vector<std::shared_ptr<Requ
         }
         return nullptr;
     }();
-    if (why != nullptr && batch.size() >= 2 && bv_.last_refusal != why && refusal_logged(bv_, why)) {
-        bv_.last_refusal = why;
+    if (why != nullptr && batch.size() >= 2 && bv.last_refusal != why && refusal_logged(bv, why)) {
+        bv.last_refusal = why;
         IMP_LOG_INFO("spec-batch: batched verify refused by '%s' (n=%zu)", why, batch.size());
     }
     return why;
@@ -410,8 +206,9 @@ const char* Engine::batch_verify_refusal_(const std::vector<std::shared_ptr<Requ
 // round-robin spec verify (dense models), speculative.mtp_batch_verify when the bound rows could verify
 // together (every yield_every-th continuation).
 bool Engine::pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows) {
-    if (bv_.bound_only && ++bv_.since_yield >= bv_.yield_every) {
-        bv_.since_yield = 0;
+    BatchVerifyState& bv = spec_.verifier().bv();
+    if (bv.bound_only && ++bv.since_yield >= bv.yield_every) {
+        bv.since_yield = 0;
         if (batch_verify_refusal_(rows) == nullptr)
             return true;
     }
@@ -425,12 +222,13 @@ bool Engine::pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows)
 }
 
 bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream) {
+    BatchVerifyState& bv = spec_.verifier().bv();
     const auto verify_t0 = std::chrono::steady_clock::now();
     const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
-    if (!ensure_batch_verify_bufs_(stream))
+    if (!spec_.verifier().ensure_batch_bufs(runtime_config_.speculative->mtp_batch_verify_k, stream))
         return false;
     // The resolved batch: runtime.max_batch_size 0 = auto (a default server) took no row at all.
-    const int max_bs = std::min(rt_.max_batch_size, bv_.cap_seq);
+    const int max_bs = std::min(rt_.max_batch_size, bv.cap_seq);
     std::vector<std::shared_ptr<Request>> reqs;
     for (auto& r : batch) {
         if (static_cast<int>(reqs.size()) >= max_bs)
@@ -441,28 +239,28 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     }
     const int N = static_cast<int>(reqs.size());
     auto decline = [&](const char* why) {
-        bv_.yield_every = std::min(64, 2 * bv_.yield_every);
-        if (bv_.last_refusal != why) {
-            bv_.last_refusal = why;
+        bv.yield_every = std::min(64, 2 * bv.yield_every);
+        if (bv.last_refusal != why) {
+            bv.last_refusal = why;
             IMP_LOG_INFO("spec-batch: step declined by '%s' (n=%d)", why, N);
         }
         return false;
     };
-    const bool solo = bound_solo(bv_, spec_.mtp().active(), spec_.mtp().pool(), reqs);
+    const bool solo = bound_solo(bv, spec_.mtp().active(), spec_.mtp().pool(), reqs);
     if (N + static_cast<int>(solo) < 2)
         return decline("fewer_than_two_decoding");
 
     // Slots: the live one must exist (acquired at prefill), the spare is
     // taken now and kept for the request's lifetime.
     // Rows per request: the last token plus up to D drafts (D >= 2 only on the bound verify).
-    const int D = bound_verify_stage_depth(bv_, N);
+    const int D = bound_verify_stage_depth(bv, N);
     const int T = D + 1;
     std::vector<int> live(N), spare(N);
     for (int g = 0; g < N; ++g) {
         live[g] = recurrent_slot_for_(reqs[g]->id);
         if (live[g] < 0)
             return decline("no_live_slot");
-        spare[g] = acquire_spare_slot_(reqs[g]->id);
+        spare[g] = spec_.verifier().acquire_spare_slot(reqs[g]->id);
         if (spare[g] < 0)
             return decline("spare_slot_unavailable");
     }
@@ -474,11 +272,11 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     int n_drafted = 0;
     for (int g = 0; g < N; ++g) {
         bool mtp = false;
-        n_draft[g] = batch_verify_draft_(*reqs[g], D, draft.data() + (static_cast<size_t>(g) * D), mtp);
+        n_draft[g] = spec_.batch_draft(*reqs[g], D, draft.data() + (static_cast<size_t>(g) * D), mtp);
         from_mtp[g] = mtp ? 1 : 0;
         n_drafted += static_cast<int>(n_draft[g] > 0);
     }
-    if (const char* why = draft_refusal(bv_, N, n_drafted, solo))
+    if (const char* why = draft_refusal(bv, N, n_drafted, solo))
         return decline(why);
 
     // Per-row penalties use the sampler's device history slots (host
@@ -548,7 +346,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
                 return false;
             }
         }
-        if (static_cast<int>(kv_manager_->block_table(reqs[g]->id).size()) > bv_.table_cap) {
+        if (static_cast<int>(kv_manager_->block_table(reqs[g]->id).size()) > bv.table_cap) {
             rollback_all(g + 1);
             return false;
         }
@@ -557,8 +355,8 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
 
     // Stage: [tokens | positions | row ctx lens | seq slots | out slots |
     // snap slots | chunk_len, snap_n], one H2D; row tables, one H2D.
-    const int cap_rows = bv_.cap_rows, cap_seq = bv_.cap_seq, table_cap = bv_.table_cap;
-    int32_t* h = bv_.h_stage.as<int32_t>();
+    const int cap_rows = bv.cap_rows, cap_seq = bv.cap_seq, table_cap = bv.table_cap;
+    int32_t* h = bv.h_stage.as<int32_t>();
     int32_t* h_tok = h;
     int32_t* h_pos = h + cap_rows;
     int32_t* h_ctx = h + (2ull * cap_rows);
@@ -566,7 +364,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     int32_t* h_out = h_seq + cap_seq;
     int32_t* h_snap = h_out + cap_seq;
     int32_t* h_misc = h_snap + cap_seq;
-    int32_t* h_tab = bv_.h_row_tables.as<int32_t>();
+    int32_t* h_tab = bv.h_row_tables.as<int32_t>();
     for (int g = 0; g < N; ++g) {
         stage_group_rows(h_tok, h_pos, h_ctx, T, g, reqs[g]->output_tokens.back(),
                          draft.data() + (static_cast<size_t>(g) * D), n_draft[g], p0[g]);
@@ -577,7 +375,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     }
     h_misc[0] = T;  // real rows per group
     h_misc[1] = 1;  // snapshot row (live slot, in place)
-    int32_t* d = bv_.d_stage.get();
+    int32_t* d = bv.d_stage.get();
     int32_t* d_tok = d;
     int32_t* d_pos = d + cap_rows;
     int32_t* d_ctx = d + (2ull * cap_rows);
@@ -595,7 +393,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     const size_t stage_ints = batch_verify_stage_ints(cap_rows, cap_seq);
     if (!check(cudaMemcpyAsync(d, h, stage_ints * sizeof(int32_t), cudaMemcpyHostToDevice, stream),
                "stage H2D") ||
-        !check(cudaMemcpyAsync(bv_.d_row_tables.get(), h_tab,
+        !check(cudaMemcpyAsync(bv.d_row_tables.get(), h_tab,
                                static_cast<size_t>(T) * N * table_cap * sizeof(int32_t),
                                cudaMemcpyHostToDevice, stream),
                "row tables H2D")) {
@@ -619,21 +417,21 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     // Workspace pinned to the largest batch: every N's graph then bakes the
     // same activation carve, and growing N never reallocates (which would
     // drop every cached graph).
-    if (!executor_->try_resize_workspace(bv_.cap_rows, stream)) {
+    if (!executor_->try_resize_workspace(bv.cap_rows, stream)) {
         rollback_all(N);
         return false;
     }
-    // Graph replay (engine_spec_capture.cpp): one graph per (rows, ctx tier).
+    // Graph replay (spec/spec_verify_capture.cpp): one graph per (rows, ctx tier).
     // Everything that varies per step is device data the H2D above refreshed;
     // the split-K grid bakes the tier ceiling.
-    const bool capture_on = spec_capture_ready_(max_ctx, T * N, /*paged_attn=*/true);
+    const bool capture_on = spec_.verifier().capture_ready(max_ctx, T * N, /*paged_attn=*/true);
 
     InferenceState state;
     state.token_ids = d_tok;
     state.positions = d_pos;
     state.n_tokens = T * N;
     state.kv_cache = kv_cache_raw_;
-    state.block_tables = bv_.d_row_tables.get();
+    state.block_tables = bv.d_row_tables.get();
     state.context_lens = d_ctx;
     state.max_context_len = max_ctx;
     state.n_sequences = T * N;
@@ -653,25 +451,25 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
     state.ssm_snap_slots = d_snap;
     // Factor rows: 1 row in place, all T rows into the spare, rows 2 .. D as factor rows + taps by group
     // and level. d_fac is null unless factor_row.
-    state.ssm_fac_out = bv_.d_fac.get();
-    state.ssm_fac_stride = bv_.fac_stride;
-    state.ssm_fac_layer_stride = bv_.fac_layer_stride;
-    state.ssm_tap_out = bv_.d_tap.get();
-    state.ssm_tap_layer_stride = bv_.tap_layer_stride;
-    state.ssm_tap_levels = bv_.factor_row ? D - 1 : 0;
+    state.ssm_fac_out = bv.d_fac.get();
+    state.ssm_fac_stride = bv.fac_stride;
+    state.ssm_fac_layer_stride = bv.fac_layer_stride;
+    state.ssm_tap_out = bv.d_tap.get();
+    state.ssm_tap_layer_stride = bv.tap_layer_stride;
+    state.ssm_tap_levels = bv.factor_row ? D - 1 : 0;
     state.d_chunk_len = d_misc;
     state.d_snap_n = d_misc + 1;
     if (capture_on) {
-        state.ctx_capacity = spec_capture_ctx_tier_(max_ctx, /*paged_attn=*/true);
+        state.ctx_capacity = spec_.verifier().capture_ctx_tier(max_ctx, /*paged_attn=*/true);
         state.max_context_len = state.ctx_capacity;
     }
 
     Tensor logits_out;
     bool replayed = false;
-    if (capture_on && !spec_capture_doomed_)
-        replayed = spec_captured_forward_(state, logits_out, stream);
+    if (capture_on && !spec_.verifier().capture_doomed())
+        replayed = spec_.verifier().captured_forward(state, logits_out, stream);
     if (!replayed) {
-        if (spec_capture_doomed_) {
+        if (spec_.verifier().capture_doomed()) {
             state.ctx_capacity = 0;
             state.max_context_len = max_ctx;
         }
@@ -697,7 +495,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         engine_internal::verify_row_draws(reqs, T, model_->config().vocab_size);
     executor_->set_verify_sampling_rows(row_draw.data(), static_cast<int>(row_draw.size()));
     executor_->greedy_argmax_all({.n_rows = n_rows,
-                                  .d_out = bv_.d_argmax.get(),
+                                  .d_out = bv.d_argmax.get(),
                                   .stream = stream,
                                   .d_banned = d_ban,
                                   .n_banned = n_ban,
@@ -709,8 +507,8 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
                                   .h_row_hist_n = any_pen ? pen_n.data() : nullptr,
                                   .h_row_pens = any_pen ? pen_v.data() : nullptr});
     executor_->set_verify_sampling(nullptr);
-    int32_t* h_am = bv_.h_argmax.as<int32_t>();
-    if (!check(cudaMemcpyAsync(h_am, bv_.d_argmax.get(), static_cast<size_t>(n_rows) * sizeof(int32_t),
+    int32_t* h_am = bv.h_argmax.as<int32_t>();
+    if (!check(cudaMemcpyAsync(h_am, bv.d_argmax.get(), static_cast<size_t>(n_rows) * sizeof(int32_t),
                                cudaMemcpyDeviceToHost, stream),
                "argmax D2H") ||
         !check(cudaStreamSynchronize(stream), "verify sync")) {
@@ -772,11 +570,11 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         // Factor rows (D >= 2): 1 .. D - 1 accepted drafts fold their rows into the live slot.
         const bool done = req->status == RequestStatus::FINISHED;
         const int role = done ? 0 : bound_verify_kept_slot(matched, D);
-        fold_of[g] = bound_verify_factor_row_folds(bv_.factor_row, done, matched, D);
+        fold_of[g] = bound_verify_factor_row_folds(bv.factor_row, done, matched, D);
         if (mtp_bound_verify_full_accept(nd, matched, done))
             full_nd = std::max(full_nd, nd);
         if (runtime_config_.diagnostics->spec_trace)
-            bv_.sfx_shadow.trace_step(req->id, N, T, nd, matched, emitted, req->output_tokens, done);
+            bv.sfx_shadow.trace_step(req->id, N, T, nd, matched, emitted, req->output_tokens, done);
         bound_verify_adopt_slot_(req->id, role, live[g], spare[g]);
         if (nd > 0) {
             req->spec_verifies++;
@@ -790,15 +588,15 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         drafted_total += nd;
         any_mtp = any_mtp || from_mtp[g];
     }
-    bound_verify_factor_row_fold(model_->config(), *ssm_state_, bv_, D - 1, live.data(), fold_of.data(), N,
+    bound_verify_factor_row_fold(model_->config(), *ssm_state_, bv, D - 1, live.data(), fold_of.data(), N,
                                  stream);
 
     // MTP: feed every bound request's emitted pairs and draft its next token
     // in one head pass (the chunk's hidden rows are still in place).
     const auto feed_t0 = std::chrono::steady_clock::now();
-    bv_.streak = mtp_bound_verify_streak_next(full_nd, bv_.streak_depth);
+    bv.streak = mtp_bound_verify_streak_next(full_nd, bv.streak_depth);
     if (spec_.mtp().enabled())
-        spec_.mtp().batched_feed(reqs, row0, emitted_of, bv_, stream);
+        spec_.mtp().batched_feed(reqs, row0, emitted_of, bv, stream);
     const double fwd_ms = std::chrono::duration<double, std::milli>(feed_t0 - verify_t0).count();
     const double head_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - feed_t0).count();
@@ -814,7 +612,7 @@ bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& ba
         IMP_LOG_INFO("spec-batch: first batched verify n=%d rows=%d drafted=%lld accepted=%lld emitted=%lld",
                      N, n_rows, drafted_total, acc_total, emit_total);
     }
-    bv_.yield_every = 1;
+    bv.yield_every = 1;
     return true;
 }
 

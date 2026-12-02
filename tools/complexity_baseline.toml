@@ -11,6 +11,8 @@
 # [baseline] are generated.
 #
 # Pin changes (newest first):
+#   B-172 step 4c: Engine::spec_captured_forward_ 33 split under the threshold on the move into
+#   SpecVerifier (fidelity_replay, capture_into).
 #   B-172 step 4b: Engine::mtp_feed_pairs_ 39, mtp_batched_feed_ 28, enable_mtp_spec_decode 26 split under
 #   the threshold on the move into MtpDrafter (feed_chain, collect_feed_rows, mtp_configure_rope);
 #   step_decode_forward 83 -> 43 (MTP accuracy block to spec_mtp_decode.cpp), step_decode 56 -> 55,
@@ -174,7 +176,6 @@ skip_dirs = ["apa"]
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode, cudaStream_t dec_stream)" = 43
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& valid_decode, const std::vector<int32_t>& tokens, const Tensor& decode_logits_out, bool needs_logprobs, bool needs_constrained, cudaStream_t dec_stream, bool allow_loop)" = 63
 "src/runtime/engine_spec_batch_verify.cpp::bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream)" = 79
-"src/runtime/engine_spec_capture.cpp::bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out, cudaStream_t stream)" = 33
 "src/runtime/engine_spec_ngram.cpp::bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft)" = 59
 "src/runtime/engine_weight_upload.cpp::bool Engine::init_weights()" = 30
 "src/runtime/engine_workspace_warmup.cpp::bool Engine::init_features()" = 27

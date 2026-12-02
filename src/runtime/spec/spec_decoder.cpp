@@ -3,6 +3,9 @@
 
 #include "runtime/spec/spec_decoder.h"
 
+#include "core/logging.h"
+#include "memory/kv_cache_manager.h"
+#include "memory/ssm_state.h"
 #include "model/model.h"
 #include "runtime/config.h"
 #include "runtime/dspark_drafter.h"  // ~SpecDecoder destroys dspark_
@@ -129,6 +132,19 @@ void SpecDecoder::recycle_feed(Request& req) {
     for (int i = std::max(1, req.spec_recycle_fed); i < static_cast<int>(out.size()); ++i)
         tr.observe_pair(out[i - 1], out[i]);
     req.spec_recycle_fed = static_cast<int>(out.size());
+}
+
+bool SpecDecoder::verify_abandon(int req_id, bool hybrid, int rec_slot, int p0, bool count_miss,
+                                 cudaStream_t stream) {
+    if (hybrid) {
+        SSMState& ssm = *svc_.ssm_state;
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ssm.seq_base(rec_slot), verifier_.bufs().state_scratch.get(),
+                                           ssm.per_seq_bytes(), cudaMemcpyDeviceToDevice, stream));
+    }
+    svc_.kv_manager->rollback(req_id, p0);
+    if (count_miss)
+        this->count_miss();
+    return false;
 }
 
 }  // namespace imp

@@ -132,11 +132,6 @@ public:
     MediaFrontend& media() noexcept { return media_; }
     const MediaFrontend& media() const noexcept { return media_; }
 
-    // Enable MTP-based speculative decoding (MtpDrafter::enable): K = draft length (1-4 typical).
-    // Engine glue: the hybrid verify scratch it prewarms is still Engine's (step 4c). False when the head
-    // is absent or the workspace alloc fails. State and counters: spec().mtp().enabled(), k(), accuracy().
-    [[nodiscard]] bool enable_mtp_spec_decode(int k);
-
     // Encoder embedder (#836): pooled + L2-normalized embedding for `tokens`.
     // Only valid when the loaded model is encoder-only (profile().is_encoder).
     [[nodiscard]] bool encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out);
@@ -145,18 +140,6 @@ public:
     [[nodiscard]] bool think_closer_available() const noexcept { return think_end_id_ >= 0; }
     // Tokens one encoder_embed call can take, [CLS]/[SEP] included (0 = not an encoder).
     int encoder_max_tokens() const;
-
-    // Capture-fidelity tallies (diagnostics.spec_capture_fidelity). checked is
-    // the number of cached-graph replays compared against an eager forward of
-    // the same state; differing counts those whose row-0 argmax disagreed.
-    struct SpecCaptureFidelity {
-        long long checked = 0;
-        long long differing = 0;
-        double max_delta = 0.0;
-    };
-    SpecCaptureFidelity spec_capture_fidelity() const noexcept {
-        return {spec_fidelity_checked_, spec_fidelity_differing_, spec_fidelity_max_delta_};
-    }
 
     // Accessors for C API
     Scheduler* scheduler() const noexcept { return scheduler_.get(); }
@@ -173,6 +156,7 @@ public:
 
     // Speculation (B-172 step 4, runtime/spec/): counters via spec().stats(), engine thread and tests
     // only; /metrics reads them through metrics_snapshot(). Types in engine_metrics_snapshot.h.
+    // MTP: spec().enable_mtp(k), spec().mtp(); capture fidelity: spec().verifier().capture_fidelity().
     using SpecSourceStats = imp::SpecSourceStats;
     using SpecStats = imp::SpecStats;
     SpecDecoder& spec() noexcept { return spec_; }
@@ -539,51 +523,8 @@ private:
     // when it handled this decode step; false falls through to normal decode.
     // min_draft > 0 (#1003 batch-RR): soft-decline when the draft is
     // shallower, since at batch > 1 the whole batch pays for the verify.
+    // The verify chunk's buffers, capture and batched state: spec_.verifier() (spec/spec_verifier.h).
     [[nodiscard]] bool step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft = 0);
-    // A verify that ran its chunk forward and emits nothing: restore the committed hybrid state,
-    // roll the KV back to p0, count a miss if asked. Always false (the eager step runs).
-    [[nodiscard]] bool spec_verify_abandon_(int req_id, bool hybrid, int rec_slot, int p0, bool count_miss,
-                                            cudaStream_t stream);
-    // ── Graph-captured verify chunk (#847), engine_spec_capture.cpp ──
-    // One cached cudaGraphExec_t per padded chunk length (bucket); replayed
-    // every verify step after per-step device-buffer refresh. The chunk
-    // forward reads all growing lengths from device (InferenceState
-    // ctx_capacity mode), so a graph stays valid across context growth.
-    struct SpecVerifyGraph {
-        CudaGraphExec exec;  // RAII: destroyed on map erase/clear
-        int eager_uses = 0;  // first use per slot runs eager (algo warmup)
-    };
-    // Keyed by (padded chunk length, ctx tier, recurrent slot, group rows).
-    // The tier (context rounded up to a power of two) sizes the gather
-    // grids: a graph baked for the full 32k capacity spends ~3x the gather
-    // time at short contexts, so graphs re-capture when the context outgrows
-    // their tier (rare, amortized over thousands of verify steps). Hybrids
-    // bake the recurrent-slab pointers (SSMState::seq_base(slot)) into the
-    // graph, so each slot keys its own graphs (-1 for dense models), bounded
-    // by SSMState::max_sequences (verify is batch-1-gated). Group rows is
-    // the grouped recurrent geometry (rows per candidate group on a hybrid,
-    // 0 = linear): the scan bakes gridDim.y = W and the per-group row count.
-    std::map<std::tuple<int, int, int, int>, SpecVerifyGraph> spec_graphs_;
-    int spec_capture_ctx_tier_(int ctx_padded, bool paged_attn = false) const;
-    int* d_spec_past_len_ = nullptr;   // device int: p0 (cached-prefix length)
-    int* d_spec_chunk_len_ = nullptr;  // device int: real (unpadded) chunk length
-    int spec_capture_ctx_cap_ = -1;    // resolved capacity; -1 = unresolved, 0 = disabled
-    uint64_t spec_capture_ws_gen_ = 0;
-    int spec_capture_failures_ = 0;
-    bool spec_capture_doomed_ = false;
-    // True when this verify step may use the captured path: config on, not
-    // doomed, no legacy-GGUF GDN state, no MoE offload, executor-supported
-    // attention config, padded context within the resolved capacity.
-    // Resolves the capacity + allocates the executor scratch on first
-    // eligible use. Hybrids with SSMState qualify: the recurrent chunk
-    // kernels read the real chunk length from device (d_chunk_len) so pad
-    // rows never advance the committed state.
-    [[nodiscard]] bool spec_capture_ready_(int ctx_padded, int rows, bool paged_attn = false);
-    // Round the real chunk length up to its capture bucket.
-    int spec_capture_bucket_(int chunk_len) const;
-    int spec_capture_bucket_max_() const;
-    // Pre-size the speculative verify path's lazy scratch at init (A7 step 5.4).
-    void prewarm_spec_scratch_();
     // Compare the first forward's actual claim against what the plan charged
     // (AUDIT B41). Diagnostic; logs the number to pin.
     // What the first forward actually claimed; SIZE_MAX until warmup measures
@@ -600,20 +541,13 @@ private:
     void apply_measured_library_reserve_();
     // Auto max_seq_len down to what the KV pool reaches once init is done (engine_kv_replan.cpp).
     void clamp_auto_max_seq_len_to_reachable_kv_();
-    // Launch the cached graph for state.n_tokens (or warm up / capture one).
-    // Returns true when the forward ran (replay or captured+launched); false
-    // means the caller runs the eager forward itself (warmup, capture or
-    // launch failure). Sets spec_capture_doomed_ after repeated failures: the
-    // caller must then clear the state's capture fields before its eager
-    // forward (a doom inside the forward means the capture path itself threw).
-    [[nodiscard]] bool spec_captured_forward_(InferenceState& state, Tensor& logits_out, cudaStream_t stream);
-    void free_spec_graphs_();
     EngineCapabilities caps_;  // set at the end of init beside spec_.resolve_model_capable; all false before
     // After runtime_config_, rt_ and caps_ (services_ binds them; references only, so a later member
     // binds too); components are destroyed before vram_alloc_.
     EngineServices services_{
         runtime_config_, rt_,         caps_,         vram_alloc_,        model_,       executor_,
-        stream_,         kv_manager_, kv_cache_raw_, decode_batch_pool_, offload_mgr_, swa_sizing_active_};
+        stream_,         kv_manager_, kv_cache_raw_, decode_batch_pool_, offload_mgr_, swa_sizing_active_,
+        ssm_state_};
     RequestSteering steering_{services_};
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
@@ -625,70 +559,11 @@ private:
     const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
     [[nodiscard]] bool spec_verify_gates_ok_(const Request& req, bool ignore_think = false) const;
     [[nodiscard]] bool spec_burst_launch_ok_(const Request& req) const;
-    [[nodiscard]] bool ensure_spec_buffers_(int chunk_cap, int max_blocks);
-    void free_spec_buffers_();
-    // Device/pinned staging for the verify chunk (lazy-init, K+1 capacity).
-    // #1055: tokens/positions/row-ctx-lens + the 3 length scalars live in ONE
-    // device block (d_spec_stage_) with a pinned host twin, one H2D per
-    // step; the named pointers below are stable sub-pointers into it. Same
-    // layout trick for [argmax | topm], one D2H per step.
-    VramOwned<int32_t> d_spec_stage_;
-    PinnedBuffer h_spec_stage_;  // pinned twin of d_spec_stage_ (T5b)
-    int32_t* d_spec_tokens_ = nullptr;
-    int* d_spec_positions_ = nullptr;
-    VramOwned<int> d_spec_block_table_;
-    VramOwned<int> d_spec_block_table_swa_;  // SWA-group mirror (kv_cache.swa_sizing)
-    int* d_spec_context_len_ = nullptr;
-    VramOwned<int32_t> d_spec_argmax_;  // head of the [argmax | topm] block
-    // diagnostics.spec_trace only: the chunk's full logits, so the trace can
-    // report the top-2 gap per row rather than just which token won.
-    VramOwned<float> d_spec_logits_;
-    std::vector<float> h_spec_logits_;
-    PinnedBuffer h_spec_argmax_;  // pinned, [argmax | topm] twin (T5b)
-    // Token-Recycling top-M harvest (speculative.token_recycling): per-row
-    // top-M logit ids from the verify chunk, chunk_cap * kRowwiseTopMMax.
-    int32_t* d_spec_topm_ = nullptr;  // = d_spec_argmax_ + chunk_cap
-    int32_t* h_spec_topm_ = nullptr;  // = h_spec_argmax_ + chunk_cap
-    // #964 decode-attention verify route (dense, eager): per-row context lens
-    // [chunk_cap] and row-replicated block tables [chunk_cap * table_cap] so
-    // the chunk's attention runs the batched-decode split-K kernels: row i
-    // becomes a same-KV "sequence" with ctx p0+1+i (causality via lengths).
-    int* d_spec_row_ctx_lens_ = nullptr;  // sub-pointer into d_spec_stage_
-    VramOwned<int> d_spec_row_block_tables_;
-    PinnedBuffer h_spec_row_tables_pinned_;  // pinned staging, chunk_cap * table_cap (T5b)
-    int spec_chunk_cap_ = 0;
-    int spec_block_table_cap_ = 0;
-    // Hybrid (SSM/GDN) verify: device scratch holding the committed
-    // recurrent-state slab across the speculative chunk forward (the chunk
-    // advances state through rejected draft positions; on partial acceptance
-    // the slab is restored and the accepted prefix re-forwarded).
-    VramOwned<char> spec_state_scratch_;
-    VramOwned<char> spec_state_snap_;   // mid-chunk recurrent snapshot (row 0, then row 1 where written)
-    int64_t spec_state_snap2_off_ = 0;  // bytes to the row-1 snapshot, 0 = one row only
-    [[nodiscard]] int spec_snap_rows_() const;  // 2 = GDN conv + fused scan write both rows
-    // diagnostics.spec_capture_fidelity tallies (see the flag in dispatch_policy.h).
-    long long spec_fidelity_checked_ = 0;
-    long long spec_fidelity_differing_ = 0;
-    double spec_fidelity_max_delta_ = 0.0;
-    int* d_spec_snap_n_ = nullptr;     // device row count the snapshot is taken at
-    size_t spec_state_scratch_bytes_ = 0;
-    [[nodiscard]] bool ensure_spec_state_scratch_();
-    // True when a speculative mode can reach the hybrid verify (KV plan charge + init prewarm).
-    [[nodiscard]] bool spec_state_scratch_wanted_() const;
-    [[nodiscard]] size_t spec_state_scratch_plan_bytes_(size_t ssm_footprint_bytes, int reserved_slots) const;
-    void prewarm_spec_state_scratch_();
     int recurrent_slot_for_(int req_id) const;
-    // ── Batched speculative verify (speculative.batch_verify) ──
-    // docs/archive/plans/2026-09-11-batched-mtp-verify.md, engine_spec_batch_verify.cpp,
-    // state types in spec_batch_verify_state.h.
-    BatchVerifyState bv_;
-    [[nodiscard]] bool ensure_batch_verify_bufs_(
-        cudaStream_t stream);  // init-time; sized from max_batch_size
-    void free_batch_verify_bufs_();
-    int acquire_spare_slot_(int req_id);
+    // ── Batched speculative verify (speculative.batch_verify), engine_spec_batch_verify.cpp ──
+    // Engine glue over spec_.verifier().bv() (spec/spec_verifier.h): the refusal reads the think
+    // budget, the step emits through should_stop / finish_request, the slot adoption parks the loop.
     void bound_verify_adopt_slot_(int req_id, int role, int live, int slot);
-    // Up to depth draft tokens for the request's next positions, written to out; returns the count.
-    int batch_verify_draft_(Request& req, int depth, int32_t* out, bool& from_mtp);
     const char* batch_verify_refusal_(const std::vector<std::shared_ptr<Request>>& batch) const;
     [[nodiscard]] bool pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows);  // ends a chain
     // Returns true when it handled the step (tokens emitted for every row).

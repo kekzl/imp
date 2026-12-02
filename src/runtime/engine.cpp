@@ -108,7 +108,7 @@ Engine::~Engine() {
     // Teardown allocates nothing but frees plenty; leaving the process in
     // Serving would make the next engine's init look like an I2 violation.
     set_alloc_phase(AllocPhase::Loading);
-    free_batch_verify_bufs_();
+    spec_.verifier().free_batch_bufs();
     if (const uint64_t n = steady_state_allocations(); n > 0) {
         IMP_LOG_WARN(
             "I2: %llu device allocation(s) were made while serving — "
@@ -160,7 +160,7 @@ Engine::~Engine() {
     abandon_decode_pipeline();
     graph_.free_pipeline_staging();
     spec_.log_stats();
-    free_spec_buffers_();
+    spec_.verifier().free_buffers();
     prefill_pool_.reset();
     pf_staging_evt_.reset();
     // Encoder embedder workspace cleanup (#836)
@@ -200,8 +200,8 @@ void Engine::release_request_tables_(Request& req, bool finished) {
             .kv_sequence = {.name = "kv_sequence",
                             .holds = [this](int id) { return !kv_manager_->block_table(id).empty(); },
                             .release = [this](int id, const Request*) { kv_manager_->free_sequence(id); }},
-            .verify_spare_of = bv_.spare_of,
-            .verify_spare_free = bv_.free,
+            .verify_spare_of = spec_.verifier().bv().spare_of,
+            .verify_spare_free = spec_.verifier().bv().free,
             .phrase_ban_state = {.name = "phrase_ban_state",
                                  .holds = [this](int id) { return phrase_rec_.contains(id); },
                                  .release = [this](int id, const Request*) { phrase_release_(id); }},
@@ -346,7 +346,7 @@ void Engine::invalidate_graphs() {
 
     // Captured verify-chunk graphs (#847) baked the forward as well (incl.
     // any active LoRA kernels/pointers), recapture costs two verify steps.
-    free_spec_graphs_();
+    spec_.verifier().free_graphs();
     // Verify-in-loop (#1055): an in-flight burst must complete before its
     // baked buffers/KV go away; the runner recaptures lazily afterwards.
 
@@ -791,7 +791,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // everything allocated later, notably the pre-dequant cache build (AUDIT
     // B23). Sized from exact per-tenant demand; the constant is only a floor for tenants not yet migrated.
     {
-        // capture_ctx_cap mirrors engine_spec_capture.cpp: the chunk-capture
+        // capture_ctx_cap mirrors spec/spec_verify_capture.cpp: the chunk-capture
         // scratch is sized from min(the configured cap, max_seq_len), and is
         // charged only when speculation can actually take that path.
         const int capture_cap = runtime_config_.speculative->capture
@@ -963,7 +963,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     }
     // Last thing before the guard arms: the speculative verify path's one-shot
     // capacity resolutions (A7 step 5.4), which otherwise land mid-serving.
-    prewarm_spec_scratch_();
+    spec_.prewarm_scratch();
     MemAccount::instance().checkpoint("05_post_warmup");
     clamp_auto_max_seq_len_to_reachable_kv_();
 

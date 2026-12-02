@@ -490,8 +490,8 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_metrics_snapshot.cpp
     src/runtime/spec/spec_sampled.cpp
     src/runtime/spec/spec_constrained.cpp
-    src/runtime/engine_spec_buffers.cpp
-    src/runtime/engine_spec_capture.cpp
+    src/runtime/spec/spec_verify_buffers.cpp
+    src/runtime/spec/spec_verify_capture.cpp
     src/runtime/dspark_drafter.cu
     src/compute/dspark_attention.cu
     src/runtime/spec/spec_dspark.cpp
@@ -504,6 +504,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/spec/spec_mtp_batched.cpp
     src/runtime/spec/spec_mtp_head_graph.cpp
     src/runtime/engine_spec_batch_verify.cpp
+    src/runtime/spec/spec_batch_verify.cpp
     src/runtime/spec_verify_factor_rows.cpp
     src/runtime/engine_sampling_stop.cpp
     src/runtime/engine_kv_swap.cpp

@@ -1,9 +1,9 @@
-// engine_spec_capture.cpp: graph-captured verify chunk (#847).
+// spec_verify_capture.cpp: graph-captured verify chunk (#847), SpecVerifier (B-172 step 4c).
 //
 // Capture mode (InferenceState::ctx_capacity > 0): kernels read real lengths
 // from device (context_lens[0], d_past_len) instead of baking q_offset/ctx_len;
 // grids and K/V scratch size once for ctx_capacity; per-step values refresh via
-// H2D (d_spec_tokens_/positions_/block_table_/context_len_/past_len_).
+// H2D (SpecVerifyBuffers d_tokens/positions/block_table/context_len/past_len).
 //
 // Bucketing pads drafts to {9, 17, 33, k_max+1} tokens with copies of t0;
 // padded rows sit after every real row (invisible under causal masking) and
@@ -19,24 +19,30 @@
 // warmup); second use captures. Capture/launch failure falls back to eager;
 // repeated failures permanently disable capture for the process. Graphs bake
 // pointers into the executor workspace and spec staging buffers; both
-// invalidate the cache on move (workspace_generation; free_spec_buffers_ ->
-// free_spec_graphs_).
+// invalidate the cache on move (workspace_generation; free_buffers ->
+// free_graphs).
+
+#include "runtime/spec/spec_verifier.h"
 
 #include "compute/gemm.h"
-#include "core/logging.h"
-#include "exec/executor.h"
-#include "runtime/engine.h"
-#include "runtime/config.h"
 #include "core/config/diagnostics.h"
 #include "core/config/speculative.h"
+#include "core/logging.h"
+#include "exec/executor.h"
+#include "memory/kv_cache.h"
+#include "memory/ssm_state.h"
+#include "model/model.h"
+#include "runtime/config.h"
+#include "runtime/spec/mtp_drafter.h"
+#include "runtime/spec/spec_decoder.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include <cuda_runtime.h>
-#include <algorithm>
 
 namespace imp {
 
@@ -48,54 +54,55 @@ namespace imp {
 // Capacity comes from the same expressions the runtime uses, evaluated at
 // their maxima; a later call with a smaller request hits the >= guards inside
 // ensure_* and allocates nothing.
-void Engine::prewarm_spec_scratch_() {
+void SpecDecoder::prewarm_scratch() {
     // Plan row "MTP draft workspace", taken before Serving (Qwen3.8-27B: 360 MiB after init_complete
     // until #3038); arms MTP, so the scratch below is prewarmed for it too.
-    spec_.mtp().take_planned_workspace([this] { prewarm_spec_state_scratch_(); });
-    const auto& scfg = *runtime_config_.speculative;
-    const bool spec_on = scfg.ngram || scfg.suffix || scfg.capture || spec_.mtp().enabled();
-    if (!spec_on || !executor_)
+    mtp_.take_planned_workspace([this] { verifier_.prewarm_state_scratch(); });
+    const auto& scfg = *svc_.rc.speculative;
+    const bool spec_on = scfg.ngram || scfg.suffix || scfg.capture || mtp_.enabled();
+    if (!spec_on || !svc_.executor)
         return;
 
-    // Goes through spec_capture_ready_ (not a direct resolve) so its
+    // Goes through capture_ready (not a direct resolve) so its
     // eligibility guards (host-offload, census probe) are not
     // duplicated; ctx_padded=1 makes this a side-effect-only call.
     if (scfg.capture)
-        (void)spec_capture_ready_(1, 1);
+        (void)verifier_.capture_ready(1, 1);
 
     // Staging + block tables, at the caps engine_spec_ngram.cpp would reach:
     // the largest capture bucket, and a block table covering the whole context.
-    const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
-    const int chunk_cap = std::max({spec_capture_bucket_max_(), cfg::kSpecDraftK + 1, 33});
-    const int ctx_for_table = std::max(rt_.max_seq_len, spec_capture_ctx_cap_);
+    const int kv_bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
+    const int chunk_cap = std::max({verifier_.capture_bucket_max(), cfg::kSpecDraftK + 1, 33});
+    const int ctx_for_table = std::max(svc_.rt.max_seq_len, verifier_.capture_ctx_cap());
     const int table_cap = ((ctx_for_table + kv_bs - 1) / kv_bs) + 16;
-    if (!ensure_spec_buffers_(chunk_cap, table_cap)) {
-        IMP_LOG_WARN("[spec] scratch prewarm failed (chunk_cap=%d table_cap=%d) — "
-                     "buffers will be taken on first use instead",
-                     chunk_cap, table_cap);
+    if (!verifier_.ensure_buffers(chunk_cap, table_cap)) {
+        IMP_LOG_WARN(
+            "[spec] scratch prewarm failed (chunk_cap=%d table_cap=%d) — "
+            "buffers will be taken on first use instead",
+            chunk_cap, table_cap);
         return;
     }
-    executor_->prewarm_verify_scratch(scfg.sampled ? chunk_cap : 0, scfg.sampled);
+    svc_.executor->prewarm_verify_scratch(scfg.sampled ? chunk_cap : 0, scfg.sampled);
     // Hybrid verify state scratch: 2 x one recurrent slot, charged in the KV plan (#2452).
-    prewarm_spec_state_scratch_();
-    IMP_LOG_INFO("[spec] scratch prewarmed: chunk_cap=%d table_cap=%d ctx_cap=%d", chunk_cap,
-                 table_cap, spec_capture_ctx_cap_);
+    verifier_.prewarm_state_scratch();
+    IMP_LOG_INFO("[spec] scratch prewarmed: chunk_cap=%d table_cap=%d ctx_cap=%d", chunk_cap, table_cap,
+                 verifier_.capture_ctx_cap());
 }
 
-// API glue (imp_enable_mtp_spec_decode): the workspace is SpecDecoder's, the hybrid verify scratch it
-// prewarms in the same labelled scope is still Engine's (B-172 step 4c).
-bool Engine::enable_mtp_spec_decode(int k) {
-    return spec_.mtp().enable(k, [this] { prewarm_spec_state_scratch_(); });
+// API glue (imp_enable_mtp_spec_decode): the workspace is MtpDrafter's, the hybrid verify scratch it
+// prewarms in the same labelled scope is SpecVerifier's.
+bool SpecDecoder::enable_mtp(int k) {
+    return mtp_.enable(k, [this] { verifier_.prewarm_state_scratch(); });
 }
 
-int Engine::spec_capture_bucket_max_() const {
-    const auto& scfg = *runtime_config_.speculative;
+int SpecVerifier::capture_bucket_max() const {
+    const auto& scfg = *svc_.rc.speculative;
     // kSpecDraftK / kSpecSuffixKMax size the matcher and recycling drafts; an MTP-only run keeps k + 1 rows.
     int k_max = (scfg.ngram || scfg.token_recycling) ? cfg::kSpecDraftK : 1;
     if (scfg.suffix && scfg.ngram)
         k_max = std::max(k_max, cfg::kSpecSuffixKMax);
-    if (spec_.mtp().enabled())
-        k_max = std::max(k_max, spec_.mtp().k());
+    if (mtp_.enabled())
+        k_max = std::max(k_max, mtp_.k());
     return k_max + 1;
 }
 
@@ -103,16 +110,16 @@ int Engine::spec_capture_bucket_max_() const {
 // capacity. Sizes the baked gather grids close to the real context.
 // paged_attn: the batched verify (rows on paged decode attention, no K/V gather scratch) captures up to the
 // context, not kSpecCaptureCtxCap. Qwen3.8-27B-NVFP4, 1 chat at 40k: eager 92.52 -> 126.77 tok/s.
-int Engine::spec_capture_ctx_tier_(int ctx_padded, bool paged_attn) const {
+int SpecVerifier::capture_ctx_tier(int ctx_padded, bool paged_attn) const {
     int tier = 4096;
     while (tier < ctx_padded)
         tier <<= 1;
-    const int cap = paged_attn ? std::max(spec_capture_ctx_cap_, rt_.max_seq_len) : spec_capture_ctx_cap_;
+    const int cap = paged_attn ? std::max(capture_ctx_cap_, svc_.rt.max_seq_len) : capture_ctx_cap_;
     return std::min(tier, std::max(cap, ctx_padded));
 }
 
-int Engine::spec_capture_bucket_(int chunk_len) const {
-    const int cap = std::max(chunk_len, spec_capture_bucket_max_());
+int SpecVerifier::capture_bucket(int chunk_len) const {
+    const int cap = std::max(chunk_len, capture_bucket_max());
     // 3/5 buckets (#964): split-K count derives from the PADDED row count at
     // capture time, so finer buckets keep it close to the real chunk (a 2-row
     // draft padded to 9 baked 5 splits instead of 21, KV walk grew 4x).
@@ -127,53 +134,51 @@ int Engine::spec_capture_bucket_(int chunk_len) const {
     return cap;
 }
 
-bool Engine::spec_capture_ready_(int ctx_padded, int rows, bool paged_attn) {
-    const auto& scfg = *runtime_config_.speculative;
-    if (!scfg.capture || spec_capture_doomed_)
+bool SpecVerifier::capture_ready(int ctx_padded, int rows, bool paged_attn) {
+    const auto& scfg = *svc_.rc.speculative;
+    if (!scfg.capture || capture_doomed_)
         return false;
     // SSMState hybrids ARE capture-eligible (pad rows read chunk length from
     // device, cache keyed on the recurrent slot); MoE host-offload is not: it
     // syncs on the host per layer.
-    if (offload_mgr_)
+    if (svc_.offload_mgr)
         return false;
-    if (!executor_)
+    GraphExecutor* ex = svc_.executor.get();
+    if (!ex)
         return false;
-    if (spec_capture_ctx_cap_ < 0) {  // resolve once per engine
-        spec_capture_ctx_cap_ = 0;
-        if (executor_->chunk_capture_supported()) {
+    if (capture_ctx_cap_ < 0) {  // resolve once per engine
+        capture_ctx_cap_ = 0;
+        if (ex->chunk_capture_supported()) {
             int cap = cfg::kSpecCaptureCtxCap;
-            if (rt_.max_seq_len > 0)
-                cap = std::min(cap, rt_.max_seq_len);
-            if (cap > 0 && executor_->ensure_chunk_capture_scratch(cap))
-                spec_capture_ctx_cap_ = cap;
+            if (svc_.rt.max_seq_len > 0)
+                cap = std::min(cap, svc_.rt.max_seq_len);
+            if (cap > 0 && ex->ensure_chunk_capture_scratch(cap))
+                capture_ctx_cap_ = cap;
         }
         IMP_LOG_INFO("[spec-capture] %s (ctx_cap=%d)",
-                     spec_capture_ctx_cap_ > 0 ? "enabled" : "not applicable for this model",
-                     spec_capture_ctx_cap_);
+                     capture_ctx_cap_ > 0 ? "enabled" : "not applicable for this model", capture_ctx_cap_);
     }
-    const int max_rows = executor_->moe_host_rows_capture_max();  // 0 = no row cap
-    const int ctx_cap = paged_attn ? std::max(spec_capture_ctx_cap_, rt_.max_seq_len) : spec_capture_ctx_cap_;
-    return spec_capture_ctx_cap_ > 0 && ctx_padded <= ctx_cap && (max_rows == 0 || rows <= max_rows);
+    const int max_rows = ex->moe_host_rows_capture_max();  // 0 = no row cap
+    const int ctx_cap = paged_attn ? std::max(capture_ctx_cap_, svc_.rt.max_seq_len) : capture_ctx_cap_;
+    return capture_ctx_cap_ > 0 && ctx_padded <= ctx_cap && (max_rows == 0 || rows <= max_rows);
 }
 
-void Engine::free_spec_graphs_() {
+void SpecVerifier::free_graphs() {
     // SpecVerifyGraph::exec is a CudaGraphExec — clear() destroys the handles.
-    spec_graphs_.clear();
+    graphs_.clear();
 }
 
-bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out,
-                                    cudaStream_t stream) {
+bool SpecVerifier::captured_forward(InferenceState& state, Tensor& logits_out, cudaStream_t stream) {
     // A capture-on step: the capture, its eager warmup and fidelity forwards share one GEMM route.
     state.spec_verify_smallm = true;
     // The graphs bake workspace pointers — invalidate when the arena moved.
-    const uint64_t ws_gen = executor_->workspace_generation();
-    if (ws_gen != spec_capture_ws_gen_) {
-        if (!spec_graphs_.empty()) {
-            IMP_LOG_INFO("[spec-capture] workspace reallocated — dropping %zu cached graphs",
-                         spec_graphs_.size());
-            free_spec_graphs_();
+    const uint64_t ws_gen = svc_.executor->workspace_generation();
+    if (ws_gen != capture_ws_gen_) {
+        if (!graphs_.empty()) {
+            IMP_LOG_INFO("[spec-capture] workspace reallocated — dropping %zu cached graphs", graphs_.size());
+            free_graphs();
         }
-        spec_capture_ws_gen_ = ws_gen;
+        capture_ws_gen_ = ws_gen;
     }
 
     // Hybrids bake the recurrent slab pointer (seq_base(slot)) into the
@@ -183,7 +188,7 @@ bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out,
     const bool batched_verify = state.ssm_out_slots != nullptr && state.ssm_snap_slots != nullptr;
     const int rec_slot = (state.ssm_state && !batched_verify) ? state.ssm_seq_id : -1;
     const int grouped_rows = state.ssm_grouped_chunk() ? state.ssm_seq_tokens : 0;
-    auto& slot = spec_graphs_[{state.n_tokens, state.ctx_capacity, rec_slot, grouped_rows}];
+    auto& slot = graphs_[{state.n_tokens, state.ctx_capacity, rec_slot, grouped_rows}];
     if (slot.exec) {
         // diagnostics.spec_capture_fidelity: verifies a cached graph reproduces
         // an eager forward of the same state (restores the recurrent slab
@@ -191,61 +196,71 @@ bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out,
         // Not used for the batched verify: its eager forward mutates live
         // slots in place, so a second forward of the same state cannot be
         // staged.
-        if (runtime_config_.diagnostics->spec_capture_fidelity && model_ && !batched_verify) {
-            const bool hybrid_restore = state.ssm_state != nullptr && spec_state_scratch_ && rec_slot >= 0;
-            const size_t vocab = static_cast<size_t>(model_->config_.vocab_size);
-            std::vector<float> eager(vocab), graph(vocab);
-            executor_->forward_logits(state, logits_out, stream);
-            IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-            IMP_CUDA_CHECK_LOG(
-                cudaMemcpy(eager.data(), logits_out.data, vocab * sizeof(float), cudaMemcpyDeviceToHost));
-            if (hybrid_restore) {
-                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ssm_state_->seq_base(rec_slot), spec_state_scratch_.get(),
-                                                   ssm_state_->per_seq_bytes(), cudaMemcpyDeviceToDevice,
-                                                   stream));
-            }
-            if (cudaGraphLaunch(slot.exec, stream) == cudaSuccess) {
-                IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-                IMP_CUDA_CHECK_LOG(
-                    cudaMemcpy(graph.data(), logits_out.data, vocab * sizeof(float), cudaMemcpyDeviceToHost));
-                size_t ie = 0, ig = 0;
-                double mx = 0.0;
-                for (size_t i = 0; i < vocab; i++) {
-                    const double d = std::fabs(static_cast<double>(eager[i]) - static_cast<double>(graph[i]));
-                    mx = std::max(mx, d);
-                    if (eager[i] > eager[ie])
-                        ie = i;
-                    if (graph[i] > graph[ig])
-                        ig = i;
-                }
-                spec_fidelity_checked_++;
-                spec_fidelity_max_delta_ = std::max(spec_fidelity_max_delta_, mx);
-                if (ie != ig) {
-                    spec_fidelity_differing_++;
-                    IMP_LOG_WARN(
-                        "[spec-capture] cached graph disagrees with an eager forward of the "
-                        "same state: argmax %zu vs %zu, max|dlogit|=%.4f (checked=%lld "
-                        "differing=%lld)",
-                        ig, ie, mx, spec_fidelity_checked_, spec_fidelity_differing_);
-                }
-                return true;
-            }
-        }
+        if (svc_.rc.diagnostics->spec_capture_fidelity && svc_.model && !batched_verify &&
+            fidelity_replay(state, logits_out, slot.exec, rec_slot, stream))
+            return true;
         cudaError_t err = cudaGraphLaunch(slot.exec, stream);
         if (err == cudaSuccess)
             return true;
         IMP_LOG_WARN("[spec-capture] graph launch failed (%s) — dropping graph cache",
                      cudaGetErrorString(err));
         cudaGetLastError();
-        free_spec_graphs_();
+        free_graphs();
         return false;  // caller runs the eager forward
     }
     if (slot.eager_uses++ == 0)
         return false;  // warmup: caller runs eager through the capture-mode path
+    return capture_into(slot, state, logits_out, rec_slot, stream);
+}
 
+bool SpecVerifier::fidelity_replay(InferenceState& state, Tensor& logits_out, cudaGraphExec_t exec,
+                                   int rec_slot, cudaStream_t stream) {
+    SSMState* ssm = svc_.ssm_state.get();
+    GraphExecutor& ex = *svc_.executor;
+    const bool hybrid_restore = state.ssm_state != nullptr && bufs_.state_scratch && rec_slot >= 0;
+    const size_t vocab = static_cast<size_t>(svc_.model->config_.vocab_size);
+    std::vector<float> eager(vocab), graph(vocab);
+    ex.forward_logits(state, logits_out, stream);
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+    IMP_CUDA_CHECK_LOG(
+        cudaMemcpy(eager.data(), logits_out.data, vocab * sizeof(float), cudaMemcpyDeviceToHost));
+    if (hybrid_restore) {
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ssm->seq_base(rec_slot), bufs_.state_scratch.get(),
+                                           ssm->per_seq_bytes(), cudaMemcpyDeviceToDevice, stream));
+    }
+    if (cudaGraphLaunch(exec, stream) != cudaSuccess)
+        return false;
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+    IMP_CUDA_CHECK_LOG(
+        cudaMemcpy(graph.data(), logits_out.data, vocab * sizeof(float), cudaMemcpyDeviceToHost));
+    size_t ie = 0, ig = 0;
+    double mx = 0.0;
+    for (size_t i = 0; i < vocab; i++) {
+        const double d = std::fabs(static_cast<double>(eager[i]) - static_cast<double>(graph[i]));
+        mx = std::max(mx, d);
+        if (eager[i] > eager[ie])
+            ie = i;
+        if (graph[i] > graph[ig])
+            ig = i;
+    }
+    fidelity_checked_++;
+    fidelity_max_delta_ = std::max(fidelity_max_delta_, mx);
+    if (ie != ig) {
+        fidelity_differing_++;
+        IMP_LOG_WARN(
+            "[spec-capture] cached graph disagrees with an eager forward of the "
+            "same state: argmax %zu vs %zu, max|dlogit|=%.4f (checked=%lld "
+            "differing=%lld)",
+            ig, ie, mx, fidelity_checked_, fidelity_differing_);
+    }
+    return true;
+}
+
+bool SpecVerifier::capture_into(SpecVerifyGraph& slot, InferenceState& state, Tensor& logits_out,
+                                int rec_slot, cudaStream_t stream) {
     auto doom_check = [this](const char* why) {
-        if (++spec_capture_failures_ >= 2) {
-            spec_capture_doomed_ = true;
+        if (++capture_failures_ >= 2) {
+            capture_doomed_ = true;
             IMP_LOG_WARN("[spec-capture] disabled after repeated failures (%s)", why);
         }
     };
@@ -269,7 +284,7 @@ bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out,
     bool forward_threw = false;
     std::string what;
     try {
-        executor_->forward_logits(state, logits_out, stream);
+        svc_.executor->forward_logits(state, logits_out, stream);
     } catch (const std::exception& e) {
         forward_threw = true;
         what = e.what();
@@ -311,7 +326,7 @@ bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out,
         return false;
     }
     slot.exec = std::move(exec);
-    spec_capture_failures_ = 0;
+    capture_failures_ = 0;
     const auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
         return std::chrono::duration<double, std::milli>(b - a).count();
     };

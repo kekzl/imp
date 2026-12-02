@@ -67,7 +67,7 @@ bool Engine::prefill_ragged_enabled_() {
 bool Engine::prefill_ragged_req_ok_(const Request& req) const {
     return req.ragged_prefill_allowed() &&
            !spec_.mtp().takes_prompt(req, static_cast<int>(sched_prefill_batch_.size()),
-                                     bv_.bound_only ? bv_.cap_seq : 1);
+                                     spec_.verifier().bv().bound_only ? spec_.verifier().bv().cap_seq : 1);
 }
 
 bool Engine::mixed_rider_ok_(const Request& r) const {

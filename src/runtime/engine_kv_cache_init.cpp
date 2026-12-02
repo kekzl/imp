@@ -962,8 +962,8 @@ bool Engine::init_kv_cache() {
     kv.minmax_bytes_per_layer = sparse_minmax_plan_bytes(ctx, head_dim, kv.swa_active);
 
     const size_t distributable = effective_free_vram();
-    const size_t spec_decode_bytes = spec_state_scratch_plan_bytes_(vram_budget.ssm_footprint_bytes,
-                                                                    ssm_reserved_slots);
+    const size_t spec_decode_bytes =
+        spec_.verifier().state_scratch_plan_bytes(vram_budget.ssm_footprint_bytes, ssm_reserved_slots);
     ShadowPlanProbe probe = build_shadow_probe(ctx, vram_budget, kv, executor_.get(), distributable,
                                                spec_decode_bytes, mtp_workspace_planned_bytes,
                                                ssm_reserved_slots);
@@ -1102,7 +1102,8 @@ bool Engine::init_kv_cache() {
     // The "can the verify run" gate lives inside the callee: gating here on the
     // spare slot count left speculative.factored_spare permanently disabled
     // (it reserves none by design).
-    if (!ensure_batch_verify_bufs_(stream_))  // init-time staging
+    if (!spec_.verifier().ensure_batch_bufs(runtime_config_.speculative->mtp_batch_verify_k,
+                                            stream_))  // init-time staging
         IMP_LOG_WARN("spec-batch: staging buffers unavailable - batched verify stays off");
     {
         d_penalty_tokens_capacity_ = static_cast<size_t>(rt_.max_seq_len);

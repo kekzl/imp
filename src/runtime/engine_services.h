@@ -20,6 +20,7 @@ class KVCacheManager;
 class KVCache;
 class GPUBatchPool;
 class LayerOffloadManager;
+class SSMState;
 
 struct EngineServices {
     const RuntimeConfig& rc;
@@ -34,6 +35,7 @@ struct EngineServices {
     const GPUBatchPool& decode_batch_pool;                    // pipeline gate, block-table stride
     const std::unique_ptr<LayerOffloadManager>& offload_mgr;  // pipeline gate
     const bool& swa_sizing_active;                            // kv_cache.swa_sizing (init_kv_cache)
+    const std::unique_ptr<SSMState>& ssm_state;               // recurrent state: verify scratch, spare slots
 };
 
 }  // namespace imp
