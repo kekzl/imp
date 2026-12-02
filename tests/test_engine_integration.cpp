@@ -324,7 +324,7 @@ namespace {
 // SAME captured execs every step, so tokens must match bit-for-bit.
 std::vector<std::vector<int32_t>> run_pipelined_batch(Engine& engine, bool pipeline,
                                                       const std::vector<int>& max_tokens) {
-    // logprobs rows are pipeline-ineligible (pipeline_row_eligible_) and sample the same tokens:
+    // logprobs rows are pipeline-ineligible (DecodeGraphRunner::row_eligible) and sample the same tokens:
     // the per-step reference arm.
 
     std::vector<std::shared_ptr<Request>> reqs;

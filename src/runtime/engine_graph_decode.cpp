@@ -10,7 +10,6 @@
 #include "model/chat_template.h"
 #include "compute/sampling.h"
 #include "core/logging.h"
-#include "memory/vram_query.h"
 
 #include <cstring>
 #include <utility>
@@ -19,78 +18,11 @@
 
 namespace imp {
 
-// CUDA graph decode helpers: async and conditional-graph variants for the
-// production decode path.
+// CUDA graph decode launches (async conditional loop, constrained pipeline): Engine glue over the
+// state and table mechanics in decode_graph/decode_graph_runner.h.
 
 const int32_t* Engine::banned_tokens_device_(cudaStream_t stream) {
     return upload_id_list_once(d_banned_tokens_, banned_token_ids_, vram_alloc_, "banned_tokens", stream);
-}
-
-void Engine::release_async_block_tables_() {
-    async_bt_own_.reset();  // empty when the views are pool slices
-    async_bt_swa_own_.reset();
-    async_d_block_tables_ = nullptr;
-    async_d_block_tables_swa_ = nullptr;
-}
-
-bool Engine::graph_loop_blocked_(const Request& r, bool experts_matter) const {
-    return model_->ngram_table() != nullptr || (experts_matter && experts_on_host_) || r.forcing();
-}
-
-int Engine::prepare_graph_loop(std::shared_ptr<Request>& req, int step_limit) {
-    const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
-
-    int remaining = req->max_tokens - static_cast<int>(req->output_tokens.size());
-    if (remaining <= 0)
-        return 0;
-
-    // Reserves for the burst about to run, not the whole generation (#1636): the
-    // launch is clamped to kDecodeBurst (128), 16 while another request
-    // waits, or kSpecMissBurst (8); the loop relaunches per burst anyway.
-    // With plan_tokens set (max_tokens = remaining context) reserve up to the planning horizon only,
-    // or one request would pull the whole pool.
-    int reserve_tokens = std::max(1, planning_max_tokens(*req) - static_cast<int>(req->output_tokens.size()));
-    if (step_limit > 0)
-        reserve_tokens = std::min(reserve_tokens, step_limit);
-
-    constexpr int kMaxLayersForConditionalGraph = 128;
-    if (model_->config().n_layers > kMaxLayersForConditionalGraph)
-        return 0;
-
-    {
-        if (!vram_fits(0, 256ULL * 1024 * 1024))
-            return 0;
-    }
-
-    // Pre-allocate KV blocks
-    int ctx_len = req->context_len();
-    int final_ctx = ctx_len + reserve_tokens;
-    int blocks_needed = (final_ctx + kv_bs - 1) / kv_bs;
-    int blocks_have = static_cast<int>(kv_manager_->block_table(req->id).size());
-
-    for (int b = blocks_have; b < blocks_needed; b++) {
-        if (kv_manager_->append_block(req->id) < 0)
-            break;
-    }
-
-    int blocks_got = static_cast<int>(kv_manager_->block_table(req->id).size());
-    int capped = (blocks_got * kv_bs) - ctx_len;
-    if (capped <= 0)
-        return 0;
-    int steps = std::min(capped, remaining);
-
-    // SWA-aware sizing: the loop runs on-device with no host trim mid-burst, so
-    // the WHOLE burst span needs live SWA blocks. Clamp to the SWA group's sized
-    // span (the loop relaunches afterwards) and prepare the range up front.
-    if (swa_sizing_active_) {
-        steps = std::min(steps, swa_burst_cap_tokens_);
-        if (steps <= 0)
-            return 0;
-        kv_manager_->swa_trim(req->id, ctx_len);
-        if (!kv_manager_->swa_prepare(req->id, ctx_len, ctx_len + steps))
-            return 0;
-    }
-    return steps;
 }
 
 CudaGraphConditionalRunner::Config Engine::build_graph_config(const Request& req, int remaining) const {
@@ -154,7 +86,7 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
                                          cudaStream_t stream, int step_limit) {
     // Models with per-step host work (PLE n-gram rows from a host table, device expert
     // cache take-over from the host LRU) decode on the per-step graph pool instead.
-    if (graph_loop_blocked_(*req, true))
+    if (graph_.loop_blocked(*req, experts_on_host_))
         return false;
     // Constrained requests (json_mode / json_schema / enforced tool call) can
     // NEVER run here: the loop samples device-side with no FSM mask. Guards the
@@ -172,7 +104,7 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
     if (think_closer_pending_(*req))
         return false;
 
-    int remaining = prepare_graph_loop(req, step_limit);
+    int remaining = graph_.prepare_graph_loop(*req, swa_burst_cap_tokens_, step_limit);
     if (remaining <= 0)
         return false;
     step_limit = burst_launch_step_limit(step_limit, remaining);
@@ -181,24 +113,8 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
     // keeps its captured graph, reseeding device state instead of recapturing
     // (full setup costs ~10-20 ms/launch). Rearm and fresh-capture share the same eager first-forward semantics (#683).
     if (async_graph_runner_.is_setup() && async_parked_req_id_ >= 0) {
-        const auto& bt = kv_manager_->block_table(req->id);
         const int ctx = req->context_len();
-        // SWA table must exist at matching length for a rearm (swa_prepare in
-        // prepare_graph_loop already covered the new burst range).
-        const auto& swa_bt = kv_manager_->swa_block_table(req->id);
-        const bool swa_ok = !swa_sizing_active_ ||
-                            (async_d_block_tables_swa_ != nullptr && swa_bt.size() == bt.size());
-        if (async_parked_req_id_ == req->id && async_d_block_tables_ != nullptr && swa_ok &&
-            static_cast<int>(bt.size()) <= async_bt_capacity_) {
-            // Verify steps may have appended KV blocks since the park:
-            // refresh the table contents (pointer/capacity baked in graph).
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(async_d_block_tables_, bt.data(),
-                                               bt.size() * sizeof(int), cudaMemcpyHostToDevice,
-                                               stream));
-            if (swa_sizing_active_)
-                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(async_d_block_tables_swa_, swa_bt.data(),
-                                                   swa_bt.size() * sizeof(int),
-                                                   cudaMemcpyHostToDevice, stream));
+        if (async_parked_req_id_ == req->id && graph_.refresh_parked_tables(*req, stream)) {
             // Remaining think budget for this launch (the device counter
             // restarts at 0 per launch; see build_graph_config).
             int think_limit = 0;
@@ -231,71 +147,24 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
         // Rearm impossible (table outgrew capacity / context past ceiling /
         // upload failure): tear down and rebuild below.
         async_graph_runner_.cleanup();
-        release_async_block_tables_();
+        graph_.release_async_block_tables();
         async_parked_req_id_ = -1;
     }
 
-    const auto& full_bt = kv_manager_->block_table(req->id);
-    int max_blocks_per_seq = static_cast<int>(full_bt.size());
-
-    // Sized for everything this request can still reach, not today's table
-    // (#1647): since #1636 the KV reservation is clamped per burst, so today's
-    // table size is always outgrown by the next burst. One int/block: 2 KiB at an 8192-token ceiling.
-    const int bt_kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
-    int bt_ctx_ceiling = req->context_len() +
-                         std::max(0, req->max_tokens - static_cast<int>(req->output_tokens.size()));
-    if (max_seq_len() > 0)
-        bt_ctx_ceiling = std::min(bt_ctx_ceiling, max_seq_len());
-    const int bt_capacity = std::max(max_blocks_per_seq, (bt_ctx_ceiling + bt_kv_bs - 1) / bt_kv_bs);
-
-    // Table from the serving metadata pool, a stable address the captured
-    // graph can bake; cudaMalloc stays as the fallback for a pool that failed
-    // at init (invariant I2).
-    const bool pooled = d_agl_block_tables_ != nullptr && bt_capacity <= pool_bt_cap_ &&
-                        (!swa_sizing_active_ || d_agl_block_tables_swa_ != nullptr);
-    int* d_bt = pooled ? d_agl_block_tables_ : nullptr;
-    // Fallback allocations (2, one per table): freed on every failure exit below, moved into
-    // async_bt_own_ / async_bt_swa_own_ on success. Empty on the pool path.
-    DeviceOwned<int> bt_own, bt_swa_own;
-    if (!pooled) {
-        bt_own = DeviceOwned<int>::allocate_plain(static_cast<size_t>(bt_capacity) * sizeof(int));
-        d_bt = bt_own.get();
-        if (d_bt == nullptr)
-            return false;
-    }
-    // The tail past the live table is never read (kernels iterate over
-    // max_context_len, stride by max_blocks_per_seq), but zeroing it keeps a
-    // stray index pointing at block 0 rather than whatever the allocator returned.
-    IMP_CUDA_CHECK_LOG(cudaMemsetAsync(d_bt, 0, static_cast<size_t>(bt_capacity) * sizeof(int), stream));
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_bt, full_bt.data(), max_blocks_per_seq * sizeof(int),
-                                       cudaMemcpyHostToDevice, stream));
-    int* d_bt_swa = nullptr;
-    if (swa_sizing_active_) {
-        const auto& swa_bt = kv_manager_->swa_block_table(req->id);
-        bool swa_ok = static_cast<int>(swa_bt.size()) == max_blocks_per_seq;
-        if (swa_ok && pooled)
-            d_bt_swa = d_agl_block_tables_swa_;
-        else if (swa_ok) {
-            bt_swa_own = DeviceOwned<int>::allocate_plain(static_cast<size_t>(bt_capacity) * sizeof(int));
-            d_bt_swa = bt_swa_own.get();
-            swa_ok = d_bt_swa != nullptr;
-        }
-        if (!swa_ok)
-            return false;
-        IMP_CUDA_CHECK_LOG(
-            cudaMemsetAsync(d_bt_swa, 0, static_cast<size_t>(bt_capacity) * sizeof(int), stream));
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_bt_swa, swa_bt.data(), max_blocks_per_seq * sizeof(int),
-                                           cudaMemcpyHostToDevice, stream));
-    }
+    // Fallback allocations live in `tables` until adopted below: freed on every failure exit.
+    DecodeGraphRunner::AsyncTables tables;
+    if (!graph_.stage_async_tables(*req, d_agl_block_tables_, d_agl_block_tables_swa_, pool_bt_cap_, tables,
+                                   stream))
+        return false;
 
     executor_->resize_workspace(1, stream);
 
     InferenceState state_template;
     state_template.kv_cache = kv_cache_raw_;
-    state_template.block_tables = d_bt;
-    state_template.block_tables_swa = d_bt_swa;
+    state_template.block_tables = tables.d_bt;
+    state_template.block_tables_swa = tables.d_bt_swa;
     state_template.n_sequences = 1;
-    state_template.max_blocks_per_seq = bt_capacity;
+    state_template.max_blocks_per_seq = tables.capacity;
     state_template.is_prefill = false;
 
     // Recurrent state for SSM/GDN layers: pointers are constant for
@@ -338,11 +207,7 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
     }
 
     async_graph_req_ = req;
-    async_d_block_tables_ = d_bt;
-    async_d_block_tables_swa_ = d_bt_swa;
-    async_bt_own_ = std::move(bt_own);
-    async_bt_swa_own_ = std::move(bt_swa_own);
-    async_bt_capacity_ = bt_capacity;
+    graph_.adopt_async_tables(std::move(tables));
     async_parked_req_id_ = -1;
     IMP_LOG_DEBUG("AsyncGraphLoop: launched with %d banned tokens", state_template.n_d_banned_tokens);
     async_pending_tokens_.clear();
@@ -362,14 +227,14 @@ bool Engine::try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaS
     // pipelined.
     if (swa_sizing_active_)
         return false;
-    int budget = prepare_graph_loop(req);
+    int budget = graph_.prepare_graph_loop(*req, swa_burst_cap_tokens_);
     if (budget <= 0)
         return false;
 
     const auto& full_bt = kv_manager_->block_table(req->id);
     int max_blocks_per_seq = static_cast<int>(full_bt.size());
 
-    auto& p = cpipe_;
+    auto& p = graph_.constrained();
     // Device state from the serving metadata pool; cudaMalloc is the fallback
     // for a pool that failed at init (invariant I2). Pinned landing + event
     // outlive one pipeline: acquired on first launch, released by ~Engine.
@@ -397,7 +262,7 @@ bool Engine::try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaS
     if (ok && !p.ev)
         ok = p.ev.create(cudaEventDisableTiming);
     if (!ok) {
-        teardown_constrained_pipeline(/*synchronize=*/false);
+        graph_.teardown_constrained(/*synchronize=*/false);
         return false;
     }
 
@@ -450,13 +315,15 @@ bool Engine::try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaS
     st.regex_constrainer = req->constraints ? req->constraints->regex_constrainer() : nullptr;
     st.grammar_constrainer = req->constraints ? req->constraints->grammar_constrainer() : nullptr;
 
-    p.runner.set_decode_fn([this](cudaStream_t s) { executor_->forward_logits(cpipe_.state, cpipe_.logits, s); });
+    p.runner.set_decode_fn([this](cudaStream_t s) {
+        executor_->forward_logits(graph_.constrained().state, graph_.constrained().logits, s);
+    });
 
     // Prime the pipeline: forward for the NEXT token starts now; the mask for
     // it is computed on the next tick (the FSM already absorbed first_token in
     // step_decode_process_outputs).
     if (!p.runner.execute(stream)) {
-        teardown_constrained_pipeline(/*synchronize=*/true);
+        graph_.teardown_constrained(/*synchronize=*/true);
         return false;
     }
     p.forward_in_flight = true;
@@ -473,12 +340,12 @@ bool Engine::try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaS
 }
 
 int Engine::step_constrained_pipeline() {
-    auto& p = cpipe_;
+    auto& p = graph_.constrained();
     if (!p.active)
         return 0;
     auto req = p.req;
     if (!req || req->status != RequestStatus::DECODING) {
-        teardown_constrained_pipeline(/*synchronize=*/true);
+        graph_.teardown_constrained(/*synchronize=*/true);
         return 0;
     }
 
@@ -537,85 +404,17 @@ int Engine::step_constrained_pipeline() {
     bool done = should_stop(*req, token) ||
                 static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
     if (done) {
-        teardown_constrained_pipeline(/*synchronize=*/true);
+        graph_.teardown_constrained(/*synchronize=*/true);
         auto saved = req;
         finish_request(saved);
         return -1;
     }
     if (!more) {
         // KV budget exhausted: drain and let the eager path continue.
-        teardown_constrained_pipeline(/*synchronize=*/true);
+        graph_.teardown_constrained(/*synchronize=*/true);
         return 0;
     }
     return 1;
-}
-
-void Engine::teardown_constrained_pipeline(bool synchronize) {
-    auto& p = cpipe_;
-    if (synchronize)
-        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(decode_stream()));
-    p.runner.invalidate();
-    for (auto& own : p.own)  // empty on the pool path
-        own.reset();
-    p.d_bt = nullptr;
-    p.d_token = nullptr;
-    p.d_pos = nullptr;
-    p.d_ctx = nullptr;
-    p.d_banned = nullptr;  // engine-owned (d_banned_tokens_)
-    // h_token and ev stay for the next pipeline; ~Engine releases them.
-    p.req = nullptr;
-    p.active = false;
-    p.forward_in_flight = false;
-    p.produced = 0;
-    p.budget = 0;
-}
-
-void Engine::check_moe_decode_cache_coverage_() {
-    const auto& mcfg = model_->config();
-    // Coverage check: for prequant MoE, the nvfp4_moe decode cache is
-    // all-or-nothing (mirrors executor_forward_moe.cu nvfp4_covers_layer). One
-    // uncovered layer falls to host-args legacy, which throws under graph capture.
-    if (mcfg.is_nvfp4_prequant && mcfg.n_experts > 0) {
-        int moe_layers = 0, covered = 0, uncovered_on_device = 0;
-        for (int i = 0; i < mcfg.n_layers; i++) {
-            const auto& L = model_->layer(i);
-            bool has_experts = L.expert_up_packed.data != nullptr ||
-                               (!L.expert_w_up.empty() && L.expert_w_up[0].data != nullptr);
-            if (!has_experts)
-                continue;
-            moe_layers++;
-            bool ok = L.nvfp4_moe_up_ptr != nullptr && L.nvfp4_moe_down_ptr != nullptr;
-            if (ok && L.expert_gate_packed.data != nullptr)
-                ok = L.nvfp4_moe_gate_ptr != nullptr;
-            if (ok)
-                covered++;
-            else if (!L.expert_w_up.empty() && L.expert_w_up[0].on_device)
-                uncovered_on_device++;  // host-resident layers go to the device expert cache instead
-        }
-        // #2180: an uncovered device-resident layer decodes on the legacy path, whose replay faulted.
-        if (uncovered_on_device > 0)
-            demote_graphs_(GraphDemotionReason::MoeDecodeCacheIncomplete);
-        // Host-resident uncovered layers are capture-safe when the device expert cache serves them.
-        const bool host_rest_cached = uncovered_on_device == 0 &&
-                                      executor_->device_expert_cache_covers_host_layers();
-        if (moe_layers > 0 && covered == moe_layers) {
-            IMP_LOG_INFO(
-                "NVFP4 decode caches: FULL (%d/%d MoE layers) — decode graph "
-                "capture eligible",
-                covered, moe_layers);
-        } else if (moe_layers > 0 && host_rest_cached) {
-            IMP_LOG_INFO(
-                "NVFP4 decode caches: %d/%d MoE layers, the other %d served by the device "
-                "expert cache - decode graph capture eligible",
-                covered, moe_layers, moe_layers - covered);
-        } else if (moe_layers > 0) {
-            IMP_LOG_WARN(
-                "NVFP4 decode caches: PARTIAL (%d/%d MoE layers covered): decode graph "
-                "capture aborts unless the device expert cache serves the host-resident "
-                "layers. Remedies: lower runtime.max_seq_len / max_batch_size, [vram] knobs.",
-                covered, moe_layers);
-        }
-    }
 }
 
 }  // namespace imp

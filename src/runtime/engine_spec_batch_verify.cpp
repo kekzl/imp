@@ -298,7 +298,7 @@ void Engine::bound_verify_adopt_slot_(int req_id, int role, int live, int slot) 
     bv_.spare_of[req_id] = live;
     if (async_parked_req_id_ == req_id) {  // its parked graph loop baked the old live slot
         async_graph_runner_.cleanup();
-        release_async_block_tables_();
+        graph_.release_async_block_tables();
         async_parked_req_id_ = -1;
     }
 }
@@ -414,9 +414,9 @@ bool Engine::pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows)
         if (batch_verify_refusal_(rows) == nullptr)
             return true;
     }
-    if (ssm_state_ || ++bd_pipe_.steps_since_spec_yield < spec_rr_yield_interval_)
+    if (ssm_state_ || ++graph_.pipe().steps_since_spec_yield < spec_rr_yield_interval_)
         return false;
-    bd_pipe_.steps_since_spec_yield = 0;
+    graph_.pipe().steps_since_spec_yield = 0;
     return std::any_of(rows.begin(), rows.end(), [this](const auto& r) {
         return r->status == RequestStatus::DECODING && spec_any_drafter_enabled_(*r) &&
                !r->spec_ngram_given_up;
