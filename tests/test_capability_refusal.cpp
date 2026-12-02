@@ -134,15 +134,22 @@ TEST(CapabilityRefusal, MessagesAndResponsesCarryTheGatedFields) {
     }
 }
 
-// B-171: logit_lens and sae_features ride chat logprobs, which /v1/messages and /v1/responses do not
-// return; there they are a 400 unsupported_feature naming the route, not 200 without them.
+// B-171: logit_lens, sae_features, logprobs, top_logprobs, n > 1 and prediction have no output slot on
+// /v1/messages and /v1/responses; there they are a 400 unsupported_feature naming the route, not 200
+// without them.
 TEST(CapabilityRefusal, MessagesAndResponsesRefuseChatOnlyFields) {
     const json user = {{"role", "user"}, {"content", "hi"}};
     const json anth_base = {{"model", "m"}, {"max_tokens", 8}, {"messages", json::array({user})}};
     const json rsp_base = {{"model", "m"}, {"input", "hi"}};
-    const std::pair<const char*, json> asks[] = {{"logit_lens", 2},
-                                                 {"logit_lens", true},
-                                                 {"sae_features", 4}};
+    const std::pair<const char*, json> asks[] = {
+        {"logit_lens", 2},
+        {"logit_lens", true},
+        {"sae_features", 4},
+        {"logprobs", true},
+        {"top_logprobs", 3},
+        {"n", 2},
+        {"prediction", {{"type", "content"}, {"content", "abc"}}},
+    };
     for (const auto& [field, ask] : asks) {
         json anth = anth_base;
         json rsp = rsp_base;
@@ -170,15 +177,16 @@ TEST(CapabilityRefusal, MessagesAndResponsesRefuseChatOnlyFields) {
             EXPECT_NE(std::string(e.what()).find("/v1/responses"), std::string::npos) << e.what();
         }
     }
-    // Off values ask for nothing: accepted.
-    for (const json& off : {json(false), json(0)}) {
+    // Off values ask for nothing: accepted. n: 1 is the one completion these routes return.
+    for (const json& off : {json(false), json(0), json(nullptr)}) {
         json anth = anth_base;
         json rsp = rsp_base;
-        for (const char* k : kChatOnlyKeys) {
-            anth[k] = off;
-            rsp[k] = off;
+        for (const auto& k : kChatOnlyKeys) {
+            anth[k.key] = off;
+            rsp[k.key] = off;
         }
-        EXPECT_NO_THROW((void)imp_server::anthropic::anthropic_to_openai_body(anth));
-        EXPECT_NO_THROW((void)imp_server::responses::responses_to_openai_body(rsp));
+        anth["n"] = rsp["n"] = 1;
+        EXPECT_NO_THROW((void)imp_server::anthropic::anthropic_to_openai_body(anth)) << off.dump();
+        EXPECT_NO_THROW((void)imp_server::responses::responses_to_openai_body(rsp)) << off.dump();
     }
 }

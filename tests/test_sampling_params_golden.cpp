@@ -121,6 +121,8 @@ json run_messages(const json& body) {
     json oai;
     try {
         oai = imp_server::anthropic::anthropic_to_openai_body(anth);
+    } catch (const RouteUnsupported& e) {  // the handlers' unsupported_feature 400
+        return {{"status", 400}, {"error", e.what()}};
     } catch (const nlohmann::ordered_json::exception& e) {
         return json_exception_error(body.dump(), e);
     } catch (const std::exception& e) {
@@ -138,6 +140,8 @@ json run_responses(const json& body) {
     json oai;
     try {
         oai = imp_server::responses::responses_to_openai_body(rsp);
+    } catch (const RouteUnsupported& e) {
+        return {{"status", 400}, {"error", e.what()}};
     } catch (const std::exception& e) {
         const std::string field = wrong_field_type_message(body.dump());
         return {{"status", 400}, {"error", field.empty() ? std::string(e.what()) : field}};
@@ -376,6 +380,47 @@ TEST(SamplingParamsGolden, EveryDialectMatchesTheRecordedParse) {
     }
     EXPECT_EQ(n, got.size() * cases().size());
     std::printf("[sampling golden] %zu dialects x %zu bodies = %zu cases\n", got.size(), cases().size(), n);
+}
+
+// B-171: the 17 imp sampling fields, top_k, seed and logit_bias reach the chat params on /v1/messages and
+// /v1/responses with the value /v1/chat/completions parses, not the default.
+TEST(SamplingParamsGolden, MessagesAndResponsesServeChatSamplingFields) {
+    const json fields = {{"top_k", 9},
+                         {"seed", 4},
+                         {"min_p", 0.1},
+                         {"typical_p", 0.9},
+                         {"repetition_penalty", 1.2},
+                         {"frequency_penalty", 0.3},
+                         {"presence_penalty", -0.3},
+                         {"repeat_last_n", 64},
+                         {"dry_multiplier", 0.8},
+                         {"dry_base", 2.0},
+                         {"dry_allowed_length", 3},
+                         {"dry_penalty_last_n", 128},
+                         {"mirostat", 2},
+                         {"mirostat_tau", 4.0},
+                         {"mirostat_eta", 0.2},
+                         {"think_budget", 0.25},
+                         {"thinking_token_budget", 100},
+                         {"ignore_eos", true},
+                         {"cache_prompt", true},
+                         {"logit_bias", {{"5", 1.5}}}};
+    const auto ds = dialects();
+    const json chat_base = ds[0].run(ds[0].base);
+    for (const auto& [key, value] : fields.items()) {
+        json chat = ds[0].base;
+        chat[key] = value;
+        const json want = run_chat(chat);
+        ASSERT_TRUE(want.contains("params")) << key << " " << want.dump();
+        ASSERT_NE(want["params"][key], chat_base["params"][key]) << key << ": value equals the default";
+        for (const auto& d : {ds[1], ds[2]}) {
+            json body = d.base;
+            body[key] = value;
+            const json got = d.run(body);
+            ASSERT_TRUE(got.contains("params")) << d.name << " " << key << " " << got.dump();
+            EXPECT_EQ(got["params"][key], want["params"][key]) << d.name << " drops " << key;
+        }
+    }
 }
 
 // Logit lens (row 115): true = 5, an integer 0..20 = that N, anything else 400; on implies logprobs.

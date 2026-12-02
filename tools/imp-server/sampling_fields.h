@@ -83,7 +83,7 @@ struct SamplingFields {
 };
 
 // Dialects whose body transform copies the key verbatim into the OpenAI body.
-inline constexpr uint8_t kViaMessages = 1, kViaResponses = 2;
+inline constexpr uint8_t kViaMessages = 1, kViaResponses = 2, kViaAll = kViaMessages | kViaResponses;
 
 struct SamplingKey {
     const char* key;
@@ -96,39 +96,40 @@ struct SamplingKey {
 
 // Parse order = row order: the first wrong-typed field is the one a 400 reports.
 inline constexpr SamplingKey kSamplingKeys[] = {
-    {"temperature", &SamplingFields::temperature, kViaMessages | kViaResponses},
-    {"top_p", &SamplingFields::top_p, kViaMessages | kViaResponses},
-    {"top_k", &SamplingFields::top_k, kViaMessages},
-    {"seed", &SamplingFields::seed, kViaMessages},
-    {"priority", &SamplingFields::priority, kViaMessages | kViaResponses},
-    {"stream", &SamplingFields::stream, kViaMessages | kViaResponses},
-    {"min_p", &SamplingFields::min_p, 0},
-    {"typical_p", &SamplingFields::typical_p, 0},
-    {"repetition_penalty", &SamplingFields::repetition_penalty, 0},
-    {"frequency_penalty", &SamplingFields::frequency_penalty, 0},
-    {"presence_penalty", &SamplingFields::presence_penalty, 0},
-    {"repeat_last_n", &SamplingFields::repeat_last_n, 0},
-    {"dry_multiplier", &SamplingFields::dry_multiplier, 0},
-    {"dry_base", &SamplingFields::dry_base, 0},
-    {"dry_allowed_length", &SamplingFields::dry_allowed_length, 0},
-    {"dry_penalty_last_n", &SamplingFields::dry_penalty_last_n, 0},
-    {"mirostat", &SamplingFields::mirostat, 0},
-    {"mirostat_tau", &SamplingFields::mirostat_tau, 0},
-    {"mirostat_eta", &SamplingFields::mirostat_eta, 0},
-    {"think_budget", &SamplingFields::think_budget, 0},
-    {"thinking_token_budget", &SamplingFields::thinking_token_budget, 0},
-    {"ignore_eos", &SamplingFields::ignore_eos, 0},
-    {"cache_prompt", &SamplingFields::cache_prompt, 0},
-    {"session_id", &SamplingFields::session_id, kViaMessages | kViaResponses},
-    {"speculative", std::monostate{}, kViaMessages | kViaResponses},
+    {"temperature", &SamplingFields::temperature, kViaAll},
+    {"top_p", &SamplingFields::top_p, kViaAll},
+    {"top_k", &SamplingFields::top_k, kViaAll},
+    {"seed", &SamplingFields::seed, kViaAll},
+    {"priority", &SamplingFields::priority, kViaAll},
+    {"stream", &SamplingFields::stream, kViaAll},
+    {"min_p", &SamplingFields::min_p, kViaAll},
+    {"typical_p", &SamplingFields::typical_p, kViaAll},
+    {"repetition_penalty", &SamplingFields::repetition_penalty, kViaAll},
+    {"frequency_penalty", &SamplingFields::frequency_penalty, kViaAll},
+    {"presence_penalty", &SamplingFields::presence_penalty, kViaAll},
+    {"repeat_last_n", &SamplingFields::repeat_last_n, kViaAll},
+    {"dry_multiplier", &SamplingFields::dry_multiplier, kViaAll},
+    {"dry_base", &SamplingFields::dry_base, kViaAll},
+    {"dry_allowed_length", &SamplingFields::dry_allowed_length, kViaAll},
+    {"dry_penalty_last_n", &SamplingFields::dry_penalty_last_n, kViaAll},
+    {"mirostat", &SamplingFields::mirostat, kViaAll},
+    {"mirostat_tau", &SamplingFields::mirostat_tau, kViaAll},
+    {"mirostat_eta", &SamplingFields::mirostat_eta, kViaAll},
+    {"think_budget", &SamplingFields::think_budget, kViaAll},
+    {"thinking_token_budget", &SamplingFields::thinking_token_budget, kViaAll},
+    {"ignore_eos", &SamplingFields::ignore_eos, kViaAll},
+    {"cache_prompt", &SamplingFields::cache_prompt, kViaAll},
+    {"session_id", &SamplingFields::session_id, kViaAll},
+    {"speculative", std::monostate{}, kViaAll},
     // Generation-changing imp extensions a load may lack (C-6): the chat parser applies or 400s them.
-    {"lora", std::monostate{}, kViaMessages | kViaResponses},
-    {"control_vector", std::monostate{}, kViaMessages | kViaResponses},
-    {"banned_strings", std::monostate{}, kViaMessages | kViaResponses},
-    {"banned_regex", std::monostate{}, kViaMessages | kViaResponses},
-    {"cfg_scale", std::monostate{}, kViaMessages | kViaResponses},
-    {"cfg_negative_prompt", std::monostate{}, kViaMessages | kViaResponses},
-    {"sae_clamp", std::monostate{}, kViaMessages | kViaResponses},
+    {"lora", std::monostate{}, kViaAll},
+    {"control_vector", std::monostate{}, kViaAll},
+    {"banned_strings", std::monostate{}, kViaAll},
+    {"banned_regex", std::monostate{}, kViaAll},
+    {"cfg_scale", std::monostate{}, kViaAll},
+    {"cfg_negative_prompt", std::monostate{}, kViaAll},
+    {"sae_clamp", std::monostate{}, kViaAll},
+    {"logit_bias", std::monostate{}, kViaAll},  // parse_logit_bias (handlers_chat_params.cpp)
 };
 
 // Same contract as body.value(key, default): absent keeps the default, a wrong JSON type throws
@@ -164,22 +165,35 @@ inline void pass_sampling_keys(const nlohmann::ordered_json& from, uint8_t via, 
 // A field this dialect cannot serve (B-171): the handler answers 400 code unsupported_feature, param = field.
 struct RouteUnsupported : std::invalid_argument {
     const char* field;
-    RouteUnsupported(const char* f, const char* route)
-        : std::invalid_argument("\"" + std::string(f) + "\" is not served on " + route +
-                                ": its output rides the logprobs content entries of /v1/chat/completions"),
+    RouteUnsupported(const char* f, const char* route, const char* why)
+        : std::invalid_argument("\"" + std::string(f) + "\" is not served on " + route + ": " + why),
           field(f) {}
 };
 
-// Chat-only imp extensions: their output rides chat logprobs, which /v1/messages and /v1/responses
-// do not return. Asked for (not null, false or 0) = RouteUnsupported.
-inline constexpr const char* kChatOnlyKeys[] = {"logit_lens", "sae_features"};
+// Chat-only fields: their output has no slot in the /v1/messages and /v1/responses bodies. Asked for
+// (not null, false or an integer <= `off`) = RouteUnsupported.
+struct ChatOnlyKey {
+    const char* key;
+    int64_t off;
+    const char* why;
+};
+inline constexpr const char* kRidesChatLogprobs =
+    "its output rides the logprobs content entries of /v1/chat/completions";
+inline constexpr ChatOnlyKey kChatOnlyKeys[] = {
+    {"logit_lens", 0, kRidesChatLogprobs},
+    {"sae_features", 0, kRidesChatLogprobs},
+    {"logprobs", 0, "this route returns no logprobs, /v1/chat/completions does"},
+    {"top_logprobs", 0, "this route returns no logprobs, /v1/chat/completions does"},
+    {"n", 1, "this route returns one completion, /v1/chat/completions returns n choices"},
+    {"prediction", 0, "Predicted Outputs report their tokens in /v1/chat/completions usage only"},
+};
 inline void refuse_chat_only_keys(const nlohmann::ordered_json& body, const char* route) {
-    for (const char* key : kChatOnlyKeys) {
-        const auto it = body.find(key);
+    for (const auto& k : kChatOnlyKeys) {
+        const auto it = body.find(k.key);
         if (it == body.end() || it->is_null() || (it->is_boolean() && !it->get<bool>()) ||
-            (it->is_number_integer() && it->get<int64_t>() == 0))
+            (it->is_number_integer() && it->get<int64_t>() <= k.off))
             continue;
-        throw RouteUnsupported(key, route);
+        throw RouteUnsupported(k.key, route, k.why);
     }
 }
 

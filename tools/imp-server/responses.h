@@ -18,7 +18,7 @@ using json = nlohmann::ordered_json;
 
 // responses_to_openai_body: throws std::invalid_argument with a client-facing message on
 // unsupported fields (unresolved previous_response_id, non-text input parts); RouteUnsupported
-// (sampling_fields.h) for a chat-only field (logit_lens, sae_features).
+// (sampling_fields.h) for a chat-only field (kChatOnlyKeys: logit_lens, logprobs, n, ...).
 json responses_to_openai_body(const json& rsp);
 
 // `input` as an item array: a bare string becomes one user message, absent becomes [].

@@ -527,8 +527,8 @@ json responses_to_openai_body(const json& rsp) {
         }
     }
 
-    // temperature, top_p, priority, stream, speculative, imp extensions (lora, ...): kSamplingKeys rows
-    // with kViaResponses.
+    // Sampling fields (temperature ... cache_prompt), speculative, logit_bias, imp extensions:
+    // kSamplingKeys rows with kViaResponses. reasoning.effort below overwrites think_budget.
     pass_sampling_keys(rsp, kViaResponses, oai);
     if (rsp.contains("max_output_tokens"))
         oai["max_tokens"] = rsp["max_output_tokens"];
