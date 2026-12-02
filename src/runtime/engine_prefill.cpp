@@ -570,7 +570,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
     state.token_ids = d_token_ids;
     state.positions = d_positions;
     state.n_tokens = chunk_len;
-    bind_mrope_prefill_(state, *req, offset, chunk_len, pf_stream);
+    mrope_.bind_prefill(state, *req, offset, chunk_len, pf_stream);
     if (req->n_vision_tokens > 0 && req->vision_token_id >= 0 && req->vision_emb) {
         state.vision_embeddings = req->vision_emb->as<half>();
         state.vision_token_id = req->vision_token_id;

@@ -301,7 +301,7 @@ bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t f
     // Recurrent state for SSM/GDN layers: pointers are constant for
     // single-sequence decode, so they're safe to bake into the graph.
     (void)fill_recurrent_state(*req, state_template, /*reset=*/false, stream);  // reset=false cannot fail
-    bind_mrope_single_(state_template, *req, stream);
+    mrope_.bind_single(state_template, *req);
 
     // Upload banned tokens to device for graph-captured logit masking
     if (const int32_t* d_banned = banned_tokens_device_(stream)) {
@@ -431,7 +431,7 @@ bool Engine::try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaS
     st.is_prefill = false;
     st.h_seq_ids = &req->id;  // p.req holds the request for the whole run
     (void)fill_recurrent_state(*req, st, /*reset=*/false, stream);  // reset=false cannot fail
-    bind_mrope_single_(st, *req, stream);
+    mrope_.bind_single(st, *req);
     if (p.d_banned) {
         st.d_banned_tokens = p.d_banned;
         st.n_d_banned_tokens = static_cast<int>(banned_token_ids_.size());

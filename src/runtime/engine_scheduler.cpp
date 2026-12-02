@@ -1098,7 +1098,7 @@ void Engine::decode_build_inference_state_(GPUBatch& gpu_batch,
     state.context_lens = gpu_batch.d_context_lens;
     state.max_context_len = max_ctx;
     state.is_prefill = false;
-    bind_mrope_decode_(state, valid_decode, dec_stream);
+    mrope_.bind_decode(state, valid_decode, dec_stream);
     fill_sampling_params(*valid_decode[0], state);
 
     // Derive per-step seed: mix request seed with output count so each

@@ -1200,16 +1200,10 @@ void Engine::init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effectiv
     pool_bt_cap_ = runtime_config_.diagnostics->graph_slot_pool ? bt_cap : 0;
     rg_rows_cap_ = rt_.max_seq_len;
     rg_seq_cap_ = seq_cap;
-    // M-RoPE position uploads (engine_qwen3vl.cpp) are sized once here, up to
-    // what bind_mrope_ can be asked for: prefill rows to the executor's chunk
-    // ceiling, decode rows to the batch ceiling. bind_mrope_ never regrows a fitting buffer.
-    if (model_->config_.has_mrope()) {
-        const int rows = std::max(1, executor_ ? executor_->max_tokens() : rt_.max_seq_len);
-        d_mrope_prefill_ = VramOwned<int32_t>(vram_alloc_, static_cast<size_t>(3) * rows, "mrope_positions");
-        mrope_prefill_cap_ = d_mrope_prefill_ ? rows : 0;
-        d_mrope_decode_ = VramOwned<int32_t>(vram_alloc_, static_cast<size_t>(seq_cap), "mrope_delta");
-        mrope_decode_cap_ = d_mrope_decode_ ? seq_cap : 0;
-    }
+    // M-RoPE uploads sized once: prefill rows to the executor's chunk ceiling, decode rows to the batch
+    // ceiling.
+    if (model_->config_.has_mrope())
+        mrope_.reserve(std::max(1, executor_ ? executor_->max_tokens() : rt_.max_seq_len), seq_cap);
     IMP_LOG_INFO("Serving metadata pool: %.1f MiB (rows %d, %d tables x %d blocks)",
                  prefill_pool_size_ / (1024.0 * 1024.0), rt_.max_seq_len, seq_cap + 4, bt_cap);
 }
