@@ -17,6 +17,20 @@ arms `--set gemm.i8_attn_proj=on` and `--set gemm.fp8_attn_proj=on` vs ref.
   24756, i8 24843 / 24885 / 24897 MiB.
 - i8 passes, fp8 does not: `ModelProfile::i8_attn_proj_auto` adds Nemotron-H NVFP4 checkpoints.
 
+## 2026-12-02 · Host expert tier warms its arena after load (Qwen3.8-Flash-Next, B-60)
+
+Qwen3.8-Flash-Next-NVFP4, RTX 5090, 91 GiB host RAM, `--set moe.host_expert_pool_mib=61450` (tier-served: 67159 units x
+0.89 MiB = 60.01 GiB pinned of 64.41 GiB host-resident experts, 48 layers). `tools/analysis/flashnext_prefetch_ab.sh`,
+fresh server per arm, one warm request, 6 prompts x 400 greedy tokens, 3 alternating pairs; main a1f2b33f vs
+`DeviceExpertCache::tier_warm_` (16 units per lock hold, key order, background thread started at load).
+
+- Decode median tok/s: main 55.27 / 55.91 / 57.01, warm 64.53 / 65.19 / 65.00 (mean 56.06 -> 64.91, +15.8 %).
+- Tier per run (all 3 pairs equal): hit rate 91.0 -> 99.1 %, checkpoint reads on the decode path 58.23 -> 6.07 GiB
+  (13.9-14.6 -> 1.6-2.5 s), tier serving 7297.2 -> 868.0 ms (pair 1).
+- Warm-up: 67159 of 67159 units, 57.64 GiB in 10.3 / 11.5 / 11.3 s, beside the first requests.
+- Greedy answers of the 6 prompts byte-equal across all 6 runs.
+- Not measured: the pinned (no tier) default, which builds no tier and runs no warm-up.
+
 ## 2026-12-02 · I8B32 attention GEMV default on the all-BF16 gemma-4-E4B-it (B-137)
 
 gemma-4-E4B-it (BF16), RTX 5090, main a1f2b33f, `tools/analysis/decode_gate.sh` arm `--set gemm.i8_attn_proj=on`
