@@ -5,7 +5,7 @@
 // shadow appends the owner's token. A shadow never stops on its own (ignore_eos); it is released
 // when its owner finishes or is cancelled.
 
-#include "runtime/request_steering.h"
+#include "runtime/steering/request_steering.h"
 #include "runtime/engine.h"
 #include "memory/vram_allocator.h"
 #include "runtime/cfg_guidance.h"

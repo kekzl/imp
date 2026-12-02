@@ -1,3 +1,4 @@
+| the component lives in `src/runtime/<component>/` (its header and TUs, file prefix kept: `steering/steering_cfg.cpp`), moved in its step's PR; step 2 moved after #3470 (owner 2026-12-02) | the folder is the boundary the split draws; a prefix-less name clashes (`lora/control_vector.cpp`) |
 # Engine split: from 332 member functions to under 100
 
 **Goal:** `Engine` (`src/runtime/engine.h`) declares 332 member functions and 224 fields; the
@@ -36,7 +37,7 @@ all 9 clusters; `ssm_state_`, `kv_cache_raw_` in 8).
 | rule | why |
 |---|---|
 | component held **by value** in `Engine`, no pimpl, no virtual call on the decode path | F-24: pimpl adds an indirection on the decode path for a measured 42 % ceiling of churn |
-| shared state reaches a component as one `EngineServices` struct of references (the 4+-cluster fields), built once in `Engine::init` | a back-pointer to `Engine` would keep the coupling the split removes |
+| shared state reaches a component as one `EngineServices` struct of references (the 4+-cluster fields), bound in `Engine`'s member initializer (references to the owning members) | a back-pointer to `Engine` would keep the coupling the split removes |
 | the component's own fields move with it; a field 2-3 clusters touch stays on `Engine` until its last user moved | `own` column above |
 | callers outside `src/runtime/` go through `engine.<component>()` accessors, no forwarding methods left on `Engine` | a forwarder keeps the count |
 | acceptance: pin lowered by the measured count, `make dev-test`, `make verify-fast` inside the perf gate (8 % decode / 8 % prefill), check-degeneration battery, `make check-alloc-interpose` when a buffer moves | behaviour-neutral refactor |

@@ -15,7 +15,7 @@
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_metrics_snapshot.h"
-#include "runtime/request_steering.h"
+#include "runtime/steering/request_steering.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/suffix_draft.h"
@@ -119,7 +119,7 @@ public:
 
     // Control vector (row 114) activation: RequestSteering::control_vector_select, then the graph re-capture.
     [[nodiscard]] bool control_vector_set(int id, float scale);
-    // CFG, control vectors, SAE, logit lens, prompt logprobs (B-172 step 2, runtime/request_steering.h).
+    // CFG, control vectors, SAE, logit lens, prompt logprobs (B-172 step 2, runtime/steering/).
     RequestSteering& steering() noexcept { return steering_; }
 
     // Lens, SAE, LoRA, control vector, phrase ban, CFG on this load (C-6); add_request drops the rest.

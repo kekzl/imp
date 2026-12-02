@@ -2,7 +2,7 @@
 
 // Classifier-free guidance (roadmap row 117): a shadow request decodes the negative prompt in
 // lockstep with its owner; before sampling, the owner's logit row becomes l_a + scale * (l_a - l_b)
-// and the shadow takes the owner's token. Engine side: runtime/steering_cfg.cpp (RequestSteering).
+// and the shadow takes the owner's token. Engine side: runtime/steering/steering_cfg.cpp (RequestSteering).
 
 #include <memory>
 #include <vector>

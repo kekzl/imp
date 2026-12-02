@@ -1,7 +1,7 @@
 // Control vectors (roadmap row 114): load and activate. One vector + scale is active
 // engine-wide (executor pointer, captured graphs), switched between requests like LoRA.
 
-#include "runtime/request_steering.h"
+#include "runtime/steering/request_steering.h"
 #include "runtime/engine.h"
 #include "memory/vram_allocator.h"
 #include "core/logging.h"
