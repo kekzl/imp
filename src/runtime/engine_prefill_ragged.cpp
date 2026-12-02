@@ -32,7 +32,7 @@ namespace imp {
 bool Engine::prefill_ragged_enabled_() {
     if (!runtime_config_.runtime.prefill_batch)
         return false;
-    if (ppl_capture_.active || swa_sizing_active_)
+    if (output_.perplexity_active() || swa_sizing_active_)
         return false;
     // The CLI's engine-global image has no per-request owner — serial only.
     if (media_.has_vision_input())
@@ -126,7 +126,7 @@ void Engine::mixed_collect_riders_(std::vector<std::shared_ptr<Request>>& riders
 void Engine::ragged_finish_row_(std::shared_ptr<Request>& req, const Tensor& row, cudaStream_t stream) {
     // Score row (#2198 shared): candidate logits of its last position, no sampling.
     if (!req->score_token_ids.empty()) {
-        score_capture_(*req, row, stream);
+        OutputCapture::score_capture(*req, row, stream);
         finish_request(req);
         return;
     }

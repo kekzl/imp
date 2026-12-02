@@ -216,8 +216,8 @@ bool Engine::prefill_allocate_kv_blocks_(std::shared_ptr<Request>& req, int kv_b
     // an image but no hash is excluded outright, degrading to "no reuse", never to "the previous picture".
     // Inkling2-Loop: inkling_resume_ already rewound its slot to this offset, reuse is decided at admission.
     const bool cacheable = req->prefix_reuse_allowed() && model_->config().arch != ModelArch::INKLING2;
-    if (kv_manager_->prefix_caching_enabled() && existing == 0 && offset == 0 && !ppl_capture_.active &&
-        !req->embedding_request && cacheable) {
+    if (kv_manager_->prefix_caching_enabled() && existing == 0 && offset == 0 &&
+        !output_.perplexity_active() && !req->embedding_request && cacheable) {
         // Hybrid models cap reuse at the recurrent-snapshot boundary, same as
         // the scheduler's admission path (scheduler.cpp): reuse past the last
         // snapshot would decode from a zeroed GDN state. Unreachable today
@@ -605,7 +605,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
     // re-prepared on EVERY prefill, clobbering concurrently decoding requests' FSM).
     // thinking_open = req->in_think_block: if the prompt already closed
     // <think> (e.g. /no_think), the preamble gate must enforce immediately instead of absorbing prose until the budget.
-    ensure_constraints_(req);
+    output_.ensure_constraints(req);
     if (req->constraints) {
         state.json_constrainer = req->constraints->json_constrainer();
         state.regex_constrainer = req->constraints->regex_constrainer();
@@ -730,16 +730,12 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         // Teacher-forced NLL for this chunk's positions (imp_perplexity).
         // Runs eagerly after the (possibly graph-replayed) forward; hidden_
         // holds exactly this chunk and nothing reads logits_ afterwards.
-        if (ppl_capture_.active) {
-            executor_->perplexity_nll_partial(ppl_capture_.d_tokens.get(), ppl_capture_.n, offset, chunk_len,
-                                              ppl_capture_.d_nll.get(), pf_stream,
-                                              ppl_capture_.d_match.get());
-        }
+        output_.perplexity_chunk(offset, chunk_len, pf_stream);
         steering_.prompt_logprobs_chunk(*req, offset, chunk_len, pf_stream);
 
         // Embedding pooling for this chunk (#1005): hidden_ still holds it.
         if (req->embedding_request)
-            embed_accumulate_chunk_(*req, chunk_len, pf_stream, /*last_chunk=*/false);
+            output_.embed_accumulate_chunk(*req, chunk_len, pf_stream, /*last_chunk=*/false);
 
         pf_meta.reset();  // empty on the pool path
 
@@ -766,7 +762,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         Tensor score_logits;
         executor_->forward_logits(state, score_logits, pf_stream);
         pf_meta.reset();  // empty on the pool path
-        score_capture_(*req, score_logits, pf_stream);
+        OutputCapture::score_capture(*req, score_logits, pf_stream);
         finish_request(req);
     } else if (req->embedding_request) {
         // Embedding request (#1005): last chunk forward, pool, finish. No
@@ -775,8 +771,8 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         Tensor logits_unused;
         executor_->forward_logits(state, logits_unused, pf_stream);
         pf_meta.reset();  // empty on the pool path
-        embed_accumulate_chunk_(*req, chunk_len, pf_stream, /*last_chunk=*/true);
-        embed_finish_(*req);
+        output_.embed_accumulate_chunk(*req, chunk_len, pf_stream, /*last_chunk=*/true);
+        output_.embed_finish(*req);
         finish_request(req);
     } else {
         // Last chunk: forward + sample
@@ -870,11 +866,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
         // Teacher-forced NLL for the LAST chunk (imp_perplexity), after
         // sampling + logprob extraction: the partial pass overwrites logits_,
         // so it must run once nothing else reads this chunk's logits.
-        if (ppl_capture_.active) {
-            executor_->perplexity_nll_partial(ppl_capture_.d_tokens.get(), ppl_capture_.n, offset, chunk_len,
-                                              ppl_capture_.d_nll.get(), pf_stream,
-                                              ppl_capture_.d_match.get());
-        }
+        output_.perplexity_chunk(offset, chunk_len, pf_stream);
         steering_.prompt_logprobs_chunk(*req, offset, chunk_len, pf_stream);
 
         next_token = stop_.phrase_first_token(*req, next_token,

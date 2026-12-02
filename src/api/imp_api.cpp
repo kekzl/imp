@@ -800,11 +800,11 @@ ImpError imp_perplexity(ImpContext ctx, const int32_t* tokens, int n_tokens, dou
         // Chunked-prefill-aware NLL: executor hidden_ only retains the most recent
         // chunk, so accumulate per-chunk instead of post-hoc (which silently scored
         // stale positions once corpus exceeded the resolved chunk size, default 512).
-        if (!ctx->engine->begin_perplexity_capture(std::span(tokens, static_cast<size_t>(n_tokens))))
+        if (!ctx->engine->output().begin_perplexity_capture(std::span(tokens, static_cast<size_t>(n_tokens))))
             return IMP_ERROR_INTERNAL;
         ImpError e = imp_prefill(ctx, tokens, n_tokens);
         double ppl = -1.0;
-        const bool reduced = ctx->engine->end_perplexity_capture(&ppl);  // always frees buffers
+        const bool reduced = ctx->engine->output().end_perplexity_capture(&ppl);  // always frees buffers
         // Do NOT null active_request before imp_context_reset: reset only releases
         // the KV/SSM slot while it still sees the request. Nulling first leaked the
         // KV sequence and GDN slot on every imp_perplexity call.

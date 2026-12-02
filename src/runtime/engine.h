@@ -12,6 +12,7 @@
 #include "runtime/decode_graph/decode_graph_runner.h"
 #include "runtime/kv_pressure/kv_pressure.h"
 #include "runtime/media/media_frontend.h"
+#include "runtime/output/output_capture.h"
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_metrics_snapshot.h"
@@ -57,17 +58,11 @@ struct QwenPatches;      // src/vision/image_processor.h
 struct Request;          // runtime/request.h: complete only in the TUs that read it
 struct ShadowPlanProbe;  // src/runtime/plan_shadow.h
 struct PlanResult;       // src/memory/plan.h
-struct EncoderWorkspace;   // src/compute/encoder_forward.h
 class LoraAdapter;         // src/lora/lora_adapter.h
 class LayerOffloadManager;     // src/memory/layer_offload.h
 class TokenRecycleTable;       // src/runtime/token_recycle_draft.h
-class ConstraintManager;       // src/runtime/constraint_manager.h
 class RecurrentSnapshotStore;  // src/memory/recurrent_snapshot_store.h
 struct RuntimeConfig;          // src/runtime/config.h: complete only in the TUs that read a key
-
-// Typed owner of the forward-declared workspace: operator() = delete, in engine.cpp. The MTP owners
-// live in spec/spec_decoder.h.
-struct EncoderWorkspaceDeleter { void operator()(EncoderWorkspace* ws) const noexcept; };
 
 class Engine {
 public:
@@ -124,26 +119,15 @@ public:
     // stale block table pointers when KV blocks are reused)
     void reset_batch_pool_cache();
 
-    // Chunked-prefill-aware teacher-forced perplexity (imp_perplexity).
-    // begin: uploads tokens + zeroes the per-position NLL buffer; prefix-cache
-    // reuse is bypassed while active so every position is forwarded (avoids
-    // stale reads from step_prefill_one's chunk-only hidden_ retention).
-    // end: fixed-order host reduction (bit-reproducible), returns exp(mean
-    // NLL) in *out_ppl, always frees the buffers.
-    [[nodiscard]] bool begin_perplexity_capture(std::span<const int32_t> tokens);
-    [[nodiscard]] bool end_perplexity_capture(double* out_ppl);
-
     // Image, video and audio intake (B-172 step 3, runtime/media/): pending CLI pictures, per-request
     // encode, the mmproj / Qwen3-VL / Inkling2 / audio towers.
     MediaFrontend& media() noexcept { return media_; }
     const MediaFrontend& media() const noexcept { return media_; }
 
-    // Encoder embedder (#836): pooled + L2-normalized embedding for `tokens`.
-    // Only valid when the loaded model is encoder-only (profile().is_encoder).
-    [[nodiscard]] bool encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out);
-    bool is_encoder_model() const { return encoder_ws_storage_ != nullptr; }
-    // Tokens one encoder_embed call can take, [CLS]/[SEP] included (0 = not an encoder).
-    int encoder_max_tokens() const;
+    // Embeddings, rerank scores, teacher-forced perplexity (begin/end_perplexity_capture), the
+    // encoder embedder (encoder_embed, is_encoder_model), the constraint pool (B-172 step 8b, output/).
+    OutputCapture& output() noexcept { return output_; }
+    const OutputCapture& output() const noexcept { return output_; }
 
     // Accessors for C API
     Scheduler* scheduler() const noexcept { return scheduler_.get(); }
@@ -292,17 +276,7 @@ private:
     // greedy sample. NOT the executor's same-named member — see AUDIT B59.
     PinnedBuffer h_sample_pinned_;
     // Async conditional graph loop: graph_.loop() (DecodeGraphRunner::AsyncLoop).
-
-    // Teacher-forced perplexity capture (begin/end_perplexity_capture).
-    // Device buffers of length n; step_prefill_one writes per-position NLL
-    // for every forwarded chunk while active.
-    struct PplCapture {
-        bool active = false;
-        int n = 0;
-        DeviceOwned<int32_t> d_tokens;
-        DeviceOwned<double> d_nll;
-        DeviceOwned<int32_t> d_match;  // per-pos greedy-argmax == next-token
-    } ppl_capture_;
+    // Teacher-forced perplexity capture: output_ (output/output_perplexity.cpp).
 
     // ── Model-specific state ─────────────────────────────────────────
     std::unique_ptr<SSMState> ssm_state_;
@@ -350,30 +324,7 @@ private:
     // pool) so the release is immediately visible to cudaMemGetInfo readers.
 
     ChatTemplate chat_template_;
-
-    // Constraint FSM state lives per-request (Request::constraints): a
-    // single engine-global manager clobbers FSMs across concurrent
-    // prefill/finish and drops enforcement at decode batch>1. The pool
-    // recycles idle managers so repeat json_schema requests reuse the
-    // classified-token tables instead of re-classifying ~151K vocab tokens.
-    std::vector<std::shared_ptr<ConstraintManager>> constraint_pool_;
-    std::shared_ptr<ConstraintManager> constraints_checkout_(const std::string& json_schema);
-    void constraints_return_(std::shared_ptr<ConstraintManager> cm);
-    // Lazily check out + prepare the request's constraint manager (json_mode,
-    // json_schema or enforced tool call — #1002). No-op when none apply or
-    // the request already holds one.
-    void ensure_constraints_(const std::shared_ptr<Request>& req);
-    // Embedding requests (#1005): pool the chunk that hidden_ currently holds
-    // Read the logits of req.score_token_ids at the LAST position of `logits`
-    // into req.score_out (host, fp32). Rerank scoring only; synchronizes.
-    void score_capture_(Request& req, const Tensor& logits, cudaStream_t stream);
-
-    // and accumulate into req.embedding_out (host, fp32). Synchronizes the
-    // stream (one ~20KB D2H per chunk). Last-token models write only on the last chunk.
-    void embed_accumulate_chunk_(Request& req, int chunk_len, cudaStream_t stream, bool last_chunk);
-    void embed_prepare_(Request& req) const;  // engine_embed.cpp: append the end token
-    void embed_finish_(Request& req) const;   // mean pool: divide by the token count
-
+    // Constraint pool, embedding pooling and rerank scoring: output_ (output/output_capture.h).
 
     // ── Pre-allocated prefill metadata (eliminates per-request cudaMalloc) ──
     VramOwned<char> prefill_pool_;
@@ -446,13 +397,7 @@ private:
         bool no_prefill_capture = false;  // which condition kept the prefill graph off (engine_prefill.cpp)
     };
     LogLatches log_latch_;
-    // Embedding pooling scratch (#1005): [d_model] fp32 chunk partial sums,
-    // consumed synchronously per chunk (host accumulation on the request) so
-    // interleaved chunks of concurrent embedding requests can share it.
-    VramOwned<float> d_embed_pool_scratch_;
-
-    // Device buffers: encoder_workspace_free in ~Engine. MTP spec-decode state: spec_ (spec/spec_decoder.h).
-    std::unique_ptr<EncoderWorkspace, EncoderWorkspaceDeleter> encoder_ws_storage_;  // #836
+    // Embedding scratch, encoder workspace: output_. MTP spec-decode state: spec_ (spec/spec_decoder.h).
 
     // ── n-gram (prompt-lookup) speculative decoding ─────────────────
     // Drafts come from suffix matches against the request's own context
@@ -500,6 +445,7 @@ private:
     RequestSteering steering_{services_};
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
+    OutputCapture output_{services_};  // embeddings, rerank scores, perplexity, encoder, constraint pool
     SpecDecoder spec_{services_};     // speculation: draft sources, verify gates, counters
     // Stop vocabulary and think state, sampling params, recurrent slots, prefix snapshots, phrase bans
     // (stop/).

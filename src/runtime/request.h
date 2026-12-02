@@ -320,7 +320,7 @@ struct Request {
     std::string grammar;
     // Per-request constraint FSM (JsonConstrainer/SchemaConstrainer wrapper), owned by the
     // request so concurrent prefills/finishes of OTHER requests cannot clobber state and batched
-    // decode can mask per row. Checked out of Engine::constraint_pool_ on first need, returned at finish.
+    // decode can mask per row. Checked out of the OutputCapture pool on first need, returned at finish.
     std::shared_ptr<class ConstraintManager> constraints;
 
     // Tool-call coordination: when true and (json_mode || !json_schema.empty()), the preamble

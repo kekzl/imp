@@ -27,7 +27,7 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 - `engine_kv_cache_init.cpp`: KV block geometry, pool sizing
 - `cuda_graph.cu`: capture and replay
 - `config.h` / `config.cpp`: every key with default and rationale
-- `steering/`: `RequestSteering` (CFG, SAE, logit lens, control vectors, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio intake, Inkling2 tower); `spec/`: `SpecDecoder` (n-gram/suffix, recycling, sampled + constrained verify gates, counters, DSpark), `MtpDrafter` (MTP head, batched feed), `SpecVerifier` (verify buffers, scratch, batched verify); `decode_graph/`: `DecodeGraphRunner` (decode pipeline, async graph loop, constrained pipeline); `stop/`: `StopAndSnapshot` (stop vocabulary, think state, sampling params, recurrent slots, prefix snapshots, banned phrases); `init/`: `EngineInitPlan` (init resolvers); `kv_pressure/`: `KvPressure` (StreamingLLM valve, KV swap); shared state: `engine_services.h`
+- `steering/`: `RequestSteering` (CFG, SAE, lens, control vectors, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio, Inkling2 tower); `spec/`: `SpecDecoder` (n-gram, recycling, verify gates, counters, DSpark), `MtpDrafter`, `SpecVerifier` (verify buffers, state scratch, batched verify); `decode_graph/`: `DecodeGraphRunner` (pipeline, async loop, constrained pipeline); `stop/`: `StopAndSnapshot` (stop vocabulary, think, sampling params, recurrent slots, snapshots, phrase bans); `init/`: `EngineInitPlan`; `kv_pressure/`: `KvPressure` (StreamingLLM valve, KV swap); `output/`: `OutputCapture` (embeddings, scores, perplexity, encoder, constraint pool); shared state: `engine_services.h`
 
 ## Test
 

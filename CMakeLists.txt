@@ -477,7 +477,9 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_scheduler.cpp
     src/runtime/engine_prefill.cpp
     src/runtime/prefill_graph_cache.cpp
-    src/runtime/engine_embed.cpp
+    src/runtime/output/output_capture.cpp
+    src/runtime/output/output_perplexity.cpp
+    src/runtime/output/output_constraints.cpp
     src/runtime/steering/steering_prompt_logprobs.cpp
     src/runtime/engine_decode_pipeline.cpp
     src/runtime/engine_prefill_ragged.cpp

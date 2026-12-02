@@ -24,7 +24,6 @@
 #include "runtime/batch.h"
 #include "runtime/spec_corpus.h"
 #include "compute/rope.h"  // rope_yarn_corr_dims (MTP rope-scaling parity)
-#include "compute/encoder_forward.h"
 #include "memory/kv_cache.h"
 #include "memory/mem_account.h"
 #include "memory/engine_arena.h"
@@ -78,8 +77,6 @@ void start_kv_grow_ahead(KVCache* kv, int idle_release_s) {
     kv->start_grow_ahead();
 }
 }  // namespace
-
-void EncoderWorkspaceDeleter::operator()(EncoderWorkspace* ws) const noexcept { delete ws; }
 
 Engine::Engine()
     : runtime_config_owner_(std::make_unique<RuntimeConfig>()),
@@ -155,7 +152,7 @@ Engine::~Engine() {
     mrope_.free_buffers();
     stop_.penalty().d_tokens.reset();
     d_penalty_hist_.reset();  // had no release before; the owner also frees at member teardown
-    d_embed_pool_scratch_.reset();
+    output_.free_embed_scratch();
     stop_.vocab().d_token_is_whitespace.reset();
     abandon_decode_pipeline();
     graph_.free_pipeline_staging();
@@ -163,11 +160,7 @@ Engine::~Engine() {
     spec_.verifier().free_buffers();
     prefill_pool_.reset();
     pf_staging_evt_.reset();
-    // Encoder embedder workspace cleanup (#836)
-    if (encoder_ws_storage_) {
-        imp::encoder_workspace_free(*encoder_ws_storage_);
-        encoder_ws_storage_.reset();
-    }
+    output_.free_encoder();
     spec_.mtp().free_workspace();
     // stream_, prefill_done_, decode_done_ cleaned up by CudaStream/CudaEvent RAII
     // media_ (vision and audio pipelines) cleaned up by RAII
@@ -175,19 +168,6 @@ Engine::~Engine() {
 
 // (mtp_prefill_prompt -> per-chunk MtpDrafter::prefill_feed_chunk in spec/spec_mtp.cpp.)
 
-bool Engine::encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out) {
-    if (encoder_ws_storage_ == nullptr || !model_) {
-        IMP_LOG_ERROR("encoder_embed: no encoder workspace (not an encoder model?)");
-        return false;
-    }
-    auto* ews = encoder_ws_storage_.get();
-    out.resize(model_->config_.d_model);
-    return imp::encoder_embed(*model_, *ews, tokens, out.data(), stream_);
-}
-
-int Engine::encoder_max_tokens() const {
-    return encoder_ws_storage_ ? encoder_ws_storage_->max_tokens : 0;
-}
 
 cudaStream_t Engine::prefill_stream() const { return stream_; }
 
@@ -247,7 +227,7 @@ void Engine::release_request_tables_(Request& req, bool finished) {
     req.swa_restore.reset();
     req.kv_swap.reset();
     if (req.constraints)
-        constraints_return_(std::move(req.constraints));
+        output_.constraints_return(std::move(req.constraints));
 }
 
 std::shared_ptr<Request> Engine::held_request_(int id) const {
@@ -569,102 +549,6 @@ void Engine::cancel_sequence_(const std::shared_ptr<Request>& req) {
     release_request_tables_(*req, /*finished=*/false);
 }
 
-void Engine::score_capture_(Request& req, const Tensor& logits, cudaStream_t stream) {
-    if (req.score_token_ids.empty() || logits.data == nullptr)
-        return;
-    // logits is [n_rows, vocab]; a cross-encoder's verdict lives at the LAST
-    // position, which is the row the sampler would have used.
-    const int64_t n_rows = logits.ndim >= 2 ? logits.shape[0] : 1;
-    const int64_t vocab = logits.ndim >= 2 ? logits.shape[1] : logits.shape[0];
-    const float* last_row = static_cast<const float*>(logits.data) +
-                            (static_cast<size_t>(n_rows - 1) * static_cast<size_t>(vocab));
-    req.score_out.assign(req.score_token_ids.size(), 0.0f);
-    // One D2H per id: the ids are a handful (yes/no), so a full-row copy would
-    // move 600 KB to read 8 bytes.
-    for (size_t i = 0; i < req.score_token_ids.size(); i++) {
-        const int32_t id = req.score_token_ids[i];
-        if (id < 0 || id >= static_cast<int32_t>(vocab))
-            continue;
-        IMP_CUDA_CHECK_LOG(
-            cudaMemcpyAsync(&req.score_out[i], last_row + id, sizeof(float), cudaMemcpyDeviceToHost, stream));
-    }
-    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-}
-
-void Engine::ensure_constraints_(const std::shared_ptr<Request>& req) {
-    const bool tool_enforced = !req->tool_constraint_tools.empty();
-    const bool regex_enforced = !req->regex_pattern.empty();
-    const bool grammar_enforced = !req->grammar.empty();
-    if (!(req->json_mode || !req->json_schema.empty() || tool_enforced || regex_enforced ||
-          grammar_enforced) ||
-        req->constraints)
-        return;
-
-    // Pool key: tool-enforced requests key by their tool-call signature so a
-    // pooled manager with matching classified tables is reused (#1002). A
-    // regex/grammar request keys by its source for the same reason.
-    const std::string pool_key_regex = regex_enforced ? ("regex:" + req->regex_pattern) : std::string();
-    const std::string pool_key_grammar = grammar_enforced ? ("gbnf:" + req->grammar) : std::string();
-    const std::string pool_key = tool_enforced ? ConstraintManager::tool_call_key(req->tool_constraint_tools,
-                                                                                  req->tool_envelope_open,
-                                                                                  req->tool_envelope_close,
-                                                                                  req->tool_constraint_xml)
-                                 : regex_enforced   ? pool_key_regex
-                                 : grammar_enforced ? pool_key_grammar
-                                                    : req->json_schema;
-    req->constraints = constraints_checkout_(pool_key);
-
-    bool enforced = false;
-    if (tool_enforced)
-        enforced = req->constraints->prepare_tool_call(req->tool_constraint_tools, req->tool_envelope_open,
-                                                       req->tool_envelope_close, model_->tokenizer(),
-                                                       /*thinking_open=*/req->in_think_block,
-                                                       req->tool_constraint_optional, req->tool_gate,
-                                                       req->tool_constraint_parallel,
-                                                       req->tool_constraint_bare_args,
-                                                       req->tool_constraint_xml);
-    if (!enforced && regex_enforced)
-        enforced = req->constraints->prepare_regex(req->regex_pattern, model_->tokenizer(),
-                                                   /*thinking_open=*/req->in_think_block);
-    if (!enforced && grammar_enforced)
-        enforced = req->constraints->prepare_grammar(req->grammar, model_->tokenizer(),
-                                                     /*thinking_open=*/req->in_think_block);
-    if (!enforced && (req->json_mode || !req->json_schema.empty()))
-        req->constraints->prepare(req->json_mode, req->json_schema, model_->tokenizer(), req->has_tools,
-                                  req->tool_gate, /*thinking_open=*/req->in_think_block);
-}
-
-std::shared_ptr<ConstraintManager> Engine::constraints_checkout_(const std::string& json_schema) {
-    // Prefer a pooled manager that already classified this schema or grammar
-    // (the key is the schema string, or "gbnf:" + the grammar source).
-    if (!json_schema.empty()) {
-        for (auto it = constraint_pool_.begin(); it != constraint_pool_.end(); ++it) {
-            const std::string& cached_gbnf = (*it)->cached_grammar();
-            if ((*it)->cached_schema() == json_schema ||
-                (!cached_gbnf.empty() && json_schema == "gbnf:" + cached_gbnf)) {
-                auto cm = std::move(*it);
-                constraint_pool_.erase(it);
-                return cm;
-            }
-        }
-    }
-    if (!constraint_pool_.empty()) {
-        auto cm = std::move(constraint_pool_.back());
-        constraint_pool_.pop_back();
-        return cm;
-    }
-    return std::make_shared<ConstraintManager>();
-}
-
-void Engine::constraints_return_(std::shared_ptr<ConstraintManager> cm) {
-    if (!cm)
-        return;
-    cm->reset();
-    constexpr size_t kMaxConstraintPool = 8;
-    if (constraint_pool_.size() < kMaxConstraintPool)
-        constraint_pool_.push_back(std::move(cm));
-}
-
 // Initialization: the resolve phase (RoPE override, KV/SSM dtype policies, quant flags, max_seq_len) runs as
 // free functions over InitResolveCtx in runtime/init/ (engine_init_plan.h); the allocating phases follow.
 
@@ -884,27 +768,14 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
 
     // Encoder-only embedder (#836): no executor, KV cache, decoder features,
     // or warmup. Upload weights, dequant into the dedicated encoder workspace;
-    // /v1/embeddings drives encoder_embed().
+    // /v1/embeddings drives output().encoder_embed().
     if (model_->profile().is_encoder) {
         if (!model_->upload_weights_gpu(config_.compute_dtype, stream_, 1ULL << 30)) {
             IMP_LOG_ERROR("encoder: weight upload failed");
             return false;
         }
-        auto ews = std::make_unique<imp::EncoderWorkspace>();
-        int cap = model_->config_.max_seq_len > 0 ? model_->config_.max_seq_len : 2048;
-        if (rt_.max_seq_len > 0)
-            cap = std::min(cap, rt_.max_seq_len);
-        if (!imp::encoder_workspace_init(*ews, *model_, cap, stream_))
+        if (!output_.init_encoder())
             return false;
-        const size_t pool_before = release_on_free_pool_reserved(ReleasePool::Q8Sources);
-        const int dropped = imp::encoder_drop_sources(*model_, stream_);
-        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream_));
-        IMP_LOG_INFO("encoder: freed %d projection sources (Q8 release pool %.1f -> %.1f MiB)", dropped,
-                     pool_before / 1048576.0,
-                     release_on_free_pool_reserved(ReleasePool::Q8Sources) / 1048576.0);
-        encoder_ws_storage_.reset(ews.release());
-        IMP_LOG_INFO("Encoder embedder ready (arch=%s, max_tokens=%d, d=%d)",
-                     model_arch_name(model_->config_.arch), cap, model_->config_.d_model);
         publish_metrics_snapshot();  // /metrics reads only published state (C-13)
         return true;
     }
@@ -1004,7 +875,7 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         // integer, no Request - the mapping is published once here instead.
         if (!req->trace_id.empty())
             IMP_LOG_INFO("request %s -> engine req %d", req->trace_id.c_str(), req->id);
-        embed_prepare_(*req);
+        output_.embed_prepare(*req);
         // Logit lens and SAE (row 116) the load cannot serve are dropped; the rest set kReadout below
         // (eager decode, no ragged prefill, no speculation).
         if (req->logit_lens > 0 && !caps_.logit_lens)

@@ -127,7 +127,7 @@ public:
 
     // Teacher-forced perplexity over tokens[0..n-1]. Call AFTER a SINGLE-CHUNK
     // prefill of the same tokens (uses the persistent hidden_). Bench/eval
-    // only. For chunked prefill use Engine::begin/end_perplexity_capture,
+    // only. For chunked prefill use OutputCapture::begin/end_perplexity_capture,
     // which accumulates via perplexity_nll_partial after every chunk.
     double perplexity_nll(std::span<const int32_t> tokens, cudaStream_t stream = nullptr);
 

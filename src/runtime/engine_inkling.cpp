@@ -51,7 +51,7 @@ void Engine::inkling_unbind_stale_() {
 int Engine::inkling_prefix_reuse_limit_(Request& req) {
     InklingRuntime* rt = executor_ ? executor_->inkling_runtime() : nullptr;
     req.recurrent_restore.reset();
-    if (req.bypass_prefix_cache || ppl_capture_.active || !rt || !kv_manager_)
+    if (req.bypass_prefix_cache || output_.perplexity_active() || !rt || !kv_manager_)
         return 0;
     const std::span<const int32_t> key = req.key_tokens();
     int match = rt->bind_match(req.id, key);
@@ -162,7 +162,7 @@ int Engine::inkling_resume_(Request& req, int offset, cudaStream_t stream) {
         return offset;
     // A slot is busy while a request is bound to it: the request_tables row "inkling_slot" unbinds it on
     // finish and cancel. An empty span makes the slot forget its sequence.
-    const bool reuse = req.prefix_reuse_allowed() && !ppl_capture_.active;
+    const bool reuse = req.prefix_reuse_allowed() && !output_.perplexity_active();
     const std::span<const int32_t> key = reuse ? req.key_tokens() : std::span<const int32_t>();
     // inkling_prefix_reuse_limit_'s snapshot, saved at exactly the reused prefix.
     const RecurrentSnapshotEntry* e = req.recurrent_restore.get();
