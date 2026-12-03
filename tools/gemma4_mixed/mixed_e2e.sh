@@ -6,7 +6,7 @@
 # Env: IMP_MODELS_DIR (default $HOME/models), IMP_E2E_MODEL (default gemma-4-E4B-it), IMP_E2E_PORT (8097),
 #   IMP_E2E_AUDIO (a PCM16 mono 16 kHz WAV; default: 1.flac fetched from huggingface.co once, converted,
 #   cached in IMP_E2E_CACHE, default $HOME/.cache/imp-e2e), IMP_E2E_LOGDIR (keep responses + server log),
-#   IMP_E2E_HF_REF=1 (also run the HF fp32 CPU reference, ~32 GB RAM, and compare the first token).
+#   IMP_E2E_AUDIO_RE (transcript words the clip must yield; default the 1.flac words), IMP_E2E_HF_REF=1 (also run the HF fp32 CPU reference, ~32 GB RAM, and compare the first token).
 # Exit 0 only if: audio alone transcribes the clip, the mixed answer names the shapes and >= 3 transcript
 # words, the reversed part order and a repeat (prefix-cache salt path) answer byte-identically.
 set -uo pipefail
@@ -18,6 +18,7 @@ MODELS="${IMP_MODELS_DIR:-$HOME/models}"
 MODEL="${IMP_E2E_MODEL:-gemma-4-E4B-it}"
 PORT="${IMP_E2E_PORT:-8097}"
 CACHE="${IMP_E2E_CACHE:-$HOME/.cache/imp-e2e}"
+AUDIO_RE="${IMP_E2E_AUDIO_RE:-stew|dinner|turnip|carrot|potato}"
 PICTURE="$TREE/tests/fixtures/gemma4v_e4b/shapes.png"
 CLIP_URL="https://huggingface.co/datasets/Narsil/asr_dummy/resolve/main/1.flac"
 PROMPT="What shapes are in the image and what does the speaker say?"
@@ -73,7 +74,7 @@ check() {  # check <tag> <regex> <text>
 
 audio=$(ask audio "Transcribe the audio." "$WORK/part_a.json")
 echo "audio: $audio"
-check audio 'stew|dinner|turnip|carrot|potato' "$audio"
+check audio "$AUDIO_RE" "$audio"
 image=$(ask image "List the shapes in this image." "$WORK/part_i.json")
 echo "image: $image"
 mixed=$(ask mixed "$PROMPT" "$WORK/part_i.json" "$WORK/part_a.json")
@@ -81,7 +82,7 @@ echo "mixed: $mixed"
 echo "mixed usage: $(jq -c '.usage' "$WORK/resp_mixed.json")"
 check mixed 'square|rectangle' "$mixed"
 check mixed 'circle|triangle' "$mixed"
-check mixed 'stew|dinner|turnip|carrot|potato' "$mixed"
+check mixed "$AUDIO_RE" "$mixed"
 # >= 3 of the audio-only transcript's words of 5+ letters reappear in the mixed answer.
 hits=0
 for w in $(tr -cs 'A-Za-z' '\n' <<<"$audio" | tr 'A-Z' 'a-z' | awk 'length >= 5' | sort -u); do
