@@ -84,6 +84,8 @@ because every other cluster reads its buffers.
 
 ## `src/model/weight_upload.cpp`
 
+DONE 2026-12-03 (#3485): code LOC 675 / 259 / 567 / 504, `[allow]` row removed; CCN 99 -> 14, 85 -> 5, 71 -> 4.
+
 2431 lines, `[allow]` at 1895 code LOC; `Model::upload_weights_gpu` CCN 99 (pin 107),
 `upload_expert_weights` 85, `upload_layer_ssm_weights` 71. `UploadCtx` already carries the shared
 state, so the split is file moves plus two function splits:
