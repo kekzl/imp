@@ -193,6 +193,17 @@ public:
     // Cache key for the current state, including the partial codepoint.
     std::vector<int32_t> state_key() const;
 
+    // Live state as a value; its stack ids stay valid until the next compile (the arena only grows).
+    struct State {
+        GbnfStackSet stacks;
+        GbnfPartial partial;
+    };
+    State snapshot() const { return {stacks_, partial_}; }
+    void restore(const State& s) {
+        stacks_ = s.stacks;
+        partial_ = s.partial;
+    }
+
 private:
     [[nodiscard]] bool run(const std::string& text, GbnfStackSet& stacks, GbnfPartial& partial) const;
 

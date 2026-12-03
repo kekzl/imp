@@ -105,6 +105,20 @@ public:
     // Reset FSM state (call when request finishes).
     void reset();
 
+    // FSM state of every active constrainer as a value (sampled constrained verify, row 125):
+    // snapshot, mask + update along the drafts, restore. No device buffers, no caches.
+    struct Snapshot {
+        JsonConstrainer::Snapshot json;
+        SchemaConstrainer::Snapshot schema;
+        RegexConstrainer::Snapshot regex;
+        GrammarConstrainer::Snapshot grammar;
+    };
+    [[nodiscard]] Snapshot snapshot() const;
+    void restore(const Snapshot& s);
+    // The last apply_mask's verdict on `tok` for the constrainer that masks (apply_constraint_mask
+    // precedence: grammar > regex > schema > json); true when none is active.
+    [[nodiscard]] bool last_mask_allows(int32_t tok) const;
+
     // Check if any constraint is active.
     bool is_active() const noexcept {
         return active_json_ || active_schema_ || active_regex_ || active_grammar_;

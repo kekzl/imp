@@ -5,8 +5,23 @@
 #include "compute/schema_xml_delim.h"
 #include <algorithm>
 #include <array>
+#include <climits>
 
 namespace imp {
+
+namespace {
+// Bytes a plain token (no '"', '\\', control byte) may add with no simulation; -1 = simulate it.
+// Free string: any. min/maxLength string without a pattern: the length budget, as sim_string_pattern
+// counts it (simulating that vocab cost 15 ms per step on Qwen3.8, row 125).
+long long plain_token_budget(const SchemaFrame& f, bool free_string) {
+    if (free_string)
+        return LLONG_MAX;
+    if (f.phase != SchemaPhase::STRING_PATTERN || !f.node ||
+        (f.node->pattern_nfa && f.node->pattern_nfa->compiled()))
+        return -1;
+    return f.node->max_length >= 0 ? f.node->max_length - f.string_len : LLONG_MAX;
+}
+}  // namespace
 
 std::vector<uint8_t> SchemaConstrainer::mask_for_test(const std::vector<std::string>& texts) {
     vocab_size_ = static_cast<int>(texts.size());
@@ -52,6 +67,7 @@ void SchemaConstrainer::compute_token_allow_mask(uint16_t cat_mask) {
     const bool free_value_phase = (phase == SchemaPhase::FREE_VALUE);
     const bool free_string = (phase == SchemaPhase::STRING_VALUE) ||
                              (free_value_phase && top().free_grammar.current_state == JsonState::IN_STRING);
+    const long long plain_budget = plain_token_budget(top(), free_string);
     // XML cost control: XML phases delegate the whole vocab to per-token simulation
     // (category 0xFFFF), which deep-copies the frame stack per candidate (unchecked, near the
     // full vocab per step). Two shortcuts: tag phases probe all 256 first chars once on a
@@ -144,8 +160,8 @@ void SchemaConstrainer::compute_token_allow_mask(uint16_t cat_mask) {
             token_allow_[i] = completes ? (legal(text) ? 1 : 0) : 1;
             continue;
         }
-        if (free_string && !text.empty() && token_plain_[i]) {
-            token_allow_[i] = 1;
+        if (plain_budget >= 0 && !text.empty() && token_plain_[i]) {
+            token_allow_[i] = static_cast<uint8_t>(static_cast<long long>(text.size()) <= plain_budget);
             continue;
         }
         token_allow_[i] = legal(text) ? 1 : 0;

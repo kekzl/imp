@@ -10,6 +10,7 @@
 #include "runtime/lane_needs.h"
 #include "runtime/tool_call_gate.h"
 #include "runtime/spec_request.h"
+#include "runtime/spec_mask_econ.h"
 #include "exec/sae_token.h"
 #include "model/vision_spans.h"
 #include "vision/video_evs.h"
@@ -155,6 +156,10 @@ struct Request {
     // Sticky acceptance verdict: structured-but-mutating content (number tables) re-trips the
     // acceptance economics after every re-arm window; once doomed, give-up is final for this request.
     bool spec_acceptance_doomed = false;
+    // Sampled constrained verifies (row 125): mask cost vs eager; doomed = eager for the rest
+    // (constrained_refused).
+    MaskedVerifyTally spec_mask_tally;
+    bool spec_mask_doomed = false;
     // Token-Recycling feed cursor (speculative.token_recycling): output
     // tokens up to this index are already ingested into the engine's
     // adjacency table; prompt bigrams are fed once when it is 0.

@@ -665,6 +665,7 @@ std::vector<uint8_t> JsonConstrainer::mask_for_test(const std::vector<std::strin
 }
 
 void JsonConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t stream) {
+    last_mask_n_ = -1;
     if (!initialized_ || !dev_.categories() || !dev_.allowed_mask())
         return;
 
@@ -733,6 +734,7 @@ void JsonConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t s
                                                                 vocab_size,
                                                                 n_classified, /*use_token_allow=*/true);
     IMP_CUDA_CHECK_LAUNCH();
+    last_mask_n_ = n_classified;  // allow implies a category bit (build_token_allow)
 }
 
 }  // namespace imp

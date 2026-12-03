@@ -339,6 +339,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     // [speculative]
     B("speculative.ngram", cfg.speculative->ngram);
     B("speculative.sampled", cfg.speculative->sampled);
+    B("speculative.sampled_constrained", cfg.speculative->sampled_constrained);
     B("speculative.moe", cfg.speculative->moe);
     B("speculative.token_recycling", cfg.speculative->token_recycling);
     I("speculative.recycle_width", cfg.speculative->recycle_width);
