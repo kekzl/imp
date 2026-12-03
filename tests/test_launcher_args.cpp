@@ -226,12 +226,13 @@ static_assert(imp::GemmNvfp4TileSwigluQuantArgs{}.workspace == nullptr &&
               imp::GemmNvfp4TileSwigluQuantArgs{}.workspace_bytes == 0);
 static_assert(imp::GemmFp8TileArgs{}.variant == -1 && imp::GemmFp8TileArgs{}.workspace == nullptr &&
               imp::GemmFp8TileArgs{}.workspace_bytes == 0 && !imp::GemmFp8TileArgs{}.a_per_row);
-// mtp_draft_step: host token path, no NVFP4 / FP8 head view.
+// mtp_draft_step: host token path, no NVFP4 / FP8 head view, no top-2 probe.
 static_assert(imp::MtpDraftStepArgs{}.lm_head_nvfp4 == nullptr &&
               imp::MtpDraftStepArgs{}.d_prev_token == nullptr &&
               imp::MtpDraftStepArgs{}.d_out_token == nullptr &&
               imp::MtpDraftStepArgs{}.lm_head_fp8 == nullptr &&
-              imp::MtpDraftStepArgs{}.lm_head_fp8_scales == nullptr);
+              imp::MtpDraftStepArgs{}.lm_head_fp8_scales == nullptr &&
+              imp::MtpDraftStepArgs{}.d_top2 == nullptr);
 // mtp_workspace_allocate's 2-argument form: no MoE, no attention, one KV slot, no hc streams.
 static_assert(imp::MtpWorkspaceAllocateArgs{}.n_experts == 0 && imp::MtpWorkspaceAllocateArgs{}.top_k == 0 &&
               imp::MtpWorkspaceAllocateArgs{}.expert_d_ff == 0 &&
