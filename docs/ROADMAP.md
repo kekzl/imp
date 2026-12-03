@@ -60,7 +60,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-176), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-177), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -70,6 +70,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-33 | MaxL1 carveout on MoE NVFP4 decode GEMVs | BLOCKED: the KPAR path runs only at K/16 > 512, no local model reaches it | [`DISPATCH_CLEANUP.md`](archive/audit/DISPATCH_CLEANUP.md) "2026-10-17 C-017 / C-018", row `open` |
 | B-154 | `imp-quantize`: the activation pre-scale (x64 / x16 / x8) is documented modelopt-safe (`act_prescale.h`), but `plan_fused_scales` runs after it for every format, so GLM `up_proj` x64 sets `gate_proj`'s tensor scale and pushes its micro-scales toward the 2^-9 clamp | BLOCKED 2026-12-02: needs a PPL A/B on GLM-4.7-Flash (GPU) before any claim; no GLM checkpoint in `/srv/models` | AUDIT_SURFACES Q-2 |
 | B-175 | Gemma-4 SafeTensors vision vs HF Gemma4Processor + Gemma4Model: every picture is one 768 x 768 square (HF keeps the aspect ratio, up to 280 tokens), image tokens attend causally in the LM (HF `use_bidirectional_attention: vision`); gemma-4-E2B-it clipped tower untested | OPEN | [`LIMITATIONS.md`](LIMITATIONS.md) Gemma-4 vision row, #3446, #3494 |
+| B-178 | Gemma-4 with `tools` cannot turn thinking off: `enable_thinking: false` renders the same prompt as thinking on (377 tokens on Gemma-4-26B-A4B-it-NVFP4 and gemma-4-E4B-it, picture in the second user turn plus `get_weather`, 2026-12-03); read from the code, not measured: the server treats Gemma-4 as a non-thinking model (no `<think>` token, `snap.is_think_model` false) and the Jinja tools path stamps thinking on | OPEN: pass the request's switch to the Gemma-4 template (its `enable_thinking` variable) on both the tools and the plain render; acceptance: prompt tokens differ between the two arms as in HF `apply_chat_template(..., enable_thinking=False)`, a text request without tools included | `src/model/chat_template.cpp:927 apply_jinja_with_tools`, `tools/imp-server/handlers_chat_core.cpp:381 ctx.snap.enable_thinking` |
 
 ## Not gaps
 

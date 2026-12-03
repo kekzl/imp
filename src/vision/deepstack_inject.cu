@@ -11,7 +11,8 @@ namespace {
 // and reading the same way is the cheapest way to keep them from drifting apart.
 __global__ void add_vision_embeddings_kernel(half* __restrict__ hidden, const int32_t* __restrict__ token_ids,
                                              const half* __restrict__ embeddings, int vision_token_id,
-                                             int n_tokens, int d_model, int n_vision_tokens, int emb_offset) {
+                                             int vision_token_id2, int n_tokens, int d_model,
+                                             int n_vision_tokens, int emb_offset) {
     // Placeholder index within this call's token span; the embedding it wants
     // sits `emb_offset` further into the buffer (see the header).
     const int vision_idx = blockIdx.x;
@@ -22,7 +23,8 @@ __global__ void add_vision_embeddings_kernel(half* __restrict__ hidden, const in
     int count = 0;
     int token_pos = -1;
     for (int i = 0; i < n_tokens; ++i) {
-        if (token_ids[i] == vision_token_id) {
+        const int32_t t = token_ids[i];
+        if (t == vision_token_id || (vision_token_id2 >= 0 && t == vision_token_id2)) {
             if (count == vision_idx) {
                 token_pos = i;
                 break;
@@ -45,8 +47,8 @@ __global__ void add_vision_embeddings_kernel(half* __restrict__ hidden, const in
 }  // namespace
 
 void launch_add_vision_embeddings(half* hidden, const int32_t* token_ids, const half* embeddings,
-                                  int vision_token_id, int n_tokens, int d_model, int n_vision_tokens,
-                                  int emb_offset, cudaStream_t stream) {
+                                  int vision_token_id, int vision_token_id2, int n_tokens, int d_model,
+                                  int n_vision_tokens, int emb_offset, cudaStream_t stream) {
     if (n_vision_tokens <= 0 || !embeddings || !token_ids)
         return;
     // Everything from emb_offset on is still unwritten; blocks past that would
@@ -55,8 +57,8 @@ void launch_add_vision_embeddings(half* hidden, const int32_t* token_ids, const 
     if (emb_offset < 0 || remaining <= 0)
         return;
     add_vision_embeddings_kernel<<<remaining, 256, 0, stream>>>(hidden, token_ids, embeddings,
-                                                                vision_token_id, n_tokens, d_model,
-                                                                n_vision_tokens, emb_offset);
+                                                                vision_token_id, vision_token_id2, n_tokens,
+                                                                d_model, n_vision_tokens, emb_offset);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

@@ -91,7 +91,8 @@ size_t combine_image_hash(size_t running, size_t next);
 // Count of image tokens before `upto`: the embedding index a chunk starting there must
 // resume from. Without this, image tokens crossing a chunk boundary restart at the image's
 // first embedding. `upto` is clamped, so a prefix-cache offset past the prompt is not special.
-int image_tokens_before(const std::vector<int32_t>& tokens, int32_t pad_id, int upto);
+// pad_id2 >= 0 counts a second placeholder id too (one buffer for images and audio, B-176).
+int image_tokens_before(const std::vector<int32_t>& tokens, int32_t pad_id, int upto, int32_t pad_id2 = -1);
 
 // Prompt positions of pad_id in order, when they are exactly the pictures' rows: counts[k] > 0,
 // sum == pad count (picture k owns the next counts[k]). Else the reason: the request must fail,

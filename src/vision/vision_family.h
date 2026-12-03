@@ -50,7 +50,8 @@ struct VisionPromptLayout {
 };
 
 // None maps to the Qwen3-VL layout: a build without a tower renders no blocks. Gemma4 never asks: its
-// pictures render through the mmproj prompt (ChatTemplate::apply_with_image).
+// pictures render through the mmproj prompt (GGUF, ChatTemplate::apply_with_image) or, from SafeTensors,
+// through the model's own template (place_gemma4v_images, tools/imp-server/vision_parts.h).
 const VisionPromptLayout& vision_prompt_layout(VisionFamily f);
 
 // One block per part in `order` ('i' image, 'v' video), content order. video_frames[k]: frames of
