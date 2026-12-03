@@ -2,7 +2,8 @@
 // with (PNG decode, 768 x 768 square, gemma4v encoder, embed_vision projection), vs HF Gemma4VisionModel
 // + Gemma4MultimodalEmbedder fp32 on CPU (tools/gemma4v_fixture/run_ref.sh). Bound: worst-row cosine
 // >= 0.999 per image (committed scene: 0.99934); a photo reaches 0.9859 (IMP_TEST_GEMMA4V_REF_DIR). 768 x 768
-// images, which HF's processor passes unresized.
+// images, which HF's processor passes unresized. gemma-4-E4B-it (clipped linears) against
+// tests/fixtures/gemma4v_e4b: committed scene 0.999996, 0.41-0.66 with the clamps off.
 
 #include "memory/vram_allocator.h"
 #include "model/model.h"
