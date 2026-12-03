@@ -375,7 +375,7 @@ void BatchingEngine::worker_loop() {
                     // meanwhile, so
                     // it can't starve behind same-adapter traffic.
                     const int want_lora = pending_queue_.front()->request->lora_id;
-                    if (want_lora != engine->active_lora()) {
+                    if (want_lora != engine->steering().active_lora()) {
                         if (!active_requests_.empty())
                             break;
                         if (!engine->lora_set(want_lora)) {

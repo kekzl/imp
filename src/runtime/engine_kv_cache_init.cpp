@@ -1186,12 +1186,6 @@ void Engine::init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effectiv
     d_pf_positions_ = ints(lay.pf_pos);
     d_pf_block_tables_ = ints(lay.pf_bt);
     d_pf_context_lens_ = ints(lay.pf_ctx);
-    d_rg_token_ids_ = reinterpret_cast<int32_t*>(base + lay.rg_tok);
-    d_rg_positions_ = ints(lay.rg_pos);
-    d_rg_block_tables_ = ints(lay.rg_bt);
-    d_rg_context_lens_ = ints(lay.rg_ctx);
-    d_rg_seq_offsets_ = ints(lay.rg_soff);
-    d_rg_ssm_slots_ = ints(lay.rg_slots);
     d_agl_block_tables_ = ints(lay.agl_bt);
     d_cp_block_tables_ = ints(lay.cp_bt);
     d_cp_token_ = reinterpret_cast<int32_t*>(base + lay.cp_token);
@@ -1203,8 +1197,15 @@ void Engine::init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effectiv
     }
     // diagnostics.graph_slot_pool=false: capacity 0, so both graph runners take their per-burst fallback.
     pool_bt_cap_ = runtime_config_.diagnostics->graph_slot_pool ? bt_cap : 0;
-    rg_rows_cap_ = rt_.max_seq_len;
-    rg_seq_cap_ = seq_cap;
+    ragged_.bind_pool({.rows_cap = rt_.max_seq_len,
+                       .seq_cap = seq_cap,
+                       .bt_cap = pool_bt_cap_,
+                       .tok = reinterpret_cast<int32_t*>(base + lay.rg_tok),
+                       .pos = ints(lay.rg_pos),
+                       .bt = ints(lay.rg_bt),
+                       .ctx = ints(lay.rg_ctx),
+                       .soff = ints(lay.rg_soff),
+                       .slots = ints(lay.rg_slots)});
     // M-RoPE uploads sized once: prefill rows to the executor's chunk ceiling, decode rows to the batch
     // ceiling.
     if (model_->config_.has_mrope())

@@ -13,7 +13,7 @@ namespace imp {
 struct ServingMetadataLayout {
     // Serial prefill (engine_prefill.cpp): one chunk, one block table.
     size_t pf_tok = 0, pf_pos = 0, pf_bt = 0, pf_bt_swa = 0, pf_ctx = 0;
-    // Ragged prefill (engine_prefill_ragged.cpp): rows in total, seq_cap tables.
+    // Ragged prefill (prefill/ragged_prefill.cpp): rows in total, seq_cap tables.
     size_t rg_tok = 0, rg_pos = 0, rg_bt = 0, rg_ctx = 0, rg_soff = 0, rg_slots = 0;
     // Async single-sequence graph loop (decode_graph/decode_graph_loop.cpp): one table.
     size_t agl_bt = 0, agl_bt_swa = 0;

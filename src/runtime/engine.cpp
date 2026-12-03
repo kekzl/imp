@@ -345,67 +345,12 @@ void Engine::invalidate_forward_graphs(const char* reason) {
                  static_cast<unsigned long long>(epoch));
 }
 
-int Engine::lora_load(const std::string& path) {
-    if (looped_) {
-        IMP_LOG_ERROR("lora: %s refused, the Looped adapter owns the LoRA slot", path.c_str());
-        return 0;
-    }
-    if (!caps_.lora) {
-        IMP_LOG_ERROR("lora: %s refused, the loaded forward applies no adapter", path.c_str());
-        return 0;
-    }
-    // Inkling's forward adapts q / k / v / o of its own layers (exec/inkling_registry.h), nothing else.
-    const InklingRuntime* ink = executor_ ? executor_->inkling_runtime() : nullptr;
-    const int n_layers = ink ? ink->w.cfg.n_layers : (model_ ? model_->n_layers() : 0);
-    auto a = std::make_unique<LoraAdapter>();
-    a->set_targets(ink ? kInklingLoraTargets : LoraTargets{});
-    if (!a->load(path, n_layers))
-        return 0;
-    // The adapter's declared widths become kernel extents (K is read from the
-    // projection input, N written to its output), so they are held against
-    // the base model here, not discovered on device (AUDIT_ARCH_2026 F1-6).
-    if (model_) {
-        const auto& cfg = model_->config();
-        const int hd = cfg.head_dim > 0 ? cfg.head_dim : cfg.d_model / std::max(cfg.n_heads, 1);
-        LoraDims dims = ink ? inkling_lora_dims(ink->w.cfg)
-                            : LoraDims{cfg.d_model, cfg.n_heads * hd, cfg.n_kv_heads * hd, cfg.d_ff};
-        if (!ink)
-            for (int l = 0; l < model_->n_layers(); ++l) {
-                const TransformerLayer& ly = model_->layer(l);
-                if (ly.wq.data != nullptr && ly.wq.shape[0] > static_cast<int64_t>(dims.q_out))
-                    dims.q_proj_out = static_cast<int>(ly.wq.shape[0]);  // q rows + per-head output gate
-                if (ly.gdn_gate.data != nullptr) {
-                    dims.gdn_qkv = cfg.ssm_conv_channels();
-                    dims.gdn_inner = cfg.ssm_inner_size;
-                    dims.gdn_heads = cfg.ssm_dt_rank;
-                }
-            }
-        std::string why;
-        if (!a->check_dims(dims, &why)) {
-            IMP_LOG_ERROR("LoRA: %s refused: %s", path.c_str(), why.c_str());
-            return 0;
-        }
-    }
-    // I2: the rank scratch now, not when a request switches to the adapter.
-    if (executor_ && !executor_->reserve_lora_scratch(a->max_rank())) {
-        IMP_LOG_ERROR("LoRA: %s refused: no VRAM for its rank scratch", path.c_str());
-        return 0;
-    }
-    lora_adapters_.push_back(std::move(a));
-    return static_cast<int>(lora_adapters_.size());  // 1-based id
-}
-
 bool Engine::lora_set(int id) {
-    if (looped_)
-        return id == 0;  // the Looped adapter stays active
-    if (id < 0 || id > static_cast<int>(lora_adapters_.size()))
+    bool changed = false;
+    if (!steering_.lora_select(id, changed))
         return false;
-    if (id > 0 && !lora_adapters_[id - 1])
-        return false;  // unloaded slot
-    if (id == active_lora_)
+    if (!changed)
         return true;
-    active_lora_ = id;
-    executor_->set_lora(id == 0 ? nullptr : lora_adapters_[id - 1].get());
     // Captured graphs hold the previous forward (with/without the LoRA kernels, the old adapter's pointers).
     invalidate_forward_graphs("lora_set");
     IMP_LOG_INFO("LoRA: active adapter -> %d%s", id, id == 0 ? " (base)" : "");
@@ -413,12 +358,11 @@ bool Engine::lora_set(int id) {
 }
 
 bool Engine::lora_unload(int id) {
-    if (id <= 0 || id > static_cast<int>(lora_adapters_.size()) || !lora_adapters_[id - 1])
+    if (!steering_.lora_loaded(id))
         return false;
-    if (id == active_lora_ && !lora_set(0))
+    if (id == steering_.active_lora() && !lora_set(0))
         return false;
-    lora_adapters_[id - 1].reset();
-    IMP_LOG_INFO("LoRA: adapter %d unloaded", id);
+    steering_.lora_free(id);
     return true;
 }
 
@@ -428,8 +372,8 @@ bool Engine::lora_unload(int id) {
 // Computed once at admission; five call sites read it and must agree.
 size_t Engine::prefix_salt_(const Request& req) const {
     size_t salt = req.cache_key_tokens.empty() ? req.vision_content_hash : 0;
-    if (active_lora_ != 0)
-        salt ^= (static_cast<size_t>(active_lora_) + 1) * 0x9E3779B97F4A7C15ULL;
+    if (const int lora = steering_.active_lora(); lora != 0)
+        salt ^= (static_cast<size_t>(lora) + 1) * 0x9E3779B97F4A7C15ULL;
     salt ^= steering_.control_vector_salt();   // steered KV must not serve an unsteered prompt
     for (const auto& [id, v] : req.sae_clamp)  // SAE clamps edit the prompt's residual too (row 116)
         salt = (salt ^ (static_cast<size_t>(id) * 0x9E3779B97F4A7C15ULL) ^ std::bit_cast<uint32_t>(v)) *

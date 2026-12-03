@@ -477,7 +477,7 @@ struct Request {
     }
 
     // May this request be a row of the cross-sequence ragged prefill? Score rows yes: the
-    // epilogue reads their compacted last row (#2198 shared). Engine::prefill_ragged_req_ok_.
+    // epilogue reads their compacted last row (#2198 shared). RaggedPrefill::member_ok.
     [[nodiscard]] bool ragged_prefill_allowed() const {
         const bool has_vision = !images.empty() || !audios.empty() || !qwen_patches.empty() || vision_emb ||
                                 n_vision_tokens > 0;

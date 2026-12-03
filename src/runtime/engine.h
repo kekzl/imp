@@ -14,6 +14,7 @@
 #include "runtime/kv_pressure/kv_pressure.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/output/output_capture.h"
+#include "runtime/prefill/ragged_prefill.h"
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_metrics_snapshot.h"
@@ -59,7 +60,6 @@ struct QwenPatches;      // src/vision/image_processor.h
 struct Request;          // runtime/request.h: complete only in the TUs that read it
 struct ShadowPlanProbe;  // src/runtime/plan_shadow.h
 struct PlanResult;       // src/memory/plan.h
-class LoraAdapter;         // src/lora/lora_adapter.h
 class LayerOffloadManager;     // src/memory/layer_offload.h
 class TokenRecycleTable;       // src/runtime/token_recycle_draft.h
 class RecurrentSnapshotStore;  // src/memory/recurrent_snapshot_store.h
@@ -95,14 +95,10 @@ public:
     // (core/graph_epoch.h, I3) and tears down the families that hold in-flight or request state.
     void invalidate_forward_graphs(const char* reason);
 
-    // LoRA hot-swap (#522): activation-path low-rank deltas, compose with
-    // every quant tier (no weight patching). Swapping invalidates decode
-    // graphs (captures hold adapter kernels/pointers); swap between requests.
-    // lora_load returns adapter id >= 1, or 0 on failure; id 0 = base model.
-    int lora_load(const std::string& path);
+    // LoRA hot-swap (#522): steering().lora_load / active_lora hold the adapters. Swapping
+    // invalidates decode graphs (captures hold adapter kernels/pointers); swap between requests.
     [[nodiscard]] bool lora_set(int id);  // 0 deactivates
     [[nodiscard]] bool lora_unload(int id);  // frees it; slot stays empty, ids never reused (prefix salt = id)
-    int active_lora() const { return active_lora_; }
 
     // Control vector (row 114) activation: RequestSteering::control_vector_select, then the graph re-capture.
     [[nodiscard]] bool control_vector_set(int id, float scale);
@@ -157,13 +153,8 @@ public:
     KVCache* kv_cache() const noexcept { return kv_cache_raw_; }
     // Counters (KV pressure, swaps, growths, StreamingLLM, graph demotion and replays, prefill
     // graphs, kv_pool_floored) are fields of metrics_snapshot(), not accessors (B-172 step 1).
-    // Most sequences one ragged prefill forward carried since the last reset (tests, #2198).
-    int ragged_prefill_max_seqs() const noexcept {
-        return ragged_prefill_max_seqs_.load(std::memory_order_relaxed);
-    }
-    void reset_ragged_prefill_max_seqs() noexcept {
-        ragged_prefill_max_seqs_.store(0, std::memory_order_relaxed);
-    }
+    // Ragged prefill and mixed riders (B-172 step 9b, prefill/): max_seqs / reset_max_seqs (tests, #2198).
+    RaggedPrefill& ragged_prefill() noexcept { return ragged_; }
     const RecurrentSnapshotStore* recurrent_snapshots() const noexcept { return recurrent_snapshots_.get(); }
     Model* model() const noexcept { return model_.get(); }
     // Effective context window allocated by the engine (VRAM-aware auto-sizing
@@ -242,8 +233,6 @@ private:
     // is a few empty pointers until first capture).
     static constexpr int kMaxGraphPoolSize = DecodeGraphRunner::kMaxGraphPoolSize;
     CudaGraphRunner decode_graph_pool_[kMaxGraphPoolSize];  // index = n_sequences - 1
-    std::vector<std::unique_ptr<LoraAdapter>> lora_adapters_;
-    int active_lora_ = 0;
     std::unique_ptr<struct LoopedEngine> looped_;  // runtime/engine_looped.h; user adapters refused
     // Pool graph for n_seq rows: graphs on, pool slot exists, and no 2+ row F16-expert MoE (B-170).
     [[nodiscard]] bool decode_graph_usable_(int n_seq) const;
@@ -341,14 +330,7 @@ private:
     // from max_seq_len, max_batch_size and the block-table ceiling.
     void init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effective, int kv_bs);
     int pool_bt_cap_ = 0;                // ints per block-table region
-    int rg_rows_cap_ = 0;                // ragged prefill: rows per wave
-    int rg_seq_cap_ = 0;                 // ragged prefill: members per wave
-    int32_t* d_rg_token_ids_ = nullptr;  // ragged prefill (engine_prefill_ragged.cpp)
-    int* d_rg_positions_ = nullptr;
-    int* d_rg_block_tables_ = nullptr;  // [rg_seq_cap_ x pool_bt_cap_]
-    int* d_rg_context_lens_ = nullptr;
-    int* d_rg_seq_offsets_ = nullptr;  // [rg_seq_cap_ + 1]
-    int* d_rg_ssm_slots_ = nullptr;
+    // Ragged prefill regions: ragged_ (RaggedPrefill::MetaPool).
     int* d_agl_block_tables_ = nullptr;  // DecodeGraphRunner::launch_loop (launch_inputs_)
     int* d_agl_block_tables_swa_ = nullptr;
     int* d_cp_block_tables_ = nullptr;  // constrained pipeline (graph_.constrained())
@@ -443,7 +425,7 @@ private:
                              recurrent_slot_of_,
                              recurrent_snapshots_,
                              chat_template_};
-    RequestSteering steering_{services_};
+    RequestSteering steering_{services_, looped_};  // + LoRA adapters (Looped owns the slot when set)
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
     OutputCapture output_{services_};  // embeddings, rerank scores, perplexity, encoder, constraint pool
@@ -459,6 +441,9 @@ private:
     // Inkling2-Loop pool bind, slot resume, prefix-reuse cap, cross-slot snapshots (inkling/); creates
     // recurrent_snapshots_ on Inkling, reads output_ and media_ (declared before it).
     InklingServing inkling_{services_, recurrent_snapshots_, output_, media_};
+    // Ragged prefill gates, wave geometry, forward and epilogue, mixed riders (prefill/); after stop_,
+    // spec_ and mrope_, which it holds by reference.
+    RaggedPrefill ragged_{services_, stop_, spec_, mrope_};
     // The init-time Engine fields the decode graph launches read (serving pool views, SWA burst cap).
     [[nodiscard]] DecodeGraphRunner::LaunchInputs launch_inputs_() const;
     // The Engine state StopAndSnapshot's prefix-snapshot decisions read (chunking, C-API picture).
@@ -593,26 +578,16 @@ private:
     // Process one prefill request (called from step_prefill).
     void step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t stream);
 
-    // ── Cross-sequence ragged prefill (runtime.prefill_batch, roadmap 0(d)) ──
-    // Model/engine-level gate (lazily probes the layer stack once: Mamba2 and
-    // MLA are out of scope, GDN requires the fused batched scan route).
-    [[nodiscard]] bool prefill_ragged_enabled_();
-    // Per-request gate (Request::ragged_prefill_allowed): vision, embeddings, logprobs and
-    // constrained decoding keep the serial path.
-    [[nodiscard]] bool prefill_ragged_req_ok_(const Request& req) const;
+    // ── Cross-sequence ragged prefill (runtime.prefill_batch, roadmap 0(d)), glue over ragged_ ──
     // Concatenate the next chunk of each request into one ragged forward
     // (capped at effective_chunk total rows); requests that do not fit stay in
-    // sched_prefill_batch_ for the next step. Implementation:
-    // engine_prefill_ragged.cpp.
+    // sched_prefill_batch_ for the next step. Engine allocates KV, cancels and finishes.
     // `riders` (mixed step): decoding requests whose next
     // token rides the same forward as one-row members, sampled with the
     // decode sampler and distributed by step_decode_process_outputs, so the
     // step needs no separate decode forward.
     void step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, int effective_chunk,
                               cudaStream_t stream, std::vector<std::shared_ptr<Request>>* riders = nullptr);
-    // Last-chunk epilogue of one ragged row: score capture + finish, or sample + stop check.
-    void ragged_finish_row_(std::shared_ptr<Request>& req, const Tensor& row, cudaStream_t stream);
-    int prefill_ragged_model_ok_ = -1;  // lazy probe: -1 unknown, 0 no, 1 yes
 
     // ── Mixed prefill+decode step ──
     // While a burst ingests, every prefill step is followed by a decode step
@@ -620,15 +595,11 @@ private:
     // decoders as one-row members of the ragged prefill forward removes it:
     // their GEMM rows are free next to 2048 prefill rows, their attention
     // runs the per-sequence prefill route, sampling and delivery stay the
-    // decode path's. Dense models only (no recurrent state to carry), and
-    // only decoders the ragged path admits.
-    [[nodiscard]] bool mixed_rider_ok_(const Request& r) const;
+    // decode path's. Only decoders the ragged path admits (RaggedPrefill::rider_ok).
     // The decoders that ride this step (each with its KV block prepared),
-    // empty when the step is not mixed. Fills mixed_served_this_step_.
+    // empty when the step is not mixed.
     void mixed_collect_riders_(std::vector<std::shared_ptr<Request>>& riders);
     bool mixed_served_this_step_ = false;
-    std::atomic<uint64_t> mixed_decode_steps_{0};
-    std::atomic<int> ragged_prefill_max_seqs_{0};
 
     // step_decode sub-phase, one decoder: KV block for this step's token,
     // SWA window, StreamingLLM valves. False = cancelled, skip this step.

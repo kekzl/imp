@@ -82,7 +82,7 @@ void Engine::step_prefill(cudaStream_t stream) {
 
     // Mixed step: the decoders ride this step's ragged forward
     // as one-row members, so their rows come off the same row cap and no decode forward runs.
-    const bool ragged_mode = prefill_ragged_enabled_();
+    const bool ragged_mode = ragged_.enabled(output_.perplexity_active(), media_.has_vision_input());
     std::vector<std::shared_ptr<Request>> riders;
     if (ragged_mode)
         mixed_collect_riders_(riders);
@@ -148,7 +148,8 @@ void Engine::step_prefill(cudaStream_t stream) {
         // that does not finish the prompt.
         const int remaining = static_cast<int>(req->input_tokens.size()) - req->prefill_offset;
         const int chunk_tokens = std::min(std::max(remaining, 0), effective_chunk);
-        const bool rides_ragged = ragged_mode && prefill_ragged_req_ok_(*req);
+        const bool rides_ragged = ragged_mode &&
+                                  ragged_.member_ok(*req, static_cast<int>(sched_prefill_batch_.size()));
         int charge;
         int rows = chunk_tokens;
         if (rides_ragged) {

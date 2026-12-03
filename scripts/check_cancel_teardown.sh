@@ -10,6 +10,7 @@ ROOT="${1:-.}"
 FILES="src/runtime/engine_scheduler.cpp \
        src/runtime/engine_prefill.cpp \
        src/runtime/engine_prefill_ragged.cpp \
+       src/runtime/prefill/ragged_prefill.cpp \
        src/runtime/engine_decode_pipeline.cpp"
 
 CALLS=0

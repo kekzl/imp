@@ -465,6 +465,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/steering/steering_sae.cpp
     src/runtime/phrase_regex.cpp
     src/runtime/steering/steering_cfg.cpp
+    src/runtime/steering/steering_lora.cpp
     src/runtime/init/init_resolver.cpp
     src/runtime/init/init_plan.cpp
     src/runtime/init/init_inkling.cpp
@@ -483,6 +484,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/steering/steering_prompt_logprobs.cpp
     src/runtime/engine_decode_pipeline.cpp
     src/runtime/engine_prefill_ragged.cpp
+    src/runtime/prefill/ragged_prefill.cpp
     src/runtime/media/media_frontend.cpp
     src/runtime/media/media_inkling.cpp
     src/runtime/qwen3vl/mrope_binder.cpp

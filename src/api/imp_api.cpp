@@ -288,7 +288,7 @@ ImpError imp_lora_load(ImpContext ctx, const char* path, int32_t* out_id) {
     if (!ctx || !ctx->engine || !path || !out_id)
         return IMP_ERROR_INVALID_ARG;
     try {
-        int id = ctx->engine->lora_load(path);
+        int id = ctx->engine->steering().lora_load(path);
         if (id <= 0)
             return IMP_ERROR_INVALID_MODEL;
         *out_id = id;
