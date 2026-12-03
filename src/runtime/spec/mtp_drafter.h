@@ -6,6 +6,7 @@
 // SpecDecoder stays under the 60-function ratchet. TUs: spec_mtp*.cpp.
 
 #include "runtime/engine_services.h"
+#include "runtime/spec/mtp_alt_probe.h"
 #include "runtime/spec_batch_verify_state.h"
 
 #include <cuda_runtime.h>
@@ -64,9 +65,10 @@ public:
     // ── Drafting (spec_mtp.cpp) ──
     // draft_one: one draft step. Not for direct production use; wired
     // into the decode loop internally.
+    // d_top2: ranks 1-2 of the step's logits (diagnostics.mtp_alt_probe), nullptr = none.
     [[nodiscard]] bool draft_one(int prev_token_id, const void* d_h_prev, int hidden_dim, int vocab_size,
                                  int* out_token_id, const int32_t* d_prev_token = nullptr,
-                                 int32_t* d_out_token = nullptr);
+                                 int32_t* d_out_token = nullptr, int32_t* d_top2 = nullptr);
     // Feed one prefill chunk's (token, hidden) pairs into the MTP-side KV
     // cache so the head enters decode with the same context as the main
     // model. Call right after the chunk forward (hidden_ holds only this
@@ -155,6 +157,11 @@ public:
     // a multi-candidate chunk.
     void post_verify_update(const Request& req, int emitted, int row0 = 0);
     void unbind(const char* why);
+    // diagnostics.mtp_alt_probe (spec_mtp_batched.cpp): score one verify of req's chain, before the next
+    // draft replaces it. draft = the verified drafts, target = the verify's token per row (nd + 1),
+    // matched = drafts accepted. No-op with the probe off, a non-MTP or a sampled verify.
+    void alt_probe_score(const Request& req, bool from_mtp, bool greedy, std::span<const int32_t> draft,
+                         const int32_t* target, int matched);
 
     // ── Batched feeds (spec_mtp_batched.cpp, spec_mtp_head_graph.cpp) ──
     // After a batched verify: one ragged head pass over every bound
@@ -205,6 +212,15 @@ private:
     void batched_set_draft(const Request& req, int emitted, std::span<const int32_t> drafts);
     // track_decode past the sync gate: norm the step's hidden row, chain-draft K tokens, keep one pair.
     void decode_chain(int32_t next_token, void* h_data, int cur_pos, int K);
+    // diagnostics.mtp_alt_probe (spec_mtp_batched.cpp): b's pending chain gets its rank-2 tokens from top2
+    // (2 ints per level, n levels, -1 past them); alt_record_pass does it for every request of a head pass
+    // (top-2 rows laid out like its drafts); the summary line every kMtpAltProbeLogEvery verifies, or now
+    // when forced.
+    void alt_record(MtpBind& b, const int32_t* top2, int n);
+    void alt_record_pass(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& bound_g,
+                         int levels, int n_out, cudaStream_t stream);
+    void alt_probe_log(bool force);
+    void alloc_alt_probe();  // enable(): d_alt_top2_ with the probe on (spec_mtp_workspace.cpp)
 
     EngineServices svc_;
 
@@ -235,6 +251,10 @@ private:
     MtpBind mtp_active_;  // the active binding (req >= 0)
     MtpBindPool mtp_pool_;
     std::unique_ptr<MtpHeadGraphs, MtpHeadGraphsDeleter> mtp_head_graphs_;
+    // diagnostics.mtp_alt_probe: ranks 1-2 per draft row of one pass (kMtpChainSlots x kMtpMaxChainK rows),
+    // allocated by enable() only with the probe on; its counters.
+    VramOwned<int32_t> d_alt_top2_;
+    MtpAltProbe alt_probe_;
 };
 
 }  // namespace imp
