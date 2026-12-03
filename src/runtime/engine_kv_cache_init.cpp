@@ -301,7 +301,7 @@ ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, con
     probe.ssm_state_bytes = vb.ssm_footprint_bytes;
     probe.recurrent_snapshot_bytes = recurrent_snapshot_plan_bytes(c, vb.ssm_footprint_bytes,
                                                                    ssm_reserved_slots);
-    // Inkling2-Loop: the cross-slot snapshot store's device slots (Engine::inkling_init_snapshots_).
+    // Inkling2-Loop: the cross-slot snapshot store's device slots (InklingServing::init_snapshots).
     if (const InklingRuntime* rt = executor ? executor->inkling_runtime() : nullptr;
         rt && !rt->slots.empty() && c.rt.use_prefix_caching && c.rc.server.recurrent_snapshot_mb > 0) {
         const size_t e = rt->slots[0]->snapshot_bytes(),
@@ -1072,7 +1072,7 @@ bool Engine::init_kv_cache() {
     }
     enable_sparse_key_minmax(ctx, *kv_cache_raw_);
     enable_prefix_caching(ctx, *kv_manager_, fingerprint, stream_);
-    inkling_attach_pool_();
+    inkling_.attach_pool(scheduler_.get(), kv_replan_.armed, [this](int id) { return held_request_(id); });
 
     executor_->set_kv_layer_map(kv.layer_map);
     apply_checkpoint_fp8_kv_scales(*executor_, *model_, kv.layer_map, rt_.kv_cache_dtype, runtime_config_);

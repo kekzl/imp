@@ -214,7 +214,7 @@ bool Engine::prefill_allocate_kv_blocks_(std::shared_ptr<Request>& req, int kv_b
     // An image request participates only through its content hash (cache is
     // addressed by TOKEN IDS, every image token shares one id): a request with
     // an image but no hash is excluded outright, degrading to "no reuse", never to "the previous picture".
-    // Inkling2-Loop: inkling_resume_ already rewound its slot to this offset, reuse is decided at admission.
+    // Inkling2-Loop: inkling_.resume already rewound its slot to this offset, reuse is decided at admission.
     const bool cacheable = req->prefix_reuse_allowed() && model_->config().arch != ModelArch::INKLING2;
     if (kv_manager_->prefix_caching_enabled() && existing == 0 && offset == 0 &&
         !output_.perplexity_active() && !req->embedding_request && cacheable) {
@@ -400,7 +400,8 @@ bool Engine::prefill_upload_metadata_(std::shared_ptr<Request>& req, const std::
 void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t pf_stream) {
     const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
     int total_input = static_cast<int>(req->input_tokens.size());
-    int offset = inkling_resume_(*req, req->prefill_offset, pf_stream);
+    int offset = inkling_.resume(*req, req->prefill_offset, pf_stream,
+                                 [this](int id) { return held_request_(id); });
     if (offset < 0) {  // Inkling: no sequence slot for it, or its pictures failed to encode
         req->status = RequestStatus::CANCELLED;
         cancel_sequence_(req);

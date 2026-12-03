@@ -166,7 +166,7 @@ void inkling_fit_context(const InitResolveCtx& c, const GraphExecutor* executor,
     InklingRuntime* rt = executor ? executor->inkling_runtime() : nullptr;
     if (!c.plan.inkling_ctx_auto || !rt || plan_blocks <= 0 || block_bytes == 0 || kv_bs <= 0)
         return;
-    // The draft loads after the pool (Engine::inkling_attach_pool_): its shard stands for its weights and
+    // The draft loads after the pool (InklingServing::attach_pool): its shard stands for its weights and
     // contexts. Per slot one block more: the rows a decode step writes past the context.
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -187,7 +187,7 @@ void inkling_fit_context(const InitResolveCtx& c, const GraphExecutor* executor,
         return;
     c.rt.max_seq_len = fit;
     c.rc.runtime.max_seq_len = fit;
-    rt->max_ctx = fit;  // the draft contexts size from it at Engine::inkling_attach_pool_
+    rt->max_ctx = fit;  // the draft contexts size from it at InklingServing::attach_pool
 }
 
 }  // namespace imp

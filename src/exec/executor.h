@@ -547,7 +547,7 @@ public:
     // The engine's per-slot recurrent slab (Engine::inkling_slab_), set before allocate_workspaces().
     void set_inkling_slab(InklingSlab* slab) { inkling_slab_ = slab; }
     // Draft weights and contexts of the decode lookahead, once, at init: after Phase 4 built the FP8 LM
-    // head and the engine bound the KV pool (Engine::inkling_attach_pool_). No-op for other arches.
+    // head and the engine bound the KV pool (InklingServing::attach_pool). No-op for other arches.
     void inkling_attach_draft(cudaStream_t stream);
 
     // Graph-captured verify chunk (#847): the chunked continuation forward is

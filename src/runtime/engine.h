@@ -10,6 +10,7 @@
 #include "runtime/cuda_graph.h"
 #include "runtime/prefill_graph_cache.h"
 #include "runtime/decode_graph/decode_graph_runner.h"
+#include "runtime/inkling/inkling_serving.h"
 #include "runtime/kv_pressure/kv_pressure.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/output/output_capture.h"
@@ -455,6 +456,9 @@ private:
     DecodeGraphRunner graph_{services_, stop_, spec_.mtp(), mrope_};
     // StreamingLLM valve, middle-block eviction, KV swap to host (kv_pressure/); writes rt_ (the valve).
     KvPressure kv_pressure_{services_, rt_, config_};
+    // Inkling2-Loop pool bind, slot resume, prefix-reuse cap, cross-slot snapshots (inkling/); creates
+    // recurrent_snapshots_ on Inkling, reads output_ and media_ (declared before it).
+    InklingServing inkling_{services_, recurrent_snapshots_, output_, media_};
     // The init-time Engine fields the decode graph launches read (serving pool views, SWA burst cap).
     [[nodiscard]] DecodeGraphRunner::LaunchInputs launch_inputs_() const;
     // The Engine state StopAndSnapshot's prefix-snapshot decisions read (chunking, C-API picture).
@@ -500,21 +504,6 @@ private:
     [[nodiscard]] bool init_kv_cache();
     [[nodiscard]] bool init_features();
     void warmup();
-    // Prefill offset of a request chunk: on Inkling2-Loop the first chunk rewinds its slot to at most the
-    // offset the prefix cache gave (-1 = no free slot or its pictures failed to encode), else offset.
-    int inkling_resume_(Request& req, int offset, cudaStream_t stream);
-    // Scheduler prefix-reuse cap on Inkling2-Loop: binds req's slot, returns the blocks it may reuse; a
-    // snapshot of the store that reaches further than the slot goes to req.recurrent_restore (B-111 S4).
-    int inkling_prefix_reuse_limit_(Request& req);
-    // Finish: the slot's state at its last checkpoint of tokens into recurrent_snapshots_, any slot resumes
-    // from it. The store itself: recurrent_snapshot_mb / _host_mb of inkling_snap_layout entries.
-    void inkling_save_snapshot_(const Request& req, std::span<const int32_t> tokens, cudaStream_t stream);
-    void inkling_init_snapshots_();
-    std::unordered_map<size_t, int> inkling_snap_origin_;  // snapshot key -> the slot that saved it (log)
-    // Unbinds slots whose request the engine no longer holds (a teardown that was skipped).
-    void inkling_unbind_stale_();
-    // init_kv_cache on Inkling2-Loop: binds the built pool to the slots (throws when it does not fit).
-    void inkling_attach_pool_();
     // One-shot "which kernels did this model actually resolve to" summary,
     // read back from compute/dispatch_record.h after the first step that has
     // seen both a prefill and a decode (#1205); after it, one more dense GEMM line per step that

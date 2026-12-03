@@ -500,7 +500,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/dspark_drafter.cu
     src/compute/dspark_attention.cu
     src/runtime/spec/spec_dspark.cpp
-    src/runtime/engine_inkling.cpp
+    src/runtime/inkling/inkling_serving.cpp
     src/exec/executor_inkling.cu
     src/runtime/spec/spec_decoder.cpp
     src/runtime/spec/spec_mtp.cpp
