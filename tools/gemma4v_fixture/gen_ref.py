@@ -76,9 +76,10 @@ vc._attn_implementation = "eager"
 tower = Gemma4VisionModel(vc).float().eval()
 embed = Gemma4MultimodalEmbedder(vc, cfg.text_config).float().eval()
 
-idx = json.load(open(os.path.join(model_dir, "model.safetensors.index.json")))["weight_map"]
+index = os.path.join(model_dir, "model.safetensors.index.json")
+shards = sorted(set(json.load(open(index))["weight_map"].values())) if os.path.exists(index) else ["model.safetensors"]
 tw, ew = {}, {}
-for shard in sorted(set(idx.values())):
+for shard in shards:
     with safe_open(os.path.join(model_dir, shard), "pt") as f:
         for k in f.keys():
             if k.startswith("model.vision_tower."):

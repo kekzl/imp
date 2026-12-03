@@ -771,6 +771,35 @@ bool VisionEncoder::encode_impl(const half* d_pixels, half* d_output, cudaStream
     return true;
 }
 
+namespace {
+
+// HF Gemma4ClippableLinear input clamp: `in` clamped into `scratch` (may equal `in`); `in` when off.
+const half* g4v_clip_in(const half* in, half* scratch, int64_t n, const ClipBounds* b, cudaStream_t stream) {
+    if (b == nullptr)
+        return in;
+    g4v_clamp16(in, scratch, n, b->in_min, b->in_max, stream);
+    return scratch;
+}
+
+// C[M, N] = clamp(A) @ W^T, then the output clamp; `b` null = a plain linear.
+void g4v_linear16(const half* A, half* scratch, const Tensor& W, half* C, int M, int N, int K,
+                  const ClipBounds* b, cudaStream_t stream) {
+    const half* a = g4v_clip_in(A, scratch, static_cast<int64_t>(M) * K, b, stream);
+    vision_gemm(a, static_cast<const half*>(W.data), C, M, N, K, 1.0f, 0.0f, stream);
+    if (b != nullptr)
+        g4v_clamp16(C, C, static_cast<int64_t>(M) * N, b->out_min, b->out_max, stream);
+}
+
+void g4v_linear32(const half* A, half* scratch, const Tensor& W, float* C, int M, int N, int K,
+                  const ClipBounds* b, cudaStream_t stream) {
+    const half* a = g4v_clip_in(A, scratch, static_cast<int64_t>(M) * K, b, stream);
+    g4v_gemm_f32out(a, static_cast<const half*>(W.data), C, M, N, K, stream);
+    if (b != nullptr)
+        g4v_clamp32(C, static_cast<int64_t>(M) * N, b->out_min, b->out_max, stream);
+}
+
+}  // namespace
+
 // gemma4v encoder: RMSNorm blocks, per-head q/k/v norm, 2D axial NEOX RoPE, sandwich
 // post-norms, GeGLU FFN, scale-1 attention, avg-pool(3) + sqrt(D) + std-affine + pre-proj
 // RMSNorm + linear projector. See docs/internals/VISION_GEMMA4V_SPEC.md.
@@ -811,13 +840,15 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
         g4v_rmsnorm_f32in(d_resid32_.data(), static_cast<const half*>(lw.ln1_w.data), d_residual_.data(), np,
                           hd, eps, stream);
 
-        // Q, K, V projections (no bias)
-        vision_gemm(d_residual_.data(), static_cast<const half*>(lw.wq.data), d_q_.data(), np, hd, hd, 1.0f,
-                    0.0f, stream);
-        vision_gemm(d_residual_.data(), static_cast<const half*>(lw.wk.data), d_k_.data(), np, hd, hd, 1.0f,
-                    0.0f, stream);
-        vision_gemm(d_residual_.data(), static_cast<const half*>(lw.wv.data), d_v_.data(), np, hd, hd, 1.0f,
-                    0.0f, stream);
+        // Q, K, V projections (no bias); clipped towers clamp each input into d_attn_out_ (free until
+        // the attention writes it), so q / k / v keep their own bounds.
+        auto clip = [&](int l) { return cfg.gemma4v_clipped ? &lw.clip[static_cast<size_t>(l)] : nullptr; };
+        g4v_linear16(d_residual_.data(), d_attn_out_.data(), lw.wq, d_q_.data(), np, hd, hd, clip(kG4vQ),
+                     stream);
+        g4v_linear16(d_residual_.data(), d_attn_out_.data(), lw.wk, d_k_.data(), np, hd, hd, clip(kG4vK),
+                     stream);
+        g4v_linear16(d_residual_.data(), d_attn_out_.data(), lw.wv, d_v_.data(), np, hd, hd, clip(kG4vV),
+                     stream);
 
         // per-head q/k RMSNorm (weighted [head_dim]) → 2D RoPE; per-head v RMSNorm (weightless)
         vision_rmsnorm_opt_kernel<<<rows, 64, 0, stream>>>(d_q_.data(),
@@ -901,18 +932,18 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
         }
 
         // output projection (no bias, FP32 out); sandwich post-attention RMSNorm, then the residual add
-        g4v_gemm_f32out(d_attn_out_.data(), static_cast<const half*>(lw.wo.data), d_proj32_.data(), np, hd,
-                        hd, stream);
+        g4v_linear32(d_attn_out_.data(), d_attn_out_.data(), lw.wo, d_proj32_.data(), np, hd, hd, clip(kG4vO),
+                     stream);
         g4v_rmsnorm_add(d_resid32_.data(), d_proj32_.data(), static_cast<const half*>(lw.attn_post_norm.data),
                         np, hd, eps, stream);
 
         // pre-FFN RMSNorm → GeGLU(up, gate) → down
         g4v_rmsnorm_f32in(d_resid32_.data(), static_cast<const half*>(lw.ln2_w.data), d_residual_.data(), np,
                           hd, eps, stream);
-        vision_gemm(d_residual_.data(), static_cast<const half*>(lw.ffn_up_w.data), d_ffn_.data(), np, ff, hd,
-                    1.0f, 0.0f, stream);
-        vision_gemm(d_residual_.data(), static_cast<const half*>(lw.ffn_gate_w.data), d_gate_.data(), np, ff,
-                    hd, 1.0f, 0.0f, stream);
+        g4v_linear16(d_residual_.data(), d_attn_out_.data(), lw.ffn_up_w, d_ffn_.data(), np, ff, hd,
+                     clip(kG4vUp), stream);
+        g4v_linear16(d_residual_.data(), d_attn_out_.data(), lw.ffn_gate_w, d_gate_.data(), np, ff, hd,
+                     clip(kG4vGate), stream);
         {
             int total = np * ff;
             gelu_tanh_kernel<<<(total + 255) / 256, 256, 0, stream>>>(d_gate_.data(), total);
@@ -921,8 +952,8 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
                                                                         d_ffn_.data(), total);
             IMP_CUDA_CHECK_LAUNCH();
         }
-        g4v_gemm_f32out(d_ffn_.data(), static_cast<const half*>(lw.ffn_down_w.data), d_proj32_.data(), np, hd,
-                        ff, stream);
+        g4v_linear32(d_ffn_.data(), d_ffn_.data(), lw.ffn_down_w, d_proj32_.data(), np, hd, ff,
+                     clip(kG4vDown), stream);
         // sandwich: post-FFN RMSNorm, then the residual add
         g4v_rmsnorm_add(d_resid32_.data(), d_proj32_.data(), static_cast<const half*>(lw.ffn_post_norm.data),
                         np, hd, eps, stream);

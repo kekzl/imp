@@ -1,7 +1,9 @@
 #pragma once
 
 #include "core/tensor.h"
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace imp {
@@ -27,6 +29,7 @@ struct VisionConfig {
     // gemma4v from SafeTensors (config.json root): splice / begin / end ids, -1 = by tokenizer string.
     int32_t image_token_id = -1, boi_token_id = -1, eoi_token_id = -1;
     bool gemma4v_standardize = false;  // vision_config.standardize: std_bias / std_scale tail
+    bool gemma4v_clipped = false;      // vision_config.use_clipped_linears: VisionLayerWeights::clip
 
     // Qwen3-VL: dynamic resolution (no fixed image_size — num_patches varies per
     // image), fused QKV, plain (non-gated) MLP, and a two-layer patch merger
@@ -62,6 +65,16 @@ struct VisionMergerWeights {
     Tensor fc2_w, fc2_b;
 };
 
+// gemma4v use_clipped_linears (E2B / E4B towers, HF Gemma4ClippableLinear): x = clamp(x, in), y = x W^T,
+// y = clamp(y, out). Infinite = no bound.
+struct ClipBounds {
+    float in_min = -std::numeric_limits<float>::infinity();
+    float in_max = std::numeric_limits<float>::infinity();
+    float out_min = -std::numeric_limits<float>::infinity();
+    float out_max = std::numeric_limits<float>::infinity();
+};
+enum G4vLinear : int { kG4vQ, kG4vK, kG4vV, kG4vO, kG4vGate, kG4vUp, kG4vDown, kG4vLinears };
+
 struct VisionLayerWeights {
     Tensor ln1_w, ln1_b;            // pre-attention LayerNorm / RMSNorm
     Tensor wq, wk, wv;              // [hidden, hidden]
@@ -74,6 +87,7 @@ struct VisionLayerWeights {
     Tensor q_norm, k_norm;                 // per-head RMSNorm weights [head_dim]
     Tensor attn_post_norm, ffn_post_norm;  // sandwich post-norms [hidden]
     Tensor ffn_gate_w;                     // GeGLU gate [intermediate, hidden]
+    std::array<ClipBounds, kG4vLinears> clip{};  // by G4vLinear, read when config.gemma4v_clipped
     // InternVL layer scale: h += ls1 * attn(...), h += ls2 * mlp(...), per channel [hidden]
     Tensor ls1, ls2;
 };

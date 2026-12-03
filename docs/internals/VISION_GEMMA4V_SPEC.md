@@ -81,7 +81,8 @@ HF `Gemma4VisionModel` + `Gemma4MultimodalEmbedder` (transformers 5.22.1) on the
 | `model.vision_tower.std_bias`, `std_scale` | `std_bias std_scale` | `standardize: true` |
 | `model.embed_vision.embedding_projection.weight` [2816, 1152] | `mm_proj_w` | |
 
-- Refused at config parse: `use_clipped_linears` (E2B / E4B towers), `attention_bias`, GQA in the tower, `head_dim * heads != hidden_size`, a non-tanh GELU, `rms_norm_eps` other than 1e-6.
+- `use_clipped_linears` (E2B / E4B towers): `...{q,k,v,o,gate,up,down}_proj.{input,output}_{min,max}` scalars in `VisionLayerWeights::clip`; the encoder clamps each linear's FP16 input into a scratch copy and its output in place (FP32 for o / down), as HF `Gemma4ClippableLinear`. E4B: worst-row cosine vs HF fp32 0.41-0.66 without them, 0.99999 with them.
+- Refused at config parse: `attention_bias`, GQA in the tower, `head_dim * heads != hidden_size`, a non-tanh GELU, `rms_norm_eps` other than 1e-6.
 - Image geometry from `processor_config.json` `image_processor`: one square of floor(sqrt(`max_soft_tokens`)) pooled cells a side, 280 -> 768 px, 48 x 48 patches, 256 tokens; HF's `get_aspect_ratio_preserving_size` picks the same for a square input. A non-square picture is resized to the square (HF keeps its aspect, up to 280 tokens).
 - Pixels: HF rescale 1/255, `do_normalize` false, tower `2 * (x - 0.5)`: folded into mean 0.5, std 0.5.
 - Precision (both sources): residual stream, patch embedding, o_proj / down_proj outputs, pooling and the tail in FP32; GEMM operands, q/k/v, GeGLU and attention scores FP16. All-FP16 gave a worst-row cosine of 0.9949 on a 768 px scene vs HF fp32 (activations reach 2766, `std_bias` up to 53760); now 0.9992-0.9997 on four scenes, 0.9859 on a cat photo, where FP16 pixels alone cost 0.9924 (HF emulation). HF's own BF16 tower: 0.845-0.980.
