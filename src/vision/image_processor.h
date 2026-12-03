@@ -13,7 +13,29 @@ struct ImageData {
     std::vector<half> pixels;  // [3, H, W] CHW layout, normalized FP16
     int width = 0;
     int height = 0;
+    // gemma4v_preprocess: patch grid and soft tokens of this picture. 0 = the tower's fixed square.
+    int grid_h = 0;
+    int grid_w = 0;
+    int tokens = 0;
+    [[nodiscard]] int soft_tokens(int square_tokens) const noexcept {
+        return tokens > 0 ? tokens : square_tokens;
+    }
 };
+
+// Gemma-4 SafeTensors tower (HF Gemma4ImageProcessor, B-175): the picture keeps its aspect ratio,
+// resized to gemma4v_aspect_grid(height, width, patch, max_soft, pooling). A square picture takes the
+// fixed-square path unchanged (stb, square x square); any other resizes with Pillow 8-bit bicubic
+// (HF's torchvision antialiased bicubic within 1 LSB), skipped when the size already matches.
+struct Gemma4vPreprocessConfig {
+    int square = 768;  // VisionConfig::image_size
+    int patch = 16;
+    int pooling = 3;
+    int max_soft = 280;
+    float mean[3] = {0.5f, 0.5f, 0.5f};
+    float std[3] = {0.5f, 0.5f, 0.5f};
+};
+[[nodiscard]] bool gemma4v_preprocess(const uint8_t* rgb, int width, int height,
+                                      const Gemma4vPreprocessConfig& cfg, ImageData& out);
 
 // Qwen-VL smart resize: target size for a dynamic-resolution encoder. Both dims come out
 // divisible by factor (patch_size*merge_size, 32 for Qwen3-VL); total pixels pulled into

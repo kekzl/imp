@@ -1,8 +1,9 @@
 // Gemma-4-26B-A4B-it-NVFP4's BF16 vision tower loaded from SafeTensors, through the pipeline imp serves
-// with (PNG decode, 768 x 768 square, gemma4v encoder, embed_vision projection), vs HF Gemma4VisionModel
-// + Gemma4MultimodalEmbedder fp32 on CPU (tools/gemma4v_fixture/run_ref.sh). Bound: worst-row cosine
-// >= 0.999 per image (committed scene: 0.99934); a photo reaches 0.9859 (IMP_TEST_GEMMA4V_REF_DIR). 768 x 768
-// images, which HF's processor passes unresized. gemma-4-E4B-it (clipped linears) against
+// with (PNG decode, aspect-preserving resize, gemma4v encoder, embed_vision projection), vs HF
+// Gemma4VisionModel + Gemma4MultimodalEmbedder fp32 on CPU (tools/gemma4v_fixture/run_ref.sh). Bound:
+// worst-row cosine >= 0.999 per image (committed scene: 0.99934); a photo reaches 0.9859
+// (IMP_TEST_GEMMA4V_REF_DIR). shapes: 768 x 768, which HF's processor passes unresized; wide: 1024 x 576,
+// resized to 1056 x 576 (36 x 66 patches, 264 tokens, B-175). gemma-4-E4B-it (clipped linears) against
 // tests/fixtures/gemma4v_e4b: committed scene 0.999996, 0.41-0.66 with the clamps off.
 
 #include "memory/vram_allocator.h"
@@ -62,10 +63,12 @@ TEST(Gemma4vVisionSafeTensors, EmbeddingsMatchHfFp32) {
     EXPECT_EQ(pipeline.soft_token_id(), tower.config.image_token_id);
     std::printf("[gemma4v] tower + workspace %.1f MiB\n", static_cast<double>(demand) / (1024.0 * 1024.0));
 
-    const int tokens = pipeline.num_image_tokens(), dim = pipeline.lm_d();
+    const int dim = pipeline.lm_d();
+    EXPECT_EQ(tower.config.max_image_tokens(), 280);  // a picture that keeps its aspect ratio: up to 280 rows
     VRAMAllocator alloc;
     ASSERT_TRUE(alloc.init(0.10f));
-    half* d_out = static_cast<half*>(alloc.allocate(pipeline.embeddings_bytes(), "gemma4v_out"));
+    half* d_out = static_cast<half*>(
+        alloc.allocate(pipeline.embeddings_bytes(tower.config.max_image_tokens()), "gemma4v_out"));
     ASSERT_NE(d_out, nullptr);
 
     int checked = 0;
@@ -77,10 +80,13 @@ TEST(Gemma4vVisionSafeTensors, EmbeddingsMatchHfFp32) {
         const std::vector<uint8_t> png = slurp(ref_dir + "/" + stem + ".png");
         ASSERT_FALSE(png.empty()) << stem << ".png";
         const std::vector<uint8_t> raw = slurp(e.path().string());
-        ASSERT_EQ(raw.size(), static_cast<size_t>(tokens) * dim * 2) << name;
 
         ImageData img;
         ASSERT_TRUE(pipeline.preprocess(png, img)) << stem;
+        // HF's row count is its num_soft_tokens_per_image for this picture's aspect ratio.
+        const int tokens = pipeline.image_tokens(img);
+        ASSERT_EQ(raw.size(), static_cast<size_t>(tokens) * dim * 2)
+            << name << ": " << img.grid_h << " x " << img.grid_w << " patches";
         ASSERT_TRUE(pipeline.encode_to(img, d_out, stream)) << stem;
         std::vector<half> got(static_cast<size_t>(tokens) * dim);
         ASSERT_EQ(cudaMemcpy(got.data(), d_out, got.size() * sizeof(half), cudaMemcpyDeviceToHost),
@@ -102,8 +108,8 @@ TEST(Gemma4vVisionSafeTensors, EmbeddingsMatchHfFp32) {
             worst = std::min(worst, cs);
             sum += cs;
         }
-        std::printf("[gemma4v] %-10s tokens=%d worst_row_cos=%.6f mean_row_cos=%.6f\n", stem.c_str(), tokens,
-                    worst, sum / tokens);
+        std::printf("[gemma4v] %-10s grid=%dx%d tokens=%d worst_row_cos=%.6f mean_row_cos=%.6f\n",
+                    stem.c_str(), img.grid_h, img.grid_w, tokens, worst, sum / tokens);
         EXPECT_GE(worst, 0.999) << stem;
         ++checked;
     }

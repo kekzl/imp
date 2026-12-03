@@ -395,7 +395,7 @@ std::vector<int32_t> ChatTemplate::apply_with_image(const Tokenizer& tok,
                                                     const std::vector<ChatMessage>& messages,
                                                     int n_image_tokens, bool suppress_thinking,
                                                     bool force_thinking, const std::string& reasoning_effort,
-                                                    int n_images) const {
+                                                    int n_images, std::span<const int> image_counts) const {
     // Currently only Gemma family supports vision tokens.
     // For other families, fall back to text-only apply.
     if (family_ != ChatTemplateFamily::GEMMA || boi_id_ < 0 || eoi_id_ < 0 || img_soft_token_id_ < 0) {
@@ -406,8 +406,11 @@ std::vector<int32_t> ChatTemplate::apply_with_image(const Tokenizer& tok,
                                        [&](const ChatTemplate& t, const std::vector<ChatMessage>& h) {
                                            return t.apply_with_image(tok, h, n_image_tokens,
                                                                      suppress_thinking, force_thinking,
-                                                                     reasoning_effort, n_images);
+                                                                     reasoning_effort, n_images,
+                                                                     image_counts);
                                        });
+    if (!image_counts.empty())
+        n_images = static_cast<int>(image_counts.size());
 
     // Image rides the FIRST USER turn, not message index 0: keying on index 0 rendered
     // text-only when a request opened with a system prompt (#1246). Matches the Qwen3-VL
@@ -450,7 +453,9 @@ std::vector<int32_t> ChatTemplate::apply_with_image(const Tokenizer& tok,
                 if (img > 0)
                     tokens.insert(tokens.end(), sep_ids.begin(), sep_ids.end());
                 tokens.push_back(boi_id_);
-                for (int i = 0; i < n_image_tokens; i++)
+                const int n_soft = image_counts.empty() ? n_image_tokens
+                                                        : image_counts[static_cast<size_t>(img)];
+                for (int i = 0; i < n_soft; i++)
                     tokens.push_back(img_soft_token_id_);
                 tokens.push_back(eoi_id_);
             }

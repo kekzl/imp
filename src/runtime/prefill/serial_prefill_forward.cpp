@@ -43,8 +43,7 @@ bool prefill_vision_ready(const Request& req, int offset, const VisionPipeline& 
     }
     if (offset != 0 || req.vision_emb || !mm.has_input() || !mm.is_available())
         return true;
-    const std::string why = mmproj_placeholder_error(req.input_tokens, mm.soft_token_id(),
-                                                     mm.num_image_tokens(),
+    const std::string why = mmproj_placeholder_error(req.input_tokens, mm.soft_token_id(), mm.input_tokens(),
                                                      /*allow_none=*/true);
     if (!why.empty())
         IMP_LOG_ERROR("mmproj: %s, cancelling request %llu", why.c_str(),
@@ -210,7 +209,7 @@ void SerialPrefill::bind_prompt_vision_(const Request& req, int offset, Inferenc
         // bind the global ones (imp_prefill_with_params builds a bare request).
         state.vision_embeddings = media_.mmproj().embeddings();
         state.vision_token_id = media_.mmproj().soft_token_id();
-        state.n_vision_tokens = media_.mmproj().num_image_tokens();
+        state.n_vision_tokens = media_.mmproj().input_tokens();
     }
 }
 

@@ -250,12 +250,12 @@ std::expected<void, std::string> apply_gemma4v_processor_config(const JValue* ip
             return std::unexpected("processor_config.json: image_seq_length " + std::to_string(*s) +
                                    " != max_soft_tokens " + std::to_string(max_soft));
         if (!get_bool(*ip, "do_resize", true))
-            return std::unexpected("processor_config.json: do_resize false (imp feeds one fixed square)");
+            return std::unexpected("processor_config.json: do_resize false (unbounded patch count)");
         (void)get_bool(*ip, "do_convert_rgb", true);  // imp decodes to RGB either way
         int resample = 3;
         jobj_opt_int(*ip, "resample", resample);
         if (resample != 3)
-            IMP_LOG_WARN("Gemma-4 vision: processor resample %d, imp resizes with stb's filters", resample);
+            IMP_LOG_WARN("Gemma-4 vision: processor resample %d, imp resizes with PIL bicubic", resample);
         do_rescale = get_bool(*ip, "do_rescale", true);
         jobj_opt_float(*ip, "rescale_factor", rescale);
         do_normalize = get_bool(*ip, "do_normalize", false);
@@ -275,16 +275,17 @@ std::expected<void, std::string> apply_gemma4v_processor_config(const JValue* ip
         c.image_std[ch] = (0.5f * s) / r;
     }
     // HF get_aspect_ratio_preserving_size on a square (any square picture): floor(sqrt(max_soft)) cells a
-    // side.
+    // side. Other pictures keep their aspect ratio; the widest is max_soft cells on one side.
     const auto sq = gemma4v_aspect_grid(1, 1, c.patch_size, max_soft, c.n_merge);
-    if (!sq || sq->grid_h > c.pos_embed_grid)
-        return std::unexpected("max_soft_tokens " + std::to_string(max_soft) + " gives a " +
-                               std::to_string(sq ? sq->grid_h : 0) +
-                               "-patch side past position_embedding_size " +
+    const int64_t widest = static_cast<int64_t>(max_soft) * c.n_merge;
+    if (!sq || widest > c.pos_embed_grid)
+        return std::unexpected("max_soft_tokens " + std::to_string(max_soft) + " allows a " +
+                               std::to_string(widest) + "-patch side past position_embedding_size " +
                                std::to_string(c.pos_embed_grid));
     c.image_size = sq->px_h;
     c.num_patches = sq->grid_h * sq->grid_w;
     c.num_image_tokens = sq->tokens;
+    c.gemma4v_max_soft = max_soft;
     return {};
 }
 

@@ -4,10 +4,12 @@
 #include "vision/gemma4v_vision_load.h"
 #include "vision/qwen3vl_vision_upload.h"
 #include "vision/vision_loader.h"
+#include "vision/image_decode.h"
 #include "vision/image_processor.h"
 #include "model/model.h"
 #include "model/tokenizer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <tuple>
 #include <vector>
@@ -40,8 +42,9 @@ size_t VisionPipeline::taken_bytes() const {
 }
 
 size_t VisionPipeline::demand_bytes(const VisionConfig& cfg, int lm_d_model) {
-    size_t total = static_cast<size_t>(cfg.num_image_tokens) * lm_d_model * sizeof(half);  // embeddings
-    total += static_cast<size_t>(3) * cfg.image_size * cfg.image_size * sizeof(half);  // pixels
+    // Largest picture: the square, or the gemma4v aspect budget (280 tokens, 2520 patches).
+    size_t total = static_cast<size_t>(cfg.max_image_tokens()) * lm_d_model * sizeof(half);  // embeddings
+    total += static_cast<size_t>(3) * cfg.max_pixels() * sizeof(half);                       // pixels
     return total + VisionEncoder::demand_bytes(cfg);
 }
 
@@ -92,7 +95,7 @@ bool VisionPipeline::init_encoder_(int lm_d, Model* text_model, cudaStream_t str
     }
 
     // Allocate device buffer for vision embeddings
-    int n_img_tokens = model_->config.num_image_tokens;
+    int n_img_tokens = model_->config.max_image_tokens();  // the largest picture's rows
     size_t emb_bytes = static_cast<size_t>(n_img_tokens) * lm_d * sizeof(half);
     {
         StableSpan<std::byte> slab = engine_arena().take_bytes(emb_bytes);
@@ -107,8 +110,7 @@ bool VisionPipeline::init_encoder_(int lm_d, Model* text_model, cudaStream_t str
     }
 
     // Pre-allocate pixel buffer to avoid per-image cudaMalloc/Free
-    int img_sz = model_->config.image_size;
-    d_pixels_size_ = static_cast<size_t>(3) * img_sz * img_sz * sizeof(half);
+    d_pixels_size_ = static_cast<size_t>(3) * model_->config.max_pixels() * sizeof(half);
     {
         StableSpan<std::byte> slab = engine_arena().take_bytes(d_pixels_size_);
         d_pixels_ = slab.as<half>();
@@ -162,7 +164,13 @@ bool VisionPipeline::init_encoder_(int lm_d, Model* text_model, cudaStream_t str
     return true;
 }
 
-bool VisionPipeline::encode_image(const half* h_pixels, int n_pixels, cudaStream_t stream) {
+int VisionPipeline::image_tokens(const ImageData& img) const noexcept {
+    return img.soft_tokens(num_image_tokens());
+}
+
+bool VisionPipeline::encode_image(const ImageData& img, cudaStream_t stream) {
+    const half* h_pixels = img.pixels.data();
+    const int n_pixels = static_cast<int>(img.pixels.size());
     size_t pixel_bytes = static_cast<size_t>(n_pixels) * sizeof(half);
     half* d_px = d_pixels_.data();
     DeviceOwned<half> oversize;  // an image past the preallocated buffer: freed after the sync below
@@ -183,25 +191,47 @@ bool VisionPipeline::encode_image(const half* h_pixels, int n_pixels, cudaStream
     if (cp != cudaSuccess)
         IMP_LOG_ERROR("Vision: pixel upload failed: %s", cudaGetErrorString(cp));
 
-    bool ok = cp == cudaSuccess && encoder_->encode(d_px, d_embeddings_.data(), stream);
+    bool ok = cp == cudaSuccess &&
+              encoder_->encode(d_px, d_embeddings_.data(), stream, img.grid_h, img.grid_w);
     if (const cudaError_t se = cudaStreamSynchronize(stream); se != cudaSuccess) {
         IMP_LOG_ERROR("Vision: encode sync failed: %s", cudaGetErrorString(se));
         ok = false;
     }
     oversize.reset();
 
+    input_tokens_ = ok ? image_tokens(img) : 0;
     if (ok) {
         has_input_ = true;
-        IMP_LOG_INFO("Vision: encoded image -> %d tokens", model_->config.num_image_tokens);
+        IMP_LOG_INFO("Vision: encoded image -> %d tokens", input_tokens_);
     }
     return ok;
+}
+
+bool VisionPipeline::preprocess_rgb_(const uint8_t* rgb, int width, int height, ImageData& out) const {
+    const VisionConfig& c = model_->config;
+    Gemma4vPreprocessConfig g;
+    g.square = c.image_size;
+    g.patch = c.patch_size;
+    g.pooling = c.n_merge;
+    g.max_soft = c.gemma4v_max_soft;
+    std::copy_n(c.image_mean, 3, g.mean);
+    std::copy_n(c.image_std, 3, g.std);
+    return gemma4v_preprocess(rgb, width, height, g, out);
 }
 
 bool VisionPipeline::preprocess(std::span<const uint8_t> data, ImageData& out) const {
     if (!model_)
         return false;
-    return load_and_preprocess_image_from_memory(data, model_->config.image_size, model_->config.image_mean,
-                                                 model_->config.image_std, out);
+    if (model_->config.gemma4v_max_soft <= 0)  // one fixed square
+        return load_and_preprocess_image_from_memory(data, model_->config.image_size,
+                                                     model_->config.image_mean, model_->config.image_std,
+                                                     out);
+    DecodedImage img;
+    if (!decode_image(data, img)) {
+        IMP_LOG_ERROR("Vision: failed to decode image from memory (%zu bytes)", data.size());
+        return false;
+    }
+    return preprocess_rgb_(img.rgb.data(), img.width, img.height, out);
 }
 
 bool VisionPipeline::encode_to(const ImageData& img, half* out, cudaStream_t stream) {
@@ -210,10 +240,10 @@ bool VisionPipeline::encode_to(const ImageData& img, half* out, cudaStream_t str
     // Encode into the stable scratch d_embeddings_ (the encoder CUDA graph is
     // keyed on the output pointer — encoding straight into a per-request buffer
     // would recapture ~200 kernels every image), then copy to the caller buffer.
-    if (!encode_image(img.pixels.data(), static_cast<int>(img.pixels.size()), stream))
+    if (!encode_image(img, stream))
         return false;
-    cudaError_t e = cudaMemcpyAsync(out, d_embeddings_.data(), embeddings_bytes(), cudaMemcpyDeviceToDevice,
-                                    stream);
+    cudaError_t e = cudaMemcpyAsync(out, d_embeddings_.data(), embeddings_bytes(image_tokens(img)),
+                                    cudaMemcpyDeviceToDevice, stream);
     if (e == cudaSuccess)
         e = cudaStreamSynchronize(stream);
     // encode_image sets the legacy global has_input_ flag as a side effect; the
@@ -233,13 +263,19 @@ bool VisionPipeline::set_image(const std::string& path, cudaStream_t stream) {
     }
 
     ImageData img;
-    if (!load_and_preprocess_image(path, model_->config.image_size, model_->config.image_mean,
-                                   model_->config.image_std, img)) {
+    if (model_->config.gemma4v_max_soft > 0) {
+        DecodedImage raw;
+        if (!decode_image_file(path, raw)) {
+            IMP_LOG_ERROR("Vision: failed to load image: %s", path.c_str());
+            return false;
+        }
+        if (!preprocess_rgb_(raw.rgb.data(), raw.width, raw.height, img))
+            return false;
+    } else if (!load_and_preprocess_image(path, model_->config.image_size, model_->config.image_mean,
+                                          model_->config.image_std, img)) {
         return false;
     }
-
-    int n_pixels = 3 * img.width * img.height;
-    return encode_image(img.pixels.data(), n_pixels, stream);
+    return encode_image(img, stream);
 }
 
 bool VisionPipeline::set_image_from_memory(std::span<const uint8_t> data, cudaStream_t stream) {
@@ -249,13 +285,9 @@ bool VisionPipeline::set_image_from_memory(std::span<const uint8_t> data, cudaSt
     }
 
     ImageData img;
-    if (!load_and_preprocess_image_from_memory(data, model_->config.image_size, model_->config.image_mean,
-                                               model_->config.image_std, img)) {
+    if (!preprocess(data, img))
         return false;
-    }
-
-    int n_pixels = 3 * img.width * img.height;
-    return encode_image(img.pixels.data(), n_pixels, stream);
+    return encode_image(img, stream);
 }
 
 }  // namespace imp

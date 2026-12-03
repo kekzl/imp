@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #!/usr/bin/env bash
-# Gemma-4-26B-A4B-it-NVFP4 sees through its SafeTensors vision tower: imp-server answers 7 image prompts
-# (synthetic 768 x 768 scenes from gen_ref.py --images-only, bus / cat / pizza photos), one request with two
+# Gemma-4-26B-A4B-it-NVFP4 sees through its SafeTensors vision tower: imp-server answers 8 image prompts
+# (synthetic 768 x 768 scenes and a 1024 x 576 one from gen_ref.py --images-only, bus / cat / pizza photos,
+# each at its own aspect ratio, B-175), one request with two
 # images, three requests with the picture in the second user turn plus `tools` and enable_thinking (B-177),
 # then tools/analysis/vision_sight_check.py. GPU. Exit 0 only if every check passes.
 #   tools/gemma4v_fixture/gemma4v_e2e.sh [IMAGE]   (default imp:test)
@@ -62,6 +63,7 @@ ask colors 'red.*green.*blue.*yellow' "Name the color of each quadrant in the or
 ask count '\b(5|five)\b' "How many black circles are in this image? Answer with a number." "$I/count.png"
 ask text 'HELLO 42' "What text is written in the image? Reply with the text only." "$I/text.png"
 ask shapes 'square|rectangle' "List the shapes in this image and the color of each." "$I/shapes.png"
+ask wide 'red.*green.*blue' "Name the color of each shape from left to right." "$I/wide.png"
 ask cat 'cat|kitten' "What animal is in this picture? Answer in one word." "$PICS/test_cat.jpg"
 ask bus 'bus' "What vehicle is in this picture? Answer in one word." "$PICS/test_bus.jpg"
 ask pizza 'pizza' "What food is in this picture? Answer in one word." "$PICS/test_pizza.jpg"
@@ -107,5 +109,5 @@ sight=$?
 tail -6 "$WORK/sight.log"
 echo "vision_sight_check exit $sight"
 [ "$sight" = 0 ] || rc=1
-[ "$rc" = 0 ] && echo "PASS gemma4v e2e: 8 image requests, 3 second-turn requests with tools (B-177) + sight check"
+[ "$rc" = 0 ] && echo "PASS gemma4v e2e: 9 image requests, 3 second-turn requests with tools (B-177) + sight check"
 exit "$rc"

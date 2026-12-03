@@ -113,7 +113,8 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
                     continue;
                 }
             } else if (ctx->engine->media().has_vision_input()) {
-                tokens = chat_tpl.apply_with_image(*tok, history, 256);
+                tokens = chat_tpl.apply_with_image(*tok, history,
+                                                   ctx->engine->media().mmproj().input_tokens());
             } else {
                 tokens = chat_tpl.apply(*tok, history);
             }

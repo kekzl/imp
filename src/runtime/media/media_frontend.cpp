@@ -406,27 +406,31 @@ bool MediaFrontend::attach_qwen_image(Request& req) {
 bool MediaFrontend::encode_image_for(Request& req) {
     if (req.images.empty() || !vision_.is_available())
         return false;
-    // One block of rows per picture, in prompt order: the k-th image token of the prompt takes
-    // row k (launch_replace_vision_embeddings, across prefill chunks via vision_emb_offset).
-    const int64_t rows = static_cast<int64_t>(vision_.num_image_tokens()) *
-                         static_cast<int64_t>(req.images.size());
+    // One block of rows per picture, in prompt order, each its own soft-token count (Gemma-4 keeps the
+    // aspect ratio): the k-th image token of the prompt takes row k (launch_replace_vision_embeddings,
+    // across prefill chunks via vision_emb_offset).
+    int64_t rows = 0;
+    for (const auto& img : req.images)
+        rows += vision_.image_tokens(*img);
     if (const std::string why = mmproj_placeholder_error(req.input_tokens, vision_.soft_token_id(), rows);
         !why.empty()) {
         IMP_LOG_ERROR("mmproj: %s, request %llu not served", why.c_str(),
                       static_cast<unsigned long long>(req.id));
         return false;
     }
-    const size_t per_image = vision_.embeddings_bytes();
-    auto buf = std::make_shared<Buffer>(Buffer::device(per_image * req.images.size()));
+    auto buf = std::make_shared<Buffer>(Buffer::device(vision_.embeddings_bytes(static_cast<int>(rows))));
     if (!*buf)
         return false;
-    for (size_t i = 0; i < req.images.size(); ++i)
-        if (!vision_.encode_to(*req.images[i], buf->as<half>() + (i * (per_image / sizeof(half))),
+    size_t row = 0;
+    for (const auto& img : req.images) {
+        if (!vision_.encode_to(*img, buf->as<half>() + (row * static_cast<size_t>(vision_.lm_d())),
                                svc_.decode_stream))
             return false;
+        row += static_cast<size_t>(vision_.image_tokens(*img));
+    }
     req.vision_emb = std::move(buf);
     req.vision_token_id = vision_.soft_token_id();
-    req.n_vision_tokens = vision_.num_image_tokens() * static_cast<int>(req.images.size());
+    req.n_vision_tokens = static_cast<int>(rows);
     req.images.clear();  // host pixels no longer needed after encode
     return true;
 }

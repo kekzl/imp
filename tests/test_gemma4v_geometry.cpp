@@ -1,10 +1,20 @@
 // Gemma-4 aspect-preserving image geometry (vision/gemma4v_geometry.h). Oracle: HF transformers 5.25.1
 // image_processing_gemma4.get_aspect_ratio_preserving_size(h, w, 16, max_soft * 9, 3), every
-// supported max_soft_tokens, printed by a CPU container run (B-175).
+// supported max_soft_tokens, printed by a CPU container run (B-175). gemma4v_preprocess vs HF
+// Gemma4ImageProcessorPil on a committed PNG.
 
 #include "vision/gemma4v_geometry.h"
+#include "vision/image_decode.h"
+#include "vision/image_processor.h"
 
+#include <cuda_fp16.h>
 #include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
 
 namespace imp {
 namespace {
@@ -147,6 +157,84 @@ TEST(Gemma4vGeometry, RefusesNonPositiveInput) {
     EXPECT_FALSE(gemma4v_aspect_grid(10, 10, 0, 280, 3));
     EXPECT_FALSE(gemma4v_aspect_grid(10, 10, 16, 0, 3));
     EXPECT_FALSE(gemma4v_aspect_grid(10, 10, 16, 280, 0));
+}
+
+// Gemma-4-26B-A4B / E4B processor defaults: 768 px square, patch 16, pool 3, 280 soft tokens,
+// pixels (px / 255 - 0.5) / 0.5.
+Gemma4vPreprocessConfig tower_config() { return {}; }
+
+// [3, h, w] FP16 back to [h, w, 3] u8: (v + 1) * 127.5, exact (FP16 steps < 1 / 255 on [-1, 1]).
+std::vector<int> to_u8_hwc(const ImageData& img) {
+    const size_t n = static_cast<size_t>(img.width) * img.height;
+    std::vector<int> out(n * 3);
+    for (size_t c = 0; c < 3; ++c)
+        for (size_t i = 0; i < n; ++i)
+            out[(i * 3) + c] = static_cast<int>(
+                std::lrint((__half2float(img.pixels[(c * n) + i]) + 1.0) * 127.5));
+    return out;
+}
+
+// HF Gemma4ImageProcessorPil (transformers 5.22.1, CPU container) on internvl/synth_300x200.png
+// (200 wide, 300 high): 960 x 624 px, 60 x 39 patches, 260 soft tokens; its pixel_values are PIL bicubic
+// of that size, byte sum 226246238, sum of byte * (HWC index % 251) 28280966266.
+TEST(Gemma4vPreprocess, TallPictureMatchesHfPil) {
+    DecodedImage raw;
+    ASSERT_TRUE(decode_image_file(std::string(IMP_TEST_FIXTURES_DIR) + "/internvl/synth_300x200.png", raw));
+    ASSERT_EQ(raw.width, 200);
+    ASSERT_EQ(raw.height, 300);
+    ImageData img;
+    ASSERT_TRUE(gemma4v_preprocess(raw.rgb.data(), raw.width, raw.height, tower_config(), img));
+    EXPECT_EQ(img.height, 960);
+    EXPECT_EQ(img.width, 624);
+    EXPECT_EQ(img.grid_h, 60);
+    EXPECT_EQ(img.grid_w, 39);
+    EXPECT_EQ(img.tokens, 260);
+    EXPECT_EQ(img.soft_tokens(256), 260);
+    const std::vector<int> u8 = to_u8_hwc(img);
+    int64_t sum = 0, wsum = 0;
+    for (size_t i = 0; i < u8.size(); ++i) {
+        sum += u8[i];
+        wsum += static_cast<int64_t>(u8[i]) * static_cast<int64_t>(i % 251);
+    }
+    EXPECT_EQ(sum, 226246238);
+    EXPECT_EQ(wsum, 28280966266);
+}
+
+// A square picture keeps the pre-B-175 path byte for byte: 768 x 768, 256 tokens.
+TEST(Gemma4vPreprocess, SquareKeepsTheFixedSquarePath) {
+    const std::string png = std::string(IMP_TEST_FIXTURES_DIR) + "/vision_test_64.png";
+    const Gemma4vPreprocessConfig cfg = tower_config();
+    ImageData before;
+    ASSERT_TRUE(load_and_preprocess_image(png, cfg.square, cfg.mean, cfg.std, before));
+    DecodedImage raw;
+    ASSERT_TRUE(decode_image_file(png, raw));
+    ASSERT_EQ(raw.width, raw.height);
+    ImageData now;
+    ASSERT_TRUE(gemma4v_preprocess(raw.rgb.data(), raw.width, raw.height, cfg, now));
+    EXPECT_EQ(now.width, 768);
+    EXPECT_EQ(now.height, 768);
+    EXPECT_EQ(now.grid_h, 48);
+    EXPECT_EQ(now.grid_w, 48);
+    EXPECT_EQ(now.tokens, 256);
+    ASSERT_EQ(now.pixels.size(), before.pixels.size());
+    EXPECT_EQ(std::memcmp(now.pixels.data(), before.pixels.data(), now.pixels.size() * sizeof(half)), 0);
+}
+
+// Already HF's target size: no resize (HF skips it too). 576 x 1056 -> 36 x 66 patches, 264 tokens.
+TEST(Gemma4vPreprocess, TargetSizeIsNotResampled) {
+    const int h = 576, w = 1056;
+    std::vector<uint8_t> rgb(static_cast<size_t>(h) * w * 3);
+    for (size_t i = 0; i < rgb.size(); ++i)
+        rgb[i] = static_cast<uint8_t>((i * 7) % 256);
+    ImageData img;
+    ASSERT_TRUE(gemma4v_preprocess(rgb.data(), w, h, tower_config(), img));
+    EXPECT_EQ(img.grid_h, 36);
+    EXPECT_EQ(img.grid_w, 66);
+    EXPECT_EQ(img.tokens, 264);
+    const std::vector<int> u8 = to_u8_hwc(img);
+    ASSERT_EQ(u8.size(), rgb.size());
+    for (size_t i = 0; i < rgb.size(); ++i)
+        ASSERT_EQ(u8[i], rgb[i]) << i;
 }
 
 }  // namespace

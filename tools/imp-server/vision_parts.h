@@ -55,7 +55,7 @@ std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& p
 
 // Before rendering, on the still-marked messages: which builder takes the pictures (vision_inline.h).
 // kTemplate, the Gemma-4 SafeTensors tower under its Jinja template (B-177): mark k becomes picture k's
-// HF Gemma4Processor text (boi + per_image soft tokens + eoi), so the model's own template renders it
+// HF Gemma4Processor text (boi + its own soft-token count + eoi), so the model's own template renders it
 // in any turn, with tools and the thinking switch, as for text. False = 400 sent.
 [[nodiscard]] bool route_vision_prompt(httplib::Response& res, const imp::Engine* engine,
                                        ChatRequestParams& params, const ChatStateSnapshot& snap,
@@ -68,6 +68,7 @@ std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& p
                                        ChatRequestParams& params, ChatStateSnapshot& snap);
 
 // After tokenizing: each audio placeholder -> <boa> + n_tokens x <audio> + <eoa>; on the kTemplate route
-// the soft tokens must equal pictures x per_image (a typed <|image|> shifts every row). False = 400 sent.
+// the soft tokens must equal the pictures' summed counts (a typed <|image|> shifts every row).
+// False = 400 sent.
 [[nodiscard]] bool expand_media_parts(httplib::Response& res, const imp::Engine* engine,
                                       ChatStateSnapshot& snap, imp::server::VisionPromptRoute route);

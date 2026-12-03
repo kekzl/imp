@@ -493,7 +493,7 @@ static std::vector<int32_t> tokenize_prompt(ImpContext ctx, const char* prompt,
     if (params->apply_chat_template && !tmpl.is_raw()) {
         std::vector<imp::ChatMessage> messages = {{"user", prompt}};
         if (has_img) {
-            return tmpl.apply_with_image(*tok, messages, 256);
+            return tmpl.apply_with_image(*tok, messages, ctx->engine->media().mmproj().input_tokens());
         } else {
             return tmpl.apply(*tok, messages);
         }

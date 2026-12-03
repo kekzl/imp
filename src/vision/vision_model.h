@@ -30,6 +30,22 @@ struct VisionConfig {
     int32_t image_token_id = -1, boi_token_id = -1, eoi_token_id = -1;
     bool gemma4v_standardize = false;  // vision_config.standardize: std_bias / std_scale tail
     bool gemma4v_clipped = false;      // vision_config.use_clipped_linears: VisionLayerWeights::clip
+    // gemma4v from SafeTensors: HF max_soft_tokens. > 0 = each picture keeps its aspect ratio
+    // (gemma4v_aspect_grid); image_size / num_patches / num_image_tokens describe a square picture
+    // and the workspace is sized for the budget (B-175). 0 = one fixed square (GGUF mmproj).
+    int gemma4v_max_soft = 0;
+
+    // Workspace bounds over every picture: the square geometry, or the aspect budget.
+    [[nodiscard]] int max_patches() const noexcept {
+        return gemma4v_max_soft > 0 ? gemma4v_max_soft * n_merge * n_merge : num_patches;
+    }
+    [[nodiscard]] int max_image_tokens() const noexcept {
+        return gemma4v_max_soft > 0 ? gemma4v_max_soft : num_image_tokens;
+    }
+    [[nodiscard]] int64_t max_pixels() const noexcept {  // per channel
+        return gemma4v_max_soft > 0 ? static_cast<int64_t>(max_patches()) * patch_size * patch_size
+                                    : static_cast<int64_t>(image_size) * image_size;
+    }
 
     // Qwen3-VL: dynamic resolution (no fixed image_size — num_patches varies per
     // image), fused QKV, plain (non-gated) MLP, and a two-layer patch merger
