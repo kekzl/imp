@@ -359,13 +359,9 @@ void AttnLayerPass::qkv_bias_and_lora() {
     // HF PEFT's wrapped-Linear semantics). Every QKV arm materializes the
     // normed input in `no` (the fused dp4a arm side-writes it when an adapter is active).
     if (ex.svc_.lora) {
-        if (const LoraWeights* w = ex.svc_.lora->get(layer,
-                                                     LoraProj::Q))  // gated: [q | gate] before the split
-            ex.steering_.lora_delta_(*w, no.data, q_target.data, n, stream);
-        if (const LoraWeights* w = ex.svc_.lora->get(layer, LoraProj::K))
-            ex.steering_.lora_delta_(*w, no.data, kk.data, n, stream);
-        if (const LoraWeights* w = ex.svc_.lora->get(layer, LoraProj::V))
-            ex.steering_.lora_delta_(*w, no.data, vv.data, n, stream);
+        ex.steering_.lora_on_(layer, LoraProj::Q, no.data, q_target.data, n, stream);  // gated: [q | gate]
+        ex.steering_.lora_on_(layer, LoraProj::K, no.data, kk.data, n, stream);
+        ex.steering_.lora_on_(layer, LoraProj::V, no.data, vv.data, n, stream);
     }
 }
 

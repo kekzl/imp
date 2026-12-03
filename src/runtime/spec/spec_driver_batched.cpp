@@ -32,6 +32,7 @@
 #include "compute/gdn_factor.cuh"
 #include "runtime/ngram_draft.h"
 #include "runtime/penalty_history.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/request.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/spec_accept.h"
@@ -600,6 +601,7 @@ bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
         state.max_context_len = state.ctx_capacity;
     }
 
+    lora_bind_groups(*svc_.executor, std::span(b.reqs.data(), static_cast<size_t>(N)), T, stream);  // row 129
     Tensor logits_out;
     bool replayed = false;
     if (capture_on && !ver.capture_doomed())
@@ -711,6 +713,10 @@ void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
     if (b.from_mtp[g] && nd > 0)
         if (MtpBind* bind = mtp_find_bind(spec_.mtp().active(), spec_.mtp().pool(), req->id))
             mtp_econ_count(*bind, emitted, nd, /*batched=*/true);
+    // diagnostics.mtp_alt_probe, before batch_end's head pass replaces the verified chain.
+    spec_.mtp().alt_probe_score(*req, b.from_mtp[g] != 0, engine_internal::greedy_request(*req),
+                                {b.draft.data() + (static_cast<size_t>(g) * D), static_cast<size_t>(nd)},
+                                h_am + (static_cast<size_t>(T) * g), matched);
     // Device penalty history: the emitted tokens are rows T*g.. of the
     // pinned argmax buffer, in order.
     if (b.pen_slot[g] >= 0 && emitted > 0) {

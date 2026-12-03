@@ -22,6 +22,7 @@
 #include "core/config/diagnostics.h"
 #include "core/config/speculative.h"
 #include "runtime/decode_graph_ctx.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "memory/buffer.h"
 #include "runtime/batch.h"
 #include "runtime/think_stop_logic.h"
@@ -657,6 +658,7 @@ void Engine::decode_build_inference_state_(GPUBatch& gpu_batch,
     for (size_t i = 0; i < valid_decode.size(); ++i)
         h_seq_ids_[i] = valid_decode[i]->id;
     state.h_seq_ids = h_seq_ids_.data();
+    lora_bind_rows(*executor_, valid_decode, {}, dec_stream);  // mixed-adapter rows (roadmap row 129)
 
     // Batched GDN decode: hand the recurrent kernels one slot id per sequence.
     // Only for a genuine multi-sequence decode step: a single sequence keeps

@@ -131,6 +131,7 @@ int MtpDrafter::acquire_slot(const Request& req, int offset) {
 }
 
 void MtpDrafter::release(int req_id) {
+    alt_probe_log(/*force=*/true);  // diagnostics.mtp_alt_probe: the counters at each request end
     if (req_id < 0 || mtp_ws_storage_ == nullptr)
         return;
     if (mtp_active_.req == req_id) {
@@ -280,13 +281,14 @@ bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, in
     for (int j = j0; j < n_pairs; ++j) {
         const void* h_j = base + (static_cast<size_t>(j) * row_cols * sizeof(__half));
         const bool last = (j == n_pairs - 1);
+        // A feed-only step never reads the top-2 slot (mtp_emit_token returns first).
         if (chain_after && last && device_chain) {
             if (!draft_one(tokens[j], h_j, hidden_dim, vocab_size, nullptr, nullptr,
-                           /*d_out_token=*/ws->d_chain_tokens))
+                           /*d_out_token=*/ws->d_chain_tokens, d_alt_top2_.get()))
                 return false;
         } else {
             int* out = (chain_after && last) ? &pred : nullptr;
-            if (!draft_one(tokens[j], h_j, hidden_dim, vocab_size, out))
+            if (!draft_one(tokens[j], h_j, hidden_dim, vocab_size, out, nullptr, nullptr, d_alt_top2_.get()))
                 return false;
         }
         mtp_active_.history.push_back(tokens[j]);
@@ -311,7 +313,7 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred) {
         for (int k = 1; k < K; ++k) {
             if (!draft_one(-1, ws->d_h_final, hidden_dim, vocab_size, nullptr,
                            /*d_prev_token=*/ws->d_chain_tokens + k - 1,
-                           /*d_out_token=*/ws->d_chain_tokens + k))
+                           /*d_out_token=*/ws->d_chain_tokens + k, alt_top2_row(d_alt_top2_.get(), k)))
                 break;
             launched++;
         }
@@ -340,8 +342,9 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred) {
         int prev = pred;
         for (int k = 1; k < K; ++k) {
             int p = -1;
-            if (!draft_one(prev, imp::mtp_chain_hidden(*ws), hidden_dim, vocab_size, &p) || p < 0 ||
-                p >= vocab_size)
+            if (!draft_one(prev, imp::mtp_chain_hidden(*ws), hidden_dim, vocab_size, &p, nullptr, nullptr,
+                           alt_top2_row(d_alt_top2_.get(), k)) ||
+                p < 0 || p >= vocab_size)
                 break;
             chain.push_back(p);
             prev = p;
@@ -351,6 +354,13 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred) {
     mtp_active_.pending = std::move(chain);
     mtp_active_.draft_ctx = static_cast<int>(mtp_active_.history.size());
     mtp_pool_.pending_prediction = mtp_active_.pending[0];  // legacy accuracy counter
+    if (d_alt_top2_) {
+        const int n = std::min(static_cast<int>(mtp_active_.pending.size()), kAltTop2Rows);
+        std::vector<int32_t> h_top2(2 * static_cast<size_t>(n));
+        if (engine_internal::copy_d2h_sync(h_top2.data(), d_alt_top2_.get(), h_top2.size() * sizeof(int32_t),
+                                           svc_.decode_stream) == cudaSuccess)
+            alt_record(mtp_active_, h_top2.data(), n);
+    }
     return true;
 }
 
@@ -432,6 +442,7 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
     mtp_active_.stale_logged = false;
     mtp_active_.pending.clear();
     mtp_active_.draft_ctx = -1;
+    mtp_active_.alt_ctx = -1;
     mtp_active_.econ_verifies = 0;
     mtp_active_.econ_emitted = 0;
     mtp_active_.econ_rows = 0;
@@ -554,7 +565,8 @@ const imp::NvFP4QuantResult* MtpDrafter::draft_lm_head_nvfp4(imp::NvFP4QuantResu
 }
 
 bool MtpDrafter::draft_one(int prev_token_id, const void* d_h_prev, int hidden_dim, int vocab_size,
-                           int* out_token_id, const int32_t* d_prev_token, int32_t* d_out_token) {
+                           int* out_token_id, const int32_t* d_prev_token, int32_t* d_out_token,
+                           int32_t* d_top2) {
     if (mtp_ws_storage_ == nullptr) {
         IMP_LOG_ERROR("mtp_draft_one: spec-decode not enabled");
         return false;
@@ -598,7 +610,8 @@ bool MtpDrafter::draft_one(int prev_token_id, const void* d_h_prev, int hidden_d
                                 .d_prev_token = d_prev_token,
                                 .d_out_token = d_out_token,
                                 .lm_head_fp8 = lm_fp8,
-                                .lm_head_fp8_scales = lm_fp8_scales});
+                                .lm_head_fp8_scales = lm_fp8_scales,
+                                .d_top2 = d_top2});
 }
 
 }  // namespace imp

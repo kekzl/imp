@@ -2,7 +2,8 @@
 #!/usr/bin/env bash
 # Gemma-4-26B-A4B-it-NVFP4 sees through its SafeTensors vision tower: imp-server answers 7 image prompts
 # (synthetic 768 x 768 scenes from gen_ref.py --images-only, bus / cat / pizza photos), one request with two
-# images, then tools/analysis/vision_sight_check.py. GPU. Exit 0 only if every check passes.
+# images, three requests with the picture in the second user turn plus `tools` and enable_thinking (B-177),
+# then tools/analysis/vision_sight_check.py. GPU. Exit 0 only if every check passes.
 #   tools/gemma4v_fixture/gemma4v_e2e.sh [IMAGE]   (default imp:test)
 # Env: IMP_MODELS_DIR (default $HOME/models), IMP_E2E_MODEL (dir under it, e.g. gemma-4-E4B-it), IMP_E2E_PORT (default 8096), IMP_E2E_LOGDIR (keep raw outputs).
 set -uo pipefail
@@ -66,6 +67,37 @@ ask bus 'bus' "What vehicle is in this picture? Answer in one word." "$PICS/test
 ask pizza 'pizza' "What food is in this picture? Answer in one word." "$PICS/test_pizza.jpg"
 ask two 'cat.*pizza|pizza.*cat' "Name the subject of the first picture, then of the second, one word each." \
     "$PICS/test_cat.jpg" "$PICS/test_pizza.jpg"
+
+# B-177: the picture in the SECOND user turn, `tools` declared, enable_thinking set (each a 400 on the
+# mmproj prompt), rendered by the model's own template. turn2 <tag> <think> <prompt>; resp_<tag>.json.
+turn2() {
+    local tag="$1" think="$2" prompt="$3"
+    { printf 'data:image/png;base64,'; base64 -w0 "$I/colors.png"; } | jq -Rs . >"$WORK/u.json"
+    jq -n --slurpfile u "$WORK/u.json" --arg p "$prompt" --arg m "$MODEL" --argjson t "$think" '{model: $m,
+        max_tokens: 1024, temperature: 0, enable_thinking: $t,
+        tools: [{type: "function", function: {name: "get_weather", description: "Current weather for a city.",
+            parameters: {type: "object", properties: {city: {type: "string", description: "City name"}},
+            required: ["city"]}}}],
+        messages: [{role: "system", content: "You are a careful assistant."},
+            {role: "user", content: "Hello, can you see pictures?"}, {role: "assistant", content: "Yes, send one."},
+            {role: "user", content: [{type: "image_url", image_url: {url: $u[0]}}, {type: "text", text: $p}]}]}' \
+        >"$WORK/req.json"
+    curl -s -o "$WORK/resp_$tag.json" -w '%{http_code}' "localhost:$PORT/v1/chat/completions" \
+        -H 'Content-Type: application/json' --data-binary @"$WORK/req.json" >"$WORK/code_$tag"
+    echo "$tag: HTTP $(cat "$WORK/code_$tag"), prompt_tokens $(jq -r '.usage.prompt_tokens // "-"' "$WORK/resp_$tag.json")," \
+        "content: $(jq -r '.choices[0].message.content // .error.message // "none"' "$WORK/resp_$tag.json" | tr '\n' ' ')," \
+        "tool_calls: $(jq -c '[.choices[0].message.tool_calls[]?.function.name]' "$WORK/resp_$tag.json")"
+    [ "$(cat "$WORK/code_$tag")" = 200 ] || { echo "FAIL $tag (want HTTP 200)"; rc=1; }
+}
+Q='Name the color of each quadrant in the order top-left, top-right, bottom-left, bottom-right.'
+turn2 turn2_think true "$Q"
+jq -r '.choices[0].message.content // ""' "$WORK/resp_turn2_think.json" | tr '\n' ' ' | grep -qiE 'red.*green.*blue.*yellow' ||
+    { echo "FAIL turn2_think (want /red.*green.*blue.*yellow/)"; rc=1; }
+turn2 turn2_tool true "Use the get_weather tool to look up the weather in Paris."
+[ "$(jq -r '.choices[0].message.tool_calls[0].function.name // ""' "$WORK/resp_turn2_tool.json")" = get_weather ] ||
+    { echo "FAIL turn2_tool (want a get_weather call)"; rc=1; }
+# Informational: prompt_tokens equal to turn2_think = enable_thinking does not reach the template.
+turn2 turn2_nothink false "$Q"
 docker logs "$CTR" 2>&1 | grep -E "Vision tower \(Gemma-4\)|Vision encoder ready" | tail -2
 
 docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$TREE":"$TREE":ro -w "$TREE" \
@@ -75,5 +107,5 @@ sight=$?
 tail -6 "$WORK/sight.log"
 echo "vision_sight_check exit $sight"
 [ "$sight" = 0 ] || rc=1
-[ "$rc" = 0 ] && echo "PASS gemma4v e2e: 8 image requests + sight check"
+[ "$rc" = 0 ] && echo "PASS gemma4v e2e: 8 image requests, 3 second-turn requests with tools (B-177) + sight check"
 exit "$rc"

@@ -181,6 +181,8 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("kv_cache.swa_sizing", cfg.kv_cache->swa_sizing);
     I("kv_cache.swa_snapshot_mb", cfg.kv_cache->swa_snapshot_mb);
     I("kv_cache.host_spill_mb", cfg.kv_cache->host_spill_mb);
+    S("kv_cache.persist_dir", cfg.kv_cache->persist_dir);
+    F("kv_cache.persist_max_gb", cfg.kv_cache->persist_max_gb);
     I("kv_cache.max_blocks", cfg.kv_cache->max_blocks);
     I("kv_cache.block_size", cfg.kv_cache->block_size);
 
@@ -215,6 +217,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("attention.mla_absorb", cfg.attention->mla_absorb);
     B("diagnostics.spec_trace", cfg.diagnostics->spec_trace);
     I("diagnostics.mtp_verify_pin", cfg.diagnostics->mtp_verify_pin);
+    B("diagnostics.mtp_alt_probe", cfg.diagnostics->mtp_alt_probe);
     B("diagnostics.spec_capture_fidelity", cfg.diagnostics->spec_capture_fidelity);
     S("diagnostics.ppl_dump", cfg.diagnostics->ppl_dump);
     S("diagnostics.decode_logits_dump", cfg.diagnostics->decode_logits_dump);
@@ -281,6 +284,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("server.prefix_cache", cfg.server.prefix_cache);
     I("server.prefix_pin_budget_pct", cfg.server.prefix_pin_budget_pct);
     I("server.session_ttl_s", cfg.server.session_ttl_s);
+    I("server.lora_batch_adapters", cfg.server.lora_batch_adapters);
     B("server.model_swap", cfg.server.model_swap);
     I("server.model_swap_drain_ms", cfg.server.model_swap_drain_ms);
     I("server.recurrent_snapshot_mb", cfg.server.recurrent_snapshot_mb);
@@ -363,8 +367,10 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     // Record what the operator actually chose. An "auto" default that resolves
     // into several keys reads this to leave an explicit setting alone (see
     // RuntimeConfig::was_set).
-    if (matched && value_ok_local)
+    if (matched && value_ok_local) {
         cfg.explicit_keys.push_back(dotted_key);
+        cfg.explicit_values.push_back(val);
+    }
     if (value_ok)
         *value_ok = value_ok_local;
     return matched;
@@ -384,8 +390,10 @@ bool apply_one_checked(RuntimeConfig& cfg, const std::string& dotted_key, const 
     if (rate_bad || patches_bad) {
         cfg.runtime.video_pruning_rate = rate_before;
         cfg.runtime.vision_max_patches = patches_before;
-        if (!cfg.explicit_keys.empty() && cfg.explicit_keys.back() == dotted_key)
+        if (!cfg.explicit_keys.empty() && cfg.explicit_keys.back() == dotted_key) {
             cfg.explicit_keys.pop_back();
+            cfg.explicit_values.pop_back();
+        }
         value_ok = false;
         why = rate_bad ? "must be in [0, 1)"
                        : "must be >= " + std::to_string(kMinVisionMaxPatches) +

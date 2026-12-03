@@ -161,6 +161,66 @@ void MtpDrafter::batched_feed(const std::vector<std::shared_ptr<Request>>& reqs,
             drafts[lv] = h_out[(static_cast<size_t>(lv) * m) + i];
         batched_set_draft(*reqs[g], emitted[g], {drafts, static_cast<size_t>(levels)});
     }
+    alt_record_pass(reqs, bound_g, levels, n_out, stream);
+}
+
+void MtpDrafter::alt_record_pass(const std::vector<std::shared_ptr<Request>>& reqs,
+                                 const std::vector<int>& bound_g, int levels, int n_out,
+                                 cudaStream_t stream) {
+    if (!d_alt_top2_)
+        return;
+    // The pass's top-2 rows, laid out like the drafts (row lv * m + i).
+    std::vector<int32_t> top2(2 * static_cast<size_t>(std::min(n_out, kAltTop2Rows)));
+    if (engine_internal::copy_d2h_sync(top2.data(), d_alt_top2_.get(), top2.size() * sizeof(int32_t),
+                                       stream) != cudaSuccess)
+        return;
+    const int m = static_cast<int>(bound_g.size());
+    for (int i = 0; i < m; ++i) {
+        MtpBind* b = mtp_find_bind(mtp_active_, mtp_pool_, reqs[bound_g[i]]->id);
+        if (b == nullptr)
+            continue;
+        int32_t alt2[2 * kMtpBoundVerifyMaxDepth];
+        for (size_t lv = 0; lv < static_cast<size_t>(levels); ++lv) {
+            const size_t r = (lv * static_cast<size_t>(m)) + static_cast<size_t>(i);
+            alt2[2 * lv] = top2[2 * r];
+            alt2[(2 * lv) + 1] = top2[(2 * r) + 1];
+        }
+        alt_record(*b, alt2, levels);
+    }
+}
+
+void MtpDrafter::alt_record(MtpBind& b, const int32_t* top2, int n) {
+    b.alt_draft = b.pending;
+    b.alt.assign(b.pending.size(), -1);
+    const size_t levels = std::min(static_cast<size_t>(std::max(n, 0)), b.pending.size());
+    for (size_t j = 0; j < levels; ++j)
+        b.alt[j] = mtp_alt_token(top2[2 * j], top2[(2 * j) + 1], b.pending[j]);
+    b.alt_ctx = b.draft_ctx;
+}
+
+void MtpDrafter::alt_probe_score(const Request& req, bool from_mtp, bool greedy,
+                                 std::span<const int32_t> draft, const int32_t* target, int matched) {
+    if (!d_alt_top2_ || !from_mtp || !greedy || draft.empty())
+        return;
+    const MtpBind* b = mtp_find_bind(mtp_active_, mtp_pool_, req.id);
+    // The record must belong to exactly the chain this verify checked.
+    const bool same_chain = b != nullptr && b->alt_ctx >= 0 && b->alt_ctx == b->draft_ctx &&
+                            b->alt_draft.size() >= draft.size() &&
+                            std::equal(draft.begin(), draft.end(), b->alt_draft.begin());
+    if (!same_chain) {
+        ++alt_probe_.unscored;
+        return;
+    }
+    (void)mtp_alt_probe_score(alt_probe_, draft, target, b->alt, matched);
+    alt_probe_log(/*force=*/false);
+}
+
+void MtpDrafter::alt_probe_log(bool force) {
+    if (!d_alt_top2_ || alt_probe_.verifies == alt_probe_.logged_at ||
+        (!force && alt_probe_.verifies - alt_probe_.logged_at < kMtpAltProbeLogEvery))
+        return;
+    alt_probe_.logged_at = alt_probe_.verifies;
+    IMP_LOG_INFO("%s", mtp_alt_probe_line(alt_probe_).c_str());
 }
 
 // A bound request after the batched feed: its emitted tokens join the head history, the drafts (cut at the

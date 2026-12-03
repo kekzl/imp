@@ -219,6 +219,12 @@ struct RuntimeConfig {
         int prefix_pin_budget_pct = 25;
         // session_id pins (#2407): released after this many idle seconds. 0 = close or budget only.
         int session_ttl_s = 600;
+        // LoRA adapters that share one batch (roadmap row 129). 1 = one adapter engine-wide: a request
+        // naming another waits for in-flight work, then decode graphs re-capture. N > 1 (max 64) = up to N
+        // loaded adapters, each request runs its own in a shared forward (gathered kernel per projection);
+        // loads past N are refused. Once an adapter is loaded every forward skips the LoRA-incompatible fast
+        // paths, base-model requests included. Not for Inkling-2-Mini or Looped models (stay at 1).
+        int lora_batch_adapters = 1;
         // Serve a model other than the loaded one by swapping to it instead
         // of answering 404. Swap is serial: in-flight generations drain
         // first (same contract as /admin/suspend), then the old model is
@@ -342,6 +348,9 @@ struct RuntimeConfig {
     // (e.g. speculative.mtp_k=-1 pairing with ngram off) instead of
     // silently overriding it.
     std::vector<std::string> explicit_keys;
+    // The value each explicit_keys entry took (same index): the persistent prefix cache keys its
+    // file on the numerics sections (runtime/prefix_persist/persist_identity.h).
+    std::vector<std::string> explicit_values;
     [[nodiscard]] bool was_set(std::string_view dotted_key) const {
         for (const auto& k : explicit_keys)
             if (k == dotted_key)

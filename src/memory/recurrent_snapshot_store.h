@@ -94,8 +94,12 @@ public:
 
     // Look up a snapshot by key and mark it most-recently-used.
     std::shared_ptr<const RecurrentSnapshotEntry> find(size_t key);
+    // Every entry, oldest first: the host tier (demoted earlier) in LRU order, then the device tier.
+    // The persistent prefix cache writes them (roadmap row 126); no LRU position moves.
+    [[nodiscard]] std::vector<std::shared_ptr<const RecurrentSnapshotEntry>> entries_by_age() const;
 
-        // Copy entry_bytes from `src` (device) into the store on `stream`.
+    // Copy entry_bytes from `src` (device, or host: the persistent prefix cache restores from a
+    // file buffer) into the store on `stream`.
     // Evicts the LRU entry if at capacity (into the host tier when configured, D2H on
     // `stream`). When every device slab is held by an in-flight request, the save goes
     // straight into the host tier instead. Returns false only when no slab of either tier is

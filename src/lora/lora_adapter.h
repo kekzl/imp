@@ -152,6 +152,10 @@ public:
     // scale 1, then one F32 pair per call (A [r, K], B [N, r], uploaded F16). False on a bad pair.
     void init_empty(int n_layers, std::string name);
     [[nodiscard]] bool add_f32(int layer, LoraProj p, const float* A, const float* B, int r, int K, int N);
+    // Non-owning union of other adapters (exec/steering/lora_batch_device.h, roadmap row 129): view_set
+    // points (layer, p) at another adapter's device pair; the largest rank wins. No device memory.
+    void view_reset(int n_layers);
+    void view_set(int layer, LoraProj p, const LoraWeights& w);
     // Before load(): a key lora_key_refusal names under t refuses the load before any device upload.
     void set_targets(const LoraTargets& t) { targets_ = t; }
     // Every loaded pair must match the base model's widths; `why` names the

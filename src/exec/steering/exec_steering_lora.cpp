@@ -5,6 +5,9 @@
 // n>1 (prefill): two cuBLAS gemm() calls (prefill is never captured). Rank
 // intermediate lives in a persistent scratch sized when the adapter loads
 // (reserve_lora_scratch); the engine invalidates decode graphs on adapter swap.
+// Mixed adapters (server.lora_batch_adapters > 1, roadmap row 129): every row count takes the gathered
+// pair lora_delta_rows_gathered, each row reading its slot from the stream's row buffer, so a captured
+// graph serves any adapter mix; prefill and decode run the same kernels.
 
 #include "exec/steering/exec_steering.h"
 #include "memory/device_alloc_all.h"
@@ -19,6 +22,8 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
+
 namespace imp {
 
 // Rows up to this run the graph-safe rows kernels (decode, batched decode, spec verify); above, cuBLAS
@@ -27,10 +32,14 @@ constexpr int kLoraRowsMax = 32;
 
 bool ExecSteering::reserve_lora_scratch(int max_rank) {
     // Generic: fp32 [kLoraRowsMax x max_rank] for decode rows + fp16 [max_tokens x max_rank] for prefill.
-    // Inkling: fp32 [rows][max_rank] per q / k / v stream (inkling_lora_scratch_bytes). Grow-only.
+    // Inkling: fp32 [rows][max_rank] per q / k / v stream (inkling_lora_scratch_bytes). Mixed batches: fp32
+    // [max(max_tokens, kLoraRowsMax) x max_rank], every row count runs the gathered pair. Grow-only.
+    const size_t rows_mixed = static_cast<size_t>(std::max(svc_.max_tokens, kLoraRowsMax));
     const size_t need = svc_.inkling ? inkling_lora_scratch_bytes(svc_.inkling->rows_cap, max_rank)
-                                     : (sizeof(float) * kLoraRowsMax * static_cast<size_t>(max_rank)) +
-                                           (sizeof(half) * static_cast<size_t>(svc_.max_tokens) * max_rank);
+                        : lora_batch_.active()
+                            ? sizeof(float) * rows_mixed * static_cast<size_t>(max_rank)
+                            : (sizeof(float) * kLoraRowsMax * static_cast<size_t>(max_rank)) +
+                                  (sizeof(half) * static_cast<size_t>(svc_.max_tokens) * max_rank);
     if (need <= lora_scratch_sz_)
         return true;
     // The new buffer first: a failed grow keeps the active adapter's scratch.
@@ -115,8 +124,36 @@ void ExecSteering::lora_delta_(const LoraWeights& w, const void* x, void* y, int
 }
 
 void ExecSteering::lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream) {
-    if (const LoraWeights* w = svc_.lora != nullptr ? svc_.lora->get(layer, p) : nullptr)
+    const LoraWeights* w = svc_.lora != nullptr ? svc_.lora->get(layer, p) : nullptr;
+    if (w == nullptr)
+        return;
+    if (!lora_batch_.active()) {
         lora_delta_(*w, x, y, n, stream);
+        return;
+    }
+    // Mixed batch (roadmap row 129): the view says some attached adapter adapts (layer, p); each row reads
+    // its own slot. Every row count takes the gathered pair, so a captured forward replays for any mix.
+    if (!lora_rows_ok_)
+        return;
+    LoraGatherArgs a;
+    a.table = lora_batch_.table(layer, p);
+    a.row_slot = lora_batch_.rows(stream);
+    a.K = w->K, a.N = w->N, a.max_r = lora_batch_.max_rank();
+    a.x = static_cast<const half*>(x), a.ldx = w->K;
+    a.y = static_cast<half*>(y), a.ldy = w->N;
+    a.rows = n;
+    a.t = static_cast<float*>(lora_scratch_.get());
+    if (a.table != nullptr && a.row_slot != nullptr)
+        lora_delta_rows_gathered(a, stream);
+}
+
+void ExecSteering::lora_batch_sync() {
+    if (lora_batch_.active())
+        svc_.lora = lora_batch_.view();
+}
+
+void ExecSteering::lora_forward_begin_(int n, cudaStream_t stream) {
+    lora_rows_ok_ = lora_batch_.active() && svc_.lora != nullptr && lora_batch_.rows_ready(n, stream);
 }
 
 }  // namespace imp

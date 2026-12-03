@@ -147,12 +147,6 @@ void debug_top_logits(const Tensor& logits, cudaStream_t stream, int topk = 10) 
     }
 }
 
-// Defined in vision/vision_encoder.cu; declared at namespace scope (a block-scope extern inside the
-// anonymous namespace below would name an undefined internal function).
-void launch_replace_vision_embeddings(half* hidden, const int32_t* token_ids, const half* vision_emb,
-                                      int vision_token_id, int n_tokens, int d_model, int n_vision_tokens,
-                                      int emb_offset, cudaStream_t stream);
-
 namespace {
 // forward_logits phases, in call order. File-static: GraphExecutor's member count is pinned. Private
 // state comes in by reference; a view of a private buffer comes in as a callable, so view_tokens'
@@ -228,8 +222,8 @@ void embed_tokens(const Model& model, const WeightRegistry& registry, const Infe
     // Replace vision token positions with vision embeddings (multimodal)
     if (state.vision_embeddings && state.vision_token_id >= 0 && state.n_vision_tokens > 0) {
         launch_replace_vision_embeddings(static_cast<half*>(h.data), state.token_ids, state.vision_embeddings,
-                                         state.vision_token_id, n, cfg.d_model, state.n_vision_tokens,
-                                         state.vision_emb_offset, stream);
+                                         state.vision_token_id, state.vision_token_id2, n, cfg.d_model,
+                                         state.n_vision_tokens, state.vision_emb_offset, stream);
     }
 }
 
@@ -344,8 +338,9 @@ void inject_deepstack(const InferenceState& state, int i, int n, const Tensor& h
     if (state.is_prefill && i < state.n_deepstack && state.deepstack_embeddings[i] &&
         state.n_vision_tokens > 0 && state.vision_token_id >= 0 && h.qtype == QType::F16) {
         launch_add_vision_embeddings(static_cast<half*>(h.data), state.token_ids,
-                                     state.deepstack_embeddings[i], state.vision_token_id, n, d_model,
-                                     state.n_vision_tokens, state.vision_emb_offset, stream);
+                                     state.deepstack_embeddings[i], state.vision_token_id,
+                                     state.vision_token_id2, n, d_model, state.n_vision_tokens,
+                                     state.vision_emb_offset, stream);
     }
 }
 
@@ -682,6 +677,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
     // Store for use by run_ffn (which doesn't receive the InferenceState).
     cur_n_tokens_ = n;
+    steering_.lora_forward_begin_(n, stream);  // mixed-adapter rows bound on this stream (roadmap row 129)
     fold_.norm_fold_begin_(n, stream);
     const int decode_step = next_decode_step(n);
     cur_decode_step_ = decode_step;

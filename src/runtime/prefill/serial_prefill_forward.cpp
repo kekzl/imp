@@ -9,6 +9,7 @@
 #include "runtime/constraint_manager.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/output/output_capture.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/steering/request_steering.h"
@@ -126,13 +127,15 @@ void SerialPrefill::bind_request_vision_(const Request& req, int offset, Inferen
     if (req.n_vision_tokens > 0 && req.vision_token_id >= 0 && req.vision_emb) {
         state.vision_embeddings = req.vision_emb->as<half>();
         state.vision_token_id = req.vision_token_id;
+        state.vision_token_id2 = req.vision_token_id2;
         state.n_vision_tokens = req.n_vision_tokens;
         // The kernels index placeholders within the chunk they're handed, so
         // they need how many this request already placed. A long prompt can
         // put an image across a chunk boundary; without this the second chunk
         // re-uses the FIRST embeddings silently. Counted over the whole prompt so a prefix-cache hit (starts
         // at `cached_tokens`) is covered too.
-        state.vision_emb_offset = image_tokens_before(req.input_tokens, req.vision_token_id, offset);
+        state.vision_emb_offset = image_tokens_before(req.input_tokens, req.vision_token_id, offset,
+                                                      req.vision_token_id2);
         state.n_deepstack = std::min<int>(static_cast<int>(req.deepstack_emb.size()),
                                           InferenceState::kMaxDeepStack);
         for (int d = 0; d < state.n_deepstack; ++d)
@@ -165,6 +168,7 @@ SerialPrefill::Outcome SerialPrefill::build_state_(std::shared_ptr<Request>& req
     state.prefill_offset = offset;  // absolute pos of state.positions[0]
     state.prefill_req_id = req->id;
     state.h_seq_ids = &req->id;
+    lora_bind_uniform(*svc_.executor, *req, c.chunk_len, pf_stream);  // mixed-adapter rows (roadmap row 129)
     stop_.fill_sampling_params(*req, state);
 
     // Constraints via the per-request ConstraintManager: prepared once on
@@ -201,6 +205,7 @@ void SerialPrefill::bind_prompt_vision_(const Request& req, int offset, Inferenc
         // req->vision_emb on admission, so vision batches with text.
         state.vision_embeddings = req.vision_emb->as<half>();
         state.vision_token_id = req.vision_token_id;
+        state.vision_token_id2 = req.vision_token_id2;
         state.n_vision_tokens = req.n_vision_tokens;
     } else if (media_.mmproj().has_input() && media_.mmproj().is_available() && offset == 0) {
         // Global path: the C-API (imp_set_image) / imp-cli set ONE image on the
@@ -208,6 +213,7 @@ void SerialPrefill::bind_prompt_vision_(const Request& req, int offset, Inferenc
         // bind the global ones (imp_prefill_with_params builds a bare request).
         state.vision_embeddings = media_.mmproj().embeddings();
         state.vision_token_id = media_.mmproj().soft_token_id();
+        state.vision_token_id2 = -1;
         state.n_vision_tokens = media_.mmproj().num_image_tokens();
     }
 }

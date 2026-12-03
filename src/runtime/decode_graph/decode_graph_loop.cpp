@@ -13,6 +13,7 @@
 #include "runtime/config.h"
 #include "runtime/engine_internal.h"
 #include "runtime/graph_eligibility.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/request.h"
 #include "runtime/stop/stop_and_snapshot.h"
@@ -143,6 +144,8 @@ bool DecodeGraphRunner::launch_loop(const std::shared_ptr<Request>& req, int32_t
     if (remaining <= 0)
         return false;
     step_limit = burst_launch_step_limit(step_limit, remaining);
+    lora_bind_uniform(*svc_.executor, *req, 1,
+                      stream);  // mixed-adapter row, before rearm or capture (row 129)
 
     // Fast relaunch: a parked runner from a previous burst of the SAME request
     // keeps its captured graph, reseeding device state instead of recapturing

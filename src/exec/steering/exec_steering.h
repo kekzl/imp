@@ -8,6 +8,7 @@
 #include "core/tensor.h"
 #include "exec/exec_services.h"
 #include "exec/sae.h"
+#include "exec/steering/lora_batch_device.h"
 #include "memory/device_owned.h"
 #include "memory/vram_owned.h"
 
@@ -68,8 +69,19 @@ public:
     [[nodiscard]] bool reserve_lora_scratch(int max_rank);
     void release_lora_scratch();  // GraphExecutor::free_buffers
     void lora_delta_(const LoraWeights& w, const void* x, void* y, int n, cudaStream_t stream);
-    // The active adapter's (layer, p) delta into y; no-op without an adapter or that pair.
+    // The active adapter's (layer, p) delta into y; no-op without an adapter or that pair. Mixed batches
+    // (roadmap row 129): every row's own adapter through the gathered kernel pair.
     void lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream);
+
+    // ── Mixed-adapter batches (roadmap row 129, lora_batch_device.h) ──
+    // active() once RequestSteering armed it (server.lora_batch_adapters > 1, first load); then svc_.lora
+    // is the union view and lora_on_ reads per-row slots.
+    [[nodiscard]] LoraBatchDevice& lora_batch() { return lora_batch_; }
+    [[nodiscard]] const LoraBatchDevice& lora_batch() const { return lora_batch_; }
+    // After attach / detach: svc_.lora = the union view (nullptr when nothing is attached).
+    void lora_batch_sync();
+    // forward_logits entry: are this forward's rows bound on `stream`? Decides the forward's deltas.
+    void lora_forward_begin_(int n, cudaStream_t stream);
 
 private:
     void wire_inkling_lora_();  // InklingRuntime::lora = the active adapter + its scratch planes
@@ -78,6 +90,8 @@ private:
     ExecSampler& sampler_;
     DeviceOwned<void> lora_scratch_;  // fp32[kLoraRowsMax*max_rank] + fp16[max_tokens*max_rank]
     size_t lora_scratch_sz_ = 0;
+    LoraBatchDevice lora_batch_;
+    bool lora_rows_ok_ = false;  // this forward's rows are bound (mixed batches)
     float cvec_scale_ = 0.0f;
     std::vector<int> lens_rows_;  // logit lens: rows stashed per layer, [layer x rows x d_model] FP16
     int lens_layers_ = 0;         // layers stashed since set_lens_rows

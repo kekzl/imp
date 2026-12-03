@@ -98,6 +98,9 @@ Engine::~Engine() {
             "corrupt the next model loaded in this process",
             cudaGetErrorString(leaked));
     }
+    // Persistent prefix cache (row 126): before anything is torn down; shutdown, model swap and idle
+    // unload all end here.
+    persist_.save(stream_);
 
     if (touch_audit_)
         touch_audit_->report(vram_alloc_, "shutdown");
@@ -120,16 +123,6 @@ Engine::~Engine() {
     // imp_api_suspend.cpp, so a second engine reused freed memory via
     // gemm_init()'s `if (!s_workspace)` guard). Must run AFTER the arena closes.
     reset_static_cuda_state();
-
-    // Save prefix cache to disk before shutdown (dense only: hybrid reuse
-    // needs recurrent snapshots, which are device-resident and not persisted)
-    if (kv_manager_ && !config_.prefix_cache_path.empty() && kv_manager_->prefix_caching_enabled() &&
-        !ssm_state_) {
-        kv_manager_->save_prefix_cache(config_.prefix_cache_path,
-                                       prefix_cache_fingerprint(model_fingerprint(*model_),
-                                                                rt_.kv_cache_dtype, runtime_config_),
-                                       stream_);
-    }
 
     gemm_cleanup();
     sampling_cleanup();
@@ -363,6 +356,8 @@ bool Engine::lora_unload(int id) {
     if (id == steering_.active_lora() && !lora_set(0))
         return false;
     steering_.lora_free(id);
+    if (steering_.lora_mixed())  // the forward's union of adapted projections shrank (roadmap row 129)
+        invalidate_forward_graphs("lora_unload");
     return true;
 }
 
@@ -372,7 +367,7 @@ bool Engine::lora_unload(int id) {
 // Computed once at admission; five call sites read it and must agree.
 size_t Engine::prefix_salt_(const Request& req) const {
     size_t salt = req.cache_key_tokens.empty() ? req.vision_content_hash : 0;
-    if (const int lora = steering_.active_lora(); lora != 0)
+    if (const int lora = steering_.lora_id_for(req); lora != 0)
         salt ^= (static_cast<size_t>(lora) + 1) * 0x9E3779B97F4A7C15ULL;
     salt ^= steering_.control_vector_salt();   // steered KV must not serve an unsteered prompt
     for (const auto& [id, v] : req.sae_clamp)  // SAE clamps edit the prompt's residual too (row 116)
@@ -386,6 +381,10 @@ size_t Engine::prefix_salt_(const Request& req) const {
 void Engine::bind_cache_key_tokens_(Request& req) const {
     req.cache_key_tokens.clear();
     if (req.vision_content_hash == 0)
+        return;
+    // Images and audio in one request (B-176): one pad id cannot key both kinds; the salt path
+    // (prefix_salt_ = the hash over every picture and clip) keeps them apart.
+    if ((!req.images.empty() && !req.audios.empty()) || req.vision_token_id2 >= 0)
         return;
     int32_t pad = -1;
     if (!req.qwen_patches.empty())
@@ -763,6 +762,9 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     spec_.prewarm_scratch();
     MemAccount::instance().checkpoint("05_post_warmup");
     clamp_auto_max_seq_len_to_reachable_kv(init_plan_, kv_cache_raw_, rt_);
+    // Persistent prefix cache (row 126): after warmup (its synthetic prompts, the snapshot host-tier
+    // release) and before the serving phase, so a growable pool still grows for the restored blocks.
+    persist_.restore(stream_);
 
     // I2: from here on, asking the driver for memory is a defect
     // (docs/internals/MEMORY.md A3.2, AUDIT B8). Debug builds abort on a

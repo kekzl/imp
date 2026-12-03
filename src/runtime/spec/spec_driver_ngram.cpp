@@ -54,6 +54,7 @@
 #include "runtime/offload_spec_defaults.h"
 #include "runtime/spec_trace.h"
 #include "runtime/ngram_draft.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/request.h"
 #include "runtime/spec_accept.h"
 #include "runtime/spec_gates.h"
@@ -931,6 +932,8 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
     // Capture mode pins the workspace layout to the largest bucket so every
     // bucket's graph bakes the same activation-tensor carve.
     const int ws_rows = ch.capture_on ? std::max(ch.chunk_pad, ver.capture_bucket_max()) : ch.chunk_len;
+    lora_bind_uniform(ex, req, std::max(ws_rows, ch.chunk_pad),
+                      stream);  // mixed-adapter rows (roadmap row 129)
     if (!ex.workspace().arena().try_resize_workspace(ws_rows, stream)) {
         spec_.count_miss();
         return false;
@@ -1107,6 +1110,11 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     if (st.recycle_m > 0)
         feed_recycle_rows(spec_.recycle_table(), ch, st.nd.tokens, st.mc, vb.h_topm, st.recycle_m);
 
+    // diagnostics.mtp_alt_probe, before the next draft replaces the chain (MTP drafts never take mc).
+    spec_.mtp().alt_probe_score(*req, st.draft_from_mtp, !st.sampled,
+                                {st.nd.tokens.data(),
+                                 std::min(st.nd.tokens.size(), static_cast<size_t>(ch.K))},
+                                vb.h_argmax.as<int32_t>(), matched);
     // MTP bookkeeping runs BEFORE the hybrid re-forward below: it consumes
     // this chunk's hidden rows, which the re-forward overwrites.
     if (spec_.mtp().enabled())

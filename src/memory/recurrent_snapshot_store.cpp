@@ -192,6 +192,18 @@ std::shared_ptr<const RecurrentSnapshotEntry> RecurrentSnapshotStore::find(size_
     return hit->second;
 }
 
+std::vector<std::shared_ptr<const RecurrentSnapshotEntry>> RecurrentSnapshotStore::entries_by_age() const {
+    std::vector<std::shared_ptr<const RecurrentSnapshotEntry>> out;
+    out.reserve(host_lru_.size() + lru_.size());
+    for (const auto* order : {&host_lru_, &lru_}) {
+        const auto& map = order == &lru_ ? entries_ : host_entries_;
+        for (size_t key : *order)
+            if (auto it = map.find(key); it != map.end())
+                out.push_back(it->second);
+    }
+    return out;
+}
+
 std::shared_ptr<RecurrentSnapshotEntry> RecurrentSnapshotStore::make_entry_(
     size_t key, int n_tokens, void* buf, bool on_host, std::vector<KvChainLink> kv_chain) {
     auto pool = pool_;
@@ -328,7 +340,7 @@ bool RecurrentSnapshotStore::save(size_t key, int n_tokens, const void* src, cud
     void* buf = acquire_buffer_(stream);
     if (!buf)
         return save_to_host_(key, n_tokens, src, sidecar_src, stream, std::move(kv_chain));
-    if (!copy_in_(buf, src, sidecar_src, cudaMemcpyDeviceToDevice, stream)) {
+    if (!copy_in_(buf, src, sidecar_src, cudaMemcpyDefault, stream)) {
         std::lock_guard<std::mutex> lk(pool_->mu);
         pool_->free_bufs.push_back(buf);
         return false;
@@ -358,7 +370,7 @@ bool RecurrentSnapshotStore::save_to_host_(size_t key, int n_tokens, const void*
                 capacity_, host_capacity_.load());
         return false;
     }
-    if (!copy_in_(hbuf, src, sidecar_src, cudaMemcpyDeviceToHost, stream)) {
+    if (!copy_in_(hbuf, src, sidecar_src, cudaMemcpyDefault, stream)) {
         std::lock_guard<std::mutex> lk(pool_->mu);
         pool_->free_host_bufs.push_back(hbuf);
         return false;

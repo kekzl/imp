@@ -10,6 +10,8 @@
 
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
+#include "memory/kv_host_spill.h"
+#include "memory/prefix_persist_file.h"
 #include "core/tensor.h"
 
 #include <cstdint>
@@ -588,15 +590,37 @@ TEST(PrefixPersistTest, QuantizedKvRestoresItsScales) {
 
     const std::string path = "/tmp/imp_prefix_scale_roundtrip.bin";
     ::remove(path.c_str());
-    ASSERT_GT(mgr->save_prefix_cache(path, /*fingerprint=*/0xABCDEF, nullptr), 0);
+    // The persistent prefix cache path (runtime/prefix_persist/): host bytes, file, a fresh pool.
+    const prefix_persist::Identity id{1, 2, 3, 4, 5};
+    const size_t bytes = kv_host_block_bytes(*c);
+    {
+        prefix_persist::Writer w;
+        ASSERT_TRUE(w.open(path, id, bytes, 0));
+        std::vector<uint8_t> host(bytes);
+        for (const auto& b : mgr->persist_bindings()) {
+            ASSERT_TRUE(kv_block_to_host(*c, b.block_id, host.data(), nullptr));
+            ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
+            ASSERT_TRUE(w.add_block(b.identity.hash, host.data()));
+        }
+        ASSERT_TRUE(w.commit());
+    }
 
     // A FRESH pool: zero-initialized, so anything the restore does not write
     // reads back as zero rather than as the previous manager's leftovers.
     auto cache2 = std::make_unique<KVCache>(2, 2, 32, QType::NVFP4, 16);
     auto mgr2 = std::make_unique<KVCacheManager>(std::move(cache2));
     mgr2->set_prefix_caching_enabled(true);
-    ASSERT_EQ(mgr2->load_prefix_cache(path, 0xABCDEF, nullptr), 2);
     KVCache* c2 = mgr2->kv_cache();
+    prefix_persist::Loaded file;
+    std::string why;
+    ASSERT_EQ(prefix_persist::read(path, id, bytes, 0, file, why), prefix_persist::ReadStatus::Ok) << why;
+    ASSERT_EQ(file.hashes.size(), 2u);
+    for (size_t i = 0; i < file.hashes.size(); ++i) {
+        BlockRef ref = c2->acquire_block_ref();
+        ASSERT_TRUE(kv_block_from_host(*c2, file.block(i), ref.id(), nullptr));
+        ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
+        ASSERT_GE(mgr2->adopt_persisted_block(file.hashes[i], std::move(ref)).block_id, 0);
+    }
 
     // The restored blocks are the ones a matching prefix now hits.
     ASSERT_EQ(mgr2->allocate_blocks_with_prefix(1, tokens), 2);

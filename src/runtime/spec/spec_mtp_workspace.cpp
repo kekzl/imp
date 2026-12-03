@@ -10,6 +10,7 @@
 #include "memory/backend.h"
 #include "model/model.h"
 #include "runtime/config.h"
+#include "core/config/diagnostics.h"
 #include "core/config/speculative.h"
 
 #include <cuda_fp16.h>
@@ -244,6 +245,7 @@ bool MtpDrafter::enable(int k, const std::function<void()>& prewarm_state_scratc
     }
     // the MTP carry scratch; refused = one binding, as without it.
     (void)imp::mtp_carry_allocate(*ws, shape.carry_rows);
+    alloc_alt_probe();
     // Same labelled init scope: the hybrid verify scratch, unless init's prewarm already took it.
     prewarm_state_scratch();
     if (shape.body_nvfp4_bytes > 0) {
@@ -307,7 +309,21 @@ size_t MtpDrafter::plan_workspace() {
     return mtp_workspace_planned_bytes_;
 }
 
+void MtpDrafter::alloc_alt_probe() {
+    if (!svc_.rc.diagnostics->mtp_alt_probe || d_alt_top2_)
+        return;
+    d_alt_top2_ = VramOwned<int32_t>(svc_.vram, 2 * static_cast<size_t>(kAltTop2Rows), "mtp_alt_probe");
+    // Unwritten rows read as -1 (no rank-2 record), never as a token.
+    if (d_alt_top2_ &&
+        cudaMemsetAsync(d_alt_top2_.get(), 0xff, d_alt_top2_.bytes(), svc_.decode_stream) == cudaSuccess)
+        IMP_LOG_INFO("diagnostics.mtp_alt_probe: rank-2 drafts recorded, [mtp-alt-probe] every %d verifies",
+                     kMtpAltProbeLogEvery);
+    else
+        d_alt_top2_.reset();
+}
+
 void MtpDrafter::free_workspace() {
+    d_alt_top2_.reset();
     if (mtp_ws_storage_) {
         imp::mtp_workspace_free(*mtp_ws_storage_);
         mtp_ws_storage_.reset();
