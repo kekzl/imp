@@ -69,7 +69,7 @@ void SpecDecoder::prewarm_scratch() {
     if (scfg.capture)
         (void)verifier_.capture_ready(1, 1);
 
-    // Staging + block tables, at the caps engine_spec_ngram.cpp would reach:
+    // Staging + block tables, at the caps spec_driver_ngram.cpp would reach:
     // the largest capture bucket, and a block table covering the whole context.
     const int kv_bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
     const int chunk_cap = std::max({verifier_.capture_bucket_max(), cfg::kSpecDraftK + 1, 33});

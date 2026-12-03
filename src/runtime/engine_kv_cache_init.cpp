@@ -1117,18 +1117,18 @@ bool Engine::init_kv_cache() {
         }
         // Batched-decode penalty histories (see engine.h). max_batch_size
         // slots x max_seq_len tokens; 32 x 4096 = 512 KiB, 64 x 131072 = 32 MiB.
-        penalty_hist_slots_ = std::min(rt_.max_batch_size, (int)imp::PenaltyAppendArgs::kMaxRows);
-        penalty_hist_cap_ = rt_.max_seq_len;
-        if (penalty_hist_slots_ > 1 && penalty_hist_cap_ > 0) {
-            d_penalty_hist_ = VramOwned<int32_t>(vram_alloc_, (size_t)penalty_hist_slots_ * penalty_hist_cap_,
+        penalty_hist_.slots = std::min(rt_.max_batch_size, (int)imp::PenaltyAppendArgs::kMaxRows);
+        penalty_hist_.cap = rt_.max_seq_len;
+        if (penalty_hist_.slots > 1 && penalty_hist_.cap > 0) {
+            penalty_hist_.d = VramOwned<int32_t>(vram_alloc_, (size_t)penalty_hist_.slots * penalty_hist_.cap,
                                                  "penalty_hist");
-            if (d_penalty_hist_) {
-                penalty_hist_state_.assign(penalty_hist_slots_, {});
+            if (penalty_hist_.d) {
+                penalty_hist_.state.assign(penalty_hist_.slots, {});
             } else {
                 IMP_LOG_WARN("penalty_hist: alloc failed — batched sampling keeps the "
                              "per-row upload path");
-                penalty_hist_slots_ = 0;
-                penalty_hist_cap_ = 0;
+                penalty_hist_.slots = 0;
+                penalty_hist_.cap = 0;
             }
         }
     }

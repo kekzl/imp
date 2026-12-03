@@ -99,7 +99,7 @@ constexpr SpecEconVerdict spec_economics(const SpecEconState& s) {
     return {.stop = s.accepted * 100 < s.drafted * 15, .final = true};
 }
 
-// MTP economics guard over a binding's MTP verifies, lone and batched (engine_spec_ngram.cpp).
+// MTP economics guard over a binding's MTP verifies, lone and batched (spec/spec_driver_ngram.cpp).
 // cfg_min = speculative.mtp_econ_min_emit: < 0 = 1 + 0.40 * k_ran (k_ran = rows / verify), 0 = off.
 // f = 0.40 is the measured break-even acceptance at k = 1 / 2 / 3 (dispatch_policy.h).
 constexpr float mtp_econ_min_emit(int verifies, long long rows, float cfg_min) {

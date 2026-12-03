@@ -2,9 +2,9 @@
 
 // The verify chunk's machinery (B-172 step 4c): staging buffers, the hybrid state scratch, the
 // graph-captured chunk (#847) and the batched verify's state. Held by value in SpecDecoder
-// (spec_.verifier()); reads engine state through EngineServices. The verify drivers
-// (Engine::step_spec_verify_, step_spec_verify_batched_) stay Engine glue: they emit through
-// should_stop / finish_request. TUs: spec_verify_buffers.cpp, spec_verify_capture.cpp, spec_batch_verify.cpp.
+// (spec_.verifier()); reads engine state through EngineServices. The verify drivers run in
+// SpecVerifyDriver (spec_verify_driver.h).
+// TUs: spec_verify_buffers.cpp, spec_verify_capture.cpp, spec_batch_verify.cpp.
 
 #include "core/cuda_raii.h"
 #include "memory/host_pinned.h"

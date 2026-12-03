@@ -1,6 +1,6 @@
 #pragma once
 
-// State of the batched speculative verify (engine_spec_batch_verify.cpp) and
+// State of the batched speculative verify (spec/spec_driver_batched.cpp) and
 // of the per-request MTP bindings (spec/spec_mtp.cpp), kept out of
 // engine.h: docs/archive/plans/2026-09-11-batched-mtp-verify.md.
 

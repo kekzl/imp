@@ -492,7 +492,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/decode_graph/decode_graph_pipeline.cpp
     src/runtime/decode_graph/decode_graph_loop.cpp
     src/runtime/decode_graph/decode_graph_constrained.cpp
-    src/runtime/engine_spec_ngram.cpp
+    src/runtime/spec/spec_driver_ngram.cpp
     src/runtime/spec/spec_stats.cpp
     src/runtime/engine_metrics_snapshot.cpp
     src/runtime/spec/spec_sampled.cpp
@@ -510,7 +510,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/spec/spec_mtp_decode.cpp
     src/runtime/spec/spec_mtp_batched.cpp
     src/runtime/spec/spec_mtp_head_graph.cpp
-    src/runtime/engine_spec_batch_verify.cpp
+    src/runtime/spec/spec_driver_batched.cpp
     src/runtime/spec/spec_batch_verify.cpp
     src/runtime/spec_verify_factor_rows.cpp
     src/runtime/engine_sampling_stop.cpp

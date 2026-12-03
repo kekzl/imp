@@ -1,5 +1,5 @@
 // =============================================================================
-// engine_spec_ngram.cpp - n-gram (prompt-lookup) speculative decoding
+// spec_driver_ngram.cpp - n-gram (prompt-lookup) speculative verify, SpecVerifyDriver::verify / settle
 // =============================================================================
 //
 // Drafts come from suffix matches against the request's own prompt+output
@@ -15,7 +15,7 @@
 // blocks were appended this step and are never content-hashed (prefix
 // hashing only covers prompt prefill blocks).
 //
-// Phase 1 scope (gated in spec_verify_gates_ok_): batch-1, greedy or sampled (spec/spec_sampled.cpp),
+// Phase 1 scope (gated in SpecVerifyDriver::gates_ok): batch-1, greedy or sampled (spec/spec_sampled.cpp),
 // no penalties/logit_bias/DRY/mirostat, no logprobs, no json/schema
 // constraints, no think budget, chunked-prefill-capable archs only. The
 // verify loop runs eager; the async conditional graph loop stays off while
@@ -32,6 +32,7 @@
 // fills the chunk (spec/spec_mtp.cpp).
 // =============================================================================
 
+#include "runtime/spec/spec_verify_driver.h"
 #include "compute/json_constrain.h"
 #include "core/config/diagnostics.h"
 #include "core/config/speculative.h"
@@ -39,7 +40,14 @@
 #include "exec/executor.h"
 #include "memory/kv_cache_manager.h"
 #include "model/ngram_table.h"
-#include "runtime/engine.h"
+#include "memory/kv_cache.h"
+#include "memory/ssm_state.h"
+#include "memory/vram_allocator.h"
+#include "model/model.h"
+#include "runtime/config.h"
+#include "runtime/spec/spec_decoder.h"
+#include "runtime/stop/stop_and_snapshot.h"
+#include "runtime/stop_mask.h"
 #include "runtime/token_recycle_draft.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/offload_spec_defaults.h"
@@ -97,96 +105,6 @@ int stage_eager_replay_kv_len(int* d_ctx_len, int p0, int chunk_pad, int matched
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_ctx_len, &kv_len, sizeof(int), cudaMemcpyHostToDevice, stream));
     return kv_len;
 }
-}  // namespace
-
-// Whether a bounded async-loop burst may be launched directly from the spec
-// hook (mirrors the launch conditions in step_decode_process_outputs).
-bool Engine::spec_burst_launch_ok_(const Request& req) const {
-    // IMP_SPEC_TRACE: dump every term. The launch decision decides WHICH
-    // kernel mix (loop vs pooled/eager) serves the next tokens, so an
-    // asymmetric term here shows up as a greedy flip between requests.
-    if (runtime_config_.diagnostics->spec_trace) {
-        IMP_LOG_INFO(
-            "[burst-ok?] req=%d out=%zu pool_avail=%d offload=%d graphs=%d setup=%d parked=%d "
-            "think=%d think_end=%d status=%d",
-            req.id, req.output_tokens.size(), (int)decode_graph_pool_[0].graph_path_available(),
-            (int)(offload_mgr_ != nullptr), (int)rt_.cuda_graphs, (int)graph_.loop().runner.is_setup(),
-            (int)graph_.loop().parked_req_id, (int)req.in_think_block, (int)stop_.vocab().think_end_id,
-            (int)req.status);
-    }
-    if (!decode_graph_pool_[0].graph_path_available() || offload_mgr_ || !rt_.cuda_graphs)
-        return false;
-    // A runner that is setup but NOT parked is in flight: blocked. Parked
-    // for a DIFFERENT request is fine: DecodeGraphRunner::launch_loop tears the
-    // stale park down and rebuilds (a parked warmup request would otherwise
-    // lock every later server request out of the loop entirely).
-    if (graph_.loop().runner.is_setup() && graph_.loop().parked_req_id < 0)
-        return false;
-    // Text-fallback think tracking needs host-side per-token matching.
-    if (req.in_think_block && stop_.vocab().think_end_id < 0)
-        return false;
-    if (req.output_tokens.empty() || req.status != RequestStatus::DECODING)
-        return false;
-    return true;
-}
-
-// Which gate refuses this request, or nullptr when none does.
-//
-// Split out of spec_verify_gates_ok_ so "why is speculation off" (#1538,
-// #1539) can be answered by grepping a stable gate-name string instead of
-// re-deriving this function from a log line.
-const char* Engine::spec_verify_gate_refusal_(const Request& req, bool ignore_think) const {
-    if (req.spec_ngram_given_up) return "given_up";
-    // Greedy: verify compares argmax tokens; sampled: drawn tokens (spec/spec_sampled.cpp).
-    if (const char* why = spec_.sampling_refusal(req))
-        return why;
-    // rep/freq/presence penalties are replicated in the verify
-    // (greedy_argmax_all) for the unbounded window; a bounded repeat_last_n
-    // window slides per chunk row and is not replicated: stay eager there.
-    const LaneNeeds needs = req.lane_needs_now();
-    if ((needs & lane_refuses::kNgramWindow) != 0)
-        return "bounded_repeat_window";
-    // Logit-shaping the verify chunk does not replicate disqualifies.
-    if ((needs & lane_refuses::kNgramShaping) != 0)
-        return "logit_shaping";
-    if ((needs & lane_refuses::kNgramHostLogits) != 0 || SpecDecoder::constrained_refused(req))
-        return "constrained_decode";  // greedy constrained rows are mask-checked
-                                      // (spec/spec_constrained.cpp)
-    // Think budget forces tokens INSIDE the think block (loop/host-side);
-    // verify runs only outside it, since think interior loop bursts handle
-    // the budget device-side. Exception: an MTP-bound request runs the
-    // interior eager already (a loop burst would desync the MTP cache for
-    // the rest of the generation, #847), so verifies between forcing points
-    // are legal there; the accept loop ends a chunk at the budget (spec_accept_rows think_left).
-    if (!ignore_think && req.think_budget > 0.0f && req.in_think_block) {
-        if (!spec_.mtp().holds_eager(req))
-            return "think_budget_in_block";
-        // Forcing due: the eager step must run NOW to force </think>; a
-        // verify would emit past the exhausted budget instead.
-        if (stop_.think_tokens_left(req) == 0)
-            return "think_budget_in_block";
-    }
-    if (req.status != RequestStatus::DECODING || req.output_tokens.empty()) return "not_decoding";
-    // Recurrent state (SSM/GDN) advances on every forwarded token. The
-    // hybrid verify path (speculative.hybrid) rides SSMState's contiguous
-    // per-sequence slab for snapshot/restore.
-    if (ssm_state_ && !runtime_config_.speculative->hybrid)
-        return "recurrent_without_hybrid";
-    // MoE speculation engages only for native-NVFP4 experts: the batched
-    // verify forward reads the NVFP4 expert cache directly. GGUF-MoE verify
-    // re-dequants every activated expert per step, which is net-negative, so
-    // those stay on the async conditional-graph loop (as does everything
-    // when speculative.moe=false).
-    if (!spec_.model_capable())
-        return "model_not_capable";
-    return nullptr;
-}
-
-bool Engine::spec_verify_gates_ok_(const Request& req, bool ignore_think) const {
-    return !stop_.think_closer_pending(req) && spec_verify_gate_refusal_(req, ignore_think) == nullptr;
-}
-
-namespace {
 // step_spec_verify_ phases in call order. File-static in this TU (SETTLED S-32: a second TU pays the
 // per-TU compile floor); private Engine calls stay in the caller or arrive as lambdas.
 
@@ -269,25 +187,8 @@ void note_draft_miss(Request& req, const cfg::Speculative& scfg, bool offload, S
     }
 }
 
-// Verify chunk geometry. Linear: [t0, d1..dK], positions p0..p0+K. mc (route a): one (1 + mc_depth)-row
-// group per candidate; K doubles as the stats/economics depth (winner-depth proxy in mc mode).
-struct VerifyChunk {
-    int32_t t0 = 0;
-    int p0 = 0;
-    int K = 0;
-    int kv_bs = 0;
-    bool mc_on = false;
-    int mc_depth = 0;
-    int mc_rows_per_cand = 0;  // 1 + mc_depth in mc mode, else 0
-    int chunk_len = 0;         // real rows
-    bool capture_on = false;
-    int chunk_pad = 0;     // forwarded rows: the capture bucket when captured
-    int ctx_len = 0;       // context including the full (padded) chunk
-    int mc_bp = 0;         // first block index the mc rows write
-    int mc_n_priv = 0;     // private blocks per candidate
-    int mc_priv_base = 0;  // first private block in the table (= blocks needed by the chunk)
-    int blocks_target = 0;
-};
+// Verify chunk geometry: SpecVerifyDriver::Chunk (spec_verify_driver.h).
+using VerifyChunk = SpecVerifyDriver::Chunk;
 
 VerifyChunk chunk_rows(int32_t t0, int p0, int kv_bs, bool mc_on, int mc_depth, int draft_len) {
     VerifyChunk ch;
@@ -668,12 +569,11 @@ std::pair<int, const std::vector<int32_t>*> accept_target(const VerifyChunk& ch,
 // Single-stream steady state (batch=1, no prefill queued) skips the
 // sync: every later consumer of the pool enqueues on this same stream,
 // ordered after the copy.
-void commit_mc_winner(KVCache* kv, const std::vector<int>& block_table, const VerifyChunk& ch, int mc_row0,
-                      int matched, const Request& req,
-                      const std::vector<std::shared_ptr<Request>>& prefill_batch,
-                      const std::vector<std::shared_ptr<Request>>& decode_batch, cudaStream_t stream) {
+void commit_mc_winner(KVCache* kv, const KVCacheManager& kvm, const VerifyChunk& ch, int mc_row0, int matched,
+                      const Request& req, bool other_stream_may_reuse, cudaStream_t stream) {
     if (!ch.mc_on || req.status == RequestStatus::FINISHED)
         return;
+    const auto& block_table = kvm.block_table(req.id);
     const int mc_best_c = mc_row0 / ch.mc_rows_per_cand;
     int srcs[KVCache::kCopyMaxPairs];
     int dsts[KVCache::kCopyMaxPairs];
@@ -683,7 +583,6 @@ void commit_mc_winner(KVCache* kv, const std::vector<int>& block_table, const Ve
         dsts[t] = block_table[ch.mc_bp + t];
     }
     kv->copy_blocks_device(srcs, dsts, n_pairs, stream);
-    const bool other_stream_may_reuse = !prefill_batch.empty() || decode_batch.size() > 1;
     if (other_stream_may_reuse)
         IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
 }
@@ -851,44 +750,72 @@ void judge_spec_giveup(Request& req, const cfg::Speculative& scfg, bool offload,
 }
 }  // namespace
 
-bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft) {
-    const auto& scfg = *runtime_config_.speculative;
-    const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
-    SpecVerifyBuffers& vb = spec_.verifier().bufs();  // staging, scratch (spec/spec_verifier.h)
+SpecVerifyDriver::Verdict SpecVerifyDriver::verify(Step& st, std::shared_ptr<Request>& req,
+                                                   cudaStream_t stream, int min_draft) {
+    const auto& scfg = *svc_.rc.speculative;
+    draft_(st, *req);
+    const auto& draft = st.nd.tokens;
+    const bool mc_on = !st.mc.empty();
+    // #1003 batch-RR economics: at batch > 1 the WHOLE batch waits for the
+    // verify forward while only this request benefits, so a shallow draft
+    // is net-negative there. Soft-decline below the caller's depth floor:
+    // no miss accounting, no give-up pressure, the request decodes batched
+    // this step and gets its next turn with a hopefully deeper draft.
+    if (min_draft > 0 && (mc_on ? st.mc_depth : static_cast<int>(draft.size())) < min_draft)
+        return Verdict::kDeclined;
+    if (draft.empty() && !mc_on) {
+        note_draft_miss(*req, scfg, svc_.offload_mgr != nullptr, spec_);
+        // Skip the eager probe step entirely when a bounded loop burst can
+        // take over right away: the eager path costs ~2x per token and the
+        // burst forwards output.back() itself. Not while MTP is bound to
+        // this request: a burst desyncs the MTP cache for the rest of the
+        // generation (#847 sync gate). kBurst = Engine launches the burst
+        // (true when it launched); kDeclined = no usable draft, normal decode step.
+        return !req->spec_ngram_given_up && !spec_.mtp().holds_eager(*req) && burst_launch_ok(*req)
+                   ? Verdict::kBurst
+                   : Verdict::kDeclined;
+    }
+    if (!plan_(st, *req, stream) || !bind_(st, *req, stream))
+        return Verdict::kDeclined;
+    return accept_(st, req, stream);
+}
 
+void SpecVerifyDriver::draft_(Step& st, Request& req) {
+    const auto& scfg = *svc_.rc.speculative;
+    const Model& model = *svc_.model;
+    const bool hybrid = svc_.ssm_state != nullptr;
     // Build the draft from the request's own token history. Predicted-output
     // tokens (OpenAI `prediction`, never forwarded through the model) sit
     // between prompt and output so the current output suffix stays the tail:
     // a completion that tracks the prediction finds max_match-length matches
     // in the prediction region every verify step.
-    const int pred_begin = static_cast<int>(req->input_tokens.size());
-    const int pred_end = pred_begin + static_cast<int>(req->prediction_tokens.size());
+    const int pred_begin = static_cast<int>(req.input_tokens.size());
+    const int pred_end = pred_begin + static_cast<int>(req.prediction_tokens.size());
 
     const int k = cfg::kSpecDraftK;
     // One object, two names: the draft and the history index it came from
     // are produced together.
-    NgramDraft nd;
+    NgramDraft& nd = st.nd;
     auto& [draft, draft_start] = nd;
     // The history matcher is the n-gram source, so it answers to the n-gram
     // flag alone. The step is entered whenever ANY drafter is enabled
     // (SpecDecoder::any_drafter_enabled), letting MTP and token recycling reach the
     // verify with `speculative.ngram=false` without dragging the matcher in.
     // Host-resident experts: MTP drafts only (k + 1 rows, SpecDecoder::resolve_model_capable).
-    const bool ngram_source_on = spec_.ngram_enabled(*req) && !experts_on_host_;
+    const bool ngram_source_on = spec_.ngram_enabled(req) && !experts_on_host_;
     if (ngram_source_on)  // off: fall through to the MTP / recycling sources below
-        nd = scfg.suffix ? suffix_draft(spec_.suffix_index(*req), spec_.suffix_indexes(), *req, pred_end, k)
-                         : history_draft(*req, k, scfg);
+        nd = scfg.suffix ? suffix_draft(spec_.suffix_index(req), spec_.suffix_indexes(), req, pred_end, k)
+                         : history_draft(req, k, scfg);
     if (spec_.dspark_on())  // the block drafter replaces the matcher (spec/spec_dspark.cpp)
-        nd = {spec_.dspark_draft(*req), -1};
-    const bool draft_from_prediction = draft_start >= pred_begin && draft_start < pred_end;
+        nd = {spec_.dspark_draft(req), -1};
+    st.draft_from_prediction = draft_start >= pred_begin && draft_start < pred_end;
     // #964 stage 2, depth-aware long-context gate: a verify step's cost
     // rises with context, so a 1-token draft stops paying past a
     // long-context threshold while depth >= 2 keeps winning. Discard
     // shallow drafts at long context and let the miss/burst path serve at
     // plain decode speed. MoE-NVFP4 and hybrids are exempt (deep drafts pay
     // for the verify at any context).
-    if (!draft.empty() &&
-        shallow_at_long_ctx(static_cast<int>(draft.size()), *req, ssm_state_ != nullptr, *model_, scfg)) {
+    if (!draft.empty() && shallow_at_long_ctx(static_cast<int>(draft.size()), req, hybrid, model, scfg)) {
         nd = {};
     }
     // MTP fallback: when the matcher has no draft, the pending MTP chain
@@ -896,12 +823,9 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // the chunk, since the trained head drafts where suffix matching cannot
     // (#804). Subject to the economics guard below: high accept alone does
     // not pay for the eager chunk + chain lm_head GEMVs + hybrid replay.
-    std::vector<std::vector<int32_t>> mc;  // multi-candidate rows (route a, token recycling)
-    int mc_depth = 0;
-    bool draft_from_mtp = false;
     if (draft.empty() && spec_.mtp().enabled()) {
-        draft = spec_.mtp().take_draft(*req);
-        draft_from_mtp = !draft.empty();
+        draft = spec_.mtp().take_draft(req);
+        st.draft_from_mtp = !draft.empty();
     }
     // Token-Recycling fallback: adjacency draft from the last emitted token.
     // Fires on unigram context: fresh reasoning/agentic prose where the
@@ -912,49 +836,37 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // the decode-attn route (or its gates) is unavailable. Same
     // shallow-depth economics as above: at long context a depth-1 chain
     // does not pay for the verify.
-    if (runtime_config_.speculative->token_recycling && !experts_on_host_ && mc.empty()) {
-        spec_.recycle_feed(*req);
-        const bool mc_refused = SpecDecoder::mc_refused(*req);
+    if (scfg.token_recycling && !experts_on_host_ && st.mc.empty()) {
+        spec_.recycle_feed(req);
+        const bool mc_refused = SpecDecoder::mc_refused(req);
         // Route (a) preconditions: per-row block tables exist only on the
         // decode-attn verify route; the grouped rows are incompatible with
         // the linear-draft penalty replication and the MTP row consumer.
-        const bool mc_route_ok = decode_attn_route_ok(*model_, ssm_state_ != nullptr, swa_sizing_active_) &&
-                                 !mc_refused && !spec_.mtp().enabled();
+        const bool mc_route_ok = decode_attn_route_ok(model, hybrid, svc_.swa_sizing_active) && !mc_refused &&
+                                 !spec_.mtp().enabled();
         if (draft.empty())
-            recycle_draft(spec_.recycle_table(), *req, scfg, k, offload_mgr_ != nullptr, mc_route_ok,
-                          ssm_state_ != nullptr, *model_, draft, mc, mc_depth);
+            recycle_draft(spec_.recycle_table(), req, scfg, k, svc_.offload_mgr != nullptr, mc_route_ok,
+                          hybrid, model, draft, st.mc, st.mc_depth);
     }
-    const bool mc_on = !mc.empty();
-    // #1003 batch-RR economics: at batch > 1 the WHOLE batch waits for the
-    // verify forward while only this request benefits, so a shallow draft
-    // is net-negative there. Soft-decline below the caller's depth floor:
-    // no miss accounting, no give-up pressure, the request decodes batched
-    // this step and gets its next turn with a hopefully deeper draft.
-    if (min_draft > 0 && (mc_on ? mc_depth : static_cast<int>(draft.size())) < min_draft)
-        return false;
-    if (draft.empty() && !mc_on) {
-        note_draft_miss(*req, scfg, offload_mgr_ != nullptr, spec_);
-        // Skip the eager probe step entirely when a bounded loop burst can
-        // take over right away: the eager path costs ~2x per token and the
-        // burst forwards output.back() itself. Not while MTP is bound to
-        // this request: a burst desyncs the MTP cache for the rest of the
-        // generation (#847 sync gate). True = step handled by the burst
-        // launch; false = no usable draft, normal decode step.
-        return !req->spec_ngram_given_up && !spec_.mtp().holds_eager(*req) && spec_burst_launch_ok_(*req) &&
-               graph_.launch_loop(req, req->output_tokens.back(), stream, spec_.effective_miss_burst(*req),
-                                  launch_inputs_());
-    }
+}
 
-    // Verify chunk. Linear: [t0, d1..dK], positions p0..p0+K. Multi-candidate
-    // (route a): mc.size() candidate groups of (1 + mc_depth) rows each;
-    // every candidate re-forwards t0 itself (its KV lands in the candidate's
-    // PRIVATE block copy, see the mc staging below), so no row is shared and
-    // no token-level mask is needed. K doubles as the stats/economics depth
-    // (winner-depth proxy in mc mode: the verify cost is ~flat in rows).
-    const auto verify_t0 = std::chrono::steady_clock::now();
-    VerifyChunk ch = chunk_rows(req->output_tokens.back(), req->context_len() - 1, kv_bs, mc_on, mc_depth,
-                                static_cast<int>(draft.size()));
-    if (executor_ && !clamp_to_attn_scores(executor_->attn_scores_cap(), ch, mc.size())) {
+// Verify chunk. Linear: [t0, d1..dK], positions p0..p0+K. Multi-candidate
+// (route a): mc.size() candidate groups of (1 + mc_depth) rows each;
+// every candidate re-forwards t0 itself (its KV lands in the candidate's
+// PRIVATE block copy, see the mc staging below), so no row is shared and
+// no token-level mask is needed. K doubles as the stats/economics depth
+// (winner-depth proxy in mc mode: the verify cost is ~flat in rows).
+bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
+    SpecVerifier& ver = spec_.verifier();
+    SpecVerifyBuffers& vb = ver.bufs();  // staging, scratch (spec/spec_verifier.h)
+    KVCacheManager& kvm = *svc_.kv_manager;
+    const auto& mc = st.mc;
+    const int kv_bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
+    st.t0 = std::chrono::steady_clock::now();
+    VerifyChunk& ch = st.ch;
+    ch = chunk_rows(req.output_tokens.back(), req.context_len() - 1, kv_bs, !mc.empty(), st.mc_depth,
+                    static_cast<int>(st.nd.size()));
+    if (svc_.executor && !clamp_to_attn_scores(svc_.executor->attn_scores_cap(), ch, mc.size())) {
         spec_.count_miss();
         return false;
     }
@@ -968,6 +880,39 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // full-context gather grids + a static block-table pointer; the SWA
     // table rewrites every step). Correctness still requires the SWA table
     // below.
+    const int bucket = ver.capture_bucket(ch.chunk_len);
+    ch.capture_on = !svc_.swa_sizing_active && ver.capture_ready(ch.p0 + bucket, bucket);
+    plan_chunk_blocks(ch, bucket, mc.size());
+    if (!grow_chunk_kv(kvm, req.id, ch, svc_.swa_sizing_active)) {
+        spec_.count_miss();
+        return false;
+    }
+
+    const auto& block_table = kvm.block_table(req.id);
+    const auto& swa_block_table = kvm.swa_block_table(req.id);
+
+    const auto [chunk_cap, table_cap] = staging_caps(ch, static_cast<int>(block_table.size()),
+                                                     ch.capture_on ? ver.capture_bucket_max() : 0,
+                                                     ver.capture_ctx_cap());
+    if (!ver.ensure_buffers(chunk_cap, table_cap)) {
+        spec_.count_miss();
+        return false;
+    }
+
+    int32_t* h_stage = vb.h_stage.as<int32_t>();
+    stage_chunk(h_stage, vb.chunk_cap, ch, st.nd.tokens, mc);
+
+    st.swa_table = svc_.swa_sizing_active && !swa_block_table.empty();
+    return upload_chunk(vb.d_stage.get(), h_stage, vb.chunk_cap, vb.d_block_table.get(), block_table,
+                        vb.d_block_table_swa.get(), swa_block_table, st.swa_table, stream);
+}
+
+bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
+    SpecVerifier& ver = spec_.verifier();
+    SpecVerifyBuffers& vb = ver.bufs();
+    GraphExecutor& ex = *svc_.executor;
+    const VerifyChunk& ch = st.ch;
+    const auto& block_table = svc_.kv_manager->block_table(req.id);
     // #964: dense verify chunks route their attention through the
     // batched-decode split-K paged kernels (see the route block below).
     // Composes with capture: the decode kernels pay per-ROW KV traffic, but
@@ -975,64 +920,33 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // ~nothing extra while the graph still swallows the eager launch count.
     // MoE/hybrid keep the FA2 chunk path (deep drafts amortize it; the
     // hybrid scan needs the chunk-forward semantics).
-    const bool decode_attn_route = decode_attn_route_ok(*model_, ssm_state_ != nullptr, swa_sizing_active_);
-    const int bucket = spec_.verifier().capture_bucket(ch.chunk_len);
-    ch.capture_on = !swa_sizing_active_ && spec_.verifier().capture_ready(ch.p0 + bucket, bucket);
-    plan_chunk_blocks(ch, bucket, mc.size());
-    if (!grow_chunk_kv(*kv_manager_, req->id, ch, swa_sizing_active_)) {
-        spec_.count_miss();
-        return false;
-    }
-
-    const auto& block_table = kv_manager_->block_table(req->id);
-    const auto& swa_block_table = kv_manager_->swa_block_table(req->id);
-
-    const auto [chunk_cap,
-                table_cap] = staging_caps(ch, static_cast<int>(block_table.size()),
-                                          ch.capture_on ? spec_.verifier().capture_bucket_max() : 0,
-                                          spec_.verifier().capture_ctx_cap());
-    if (!spec_.verifier().ensure_buffers(chunk_cap, table_cap)) {
-        spec_.count_miss();
-        return false;
-    }
-
-    const int cap = vb.chunk_cap;
-    int32_t* h_stage = vb.h_stage.as<int32_t>();
-    stage_chunk(h_stage, cap, ch, draft, mc);
-    int rec_slot = -1;
-
-    const bool swa_table = swa_sizing_active_ && !swa_block_table.empty();
-    if (!upload_chunk(vb.d_stage.get(), h_stage, cap, vb.d_block_table.get(), block_table,
-                      vb.d_block_table_swa.get(), swa_block_table, swa_table, stream))
-        return false;
-
+    const bool decode_attn_route = decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
+                                                        svc_.swa_sizing_active);
     // Forward the chunk through the standard continuation-prefill path.
     // Capture mode pins the workspace layout to the largest bucket so every
     // bucket's graph bakes the same activation-tensor carve.
-    const int ws_rows = ch.capture_on ? std::max(ch.chunk_pad, spec_.verifier().capture_bucket_max())
-                                      : ch.chunk_len;
-    if (!executor_->try_resize_workspace(ws_rows, stream)) {
+    const int ws_rows = ch.capture_on ? std::max(ch.chunk_pad, ver.capture_bucket_max()) : ch.chunk_len;
+    if (!ex.try_resize_workspace(ws_rows, stream)) {
         spec_.count_miss();
         return false;
     }
 
-    InferenceState state;
-    const int ctx_tier = ch.capture_on ? spec_.verifier().capture_ctx_tier(ch.ctx_len) : 0;
+    InferenceState& state = st.state;
+    const int ctx_tier = ch.capture_on ? ver.capture_ctx_tier(ch.ctx_len) : 0;
     const VerifyDevPtrs dev{vb.d_tokens,
                             vb.d_positions,
                             vb.d_block_table.get(),
-                            swa_table ? vb.d_block_table_swa.get() : nullptr,
+                            st.swa_table ? vb.d_block_table_swa.get() : nullptr,
                             vb.d_context_len,
                             vb.d_past_len,
                             vb.d_chunk_len};
-    fill_verify_state(state, ch, kv_cache_raw_, dev, !runtime_config_.diagnostics->spec_capture_fidelity,
-                      ctx_tier);
+    fill_verify_state(state, ch, svc_.kv_cache, dev, !svc_.rc.diagnostics->spec_capture_fidelity, ctx_tier);
     if (decode_attn_route)
         bind_decode_attn_route(state, ch, block_table, vb.h_row_tables_pinned.as<int32_t>(), vb.table_cap,
                                vb.d_row_block_tables.get(), vb.d_row_ctx_lens, ctx_tier, stream);
     // Declines after the KV growth: trim back to p0 (t0 not forwarded yet), count the miss.
     const auto decline = [&] {
-        kv_manager_->rollback(req->id, ch.p0);
+        svc_.kv_manager->rollback(req.id, ch.p0);
         spec_.count_miss();
         return false;
     };
@@ -1040,35 +954,42 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
         // The grouped chunk is only correct with per-row tables engaged.
         if (!state.chunk_decode_attn)
             return decline();
-        seed_mc_private_blocks(kv_cache_raw_, block_table, ch, mc.size(), stream);
+        seed_mc_private_blocks(svc_.kv_cache, block_table, ch, st.mc.size(), stream);
     }
 
     // Hybrid (SSM/GDN): bind the recurrent state and preserve the committed
     // slab, since the chunk forward advances it through rejected draft positions.
-    const bool hybrid = ssm_state_ != nullptr;
-    if (hybrid) {
-        if (!spec_.verifier().ensure_state_scratch())
+    st.hybrid = svc_.ssm_state != nullptr;
+    if (st.hybrid) {
+        SSMState& ssm = *svc_.ssm_state;
+        if (!ver.ensure_state_scratch())
             return decline();
-        rec_slot = stop_.decode_slot(req->id);
-        if (!cuda_ok(cudaMemcpyAsync(vb.state_scratch.get(), ssm_state_->seq_base(rec_slot),
-                                     ssm_state_->per_seq_bytes(), cudaMemcpyDeviceToDevice, stream),
+        st.rec_slot = stop_.decode_slot(req.id);
+        if (!cuda_ok(cudaMemcpyAsync(vb.state_scratch.get(), ssm.seq_base(st.rec_slot), ssm.per_seq_bytes(),
+                                     cudaMemcpyDeviceToDevice, stream),
                      "state snapshot D2D"))
             return decline();
-        (void)stop_.fill_recurrent_state(*req, state, /*reset=*/false, stream);  // reset=false cannot fail
+        (void)stop_.fill_recurrent_state(req, state, /*reset=*/false, stream);  // reset=false cannot fail
         arm_first_row_snapshot(state, vb.state_snap.get(), vb.d_snap_n, vb.state_scratch.get(), ch,
                                vb.state_snap2_off, stream);
     }
 
-    state.ple_host_ready = !ch.mc_on &&
-                           verify_prep(*executor_, *model_, *req, h_stage, ch.chunk_pad, ch.p0, stream);
+    state.ple_host_ready = !ch.mc_on && verify_prep(ex, *svc_.model, req, vb.h_stage.as<int32_t>(),
+                                                    ch.chunk_pad, ch.p0, stream);
 
     Tensor logits_out;
     const auto captured_forward = [&](InferenceState& s, Tensor& out) {
-        return spec_.verifier().captured_forward(s, out, stream);
+        return ver.captured_forward(s, out, stream);
     };
-    forward_verify_chunk(*executor_, state, logits_out, ch.capture_on, spec_.verifier().capture_doomed(),
-                         captured_forward, stream);
+    forward_verify_chunk(ex, state, logits_out, ch.capture_on, ver.capture_doomed(), captured_forward,
+                         stream);
+    return true;
+}
 
+SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Request>& req,
+                                                    cudaStream_t stream) {
+    SpecVerifyBuffers& vb = spec_.verifier().bufs();
+    const VerifyChunk& ch = st.ch;
     // Penalty history (production parity: output_tokens, unbounded window).
     const bool penalties = penalties_on(*req);
     const int32_t* d_hist = nullptr;
@@ -1079,7 +1000,8 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
         if (pstate.penalty_tokens == nullptr) {
             // Upload failed: an unpenalized verify would diverge from the
             // eager path; fall back to the normal step.
-            return spec_.verify_abandon(req->id, hybrid, rec_slot, ch.p0, /*count_miss=*/true, stream);
+            (void)spec_.verify_abandon(req->id, st.hybrid, st.rec_slot, ch.p0, /*count_miss=*/true, stream);
+            return Verdict::kDeclined;
         }
         d_hist = pstate.penalty_tokens;
         n_hist = pstate.n_penalty_tokens;
@@ -1089,36 +1011,43 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // token_recycling the same lm-head pass also harvests each row's top-M
     // logit ids for the adjacency table (the model's own successor
     // candidates, Token Recycling's feed signal).
-    const int recycle_m = recycle_topm(runtime_config_.speculative->token_recycling);
+    st.recycle_m = recycle_topm(svc_.rc.speculative->token_recycling);
     // Stop mask (mirrors fill_sampling_params) at the request's state when the
     // chunk starts: a verified stop inside the think block is a rejected draft.
     const bool mask = stop_mask_active(*req, stop_.vocab().think_end_id);
-    const int32_t* d_ban = mask ? stop_.vocab().stop_mask.device(vram_alloc_, stream)
+    const int32_t* d_ban = mask ? stop_.vocab().stop_mask.device(svc_.vram, stream)
                                 : stop_.banned_tokens_device(stream);
     const int n_ban = banned_count(d_ban, mask, stop_.vocab().stop_mask, stop_.vocab().banned_ids);
-    const bool sampled = spec_.arm_verify_sampling(
-        *req);  // rows draw instead of argmax (spec/spec_sampled.cpp)
-    if (!verify_argmax(*executor_, *req, ch.chunk_len, vb.d_argmax.get(), d_hist, n_hist, vb.d_tokens + 1,
-                       vb.d_topm, recycle_m, d_ban, n_ban, vb.h_argmax.as<int32_t>(), vb.chunk_cap, stream))
+    st.sampled = spec_.arm_verify_sampling(*req);  // rows draw instead of argmax (spec/spec_sampled.cpp)
+    if (!verify_argmax(*svc_.executor, *req, ch.chunk_len, vb.d_argmax.get(), d_hist, n_hist, vb.d_tokens + 1,
+                       vb.d_topm, st.recycle_m, d_ban, n_ban, vb.h_argmax.as<int32_t>(), vb.chunk_cap,
+                       stream)) {
         // no tokens emitted: leave the request exactly as before the step
-        return spec_.verify_abandon(req->id, hybrid, rec_slot, ch.p0, /*count_miss=*/false, stream);
+        (void)spec_.verify_abandon(req->id, st.hybrid, st.rec_slot, ch.p0, /*count_miss=*/false, stream);
+        return Verdict::kDeclined;
+    }
 
-    if (runtime_config_.diagnostics->spec_trace)
-        trace_verify(ch, draft, mc, vb.h_argmax.as<int32_t>(), executor_.get(), vb.d_logits.get(),
-                     vb.h_logits, model_->config().vocab_size, stream);
+    if (svc_.rc.diagnostics->spec_trace)
+        trace_verify(ch, st.nd.tokens, st.mc, vb.h_argmax.as<int32_t>(), svc_.executor.get(),
+                     vb.d_logits.get(), vb.h_logits, svc_.model->config().vocab_size, stream);
 
     // Accept and emit through the same per-token bookkeeping as the eager
     // decode path. mc: pick the candidate with the longest matching prefix
     // first (ties -> higher adjacency rank), then run the shared emit loop
     // over that candidate's rows.
-    const auto [mc_row0, acc] = accept_target(ch, vb.h_argmax.as<int32_t>(), draft, mc);
+    const auto [mc_row0, acc] = accept_target(ch, vb.h_argmax.as<int32_t>(), st.nd.tokens, st.mc);
+    st.mc_row0 = mc_row0;
     // Constrained: a row counts only if the mask allows its argmax; row 0 masked out = eager step.
-    if (!spec_.constraint_allows(*req, vb.h_argmax.as<int32_t>()[mc_row0], stream))
-        return spec_.verify_abandon(req->id, hybrid, rec_slot, ch.p0, /*count_miss=*/true, stream);
+    if (!spec_.constraint_allows(*req, vb.h_argmax.as<int32_t>()[mc_row0], stream)) {
+        (void)spec_.verify_abandon(req->id, st.hybrid, st.rec_slot, ch.p0, /*count_miss=*/true, stream);
+        return Verdict::kDeclined;
+    }
     // Linear: K (attn-scores clamp may have trimmed the staged chunk below
     // draft.size()). mc: the winning candidate's full length.
     const int acc_len = ch.mc_on ? static_cast<int>(acc->size()) : ch.K;
     const int32_t* am = vb.h_argmax.as<int32_t>() + mc_row0;
+    // A hard stop ends the accept loop (spec_accept_rows breaks on it): Engine finishes the request next.
+    bool finish = false;
     const auto emit = [&](int j, int32_t tokj) {
         req->output_tokens.push_back(tokj);
         stop_.track_think_state(*req, tokj);
@@ -1129,8 +1058,8 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
         if (req->constraints)
             req->constraints->update(tokj);
         if (hard_stop) {
-            mark_slab_ahead(*req, hybrid, j, ch.K);
-            finish_request(req);
+            mark_slab_ahead(*req, st.hybrid, j, ch.K);
+            finish = true;
         }
         return hard_stop;
     };
@@ -1139,45 +1068,54 @@ bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t strea
     // A token crossing a budgeted think boundary ends the chunk as its bonus (either direction):
     // budget forcing and the post-</think> stop/grace window belong to the eager step.
     // matched = accepted draft tokens (their KV entries are valid).
-    const auto [matched, emitted] = spec_accept_rows(am, acc->data(), acc_len, ch.chunk_len - mc_row0,
-                                                     req->think_budget > 0.0f, req->in_think_block,
-                                                     stop_.think_tokens_left(*req), emit, extends);
-    touch_if_live(*kv_manager_, *req);
+    st.acc = spec_accept_rows(am, acc->data(), acc_len, ch.chunk_len - mc_row0, req->think_budget > 0.0f,
+                              req->in_think_block, stop_.think_tokens_left(*req), emit, extends);
+    return finish ? Verdict::kFinish : Verdict::kAccepted;
+}
 
-    commit_mc_winner(kv_cache_raw_, block_table, ch, mc_row0, matched, *req, sched_prefill_batch_,
-                     sched_decode_batch_, stream);
+void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool other_stream_may_reuse,
+                              cudaStream_t stream) {
+    const auto& scfg = *svc_.rc.speculative;
+    SpecVerifier& ver = spec_.verifier();
+    SpecVerifyBuffers& vb = ver.bufs();
+    KVCacheManager& kvm = *svc_.kv_manager;
+    const VerifyChunk& ch = st.ch;
+    const auto [matched, emitted] = st.acc;
+    touch_if_live(kvm, *req);
 
-    if (recycle_m > 0)
-        feed_recycle_rows(spec_.recycle_table(), ch, draft, mc, vb.h_topm, recycle_m);
+    commit_mc_winner(svc_.kv_cache, kvm, ch, st.mc_row0, matched, *req, other_stream_may_reuse, stream);
+
+    if (st.recycle_m > 0)
+        feed_recycle_rows(spec_.recycle_table(), ch, st.nd.tokens, st.mc, vb.h_topm, st.recycle_m);
 
     // MTP bookkeeping runs BEFORE the hybrid re-forward below: it consumes
     // this chunk's hidden rows, which the re-forward overwrites.
     if (spec_.mtp().enabled())
-        spec_.mtp().post_verify_update(*req, emitted, ch.mc_on ? mc_row0 : 0);
+        spec_.mtp().post_verify_update(*req, emitted, ch.mc_on ? st.mc_row0 : 0);
     // rows 0..matched: the anchor and the accepted drafts
     spec_.dspark_post_verify(ch.mc_on ? 0 : emitted, ch.p0);
 
     // Drop KV for rejected draft positions: keep t0 + matched drafts.
-    kv_manager_->rollback(req->id, ch.p0 + 1 + matched);
+    kvm.rollback(req->id, ch.p0 + 1 + matched);
 
-    restore_hybrid_after_accept(hybrid, ssm_state_.get(), rec_slot, vb.state_scratch.get(), state, ch,
-                                matched, *req, spec_.verifier().capture_doomed(), vb.d_chunk_len,
-                                vb.d_context_len, *executor_, captured_forward, stream);
+    const auto captured_forward = [&](InferenceState& s, Tensor& out) {
+        return ver.captured_forward(s, out, stream);
+    };
+    restore_hybrid_after_accept(st.hybrid, svc_.ssm_state.get(), st.rec_slot, vb.state_scratch.get(),
+                                st.state, ch, matched, *req, ver.capture_doomed(), vb.d_chunk_len,
+                                vb.d_context_len, *svc_.executor, captured_forward, stream);
 
-    spec_.record(
-        draft_from_mtp, ch.K, matched, emitted,
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - verify_t0).count(),
-        sampled);
+    spec_.record(st.draft_from_mtp, ch.K, matched, emitted,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count(),
+                 st.sampled);
     // (request-end stats logging lives in finish_request)
 
-    account_verify(*req, ch.K, matched, emitted, draft_from_prediction);
-    if (draft_from_mtp)
+    account_verify(*req, ch.K, matched, emitted, st.draft_from_prediction);
+    if (st.draft_from_mtp)
         mtp_verify_econ(
             spec_.mtp().active(), scfg, emitted, ch.K, matched, [&] { return spec_.mtp().request_k(*req); },
             [&] { return spec_.mtp().chain_k(); }, [&](const char* why) { spec_.mtp().unbind(why); });
-    judge_spec_giveup(*req, scfg, offload_mgr_ != nullptr, spec_.dspark_on());
-
-    return true;
+    judge_spec_giveup(*req, scfg, svc_.offload_mgr != nullptr, spec_.dspark_on());
 }
 
 // The graph-captured verify (#847) lives in spec/spec_verify_capture.cpp.

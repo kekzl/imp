@@ -30,7 +30,7 @@ bool Engine::phrase_after_append_(Request& req, cudaStream_t stream) {
     if (!pos)
         return false;
     drain_decode_pipeline();
-    for (auto& hs : penalty_hist_state_)  // the device history holds the dropped tokens
+    for (auto& hs : penalty_hist_.state)  // the device history holds the dropped tokens
         if (hs.req_id == req.id)
             hs.synced = -1;
     stop_.phrase_rewind(req, *pos, stream);

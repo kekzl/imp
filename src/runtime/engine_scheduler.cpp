@@ -459,17 +459,16 @@ void Engine::step_decode(cudaStream_t dec_stream) {
     // gate failure (a non-greedy row, no spare slot, no draft anywhere) takes
     // the plain path this step. A batch of one only as a lone bound request
     // (the solo bound verify): paged decode attention instead of the verify chunk's FA2.
-    if (ssm_state_ && batch_verify_refusal_(decode_batch) == nullptr) {
+    if (ssm_state_ && spec_verify_.batch_refusal(decode_batch) == nullptr) {
         if (step_spec_verify_batched_(decode_batch, dec_stream))
             return;
     }
     if (decode_batch.size() == 1 && spec_.any_drafter_enabled(*decode_batch[0])) {
         spec_.maybe_rearm(*decode_batch[0]);
-        if (spec_verify_gates_ok_(*decode_batch[0])) {
+        if (spec_verify_.gates_ok(*decode_batch[0])) {
             if (step_spec_verify_(decode_batch[0], dec_stream))
                 return;
-        } else if (decode_batch[0]->spec_ngram_given_up &&
-                   spec_burst_launch_ok_(*decode_batch[0])) {
+        } else if (decode_batch[0]->spec_ngram_given_up && spec_verify_.burst_launch_ok(*decode_batch[0])) {
             // Given-up request: hand it straight to the loop (no eager probe
             // step). Doomed = acceptance verdict final → run unbounded;
             // otherwise bounded so SpecDecoder::maybe_rearm can re-probe later.
@@ -486,8 +485,8 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                    // site missing the MTP exclusion the process_outputs
                    // launch has.
                    !spec_.mtp().holds_eager(*decode_batch[0]) &&
-                   spec_verify_gates_ok_(*decode_batch[0], /*ignore_think=*/true) &&
-                   spec_burst_launch_ok_(*decode_batch[0]) &&
+                   spec_verify_.gates_ok(*decode_batch[0], /*ignore_think=*/true) &&
+                   spec_verify_.burst_launch_ok(*decode_batch[0]) &&
                    // Budget exhausted → the EAGER step must run: it forces
                    // the </think> token. Launching the loop here instead
                    // produced 1-token budget-stopped loops with a full
@@ -514,7 +513,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                 // Name the gate. The field dump below stays because a reader
                 // usually wants the neighbouring values too, but it is no
                 // longer the only thing to go on (#1538, #1539).
-                const char* why = spec_verify_gate_refusal_(r);
+                const char* why = spec_verify_.gate_refusal(r);
                 IMP_LOG_INFO(
                     "spec-ngram: gates failed, refused by '%s' (temp=%.2f top_k=%d rep_pen=%.2f freq=%.2f "
                     "pres=%.2f dry=%.2f mirostat=%d bias=%zu logprobs=%d json=%d schema=%d "
@@ -554,7 +553,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             if (!spec_.any_drafter_enabled(*r))
                 continue;
             spec_.maybe_rearm(*r);
-            if (!spec_verify_gates_ok_(*r))
+            if (!spec_verify_.gates_ok(*r))
                 continue;
             const int id = r->id;
             if (id > spec_rr_last_id_ && id < best_id) {
@@ -663,28 +662,61 @@ void Engine::step_decode(cudaStream_t dec_stream) {
     }
 }
 
+// Speculative verify glue over spec_verify_ (spec/spec_verify_driver.h): a hard stop in the accept loop is
+// finished here, between the loop and the settle, the order the drivers had inline.
+bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft) {
+    SpecVerifyDriver::Step st;
+    switch (spec_verify_.verify(st, req, stream, min_draft)) {
+        case SpecVerifyDriver::Verdict::kDeclined:
+            return false;
+        case SpecVerifyDriver::Verdict::kBurst:  // no draft: true = the bounded loop burst took the step
+            return graph_.launch_loop(req, req->output_tokens.back(), stream,
+                                      spec_.effective_miss_burst(*req), launch_inputs_());
+        case SpecVerifyDriver::Verdict::kFinish:
+            finish_request(req);
+            break;
+        case SpecVerifyDriver::Verdict::kAccepted:
+            break;
+    }
+    spec_verify_.settle(st, req, !sched_prefill_batch_.empty() || sched_decode_batch_.size() > 1, stream);
+    return true;
+}
+
+bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream) {
+    SpecVerifyDriver::Batch b;
+    if (!spec_verify_.batch_begin(b, batch, runtime_config_.speculative->mtp_batch_verify_k, stream))
+        return false;
+    for (int g = 0; g < b.n; ++g) {
+        if (spec_verify_.batch_accept(b, g))
+            finish_request(b.reqs[g]);
+        spec_verify_.batch_settle(b, g, stream);
+    }
+    spec_verify_.batch_end(b, stream);
+    return true;
+}
+
 // =====================================================================
 // step_decode_forward — build batch, run forward pass, sample, process
 // =====================================================================
 
-int Engine::penalty_hist_slot_(int req_id, const std::vector<std::shared_ptr<Request>>& batch) {
-    if (!d_penalty_hist_ || penalty_hist_slots_ <= 0)
+int PenaltyHistory::slot(int req_id, const std::vector<std::shared_ptr<Request>>& batch) {
+    if (!d || slots <= 0)
         return -1;
     int free_i = -1;
-    for (int i = 0; i < penalty_hist_slots_; i++) {
-        if (penalty_hist_state_[i].req_id == req_id)
+    for (int i = 0; i < slots; i++) {
+        if (state[i].req_id == req_id)
             return i;
-        if (penalty_hist_state_[i].req_id < 0 && free_i < 0)
+        if (state[i].req_id < 0 && free_i < 0)
             free_i = i;
     }
     if (free_i < 0) {
         // Evict a slot whose owner is not in the current batch. One exists:
         // the caller's row has no slot, so at most batch.size()-1 slots are
-        // owned by current rows and penalty_hist_slots_ >= max_batch_size.
-        for (int i = 0; i < penalty_hist_slots_ && free_i < 0; i++) {
+        // owned by current rows and slots >= max_batch_size.
+        for (int i = 0; i < slots && free_i < 0; i++) {
             bool live = false;
             for (const auto& r : batch)
-                if (r->id == penalty_hist_state_[i].req_id) {
+                if (r->id == state[i].req_id) {
                     live = true;
                     break;
                 }
@@ -694,8 +726,8 @@ int Engine::penalty_hist_slot_(int req_id, const std::vector<std::shared_ptr<Req
     }
     if (free_i < 0)
         return -1;
-    penalty_hist_state_[free_i].req_id = req_id;
-    penalty_hist_state_[free_i].synced = -1;
+    state[free_i].req_id = req_id;
+    state[free_i].synced = -1;
     return free_i;
 }
 
@@ -844,7 +876,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
     // of the whole output history per row per step.
     imp::PenaltyAppendArgs pen_append;
     pen_append.n = n;
-    pen_append.cap = penalty_hist_cap_;
+    pen_append.cap = penalty_hist_.cap;
     std::vector<int> pen_row_slot(n, -1);
     for (int i = 0; i < n; i++)
         pen_append.offs[i] = -1;
@@ -860,19 +892,19 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
                               req->presence_penalty != 0.0f);
         if (req_needs_pen && !req->output_tokens.empty()) {
             const int need = static_cast<int>(req->output_tokens.size());
-            int slot = penalty_hist_slot_(req->id, valid_decode);
-            if (slot >= 0 && need <= penalty_hist_cap_) {
-                auto& hs = penalty_hist_state_[slot];
+            int slot = penalty_hist_.slot(req->id, valid_decode);
+            if (slot >= 0 && need <= penalty_hist_.cap) {
+                auto& hs = penalty_hist_.state[slot];
                 if (hs.synced != need) {
                     // Full (re)sync: first batch entry of this request, or
                     // the host history diverged (sync-row step, think strip).
                     IMP_CUDA_CHECK_LOG(
-                        cudaMemcpyAsync(d_penalty_hist_.get() + ((size_t)slot * penalty_hist_cap_),
+                        cudaMemcpyAsync(penalty_hist_.d.get() + ((size_t)slot * penalty_hist_.cap),
                                         req->output_tokens.data(), (size_t)need * sizeof(int32_t),
                                         cudaMemcpyHostToDevice, dec_stream));
                     hs.synced = need;
                 }
-                per_state.penalty_tokens = d_penalty_hist_.get() + ((size_t)slot * penalty_hist_cap_);
+                per_state.penalty_tokens = penalty_hist_.d.get() + ((size_t)slot * penalty_hist_.cap);
                 per_state.n_penalty_tokens = need;
                 pen_row_slot[i] = slot;
             } else if (stop_.penalty().d_tokens && (size_t)need <= stop_.penalty().capacity) {
@@ -906,7 +938,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
             // Sync-row token never lands in sample slot i — the device
             // history would diverge; force a resync next step.
             if (pen_row_slot[i] >= 0)
-                penalty_hist_state_[pen_row_slot[i]].synced = -1;
+                penalty_hist_.state[pen_row_slot[i]].synced = -1;
         } else if (pen_row_slot[i] >= 0) {
             pen_append.slots[i] = pen_row_slot[i];
             pen_append.offs[i] = static_cast<int>(req->output_tokens.size());
@@ -925,12 +957,12 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
         bool appended = false;
         if (executor_->gather_sampled_tokens_async(n, dec_stream)) {
             if (any_append)
-                appended = executor_->append_sampled_history(pen_append, d_penalty_hist_.get(), dec_stream);
+                appended = executor_->append_sampled_history(pen_append, penalty_hist_.d.get(), dec_stream);
             toks = executor_->wait_gathered_tokens(executor_->sample_parity());
         } else {
             toks = executor_->collect_sampled_tokens(n, dec_stream);
             if (toks && any_append)
-                appended = executor_->append_sampled_history(pen_append, d_penalty_hist_.get(), dec_stream);
+                appended = executor_->append_sampled_history(pen_append, penalty_hist_.d.get(), dec_stream);
         }
         if (toks) {
             for (int i = 0; i < n; i++)
@@ -938,7 +970,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
             if (appended) {
                 for (int i = 0; i < n; i++)
                     if (pen_append.offs[i] >= 0)
-                        penalty_hist_state_[pen_append.slots[i]].synced = pen_append.offs[i] + 1;
+                        penalty_hist_.state[pen_append.slots[i]].synced = pen_append.offs[i] + 1;
             }
         } else {
             // Collector unavailable (no slot buffers): every row falls

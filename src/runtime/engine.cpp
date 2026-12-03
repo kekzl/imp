@@ -151,7 +151,7 @@ Engine::~Engine() {
     d_ssm_seq_slots_.reset();
     mrope_.free_buffers();
     stop_.penalty().d_tokens.reset();
-    d_penalty_hist_.reset();  // had no release before; the owner also frees at member teardown
+    penalty_hist_.d.reset();  // had no release before; the owner also frees at member teardown
     output_.free_embed_scratch();
     stop_.vocab().d_token_is_whitespace.reset();
     abandon_decode_pipeline();

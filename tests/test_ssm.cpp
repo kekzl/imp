@@ -694,7 +694,7 @@ TEST(SSMScanTest, PrefillPaddedChunkDeviceLength) {
 }
 
 // #847 contract, Mamba2 side: a fully rejected draft chunk commits state as of the chunk's
-// FIRST row; engine_spec_ngram.cpp adopts spec_snap_slab wholesale, so BOTH conv window and
+// FIRST row; spec_driver_ngram.cpp adopts spec_snap_slab wholesale, so BOTH conv window and
 // h_state must be written by the chunk forward (GDN has done this since #847). Snapshot
 // buffer is poisoned first so "never written" fails instead of passing on zeros.
 

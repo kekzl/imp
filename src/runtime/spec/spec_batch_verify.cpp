@@ -1,7 +1,6 @@
 // spec_batch_verify.cpp: the batched speculative verify's state (B-172 step 4c): staging buffers, spare
-// recurrent slots, per-request drafts, and the row/depth rules the KV plan reads. The step itself
-// (Engine::step_spec_verify_batched_) stays in engine_spec_batch_verify.cpp: it emits through
-// should_stop / finish_request.
+// recurrent slots, per-request drafts, and the row/depth rules the KV plan reads. The step itself is
+// SpecVerifyDriver::batch_begin .. batch_end (spec_driver_batched.cpp).
 
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/spec/spec_verifier.h"

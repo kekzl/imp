@@ -21,7 +21,7 @@ namespace imp {
 SpecDecoder::SpecDecoder(EngineServices svc) : svc_(svc) {}
 SpecDecoder::~SpecDecoder() = default;
 
-// Model-level gates, split out of Engine::spec_verify_gates_ok_ so ngram_enabled
+// Model-level gates, split out of SpecVerifyDriver::gates_ok so ngram_enabled
 // can ask the same question without the per-request checks. Nothing here
 // depends on a request, so a false answer means "this model never speculates,
 // whatever the flag says".

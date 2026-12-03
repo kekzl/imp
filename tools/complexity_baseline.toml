@@ -11,6 +11,10 @@
 # [baseline] are generated.
 #
 # Pin changes (newest first):
+#   B-172 step 10a: Engine::step_spec_verify_ 59 and step_spec_verify_batched_ 79 split under the threshold
+#   on the move into spec/SpecVerifyDriver (verify, draft_, plan_, bind_, accept_, settle; batch_begin,
+#   batch_rows_, batch_penalties_, batch_stage_, batch_forward_, batch_argmax_, batch_accept, batch_settle,
+#   batch_end); the Engine glue left behind is under the threshold too.
 #   B-172 step 7: Engine::init_resolve_kv_dtype_policy_ 84 and init_resolve_quant_flags_ 40 split under the
 #   threshold on the move into runtime/init/ (kv dtype phases, resolve_max_batch_size, NVFP4 decode auto,
 #   FP8 prefill gates, outlier-logit carve-outs).
@@ -174,8 +178,6 @@ skip_dirs = ["apa"]
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode(cudaStream_t dec_stream)" = 55
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode, cudaStream_t dec_stream)" = 43
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& valid_decode, const std::vector<int32_t>& tokens, const Tensor& decode_logits_out, bool needs_logprobs, bool needs_constrained, cudaStream_t dec_stream, bool allow_loop)" = 63
-"src/runtime/engine_spec_batch_verify.cpp::bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream)" = 79
-"src/runtime/engine_spec_ngram.cpp::bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft)" = 59
 "src/runtime/engine_weight_upload.cpp::bool Engine::init_weights()" = 30
 "src/runtime/engine_workspace_warmup.cpp::bool Engine::init_features()" = 27
 "src/runtime/engine_workspace_warmup.cpp::void Engine::warmup()" = 42

@@ -37,7 +37,7 @@ void Engine::step_decode_pipeline_(cudaStream_t stream) {
     // The decode pipeline is always on, so this gate, not the RR
     // branch, decides whether batch>1 speculation happens at all.
     // speculative.mtp_batch_verify hands the step back the same way when the bound rows can verify together.
-    if (cont && pipeline_yields_(bd.rows))
+    if (cont && spec_verify_.pipeline_yields(bd.rows, spec_rr_yield_interval_))
         cont = false;
 
     const int next_parity = bd.parity ^ 1;

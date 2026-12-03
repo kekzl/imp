@@ -126,7 +126,7 @@ struct Speculative {
     // since break-even is chunk_cost(k+1 rows)/decode_cost and that ratio grows
     // with k (a fixed absolute floor is wrong for every k: a chain of k emits
     // at most k+1/verify). Positive value = absolute floor. Separate from the
-    // hard floor in engine_spec_ngram.cpp (accepted*100 < drafted*15 dooms ALL
+    // hard floor in spec/spec_driver_ngram.cpp (accepted*100 < drafted*15 dooms ALL
     // speculation, n-gram included); this one only unbinds MTP.
     float mtp_econ_min_emit = -1.0f;
     // Graph-captured verify chunk (#847): cache one CUDA graph per draft-length

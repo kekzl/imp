@@ -21,6 +21,8 @@
 #include "runtime/steering/request_steering.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/spec/spec_decoder.h"
+#include "runtime/spec/spec_verify_driver.h"
+#include "runtime/penalty_history.h"
 #include "runtime/stop/stop_and_snapshot.h"
 #include "runtime/init/engine_init_plan.h"
 #include "core/dispatch_policy_fwd.h"
@@ -357,22 +359,8 @@ private:
     // break overhead; resets to 8 on a successful verify.
     int spec_rr_yield_interval_ = 8;
 
-    // Per-request device-resident penalty histories for the n>1 decode loop
-    // (#1755). A slot holds the history on device; one kernel appends each
-    // step's sampled tokens from the sample slots. req_id-keyed with lazy
-    // evict; a synced-length guard resyncs divergence (host output_tokens is
-    // the source of truth).
-    VramOwned<int32_t> d_penalty_hist_;
-    int penalty_hist_cap_ = 0;    // tokens per slot (= max_seq_len)
-    int penalty_hist_slots_ = 0;  // = max_batch_size, <= PenaltyAppendArgs::kMaxRows
-    struct PenaltyHistSlot {
-        int req_id = -1;
-        int synced = -1;  // tokens of req->output_tokens present on device
-    };
-    std::vector<PenaltyHistSlot> penalty_hist_state_;
-    // Find/assign the slot for req_id; evicts a slot whose owner is not in
-    // the current batch when full. Returns -1 only if the pool is absent.
-    int penalty_hist_slot_(int req_id, const std::vector<std::shared_ptr<Request>>& batch);
+    // Device penalty histories of the n>1 decode loop and the batched verify (#1755, penalty_history.h).
+    PenaltyHistory penalty_hist_;
     // One-time diagnoses per engine (audit C-12): a swapped-in model logs them again.
     struct LogLatches {
         bool spec_gate = false;           // why n-gram speculation is off (engine_scheduler.cpp)
@@ -382,16 +370,14 @@ private:
     LogLatches log_latch_;
     // Embedding scratch, encoder workspace: output_. MTP spec-decode state: spec_ (spec/spec_decoder.h).
 
-    // ── n-gram (prompt-lookup) speculative decoding ─────────────────
-    // Drafts come from suffix matches against the request's own context
-    // (runtime_config_.speculative); the verify step replays them as a
-    // teacher-forced continuation chunk and accepts the longest greedy-
-    // matching prefix. Implemented in engine_spec_ngram.cpp. Returns true
-    // when it handled this decode step; false falls through to normal decode.
-    // min_draft > 0 (#1003 batch-RR): soft-decline when the draft is
-    // shallower, since at batch > 1 the whole batch pays for the verify.
-    // The verify chunk's buffers, capture and batched state: spec_.verifier() (spec/spec_verifier.h).
+    // ── Speculative verify glue (engine_scheduler.cpp) over spec_verify_ (spec/spec_verify_driver.h) ──
+    // Returns true when it handled this decode step; false falls through to normal decode. Finishes a
+    // hard-stopped request between the accept loop and the settle (the order the drivers had inline).
+    // min_draft > 0 (#1003 batch-RR): soft-decline when the draft is shallower.
     [[nodiscard]] bool step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft = 0);
+    // Batched verify (speculative.batch_verify): true = it handled the step (tokens for every row).
+    [[nodiscard]] bool step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch,
+                                                 cudaStream_t stream);
     // Compare the first forward's actual claim against what the plan charged
     // (AUDIT B41). Diagnostic; logs the number to pin.
     // What the first forward actually claimed; SIZE_MAX until warmup measures
@@ -448,19 +434,11 @@ private:
     [[nodiscard]] DecodeGraphRunner::LaunchInputs launch_inputs_() const;
     // The Engine state StopAndSnapshot's prefix-snapshot decisions read (chunking, C-API picture).
     [[nodiscard]] SnapshotInputs snapshot_inputs_() const;
-    // Which gate refuses, or nullptr when none does. See the definition in
-    // engine_spec_ngram.cpp for why the reason is a string and not a bool.
-    const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
-    [[nodiscard]] bool spec_verify_gates_ok_(const Request& req, bool ignore_think = false) const;
-    [[nodiscard]] bool spec_burst_launch_ok_(const Request& req) const;
-    // ── Batched speculative verify (speculative.batch_verify), engine_spec_batch_verify.cpp ──
-    // Engine glue over spec_.verifier().bv() (spec/spec_verifier.h): the refusal reads the think
-    // budget, the step emits through should_stop / finish_request, the slot adoption parks the loop.
-    void bound_verify_adopt_slot_(int req_id, int role, int live, int slot);
-    const char* batch_verify_refusal_(const std::vector<std::shared_ptr<Request>>& batch) const;
-    [[nodiscard]] bool pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows);  // ends a chain
-    // Returns true when it handled the step (tokens emitted for every row).
-    [[nodiscard]] bool step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream);
+    // Verify gates, single-stream and batched verify drivers (spec/); after graph_ and stop_, which it
+    // holds by reference, and the penalty histories it shares with the batched decode.
+    SpecVerifyDriver spec_verify_{
+        services_,        stop_,        spec_, graph_, decode_graph_pool_[0], experts_on_host_,
+        d_ssm_seq_slots_, penalty_hist_};
     EngineMetricsCell metrics_cell_;  // publish_metrics_snapshot() writes, metrics_snapshot() reads
 
     // ── SWA-aware KV sizing (kv_cache.swa_sizing) ────────────────────

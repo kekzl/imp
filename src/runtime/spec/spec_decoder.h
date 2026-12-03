@@ -4,8 +4,8 @@
 // Engine; reaches shared engine state only through EngineServices, never a back-pointer.
 // 4a: n-gram/suffix, token recycling, sampled + constrained verify, stats. 4b: the MTP head
 // (MtpDrafter, mtp_drafter.h, held here by value) and DSpark. 4c: the verify chunk's buffers,
-// capture and batched state (SpecVerifier, spec_verifier.h, held here by value); the verify drivers
-// stay Engine glue (they emit through should_stop / finish_request).
+// capture and batched state (SpecVerifier, spec_verifier.h, held here by value). The verify drivers
+// and gates: SpecVerifyDriver (spec_verify_driver.h, held by Engine after stop_ and graph_).
 
 #include "runtime/engine_metrics_snapshot.h"
 #include "runtime/engine_services.h"
@@ -36,7 +36,7 @@ public:
     SpecDecoder& operator=(const SpecDecoder&) = delete;
 
     // ── Model-level gate ──
-    // Model-level half of Engine::spec_verify_gates_ok_, read per decode step. Resolved ONCE at the end
+    // Model-level half of SpecVerifyDriver::gates_ok, read per decode step. Resolved ONCE at the end
     // of Engine::init, never lazily: a lazy cache locks the answer in before ssm_state_ is final.
     void resolve_model_capable(bool recurrent, bool experts_on_host, bool chunked_prefill);
     [[nodiscard]] bool model_capable() const noexcept { return model_capable_; }
@@ -48,7 +48,7 @@ public:
     // decode loop chops itself into miss_burst bursts whenever this says
     // yes, and a model whose gates always fail made greedy output depend
     // on request history via those burst boundaries (#1299). This is
-    // what makes spec_verify_gates_ok_'s "GGUF-MoE stays on the async
+    // what makes SpecVerifyDriver::gate_refusal's "GGUF-MoE stays on the async
     // loop" comment true.
     [[nodiscard]] bool ngram_enabled(const Request& req) const {
         return spec_ngram_source(drafter_state(req));
