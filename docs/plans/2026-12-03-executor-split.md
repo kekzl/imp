@@ -64,7 +64,7 @@ Fields by clusters touching them: 116 one, 63 two, 12 three, 20 four or more, 4 
 
 | # | step | moves | GraphExecutor after (estimate) | size |
 |---|---|---|---|---|
-| 1 | gemm -> `gemm/GemmRouter`: dense routes, small-M, FP8 x8, NVFP4 prequant, LM-head FP8, FP32 residual fusions, offload enter/leave | 44 | ~283 | M |
+| 1 | ~~gemm -> `gemm/GemmRouter`~~ DONE 2026-12-03: `gemm/gemm_router.h` (`gemm_router_{dispatch,fp8,released,smallm,lm_head,fp32_residual}.cpp`), 43 of 44 methods + `prenorm_matches_`, `verify_smallm_rows_`; fields `smallm_ws_`, `smallm_xq_` (+ bytes), `swiglu_epi_`; shared state in `exec_services.h` (`ExecServices`, 30 references); accessor `gemm_router()` (a member `gemm` hides `imp::gemm`); `lm_head_fp8_` stays (calls `inkling_take_logits_`); `layer_has_*`, `post_norm_only_`, `attn_post_norm_` as free functions in `layer_shape.h`; `check_complexity.py` passes a pin that moves class (same name and parameters, not raised) | 47 | 280 measured | M |
 | 2 | outputs -> `output/ExecSampler`: sampling, verify sampling, draft draws, perplexity, prompt logprobs, LM-head batching; binds `GemmRouter&` | 29 + ~6 inline | ~248 | M |
 | 3 | steering -> `steering/ExecSteering`: logit lens, SAE, control vector, LoRA | 14 + ~4 inline | ~230 | S |
 | 4 | attention -> `attention/AttentionRunner`: `run_attention` + `AttnLayerPass`, QSA, KV write, KV scale calibration, MLA head gate, sparse prefill; `AttnLayerPass` becomes a friend of the runner only | 30 + ~8 inline | ~192 | M |
