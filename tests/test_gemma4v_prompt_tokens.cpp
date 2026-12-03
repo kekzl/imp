@@ -68,10 +68,11 @@ TEST(Gemma4vPromptTokens, MatchHfProcessorIds) {
         ASSERT_TRUE(gemma4v_fx::place_images(tok.token_text(boi), tok.token_text(soft), tok.token_text(eoi),
                                              per_image, msgs));
         const auto tools = gemma4v_fx::to_tools(c["tools"]);
-        // handlers_chat_core.cpp: apply_with_tools with tools, else apply; Gemma-4 sets neither flag.
-        const std::vector<int32_t> ids = tools.empty() ? tpl.apply(tok, msgs, false, false, "")
-                                                       : tpl.apply_with_tools(tok, msgs, tools, "auto", false,
-                                                                              false, "");
+        // handlers_chat_core.cpp: apply_with_tools with tools, else apply; the request's explicit switch.
+        const auto [off, on] = gemma4v_fx::explicit_switch(c["enable_thinking"].get<bool>());
+        const std::vector<int32_t> ids = tools.empty()
+                                             ? tpl.apply(tok, msgs, off, on, "")
+                                             : tpl.apply_with_tools(tok, msgs, tools, "auto", off, on, "");
         EXPECT_EQ(ids, c["ids"].get<std::vector<int32_t>>()) << c["name"];
         // expand_media_parts: what the server checks after tokenizing.
         const int64_t n_images = static_cast<int64_t>(

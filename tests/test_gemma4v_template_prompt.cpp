@@ -56,19 +56,31 @@ TEST(Gemma4vTemplatePrompt, MatchesHfProcessorText) {
     ASSERT_EQ(ChatTemplate::detect_family(tpl_src), imp::ChatTemplateFamily::GEMMA);
     ASSERT_TRUE(tpl.init(imp::ChatTemplateFamily::GEMMA, tok, tpl_src));
     ASSERT_TRUE(tpl.has_jinja());
-    ASSERT_EQ(fx["cases"].size(), 2u);
+    ASSERT_EQ(fx["cases"].size(), 4u);
     for (const auto& c : fx["cases"]) {
         std::vector<imp::ChatMessage> msgs = gemma4v_fx::to_msgs(c["messages"]);
         ASSERT_TRUE(
             gemma4v_fx::place_images(sp["boi"], sp["image"], sp["eoi"], c["per_image"].get<int>(), msgs));
         const auto tools = gemma4v_fx::to_tools(c["tools"]);
-        // The server's Gemma-4 values: no <think> token, so no suppress and no force; with tools the
-        // GEMMA family stamps enable_thinking=true itself (apply_jinja_with_tools).
-        const std::string got = tools.empty() ? tpl.render_jinja(tok, msgs, true, false, false, "")
+        // The server's Gemma-4 values for an explicit enable_thinking (B-178): no <think> token, the
+        // template reads the switch.
+        const auto [off, on] = gemma4v_fx::explicit_switch(c["enable_thinking"].get<bool>());
+        const std::string got = tools.empty() ? tpl.render_jinja(tok, msgs, true, off, on, "")
                                               : tpl.render_jinja_with_tools(tok, msgs, tools, "auto", true,
-                                                                            false, false, "");
+                                                                            off, on, "");
         EXPECT_EQ(got, c["text"].get<std::string>()) << c["name"];
     }
+}
+
+// B-178: the switch reaches the template both ways. Before, both tools cases rendered thinking on.
+TEST(Gemma4vTemplatePrompt, ThinkingSwitchChangesThePrompt) {
+    const nlohmann::json fx = gemma4v_fx::load();
+    ASSERT_TRUE(fx.is_object());
+    const auto& cs = fx["cases"];
+    ASSERT_EQ(cs[2]["messages"], cs[0]["messages"]);
+    EXPECT_NE(cs[2]["text"], cs[0]["text"]);
+    EXPECT_EQ(cs[2]["text"].get<std::string>().find("/no_think"), std::string::npos);
+    EXPECT_NE(cs[3]["text"].get<std::string>().find("<|think|>"), std::string::npos);
 }
 
 // B-176: audio clips render at their part, as HF Gemma4Processor puts <|audio|> there (the fixture text

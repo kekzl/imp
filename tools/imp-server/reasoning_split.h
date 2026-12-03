@@ -34,6 +34,16 @@ inline bool should_stamp_thinking_off(bool is_think_model, bool enable_thinking,
     return is_think_model && !enable_thinking && (budget_disabled || !want_thinking);
 }
 
+// template_thinking_switch: a template that reads enable_thinking on a model without a <think>
+// token (Gemma-4, Nemotron) gets the request's explicit switch, as vLLM passes it (B-178).
+// -1 stamp off, +1 stamp on, 0 leave the template default. Harmony has its own channel rule.
+inline int template_thinking_switch(bool is_think_model, bool template_mentions_thinking, bool harmony,
+                                    bool explicit_set, bool explicit_on) {
+    if (is_think_model || !template_mentions_thinking || harmony || !explicit_set)
+        return 0;
+    return explicit_on ? 1 : -1;
+}
+
 // harmony_skip_analysis: gpt-oss opens the analysis channel whatever enable_thinking says; a
 // constraint over the whole reply must start in the final channel, or the constrained text has no
 // channel and content comes back empty. Tools excluded: Harmony calls ride the commentary channel.

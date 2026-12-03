@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Generate tests/fixtures/gemma4v_prompt.json: HF Gemma4Processor prompts with pictures (B-177).
+"""Generate tests/fixtures/gemma4v_prompt.json: HF Gemma4Processor prompts with pictures (B-177)
+and the enable_thinking switch both ways, with and without tools (B-178).
 
 Each case is one chat (OpenAI-style messages, `{"type": "image"}` parts) rendered by
 AutoProcessor.apply_chat_template(tokenize=True) on gemma-4-E4B-it: the model's own Jinja
@@ -63,6 +64,26 @@ CASES = [
         "tools": None,
         "enable_thinking": False,
     },
+    {
+        # B-178: the first case with thinking off. imp rendered it as thinking on (377 tokens both).
+        "name": "image_second_turn_tools_no_thinking",
+        "messages": [
+            {"role": "system", "content": "You are a careful assistant."},
+            {"role": "user", "content": "Hello, can you see pictures?"},
+            {"role": "assistant", "content": "Yes, send one."},
+            {"role": "user", "content": [{"type": "image"},
+                                         {"type": "text", "text": "What color is this square?"}]},
+        ],
+        "tools": TOOLS,
+        "enable_thinking": False,
+    },
+    {
+        # B-178: a text request without tools asking for thinking (the template default is off).
+        "name": "text_thinking",
+        "messages": [{"role": "user", "content": "Why is the sky blue?"}],
+        "tools": None,
+        "enable_thinking": True,
+    },
 ]
 
 
@@ -91,8 +112,8 @@ def main():
         ids = [int(i) for i in ids]
         n_img = text.count(proc.image_token)
         n_soft = ids.count(proc.image_token_id)
-        assert n_img > 0 and n_soft % n_img == 0, (n_img, n_soft)
-        per_image = n_soft // n_img
+        assert n_soft == 0 if n_img == 0 else n_soft % n_img == 0, (n_img, n_soft)
+        per_image = n_soft // n_img if n_img else 0
         expanded = text.replace(proc.image_token,
                                 proc.boi_token + proc.image_token * per_image + proc.eoi_token)
         again = tok(expanded, add_special_tokens=False)["input_ids"]

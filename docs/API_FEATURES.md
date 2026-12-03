@@ -142,7 +142,7 @@ apply; these fields turn it off - **either one alone is enough**:
 | field | dialect | effect |
 |---|---|---|
 | `think_budget` | OpenAI | fraction of `max_tokens` reserved for reasoning. **0 disables thinking** |
-| `enable_thinking` | OpenAI | `false` disables thinking; `chat_template_kwargs.enable_thinking` (vLLM/SGLang form) is read when the top-level field is absent |
+| `enable_thinking` | OpenAI | `false` disables thinking; `chat_template_kwargs.enable_thinking` (vLLM/SGLang form) is read when the top-level field is absent. Set either way, it reaches a template that reads it also without a `<think>` token (Gemma-4, Nemotron), as vLLM passes it; unset, Gemma-4 thinks with `tools` only |
 | `stop` | OpenAI | matched against the answer only, never the reasoning, on both transports |
 | `reasoning_effort: "none"` | OpenAI | `enable_thinking=false` unless the request sets it (vLLM) |
 | `thinking: {type: "disabled"\|"between_tools"}` | Anthropic | `reasoning_effort` `"none"`, or `"low"` where the template cannot render it off; reasoning the model does anyway is returned |

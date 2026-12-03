@@ -5,6 +5,7 @@
 // test_gemma4v_template_prompt.cpp (toy vocabulary, text) and test_gemma4v_prompt_tokens.cpp (real ids).
 
 #include "imp-server/audio_mix.h"
+#include "imp-server/reasoning_split.h"
 #include "imp-server/vision_inline.h"
 #include "model/chat_template.h"
 #include "model/tokenizer.h"
@@ -15,9 +16,16 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gemma4v_fx {
+
+// {suppress, force} the server passes the Gemma-4 render for a request's explicit enable_thinking (B-178).
+inline std::pair<bool, bool> explicit_switch(bool enable_thinking) {
+    const int sw = imp::server::template_thinking_switch(false, true, false, true, enable_thinking);
+    return {sw < 0, sw > 0};
+}
 
 // gemma4_mixed_prompt.json (tests/refs/gen_gemma4_mixed_prompt.py, B-176): pictures and audio clips.
 inline nlohmann::json load(const char* name = "gemma4v_prompt.json") {
