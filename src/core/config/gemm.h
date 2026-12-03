@@ -92,11 +92,11 @@ struct GEMM {
     // FP8 decode sidecar for full-precision attention projections (wq/wk/wv/wo),
     // same per-row-scale mechanism as the GDN/SSM FP8 decode sidecar, decode-only (M=1).
     // "auto" = on for gpt-oss and Qwen4Exp (dense BF16 weights get no NVFP4 decode
-    // cache) and block-scaled FP8 widened at load (ModelConfig::fp8_block_widened). Other arches off.
+    // cache). Other arches off pending a decode-path PPL gate (--prefill-chunk-size 1).
     std::string fp8_attn_proj = "auto";
     // Same FP8 decode sidecar for the dense full-precision FFN trio (incl. shared-expert slots), M=1 only.
     // Gemma-4-26B-A4B: decode +6.2 %, +514 MiB, top-1 99.06 % (docs/ROADMAP.md B-141). "auto" = on for
-    // Gemma-4 NVFP4 and widened block-FP8 (ModelProfile::fp8_ffn_proj_auto); "on" / "off" force it.
+    // Gemma-4 NVFP4 checkpoints (ModelProfile::fp8_ffn_proj_auto), off elsewhere; "on" / "off" force it.
     std::string fp8_ffn_proj = "auto";
     // Int8 decode copy of the full-precision q/k/v/o, one fp16 scale per 32 values (I8B32, gemv_i8b32_f16),
     // decode rows only (M <= 16): 1.06 bytes per weight like the FP8 sidecar at a finer grid than its

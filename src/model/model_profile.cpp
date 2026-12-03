@@ -17,13 +17,10 @@ bool i8_attn_proj_auto(bool is_gemma4, const ModelConfig& cfg) {
 bool i8_ffn_proj_auto(bool is_gemma4, const ModelConfig& cfg) { return is_gemma4 && !cfg.is_nvfp4_prequant; }
 // FP8 per-row decode sidecars. Gemma-4 NVFP4 FFN (26B-A4B leaves the dense MLP BF16): decode +7.0 %, top-1
 // 99.06 %, not the all-BF16 E4B (top-1 98.25 %, B-141). Flash-Next q/k/v/o: decode 143.50 -> 149.87 tok/s,
-// decode-path PPL 5.0246 -> 5.0285. Block-scaled FP8 widened at load, both (Qwen3-4B-FP8): decode 179.02 ->
-// 290.30 tok/s, +3465 MiB, decode-step PPL 18.0553 -> 18.0906.
-bool fp8_ffn_proj_auto(bool is_gemma4, const ModelConfig& cfg) {
-    return (is_gemma4 && cfg.is_nvfp4_prequant) || cfg.fp8_block_widened;
-}
+// decode-path PPL 5.0246 -> 5.0285.
+bool fp8_ffn_proj_auto(bool is_gemma4, const ModelConfig& cfg) { return is_gemma4 && cfg.is_nvfp4_prequant; }
 bool fp8_attn_proj_full(bool is_gpt_oss, const ModelConfig& cfg) {
-    return is_gpt_oss || cfg.arch == ModelArch::QWEN4_EXP || cfg.fp8_block_widened;
+    return is_gpt_oss || cfg.arch == ModelArch::QWEN4_EXP;
 }
 }  // namespace
 
