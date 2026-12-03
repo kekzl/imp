@@ -62,6 +62,1197 @@ HostStageGeometry host_stage_geometry(int n_experts) {
     const int chunks = std::clamp(imp::cfg::kMoeStageExpertChunks, 1, std::max(1, n_experts));
     return {chunks, (n_experts + chunks - 1) / chunks, chunks > 1 ? 2 : kExpertProjCount};
 }
+
+// allocate_auxiliary_buffers phases, in call order. Each moves one block verbatim; members arrive
+// by reference, so every T2 take and every vram_alloc_ allocation keeps its order, size and tag.
+
+// MLA QKV quartet (+ q_a on q_lora models) from the T2 arena; false = the plan under-reserved.
+bool take_mla_quartet(const ModelConfig& cfg, int max_tokens, StableSpan<half>& kv_a,
+                      StableSpan<half>& latent, StableSpan<half>& k_rope, StableSpan<half>& kv_b,
+                      StableSpan<half>& q_a) {
+    const size_t T = static_cast<size_t>(max_tokens);
+    const size_t kva_out = static_cast<size_t>(cfg.kv_lora_rank) + static_cast<size_t>(cfg.qk_rope_head_dim);
+    const size_t kvb_out = static_cast<size_t>(cfg.n_heads) * (cfg.qk_nope_head_dim + cfg.v_head_dim);
+    // T2 quartet (A7 step 4b.2, charged as mla_scratch): no degradation contract, both
+    // consumers dereference it unconditionally, so a null would fault mid-kernel. Load fails
+    // instead: a typed refusal, not a downgrade or crash (MEMORY.md B5.2).
+    bool mla_ok = true;
+    auto alloc = [&](StableSpan<half>* p, size_t cols, const char* name) {
+        size_t sz = T * cols * sizeof(half);
+        StableSpan<std::byte> slab = engine_arena().take_bytes(sz);
+        if (slab.empty()) {
+            IMP_LOG_ERROR(
+                "MLA scratch %s (%.1f MiB) unavailable from the T2 arena "
+                "(%.1f MiB of %.1f MiB still free) — the plan under-reserved",
+                name, sz / (1024.0 * 1024.0), engine_arena().remaining() / (1024.0 * 1024.0),
+                engine_arena().capacity() / (1024.0 * 1024.0));
+            *p = {};
+            mla_ok = false;
+            return;
+        }
+        *p = slab.as<half>();
+    };
+    alloc(&kv_a, kva_out, "kv_a");
+    alloc(&latent, static_cast<size_t>(cfg.kv_lora_rank), "latent");
+    alloc(&k_rope, static_cast<size_t>(cfg.qk_rope_head_dim), "k_rope");
+    alloc(&kv_b, kvb_out, "kv_b");
+    if (cfg.q_lora_rank > 0)
+        alloc(&q_a, static_cast<size_t>(cfg.q_lora_rank), "q_a");
+    return mla_ok;
+}
+
+// Phase 3 absorbed-decode latent KV cache (attention.mla_absorb): every layer's kv_b_proj FP16, else
+// warn and keep the materialized path.
+void take_mla_absorb_cache(const Model& model, int mla_absorb_max_seq, size_t& mla_absorb_layer_stride,
+                           StableSpan<half>& mla_absorb_cache, StableSpan<float>& mla_absorb_scores) {
+    const auto& cfg = model.config();
+    bool all_fp16 = true;
+    for (int li = 0; li < cfg.n_layers; li++) {
+        const auto& L = model.layer(li);
+        if (L.kv_b_proj.data == nullptr || L.kv_b_proj.qtype != QType::F16) {
+            all_fp16 = false;
+            break;
+        }
+    }
+    if (!all_fp16) {
+        IMP_LOG_WARN(
+            "attention.mla_absorb: kv_b_proj is not FP16 on all layers — "
+            "absorbed decode disabled, using materialized MLA path.");
+    } else {
+        const size_t row_w = static_cast<size_t>(cfg.kv_lora_rank) +
+                             static_cast<size_t>(cfg.qk_rope_head_dim);
+        mla_absorb_layer_stride = static_cast<size_t>(mla_absorb_max_seq) * row_w;
+        size_t cache_bytes = static_cast<size_t>(cfg.n_layers) * mla_absorb_layer_stride * sizeof(half);
+        size_t scores_bytes = static_cast<size_t>(cfg.n_heads) * mla_absorb_max_seq * sizeof(float);
+        // Same tier, opposite contract to the quartet above: both consumers null-check and take
+        // the materialized path, so this one degrades rather than failing the load. Charged only
+        // when mla_absorb is set; n_layers x full max_seq wide, ~1 GiB at ctx 32k.
+        StableSpan<std::byte> cache_slab = engine_arena().take_bytes(cache_bytes);
+        StableSpan<std::byte> scores_slab = engine_arena().take_bytes(scores_bytes);
+        if (cache_slab.empty() || scores_slab.empty()) {
+            IMP_LOG_ERROR(
+                "attention.mla_absorb: latent cache (%.1f MiB) unavailable from "
+                "the T2 arena — falling back to materialized.",
+                cache_bytes / (1024.0 * 1024.0));
+            mla_absorb_cache = {};
+            mla_absorb_scores = {};
+            return;
+        }
+        mla_absorb_cache = cache_slab.as<half>();
+        mla_absorb_scores = scores_slab.as<float>();
+        // VRAM comparison vs the materialized per-token KV footprint.
+        const size_t mat_per_tok = static_cast<size_t>(cfg.n_heads) *
+                                   ((cfg.qk_rope_head_dim + cfg.qk_nope_head_dim) /*K hd*/ +
+                                    (cfg.qk_rope_head_dim + cfg.qk_nope_head_dim) /*V padded to hd*/);
+        const size_t lat_per_tok = row_w;
+        IMP_LOG_INFO(
+            "MLA absorbed latent cache: %.1f MiB (n_layers=%d, max_seq=%d, "
+            "row=%zu halfs). Per-token: latent %zu vs materialized %zu halfs "
+            "(%.1fx smaller).",
+            cache_bytes / (1024.0 * 1024.0), cfg.n_layers, mla_absorb_max_seq, row_w, lat_per_tok,
+            mat_per_tok, static_cast<double>(mat_per_tok) / static_cast<double>(lat_per_tok));
+    }
+}
+
+// On-the-fly weight dequant scratch (exec/weight_dequant.h, #2563). SafeTensors F16/NVFP4 models skip it.
+void alloc_dequant_scratch(const Model& model, VRAMAllocator* vram_alloc, QuantScratch& qscratch) {
+    const auto& cfg = model.config();
+    size_t max_weight_elems = 0;
+    for (int i = 0; i < cfg.n_layers; i++) {
+        max_weight_elems = std::max(max_weight_elems, max_dequant_elems(model.layer(i)));
+    }
+    if (max_weight_elems > 0) {
+        qscratch.dequant_size = max_weight_elems * sizeof(uint16_t);
+        qscratch.dequant = DeviceOwned<void>::allocate(vram_alloc, qscratch.dequant_size, "dequant_scratch");
+        if (!qscratch.dequant.get()) {
+            IMP_LOG_ERROR("Failed to allocate dequant scratch (%.1f MiB)",
+                          qscratch.dequant_size / (1024.0 * 1024.0));
+            qscratch.dequant_size = 0;
+        } else {
+            IMP_LOG_INFO("Dequant scratch buffer: %.2f MiB", qscratch.dequant_size / (1024.0 * 1024.0));
+        }
+    }
+}
+
+// GraphExecutor's sampling buffers, by reference (member name minus the trailing underscore).
+struct SampleBuffers {
+    int& sample_slots;
+    StableSpan<int32_t>& d_sample_result;
+    PinnedBuffer& h_sample_pinned;
+    PinnedBuffer& h_row_args;
+    StableSpan<TopkRowArgs>& d_row_args;
+    PinnedBuffer& h_greedy_args;
+    StableSpan<GreedyRowArgs>& d_greedy_args;
+    PinnedBuffer& h_pen_args;
+    StableSpan<PenaltyRowArgs>& d_pen_args;
+    CudaEvent (&sample_gather_evt)[2];
+};
+
+// Row-batched sampler args: pinned staging + device mirror (one H2D per
+// decode step for the whole batch).
+void take_row_sampler_args(SampleBuffers& s) {
+    // Device mirror is engine-persistent (T2), sized from max_logit_tokens_, ~115 KiB, reused
+    // every decode step. No direct-allocation fallback: null falls back to per-row sampling
+    // (AUDIT B47, A7 step 4b.2).
+    // A reconfigure strands the superseded slab in the bump arena (bounded, one-time; same
+    // trade as the MMVQ tenant): 115 KiB against 120 MiB arena slack.
+    StableSpan<std::byte> slab = engine_arena().take_bytes(2 * sizeof(TopkRowArgs) * s.sample_slots);
+    s.h_row_args = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                         2 * sizeof(TopkRowArgs) * s.sample_slots);
+    if (s.h_row_args.empty() || slab.empty()) {
+        IMP_LOG_WARN("row-batched sampler args alloc failed — falling back to per-row sampling");
+        s.h_row_args.reset();
+        s.d_row_args = {};
+    } else {
+        s.d_row_args = slab.as<TopkRowArgs>();
+    }
+    // Greedy + penalty row staging (same tier, same fallback contract:
+    // an empty slab just means those rows launch per-row as before).
+    StableSpan<std::byte> gslab = engine_arena().take_bytes(2 * sizeof(GreedyRowArgs) * s.sample_slots);
+    s.h_greedy_args = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                            2 * sizeof(GreedyRowArgs) * s.sample_slots);
+    if (s.h_greedy_args.empty() || gslab.empty()) {
+        s.h_greedy_args.reset();
+        s.d_greedy_args = {};
+    } else {
+        s.d_greedy_args = gslab.as<GreedyRowArgs>();
+    }
+    StableSpan<std::byte> pslab = engine_arena().take_bytes(2 * sizeof(PenaltyRowArgs) * s.sample_slots);
+    s.h_pen_args = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                         2 * sizeof(PenaltyRowArgs) * s.sample_slots);
+    if (s.h_pen_args.empty() || pslab.empty()) {
+        s.h_pen_args.reset();
+        s.d_pen_args = {};
+    } else {
+        s.d_pen_args = pslab.as<PenaltyRowArgs>();
+    }
+}
+
+void alloc_sampling_buffers(SampleBuffers& s, int max_logit_tokens) {
+    // One SAMPLE_SCRATCH_BYTES slot per batched decode sequence (result + multi-block
+    // partial scratch, greedy and top-k/top-p; SAMPLE_SCRATCH_BYTES >= ARGMAX_SCRATCH_BYTES).
+    // Slot 0 is the single-sequence layout. Allocated x2 (parity halves) so pipelined decode
+    // can enqueue step N+1 while step N's gather is still in flight.
+    {
+        s.sample_slots = std::max(1, max_logit_tokens);
+        // T2 (A7 step 4b.2): max_logit_tokens_ = max(max_batch, 8), the batch not the context,
+        // ~1 MiB; exec_t2_demand charges it as sample_scratch. No fallback: a null buffer means
+        // "no batched sampling", zeroing sample_slots_ (AUDIT B53).
+        StableSpan<std::byte> slab = engine_arena().take_bytes(2 * static_cast<size_t>(s.sample_slots) *
+                                                               SAMPLE_SCRATCH_BYTES);
+        if (slab.empty()) {
+            IMP_LOG_ERROR("Failed to obtain the sampling result buffer from the T2 arena");
+            s.d_sample_result = {};
+            s.sample_slots = 0;
+        } else {
+            s.d_sample_result = slab.as<int32_t>();
+        }
+    }
+
+    // Pinned host buffer for async sampling D2H copy (avoids stack-variable
+    // sync) — one int32 per batched slot.
+    if (s.h_sample_pinned.empty() && s.d_sample_result) {
+        // T5b (memory/host_pinned.h). Same failure contract as before: an empty
+        // buffer disables the async D2H path, which every consumer tests for.
+        s.h_sample_pinned = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                                  2 * sizeof(int32_t) * s.sample_slots);
+        if (s.h_sample_pinned.empty())
+            IMP_LOG_WARN("pinned sample buffer unavailable — async sample D2H disabled");
+    }
+
+    if (s.h_row_args.empty() && s.d_sample_result && s.sample_slots > 0)
+        take_row_sampler_args(s);
+
+    // Per-parity gather-done events for the pipelined split gather/wait.
+    for (int p = 0; p < 2; ++p) {
+        if (!s.sample_gather_evt[p])
+            (void)s.sample_gather_evt[p].create(cudaEventDisableTiming);  // stays null on failure
+    }
+}
+
+// Largest dense K and the MoE down projection's Q8_1 block count (top_k expert activations).
+struct MmvqDims {
+    int max_k = 0;
+    int max_moe_down_blocks = 0;
+};
+MmvqDims scan_mmvq_dims(const Model& model) {
+    const auto& cfg = model.config();
+    int max_k = 0;
+    int max_moe_down_blocks = 0;
+    for (int i = 0; i < cfg.n_layers; i++) {
+        const auto& L = model.layer(i);
+        for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared,
+                              &L.w_up_shared, &L.w_down_shared, &L.ssm_in, &L.ssm_out, &L.gdn_gate}) {
+            if (w->data && w->ndim >= 2) {
+                max_k = std::max(max_k, static_cast<int>(w->shape[1]));
+            }
+        }
+        // MoE expert weight inner dims
+        if (L.expert_up_packed.data && L.expert_up_packed.ndim >= 3) {
+            max_k = std::max(max_k, static_cast<int>(L.expert_up_packed.shape[2]));
+        }
+        if (L.expert_down_packed.data && L.expert_down_packed.ndim >= 3) {
+            int down_k = static_cast<int>(L.expert_down_packed.shape[2]);
+            max_k = std::max(max_k, down_k);
+            // MoE down projection quantizes top_k expert activations contiguously
+            max_moe_down_blocks = std::max(max_moe_down_blocks, cfg.n_experts_active * (down_k / 32));
+        }
+        if (L.expert_gate_packed.data && L.expert_gate_packed.ndim >= 3) {
+            max_k = std::max(max_k, static_cast<int>(L.expert_gate_packed.shape[2]));
+        }
+    }
+    return {max_k, max_moe_down_blocks};
+}
+
+void take_mmvq_scratch(QuantScratch& qscratch, int max_blocks, const MmvqDims& dims, int max_logit_tokens) {
+    const int max_k = dims.max_k;
+    const int max_moe_down_blocks = dims.max_moe_down_blocks;
+    qscratch.q8_1_max_blocks = max_blocks;
+    // Rows: the batched verify LM head quantizes one chunk batch
+    // (max_logit_tokens_, floor 8) at a time; cap the multiplier so
+    // large-batch servers don't inflate this K-sized scratch.
+    qscratch.q8_1_rows = std::min(std::max(max_logit_tokens, 8), 16);
+    size_t q8_1_sz = static_cast<size_t>(qscratch.q8_1_max_blocks) * qscratch.q8_1_rows * sizeof(block_q8_1);
+    size_t d8_sz = static_cast<size_t>(qscratch.q8_1_max_blocks) * qscratch.q8_1_rows * sizeof(float);
+    // T2 (A7 step 4b.2): engine-persistent, sized once from max K and batch, reused every
+    // decode step. exec_t2_demand charges the dp4a-staging family as quant_scratch. No
+    // fallback: consumers null-check and take the FP16 GEMV path (AUDIT B47).
+    StableSpan<std::byte> q8_slab = engine_arena().take_bytes(q8_1_sz);
+    StableSpan<std::byte> d8_slab = engine_arena().take_bytes(d8_sz);
+    if (q8_slab.empty() || d8_slab.empty()) {
+        IMP_LOG_WARN("MMVQ scratch unavailable from the T2 arena, dp4a path disabled");
+        qscratch.q8_1_buf = {};
+        qscratch.d8_buf = {};
+        qscratch.q8_1_max_blocks = 0;
+    } else {
+        qscratch.q8_1_buf = q8_slab.as<block_q8_1>();
+        qscratch.d8_buf = d8_slab.as<float>();
+        IMP_LOG_INFO(
+            "MMVQ scratch buffers: %.2f KiB (q8_1) + %.2f KiB (d8), max_blocks=%d (max_k=%d, "
+            "moe_down=%d)",
+            q8_1_sz / 1024.0, d8_sz / 1024.0, max_blocks, max_k, max_moe_down_blocks);
+    }
+}
+
+// Sub-5-bit dense weights (Q4_K, Q5_K): the only ones the dp4a prefill GEMM serves.
+bool has_sub5bit_dense_weights(const Model& model) {
+    const auto& cfg = model.config();
+    bool has_sub5bit_dense = false;
+    for (int i = 0; i < cfg.n_layers && !has_sub5bit_dense; i++) {
+        const auto& L = model.layer(i);
+        for (const auto* w : {&L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared, &L.w_up_shared,
+                              &L.w_down_shared, &L.wq, &L.wk, &L.wv, &L.wo}) {
+            if (w->data && (w->qtype == QType::Q4_K || w->qtype == QType::Q5_K)) {
+                has_sub5bit_dense = true;
+                break;
+            }
+        }
+    }
+    return has_sub5bit_dense;
+}
+
+void take_dp4a_prefill_scratch(QuantScratch& qscratch, int max_tokens, int max_k) {
+    // dp4a dense prefill only activates at M ≤ 64 (weight-stationary
+    // TILE_M=16 re-reads weight ceil(M/16) times — only wins at small M).
+    constexpr int kDp4aDenseMaxM = 64;
+    int dp4a_m = std::min(max_tokens, kDp4aDenseMaxM);
+    int prefill_max_blocks = dp4a_m * (max_k / 32);
+    size_t q8_sz = static_cast<size_t>(prefill_max_blocks) * sizeof(block_q8_1);
+    size_t d8_sz = static_cast<size_t>(prefill_max_blocks) * sizeof(float);
+    // Third member of the same family. executor_gemm_dispatch.cu
+    // checks both pointers AND both sizes before routing, so a
+    // closed arena degrades to the FP16 weight cache.
+    StableSpan<std::byte> q8_slab = engine_arena().take_bytes(q8_sz);
+    StableSpan<std::byte> d8_slab = engine_arena().take_bytes(d8_sz);
+    if (q8_slab.empty() || d8_slab.empty()) {
+        IMP_LOG_WARN(
+            "dp4a prefill scratch unavailable from the T2 arena (%.1f MiB), "
+            "FP16 cache fallback",
+            (q8_sz + d8_sz) / (1024.0 * 1024.0));
+        qscratch.q8_1_prefill_buf = {};
+        qscratch.d8_prefill_buf = {};
+    } else {
+        qscratch.q8_1_prefill_buf = q8_slab.as<block_q8_1>();
+        qscratch.d8_prefill_buf = d8_slab.as<float>();
+        qscratch.q8_1_prefill_bytes = q8_sz;
+        qscratch.d8_prefill_bytes = d8_sz;
+        IMP_LOG_INFO("dp4a prefill scratch: %.1f KiB (max_m=%d, max_k=%d)", (q8_sz + d8_sz) / 1024.0, dp4a_m,
+                     max_k);
+    }
+}
+
+// MMVQ (dp4a) scratch buffers for quantized input vectors.
+// Find the max Q8_1 block count needed across all uses:
+//   1. Dense GEMV: max_k / 32 blocks (one input vector)
+//   2. MoE down projection: top_k * expert_d_ff / 32 blocks (per-expert quantized activations)
+void alloc_mmvq_scratch(const Model& model, QuantScratch& qscratch, int max_tokens, int max_logit_tokens) {
+    const MmvqDims dims = scan_mmvq_dims(model);
+    const int max_k = dims.max_k;
+    int max_blocks = std::max(max_k / 32, dims.max_moe_down_blocks);
+    if (max_blocks > 0)
+        take_mmvq_scratch(qscratch, max_blocks, dims, max_logit_tokens);
+
+    // Pre-warm the file-scope MMVQ Q8_1 quantization scratch used by the
+    // ggml_mmvq_q*_kernel hot-path (gemm_kernel_gguf.cpp). Every GGUF strategy is
+    // registered m_is_one: one row x max_k, not max_tokens rows (Qwen3-14B 153 MiB -> 39 KiB).
+    if (max_k > 0) {
+        prewarm_mmvq_scratch(/*max_tokens=*/1, max_k);
+    }
+
+    // dp4a prefill scratch: enables direct Q4_K/Q5_K → dp4a GEMM for M>1
+    // without the FP16 weight cache intermediate. Only allocated when the
+    // model has sub-5-bit dense weights that benefit (Q4_K, Q5_K).
+    if (max_blocks > 0 && max_tokens > 1 && has_sub5bit_dense_weights(model))
+        take_dp4a_prefill_scratch(qscratch, max_tokens, max_k);
+}
+
+// Split-K paged attention scratch buffer.
+// Sized for max_batch_size * n_heads * max_splits * (2 + head_dim) floats.
+void take_splitk_scratch(QuantScratch& qscratch, const ModelConfig& cfg, int max_tokens, int kv_block_size,
+                         int max_logit_tokens) {
+    int nh = cfg.n_heads;
+    int hd = cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / nh);
+    // Size splits proportional to max context blocks, capped at 128: the GQA tile kernel
+    // runs grid.y = n_kv_heads and recovers parallelism via split count (paged_attention_decode_fp8).
+    // Charged from the resolved block size (set_kv_block_size); kKVBlockSize sizes the wrong
+    // geometry for n_kv_heads <= 4 models under kv_cache.block_size (B-7).
+    int max_context_blocks = (max_tokens + kv_block_size - 1) / kv_block_size;
+    int max_splits = std::min(128, std::max(1, max_context_blocks));
+    int partial_stride = 2 + hd;
+    int max_batch = max_logit_tokens;  // = max_batch_size
+    size_t sz = static_cast<size_t>(max_batch) * nh * max_splits * partial_stride * sizeof(float);
+    // T2 (A7 step 4b.2), charged as splitk_scratch: engine-persistent, sized from shape +
+    // batch + context. PagedDecodeTensorArgs::splitk null means "no split-K"; the
+    // kernel re-checks size before use, so a closed arena only costs the split path.
+    StableSpan<std::byte> slab = engine_arena().take_bytes(sz);
+    if (slab.empty()) {
+        IMP_LOG_WARN(
+            "Split-K scratch unavailable from the T2 arena (%zu bytes), split-K "
+            "disabled",
+            sz);
+        qscratch.splitk = {};
+        qscratch.splitk_size = 0;
+    } else {
+        qscratch.splitk = slab;
+        qscratch.splitk_size = sz;
+        IMP_LOG_INFO("Split-K paged attention scratch: %.2f KiB", sz / 1024.0);
+    }
+}
+
+// Sparse decode attention scratch (attention.sparse_topk_tokens).
+// Scores row capacity is the max-context block count so a captured graph
+// stays in-bounds while the context grows during replay.
+void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscratch, int mla_absorb_max_seq,
+                                int max_tokens, int kv_block_size, int max_logit_tokens) {
+    const auto& acfg = policy.attention;
+    if (acfg.sparse_topk_tokens <= 0)
+        return;
+    // Scores row capacity must cover the max context, not max_tokens_ (the per-forward chunk
+    // cap): sizing from max_tokens_ silently disables the feature past 4k context (dispatch
+    // gate checks max_blocks_per_seq against this capacity).
+    const int max_ctx_tokens = (mla_absorb_max_seq > 0) ? mla_absorb_max_seq : max_tokens;
+    // +16: spec verify row tables carry 16 slack blocks past the context ceiling
+    // (engine_spec_capture.cpp table_cap "+16"); dispatch gate compares stride against this.
+    // Every token->block conversion must use the cache's real block size, not kKVBlockSize:
+    // n_kv_heads <= 4 models use block size 32, not 16, or budgets silently double (#1819).
+    const int kv_bs = kv_block_size;
+    const SparseGeometry geo = sparse_geometry(acfg.sparse_topk_tokens, cfg::kSparseSinkTokens,
+                                               cfg::kSparseRecentTokens, cfg::kSparseMinCtx, max_ctx_tokens,
+                                               kv_bs);
+    const int max_ctx_blocks = geo.max_ctx_blocks;
+    const int sink_blocks = geo.sink_blocks;
+    const int recent_blocks = geo.recent_blocks;
+    const int budget_blocks = geo.budget_blocks;
+    if (geo.budget_raised) {
+        IMP_LOG_WARN(
+            "attention.sparse_topk_tokens: budget below sink+recent, raised to %d "
+            "blocks (%d tokens)",
+            budget_blocks, budget_blocks * kv_bs);
+    }
+    // Identity below kSparseMinCtx (the selection's win only outgrows
+    // its overhead past ~12k measured); the table rows must hold an
+    // identity copy up to that length.
+    const int engage_blocks = geo.engage_blocks;
+    const int table_blocks = engage_blocks;
+    // Row capacity covers batched decode AND spec verify chunks: chunk rows are sequences,
+    // up to the 33-row chunk cap (engine_spec_capture.cpp chunk_cap = max(bucket_max, k+1, 33)).
+    // Sizing from max_batch alone starves any chunk wider than the batch.
+    const int max_batch = std::max(max_logit_tokens, 33);
+    const size_t scores_sz = (size_t)max_batch * max_ctx_blocks * sizeof(float);
+    const size_t bt_sz = (size_t)max_batch * table_blocks * sizeof(int);
+    const size_t ctx_sz = (size_t)max_batch * sizeof(int);
+    StableSpan<std::byte> scores_slab = engine_arena().take_bytes(scores_sz);
+    StableSpan<std::byte> bt_slab = engine_arena().take_bytes(bt_sz);
+    StableSpan<std::byte> ctx_slab = engine_arena().take_bytes(ctx_sz);
+    if (scores_slab.empty() || bt_slab.empty() || ctx_slab.empty()) {
+        IMP_LOG_WARN(
+            "sparse decode attention scratch unavailable from the T2 arena "
+            "(%.1f KiB) - feature disabled",
+            (scores_sz + bt_sz + ctx_sz) / 1024.0);
+    } else {
+        qscratch.sparse_scores = scores_slab.as<float>();
+        qscratch.sparse_block_tables = bt_slab.as<int>();
+        qscratch.sparse_context_lens = ctx_slab.as<int>();
+        qscratch.sparse_budget_blocks = budget_blocks;
+        qscratch.sparse_sink_blocks = sink_blocks;
+        qscratch.sparse_recent_blocks = recent_blocks;
+        qscratch.sparse_engage_blocks = engage_blocks;
+        qscratch.sparse_table_blocks = table_blocks;
+        qscratch.sparse_max_ctx_blocks = max_ctx_blocks;
+        qscratch.sparse_max_rows = max_batch;
+        IMP_LOG_INFO(
+            "Sparse decode attention: budget %d blocks (%d tokens), sink %d + "
+            "recent %d blocks, engage above %d tokens, score mean+std, scratch %.1f KiB",
+            budget_blocks, budget_blocks * kv_bs, sink_blocks, recent_blocks, engage_blocks * kv_bs,
+            (scores_sz + bt_sz + ctx_sz) / 1024.0);
+    }
+}
+
+// cuBLAS attention S-matrix [n_heads, attn_seq, attn_seq] FP16, attn_seq capped by
+// attention.attn_scores_mib (256 MiB default).
+void alloc_attn_scores(const DispatchPolicy& policy, VRAMAllocator* vram_alloc, int nh, int max_tokens,
+                       DeviceOwned<void>& attn_scores_buf, size_t& attn_scores_buf_size,
+                       Tensor& attn_scores) {
+    // 256 MiB: cuBLAS handles short sequences (up to ~1448 attn_seq for
+    // 32-head models). Longer sequences auto-route to FMHA via the
+    // fmha_prefill_threshold. Reduced from 1024 to free ~768 MiB for KV.
+    int cfg_mib = policy.attention.attn_scores_mib;
+    size_t kMaxAttnScoresMiB = (cfg_mib > 0) ? static_cast<size_t>(cfg_mib) : 256;
+    size_t max_s_sz = kMaxAttnScoresMiB << 20;
+    // max seq = sqrt(budget / (n_heads * sizeof(half)))
+    int attn_seq = max_tokens;
+    size_t s_sz = static_cast<size_t>(nh) * attn_seq * attn_seq * sizeof(half);
+    if (s_sz > max_s_sz) {
+        attn_seq = static_cast<int>(std::sqrt(static_cast<double>(max_s_sz) / (nh * sizeof(half))));
+        attn_seq = (attn_seq / 16) * 16;  // round down to multiple of 16
+        if (attn_seq < 32)
+            attn_seq = 0;  // too small to be useful
+        s_sz = static_cast<size_t>(nh) * attn_seq * attn_seq * sizeof(half);
+    }
+    if (attn_seq <= 0)
+        return;
+    attn_scores_buf = DeviceOwned<void>::allocate(vram_alloc, s_sz, "attn_scores");
+    if (!attn_scores_buf.get()) {
+        cudaError_t e = cudaGetLastError();
+        IMP_LOG_WARN(
+            "Failed to allocate cuBLAS attention S-matrix (%.1f MiB): %s — "
+            "will fall back to WMMA attention for prefill",
+            s_sz / (1024.0 * 1024.0), cudaGetErrorString(e));
+        attn_scores_buf_size = 0;
+    } else {
+        attn_scores_buf_size = s_sz;
+        int64_t s_shape[3] = {static_cast<int64_t>(nh), static_cast<int64_t>(attn_seq),
+                              static_cast<int64_t>(attn_seq)};
+        attn_scores = Tensor(attn_scores_buf.get(), QType::F16, 3, s_shape, true);
+        IMP_LOG_INFO("cuBLAS attention S-matrix: %.2f MiB (%d heads x %d x %d)", s_sz / (1024.0 * 1024.0), nh,
+                     attn_seq, attn_seq);
+    }
+}
+
+// MoE dequant buffer: 1 expert slot.
+void alloc_moe_dequant_slot(MoEWorkspace& moe, VRAMAllocator* vram_alloc, int eff, int d) {
+    size_t expert_fp16_elems = static_cast<size_t>(eff) * d;
+    size_t dequant_sz = expert_fp16_elems * sizeof(uint16_t);
+    moe.dequant_buf = DeviceOwned<void>::allocate(vram_alloc, dequant_sz, "moe_dequant");
+    if (!moe.dequant_buf.get()) {
+        IMP_LOG_ERROR("Failed to allocate MoE dequant buffer (%zu bytes)", dequant_sz);
+        moe.dequant_buf_size = 0;
+    } else {
+        moe.dequant_buf_size = dequant_sz;
+        IMP_LOG_INFO("MoE dequant buffer: %.2f MiB (1 expert slot)", dequant_sz / (1024.0 * 1024.0));
+    }
+}
+
+// Largest raw expert (packed 3-D tensors, or the NVFP4-prequant per-expert slot) and where experts live.
+struct MoeStagingScan {
+    size_t max_expert_raw = 0;
+    bool any_host_packed_experts = false;
+    bool nvfp4_host_experts = false;
+};
+MoeStagingScan scan_moe_staging(const Model& model) {
+    size_t max_expert_raw = 0;
+    bool any_host_packed_experts = false;
+    bool nvfp4_host_experts = false;
+    for (int li = 0; li < model.n_layers(); li++) {
+        const auto& L = model.layer(li);
+        auto check = [&](const Tensor& p, QType qt) {
+            if (!p.data || p.ndim < 3)
+                return;
+            size_t rb = qtype_row_bytes(qt, p.shape[2]);
+            size_t expert_raw = static_cast<size_t>(p.shape[1]) * rb;
+            max_expert_raw = std::max(max_expert_raw, expert_raw);
+            if (!p.on_device)
+                any_host_packed_experts = true;
+        };
+        check(L.expert_up_packed, L.expert_up_packed.qtype);
+        check(L.expert_down_packed, L.expert_down_packed.qtype);
+        check(L.expert_gate_packed, L.expert_gate_packed.qtype);
+    }
+    // NVFP4-prequant checkpoints have no 3-D packed tensor here: experts are per-expert 2-D
+    // tensors and Phase 3 stamps the packed slot later. Size the pool from those instead, off
+    // the full slot (packed weights + micro-scales).
+    // qtype is still INT8 here: promotion to NVFP4 runs in pre_dequant_weights()
+    // (init_kv_cache), after this. is_nvfp4_prequant comes from config.json, already known.
+    if (model.config().is_nvfp4_prequant) {
+        for (int li = 0; li < model.n_layers(); li++) {
+            const auto& L = model.layer(li);
+            auto check_nv = [&](const std::vector<Tensor>& experts) {
+                if (experts.empty() || !experts[0].data || experts[0].ndim != 2)
+                    return;
+                // Per-expert 2-D NVFP4 weights are stored [N, K/2].
+                const auto layout = nvfp4_slot_layout(experts[0].shape[0], experts[0].shape[1] * 2);
+                if (layout.slot_bytes() == 0)
+                    return;
+                max_expert_raw = std::max(max_expert_raw, layout.slot_bytes());
+                if (!experts[0].on_device) {
+                    any_host_packed_experts = true;
+                    nvfp4_host_experts = true;
+                }
+            };
+            check_nv(L.expert_w_gate);
+            check_nv(L.expert_w_up);
+            check_nv(L.expert_w_down);
+        }
+    }
+    return {max_expert_raw, any_host_packed_experts, nvfp4_host_experts};
+}
+
+void alloc_moe_staging(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const MoeStagingScan& scan) {
+    const size_t max_expert_raw = scan.max_expert_raw;
+    if (max_expert_raw > 0 && scan.any_host_packed_experts) {
+        moe.raw_staging_buf = DeviceOwned<void>::allocate(vram_alloc, max_expert_raw, "moe_staging");
+        if (!moe.raw_staging_buf.get()) {
+            IMP_LOG_ERROR("Failed to allocate MoE staging buffer (%zu bytes)", max_expert_raw);
+            moe.raw_staging_size = 0;
+        } else {
+            moe.raw_staging_size = max_expert_raw;
+            IMP_LOG_INFO("MoE staging buffer: %.2f MiB (1 expert raw)", max_expert_raw / (1024.0 * 1024.0));
+        }
+    } else if (max_expert_raw > 0) {
+        IMP_LOG_INFO("MoE staging buffer: skipped (all packed experts on device)");
+    }
+}
+
+// Host experts (LRU cache candidates) and the whole-layer NVFP4 prefill staging plan.
+struct MoeHostPlan {
+    bool has_host_experts = false;
+    bool want_layer_stage = false;
+    size_t stage_proj_bytes = 0;
+    size_t stage_sf_proj = 0;
+    HostStageGeometry geo{};
+    size_t stage_reserve = 0;
+};
+MoeHostPlan plan_moe_host(const Model& model, const MoeStagingScan& scan) {
+    const size_t max_expert_raw = scan.max_expert_raw;
+    const bool nvfp4_host_experts = scan.nvfp4_host_experts;
+    MoeHostPlan plan;
+    // gpt-oss exemption: its MXFP4 experts are host-resident here only transiently;
+    // pre_dequant converts them to on-device NVFP4 (grouped NVFP4 GEMM) before the first forward.
+    // Never host-offloaded at runtime, so the LRU cache must not be allocated (would shadow
+    // the converted device experts -> garbage output).
+    bool has_host_experts = false;
+    if (!model.profile().experts_convert_at_predequant) {
+        for (int li = 0; li < model.n_layers(); li++) {
+            const auto& L = model.layer(li);
+            if ((L.expert_up_packed.data && !L.expert_up_packed.on_device) ||
+                (L.expert_down_packed.data && !L.expert_down_packed.on_device) ||
+                (L.expert_gate_packed.data && !L.expert_gate_packed.on_device)) {
+                has_host_experts = true;
+                break;
+            }
+        }
+        // NVFP4-prequant experts are per-expert 2-D at this point, so
+        // the loop above cannot see them.
+        has_host_experts = has_host_experts || nvfp4_host_experts;
+    }
+    plan.has_host_experts = has_host_experts;
+    // Whole-layer staging for host NVFP4 prefill (allocated below, after the cache): packed
+    // bytes plus the SfAtom view per projection. The automatic cache share pays for
+    // it, not the KV pool that plans after both (Qwen3.8-Flash-Next: 1500 MiB, KV ceiling
+    // 8192 -> 4471 blocks when it came out of the residual).
+    const auto& stage_cfg = model.config();
+    const bool want_layer_stage = nvfp4_host_experts && stage_cfg.n_experts > 0 &&
+                                  !model.host_pinned_allocs().empty();
+    size_t stage_proj_bytes = 0, stage_sf_proj = 0;
+    const auto [stage_chunks, stage_experts, stage_slots] = host_stage_geometry(stage_cfg.n_experts);
+    if (want_layer_stage) {
+        const int64_t d_model = stage_cfg.d_model;
+        const int64_t eff_ff = stage_cfg.expert_d_ff > 0 ? stage_cfg.expert_d_ff : stage_cfg.d_ff;
+        const size_t sf_gate = nvfp4_sfatom_size(static_cast<int>(eff_ff), static_cast<int>(d_model));
+        const size_t sf_down = nvfp4_sfatom_size(static_cast<int>(d_model), static_cast<int>(eff_ff));
+        stage_proj_bytes = static_cast<size_t>(stage_experts) * max_expert_raw;
+        stage_sf_proj = static_cast<size_t>(stage_experts) * std::max(sf_gate, sf_down);
+    }
+    const size_t stage_reserve = static_cast<size_t>(stage_slots) * (stage_proj_bytes + stage_sf_proj);
+    plan.want_layer_stage = want_layer_stage;
+    plan.stage_proj_bytes = stage_proj_bytes;
+    plan.stage_sf_proj = stage_sf_proj;
+    plan.geo = {stage_chunks, stage_experts, stage_slots};
+    plan.stage_reserve = stage_reserve;
+    return plan;
+}
+
+// Expert LRU cache budget. ctx_slack: GraphExecutor::expert_cache_ctx_slack_bytes_, called only on
+// the automatic share with host NVFP4 experts, as before.
+template <class CtxSlackFn>
+size_t expert_cache_budget(const DispatchPolicy& policy, bool nvfp4_host_experts, size_t stage_reserve,
+                           const CtxSlackFn& ctx_slack) {
+    // Budget: proportional to free VRAM (15%) instead of flat cap.
+    // KV cache + weight caches (FP8/NVFP4) need the remaining VRAM,
+    // so expert cache must not over-commit.
+    // imp's own books, not the device (I4): identical on identical starts.
+    const size_t free_mem = vram_planned_free_bytes();
+    vram_i4_probe("expert_cache_budget");
+    size_t safety = 128 << 20;  // 128 MiB reserve
+    size_t budget = (free_mem > safety) ? free_mem - safety : 0;
+    int pct = policy.moe.expert_cache_budget_pct;
+    if (pct > 0) {
+        pct = std::clamp(pct, 1, 90);
+        budget = static_cast<size_t>(budget * (pct / 100.0));
+    } else {
+        // Automatic (pct = 0). Native-NVFP4 experts on the host are served by the
+        // device expert cache, where every slot is decode throughput, and the
+        // whole model is on the host - so the cache gets the measured share. The
+        // cache still allocates BEFORE the KV pool, the workspaces and the lazily
+        // committed GDN/SSM slots, which is why it cannot simply take the rest.
+        // Measured 2026-09-22, Qwen3.8-Flash-Next (48 host layers, 56 GiB of
+        // experts, 32 GiB card), share of free VRAM -> slots/layer -> real prose:
+        //   45% -> 186 -> 74.1/76.5 tok/s      55% -> 227 -> 77.5/77.2 tok/s
+        //   62% -> 256 -> SSM slot never commits, server stops answering
+        //   82% -> 338 -> same, plus the device cache's own tables fail
+        // 15% (the old flat default) starved it: 0 usable slots, refused load.
+        // Partial GGUF offload keeps 15 %: there the resident layers still need
+        // VRAM and the sweep above does not cover that split (#1374).
+        const int auto_pct = nvfp4_host_experts ? kExpertCacheAutoPctHostResident : 15;
+        budget = budget / 100 * auto_pct;
+        budget = budget > stage_reserve ? budget - stage_reserve : 0;
+        if (nvfp4_host_experts && free_mem > safety + budget)
+            budget += std::min(ctx_slack(), free_mem - safety - budget);
+    }
+    return budget;
+}
+
+// Expert LRU cache init plus its slot-index buffer; false = init refused (no slots).
+bool init_expert_cache(const DispatchPolicy& policy, ExpertLRUCache& expert_cache, MoEWorkspace& moe,
+                       VRAMAllocator* vram_alloc, const ModelConfig& mcfg, size_t max_expert_raw,
+                       size_t budget, bool nvfp4_host_experts, const std::vector<bool>& expert_cache_layers) {
+    bool debug_parity = policy.moe.expert_cache_debug_parity;
+    if (!expert_cache.init(max_expert_raw, budget, vram_alloc, mcfg.n_layers, mcfg.n_experts, debug_parity,
+                           nvfp4_host_experts, expert_cache_layers))
+        return false;
+    IMP_LOG_INFO("Expert LRU cache: %d slots (%.2f MiB / %.2f MiB budget)", expert_cache.n_slots_,
+                 expert_cache.n_slots_ * max_expert_raw / (1024.0 * 1024.0), budget / (1024.0 * 1024.0));
+    // Slot-index buffer for the host-offload decode path: one block of
+    // kDevExpertMaxRows * top_k int32 per projection (batch decode rows), then one
+    // block of miss flags (MoEWorkspace::entry_miss).
+    const int per_proj = kDevExpertMaxRows * std::max(1, mcfg.n_experts_active);
+    int idx_count = kExpertProjCount * per_proj;
+    size_t idx_bytes = static_cast<size_t>(idx_count + per_proj) * sizeof(int32_t);
+    moe.d_slot_idx = DeviceOwned<int32_t>::allocate(vram_alloc, idx_bytes, "moe_slot_idx");
+    moe.d_slot_idx_count = moe.d_slot_idx.get() ? idx_count : 0;
+    return true;
+}
+
+// Whole-layer staging buffer for NVFP4 host prefill, sized for one layer and reused
+// across layers (forward is sequential, each layer overwrites the previous).
+// Batches per-expert transfers (~768 KiB + ~96 KiB, below PCIe bandwidth) into one
+// ~110 MiB projection transfer. Only effective from pinned slabs, which weight_upload
+// makes by default since #2069 (the moe.pin_host_experts flag stays false there):
+// gating on the flag left Qwen3.8-Flash-Next on the legacy path, pp13863 218 tok/s.
+void alloc_moe_layer_stage(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const Model& model,
+                           const MoeHostPlan& plan) {
+    const auto& stage_cfg = model.config();
+    const auto [stage_chunks, stage_experts, stage_slots] = plan.geo;
+    const size_t proj_bytes = plan.stage_proj_bytes;
+    const size_t total = static_cast<size_t>(stage_slots) * proj_bytes;
+    // Only worth it if it fits comfortably: this runs on a model
+    // that already did not fit, so never take the last of VRAM.
+    size_t free_mem = 0;
+    if (!vram_fits(total, (size_t{512} << 20) + 1, 0, &free_mem)) {
+        IMP_LOG_INFO(
+            "MoE layer staging buffer: skipped, needs %.2f MiB and %.2f MiB free "
+            "— prefill stays on the per-expert path",
+            total / (1024.0 * 1024.0), free_mem / (1024.0 * 1024.0));
+        return;
+    }
+    moe.layer_stage_buf = DeviceOwned<void>::allocate(vram_alloc, total, "moe_layer_stage");
+    if (!moe.layer_stage_buf.get())
+        return;
+    moe.layer_stage_proj_bytes = proj_bytes;
+    moe.layer_stage_size = total;
+    moe.layer_stage_experts = stage_experts;
+    moe.layer_stage_slots = stage_slots;
+    moe.layer_stage_ptr_stride = stage_cfg.n_experts;
+    IMP_LOG_INFO(
+        "MoE layer staging buffer: %.2f MiB (%d experts x %d projection slots, "
+        "%d expert block(s) per layer)",
+        total / (1024.0 * 1024.0), stage_experts, stage_slots, stage_chunks);
+
+    // SfAtom scales + per-expert pointer arrays, so the staged layer takes the grouped
+    // NVFP4 device-args path instead of the per-expert dequant fallback. Sized from
+    // the largest projection (gate/up and down differ).
+    const size_t sf_proj = plan.stage_sf_proj;
+    const size_t sf_total = static_cast<size_t>(stage_slots) * sf_proj;
+    const size_t ptr_count = static_cast<size_t>(kExpertProjCount) * stage_cfg.n_experts;
+    moe.layer_stage_sf = DeviceOwned<void>::allocate(vram_alloc, sf_total, "moe_layer_stage_sf");
+    moe.layer_stage_b_ptrs = DeviceOwned<const void*>::allocate(vram_alloc, ptr_count * sizeof(void*),
+                                                                "moe_stage_bptr");
+    moe.layer_stage_sfb_ptrs = DeviceOwned<const void*>::allocate(vram_alloc, ptr_count * sizeof(void*),
+                                                                  "moe_stage_sfbptr");
+    const int n_layers = model.config().n_layers;  // one alpha row per layer
+    moe.layer_stage_alpha = DeviceOwned<float>::allocate(vram_alloc, ptr_count * n_layers * sizeof(float),
+                                                         "moe_stage_alpha");
+    moe.layer_stage_alpha_filled.assign(n_layers, 0);
+    moe.layer_stage_ptr_sig.assign(ptr_count, {});
+    if (moe.layer_stage_sf.get() && moe.layer_stage_b_ptrs.get() && moe.layer_stage_sfb_ptrs.get() &&
+        moe.layer_stage_alpha.get()) {
+        moe.layer_stage_sf_proj_bytes = sf_proj;
+        moe.layer_stage_sf_size = sf_total;
+        IMP_LOG_INFO(
+            "MoE layer staging: grouped NVFP4 device-args view enabled "
+            "(+%.2f MiB SfAtom)",
+            sf_total / (1024.0 * 1024.0));
+    } else {
+        // Staging still works, it just falls back to the
+        // per-expert dequant path for the GEMM.
+        moe.layer_stage_sf_proj_bytes = 0;
+        IMP_LOG_WARN(
+            "MoE layer staging: SfAtom view alloc failed (%.2f MiB) — "
+            "prefill keeps the per-expert dequant path",
+            sf_total / (1024.0 * 1024.0));
+    }
+}
+
+// Batch dequant buffer for the largest expert chunk that fits (n_experts, /2, 32, 16).
+void alloc_moe_batch_dequant_chunk(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const ModelConfig& cfg,
+                                   int eff, int d) {
+    // Cap at remaining free VRAM minus a reserve for KV cache + workspaces (init_kv_cache
+    // runs after this and sees what's left). Leave >= 1 GiB free: covers vram_budget reserve
+    // (~768 MiB) plus a useful KV cache.
+    constexpr size_t kPostBufReserve = 1024ULL * 1024 * 1024;
+
+    int targets[] = {cfg.n_experts, cfg.n_experts / 2, 32, 16};
+    bool allocated = false;
+    for (int ne_try : targets) {
+        if (ne_try <= 0)
+            continue;
+        ne_try = std::min(ne_try, cfg.n_experts);
+        size_t sz = static_cast<size_t>(ne_try) * eff * d * sizeof(half);
+        size_t free_now = 0;
+        if (!vram_fits(sz, kPostBufReserve, 0, &free_now)) {
+            IMP_LOG_DEBUG("MoE dequant: skipping %d experts (%.0f MiB + 1024 MiB reserve > %.0f MiB free)",
+                          ne_try, sz / (1024.0 * 1024.0), free_now / (1024.0 * 1024.0));
+            continue;
+        }
+        moe.batch_dequant_buf = DeviceOwned<void>::allocate(vram_alloc, sz, "moe_batch_dequant");
+        if (!moe.batch_dequant_buf.get()) {
+            IMP_LOG_DEBUG("MoE dequant buf alloc failed for %d experts", ne_try);
+            continue;
+        }
+        moe.batch_dequant_buf_size = sz;
+        allocated = true;
+        IMP_LOG_INFO("MoE batch dequant buffer: %.2f MiB (%d experts)", sz / (1024.0 * 1024.0), ne_try);
+        break;
+    }
+    if (!allocated) {
+        IMP_LOG_INFO("MoE batch dequant buffer: skipped (VRAM insufficient)");
+        moe.batch_dequant_buf.reset();
+        moe.batch_dequant_buf_size = 0;
+    }
+}
+
+// NVFP4/MXFP4 experts take the own grouped NVFP4 GEMM (MXFP4 via Phase 3: gpt-oss 506 MiB),
+// K-quant experts the MoE IMMA kernel (Qwen3-30B-A3B 384, Gemma-4 484 MiB). A decline then
+// runs the legacy per-expert path or dequants into a stream-ordered temporary (IMMA).
+void alloc_moe_batch_dequant(const DispatchPolicy& policy, MoEWorkspace& moe, VRAMAllocator* vram_alloc,
+                             const Model& model, QType compute_dtype, bool skip_batch_dequant, int eff,
+                             int d) {
+    const auto& cfg = model.config();
+    const MoeExpertServe serve = classify_moe_experts(model, policy.gemm.moe_imma_prefill, compute_dtype);
+    moe.imma_serves_all = serve.imma_all;
+    if (serve.grouped_fp4 || serve.imma_all || serve.f16_all) {
+        IMP_LOG_INFO("MoE batch dequant buffer: skipped (%s)",
+                     serve.f16_all       ? "F16 experts need no dequant"
+                     : serve.grouped_fp4 ? "grouped NVFP4 GEMM serves every expert tensor"
+                                         : "MoE IMMA prefill serves every expert tensor");
+        moe.batch_dequant_buf = {};  // no buffer on this route (none held at init)
+        moe.batch_dequant_buf_size = 0;
+        return;
+    }
+    // Batch dequant: sized for a chunk of experts (L2-resident strategy). Dequant a chunk to
+    // FP16 then GEMM while still warm in L2 (~96 MB on RTX 5090), avoiding an FP16 round-trip
+    // to DRAM. Skipped when experts are host-resident (only useful for on-device experts).
+    if (!skip_batch_dequant) {
+        alloc_moe_batch_dequant_chunk(moe, vram_alloc, cfg, eff, d);
+    } else {
+        IMP_LOG_INFO("MoE batch dequant buffer: skipped (experts on host)");
+        moe.batch_dequant_buf.reset();
+        moe.batch_dequant_buf_size = 0;
+    }
+}
+
+// Grouped NVFP4 activation staging: auto-used for prefill (n > 1) on
+// NVFP4-prequant MoE models. Decode (n == 1) keeps the legacy per-expert GEMV.
+// max K = d_model, max_expanded = max_tokens * top_k.
+void alloc_moe_grouped_staging(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const ModelConfig& cfg,
+                               int max_tokens, int eff, int d) {
+    int top_k = cfg.n_experts_active;
+    int max_expanded = max_tokens * top_k;
+    int max_K = std::max(d, eff);  // gate/up use d (=d_model), down uses eff
+    // Packed FP4: 1 byte per 2 values
+    size_t packed_sz = static_cast<size_t>(max_expanded) * max_K / 2;
+    // SFA worst-case: each expert's rows pad to SfAtom row tile (128),
+    // so sum over ne of nvfp4_sfatom_size(M_i, max_K) ≤
+    // nvfp4_sfatom_size(max_expanded + 128*ne, max_K).
+    size_t sf_sz = nvfp4_sfatom_size(max_expanded + (128 * cfg.n_experts), max_K);
+    moe.grouped_packed = DeviceOwned<void>::allocate(vram_alloc, packed_sz, "moe_3x_packed");
+    moe.grouped_sf = DeviceOwned<void>::allocate(vram_alloc, sf_sz, "moe_3x_sf");
+    if (!moe.grouped_packed.get() || !moe.grouped_sf.get()) {
+        IMP_LOG_WARN("grouped NVFP4 MoE staging: allocation failed, path disabled");
+        moe.grouped_packed.reset();
+        moe.grouped_sf.reset();
+        return;
+    }
+    moe.grouped_packed_size = packed_sz;
+    moe.grouped_sf_size = sf_sz;
+    // Device array of per-expert SFA base pointers for the fused quantize kernel. Last of the
+    // n_experts-sized MoE pointer arrays to move; same tier, same moe_arrays charge. The
+    // fused quantize kernel treats null as "per-expert SFA bases unavailable".
+    size_t sfa_ptr_bytes = static_cast<size_t>(cfg.n_experts) * sizeof(uint8_t*);
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(sfa_ptr_bytes); !sl.empty()) {
+        moe.grouped_sfa_ptrs = sl.as<uint8_t*>();
+        moe.grouped_sfa_ptrs_count = cfg.n_experts;
+    } else {
+        IMP_LOG_WARN("grouped NVFP4 SFA pointer array unavailable from the T2 arena");
+        moe.grouped_sfa_ptrs = {};
+    }
+    IMP_LOG_INFO("grouped NVFP4 MoE staging: %.2f MiB (packed=%.2f, sf=%.2f) max_expanded=%d",
+                 (packed_sz + sf_sz) / (1024.0 * 1024.0), packed_sz / (1024.0 * 1024.0),
+                 sf_sz / (1024.0 * 1024.0), max_expanded);
+}
+
+// Pre-allocated device pointer arrays for batched MoE GEMM.
+// 3 arrays × n_experts void pointers = trivial memory (< 4 KB).
+// Eliminates cudaMallocAsync/FreeAsync from the hot path.
+void take_moe_ptr_arrays(MoEWorkspace& moe, int n_experts) {
+    // T2 for the cluster below (A7 step 4b.2): each sized from n_experts, never freed per
+    // request, and each caller treats null as "this optional path is off". No direct-
+    // allocation fallback; exec_t2_demand charges them as moe_arrays (AUDIT B47).
+    size_t ptr_bytes = 3 * static_cast<size_t>(n_experts) * sizeof(void*);
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(ptr_bytes); !sl.empty()) {
+        moe.d_work_ptrs = sl.as<void*>();
+        moe.d_work_ptrs_count = n_experts;
+    } else {
+        IMP_LOG_DEBUG("Optional MoE work ptrs unavailable from the T2 arena");
+        moe.d_work_ptrs = {};
+        moe.d_work_ptrs_count = 0;
+    }
+
+    // Per-expert FP8 scale buffer (trivial: 128 experts × 4 bytes = 512 bytes).
+    size_t scale_bytes = static_cast<size_t>(n_experts) * sizeof(float);
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(scale_bytes); !sl.empty())
+        moe.d_fp8_scales = sl.as<float>();
+    else
+        moe.d_fp8_scales = {};
+
+    // Per-expert device-resident token-count buffer (n_experts × 4 bytes).
+    // Populated each forward by compute_M_per_from_offsets_device, replacing
+    // the host D2H+sync+loop pattern in the MoE prefill dispatch path.
+    size_t m_per_bytes = static_cast<size_t>(n_experts) * sizeof(int32_t);
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(m_per_bytes); !sl.empty()) {
+        moe.d_M_per = sl.as<int32_t>();
+        moe.d_M_per_count = n_experts;
+    } else {
+        moe.d_M_per = {};
+        moe.d_M_per_count = 0;
+    }
+
+    // Compact-alpha output buffer + active-expert counter. Populated by
+    // compact_alpha_active. Sized for max n_experts (only first d_na
+    // entries used at dispatch).
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(static_cast<size_t>(n_experts) * sizeof(float));
+        !sl.empty())
+        moe.d_alpha_compact = sl.as<float>();
+    else
+        moe.d_alpha_compact = {};
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(sizeof(int32_t)); !sl.empty())
+        moe.d_na = sl.as<int32_t>();
+    else
+        moe.d_na = {};
+
+    // SFA byte-offsets prefix sum (Phase 3 staging). n_experts+1 int64
+    // = trivial (<2 KiB for 128 experts).
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(static_cast<size_t>(n_experts + 1) *
+                                                             sizeof(int64_t));
+        !sl.empty())
+        moe.d_sfa_offsets = sl.as<int64_t>();
+    else
+        moe.d_sfa_offsets = {};
+
+    // Phase 3c-full Step 1 — device-args ptr/alpha caches. n_experts ×
+    // (2 × sizeof(void*) + sizeof(float)) ≈ 2.5 KiB for 128 experts.
+    const size_t ptr_sz = static_cast<size_t>(n_experts) * sizeof(const void*);
+    const size_t alpha_sz = static_cast<size_t>(n_experts) * sizeof(float);
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(ptr_sz); !sl.empty())
+        moe.d_B_ptrs_cache = sl.as<const void*>();
+    else
+        moe.d_B_ptrs_cache = {};
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(ptr_sz); !sl.empty())
+        moe.d_SFB_ptrs_cache = sl.as<const void*>();
+    else
+        moe.d_SFB_ptrs_cache = {};
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(alpha_sz); !sl.empty())
+        moe.d_alpha_full = sl.as<float>();
+    else
+        moe.d_alpha_full = {};
+
+    // Device-side weight pointer array for device-grouped GEMM.
+    if (StableSpan<std::byte> sl = engine_arena().take_bytes(static_cast<size_t>(n_experts) * sizeof(void*));
+        !sl.empty()) {
+        moe.d_weight_ptrs = sl.as<void*>();
+        moe.d_weight_ptrs_count = n_experts;
+    } else {
+        moe.d_weight_ptrs = {};
+        moe.d_weight_ptrs_count = 0;
+    }
+}
+
+void alloc_gdn_workspaces(const DispatchPolicy& policy, GdnWorkspace& gdn_ws, VRAMAllocator* vram_alloc,
+                          const ModelConfig& cfg, bool has_gdn) {
+    // Chunk-parallel GDN prefill scan workspace (gdn.chunkpar_scan): five per-(chunk, head)
+    // strip arrays + FP32 inter-strip state, ~42 MiB at 32 value heads. Engine lifetime; on
+    // failure the route degrades to the fused scan (dispatch checks nullptr).
+    if (has_gdn && policy.gdn.chunkpar_scan && cfg.ssm_dt_rank > 0) {
+        gdn_ws.chunkpar_bytes = gdn_scan_chunkpar_workspace_bytes(cfg.ssm_dt_rank);
+        gdn_ws.chunkpar = DeviceOwned<void>::allocate(vram_alloc, gdn_ws.chunkpar_bytes, "gdn_chunkpar_ws");
+        if (!gdn_ws.chunkpar.get()) {
+            IMP_LOG_WARN("gdn_chunkpar workspace unavailable (%.1f MiB) — fused scan route",
+                         gdn_ws.chunkpar_bytes / (1024.0 * 1024.0));
+            gdn_ws.chunkpar_bytes = 0;
+        }
+    }
+
+    // GDN alpha/beta narrow GEMM workspace (batched decode): split-K partials +
+    // tickets for N = 2 x n_heads. Kernel resets its tickets, so zeroing here is the whole
+    // init. nullptr keeps the two-GEMM route.
+    if (has_gdn && cfg.ssm_dt_rank > 0) {
+        gdn_ws.ab_bytes = gemm_f16_narrow_smallm_workspace_bytes(2 * cfg.ssm_dt_rank);
+        gdn_ws.ab = DeviceOwned<void>::allocate(vram_alloc, gdn_ws.ab_bytes, "gdn_ab_ws");
+        if (gdn_ws.ab.get()) {
+            IMP_CUDA_CHECK_LOG(cudaMemset(gdn_ws.ab.get(), 0, gdn_ws.ab_bytes));
+        } else {
+            IMP_LOG_WARN("gdn alpha/beta workspace unavailable (%zu B) - two-call route", gdn_ws.ab_bytes);
+            gdn_ws.ab_bytes = 0;
+        }
+    }
+    // Prefill alpha/beta launch: 8 MiB of split-K partials, its own
+    // buffer because the narrow kernel's tickets live behind its partials in gdn_ws_.ab. The
+    // split adapts to what fits (split 1 needs none); nullptr keeps the two-GEMM route.
+    if (has_gdn && cfg.ssm_dt_rank > 0) {
+        gdn_ws.ab_prefill_bytes = size_t(8) << 20;
+        gdn_ws.ab_prefill = DeviceOwned<void>::allocate(vram_alloc, gdn_ws.ab_prefill_bytes,
+                                                        "gdn_ab_prefill_ws");
+        if (gdn_ws.ab_prefill.get()) {
+            IMP_CUDA_CHECK_LOG(cudaMemset(gdn_ws.ab_prefill.get(), 0, gdn_ws.ab_prefill_bytes));
+        } else {
+            IMP_LOG_WARN("gdn alpha/beta prefill workspace unavailable (%zu B) - two-call route",
+                         gdn_ws.ab_prefill_bytes);
+            gdn_ws.ab_prefill_bytes = 0;
+        }
+    }
+}
+
+void alloc_moe_router_ws(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const ModelConfig& cfg, bool has_moe,
+                         int max_tokens) {
+    // MoE router prefill GEMM (gemm_f16_splitk): 8 MiB of fp32 split-K partials, the split shrinks to
+    // fit; nullptr keeps gemm().
+    if (has_moe && cfg.n_experts > 0 && cfg.n_experts <= 128 && cfg.d_model >= 2560) {  // the shapes it takes
+        moe.router_ws_bytes = size_t(8) << 20;
+        moe.router_ws = DeviceOwned<void>::allocate(vram_alloc, moe.router_ws_bytes, "moe_router_ws");
+        if (!moe.router_ws.get())
+            moe.router_ws_bytes = 0;
+    }
+    if (has_moe && cfg.n_experts > 0 && cfg.n_experts <= 128) {
+        moe.router_fused_ws_bytes = moe_router_fused_workspace_bytes(max_tokens);
+        moe.router_fused_ws = DeviceOwned<void>::allocate(vram_alloc, moe.router_fused_ws_bytes,
+                                                          "moe_router_fused_ws");
+        if (moe.router_fused_ws.get())
+            IMP_CUDA_CHECK_LOG(
+                cudaMemset(moe.router_fused_ws.get(), 0, moe.router_fused_ws_bytes));  // tickets
+        else
+            moe.router_fused_ws_bytes = 0;
+    }
+    if (has_moe && cfg.n_experts > 128) {  // moe_router_decode, the routers moe_router_fused refuses
+        moe.router_ticket = DeviceOwned<void>::allocate(vram_alloc, sizeof(unsigned int),
+                                                        "moe_router_ticket");
+        if (moe.router_ticket.get())
+            IMP_CUDA_CHECK_LOG(cudaMemset(moe.router_ticket.get(), 0, sizeof(unsigned int)));
+    }
+}
+
+// Widest activation an FP8 GEMM quantizes: d_model, d_ff, attention heads, SSM/GDN projections.
+int fp8_act_max_dim(const ModelConfig& cfg) {
+    int max_dim = cfg.d_model;
+    if (cfg.d_ff > 0)
+        max_dim = std::max(max_dim, cfg.d_ff);
+    max_dim = std::max(max_dim,
+                       cfg.n_heads * (cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads)));
+    // SSM dimensions
+    if (cfg.ssm_inner_size > 0) {
+        int conv_ch = cfg.ssm_conv_channels();
+        int ssm_in_dim = cfg.ssm_proj_dim();
+        int gdn_fused_total = conv_ch + cfg.ssm_inner_size + (2 * cfg.ssm_dt_rank);
+        max_dim = std::max(max_dim, ssm_in_dim);
+        max_dim = std::max(max_dim, gdn_fused_total);
+        max_dim = std::max(max_dim, cfg.ssm_inner_size);
+    }
+    return max_dim;
+}
+
+// FP8 activation scratch buffers (FP8 prefill weight cache, native FP8 checkpoint weights)
+void alloc_fp8_act_scratch(QuantScratch& qscratch, VRAMAllocator* vram_alloc, const ModelConfig& cfg,
+                           int max_tokens) {
+    const int max_dim = fp8_act_max_dim(cfg);
+    qscratch.fp8_act_size = static_cast<size_t>(max_tokens) * max_dim;
+    qscratch.fp8_act = DeviceOwned<void>::allocate(vram_alloc, qscratch.fp8_act_size, "fp8_activation");
+    if (!qscratch.fp8_act.get()) {
+        IMP_LOG_WARN("Failed to allocate FP8 activation buffer (%.1f MiB)",
+                     qscratch.fp8_act_size / (1024.0 * 1024.0));
+        qscratch.fp8_act_size = 0;
+    }
+    // Stream-K partials of the own FP8 tile GEMM (imp::cfg::kFp8TileMinM); without them it runs
+    // data-parallel only. Qwen3-8B-FP8 pp4096 FP8 GEMM sum 907.5-909.1 -> 898.4-901.7 ms with them.
+    {
+        qscratch.fp8_tile_ws_size = gemm_tile_streamk_workspace_bytes();
+        qscratch.fp8_tile_ws = DeviceOwned<void>::allocate(vram_alloc, qscratch.fp8_tile_ws_size,
+                                                           "fp8_tile_ws");
+        if (!qscratch.fp8_tile_ws.get())
+            qscratch.fp8_tile_ws_size = 0;
+    }
+    {
+        // T2 (A7 step 4b.2): engine-lifetime, sized from init-time shapes; each caller degrades
+        // on null (the reduction pair falls back to the sync path via its own log line). No
+        // direct-allocation fallback; exec_t2_demand charges them as fp8_reduction.
+        StableSpan<std::byte> sl = engine_arena().take_bytes(sizeof(float));
+        qscratch.d_act_scale = sl.as<float>();
+        if (!qscratch.d_act_scale)
+            IMP_LOG_WARN("FP8 act scale unavailable from the T2 arena");
+    }
+    // Pre-allocate reduction buffers for async FP8 activation quantization.
+    // Eliminates per-call cudaMalloc + cudaStreamSynchronize from the hot path.
+    if (!qscratch.fp8_act.get() || !qscratch.d_act_scale)
+        return;
+    int max_n = static_cast<int>(qscratch.fp8_act_size);   // max elements
+    int threads_needed = (max_n + 3) / 4;                  // kElemsPerThread=4
+    qscratch.fp8_max_grid = (threads_needed + 255) / 256;  // kBlockSize=256
+    StableSpan<std::byte> sl_bm = engine_arena().take_bytes(static_cast<size_t>(qscratch.fp8_max_grid) *
+                                                            sizeof(float));
+    StableSpan<std::byte> sl_am = engine_arena().take_bytes(sizeof(float));
+    if (sl_bm.empty() || sl_am.empty()) {
+        IMP_LOG_WARN("FP8 reduction buffers unavailable from the T2 arena — sync path");
+        qscratch.d_fp8_block_maxes = {};
+        qscratch.d_fp8_absmax = {};
+        qscratch.fp8_max_grid = 0;
+    } else {
+        qscratch.d_fp8_block_maxes = sl_bm.as<float>();
+        qscratch.d_fp8_absmax = sl_am.as<float>();
+    }
+    // Per-token dynamic scales (no checkpoint input_scale): one float per row.
+    StableSpan<std::byte> sl_rs = engine_arena().take_bytes(static_cast<size_t>(max_tokens) * sizeof(float));
+    qscratch.d_act_row_scales = sl_rs.as<float>();
+    qscratch.act_row_scales_n = sl_rs.empty() ? 0 : max_tokens;
+    IMP_LOG_INFO("FP8 activation scratch: %.2f MiB (max_tokens=%d, max_dim=%d, async reduction grid=%d)",
+                 qscratch.fp8_act_size / (1024.0 * 1024.0), max_tokens, max_dim, qscratch.fp8_max_grid);
+}
+
+// Largest logical K over every 2-D weight and every expert projection (NVFP4 tile-GEMM activations).
+int nvfp4_tile_max_k(const Model& model) {
+    const auto& cfg = model.config();
+    int max_k = 0;
+    int max_n = 0;
+    // NVFP4 prequant tensors carry K_packed = K_logical/2 in shape[1]. Phase 0b promote runs
+    // after this scratch-sizing pass, so Tensor.qtype is still the on-disk byte type here,
+    // not QType::NVFP4. Use the model-level cfg flag to scale K accordingly: otherwise sf
+    // scratch undersizes and cudaMemsetAsync poisons the stream, collapsing output to loops.
+    const bool nvfp4_prequant_2d_packed = cfg.is_nvfp4_prequant;
+    auto track_2d = [&](const Tensor& w) {
+        if (w.data && w.ndim >= 2) {
+            max_n = std::max(max_n, static_cast<int>(w.shape[0]));
+            int K_dim = static_cast<int>(w.shape[1]);
+            if (nvfp4_prequant_2d_packed || w.qtype == QType::NVFP4) {
+                K_dim *= 2;
+            }
+            max_k = std::max(max_k, K_dim);
+        }
+    };
+    for (int i = 0; i < cfg.n_layers; i++) {
+        const auto& L = model.layer(i);
+        for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared,
+                              &L.w_up_shared, &L.w_down_shared, &L.ssm_in, &L.ssm_out, &L.gdn_gate}) {
+            track_2d(*w);
+        }
+        // MoE expert weights are per-expert [N, K] 2D; the 3D packed buffers reshape to
+        // [n_experts, N, K], only (N, K) matters for activation scratch sizing.
+        // Expert down proj K (d_ff) can exceed the per-layer scan's K (d_model, attention/shared
+        // weights); missing this blows out SF scratch and poisons the stream, collapsing output.
+        for (const auto* expert_vec : {&L.expert_w_gate, &L.expert_w_up, &L.expert_w_down}) {
+            if (!expert_vec->empty())
+                track_2d((*expert_vec)[0]);
+        }
+        // 3D packed expert buffers: [n_experts, N, K] (or [n_experts, N, K_packed]
+        // for NVFP4 prequant where shape[2] is K_packed = K_logical/2).
+        for (const auto* w : {&L.expert_gate_packed, &L.expert_up_packed, &L.expert_down_packed}) {
+            if (w->data && w->ndim >= 3) {
+                max_n = std::max(max_n, static_cast<int>(w->shape[1]));
+                int K_dim = static_cast<int>(w->shape[2]);
+                // NVFP4 prequant packs two FP4 nibbles per byte, so the
+                // logical K (and thus the GEMM activation K) is 2× shape[2].
+                if (w->qtype == QType::NVFP4)
+                    K_dim *= 2;
+                max_k = std::max(max_k, K_dim);
+            }
+        }
+    }
+    return max_k;
+}
+
+// NVFP4 tile-GEMM activation buffers (qscratch_.tile_*): pre-allocate for max prefill dimensions.
+void alloc_nvfp4_tile_scratch(QuantScratch& qscratch, VRAMAllocator* vram_alloc, int max_tokens, int max_k) {
+    // Activation packed data: [max_tokens, max_K/2]
+    qscratch.tile_act_data_size = static_cast<size_t>(max_tokens) * max_k / 2;
+    // SfAtom scale factors for activation
+    qscratch.tile_act_sf_size = nvfp4_sfatom_size(max_tokens, max_k);
+    // Stream-K workspace of the own tile GEMMs (SMs x 64 KiB)
+    qscratch.tile_workspace_size = gemm_tile_streamk_workspace_bytes();  // tile stream-K partials
+
+    qscratch.tile_act_data = DeviceOwned<void>::allocate(vram_alloc, qscratch.tile_act_data_size,
+                                                         "tile_act_data");
+    qscratch.tile_act_sf = DeviceOwned<void>::allocate(vram_alloc, qscratch.tile_act_sf_size, "tile_act_sf");
+    qscratch.tile_workspace = DeviceOwned<void>::allocate(vram_alloc, qscratch.tile_workspace_size,
+                                                          "tile_workspace");  // 0 bytes: empty
+    if (!qscratch.tile_act_data.get() || !qscratch.tile_act_sf.get() ||
+        (qscratch.tile_workspace_size > 0 && !qscratch.tile_workspace.get())) {
+        IMP_LOG_WARN("Failed to allocate NVFP4 tile-GEMM activation buffers, native FP4 prefill disabled");
+        qscratch.tile_act_data.reset();
+        qscratch.tile_act_sf.reset();
+        qscratch.tile_workspace.reset();
+        qscratch.tile_act_data_size = 0;
+        qscratch.tile_act_sf_size = 0;
+        qscratch.tile_workspace_size = 0;
+        return;
+    }
+    // Pre-zero the SfAtom scale workspace once: quantize_fp16_nvfp4_sfatom_kernel only
+    // writes the M x K_groups valid SF cells, leaving padding as whatever was there before.
+    // Zeroing once here lets the per-call path skip its own cudaMemsetAsync. Sync because
+    // executor init may finish before the first stream-bound call uses this buffer.
+    IMP_CUDA_CHECK_LOG(cudaMemset(qscratch.tile_act_sf.get(), 0, qscratch.tile_act_sf_size));
+    IMP_LOG_INFO("NVFP4 tile-GEMM activation scratch: %.2f MiB (data=%.2f, sf=%.2f, ws=%.2f)",
+                 (qscratch.tile_act_data_size + qscratch.tile_act_sf_size + qscratch.tile_workspace_size) /
+                     (1024.0 * 1024.0),
+                 qscratch.tile_act_data_size / (1024.0 * 1024.0),
+                 qscratch.tile_act_sf_size / (1024.0 * 1024.0),
+                 qscratch.tile_workspace_size / (1024.0 * 1024.0));
+}
 }  // namespace
 
 void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
@@ -71,402 +1262,30 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
     // materialized two-step KV projection never calls cudaMallocAsync inside
     // the CUDA-graph-captured decode region. Sized for max_tokens.
     if (cfg.is_mla() && max_tokens_ > 0) {
-        const size_t T = static_cast<size_t>(max_tokens_);
-        const size_t kva_out = static_cast<size_t>(cfg.kv_lora_rank) +
-                               static_cast<size_t>(cfg.qk_rope_head_dim);
-        const size_t kvb_out =
-            static_cast<size_t>(cfg.n_heads) * (cfg.qk_nope_head_dim + cfg.v_head_dim);
-        // T2 quartet (A7 step 4b.2, charged as mla_scratch): no degradation contract, both
-        // consumers dereference it unconditionally, so a null would fault mid-kernel. Load fails
-        // instead: a typed refusal, not a downgrade or crash (MEMORY.md B5.2).
-        bool mla_ok = true;
-        auto alloc = [&](StableSpan<half>* p, size_t cols, const char* name) {
-            size_t sz = T * cols * sizeof(half);
-            StableSpan<std::byte> slab = engine_arena().take_bytes(sz);
-            if (slab.empty()) {
-                IMP_LOG_ERROR("MLA scratch %s (%.1f MiB) unavailable from the T2 arena "
-                              "(%.1f MiB of %.1f MiB still free) — the plan under-reserved",
-                              name, sz / (1024.0 * 1024.0),
-                              engine_arena().remaining() / (1024.0 * 1024.0),
-                              engine_arena().capacity() / (1024.0 * 1024.0));
-                *p = {};
-                mla_ok = false;
-                return;
-            }
-            *p = slab.as<half>();
-        };
-        alloc(&mla_kv_a_buf_, kva_out, "kv_a");
-        alloc(&mla_latent_buf_, static_cast<size_t>(cfg.kv_lora_rank), "latent");
-        alloc(&mla_k_rope_buf_, static_cast<size_t>(cfg.qk_rope_head_dim), "k_rope");
-        alloc(&mla_kv_b_buf_, kvb_out, "kv_b");
-        if (cfg.q_lora_rank > 0)
-            alloc(&mla_q_a_buf_, static_cast<size_t>(cfg.q_lora_rank), "q_a");
-        if (!mla_ok) {
+        if (!take_mla_quartet(cfg, max_tokens_, mla_kv_a_buf_, mla_latent_buf_, mla_k_rope_buf_,
+                              mla_kv_b_buf_, mla_q_a_buf_)) {
             mla_scratch_unservable_ = true;
             return;
         }
-        IMP_LOG_INFO("MLA QKV scratch: kv_a+latent+k_rope+kv_b for max_tokens=%d (graph-safe)",
-                     max_tokens_);
+        IMP_LOG_INFO("MLA QKV scratch: kv_a+latent+k_rope+kv_b for max_tokens=%d (graph-safe)", max_tokens_);
 
         // Phase 3 absorbed-decode latent KV cache, opt-in via attention.mla_absorb. Requires
         // every layer's kv_b_proj FP16 (absorbed path slices W_UK/W_UV from it); else skip+warn.
-        if (dispatch_policy().attention.mla_absorb && mla_absorb_max_seq_ > 0) {
-            bool all_fp16 = true;
-            for (int li = 0; li < cfg.n_layers; li++) {
-                const auto& L = model_->layer(li);
-                if (L.kv_b_proj.data == nullptr || L.kv_b_proj.qtype != QType::F16) {
-                    all_fp16 = false;
-                    break;
-                }
-            }
-            if (!all_fp16) {
-                IMP_LOG_WARN("attention.mla_absorb: kv_b_proj is not FP16 on all layers — "
-                             "absorbed decode disabled, using materialized MLA path.");
-            } else {
-                const size_t row_w = static_cast<size_t>(cfg.kv_lora_rank) +
-                                     static_cast<size_t>(cfg.qk_rope_head_dim);
-                mla_absorb_layer_stride_ = static_cast<size_t>(mla_absorb_max_seq_) * row_w;
-                size_t cache_bytes =
-                    static_cast<size_t>(cfg.n_layers) * mla_absorb_layer_stride_ * sizeof(half);
-                size_t scores_bytes =
-                    static_cast<size_t>(cfg.n_heads) * mla_absorb_max_seq_ * sizeof(float);
-                // Same tier, opposite contract to the quartet above: both consumers null-check and take
-                // the materialized path, so this one degrades rather than failing the load. Charged only
-                // when mla_absorb is set; n_layers x full max_seq wide, ~1 GiB at ctx 32k.
-                StableSpan<std::byte> cache_slab = engine_arena().take_bytes(cache_bytes);
-                StableSpan<std::byte> scores_slab = engine_arena().take_bytes(scores_bytes);
-                if (cache_slab.empty() || scores_slab.empty()) {
-                    IMP_LOG_ERROR("attention.mla_absorb: latent cache (%.1f MiB) unavailable from "
-                                  "the T2 arena — falling back to materialized.",
-                                  cache_bytes / (1024.0 * 1024.0));
-                    mla_absorb_cache_ = {};
-                    mla_absorb_scores_ = {};
-                } else {
-                    mla_absorb_cache_ = cache_slab.as<half>();
-                    mla_absorb_scores_ = scores_slab.as<float>();
-                    // VRAM comparison vs the materialized per-token KV footprint.
-                    const size_t mat_per_tok =
-                        static_cast<size_t>(cfg.n_heads) *
-                        ((cfg.qk_rope_head_dim + cfg.qk_nope_head_dim) /*K hd*/ +
-                         (cfg.qk_rope_head_dim + cfg.qk_nope_head_dim) /*V padded to hd*/);
-                    const size_t lat_per_tok = row_w;
-                    IMP_LOG_INFO("MLA absorbed latent cache: %.1f MiB (n_layers=%d, max_seq=%d, "
-                                 "row=%zu halfs). Per-token: latent %zu vs materialized %zu halfs "
-                                 "(%.1fx smaller).",
-                                 cache_bytes / (1024.0 * 1024.0), cfg.n_layers, mla_absorb_max_seq_,
-                                 row_w, lat_per_tok, mat_per_tok,
-                                 static_cast<double>(mat_per_tok) / static_cast<double>(lat_per_tok));
-                }
-            }
-        }
+        if (dispatch_policy().attention.mla_absorb && mla_absorb_max_seq_ > 0)
+            take_mla_absorb_cache(*model_, mla_absorb_max_seq_, mla_absorb_layer_stride_, mla_absorb_cache_,
+                                  mla_absorb_scores_);
     }
 
-    // On-the-fly weight dequant scratch (exec/weight_dequant.h, #2563). SafeTensors F16/NVFP4 models skip it.
-    {
-        size_t max_weight_elems = 0;
-        for (int i = 0; i < cfg.n_layers; i++) {
-            max_weight_elems = std::max(max_weight_elems, max_dequant_elems(model_->layer(i)));
-        }
-        if (max_weight_elems > 0) {
-            qscratch_.dequant_size = max_weight_elems * sizeof(uint16_t);
-            qscratch_.dequant = DeviceOwned<void>::allocate(vram_alloc_, qscratch_.dequant_size,
-                                                            "dequant_scratch");
-            if (!qscratch_.dequant.get()) {
-                IMP_LOG_ERROR("Failed to allocate dequant scratch (%.1f MiB)",
-                              qscratch_.dequant_size / (1024.0 * 1024.0));
-                qscratch_.dequant_size = 0;
-            } else {
-                IMP_LOG_INFO("Dequant scratch buffer: %.2f MiB", qscratch_.dequant_size / (1024.0 * 1024.0));
-            }
-        }
-    }
+    alloc_dequant_scratch(*model_, vram_alloc_, qscratch_);
 
-    // One SAMPLE_SCRATCH_BYTES slot per batched decode sequence (result + multi-block
-    // partial scratch, greedy and top-k/top-p; SAMPLE_SCRATCH_BYTES >= ARGMAX_SCRATCH_BYTES).
-    // Slot 0 is the single-sequence layout. Allocated x2 (parity halves) so pipelined decode
-    // can enqueue step N+1 while step N's gather is still in flight.
-    {
-        sample_slots_ = std::max(1, max_logit_tokens_);
-        // T2 (A7 step 4b.2): max_logit_tokens_ = max(max_batch, 8), the batch not the context,
-        // ~1 MiB; exec_t2_demand charges it as sample_scratch. No fallback: a null buffer means
-        // "no batched sampling", zeroing sample_slots_ (AUDIT B53).
-        StableSpan<std::byte> slab = engine_arena().take_bytes(2 * static_cast<size_t>(sample_slots_) *
-                                                               SAMPLE_SCRATCH_BYTES);
-        if (slab.empty()) {
-            IMP_LOG_ERROR("Failed to obtain the sampling result buffer from the T2 arena");
-            d_sample_result_ = {};
-            sample_slots_ = 0;
-        } else {
-            d_sample_result_ = slab.as<int32_t>();
-        }
-    }
+    SampleBuffers sample{sample_slots_,  d_sample_result_, h_sample_pinned_, h_row_args_, d_row_args_,
+                         h_greedy_args_, d_greedy_args_,   h_pen_args_,      d_pen_args_, sample_gather_evt_};
+    alloc_sampling_buffers(sample, max_logit_tokens_);
 
-    // Pinned host buffer for async sampling D2H copy (avoids stack-variable
-    // sync) — one int32 per batched slot.
-    if (h_sample_pinned_.empty() && d_sample_result_) {
-        // T5b (memory/host_pinned.h). Same failure contract as before: an empty
-        // buffer disables the async D2H path, which every consumer tests for.
-        h_sample_pinned_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                                 2 * sizeof(int32_t) * sample_slots_);
-        if (h_sample_pinned_.empty())
-            IMP_LOG_WARN("pinned sample buffer unavailable — async sample D2H disabled");
-    }
-
-    // Row-batched sampler args: pinned staging + device mirror (one H2D per
-    // decode step for the whole batch).
-    if (h_row_args_.empty() && d_sample_result_ && sample_slots_ > 0) {
-        // Device mirror is engine-persistent (T2), sized from max_logit_tokens_, ~115 KiB, reused
-        // every decode step. No direct-allocation fallback: null falls back to per-row sampling
-        // (AUDIT B47, A7 step 4b.2).
-        // A reconfigure strands the superseded slab in the bump arena (bounded, one-time; same
-        // trade as the MMVQ tenant): 115 KiB against 120 MiB arena slack.
-        StableSpan<std::byte> slab = engine_arena().take_bytes(2 * sizeof(TopkRowArgs) * sample_slots_);
-        h_row_args_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                            2 * sizeof(TopkRowArgs) * sample_slots_);
-        if (h_row_args_.empty() || slab.empty()) {
-            IMP_LOG_WARN("row-batched sampler args alloc failed — falling back to per-row sampling");
-            h_row_args_.reset();
-            d_row_args_ = {};
-        } else {
-            d_row_args_ = slab.as<TopkRowArgs>();
-        }
-        // Greedy + penalty row staging (same tier, same fallback contract:
-        // an empty slab just means those rows launch per-row as before).
-        StableSpan<std::byte> gslab = engine_arena().take_bytes(2 * sizeof(GreedyRowArgs) * sample_slots_);
-        h_greedy_args_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                               2 * sizeof(GreedyRowArgs) * sample_slots_);
-        if (h_greedy_args_.empty() || gslab.empty()) {
-            h_greedy_args_.reset();
-            d_greedy_args_ = {};
-        } else {
-            d_greedy_args_ = gslab.as<GreedyRowArgs>();
-        }
-        StableSpan<std::byte> pslab = engine_arena().take_bytes(2 * sizeof(PenaltyRowArgs) * sample_slots_);
-        h_pen_args_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                            2 * sizeof(PenaltyRowArgs) * sample_slots_);
-        if (h_pen_args_.empty() || pslab.empty()) {
-            h_pen_args_.reset();
-            d_pen_args_ = {};
-        } else {
-            d_pen_args_ = pslab.as<PenaltyRowArgs>();
-        }
-    }
-
-    // Per-parity gather-done events for the pipelined split gather/wait.
-    for (int p = 0; p < 2; ++p) {
-        if (!sample_gather_evt_[p])
-            (void)sample_gather_evt_[p].create(cudaEventDisableTiming);  // stays null on failure
-    }
-
-    // MMVQ (dp4a) scratch buffers for quantized input vectors.
-    // Find the max Q8_1 block count needed across all uses:
-    //   1. Dense GEMV: max_k / 32 blocks (one input vector)
-    //   2. MoE down projection: top_k * expert_d_ff / 32 blocks (per-expert quantized activations)
-    {
-        int max_k = 0;
-        int max_moe_down_blocks = 0;
-        for (int i = 0; i < cfg.n_layers; i++) {
-            const auto& L = model_->layer(i);
-            for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared,
-                                  &L.w_up_shared, &L.w_down_shared, &L.ssm_in, &L.ssm_out, &L.gdn_gate}) {
-                if (w->data && w->ndim >= 2) {
-                    max_k = std::max(max_k, static_cast<int>(w->shape[1]));
-                }
-            }
-            // MoE expert weight inner dims
-            if (L.expert_up_packed.data && L.expert_up_packed.ndim >= 3) {
-                max_k = std::max(max_k, static_cast<int>(L.expert_up_packed.shape[2]));
-            }
-            if (L.expert_down_packed.data && L.expert_down_packed.ndim >= 3) {
-                int down_k = static_cast<int>(L.expert_down_packed.shape[2]);
-                max_k = std::max(max_k, down_k);
-                // MoE down projection quantizes top_k expert activations contiguously
-                max_moe_down_blocks = std::max(max_moe_down_blocks, cfg.n_experts_active * (down_k / 32));
-            }
-            if (L.expert_gate_packed.data && L.expert_gate_packed.ndim >= 3) {
-                max_k = std::max(max_k, static_cast<int>(L.expert_gate_packed.shape[2]));
-            }
-        }
-        int max_blocks = std::max(max_k / 32, max_moe_down_blocks);
-        if (max_blocks > 0) {
-            qscratch_.q8_1_max_blocks = max_blocks;
-            // Rows: the batched verify LM head quantizes one chunk batch
-            // (max_logit_tokens_, floor 8) at a time; cap the multiplier so
-            // large-batch servers don't inflate this K-sized scratch.
-            qscratch_.q8_1_rows = std::min(std::max(max_logit_tokens_, 8), 16);
-            size_t q8_1_sz = static_cast<size_t>(qscratch_.q8_1_max_blocks) * qscratch_.q8_1_rows *
-                             sizeof(block_q8_1);
-            size_t d8_sz = static_cast<size_t>(qscratch_.q8_1_max_blocks) * qscratch_.q8_1_rows *
-                           sizeof(float);
-            // T2 (A7 step 4b.2): engine-persistent, sized once from max K and batch, reused every
-            // decode step. exec_t2_demand charges the dp4a-staging family as quant_scratch. No
-            // fallback: consumers null-check and take the FP16 GEMV path (AUDIT B47).
-            StableSpan<std::byte> q8_slab = engine_arena().take_bytes(q8_1_sz);
-            StableSpan<std::byte> d8_slab = engine_arena().take_bytes(d8_sz);
-            if (q8_slab.empty() || d8_slab.empty()) {
-                IMP_LOG_WARN("MMVQ scratch unavailable from the T2 arena, dp4a path disabled");
-                qscratch_.q8_1_buf = {};
-                qscratch_.d8_buf = {};
-                qscratch_.q8_1_max_blocks = 0;
-            } else {
-                qscratch_.q8_1_buf = q8_slab.as<block_q8_1>();
-                qscratch_.d8_buf = d8_slab.as<float>();
-                IMP_LOG_INFO(
-                    "MMVQ scratch buffers: %.2f KiB (q8_1) + %.2f KiB (d8), max_blocks=%d (max_k=%d, "
-                    "moe_down=%d)",
-                    q8_1_sz / 1024.0, d8_sz / 1024.0, max_blocks, max_k, max_moe_down_blocks);
-            }
-        }
-
-        // Pre-warm the file-scope MMVQ Q8_1 quantization scratch used by the
-        // ggml_mmvq_q*_kernel hot-path (gemm_kernel_gguf.cpp). Every GGUF strategy is
-        // registered m_is_one: one row x max_k, not max_tokens rows (Qwen3-14B 153 MiB -> 39 KiB).
-        if (max_k > 0) {
-            prewarm_mmvq_scratch(/*max_tokens=*/1, max_k);
-        }
-
-        // dp4a prefill scratch: enables direct Q4_K/Q5_K → dp4a GEMM for M>1
-        // without the FP16 weight cache intermediate. Only allocated when the
-        // model has sub-5-bit dense weights that benefit (Q4_K, Q5_K).
-        if (max_blocks > 0 && max_tokens_ > 1) {
-            bool has_sub5bit_dense = false;
-            for (int i = 0; i < cfg.n_layers && !has_sub5bit_dense; i++) {
-                const auto& L = model_->layer(i);
-                for (const auto* w : {&L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared,
-                                      &L.w_up_shared, &L.w_down_shared,
-                                      &L.wq, &L.wk, &L.wv, &L.wo}) {
-                    if (w->data && (w->qtype == QType::Q4_K || w->qtype == QType::Q5_K)) {
-                        has_sub5bit_dense = true;
-                        break;
-                    }
-                }
-            }
-            if (has_sub5bit_dense) {
-                // dp4a dense prefill only activates at M ≤ 64 (weight-stationary
-                // TILE_M=16 re-reads weight ceil(M/16) times — only wins at small M).
-                constexpr int kDp4aDenseMaxM = 64;
-                int dp4a_m = std::min(max_tokens_, kDp4aDenseMaxM);
-                int prefill_max_blocks = dp4a_m * (max_k / 32);
-                size_t q8_sz = static_cast<size_t>(prefill_max_blocks) * sizeof(block_q8_1);
-                size_t d8_sz = static_cast<size_t>(prefill_max_blocks) * sizeof(float);
-                // Third member of the same family. executor_gemm_dispatch.cu
-                // checks both pointers AND both sizes before routing, so a
-                // closed arena degrades to the FP16 weight cache.
-                StableSpan<std::byte> q8_slab = engine_arena().take_bytes(q8_sz);
-                StableSpan<std::byte> d8_slab = engine_arena().take_bytes(d8_sz);
-                if (q8_slab.empty() || d8_slab.empty()) {
-                    IMP_LOG_WARN("dp4a prefill scratch unavailable from the T2 arena (%.1f MiB), "
-                                 "FP16 cache fallback",
-                                 (q8_sz + d8_sz) / (1024.0 * 1024.0));
-                    qscratch_.q8_1_prefill_buf = {};
-                    qscratch_.d8_prefill_buf = {};
-                } else {
-                    qscratch_.q8_1_prefill_buf = q8_slab.as<block_q8_1>();
-                    qscratch_.d8_prefill_buf = d8_slab.as<float>();
-                    qscratch_.q8_1_prefill_bytes = q8_sz;
-                    qscratch_.d8_prefill_bytes = d8_sz;
-                    IMP_LOG_INFO("dp4a prefill scratch: %.1f KiB (max_m=%d, max_k=%d)",
-                                 (q8_sz + d8_sz) / 1024.0, dp4a_m, max_k);
-                }
-            }
-        }
-    }
-
-    // Split-K paged attention scratch buffer.
-    // Sized for max_batch_size * n_heads * max_splits * (2 + head_dim) floats.
-    {
-        int nh = cfg.n_heads;
-        int hd = cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / nh);
-        // Size splits proportional to max context blocks, capped at 128: the GQA tile kernel
-        // runs grid.y = n_kv_heads and recovers parallelism via split count (paged_attention_decode_fp8).
-        // Charged from the resolved block size (set_kv_block_size); kKVBlockSize sizes the wrong
-        // geometry for n_kv_heads <= 4 models under kv_cache.block_size (B-7).
-        int max_context_blocks = (max_tokens_ + kv_block_size_ - 1) / kv_block_size_;
-        int max_splits = std::min(128, std::max(1, max_context_blocks));
-        int partial_stride = 2 + hd;
-        int max_batch = max_logit_tokens_;  // = max_batch_size
-        size_t sz = static_cast<size_t>(max_batch) * nh * max_splits * partial_stride * sizeof(float);
-        // T2 (A7 step 4b.2), charged as splitk_scratch: engine-persistent, sized from shape +
-        // batch + context. PagedDecodeTensorArgs::splitk null means "no split-K"; the
-        // kernel re-checks size before use, so a closed arena only costs the split path.
-        StableSpan<std::byte> slab = engine_arena().take_bytes(sz);
-        if (slab.empty()) {
-            IMP_LOG_WARN("Split-K scratch unavailable from the T2 arena (%zu bytes), split-K "
-                         "disabled", sz);
-            qscratch_.splitk = {};
-            qscratch_.splitk_size = 0;
-        } else {
-            qscratch_.splitk = slab;
-            qscratch_.splitk_size = sz;
-            IMP_LOG_INFO("Split-K paged attention scratch: %.2f KiB", sz / 1024.0);
-        }
-    }
-
-    // Sparse decode attention scratch (attention.sparse_topk_tokens).
-    // Scores row capacity is the max-context block count so a captured graph
-    // stays in-bounds while the context grows during replay.
-    {
-        const auto& acfg = dispatch_policy().attention;
-        if (acfg.sparse_topk_tokens > 0) {
-            // Scores row capacity must cover the max context, not max_tokens_ (the per-forward chunk
-            // cap): sizing from max_tokens_ silently disables the feature past 4k context (dispatch
-            // gate checks max_blocks_per_seq against this capacity).
-            const int max_ctx_tokens = (mla_absorb_max_seq_ > 0) ? mla_absorb_max_seq_ : max_tokens_;
-            // +16: spec verify row tables carry 16 slack blocks past the context ceiling
-            // (engine_spec_capture.cpp table_cap "+16"); dispatch gate compares stride against this.
-            // Every token->block conversion must use the cache's real block size, not kKVBlockSize:
-            // n_kv_heads <= 4 models use block size 32, not 16, or budgets silently double (#1819).
-            const int kv_bs = kv_block_size_;
-            const SparseGeometry geo = sparse_geometry(acfg.sparse_topk_tokens, cfg::kSparseSinkTokens,
-                                                       cfg::kSparseRecentTokens, cfg::kSparseMinCtx,
-                                                       max_ctx_tokens, kv_bs);
-            const int max_ctx_blocks = geo.max_ctx_blocks;
-            const int sink_blocks = geo.sink_blocks;
-            const int recent_blocks = geo.recent_blocks;
-            const int budget_blocks = geo.budget_blocks;
-            if (geo.budget_raised) {
-                IMP_LOG_WARN("attention.sparse_topk_tokens: budget below sink+recent, raised to %d "
-                             "blocks (%d tokens)",
-                             budget_blocks, budget_blocks * kv_bs);
-            }
-            // Identity below kSparseMinCtx (the selection's win only outgrows
-            // its overhead past ~12k measured); the table rows must hold an
-            // identity copy up to that length.
-            const int engage_blocks = geo.engage_blocks;
-            const int table_blocks = engage_blocks;
-            // Row capacity covers batched decode AND spec verify chunks: chunk rows are sequences,
-            // up to the 33-row chunk cap (engine_spec_capture.cpp chunk_cap = max(bucket_max, k+1, 33)).
-            // Sizing from max_batch alone starves any chunk wider than the batch.
-            const int max_batch = std::max(max_logit_tokens_, 33);
-            const size_t scores_sz = (size_t)max_batch * max_ctx_blocks * sizeof(float);
-            const size_t bt_sz = (size_t)max_batch * table_blocks * sizeof(int);
-            const size_t ctx_sz = (size_t)max_batch * sizeof(int);
-            StableSpan<std::byte> scores_slab = engine_arena().take_bytes(scores_sz);
-            StableSpan<std::byte> bt_slab = engine_arena().take_bytes(bt_sz);
-            StableSpan<std::byte> ctx_slab = engine_arena().take_bytes(ctx_sz);
-            if (scores_slab.empty() || bt_slab.empty() || ctx_slab.empty()) {
-                IMP_LOG_WARN("sparse decode attention scratch unavailable from the T2 arena "
-                             "(%.1f KiB) - feature disabled",
-                             (scores_sz + bt_sz + ctx_sz) / 1024.0);
-            } else {
-                qscratch_.sparse_scores = scores_slab.as<float>();
-                qscratch_.sparse_block_tables = bt_slab.as<int>();
-                qscratch_.sparse_context_lens = ctx_slab.as<int>();
-                qscratch_.sparse_budget_blocks = budget_blocks;
-                qscratch_.sparse_sink_blocks = sink_blocks;
-                qscratch_.sparse_recent_blocks = recent_blocks;
-                qscratch_.sparse_engage_blocks = engage_blocks;
-                qscratch_.sparse_table_blocks = table_blocks;
-                qscratch_.sparse_max_ctx_blocks = max_ctx_blocks;
-                qscratch_.sparse_max_rows = max_batch;
-                IMP_LOG_INFO(
-                    "Sparse decode attention: budget %d blocks (%d tokens), sink %d + "
-                    "recent %d blocks, engage above %d tokens, score mean+std, scratch %.1f KiB",
-                    budget_blocks, budget_blocks * kv_bs, sink_blocks, recent_blocks, engage_blocks * kv_bs,
-                    (scores_sz + bt_sz + ctx_sz) / 1024.0);
-            }
-        }
-    }
+    alloc_mmvq_scratch(*model_, qscratch_, max_tokens_, max_logit_tokens_);
+    take_splitk_scratch(qscratch_, cfg, max_tokens_, kv_block_size_, max_logit_tokens_);
+    take_sparse_decode_scratch(dispatch_policy(), qscratch_, mla_absorb_max_seq_, max_tokens_, kv_block_size_,
+                               max_logit_tokens_);
 
     allocate_sparse_prefill_scratch_();  // attention.sparse_prefill_topk_tokens (executor_sparse_prefill.cpp)
 
@@ -475,44 +1294,12 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
     // (uniform per-layer shapes, head_dim 64, 128 or 256, sinks included). cuBLAS remains the
     // reference for heterogeneous shapes.
     if (fa2_serves_all_prefill()) {
-        IMP_LOG_INFO("cuBLAS attention S-matrix: skipped (FP16-QK FA2 serves all prefill — "
-                     "no S-matrix needed)");
+        IMP_LOG_INFO(
+            "cuBLAS attention S-matrix: skipped (FP16-QK FA2 serves all prefill — "
+            "no S-matrix needed)");
     } else if (!skip_batch_dequant) {
-        int nh = cfg.n_heads;
-        // 256 MiB: cuBLAS handles short sequences (up to ~1448 attn_seq for
-        // 32-head models). Longer sequences auto-route to FMHA via the
-        // fmha_prefill_threshold. Reduced from 1024 to free ~768 MiB for KV.
-        int cfg_mib = dispatch_policy().attention.attn_scores_mib;
-        size_t kMaxAttnScoresMiB = (cfg_mib > 0) ? static_cast<size_t>(cfg_mib) : 256;
-        size_t max_s_sz = kMaxAttnScoresMiB << 20;
-        // max seq = sqrt(budget / (n_heads * sizeof(half)))
-        int attn_seq = max_tokens_;
-        size_t s_sz = static_cast<size_t>(nh) * attn_seq * attn_seq * sizeof(half);
-        if (s_sz > max_s_sz) {
-            attn_seq = static_cast<int>(std::sqrt(static_cast<double>(max_s_sz) / (nh * sizeof(half))));
-            attn_seq = (attn_seq / 16) * 16;  // round down to multiple of 16
-            if (attn_seq < 32)
-                attn_seq = 0;  // too small to be useful
-            s_sz = static_cast<size_t>(nh) * attn_seq * attn_seq * sizeof(half);
-        }
-        if (attn_seq > 0) {
-            attn_scores_buf_ = DeviceOwned<void>::allocate(vram_alloc_, s_sz, "attn_scores");
-            if (!attn_scores_buf_.get()) {
-                cudaError_t e = cudaGetLastError();
-                IMP_LOG_WARN(
-                    "Failed to allocate cuBLAS attention S-matrix (%.1f MiB): %s — "
-                    "will fall back to WMMA attention for prefill",
-                    s_sz / (1024.0 * 1024.0), cudaGetErrorString(e));
-                attn_scores_buf_size_ = 0;
-            } else {
-                attn_scores_buf_size_ = s_sz;
-                int64_t s_shape[3] = {static_cast<int64_t>(nh), static_cast<int64_t>(attn_seq),
-                                      static_cast<int64_t>(attn_seq)};
-                attn_scores_ = Tensor(attn_scores_buf_.get(), QType::F16, 3, s_shape, true);
-                IMP_LOG_INFO("cuBLAS attention S-matrix: %.2f MiB (%d heads x %d x %d)",
-                             s_sz / (1024.0 * 1024.0), nh, attn_seq, attn_seq);
-            }
-        }
+        alloc_attn_scores(dispatch_policy(), vram_alloc_, cfg.n_heads, max_tokens_, attn_scores_buf_,
+                          attn_scores_buf_size_, attn_scores_);
     } else {
         IMP_LOG_INFO("cuBLAS attention S-matrix: skipped (VRAM-constrained, using tiled WMMA FMHA fallback)");
     }
@@ -532,670 +1319,59 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         int d = cfg.d_model;
         int eff = max_expert_eff_;
 
-        // Dequant buffer: 1 expert slot
-        {
-            size_t expert_fp16_elems = static_cast<size_t>(eff) * d;
-            size_t dequant_sz = expert_fp16_elems * sizeof(uint16_t);
-            moe_.dequant_buf = DeviceOwned<void>::allocate(vram_alloc_, dequant_sz, "moe_dequant");
-            if (!moe_.dequant_buf.get()) {
-                IMP_LOG_ERROR("Failed to allocate MoE dequant buffer (%zu bytes)", dequant_sz);
-                moe_.dequant_buf_size = 0;
-            } else {
-                moe_.dequant_buf_size = dequant_sz;
-                IMP_LOG_INFO("MoE dequant buffer: %.2f MiB (1 expert slot)", dequant_sz / (1024.0 * 1024.0));
-            }
-        }
+        alloc_moe_dequant_slot(moe_, vram_alloc_, eff, d);
 
         // Staging buffer for host->device expert weight transfer, used only by the legacy MoE
         // forward's !packed.on_device branches. Skip entirely when every packed expert tensor is
         // device-resident.
-        size_t max_expert_raw = 0;
-        bool any_host_packed_experts = false;
-        bool nvfp4_host_experts = false;
-        {
-            for (int li = 0; li < model_->n_layers(); li++) {
-                const auto& L = model_->layer(li);
-                auto check = [&](const Tensor& p, QType qt) {
-                    if (!p.data || p.ndim < 3)
-                        return;
-                    size_t rb = qtype_row_bytes(qt, p.shape[2]);
-                    size_t expert_raw = static_cast<size_t>(p.shape[1]) * rb;
-                    max_expert_raw = std::max(max_expert_raw, expert_raw);
-                    if (!p.on_device)
-                        any_host_packed_experts = true;
-                };
-                check(L.expert_up_packed, L.expert_up_packed.qtype);
-                check(L.expert_down_packed, L.expert_down_packed.qtype);
-                check(L.expert_gate_packed, L.expert_gate_packed.qtype);
-            }
-            // NVFP4-prequant checkpoints have no 3-D packed tensor here: experts are per-expert 2-D
-            // tensors and Phase 3 stamps the packed slot later. Size the pool from those instead, off
-            // the full slot (packed weights + micro-scales).
-            // qtype is still INT8 here: promotion to NVFP4 runs in pre_dequant_weights()
-            // (init_kv_cache), after this. is_nvfp4_prequant comes from config.json, already known.
-            if (model_->config().is_nvfp4_prequant) {
-                for (int li = 0; li < model_->n_layers(); li++) {
-                    const auto& L = model_->layer(li);
-                    auto check_nv = [&](const std::vector<Tensor>& experts) {
-                        if (experts.empty() || !experts[0].data || experts[0].ndim != 2)
-                            return;
-                        // Per-expert 2-D NVFP4 weights are stored [N, K/2].
-                        const auto layout =
-                            nvfp4_slot_layout(experts[0].shape[0], experts[0].shape[1] * 2);
-                        if (layout.slot_bytes() == 0)
-                            return;
-                        max_expert_raw = std::max(max_expert_raw, layout.slot_bytes());
-                        if (!experts[0].on_device) {
-                            any_host_packed_experts = true;
-                            nvfp4_host_experts = true;
-                        }
-                    };
-                    check_nv(L.expert_w_gate);
-                    check_nv(L.expert_w_up);
-                    check_nv(L.expert_w_down);
-                }
-            }
-            if (max_expert_raw > 0 && any_host_packed_experts) {
-                moe_.raw_staging_buf = DeviceOwned<void>::allocate(vram_alloc_, max_expert_raw,
-                                                                   "moe_staging");
-                if (!moe_.raw_staging_buf.get()) {
-                    IMP_LOG_ERROR("Failed to allocate MoE staging buffer (%zu bytes)", max_expert_raw);
-                    moe_.raw_staging_size = 0;
-                } else {
-                    moe_.raw_staging_size = max_expert_raw;
-                    IMP_LOG_INFO("MoE staging buffer: %.2f MiB (1 expert raw)",
-                                 max_expert_raw / (1024.0 * 1024.0));
-                }
-            } else if (max_expert_raw > 0) {
-                IMP_LOG_INFO("MoE staging buffer: skipped (all packed experts on device)");
-            }
-        }
+        const MoeStagingScan scan = scan_moe_staging(*model_);
+        alloc_moe_staging(moe_, vram_alloc_, scan);
 
         // LRU expert cache: keeps recently-used host experts on GPU.
         // Only allocated when some experts reside on host (not all fit in VRAM).
-        if (max_expert_raw > 0) {
-            // gpt-oss exemption: its MXFP4 experts are host-resident here only transiently;
-            // pre_dequant converts them to on-device NVFP4 (grouped NVFP4 GEMM) before the first forward.
-            // Never host-offloaded at runtime, so the LRU cache must not be allocated (would shadow
-            // the converted device experts -> garbage output).
-            bool has_host_experts = false;
-            if (!model_->profile().experts_convert_at_predequant) {
-                for (int li = 0; li < model_->n_layers(); li++) {
-                    const auto& L = model_->layer(li);
-                    if ((L.expert_up_packed.data && !L.expert_up_packed.on_device) ||
-                        (L.expert_down_packed.data && !L.expert_down_packed.on_device) ||
-                        (L.expert_gate_packed.data && !L.expert_gate_packed.on_device)) {
-                        has_host_experts = true;
-                        break;
-                    }
-                }
-                // NVFP4-prequant experts are per-expert 2-D at this point, so
-                // the loop above cannot see them.
-                has_host_experts = has_host_experts || nvfp4_host_experts;
-            }
-            // Whole-layer staging for host NVFP4 prefill (allocated below, after the cache): packed
-            // bytes plus the SfAtom view per projection. The automatic cache share pays for
-            // it, not the KV pool that plans after both (Qwen3.8-Flash-Next: 1500 MiB, KV ceiling
-            // 8192 -> 4471 blocks when it came out of the residual).
-            const auto& stage_cfg = model_->config();
-            const bool want_layer_stage = nvfp4_host_experts && stage_cfg.n_experts > 0 &&
-                                          !model_->host_pinned_allocs().empty();
-            size_t stage_proj_bytes = 0, stage_sf_proj = 0;
-            const auto [stage_chunks, stage_experts, stage_slots] = host_stage_geometry(stage_cfg.n_experts);
-            if (want_layer_stage) {
-                const int64_t d_model = stage_cfg.d_model;
-                const int64_t eff_ff = stage_cfg.expert_d_ff > 0 ? stage_cfg.expert_d_ff : stage_cfg.d_ff;
-                const size_t sf_gate = nvfp4_sfatom_size(static_cast<int>(eff_ff), static_cast<int>(d_model));
-                const size_t sf_down = nvfp4_sfatom_size(static_cast<int>(d_model), static_cast<int>(eff_ff));
-                stage_proj_bytes = static_cast<size_t>(stage_experts) * max_expert_raw;
-                stage_sf_proj = static_cast<size_t>(stage_experts) * std::max(sf_gate, sf_down);
-            }
-            const size_t stage_reserve = static_cast<size_t>(stage_slots) *
-                                         (stage_proj_bytes + stage_sf_proj);
-            if (has_host_experts && !dispatch_policy().moe.no_expert_cache) {
-                // Budget: proportional to free VRAM (15%) instead of flat cap.
-                // KV cache + weight caches (FP8/NVFP4) need the remaining VRAM,
-                // so expert cache must not over-commit.
-                // imp's own books, not the device (I4): identical on identical starts.
-                const size_t free_mem = vram_planned_free_bytes();
-                vram_i4_probe("expert_cache_budget");
-                size_t safety = 128 << 20;  // 128 MiB reserve
-                size_t budget = (free_mem > safety) ? free_mem - safety : 0;
-                int pct = dispatch_policy().moe.expert_cache_budget_pct;
-                if (pct > 0) {
-                    pct = std::clamp(pct, 1, 90);
-                    budget = static_cast<size_t>(budget * (pct / 100.0));
-                } else {
-                    // Automatic (pct = 0). Native-NVFP4 experts on the host are served by the
-                    // device expert cache, where every slot is decode throughput, and the
-                    // whole model is on the host - so the cache gets the measured share. The
-                    // cache still allocates BEFORE the KV pool, the workspaces and the lazily
-                    // committed GDN/SSM slots, which is why it cannot simply take the rest.
-                    // Measured 2026-09-22, Qwen3.8-Flash-Next (48 host layers, 56 GiB of
-                    // experts, 32 GiB card), share of free VRAM -> slots/layer -> real prose:
-                    //   45% -> 186 -> 74.1/76.5 tok/s      55% -> 227 -> 77.5/77.2 tok/s
-                    //   62% -> 256 -> SSM slot never commits, server stops answering
-                    //   82% -> 338 -> same, plus the device cache's own tables fail
-                    // 15% (the old flat default) starved it: 0 usable slots, refused load.
-                    // Partial GGUF offload keeps 15 %: there the resident layers still need
-                    // VRAM and the sweep above does not cover that split (#1374).
-                    const int auto_pct =
-                        nvfp4_host_experts ? kExpertCacheAutoPctHostResident : 15;
-                    budget = budget / 100 * auto_pct;
-                    budget = budget > stage_reserve ? budget - stage_reserve : 0;
-                    if (nvfp4_host_experts && free_mem > safety + budget)
-                        budget += std::min(expert_cache_ctx_slack_bytes_(), free_mem - safety - budget);
-                }
+        if (scan.max_expert_raw > 0) {
+            const MoeHostPlan plan = plan_moe_host(*model_, scan);
+            if (plan.has_host_experts && !dispatch_policy().moe.no_expert_cache) {
+                size_t budget = expert_cache_budget(dispatch_policy(), scan.nvfp4_host_experts,
+                                                    plan.stage_reserve,
+                                                    [this] { return expert_cache_ctx_slack_bytes_(); });
                 const auto& mcfg = model_->config();
                 expert_cache_layers_ = host_expert_layers_();
-                budget = std::min(budget, expert_cache_full_bytes_(max_expert_raw));
-                bool debug_parity = dispatch_policy().moe.expert_cache_debug_parity;
-                if (expert_cache_.init(max_expert_raw, budget, vram_alloc_, mcfg.n_layers, mcfg.n_experts,
-                                       debug_parity, nvfp4_host_experts, expert_cache_layers_)) {
-                    IMP_LOG_INFO("Expert LRU cache: %d slots (%.2f MiB / %.2f MiB budget)",
-                                 expert_cache_.n_slots_,
-                                 expert_cache_.n_slots_ * max_expert_raw / (1024.0 * 1024.0),
-                                 budget / (1024.0 * 1024.0));
+                budget = std::min(budget, expert_cache_full_bytes_(scan.max_expert_raw));
+                if (init_expert_cache(dispatch_policy(), expert_cache_, moe_, vram_alloc_, mcfg,
+                                      scan.max_expert_raw, budget, scan.nvfp4_host_experts,
+                                      expert_cache_layers_)) {
                     expert_cache_budget_ = budget;
-                    expert_cache_slot_raw_ = max_expert_raw;
-                    expert_cache_nvfp4_slots_ = nvfp4_host_experts;
-                    // Slot-index buffer for the host-offload decode path: one block of
-                    // kDevExpertMaxRows * top_k int32 per projection (batch decode rows), then one
-                    // block of miss flags (MoEWorkspace::entry_miss).
-                    const int per_proj = kDevExpertMaxRows * std::max(1, mcfg.n_experts_active);
-                    int idx_count = kExpertProjCount * per_proj;
-                    size_t idx_bytes = static_cast<size_t>(idx_count + per_proj) * sizeof(int32_t);
-                    moe_.d_slot_idx = DeviceOwned<int32_t>::allocate(vram_alloc_, idx_bytes, "moe_slot_idx");
-                    moe_.d_slot_idx_count = moe_.d_slot_idx.get() ? idx_count : 0;
+                    expert_cache_slot_raw_ = scan.max_expert_raw;
+                    expert_cache_nvfp4_slots_ = scan.nvfp4_host_experts;
                 }
-            } else if (has_host_experts) {
+            } else if (plan.has_host_experts) {
                 IMP_LOG_INFO("Expert LRU cache disabled via moe.no_expert_cache (staging fallback)");
             }
-
-            // Whole-layer staging buffer for NVFP4 host prefill, sized for one layer and reused
-            // across layers (forward is sequential, each layer overwrites the previous).
-            // Batches per-expert transfers (~768 KiB + ~96 KiB, below PCIe bandwidth) into one
-            // ~110 MiB projection transfer. Only effective from pinned slabs, which weight_upload
-            // makes by default since #2069 (the moe.pin_host_experts flag stays false there):
-            // gating on the flag left Qwen3.8-Flash-Next on the legacy path, pp13863 218 tok/s.
-            if (want_layer_stage) {
-                const size_t proj_bytes = stage_proj_bytes;
-                const size_t total = static_cast<size_t>(stage_slots) * proj_bytes;
-                // Only worth it if it fits comfortably: this runs on a model
-                // that already did not fit, so never take the last of VRAM.
-                size_t free_mem = 0;
-                if (vram_fits(total, (size_t{512} << 20) + 1, 0, &free_mem)) {
-                    moe_.layer_stage_buf = DeviceOwned<void>::allocate(vram_alloc_, total, "moe_layer_stage");
-                    if (moe_.layer_stage_buf.get()) {
-                        moe_.layer_stage_proj_bytes = proj_bytes;
-                        moe_.layer_stage_size = total;
-                        moe_.layer_stage_experts = stage_experts;
-                        moe_.layer_stage_slots = stage_slots;
-                        moe_.layer_stage_ptr_stride = stage_cfg.n_experts;
-                        IMP_LOG_INFO(
-                            "MoE layer staging buffer: %.2f MiB (%d experts x %d projection slots, "
-                            "%d expert block(s) per layer)",
-                            total / (1024.0 * 1024.0), stage_experts, stage_slots, stage_chunks);
-
-                        // SfAtom scales + per-expert pointer arrays, so the staged layer takes the grouped
-                        // NVFP4 device-args path instead of the per-expert dequant fallback. Sized from
-                        // the largest projection (gate/up and down differ).
-                        const size_t sf_proj = stage_sf_proj;
-                        const size_t sf_total = static_cast<size_t>(stage_slots) * sf_proj;
-                        const size_t ptr_count =
-                            static_cast<size_t>(kExpertProjCount) * stage_cfg.n_experts;
-                        moe_.layer_stage_sf = DeviceOwned<void>::allocate(vram_alloc_, sf_total,
-                                                                          "moe_layer_stage_sf");
-                        moe_.layer_stage_b_ptrs = DeviceOwned<const void*>::allocate(
-                            vram_alloc_, ptr_count * sizeof(void*), "moe_stage_bptr");
-                        moe_.layer_stage_sfb_ptrs = DeviceOwned<const void*>::allocate(
-                            vram_alloc_, ptr_count * sizeof(void*), "moe_stage_sfbptr");
-                        const int n_layers = model_->config().n_layers;  // one alpha row per layer
-                        moe_.layer_stage_alpha = DeviceOwned<float>::allocate(
-                            vram_alloc_, ptr_count * n_layers * sizeof(float), "moe_stage_alpha");
-                        moe_.layer_stage_alpha_filled.assign(n_layers, 0);
-                        moe_.layer_stage_ptr_sig.assign(ptr_count, {});
-                        if (moe_.layer_stage_sf.get() && moe_.layer_stage_b_ptrs.get() &&
-                            moe_.layer_stage_sfb_ptrs.get() && moe_.layer_stage_alpha.get()) {
-                            moe_.layer_stage_sf_proj_bytes = sf_proj;
-                            moe_.layer_stage_sf_size = sf_total;
-                            IMP_LOG_INFO(
-                                "MoE layer staging: grouped NVFP4 device-args view enabled "
-                                "(+%.2f MiB SfAtom)",
-                                sf_total / (1024.0 * 1024.0));
-                        } else {
-                            // Staging still works, it just falls back to the
-                            // per-expert dequant path for the GEMM.
-                            moe_.layer_stage_sf_proj_bytes = 0;
-                            IMP_LOG_WARN(
-                                "MoE layer staging: SfAtom view alloc failed (%.2f MiB) — "
-                                "prefill keeps the per-expert dequant path",
-                                sf_total / (1024.0 * 1024.0));
-                        }
-                    }
-                } else {
-                    IMP_LOG_INFO(
-                        "MoE layer staging buffer: skipped, needs %.2f MiB and %.2f MiB free "
-                        "— prefill stays on the per-expert path",
-                        total / (1024.0 * 1024.0), free_mem / (1024.0 * 1024.0));
-                }
-            }
+            if (plan.want_layer_stage)
+                alloc_moe_layer_stage(moe_, vram_alloc_, *model_, plan);
         }
 
-        // NVFP4/MXFP4 experts take the own grouped NVFP4 GEMM (MXFP4 via Phase 3: gpt-oss 506 MiB),
-        // K-quant experts the MoE IMMA kernel (Qwen3-30B-A3B 384, Gemma-4 484 MiB). A decline then
-        // runs the legacy per-expert path or dequants into a stream-ordered temporary (IMMA).
-        const MoeExpertServe serve = classify_moe_experts(*model_, dispatch_policy().gemm.moe_imma_prefill,
-                                                          compute_dtype_);
-        moe_.imma_serves_all = serve.imma_all;
-        if (serve.grouped_fp4 || serve.imma_all || serve.f16_all) {
-            IMP_LOG_INFO("MoE batch dequant buffer: skipped (%s)",
-                         serve.f16_all       ? "F16 experts need no dequant"
-                         : serve.grouped_fp4 ? "grouped NVFP4 GEMM serves every expert tensor"
-                                             : "MoE IMMA prefill serves every expert tensor");
-            moe_.batch_dequant_buf = {};  // no buffer on this route (none held at init)
-            moe_.batch_dequant_buf_size = 0;
-        } else
-            // Batch dequant: sized for a chunk of experts (L2-resident strategy). Dequant a chunk to
-            // FP16 then GEMM while still warm in L2 (~96 MB on RTX 5090), avoiding an FP16 round-trip
-            // to DRAM. Skipped when experts are host-resident (only useful for on-device experts).
-            if (!skip_batch_dequant) {
-                // Cap at remaining free VRAM minus a reserve for KV cache + workspaces (init_kv_cache
-                // runs after this and sees what's left). Leave >= 1 GiB free: covers vram_budget reserve
-                // (~768 MiB) plus a useful KV cache.
-                constexpr size_t kPostBufReserve = 1024ULL * 1024 * 1024;
+        alloc_moe_batch_dequant(dispatch_policy(), moe_, vram_alloc_, *model_, compute_dtype_,
+                                skip_batch_dequant, eff, d);
 
-                int targets[] = {cfg.n_experts, cfg.n_experts / 2, 32, 16};
-                bool allocated = false;
-                for (int ne_try : targets) {
-                    if (ne_try <= 0)
-                        continue;
-                    ne_try = std::min(ne_try, cfg.n_experts);
-                    size_t sz = static_cast<size_t>(ne_try) * eff * d * sizeof(half);
-                    size_t free_now = 0;
-                    if (!vram_fits(sz, kPostBufReserve, 0, &free_now)) {
-                        IMP_LOG_DEBUG(
-                            "MoE dequant: skipping %d experts (%.0f MiB + 1024 MiB reserve > %.0f MiB free)",
-                            ne_try, sz / (1024.0 * 1024.0), free_now / (1024.0 * 1024.0));
-                        continue;
-                    }
-                    moe_.batch_dequant_buf = DeviceOwned<void>::allocate(vram_alloc_, sz,
-                                                                         "moe_batch_dequant");
-                    if (!moe_.batch_dequant_buf.get()) {
-                        IMP_LOG_DEBUG("MoE dequant buf alloc failed for %d experts", ne_try);
-                        continue;
-                    }
-                    moe_.batch_dequant_buf_size = sz;
-                    allocated = true;
-                    IMP_LOG_INFO("MoE batch dequant buffer: %.2f MiB (%d experts)", sz / (1024.0 * 1024.0),
-                                 ne_try);
-                    break;
-                }
-                if (!allocated) {
-                    IMP_LOG_INFO("MoE batch dequant buffer: skipped (VRAM insufficient)");
-                    moe_.batch_dequant_buf.reset();
-                    moe_.batch_dequant_buf_size = 0;
-                }
-            } else {
-                IMP_LOG_INFO("MoE batch dequant buffer: skipped (experts on host)");
-                moe_.batch_dequant_buf.reset();
-                moe_.batch_dequant_buf_size = 0;
-            }
-
-        // Grouped NVFP4 activation staging: auto-used for prefill (n > 1) on
-        // NVFP4-prequant MoE models. Decode (n == 1) keeps the legacy per-expert GEMV.
-        // max K = d_model, max_expanded = max_tokens * top_k.
         if (cfg.n_experts > 0) {
-            int top_k = cfg.n_experts_active;
-            int max_expanded = max_tokens_ * top_k;
-            int max_K = std::max(d, eff);  // gate/up use d (=d_model), down uses eff
-            // Packed FP4: 1 byte per 2 values
-            size_t packed_sz = static_cast<size_t>(max_expanded) * max_K / 2;
-            // SFA worst-case: each expert's rows pad to SfAtom row tile (128),
-            // so sum over ne of nvfp4_sfatom_size(M_i, max_K) ≤
-            // nvfp4_sfatom_size(max_expanded + 128*ne, max_K).
-            size_t sf_sz = nvfp4_sfatom_size(max_expanded + (128 * cfg.n_experts), max_K);
-            moe_.grouped_packed = DeviceOwned<void>::allocate(vram_alloc_, packed_sz, "moe_3x_packed");
-            moe_.grouped_sf = DeviceOwned<void>::allocate(vram_alloc_, sf_sz, "moe_3x_sf");
-            if (moe_.grouped_packed.get() && moe_.grouped_sf.get()) {
-                moe_.grouped_packed_size = packed_sz;
-                moe_.grouped_sf_size = sf_sz;
-                // Device array of per-expert SFA base pointers for the fused quantize kernel. Last of the
-                // n_experts-sized MoE pointer arrays to move; same tier, same moe_arrays charge. The
-                // fused quantize kernel treats null as "per-expert SFA bases unavailable".
-                size_t sfa_ptr_bytes = static_cast<size_t>(cfg.n_experts) * sizeof(uint8_t*);
-                if (StableSpan<std::byte> sl = engine_arena().take_bytes(sfa_ptr_bytes); !sl.empty()) {
-                    moe_.grouped_sfa_ptrs = sl.as<uint8_t*>();
-                    moe_.grouped_sfa_ptrs_count = cfg.n_experts;
-                } else {
-                    IMP_LOG_WARN("grouped NVFP4 SFA pointer array unavailable from the T2 arena");
-                    moe_.grouped_sfa_ptrs = {};
-                }
-                IMP_LOG_INFO("grouped NVFP4 MoE staging: %.2f MiB (packed=%.2f, sf=%.2f) max_expanded=%d",
-                             (packed_sz + sf_sz) / (1024.0 * 1024.0), packed_sz / (1024.0 * 1024.0),
-                             sf_sz / (1024.0 * 1024.0), max_expanded);
-            } else {
-                IMP_LOG_WARN("grouped NVFP4 MoE staging: allocation failed, path disabled");
-                moe_.grouped_packed.reset();
-                moe_.grouped_sf.reset();
-            }
-        }
-
-        // Pre-allocated device pointer arrays for batched MoE GEMM.
-        // 3 arrays × n_experts void pointers = trivial memory (< 4 KB).
-        // Eliminates cudaMallocAsync/FreeAsync from the hot path.
-        if (cfg.n_experts > 0) {
-            // T2 for the cluster below (A7 step 4b.2): each sized from n_experts, never freed per
-            // request, and each caller treats null as "this optional path is off". No direct-
-            // allocation fallback; exec_t2_demand charges them as moe_arrays (AUDIT B47).
-            size_t ptr_bytes = 3 * static_cast<size_t>(cfg.n_experts) * sizeof(void*);
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(ptr_bytes); !sl.empty()) {
-                moe_.d_work_ptrs = sl.as<void*>();
-                moe_.d_work_ptrs_count = cfg.n_experts;
-            } else {
-                IMP_LOG_DEBUG("Optional MoE work ptrs unavailable from the T2 arena");
-                moe_.d_work_ptrs = {};
-                moe_.d_work_ptrs_count = 0;
-            }
-
-            // Per-expert FP8 scale buffer (trivial: 128 experts × 4 bytes = 512 bytes).
-            size_t scale_bytes = static_cast<size_t>(cfg.n_experts) * sizeof(float);
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(scale_bytes); !sl.empty())
-                moe_.d_fp8_scales = sl.as<float>();
-            else
-                moe_.d_fp8_scales = {};
-
-            // Per-expert device-resident token-count buffer (n_experts × 4 bytes).
-            // Populated each forward by compute_M_per_from_offsets_device, replacing
-            // the host D2H+sync+loop pattern in the MoE prefill dispatch path.
-            size_t m_per_bytes = static_cast<size_t>(cfg.n_experts) * sizeof(int32_t);
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(m_per_bytes); !sl.empty()) {
-                moe_.d_M_per = sl.as<int32_t>();
-                moe_.d_M_per_count = cfg.n_experts;
-            } else {
-                moe_.d_M_per = {};
-                moe_.d_M_per_count = 0;
-            }
-
-            // Compact-alpha output buffer + active-expert counter. Populated by
-            // compact_alpha_active. Sized for max n_experts (only first d_na
-            // entries used at dispatch).
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(static_cast<size_t>(cfg.n_experts) *
-                                                                     sizeof(float));
-                !sl.empty())
-                moe_.d_alpha_compact = sl.as<float>();
-            else
-                moe_.d_alpha_compact = {};
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(sizeof(int32_t)); !sl.empty())
-                moe_.d_na = sl.as<int32_t>();
-            else
-                moe_.d_na = {};
-
-            // SFA byte-offsets prefix sum (Phase 3 staging). n_experts+1 int64
-            // = trivial (<2 KiB for 128 experts).
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(static_cast<size_t>(cfg.n_experts + 1) *
-                                                                     sizeof(int64_t));
-                !sl.empty())
-                moe_.d_sfa_offsets = sl.as<int64_t>();
-            else
-                moe_.d_sfa_offsets = {};
-
-            // Phase 3c-full Step 1 — device-args ptr/alpha caches. n_experts ×
-            // (2 × sizeof(void*) + sizeof(float)) ≈ 2.5 KiB for 128 experts.
-            const size_t ptr_sz = static_cast<size_t>(cfg.n_experts) * sizeof(const void*);
-            const size_t alpha_sz = static_cast<size_t>(cfg.n_experts) * sizeof(float);
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(ptr_sz); !sl.empty())
-                moe_.d_B_ptrs_cache = sl.as<const void*>();
-            else
-                moe_.d_B_ptrs_cache = {};
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(ptr_sz); !sl.empty())
-                moe_.d_SFB_ptrs_cache = sl.as<const void*>();
-            else
-                moe_.d_SFB_ptrs_cache = {};
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(alpha_sz); !sl.empty())
-                moe_.d_alpha_full = sl.as<float>();
-            else
-                moe_.d_alpha_full = {};
-
-            // Device-side weight pointer array for device-grouped GEMM.
-            if (StableSpan<std::byte> sl = engine_arena().take_bytes(static_cast<size_t>(cfg.n_experts) *
-                                                                     sizeof(void*));
-                !sl.empty()) {
-                moe_.d_weight_ptrs = sl.as<void*>();
-                moe_.d_weight_ptrs_count = cfg.n_experts;
-            } else {
-                moe_.d_weight_ptrs = {};
-                moe_.d_weight_ptrs_count = 0;
-            }
+            alloc_moe_grouped_staging(moe_, vram_alloc_, cfg, max_tokens_, eff, d);
+            take_moe_ptr_arrays(moe_, cfg.n_experts);
         }
     }
 
-    // Chunk-parallel GDN prefill scan workspace (gdn.chunkpar_scan): five per-(chunk, head)
-    // strip arrays + FP32 inter-strip state, ~42 MiB at 32 value heads. Engine lifetime; on
-    // failure the route degrades to the fused scan (dispatch checks nullptr).
-    if (has_gdn_ && dispatch_policy().gdn.chunkpar_scan && cfg.ssm_dt_rank > 0) {
-        gdn_ws_.chunkpar_bytes = gdn_scan_chunkpar_workspace_bytes(cfg.ssm_dt_rank);
-        gdn_ws_.chunkpar = DeviceOwned<void>::allocate(vram_alloc_, gdn_ws_.chunkpar_bytes,
-                                                       "gdn_chunkpar_ws");
-        if (!gdn_ws_.chunkpar.get()) {
-            IMP_LOG_WARN("gdn_chunkpar workspace unavailable (%.1f MiB) — fused scan route",
-                         gdn_ws_.chunkpar_bytes / (1024.0 * 1024.0));
-            gdn_ws_.chunkpar_bytes = 0;
-        }
-    }
+    alloc_gdn_workspaces(dispatch_policy(), gdn_ws_, vram_alloc_, cfg, has_gdn_);
+    alloc_moe_router_ws(moe_, vram_alloc_, cfg, has_moe_, max_tokens_);
 
-    // GDN alpha/beta narrow GEMM workspace (batched decode): split-K partials +
-    // tickets for N = 2 x n_heads. Kernel resets its tickets, so zeroing here is the whole
-    // init. nullptr keeps the two-GEMM route.
-    if (has_gdn_ && cfg.ssm_dt_rank > 0) {
-        gdn_ws_.ab_bytes = gemm_f16_narrow_smallm_workspace_bytes(2 * cfg.ssm_dt_rank);
-        gdn_ws_.ab = DeviceOwned<void>::allocate(vram_alloc_, gdn_ws_.ab_bytes, "gdn_ab_ws");
-        if (gdn_ws_.ab.get()) {
-            IMP_CUDA_CHECK_LOG(cudaMemset(gdn_ws_.ab.get(), 0, gdn_ws_.ab_bytes));
-        } else {
-            IMP_LOG_WARN("gdn alpha/beta workspace unavailable (%zu B) - two-call route", gdn_ws_.ab_bytes);
-            gdn_ws_.ab_bytes = 0;
-        }
-    }
-    // Prefill alpha/beta launch: 8 MiB of split-K partials, its own
-    // buffer because the narrow kernel's tickets live behind its partials in gdn_ws_.ab. The
-    // split adapts to what fits (split 1 needs none); nullptr keeps the two-GEMM route.
-    if (has_gdn_ && cfg.ssm_dt_rank > 0) {
-        gdn_ws_.ab_prefill_bytes = size_t(8) << 20;
-        gdn_ws_.ab_prefill = DeviceOwned<void>::allocate(vram_alloc_, gdn_ws_.ab_prefill_bytes,
-                                                         "gdn_ab_prefill_ws");
-        if (gdn_ws_.ab_prefill.get()) {
-            IMP_CUDA_CHECK_LOG(cudaMemset(gdn_ws_.ab_prefill.get(), 0, gdn_ws_.ab_prefill_bytes));
-        } else {
-            IMP_LOG_WARN("gdn alpha/beta prefill workspace unavailable (%zu B) - two-call route",
-                         gdn_ws_.ab_prefill_bytes);
-            gdn_ws_.ab_prefill_bytes = 0;
-        }
-    }
-    // MoE router prefill GEMM (gemm_f16_splitk): 8 MiB of fp32 split-K partials, the split shrinks to
-    // fit; nullptr keeps gemm().
-    if (has_moe_ && cfg.n_experts > 0 && cfg.n_experts <= 128 &&
-        cfg.d_model >= 2560) {  // the shapes it takes
-        moe_.router_ws_bytes = size_t(8) << 20;
-        moe_.router_ws = DeviceOwned<void>::allocate(vram_alloc_, moe_.router_ws_bytes, "moe_router_ws");
-        if (!moe_.router_ws.get())
-            moe_.router_ws_bytes = 0;
-    }
-    if (has_moe_ && cfg.n_experts > 0 && cfg.n_experts <= 128) {
-        moe_.router_fused_ws_bytes = moe_router_fused_workspace_bytes(max_tokens_);
-        moe_.router_fused_ws = DeviceOwned<void>::allocate(vram_alloc_, moe_.router_fused_ws_bytes,
-                                                           "moe_router_fused_ws");
-        if (moe_.router_fused_ws.get())
-            IMP_CUDA_CHECK_LOG(
-                cudaMemset(moe_.router_fused_ws.get(), 0, moe_.router_fused_ws_bytes));  // tickets
-        else
-            moe_.router_fused_ws_bytes = 0;
-    }
-    if (has_moe_ && cfg.n_experts > 128) {  // moe_router_decode, the routers moe_router_fused refuses
-        moe_.router_ticket = DeviceOwned<void>::allocate(vram_alloc_, sizeof(unsigned int),
-                                                         "moe_router_ticket");
-        if (moe_.router_ticket.get())
-            IMP_CUDA_CHECK_LOG(cudaMemset(moe_.router_ticket.get(), 0, sizeof(unsigned int)));
-    }
+    if (fp8_act_scratch_needed(*model_, wcache_.use_fp8))
+        alloc_fp8_act_scratch(qscratch_, vram_alloc_, cfg, max_tokens_);
 
-    // FP8 activation scratch buffers (FP8 prefill weight cache, native FP8 checkpoint weights)
-    if (fp8_act_scratch_needed(*model_, wcache_.use_fp8)) {
-        int max_dim = cfg.d_model;
-        if (cfg.d_ff > 0)
-            max_dim = std::max(max_dim, cfg.d_ff);
-        max_dim = std::max(max_dim,
-                           cfg.n_heads * (cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads)));
-        // SSM dimensions
-        if (cfg.ssm_inner_size > 0) {
-            int conv_ch = cfg.ssm_conv_channels();
-            int ssm_in_dim = cfg.ssm_proj_dim();
-            int gdn_fused_total = conv_ch + cfg.ssm_inner_size + (2 * cfg.ssm_dt_rank);
-            max_dim = std::max(max_dim, ssm_in_dim);
-            max_dim = std::max(max_dim, gdn_fused_total);
-            max_dim = std::max(max_dim, cfg.ssm_inner_size);
-        }
-        qscratch_.fp8_act_size = static_cast<size_t>(max_tokens_) * max_dim;
-        qscratch_.fp8_act = DeviceOwned<void>::allocate(vram_alloc_, qscratch_.fp8_act_size,
-                                                        "fp8_activation");
-        if (!qscratch_.fp8_act.get()) {
-            IMP_LOG_WARN("Failed to allocate FP8 activation buffer (%.1f MiB)",
-                         qscratch_.fp8_act_size / (1024.0 * 1024.0));
-            qscratch_.fp8_act_size = 0;
-        }
-        // Stream-K partials of the own FP8 tile GEMM (imp::cfg::kFp8TileMinM); without them it runs
-        // data-parallel only. Qwen3-8B-FP8 pp4096 FP8 GEMM sum 907.5-909.1 -> 898.4-901.7 ms with them.
-        {
-            qscratch_.fp8_tile_ws_size = gemm_tile_streamk_workspace_bytes();
-            qscratch_.fp8_tile_ws = DeviceOwned<void>::allocate(vram_alloc_, qscratch_.fp8_tile_ws_size,
-                                                                "fp8_tile_ws");
-            if (!qscratch_.fp8_tile_ws.get())
-                qscratch_.fp8_tile_ws_size = 0;
-        }
-        {
-            // T2 (A7 step 4b.2): engine-lifetime, sized from init-time shapes; each caller degrades
-            // on null (the reduction pair falls back to the sync path via its own log line). No
-            // direct-allocation fallback; exec_t2_demand charges them as fp8_reduction.
-            StableSpan<std::byte> sl = engine_arena().take_bytes(sizeof(float));
-            qscratch_.d_act_scale = sl.as<float>();
-            if (!qscratch_.d_act_scale)
-                IMP_LOG_WARN("FP8 act scale unavailable from the T2 arena");
-        }
-        // Pre-allocate reduction buffers for async FP8 activation quantization.
-        // Eliminates per-call cudaMalloc + cudaStreamSynchronize from the hot path.
-        if (qscratch_.fp8_act.get() && qscratch_.d_act_scale) {
-            int max_n = static_cast<int>(qscratch_.fp8_act_size);   // max elements
-            int threads_needed = (max_n + 3) / 4;                   // kElemsPerThread=4
-            qscratch_.fp8_max_grid = (threads_needed + 255) / 256;  // kBlockSize=256
-            StableSpan<std::byte> sl_bm = engine_arena().take_bytes(
-                static_cast<size_t>(qscratch_.fp8_max_grid) * sizeof(float));
-            StableSpan<std::byte> sl_am = engine_arena().take_bytes(sizeof(float));
-            if (sl_bm.empty() || sl_am.empty()) {
-                IMP_LOG_WARN("FP8 reduction buffers unavailable from the T2 arena — sync path");
-                qscratch_.d_fp8_block_maxes = {};
-                qscratch_.d_fp8_absmax = {};
-                qscratch_.fp8_max_grid = 0;
-            } else {
-                qscratch_.d_fp8_block_maxes = sl_bm.as<float>();
-                qscratch_.d_fp8_absmax = sl_am.as<float>();
-            }
-            // Per-token dynamic scales (no checkpoint input_scale): one float per row.
-            StableSpan<std::byte> sl_rs = engine_arena().take_bytes(static_cast<size_t>(max_tokens_) *
-                                                                    sizeof(float));
-            qscratch_.d_act_row_scales = sl_rs.as<float>();
-            qscratch_.act_row_scales_n = sl_rs.empty() ? 0 : max_tokens_;
-            IMP_LOG_INFO(
-                "FP8 activation scratch: %.2f MiB (max_tokens=%d, max_dim=%d, async reduction grid=%d)",
-                qscratch_.fp8_act_size / (1024.0 * 1024.0), max_tokens_, max_dim, qscratch_.fp8_max_grid);
-        }
-    }
-
-    // NVFP4 tile-GEMM activation buffers (qscratch_.tile_*): pre-allocate for max prefill dimensions.
     // Only needed when NVFP4 decode is active and sm_120 is available.
     if (wcache_.nvfp4_decode_mode > 0) {
-        int max_k = 0;
-        int max_n = 0;
-        // NVFP4 prequant tensors carry K_packed = K_logical/2 in shape[1]. Phase 0b promote runs
-        // after this scratch-sizing pass, so Tensor.qtype is still the on-disk byte type here,
-        // not QType::NVFP4. Use the model-level cfg flag to scale K accordingly: otherwise sf
-        // scratch undersizes and cudaMemsetAsync poisons the stream, collapsing output to loops.
-        const bool nvfp4_prequant_2d_packed = cfg.is_nvfp4_prequant;
-        auto track_2d = [&](const Tensor& w) {
-            if (w.data && w.ndim >= 2) {
-                max_n = std::max(max_n, static_cast<int>(w.shape[0]));
-                int K_dim = static_cast<int>(w.shape[1]);
-                if (nvfp4_prequant_2d_packed || w.qtype == QType::NVFP4) {
-                    K_dim *= 2;
-                }
-                max_k = std::max(max_k, K_dim);
-            }
-        };
-        for (int i = 0; i < cfg.n_layers; i++) {
-            const auto& L = model_->layer(i);
-            for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared,
-                                  &L.w_up_shared, &L.w_down_shared, &L.ssm_in, &L.ssm_out, &L.gdn_gate}) {
-                track_2d(*w);
-            }
-            // MoE expert weights are per-expert [N, K] 2D; the 3D packed buffers reshape to
-            // [n_experts, N, K], only (N, K) matters for activation scratch sizing.
-            // Expert down proj K (d_ff) can exceed the per-layer scan's K (d_model, attention/shared
-            // weights); missing this blows out SF scratch and poisons the stream, collapsing output.
-            for (const auto* expert_vec : {&L.expert_w_gate, &L.expert_w_up, &L.expert_w_down}) {
-                if (!expert_vec->empty())
-                    track_2d((*expert_vec)[0]);
-            }
-            // 3D packed expert buffers: [n_experts, N, K] (or [n_experts, N, K_packed]
-            // for NVFP4 prequant where shape[2] is K_packed = K_logical/2).
-            for (const auto* w : {&L.expert_gate_packed, &L.expert_up_packed, &L.expert_down_packed}) {
-                if (w->data && w->ndim >= 3) {
-                    max_n = std::max(max_n, static_cast<int>(w->shape[1]));
-                    int K_dim = static_cast<int>(w->shape[2]);
-                    // NVFP4 prequant packs two FP4 nibbles per byte, so the
-                    // logical K (and thus the GEMM activation K) is 2× shape[2].
-                    if (w->qtype == QType::NVFP4)
-                        K_dim *= 2;
-                    max_k = std::max(max_k, K_dim);
-                }
-            }
-        }
-        if (max_k > 0) {
-            // Activation packed data: [max_tokens, max_K/2]
-            qscratch_.tile_act_data_size = static_cast<size_t>(max_tokens_) * max_k / 2;
-            // SfAtom scale factors for activation
-            qscratch_.tile_act_sf_size = nvfp4_sfatom_size(max_tokens_, max_k);
-            // Stream-K workspace of the own tile GEMMs (SMs x 64 KiB)
-            qscratch_.tile_workspace_size = gemm_tile_streamk_workspace_bytes();  // tile stream-K partials
-
-            qscratch_.tile_act_data = DeviceOwned<void>::allocate(vram_alloc_, qscratch_.tile_act_data_size,
-                                                                  "tile_act_data");
-            qscratch_.tile_act_sf = DeviceOwned<void>::allocate(vram_alloc_, qscratch_.tile_act_sf_size,
-                                                                "tile_act_sf");
-            qscratch_.tile_workspace = DeviceOwned<void>::allocate(vram_alloc_, qscratch_.tile_workspace_size,
-                                                                   "tile_workspace");  // 0 bytes: empty
-            if (!qscratch_.tile_act_data.get() || !qscratch_.tile_act_sf.get() ||
-                (qscratch_.tile_workspace_size > 0 && !qscratch_.tile_workspace.get())) {
-                IMP_LOG_WARN(
-                    "Failed to allocate NVFP4 tile-GEMM activation buffers, native FP4 prefill disabled");
-                qscratch_.tile_act_data.reset();
-                qscratch_.tile_act_sf.reset();
-                qscratch_.tile_workspace.reset();
-                qscratch_.tile_act_data_size = 0;
-                qscratch_.tile_act_sf_size = 0;
-                qscratch_.tile_workspace_size = 0;
-            } else {
-                // Pre-zero the SfAtom scale workspace once: quantize_fp16_nvfp4_sfatom_kernel only
-                // writes the M x K_groups valid SF cells, leaving padding as whatever was there before.
-                // Zeroing once here lets the per-call path skip its own cudaMemsetAsync. Sync because
-                // executor init may finish before the first stream-bound call uses this buffer.
-                IMP_CUDA_CHECK_LOG(cudaMemset(qscratch_.tile_act_sf.get(), 0, qscratch_.tile_act_sf_size));
-                IMP_LOG_INFO("NVFP4 tile-GEMM activation scratch: %.2f MiB (data=%.2f, sf=%.2f, ws=%.2f)",
-                             (qscratch_.tile_act_data_size + qscratch_.tile_act_sf_size +
-                              qscratch_.tile_workspace_size) /
-                                 (1024.0 * 1024.0),
-                             qscratch_.tile_act_data_size / (1024.0 * 1024.0),
-                             qscratch_.tile_act_sf_size / (1024.0 * 1024.0),
-                             qscratch_.tile_workspace_size / (1024.0 * 1024.0));
-            }
-        }
+        const int max_k = nvfp4_tile_max_k(*model_);
+        if (max_k > 0)
+            alloc_nvfp4_tile_scratch(qscratch_, vram_alloc_, max_tokens_, max_k);
     }
 }
 
