@@ -359,7 +359,7 @@ void take_dp4a_prefill_scratch(QuantScratch& qscratch, int max_tokens, int max_k
     int prefill_max_blocks = dp4a_m * (max_k / 32);
     size_t q8_sz = static_cast<size_t>(prefill_max_blocks) * sizeof(block_q8_1);
     size_t d8_sz = static_cast<size_t>(prefill_max_blocks) * sizeof(float);
-    // Third member of the same family. executor_gemm_dispatch.cu
+    // Third member of the same family. gemm/gemm_router_dispatch.cpp
     // checks both pointers AND both sizes before routing, so a
     // closed arena degrades to the FP16 weight cache.
     StableSpan<std::byte> q8_slab = engine_arena().take_bytes(q8_sz);
@@ -1499,11 +1499,7 @@ bool GraphExecutor::allocate_nvfp4_dequant_workspace() {
 
 void GraphExecutor::free_buffers() {
     free_shexp_overlap_();
-    // A T2 arena slice (allocate_smallm_scratch) dies with the arena; a grown buffer is released.
-    (void)smallm_ws_.reset();
-    smallm_ws_bytes_ = 0;
-    (void)smallm_xq_.reset();
-    smallm_xq_bytes_ = 0;
+    gemm_.release_smallm_scratch();
     if (lora_scratch_) {
         lora_scratch_.reset();
         lora_scratch_sz_ = 0;

@@ -93,7 +93,7 @@ void GraphExecutor::dp4a_qkv_(const TransformerLayer& ly, int layer, const Tenso
     if (!v_same)
         dispatch_dp4a_gemv(ly.wv.qtype, ly.wv.data, q8, qscratch_.d8_buf.data(), static_cast<half*>(vv.data),
                            v_rows, K, stream);
-    record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_DP4A);
+    gemm_.record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_DP4A);
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +120,7 @@ void AttnLayerPass::run() {
     q_target = has_attn_output_gate ? qv_full : qv;
 
     // GemmContext for all weight GEMM dispatches in this function.
-    ctx = ex.gemm_ctx_(stream);
+    ctx = ex.gemm_.gemm_ctx_(stream);
 
     // QKV projections [n,d]@W^T -> [n,proj_dim]. Decode (n=1) with matching
     // quant types: fused RMSNorm->Q8_1->QKV GEMV, skipping the intermediate
@@ -250,7 +250,7 @@ void AttnLayerPass::resolve_post_norm() {
     // separate ffn_norm in run_ffn. When ffn_norm is absent (Qwen3.5),
     // post_attn_norm serves as the FFN input norm instead, not a sandwich norm;
     // without this check it would apply twice.
-    has_post_attn_norm = ex.attn_post_norm_(ly);
+    has_post_attn_norm = attn_post_norm(ly);
     // FP32 residual accumulator (Gemma-3 dense + Gemma-4 MoE post-norm architecture).
     // Kernel semantics: fp32_h += rmsnorm(po) * w. llama's build_norm(attn) + residual
     // is mathematically identical for both Gemma-3 and Gemma-4 (normalize-then-add).
@@ -302,8 +302,9 @@ void AttnLayerPass::save_residual_if_unfused() {
         !using_fp32_accum) {
         // Kernel copy, not cudaMemcpyAsync: a memcpy node has no programmatic
         // edge, so it cut the PDL chain add -> copy -> norm -> q GEMM once per
-        // layer (the GEMM's weight prefetch overlaps the whole chain).
-        ex.save_residual_(r, h, ly.attn_norm, no, n, stream);  // skipped when the producer saved it (#2414)
+        // layer (the GEMM's weight prefetch overlaps the whole chain). Skipped when the producer saved it
+        // (#2414).
+        ex.gemm_.save_residual_(r, h, ly.attn_norm, no, n, stream);
     }
 }
 
@@ -746,12 +747,12 @@ void AttnLayerPass::output_projection() {
     } else if (will_fuse_o_beta1 && wo_tier == StorageTier::FP16) {
         // Fused: hidden = attn_out @ wo^T + hidden (cuBLAS beta=1).
         // Safe: hidden is only READ (never written) between attn_norm and here.
-        ex.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
+        ex.gemm_.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
     } else if ((will_fuse_o_beta1 || will_fuse_o_dequant_beta1) && ex.qscratch_.dequant.get() != nullptr &&
                dequant_gpu_supported(ly.wo.qtype) &&
                !per_layer_shapes) {  // Gemma 4: workspace stride mismatch with narrow ao
         // Dequant beta=1: dequant weights on-the-fly, then FP16 GEMM + residual
-        ex.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
+        ex.gemm_.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
     } else {
         wo_unfused();
     }
@@ -780,7 +781,7 @@ void AttnLayerPass::wo_nvfp4_residual() {
     gemv_nvfp4_residual(wo_nvfp4, static_cast<const half*>(ao.data), static_cast<half*>(h.data),
                         static_cast<const half*>(h.data), M_o, K_o, stream,
                         ex.norm_fold_arm_(layer, /*after_ffn=*/false, ex.view_tokens(ex.norm_out_, 1)));
-    ex.record_dense_({ly.wo_id}, DensePath::GEMV_NVFP4_RESIDUAL);
+    ex.gemm_.record_dense_({ly.wo_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }
 
 void AttnLayerPass::wo_dp4a_residual() {
@@ -791,27 +792,27 @@ void AttnLayerPass::wo_dp4a_residual() {
     ex.quantize_attn_out_q8_(ao, K_o, q8_epi.written, stream);
     dispatch_gemv_residual(ly.wo.qtype, ly.wo.data, ex.qscratch_.q8_1_buf.data(), ex.qscratch_.d8_buf.data(),
                            static_cast<half*>(h.data), residual_ptr, M_o, K_o, stream);
-    ex.record_dense_({ly.wo_id}, DensePath::DP4A_RESIDUAL);
+    ex.gemm_.record_dense_({ly.wo_id}, DensePath::DP4A_RESIDUAL);
 }
 
 void AttnLayerPass::wo_fp8_beta1() {
     // FP8 beta=1: hidden = fp8(attn_out) @ fp8(wo)^T + hidden. The checkpoint's input scale or per-token
     // scales, as q/k/v and the FFN: a batch-wide absmax made a row depend on its neighbours.
     const WeightHandle& wo_h = ex.registry_.handle(ly.wo_id);
-    if (const Fp8ActScale a = ex.quantize_act_fp8_(wo_h, ao, stream)) {
+    if (const Fp8ActScale a = ex.gemm_.quantize_act_fp8_(wo_h, ao, stream)) {
         int64_t wshape[2] = {wo_h.shape[0], wo_h.shape[1]};
         Tensor fp8_wo(wo_h.payload.fp8.data, QType::FP8_E4M3, 2, wshape, true);
         Tensor fp8_ao(ex.qscratch_.fp8_act.get(), QType::FP8_E4M3, ao.ndim, ao.shape, true);
-        ex.record_dense_({ly.wo_id}, ex.gemm_fp8x8_(fp8_ao, fp8_wo, h, 1.0f, a, wo_h.payload.fp8.d_scale,
-                                                    ctx.mode, stream));
+        ex.gemm_.record_dense_({ly.wo_id}, ex.gemm_.gemm_fp8x8_(fp8_ao, fp8_wo, h, 1.0f, a,
+                                                                wo_h.payload.fp8.d_scale, ctx.mode, stream));
     } else {
-        ex.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
+        ex.gemm_.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
     }
 }
 
 void AttnLayerPass::wo_unfused() {
     // Fallback: separate O-projection + optional post-norm + residual add.
-    ex.gemm_via_handle_(ly.wo_id, ao, po, ctx);
+    ex.gemm_.gemm_via_handle_(ly.wo_id, ao, po, ctx);
     if (debug_attn_steps) {
         debug_tensor_stats_all("L0_ao_pre_wo", ex.view_tokens(ao, n), stream);
         debug_tensor_stats_all("L0_po_after_wo", ex.view_tokens(po, n), stream);
@@ -838,8 +839,9 @@ void AttnLayerPass::wo_unfused() {
         // add, the FFN residual save and the FFN norm run as one launch (#2414).
         const bool fuse_ffn_norm = ex.layer_has_dense_ffn(layer) && !ex.layer_has_moe(layer) &&
                                    ly.o_bias.data == nullptr && !debug_attn_steps;
-        if (!(fuse_ffn_norm && ex.add_norm_for_smallm_(po, r, h, ex.ffn_norm_weight_(ly), no, ly.w_gate_id, n,
-                                                       ex.model_->config().rms_norm_eps, ctx.mode, stream)))
+        if (!(fuse_ffn_norm &&
+              ex.gemm_.add_norm_for_smallm_(po, r, h, ex.ffn_norm_weight_(ly), no, ly.w_gate_id, n,
+                                            ex.model_->config().rms_norm_eps, ctx.mode, stream)))
             elementwise_add_store(po, r, h, stream);
     }
 }
@@ -859,8 +861,8 @@ void AttnLayerPass::post_attn_fp32_accum() {
     if (layer == 0 && debug_attn_steps) {
         debug_fp32_accum_pre(fp32_h);
     }
-    // Fused with the residual save and the MoE pre-norm where it can be (executor_fp32_residual.cpp).
-    ex.fp32_post_attn_(layer, po, h, fp32_h, n, post_eps, ctx.mode, stream);
+    // Fused with the residual save and the MoE pre-norm where it can be (gemm/gemm_router_fp32_residual.cpp).
+    ex.gemm_.fp32_post_attn_(layer, po, h, fp32_h, n, post_eps, ctx.mode, stream);
     if (layer == 0 && debug_attn_steps) {
         debug_tensor_stats_all("L0_post_fp32accum_h", ex.view_tokens(h, n), stream);
     }

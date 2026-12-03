@@ -35,7 +35,8 @@ void AttnLayerPass::project_qkv_mla() {
     // 1. Attention RMSNorm: norm_out = rmsnorm(hidden, attn_norm).
     // Helper (with no small-M consumer named) keeps the producer-
     // quantize tag honest when this arm rewrites a tagged buffer.
-    ex.rmsnorm_for_smallm_(h, ly.attn_norm, no, kInvalidTensorID, n, eps, ctx.mode, stream, ex.norm_w_off_);
+    ex.gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, kInvalidTensorID, n, eps, ctx.mode, stream,
+                                 ex.norm_w_off_);
 
     const int kv_lora_rank = cfg.kv_lora_rank;
     const int rope_dim = cfg.qk_rope_head_dim;
@@ -55,7 +56,7 @@ void AttnLayerPass::project_qkv_mla() {
     {
         int64_t kva_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(kva_out)};
         Tensor kv_a(kv_a_buf, QType::F16, 2, kva_shape, true);
-        ex.gemm_via_handle_(ly.kv_a_proj_id, no, kv_a, ctx);
+        ex.gemm_.gemm_via_handle_(ly.kv_a_proj_id, no, kv_a, ctx);
 
         // 4. Extract latent [n, kv_lora_rank] — first kv_lora_rank cols of kv_a.
         void* latent_buf = ex.mla_latent_buf_.data();
@@ -87,7 +88,7 @@ void AttnLayerPass::project_qkv_mla() {
             int64_t kvb_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(kvb_out)};
             Tensor lat(latent_buf, QType::F16, 2, lat_shape, true);
             Tensor kvb(kv_b_buf, QType::F16, 2, kvb_shape, true);
-            ex.gemm_via_handle_(ly.kv_b_proj_id, lat, kvb, ctx);
+            ex.gemm_.gemm_via_handle_(ly.kv_b_proj_id, lat, kvb, ctx);
         }
 
         // Scatter into K [pe|nope] and V. V is [n,n_heads,hd], over-allocated to
@@ -168,7 +169,7 @@ void AttnLayerPass::qkv_mxfp4(const WeightHandle* mxfp4_hwq, const WeightHandle*
     gemv_mxfp4_qkv_fused(mw_q, mw_k, mw_v, static_cast<const half*>(no.data), static_cast<half*>(qv.data),
                          static_cast<half*>(kk.data), static_cast<half*>(vv.data), q_rows, k_rows, v_rows, K,
                          stream);
-    ex.record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_GEMV_MXFP4);
+    ex.gemm_.record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_GEMV_MXFP4);
 }
 
 // NVFP4 fused QKV: RMSNorm to FP16 (or folded into the producer), then NVFP4 GEMV
@@ -206,7 +207,7 @@ void AttnLayerPass::qkv_nvfp4(const WeightHandle* mxfp4_hwq, const WeightHandle*
     gemv_nvfp4_qkv_fused(nv_q, nv_k, nv_v, static_cast<const half*>(no.data), static_cast<half*>(qv.data),
                          static_cast<half*>(kk.data), static_cast<half*>(vv.data), q_rows, k_rows, v_rows, K,
                          stream, qkv_fold);
-    ex.record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_GEMV_NVFP4);
+    ex.gemm_.record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_GEMV_NVFP4);
 }
 
 // Gemma-4 FP32 accum path: read the FP32 residual directly to avoid the
@@ -226,7 +227,7 @@ void AttnLayerPass::qkv_gemm() {
     // Norm fold: only try_attn_qkv_fused_m1_ below reads a folded `no` (n == 1).
     NvFP4NormFoldIn m1_fold{};
     if (using_fp32_accum && prof.fp32_residual_norms) {
-        ex.fp32_attn_norm_(layer, no, n, eps, ctx.mode, stream);
+        ex.gemm_.fp32_attn_norm_(layer, no, n, eps, ctx.mode, stream);
     } else {
         // Producer fusion: quantize into the small-M scratch inside
         // the norm kernel when Q will take that route (batched
@@ -237,7 +238,8 @@ void AttnLayerPass::qkv_gemm() {
     }
 
     // q/k/v share the quantized input: all three GEMMs take the scale it was quantized with.
-    const Fp8ActScale fp8_a_scale = fp8_qkv_rows ? ex.quantize_act_fp8_(*fp8_hwq, no, stream) : Fp8ActScale{};
+    const Fp8ActScale fp8_a_scale = fp8_qkv_rows ? ex.gemm_.quantize_act_fp8_(*fp8_hwq, no, stream)
+                                                 : Fp8ActScale{};
     if (fp8_a_scale)
         qkv_fp8x8(fp8_hwq, fp8_hwk, fp8_hwv, fp8_a_scale);
     else
@@ -260,7 +262,7 @@ void AttnLayerPass::qkv_fp8x8(const WeightHandle* fp8_hwq, const WeightHandle* f
     const float* const s3[3] = {fp8_hwq->payload.fp8.d_scale, fp8_hwk->payload.fp8.d_scale,
                                 fp8_hwv->payload.fp8.d_scale};
     const TensorID i3[3] = {ly.wq_id, ly.wk_id, ly.wv_id};
-    ex.gemm_fp8x8_multi_(i3, fp8_no, w3, o3, s3, 3, fp8_a_scale, ctx.mode, stream);
+    ex.gemm_.gemm_fp8x8_multi_(i3, fp8_no, w3, o3, s3, 3, fp8_a_scale, ctx.mode, stream);
 }
 
 // Fused K+V path: one strided batched GEMM for both projections, looked
@@ -279,10 +281,10 @@ void AttnLayerPass::qkv_fp16_routes(const NvFP4NormFoldIn& m1_fold) {
     }
     if (n > 1 && fused_kv && !per_layer_shapes) {
         // Q: still separate (different output dim with GQA)
-        ex.gemm_via_handle_(ly.wq_id, no, q_target, ctx);
+        ex.gemm_.gemm_via_handle_(ly.wq_id, no, q_target, ctx);
         // K+V: one batched cuBLAS call
         gemm_kv_batched(no, *fused_kv, kk, vv, stream);
-        ex.record_dense_({ly.wk_id, ly.wv_id}, DensePath::FP16_PAIR_BATCHED);
+        ex.gemm_.record_dense_({ly.wk_id, ly.wv_id}, DensePath::FP16_PAIR_BATCHED);
     } else {
         qkv_per_weight(m1_fold);
     }
@@ -293,9 +295,9 @@ void AttnLayerPass::qkv_fp16_routes(const NvFP4NormFoldIn& m1_fold) {
 // re-quantize via the act-quant hint. Bit-identical reuse.
 GemmContext AttnLayerPass::qkv_kv_ctx() const {
     GemmContext kv_ctx = ctx;
-    if (n > 1 && ex.prefill_routes_nvfp4_sfatom_(ly.wq_id, n, ctx.mode) &&
-        ex.prefill_routes_nvfp4_sfatom_(ly.wk_id, n, ctx.mode) &&
-        (ly.wv.data == nullptr || ex.prefill_routes_nvfp4_sfatom_(ly.wv_id, n, ctx.mode))) {
+    if (n > 1 && ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.wq_id, n, ctx.mode) &&
+        ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.wk_id, n, ctx.mode) &&
+        (ly.wv.data == nullptr || ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.wv_id, n, ctx.mode))) {
         kv_ctx = ctx.with_act_quant_hint(no.data, n, static_cast<int>(no.shape[1]));
     } else if (n > 32 && ly.wv.data != nullptr && ex.registry_.handle(ly.wq_id).source_qtype == QType::Q8_0 &&
                ex.registry_.handle(ly.wk_id).source_qtype == QType::Q8_0 &&
@@ -317,10 +319,10 @@ void AttnLayerPass::qkv_per_weight(const NvFP4NormFoldIn& m1_fold) {
     if (n > 1 && ly.wv.data != nullptr) {
         const TensorID qkv_ids[3] = {ly.wq_id, ly.wk_id, ly.wv_id};
         Tensor* qkv_outs[3] = {&q_target, &kk, &vv};
-        qkv_multi = ex.try_smallm_multi_dispatch_(qkv_ids, qkv_outs, 3, no, ctx);
+        qkv_multi = ex.gemm_.try_smallm_multi_dispatch_(qkv_ids, qkv_outs, 3, no, ctx);
     } else if (n > 1 && ly.wk.data != nullptr) {
         // K=V layer (Gemma-4 global attention): q|k as one launch, v copied from k below.
-        qkv_multi = ex.try_smallm_pair_dispatch_(ly.wq_id, ly.wk_id, no, q_target, kk, ctx);
+        qkv_multi = ex.gemm_.try_smallm_pair_dispatch_(ly.wq_id, ly.wk_id, no, q_target, kk, ctx);
     }
     // Single-stream decode on gated attention (the ungated
     // nvfp4_qkv path above already fuses): q|k|v in one
@@ -338,11 +340,11 @@ void AttnLayerPass::qkv_per_weight(const NvFP4NormFoldIn& m1_fold) {
     if (!qkv_multi)
         qkv_multi = ex.try_i8b32_qkv_(ly, no, q_target, kk, vv, ctx);
     if (!qkv_multi) {
-        ex.gemm_via_handle_(ly.wq_id, no, q_target, ctx);
+        ex.gemm_.gemm_via_handle_(ly.wq_id, no, q_target, ctx);
         if (ly.wk.data != nullptr)  // null: Gemma-4 KV-shared layer, Q only
-            ex.gemm_via_handle_(ly.wk_id, no, kk, kv_ctx);
+            ex.gemm_.gemm_via_handle_(ly.wk_id, no, kk, kv_ctx);
         if (ly.wv.data != nullptr) {
-            ex.gemm_via_handle_(ly.wv_id, no, vv, kv_ctx);
+            ex.gemm_.gemm_via_handle_(ly.wv_id, no, vv, kv_ctx);
         }
     }
     // else: K=V sharing path — vv populated below from kk.

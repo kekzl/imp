@@ -131,19 +131,19 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
     // (#998/#1055) is unreachable, and every GDN projection in a speculative
     // verify chunk took the CUTLASS prefill path instead. FFN and attention
     // already threaded it; on a GDN hybrid this is 48 of 64 layers.
-    auto ctx = gemm_ctx_(stream);
+    auto ctx = gemm_.gemm_ctx_(stream);
 
     // 1. Save residual + RMSNorm
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(r.data, h.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
     // Producer fusion: quantizes into the small-M scratch inside the norm
     // kernel when ssm_in will take that route (batched decode, NVFP4_SFATOM
     // tier); falls back to plain rmsnorm. n==1 packed-input path is unaffected (producer gate requires n>=2).
-    rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode, stream, norm_w_off_);
+    gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode, stream, norm_w_off_);
 
     // 2. ssm_in projection: [n, d_model] @ ssm_in^T -> [n, ssm_in_dim]
     //    ssm_in_dim = inner(z) + conv_channels(xBC) + n_heads(dt)
     Tensor proj = view_tokens(ssm_proj_buf_, n);
-    gemm_via_handle_(ly.ssm_in_id, no, proj, ctx);
+    gemm_.gemm_via_handle_(ly.ssm_in_id, no, proj, ctx);
 
     // 3. Split projection output [n, total_dim] into z, xBC, dt by column slices.
     //    proj layout: each row has [z(inner) | xBC(conv_channels) | dt(n_heads)].
@@ -336,7 +336,7 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
 
     // ssm_out projection + residual.
     Tensor out_buf = view_tokens(ssm_out_buf_, n);
-    gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
+    gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
     elementwise_add(out_buf, r, stream);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h.data, out_buf.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
 }
@@ -395,7 +395,7 @@ void GdnLayerPass::resolve() {
     n_heads = cfg.ssm_dt_rank;
     head_dim_ssm = (n_heads > 0) ? inner / n_heads : 0;
 
-    ctx = ex.gemm_ctx_(stream);
+    ctx = ex.gemm_.gemm_ctx_(stream);
 
     h = ex.view_tokens(ex.hidden_, n);
     r = ex.view_tokens(ex.residual_, n);
@@ -437,7 +437,7 @@ void GdnLayerPass::input_projection() {
         int total_out = packed_conv_channels + packed_inner + (2 * packed_n_heads);
         int64_t fused_shape[2] = {1, total_out};
         Tensor fused_out(ex.gdn_fused_proj_buf_.data, ex.compute_dtype_, 2, fused_shape, true);
-        ex.gemm_via_handle_(ly.gdn_input_packed_id, no, fused_out, ctx);
+        ex.gemm_.gemm_via_handle_(ly.gdn_input_packed_id, no, fused_out, ctx);
         proj = Tensor(ex.gdn_fused_proj_buf_.data, ex.compute_dtype_, 2, proj_shape, true);
     } else {
         // Original path: ssm_proj_buf_ is [max_tokens, ssm_in_dim] but we only
@@ -642,10 +642,10 @@ void GdnLayerPass::gate_projection() {
             // scratch with no GEMM dispatches in between, so mark it shared (the
             // dispatch verifies against its scratch tag before skipping).
             GemmContext gate_ctx = q8_reuse_ctx;
-            if (n > 1 && ex.prefill_routes_nvfp4_sfatom_(ly.ssm_in_id, n, ctx.mode) &&
-                ex.prefill_routes_nvfp4_sfatom_(ly.gdn_gate_id, n, ctx.mode))
+            if (n > 1 && ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.ssm_in_id, n, ctx.mode) &&
+                ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.gdn_gate_id, n, ctx.mode))
                 gate_ctx = ctx.with_act_quant_hint(no.data, n, static_cast<int>(no.shape[1]));
-            ex.gemm_via_handle_(ly.gdn_gate_id, no, gate_out, gate_ctx);
+            ex.gemm_.gemm_via_handle_(ly.gdn_gate_id, no, gate_out, gate_ctx);
         }
     }
     ex.lora_on_(layer, LoraProj::GDN_Z, no.data, gate_out.data, n, stream);
@@ -672,7 +672,7 @@ void GdnLayerPass::alpha_beta() {
         alpha_proj_out = Tensor(ex.ssm_dt_buf_.data, ex.compute_dtype_, 2, ab_shape, true);
         beta_proj_out = Tensor(static_cast<char*>(ex.ssm_dt_buf_.data) + (n_heads * es), ex.compute_dtype_, 2,
                                ab_shape, true);
-        ex.gemm_via_handle_(ly.gdn_alpha_beta_packed_id, no, ab_packed_out, ctx);
+        ex.gemm_.gemm_via_handle_(ly.gdn_alpha_beta_packed_id, no, ab_packed_out, ctx);
     } else {
         // 4-call fallback: ssm_dt_buf_ for alpha, +offset for beta. Batched decode
         // and prefill run both in one narrow FP16 launch first (alpha/beta narrow GEMM,
@@ -684,8 +684,8 @@ void GdnLayerPass::alpha_beta() {
         if (!m1_fused_input && (dp4a_done & GraphExecutor::kGdnDp4aAb) == 0 &&
             !ex.try_gdn_alpha_beta_narrow_(ly.gdn_alpha_id, ly.gdn_beta_id, no, alpha_proj_out, beta_proj_out,
                                            stream)) {
-            ex.gemm_via_handle_(ly.gdn_alpha_id, no, alpha_proj_out, q8_reuse_ctx);
-            ex.gemm_via_handle_(ly.gdn_beta_id, no, beta_proj_out, q8_reuse_ctx);
+            ex.gemm_.gemm_via_handle_(ly.gdn_alpha_id, no, alpha_proj_out, q8_reuse_ctx);
+            ex.gemm_.gemm_via_handle_(ly.gdn_beta_id, no, beta_proj_out, q8_reuse_ctx);
         }
     }
     // LoRA on the raw projections: in_proj_a is the decay (alpha), in_proj_b the rate (beta).
@@ -940,7 +940,7 @@ void GdnLayerPass::out_projection() {
         // under the same gate.
         ex.gdn_out_residual_m1_(layer, ly, y_buf, h, stream);
     } else {
-        ex.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
+        ex.gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
         // The M=1 residual epilogue above declines under an adapter.
         ex.lora_on_(layer, LoraProj::GDN_OUT, y_buf.data, out_buf.data, n, stream);
         // Per-element dump: linear_attn_out post-ssm_out GEMM, pre-residual.

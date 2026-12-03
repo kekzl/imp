@@ -94,7 +94,7 @@ bool GraphExecutor::prompt_lm_head_chunk_(int row0, int csz, float* lg, int& sla
     // Only where for_each_lm_head_batch_ takes its dp4a arm (lm_head_route, Eval).
     const void* w = model_->output_proj().data;
     const QType qt = model_->out_proj_.qtype;
-    const bool dp4a = lm_head_route(lm_head_facts_(), LmHeadUse::Eval) == LmHeadRoute::Dp4a;
+    const bool dp4a = lm_head_route(gemm_.lm_head_facts_(), LmHeadUse::Eval) == LmHeadRoute::Dp4a;
     // Vocab slab = dequant-scratch rows; below 256 rows the per-batch driver wins.
     const int slab = qscratch_.dequant.get()
                          ? static_cast<int>(std::min<size_t>(qscratch_.dequant_size /

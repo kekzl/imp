@@ -93,7 +93,7 @@ bool GraphExecutor::try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_
             IMP_LOG_INFO("gdn alpha/beta prefill GEMM ACTIVE (M=%d, K=%lld, N=%lld x 2)", M, (long long)K,
                          (long long)N);
         }
-        return record_dense_if_(ok, ab_ids, 2, DensePath::F16_NARROW);
+        return gemm_.record_dense_if_(ok, ab_ids, 2, DensePath::F16_NARROW);
     }
     const bool ok = gemm_f16_narrow_smallm(static_cast<const half*>(input.data), M, static_cast<int>(K), wa,
                                            static_cast<half*>(alpha_out.data), static_cast<int>(N), wb,
@@ -104,10 +104,10 @@ bool GraphExecutor::try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_
         IMP_LOG_INFO("gdn alpha/beta narrow GEMM ACTIVE (M=%d, K=%lld, N=%lld x 2)", M, (long long)K,
                      (long long)N);
     }
-    return record_dense_if_(ok, ab_ids, 2, DensePath::F16_NARROW);
+    return gemm_.record_dense_if_(ok, ab_ids, 2, DensePath::F16_NARROW);
 }
 
-// Mirrors the M=1, beta=0 NVFP4 cases of gemm_via_handle_ (executor_gemm_dispatch.cu).
+// Mirrors the M=1, beta=0 NVFP4 cases of gemm_via_handle_ (gemm/gemm_router_dispatch.cpp).
 bool GraphExecutor::nvfp4_decode_weight_(TensorID id, NvFP4QuantResult& out) const {
     if (id == kInvalidTensorID)
         return false;
@@ -184,7 +184,7 @@ bool GraphExecutor::try_gdn_input_fused_m1_(const TransformerLayer& ly, const Te
                      (long long)w_in.N, (long long)w_gate.N, (long long)N);
     }
     const TensorID ids[4] = {ly.ssm_in_id, ly.gdn_gate_id, ly.gdn_alpha_id, ly.gdn_beta_id};
-    return record_dense_if_(ok, ids, 4, DensePath::GDN_INPUT_GEMV_NVFP4);
+    return gemm_.record_dense_if_(ok, ids, 4, DensePath::GDN_INPUT_GEMV_NVFP4);
 }
 
 int GraphExecutor::gdn_unpacked_input_(const TransformerLayer& ly, const Tensor& h, Tensor& no, Tensor& proj,
@@ -213,12 +213,12 @@ int GraphExecutor::gdn_unpacked_input_(const TransformerLayer& ly, const Tensor&
     if ((d & kGdnDp4aGate) != 0)
         d |= kGdnGateDone;
     if (!in_done && (d & kGdnGateDone) == 0 &&
-        try_smallm_pair_dispatch_(ly.ssm_in_id, ly.gdn_gate_id, no, proj, gate_early, ctx)) {
+        gemm_.try_smallm_pair_dispatch_(ly.ssm_in_id, ly.gdn_gate_id, no, proj, gate_early, ctx)) {
         in_done = true;
         d |= kGdnGateDone;
     }
     if (!in_done)
-        gemm_via_handle_(ly.ssm_in_id, no, proj, ctx);
+        gemm_.gemm_via_handle_(ly.ssm_in_id, no, proj, ctx);
     return d;
 }
 
@@ -285,7 +285,7 @@ int GraphExecutor::try_gdn_input_dp4a_m1_(const TransformerLayer& ly, const Tens
         IMP_LOG_INFO("gdn M=1 dp4a multi input GEMV ACTIVE (K=%lld, %d weights, mask %d)", (long long)K, n,
                      done);
     }
-    (void)record_dense_if_(true, seg_ids, n, DensePath::DP4A_MULTI_M1);
+    (void)gemm_.record_dense_if_(true, seg_ids, n, DensePath::DP4A_MULTI_M1);
     return done;
 }
 
@@ -317,7 +317,7 @@ bool GraphExecutor::dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int
         IMP_LOG_INFO("M=1 dp4a multi GEMV ACTIVE (K=%lld, %d weights, rows %d + %d)", (long long)K, n,
                      segs[0].rows, segs[1].rows);
     }
-    return record_dense_if_(true, ids, n, DensePath::DP4A_MULTI_M1);
+    return gemm_.record_dense_if_(true, ids, n, DensePath::DP4A_MULTI_M1);
 }
 
 bool GraphExecutor::gdn_out_residual_m1_ok_(const TransformerLayer& ly, int n, const Tensor& h,
@@ -333,7 +333,7 @@ bool GraphExecutor::gdn_out_residual_m1_ok_(const TransformerLayer& ly, int n, c
     return fp8_decode_weight_(ly.ssm_out_id, w8) && w8.N == h.shape[1];
 }
 
-// Mirrors the M=1 FP8 case of gemm_via_handle_ (executor_gemm_dispatch.cpp).
+// Mirrors the M=1 FP8 case of gemm_via_handle_ (gemm/gemm_router_dispatch.cpp).
 bool GraphExecutor::fp8_decode_weight_(TensorID id, Fp8M1Weight& out) const {
     if (id == kInvalidTensorID)
         return false;
@@ -399,8 +399,8 @@ bool GraphExecutor::try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const
             "%lld)",
             (long long)K, (long long)w_in.N, (long long)w_gate.N, (long long)N);
     }
-    record_dense_({ly.ssm_in_id, ly.gdn_gate_id, ly.gdn_alpha_id, ly.gdn_beta_id},
-                  DensePath::GDN_INPUT_GEMV_FP8);
+    gemm_.record_dense_({ly.ssm_in_id, ly.gdn_gate_id, ly.gdn_alpha_id, ly.gdn_beta_id},
+                        DensePath::GDN_INPUT_GEMV_FP8);
     return true;
 }
 
@@ -419,7 +419,7 @@ void GraphExecutor::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, 
             IMP_LOG_INFO("gdn M=1 FP8 out-projection with residual epilogue ACTIVE (N=%lld, K=%lld)",
                          (long long)w8.N, (long long)w8.K);
         }
-        record_dense_({ly.ssm_out_id}, DensePath::GEMV_FP8_RESIDUAL);
+        gemm_.record_dense_({ly.ssm_out_id}, DensePath::GEMV_FP8_RESIDUAL);
         return;
     }
     if (!nvfp4_decode_weight_(ly.ssm_out_id, w) || w.K != y.shape[1] || w.N != h.shape[1] ||
@@ -435,7 +435,7 @@ void GraphExecutor::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, 
         IMP_LOG_INFO("gdn M=1 out-projection with residual epilogue ACTIVE (N=%lld, K=%lld)", (long long)w.N,
                      (long long)w.K);
     }
-    record_dense_({ly.ssm_out_id}, DensePath::GEMV_NVFP4_RESIDUAL);
+    gemm_.record_dense_({ly.ssm_out_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }
 
 bool GraphExecutor::try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
@@ -462,7 +462,7 @@ bool GraphExecutor::try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Ten
         IMP_LOG_INFO("attention M=1 fused q|k|v NVFP4 GEMV ACTIVE (K=%lld, rows %lld + %lld + %lld)",
                      (long long)K, (long long)wq.N, (long long)wk.N, (long long)wv.N);
     }
-    record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_GEMV_NVFP4);
+    gemm_.record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_GEMV_NVFP4);
     return true;
 }
 
@@ -474,7 +474,7 @@ GemmContext GraphExecutor::gdn_q8_reuse_ctx_(int layer, const Tensor& no, const 
     auto raw_q8 = [&](TensorID id) {
         return id >= 0 && id < static_cast<TensorID>(registry_.size()) &&
                registry_.handle(id).source_qtype == QType::Q8_0 &&
-               !prefill_routes_nvfp4_sfatom_(id, n, ctx.mode);
+               !gemm_.prefill_routes_nvfp4_sfatom_(id, n, ctx.mode);
     };
     if (n < 2 || n > 32 || !raw_q8(ly.gdn_gate_id) || !raw_q8(ly.gdn_alpha_id) || !raw_q8(ly.gdn_beta_id))
         return ctx;

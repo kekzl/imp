@@ -126,7 +126,7 @@ decode step with two or more sequences on a GGUF source took the prefill
 route and dequantized the whole Q8_0 source (the class of #667): about 52 ms
 per step from two sequences up. Decode rows with 2..32 sequences now run the
 small-M NVFP4 GEMM on the decode overlay (`smallm_weight_`,
-`src/exec/executor_gemm_smallm.cpp`); prompt rows keep the dequant route.
+`src/exec/gemm/gemm_router_smallm.cpp`); prompt rows keep the dequant route.
 Same harness on Qwen3-8B-Q8_0 with the library reserve planned
 (`vram.library_reserve_mb=6782`, the value the start measured before the
 WEIGHTS ledger fix #2355; on 41b137ce it measures 1033 MiB, #2357; a cold
@@ -203,7 +203,7 @@ What the table settles:
   W4A4 in both arms, same gap (0.261 vs 0.242, 7 flips either way), about 11 %
   less aggregate throughput at 32 streams for no numerical closeness.
 - **FP16 activations at 2..32 rows are `gemm.nvfp4_smallm_a4=false`**
-  (`src/exec/executor_gemm_dispatch.cpp:713 !ex.dispatch_policy().gemm.nvfp4_smallm_a4`), plus
+  (`src/exec/gemm/gemm_router_dispatch.cpp:718 !ex.dispatch_policy().gemm.nvfp4_smallm_a4`), plus
   `gemm.nvfp4_lm_head_smallm=false gemm.nvfp4_lm_head_cutlass=false` for an
   NVFP4 LM head: on Qwen3.8-27B-NVFP4 the first-decode-step logit delta vs solo
   fell from 0.36-1.09 to 0.015-0.039 nats at -38 % at 32 streams

@@ -4,7 +4,14 @@
 #include "compute/gemm.h"
 #include "quant/mxfp8_sfatom.h"
 #include "core/logging.h"
-#include "exec/executor.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/gemm_context.h"
+#include "exec/activation_calibrator.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_caches.h"
+#include "exec/weight_handle.h"
+#include "exec/workspace.h"
+#include "model/model.h"
 #include "exec/gemm_dispatch_fallback.h"
 #include "quant/fp8_quant.h"
 
@@ -14,8 +21,8 @@ namespace imp {
 
 // M <= 32 F16 reads the FP8 row-scale sidecar; everything else rebuilds the F16 weight in the scratch
 // from the MXFP8 prefill copy (gate, out) or the pack's FP8 rows (in).
-void GraphExecutor::released_source_gemm_(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                          const GemmContext& ctx) {
+void GemmRouter::released_source_gemm_(const WeightHandle& h, const Tensor& input, Tensor& output,
+                                       const GemmContext& ctx) {
     const int M = static_cast<int>(input.shape[0]);
     if (M <= 32 && ctx.beta == 0.0f && output.qtype == QType::F16 && input.qtype == QType::F16) {
         const FP8CacheEntry* e = h.entries.fp8 != nullptr ? h.entries.fp8 : h.entries.released_fp8;
@@ -39,10 +46,10 @@ void GraphExecutor::released_source_gemm_(const WeightHandle& h, const Tensor& i
         }
     }
     const size_t bytes = static_cast<size_t>(h.shape[0]) * h.shape[1] * sizeof(half);
-    IMP_CHECK(wcache_.released_f16_scratch && bytes <= wcache_.released_f16_scratch.bytes(),
+    IMP_CHECK(svc_.wcache.released_f16_scratch && bytes <= svc_.wcache.released_f16_scratch.bytes(),
               "released_source_gemm_: no rebuild scratch for a %lld x %lld weight",
               static_cast<long long>(h.shape[0]), static_cast<long long>(h.shape[1]));
-    void* w16 = wcache_.released_f16_scratch.get();
+    void* w16 = svc_.wcache.released_f16_scratch.get();
     if (const MxFP8SfAtomCacheEntry* mx = h.entries.mxfp8_prefill; mx != nullptr) {
         dequantize_mxfp8_sfatom_to_fp16(*mx, w16, ctx.stream);
     } else {

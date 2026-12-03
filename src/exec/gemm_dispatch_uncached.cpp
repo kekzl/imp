@@ -1,5 +1,5 @@
 // GEMM routes for a weight without a cache entry: the GGUF blocks read in place (dp4a, IMMA) and the
-// dequant -> cuBLAS safety net. Split out of executor_gemm_dispatch.cpp (file-size gate).
+// dequant -> cuBLAS safety net. Split out of gemm/gemm_router_dispatch.cpp (file-size gate).
 #include "exec/gemm_dispatch_fallback.h"
 
 #include <utility>

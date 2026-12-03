@@ -151,7 +151,7 @@ ExecShape exec_shape_of(const Model& model) {
             if (w->data && w->ndim >= 3)
                 s.mmvq_max_k = std::max(s.mmvq_max_k, static_cast<int>(w->shape[2]));
         }
-        // IMMA prefill routes (executor_gemm_dispatch.cu): dense takes Q8_0 only, the MoE batch
+        // IMMA prefill routes (gemm/gemm_router_dispatch.cpp): dense takes Q8_0 only, the MoE batch
         // path takes the GGUF expert stacks. Scanned here rather than reusing mmvq_max_k because
         // that merges dense and expert Ks into one number, and this term needs them apart.
         for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down,
@@ -405,11 +405,11 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
 
     out.nvfp4_dequant = covered;
 
-    // Small-M NVFP4 scratch (executor_gemm_smallm.cpp): the largest of the v1/v2 split-K
+    // Small-M NVFP4 scratch (gemm/gemm_router_smallm.cpp): the largest of the v1/v2 split-K
     // workspaces over the dense projections (the LM head never takes this route), plus the
     // packed 32-row activation for the widest K. Both kernel variants are charged: kSmallMImpl
     // picks v2 per shape, gemm.nvfp4_smallm_a4=false runs v1. The ws kernel (impl 3, the only one at
-    // K % 128 == 64) needs the activation only; executor_gemm_smallm.cpp takes >= 256 workspace bytes.
+    // K % 128 == 64) needs the activation only; gemm/gemm_router_smallm.cpp takes >= 256 workspace bytes.
     {
         size_t ws = 0;
         int64_t k_max = 0;

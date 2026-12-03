@@ -185,16 +185,13 @@ bool Workspace::try_resize_workspace(int new_max_tokens, cudaStream_t stream) {
     return true;
 }
 
-bool GraphExecutor::layer_has_attention(int layer) const { return model_->layer(layer).wq.data != nullptr; }
+bool GraphExecutor::layer_has_attention(int layer) const { return layer_is_attention(model_->layer(layer)); }
 
-bool GraphExecutor::layer_has_ssm(int layer) const { return model_->layer(layer).ssm_in.data != nullptr; }
+bool GraphExecutor::layer_has_ssm(int layer) const { return layer_is_ssm(model_->layer(layer)); }
 
-bool GraphExecutor::layer_has_gdn(int layer) const { return model_->layer(layer).gdn_gate.data != nullptr; }
+bool GraphExecutor::layer_has_gdn(int layer) const { return layer_is_gdn(model_->layer(layer)); }
 
-bool GraphExecutor::layer_has_moe(int layer) const {
-    const auto& ly = model_->layer(layer);
-    return ly.moe_gate.data != nullptr;
-}
+bool GraphExecutor::layer_has_moe(int layer) const { return layer_is_moe(model_->layer(layer)); }
 
 bool GraphExecutor::layer_has_dense_ffn(int layer) const {
     const auto& ly = model_->layer(layer);
@@ -202,11 +199,15 @@ bool GraphExecutor::layer_has_dense_ffn(int layer) const {
 }
 
 Tensor GraphExecutor::view_tokens(const Tensor& buf, int n_tokens) const {
+    return svc_.view_tokens(buf, n_tokens);
+}
+
+Tensor ExecServices::view_tokens(const Tensor& buf, int n_tokens) const {
     // buf is always [max_tokens_, cols] from allocate_buffers.
     // Return a [n_tokens, cols] view. The view may be a writer: a small-M producer stamp on buf retires.
-    smallm_xq_tag_.touch(buf.data);
-    prenorm_.touch(buf.data);
-    norm_fold_.touch(buf.data);
+    smallm_xq_tag.touch(buf.data);
+    prenorm.touch(buf.data);
+    norm_fold.touch(buf.data);
     return slice_rows(buf, n_tokens);
 }
 
