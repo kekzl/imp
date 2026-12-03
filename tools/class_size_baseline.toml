@@ -11,7 +11,7 @@
 threshold = 60
 
 [baseline]
-"src/exec/executor.h::GraphExecutor" = 280
+"src/exec/executor.h::GraphExecutor" = 266
 "src/exec/inkling_forward.h::InklingForward" = 84
 "src/memory/kv_cache.h::KVCache" = 91
 "src/memory/kv_cache_manager.h::KVCacheManager" = 78

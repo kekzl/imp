@@ -603,11 +603,12 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_draft_draws.cpp
     src/exec/executor_prompt_logprobs.cu
     src/exec/gemm/gemm_router_lm_head.cpp
-    src/exec/executor_lora.cpp
+    src/exec/steering/exec_steering_lora.cpp
     src/exec/executor_looped.cpp
-    src/exec/executor_control_vector.cu
+    src/exec/steering/exec_steering_control_vector.cu
     src/exec/executor_logit_lens.cpp
-    src/exec/executor_sae.cu
+    src/exec/steering/exec_steering_logit_lens.cpp
+    src/exec/steering/exec_steering_sae.cu
     src/exec/sae_load.cpp
     src/lora/lora_adapter.cpp
     src/model/looped_adapter.cpp

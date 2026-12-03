@@ -40,14 +40,15 @@ bool RequestSteering::arm_decode(const std::vector<std::shared_ptr<Request>>& ro
             idx.push_back(i);
     const bool lens = !idx.empty();
     if (lens)
-        svc_.executor->set_lens_rows(std::move(idx));
+        svc_.executor->steering().set_lens_rows(std::move(idx));
     const bool sae = sae_arm_decode_(rows);  // SAE features and clamps (row 116) ride the same eager step
     return lens || sae || svc_.rc.diagnostics->profile;
 }
 
 void RequestSteering::arm_prefill_lens(const Request& req, int n_tokens) {
     if (req.logit_lens > 0 && n_tokens > 0)
-        svc_.executor->set_lens_rows({n_tokens - 1});  // the chunk's last row predicts the first output token
+        svc_.executor->steering().set_lens_rows(
+            {n_tokens - 1});  // the chunk's last row predicts the first output token
 }
 
 void RequestSteering::lens_collect_(const std::vector<std::shared_ptr<Request>>& rows,
@@ -63,12 +64,12 @@ void RequestSteering::lens_collect_(const std::vector<std::shared_ptr<Request>>&
         top_n = std::max(top_n, rows[i]->logit_lens);
     }
     if (reqs.empty()) {
-        svc_.executor->set_lens_rows({});
+        svc_.executor->steering().set_lens_rows({});
         return;
     }
     LogitLensResult out;
     const bool ok = svc_.executor->logit_lens_readout(targets, top_n, out, stream);
-    svc_.executor->set_lens_rows({});
+    svc_.executor->steering().set_lens_rows({});
     Tokenizer* tok = svc_.model->tokenizer();
     for (int r = 0; r < static_cast<int>(reqs.size()); ++r) {
         // One entry per output token even on a failed readout: output_lens stays parallel to output_tokens.

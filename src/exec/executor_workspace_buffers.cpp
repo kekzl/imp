@@ -1500,10 +1500,7 @@ bool GraphExecutor::allocate_nvfp4_dequant_workspace() {
 void GraphExecutor::free_buffers() {
     free_shexp_overlap_();
     gemm_.release_smallm_scratch();
-    if (lora_scratch_) {
-        lora_scratch_.reset();
-        lora_scratch_sz_ = 0;
-    }
+    steering_.release_lora_scratch();
     if (verify_argmax_scratch_) {
         verify_argmax_scratch_.reset();
         verify_argmax_scratch_sz_ = 0;

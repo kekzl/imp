@@ -374,7 +374,7 @@ struct InklingRuntime {
     // I8B32 dense projections of the decode steps (before the slots that point at them); null when
     // the card has no room.
     std::unique_ptr<InklingDense8> dense8;
-    // The active LoRA adapter every slot reads (GraphExecutor::set_lora wires it), and the handles of
+    // The active LoRA adapter every slot reads (ExecSteering::set_lora wires it), and the handles of
     // w's projections in the executor's WeightRegistry (register_inkling_weights, one per layer).
     InklingLora lora;
     std::vector<InklingProjIds> proj_ids;

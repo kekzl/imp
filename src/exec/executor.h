@@ -49,6 +49,7 @@
 #include "exec/storage_planner.h"
 #include "exec/exec_services.h"
 #include "exec/gemm/gemm_router.h"
+#include "exec/steering/exec_steering.h"
 #include "exec/layer_shape.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -150,18 +151,11 @@ public:
                                  int32_t* d_rank, int32_t* d_top_ids, float* d_top_lp, float* d_logits,
                                  int chunk_rows, cudaStream_t stream);
 
-    // Logit lens (row 115): hidden_ rows the following eager forwards stash after every layer; empty = off.
-    // logit_lens_readout: tier-aware LM head over the stash, targets[r] = the token row r sampled;
-    // out is [layer x row]. False = no stash or no scratch; nothing written.
-    void set_lens_rows(std::vector<int> rows);
+    // Logit lens (row 115) readout over the steering().set_lens_rows stash: tier-aware LM head,
+    // targets[r] = the token row r sampled; out is [layer x row]. False = no stash or no scratch; nothing
+    // written. Here, not in steering/: it runs the eval LM-head driver (for_each_lm_head_batch_, lm_rows_).
     [[nodiscard]] bool logit_lens_readout(const std::vector<int32_t>& targets, int top_n,
                                           struct LogitLensResult& out, cudaStream_t stream);
-    // SAE (row 116, exec/sae.h): set_sae at load; set_sae_rows arms the next eager forwards
-    // (empty = off); sae_readout = the readout rows of the last forward, false = none.
-    void set_sae(const SaeDevice* sae) { sae_ = sae; }
-    void set_sae_rows(std::vector<SaeRowSpec> rows, cudaStream_t stream);
-    [[nodiscard]] bool sae_readout(SaeReadout& out, cudaStream_t stream);
-    [[nodiscard]] bool sae_armed() const { return !sae_rows_.empty(); }
 
     // Embedding pooling (#1005): column-wise sum of the final RMSNorm of hidden_[0..n_tokens)
     // (HF last_hidden_state) into d_out[d_model] fp32. Runs after a chunk's forward while hidden_
@@ -496,27 +490,12 @@ public:
     }
     int streaming_window() const { return streaming_window_; }
 
-    // LoRA runtime delta (#522): activation-path low-rank deltas, no weight
-    // patching, works with every quant tier. nullptr = base model. Caller
-    // (Engine) must invalidate decode graphs around swaps: the captured graph
-    // holds the adapter's kernel launches/pointers.
-    void set_lora(const LoraAdapter* adapter);
-    const LoraAdapter* lora() const { return lora_; }
-    // I2: rank scratch for an adapter of max_rank, sized when it loads so set_lora allocates nothing.
-    [[nodiscard]] bool reserve_lora_scratch(int max_rank);
-
     // Looped Qwen3.8 (model/looped_adapter.h): uploads the folded entries / mixers and the pass buffers
     // after the model's layer list expanded, and rebuilds the recurrent slot map for it. Init only.
     [[nodiscard]] bool looped_install(const LoopedFolded& f, cudaStream_t stream, std::string* why);
 
-    // Control vector (roadmap row 114): h += scale * v_l after layer l on every forward;
-    // nullptr = off. Caller (Engine) invalidates captured graphs around a change: the
-    // pointer and scale are kernel arguments.
-    void set_control_vector(const struct ControlVectorDevice* cv, float scale);
-
     // Public view_tokens wrapper for external callers.
     Tensor view_hidden(int n_tokens) const { return view_tokens(hidden_, n_tokens); }
-    FeatureTap feature_tap;  // exec/sae.h; feature_tap_configure() sets it
     // h_prev rows for an MTP head: the hc streams [n, hc*d] on a gated-residual model (Qwen4Exp
     // multi_hidden after the last combine, the final mixer leaves them untouched), else hidden_.
     Tensor view_mtp_hidden(int n_tokens) const {
@@ -557,6 +536,8 @@ public:
     }
     // GEMM routing (exec/gemm/gemm_router.h): dense dispatch, small-M, FP8, LM-head views, fusions.
     GemmRouter& gemm_router() noexcept { return gemm_; }
+    // Steering (exec/steering/exec_steering.h): logit lens, SAE, control vector, LoRA, feature tap.
+    ExecSteering& steering() noexcept { return steering_; }
 
 private:
     // The init-time weight-quantization pipeline (23 pre_dequant_*/
@@ -629,36 +610,16 @@ private:
     // Activation calibration collector — null unless [calibration] enabled.
     std::unique_ptr<ActivationCalibrator> calib_;
 
-    // LoRA (issue #522)
+    // LoRA (issue #522), control vector (row 114), SAE rows (row 116): set by steering_, read by 4+
+    // clusters through ExecServices.
     const LoraAdapter* lora_ = nullptr;
-    DeviceOwned<void> lora_scratch_;  // fp32[kLoraRowsMax*max_rank] + fp16[max_tokens*max_rank]
     // exec/looped_device.h; null = no loop. shared_ptr: deleter bound at creation, the type stays incomplete
     // here.
     std::shared_ptr<LoopedDevice> looped_;
     // Looped hooks before executed layer `layer`: anchor save, pass entry, cross-pass mixer, LoopCD.
     void looped_before_layer_(int layer, int n, cudaStream_t stream);
-    size_t lora_scratch_sz_ = 0;
-    void lora_delta_(const LoraWeights& w, const void* x, void* y, int n, cudaStream_t stream);
-    // The active adapter's (layer, p) delta into y; no-op without an adapter or that pair.
-    void lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream);
-    void wire_inkling_lora_();  // InklingRuntime::lora = the active adapter + its scratch planes
     const ControlVectorDevice* cvec_ = nullptr;
-    float cvec_scale_ = 0.0f;
-    void control_vector_add_(int layer, int n, cudaStream_t stream);
-    std::vector<int> lens_rows_;  // logit lens: rows stashed per layer, [layer x rows x d_model] FP16
-    int lens_layers_ = 0;         // layers stashed since set_lens_rows
-    VramOwned<char> lens_scratch_;
-    size_t lens_scratch_bytes_ = 0;
-    void post_layer_taps_(int layer, int n, cudaStream_t stream);  // logit lens rows + feature_tap
-    const SaeDevice* sae_ = nullptr;
     std::vector<SaeRowSpec> sae_rows_;
-    int sae_n_readout_ = 0;
-    bool sae_ran_ = false;
-    std::vector<int32_t> sae_h_int_;  // host mirror of sae_idx_: rows | readout slot | clamp offsets | ids
-    std::vector<float> sae_h_vals_;
-    VramOwned<float> sae_x_, sae_acts_, sae_vals_, sae_out_;  // out: [readout, width] acts, then err pairs
-    VramOwned<int32_t> sae_idx_;
-    void sae_apply_(int n, cudaStream_t stream);
     int max_logit_tokens_ = 0;     // max tokens needing LM head projection (= max(max_batch_size, 8))
     int kv_block_size_ = kKVBlockSize;  // real KV block size (set_kv_block_size)
     int cur_n_tokens_ = 0;         // set by forward_logits for use by run_ffn
@@ -1462,8 +1423,11 @@ private:
                       shexp_overlap_.pending,
                       prenorm_,
                       smallm_xq_tag_,
-                      norm_fold_};
+                      norm_fold_,
+                      inkling_,
+                      max_tokens_};
     GemmRouter gemm_{svc_};
+    ExecSteering steering_{svc_};
 };
 
 }  // namespace imp

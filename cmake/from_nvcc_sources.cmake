@@ -9,8 +9,9 @@ set(IMP_FROM_NVCC_SOURCES
     src/exec/executor_attention_helpers.cpp
     src/exec/executor_kda.cpp
     src/exec/executor_logit_lens.cpp
+    src/exec/steering/exec_steering_logit_lens.cpp
     src/exec/executor_looped.cpp
-    src/exec/executor_lora.cpp
+    src/exec/steering/exec_steering_lora.cpp
     src/exec/executor_sparse_prefill.cpp
     src/exec/executor_workspace_buffers.cpp
     src/exec/gdn_ragged.cpp

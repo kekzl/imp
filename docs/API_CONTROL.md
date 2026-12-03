@@ -25,7 +25,7 @@ Endpoint list and shared error rules: [`API.md`](API.md).
 
 ## Steering with a control vector
 
-`"control_vector": NAME` or `{"name": NAME, "scale": s}` (default scale 1) on chat requests adds `s * direction.l` to the hidden state after every layer `l` the file carries (roadmap row 114, `src/exec/executor_control_vector.cu`). Vectors load at startup: `--control-vector NAME=PATH`, llama.cpp `cvector-generator` GGUF (`direction.N`, F32 [d_model], N >= 1).
+`"control_vector": NAME` or `{"name": NAME, "scale": s}` (default scale 1) on chat requests adds `s * direction.l` to the hidden state after every layer `l` the file carries (roadmap row 114, `src/exec/steering/exec_steering_control_vector.cu`). Vectors load at startup: `--control-vector NAME=PATH`, llama.cpp `cvector-generator` GGUF (`direction.N`, F32 [d_model], N >= 1).
 
 | item | behaviour |
 |---|---|
@@ -37,7 +37,7 @@ Endpoint list and shared error rules: [`API.md`](API.md).
 
 ## Reading and clamping SAE features
 
-`imp-server --sae DIR` loads one JumpReLU sparse autoencoder in the Gemma Scope 2 layout (`DIR/config.json` with `hf_hook_point_in: "model.layers.N.output"`, `DIR/params.safetensors` F32 `w_enc`, `w_dec`, `b_enc`, `threshold`, `b_dec`) on the residual after layer N (roadmap row 116, `src/exec/executor_sae.cu`).
+`imp-server --sae DIR` loads one JumpReLU sparse autoencoder in the Gemma Scope 2 layout (`DIR/config.json` with `hf_hook_point_in: "model.layers.N.output"`, `DIR/params.safetensors` F32 `w_enc`, `w_dec`, `b_enc`, `threshold`, `b_dec`) on the residual after layer N (roadmap row 116, `src/exec/steering/exec_steering_sae.cu`).
 
 | item | behaviour |
 |---|---|

@@ -245,7 +245,7 @@ bool SerialPrefill::can_capture_(const Chunk& c, const InferenceState& state, bo
            // n_vision_tokens is a host arg; the graph outlives the request.
            state.vision_embeddings == nullptr &&
            // a capture skips the SAE hook (row 116)
-           !ex->sae_armed();
+           !ex->steering().sae_armed();
 }
 
 // `runtime.prefill_graph` defaults to true, but seven conditions
@@ -311,7 +311,8 @@ void SerialPrefill::mid_chunk_(Request& req, Chunk& c, InferenceState& state,
     Tensor logits_out;
 
     forward_logits_(c, state, block_table, logits_out, pf_stream);
-    svc_.executor->set_sae_rows({}, pf_stream);  // interleaved decode steps must not inherit an SAE arm
+    svc_.executor->steering().set_sae_rows(
+        {}, pf_stream);  // interleaved decode steps must not inherit an SAE arm
 
     // Teacher-forced NLL for this chunk's positions (imp_perplexity).
     // Runs eagerly after the (possibly graph-replayed) forward; hidden_

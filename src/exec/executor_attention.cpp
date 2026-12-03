@@ -914,7 +914,7 @@ void AttnLayerPass::epilogue() {
     if (ex.lora_) {
         if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::O)) {
             if (!has_post_attn_norm) {
-                ex.lora_delta_(*w, ao.data, h.data, n, stream);
+                ex.steering().lora_delta_(*w, ao.data, h.data, n, stream);
             } else {
                 static LogOnce warned;
                 if (warned.first()) {
