@@ -214,9 +214,12 @@ set(IMP_MODEL_SOURCES
     src/model/model_profile.cpp
     src/model/ngram_table.cpp
     src/model/gguf_loader.cpp
+    src/model/gguf_config.cpp
+    src/model/gguf_tokenizer.cpp
     src/model/gguf_parse.cpp
     src/model/gguf_tensor_assign.cpp
     src/model/safetensors_loader.cpp
+    src/model/safetensors_post_load.cpp
     src/model/mtp_head.cpp
     src/model/mtp_head_sibling.cpp
     src/model/safetensors_writer.cpp
@@ -249,6 +252,7 @@ set(IMP_MODEL_SOURCES
     src/model/weight_upload.cpp
     src/model/host_embedding.cpp
     src/model/tokenizer.cpp
+    src/model/tokenizer_json.cpp
     src/model/special_match.cpp
     src/model/fim.cpp
     src/model/tokenizer_nfc.cpp

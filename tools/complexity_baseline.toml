@@ -14,6 +14,9 @@
 #   WeightMap::apply_weights 405 -> 15, map_name 126 -> 8 (entries removed): name rules and per-family
 #   layer matchers as tables (weight_map.cpp, weight_map_layer.cpp; 48 helpers, largest
 #   assign_deepseek_moe 16).
+#   Loader phases (below the threshold, entries removed): load_gguf 239 -> 15 (phases in gguf_loader.cpp,
+#   metadata -> config in gguf_config.cpp, tokenizer in gguf_tokenizer.cpp; largest census_layer 19),
+#   load_safetensors 117 -> 13 (largest 12), Tokenizer::load 103 -> 21 (tokenizer_json.cpp, largest 20).
 #   B-172 step 4b: Engine::mtp_feed_pairs_ 39, mtp_batched_feed_ 28, enable_mtp_spec_decode 26 split under
 #   the threshold on the move into MtpDrafter (feed_chain, collect_feed_rows, mtp_configure_rope);
 #   step_decode_forward 83 -> 43 (MTP accuracy block to spec_mtp_decode.cpp), step_decode 56 -> 55,
@@ -131,7 +134,6 @@ skip_dirs = ["apa"]
 "src/memory/weight_cache_file.cpp::std::unique_ptr<WeightSnapshot> weight_cache_load(const std::string& cache_path, const Model& model)" = 27
 "src/model/chat_template.cpp::bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, const std::string& jinja_str)" = 54
 "src/model/chat_template.cpp::static jinja::Value json_string_to_value(const std::string& json_str)" = 68
-"src/model/gguf_loader.cpp::std::unique_ptr<Model> load_gguf(const std::string& path)" = 239
 "src/model/gguf_tensor_assign.cpp::bool assign_tensor(Model& model, const std::string& name, const Tensor& tensor, GgufWireType gtype)" = 89
 "src/model/hf_config_loader.cpp::bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config& cfg)" = 31
 "src/model/jinja.cpp::Value eval_call(const CallExpr& call)" = 27
@@ -145,12 +147,10 @@ skip_dirs = ["apa"]
 "src/model/safetensors_loader.cpp::static bool load_shard(const std::string& path, std::unordered_map<std::string, Tensor>& tensor_map, ShardInfo& shard, bool llm_compressor_format, bool keep_vision, imp::llm_compressor::TranslationCounters& counters, std::unordered_map<std::string, Tensor>* mtp_out = nullptr, bool sparse = false)" = 57
 "src/model/safetensors_loader.cpp::static bool load_sharded(const std::string& model_dir, std::unordered_map<std::string, Tensor>& tensor_map, std::vector<ShardInfo>& shards, bool keep_vision, std::unordered_map<std::string, Tensor>* mtp_out)" = 26
 "src/model/safetensors_loader.cpp::static void infer_config(ModelConfig& cfg, const std::unordered_map<std::string, Tensor>& tensors)" = 29
-"src/model/safetensors_loader.cpp::std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_head)" = 117
 "src/model/safetensors_writer.cpp::std::string write_safetensors(const std::string& path, const std::vector<SafeTensorsOut>& tensors, const std::vector<std::pair<std::string, std::string>>& metadata)" = 28
 "src/model/sentencepiece_loader.cpp::bool parse_sentencepiece_model(const void* data, size_t size, SentencePieceModel* out, std::string* err)" = 34
 "src/model/tensor_kind_matcher.cpp::TensorKind match_tensor_kind(std::string_view name)" = 78
 "src/model/tensor_kind_name.cpp::const char* tensor_kind_name(TensorKind k)" = 48
-"src/model/tokenizer.cpp::bool Tokenizer::load(const std::string& path)" = 103
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gemma4(const std::string& text) const" = 42
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gpt2(const std::string& text) const" = 36
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_spm(const std::string& text, bool no_prefix) const" = 37
