@@ -17,21 +17,23 @@ namespace imp::server {
 
 // Control bytes no chat text carries; a prompt holding them by accident fails the count check.
 inline constexpr std::string_view kVisionPartMark = "\x1f\x1dimp-vision-part\x1d\x1f";
+// An input_audio part's place (B-176); prepare_audio_parts resolves it before any render.
+inline constexpr std::string_view kAudioPartMark = "\x1f\x1dimp-audio-part\x1d\x1f";
 
-inline size_t count_vision_marks(const std::vector<imp::ChatMessage>& msgs) {
+inline size_t count_vision_marks(const std::vector<imp::ChatMessage>& msgs,
+                                 std::string_view mark = kVisionPartMark) {
     size_t n = 0;
     for (const auto& m : msgs)
-        for (size_t at = m.content.find(kVisionPartMark); at != std::string::npos;
-             at = m.content.find(kVisionPartMark, at + kVisionPartMark.size()))
+        for (size_t at = m.content.find(mark); at != std::string::npos;
+             at = m.content.find(mark, at + mark.size()))
             ++n;
     return n;
 }
 
-inline void strip_vision_marks(std::vector<imp::ChatMessage>& msgs) {
+inline void strip_vision_marks(std::vector<imp::ChatMessage>& msgs, std::string_view mark = kVisionPartMark) {
     for (auto& m : msgs)
-        for (size_t at = m.content.find(kVisionPartMark); at != std::string::npos;
-             at = m.content.find(kVisionPartMark, at))
-            m.content.erase(at, kVisionPartMark.size());
+        for (size_t at = m.content.find(mark); at != std::string::npos; at = m.content.find(mark, at))
+            m.content.erase(at, mark.size());
 }
 
 // Mark k becomes blocks[k], in message order. False when the counts differ: the marks are
@@ -65,17 +67,18 @@ inline std::string gemma4v_image_block(std::string_view boi, std::string_view so
 
 // Mark k becomes blocks[k], the whitespace beside each mark dropped: the Gemma-4 template trims every
 // text part, so HF renders text "a ", image, " b" as "a<|image|>b". False on a count mismatch, the
-// messages untouched.
+// messages untouched. `mark`: kAudioPartMark for the clips.
 inline bool place_trimmed_vision_blocks(std::vector<imp::ChatMessage>& msgs,
-                                        std::span<const std::string> blocks) {
-    if (count_vision_marks(msgs) != blocks.size())
+                                        std::span<const std::string> blocks,
+                                        std::string_view mark = kVisionPartMark) {
+    if (count_vision_marks(msgs, mark) != blocks.size())
         return false;
     const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     size_t k = 0;
     for (auto& m : msgs) {
         std::string& s = m.content;
-        for (size_t at = s.find(kVisionPartMark); at != std::string::npos; at = s.find(kVisionPartMark, at)) {
-            size_t begin = at, end = at + kVisionPartMark.size();
+        for (size_t at = s.find(mark); at != std::string::npos; at = s.find(mark, at)) {
+            size_t begin = at, end = at + mark.size();
             while (begin > 0 && space(s[begin - 1]))
                 --begin;
             while (end < s.size() && space(s[end]))

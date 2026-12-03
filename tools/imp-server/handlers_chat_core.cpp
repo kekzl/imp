@@ -342,6 +342,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         // token ids (every image token shares one id). Folded in content order.
         ctx.snap.vision_content_hash = vision_parts_hash(ctx.params, state.ctx->engine.get(),
                                                          &ctx.snap.vision_part_hashes);
+        fold_audio_hashes(ctx.snap);  // Gemma-4 clips beside the pictures keep their salt (B-176)
         if (state.ctx->engine->media().has_qwen_vision()) {
             // Dynamic resolution: patchify now (CPU only) so each placeholder expands to its own
             // picture's (or frame pair's) token count before the prompt is tokenized.

@@ -89,9 +89,11 @@ public:
     // none is built or on a GEMM failure.
     // draft_vocab > 0: the draft copy or the FP8 head scores rows [0, draft_vocab) only (mtp_draft_vocab).
     // draw_top_k > 0: rows draw_row0.. of stage_draft_draws are drawn instead of the argmax.
+    // d_top2: ranks 1-2 of every scored row, 2 ints per row (diagnostics.mtp_alt_probe), nullptr = none.
     [[nodiscard]] bool lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t* d_out,
                                            cudaStream_t stream, const NvFP4QuantResult* draft_nvfp4 = nullptr,
-                                           int draft_vocab = 0, int draw_row0 = 0, int draw_top_k = 0);
+                                           int draft_vocab = 0, int draw_row0 = 0, int draw_top_k = 0,
+                                           int32_t* d_top2 = nullptr);
     // Coupled MTP drafts (coupled MTP drafts): stages draws[n] (row lv * m + i = the i-th row of
     // the lv-th lm_head_rows_argmax call of one head pass, top_k in [1, SAMPLE_MAX_TOP_K]) and uploads the
     // args. Returns the largest top_k, 0 = nothing staged (the pass takes the argmax).

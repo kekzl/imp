@@ -406,6 +406,8 @@ bool MediaFrontend::attach_qwen_image(Request& req) {
 bool MediaFrontend::encode_image_for(Request& req) {
     if (req.images.empty() || !vision_.is_available())
         return false;
+    if (!req.audios.empty())
+        return encode_image_audio_for_(req);  // Gemma-4 pictures + clips, one buffer (B-176)
     // One block of rows per picture, in prompt order, each its own soft-token count (Gemma-4 keeps the
     // aspect ratio): the k-th image token of the prompt takes row k (launch_replace_vision_embeddings,
     // across prefill chunks via vision_emb_offset).
@@ -440,7 +442,8 @@ bool MediaFrontend::preprocess_image(std::span<const uint8_t> data, ImageData& o
 }
 
 // Audio input: features on the handler thread (AudioPipeline::preprocess), encode on the batch
-// worker, spliced like mmproj images (vision_emb at the audio soft token).
+// worker, spliced like mmproj images (vision_emb at the audio soft token). With pictures too the
+// request goes through encode_image_for (one buffer for both, media_mixed.cpp).
 bool MediaFrontend::encode_audio_for(Request& req) {
     if (req.audios.empty() || !audio_.is_ready() || !req.images.empty())
         return false;

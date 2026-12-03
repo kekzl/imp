@@ -531,6 +531,7 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
                         return false;
                     }
                     ctx.params.audios.push_back(base64_decode(data.get<std::string>()));
+                    text_parts += imp::server::kAudioPartMark;  // the clip's place (prepare_audio_parts)
                     if (ctx.params.audios.back().empty() && ctx.params.audio_error.empty())
                         ctx.params.audio_error = "could not read input_audio: data is not base64";
                 } else if (type == "video") {

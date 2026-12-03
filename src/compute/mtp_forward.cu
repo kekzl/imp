@@ -13,6 +13,7 @@
 #include "compute/mtp_forward.h"
 #include "compute/mtp_forward_internal.h"
 #include "compute/mtp_draft_rows.h"
+#include "compute/rowwise_topm.h"  // rowwise_top2_probe (diagnostics.mtp_alt_probe)
 #include "compute/activation.h"     // swiglu, shared_expert_gate_scale
 #include "compute/embedding.h"      // embedding_lookup (handles quantized tables)
 #include "compute/gemm.h"
@@ -961,7 +962,8 @@ static bool mtp_lm_head_logits(MtpDraftWorkspace& ws, const Tensor& main_lm_head
 // Logits of ws.d_h_final, then argmax into the caller's slot (see mtp_draft_step).
 bool mtp_emit_token(MtpDraftWorkspace& ws, const Tensor& main_lm_head, int hidden_dim, int vocab_size,
                     int* out_token_id, cudaStream_t stream, const NvFP4QuantResult* lm_head_nvfp4,
-                    int32_t* d_out_token, const void* lm_head_fp8, const float* lm_head_fp8_scales) {
+                    int32_t* d_out_token, const void* lm_head_fp8, const float* lm_head_fp8_scales,
+                    int32_t* d_top2) {
     // Feed-only step (prefill / verify catch-up): the KV append above is the
     // whole point — skip the lm_head GEMV, argmax and stream sync.
     if (out_token_id == nullptr && d_out_token == nullptr)
@@ -979,6 +981,8 @@ bool mtp_emit_token(MtpDraftWorkspace& ws, const Tensor& main_lm_head, int hidde
     if (!mtp_lm_head_logits(ws, main_lm_head, hidden_dim, vocab_size, stream, lm_head_nvfp4, lm_head_fp8,
                             lm_head_fp8_scales, f32_lm))
         return false;
+    rowwise_top2_probe(f32_lm ? static_cast<const float*>(ws.d_logits_f32) : nullptr, 1, vocab_size, d_top2,
+                       0, stream);
 
     // argmax straight into caller's device slot: no D2H, no sync (caller drains in one copy).
     if (d_out_token != nullptr) {
@@ -1044,7 +1048,7 @@ static void keep_first(cudaError_t& first, cudaError_t err) {
 bool mtp_draft_step(const MtpDraftStepArgs& a) {
     const auto& [prev_token_id, d_h_prev, mtp_p, main_tok_emb_p, main_lm_head_p, ws_p, hidden_dim, vocab_size,
                  out_token_id, stream, lm_head_nvfp4, d_prev_token, d_out_token, lm_head_fp8,
-                 lm_head_fp8_scales] = a;
+                 lm_head_fp8_scales, d_top2] = a;
     const MtpHead& mtp = *mtp_p;
     const Tensor& main_tok_emb = *main_tok_emb_p;
     const Tensor& main_lm_head = *main_lm_head_p;
@@ -1105,7 +1109,7 @@ bool mtp_draft_step(const MtpDraftStepArgs& a) {
         if (!mtp_qwen4exp_layer(d_h_prev, mtp, ws, hidden_dim, stream))
             return false;
         return mtp_emit_token(ws, main_lm_head, hidden_dim, vocab_size, out_token_id, stream, lm_head_nvfp4,
-                              d_out_token, lm_head_fp8, lm_head_fp8_scales);
+                              d_out_token, lm_head_fp8, lm_head_fp8_scales, d_top2);
     }
     cudaError_t copy_err = cudaSuccess;  // first failed D2D copy below; checked before emitting a token
 
@@ -1422,7 +1426,7 @@ bool mtp_draft_step(const MtpDraftStepArgs& a) {
     }
 
     return mtp_emit_token(ws, main_lm_head, hidden_dim, vocab_size, out_token_id, stream, lm_head_nvfp4,
-                          d_out_token, lm_head_fp8, lm_head_fp8_scales);
+                          d_out_token, lm_head_fp8, lm_head_fp8_scales, d_top2);
 }
 
 namespace {

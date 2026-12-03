@@ -387,6 +387,10 @@ void Engine::bind_cache_key_tokens_(Request& req) const {
     req.cache_key_tokens.clear();
     if (req.vision_content_hash == 0)
         return;
+    // Images and audio in one request (B-176): one pad id cannot key both kinds; the salt path
+    // (prefix_salt_ = the hash over every picture and clip) keeps them apart.
+    if ((!req.images.empty() && !req.audios.empty()) || req.vision_token_id2 >= 0)
+        return;
     int32_t pad = -1;
     if (!req.qwen_patches.empty())
         pad = media_.image_pad_id();
