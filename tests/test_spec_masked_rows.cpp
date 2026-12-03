@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "runtime/spec_accept.h"
+#include "runtime/spec_mask_econ.h"
 #include "runtime/spec_masked_rows.h"
 
 #include <algorithm>
@@ -229,6 +230,48 @@ TEST(SpecMaskedRows, OutOfOrderRowStopsTheMasking) {
     EXPECT_EQ(m.masked(), 0);
     EXPECT_FALSE(m.extends(0));
     EXPECT_EQ(std::count(row.begin(), row.end(), -FLT_MAX), 0);
+}
+
+// spec_mask_econ.h: n verifies of K drafts, m masked rows and e emitted each, per-verify wall and mask ms.
+namespace {
+MaskedVerifyTally tally(int n, int K, double m, double e, double wall, double mask) {
+    MaskedVerifyTally t;
+    for (int i = 0; i < n; i++)
+        masked_verify_count(t, K, 0, 0, wall, mask);
+    t.masked = std::llround(m * n);
+    t.emitted = std::llround(e * n);
+    return t;
+}
+}  // namespace
+
+// Without mask cost the verdict is the unmasked MTP guard's, for every sample and emit rate.
+TEST(MaskedVerifyEcon, FreeMasksReduceToTheMtpGuard) {
+    for (int n : {1, 7, 8, 20}) {
+        for (int K : {1, 2, 3}) {
+            for (int emitted = 1; emitted <= 4 * n; emitted++) {
+                MaskedVerifyTally t = tally(n, K, K + 1, 0, 15.0, 0.0);
+                t.emitted = emitted;
+                const bool mtp = mtp_econ_uneconomic(n, emitted, static_cast<long long>(K) * n, -1.0f);
+                const float edge = static_cast<float>(n) * mtp_econ_min_emit(n, K * n, -1.0f);
+                if (std::abs(static_cast<float>(emitted) - edge) > 1e-3f) {  // < vs <= at the edge
+                    EXPECT_EQ(masked_verify_uneconomic(t, -1.0f), mtp) << n << " " << K << " " << emitted;
+                }
+            }
+        }
+    }
+}
+
+// The GPU A/B before the cheap length mask (Qwen3.8-27B, mtp_k 2): ~15 ms verify, ~8 ms per host mask,
+// 2.9 masked rows and 1.664 emitted per verify. 22.9 ms per token vs ~16.3 eager: doomed. The same
+// verify at 0.7 ms per mask and tool_required's 2.215 emitted: 7.7 vs ~9.0 ms, kept.
+TEST(MaskedVerifyEcon, ExpensiveMasksFallBackToEagerCheapOnesKeepSpeculating) {
+    EXPECT_TRUE(masked_verify_uneconomic(tally(8, 2, 2.9, 1.664, 15.0 + (2.9 * 8.0), 2.9 * 8.0), -1.0f));
+    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, 2.9, 2.215, 15.0 + (2.9 * 0.7), 2.9 * 0.7), -1.0f));
+    // 8.5 ms per token: above the unmasked break-even (8.3), below it plus eager's own mask (9.0).
+    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, 2.9, 2.0, 15.0 + (2.9 * 0.7), 2.9 * 0.7), -1.0f));
+    // Below the sample, and with the guard off (mtp_econ_min_emit 0), never.
+    EXPECT_FALSE(masked_verify_uneconomic(tally(7, 2, 2.9, 1.664, 15.0 + (2.9 * 8.0), 2.9 * 8.0), -1.0f));
+    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, 2.9, 1.664, 15.0 + (2.9 * 8.0), 2.9 * 8.0), 0.0f));
 }
 
 }  // namespace imp

@@ -1037,8 +1037,11 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
         (void)spec_.verify_abandon(req->id, st.hybrid, st.rec_slot, ch.p0, /*count_miss=*/false, stream);
         return Verdict::kDeclined;
     }
-    if (rows)
+    if (rows) {
         rows->finish();  // FSM back at row 0: the emit loop advances it with the accepted tokens
+        st.mask_rows = rows->masked();
+        st.mask_ms = rows->mask_ms();
+    }
 
     if (svc_.rc.diagnostics->spec_trace)
         trace_verify(ch, st.nd.tokens, st.mc, vb.h_argmax.as<int32_t>(), svc_.executor.get(),
@@ -1120,9 +1123,9 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
                                 st.state, ch, matched, *req, ver.capture_doomed(), vb.d_chunk_len,
                                 vb.d_context_len, *svc_.executor, captured_forward, stream);
 
-    spec_.record(st.draft_from_mtp, ch.K, matched, emitted,
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count(),
-                 st.sampled);
+    const double wall_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count();
+    spec_.record(st.draft_from_mtp, ch.K, matched, emitted, wall_ms, st.sampled);
     // (request-end stats logging lives in finish_request)
 
     account_verify(*req, ch.K, matched, emitted, st.draft_from_prediction);
@@ -1130,6 +1133,10 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
         mtp_verify_econ(
             spec_.mtp().active(), scfg, emitted, ch.K, matched, [&] { return spec_.mtp().request_k(*req); },
             [&] { return spec_.mtp().chain_k(); }, [&](const char* why) { spec_.mtp().unbind(why); });
+    // Host row masks priced against eager's one mask per token: slower = eager for the rest of the request.
+    if (st.draft_from_mtp && st.mask_rows > 0 &&
+        SpecDecoder::judge_masked_verify(*req, scfg, ch.K, st.mask_rows, emitted, wall_ms, st.mask_ms))
+        spec_.mtp().unbind("masked verify slower than eager");
     judge_spec_giveup(*req, scfg, svc_.offload_mgr != nullptr, spec_.dspark_on());
 }
 

@@ -81,11 +81,16 @@ public:
     [[nodiscard]] const char* sampling_refusal(const Request& req) const;
     // Multi-candidate chunks: refused under penalties (not replicated) and sampling (draws per candidate).
     [[nodiscard]] static bool mc_refused(const Request& req);
-    // A constrained request the verify cannot serve: a sampled one with speculative.sampled_constrained off.
+    // A constrained request the verify cannot serve: sampled with speculative.sampled_constrained off, or
+    // its masked verifies proved slower than eager (judge_masked_verify).
     [[nodiscard]] static bool constrained_refused(const Request& req, const cfg::Speculative& scfg);
     // Sampled with a live constraint: the verify masks every row on the device (spec_constrained_rows.h)
     // instead of mask-checking a greedy row's argmax.
     [[nodiscard]] static bool masks_rows(const Request& req);
+    // One MTP-drafted masked verify into req.spec_mask_tally; true when it just doomed the request to eager
+    // (spec_mask_econ.h), the caller then unbinds MTP.
+    [[nodiscard]] static bool judge_masked_verify(Request& req, const cfg::Speculative& scfg, int drafted,
+                                                  int masked, int emitted, double wall_ms, double mask_ms);
     // Does req's constraint mask, in its current FSM state, allow `tok`? apply_mask over a zero row,
     // one float back; false on any error (the caller then stops accepting).
     [[nodiscard]] bool constraint_allows(const Request& req, int32_t tok, cudaStream_t stream);
