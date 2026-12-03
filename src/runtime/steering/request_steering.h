@@ -59,6 +59,11 @@ public:
     int active_control_vector() const { return active_cvec_; }
     float active_control_vector_scale() const { return active_cvec_scale_; }
     size_t control_vector_salt() const;  // prefix-cache salt: steered KV never serves an unsteered prompt
+    // A LoRA adapter, control vector or SAE was loaded: prefix salts carry ids of this process, so the
+    // persistent prefix cache (runtime/prefix_persist/) must not write the blocks.
+    [[nodiscard]] bool process_local_salts() const {
+        return !lora_adapters_.empty() || !control_vectors_.empty() || sae_ != nullptr;
+    }
 
     // SAE: one Gemma Scope layout dir per engine; width, 0 = refused.
     int sae_load(const std::string& dir);

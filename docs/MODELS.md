@@ -117,6 +117,12 @@ Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 GGUF 
 
 Several images per request are supported on this tower (repeat `--image`, or several `image_url` parts), read in prompt order.
 
+Gemma-4 SafeTensors prompt (both towers above):
+
+- Each image part renders through the model's own chat template where it sits, as HF Gemma4Processor expands it (`<|image>` + 256 x `<|image|>` + `<image|>`, the whitespace beside it trimmed): any user turn, with `tools` and `enable_thinking`.
+- Prompt ids equal HF's on gemma-4-E4B-it for a picture in the second user turn with tools and thinking (358 tokens) and for two pictures between text (531 tokens): `Gemma4vPromptTokens`, fixture `tests/fixtures/gemma4v_prompt.json`.
+- The GGUF mmproj towers keep the first-user-turn layout ([API_FEATURES](API_FEATURES.md#images)).
+
 `Qwen3VLForConditionalGeneration`, `Qwen3VLMoeForConditionalGeneration`, `Qwen3_5MoeForConditionalGeneration` and `Qwen3_5ForConditionalGeneration` are registered; the dense 4B, the Qwen3.6-35B MoE and the dense Qwen3.8-27B are validated end to end. A VL checkpoint also loads text-only: the tower is never run without an image.
 
 `vision_config.model_type` decides, matched against the family registry (`src/vision/vision_family.cpp`): `qwen3_vl`, `qwen3_5` and `qwen3_5_moe` name the Qwen3-VL tower, `internvl_vision` the InternVL one, `gemma4_vision` the Gemma-4 one. Exact names rather than a shape fingerprint on purpose: a checkpoint that merely *resembles* a layout must keep hitting the loud text-only path.
@@ -161,14 +167,14 @@ A Gemma-4 SafeTensors checkpoint with a `gemma4_audio` `audio_config` and `model
 | sample rate | 16000 Hz, no resampler: other rates `400` naming the rate |
 | length | 30 s per clip at most (HF truncates, imp refuses: `400`), one 20 ms frame at least; 8 parts per request |
 | tokens | one per 40 ms, HF `Gemma4Processor` arithmetic (mel frames through two stride-2 convs): 2.3 s = 58 |
-| prompt | one `<\|audio\|>` per clip ahead of the first user turn's text, expanded to `<boa>` + N x `<\|audio\|>` + `<eoa>`; a literal `<\|audio\|>` in the text: `400` |
-| mixing | `input_audio` with `image_url` or `video` in one request: `400`; not on `/v1/messages`, `/v1/responses` or `imp-cli` |
+| prompt | one `<\|audio\|>` per clip at its part in its message, the whitespace beside it trimmed (HF `Gemma4Processor.apply_chat_template`, ids equal on 4 chats: `Gemma4MixedPromptTokens`); under a hard-coded `--chat-template` ahead of the first user turn's text. Expanded to `<boa>` + N x `<\|audio\|>` + `<eoa>`; a literal `<\|audio\|>` in the text: `400` |
+| mixing | `input_audio` with `image_url` in one request on a load with both Gemma-4 towers (gemma-4-E4B-it): every part at its place, in request order, one embedding buffer in prompt order (B-176); with `video`, or with pictures on any other model: `400`; not on `/v1/messages`, `/v1/responses` or `imp-cli` |
 
 - Front end: HF `Gemma4AudioFeatureExtractor` (128 HTK mel bins, 20 ms Hann frames every 10 ms, log(mel + 0.001)), golden vs transformers 5.22.1 within 1e-4 (`tests/test_audio_features.cpp`).
 - Encoder: 12 Conformer blocks (chunked relative-position attention, light conv) + embedder into the LM width (`src/audio/`); on the card 565.9 MiB of weights (linears FP16, the rest FP32), 645.0 MiB with scratch for a 30 s clip (load log, gemma-4-E4B-it). Worst-row embedding cosine vs HF fp32 0.999976 on a 2.3 s clip, front end on the WAV samples within 4.77e-07 (`test_gemma4_audio_encoder.cpp`).
 - Placeholder positions take PLE token row `pad_token_id` and the encoder rows as projection input (HF `Gemma4Model.forward`).
-- Clip bytes salt the prefix cache like images.
-- [gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it), greedy: a 10.4 s LibriSpeech clip (`Narsil/asr_dummy` `1.flac`, 278 prompt tokens, 261 audio) transcribes to the same text as HF transformers fp32. gemma-4-E2B-it is untested (not local). Gemma-4-12B-NVFP4 has no tower; Gemma-4-26B/31B declare no audio.
+- Clip bytes salt the prefix cache like images; with pictures in the same request the salt covers both.
+- [gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it), greedy: a 10.4 s LibriSpeech clip (`Narsil/asr_dummy` `1.flac`, 278 prompt tokens, 261 audio) transcribes to the same text as HF transformers fp32 (`[audio, text]`: the same prompt before and after the clips moved to their part). Rerun: `tools/gemma4_mixed/mixed_e2e.sh` with `IMP_E2E_HF_REF=1` (prompt tokens, first token and greedy text vs HF for the audio, mixed and reversed requests). gemma-4-E2B-it is untested (not local). Gemma-4-12B-NVFP4 has no tower; Gemma-4-26B/31B declare no audio.
 
 ## Format notes
 

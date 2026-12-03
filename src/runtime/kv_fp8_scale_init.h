@@ -24,14 +24,6 @@ void apply_checkpoint_fp8_kv_scales(GraphExecutor& ex, const Model& model,
                                     const std::vector<int>& kv_layer_map, QType kv_dtype,
                                     const RuntimeConfig& rc);
 
-// Persisted prefix-cache key: a static mode is folded in so blocks never restore under another
-// scale; legacy keeps the model fingerprint (old cache files stay valid).
-[[nodiscard]] uint64_t prefix_cache_fingerprint(uint64_t model_fingerprint, QType kv_dtype,
-                                                const RuntimeConfig& rc);
-
-// calibrate mode knows its scale only after warmup: no prefix-cache restore at init.
-[[nodiscard]] bool prefix_cache_restore_allowed(QType kv_dtype, const RuntimeConfig& rc);
-
 // calibrate mode on FP8 KV: one fixed-text prefill through the public request path, then static
 // per-layer scales. Call before any decode graph capture. run_forward false only warns when no
 // calibration ran (the MXFP4 warmup skips its forward).

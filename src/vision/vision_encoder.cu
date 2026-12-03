@@ -1,4 +1,5 @@
 #include "vision/vision_encoder.h"
+#include "vision/deepstack_inject.h"
 #include "vision/gemma4v_encoder_kernels.h"
 #include "memory/engine_arena.h"
 #include "compute/gemm_lt_ex.h"
@@ -329,8 +330,8 @@ __global__ void mul_tensors_kernel(const half* __restrict__ a, const half* __res
 __global__ void replace_vision_embeddings_v2_kernel(half* __restrict__ hidden,
                                                     const int32_t* __restrict__ token_ids,
                                                     const half* __restrict__ vision_emb, int vision_token_id,
-                                                    int n_tokens, int d_model, int n_vision_tokens,
-                                                    int emb_offset) {
+                                                    int vision_token_id2, int n_tokens, int d_model,
+                                                    int n_vision_tokens, int emb_offset) {
     // blockIdx.x = vision token index within THIS call's token span. Under
     // chunked prefill that span is one chunk, so the embedding this position
     // wants sits `emb_offset` further into the buffer.
@@ -339,11 +340,12 @@ __global__ void replace_vision_embeddings_v2_kernel(half* __restrict__ hidden,
     if (emb_idx >= n_vision_tokens)
         return;
 
-    // Find the vision_idx-th occurrence of vision_token_id
+    // Find the vision_idx-th placeholder of either id (rows are in prompt order across both)
     int count = 0;
     int token_pos = -1;
     for (int i = 0; i < n_tokens; i++) {
-        if (token_ids[i] == vision_token_id) {
+        const int32_t t = token_ids[i];
+        if (t == vision_token_id || (vision_token_id2 >= 0 && t == vision_token_id2)) {
             if (count == vision_idx) {
                 token_pos = i;
                 break;
@@ -982,19 +984,19 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
 }
 
 // ---- Public kernel launcher for embedding replacement ----
-// `emb_offset` is how many image tokens earlier chunks already placed; see
-// vision/deepstack_inject.h, whose kernel has to agree with this one.
+// Contract in vision/deepstack_inject.h, whose add kernel has to agree with this one.
 void launch_replace_vision_embeddings(half* hidden, const int32_t* token_ids, const half* vision_emb,
-                                      int vision_token_id, int n_tokens, int d_model, int n_vision_tokens,
-                                      int emb_offset, cudaStream_t stream) {
+                                      int vision_token_id, int vision_token_id2, int n_tokens, int d_model,
+                                      int n_vision_tokens, int emb_offset, cudaStream_t stream) {
     if (n_vision_tokens <= 0)
         return;
     const int remaining = n_vision_tokens - emb_offset;
     if (emb_offset < 0 || remaining <= 0)
         return;
     replace_vision_embeddings_v2_kernel<<<remaining, 256, 0, stream>>>(hidden, token_ids, vision_emb,
-                                                                       vision_token_id, n_tokens, d_model,
-                                                                       n_vision_tokens, emb_offset);
+                                                                       vision_token_id, vision_token_id2,
+                                                                       n_tokens, d_model, n_vision_tokens,
+                                                                       emb_offset);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

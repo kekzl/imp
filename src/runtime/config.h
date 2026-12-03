@@ -348,6 +348,9 @@ struct RuntimeConfig {
     // (e.g. speculative.mtp_k=-1 pairing with ngram off) instead of
     // silently overriding it.
     std::vector<std::string> explicit_keys;
+    // The value each explicit_keys entry took (same index): the persistent prefix cache keys its
+    // file on the numerics sections (runtime/prefix_persist/persist_identity.h).
+    std::vector<std::string> explicit_values;
     [[nodiscard]] bool was_set(std::string_view dotted_key) const {
         for (const auto& k : explicit_keys)
             if (k == dotted_key)

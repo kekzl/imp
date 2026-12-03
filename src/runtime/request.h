@@ -395,11 +395,12 @@ struct Request {
     // vision_emb at offset==0; shared_ptr auto-frees on the last reference. Empty for text.
     std::vector<std::shared_ptr<ImageData>> images;
     // Gemma-4 audio clips (log-mel features), prompt order. The batch worker encodes them into
-    // vision_emb with vision_token_id = the audio soft token and clears this; a request carries
-    // images or audio, not both (one splice id).
+    // vision_emb with vision_token_id = the audio soft token and clears this. With images too
+    // (B-176): vision_token_id = image soft token, vision_token_id2 = audio token, rows in prompt order.
     std::vector<std::shared_ptr<AudioFeatures>> audios;
     std::shared_ptr<Buffer> vision_emb;
     int32_t vision_token_id = -1;
+    int32_t vision_token_id2 = -1;  // second splice id; -1 = one kind of placeholder
     int n_vision_tokens = 0;
 
     // Qwen3-VL, per-request. `qwen_patches` holds CPU-preprocessed images in prompt order; the

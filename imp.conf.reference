@@ -221,6 +221,21 @@ swa_snapshot_mb             = 0
 # recurrent snapshot chains (Qwen3.8-27B-NVFP4, 8 chats x ~31k, 8000-block
 # pool, 16384: TTFT sum 213.1 -> 21.3 s).
 host_spill_mb               = -1
+# Persistent prefix cache (roadmap row 126): a directory, "" = off. At engine
+# teardown (shutdown, model swap, idle unload) the cached prefix blocks, and on
+# GDN/SSM hybrids their recurrent snapshots, are written to
+# "<dir>/<model>-<path-hash>.impkv" (temp file, fsync, rename, mode 0600: it
+# holds conversation KV); the next load of the same checkpoint restores them
+# before /health turns ready. Valid only for the same checkpoint files, KV
+# layout, KV-changing config keys and imp binary, else ignored with one INFO
+# line; a corrupt or truncated file is ignored with a WARN. Off for Inkling,
+# MLA, SWA layers, FP8 KV unless fp8_scale = "checkpoint", and no save after a
+# LoRA adapter, control vector or SAE was loaded. Keep it outside the model
+# directory. imp-server --prefix-cache <file> names one file instead.
+persist_dir                 = ""
+# Cap on that file, GiB: the newest snapshots with their KV chains first, then
+# the newest blocks. 0 = no cap. The restore reads the whole file at load.
+persist_max_gb              = 8.0
 # Pin the KV pool to exactly this many blocks instead of sizing it from the
 # VRAM budget. 0 = auto (the default). Useful when several processes share a
 # card and the pool should be a declared quantity rather than "whatever was
@@ -372,9 +387,9 @@ attn_scores_mib      = 384
 # nemotron_h_moe, llama, gpt_oss (NIAH + tok/s gate, #2405), 0 elsewhere.
 # 0 = off. Contexts at or below the budget are bit-identical to dense.
 # F16/FP8/NVFP4 KV, uniform geometry; refused with absorbed MLA decode,
-# speculative.token_recycling (on by default under --gpu-layers) or the persistent prefix cache
-# (src/runtime/vram_budget.cpp sparse_minmax_refusal); kv_cache.host_spill_mb carries the
-# pages of a spilled block, so it no longer turns auto off; SWA / StreamingLLM
+# speculative.token_recycling (on by default under --gpu-layers)
+# (src/runtime/vram_budget.cpp sparse_minmax_refusal); kv_cache.host_spill_mb and
+# kv_cache.persist_dir carry the pages of a block, so neither turns auto off; SWA / StreamingLLM
 # layers and spec verify chunks keep full attention. Costs a metadata pool of
 # ~12.5% (FP8 KV) / ~6.25% (F16 KV) / 22.2% (NVFP4 KV, Qwen3.8-27B) of the K+V
 # pool bytes, planned and grown with a growable KV pool (#2364).

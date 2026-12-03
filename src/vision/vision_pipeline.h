@@ -72,6 +72,11 @@ public:
         return {soft_token_id_, boi_id_, eoi_id_, num_image_tokens()};
     }
     const VisionModel* vision_model() const noexcept { return model_; }
+    // A SafeTensors checkpoint's Gemma-4 tower (init_from_tower), not a GGUF mmproj: its pictures
+    // render through the model's own chat template, as HF Gemma4Processor does (B-177).
+    [[nodiscard]] bool checkpoint_gemma4v() const noexcept {
+        return encoder_ && model_ && !owned_ && model_->config.is_gemma4v;
+    }
 
 private:
     std::unique_ptr<VisionModel> owned_;  // the mmproj tower; a checkpoint's tower stays the Model's

@@ -193,7 +193,11 @@ Structured output disables thinking on its own: `json_mode`, `json_schema`, `too
 
 ✅ on `/v1/chat/completions`, as `image_url` content parts.
 
-- Multiple images encoded in prompt order, max `--max-images-per-request` (default 8): Qwen3-VL / InternVL and the mmproj towers (Gemma-3, Gemma-4; Gemma-4-26B-A4B-it-NVFP4's own SafeTensors tower rides the same path), which take a fixed 256 tokens per picture. Qwen3-VL / InternVL: each picture sits where its part is in its turn, so a later screenshot leaves the earlier prompt (and its prefix cache) untouched; tool definitions render as in a text request. mmproj towers: all pictures ride the first user turn, in content order; image parts outside the first user message, `tools`, `enable_thinking` or `reasoning_effort` together with images: `400`; an image token typed into the text (`<image_soft_token>`) makes the placeholder count differ from the pictures: `400`. Image parts on a server without a chat template (`--chat-template none`): `400`.
+- Multiple images encoded in prompt order, max `--max-images-per-request` (default 8): Qwen3-VL / InternVL, the Gemma-4 SafeTensors towers (Gemma-4-26B-A4B-it-NVFP4, gemma-4-E4B-it) and the GGUF mmproj towers (Gemma-3, Gemma-4); the Gemma towers take a fixed 256 tokens per picture.
+  - Qwen3-VL / InternVL: each picture sits where its part is in its turn, so a later screenshot leaves the earlier prompt (and its prefix cache) untouched; tool definitions render as in a text request.
+  - Gemma-4 SafeTensors: the same, through the model's own chat template, each picture as HF Gemma4Processor expands it (`<|image>` + 256 x `<|image|>` + `<image|>`, the whitespace beside it trimmed); `tools`, `enable_thinking` and `reasoning_effort` render as in a text request.
+  - GGUF mmproj towers: all pictures ride the first user turn, in content order; image parts outside the first user message, `tools`, `enable_thinking` or `reasoning_effort` together with images: `400`.
+  - An image token typed into the text (`<image_soft_token>`, `<|image|>`) makes the placeholder count differ from the pictures: `400`. Image parts on a server without a chat template (`--chat-template none`): `400`.
 - Picture wider or taller than 16384 px: `400`.
 - Formats: JPEG and PNG. GIF, BMP, WebP and every other format: `400` (#2401).
 

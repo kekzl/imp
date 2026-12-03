@@ -114,7 +114,9 @@ void LayerExtras::pli_inputs_run_(const InferenceState& state, int n, cudaStream
          stream);
     // HF Gemma4Model.forward: placeholder ids -> text pad id for the table lookup only; the
     // projection reads the merged embedding (encoder rows), which hidden_ holds here.
+    // Images and audio in one request (B-176) pad both placeholder ids.
     const int32_t mm_id = state.n_vision_tokens > 0 ? state.vision_token_id : -1;
+    const int32_t mm_id2 = state.n_vision_tokens > 0 ? state.vision_token_id2 : -1;
     pli_project_combine({.proj = proj.data,
                          .table = svc_.model->pli_table().data,
                          .ids = state.token_ids,
@@ -124,6 +126,7 @@ void LayerExtras::pli_inputs_run_(const InferenceState& state, int n, cudaStream
                          .dim = cfg.pli_dim,
                          .vocab = cfg.pli_vocab,
                          .mm_token_id = mm_id,
+                         .mm_token_id2 = mm_id2,
                          .pad_id = cfg.pli_pad_id,
                          .eps = cfg.rms_norm_eps,
                          .tok_scale = std::sqrt(static_cast<float>(cfg.pli_dim)),
