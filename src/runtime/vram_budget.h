@@ -158,7 +158,6 @@ size_t kv_block_bytes_layer_mean(const ModelConfig& mcfg, QType kv_dtype, int bl
 
 // attention.sparse_topk_tokens metadata gate: nullptr = the key min/max pool is built, else the
 // reason it is refused. One rule for the plan charge and the enable gate (#2360).
-const char* sparse_minmax_refusal(QType kv_dtype, bool mla_absorb, bool token_recycling,
-                                  bool persistent_prefix_cache);
+const char* sparse_minmax_refusal(QType kv_dtype, bool mla_absorb, bool token_recycling);
 
 }  // namespace imp

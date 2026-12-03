@@ -195,6 +195,8 @@ set(IMP_MEMORY_SOURCES
     src/memory/kv_cache_manager.cpp
     src/memory/kv_cache_manager_spill.cpp
     src/memory/kv_cache_manager_session.cpp
+    src/memory/kv_cache_manager_persist.cpp
+    src/memory/prefix_persist_file.cpp
     src/memory/kv_host_spill.cpp
     src/memory/recurrent_snapshot_store.cpp
     src/memory/weight_snapshot.cpp
@@ -534,6 +536,8 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/stop/stop_snapshots.cpp
     src/runtime/kv_pressure/kv_pressure_valve.cpp
     src/runtime/kv_pressure/kv_pressure_swap.cpp
+    src/runtime/prefix_persist/prefix_persist.cpp
+    src/runtime/prefix_persist/persist_identity.cpp
     src/runtime/stop_mask.cpp
     src/runtime/banned_tokens.cpp
     src/runtime/ngram_draft.cpp
@@ -1084,6 +1088,7 @@ if(IMP_BUILD_TESTS)
         tests/test_tensor_kind_matcher.cpp
         tests/test_kv_cache.cpp
         tests/test_kv_session_pins.cpp
+        tests/test_prefix_persist.cpp
         tests/test_kv_accounting.cpp
         tests/test_kv_dtype.cpp
         # kv_cache.fp8_scale selection + checkpoint k_scale / v_scale tensors.

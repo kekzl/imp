@@ -12,6 +12,7 @@
 #include "runtime/decode_graph/decode_graph_runner.h"
 #include "runtime/inkling/inkling_serving.h"
 #include "runtime/kv_pressure/kv_pressure.h"
+#include "runtime/prefix_persist/prefix_persist.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/output/output_capture.h"
 #include "runtime/prefill/ragged_prefill.h"
@@ -393,6 +394,7 @@ private:
                              recurrent_snapshots_,
                              chat_template_};
     RequestSteering steering_{services_, looped_};  // + LoRA adapters (Looped owns the slot when set)
+    PrefixPersist persist_{services_, config_, steering_};  // kv_cache.persist_dir (row 126)
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
     OutputCapture output_{services_};  // embeddings, rerank scores, perplexity, encoder, constraint pool

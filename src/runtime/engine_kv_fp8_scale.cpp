@@ -143,21 +143,6 @@ void apply_checkpoint_fp8_kv_scales(GraphExecutor& ex, const Model& model,
             present, n_kv, below_one);
 }
 
-uint64_t prefix_cache_fingerprint(uint64_t model_fingerprint, QType kv_dtype, const RuntimeConfig& rc) {
-    if (kv_dtype != QType::FP8_E4M3)
-        return model_fingerprint;
-    const Fp8KvScaleMode mode = resolve_fp8_kv_scale_mode(rc);
-    if (mode == Fp8KvScaleMode::Legacy)
-        return model_fingerprint;
-    // One FNV-1a step over the mode byte (+16 split): a cache written under another mode never matches.
-    const uint64_t tag = (static_cast<uint64_t>(mode) + 1u) + (rc.kv_cache->fp8_scale_split ? 16u : 0u);
-    return (model_fingerprint ^ tag) * 0x100000001b3ULL;
-}
-
-bool prefix_cache_restore_allowed(QType kv_dtype, const RuntimeConfig& rc) {
-    return kv_dtype != QType::FP8_E4M3 || resolve_fp8_kv_scale_mode(rc) != Fp8KvScaleMode::Calibrate;
-}
-
 void calibrate_fp8_kv_scales(Engine& engine, QType kv_dtype, int prefill_chunk_size, bool run_forward) {
     const RuntimeConfig& rc = engine.runtime_config();
     GraphExecutor* ex = engine.executor();
