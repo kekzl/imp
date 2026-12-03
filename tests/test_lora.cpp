@@ -326,7 +326,7 @@ TEST(LoraHotSwap, AdapterIsAPrefixCacheKeyAndAnAdmissionBarrier) {
     be.submit(r1.sr);
     ASSERT_TRUE(drain(r1, 180000)) << "first request did not finish";
     EXPECT_EQ(r1.sr->request->cached_tokens, 0);
-    EXPECT_EQ(engine->active_lora(), a);
+    EXPECT_EQ(engine->steering().active_lora(), a);
     // 2. adapter A, warm: the prefix is served from the cache.
     Served r2{make_server_request(ctx, prompt, 4, a)};
     be.submit(r2.sr);
@@ -337,7 +337,7 @@ TEST(LoraHotSwap, AdapterIsAPrefixCacheKeyAndAnAdmissionBarrier) {
     be.submit(r3.sr);
     ASSERT_TRUE(drain(r3, 60000));
     EXPECT_EQ(r3.sr->request->cached_tokens, 0) << "adapter B reused KV computed under adapter A";
-    EXPECT_EQ(engine->active_lora(), b);
+    EXPECT_EQ(engine->steering().active_lora(), b);
     // 4. B warm: B's own entries are reusable.
     Served r4{make_server_request(ctx, prompt, 4, b)};
     be.submit(r4.sr);
@@ -356,7 +356,7 @@ TEST(LoraHotSwap, AdapterIsAPrefixCacheKeyAndAnAdmissionBarrier) {
     EXPECT_EQ(r5.tokens, 48) << r5.finish;
     EXPECT_EQ(r6.tokens, 4) << r6.finish;
     EXPECT_EQ(be.decode_batch_max.load(), 1) << "adapter B was stepped in one batch with adapter A";
-    EXPECT_EQ(engine->active_lora(), b);
+    EXPECT_EQ(engine->steering().active_lora(), b);
 
     be.stop();
     imp_context_free(ctx);

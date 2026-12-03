@@ -469,7 +469,7 @@ TEST_F(HybridBatchedDecodeTest, ThinkCloseRepeatsBatchedVsSolo) {
         req->top_k = 0;
         req->repetition_penalty = 1.05f;
         // IMP_TEST_NOLP=1: no logprobs, so the rows qualify as mixed-step riders
-        // (prefill_ragged_req_ok_ refuses logprobs rows); the delta columns then read -1.
+        // (RaggedPrefill::member_ok refuses logprobs rows); the delta columns then read -1.
         req->logprobs = std::getenv("IMP_TEST_NOLP") == nullptr;
         req->top_logprobs = req->logprobs ? 5 : 0;
         // The server primes a thinking request this way (handlers_chat_core.cpp): the

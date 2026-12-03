@@ -304,9 +304,9 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
 
         int32_t token = evt.token_id;
 
-        // Drops structural stop tokens that slip through: Engine::should_stop's think-block implicit-
-        // close passes one EOS-like token through to recover from empty thinking, which must not render
-        // as "<|im_end|>"/"<|endoftext|>" in user-visible content.
+        // Drops structural stop tokens that slip through: StopAndSnapshot::should_stop's think-block
+        // implicit close passes one EOS-like token through to recover from empty thinking, which must not
+        // render as "<|im_end|>"/"<|endoftext|>" in user-visible content.
         bool is_structural_stop = (snap_tok->is_eos(token));
         if (!is_structural_stop && snap_have_template) {
             for (int32_t stop_id : snap_stop_token_ids) {

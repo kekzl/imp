@@ -288,7 +288,7 @@ ImpError imp_lora_load(ImpContext ctx, const char* path, int32_t* out_id) {
     if (!ctx || !ctx->engine || !path || !out_id)
         return IMP_ERROR_INVALID_ARG;
     try {
-        int id = ctx->engine->lora_load(path);
+        int id = ctx->engine->steering().lora_load(path);
         if (id <= 0)
             return IMP_ERROR_INVALID_MODEL;
         *out_id = id;
@@ -800,11 +800,11 @@ ImpError imp_perplexity(ImpContext ctx, const int32_t* tokens, int n_tokens, dou
         // Chunked-prefill-aware NLL: executor hidden_ only retains the most recent
         // chunk, so accumulate per-chunk instead of post-hoc (which silently scored
         // stale positions once corpus exceeded the resolved chunk size, default 512).
-        if (!ctx->engine->begin_perplexity_capture(std::span(tokens, static_cast<size_t>(n_tokens))))
+        if (!ctx->engine->output().begin_perplexity_capture(std::span(tokens, static_cast<size_t>(n_tokens))))
             return IMP_ERROR_INTERNAL;
         ImpError e = imp_prefill(ctx, tokens, n_tokens);
         double ppl = -1.0;
-        const bool reduced = ctx->engine->end_perplexity_capture(&ppl);  // always frees buffers
+        const bool reduced = ctx->engine->output().end_perplexity_capture(&ppl);  // always frees buffers
         // Do NOT null active_request before imp_context_reset: reset only releases
         // the KV/SSM slot while it still sees the request. Nulling first leaked the
         // KV sequence and GDN slot on every imp_perplexity call.
@@ -1018,7 +1018,7 @@ ImpError imp_enable_mtp_spec_decode(ImpContext ctx, int k) {
     if (!ctx->engine) return IMP_ERROR_INTERNAL;
     if (k <= 0) return IMP_ERROR_INVALID_ARG;
     return imp::api_guard("imp_enable_mtp_spec_decode", [&]() -> ImpError {
-        return ctx->engine->enable_mtp_spec_decode(k) ? IMP_SUCCESS : IMP_ERROR_INVALID_ARG;
+        return ctx->engine->spec().enable_mtp(k) ? IMP_SUCCESS : IMP_ERROR_INVALID_ARG;
     });
 }
 

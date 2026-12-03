@@ -99,7 +99,7 @@ TEST(InklingAutoContext, LargestStepEverySlotFills) {
     EXPECT_EQ(inkling_auto_context(need - 1, 600 * MiB, 576 * KiB, 36 * KiB, 2, 1048576), 79872);
     EXPECT_EQ(inkling_auto_context(need + 2 * 2048 * 36 * KiB, 600 * MiB, 576 * KiB, 36 * KiB, 2, 1048576),
               83968);
-    // RTX 5090 start 2026-11-28 (inkling_fit_context_): plan pool 10610 blocks of 576 KiB, the draft's
+    // RTX 5090 start 2026-11-28 (inkling_fit_context): plan pool 10610 blocks of 576 KiB, the draft's
     // 635801416-byte shard after it, bound 110592 -> 75776.
     EXPECT_EQ(inkling_auto_context(10610 * 576 * KiB, 635801416, 576 * KiB, 36 * KiB, 2, 110592), 75776);
     // One slot holds twice the context of two.

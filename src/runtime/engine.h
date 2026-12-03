@@ -8,15 +8,23 @@
 #include "runtime/batch.h"
 #include "core/cuda_raii.h"
 #include "runtime/cuda_graph.h"
-#include "runtime/prefill_graph_cache.h"
+#include "runtime/prefill/serial_prefill.h"
 #include "runtime/decode_graph/decode_graph_runner.h"
+#include "runtime/inkling/inkling_serving.h"
+#include "runtime/kv_pressure/kv_pressure.h"
 #include "runtime/media/media_frontend.h"
+#include "runtime/output/output_capture.h"
+#include "runtime/prefill/ragged_prefill.h"
 #include "runtime/engine_config.h"
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_metrics_snapshot.h"
 #include "runtime/steering/request_steering.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/spec/spec_decoder.h"
+#include "runtime/spec/spec_verify_driver.h"
+#include "runtime/penalty_history.h"
+#include "runtime/stop/stop_and_snapshot.h"
+#include "runtime/init/engine_init_plan.h"
 #include "core/dispatch_policy_fwd.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/suffix_draft.h"
@@ -34,7 +42,6 @@
 #include "memory/vram_allocator.h"
 #include "vision/inkling_vision.h"
 #include "memory/vram_owned.h"
-#include "runtime/stop_mask.h"
 #include "exec/executor_fwd.h"
 #include "exec/inference_state.h"
 #include "memory/device_owned.h"
@@ -55,17 +62,10 @@ struct QwenPatches;      // src/vision/image_processor.h
 struct Request;          // runtime/request.h: complete only in the TUs that read it
 struct ShadowPlanProbe;  // src/runtime/plan_shadow.h
 struct PlanResult;       // src/memory/plan.h
-struct EncoderWorkspace;   // src/compute/encoder_forward.h
-class LoraAdapter;         // src/lora/lora_adapter.h
 class LayerOffloadManager;     // src/memory/layer_offload.h
 class TokenRecycleTable;       // src/runtime/token_recycle_draft.h
-class ConstraintManager;       // src/runtime/constraint_manager.h
 class RecurrentSnapshotStore;  // src/memory/recurrent_snapshot_store.h
 struct RuntimeConfig;          // src/runtime/config.h: complete only in the TUs that read a key
-
-// Typed owner of the forward-declared workspace: operator() = delete, in engine.cpp. The MTP owners
-// live in spec/spec_decoder.h.
-struct EncoderWorkspaceDeleter { void operator()(EncoderWorkspace* ws) const noexcept; };
 
 class Engine {
 public:
@@ -97,19 +97,19 @@ public:
     // (core/graph_epoch.h, I3) and tears down the families that hold in-flight or request state.
     void invalidate_forward_graphs(const char* reason);
 
-    // LoRA hot-swap (#522): activation-path low-rank deltas, compose with
-    // every quant tier (no weight patching). Swapping invalidates decode
-    // graphs (captures hold adapter kernels/pointers); swap between requests.
-    // lora_load returns adapter id >= 1, or 0 on failure; id 0 = base model.
-    int lora_load(const std::string& path);
+    // LoRA hot-swap (#522): steering().lora_load / active_lora hold the adapters. Swapping
+    // invalidates decode graphs (captures hold adapter kernels/pointers); swap between requests.
     [[nodiscard]] bool lora_set(int id);  // 0 deactivates
     [[nodiscard]] bool lora_unload(int id);  // frees it; slot stays empty, ids never reused (prefix salt = id)
-    int active_lora() const { return active_lora_; }
 
     // Control vector (row 114) activation: RequestSteering::control_vector_select, then the graph re-capture.
     [[nodiscard]] bool control_vector_set(int id, float scale);
     // CFG, control vectors, SAE, logit lens, prompt logprobs (B-172 step 2, runtime/steering/).
     RequestSteering& steering() noexcept { return steering_; }
+    // Stop vocabulary, think state, sampling params, recurrent slots, prefix snapshots, banned
+    // phrases (B-172 step 5, runtime/stop/).
+    StopAndSnapshot& stop_snapshot() noexcept { return stop_; }
+    const StopAndSnapshot& stop_snapshot() const noexcept { return stop_; }
 
     // Lens, SAE, LoRA, control vector, phrase ban, CFG on this load (C-6); add_request drops the rest.
     [[nodiscard]] const EngineCapabilities& capabilities() const { return caps_; }
@@ -118,61 +118,31 @@ public:
     // stale block table pointers when KV blocks are reused)
     void reset_batch_pool_cache();
 
-    // Chunked-prefill-aware teacher-forced perplexity (imp_perplexity).
-    // begin: uploads tokens + zeroes the per-position NLL buffer; prefix-cache
-    // reuse is bypassed while active so every position is forwarded (avoids
-    // stale reads from step_prefill_one's chunk-only hidden_ retention).
-    // end: fixed-order host reduction (bit-reproducible), returns exp(mean
-    // NLL) in *out_ppl, always frees the buffers.
-    [[nodiscard]] bool begin_perplexity_capture(std::span<const int32_t> tokens);
-    [[nodiscard]] bool end_perplexity_capture(double* out_ppl);
-
     // Image, video and audio intake (B-172 step 3, runtime/media/): pending CLI pictures, per-request
     // encode, the mmproj / Qwen3-VL / Inkling2 / audio towers.
     MediaFrontend& media() noexcept { return media_; }
     const MediaFrontend& media() const noexcept { return media_; }
 
-    // Enable MTP-based speculative decoding (MtpDrafter::enable): K = draft length (1-4 typical).
-    // Engine glue: the hybrid verify scratch it prewarms is still Engine's (step 4c). False when the head
-    // is absent or the workspace alloc fails. State and counters: spec().mtp().enabled(), k(), accuracy().
-    [[nodiscard]] bool enable_mtp_spec_decode(int k);
-
-    // Encoder embedder (#836): pooled + L2-normalized embedding for `tokens`.
-    // Only valid when the loaded model is encoder-only (profile().is_encoder).
-    [[nodiscard]] bool encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out);
-    bool is_encoder_model() const { return encoder_ws_storage_ != nullptr; }
-    // The model has a reasoning closer id the engine can force (</think> or Harmony <|end|>, #2420).
-    [[nodiscard]] bool think_closer_available() const noexcept { return think_end_id_ >= 0; }
-    // Tokens one encoder_embed call can take, [CLS]/[SEP] included (0 = not an encoder).
-    int encoder_max_tokens() const;
-
-    // Capture-fidelity tallies (diagnostics.spec_capture_fidelity). checked is
-    // the number of cached-graph replays compared against an eager forward of
-    // the same state; differing counts those whose row-0 argmax disagreed.
-    struct SpecCaptureFidelity {
-        long long checked = 0;
-        long long differing = 0;
-        double max_delta = 0.0;
-    };
-    SpecCaptureFidelity spec_capture_fidelity() const noexcept {
-        return {spec_fidelity_checked_, spec_fidelity_differing_, spec_fidelity_max_delta_};
-    }
+    // Embeddings, rerank scores, teacher-forced perplexity (begin/end_perplexity_capture), the
+    // encoder embedder (encoder_embed, is_encoder_model), the constraint pool (B-172 step 8b, output/).
+    OutputCapture& output() noexcept { return output_; }
+    const OutputCapture& output() const noexcept { return output_; }
 
     // Accessors for C API
     Scheduler* scheduler() const noexcept { return scheduler_.get(); }
     KVCacheManager* kv_manager() const noexcept { return kv_manager_.get(); }
 
-    // The recurrent (SSM/GDN) state pool, or nullptr without one, and the
-    // slot a request holds (-1 once released at finish). Readable so a test
+    // The recurrent (SSM/GDN) state pool, or nullptr without one (the slot a request holds:
+    // stop_snapshot().recurrent_slot). Readable so a test
     // can compare STATE across two prefill routes: a chained snapshot restore
     // and a cold prefill can diverge in state before it crosses an argmax.
     SSMState* ssm_state() const noexcept { return ssm_state_.get(); }
-    int recurrent_slot(int req_id) const;
     // A graph burst (running or parked) still references req_id: false after cancel_request(Wait) (C-5).
     [[nodiscard]] bool graph_burst_holds(int req_id) const;
 
     // Speculation (B-172 step 4, runtime/spec/): counters via spec().stats(), engine thread and tests
     // only; /metrics reads them through metrics_snapshot(). Types in engine_metrics_snapshot.h.
+    // MTP: spec().enable_mtp(k), spec().mtp(); capture fidelity: spec().verifier().capture_fidelity().
     using SpecSourceStats = imp::SpecSourceStats;
     using SpecStats = imp::SpecStats;
     SpecDecoder& spec() noexcept { return spec_; }
@@ -185,27 +155,21 @@ public:
     KVCache* kv_cache() const noexcept { return kv_cache_raw_; }
     // Counters (KV pressure, swaps, growths, StreamingLLM, graph demotion and replays, prefill
     // graphs, kv_pool_floored) are fields of metrics_snapshot(), not accessors (B-172 step 1).
-    // Most sequences one ragged prefill forward carried since the last reset (tests, #2198).
-    int ragged_prefill_max_seqs() const noexcept {
-        return ragged_prefill_max_seqs_.load(std::memory_order_relaxed);
-    }
-    void reset_ragged_prefill_max_seqs() noexcept {
-        ragged_prefill_max_seqs_.store(0, std::memory_order_relaxed);
-    }
+    // Ragged prefill and mixed riders (B-172 step 9b, prefill/): max_seqs / reset_max_seqs (tests, #2198).
+    RaggedPrefill& ragged_prefill() noexcept { return ragged_; }
     const RecurrentSnapshotStore* recurrent_snapshots() const noexcept { return recurrent_snapshots_.get(); }
     Model* model() const noexcept { return model_.get(); }
     // Effective context window allocated by the engine (VRAM-aware auto-sizing
-    // in init_compute_max_seq_len_), may be < the model's declared max context.
+    // in init/init_resolver.cpp), may be < the model's declared max context.
     // Callers MUST gate prompt length on this, not model().config().max_seq_len,
     // or an over-long prompt overruns the KV/position buffers (SIGSEGV).
     int max_seq_len() const noexcept { return rt_.max_seq_len; }
     const ChatTemplate& chat_template() const noexcept { return chat_template_; }
-    const std::vector<int32_t>& banned_token_ids() const { return banned_token_ids_; }
     GraphExecutor* executor() const noexcept { return executor_.get(); }
     VRAMAllocator& vram_allocator() noexcept { return vram_alloc_; }
 
     // Per-Engine RuntimeConfig (replaces the RuntimeConfig::current()
-    // singleton). Engine::init snapshots the loaded config; engine_init_resolver
+    // singleton). Engine::init snapshots the loaded config; init/init_resolver.cpp
     // mutates it in place for arch-specific defaults; GraphExecutor reads a
     // non-owning pointer set via set_dispatch_policy().
     const RuntimeConfig& runtime_config() const noexcept { return runtime_config_; }
@@ -220,8 +184,8 @@ private:
     // process-wide singleton). Initialized from take_pending_runtime_config()
     // at the start of Engine::init(); tool mains stash the loaded config via
     // set_pending_runtime_config() first, embeddings without one get an
-    // env-seeded default. Mutated in-place afterward by engine_init_resolver
-    // helpers for arch-specific defaults (deterministic_gemm, prefill_graph).
+    // env-seeded default. Mutated in-place afterward by the init/
+    // resolvers for arch-specific defaults (deterministic_gemm, prefill_graph).
     // Owned through a pointer so engine.h needs no runtime/config.h (X-4): a TU that reads a key
     // includes it. runtime_config_ = *runtime_config_owner_, bound in Engine().
     std::unique_ptr<RuntimeConfig> runtime_config_owner_;
@@ -236,32 +200,17 @@ private:
     EngineConfig config_;    // what the operator set plus the imp.conf bridge; init writes none of it (C-9)
     EngineRuntimeState rt_;  // every field init resolves (batch, context, KV, quant stack); serving flags
 
-    // compute_native_cache_demand(*model_) is a pure function of the
-    // checkpoint's tensor shapes (stable pre- and post-upload by contract).
-    // Scan once, reuse everywhere (auto batch/ctx sizing, VRAM planning).
-    const NativeCacheDemand& native_cache_demand() {
-        if (!native_cache_demand_valid_) {
-            native_cache_demand_ = compute_native_cache_demand(*model_);
-            native_cache_demand_valid_ = true;
-        }
-        return native_cache_demand_;
-    }
-    NativeCacheDemand native_cache_demand_{};
-    bool native_cache_demand_valid_ = false;
     std::unique_ptr<Scheduler> scheduler_;
     std::unique_ptr<KVCacheManager> kv_manager_;
     KVCache* kv_cache_raw_ = nullptr;  // Non-owning pointer (owned by kv_manager_)
     bool kv_pool_floored_ = false;     // the pool is the rescue floor, not a size
     std::atomic<uint64_t> kv_pressure_rejections_{0};
-    std::atomic<uint64_t> streaming_kv_auto_enables_{0};
-    std::atomic<uint64_t> streaming_kv_evicted_blocks_{0};
     std::atomic<uint64_t> graph_repromotions_{0};
     // Inkling2-Loop per-slot conv state and sliding K/V rings (exec/inkling_slab.h): before executor_, whose
     // forwards view it, so it is freed after them.
     InklingSlab inkling_slab_;
     std::unique_ptr<GraphExecutor> executor_;
     CudaStream stream_;
-    CudaEvent prefill_done_;
     CudaEvent decode_done_;
     int next_request_id_ = 0;
 
@@ -285,30 +234,12 @@ private:
     // is a few empty pointers until first capture).
     static constexpr int kMaxGraphPoolSize = DecodeGraphRunner::kMaxGraphPoolSize;
     CudaGraphRunner decode_graph_pool_[kMaxGraphPoolSize];  // index = n_sequences - 1
-    std::vector<std::unique_ptr<LoraAdapter>> lora_adapters_;
-    int active_lora_ = 0;
     std::unique_ptr<struct LoopedEngine> looped_;  // runtime/engine_looped.h; user adapters refused
     // Pool graph for n_seq rows: graphs on, pool slot exists, and no 2+ row F16-expert MoE (B-170).
     [[nodiscard]] bool decode_graph_usable_(int n_seq) const;
-    // DSpark block drafter (speculative.dspark_model): spec_.load_dspark, then the batch clamp to one
-    // sequence (rt_, runtime_config_, scheduler_), engine_weight_upload.cpp.
-    [[nodiscard]] bool init_dspark_();
-    // Banned phrases (row 118, runtime/phrase_ban.h): token-0 logits saved at prefill, token 0 checked
-    // and resampled on a hit, every decode append checked (true = rewound to the phrase start).
-    void phrase_save_logits_(Request& req, const Tensor& logits, cudaStream_t stream);
-    int32_t phrase_first_token_(Request& req, int32_t token, cudaStream_t stream, bool resample = false);
+    // Banned phrases glue (StopAndSnapshot::phrase_after_append decides): drains the decode pipeline,
+    // resyncs the penalty history, then rewinds. true = rewound to the phrase start.
     [[nodiscard]] bool phrase_after_append_(Request& req, cudaStream_t stream);
-    void phrase_rewind_(Request& req, size_t pos, cudaStream_t stream);
-    void phrase_ban_init_(Request& req) const;
-    VramOwned<float> phrase_scratch_;  // [vocab] token-0 logits for a resample
-    struct PhraseRecurrent;            // hybrids: recurrent slabs + replay logprobs, engine_phrase_ban.cpp
-    struct PhraseRecurrentFree {
-        void operator()(PhraseRecurrent* p) const;
-    };
-    std::unordered_map<int, std::unique_ptr<PhraseRecurrent, PhraseRecurrentFree>> phrase_rec_;
-    PhraseRecurrent& phrase_rec_of_(int req_id);
-    void phrase_release_(int req_id);
-    void phrase_snapshot_(Request& req, int slot, int consumed, cudaStream_t stream);
     // Guidance glue: RequestSteering::cfg_tick decides, this schedules owners and ends shadows.
     void cfg_tick_();
     void decode_append_row_(std::shared_ptr<Request>& req, int32_t next_token, Tokenizer* tok,
@@ -326,45 +257,18 @@ private:
     // Request-id key of the batch at the last (re)capture; read under runtime.deterministic only.
     uint64_t last_decode_batch_key_per_graph_[kMaxGraphPoolSize] = {};
 
-    // Serial offset-0 prefill graphs (runtime.prefill_graph) keyed by (chunk_len, block count, FP8
-    // KV calibration generation, recurrent slot or -1): the recurrent kernels bake their slot's
-    // state pointers into the graph. One runner per short length (runtime.prefill_graph_prewarm).
-    PrefillGraphCache prefill_graphs_;
+    // Serial offset-0 prefill graphs and the pinned greedy-sample staging: serial_.graphs(),
+    // serial_.sample_pinned() (prefill/serial_prefill.h).
     // runtime.prefill_graph_prewarm: capture the short prompt lengths before the engine goes ready.
     void prewarm_prefill_graphs_(int32_t token_id);
-    // T5b (memory/host_pinned.h): pinned staging for the graph-captured
-    // greedy sample. NOT the executor's same-named member — see AUDIT B59.
-    PinnedBuffer h_sample_pinned_;
-    // Async conditional graph loop (its block tables: graph_, DecodeGraphRunner::AsyncTables)
-    CudaGraphConditionalRunner async_graph_runner_;
-    std::shared_ptr<Request> async_graph_req_;
-    std::vector<int32_t> async_pending_tokens_;
-    int async_pending_cursor_ = 0;
-    long long graph_loop_tokens_ = 0;  // tokens the conditional graph loop delivered (decode_graph_replays)
-    // Burst-hybrid speculation: after a bounded (step_limit) burst drains,
-    // the runner stays "parked" with its captured graph + block-table buffer
-    // so the next burst of the SAME request can rearm instead of recapture.
-    int async_parked_req_id_ = -1;
-
-    // Teacher-forced perplexity capture (begin/end_perplexity_capture).
-    // Device buffers of length n; step_prefill_one writes per-position NLL
-    // for every forwarded chunk while active.
-    struct PplCapture {
-        bool active = false;
-        int n = 0;
-        DeviceOwned<int32_t> d_tokens;
-        DeviceOwned<double> d_nll;
-        DeviceOwned<int32_t> d_match;  // per-pos greedy-argmax == next-token
-    } ppl_capture_;
+    // Async conditional graph loop: graph_.loop() (DecodeGraphRunner::AsyncLoop).
+    // Teacher-forced perplexity capture: output_ (output/output_perplexity.cpp).
 
     // ── Model-specific state ─────────────────────────────────────────
     std::unique_ptr<SSMState> ssm_state_;
 
-    // Recurrent (SSM/GDN) state-slot allocator. One slot per concurrent
-    // sequence (capacity == config.max_batch_size). Slots MUST be unique
-    // among live sequences: the recurrent state IS the sequence's memory, so
-    // a shared slot leaks one request's context into another.
-    std::vector<int> free_recurrent_slots_;           // available slot ids
+    // Recurrent (SSM/GDN) state slot of each live sequence; the allocator and its free list are
+    // StopAndSnapshot's (stop/stop_slots.cpp).
     RecurrentSlotMap recurrent_slot_of_;              // req.id -> slot
     // Device-side slot table for BATCHED GDN decode: max_batch_size ints,
     // allocated once beside the SSM state, refilled per step. Stable POINTER
@@ -372,7 +276,6 @@ private:
     // in the step can change without forcing a re-capture.
     VramOwned<int> d_ssm_seq_slots_;
     std::vector<int> h_ssm_seq_slots_, h_seq_ids_;  // per decode row: recurrent slot, request id
-    bool recurrent_slots_initialized_ = false;
     // Recurrent-state snapshots (hybrid prefix caching): LRU store of
     // per-sequence SSM/GDN state slabs keyed by the chained KV block hash of
     // the block-aligned prompt prefix they cover. Saved once per prefill,
@@ -380,10 +283,6 @@ private:
     // shared history (dense models need KV blocks only; hybrids also need
     // the recurrent state at the skip boundary).
     std::unique_ptr<RecurrentSnapshotStore> recurrent_snapshots_;
-    // SWA window snapshots (kv_cache.swa_snapshot_mb): packed windowed-layer
-    // KV per prefix hash, makes prefix caching valid under SWA sizing.
-    std::unique_ptr<RecurrentSnapshotStore> swa_snapshots_;
-    VramOwned<char> swa_snap_slab_;  // pack/save scratch, swa_snapshot_bytes()
     // Hybrid decode fairness: round-robin rotation state for the batch-1
     // recurrent decode (quantum-based; see step_decode).
     int hybrid_active_req_ = -1;    // request id currently holding the decode slice
@@ -396,11 +295,9 @@ private:
     std::unique_ptr<LayerOffloadManager> offload_mgr_;
     bool experts_on_host_ = false;
     bool dequant_done_ = false;
-    // max_seq_len came from the operator (--max-seq-len / runtime.max_seq_len /
-    // C-API), not the auto resolver. The KV pool check needs the two apart: an
-    // auto value is a projection the measured residual may undercut; an
-    // explicit one is a request that must be honoured or refused out loud.
-    bool max_seq_len_explicit_ = false;
+    // What the init resolve phase decided beyond rt_ (runtime/init/engine_init_plan.h): explicit
+    // max_seq_len, Inkling2-Loop context and lookahead, KV rows ahead of a decode step.
+    EngineInitPlan init_plan_;
     // One-shot guard for the resolved-dispatch summary (#1205).
     bool dispatch_dump_done_ = false;
     // Why CUDA graphs were turned off, if they were. First reason wins: a model
@@ -411,82 +308,27 @@ private:
     // (SfAtom slab + nvfp4_moe): held after weight upload until
     // pre_dequant_weights builds the caches. Plain cudaMalloc (not the async
     // pool) so the release is immediately visible to cudaMemGetInfo readers.
-    // The banned-token list is built once at warmup; one engine-owned copy,
-    // uploaded once, serves all three graph paths (AUDIT B28).
-    // VramOwned, not a raw pointer plus cudaFree in engine.cpp: pairs the
-    // alloc/free in one place. Frees through the allocator that produced it,
-    // once, in its own destructor.
-    VramOwned<int32_t> d_banned_tokens_;
-    // Upload d_banned_tokens_ if not already resident. Returns nullptr when
-    // the list is empty or the upload failed; callers then simply mask nothing.
-    const int32_t* banned_tokens_device_(cudaStream_t stream);
-
-    // Stop ids masked on the steps should_stop would suppress one (stop_mask.h).
-    StopMask stop_mask_;
 
     ChatTemplate chat_template_;
-
-    // Constraint FSM state lives per-request (Request::constraints): a
-    // single engine-global manager clobbers FSMs across concurrent
-    // prefill/finish and drops enforcement at decode batch>1. The pool
-    // recycles idle managers so repeat json_schema requests reuse the
-    // classified-token tables instead of re-classifying ~151K vocab tokens.
-    std::vector<std::shared_ptr<ConstraintManager>> constraint_pool_;
-    std::shared_ptr<ConstraintManager> constraints_checkout_(const std::string& json_schema);
-    void constraints_return_(std::shared_ptr<ConstraintManager> cm);
-    // Lazily check out + prepare the request's constraint manager (json_mode,
-    // json_schema or enforced tool call — #1002). No-op when none apply or
-    // the request already holds one.
-    void ensure_constraints_(const std::shared_ptr<Request>& req);
-    // Embedding requests (#1005): pool the chunk that hidden_ currently holds
-    // Read the logits of req.score_token_ids at the LAST position of `logits`
-    // into req.score_out (host, fp32). Rerank scoring only; synchronizes.
-    void score_capture_(Request& req, const Tensor& logits, cudaStream_t stream);
-
-    // and accumulate into req.embedding_out (host, fp32). Synchronizes the
-    // stream (one ~20KB D2H per chunk). Last-token models write only on the last chunk.
-    void embed_accumulate_chunk_(Request& req, int chunk_len, cudaStream_t stream, bool last_chunk);
-    void embed_prepare_(Request& req) const;  // engine_embed.cpp: append the end token
-    void embed_finish_(Request& req) const;   // mean pool: divide by the token count
-
+    // Constraint pool, embedding pooling and rerank scoring: output_ (output/output_capture.h).
 
     // ── Pre-allocated prefill metadata (eliminates per-request cudaMalloc) ──
     VramOwned<char> prefill_pool_;
     size_t prefill_pool_size_ = 0;
-    int32_t* d_pf_token_ids_ = nullptr;
-    int* d_pf_positions_ = nullptr;
-    int* d_pf_block_tables_ = nullptr;
-    int* d_pf_block_tables_swa_ = nullptr;  // SWA-group mirror (kv_cache.swa_sizing)
-    int* d_pf_context_lens_ = nullptr;
+    // Serial prefill regions and pinned staging: serial_ (SerialPrefill::MetaPool, Staging).
     // The same pool carries every other per-chunk / per-request int array
     // the serving paths upload, one fixed region per path, so none of them
     // allocates while serving (invariant I2). Sized in engine_kv_cache_init.cpp
     // from max_seq_len, max_batch_size and the block-table ceiling.
     void init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effective, int kv_bs);
     int pool_bt_cap_ = 0;                // ints per block-table region
-    int rg_rows_cap_ = 0;                // ragged prefill: rows per wave
-    int rg_seq_cap_ = 0;                 // ragged prefill: members per wave
-    int32_t* d_rg_token_ids_ = nullptr;  // ragged prefill (engine_prefill_ragged.cpp)
-    int* d_rg_positions_ = nullptr;
-    int* d_rg_block_tables_ = nullptr;  // [rg_seq_cap_ x pool_bt_cap_]
-    int* d_rg_context_lens_ = nullptr;
-    int* d_rg_seq_offsets_ = nullptr;  // [rg_seq_cap_ + 1]
-    int* d_rg_ssm_slots_ = nullptr;
-    int* d_agl_block_tables_ = nullptr;  // try_launch_async_graph_loop
+    // Ragged prefill regions: ragged_ (RaggedPrefill::MetaPool).
+    int* d_agl_block_tables_ = nullptr;  // DecodeGraphRunner::launch_loop (launch_inputs_)
     int* d_agl_block_tables_swa_ = nullptr;
     int* d_cp_block_tables_ = nullptr;  // constrained pipeline (graph_.constrained())
     int32_t* d_cp_token_ = nullptr;     // SAMPLE_SCRATCH_BYTES
     int* d_cp_pos_ = nullptr;
     int* d_cp_ctx_ = nullptr;
-    PinnedBuffer h_pf_positions_;  // pinned host staging (T5b)
-    PinnedBuffer h_pf_token_ids_;  // pinned host staging (T5b)
-    // Guards reuse of the pinned staging above: records after the H2D copies
-    // are enqueued; the next chunk host-waits on it before REWRITING the
-    // pinned source. Without this the host runs many fully-async chunks
-    // ahead (no implicit syncs on the FA2 path) and overwrites the staging
-    // while earlier copies are still queued -> chunk c uploads chunk c+N's
-    // tokens/positions (#548: catastrophic chunked-prefill NLL on Llama).
-    CudaEvent pf_staging_evt_;
 
     // ── Penalty token buffer ─────────────────────────────────────────
     // #1003: round-robin cursor for batched spec verify — id of the request
@@ -498,92 +340,25 @@ private:
     // break overhead; resets to 8 on a successful verify.
     int spec_rr_yield_interval_ = 8;
 
-    VramOwned<int32_t> d_penalty_tokens_;
-    // Per-request device-resident penalty histories for the n>1 decode loop
-    // (#1755). A slot holds the history on device; one kernel appends each
-    // step's sampled tokens from the sample slots. req_id-keyed with lazy
-    // evict; a synced-length guard resyncs divergence (host output_tokens is
-    // the source of truth).
-    VramOwned<int32_t> d_penalty_hist_;
-    int penalty_hist_cap_ = 0;    // tokens per slot (= max_seq_len)
-    int penalty_hist_slots_ = 0;  // = max_batch_size, <= PenaltyAppendArgs::kMaxRows
-    struct PenaltyHistSlot {
-        int req_id = -1;
-        int synced = -1;  // tokens of req->output_tokens present on device
-    };
-    std::vector<PenaltyHistSlot> penalty_hist_state_;
-    // Find/assign the slot for req_id; evicts a slot whose owner is not in
-    // the current batch when full. Returns -1 only if the pool is absent.
-    int penalty_hist_slot_(int req_id, const std::vector<std::shared_ptr<Request>>& batch);
+    // Device penalty histories of the n>1 decode loop and the batched verify (#1755, penalty_history.h).
+    PenaltyHistory penalty_hist_;
     // One-time diagnoses per engine (audit C-12): a swapped-in model logs them again.
     struct LogLatches {
         bool spec_gate = false;           // why n-gram speculation is off (engine_scheduler.cpp)
         bool pipeline_entered = false;    // first eligible batch entered or declined the pipeline
-        bool no_prefill_capture = false;  // which condition kept the prefill graph off (engine_prefill.cpp)
+        // which condition kept the prefill graph off: serial_ (prefill/serial_prefill.h)
     };
     LogLatches log_latch_;
-    // Embedding pooling scratch (#1005): [d_model] fp32 chunk partial sums,
-    // consumed synchronously per chunk (host accumulation on the request) so
-    // interleaved chunks of concurrent embedding requests can share it.
-    VramOwned<float> d_embed_pool_scratch_;
-    size_t d_penalty_tokens_capacity_ = 0;
+    // Embedding scratch, encoder workspace: output_. MTP spec-decode state: spec_ (spec/spec_decoder.h).
 
-    // Device buffers: encoder_workspace_free in ~Engine. MTP spec-decode state: spec_ (spec/spec_decoder.h).
-    std::unique_ptr<EncoderWorkspace, EncoderWorkspaceDeleter> encoder_ws_storage_;  // #836
-
-    // ── n-gram (prompt-lookup) speculative decoding ─────────────────
-    // Drafts come from suffix matches against the request's own context
-    // (runtime_config_.speculative); the verify step replays them as a
-    // teacher-forced continuation chunk and accepts the longest greedy-
-    // matching prefix. Implemented in engine_spec_ngram.cpp. Returns true
-    // when it handled this decode step; false falls through to normal decode.
-    // min_draft > 0 (#1003 batch-RR): soft-decline when the draft is
-    // shallower, since at batch > 1 the whole batch pays for the verify.
+    // ── Speculative verify glue (engine_scheduler.cpp) over spec_verify_ (spec/spec_verify_driver.h) ──
+    // Returns true when it handled this decode step; false falls through to normal decode. Finishes a
+    // hard-stopped request between the accept loop and the settle (the order the drivers had inline).
+    // min_draft > 0 (#1003 batch-RR): soft-decline when the draft is shallower.
     [[nodiscard]] bool step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft = 0);
-    // A verify that ran its chunk forward and emits nothing: restore the committed hybrid state,
-    // roll the KV back to p0, count a miss if asked. Always false (the eager step runs).
-    [[nodiscard]] bool spec_verify_abandon_(int req_id, bool hybrid, int rec_slot, int p0, bool count_miss,
-                                            cudaStream_t stream);
-    // ── Graph-captured verify chunk (#847), engine_spec_capture.cpp ──
-    // One cached cudaGraphExec_t per padded chunk length (bucket); replayed
-    // every verify step after per-step device-buffer refresh. The chunk
-    // forward reads all growing lengths from device (InferenceState
-    // ctx_capacity mode), so a graph stays valid across context growth.
-    struct SpecVerifyGraph {
-        CudaGraphExec exec;  // RAII: destroyed on map erase/clear
-        int eager_uses = 0;  // first use per slot runs eager (algo warmup)
-    };
-    // Keyed by (padded chunk length, ctx tier, recurrent slot, group rows).
-    // The tier (context rounded up to a power of two) sizes the gather
-    // grids: a graph baked for the full 32k capacity spends ~3x the gather
-    // time at short contexts, so graphs re-capture when the context outgrows
-    // their tier (rare, amortized over thousands of verify steps). Hybrids
-    // bake the recurrent-slab pointers (SSMState::seq_base(slot)) into the
-    // graph, so each slot keys its own graphs (-1 for dense models), bounded
-    // by SSMState::max_sequences (verify is batch-1-gated). Group rows is
-    // the grouped recurrent geometry (rows per candidate group on a hybrid,
-    // 0 = linear): the scan bakes gridDim.y = W and the per-group row count.
-    std::map<std::tuple<int, int, int, int>, SpecVerifyGraph> spec_graphs_;
-    int spec_capture_ctx_tier_(int ctx_padded, bool paged_attn = false) const;
-    int* d_spec_past_len_ = nullptr;   // device int: p0 (cached-prefix length)
-    int* d_spec_chunk_len_ = nullptr;  // device int: real (unpadded) chunk length
-    int spec_capture_ctx_cap_ = -1;    // resolved capacity; -1 = unresolved, 0 = disabled
-    uint64_t spec_capture_ws_gen_ = 0;
-    int spec_capture_failures_ = 0;
-    bool spec_capture_doomed_ = false;
-    // True when this verify step may use the captured path: config on, not
-    // doomed, no legacy-GGUF GDN state, no MoE offload, executor-supported
-    // attention config, padded context within the resolved capacity.
-    // Resolves the capacity + allocates the executor scratch on first
-    // eligible use. Hybrids with SSMState qualify: the recurrent chunk
-    // kernels read the real chunk length from device (d_chunk_len) so pad
-    // rows never advance the committed state.
-    [[nodiscard]] bool spec_capture_ready_(int ctx_padded, int rows, bool paged_attn = false);
-    // Round the real chunk length up to its capture bucket.
-    int spec_capture_bucket_(int chunk_len) const;
-    int spec_capture_bucket_max_() const;
-    // Pre-size the speculative verify path's lazy scratch at init (A7 step 5.4).
-    void prewarm_spec_scratch_();
+    // Batched verify (speculative.batch_verify): true = it handled the step (tokens for every row).
+    [[nodiscard]] bool step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch,
+                                                 cudaStream_t stream);
     // Compare the first forward's actual claim against what the plan charged
     // (AUDIT B41). Diagnostic; logs the number to pin.
     // What the first forward actually claimed; SIZE_MAX until warmup measures
@@ -598,101 +373,58 @@ private:
     // Init KV sizing inputs; warmup re-sizes the pool at its own measurement (#2436).
     KvReplanInput kv_replan_{};
     void apply_measured_library_reserve_();
-    // Auto max_seq_len down to what the KV pool reaches once init is done (engine_kv_replan.cpp).
-    void clamp_auto_max_seq_len_to_reachable_kv_();
-    // Launch the cached graph for state.n_tokens (or warm up / capture one).
-    // Returns true when the forward ran (replay or captured+launched); false
-    // means the caller runs the eager forward itself (warmup, capture or
-    // launch failure). Sets spec_capture_doomed_ after repeated failures: the
-    // caller must then clear the state's capture fields before its eager
-    // forward (a doom inside the forward means the capture path itself threw).
-    [[nodiscard]] bool spec_captured_forward_(InferenceState& state, Tensor& logits_out, cudaStream_t stream);
-    void free_spec_graphs_();
     EngineCapabilities caps_;  // set at the end of init beside spec_.resolve_model_capable; all false before
     // After runtime_config_, rt_ and caps_ (services_ binds them; references only, so a later member
     // binds too); components are destroyed before vram_alloc_.
-    EngineServices services_{
-        runtime_config_, rt_,         caps_,         vram_alloc_,        model_,       executor_,
-        stream_,         kv_manager_, kv_cache_raw_, decode_batch_pool_, offload_mgr_, swa_sizing_active_};
-    RequestSteering steering_{services_};
+    EngineServices services_{runtime_config_,
+                             rt_,
+                             caps_,
+                             vram_alloc_,
+                             model_,
+                             executor_,
+                             stream_,
+                             kv_manager_,
+                             kv_cache_raw_,
+                             decode_batch_pool_,
+                             offload_mgr_,
+                             swa_sizing_active_,
+                             ssm_state_,
+                             recurrent_slot_of_,
+                             recurrent_snapshots_,
+                             chat_template_};
+    RequestSteering steering_{services_, looped_};  // + LoRA adapters (Looped owns the slot when set)
     MropeBinder mrope_{services_};    // Qwen3-VL family: per-step M-RoPE positions
     MediaFrontend media_{services_};  // image, video, audio intake
+    OutputCapture output_{services_};  // embeddings, rerank scores, perplexity, encoder, constraint pool
     SpecDecoder spec_{services_};     // speculation: draft sources, verify gates, counters
-    // Decode pipeline, constrained pipeline, async loop tables (decode_graph/).
-    DecodeGraphRunner graph_{services_};
-    // Which gate refuses, or nullptr when none does. See the definition in
-    // engine_spec_ngram.cpp for why the reason is a string and not a bool.
-    const char* spec_verify_gate_refusal_(const Request& req, bool ignore_think = false) const;
-    [[nodiscard]] bool spec_verify_gates_ok_(const Request& req, bool ignore_think = false) const;
-    [[nodiscard]] bool spec_burst_launch_ok_(const Request& req) const;
-    [[nodiscard]] bool ensure_spec_buffers_(int chunk_cap, int max_blocks);
-    void free_spec_buffers_();
-    // Device/pinned staging for the verify chunk (lazy-init, K+1 capacity).
-    // #1055: tokens/positions/row-ctx-lens + the 3 length scalars live in ONE
-    // device block (d_spec_stage_) with a pinned host twin, one H2D per
-    // step; the named pointers below are stable sub-pointers into it. Same
-    // layout trick for [argmax | topm], one D2H per step.
-    VramOwned<int32_t> d_spec_stage_;
-    PinnedBuffer h_spec_stage_;  // pinned twin of d_spec_stage_ (T5b)
-    int32_t* d_spec_tokens_ = nullptr;
-    int* d_spec_positions_ = nullptr;
-    VramOwned<int> d_spec_block_table_;
-    VramOwned<int> d_spec_block_table_swa_;  // SWA-group mirror (kv_cache.swa_sizing)
-    int* d_spec_context_len_ = nullptr;
-    VramOwned<int32_t> d_spec_argmax_;  // head of the [argmax | topm] block
-    // diagnostics.spec_trace only: the chunk's full logits, so the trace can
-    // report the top-2 gap per row rather than just which token won.
-    VramOwned<float> d_spec_logits_;
-    std::vector<float> h_spec_logits_;
-    PinnedBuffer h_spec_argmax_;  // pinned, [argmax | topm] twin (T5b)
-    // Token-Recycling top-M harvest (speculative.token_recycling): per-row
-    // top-M logit ids from the verify chunk, chunk_cap * kRowwiseTopMMax.
-    int32_t* d_spec_topm_ = nullptr;  // = d_spec_argmax_ + chunk_cap
-    int32_t* h_spec_topm_ = nullptr;  // = h_spec_argmax_ + chunk_cap
-    // #964 decode-attention verify route (dense, eager): per-row context lens
-    // [chunk_cap] and row-replicated block tables [chunk_cap * table_cap] so
-    // the chunk's attention runs the batched-decode split-K kernels: row i
-    // becomes a same-KV "sequence" with ctx p0+1+i (causality via lengths).
-    int* d_spec_row_ctx_lens_ = nullptr;  // sub-pointer into d_spec_stage_
-    VramOwned<int> d_spec_row_block_tables_;
-    PinnedBuffer h_spec_row_tables_pinned_;  // pinned staging, chunk_cap * table_cap (T5b)
-    int spec_chunk_cap_ = 0;
-    int spec_block_table_cap_ = 0;
-    // Hybrid (SSM/GDN) verify: device scratch holding the committed
-    // recurrent-state slab across the speculative chunk forward (the chunk
-    // advances state through rejected draft positions; on partial acceptance
-    // the slab is restored and the accepted prefix re-forwarded).
-    VramOwned<char> spec_state_scratch_;
-    VramOwned<char> spec_state_snap_;   // mid-chunk recurrent snapshot (row 0, then row 1 where written)
-    int64_t spec_state_snap2_off_ = 0;  // bytes to the row-1 snapshot, 0 = one row only
-    [[nodiscard]] int spec_snap_rows_() const;  // 2 = GDN conv + fused scan write both rows
-    // diagnostics.spec_capture_fidelity tallies (see the flag in dispatch_policy.h).
-    long long spec_fidelity_checked_ = 0;
-    long long spec_fidelity_differing_ = 0;
-    double spec_fidelity_max_delta_ = 0.0;
-    int* d_spec_snap_n_ = nullptr;     // device row count the snapshot is taken at
-    size_t spec_state_scratch_bytes_ = 0;
-    [[nodiscard]] bool ensure_spec_state_scratch_();
-    // True when a speculative mode can reach the hybrid verify (KV plan charge + init prewarm).
-    [[nodiscard]] bool spec_state_scratch_wanted_() const;
-    [[nodiscard]] size_t spec_state_scratch_plan_bytes_(size_t ssm_footprint_bytes, int reserved_slots) const;
-    void prewarm_spec_state_scratch_();
-    int recurrent_slot_for_(int req_id) const;
-    // ── Batched speculative verify (speculative.batch_verify) ──
-    // docs/archive/plans/2026-09-11-batched-mtp-verify.md, engine_spec_batch_verify.cpp,
-    // state types in spec_batch_verify_state.h.
-    BatchVerifyState bv_;
-    [[nodiscard]] bool ensure_batch_verify_bufs_(
-        cudaStream_t stream);  // init-time; sized from max_batch_size
-    void free_batch_verify_bufs_();
-    int acquire_spare_slot_(int req_id);
-    void bound_verify_adopt_slot_(int req_id, int role, int live, int slot);
-    // Up to depth draft tokens for the request's next positions, written to out; returns the count.
-    int batch_verify_draft_(Request& req, int depth, int32_t* out, bool& from_mtp);
-    const char* batch_verify_refusal_(const std::vector<std::shared_ptr<Request>>& batch) const;
-    [[nodiscard]] bool pipeline_yields_(const std::vector<std::shared_ptr<Request>>& rows);  // ends a chain
-    // Returns true when it handled the step (tokens emitted for every row).
-    [[nodiscard]] bool step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream);
+    // Stop vocabulary and think state, sampling params, recurrent slots, prefix snapshots, phrase bans
+    // (stop/).
+    StopAndSnapshot stop_{services_};
+    // Decode pipeline, constrained pipeline, async graph loop (decode_graph/); after stop_ and spec_,
+    // which it holds by reference.
+    DecodeGraphRunner graph_{services_, stop_, spec_.mtp(), mrope_};
+    // StreamingLLM valve, middle-block eviction, KV swap to host (kv_pressure/); writes rt_ (the valve).
+    KvPressure kv_pressure_{services_, rt_, config_};
+    // Inkling2-Loop pool bind, slot resume, prefix-reuse cap, cross-slot snapshots (inkling/); creates
+    // recurrent_snapshots_ on Inkling, reads output_ and media_ (declared before it).
+    InklingServing inkling_{services_, recurrent_snapshots_, output_, media_};
+    // Ragged prefill gates, wave geometry, forward and epilogue, mixed riders (prefill/); after stop_,
+    // spec_ and mrope_, which it holds by reference.
+    RaggedPrefill ragged_{services_, stop_, spec_, mrope_};
+    // Serial chunked prefill: scope, chunk size, geometry, KV allocation, upload, forward, epilogue
+    // (prefill/); after config_ and the siblings it holds by reference.
+    SerialPrefill serial_{services_, config_, stop_, spec_, mrope_, media_, output_, steering_};
+    // Applies a SerialPrefill::Outcome (finish, cancel) in the original order; true = the chunk's tail runs.
+    [[nodiscard]] bool prefill_outcome_(std::shared_ptr<Request>& req, SerialPrefill::Outcome o);
+    // The init-time Engine fields the decode graph launches read (serving pool views, SWA burst cap).
+    [[nodiscard]] DecodeGraphRunner::LaunchInputs launch_inputs_() const;
+    // The Engine state StopAndSnapshot's prefix-snapshot decisions read (chunking, C-API picture).
+    [[nodiscard]] SnapshotInputs snapshot_inputs_() const;
+    // Verify gates, single-stream and batched verify drivers (spec/); after graph_ and stop_, which it
+    // holds by reference, and the penalty histories it shares with the batched decode.
+    SpecVerifyDriver spec_verify_{
+        services_,        stop_,        spec_, graph_, decode_graph_pool_[0], experts_on_host_,
+        d_ssm_seq_slots_, penalty_hist_};
     EngineMetricsCell metrics_cell_;  // publish_metrics_snapshot() writes, metrics_snapshot() reads
 
     // ── SWA-aware KV sizing (kv_cache.swa_sizing) ────────────────────
@@ -709,104 +441,24 @@ private:
     // The prefill chunk is charged once per pool (trimmed on enqueue).
     int swa_burst_cap_tokens_ = 0;
 
-    // ── Banned tokens (special/control tokens that must not be generated) ──
-    std::vector<int32_t> banned_token_ids_;
-
     // ── Stream helpers ───────────────────────────────────────────────
     cudaStream_t prefill_stream() const;
     cudaStream_t decode_stream() const;
     size_t effective_free_vram() const;
 
     // ── Init sub-phases ────────────────────────────────────────────
+    // The resolve phase before them (RoPE, dtypes, quant flags, batch, context, Inkling limits) is free
+    // functions in runtime/init/ that write rt_, the RuntimeConfig keys they settle and init_plan_.
     [[nodiscard]] bool init_weights();
     [[nodiscard]] bool init_kv_cache();
-    // Plan rejected: lower max_batch_size to the largest batch the plan fits
-    // when the batch-shaped SSM/GDN state is the overrun (MEMORY.md D14).
-    void clamp_max_batch_to_plan_(ShadowPlanProbe& probe, PlanResult& plan, int& ssm_reserved_slots,
-                                  VRAMBudget& vram_budget);
     [[nodiscard]] bool init_features();
-    // init(family), else an unrecognised checkpoint template (GLM-4.7) renders as its own Jinja.
-    [[nodiscard]] bool init_chat_template_(ChatTemplateFamily family, const Tokenizer& tok);
     void warmup();
-    // Decode graph pool sizes the warmup ladder captures: 0 = none, 1 = only size 1 (F16 experts).
-    [[nodiscard]] int graph_prewarm_sizes_();
-    // Config-resolution helpers for the front half of init() — each one
-    // mutates rt_ / RuntimeConfig in place, then init() executes
-    // init_weights / init_kv_cache / init_features. Order matters: see the
-    // call sequence in init() for which flag each one resolves.
-    void init_inkling_limits_();
-    void inkling_fit_slots_();  // after the executor allocated its workspaces
-    bool inkling_lookahead_ = true;
-    // Rows a decode step writes past its position (Inkling2-Loop lookahead: kInklingKvAhead), 0 elsewhere:
-    // decode_prepare_kv_ holds the blocks for them.
-    int kv_ahead_tokens_ = 0;
-    // Prefill offset of a request chunk: on Inkling2-Loop the first chunk rewinds its slot to at most the
-    // offset the prefix cache gave (-1 = no free slot or its pictures failed to encode), else offset.
-    int inkling_resume_(Request& req, int offset, cudaStream_t stream);
-    // Scheduler prefix-reuse cap on Inkling2-Loop: binds req's slot, returns the blocks it may reuse; a
-    // snapshot of the store that reaches further than the slot goes to req.recurrent_restore (B-111 S4).
-    int inkling_prefix_reuse_limit_(Request& req);
-    // Finish: the slot's state at its last checkpoint of tokens into recurrent_snapshots_, any slot resumes
-    // from it. The store itself: recurrent_snapshot_mb / _host_mb of inkling_snap_layout entries.
-    void inkling_save_snapshot_(const Request& req, std::span<const int32_t> tokens, cudaStream_t stream);
-    void inkling_init_snapshots_();
-    std::unordered_map<size_t, int> inkling_snap_origin_;  // snapshot key -> the slot that saved it (log)
-    // Unbinds slots whose request the engine no longer holds (a teardown that was skipped).
-    void inkling_unbind_stale_();
-    // init_kv_cache on Inkling2-Loop: pool layers (-1 = another arch), the block cap (INT_MAX = none), the
-    // blocks committed at start, and binding the built pool to the slots (throws when it does not fit).
-    [[nodiscard]] int inkling_kv_layers_() const;
-    [[nodiscard]] int inkling_pool_cap_(int kv_bs) const;
-    [[nodiscard]] int inkling_initial_blocks_(int max_blocks, int ceiling, int kv_bs) const;
-    void inkling_attach_pool_();
-    // Auto context (no runtime.max_seq_len, no --max-batch): an upper bound before the upload sizes the
-    // workspaces, the KV plan's pool then cuts it to what every slot fills.
-    [[nodiscard]] int inkling_ctx_bound_(int slots, int model_ctx) const;
-    void inkling_fit_context_(int plan_blocks, size_t block_bytes, int kv_bs);
-    bool inkling_ctx_auto_ = false;
-    void init_apply_rope_override_();
     // One-shot "which kernels did this model actually resolve to" summary,
     // read back from compute/dispatch_record.h after the first step that has
     // seen both a prefill and a decode (#1205); after it, one more dense GEMM line per step that
     // recorded a new exit (decode routes, captured graphs).
     void log_resolved_dispatch_once_();
 
-    void init_resolve_kv_dtype_policy_();
-    void init_resolve_prefill_graph_();
-    void init_resolve_ssm_dtype_();
-    void init_resolve_fp8_prefill_();
-    void init_resolve_quant_flags_();
-    void init_resolve_kv_block_size_();
-    void init_resolve_sparse_attention_();
-    void init_compute_max_seq_len_();
-
-    // Stable identity hash of the loaded model (config scalars + a sample of
-    // real weight bytes) used to gate the persisted prefix cache so KV from a
-    // different model/tokenizer/quant is never restored. See kv_cache_manager.
-    uint64_t model_fingerprint_() const;
-    // step_prefill_one sub-phase: allocate KV blocks for `req`. Handles
-    // prefix-cache reuse + eviction fallback. Returns false on
-    // unrecoverable allocation failure (caller cancels request). On
-    // successful prefix-cache reuse, advances `offset` / `chunk_len` /
-    // `is_last_chunk` / `ctx_len` to skip the cached prefix.
-    [[nodiscard]] bool prefill_allocate_kv_blocks_(std::shared_ptr<Request>& req, int kv_bs,
-                                                   int total_input, int effective_chunk,
-                                                   int& offset, int& chunk_len, bool& is_last_chunk,
-                                                   int& ctx_len, cudaStream_t pf_stream);
-    // step_prefill_one sub-phase: upload token_ids / positions / block_tables /
-    // context_lens to device. Uses the prefill_pool_ buffers when chunk_len <=
-    // max_seq_len, otherwise falls back to cudaMallocAsync. Returns false on
-    // alloc / memcpy failure (caller sets req->status = CANCELLED, frees its
-    // KV blocks). Outputs: device buffer pointers + `pf_pool_used` flag for
-    // the matching free path.
-    [[nodiscard]] bool prefill_upload_metadata_(std::shared_ptr<Request>& req,
-                                                const std::vector<int>& block_table,
-                                                const std::vector<int>& swa_block_table,
-                                                int chunk_len, int offset, int ctx_len,
-                                                cudaStream_t pf_stream,
-                                                int32_t*& d_token_ids, int*& d_positions,
-                                                int*& d_block_tables, int*& d_block_tables_swa,
-                                                int*& d_context_lens, bool& pf_pool_used);
     // step_decode_forward sub-phase: populate `state` from the uploaded
     // GPU batch + per-seq residual metadata + sampling params + recurrent
     // state + JSON/schema constrainers. Returns `needs_logprobs` so the
@@ -818,69 +470,8 @@ private:
                                        InferenceState& state, bool& needs_logprobs,
                                        bool& needs_constrained);
 
-    // Build banned_token_ids_: special/control tokens that must never appear
-    // in generated output (e.g. <|im_start|>, <|endoftext|>). Scans tokenizer
-    // for control-tagged tokens (authoritative GGUF token_types) or falls back
-    // to heuristic patterns. Excludes stop/EOS/think/channel tokens.
-    void build_banned_token_list();
+    // Chunked-prefill scope and the resolved chunk size: serial_.chunked_supported(), serial_.chunk_size().
 
-    // ── Inference helpers ────────────────────────────────────────────
-    bool is_stop_token(int32_t token) const;
-
-    // Whether the model arch + KV dtype combination supports chunked prefill.
-    // Returns true for full-attention models (Qwen3, Llama, Mistral) and
-    // hybrid GDN+MoE / Mamba2+MoE models (Qwen3.5/3.6, Nemotron-H) with FP16,
-    // FP8, or NVFP4 KV cache. Returns false for SWA archs (Gemma-3/4, Llama-4)
-    // and sub-byte KV dtypes lacking gather kernels (INT4, TurboQuant).
-    bool supports_chunked_prefill_() const;
-
-    // config_.prefill_chunk_size by arch + KV dtype: -1 -> 2048 if chunked prefill is supported, else 0;
-    // 0 -> 0 (single chunk); > 0 -> that value if supported, else 0 with WARN.
-    int resolve_prefill_chunk_size_() const;
-
-    // Track <think>/<\/think> state and check if generation should stop.
-    // Suppresses stop tokens while inside a think block (like llama.cpp).
-    void track_think_state(Request& req, int32_t token) const;
-    bool should_stop(Request& req, int32_t token) const;
-    // A forced think end is due this step: budget exhausted or the client ended the block (#2420).
-    [[nodiscard]] bool think_end_due_(const Request& req) const;
-    // Reasoning tokens left before the budget forces the closer (think_logic::think_tokens_left).
-    [[nodiscard]] int think_tokens_left_(const Request& req) const;
-    // think_end_due_ or a forced Harmony opener mid-way: only the eager step may run (#2420).
-    [[nodiscard]] bool think_closer_pending_(const Request& req) const;
-
-    // Think token IDs (cached from chat template init, -1 if not a think model);
-    // think_newline_id_ = the "\n" a forced think end emits before </think>.
-    int32_t think_start_id_ = -1, think_end_id_ = -1, think_newline_id_ = -1;
-    // gpt-oss Harmony reasoning: the analysis channel carries chain-of-thought
-    // and closes with <|end|> (mapped to think_end_id_ above); there is no
-    // <think> opener. Set so the answer-headroom budget can force the analysis
-    // -> final channel switch instead of letting reasoning eat all of
-    // max_tokens and return an empty final channel (finish=length).
-    bool harmony_reasoning_ = false;
-    // Forced final-channel opener for the Harmony answer-headroom budget:
-    // <|end|><|start|>assistant<|channel|>final<|message|> as token ids. Empty
-    // unless harmony_reasoning_. Forcing just <|end|> is not enough: gpt-oss
-    // re-opens the analysis channel; forcing the whole opener commits it to the
-    // answer channel so the final content is non-empty under a tight budget.
-    std::vector<int32_t> harmony_force_seq_;
-
-    // Per-token "decodes to whitespace-only (or empty)" mask, built once for
-    // think models. Used by the post-</think> grace so a whitespace/newline
-    // token right after the close does not count as real answer content and
-    // prematurely release the grace. Host vector + device mirror for the GPU
-    // conditional-graph loop; size == vocab.
-    std::vector<uint8_t> token_is_whitespace_;
-    VramOwned<uint8_t> d_token_is_whitespace_;
-    [[nodiscard]] bool token_is_whitespace(int32_t token) const {
-        return token >= 0 && token < static_cast<int32_t>(token_is_whitespace_.size()) &&
-               token_is_whitespace_[token];
-    }
-    void upload_penalties(const Request& req, InferenceState& state, cudaStream_t stream);
-    void fill_sampling_params(Request& req, InferenceState& state) const;
-    // False only on a reset whose transcript-snapshot tail block is gone (caller cancels).
-    [[nodiscard]] bool fill_recurrent_state(const Request& req, InferenceState& state, bool reset, cudaStream_t stream);
-    int acquire_recurrent_slot_(int req_id);   // distinct free slot for a new sequence
     // Every table keyed by request id (runtime/request_tables.h, 7 rows), built on first use.
     // Finish and cancel release through release_request_tables_ only.
     RequestTableList request_tables_;
@@ -888,35 +479,9 @@ private:
     // The live request the engine holds under id (scheduler, guidance hold, lanes), else nullptr.
     // The live request the engine holds under id (scheduler, guidance lists, lanes), else nullptr.
     [[nodiscard]] std::shared_ptr<Request> held_request_(int id) const;
-    // Ends the async graph loop: waits out an in-flight burst, frees the runner and its tables.
-    void async_graph_abandon_();
-    // Scheduler admission gate: the slot the next acquire will hand out is
-    // committed (lazy SSM slab), or there is no slab to commit. False leaves
-    // the request pending for the next round.
-    [[nodiscard]] bool recurrent_slot_admissible_();
-    // After warmup: the graph prewarm captured a decode graph per batch size
-    // and touched every recurrent slot doing so. Hand the free ones back so
-    // the lazy slab starts serving at zero committed slots.
-    void trim_recurrent_slots_after_warmup_();
     // Teardown for a request the engine itself ends mid-step (KV exhaustion, failed prefill): no
     // lane references it there. Releases through release_request_tables_, like finish_request.
     void cancel_sequence_(const std::shared_ptr<Request>& req);
-    // Recurrent-state snapshots (hybrid prefix caching, engine_sampling_stop.cpp):
-    // admission hook (longest restorable prefix, in blocks) + save/position helpers.
-    int hybrid_prefix_reuse_limit_(Request& req);
-    void maybe_save_recurrent_snapshot_(const Request& req, int snap_end, cudaStream_t stream);
-    // Transcript snapshot at request finish (hybrids, always on): the state after
-    // every forwarded token, keyed by transcript_snapshot_key(); the partial tail block stays
-    // cached with it and fill_recurrent_state clones it on the restore.
-    [[nodiscard]] bool transcript_snapshot_active_() const;
-    void maybe_save_transcript_snapshot_(const Request& req, std::span<const int32_t> tokens, cudaStream_t stream);
-    // SWA window snapshots (kv_cache.swa_snapshot_mb, engine_sampling_stop.cpp):
-    // same admission/save pattern as the hybrid pair, but the state is the
-    // packed windowed-layer KV instead of the recurrent slab.
-    int swa_prefix_reuse_limit_(Request& req);
-    int snapshot_end_(const Request& req, int offset = 0) const;  // next hybrid/SWA save position, 0 = none
-    void maybe_save_swa_snapshot_span_(int seq_id, std::span<const int32_t> tokens, cudaStream_t stream,
-                                       bool hard_sync, int tail_rows = 1);
     void finish_request(std::shared_ptr<Request>& req);
 
     // ── step() sub-phases ─────────────────────────────────────────────
@@ -934,17 +499,6 @@ private:
     // Lifts a mid-run demotion (engine_scheduler.cpp). Init-time reasons stay.
     void promote_graphs_();
 
-    // Returns: 0 = no async graph active, 1 = still running (step returns true),
-    //         -1 = graph exhausted/generation done (check scheduler for more work)
-    int step_async_graph_resume();
-
-    // Pipelined constrained decode (state: DecodeGraphRunner::ConstrainedPipeline). Launch after the
-    // first decode step of an eligible json/schema request; one tick harvests
-    // one token. Returns: 0 = inactive/exhausted (fall through to eager),
-    // 1 = produced a token and continues, -1 = generation finished.
-    [[nodiscard]] bool try_launch_constrained_pipeline(std::shared_ptr<Request> req, cudaStream_t stream);
-    int step_constrained_pipeline();
-
     // Schedule prefill/decode batches and reconfigure green contexts.
     // Returns true if there is work to do (batches non-empty).
     [[nodiscard]] bool step_schedule();
@@ -952,29 +506,19 @@ private:
     // Process all prefill requests in sched_prefill_batch_.
     void step_prefill(cudaStream_t stream);
 
-    // Process one prefill request (called from step_prefill).
+    // Process one prefill request (called from step_prefill): Inkling resume, then serial_ phases.
     void step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t stream);
 
-    // ── Cross-sequence ragged prefill (runtime.prefill_batch, roadmap 0(d)) ──
-    // Model/engine-level gate (lazily probes the layer stack once: Mamba2 and
-    // MLA are out of scope, GDN requires the fused batched scan route).
-    [[nodiscard]] bool prefill_ragged_enabled_();
-    // Per-request gate (Request::ragged_prefill_allowed): vision, embeddings, logprobs and
-    // constrained decoding keep the serial path.
-    [[nodiscard]] bool prefill_ragged_req_ok_(const Request& req) const;
+    // ── Cross-sequence ragged prefill (runtime.prefill_batch, roadmap 0(d)), glue over ragged_ ──
     // Concatenate the next chunk of each request into one ragged forward
     // (capped at effective_chunk total rows); requests that do not fit stay in
-    // sched_prefill_batch_ for the next step. Implementation:
-    // engine_prefill_ragged.cpp.
+    // sched_prefill_batch_ for the next step. Engine allocates KV, cancels and finishes.
     // `riders` (mixed step): decoding requests whose next
     // token rides the same forward as one-row members, sampled with the
     // decode sampler and distributed by step_decode_process_outputs, so the
     // step needs no separate decode forward.
     void step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, int effective_chunk,
                               cudaStream_t stream, std::vector<std::shared_ptr<Request>>* riders = nullptr);
-    // Last-chunk epilogue of one ragged row: score capture + finish, or sample + stop check.
-    void ragged_finish_row_(std::shared_ptr<Request>& req, const Tensor& row, cudaStream_t stream);
-    int prefill_ragged_model_ok_ = -1;  // lazy probe: -1 unknown, 0 no, 1 yes
 
     // ── Mixed prefill+decode step ──
     // While a burst ingests, every prefill step is followed by a decode step
@@ -982,35 +526,21 @@ private:
     // decoders as one-row members of the ragged prefill forward removes it:
     // their GEMM rows are free next to 2048 prefill rows, their attention
     // runs the per-sequence prefill route, sampling and delivery stay the
-    // decode path's. Dense models only (no recurrent state to carry), and
-    // only decoders the ragged path admits.
-    [[nodiscard]] bool mixed_rider_ok_(const Request& r) const;
+    // decode path's. Only decoders the ragged path admits (RaggedPrefill::rider_ok).
     // The decoders that ride this step (each with its KV block prepared),
-    // empty when the step is not mixed. Fills mixed_served_this_step_.
+    // empty when the step is not mixed.
     void mixed_collect_riders_(std::vector<std::shared_ptr<Request>>& riders);
     bool mixed_served_this_step_ = false;
-    std::atomic<uint64_t> mixed_decode_steps_{0};
-    std::atomic<int> ragged_prefill_max_seqs_{0};
 
     // step_decode sub-phase, one decoder: KV block for this step's token,
     // SWA window, StreamingLLM valves. False = cancelled, skip this step.
     [[nodiscard]] bool decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs);
     [[nodiscard]] bool decode_kv_exhausted_(std::shared_ptr<Request>& req, int blocks_needed, int blocks_have,
                                             int ctx_len);
-    // The >90 % valve (arm StreamingLLM, or lift it) and the middle-block eviction (blocks freed).
+    // The >90 % valve (kv_pressure_.valve_check) plus the graph demotion or promotion it decided.
     // rescues: on an append that found the pool dry, arm and evict before the cancel; true = freed.
     void kv_valve_check_();
-    int streaming_evict_(Request& req, int kv_bs);
     [[nodiscard]] bool kv_valve_rescues_(Request& req, int kv_bs);
-    // KV swap (#2486, engine_kv_swap.cpp): out = KV to pinned host + SWAPPED, in = blocks back;
-    // false = nothing changed. wire: scheduler hook + admission mode. valve: never while swap answers.
-    [[nodiscard]] bool kv_swap_supported_() const;
-    void wire_kv_swap_();
-    [[nodiscard]] bool kv_valve_armed_(int free_blocks, int reclaimable, int pool_total, int unmet,
-                                       int live) const;
-    [[nodiscard]] bool kv_swap_out_(Request& req);
-    [[nodiscard]] bool kv_swap_in_(Request& req);
-    std::atomic<uint64_t> kv_swaps_out_{0};
     // One token per decode row of `logits` (row i = valid_decode[i]) with
     // each request's own sampling state (async batched sampler, device
     // penalty histories, per-row constraints, sync-only rows).
@@ -1032,25 +562,11 @@ private:
                                      bool needs_logprobs, bool needs_constrained, cudaStream_t stream,
                                      bool allow_loop = true);
 
-    // ── Pipelined batched decode, host half (state, eligibility, staging: graph_) ──
-    // Enqueue the next chained step: advance kernel + graph replay + per-row
-    // sampler enqueue (slot parity `parity`) + async gather. False = could
-    // not enqueue (nothing was put on the stream beyond the advance guard).
-    [[nodiscard]] bool pipeline_enqueue_next_(int parity, cudaStream_t stream);
-    // Entry from step_decode_forward: gather step N async, chain N+1 if
-    // possible, wait N's event and return its tokens. False = caller must
-    // use the legacy synchronous collect path.
-    [[nodiscard]] bool pipeline_enter_(std::vector<std::shared_ptr<Request>>& rows, const GPUBatch& gpu_batch,
-                         int graph_idx, const InferenceState& state, const Tensor& logits,
-                         cudaStream_t stream, std::vector<int32_t>& tokens_out);
+    // ── Pipelined batched decode, release glue (state, entry, chaining, collect: graph_) ──
     // Steady-state handler called at the top of step_decode while a step is
     // in flight: enqueue N+1 (composition unchanged) or drain, then collect
     // + process the in-flight step. Always completes one decode step.
     void step_decode_pipeline_(cudaStream_t stream);
-    // Collect the in-flight step and distribute its tokens (rows no longer
-    // DECODING have their token discarded). Marks newly stopped rows
-    // FINISHED with deferred KV release.
-    void pipeline_collect_process_(cudaStream_t stream);
     // Run deferred releases once no chained step references those rows' KV.
     void pipeline_run_deferred_releases_();
     void finish_request_release_(std::shared_ptr<Request>& req);  // KV/slot half of finish_request
@@ -1064,14 +580,6 @@ public:
     // Exception-path variant: drop the in-flight step without waiting on the
     // (possibly poisoned) device; still runs deferred KV releases.
     void abandon_decode_pipeline();
-
-private:
-    // ── CUDA graph helpers ───────────────────────────────────────────
-    // Build InferenceState + CudaGraphConditionalRunner::Config for graph loop.
-    CudaGraphConditionalRunner::Config build_graph_config(const Request& req, int remaining) const;
-
-    [[nodiscard]] bool try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t first_token,
-                                     cudaStream_t stream, int step_limit = 0);
 };
 
 }  // namespace imp

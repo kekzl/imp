@@ -41,10 +41,10 @@ inline constexpr LaneNeeds kConstrainedPipeline = kHostLogits | kHostShaping | k
                                                   kTypicalP;
 // Pipelined batched decode row (engine_decode_pipeline.cpp); min_p/typical_p run device-side there.
 inline constexpr LaneNeeds kPipelineRow = kHostLogits | kGrammar | kHostShaping | kMirostat | kDry | kForcing;
-// Batched MTP verify row (engine_spec_batch_verify.cpp).
+// Batched MTP verify row (spec/spec_driver_batched.cpp).
 inline constexpr LaneNeeds kBatchVerifyRow = kHostLogits | kConstrained | kHostShaping | kMirostat | kDry |
                                              kBoundedPenalty;
-// n-gram speculation (engine_spec_ngram.cpp), one mask per refusal reason it logs.
+// n-gram speculation (SpecVerifyDriver::gate_refusal), one mask per refusal reason it logs.
 inline constexpr LaneNeeds kNgramWindow = kBoundedPenalty;
 inline constexpr LaneNeeds kNgramShaping = kHostShaping | kMirostat | kDry;
 inline constexpr LaneNeeds kNgramHostLogits = kHostLogits;

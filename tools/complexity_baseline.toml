@@ -11,6 +11,19 @@
 # [baseline] are generated.
 #
 # Pin changes (newest first):
+#   B-172 step 10a: Engine::step_spec_verify_ 59 and step_spec_verify_batched_ 79 split under the threshold
+#   on the move into spec/SpecVerifyDriver (verify, draft_, plan_, bind_, accept_, settle; batch_begin,
+#   batch_rows_, batch_penalties_, batch_stage_, batch_forward_, batch_argmax_, batch_accept, batch_settle,
+#   batch_end); the Engine glue left behind is under the threshold too.
+#   B-172 step 10b: Engine::step_prefill_one 114 -> 6 (Inkling resume + phase glue) and
+#   prefill_upload_metadata_ 33 split under the threshold on the move into prefill/SerialPrefill (plan,
+#   servable_, allocate_kv, prepare_window_, select_meta_, stage_tokens_, build_state_, can_capture_,
+#   forward_logits_, mid_chunk_, sample_synced_, sample_first_, last_chunk_).
+#   B-172 step 7: Engine::init_resolve_kv_dtype_policy_ 84 and init_resolve_quant_flags_ 40 split under the
+#   threshold on the move into runtime/init/ (kv dtype phases, resolve_max_batch_size, NVFP4 decode auto,
+#   FP8 prefill gates, outlier-logit carve-outs).
+#   B-172 step 4c: Engine::spec_captured_forward_ 33 split under the threshold on the move into
+#   SpecVerifier (fidelity_replay, capture_into).
 #   B-172 step 4b: Engine::mtp_feed_pairs_ 39, mtp_batched_feed_ 28, enable_mtp_spec_decode 26 split under
 #   the threshold on the move into MtpDrafter (feed_chain, collect_feed_rows, mtp_configure_rope);
 #   step_decode_forward 83 -> 43 (MTP accuracy block to spec_mtp_decode.cpp), step_decode 56 -> 55,
@@ -160,25 +173,14 @@ skip_dirs = ["apa"]
 "src/quant/nvfp4_gemm_smallm_v2.cu::__device__ __forceinline__ void smallm_v2_cta_body(const uint8_t* __restrict__ w_packed, const uint8_t* __restrict__ w_scales, const uint8_t* __restrict__ xq_packed, const uint8_t* __restrict__ xq_scales, float* __restrict__ ws_partials, OutT* __restrict__ y, float ts, int acc_flag, int M, int N_out, int K, int stripes, int n_base, int stripe, uint8_t* smem, uint64_t* bar_full, uint64_t* bar_empty)" = 30
 "src/runtime/config.cpp::bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::string& raw, bool* value_ok = nullptr)" = 28
 "src/runtime/cuda_graph.cu::bool CudaGraphConditionalRunner::setup(GraphExecutor* executor, const InferenceState& state_template, int32_t first_token, Config config, cudaStream_t stream)" = 62
-"src/runtime/engine.cpp::bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config)" = 43
-"src/runtime/engine_graph_decode.cpp::bool Engine::try_launch_async_graph_loop(std::shared_ptr<Request> req, int32_t first_token, cudaStream_t stream, int step_limit)" = 27
-"src/runtime/engine_init_resolver.cpp::void Engine::init_resolve_kv_dtype_policy_()" = 84
-"src/runtime/engine_init_resolver.cpp::void Engine::init_resolve_quant_flags_()" = 40
-"src/runtime/engine_prefill.cpp::bool Engine::prefill_upload_metadata_(std::shared_ptr<Request>& req, const std::vector<int>& block_table, const std::vector<int>& swa_block_table, int chunk_len, int offset, int ctx_len, cudaStream_t pf_stream, int32_t*& d_token_ids, int*& d_positions, int*& d_block_tables, int*& d_block_tables_swa, int*& d_context_lens, bool& pf_pool_used)" = 33
+"src/runtime/engine.cpp::bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config)" = 32
 "src/runtime/engine_prefill.cpp::void Engine::step_prefill(cudaStream_t stream)" = 30
-"src/runtime/engine_prefill.cpp::void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t pf_stream)" = 114
-"src/runtime/engine_prefill_ragged.cpp::void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, int effective_chunk, cudaStream_t stream, std::vector<std::shared_ptr<Request>>* riders)" = 57
-"src/runtime/engine_scheduler.cpp::bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs)" = 33
 "src/runtime/engine_scheduler.cpp::std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state, std::vector<std::shared_ptr<Request>>& valid_decode, const Tensor& logits, cudaStream_t dec_stream)" = 40
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode(cudaStream_t dec_stream)" = 55
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode, cudaStream_t dec_stream)" = 43
-"src/runtime/engine_scheduler.cpp::void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& valid_decode, const std::vector<int32_t>& tokens, const Tensor& decode_logits_out, bool needs_logprobs, bool needs_constrained, cudaStream_t dec_stream, bool allow_loop)" = 63
-"src/runtime/engine_spec_batch_verify.cpp::bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream)" = 79
-"src/runtime/engine_spec_capture.cpp::bool Engine::spec_captured_forward_(InferenceState& state, Tensor& logits_out, cudaStream_t stream)" = 33
-"src/runtime/engine_spec_ngram.cpp::bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft)" = 59
+"src/runtime/engine_scheduler.cpp::void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& valid_decode, const std::vector<int32_t>& tokens, const Tensor& decode_logits_out, bool needs_logprobs, bool needs_constrained, cudaStream_t dec_stream, bool allow_loop)" = 53
 "src/runtime/engine_weight_upload.cpp::bool Engine::init_weights()" = 30
-"src/runtime/engine_workspace_warmup.cpp::bool Engine::init_features()" = 27
-"src/runtime/engine_workspace_warmup.cpp::void Engine::warmup()" = 42
+"src/runtime/engine_workspace_warmup.cpp::void Engine::warmup()" = 34
 "src/runtime/scheduler.cpp::void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch, std::vector<std::shared_ptr<Request>>& decode_batch)" = 52
 "src/runtime/vram_budget.cpp::VRAMBudget compute_vram_budget(const Model& model, const EngineConfig& config, int n_kv_layers, int head_dim, size_t free_vram, int swa_live_tokens, int n_swa_layers, const NativeCacheDemand* native_demand, int ssm_reserved_slots, bool q8_imma_prefill, bool moe_imma_prefill)" = 79
 "src/vision/qwen3vl_vision_load.cpp::std::expected<Qwen3VLVisionLoadStats, Qwen3VLVisionLoadError> load_qwen3vl_vision_tensors(const std::unordered_map<std::string, Tensor>& tensors, VisionModel& out)" = 39

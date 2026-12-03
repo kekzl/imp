@@ -580,7 +580,7 @@ TEST(QuantizeKvHint, LoaderReadsTheHintTheWriterDeclares) {
         ASSERT_TRUE(wrote) << wrote.error();
         imp::HFConfigLoader::NvFP4Config cfg;
         ASSERT_TRUE(imp::HFConfigLoader::load_nvfp4_config(d.path, cfg)) << d.read("hf_quant_config.json");
-        // engine_init_resolver.cpp compares against exactly "FP8"; null reads as empty.
+        // runtime/init/init_resolver.cpp compares against exactly "FP8"; null reads as empty.
         EXPECT_EQ(cfg.kv_cache_quant_algo, kv_fp8 ? "FP8" : "") << d.read("hf_quant_config.json");
         ASSERT_EQ(cfg.exclude_modules.size(), 1u);
         EXPECT_EQ(cfg.exclude_modules[0], "lm_head");

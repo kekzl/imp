@@ -1,0 +1,92 @@
+// LoRA hot-swap (#522): load, select and free adapters. One adapter is active engine-wide (executor
+// pointer, captured graphs); Engine::lora_set re-captures graphs on a switch and logs it.
+
+#include "runtime/steering/request_steering.h"
+#include "core/logging.h"
+#include "exec/executor.h"
+#include "exec/inkling_forward.h"  // InklingRuntime, kInklingLoraTargets
+#include "lora/lora_adapter.h"
+#include "model/model.h"
+
+#include <algorithm>
+
+namespace imp {
+
+int RequestSteering::lora_load(const std::string& path) {
+    if (looped_) {
+        IMP_LOG_ERROR("lora: %s refused, the Looped adapter owns the LoRA slot", path.c_str());
+        return 0;
+    }
+    if (!svc_.caps.lora) {
+        IMP_LOG_ERROR("lora: %s refused, the loaded forward applies no adapter", path.c_str());
+        return 0;
+    }
+    const auto& executor = svc_.executor;
+    const auto& model = svc_.model;
+    // Inkling's forward adapts q / k / v / o of its own layers (exec/inkling_registry.h), nothing else.
+    const InklingRuntime* ink = executor ? executor->inkling_runtime() : nullptr;
+    const int n_layers = ink ? ink->w.cfg.n_layers : (model ? model->n_layers() : 0);
+    auto a = std::make_unique<LoraAdapter>();
+    a->set_targets(ink ? kInklingLoraTargets : LoraTargets{});
+    if (!a->load(path, n_layers))
+        return 0;
+    // The adapter's declared widths become kernel extents (K is read from the
+    // projection input, N written to its output), so they are held against
+    // the base model here, not discovered on device (AUDIT_ARCH_2026 F1-6).
+    if (model) {
+        const auto& cfg = model->config();
+        const int hd = cfg.head_dim > 0 ? cfg.head_dim : cfg.d_model / std::max(cfg.n_heads, 1);
+        LoraDims dims = ink ? inkling_lora_dims(ink->w.cfg)
+                            : LoraDims{cfg.d_model, cfg.n_heads * hd, cfg.n_kv_heads * hd, cfg.d_ff};
+        if (!ink)
+            for (int l = 0; l < model->n_layers(); ++l) {
+                const TransformerLayer& ly = model->layer(l);
+                if (ly.wq.data != nullptr && ly.wq.shape[0] > static_cast<int64_t>(dims.q_out))
+                    dims.q_proj_out = static_cast<int>(ly.wq.shape[0]);  // q rows + per-head output gate
+                if (ly.gdn_gate.data != nullptr) {
+                    dims.gdn_qkv = cfg.ssm_conv_channels();
+                    dims.gdn_inner = cfg.ssm_inner_size;
+                    dims.gdn_heads = cfg.ssm_dt_rank;
+                }
+            }
+        std::string why;
+        if (!a->check_dims(dims, &why)) {
+            IMP_LOG_ERROR("LoRA: %s refused: %s", path.c_str(), why.c_str());
+            return 0;
+        }
+    }
+    // I2: the rank scratch now, not when a request switches to the adapter.
+    if (executor && !executor->reserve_lora_scratch(a->max_rank())) {
+        IMP_LOG_ERROR("LoRA: %s refused: no VRAM for its rank scratch", path.c_str());
+        return 0;
+    }
+    lora_adapters_.push_back(std::move(a));
+    return static_cast<int>(lora_adapters_.size());  // 1-based id
+}
+
+bool RequestSteering::lora_select(int id, bool& changed) {
+    changed = false;
+    if (looped_)
+        return id == 0;  // the Looped adapter stays active
+    if (id < 0 || id > static_cast<int>(lora_adapters_.size()))
+        return false;
+    if (id > 0 && !lora_adapters_[id - 1])
+        return false;  // unloaded slot
+    if (id == active_lora_)
+        return true;
+    active_lora_ = id;
+    svc_.executor->set_lora(id == 0 ? nullptr : lora_adapters_[id - 1].get());
+    changed = true;  // captured graphs hold the previous forward (with/without the LoRA kernels)
+    return true;
+}
+
+bool RequestSteering::lora_loaded(int id) const {
+    return id > 0 && id <= static_cast<int>(lora_adapters_.size()) && lora_adapters_[id - 1];
+}
+
+void RequestSteering::lora_free(int id) {
+    lora_adapters_[id - 1].reset();
+    IMP_LOG_INFO("LoRA: adapter %d unloaded", id);
+}
+
+}  // namespace imp

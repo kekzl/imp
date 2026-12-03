@@ -5,17 +5,17 @@
 //
 // Prefill execution lives in engine_prefill.cpp (serial chunked path) and
 // engine_prefill_ragged.cpp (cross-sequence ragged path); the pipelined
-// batched decode lives in engine_decode_pipeline.cpp (state: decode_graph/decode_graph_runner.h).
+// batched decode, the async graph loop and the constrained pipeline live in
+// decode_graph/decode_graph_runner.h (release glue: engine_decode_pipeline.cpp).
 //
 // Decode chain:
 //   step_decode → decode_build_inference_state_ → step_decode_forward
 //               → step_decode_process_outputs
 //
 // Async graph resume:
-//   step_async_graph_resume — for the CUDA-graph-captured decode path.
+//   DecodeGraphRunner::resume_loop — for the CUDA-graph-captured decode path.
 
 #include "runtime/engine.h"
-#include "exec/forward_rows.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
@@ -29,7 +29,6 @@
 #include "model/image_placeholders.h"
 #include "memory/kv_cache.h"
 #include "compute/sampling.h"
-#include "core/cuda_errors.h"
 #include "core/logging.h"
 
 #include <algorithm>
@@ -39,7 +38,6 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
-#include <thread>
 #include <vector>
 #include <utility>
 
@@ -87,20 +85,23 @@ bool Engine::step_impl_() {
     if (s_ot)
         o0 = std::chrono::steady_clock::now();
     // Fast path: async conditional graph loop completed on GPU.
-    int async_result = step_async_graph_resume();
+    std::shared_ptr<Request> lane_done;  // a lane finished its request: Engine finishes it
+    int async_result = graph_.resume_loop(lane_done);
     if (async_result == 1)
         return true;  // still running
     if (async_result == -1) {
+        finish_request(lane_done);
         return scheduler_->has_pending() || scheduler_->active_count() > 0;
     }
 
     // Fast path: pipelined constrained decode (json/schema) — one token/tick.
     if (s_ot)
         o1 = std::chrono::steady_clock::now();
-    int cp_result = step_constrained_pipeline();
+    int cp_result = graph_.step_constrained(lane_done);
     if (cp_result == 1)
         return true;
     if (cp_result == -1) {
+        finish_request(lane_done);
         return scheduler_->has_pending() || scheduler_->active_count() > 0;
     }
 
@@ -236,121 +237,6 @@ void Engine::log_resolved_dispatch_once_() {
 }
 
 // =====================================================================
-// step_async_graph_resume — handle async conditional graph loop
-// Returns: 0 = no graph active, 1 = still running, -1 = generation done
-// =====================================================================
-
-int Engine::step_async_graph_resume() {
-    if (async_graph_runner_.is_setup() && async_graph_req_) {
-        // Ended under the burst (a cancel that could not wait, CancelLanes::Abandon): no
-        // token is appended and nothing finishes it; the burst is waited out before step_schedule.
-        if (async_graph_req_->status != RequestStatus::DECODING) {
-            IMP_LOG_INFO("AsyncGraphLoop: seq %d is %s, burst abandoned", async_graph_req_->id,
-                         request_status_name(async_graph_req_->status));
-            async_graph_abandon_();
-            return 0;
-        }
-        auto& req = async_graph_req_;
-
-        // Incremental harvest (#754): poll the mapped ring buffer instead of
-        // blocking until the whole burst retires, so tokens reach the caller
-        // (server SSE / imp_decode_step) as the device loop produces them.
-        // The micro-poll waits for AT LEAST one new token per step() so the
-        // imp_decode_step zero-token retry bound (8) never trips; the device
-        // loop runs ahead regardless, this only throttles the host to the
-        // same per-token cadence as eager decode.
-        if (async_pending_cursor_ >= static_cast<int>(async_pending_tokens_.size()) &&
-            async_graph_runner_.launch_in_flight()) {
-            cudaStream_t dec_stream = decode_stream();
-            // Safety valve: a graph that errors out never reaches the stop
-            // kernel and thus never publishes done — fall back to a blocking
-            // sync (which surfaces the error) instead of polling forever.
-            // 30 s dwarfs any legitimate inter-token gap (decode ≤ ~100 ms).
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            int polls = 0;
-            while (async_graph_runner_.poll_new_tokens(async_pending_tokens_) == 0) {
-                if (async_graph_runner_.try_finish_burst(dec_stream)) {
-                    // Burst retired between polls — drain the tail and stop.
-                    async_graph_runner_.poll_new_tokens(async_pending_tokens_);
-                    break;
-                }
-                // A device fault never publishes done: every 50 polls (~10 ms) ask the stream for a
-                // sticky error instead of waiting out the 30 s valve. Idle/NotReady are ignored.
-                if (++polls % 50 == 0 && cuda_error_is_unrecoverable(cudaStreamQuery(dec_stream))) {
-                    IMP_LOG_ERROR("AsyncGraphLoop: CUDA context poisoned during a burst");
-                    async_graph_runner_.finish_burst_blocking(dec_stream);
-                    break;
-                }
-                if (std::chrono::steady_clock::now() > deadline) {
-                    IMP_LOG_ERROR("AsyncGraphLoop: no token for 30 s and no done flag — "
-                                  "forcing blocking burst finish");
-                    async_graph_runner_.finish_burst_blocking(dec_stream);
-                    async_graph_runner_.poll_new_tokens(async_pending_tokens_);
-                    break;
-                }
-                // Burst still running, no new token yet (decode steps are
-                // ~3-7 ms; polling every 200 µs keeps SSE latency negligible
-                // without spinning a core).
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
-            }
-        }
-
-        int32_t token = -1;
-        if (async_pending_cursor_ < static_cast<int>(async_pending_tokens_.size())) {
-            token = async_pending_tokens_[async_pending_cursor_++];
-            graph_loop_tokens_++;
-        }
-
-        bool generation_done = false;
-        if (token >= 0) {
-            req->output_tokens.push_back(token);
-            track_think_state(*req, token);
-            bool is_stop = should_stop(*req, token);
-            generation_done = is_stop || static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
-            if (!generation_done)
-                return 1;
-        }
-
-        auto saved_req = async_graph_req_;
-
-        // Keep the captured graph + block-table buffer parked so the next
-        // burst of this request rearms instead of recapturing (~10-20 ms per
-        // capture). Fully torn down on request finish or when a different
-        // request launches (the FRESH path cleans a foreign park). Not gated
-        // on spec_.ngram_enabled: the KV reservation clamps every burst to
-        // ~128 steps regardless (#1636), so a spec-OFF generation relaunches
-        // just as often.
-        const bool park = saved_req && !generation_done;
-        if (park) {
-            async_parked_req_id_ = saved_req->id;
-        } else {
-            async_graph_runner_.cleanup();
-            graph_.release_async_block_tables();
-            async_parked_req_id_ = -1;
-        }
-        async_graph_req_ = nullptr;
-        async_pending_tokens_.clear();
-        async_pending_cursor_ = 0;
-
-        if (generation_done) {
-            finish_request(saved_req);
-            return -1;
-        }
-
-        IMP_LOG_DEBUG("AsyncGraphLoop: graph tokens exhausted, continuing with step decode");
-    }
-
-    // Clean up stale async graph state
-    if (async_graph_req_ && !async_graph_runner_.is_setup()) {
-        async_graph_req_ = nullptr;
-        async_pending_tokens_.clear();
-        async_pending_cursor_ = 0;
-    }
-
-    return 0;
-}
-
-// =====================================================================
 // step_schedule — call scheduler, reconfigure green contexts
 // Returns true if there is work to do.
 // =====================================================================
@@ -361,221 +247,6 @@ bool Engine::step_schedule() {
     scheduler_->schedule(sched_prefill_batch_, sched_decode_batch_);
 
     return !(sched_prefill_batch_.empty() && sched_decode_batch_.empty());
-}
-
-// =====================================================================
-// supports_chunked_prefill_ / resolve_prefill_chunk_size_
-// Whether the model arch + KV dtype combination supports chunked prefill.
-// Returns true for full-attention models (Qwen3, Llama, Mistral) and hybrid
-// GDN+MoE / Mamba2+MoE models (Qwen3.5/3.6, Nemotron-H) with any KV dtype that
-// has a paged_kv_gather kernel (FP16, FP8, NVFP4, MXFP4_KV, INT4, INT8).
-// Returns false for Llama-4 and KV dtypes lacking a gather kernel.
-// =====================================================================
-
-bool Engine::supports_chunked_prefill_() const {
-    if (!model_)
-        return false;
-    const auto& cfg = model_->config();
-    // Out-of-scope archs. Hybrid GDN+MoE / Mamba2+MoE archs (QWEN35*,
-    // QWEN36_MOE, QWEN4_EXP, NEMOTRON_H_MOE) ARE supported. Gemma-4 (SWA + dual
-    // head_dim 256/512) is supported via cuBLAS softmax sliding_window plus
-    // per-layer dispatch (each layer call uses its own nh/nkv/hd). GEMMA3
-    // (SWA, uniform head_dim/kv_heads) reuses the same per-layer dispatch and
-    // passes the uniformity gates below.
-    if (model_->profile().is_llama4) return false;       // MoE + SWA, untested
-    // Per-layer attention shape uniformity gate. Hybrid archs (QWEN35*, QWEN36_MOE,
-    // NEMOTRON_H_MOE) populate n_kv_heads_per_layer with zeros for non-attention
-    // layers: uniformity here means all *nonzero* values agree. Gemma-4 (dual
-    // head_dim 256/512) is allowed because the chunked path dispatches
-    // per-layer with the correct nh/nkv/hd from layer-local vars.
-    auto first_nonzero_int = [](const std::vector<int>& v) -> int {
-        for (int x : v) if (x > 0) return x;
-        return 0;
-    };
-    auto any_nonzero_differs = [](const std::vector<int>& v, int ref) -> bool {
-        for (int x : v) if (x > 0 && x != ref) return true;
-        return false;
-    };
-    if (!cfg.n_kv_heads_per_layer.empty()) {
-        int ref = first_nonzero_int(cfg.n_kv_heads_per_layer);
-        if (ref > 0 && any_nonzero_differs(cfg.n_kv_heads_per_layer, ref)) {
-            // Allow Gemma-4: per-layer dispatch covers heterogeneous shapes.
-            if (cfg.arch != ModelArch::GEMMA4) return false;
-        }
-    }
-    if (!cfg.head_dim_per_layer.empty()) {
-        int ref = first_nonzero_int(cfg.head_dim_per_layer);
-        if (ref > 0 && any_nonzero_differs(cfg.head_dim_per_layer, ref)) {
-            if (cfg.arch != ModelArch::GEMMA4) return false;
-        }
-    }
-    // KV dtypes wired through paged_kv_gather: FP16, FP8_E4M3, NVFP4, MXFP4_KV,
-    // INT4, INT8. TurboQuant variants would need their own gather kernels.
-    // Before the pool exists (executor init sizes its workspaces from the chunk), the configured dtype.
-    {
-        QType kvt = kv_cache_raw_ ? kv_cache_raw_->qtype() : rt_.kv_cache_dtype;
-        if (kvt != QType::F16 && kvt != QType::FP8_E4M3 && kvt != QType::NVFP4 && kvt != QType::MXFP4_KV &&
-            kvt != QType::INT4 && kvt != QType::INT8)
-            return false;
-    }
-    return true;
-}
-
-int Engine::resolve_prefill_chunk_size_() const {
-    int explicit_val = config_.prefill_chunk_size;
-    // #1645: the EngineConfig field is set by the CLI flag and the per-request
-    // override; imp.conf reaches it through runtime.prefill_chunk_size, which
-    // yields to an explicit CLI value.
-    if (explicit_val < 0 && runtime_config_.runtime.prefill_chunk_size >= 0)
-        explicit_val = runtime_config_.runtime.prefill_chunk_size;
-    if (explicit_val < 0) {
-        // Default 2048. Chunked prefill re-reads every weight once per
-        // chunk, so smaller chunks pay more weight-traffic overhead; 2048 is
-        // the sweet spot that still bounds workspace VRAM and multi-request
-        // interleaving latency. Hybrids stay safe: step_prefill clamps to
-        // executor max_tokens (256/512), and step_prefill_one clamps
-        // n × ctx_len into the attn-scores capacity. Host-resident experts: every chunk copies each
-        // touched expert into the stage buffer (73 % of Flash-Next prefill GPU time at 2048), so a
-        // larger chunk amortizes it.
-        if (!supports_chunked_prefill_())
-            return 0;
-        return rt_.host_expert_layers_est > 0 ? kHostExpertPrefillChunk : 2048;
-    }
-    if (explicit_val == 0)
-        return 0;
-    // explicit_val > 0
-    if (!supports_chunked_prefill_()) {
-        IMP_LOG_WARN(
-            "prefill_chunk_size=%d ignored: arch=%d / kv_dtype=%d not in chunked-prefill scope; using 0",
-            explicit_val, std::to_underlying(model_->config().arch),
-            kv_cache_raw_ ? std::to_underlying(kv_cache_raw_->qtype()) : -1);
-        return 0;
-    }
-    return explicit_val;
-}
-
-// =====================================================================
-// begin/end_perplexity_capture — chunked-prefill-aware teacher forcing
-// (imp_perplexity). See engine.h for the contract.
-// =====================================================================
-
-bool Engine::begin_perplexity_capture(std::span<const int32_t> tokens) {
-    const int n = static_cast<int>(tokens.size());
-    if (ppl_capture_.active || n < 2 || !executor_) {
-        return false;
-    }
-    // Both or none.
-    ppl_capture_.d_tokens = DeviceOwned<int32_t>::allocate_plain(static_cast<size_t>(n) * sizeof(int32_t));
-    ppl_capture_.d_nll = DeviceOwned<double>::allocate_plain(static_cast<size_t>(n) * sizeof(double));
-    if (!ppl_capture_.d_tokens || !ppl_capture_.d_nll) {
-        ppl_capture_ = PplCapture{};
-        return false;
-    }
-    // On the prefill stream that reads them: legacy-stream writes are not ordered before it (#2275).
-    const cudaStream_t s = prefill_stream();
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ppl_capture_.d_tokens.get(), tokens.data(),
-                                       static_cast<size_t>(n) * sizeof(int32_t), cudaMemcpyHostToDevice, s));
-    IMP_CUDA_CHECK_LOG(
-        cudaMemsetAsync(ppl_capture_.d_nll.get(), 0, static_cast<size_t>(n) * sizeof(double), s));
-    // Greedy-agreement probe rides along for free (fused into the NLL max
-    // pass); allocation failure just disables it.
-    ppl_capture_.d_match = DeviceOwned<int32_t>::allocate_plain(static_cast<size_t>(n) * sizeof(int32_t));
-    if (ppl_capture_.d_match)
-        IMP_CUDA_CHECK_LOG(
-            cudaMemsetAsync(ppl_capture_.d_match.get(), 0, static_cast<size_t>(n) * sizeof(int32_t), s));
-    ppl_capture_.n = n;
-    ppl_capture_.active = true;
-    return true;
-}
-
-bool Engine::end_perplexity_capture(double* out_ppl) {
-    if (!ppl_capture_.active) {
-        return false;
-    }
-    const int n = ppl_capture_.n;
-    // diagnostics.ppl_first/ppl_last: llama-perplexity comparability (see
-    // config.h). Row i predicts token i+1; count rows [first, last].
-    const int first = std::clamp(runtime_config_.diagnostics->ppl_first, 0, n - 2);
-    const int cfg_last = runtime_config_.diagnostics->ppl_last;
-    const int last = (cfg_last < 0) ? n - 2 : std::clamp(cfg_last, first, n - 2);
-    IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
-
-    // Fixed-order host reduction over per-position NLLs (bit-reproducible —
-    // same contract as GraphExecutor::perplexity_nll).
-    std::vector<double> h_nll_pos(static_cast<size_t>(n), 0.0);
-    IMP_CUDA_CHECK_LOG(cudaMemcpy(h_nll_pos.data(), ppl_capture_.d_nll.get(),
-                                  static_cast<size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost));
-    long match_sum = -1;
-    if (ppl_capture_.d_match) {
-        std::vector<int32_t> h_match(static_cast<size_t>(n), 0);
-        IMP_CUDA_CHECK_LOG(cudaMemcpy(h_match.data(), ppl_capture_.d_match.get(),
-                                      static_cast<size_t>(n) * sizeof(int32_t), cudaMemcpyDeviceToHost));
-        match_sum = 0;
-        for (int i = first; i <= last; ++i)
-            match_sum += h_match[i];
-    }
-    ppl_capture_.d_match.reset();
-    ppl_capture_.d_tokens.reset();
-    ppl_capture_.d_nll.reset();
-    ppl_capture_ = PplCapture{};
-
-    // IMP_PPL_DUMP=1: sparse per-position NLL (first 16, every 16th, tail).
-    // IMP_PPL_DUMP=full: every position, needed for cross-mode forensics:
-    // the sparse form hid that per-position values diverge between chunked
-    // and single-shot runs (#655).
-    // A value containing '/' is a file path: "<row> <nll>" per row 0..n-2, %.6f, no debug log level needed
-    // (tools/analysis/ppl_vs_vllm.py reads it).
-    if (const std::string& path = runtime_config_.diagnostics->ppl_dump;
-        path.find('/') != std::string::npos) {
-        if (FILE* f = std::fopen(path.c_str(), "w")) {
-            for (int i = 0; i < n - 1; ++i)
-                std::fprintf(f, "%d %.6f\n", i, h_nll_pos[i]);
-            std::fclose(f);
-        } else {
-            IMP_LOG_WARN("diagnostics.ppl_dump: cannot open %s", path.c_str());
-        }
-    } else if (!path.empty()) {
-        const char* dump = path.c_str();
-        const bool full = (strcmp(dump, "full") == 0);
-        std::string nll_line;
-        for (int i = 0; i < n - 1; ++i) {
-            if (full || i < 16 || i % 16 == 0 || i > n - 6) {
-                char buf[32];
-                snprintf(buf, sizeof(buf), " [%d]=%.3f", i, h_nll_pos[i]);
-                nll_line += buf;
-            }
-        }
-        IMP_LOG_DEBUG("[PPL-DUMP] per-pos nll:%s", nll_line.c_str());
-    }
-    double h_nll = 0.0;
-    for (int i = first; i <= last; ++i)
-        h_nll += h_nll_pos[i];
-    const int counted = last - first + 1;
-    double ppl = std::exp(h_nll / static_cast<double>(counted));
-    // A run that produced no NLL at all reports PPL = exp(0) = 1.0000, which
-    // reads as a perfect score, the worst direction for a defect to fail in.
-    // Exactly zero summed NLL over a non-empty span is impossible for a real
-    // forward (every position contributes a positive term), so it is the
-    // signature of a buffer nobody filled. Say that instead of printing a
-    // number; the CLI's own result line is already unreachable on failure.
-    if (counted > 0 && h_nll == 0.0) {
-        IMP_LOG_WARN("perplexity_nll: n=%d counted=%d but the summed NLL is exactly 0 - "
-                     "no forward filled this buffer. NOT a perplexity of 1.0; the run failed.",
-                     n, counted);
-        // false, not true-with-1.0: this function's contract is "did a
-        // perplexity happen", and the caller already turns false into a stderr
-        // line and exit 1. Returning true here handed a sentinel to anyone who
-        // asked for a number. *out_ppl is deliberately left untouched.
-        return false;
-    }
-    IMP_LOG_INFO("perplexity_nll: n=%d first=%d last=%d counted=%d mean_nll=%.4f  PPL=%.4f", n,
-                 first, last, counted, h_nll / counted, ppl);
-    if (match_sum >= 0)
-        IMP_LOG_INFO("greedy top1 match: %ld/%d (%.2f%%)", match_sum, counted,
-                     100.0 * static_cast<double>(match_sum) / static_cast<double>(counted));
-    if (out_ppl)
-        *out_ppl = ppl;
-    return true;
 }
 
 // =====================================================================
@@ -598,8 +269,8 @@ bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs) {
         return false;
     }
     int ctx_len = req->context_len();
-    // kv_ahead_tokens_: rows the step may write past its own (Inkling lookahead), freed with the sequence.
-    int blocks_needed = (ctx_len + kv_ahead_tokens_ + kv_bs - 1) / kv_bs;
+    // init_plan_.kv_ahead_tokens: rows past the step's own (Inkling lookahead), freed with the sequence.
+    int blocks_needed = (ctx_len + init_plan_.kv_ahead_tokens + kv_bs - 1) / kv_bs;
     const auto& block_table = kv_manager_->block_table(req->id);
     int blocks_have = static_cast<int>(block_table.size());
 
@@ -647,111 +318,28 @@ bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs) {
     }
 
     kv_valve_check_();
-    streaming_evict_(*req, kv_bs);
+    kv_pressure_.streaming_evict(*req, kv_bs);
     return true;
 }
 
 bool Engine::kv_valve_rescues_(Request& req, int kv_bs) {
     if (!rt_.streaming_kv)
         kv_valve_check_();
-    return rt_.streaming_kv && streaming_evict_(req, kv_bs) > 0;
+    return rt_.streaming_kv && kv_pressure_.streaming_evict(req, kv_bs) > 0;
 }
 
 void Engine::kv_valve_check_() {
-    // Auto-activate StreamingLLM when KV cache is nearly exhausted.
-    // Only fires once (guards on !streaming_kv_enabled). Every KV dtype's
-    // decode kernels skip the -1 sentinels (#1704), so every pool has the valve.
-    // Never under SWA sizing (streaming_kv_auto is cleared at init there).
-    if (!rt_.streaming_kv && rt_.streaming_kv_auto) {
-        // Reclaimable prefix-cache blocks are free for this purpose: the
-        // allocator takes them before it fails. Counting only the free list
-        // against blocks LIVE sequences hold fires falsely on a pool that is
-        // mostly cached-but-reclaimable, and the one-way graph demotion below
-        // then costs real decode throughput for the rest of the process.
-        auto st = kv_manager_->stats();
-        int reclaimable = kv_manager_->num_reclaimable_cached_blocks();
-        int pool_total = kv_cache_raw_ ? kv_cache_raw_->total_blocks()
-                                       : st.total_blocks + st.free_blocks + st.cached_blocks;
-        // O(live sequences), so only read once the 10 % line is crossed.
-        const int unmet = st.free_blocks + reclaimable < pool_total / 10 ? scheduler_->active_unmet_kv_blocks() : 0;
-        // A pool below its ceiling is not under pressure, it is under-committed:
-        // pressure on the committed part is the growth trigger, and the valve
-        // reads the pool after the growth. Without this a pool starting at 25 %
-        // (kv_cache.growable_initial_pct) armed StreamingLLM and demoted graphs
-        // once while filling and once more near its real end.
-        if (kv_cache_raw_ && kv_cache_raw_->ceiling_blocks() > pool_total &&
-            kv_pressure_demotes_graphs(st.free_blocks, reclaimable, pool_total, unmet)) {
-            kv_cache_raw_->try_grow_to(pool_total + std::max(64, pool_total / 4));
-            st = kv_manager_->stats();
-            reclaimable = kv_manager_->num_reclaimable_cached_blocks();
-            pool_total = kv_cache_raw_->total_blocks();
-        }
-        if (kv_valve_armed_(st.free_blocks, reclaimable, pool_total, unmet, st.active_sequences)) {
-            rt_.streaming_kv = true;
-            streaming_kv_auto_enables_.fetch_add(1, std::memory_order_relaxed);
-            int n_sinks = (config_.streaming_kv_n_sinks > 0) ? config_.streaming_kv_n_sinks : 4;
-            int win = (rt_.streaming_kv_window > 0) ? rt_.streaming_kv_window
-                                                    : model_->config().sliding_window;
-            if (win <= 0)
-                win = 4096;
-            rt_.streaming_kv_window = win;
-            executor_->set_streaming_kv(n_sinks, win);
-            IMP_LOG_WARN(
-                "KV cache >90%% full (%d free + %d reclaimable of %d blocks, live sequences need "
-                "%d more) - auto-enabling StreamingLLM (sinks=%d, window=%d, kv_cache.dtype=%s)",
-                st.free_blocks, reclaimable, pool_total, unmet, n_sinks, win,
-                kv_cache_raw_ ? qtype_name(kv_cache_raw_->qtype()) : "unknown");
+    switch (kv_pressure_.valve_check(*scheduler_,
+                                     graph_demotion_ == GraphDemotionReason::StreamingKvKvPressure)) {
+        case KvPressure::ValveAction::Armed:
             demote_graphs_(GraphDemotionReason::StreamingKvKvPressure);
-        }
-    } else if (rt_.streaming_kv && graph_demotion_ == GraphDemotionReason::StreamingKvKvPressure) {
-        // The way back (AUDIT_ARCH_2026 C-3): the valve above armed
-        // StreamingLLM and dropped graphs on a pool that was momentarily
-        // full. Once a fifth of it is free again and no live sequence
-        // carries an evicted window (a sentinel in a block table would be
-        // read by a replayed graph), both are undone. Runs only while the
-        // auto-arm is the demotion reason, so a configured StreamingLLM stays.
-        auto st = kv_manager_->stats();
-        const int reclaimable = kv_manager_->num_reclaimable_cached_blocks();
-        const int pool_total = kv_cache_raw_ ? kv_cache_raw_->total_blocks()
-                                             : st.total_blocks + st.free_blocks + st.cached_blocks;
-        if (kv_pressure_repromotes_graphs(st.free_blocks, reclaimable, pool_total,
-                                          scheduler_->active_evicted_count())) {
-            rt_.streaming_kv = false;
-            executor_->set_streaming_kv(0, 0);
-            IMP_LOG_INFO(
-                "KV cache pressure cleared (%d free + %d reclaimable of %d blocks, no live "
-                "sequence evicted) - StreamingLLM auto-enable lifted",
-                st.free_blocks, reclaimable, pool_total);
+            break;
+        case KvPressure::ValveAction::Lifted:
             promote_graphs_();
-        }
+            break;
+        case KvPressure::ValveAction::None:
+            break;
     }
-}
-
-int Engine::streaming_evict_(Request& req, int kv_bs) {
-    // StreamingLLM smart KV cache: once context exceeds the threshold,
-    // free middle blocks while keeping sinks + window. The decode kernel
-    // skips the freed (-1 sentinel) slots via its own n_sinks logic.
-    if (!rt_.streaming_kv)
-        return 0;
-    int n_sinks = (config_.streaming_kv_n_sinks > 0) ? config_.streaming_kv_n_sinks : 4;
-    int win = (rt_.streaming_kv_window > 0) ? rt_.streaming_kv_window : model_->config().sliding_window;
-    if (n_sinks <= 0 || win <= 0)
-        return 0;
-    int threshold = (config_.streaming_kv_threshold > 0) ? config_.streaming_kv_threshold
-                                                         : (n_sinks + win + (2 * kv_bs));
-    if (req.context_len() <= threshold)
-        return 0;
-    // Idempotent: returns 0 once this sequence is fully
-    // streamed, so accumulating gives the total context this
-    // request lost — which is what the caller is told.
-    const int freed = kv_manager_->evict_middle_blocks(req.id, n_sinks, win);
-    if (freed > 0) {
-        req.evicted_kv_tokens += freed * kv_bs;
-        // Pins the graph demotion while this sequence lives: a
-        // sentinel now sits in its block table (graph_eligibility.h).
-        streaming_kv_evicted_blocks_.fetch_add(static_cast<uint64_t>(freed), std::memory_order_relaxed);
-    }
-    return freed;
 }
 
 void Engine::step_decode(cudaStream_t dec_stream) {
@@ -779,23 +367,22 @@ void Engine::step_decode(cudaStream_t dec_stream) {
     // gate failure (a non-greedy row, no spare slot, no draft anywhere) takes
     // the plain path this step. A batch of one only as a lone bound request
     // (the solo bound verify): paged decode attention instead of the verify chunk's FA2.
-    if (ssm_state_ && batch_verify_refusal_(decode_batch) == nullptr) {
+    if (ssm_state_ && spec_verify_.batch_refusal(decode_batch) == nullptr) {
         if (step_spec_verify_batched_(decode_batch, dec_stream))
             return;
     }
     if (decode_batch.size() == 1 && spec_.any_drafter_enabled(*decode_batch[0])) {
         spec_.maybe_rearm(*decode_batch[0]);
-        if (spec_verify_gates_ok_(*decode_batch[0])) {
+        if (spec_verify_.gates_ok(*decode_batch[0])) {
             if (step_spec_verify_(decode_batch[0], dec_stream))
                 return;
-        } else if (decode_batch[0]->spec_ngram_given_up &&
-                   spec_burst_launch_ok_(*decode_batch[0])) {
+        } else if (decode_batch[0]->spec_ngram_given_up && spec_verify_.burst_launch_ok(*decode_batch[0])) {
             // Given-up request: hand it straight to the loop (no eager probe
             // step). Doomed = acceptance verdict final → run unbounded;
             // otherwise bounded so SpecDecoder::maybe_rearm can re-probe later.
             auto& sreq = decode_batch[0];
             const int lim = sreq->spec_acceptance_doomed ? 0 : cfg::kSpecBurst;
-            if (try_launch_async_graph_loop(sreq, sreq->output_tokens.back(), dec_stream, lim))
+            if (graph_.launch_loop(sreq, sreq->output_tokens.back(), dec_stream, lim, launch_inputs_()))
                 return;
         } else if (decode_batch[0]->think_budget > 0.0f && decode_batch[0]->in_think_block &&
                    // An MTP-bound request must stay on the eager path: the
@@ -806,13 +393,13 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                    // site missing the MTP exclusion the process_outputs
                    // launch has.
                    !spec_.mtp().holds_eager(*decode_batch[0]) &&
-                   spec_verify_gates_ok_(*decode_batch[0], /*ignore_think=*/true) &&
-                   spec_burst_launch_ok_(*decode_batch[0]) &&
+                   spec_verify_.gates_ok(*decode_batch[0], /*ignore_think=*/true) &&
+                   spec_verify_.burst_launch_ok(*decode_batch[0]) &&
                    // Budget exhausted → the EAGER step must run: it forces
                    // the </think> token. Launching the loop here instead
                    // produced 1-token budget-stopped loops with a full
                    // recapture each, and </think> was never forced.
-                   !think_end_due_(*decode_batch[0])) {
+                   !stop_.think_end_due(*decode_batch[0])) {
             // Budgeted think interior: the loop handles the budget device-
             // side in bounded bursts so the host catches the think→answer
             // transition and resumes verification in the draft-rich answer
@@ -821,8 +408,8 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             // give-up on the first real probe after </think>).
             auto& sreq = decode_batch[0];
             constexpr int think_burst = std::min(32, cfg::kSpecBurst);
-            if (try_launch_async_graph_loop(sreq, sreq->output_tokens.back(), dec_stream,
-                                            think_burst))
+            if (graph_.launch_loop(sreq, sreq->output_tokens.back(), dec_stream, think_burst,
+                                   launch_inputs_()))
                 return;
         } else {
             // One-time diagnosis: say WHY speculation is inactive (gates are
@@ -834,7 +421,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                 // Name the gate. The field dump below stays because a reader
                 // usually wants the neighbouring values too, but it is no
                 // longer the only thing to go on (#1538, #1539).
-                const char* why = spec_verify_gate_refusal_(r);
+                const char* why = spec_verify_.gate_refusal(r);
                 IMP_LOG_INFO(
                     "spec-ngram: gates failed, refused by '%s' (temp=%.2f top_k=%d rep_pen=%.2f freq=%.2f "
                     "pres=%.2f dry=%.2f mirostat=%d bias=%zu logprobs=%d json=%d schema=%d "
@@ -845,7 +432,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                     r.logit_bias.size(), (int)r.logprobs, (int)r.json_mode, (int)!r.json_schema.empty(),
                     r.think_budget, (int)(ssm_state_ != nullptr), (int)model_->profile().is_moe,
                     (int)model_->profile().moe_experts_nvfp4, (int)runtime_config_.speculative->moe,
-                    (int)spec_.mtp().enabled(), (int)supports_chunked_prefill_());
+                    (int)spec_.mtp().enabled(), (int)serial_.chunked_supported());
             }
         }
     }
@@ -874,7 +461,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
             if (!spec_.any_drafter_enabled(*r))
                 continue;
             spec_.maybe_rearm(*r);
-            if (!spec_verify_gates_ok_(*r))
+            if (!spec_verify_.gates_ok(*r))
                 continue;
             const int id = r->id;
             if (id > spec_rr_last_id_ && id < best_id) {
@@ -983,28 +570,61 @@ void Engine::step_decode(cudaStream_t dec_stream) {
     }
 }
 
+// Speculative verify glue over spec_verify_ (spec/spec_verify_driver.h): a hard stop in the accept loop is
+// finished here, between the loop and the settle, the order the drivers had inline.
+bool Engine::step_spec_verify_(std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft) {
+    SpecVerifyDriver::Step st;
+    switch (spec_verify_.verify(st, req, stream, min_draft)) {
+        case SpecVerifyDriver::Verdict::kDeclined:
+            return false;
+        case SpecVerifyDriver::Verdict::kBurst:  // no draft: true = the bounded loop burst took the step
+            return graph_.launch_loop(req, req->output_tokens.back(), stream,
+                                      spec_.effective_miss_burst(*req), launch_inputs_());
+        case SpecVerifyDriver::Verdict::kFinish:
+            finish_request(req);
+            break;
+        case SpecVerifyDriver::Verdict::kAccepted:
+            break;
+    }
+    spec_verify_.settle(st, req, !sched_prefill_batch_.empty() || sched_decode_batch_.size() > 1, stream);
+    return true;
+}
+
+bool Engine::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>& batch, cudaStream_t stream) {
+    SpecVerifyDriver::Batch b;
+    if (!spec_verify_.batch_begin(b, batch, runtime_config_.speculative->mtp_batch_verify_k, stream))
+        return false;
+    for (int g = 0; g < b.n; ++g) {
+        if (spec_verify_.batch_accept(b, g))
+            finish_request(b.reqs[g]);
+        spec_verify_.batch_settle(b, g, stream);
+    }
+    spec_verify_.batch_end(b, stream);
+    return true;
+}
+
 // =====================================================================
 // step_decode_forward — build batch, run forward pass, sample, process
 // =====================================================================
 
-int Engine::penalty_hist_slot_(int req_id, const std::vector<std::shared_ptr<Request>>& batch) {
-    if (!d_penalty_hist_ || penalty_hist_slots_ <= 0)
+int PenaltyHistory::slot(int req_id, const std::vector<std::shared_ptr<Request>>& batch) {
+    if (!d || slots <= 0)
         return -1;
     int free_i = -1;
-    for (int i = 0; i < penalty_hist_slots_; i++) {
-        if (penalty_hist_state_[i].req_id == req_id)
+    for (int i = 0; i < slots; i++) {
+        if (state[i].req_id == req_id)
             return i;
-        if (penalty_hist_state_[i].req_id < 0 && free_i < 0)
+        if (state[i].req_id < 0 && free_i < 0)
             free_i = i;
     }
     if (free_i < 0) {
         // Evict a slot whose owner is not in the current batch. One exists:
         // the caller's row has no slot, so at most batch.size()-1 slots are
-        // owned by current rows and penalty_hist_slots_ >= max_batch_size.
-        for (int i = 0; i < penalty_hist_slots_ && free_i < 0; i++) {
+        // owned by current rows and slots >= max_batch_size.
+        for (int i = 0; i < slots && free_i < 0; i++) {
             bool live = false;
             for (const auto& r : batch)
-                if (r->id == penalty_hist_state_[i].req_id) {
+                if (r->id == state[i].req_id) {
                     live = true;
                     break;
                 }
@@ -1014,8 +634,8 @@ int Engine::penalty_hist_slot_(int req_id, const std::vector<std::shared_ptr<Req
     }
     if (free_i < 0)
         return -1;
-    penalty_hist_state_[free_i].req_id = req_id;
-    penalty_hist_state_[free_i].synced = -1;
+    state[free_i].req_id = req_id;
+    state[free_i].synced = -1;
     return free_i;
 }
 
@@ -1073,7 +693,7 @@ void Engine::decode_build_inference_state_(GPUBatch& gpu_batch,
     state.max_context_len = max_ctx;
     state.is_prefill = false;
     mrope_.bind_decode(state, valid_decode, dec_stream);
-    fill_sampling_params(*valid_decode[0], state);
+    stop_.fill_sampling_params(*valid_decode[0], state);
 
     // Derive per-step seed: mix request seed with output count so each
     // decode step gets a different random draw.  Without this, seed=-1
@@ -1083,11 +703,11 @@ void Engine::decode_build_inference_state_(GPUBatch& gpu_batch,
 
     // Penalties (single-sequence only)
     if (gpu_batch.n_sequences == 1) {
-        upload_penalties(*valid_decode[0], state, dec_stream);
+        stop_.upload_penalties(*valid_decode[0], state, dec_stream);
     }
 
     // Recurrent state
-    (void)fill_recurrent_state(*valid_decode[0], state, false, dec_stream);  // reset=false cannot fail
+    (void)stop_.fill_recurrent_state(*valid_decode[0], state, false, dec_stream);  // reset=false cannot fail
 
     // Check if any request needs logprobs or constrained mode
     // ONE flag for "this batch is driven by a host-side constraint FSM":
@@ -1110,7 +730,7 @@ void Engine::decode_build_inference_state_(GPUBatch& gpu_batch,
     // batched decode attaches them per row in sample_decode_rows_, so
     // constraints stay enforced at batch>1.
     for (auto& r : valid_decode)
-        ensure_constraints_(r);
+        output_.ensure_constraints(r);
     if (valid_decode.size() == 1 && valid_decode[0]->constraints) {
         state.schema_constrainer = valid_decode[0]->constraints->schema_constrainer();
         state.json_constrainer = valid_decode[0]->constraints->json_constrainer();
@@ -1164,14 +784,14 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
     // of the whole output history per row per step.
     imp::PenaltyAppendArgs pen_append;
     pen_append.n = n;
-    pen_append.cap = penalty_hist_cap_;
+    pen_append.cap = penalty_hist_.cap;
     std::vector<int> pen_row_slot(n, -1);
     for (int i = 0; i < n; i++)
         pen_append.offs[i] = -1;
     for (int i = 0; i < n; i++) {
         auto& req = valid_decode[i];
         InferenceState per_state = state;
-        fill_sampling_params(*req, per_state);
+        stop_.fill_sampling_params(*req, per_state);
         // Per-step seed (same fix as single-sequence path)
         per_state.seed = compute_step_seed(*req);
         per_state.penalty_tokens = nullptr;
@@ -1180,27 +800,27 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
                               req->presence_penalty != 0.0f);
         if (req_needs_pen && !req->output_tokens.empty()) {
             const int need = static_cast<int>(req->output_tokens.size());
-            int slot = penalty_hist_slot_(req->id, valid_decode);
-            if (slot >= 0 && need <= penalty_hist_cap_) {
-                auto& hs = penalty_hist_state_[slot];
+            int slot = penalty_hist_.slot(req->id, valid_decode);
+            if (slot >= 0 && need <= penalty_hist_.cap) {
+                auto& hs = penalty_hist_.state[slot];
                 if (hs.synced != need) {
                     // Full (re)sync: first batch entry of this request, or
                     // the host history diverged (sync-row step, think strip).
                     IMP_CUDA_CHECK_LOG(
-                        cudaMemcpyAsync(d_penalty_hist_.get() + ((size_t)slot * penalty_hist_cap_),
+                        cudaMemcpyAsync(penalty_hist_.d.get() + ((size_t)slot * penalty_hist_.cap),
                                         req->output_tokens.data(), (size_t)need * sizeof(int32_t),
                                         cudaMemcpyHostToDevice, dec_stream));
                     hs.synced = need;
                 }
-                per_state.penalty_tokens = d_penalty_hist_.get() + ((size_t)slot * penalty_hist_cap_);
+                per_state.penalty_tokens = penalty_hist_.d.get() + ((size_t)slot * penalty_hist_.cap);
                 per_state.n_penalty_tokens = need;
                 pen_row_slot[i] = slot;
-            } else if (d_penalty_tokens_ && (size_t)need <= d_penalty_tokens_capacity_) {
+            } else if (stop_.penalty().d_tokens && (size_t)need <= stop_.penalty().capacity) {
                 // No slot pool: the old shared-buffer upload path.
-                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_penalty_tokens_.get(), req->output_tokens.data(),
+                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(stop_.penalty().d_tokens.get(), req->output_tokens.data(),
                                                    (size_t)need * sizeof(int32_t), cudaMemcpyHostToDevice,
                                                    dec_stream));
-                per_state.penalty_tokens = d_penalty_tokens_.get();
+                per_state.penalty_tokens = stop_.penalty().d_tokens.get();
                 per_state.n_penalty_tokens = need;
             }
         }
@@ -1226,7 +846,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
             // Sync-row token never lands in sample slot i — the device
             // history would diverge; force a resync next step.
             if (pen_row_slot[i] >= 0)
-                penalty_hist_state_[pen_row_slot[i]].synced = -1;
+                penalty_hist_.state[pen_row_slot[i]].synced = -1;
         } else if (pen_row_slot[i] >= 0) {
             pen_append.slots[i] = pen_row_slot[i];
             pen_append.offs[i] = static_cast<int>(req->output_tokens.size());
@@ -1245,12 +865,12 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
         bool appended = false;
         if (executor_->gather_sampled_tokens_async(n, dec_stream)) {
             if (any_append)
-                appended = executor_->append_sampled_history(pen_append, d_penalty_hist_.get(), dec_stream);
+                appended = executor_->append_sampled_history(pen_append, penalty_hist_.d.get(), dec_stream);
             toks = executor_->wait_gathered_tokens(executor_->sample_parity());
         } else {
             toks = executor_->collect_sampled_tokens(n, dec_stream);
             if (toks && any_append)
-                appended = executor_->append_sampled_history(pen_append, d_penalty_hist_.get(), dec_stream);
+                appended = executor_->append_sampled_history(pen_append, penalty_hist_.d.get(), dec_stream);
         }
         if (toks) {
             for (int i = 0; i < n; i++)
@@ -1258,7 +878,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
             if (appended) {
                 for (int i = 0; i < n; i++)
                     if (pen_append.offs[i] >= 0)
-                        penalty_hist_state_[pen_append.slots[i]].synced = pen_append.offs[i] + 1;
+                        penalty_hist_.state[pen_append.slots[i]].synced = pen_append.offs[i] + 1;
             }
         } else {
             // Collector unavailable (no slot buffers): every row falls
@@ -1271,18 +891,18 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
     for (int i : sync_rows) {
         auto& req = valid_decode[i];
         InferenceState per_state = state;
-        fill_sampling_params(*req, per_state);
+        stop_.fill_sampling_params(*req, per_state);
         per_state.seed = compute_step_seed(*req);
         per_state.penalty_tokens = nullptr;
         per_state.n_penalty_tokens = 0;
         bool req_needs_pen = (req->repetition_penalty != 1.0f || req->frequency_penalty != 0.0f ||
                               req->presence_penalty != 0.0f);
-        if (req_needs_pen && !req->output_tokens.empty() && d_penalty_tokens_) {
+        if (req_needs_pen && !req->output_tokens.empty() && stop_.penalty().d_tokens) {
             size_t rn = req->output_tokens.size();
-            if (rn <= d_penalty_tokens_capacity_) {
-                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_penalty_tokens_.get(), req->output_tokens.data(),
+            if (rn <= stop_.penalty().capacity) {
+                IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(stop_.penalty().d_tokens.get(), req->output_tokens.data(),
                                                    rn * sizeof(int32_t), cudaMemcpyHostToDevice, dec_stream));
-                per_state.penalty_tokens = d_penalty_tokens_.get();
+                per_state.penalty_tokens = stop_.penalty().d_tokens.get();
                 per_state.n_penalty_tokens = static_cast<int>(rn);
             }
         }
@@ -1465,7 +1085,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         // false only without a decode fn; capture/replay failures fall back to eager inside execute().
         (void)graph_runner.execute(dec_stream);
         spec_.mtp().carry_rows(valid_decode, 0,
-                               dec_stream);  // before pipeline_enter_ chains a forward over the hidden
+                               dec_stream);  // before graph_.enter chains a forward over the hidden
 
         if (logits_out.data == nullptr) {
             logits_out = executor_->get_logits_view(gpu_batch.n_sequences);
@@ -1477,8 +1097,9 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         // synchronous collect for every non-clean case.
         bool piped = false;
         if (!needs_logprobs && !needs_constrained && graph_.batch_eligible(valid_decode)) {
-            piped = pipeline_enter_(valid_decode, gpu_batch, graph_idx, state, logits_out,
-                                    dec_stream, tokens);
+            piped = graph_.enter(valid_decode, gpu_batch, graph_idx, graph_runner,
+                                 last_decode_max_ctx_per_graph_[graph_idx], state, logits_out, dec_stream,
+                                 tokens);
             if (!log_latch_.pipeline_entered) {
                 log_latch_.pipeline_entered = true;
                 IMP_LOG_INFO("decode-pipeline: first eligible batch n=%d -> %s",
@@ -1606,7 +1227,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
         // A PARKED runner (burst-hybrid speculation) is setup but idle: it
         // must be allowed back in here, or bursts only ever fire once. A park
         // for a DIFFERENT request is torn down inside the launch.
-        (!async_graph_runner_.is_setup() || async_parked_req_id_ >= 0)) {
+        (!graph_.loop().runner.is_setup() || graph_.loop().parked_req_id >= 0)) {
         auto& dreq = valid_decode[0];
         // forward_decode_async only implements banned_tokens + rep/freq/presence
         // penalties device-side. Any sampling feature that requires host-side
@@ -1630,7 +1251,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
         // matching per token but only fires in the eager step_decode path,
         // so route through it whenever the request started inside a think
         // block on a model that lacks single-token think markers.
-        const bool needs_eager_for_text_think = dreq->in_think_block && think_end_id_ < 0;
+        const bool needs_eager_for_text_think = dreq->in_think_block && stop_.vocab().think_end_id < 0;
         if (async_compatible && !needs_eager_for_text_think && dreq->status == RequestStatus::DECODING &&
             !dreq->output_tokens.empty()) {
             int32_t last_token = dreq->output_tokens.back();
@@ -1644,7 +1265,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
                 spec_limit = std::max(spec_limit, 0);
             }
             // #754: streaming requests run the loop too, since
-            // step_async_graph_resume polls the mapped ring buffer and
+            // DecodeGraphRunner::resume_loop polls the mapped ring buffer and
             // surfaces tokens per-step while the burst is still running, so
             // SSE stays real per-token.
             //
@@ -1693,7 +1314,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
                     launch_limit = slice_left;
             }
             // Opportunistic: false = not launched, the next step() decodes eagerly.
-            (void)try_launch_async_graph_loop(dreq, last_token, dec_stream, launch_limit);
+            (void)graph_.launch_loop(dreq, last_token, dec_stream, launch_limit, launch_inputs_());
         }
     }
 
@@ -1706,8 +1327,8 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
     // tokens + greedy/top-k/top-p only: penalties or any host-side sampling
     // feature stays on the eager path.
     if (allow_loop && decode_graph_pool_[0].graph_path_available() && valid_decode.size() == 1 &&
-        !offload_mgr_ && rt_.cuda_graphs && !async_graph_runner_.is_setup() && !graph_.constrained().active &&
-        needs_constrained) {
+        !offload_mgr_ && rt_.cuda_graphs && !graph_.loop().runner.is_setup() &&
+        !graph_.constrained().active && needs_constrained) {
         auto& dreq = valid_decode[0];
         // rep/freq/presence penalties and think_budget ARE supported (uploaded
         // or forced per tick like the eager path): the server defaults
@@ -1722,7 +1343,7 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
             model_->ngram_table() == nullptr && !experts_on_host_;
         if (pipeline_compatible && dreq->status == RequestStatus::DECODING && !dreq->output_tokens.empty()) {
             // Opportunistic: false = not launched, the next step() decodes eagerly.
-            (void)try_launch_constrained_pipeline(dreq, dec_stream);
+            (void)graph_.launch_constrained(dreq, dec_stream, launch_inputs_());
         }
     }
 }

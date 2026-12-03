@@ -166,7 +166,7 @@ ev_count() {  # ev_count <evidence prefix>: tokens of the evidence as decide sen
 }
 
 # ragged_rows <label> <log line to start at>: debug-level server; the shared wave (items 2..n)
-# must appear as one ragged forward (Engine::step_prefill_ragged_ "Ragged prefill: N seqs").
+# must appear as one ragged forward (RaggedPrefill::forward "Ragged prefill: N seqs").
 ragged_rows() {
     local seqs
     seqs="$(docker logs "$NAME" 2>&1 | tail -n "+$(($2 + 1))" | grep -oE 'Ragged prefill: [0-9]+ seqs' |

@@ -1,5 +1,5 @@
 #pragma once
-// Engine-wide sampler ban list (Engine::build_banned_token_list): template delimiters and CONTROL
+// Engine-wide sampler ban list (StopAndSnapshot::init_vocabulary): template delimiters and CONTROL
 // tokens, minus the markers a model is trained to emit. One device copy serves every sampling site
 // (graphs, batched decode, spec verify), so the list cannot differ per request.
 #include <cstdint>

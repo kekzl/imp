@@ -28,7 +28,7 @@ struct ProcessDiag {
     bool no_pdl = false;
     bool prefill_graph_enabled = true;
 
-    // GEMM (may be promoted in place by engine_init_resolver)
+    // GEMM (may be promoted in place by runtime/init/init_resolver.cpp)
     bool deterministic_gemm = false;
     // runtime.deterministic as the user set it; never promoted by an arch resolver.
     bool deterministic = false;
@@ -78,7 +78,7 @@ const char* process_diag_graph_dump_dir();    // nullptr when unset
 [[nodiscard]] bool process_diag_prefill_graph_enabled();
 
 // Mirrored at engine init from cfg.runtime.deterministic_gemm; some arch
-// resolvers (Gemma-4, FP8 KV) promote this flag during init_resolve_*.
+// resolvers (Gemma-4, FP8 KV) promote this flag during the init resolvers (runtime/init/).
 // process_diag_set_deterministic_gemm() lets the resolver update the cache in place.
 [[nodiscard]] bool process_diag_deterministic_gemm();
 void process_diag_set_deterministic_gemm(bool v);
@@ -87,7 +87,8 @@ void process_diag_set_deterministic_gemm(bool v);
 [[nodiscard]] bool process_diag_deterministic();
 // FP16-accumulate cuBLAS prefill GEMMs (gemm.cublas_fp16_acc), read by the
 // free-function gemm() in compute/gemm.cu, which carries no RuntimeConfig.
-// "auto" resolved per-arch by init_resolve_quant_flags_; install() maps auto -> off for engine-less tools.
+// "auto" resolved per-arch by resolve_quant_flags (runtime/init/); install() maps auto -> off for engine-less
+// tools.
 [[nodiscard]] bool process_diag_cublas_fp16_acc();
 void process_diag_set_cublas_fp16_acc(bool v);
 

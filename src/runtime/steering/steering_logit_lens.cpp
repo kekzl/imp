@@ -15,14 +15,16 @@
 #include "runtime/decode_logits_diag.h"
 #include "exec/sae.h"
 #include "lora/control_vector.h"
+#include "lora/lora_adapter.h"
 
 #include <algorithm>
 
 namespace imp {
 
-RequestSteering::RequestSteering(EngineServices svc) : svc_(svc) {}
+RequestSteering::RequestSteering(EngineServices svc, const std::unique_ptr<LoopedEngine>& looped)
+    : svc_(svc), looped_(looped) {}
 
-// Here: the complete ControlVectorDevice, SaeDevice and DecodeLogitsDiag the unique_ptrs free.
+// Here: the complete ControlVectorDevice, SaeDevice, DecodeLogitsDiag and LoraAdapter the unique_ptrs free.
 RequestSteering::~RequestSteering() = default;
 
 void RequestSteering::collect(const std::vector<std::shared_ptr<Request>>& rows,

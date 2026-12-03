@@ -716,7 +716,7 @@ TEST_F(GdnBatchedScanTest, GroupedConvCommitsPerSlotAndSnapshotsGroupZero) {
     cudaMemcpy(d_slots, slots.data(), n_seq * sizeof(int), cudaMemcpyHostToDevice);
     const int lens[2] = {real_n, snap_rows};
     cudaMemcpy(d_lens, lens, sizeof(lens), cudaMemcpyHostToDevice);
-    // The pre-chunk copy of group 0's window (the engine's spec_state_scratch_).
+    // The pre-chunk copy of group 0's window (SpecVerifyBuffers::state_scratch).
     cudaMemcpy(d_prev, h_pool_init.data() + static_cast<size_t>(slots[0]) * win, win * sizeof(float),
                cudaMemcpyHostToDevice);
 

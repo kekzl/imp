@@ -96,7 +96,7 @@ protected:
 }  // namespace
 
 // C-5 + C-4: Wait collects the burst before KV and tables go. Mutants: drop the
-// async_graph_abandon_() call in cancel_request (burst still holds the id), or the
+// graph_.abandon_loop() call in cancel_request (burst still holds the id), or the
 // release_request_tables_ call (block table still allocated).
 TEST_F(CancelLifecycleTest, CancelDuringAGraphBurstWaitsItOutAndReleasesEveryTable) {
     Engine* engine = create(/*max_batch=*/2, /*graphs=*/true);
@@ -129,7 +129,7 @@ TEST_F(CancelLifecycleTest, CancelDuringAGraphBurstWaitsItOutAndReleasesEveryTab
 
 // C-5: a cancel that could not wait (CancelLanes::Abandon) leaves the burst running; the next
 // harvest must append nothing and finish nothing. Mutant: drop the status check at the top of
-// step_async_graph_resume (the burst's tokens land on the cancelled request).
+// DecodeGraphRunner::resume_loop (the burst's tokens land on the cancelled request).
 TEST_F(CancelLifecycleTest, AbandonedBurstAppendsNoTokenAfterTheCancel) {
     Engine* engine = create(/*max_batch=*/2, /*graphs=*/true);
     ASSERT_NE(engine, nullptr);
@@ -165,7 +165,7 @@ TEST_F(CancelLifecycleHybridTest, CancelOfAQueuedRequestKeepsTheRunningSequences
     for (int i = 0; i < 64 && a->output_tokens.size() < 4; ++i)
         (void)engine->step();
     ASSERT_EQ(a->status, RequestStatus::DECODING);
-    const int slot = engine->recurrent_slot(a->id);
+    const int slot = engine->stop_snapshot().recurrent_slot(a->id);
     ASSERT_GE(slot, 0);
 
     // Ids are sequential: within cap requests one aliases A's slot. The others are cancelled too.
@@ -179,7 +179,8 @@ TEST_F(CancelLifecycleHybridTest, CancelOfAQueuedRequestKeepsTheRunningSequences
             ASSERT_TRUE(engine->cancel_request(b));
     }
     ASSERT_NE(queued, nullptr);
-    ASSERT_EQ(engine->recurrent_slot(queued->id), -1) << "the queued request already holds a slot";
+    ASSERT_EQ(engine->stop_snapshot().recurrent_slot(queued->id), -1)
+        << "the queued request already holds a slot";
 
     ASSERT_TRUE(engine->cancel_request(queued));
     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
@@ -190,7 +191,7 @@ TEST_F(CancelLifecycleHybridTest, CancelOfAQueuedRequestKeepsTheRunningSequences
     const auto nonzero = std::count_if(slab.begin(), slab.end(), [](uint8_t v) { return v != 0; });
     EXPECT_GT(nonzero, 0) << "request " << a->id << "'s recurrent slot " << slot
                           << " was zeroed by the cancel of request " << queued->id;
-    EXPECT_EQ(engine->recurrent_slot(a->id), slot);
+    EXPECT_EQ(engine->stop_snapshot().recurrent_slot(a->id), slot);
 
     for (int i = 0; i < 256 && a->status != RequestStatus::FINISHED; ++i)
         (void)engine->step();

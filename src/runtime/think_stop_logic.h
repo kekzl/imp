@@ -1,8 +1,8 @@
 #pragma once
 
 // Pure (GPU-free) decision logic for the think/stop state machine, shared by
-// engine_sampling_stop.cpp and engine_workspace_warmup.cpp for CPU unit tests.
-// Engine methods are thin wrappers; behaviour must stay byte-identical to them.
+// stop/stop_think.cpp and stop/stop_vocab.cpp for CPU unit tests.
+// StopAndSnapshot methods are thin wrappers; behaviour must stay byte-identical to them.
 
 #include <cstdint>
 #include <limits>
