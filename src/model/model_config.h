@@ -193,6 +193,8 @@ struct ModelConfig {
     bool rope_scaling_unhandled = false;
 
     bool is_nvfp4_prequant = false;
+    // Block-scaled FP8 weights widened to BF16 at load (fp8_block_widen.h): FP8 decode sidecars on.
+    bool fp8_block_widened = false;
     int nvfp4_group_size = 16;
     // llm-compressor NVFP4 format: weight_global_scale is a divisor, not a multiplier.
     // Reconstruction: val = fp4 * weight_scale_fp8 / weight_global_scale

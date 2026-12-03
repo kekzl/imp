@@ -24,8 +24,10 @@ numbers [`PERF.md`](PERF.md) and [`BENCHMARKS.md`](BENCHMARKS.md), loader/GEMM i
 | INT4 | 4.0 | runtime | KV cache (long-ctx, opt-in) |
 | NVFP4 | 4.0 | SafeTensors | weights (decode + prefill), KV cache |
 | MXFP4 | 4.5 | GGUF | weights (decode + prefill attention) |
+| FP8 E4M3 + 128 x 128 `weight_scale_inv` grid | 8.0 on disk, 16 + 8 in VRAM | SafeTensors (Qwen3 FP8 releases) | widened to BF16 at load (prefill) plus an FP8 per-row decode copy: Qwen3-4B-FP8 290.30 tok/s tg256, 179.02 without the copy [PROV: date=2026-12-03 hw=RTX5090 quant=FP8-block cuda=13.5 cmd=`imp-cli --bench --bench-pp 512 --bench-reps 5 --max-tokens 256 --set speculative.ngram=false` n=5 note=179.02 on the same branch before the auto default, no decode copy]; refused at load when the BF16 copies do not fit in free host RAM |
 | AWQ 4-bit GEMM | 4.0 on disk, 16 in VRAM | SafeTensors | dequantized to FP16 at load, then served as FP16 ([below](#awq-safetensors)) |
 | GPTQ 4-bit | 4.0 on disk, 16 in VRAM | SafeTensors | dequantized to FP16 at load, then served as FP16 ([below](#gptq-safetensors)) |
+| FP8 E4M3, 128 x 128 block scales (`weight_scale_inv`) | 8.0 on disk, 16 + 8 in VRAM | SafeTensors (Qwen3 FP8 releases) | widened to BF16 at load (prefill), plus an FP8 per-row decode copy: Qwen3-4B-FP8 290.30 tok/s, decode-step PPL 18.0906; a dense model only: the host RAM check refuses a widening that does not fit |
 
 GGUF is mmap'd and uploaded as-is; `*.K` quants store block scales in the format the dp4a
 kernels expect. NVFP4 prequant arrives packed with FP8 E4M3 micro-scales (per-16) and an FP32

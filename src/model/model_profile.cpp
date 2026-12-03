@@ -15,6 +15,16 @@ bool i8_attn_proj_auto(bool is_gemma4, const ModelConfig& cfg) {
 // 212.1 tok/s, top-1 99.63 %. Gemma-4-26B NVFP4 keeps its FP8 FFN copy: i8 there gave top-1 98.92 %, 245.0
 // vs 255.9 tok/s.
 bool i8_ffn_proj_auto(bool is_gemma4, const ModelConfig& cfg) { return is_gemma4 && !cfg.is_nvfp4_prequant; }
+// FP8 per-row decode sidecars. Gemma-4 NVFP4 FFN (26B-A4B leaves the dense MLP BF16): decode +7.0 %, top-1
+// 99.06 %, not the all-BF16 E4B (top-1 98.25 %, B-141). Flash-Next q/k/v/o: decode 143.50 -> 149.87 tok/s,
+// decode-path PPL 5.0246 -> 5.0285. Block-scaled FP8 widened at load, both (Qwen3-4B-FP8): decode 179.02 ->
+// 290.30 tok/s, +3465 MiB, decode-step PPL 18.0553 -> 18.0906.
+bool fp8_ffn_proj_auto(bool is_gemma4, const ModelConfig& cfg) {
+    return (is_gemma4 && cfg.is_nvfp4_prequant) || cfg.fp8_block_widened;
+}
+bool fp8_attn_proj_full(bool is_gpt_oss, const ModelConfig& cfg) {
+    return is_gpt_oss || cfg.arch == ModelArch::QWEN4_EXP || cfg.fp8_block_widened;
+}
 }  // namespace
 
 ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
@@ -72,9 +82,7 @@ ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
     p.rope_full_head_dim = is_gemma4;
     p.unit_softmax_scale = is_gemma4;
     p.outlier_sensitive_logits = is_gemma4;
-    // Gemma-4 NVFP4 checkpoints (26B-A4B leaves the dense MLP BF16): FP8 decode sidecar, decode +7.0 %,
-    // top-1 99.06 %. Not the all-BF16 E4B: top-1 98.25 % over 5096 decode positions (B-141).
-    p.fp8_ffn_proj_auto = is_gemma4 && cfg.is_nvfp4_prequant;
+    p.fp8_ffn_proj_auto = fp8_ffn_proj_auto(is_gemma4, cfg);
     p.i8_attn_proj_auto = i8_attn_proj_auto(is_gemma4, cfg);
     p.i8_ffn_proj_auto = i8_ffn_proj_auto(is_gemma4, cfg);
 
@@ -83,8 +91,7 @@ ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
     p.moe_expert_bias_glu = is_gpt_oss;
     p.moe_router_logit_bias = is_gpt_oss;
     p.experts_convert_at_predequant = is_gpt_oss;
-    // Flash-Next: FP16 q/k/v/o, decode 143.50 -> 149.87 tok/s, decode-path PPL 5.0246 -> 5.0285.
-    p.fp8_attn_proj_full = is_gpt_oss || cfg.arch == ModelArch::QWEN4_EXP;
+    p.fp8_attn_proj_full = fp8_attn_proj_full(is_gpt_oss, cfg);
     p.residual_rescale_in_scales = is_gpt_oss;
 
     p.deny_cublas_fp16_acc = p.is_gemma3 || is_gemma4 || is_gpt_oss;
