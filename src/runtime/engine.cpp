@@ -98,6 +98,9 @@ Engine::~Engine() {
             "corrupt the next model loaded in this process",
             cudaGetErrorString(leaked));
     }
+    // Persistent prefix cache (row 126): before anything is torn down; shutdown, model swap and idle
+    // unload all end here.
+    persist_.save(stream_);
 
     if (touch_audit_)
         touch_audit_->report(vram_alloc_, "shutdown");
@@ -120,16 +123,6 @@ Engine::~Engine() {
     // imp_api_suspend.cpp, so a second engine reused freed memory via
     // gemm_init()'s `if (!s_workspace)` guard). Must run AFTER the arena closes.
     reset_static_cuda_state();
-
-    // Save prefix cache to disk before shutdown (dense only: hybrid reuse
-    // needs recurrent snapshots, which are device-resident and not persisted)
-    if (kv_manager_ && !config_.prefix_cache_path.empty() && kv_manager_->prefix_caching_enabled() &&
-        !ssm_state_) {
-        kv_manager_->save_prefix_cache(config_.prefix_cache_path,
-                                       prefix_cache_fingerprint(model_fingerprint(*model_),
-                                                                rt_.kv_cache_dtype, runtime_config_),
-                                       stream_);
-    }
 
     gemm_cleanup();
     sampling_cleanup();
@@ -763,6 +756,9 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     spec_.prewarm_scratch();
     MemAccount::instance().checkpoint("05_post_warmup");
     clamp_auto_max_seq_len_to_reachable_kv(init_plan_, kv_cache_raw_, rt_);
+    // Persistent prefix cache (row 126): after warmup (its synthetic prompts, the snapshot host-tier
+    // release) and before the serving phase, so a growable pool still grows for the restored blocks.
+    persist_.restore(stream_);
 
     // I2: from here on, asking the driver for memory is a defect
     // (docs/internals/MEMORY.md A3.2, AUDIT B8). Debug builds abort on a
