@@ -67,8 +67,9 @@ public:
         InferenceState state;
         int recycle_m = 0;
         bool sampled = false;
-        int mask_rows = 0;   // sampled constrained: rows masked on the host (0 = none)
-        double mask_ms = 0;  // their host mask build wall
+        int mask_rows = 0;       // sampled constrained: rows masked on the host (0 = none)
+        double mask_ms = 0;      // their host mask build wall
+        double mask_max_ms = 0;  // the slowest row of them
         int mc_row0 = 0;
         SpecAccept acc;
     };

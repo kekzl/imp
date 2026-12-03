@@ -232,13 +232,20 @@ TEST(SpecMaskedRows, OutOfOrderRowStopsTheMasking) {
     EXPECT_EQ(std::count(row.begin(), row.end(), -FLT_MAX), 0);
 }
 
-// spec_mask_econ.h: n verifies of K drafts, m masked rows and e emitted each, per-verify wall and mask ms.
+// spec_mask_econ.h: n verifies of K drafts, each with the given row mask timings and host wall; e emitted
+// per verify on average.
 namespace {
-MaskedVerifyTally tally(int n, int K, double m, double e, double wall, double mask) {
+MaskedVerifyTally tally(int n, int K, const std::vector<double>& rows_ms, double e, double wall) {
     MaskedVerifyTally t;
+    const double sum = std::accumulate(rows_ms.begin(), rows_ms.end(), 0.0);
+    const double max = *std::max_element(rows_ms.begin(), rows_ms.end());
     for (int i = 0; i < n; i++)
-        masked_verify_count(t, K, 0, 0, wall, mask);
-    t.masked = std::llround(m * n);
+        masked_verify_count(t, {.drafted = K,
+                                .masked = static_cast<int>(rows_ms.size()),
+                                .emitted = 0,
+                                .wall_ms = wall,
+                                .mask_sum_ms = sum,
+                                .mask_max_ms = max});
     t.emitted = std::llround(e * n);
     return t;
 }
@@ -249,7 +256,7 @@ TEST(MaskedVerifyEcon, FreeMasksReduceToTheMtpGuard) {
     for (int n : {1, 7, 8, 20}) {
         for (int K : {1, 2, 3}) {
             for (int emitted = 1; emitted <= 4 * n; emitted++) {
-                MaskedVerifyTally t = tally(n, K, K + 1, 0, 15.0, 0.0);
+                MaskedVerifyTally t = tally(n, K, std::vector<double>(K + 1, 0.0), 0, 15.0);
                 t.emitted = emitted;
                 const bool mtp = mtp_econ_uneconomic(n, emitted, static_cast<long long>(K) * n, -1.0f);
                 const float edge = static_cast<float>(n) * mtp_econ_min_emit(n, K * n, -1.0f);
@@ -262,16 +269,28 @@ TEST(MaskedVerifyEcon, FreeMasksReduceToTheMtpGuard) {
 }
 
 // The GPU A/B before the cheap length mask (Qwen3.8-27B, mtp_k 2): ~15 ms verify, ~8 ms per host mask,
-// 2.9 masked rows and 1.664 emitted per verify. 22.9 ms per token vs ~16.3 eager: doomed. The same
-// verify at 0.7 ms per mask and tool_required's 2.215 emitted: 7.7 vs ~9.0 ms, kept.
+// 3 masked rows and 1.664 emitted per verify. 23.4 ms per token vs ~16.3 eager: doomed. The same
+// verify at 0.7 ms per mask and 2.215 emitted: 7.7 vs ~9.0 ms, kept.
 TEST(MaskedVerifyEcon, ExpensiveMasksFallBackToEagerCheapOnesKeepSpeculating) {
-    EXPECT_TRUE(masked_verify_uneconomic(tally(8, 2, 2.9, 1.664, 15.0 + (2.9 * 8.0), 2.9 * 8.0), -1.0f));
-    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, 2.9, 2.215, 15.0 + (2.9 * 0.7), 2.9 * 0.7), -1.0f));
-    // 8.5 ms per token: above the unmasked break-even (8.3), below it plus eager's own mask (9.0).
-    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, 2.9, 2.0, 15.0 + (2.9 * 0.7), 2.9 * 0.7), -1.0f));
-    // Below the sample, and with the guard off (mtp_econ_min_emit 0), never.
-    EXPECT_FALSE(masked_verify_uneconomic(tally(7, 2, 2.9, 1.664, 15.0 + (2.9 * 8.0), 2.9 * 8.0), -1.0f));
-    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, 2.9, 1.664, 15.0 + (2.9 * 8.0), 2.9 * 8.0), 0.0f));
+    const std::vector<double> slow(3, 8.0), cheap(3, 0.7);
+    EXPECT_TRUE(masked_verify_uneconomic(tally(8, 2, slow, 1.664, 15.0 + 24.0), -1.0f));
+    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, cheap, 2.215, 15.0 + 2.1), -1.0f));
+    // 8.55 ms per token: above the unmasked break-even (8.33), below it plus eager's own mask (9.03).
+    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, cheap, 2.0, 15.0 + 2.1), -1.0f));
+    // Below the sample, with the guard off (mtp_econ_min_emit 0), or with one masked row per verify
+    // (no row without the forward wait), never.
+    EXPECT_FALSE(masked_verify_uneconomic(tally(7, 2, slow, 1.664, 15.0 + 24.0), -1.0f));
+    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, slow, 1.664, 15.0 + 24.0), 0.0f));
+    EXPECT_FALSE(masked_verify_uneconomic(tally(8, 2, {15.0}, 1.0, 30.0), -1.0f));
+}
+
+// tool_required on the GPU (baa27780, req 222): 10 verifies, 28 emitted, 30 masked rows, 152.1 ms wall of
+// which 139.1 ms in row masks, while the XML mask builds in 1.14 ms on the CPU: one row per verify waits
+// for the forward. Slowest row dropped: 1.2 ms per row, eager ~7.65 vs 5.43 ms per token, kept. Pricing
+// all rows at their mean 4.64 ms doomed it (tool_required 139.58 -> 114.17 tok/s).
+TEST(MaskedVerifyEcon, ToolCallRowWaitingForTheForwardIsNotMaskCost) {
+    EXPECT_FALSE(masked_verify_uneconomic(tally(10, 2, {11.5, 1.2, 1.2}, 2.8, 15.21), -1.0f));
+    EXPECT_TRUE(masked_verify_uneconomic(tally(10, 2, {4.637, 4.637, 4.637}, 2.8, 15.21), -1.0f));
 }
 
 }  // namespace imp

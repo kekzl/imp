@@ -13,6 +13,7 @@
 #include "runtime/spec/mtp_drafter.h"
 #include "runtime/spec/spec_verifier.h"
 #include "runtime/spec_gates.h"
+#include "runtime/spec_mask_econ.h"
 #include "runtime/suffix_draft.h"
 #include "memory/vram_owned.h"
 
@@ -89,8 +90,8 @@ public:
     [[nodiscard]] static bool masks_rows(const Request& req);
     // One MTP-drafted masked verify into req.spec_mask_tally; true when it just doomed the request to eager
     // (spec_mask_econ.h), the caller then unbinds MTP.
-    [[nodiscard]] static bool judge_masked_verify(Request& req, const cfg::Speculative& scfg, int drafted,
-                                                  int masked, int emitted, double wall_ms, double mask_ms);
+    [[nodiscard]] static bool judge_masked_verify(Request& req, const cfg::Speculative& scfg,
+                                                  const MaskedVerifyStep& s);
     // Does req's constraint mask, in its current FSM state, allow `tok`? apply_mask over a zero row,
     // one float back; false on any error (the caller then stops accepting).
     [[nodiscard]] bool constraint_allows(const Request& req, int32_t tok, cudaStream_t stream);

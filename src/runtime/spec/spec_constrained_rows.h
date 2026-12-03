@@ -21,7 +21,8 @@ struct DeviceRowFsm {
     int vocab = 0;
     int remaining0 = 0;  // req.max_tokens - req.output_tokens.size() at row 0
     cudaStream_t stream = nullptr;
-    double mask_ms = 0;  // host wall of the row mask builds (spec_mask_econ.h)
+    double mask_ms = 0;      // host wall of the row mask builds (spec_mask_econ.h)
+    double mask_max_ms = 0;  // the slowest row of them
 
     [[nodiscard]] ConstraintManager::Snapshot snapshot() const { return cm.snapshot(); }
     void restore(const ConstraintManager::Snapshot& s) { cm.restore(s); }
@@ -35,7 +36,7 @@ public:
     // draft: the chunk's drafts (row j checks draft[j]); n_rows: real chunk rows (drafts + bonus).
     SpecConstrainedRows(ConstraintManager& cm, std::span<const int32_t> draft, int n_rows, int vocab,
                         int remaining0, cudaStream_t stream)
-        : fsm_{cm, vocab, remaining0, stream, 0.0},
+        : fsm_{cm, vocab, remaining0, stream, 0.0, 0.0},
           rows_(fsm_, draft, n_rows),
           hook_([this](float* d_row, int row) { rows_.mask(d_row, row); }) {}
     SpecConstrainedRows(const SpecConstrainedRows&) = delete;
@@ -46,6 +47,7 @@ public:
     [[nodiscard]] bool extends(int j) const { return rows_.extends(j); }
     [[nodiscard]] int masked() const { return rows_.masked(); }
     [[nodiscard]] double mask_ms() const { return fsm_.mask_ms; }
+    [[nodiscard]] double mask_max_ms() const { return fsm_.mask_max_ms; }
     // The FSM back where it was before row 0 (also on destruction).
     void finish() { rows_.finish(); }
 

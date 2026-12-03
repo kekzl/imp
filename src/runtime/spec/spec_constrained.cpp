@@ -21,6 +21,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <chrono>
 
 namespace imp {
@@ -44,17 +45,16 @@ bool SpecDecoder::constrained_refused(const Request& req, const cfg::Speculative
     return req.wants_constraints() && !greedy(req) && (!scfg.sampled_constrained || req.spec_mask_doomed);
 }
 
-bool SpecDecoder::judge_masked_verify(Request& req, const cfg::Speculative& scfg, int drafted, int masked,
-                                      int emitted, double wall_ms, double mask_ms) {
-    masked_verify_count(req.spec_mask_tally, drafted, masked, emitted, wall_ms, mask_ms);
+bool SpecDecoder::judge_masked_verify(Request& req, const cfg::Speculative& scfg, const MaskedVerifyStep& s) {
+    masked_verify_count(req.spec_mask_tally, s);
     if (req.spec_mask_doomed || !masked_verify_uneconomic(req.spec_mask_tally, scfg.mtp_econ_min_emit))
         return false;
     req.spec_mask_doomed = true;
     const MaskedVerifyTally& t = req.spec_mask_tally;
     IMP_LOG_INFO(
         "[mask-econ] req %d eager from here: verifies=%d emitted=%lld masked_rows=%lld wall_ms=%.1f "
-        "mask_ms=%.1f",
-        req.id, t.verifies, t.emitted, t.masked, t.wall_ms, t.mask_ms);
+        "clean_mask_ms=%.1f clean_rows=%lld",
+        req.id, t.verifies, t.emitted, t.masked, t.wall_ms, t.clean_ms, t.clean_rows);
     return true;
 }
 
@@ -65,7 +65,10 @@ bool SpecDecoder::masks_rows(const Request& req) {
 void DeviceRowFsm::mask(float* d_row, int j) {
     const auto t0 = std::chrono::steady_clock::now();
     apply_constraint_mask(mask_state(cm, remaining0 - j), d_row, vocab, stream);
-    mask_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    mask_ms += ms;
+    mask_max_ms = std::max(mask_max_ms, ms);
 }
 
 bool SpecDecoder::constraint_allows(const Request& req, int32_t tok, cudaStream_t stream) {

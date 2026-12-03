@@ -1041,6 +1041,7 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
         rows->finish();  // FSM back at row 0: the emit loop advances it with the accepted tokens
         st.mask_rows = rows->masked();
         st.mask_ms = rows->mask_ms();
+        st.mask_max_ms = rows->mask_max_ms();
     }
 
     if (svc_.rc.diagnostics->spec_trace)
@@ -1135,7 +1136,13 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
             [&] { return spec_.mtp().chain_k(); }, [&](const char* why) { spec_.mtp().unbind(why); });
     // Host row masks priced against eager's one mask per token: slower = eager for the rest of the request.
     if (st.draft_from_mtp && st.mask_rows > 0 &&
-        SpecDecoder::judge_masked_verify(*req, scfg, ch.K, st.mask_rows, emitted, wall_ms, st.mask_ms))
+        SpecDecoder::judge_masked_verify(*req, scfg,
+                                         {.drafted = ch.K,
+                                          .masked = st.mask_rows,
+                                          .emitted = emitted,
+                                          .wall_ms = wall_ms,
+                                          .mask_sum_ms = st.mask_ms,
+                                          .mask_max_ms = st.mask_max_ms}))
         spec_.mtp().unbind("masked verify slower than eager");
     judge_spec_giveup(*req, scfg, svc_.offload_mgr != nullptr, spec_.dspark_on());
 }
