@@ -206,10 +206,8 @@ void FfnLayerPass::gate_up() {
     // input in `no` (the fused dp4a arm side-writes it), and go/uo hold
     // the raw projection outputs before the activation.
     if (ex.lora_) {
-        if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::GATE))
-            ex.steering().lora_delta_(*w, no.data, go.data, n, stream);
-        if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::UP))
-            ex.steering().lora_delta_(*w, no.data, uo.data, n, stream);
+        ex.steering().lora_on_(layer, LoraProj::GATE, no.data, go.data, n, stream);
+        ex.steering().lora_on_(layer, LoraProj::UP, no.data, uo.data, n, stream);
     }
 }
 
@@ -574,13 +572,13 @@ void FfnLayerPass::down_gemm() {
 // the delta inside the norm; declined in v1 (logged).
 void FfnLayerPass::lora_down() {
     if (ex.lora_) {
-        if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::DOWN)) {
+        if (ex.lora_->get(layer, LoraProj::DOWN) != nullptr) {
             if (!has_post_ffn_norm) {
                 if (cfg.ffn_activation == FFNActivation::GEGLU)
                     geglu(go, uo, so, stream);
                 else
                     swiglu(go, uo, so, stream);
-                ex.steering().lora_delta_(*w, so.data, h.data, n, stream);
+                ex.steering().lora_on_(layer, LoraProj::DOWN, so.data, h.data, n, stream);
             } else {
                 static LogOnce warned;
                 if (warned.first()) {

@@ -908,9 +908,9 @@ void AttnLayerPass::epilogue() {
     // s.(ao.A^T).B^T afterwards matches PEFT's wrapped-Linear semantics.
     // Sandwich-norm archs would need the delta INSIDE the norm; declined in v1 (logged).
     if (ex.svc_.lora) {
-        if (const LoraWeights* w = ex.svc_.lora->get(layer, LoraProj::O)) {
+        if (ex.svc_.lora->get(layer, LoraProj::O) != nullptr) {
             if (!has_post_attn_norm) {
-                ex.steering_.lora_delta_(*w, ao.data, h.data, n, stream);
+                ex.steering_.lora_on_(layer, LoraProj::O, ao.data, h.data, n, stream);
             } else {
                 static LogOnce warned;
                 if (warned.first()) {

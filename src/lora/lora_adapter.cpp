@@ -392,6 +392,26 @@ void LoraAdapter::init_empty(int n_layers, std::string name) {
     name_ = std::move(name);
 }
 
+void LoraAdapter::view_reset(int n_layers) {
+    layers_.assign(static_cast<size_t>(std::max(n_layers, 0)), {});
+    device_allocs_.clear();
+    scale_ = 1.0f;
+    max_rank_ = 0;
+    n_tensors_ = 0;
+    name_ = "mixed";
+}
+
+void LoraAdapter::view_set(int layer, LoraProj p, const LoraWeights& w) {
+    if (layer < 0 || layer >= static_cast<int>(layers_.size()) || w.A == nullptr || w.B == nullptr)
+        return;
+    LoraWeights& slot = layers_[static_cast<size_t>(layer)].proj[std::to_underlying(p)];
+    if (slot.A == nullptr)
+        n_tensors_ += 2;
+    if (slot.A == nullptr || w.r > slot.r)
+        slot = w;  // K and N agree across adapters (check_dims); r only feeds max_rank
+    max_rank_ = std::max(max_rank_, w.r);
+}
+
 bool LoraAdapter::add_f32(int layer, LoraProj p, const float* A, const float* B, int r, int K, int N) {
     if (layer < 0 || layer >= static_cast<int>(layers_.size()) || r <= 0 || K <= 0 || N <= 0)
         return false;

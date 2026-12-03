@@ -14,6 +14,7 @@
 #include "model/model.h"
 #include "runtime/config.h"
 #include "runtime/engine_internal.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/request.h"
 #include "runtime/spec/mtp_drafter.h"
 #include "runtime/stop/stop_and_snapshot.h"
@@ -257,6 +258,8 @@ bool DecodeGraphRunner::chain_forward(int parity, CudaGraphRunner& runner, int c
                              .hist_stride = pipe_hist_stride_,
                              .d_hist_pos = d_hist_pos_[parity],
                              .stream = stream});
+    lora_bind_rows(*svc_.executor, pipe_.rows, {},
+                   stream);  // mixed-adapter rows; unchanged = no copy (row 129)
     // false: abandoned chained forward is safe, the per-step path
     // re-uploads batch state and rewrites the same KV slot
     return runner.replay_only(stream);

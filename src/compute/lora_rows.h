@@ -1,5 +1,7 @@
 #pragma once
 
+#include "compute/lora_slot_pair.h"
+
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -22,5 +24,23 @@ struct LoraRowsArgs {
 
 // Two kernels, no cuBLAS and no allocation: safe under graph capture and on side streams.
 void lora_delta_rows(const LoraRowsArgs& a, cudaStream_t s);
+
+// Gathered delta (BGMV): row i reads slot row_slot[i] (< 0 = base row, unchanged) of `table` and gets
+// y[i] += table[s].scale * (x[i] . A_s^T) . B_s^T. Per row the arithmetic of lora_delta_rows, so a row
+// carries the bits that adapter alone gives it. Everything a replay varies is device data (row_slot,
+// table), so a captured graph stays valid across batch mixes; max_r and rows are baked extents.
+struct LoraGatherArgs {
+    const LoraSlotPair* table = nullptr;  // device [slots] for this (layer, projection)
+    const int* row_slot = nullptr;        // device [rows]
+    int K = 0, N = 0;
+    int max_r = 0;  // largest rank in the table: grid extent and the row stride of t
+    const half* x = nullptr;
+    int ldx = 0;
+    half* y = nullptr;
+    int ldy = 0;
+    int rows = 0;
+    float* t = nullptr;  // fp32 [rows][max_r]
+};
+void lora_delta_rows_gathered(const LoraGatherArgs& a, cudaStream_t s);
 
 }  // namespace imp

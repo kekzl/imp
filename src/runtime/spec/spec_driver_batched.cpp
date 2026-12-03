@@ -32,6 +32,7 @@
 #include "compute/gdn_factor.cuh"
 #include "runtime/ngram_draft.h"
 #include "runtime/penalty_history.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/request.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/spec_accept.h"
@@ -599,6 +600,7 @@ bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
         state.max_context_len = state.ctx_capacity;
     }
 
+    lora_bind_groups(*svc_.executor, std::span(b.reqs.data(), static_cast<size_t>(N)), T, stream);  // row 129
     Tensor logits_out;
     bool replayed = false;
     if (capture_on && !ver.capture_doomed())

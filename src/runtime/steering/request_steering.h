@@ -45,6 +45,12 @@ public:
     [[nodiscard]] bool lora_loaded(int id) const;  // 1..n and not unloaded
     void lora_free(int id);  // the slot stays empty, ids never reused (prefix salt = id)
     int active_lora() const { return active_lora_; }
+    // Mixed batches (roadmap row 129, server.lora_batch_adapters > 1, armed at the first load): requests
+    // of different adapters share a forward. Then load / free change the forward (the caller re-captures
+    // graphs) and select only sets the adapter of requests that name none.
+    [[nodiscard]] bool lora_mixed() const;
+    // The adapter req runs under: its own in a mixed engine (0 = the selected default), else the active one.
+    [[nodiscard]] int lora_id_for(const Request& req) const;
 
     // Control vectors: id >= 1 or 0 on failure; one active engine-wide. select() returns false on a
     // bad id or scale; `changed` = the forward's add launches differ, so the caller re-captures graphs.

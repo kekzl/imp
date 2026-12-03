@@ -241,7 +241,15 @@ imp-server --model base.gguf --lora style=/adapters/style --lora med=/adapters/m
 // "lora" absent or "" = base model; unknown names -> 400.
 ```
 
-One adapter is active at a time: a request naming a different one waits for in-flight requests, then the worker switches (decode graphs re-capture, ~100 ms); it is never batched with them.
+Default (`server.lora_batch_adapters = 1`): one adapter is active at a time: a request naming a different one waits for in-flight requests, then the worker switches (decode graphs re-capture, ~100 ms); it is never batched with them.
+
+`--set server.lora_batch_adapters=N` (N > 1, max 64; roadmap row 129, GPU unmeasured):
+
+- Up to N loaded adapters share one batch; each row reads its own adapter through one gathered kernel pair per projection.
+- A load past N is refused.
+- Once an adapter is loaded, every forward (base requests included) skips the fast paths that exclude LoRA.
+- Not for Inkling-2-Mini or Looped models.
+- Acceptance run: `tools/analysis/multi_lora_bench.sh`.
 
 - The prefix cache is keyed by adapter.
 - v1 scope: per-layer `q/k/v/o/gate/up/down_proj` adapters on standard pre-norm archs.
