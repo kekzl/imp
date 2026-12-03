@@ -935,12 +935,11 @@ TEST(MemoryPlan, SparseMinmaxRuleCoversEveryDtypeTheGateAdmits) {
     EXPECT_EQ(KVCache::minmax_block_bytes(4, 256), 4096u);
     EXPECT_EQ(kv_block_bytes_per_layer(QType::NVFP4, 32, 4, 256), 36864u);
     for (QType t : {QType::F16, QType::FP8_E4M3, QType::NVFP4})
-        EXPECT_EQ(sparse_minmax_refusal(t, false, false, false), nullptr);
+        EXPECT_EQ(sparse_minmax_refusal(t, false, false), nullptr);
     for (QType t : {QType::INT8, QType::INT4, QType::MXFP4_KV})
-        EXPECT_NE(sparse_minmax_refusal(t, false, false, false), nullptr);
-    EXPECT_NE(sparse_minmax_refusal(QType::NVFP4, true, false, false), nullptr);
-    EXPECT_NE(sparse_minmax_refusal(QType::NVFP4, false, true, false), nullptr);
-    EXPECT_NE(sparse_minmax_refusal(QType::NVFP4, false, false, true), nullptr);
+        EXPECT_NE(sparse_minmax_refusal(t, false, false), nullptr);
+    EXPECT_NE(sparse_minmax_refusal(QType::NVFP4, true, false), nullptr);
+    EXPECT_NE(sparse_minmax_refusal(QType::NVFP4, false, true), nullptr);
 }
 
 // ── MTP draft workspace: the probe carries it into the plan and the report ──

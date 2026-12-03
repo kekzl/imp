@@ -258,7 +258,7 @@ size_t sparse_minmax_plan_bytes(const KvInitCtx& c, int head_dim, bool swa_activ
     const auto& at = *c.rc.attention;
     if ((at.sparse_topk_tokens > 0 || at.sparse_prefill_topk_tokens > 0) &&
         !sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.is_mla() && at.mla_absorb,
-                               c.rc.speculative->token_recycling, !c.ec.prefix_cache_path.empty()) &&
+                               c.rc.speculative->token_recycling) &&
         c.mcfg.head_dim_per_layer.empty() && !swa_active)
         return KVCache::minmax_block_bytes(c.mcfg.n_kv_heads, head_dim);
     return 0;
@@ -682,8 +682,7 @@ void enable_sparse_key_minmax(const KvInitCtx& c, KVCache& kv_cache) {
     if (at.sparse_topk_tokens <= 0 && at.sparse_prefill_topk_tokens <= 0)
         return;
     const char* refuse = sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.is_mla() && at.mla_absorb,
-                                               c.rc.speculative->token_recycling,
-                                               !c.ec.prefix_cache_path.empty());
+                                               c.rc.speculative->token_recycling);
     if (refuse) {
         IMP_LOG_WARN("attention.sparse_topk_tokens=%d / sparse_prefill_topk_tokens=%d ignored: %s",
                      at.sparse_topk_tokens, at.sparse_prefill_topk_tokens, refuse);
@@ -695,8 +694,9 @@ void enable_sparse_key_minmax(const KvInitCtx& c, KVCache& kv_cache) {
     }
 }
 
-void enable_prefix_caching(const KvInitCtx& c, KVCacheManager& kvm,
-                           const std::function<uint64_t()>& fingerprint, cudaStream_t stream) {
+// The persistent prefix cache restores at the end of Engine::init (runtime/prefix_persist/): it needs
+// the recurrent-snapshot store and a warmed-up engine.
+void enable_prefix_caching(const KvInitCtx& c, KVCacheManager& kvm) {
     if (!c.rt.use_prefix_caching)
         return;
     kvm.set_prefix_caching_enabled(true);
@@ -706,18 +706,6 @@ void enable_prefix_caching(const KvInitCtx& c, KVCacheManager& kvm,
     int pin_budget = pin_pct > 0 ? std::max(1, kvm.kv_cache()->total_blocks() * pin_pct / 100) : 0;
     kvm.set_pin_budget_blocks(pin_budget);
     IMP_LOG_INFO("Prefix caching enabled (pin budget %d blocks)", pin_budget);
-    // Persistent cache is dense-only: restored KV blocks are usable for
-    // hybrids only together with a recurrent-state snapshot, and snapshots
-    // are not persisted (the recurrent-snapshot store below must also come up). Inkling: no slot state.
-    if (c.mcfg.ssm_inner_size == 0 && c.mcfg.arch != ModelArch::INKLING2 && !c.ec.prefix_cache_path.empty() &&
-        prefix_cache_restore_allowed(c.rt.kv_cache_dtype, c.rc)) {
-        int restored = kvm.load_prefix_cache(c.ec.prefix_cache_path,
-                                             prefix_cache_fingerprint(fingerprint(), c.rt.kv_cache_dtype,
-                                                                      c.rc),
-                                             stream);
-        if (restored > 0)
-            IMP_LOG_INFO("Restored %d prefix cache blocks from %s", restored, c.ec.prefix_cache_path.c_str());
-    }
 }
 
 // The Engine members the recurrent-state phase builds.
@@ -1070,7 +1058,7 @@ bool Engine::init_kv_cache() {
         swa_sizing_active_ = kv_manager_->swa_sizing_enabled();
     }
     enable_sparse_key_minmax(ctx, *kv_cache_raw_);
-    enable_prefix_caching(ctx, *kv_manager_, fingerprint, stream_);
+    enable_prefix_caching(ctx, *kv_manager_);
     inkling_.attach_pool(scheduler_.get(), kv_replan_.armed, [this](int id) { return held_request_(id); });
 
     executor_->attention().set_kv_layer_map(kv.layer_map);

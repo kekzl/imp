@@ -724,8 +724,7 @@ void resolve_sparse_attention(const InitResolveCtx& c) {
     const auto& mcfg = c.model.config();
     auto& acfg = *c.rc.attention;
     const char* refuse = sparse_minmax_refusal(c.rt.kv_cache_dtype, mcfg.is_mla() && acfg.mla_absorb,
-                                               c.rc.speculative->token_recycling,
-                                               !c.config.prefix_cache_path.empty());
+                                               c.rc.speculative->token_recycling);
     if (!refuse && !mcfg.head_dim_per_layer.empty())
         refuse = "per-layer KV geometry";
     // kv_cache.host_spill_mb no longer refuses: a spilled block carries its key min/max pages.

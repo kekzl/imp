@@ -142,7 +142,6 @@ skip_dirs = ["apa"]
 "src/exec/workspace_sizes.cpp::ExecShape exec_shape_of(const Model& model)" = 34
 "src/exec/workspace_sizes.cpp::ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len)" = 42
 "src/lora/lora_adapter.cpp::bool LoraAdapter::load(const std::string& path, int n_layers)" = 63
-"src/memory/kv_cache_manager.cpp::int KVCacheManager::load_prefix_cache(const std::string& path, uint64_t model_fingerprint, cudaStream_t stream)" = 28
 "src/memory/plan.cpp::PlanResult plan_memory(const PlanInput& in)" = 27
 "src/memory/weight_cache_file.cpp::std::unique_ptr<WeightSnapshot> weight_cache_load(const std::string& cache_path, const Model& model)" = 27
 "src/model/chat_template.cpp::bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, const std::string& jinja_str)" = 54

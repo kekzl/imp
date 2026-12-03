@@ -707,8 +707,7 @@ size_t kv_block_bytes_layer_mean(const ModelConfig& mcfg, QType kv_dtype, int bl
     return std::min(max_shape, (sum + owners - 1) / owners);
 }
 
-const char* sparse_minmax_refusal(QType kv_dtype, bool mla_absorb, bool token_recycling,
-                                  bool persistent_prefix_cache) {
+const char* sparse_minmax_refusal(QType kv_dtype, bool mla_absorb, bool token_recycling) {
     // NVFP4 unpacks nibbles + UE4M3 scale into the metadata write (#1818).
     if (kv_dtype != QType::F16 && kv_dtype != QType::FP8_E4M3 && kv_dtype != QType::NVFP4)
         return "KV dtype (needs f16, fp8 or nvfp4)";
@@ -718,9 +717,6 @@ const char* sparse_minmax_refusal(QType kv_dtype, bool mla_absorb, bool token_re
     // copy_blocks_device does not copy metadata.
     if (token_recycling)
         return "speculative.token_recycling";
-    if (persistent_prefix_cache)
-        return "persistent prefix cache (disk-restored blocks bypass the KV write path and "
-               "would carry empty metadata)";
     return nullptr;
 }
 

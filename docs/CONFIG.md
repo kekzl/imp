@@ -45,6 +45,8 @@ Keys most often touched, with defaults (`src/runtime/config.h`, `src/core/config
 | `kv_cache.growable` | `true` | pool grows at admission instead of committing the full plan at start |
 | `kv_cache.growable_initial_pct` | `25` | % of the planned pool committed at startup when growable |
 | `kv_cache.host_spill_mb` | `-1` | pinned host RAM (MiB) for prefix blocks the pool reclaims; a later prefix hit restores them by H2D instead of re-prefill. `-1` = auto: two thirds of the host RAM above the pin headroom (max(6 GiB, 10 %)), at most 16384, pinned in 64 MiB steps as blocks spill; `0` = off; needs prefix caching, refused with SWA layers; a spilled block carries its sparse key min/max pages; GDN hybrids restore through recurrent snapshot chains (Qwen3.8-27B-NVFP4, 8 chats x ~31k on an 8000-block pool, 16384: TTFT sum 213.1 -> 21.3 s); `/metrics` `imp_kv_host_spill_*` |
+| `kv_cache.persist_dir` | `""` (off) | directory for the persistent prefix cache (roadmap row 126): engine teardown (shutdown, model swap, idle unload) writes the cached prefix blocks plus, on GDN/SSM hybrids, their recurrent snapshots to `<dir>/<model>-<path-hash>.impkv` (temp, fsync, rename, 0600); the next load of the same checkpoint restores them before `/health` is ready. Ignored (one INFO) on another checkpoint, KV layout, KV-changing key or imp binary; corrupt or truncated = WARN. Off for Inkling, MLA, SWA layers, FP8 KV unless `fp8_scale=checkpoint`; no save after a LoRA, control vector or SAE load |
+| `kv_cache.persist_max_gb` | `8.0` (`0`=no cap) | cap on that file: newest snapshots with their KV chains first, then newest blocks; the restore reads the whole file at load |
 | `vram.kv_fraction` (imp.conf `[vram]` section) | `0.8` | KV share of post-reserve VRAM |
 | `vram.reserve_floor_pct` | `10` | free-VRAM headroom floor as % of total |
 | `vram.library_reserve_cache` | `""` | file for the measured first-forward charge (empty = `$XDG_CACHE_HOME/imp/library_reserve`, else `~/.cache/imp/library_reserve`; `off` = disabled). A later start of the same model plans with it instead of the constant. In a container mount the path (the image runs as `imp`: `/home/imp/.cache/imp`) or point this key at a mounted file |
@@ -199,7 +201,7 @@ Both GGUF and SafeTensors accepted; `--model` is optional (model-less start, fir
 | `--request-timeout <s>` | `1800` (`0`=unlimited) | per-request timeout, queue wait included |
 | `--max-input-tokens <n>` | `0` (unlimited) | reject longer prompts with 400; also gates `/tokenize`, `/detokenize`, `/v1/messages/count_tokens` |
 | `--max-queued-tokens <n>` | `0` (off) | 429 + `Retry-After: 1` when queued prompt tokens (admitted, not yet past prefill) + this prompt exceed `n`; server flag only, no `imp.conf` key, like `--max-concurrent`. See [API_FEATURES.md](API_FEATURES.md#admission-by-queued-prompt-tokens) |
-| `--prefix-cache <path>` | off | persist the prefix cache across restarts |
+| `--prefix-cache <path>` | off | persist the prefix cache across restarts in this one file (`kv_cache.persist_dir` names one file per model instead) |
 
 `--vram-budget` (above) lets several `imp-server` processes share one card:
 

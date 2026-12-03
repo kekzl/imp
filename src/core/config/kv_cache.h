@@ -63,6 +63,19 @@ struct KVCache {
     // most 16384; pinned in 64 MiB steps as blocks spill, never past that headroom.
     int host_spill_mb = -1;
 
+    // Persistent prefix cache (roadmap row 126): a directory; "" = off. At engine teardown (shutdown,
+    // model swap, idle unload) the cached prefix blocks, and on GDN/SSM hybrids their recurrent
+    // snapshots, go to "<dir>/<model>-<path-hash>.impkv" (temp file, fsync, rename); the next load of
+    // the same checkpoint restores them before serving. Valid only for the same checkpoint files, KV
+    // layout, KV-changing config and imp binary, else ignored with one INFO line. Off for Inkling,
+    // MLA, SWA layers, FP8 KV unless fp8_scale=checkpoint, and a save after a LoRA, control vector or
+    // SAE was loaded. Keep the directory outside the model directory (whose file sizes and newest mtime
+    // are part of the key).
+    std::string persist_dir;
+    // Cap on that file, GiB: the newest snapshots with their KV chains first, then the newest blocks.
+    // 0 = no cap. Restore reads the whole file before serving (bounded by this).
+    float persist_max_gb = 8.0f;
+
     // Pin the KV pool to exactly this many blocks; 0 = size from the VRAM
     // budget. Lets an operator sharing a card declare pool size explicitly and
     // reach the admission guardrail (I6) from config, not only the C API.

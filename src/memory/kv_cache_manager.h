@@ -274,19 +274,20 @@ public:
     int num_active_sequences() const;
     int total_allocated_blocks() const;
 
-    // ── Persistent prefix cache ─────────────────────────────────────
+    // ── Persistent prefix cache (roadmap row 126, kv_cache_manager_persist.cpp) ──
+    // Bookkeeping only: runtime/prefix_persist/ copies the bytes (kv_block_to_host / _from_host).
 
-    // Save all cached (unreferenced) blocks to disk: KV data (GPU->host copy), hash
-    // mappings, and metadata for validation. model_fingerprint identifies the producing
-    // model/tokenizer/quant. Returns number of blocks saved, or -1 on error.
-    int save_prefix_cache(const std::string& path, uint64_t model_fingerprint,
-                          cudaStream_t stream = nullptr);
-
-    // Load cached blocks from disk. Validates metadata + model_fingerprint
-    // against the current model. Uploads KV data to GPU and registers hash
-    // mappings. Returns number of blocks restored, or -1 on error/mismatch.
-    int load_prefix_cache(const std::string& path, uint64_t model_fingerprint,
-                          cudaStream_t stream = nullptr);
+    // A cached device block and the binding its KV belongs to (what snapshot chains name).
+    struct PersistedBinding {
+        int block_id = -1;
+        KvChainLink identity;
+    };
+    // Every cached block with a binding (primary or shadow), least recently used first.
+    [[nodiscard]] std::vector<PersistedBinding> persist_bindings() const;
+    // Binds a block whose KV the caller already filled to hash (a shadow when hash is bound) and
+    // hands it to the cache as most recently used. Returns its binding; block_id -1 when prefix
+    // caching is off or ref is empty.
+    KvChainLink adopt_persisted_block(size_t hash, BlockRef ref);
 
     // ── Hashing utility (public for testing) ─────────────────────────
 
