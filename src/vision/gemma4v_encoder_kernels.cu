@@ -64,6 +64,22 @@ __global__ void avg_pool_kernel(const float* __restrict__ in, float* __restrict_
     }
 }
 
+// fminf / fmaxf: an infinite bound passes the value through; a NaN input stays NaN like torch.clamp.
+__global__ void clamp16_kernel(const half* in, half* out, int64_t n, float lo,
+                               float hi) {  // in == out allowed
+    const int64_t i = (static_cast<int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
+    if (i < n) {
+        const float v = __half2float(in[i]);
+        out[i] = __float2half(v != v ? v : fminf(fmaxf(v, lo), hi));
+    }
+}
+
+__global__ void clamp32_kernel(float* __restrict__ x, int64_t n, float lo, float hi) {
+    const int64_t i = (static_cast<int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
+    if (i < n && x[i] == x[i])
+        x[i] = fminf(fmaxf(x[i], lo), hi);
+}
+
 }  // namespace
 
 void g4v_gemm_f32out(const half* A, const half* B, float* C, int M, int N, int K, cudaStream_t stream) {
@@ -112,6 +128,17 @@ void g4v_axial_pos_add(float* x, const half* tbl, const int* pos_x, const int* p
 void g4v_avg_pool(const float* in, float* out, int grid, int D, int pool, cudaStream_t stream) {
     const int out_w = grid / pool;
     avg_pool_kernel<<<out_w * out_w, kBlock, 0, stream>>>(in, out, grid, D, pool, out_w);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
+void g4v_clamp16(const half* in, half* out, int64_t n, float lo, float hi, cudaStream_t stream) {
+    clamp16_kernel<<<static_cast<unsigned>((n + kBlock - 1) / kBlock), kBlock, 0, stream>>>(in, out, n, lo,
+                                                                                            hi);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
+void g4v_clamp32(float* x, int64_t n, float lo, float hi, cudaStream_t stream) {
+    clamp32_kernel<<<static_cast<unsigned>((n + kBlock - 1) / kBlock), kBlock, 0, stream>>>(x, n, lo, hi);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

@@ -100,7 +100,7 @@ GDN models use FP16 prefill instead of FP8 (~8% slower than FP8 dense, but elimi
 
 ## Vision
 
-Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 GGUF keep their vision encoder (SigLIP) in a separate `mmproj.gguf`; Qwen3-VL, InternVL and the Gemma-4-26B-A4B NVFP4 SafeTensors export carry their tower in the checkpoint, so there is no second file and no second flag.
+Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 GGUF keep their vision encoder (SigLIP) in a separate `mmproj.gguf`; Qwen3-VL, InternVL, the Gemma-4-26B-A4B NVFP4 SafeTensors export and gemma-4-E4B-it carry their tower in the checkpoint, so there is no second file and no second flag.
 
 | Model | Quant | Format | Notes |
 |---|---|---|---|
@@ -113,6 +113,7 @@ Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 GGUF 
 | [Gemma-3-27B-it](https://huggingface.co/unsloth/gemma-3-27b-it-GGUF) | Q4_K_M | GGUF | largest Gemma-3 |
 | [Gemma-4-26B-A4B-it](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | Q4_K_M | GGUF | text + vision via the gemma4v encoder (separate BF16 mmproj), `tg128` 273 - see [`internals/VISION_GEMMA4V_SPEC.md`](internals/VISION_GEMMA4V_SPEC.md) |
 | [Gemma-4-26B-A4B-it](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | NVFP4 (tower BF16) | SafeTensors | Tower from the checkpoint: `vision_config.model_type` `gemma4_vision`, 356 tensors (`model.vision_tower.*` + `model.embed_vision.*`) on the gemma4v encoder of the GGUF path, geometry from `processor_config.json` (`max_soft_tokens` 280 -> one 768 x 768 square, 256 tokens per image). 1351.7 MiB in the engine arena (tower 1092.5 FP16, workspace 254.4), planned before the KV pool: server auto context 29296 -> 22192 tokens on a 32 GB card, `runtime.no_vision` gives it back (29312). Worst-row embedding cosine vs HF fp32 on CPU 0.9992-0.9997 on four 768 px scenes, 0.9859 on a cat photo (HF's own BF16 tower: 0.845-0.980); `make test-vision` answers colors, count, text, shapes, cat, bus, pizza and a two-image request, `vision_sight_check.py` 8/8 (constant 2/8). Text unchanged: 10 of 10 greedy texts equal, tg128 259.18 vs 258.83 tok/s |
+| [gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it) | bf16 | SafeTensors | Same encoder, 16 layers of width 768 with `use_clipped_linears`: each of the 7 linears per layer clamps its input and output to the checkpoint's scalar bounds (HF `Gemma4ClippableLinear`), 659 tensors (211 slots + 448 bounds), 513.6 MiB tower + workspace in the arena. Worst-row embedding cosine vs HF fp32 on CPU 0.999987-0.999998 on four 768 px scenes, 0.41-0.66 with the clamps off; `gemma4v_e2e.sh` (`IMP_E2E_MODEL=gemma-4-E4B-it`) answers all 8 requests, `vision_sight_check.py` 8/8 (constant 2/8). gemma-4-E2B-it untested (not local) |
 
 Several images per request are supported on this tower (repeat `--image`, or several `image_url` parts), read in prompt order.
 
@@ -122,7 +123,7 @@ Several images per request are supported on this tower (repeat `--image`, or sev
 
 ### What cannot see, and how you find out
 
-The list above is exhaustive: **a multimodal SafeTensors checkpoint from any other family loads text-only.** A `vision_config` outside the Qwen3-VL, InternVL and Gemma-4 tower layouts, or a Gemma-4 tower the encoder refuses (`use_clipped_linears` on E2B / E4B), logs
+The list above is exhaustive: **a multimodal SafeTensors checkpoint from any other family loads text-only.** A `vision_config` outside the Qwen3-VL, InternVL and Gemma-4 tower layouts, or a Gemma-4 tower the encoder refuses (attention bias, GQA, a non-tanh GELU), logs
 
 ```
 WARN Multimodal model detected (vision_config present, model_type='…').

@@ -4,14 +4,14 @@
 # (synthetic 768 x 768 scenes from gen_ref.py --images-only, bus / cat / pizza photos), one request with two
 # images, then tools/analysis/vision_sight_check.py. GPU. Exit 0 only if every check passes.
 #   tools/gemma4v_fixture/gemma4v_e2e.sh [IMAGE]   (default imp:test)
-# Env: IMP_MODELS_DIR (default $HOME/models), IMP_E2E_PORT (default 8096), IMP_E2E_LOGDIR (keep raw outputs).
+# Env: IMP_MODELS_DIR (default $HOME/models), IMP_E2E_MODEL (dir under it, e.g. gemma-4-E4B-it), IMP_E2E_PORT (default 8096), IMP_E2E_LOGDIR (keep raw outputs).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TREE="$(cd "$HERE/../.." && pwd)"
 IMG="${1:-imp:test}"
 MODELS="${IMP_MODELS_DIR:-$HOME/models}"
-MODEL=Gemma-4-26B-A4B-it-NVFP4
+MODEL="${IMP_E2E_MODEL:-Gemma-4-26B-A4B-it-NVFP4}"
 PICS="$MODELS/gemma-3-4b-vl"
 PORT="${IMP_E2E_PORT:-8096}"
 WORK="$(mktemp -d)"

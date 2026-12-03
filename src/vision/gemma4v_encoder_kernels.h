@@ -6,6 +6,8 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <cstdint>
+
 namespace imp {
 
 // C[M, N] (FP32) = A[M, K] @ B[N, K]^T, FP16 operands, FP32 accumulate.
@@ -25,5 +27,9 @@ void g4v_axial_pos_add(float* x, const half* tbl, const int* pos_x, const int* p
 
 // [grid, grid, D] -> [grid / pool, grid / pool, D] mean, FP32 (the tail subtracts std_bias up to 53760).
 void g4v_avg_pool(const float* in, float* out, int grid, int D, int pool, cudaStream_t stream);
+
+// use_clipped_linears (E2B / E4B towers): out = clamp(in, lo, hi), in == out allowed; NaN stays NaN.
+void g4v_clamp16(const half* in, half* out, int64_t n, float lo, float hi, cudaStream_t stream);
+void g4v_clamp32(float* x, int64_t n, float lo, float hi, cudaStream_t stream);
 
 }  // namespace imp

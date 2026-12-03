@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -91,9 +92,34 @@ TEST(Gemma4vVisionConfig, Parses26bAndLeavesOnlyIrrelevantKeysUnread) {
         "output_hidden_states, problem_type, return_dict");
 }
 
+// gemma-4-E4B-it vision_config differs in width and depth, standardize and use_clipped_linears.
+TEST(Gemma4vVisionConfig, ParsesTheClippedE4bTower) {
+    std::string e4b = with_vision_key("use_clipped_linears", "true");
+    for (const auto& [k, v] : {std::pair<const char*, const char*>{"hidden_size", "768"},
+                               {"intermediate_size", "3072"},
+                               {"num_attention_heads", "12"},
+                               {"num_key_value_heads", "12"},
+                               {"head_dim", "64"},
+                               {"num_hidden_layers", "16"},
+                               {"standardize", "false"}}) {
+        const std::string from = std::string("\"") + k + "\": ";
+        const size_t at = e4b.find(from, e4b.find("\"vision_config\""));
+        const size_t end = e4b.find_first_of(",\n}", at + from.size());
+        e4b.replace(at + from.size(), end - at - from.size(), v);
+    }
+    const auto c = parse_gemma4v_vision_config(parse(e4b));
+    ASSERT_TRUE(c) << c.error();
+    EXPECT_TRUE(c->gemma4v_clipped);
+    EXPECT_FALSE(c->gemma4v_standardize);
+    EXPECT_EQ(c->hidden_size, 768);
+    EXPECT_EQ(c->num_layers, 16);
+    const auto c26 = parse_gemma4v_vision_config(parse(k26bConfig));
+    ASSERT_TRUE(c26);
+    EXPECT_FALSE(c26->gemma4v_clipped);
+}
+
 TEST(Gemma4vVisionConfig, RefusesWhatTheEncoderDoesNotImplement) {
     const std::pair<std::string_view, std::string_view> cases[] = {
-        {"use_clipped_linears", "true"},    // E2B / E4B towers
         {"attention_bias", "true"},         //
         {"num_key_value_heads", "8"},       // GQA
         {"head_dim", "64"},                 // heads * head_dim != hidden
@@ -270,6 +296,74 @@ TEST(Gemma4vVisionLoad, RefusesAMissingSlotOrAWrongShape) {
         const auto st = load_gemma4v_vision_tensors(ck.map, tower);
         ASSERT_TRUE(st);
         EXPECT_EQ(st->unknown, 2);
+    }
+}
+
+// use_clipped_linears: 4 scalar bounds ([] in the checkpoint) per linear, 7 linears a layer.
+void add_clip_bounds(TinyCheckpoint& ck) {
+    for (int i = 0; i < 2; ++i) {
+        const std::string p = "model.vision_tower.encoder.layers." + std::to_string(i) + ".";
+        int l = 0;
+        for (const char* lin : {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+                                "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}) {
+            const float base = static_cast<float>((i * 10) + l++);
+            for (const auto& [b, v] : {std::pair<const char*, float>{".input_min", -base - 1.0f},
+                                       {".input_max", base + 1.0f},
+                                       {".output_min", -base - 2.0f},
+                                       {".output_max", base + 2.0f}}) {
+                ck.add(p + lin + b, {});
+                ck.data.back()[0] = v;
+            }
+        }
+    }
+}
+
+TEST(Gemma4vVisionLoad, ClippedTowerReadsEveryBound) {
+    TinyCheckpoint ck = tiny_checkpoint();
+    add_clip_bounds(ck);
+    VisionModel tower;
+    tower.config = tiny_config();
+    tower.config.gemma4v_clipped = true;
+    const auto st = load_gemma4v_vision_tensors(ck.map, tower);
+    ASSERT_TRUE(st) << st.error();
+    EXPECT_EQ(st->unknown, 0);  // the 56 bounds are taken, not left over
+    const ClipBounds& q0 = tower.layers[0].clip[kG4vQ];
+    EXPECT_FLOAT_EQ(q0.in_min, -1.0f);
+    EXPECT_FLOAT_EQ(q0.out_max, 2.0f);
+    const ClipBounds& down1 = tower.layers[1].clip[kG4vDown];
+    EXPECT_FLOAT_EQ(down1.in_max, 17.0f);
+    EXPECT_FLOAT_EQ(down1.out_min, -18.0f);
+
+    // The same checkpoint on an unclipped config: the bounds are nobody's slot.
+    VisionModel plain;
+    plain.config = tiny_config();
+    const auto sp = load_gemma4v_vision_tensors(ck.map, plain);
+    ASSERT_TRUE(sp);
+    EXPECT_EQ(sp->unknown, 2 * 7 * 4);
+    EXPECT_TRUE(std::isinf(plain.layers[0].clip[kG4vQ].in_max));
+}
+
+TEST(Gemma4vVisionLoad, ClippedTowerRefusesAMissingOrInvertedBound) {
+    {
+        TinyCheckpoint ck = tiny_checkpoint();
+        add_clip_bounds(ck);
+        ck.map.erase("model.vision_tower.encoder.layers.1.mlp.up_proj.output_max");
+        VisionModel tower;
+        tower.config = tiny_config();
+        tower.config.gemma4v_clipped = true;
+        const auto st = load_gemma4v_vision_tensors(ck.map, tower);
+        ASSERT_FALSE(st);
+        EXPECT_NE(st.error().find("layers.1.mlp.up_proj.output_max"), std::string::npos) << st.error();
+    }
+    {
+        TinyCheckpoint ck = tiny_checkpoint();
+        add_clip_bounds(ck);
+        *static_cast<float*>(
+            ck.map.at("model.vision_tower.encoder.layers.0.self_attn.o_proj.input_min").data) = 100.0f;
+        VisionModel tower;
+        tower.config = tiny_config();
+        tower.config.gemma4v_clipped = true;
+        EXPECT_FALSE(load_gemma4v_vision_tensors(ck.map, tower));
     }
 }
 

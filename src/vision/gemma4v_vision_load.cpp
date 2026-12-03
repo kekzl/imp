@@ -1,9 +1,11 @@
 #include "vision/gemma4v_vision_load.h"
 
+#include "core/fp_bits.h"
 #include "core/logging.h"
 #include "model/model_limits.h"
 #include "vision/vision_pipeline.h"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -84,6 +86,58 @@ void walk(VisionModel& m, const std::function<void(Tensor&, const std::string&, 
     }
 }
 
+// A clip bound: a scalar (shape [], or [1]) of BF16 / F16 / F32 on the host.
+std::optional<float> scalar_of(const Tensor& t) {
+    if (t.data == nullptr || t.on_device || (t.ndim != 0 && t.numel() != 1))
+        return std::nullopt;
+    uint16_t h = 0;
+    switch (t.qtype) {
+        case QType::F32: {
+            float f = 0.0f;
+            std::memcpy(&f, t.data, sizeof(f));
+            return f;
+        }
+        case QType::BF16:
+            std::memcpy(&h, t.data, sizeof(h));
+            return bf16_to_float(h);
+        case QType::F16:
+            std::memcpy(&h, t.data, sizeof(h));
+            return half_to_float(h);
+        default:
+            return std::nullopt;
+    }
+}
+
+// use_clipped_linears: the four bounds of each of the 7 linears per layer, in G4vLinear order.
+std::string load_clip_bounds(const std::unordered_map<std::string, Tensor>& tensors, VisionModel& tower,
+                             std::unordered_set<std::string>& taken) {
+    static constexpr std::array<const char*, kG4vLinears> kBase = {"self_attn.q_proj", "self_attn.k_proj",
+                                                                   "self_attn.v_proj", "self_attn.o_proj",
+                                                                   "mlp.gate_proj",    "mlp.up_proj",
+                                                                   "mlp.down_proj"};
+    static constexpr std::array<const char*, 4> kBound = {".input_min", ".input_max", ".output_min",
+                                                          ".output_max"};
+    for (size_t i = 0; i < tower.layers.size(); ++i) {
+        const std::string p = std::string(kTower) + "encoder.layers." + std::to_string(i) + ".";
+        for (int l = 0; l < kG4vLinears; ++l) {
+            ClipBounds& b = tower.layers[i].clip[static_cast<size_t>(l)];
+            float* dst[4] = {&b.in_min, &b.in_max, &b.out_min, &b.out_max};
+            for (size_t k = 0; k < kBound.size(); ++k) {
+                const std::string name = p + kBase[static_cast<size_t>(l)] + kBound[k];
+                const auto it = tensors.find(name);
+                const std::optional<float> v = it == tensors.end() ? std::nullopt : scalar_of(it->second);
+                if (!v || std::isnan(*v))
+                    return "use_clipped_linears: " + name + " missing or not a scalar";
+                *dst[k] = *v;
+                taken.insert(name);
+            }
+            if (b.in_min > b.in_max || b.out_min > b.out_max)
+                return "use_clipped_linears: " + p + kBase[static_cast<size_t>(l)] + " has min > max";
+        }
+    }
+    return {};
+}
+
 std::string shape_str(const Tensor& t) {
     std::string s = "[";
     for (int i = 0; i < t.ndim; ++i)
@@ -140,9 +194,7 @@ std::expected<VisionConfig, std::string> parse_gemma4v_vision_config(const JValu
         return std::unexpected("vision_config: hidden_activation '" + act + "' (the encoder runs tanh GELU)");
     if (get_bool(*vc, "attention_bias", false))
         return std::unexpected("vision_config: attention_bias (the gemma4v encoder has no q/k/v/o bias)");
-    if (get_bool(*vc, "use_clipped_linears", false))
-        return std::unexpected(
-            "vision_config: use_clipped_linears (per-linear input/output clamps not implemented)");
+    c.gemma4v_clipped = get_bool(*vc, "use_clipped_linears", false);
     float eps = 1e-6f;
     jobj_opt_float(*vc, "rms_norm_eps", eps);
     if (std::fabs(eps - 1e-6f) > 1e-9f)
@@ -266,6 +318,8 @@ std::expected<Gemma4vLoadStats, std::string> load_gemma4v_vision_tensors(
         taken.insert(name);
         ++st.assigned;
     });
+    if (err.empty() && tower.config.gemma4v_clipped)
+        err = load_clip_bounds(tensors, tower, taken);
     if (!err.empty())
         return std::unexpected(err);
     for (const auto& [name, t] : tensors)
