@@ -19,7 +19,7 @@ directions, and the two worked examples are in the tree today:
     their own member of that name. Sibling classes with identical member names
     are the common case here.
   - FALSE SPLIT. A buffer renamed between acquisition and release splits in two.
-    `d_bt` is acquired as a local in engine_graph_decode.cpp and freed as
+    `d_bt` is acquired as a local in decode_graph/decode_graph_loop.cpp and freed as
     `async_d_block_tables_` in three other files (B59).
 
 Both are now DETECTED rather than warned about, by counting the files that

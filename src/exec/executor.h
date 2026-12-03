@@ -127,7 +127,7 @@ public:
 
     // Teacher-forced perplexity over tokens[0..n-1]. Call AFTER a SINGLE-CHUNK
     // prefill of the same tokens (uses the persistent hidden_). Bench/eval
-    // only. For chunked prefill use Engine::begin/end_perplexity_capture,
+    // only. For chunked prefill use OutputCapture::begin/end_perplexity_capture,
     // which accumulates via perplexity_nll_partial after every chunk.
     double perplexity_nll(std::span<const int32_t> tokens, cudaStream_t stream = nullptr);
 
@@ -547,7 +547,7 @@ public:
     // The engine's per-slot recurrent slab (Engine::inkling_slab_), set before allocate_workspaces().
     void set_inkling_slab(InklingSlab* slab) { inkling_slab_ = slab; }
     // Draft weights and contexts of the decode lookahead, once, at init: after Phase 4 built the FP8 LM
-    // head and the engine bound the KV pool (Engine::inkling_attach_pool_). No-op for other arches.
+    // head and the engine bound the KV pool (InklingServing::attach_pool). No-op for other arches.
     void inkling_attach_draft(cudaStream_t stream);
 
     // Graph-captured verify chunk (#847): the chunked continuation forward is

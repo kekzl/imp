@@ -1,4 +1,4 @@
-// Pure host logic from engine_sampling_stop.cpp + engine_workspace_warmup.cpp (Test-Audit
+// Pure host logic from stop/stop_think.cpp + stop/stop_vocab.cpp (Test-Audit
 // Phase 2, Risk #4). Three stacked bugs shipped with zero coverage: (a) budget recount
 // ignored prompt-injected <think> prefixes, fixed via started_in_think; (b) think-id cache
 // required CONTROL token type but Qwen3-GGUF tags <think> USER_DEFINED, fixed to accept any
@@ -497,8 +497,8 @@ TEST(StopMask, IgnoreEosNeverMasks) {
     EXPECT_FALSE(stop_mask_active(false, true, 10, 11, false, /*ignore_eos=*/true));
 }
 
-// Think state as Engine::track_think_state / should_stop and track_think_token keep it, for a protocol
-// whose closer ends every message (Inkling2: <|end_message|> closes thinking, tool calls and text).
+// Think state as StopAndSnapshot::track_think_state / should_stop and track_think_token keep it, for a
+// protocol whose closer ends every message (Inkling2: <|end_message|> closes thinking, tool calls and text).
 namespace {
 struct SharedCloserSim {
     static constexpr int32_t kClose = 7, kText = 300;
@@ -536,7 +536,7 @@ TEST(ThinkCloser, AMessageEndAfterTheAnswerDoesNotMaskTheStop) {
     EXPECT_EQ(s.exit_idx, 1);
 }
 
-// Client end-of-think (#2420). EndThinkSim mirrors Engine::fill_sampling_params (force decision,
+// Client end-of-think (#2420). EndThinkSim mirrors StopAndSnapshot::fill_sampling_params (force decision,
 // no budget) and track_think_state (single-id path); the model stub emits its own token unless forced.
 namespace {
 constexpr int32_t kReason = 100, kContent = 200, kNl = 10, kThinkEnd = 2;

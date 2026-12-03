@@ -1,6 +1,6 @@
-// Pipelined batched decode, device half (B-172 step 6): eligibility, mapped-pinned staging, KV
-// pre-booking and the chained forward. The host half (entry, collect, deferred release) is Engine
-// glue in engine_decode_pipeline.cpp.
+// Pipelined batched decode (B-172 step 6): eligibility, mapped-pinned staging, KV pre-booking and
+// the chained forward (device half); entry, chaining and collect (host half). The deferred release
+// (finish_request_release_) is Engine glue in engine_decode_pipeline.cpp.
 
 #include "runtime/decode_graph/decode_graph_runner.h"
 
@@ -15,6 +15,8 @@
 #include "runtime/config.h"
 #include "runtime/engine_internal.h"
 #include "runtime/request.h"
+#include "runtime/spec/mtp_drafter.h"
+#include "runtime/stop/stop_and_snapshot.h"
 
 #include <algorithm>
 
@@ -272,6 +274,220 @@ void DecodeGraphRunner::free_pipeline_staging() {
         d_hist_pos_[p] = nullptr;
     }
     d_pipe_hist_.reset();
+}
+
+// Host half: one step kept in flight so host bookkeeping and SSE delivery overlap GPU compute.
+//
+// Step N+1 is enqueued (device token chain feeding step N's sampled tokens as
+// input ids, forward-graph replay, per-row sampler enqueue into the OTHER
+// parity half) BEFORE step N's tokens are read back; the host then
+// event-waits only on step N's gather, overlapping bookkeeping and SSE
+// delivery with the GPU's work on N+1.
+//
+// Scope (v1): every row async-sampleable (greedy or top-k<=SAMPLE_MAX_TOP_K/
+// top-p; min_p/typical_p fine); penalties allowed (device-side history), DRY
+// excluded (host-side token array); no constraints/logprobs/mirostat/
+// logit_bias, no SSM/SWA/StreamingLLM/residual-KV, CUDA graphs on. Anything
+// else uses the per-step path unchanged.
+//
+// Known semantics deltas vs the per-step path:
+//  - host state lags the in-flight step by one token: think-budget forcing
+//    and stop-string detection fire one step later (KV stays consistent; the
+//    row's release is deferred);
+//  - a stopped row still has step N+1 computed; its token is discarded and
+//    its KV blocks freed only after that step completes (deferred_release).
+
+bool DecodeGraphRunner::enqueue_next(int parity, CudaGraphRunner& runner, int captured_max_ctx,
+                                     cudaStream_t stream) {
+    auto& bd = pipe_;
+    const int n = bd.n;
+    if (n <= 0 || bd.graph_idx < 0)
+        return false;
+    // KV pre-booking, history positions, advance kernel, forward replay.
+    if (!chain_forward(parity, runner, captured_max_ctx, stream))
+        return false;
+    // The chained step's input is the in-flight token, one past the host-visible context.
+    mtp_.carry_rows(bd.rows, 1, stream);
+
+    auto& ex = *svc_.executor;
+    ex.set_sample_parity(parity);
+    Tensor logits = ex.get_logits_view(n);
+    for (int i = 0; i < n; ++i) {
+        // Per-row sampling state for a CHAINED step (seed one step ahead of the host-visible
+        // output count; penalties read the device-side history including the in-flight token).
+        InferenceState per = bd.base_state;
+        stop_.fill_sampling_params(*bd.rows[i], per);
+        finish_row_state(*bd.rows[i], i, per, stop_.vocab().think_end_id, stop_.vocab().think_newline_id);
+        Tensor seq_logits = logits.slice(i, i + 1);
+        if (!ex.sample_single_from_logits_async(seq_logits, per, i, stream)) {
+            // Statically unreachable (eligibility excludes every decline
+            // mode); abandoning the half-enqueued step is safe (see above).
+            IMP_LOG_ERROR("decode-pipeline: unexpected sampler decline (row %d) — not chaining", i);
+            return false;
+        }
+    }
+    return ex.gather_sampled_tokens_async(n, stream);
+}
+
+bool DecodeGraphRunner::enter(std::vector<std::shared_ptr<Request>>& rows, const GPUBatch& gpu_batch,
+                              int graph_idx, CudaGraphRunner& runner, int captured_max_ctx,
+                              const InferenceState& state, const Tensor& logits, cudaStream_t stream,
+                              std::vector<int32_t>& tokens_out) {
+    const int n = static_cast<int>(rows.size());
+    auto& bd = pipe_;
+    auto& ex = *svc_.executor;
+    // Penalty rows need device-side history BEFORE any sampler runs, or the
+    // entry pass samples unpenalized. Falls back to the legacy path (per-row
+    // d_penalty_tokens_ upload) if staging is unavailable or history won't fit.
+    if (!staging_ensure())
+        return false;
+    for (const auto& req : rows) {
+        if (static_cast<int>(req->output_tokens.size()) + 2 > hist_stride())
+            return false;
+    }
+    ex.set_sample_parity(0);
+    for (int i = 0; i < n; ++i) {
+        auto& req = rows[i];
+        InferenceState per = state;
+        stop_.fill_sampling_params(*req, per);
+        req->pipe_inflight_force = per.force_token;  // the entry step is the first in-flight one
+        per.seed = compute_step_seed(*req);
+        per.penalty_tokens = nullptr;
+        per.n_penalty_tokens = 0;
+        per.host_penalty_tokens = nullptr;
+        const bool needs_pen = (req->repetition_penalty != 1.0f || req->frequency_penalty != 0.0f ||
+                                req->presence_penalty != 0.0f);
+        const int count = static_cast<int>(req->output_tokens.size());
+        if (needs_pen && count > 0) {
+            // Seeds device history with host-known tokens (advance-kernel
+            // keeps it current on chained steps). Async H2D from the
+            // pageable vector is safe: the gather event below syncs before
+            // process_outputs can grow it.
+            int32_t* row_hist = hist_row(i);
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(row_hist, req->output_tokens.data(), count * sizeof(int32_t),
+                                               cudaMemcpyHostToDevice, stream));
+            per.penalty_tokens = row_hist;
+            per.n_penalty_tokens = count;
+        }
+        per.schema_constrainer = nullptr;
+        per.json_constrainer = nullptr;
+        per.regex_constrainer = nullptr;
+        per.grammar_constrainer = nullptr;
+        per.n_sequences = 1;
+        Tensor seq_logits = logits.slice(i, i + 1);
+        if (!ex.sample_single_from_logits_async(seq_logits, per, i, stream)) {
+            // Statically unreachable; the already-applied row filters are
+            // idempotent under the eligibility gates, so the legacy collect
+            // path can safely re-run every row.
+            return false;
+        }
+    }
+    if (!ex.gather_sampled_tokens_async(n, stream)) {
+        const int32_t* toks = ex.collect_sampled_tokens(n, stream);
+        if (!toks)
+            return false;
+        tokens_out.assign(toks, toks + n);
+        return true;
+    }
+
+    // Chain step N+1 while step N's gather is in flight.
+    bd.rows = rows;
+    bd.n = n;
+    bd.graph_idx = graph_idx;
+    bd.gpu = gpu_batch;
+    bd.base_state = state;
+    bd.base_state.h_seq_ids = nullptr;  // points at this step's rows, stale for the next
+    bd.parity = 0;
+    bd.in_flight = false;
+    bd.steps_since_spec_yield = 0;
+    if (enqueue_next(1, runner, captured_max_ctx, stream)) {
+        bd.in_flight = true;
+        bd.parity = 1;
+    } else {
+        // A partially attempted chain may have left the executor on the
+        // other parity half — every non-pipelined caller expects parity 0.
+        ex.set_sample_parity(0);
+        bd.rows.clear();
+        bd.n = 0;
+    }
+
+    const int32_t* toks = ex.wait_gathered_tokens(0);
+    if (!toks) {
+        // No event support — should not happen past sample_pipeline_ready. Abandon the chain
+        // (Engine::abandon_decode_pipeline minus the release: entry runs with nothing in flight, so
+        // deferred_release is empty; every chain end released it).
+        stop_chain();
+        clear_chain();
+        return false;
+    }
+    tokens_out.assign(toks, toks + n);
+    return true;
+}
+
+bool DecodeGraphRunner::chain_continues(const std::vector<std::shared_ptr<Request>>& decode_batch,
+                                        bool prefill_empty) const {
+    const auto& bd = pipe_;
+    // Applies the same max_batch_size cap as the per-step path.
+    size_t eff = decode_batch.size();
+    const int max_bs_cap = svc_.rc.runtime.max_batch_size;
+    if (max_bs_cap > 0 && eff > static_cast<size_t>(max_bs_cap))
+        eff = static_cast<size_t>(max_bs_cap);
+    if (!prefill_empty || eff != bd.rows.size())
+        return false;
+    for (size_t i = 0; i < eff; ++i) {
+        if (decode_batch[i].get() != bd.rows[i].get())
+            return false;
+    }
+    for (const auto& r : bd.rows) {
+        if (r->status != RequestStatus::DECODING)
+            return false;
+    }
+    return batch_eligible(bd.rows);
+}
+
+void DecodeGraphRunner::collect_in_flight() {
+    auto& bd = pipe_;
+    const int32_t* toks = svc_.executor->wait_gathered_tokens(bd.parity);
+    if (!toks)
+        return;
+    for (int i = 0; i < bd.n; ++i) {
+        auto& req = bd.rows[i];
+        if (req->status != RequestStatus::DECODING)
+            continue;  // finished/cancelled while this step was in flight — discard
+        const int32_t next_token = toks[i];
+        req->output_tokens.push_back(next_token);
+        stop_.track_think_state(*req, next_token);
+        if (stop_.should_stop(*req, next_token) ||
+            static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
+            // The successor step (if chained) still writes this row's next
+            // KV slot — defer the release until no step references it.
+            req->status = RequestStatus::FINISHED;
+            req->release_pending = true;
+            bd.deferred_release.push_back(req);
+        }
+        svc_.kv_manager->touch(req->id);
+    }
+}
+
+bool DecodeGraphRunner::any_row_decoding() const {
+    for (const auto& r : pipe_.rows) {
+        if (r->status == RequestStatus::DECODING)
+            return true;
+    }
+    return false;
+}
+
+void DecodeGraphRunner::stop_chain() {
+    pipe_.in_flight = false;
+    for (auto& r : pipe_.rows)
+        r->pipe_inflight_force = -1;
+}
+
+void DecodeGraphRunner::clear_chain() {
+    if (svc_.executor)
+        svc_.executor->set_sample_parity(0);
+    pipe_.rows.clear();
+    pipe_.n = 0;
 }
 
 }  // namespace imp

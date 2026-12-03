@@ -78,7 +78,7 @@ static void ssm_conv_silu_separate(const InferenceState& state, bool batched, vo
             // Speculative verify: writes the conv window as of d_snap_n rows into the
             // snapshot slab too, so a fully rejected draft can adopt state after the
             // chunk's first row instead of re-forwarding. Same wiring the GDN path has
-            // had since #847; without it the slab stays uninitialised and engine_spec_ngram.cpp's matched==0
+            // had since #847; without it the slab stays uninitialised and spec_driver_ngram.cpp's matched==0
             // fast path commits garbage.
             void* conv_snap = (state.spec_snap_slab && state.ssm_state && ssm_idx >= 0)
                                   ? state.ssm_state->conv_state_in(state.spec_snap_slab, ssm_idx)

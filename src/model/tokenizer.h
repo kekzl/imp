@@ -233,6 +233,8 @@ private:
     // swallows adjacent whitespace (Phi-4 <|im_end|>). Empty when none sets them.
     std::vector<uint8_t> strip_flags_;
     int32_t fim_meta_ids_[kFimRoles] = {-1, -1, -1, -1, -1, -1};
+    // One tokenizer.json added_tokens entry: vocab slot, type, strip flags, BOS/EOS marker (load()).
+    void add_json_added_token_(const JValue& tok);
 
     // Cached special-token strings (CONTROL type) sorted by length descending, so encode_*
     // pre-splits input on these literals and multi-character markers (e.g. <|tool_call>)

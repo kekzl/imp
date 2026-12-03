@@ -1,6 +1,6 @@
 #pragma once
 // Sampler-side stop mask (think_logic::stop_mask_active): every id
-// Engine::is_stop_token() accepts, minus the think markers the budget forces.
+// StopAndSnapshot::is_stop_token() accepts, minus the think markers the budget forces.
 // On the steps should_stop would suppress a stop token, this list replaces the
 // banned list in the sampler, so the stop never enters the context
 // (docs/audit/AUDIT_QWEN38_NVFP4.md, P3).

@@ -186,9 +186,9 @@ TEST_F(HybridSharedScoreTest, RowsRestoringOneSnapshotAreIndependent) {
 
     // Arm 1: item 0 alone publishes the prefix, then the wave in order.
     (void)run_wave(e, {prompts[0]}, hint, ids);
-    e->reset_ragged_prefill_max_seqs();
+    e->ragged_prefill().reset_max_seqs();
     const std::vector<Row> fwd = run_wave(e, wave, hint, ids);
-    EXPECT_EQ(e->ragged_prefill_max_seqs(), kItems) << "the wave did not run as one ragged forward";
+    EXPECT_EQ(e->ragged_prefill().max_seqs(), kItems) << "the wave did not run as one ragged forward";
     for (int i = 0; i < kItems; ++i)
         EXPECT_EQ(fwd[static_cast<size_t>(i)].cached, restore_at)
             << "row " << i << " did not restore the snapshot";

@@ -1,25 +1,21 @@
-// Engine init phase (tail): workspace buffers + banned-token list + warmup.
+// Engine init phase (tail): workspace buffers + warmup.
 //
-// init_features: green-context overlap, chat-template detection, banned-token list,
-// think-token cache, vision pipeline, pinned sample buffer for CUDA graphs, decode-done
-// event, DRY penalty buffers. See executor_workspace_*.cu for the per-subsystem builders.
-//
-// build_banned_token_list: runtime ban-list from RuntimeConfig + model tokenizer, keeping
-// stop/EOS and trained markers out of the ban set (runtime/banned_tokens.h).
+// init_features: green-context overlap, chat-template detection, the stop vocabulary
+// (StopAndSnapshot::init_vocabulary: banned list, think-token cache), vision pipeline, pinned
+// sample buffer for CUDA graphs, decode-done event, DRY penalty buffers. See executor_workspace_*.cu for the
+// per-subsystem builders.
 //
 // warmup: optional first forward pass to prime cuBLASLt + CUDA graph capture. Skipped for
 // MXFP4 weights (FP16-cache bypass) and Gemma-4 (algo jitter); resets FP8 KV calibration
 // after the synthetic BOS pass.
 //
-// All three run at engine-init time, colocated as the "init tail": after weights + KV
+// Both run at engine-init time, colocated as the "init tail": after weights + KV
 // cache are up but before the engine becomes ready.
 
 #include "runtime/engine.h"
 #include "runtime/config.h"
 #include "core/config/attention.h"
-#include "runtime/banned_tokens.h"
 #include "runtime/engine_internal.h"
-#include "runtime/think_stop_logic.h"
 #include "compute/attention_apa.h"
 #include "compute/sampling.h"
 #include "compute/mmq_q8_imma.h"  // mmq_q8_imma_plane_bytes_used
@@ -40,59 +36,6 @@
 
 namespace imp {
 
-namespace {
-// Cohere2 reasoning markers (added tokens below the 99 % band): <|START_THINKING|> / <|END_THINKING|>.
-bool cohere_think_pair(const Tokenizer& tok, int32_t& ts, int32_t& te) {
-    const int32_t s = tok.find_token("<|START_THINKING|>");
-    const int32_t e = tok.find_token("<|END_THINKING|>");
-    if (s < 0 || e < 0 || !tok.is_added_token(s))
-        return false;
-    ts = s;
-    te = e;
-    return true;
-}
-
-// Inkling2: <|content_thinking|> opens the block, <|end_message|> ends it and every other message.
-// Without the pair the engine never saw a block end: a request the server started inside thinking
-// stayed there, and the first stop token was taken for the implicit close and passed over.
-bool inkling_think_pair(const Tokenizer& tok, int32_t& ts, int32_t& te) {
-    const int32_t s = tok.find_token("<|content_thinking|>");
-    const int32_t e = tok.find_token("<|end_message|>");
-    if (s < 0 || e < 0 || !tok.is_added_token(s) || !tok.is_added_token(e))
-        return false;
-    ts = s;
-    te = e;
-    return true;
-}
-
-// The thinking pair of a family without <think> tokens. markers: a marker protocol, which closes its
-// block without a newline before the closer.
-bool think_marker_pair(const Tokenizer& tok, int32_t& ts, int32_t& te, bool& markers) {
-    if (cohere_think_pair(tok, ts, te))
-        return true;
-    markers = inkling_think_pair(tok, ts, te);
-    return markers;
-}
-
-// The newline the model puts before its own </think> (and the template renders before it in a prior
-// turn): a forced think end emits it first. -1 = none.
-int32_t think_newline(const Tokenizer& tok, bool markers) {
-    const auto nl = tok.encode("\n", /*no_prefix=*/true);
-    return nl.size() == 1 && !markers ? nl[0] : -1;
-}
-}  // namespace
-
-bool Engine::init_chat_template_(ChatTemplateFamily family, const Tokenizer& tok) {
-    const std::string& jinja = tok.chat_template_str();
-    // RAW without a checkpoint template: raw prompts, nothing to init. RAW with one (Cohere2): its Jinja.
-    if (family == ChatTemplateFamily::RAW && jinja.empty())
-        return true;
-    if (chat_template_.init(family, tok, jinja))
-        return true;
-    return !jinja.empty() && ChatTemplate::detect_family(jinja) == ChatTemplateFamily::RAW &&
-           chat_template_.init(ChatTemplateFamily::RAW, tok, jinja);
-}
-
 bool Engine::init_features() {
     const auto& mcfg = model_->config();
 
@@ -105,7 +48,7 @@ bool Engine::init_features() {
                 IMP_LOG_INFO("No chat template in metadata, using %s default for %s",
                              chat_template_family_name(family), model_arch_name(mcfg.arch));
         }
-        if (!init_chat_template_(family, *tok))
+        if (!init_chat_template(chat_template_, family, *tok))
             // A failed template init leaves chat_template_ inert, so every /v1/chat/completions
             // request falls back to raw concatenation (no role markers), which looks like a
             // model-quality problem, not a load problem (#1206 marked init() [[nodiscard]]).
@@ -118,91 +61,16 @@ bool Engine::init_features() {
         chat_template_.set_transcript_store(std::make_shared<TranscriptIdStore>());
     }
 
-    build_banned_token_list();
-    (void)banned_tokens_device_(decode_stream());  // upload in the loading phase (I2)
-
-    // Cache think token IDs for stop-suppression during reasoning.
-    // Only treat as think model if <think> is a CONTROL token (from GGUF metadata),
-    // not a regular text piece. Nemotron has "<think>" at ID 12 as normal text.
-    {
-        Tokenizer* ptok = model_->tokenizer();
-        if (ptok) {
-            int32_t ts = ptok->find_token("<think>");
-            int32_t te = ptok->find_token("</think>");
-            int vocab = ptok->vocab_size();
-            // Accept CONTROL *and* USER_DEFINED token types: Qwen3 GGUFs tag <think>/</think> as
-            // USER_DEFINED (type 4); requiring CONTROL only left think_end_id_ at -1, so the think-budget
-            // enforcement (force </think> via logit manipulation) could never fire and models thought
-            // until max_tokens. Nemotron's "<think>" at ID 12 is type NORMAL text and stays excluded.
-            bool accept = think_logic::accept_think_token(
-                ts, ptok->has_token_types(), ptok->has_token_types() && ptok->is_special_token(ts),
-                ptok->is_added_token(ts), vocab);
-            bool markers = false;
-            accept = accept || think_marker_pair(*ptok, ts, te, markers);
-            if (accept) {
-                think_start_id_ = ts;
-                think_end_id_ = te;
-                think_newline_id_ = think_newline(*ptok, markers);
-            } else if (chat_template_.family() == ChatTemplateFamily::HARMONY) {
-                // gpt-oss Harmony: reasoning lives in the analysis channel and closes with <|end|>;
-                // the model emits <|channel|>analysis<|message|> itself (no <think> opener, so
-                // `accept` is false). Map <|end|> to think_end so the answer-headroom budget can
-                // force the analysis -> final channel switch before max_tokens empties the final
-                // channel. think_start stays -1: analysis is the initial state, seeded via started_in_think.
-                int32_t he = ptok->find_token("<|end|>");
-                if (he >= 0) {
-                    think_start_id_ = -1;
-                    think_end_id_ = he;
-                    harmony_reasoning_ = true;
-                    // Forced final-channel opener: <|end|> closes analysis, then
-                    // <|start|>assistant<|channel|>final<|message|> commits the model to the answer
-                    // channel (bare <|end|> lets it re-open analysis). Encode the literal so ids match this tokenizer.
-                    harmony_force_seq_ =
-                        ptok->encode("<|end|><|start|>assistant<|channel|>final<|message|>");
-                    std::string seq;
-                    for (int32_t t : harmony_force_seq_) seq += std::to_string(t) + " ";
-                    IMP_LOG_INFO("Harmony reasoning: <|end|>=%d, force opener=[ %s]", he, seq.c_str());
-                }
-            }
-            // Build the whitespace-token mask once for any think model (post-</think>/<|end|> grace
-            // needs it): a token that decodes to empty/all-whitespace must not count as answer
-            // content. Mirrored to device for the conditional-graph loop.
-            if (think_end_id_ >= 0) {
-                token_is_whitespace_.assign(vocab, 0);
-                for (int32_t id = 0; id < vocab; ++id) {
-                    if (think_logic::piece_is_whitespace(ptok->decode_token(id)))
-                        token_is_whitespace_[id] = 1;
-                }
-                d_token_is_whitespace_ = VramOwned<uint8_t>(vram_alloc_, static_cast<size_t>(vocab),
-                                                            "token_is_whitespace");
-                if (d_token_is_whitespace_) {
-                    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_token_is_whitespace_.get(),
-                                                       token_is_whitespace_.data(), vocab * sizeof(uint8_t),
-                                                       cudaMemcpyHostToDevice, stream_));
-                    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream_));
-                }
-            }
-        }
-    }
-    {
-        // After the think ids: the mask excludes the markers the budget forces.
-        std::vector<int32_t> exclude = harmony_force_seq_;
-        exclude.push_back(think_start_id_);
-        exclude.push_back(think_end_id_);
-        Tokenizer* tok = model_->tokenizer();
-        stop_mask_.build(banned_token_ids_, tok ? tok->eos_ids() : std::vector<int32_t>{},
-                         chat_template_.stop_token_ids(), exclude);
-        (void)stop_mask_.device(vram_alloc_, decode_stream());  // upload in the loading phase (I2)
-    }
+    stop_.init_vocabulary(decode_stream());  // banned list, think ids, whitespace and stop masks (stop/)
 
     // Vision and audio towers (runtime/media/): only a failing --mmproj fails the load.
     if (!media_.init(config_.mmproj_path.value_or(""), engine_arena().lazy()))
         return false;
 
     // Pinned sample buffer for CUDA graphs
-    if (!h_sample_pinned_) {
-        h_sample_pinned_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), sizeof(int32_t));
-        if (h_sample_pinned_.empty())
+    if (!serial_.sample_pinned()) {
+        serial_.sample_pinned() = PinnedBuffer::acquire(cuda_host_pinned_allocator(), sizeof(int32_t));
+        if (serial_.sample_pinned().empty())
             demote_graphs_(GraphDemotionReason::PinnedSampleBufUnavailable);
     }
     if (!decode_done_)
@@ -222,33 +90,6 @@ bool Engine::init_features() {
     sampling_preallocate_logit_bias(4096);
 
     return true;
-}
-
-void Engine::build_banned_token_list() {
-    Tokenizer* tok = model_->tokenizer();
-    banned_token_ids_ = build_banned_token_ids(tok, chat_template_.stop_token_ids(),
-                                               {chat_template_.im_start_id(),
-                                                chat_template_.start_header_id(),
-                                                chat_template_.end_header_id()});
-
-    if (!banned_token_ids_.empty()) {
-        IMP_LOG_INFO("Banned %zu special tokens from generation", banned_token_ids_.size());
-        if (tok) {
-            constexpr size_t kMaxPrint = 30;
-            std::string bl;
-            size_t count = std::min(banned_token_ids_.size(), kMaxPrint);
-            for (size_t i = 0; i < count; ++i) {
-                bl += std::to_string(banned_token_ids_[i]) + "(" + tok->token_text(banned_token_ids_[i]) + ") ";
-            }
-            if (banned_token_ids_.size() > kMaxPrint)
-                bl += "... (+" + std::to_string(banned_token_ids_.size() - kMaxPrint) + " more)";
-            IMP_LOG_INFO("  banned: %s", bl.c_str());
-        }
-    }
-    // Upload once, here in the loading phase: the graph paths and the constrained pipeline read
-    // this one engine-owned copy. A first-use upload while serving was a counted I2 violation
-    // (scripts/check_alloc_interpose.sh).
-    (void)banned_tokens_device_(decode_stream());
 }
 
 // What the first forward pass actually claimed, against what the plan charged.
@@ -343,35 +184,6 @@ static void report_library_reserve(size_t charge, size_t forward_window, size_t 
                             : "The plan therefore over-reserved: the pinned or cached value is "
                               "charged as set and nothing re-sizes the KV pool.",
         use_mib);
-}
-
-int Engine::graph_prewarm_sizes_() {
-    // Each prewarm row holds its own recurrent slot. On a lazy slab the rows beyond what the card
-    // can commit threw out of context create (Qwen3.6-35B-A3B at defaults: slot 1 of 26), where
-    // serving would have admitted them one by one; prewarm only the sizes whose slots commit.
-    int n = std::min(rt_.max_batch_size, (int)kMaxGraphPoolSize);
-    if (ssm_state_ && ssm_state_->lazy()) {
-        int committed = 0;
-        while (committed < n && ssm_state_->ensure_slot(committed))
-            ++committed;
-        if (committed < n)
-            IMP_LOG_WARN(
-                "graph prewarm: %d of %d recurrent slots commit on this card; prewarming %d "
-                "batch sizes (the rest capture on first use)",
-                committed, n, committed);
-        n = committed;
-    }
-    if (!rt_.cuda_graphs || n <= 1)
-        return 0;
-    // F16 experts: sizes 2+ never capture (B-170), the ladder would cost one thrown capture each.
-    if (executor_->moe_batch_decode_uncapturable()) {
-        IMP_LOG_INFO(
-            "graph prewarm: batch size 1 only, F16 experts run decode batches of 2..%d eager "
-            "(host-args MoE path)",
-            n);
-        return 1;
-    }
-    return n;
 }
 
 void Engine::warmup() {
@@ -482,12 +294,12 @@ void Engine::warmup() {
     for (int i = 0; i < kMaxGraphPoolSize; i++)
         decode_graph_pool_[i].invalidate();
     decode_batch_pool_.reset_upload_cache();
-    if (async_graph_runner_.is_setup())
-        async_graph_runner_.cleanup();
+    if (graph_.loop().runner.is_setup())
+        graph_.loop().runner.cleanup();
     graph_.release_async_block_tables();  // pool views are dropped, only a fallback allocation is freed
-    async_graph_req_ = nullptr;
-    async_pending_tokens_.clear();
-    async_pending_cursor_ = 0;
+    graph_.loop().req = nullptr;
+    graph_.loop().pending_tokens.clear();
+    graph_.loop().pending_cursor = 0;
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
     {
         cudaError_t e = cudaGetLastError();
@@ -506,7 +318,7 @@ void Engine::warmup() {
     // ~1000-token prompt so max_ctx sits in the 1024 pow2 bucket, keeping the growth-only
     // re-capture trigger (engine_scheduler.cpp) quiet for real requests up to that context. Runs
     // before reset_kv_calibration below so synthetic tokens leave no calibration trace.
-    const int prewarm_n = graph_prewarm_sizes_();
+    const int prewarm_n = graph_prewarm_sizes(rt_, ssm_state_.get(), *executor_);
     if (prewarm_n > 0) {
         const auto t0 = std::chrono::steady_clock::now();
         const int n = prewarm_n;
@@ -586,7 +398,7 @@ void Engine::warmup() {
     // The prewarm above ran a slot per batch row; the lazy slab hands the pages back so
     // serving starts at zero committed slots.
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
-    trim_recurrent_slots_after_warmup_();
+    stop_.trim_recurrent_slots_after_warmup();
     IMP_LOG_INFO("Warmup complete");
 }
 
@@ -594,13 +406,13 @@ void Engine::warmup() {
 // two prompts differ in their token so the second cannot reuse the first's prefix-cache blocks.
 void Engine::prewarm_prefill_graphs_(int32_t token_id) {
     const int n_max = std::min(
-        {runtime_config_.runtime.prefill_graph_prewarm, prefill_graphs_.short_max(), rt_.max_seq_len - 2});
+        {runtime_config_.runtime.prefill_graph_prewarm, serial_.graphs().short_max(), rt_.max_seq_len - 2});
     // F16 KV only: an FP8 pool captures once calibrated, and these synthetic prompts must not calibrate it.
     if (n_max <= 0 || !runtime_config_.runtime.prefill_graph || !rt_.cuda_graphs ||
         rt_.kv_cache_dtype != QType::F16)
         return;
     const auto t0 = std::chrono::steady_clock::now();
-    const int captures0 = prefill_graphs_.captures();
+    const int captures0 = serial_.graphs().captures();
     const int vocab = std::max(2, model_->config().vocab_size);
     for (int n = 1; n <= n_max; n++) {
         for (int pass = 0; pass < 2; pass++) {
@@ -620,7 +432,7 @@ void Engine::prewarm_prefill_graphs_(int32_t token_id) {
     }
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
     IMP_LOG_INFO("prefill graph prewarm: lengths 1..%d, %d graphs captured, %zu cached (%.2f s)", n_max,
-                 prefill_graphs_.captures() - captures0, prefill_graphs_.size(),
+                 serial_.graphs().captures() - captures0, serial_.graphs().size(),
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 }
 

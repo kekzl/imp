@@ -452,7 +452,7 @@ void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscr
     // gate checks max_blocks_per_seq against this capacity).
     const int max_ctx_tokens = (mla_absorb_max_seq > 0) ? mla_absorb_max_seq : max_tokens;
     // +16: spec verify row tables carry 16 slack blocks past the context ceiling
-    // (engine_spec_capture.cpp table_cap "+16"); dispatch gate compares stride against this.
+    // (spec/spec_verify_capture.cpp table_cap "+16"); dispatch gate compares stride against this.
     // Every token->block conversion must use the cache's real block size, not kKVBlockSize:
     // n_kv_heads <= 4 models use block size 32, not 16, or budgets silently double (#1819).
     const int kv_bs = kv_block_size;
@@ -475,7 +475,7 @@ void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscr
     const int engage_blocks = geo.engage_blocks;
     const int table_blocks = engage_blocks;
     // Row capacity covers batched decode AND spec verify chunks: chunk rows are sequences,
-    // up to the 33-row chunk cap (engine_spec_capture.cpp chunk_cap = max(bucket_max, k+1, 33)).
+    // up to the 33-row chunk cap (spec/spec_verify_capture.cpp chunk_cap = max(bucket_max, k+1, 33)).
     // Sizing from max_batch alone starves any chunk wider than the batch.
     const int max_batch = std::max(max_logit_tokens, 33);
     const size_t scores_sz = (size_t)max_batch * max_ctx_blocks * sizeof(float);
@@ -1858,7 +1858,7 @@ bool GraphExecutor::ensure_chunk_capture_scratch(int ctx_capacity) {
     const size_t bytes = static_cast<size_t>(ctx_capacity) * nkv_u * hd_u * sizeof(half);
     // T2 (A7 step 4b.2, the last exec/ holdout): charges 2 x capture_ctx_cap x nkv x hd
     // halves once (not a growing staircase of takes), matching what the caller asks for
-    // (engine_spec_capture.cpp clamps the cap to max_seq_len). Both pointers are baked into
+    // (spec/spec_verify_capture.cpp clamps the cap to max_seq_len). Both pointers are baked into
     // the captured verify graph, so cudaFree here would hand a replay a freed address (AUDIT B13).
     chunk_capture_ctx_ = 0;
     chunk_capture_k_ = {};

@@ -375,7 +375,7 @@ void BatchingEngine::worker_loop() {
                     // meanwhile, so
                     // it can't starve behind same-adapter traffic.
                     const int want_lora = pending_queue_.front()->request->lora_id;
-                    if (want_lora != engine->active_lora()) {
+                    if (want_lora != engine->steering().active_lora()) {
                         if (!active_requests_.empty())
                             break;
                         if (!engine->lora_set(want_lora)) {
@@ -591,7 +591,7 @@ void BatchingEngine::worker_loop() {
                         }
                         // Banned tokens (e.g. <pad>) that triggered stop
                         if (!is_stop_token) {
-                            for (int32_t bid : engine->banned_token_ids()) {
+                            for (int32_t bid : engine->stop_snapshot().vocab().banned_ids) {
                                 if (token == bid) {
                                     reason = "stop";
                                     is_stop_token = true;
@@ -651,9 +651,10 @@ void BatchingEngine::worker_loop() {
                 retire_ids_(sr);
                 it = active_requests_.erase(it);
             } else {
-                sr->think_phase.store(!req->in_think_block               ? ServerRequest::kThinkOff
-                                      : engine->think_closer_available() ? ServerRequest::kThinkOn
-                                                                         : ServerRequest::kThinkNoCloser,
+                sr->think_phase.store(!req->in_think_block ? ServerRequest::kThinkOff
+                                      : engine->stop_snapshot().think_closer_available()
+                                          ? ServerRequest::kThinkOn
+                                          : ServerRequest::kThinkNoCloser,
                                       std::memory_order_release);
                 ++it;
             }

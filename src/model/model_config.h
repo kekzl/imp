@@ -231,7 +231,7 @@ struct ModelConfig {
     bool arch_inferred_fallback = false;
 
     // Model-specific runtime knobs formerly on the global RuntimeConfig singleton (Phase 5
-    // Track A). Only writer is engine_init_resolver for GEMMA4; no config surface. Six
+    // Track A). Only writer is runtime/init/init_resolver.cpp for GEMMA4; no config surface. Six
     // bring-up bisect flags with no writer since #319 were deleted with their branches
     // (AUDIT_ARCH_2026 G-7).
     struct Overrides {

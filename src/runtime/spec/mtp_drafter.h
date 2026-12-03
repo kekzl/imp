@@ -50,7 +50,7 @@ public:
 
     // ── Workspace (spec_mtp_workspace.cpp) ──
     // Enable MTP-based speculative decoding. K = draft length (1-4 typical). Requires model->mtp_->loaded;
-    // allocates the workspace. prewarm_state_scratch: Engine's hybrid verify scratch prewarm (4c), run
+    // allocates the workspace. prewarm_state_scratch: SpecVerifier's hybrid verify scratch prewarm, run
     // inside the labelled alloc scope. Init time only. False when the head is absent or the alloc fails.
     [[nodiscard]] bool enable(int k, const std::function<void()>& prewarm_state_scratch);
     [[nodiscard]] bool enabled() const noexcept { return mtp_k_ > 0; }
@@ -161,7 +161,7 @@ public:
     // request's emitted (token, hidden-row) pairs, then one LM-head pass over
     // the last pair of each -> the next draft per request. rows[g] = the
     // request's first hidden row in the chunk, emitted[g] its emitted count.
-    // bv: the batched verify's state (Engine::bv_ until step 4c moves it).
+    // bv: the batched verify's state (SpecVerifier::bv()).
     void batched_feed(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& rows,
                       const std::vector<int>& emitted, const BatchVerifyState& bv, cudaStream_t stream);
     // the MTP carry: after a batched decode forward, copy each bound row's hidden row into its slot's

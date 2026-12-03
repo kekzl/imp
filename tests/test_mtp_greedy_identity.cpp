@@ -98,7 +98,7 @@ bool chat_mode() {
     return v && *v == '1';
 }
 
-// Speculation gates refuse a request carrying logprobs (engine_spec_ngram.cpp,
+// Speculation gates refuse a request carrying logprobs (SpecVerifyDriver::gate_refusal,
 // constrained_decode), so margins come from a logprobs run of the plain arm, valid only
 // as far as its tokens agree with the logprobs-free run.
 GreedyRun greedy_run(ImpModel model, ImpContext ctx, const char* prompt, int n_gen, bool want_margins,

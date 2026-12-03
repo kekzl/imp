@@ -7,7 +7,7 @@
 // Needs a fixed set of long-lived slots with stable addresses, taken for a burst and
 // returned: T3's shape at T2's lifetime.
 // One slot = one contiguous device region at fixed offsets + one pinned+mapped host
-// region. Two runners exist at a time (local + Engine::async_graph_runner_), so the pool
+// region. Two runners exist at a time (local + DecodeGraphRunner::AsyncLoop::runner), so the pool
 // is small; exceeding it falls back to direct allocation (throughput degrades, doesn't fail).
 // A returned slot keeps its address, so consecutive bursts see identical pointers -
 // nothing depends on that yet (the runner still recaptures), but it is the precondition

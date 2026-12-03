@@ -1,7 +1,8 @@
 #pragma once
 
 // Per-request steering and readouts (B-172 step 2): classifier-free guidance (row 117), control
-// vectors (114), SAE (116), logit lens (115), prompt logprobs (#2207), decode-logits diagnostics.
+// vectors (114), SAE (116), logit lens (115), prompt logprobs (#2207), decode-logits diagnostics,
+// LoRA adapters (#522, step 9b).
 // Held by value in Engine; reaches shared engine state only through EngineServices, never a
 // back-pointer. Banned phrases stay on Engine: they rewind the sampler, stop and KV state.
 
@@ -25,13 +26,25 @@ struct Tensor;
 struct ControlVectorDevice;
 struct SaeDevice;
 class DecodeLogitsDiag;
+class LoraAdapter;    // src/lora/lora_adapter.h
+struct LoopedEngine;  // runtime/engine_looped.h
 
 class RequestSteering {
 public:
-    explicit RequestSteering(EngineServices svc);
+    // looped: Engine's Looped adapter (runtime/engine_looped.h); while set it owns the LoRA slot.
+    RequestSteering(EngineServices svc, const std::unique_ptr<LoopedEngine>& looped);
     ~RequestSteering();
     RequestSteering(const RequestSteering&) = delete;
     RequestSteering& operator=(const RequestSteering&) = delete;
+
+    // LoRA (#522): activation-path low-rank deltas, compose with every quant tier (no weight
+    // patching). load: id >= 1 or 0 on failure; id 0 = base model. select: false on a bad or unloaded
+    // id; `changed` = the executor runs another adapter, the caller re-captures graphs and logs.
+    int lora_load(const std::string& path);
+    [[nodiscard]] bool lora_select(int id, bool& changed);
+    [[nodiscard]] bool lora_loaded(int id) const;  // 1..n and not unloaded
+    void lora_free(int id);  // the slot stays empty, ids never reused (prefix salt = id)
+    int active_lora() const { return active_lora_; }
 
     // Control vectors: id >= 1 or 0 on failure; one active engine-wide. select() returns false on a
     // bad id or scale; `changed` = the forward's add launches differ, so the caller re-captures graphs.
@@ -79,6 +92,10 @@ public:
 
 private:
     EngineServices svc_;
+    const std::unique_ptr<LoopedEngine>& looped_;
+
+    std::vector<std::unique_ptr<LoraAdapter>> lora_adapters_;
+    int active_lora_ = 0;
 
     std::vector<std::unique_ptr<ControlVectorDevice>> control_vectors_;
     int active_cvec_ = 0;  // ids never reused: the prefix salt is (id, scale)

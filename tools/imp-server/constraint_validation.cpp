@@ -16,7 +16,7 @@
 // A constraint imp can't compile used to be silently dropped and the request answered anyway
 // (HTTP 200, free-form text, no signal it wasn't enforced, #1256). Constrained decoding is a
 // guarantee, so an uncompilable pattern is a bad request, not a silent downgrade. Validated at
-// admission rather than where the constrainer is built, since ensure_constraints_() runs from
+// admission rather than where the constrainer is built, since output().ensure_constraints() runs from
 // prefill/decode where the only way to report this is aborting an already-accepted request. The
 // same parsers the engine uses are called, so the two can't disagree about what's enforceable.
 bool validate_constraints(const json& body, httplib::Response& res) {

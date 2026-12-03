@@ -214,9 +214,12 @@ set(IMP_MODEL_SOURCES
     src/model/model_profile.cpp
     src/model/ngram_table.cpp
     src/model/gguf_loader.cpp
+    src/model/gguf_config.cpp
+    src/model/gguf_tokenizer.cpp
     src/model/gguf_parse.cpp
     src/model/gguf_tensor_assign.cpp
     src/model/safetensors_loader.cpp
+    src/model/safetensors_post_load.cpp
     src/model/mtp_head.cpp
     src/model/mtp_head_sibling.cpp
     src/model/safetensors_writer.cpp
@@ -235,6 +238,7 @@ set(IMP_MODEL_SOURCES
     src/model/hf_fetch.cpp
     src/model/hf_fetch_repo.cpp
     src/model/weight_map.cpp
+    src/model/weight_map_layer.cpp
     src/model/lfm2_names.cpp
     src/model/inkling_weights.cpp
     src/model/weight_map_arch.cpp
@@ -248,6 +252,7 @@ set(IMP_MODEL_SOURCES
     src/model/weight_upload.cpp
     src/model/host_embedding.cpp
     src/model/tokenizer.cpp
+    src/model/tokenizer_json.cpp
     src/model/special_match.cpp
     src/model/fim.cpp
     src/model/tokenizer_nfc.cpp
@@ -462,41 +467,50 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/steering/steering_control_vector.cpp
     src/runtime/steering/steering_logit_lens.cpp
     src/runtime/decode_logits_diag.cpp
-    src/runtime/engine_phrase_ban.cpp
+    src/runtime/stop/stop_phrase_ban.cpp
     src/runtime/steering/steering_sae.cpp
     src/runtime/phrase_regex.cpp
     src/runtime/steering/steering_cfg.cpp
-    src/runtime/engine_init_resolver.cpp
+    src/runtime/steering/steering_lora.cpp
+    src/runtime/init/init_resolver.cpp
+    src/runtime/init/init_plan.cpp
+    src/runtime/init/init_inkling.cpp
     src/runtime/engine_weight_upload.cpp
     src/runtime/engine_kv_cache_init.cpp
     src/runtime/engine_kv_fp8_scale.cpp
     src/runtime/engine_kv_replan.cpp
     src/runtime/engine_looped.cpp
     src/runtime/engine_workspace_warmup.cpp
-    src/runtime/engine_graph_decode.cpp
     src/runtime/engine_scheduler.cpp
     src/runtime/engine_prefill.cpp
     src/runtime/prefill_graph_cache.cpp
-    src/runtime/engine_embed.cpp
+    src/runtime/output/output_capture.cpp
+    src/runtime/output/output_perplexity.cpp
+    src/runtime/output/output_constraints.cpp
     src/runtime/steering/steering_prompt_logprobs.cpp
     src/runtime/engine_decode_pipeline.cpp
     src/runtime/engine_prefill_ragged.cpp
+    src/runtime/prefill/ragged_prefill.cpp
+    src/runtime/prefill/serial_prefill.cpp
+    src/runtime/prefill/serial_prefill_forward.cpp
     src/runtime/media/media_frontend.cpp
     src/runtime/media/media_inkling.cpp
     src/runtime/qwen3vl/mrope_binder.cpp
     src/runtime/decode_graph/decode_graph_runner.cpp
     src/runtime/decode_graph/decode_graph_pipeline.cpp
-    src/runtime/engine_spec_ngram.cpp
+    src/runtime/decode_graph/decode_graph_loop.cpp
+    src/runtime/decode_graph/decode_graph_constrained.cpp
+    src/runtime/spec/spec_driver_ngram.cpp
     src/runtime/spec/spec_stats.cpp
     src/runtime/engine_metrics_snapshot.cpp
     src/runtime/spec/spec_sampled.cpp
     src/runtime/spec/spec_constrained.cpp
-    src/runtime/engine_spec_buffers.cpp
-    src/runtime/engine_spec_capture.cpp
+    src/runtime/spec/spec_verify_buffers.cpp
+    src/runtime/spec/spec_verify_capture.cpp
     src/runtime/dspark_drafter.cu
     src/compute/dspark_attention.cu
     src/runtime/spec/spec_dspark.cpp
-    src/runtime/engine_inkling.cpp
+    src/runtime/inkling/inkling_serving.cpp
     src/exec/executor_inkling.cu
     src/runtime/spec/spec_decoder.cpp
     src/runtime/spec/spec_mtp.cpp
@@ -504,10 +518,16 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/spec/spec_mtp_decode.cpp
     src/runtime/spec/spec_mtp_batched.cpp
     src/runtime/spec/spec_mtp_head_graph.cpp
-    src/runtime/engine_spec_batch_verify.cpp
+    src/runtime/spec/spec_driver_batched.cpp
+    src/runtime/spec/spec_batch_verify.cpp
     src/runtime/spec_verify_factor_rows.cpp
     src/runtime/engine_sampling_stop.cpp
-    src/runtime/engine_kv_swap.cpp
+    src/runtime/stop/stop_think.cpp
+    src/runtime/stop/stop_vocab.cpp
+    src/runtime/stop/stop_slots.cpp
+    src/runtime/stop/stop_snapshots.cpp
+    src/runtime/kv_pressure/kv_pressure_valve.cpp
+    src/runtime/kv_pressure/kv_pressure_swap.cpp
     src/runtime/stop_mask.cpp
     src/runtime/banned_tokens.cpp
     src/runtime/ngram_draft.cpp

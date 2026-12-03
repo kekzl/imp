@@ -103,7 +103,7 @@ TEST(KvAdmission, SwappedRequestComesBackFirstAndHoldsTheQueue) {
     std::vector<std::shared_ptr<Request>> prefill, decode;
     sched.schedule(prefill, decode);
     ASSERT_EQ(prefill.size(), 1u);
-    // The engine moved its KV to host (engine_kv_swap.cpp) and freed the blocks.
+    // The engine moved its KV to host (kv_pressure/kv_pressure_swap.cpp) and freed the blocks.
     mgr->free_sequence(swapped->id);
     swapped->status = RequestStatus::SWAPPED;
 

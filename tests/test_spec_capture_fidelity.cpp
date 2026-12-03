@@ -136,7 +136,7 @@ TEST(SpecCaptureFidelityTest, CachedGraphMatchesEagerForward) {
     }
     EXPECT_GT(produced, 0u) << "empty generation — the fidelity tally would be vacuous";
 
-    const auto fid = ctx->engine->spec_capture_fidelity();
+    const auto fid = ctx->engine->spec().verifier().capture_fidelity();
     imp_context_free(ctx);
     imp_model_free(model);
 

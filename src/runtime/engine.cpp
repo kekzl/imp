@@ -24,7 +24,6 @@
 #include "runtime/batch.h"
 #include "runtime/spec_corpus.h"
 #include "compute/rope.h"  // rope_yarn_corr_dims (MTP rope-scaling parity)
-#include "compute/encoder_forward.h"
 #include "memory/kv_cache.h"
 #include "memory/mem_account.h"
 #include "memory/engine_arena.h"
@@ -79,8 +78,6 @@ void start_kv_grow_ahead(KVCache* kv, int idle_release_s) {
 }
 }  // namespace
 
-void EncoderWorkspaceDeleter::operator()(EncoderWorkspace* ws) const noexcept { delete ws; }
-
 Engine::Engine()
     : runtime_config_owner_(std::make_unique<RuntimeConfig>()),
       runtime_config_(*runtime_config_owner_),
@@ -108,7 +105,7 @@ Engine::~Engine() {
     // Teardown allocates nothing but frees plenty; leaving the process in
     // Serving would make the next engine's init look like an I2 violation.
     set_alloc_phase(AllocPhase::Loading);
-    free_batch_verify_bufs_();
+    spec_.verifier().free_batch_bufs();
     if (const uint64_t n = steady_state_allocations(); n > 0) {
         IMP_LOG_WARN(
             "I2: %llu device allocation(s) were made while serving — "
@@ -129,17 +126,17 @@ Engine::~Engine() {
     if (kv_manager_ && !config_.prefix_cache_path.empty() && kv_manager_->prefix_caching_enabled() &&
         !ssm_state_) {
         kv_manager_->save_prefix_cache(config_.prefix_cache_path,
-                                       prefix_cache_fingerprint(model_fingerprint_(), rt_.kv_cache_dtype,
-                                                                runtime_config_),
+                                       prefix_cache_fingerprint(model_fingerprint(*model_),
+                                                                rt_.kv_cache_dtype, runtime_config_),
                                        stream_);
     }
 
     gemm_cleanup();
     sampling_cleanup();
-    if (async_graph_runner_.is_setup()) {
-        async_graph_runner_.cleanup();
+    if (graph_.loop().runner.is_setup()) {
+        graph_.loop().runner.cleanup();
     }
-    async_graph_runner_.drop_spare();
+    graph_.loop().runner.drop_spare();
     // Strictly after the runner teardown above: closing the pool frees the
     // slots, so an outstanding lease here means something still holds
     // addresses into memory about to go away. The pool logs that as an error.
@@ -150,44 +147,27 @@ Engine::~Engine() {
     graph_.constrained().h_token.reset();
     graph_.constrained().ev.reset();
     // VramOwned members: reset() here keeps the release order of the hand-written frees it replaced.
-    swa_snap_slab_.reset();
+    stop_.swa_snap_slab().reset();
     d_ssm_seq_slots_.reset();
     mrope_.free_buffers();
-    d_penalty_tokens_.reset();
-    d_penalty_hist_.reset();  // had no release before; the owner also frees at member teardown
-    d_embed_pool_scratch_.reset();
-    d_token_is_whitespace_.reset();
+    stop_.penalty().d_tokens.reset();
+    penalty_hist_.d.reset();  // had no release before; the owner also frees at member teardown
+    output_.free_embed_scratch();
+    stop_.vocab().d_token_is_whitespace.reset();
     abandon_decode_pipeline();
     graph_.free_pipeline_staging();
     spec_.log_stats();
-    free_spec_buffers_();
+    spec_.verifier().free_buffers();
     prefill_pool_.reset();
-    pf_staging_evt_.reset();
-    // Encoder embedder workspace cleanup (#836)
-    if (encoder_ws_storage_) {
-        imp::encoder_workspace_free(*encoder_ws_storage_);
-        encoder_ws_storage_.reset();
-    }
+    serial_.staging().evt.reset();
+    output_.free_encoder();
     spec_.mtp().free_workspace();
-    // stream_, prefill_done_, decode_done_ cleaned up by CudaStream/CudaEvent RAII
+    // stream_, decode_done_ cleaned up by CudaStream/CudaEvent RAII (serial_ owns the prefill event)
     // media_ (vision and audio pipelines) cleaned up by RAII
 }
 
 // (mtp_prefill_prompt -> per-chunk MtpDrafter::prefill_feed_chunk in spec/spec_mtp.cpp.)
 
-bool Engine::encoder_embed(std::span<const int32_t> tokens, std::vector<float>& out) {
-    if (encoder_ws_storage_ == nullptr || !model_) {
-        IMP_LOG_ERROR("encoder_embed: no encoder workspace (not an encoder model?)");
-        return false;
-    }
-    auto* ews = encoder_ws_storage_.get();
-    out.resize(model_->config_.d_model);
-    return imp::encoder_embed(*model_, *ews, tokens, out.data(), stream_);
-}
-
-int Engine::encoder_max_tokens() const {
-    return encoder_ws_storage_ ? encoder_ws_storage_->max_tokens : 0;
-}
 
 cudaStream_t Engine::prefill_stream() const { return stream_; }
 
@@ -200,11 +180,11 @@ void Engine::release_request_tables_(Request& req, bool finished) {
             .kv_sequence = {.name = "kv_sequence",
                             .holds = [this](int id) { return !kv_manager_->block_table(id).empty(); },
                             .release = [this](int id, const Request*) { kv_manager_->free_sequence(id); }},
-            .verify_spare_of = bv_.spare_of,
-            .verify_spare_free = bv_.free,
+            .verify_spare_of = spec_.verifier().bv().spare_of,
+            .verify_spare_free = spec_.verifier().bv().free,
             .phrase_ban_state = {.name = "phrase_ban_state",
-                                 .holds = [this](int id) { return phrase_rec_.contains(id); },
-                                 .release = [this](int id, const Request*) { phrase_release_(id); }},
+                                 .holds = [this](int id) { return stop_.phrase_holds(id); },
+                                 .release = [this](int id, const Request*) { stop_.phrase_release(id); }},
             .snapshot_protection = {.name = "snapshot_protection",
                                     .holds = {},
                                     .release =
@@ -213,7 +193,7 @@ void Engine::release_request_tables_(Request& req, bool finished) {
                                                 recurrent_snapshots_->unprotect(id);
                                         }},
             .recurrent_slot_of = recurrent_slot_of_,
-            .recurrent_slot_free = free_recurrent_slots_,
+            .recurrent_slot_free = stop_.free_slots(),
             .mtp_bind = {
                 .name = "mtp_bind",
                 .holds = [this](int id) { return mtp_bound(spec_.mtp().active(), spec_.mtp().pool(), id); },
@@ -247,7 +227,7 @@ void Engine::release_request_tables_(Request& req, bool finished) {
     req.swa_restore.reset();
     req.kv_swap.reset();
     if (req.constraints)
-        constraints_return_(std::move(req.constraints));
+        output_.constraints_return(std::move(req.constraints));
 }
 
 std::shared_ptr<Request> Engine::held_request_(int id) const {
@@ -260,25 +240,15 @@ std::shared_ptr<Request> Engine::held_request_(int id) const {
             return r;
     if (auto r = steering_.cfg_find(live))  // guidance: owners held, shadows
         return r;
-    for (const auto* lane : {&async_graph_req_, &graph_.constrained().req})
+    for (const auto* lane : {&graph_.loop().req, &graph_.constrained().req})
         if (live(*lane))
             return *lane;
     return nullptr;
 }
 
 bool Engine::graph_burst_holds(int req_id) const {
-    return async_parked_req_id_ == req_id || (async_graph_req_ && async_graph_req_->id == req_id);
-}
-
-void Engine::async_graph_abandon_() {
-    // Stream sync, not the done flag: the burst has no device-side abort, it runs to its limit.
-    async_graph_runner_.finish_burst_blocking(decode_stream());
-    async_graph_runner_.cleanup();
-    graph_.release_async_block_tables();
-    async_parked_req_id_ = -1;
-    async_graph_req_ = nullptr;
-    async_pending_tokens_.clear();
-    async_pending_cursor_ = 0;
+    const auto& lp = graph_.loop();
+    return lp.parked_req_id == req_id || (lp.req && lp.req->id == req_id);
 }
 
 bool Engine::cancel_request(const std::shared_ptr<Request>& req, CancelLanes lanes) {
@@ -291,8 +261,8 @@ bool Engine::cancel_request(const std::shared_ptr<Request>& req, CancelLanes lan
         drain_decode_pipeline();
         if (req->status == RequestStatus::FINISHED)
             return true;  // its last token was in the collected step: finished and released there
-        if (async_graph_req_ == req || async_parked_req_id_ == req->id)
-            async_graph_abandon_();
+        if (graph_.loop().req == req || graph_.loop().parked_req_id == req->id)
+            graph_.abandon_loop();
         if (graph_.constrained().active && graph_.constrained().req == req)
             graph_.teardown_constrained(/*synchronize=*/true);
     }
@@ -330,13 +300,13 @@ void Engine::invalidate_graphs() {
     // The conditional graph runner MUST be invalidated: it captures the full
     // decode loop including token feedback, stop conditions, and request-specific
     // KV block pointers.
-    if (async_graph_runner_.is_setup()) {
-        async_graph_runner_.cleanup();
+    if (graph_.loop().runner.is_setup()) {
+        graph_.loop().runner.cleanup();
     }
-    async_graph_runner_.drop_spare();
-    async_graph_req_ = nullptr;
-    async_pending_tokens_.clear();
-    async_pending_cursor_ = 0;
+    graph_.loop().runner.drop_spare();
+    graph_.loop().req = nullptr;
+    graph_.loop().pending_tokens.clear();
+    graph_.loop().pending_cursor = 0;
 
     // The pipelined constrained decode holds a captured forward graph plus
     // request-specific device state, same invalidation requirement as the
@@ -346,7 +316,7 @@ void Engine::invalidate_graphs() {
 
     // Captured verify-chunk graphs (#847) baked the forward as well (incl.
     // any active LoRA kernels/pointers), recapture costs two verify steps.
-    free_spec_graphs_();
+    spec_.verifier().free_graphs();
     // Verify-in-loop (#1055): an in-flight burst must complete before its
     // baked buffers/KV go away; the runner recaptures lazily afterwards.
 
@@ -359,7 +329,7 @@ void Engine::invalidate_graphs() {
     cudaStreamCaptureStatus pf_capture = cudaStreamCaptureStatusNone;
     if (prefill_stream() && cudaStreamIsCapturing(prefill_stream(), &pf_capture) == cudaSuccess &&
         pf_capture != cudaStreamCaptureStatusNone)
-        prefill_graphs_.invalidate_all();
+        serial_.graphs().invalidate_all();
     abort_stream_capture(prefill_stream());
 }
 
@@ -368,74 +338,19 @@ void Engine::invalidate_forward_graphs(const char* reason) {
     // teardown below covers in-flight state and the 2 runner families that need 1 eager step first.
     const uint64_t epoch = bump_graph_epoch();
     invalidate_graphs();
-    prefill_graphs_.invalidate_all();
+    serial_.graphs().invalidate_all();
     for (auto& g : decode_graph_pool_)
         g.invalidate();
     IMP_LOG_INFO("forward graphs invalidated (%s): graph epoch -> %llu", reason,
                  static_cast<unsigned long long>(epoch));
 }
 
-int Engine::lora_load(const std::string& path) {
-    if (looped_) {
-        IMP_LOG_ERROR("lora: %s refused, the Looped adapter owns the LoRA slot", path.c_str());
-        return 0;
-    }
-    if (!caps_.lora) {
-        IMP_LOG_ERROR("lora: %s refused, the loaded forward applies no adapter", path.c_str());
-        return 0;
-    }
-    // Inkling's forward adapts q / k / v / o of its own layers (exec/inkling_registry.h), nothing else.
-    const InklingRuntime* ink = executor_ ? executor_->inkling_runtime() : nullptr;
-    const int n_layers = ink ? ink->w.cfg.n_layers : (model_ ? model_->n_layers() : 0);
-    auto a = std::make_unique<LoraAdapter>();
-    a->set_targets(ink ? kInklingLoraTargets : LoraTargets{});
-    if (!a->load(path, n_layers))
-        return 0;
-    // The adapter's declared widths become kernel extents (K is read from the
-    // projection input, N written to its output), so they are held against
-    // the base model here, not discovered on device (AUDIT_ARCH_2026 F1-6).
-    if (model_) {
-        const auto& cfg = model_->config();
-        const int hd = cfg.head_dim > 0 ? cfg.head_dim : cfg.d_model / std::max(cfg.n_heads, 1);
-        LoraDims dims = ink ? inkling_lora_dims(ink->w.cfg)
-                            : LoraDims{cfg.d_model, cfg.n_heads * hd, cfg.n_kv_heads * hd, cfg.d_ff};
-        if (!ink)
-            for (int l = 0; l < model_->n_layers(); ++l) {
-                const TransformerLayer& ly = model_->layer(l);
-                if (ly.wq.data != nullptr && ly.wq.shape[0] > static_cast<int64_t>(dims.q_out))
-                    dims.q_proj_out = static_cast<int>(ly.wq.shape[0]);  // q rows + per-head output gate
-                if (ly.gdn_gate.data != nullptr) {
-                    dims.gdn_qkv = cfg.ssm_conv_channels();
-                    dims.gdn_inner = cfg.ssm_inner_size;
-                    dims.gdn_heads = cfg.ssm_dt_rank;
-                }
-            }
-        std::string why;
-        if (!a->check_dims(dims, &why)) {
-            IMP_LOG_ERROR("LoRA: %s refused: %s", path.c_str(), why.c_str());
-            return 0;
-        }
-    }
-    // I2: the rank scratch now, not when a request switches to the adapter.
-    if (executor_ && !executor_->reserve_lora_scratch(a->max_rank())) {
-        IMP_LOG_ERROR("LoRA: %s refused: no VRAM for its rank scratch", path.c_str());
-        return 0;
-    }
-    lora_adapters_.push_back(std::move(a));
-    return static_cast<int>(lora_adapters_.size());  // 1-based id
-}
-
 bool Engine::lora_set(int id) {
-    if (looped_)
-        return id == 0;  // the Looped adapter stays active
-    if (id < 0 || id > static_cast<int>(lora_adapters_.size()))
+    bool changed = false;
+    if (!steering_.lora_select(id, changed))
         return false;
-    if (id > 0 && !lora_adapters_[id - 1])
-        return false;  // unloaded slot
-    if (id == active_lora_)
+    if (!changed)
         return true;
-    active_lora_ = id;
-    executor_->set_lora(id == 0 ? nullptr : lora_adapters_[id - 1].get());
     // Captured graphs hold the previous forward (with/without the LoRA kernels, the old adapter's pointers).
     invalidate_forward_graphs("lora_set");
     IMP_LOG_INFO("LoRA: active adapter -> %d%s", id, id == 0 ? " (base)" : "");
@@ -443,12 +358,11 @@ bool Engine::lora_set(int id) {
 }
 
 bool Engine::lora_unload(int id) {
-    if (id <= 0 || id > static_cast<int>(lora_adapters_.size()) || !lora_adapters_[id - 1])
+    if (!steering_.lora_loaded(id))
         return false;
-    if (id == active_lora_ && !lora_set(0))
+    if (id == steering_.active_lora() && !lora_set(0))
         return false;
-    lora_adapters_[id - 1].reset();
-    IMP_LOG_INFO("LoRA: adapter %d unloaded", id);
+    steering_.lora_free(id);
     return true;
 }
 
@@ -458,8 +372,8 @@ bool Engine::lora_unload(int id) {
 // Computed once at admission; five call sites read it and must agree.
 size_t Engine::prefix_salt_(const Request& req) const {
     size_t salt = req.cache_key_tokens.empty() ? req.vision_content_hash : 0;
-    if (active_lora_ != 0)
-        salt ^= (static_cast<size_t>(active_lora_) + 1) * 0x9E3779B97F4A7C15ULL;
+    if (const int lora = steering_.active_lora(); lora != 0)
+        salt ^= (static_cast<size_t>(lora) + 1) * 0x9E3779B97F4A7C15ULL;
     salt ^= steering_.control_vector_salt();   // steered KV must not serve an unsteered prompt
     for (const auto& [id, v] : req.sae_clamp)  // SAE clamps edit the prompt's residual too (row 116)
         salt = (salt ^ (static_cast<size_t>(id) * 0x9E3779B97F4A7C15ULL) ^ std::bit_cast<uint32_t>(v)) *
@@ -534,14 +448,14 @@ void Engine::finish_request_release_(std::shared_ptr<Request>& req) {
             // generated blocks are unusable under SWA sizing (reuse limit stops
             // at the last snapshot boundary). Must run before free_sequence
             // recycles the blocks; hard_sync because they're re-allocatable the moment it returns.
-            maybe_save_swa_snapshot_span_(req->id, forwarded, stream_, /*hard_sync=*/true);
+            stop_.maybe_save_swa_snapshot_span(req->id, forwarded, stream_, /*hard_sync=*/true);
             // Hybrid twin: the recurrent state over the same span, so the next
             // turn restores at the end of this reply instead of at the prompt boundary.
-            maybe_save_transcript_snapshot_(*req, forwarded, stream_);
-            inkling_save_snapshot_(*req, forwarded, stream_);
+            stop_.maybe_save_transcript_snapshot(*req, forwarded, stream_, snapshot_inputs_());
+            inkling_.save_snapshot(*req, forwarded, stream_);
         } else {
             kv_manager_->register_block_hashes(req->id, req->key_tokens(), req->prefix_salt);
-            inkling_save_snapshot_(*req, req->key_tokens(), stream_);
+            inkling_.save_snapshot(*req, req->key_tokens(), stream_);
         }
         // cache_control / cache_prompt: protect the prompt's full blocks from
         // eviction (must run before free_sequence, pinning needs the live block
@@ -579,105 +493,8 @@ void Engine::cancel_sequence_(const std::shared_ptr<Request>& req) {
     release_request_tables_(*req, /*finished=*/false);
 }
 
-void Engine::score_capture_(Request& req, const Tensor& logits, cudaStream_t stream) {
-    if (req.score_token_ids.empty() || logits.data == nullptr)
-        return;
-    // logits is [n_rows, vocab]; a cross-encoder's verdict lives at the LAST
-    // position, which is the row the sampler would have used.
-    const int64_t n_rows = logits.ndim >= 2 ? logits.shape[0] : 1;
-    const int64_t vocab = logits.ndim >= 2 ? logits.shape[1] : logits.shape[0];
-    const float* last_row = static_cast<const float*>(logits.data) +
-                            (static_cast<size_t>(n_rows - 1) * static_cast<size_t>(vocab));
-    req.score_out.assign(req.score_token_ids.size(), 0.0f);
-    // One D2H per id: the ids are a handful (yes/no), so a full-row copy would
-    // move 600 KB to read 8 bytes.
-    for (size_t i = 0; i < req.score_token_ids.size(); i++) {
-        const int32_t id = req.score_token_ids[i];
-        if (id < 0 || id >= static_cast<int32_t>(vocab))
-            continue;
-        IMP_CUDA_CHECK_LOG(
-            cudaMemcpyAsync(&req.score_out[i], last_row + id, sizeof(float), cudaMemcpyDeviceToHost, stream));
-    }
-    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-}
-
-void Engine::ensure_constraints_(const std::shared_ptr<Request>& req) {
-    const bool tool_enforced = !req->tool_constraint_tools.empty();
-    const bool regex_enforced = !req->regex_pattern.empty();
-    const bool grammar_enforced = !req->grammar.empty();
-    if (!(req->json_mode || !req->json_schema.empty() || tool_enforced || regex_enforced ||
-          grammar_enforced) ||
-        req->constraints)
-        return;
-
-    // Pool key: tool-enforced requests key by their tool-call signature so a
-    // pooled manager with matching classified tables is reused (#1002). A
-    // regex/grammar request keys by its source for the same reason.
-    const std::string pool_key_regex = regex_enforced ? ("regex:" + req->regex_pattern) : std::string();
-    const std::string pool_key_grammar = grammar_enforced ? ("gbnf:" + req->grammar) : std::string();
-    const std::string pool_key = tool_enforced ? ConstraintManager::tool_call_key(req->tool_constraint_tools,
-                                                                                  req->tool_envelope_open,
-                                                                                  req->tool_envelope_close,
-                                                                                  req->tool_constraint_xml)
-                                 : regex_enforced   ? pool_key_regex
-                                 : grammar_enforced ? pool_key_grammar
-                                                    : req->json_schema;
-    req->constraints = constraints_checkout_(pool_key);
-
-    bool enforced = false;
-    if (tool_enforced)
-        enforced = req->constraints->prepare_tool_call(req->tool_constraint_tools, req->tool_envelope_open,
-                                                       req->tool_envelope_close, model_->tokenizer(),
-                                                       /*thinking_open=*/req->in_think_block,
-                                                       req->tool_constraint_optional, req->tool_gate,
-                                                       req->tool_constraint_parallel,
-                                                       req->tool_constraint_bare_args,
-                                                       req->tool_constraint_xml);
-    if (!enforced && regex_enforced)
-        enforced = req->constraints->prepare_regex(req->regex_pattern, model_->tokenizer(),
-                                                   /*thinking_open=*/req->in_think_block);
-    if (!enforced && grammar_enforced)
-        enforced = req->constraints->prepare_grammar(req->grammar, model_->tokenizer(),
-                                                     /*thinking_open=*/req->in_think_block);
-    if (!enforced && (req->json_mode || !req->json_schema.empty()))
-        req->constraints->prepare(req->json_mode, req->json_schema, model_->tokenizer(), req->has_tools,
-                                  req->tool_gate, /*thinking_open=*/req->in_think_block);
-}
-
-std::shared_ptr<ConstraintManager> Engine::constraints_checkout_(const std::string& json_schema) {
-    // Prefer a pooled manager that already classified this schema or grammar
-    // (the key is the schema string, or "gbnf:" + the grammar source).
-    if (!json_schema.empty()) {
-        for (auto it = constraint_pool_.begin(); it != constraint_pool_.end(); ++it) {
-            const std::string& cached_gbnf = (*it)->cached_grammar();
-            if ((*it)->cached_schema() == json_schema ||
-                (!cached_gbnf.empty() && json_schema == "gbnf:" + cached_gbnf)) {
-                auto cm = std::move(*it);
-                constraint_pool_.erase(it);
-                return cm;
-            }
-        }
-    }
-    if (!constraint_pool_.empty()) {
-        auto cm = std::move(constraint_pool_.back());
-        constraint_pool_.pop_back();
-        return cm;
-    }
-    return std::make_shared<ConstraintManager>();
-}
-
-void Engine::constraints_return_(std::shared_ptr<ConstraintManager> cm) {
-    if (!cm)
-        return;
-    cm->reset();
-    constexpr size_t kMaxConstraintPool = 8;
-    if (constraint_pool_.size() < kMaxConstraintPool)
-        constraint_pool_.push_back(std::move(cm));
-}
-
-// Initialization decomposed into sub-phases: init_apply_rope_override_ /
-// init_resolve_kv_dtype_policy_ / init_resolve_ssm_dtype_ / init_resolve_fp8_prefill_ /
-// init_resolve_quant_flags_ / init_compute_max_seq_len_ live in runtime/engine_init_resolver.cpp.
+// Initialization: the resolve phase (RoPE override, KV/SSM dtype policies, quant flags, max_seq_len) runs as
+// free functions over InitResolveCtx in runtime/init/ (engine_init_plan.h); the allocating phases follow.
 
 bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     if (!model)
@@ -702,7 +519,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // Takes the pending RuntimeConfig stashed by tool main (imp-cli/imp-server)
     // via set_pending_runtime_config(), or a freshly loaded env-seeded default
     // if none was set (library/test embeddings). Every Engine::* method reads
-    // runtime_config_ from here on; engine_init_resolver_ helpers mutate it in place.
+    // runtime_config_ from here on; the runtime/init/ resolvers mutate it in place.
     runtime_config_ = take_pending_runtime_config();
     mtp_verify_depth_follows_k(runtime_config_);  // embedders that skip tools/common/mtp_auto.cpp
 
@@ -743,7 +560,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // currently re-derive GDN/SSM/MoE classification inline. The layers are
     // loaded by now (the resolvers read layer().gdn_gate.data directly).
     model_->build_profile();
-    init_inkling_limits_();
+    const InitResolveCtx init_ctx{*model_, config_, runtime_config_, rt_, init_plan_};
+    resolve_inkling_limits(init_ctx, [this] { demote_graphs_(GraphDemotionReason::InklingOwnForward); });
     if (!looped_engine_init(*model_, runtime_config_.looped, &looped_))
         return false;
     {
@@ -752,16 +570,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                      mp.is_ssm, mp.is_hybrid, mp.is_dense, attn_variant_name(mp.attn_variant));
     }
 
-    init_apply_rope_override_();
-    init_resolve_kv_dtype_policy_();
-    init_resolve_prefill_graph_();
-    init_resolve_ssm_dtype_();
-    init_resolve_fp8_prefill_();
-    init_resolve_quant_flags_();
-    init_resolve_kv_block_size_();
-    init_resolve_sparse_attention_();
-
-    init_compute_max_seq_len_();
+    // The resolve phase writes rt_, the RuntimeConfig keys it settles and init_plan_ (runtime/init/).
+    resolve_engine_init(init_ctx, scheduler_.get());
 
     // Phase-0 VRAM audit harness: lifecycle checkpoints bracket each init
     // sub-phase so the device free-VRAM delta measures that phase's cost with
@@ -791,7 +601,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // everything allocated later, notably the pre-dequant cache build (AUDIT
     // B23). Sized from exact per-tenant demand; the constant is only a floor for tenants not yet migrated.
     {
-        // capture_ctx_cap mirrors engine_spec_capture.cpp: the chunk-capture
+        // capture_ctx_cap mirrors spec/spec_verify_capture.cpp: the chunk-capture
         // scratch is sized from min(the configured cap, max_seq_len), and is
         // charged only when speculation can actually take that path.
         const int capture_cap = runtime_config_.speculative->capture
@@ -824,7 +634,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
         // unknown yet; assume true, guessing high costs nothing, low exhausts the arena.
         const int kv_bs = rt_.kv_block_size > 0 ? rt_.kv_block_size : 16;
         const size_t batch_pool_bytes = GPUBatchPool::demand_bytes(
-            rt_.max_batch_size, (rt_.max_seq_len + kv_ahead_tokens_ + kv_bs - 1) / kv_bs,
+            rt_.max_batch_size, (rt_.max_seq_len + init_plan_.kv_ahead_tokens + kv_bs - 1) / kv_bs,
             /*with_swa_tables=*/true);
         // *9/8 for 256-byte alignment padding across the arena's takes (integer
         // identical to t + t/8, just one expression instead of two).
@@ -902,27 +712,14 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
 
     // Encoder-only embedder (#836): no executor, KV cache, decoder features,
     // or warmup. Upload weights, dequant into the dedicated encoder workspace;
-    // /v1/embeddings drives encoder_embed().
+    // /v1/embeddings drives output().encoder_embed().
     if (model_->profile().is_encoder) {
         if (!model_->upload_weights_gpu(config_.compute_dtype, stream_, 1ULL << 30)) {
             IMP_LOG_ERROR("encoder: weight upload failed");
             return false;
         }
-        auto ews = std::make_unique<imp::EncoderWorkspace>();
-        int cap = model_->config_.max_seq_len > 0 ? model_->config_.max_seq_len : 2048;
-        if (rt_.max_seq_len > 0)
-            cap = std::min(cap, rt_.max_seq_len);
-        if (!imp::encoder_workspace_init(*ews, *model_, cap, stream_))
+        if (!output_.init_encoder())
             return false;
-        const size_t pool_before = release_on_free_pool_reserved(ReleasePool::Q8Sources);
-        const int dropped = imp::encoder_drop_sources(*model_, stream_);
-        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream_));
-        IMP_LOG_INFO("encoder: freed %d projection sources (Q8 release pool %.1f -> %.1f MiB)", dropped,
-                     pool_before / 1048576.0,
-                     release_on_free_pool_reserved(ReleasePool::Q8Sources) / 1048576.0);
-        encoder_ws_storage_.reset(ews.release());
-        IMP_LOG_INFO("Encoder embedder ready (arch=%s, max_tokens=%d, d=%d)",
-                     model_arch_name(model_->config_.arch), cap, model_->config_.d_model);
         publish_metrics_snapshot();  // /metrics reads only published state (C-13)
         return true;
     }
@@ -942,9 +739,9 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // Optional tier: false = off (budget 0, or logged with the reason); serving runs without it.
     (void)kv_manager_->enable_host_spill(
         static_cast<size_t>(std::max(0, runtime_config_.kv_cache->host_spill_mb)) << 20, spill_auto);
-    wire_kv_swap_();
+    kv_pressure_.wire(scheduler_.get());
     executor_->set_ffn_graphs_enabled(rt_.cuda_graphs);
-    prefill_graphs_.set_short_max(runtime_config_.runtime.prefill_graph_prewarm);
+    serial_.graphs().set_short_max(runtime_config_.runtime.prefill_graph_prewarm);
     MemAccount::instance().checkpoint("03_kv_cache");
     // Before warmup's graph prewarm: a captured decode step cannot allocate
     // the small-M scratches (#1897). Charged in the T2 arena demand above.
@@ -963,9 +760,9 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     }
     // Last thing before the guard arms: the speculative verify path's one-shot
     // capacity resolutions (A7 step 5.4), which otherwise land mid-serving.
-    prewarm_spec_scratch_();
+    spec_.prewarm_scratch();
     MemAccount::instance().checkpoint("05_post_warmup");
-    clamp_auto_max_seq_len_to_reachable_kv_();
+    clamp_auto_max_seq_len_to_reachable_kv(init_plan_, kv_cache_raw_, rt_);
 
     // I2: from here on, asking the driver for memory is a defect
     // (docs/internals/MEMORY.md A3.2, AUDIT B8). Debug builds abort on a
@@ -995,7 +792,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
 
     // Model + profile + ssm_state_ are final here and none of the inputs can
     // change afterwards, so the answer is taken once, off the per-step path.
-    spec_.resolve_model_capable(ssm_state_ != nullptr, experts_on_host_, supports_chunked_prefill_());
+    spec_.resolve_model_capable(ssm_state_ != nullptr, experts_on_host_, serial_.chunked_supported());
     // An Inkling2-Loop executor holds its sequence slots: its forward replaces the layer loop.
     caps_ = derive_capabilities({.model_loaded = true,
                                  .layer_loop_replaced = executor_->inkling_slots() != nullptr,
@@ -1012,9 +809,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     return true;
 }
 
-// prepare_graph_loop: moved to engine_speculative.cpp
-// build_graph_config: moved to engine_speculative.cpp
-// try_launch_async_graph_loop: moved to engine_speculative.cpp
+// prepare_graph_loop, the loop config and launch: decode_graph/ (DecodeGraphRunner)
 
 void Engine::add_request(std::shared_ptr<Request> req) {
     if (scheduler_) {
@@ -1024,7 +819,7 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         // integer, no Request - the mapping is published once here instead.
         if (!req->trace_id.empty())
             IMP_LOG_INFO("request %s -> engine req %d", req->trace_id.c_str(), req->id);
-        embed_prepare_(*req);
+        output_.embed_prepare(*req);
         // Logit lens and SAE (row 116) the load cannot serve are dropped; the rest set kReadout below
         // (eager decode, no ragged prefill, no speculation).
         if (req->logit_lens > 0 && !caps_.logit_lens)
@@ -1071,7 +866,7 @@ void Engine::add_request(std::shared_ptr<Request> req) {
             return !op.empty() && in.size() >= op.size() &&
                    std::equal(op.begin(), op.end(), in.end() - op.size());
         };
-        if (harmony_reasoning_ && !opens_final()) {
+        if (stop_.vocab().harmony_reasoning && !opens_final()) {
             req->started_in_think = true;
             req->in_think_block = true;
         }
@@ -1080,7 +875,8 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         if (media_.video_pad_id() >= 0 && (!req->qwen_patches.empty() || media_.has_pending_qwen()))
             req->qwen_token_types = fold_video_pads(req->input_tokens, media_.image_pad_id(),
                                                     media_.video_pad_id());
-        phrase_ban_init_(*req);  // banned phrases: think seed and own logit_bias, after the seeding above
+        stop_.phrase_ban_init(
+            *req);  // banned phrases: think seed and own logit_bias, after the seeding above
         bind_cache_key_tokens_(*req);  // after the fold: keys see the GPU-path pad ids
         req->prefix_salt = prefix_salt_(*req);
         req->lane_needs = req->admission_lane_needs();  // the lanes' one table (runtime/lane_needs.h)

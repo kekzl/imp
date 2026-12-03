@@ -593,8 +593,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
     // Decoder models with a running batching worker take the SCHEDULED path (#1005): embeddings
     // queue as prefill-only requests, batching alongside concurrent decodes. Encoder models
     // (bidirectional forward) and worker-less setups keep the legacy exclusive pause path.
-    const bool is_encoder =
-        state.ctx && state.ctx->engine && state.ctx->engine->is_encoder_model();
+    const bool is_encoder = state.ctx && state.ctx->engine && state.ctx->engine->output().is_encoder_model();
     if (!is_encoder && state.batching && state.batching->is_running()) {
         state.metrics.requests_total++;
         state.metrics.series(ServerMetrics::kEmbeddings).requests_total++;
@@ -807,7 +806,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
         // Encoder-only embedder (#836, nomic-bert): the dedicated bidirectional
         // forward pools + L2-normalizes on device. Frame with [CLS]/[SEP]
         // (BERT convention; ids come from the GGUF bos/eos metadata).
-        if (state.ctx && state.ctx->engine && state.ctx->engine->is_encoder_model()) {
+        if (state.ctx && state.ctx->engine && state.ctx->engine->output().is_encoder_model()) {
             auto* engine = state.ctx->engine.get();
             std::vector<int32_t> framed;
             framed.reserve(n_tokens + 2);
@@ -822,7 +821,8 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
                 framed.push_back(sep);
             // Over the encoder's window the forward failed and answered 500 "input too long for the
             // encoder workspace?"; it is the caller's input, so a 400 naming both counts.
-            if (const int cap = engine->encoder_max_tokens(); static_cast<int>(framed.size()) > cap) {
+            if (const int cap = engine->output().encoder_max_tokens();
+                static_cast<int>(framed.size()) > cap) {
                 send_json_error(res, 400, "invalid_request_error",
                                 "input " + std::to_string(input_idx) + " is " + std::to_string(framed.size()) +
                                     " tokens; this encoder takes at most " + std::to_string(cap),
@@ -830,7 +830,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
                 return;
             }
             std::vector<float> emb;
-            if (!engine->encoder_embed(framed, emb)) {
+            if (!engine->output().encoder_embed(framed, emb)) {
                 nlohmann::ordered_json error = {{"error",
                                                  {{"message",
                                                    "encoder forward failed (input too long for the encoder "
