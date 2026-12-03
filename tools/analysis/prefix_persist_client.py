@@ -16,16 +16,22 @@ import urllib.request
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8080")
+    ap.add_argument("--model", default="", help="served model id; default: /v1/models data[0].id")
     ap.add_argument("--prompt-file", required=True)
     ap.add_argument("--chars", type=int, default=84000)
     ap.add_argument("--max-tokens", type=int, default=96)
     ap.add_argument("--timeout", type=float, default=900.0)
     a = ap.parse_args()
 
+    model = a.model
+    if not model:
+        # imp-server answers 404 for any other name; the loaded model is data[0].
+        with urllib.request.urlopen(a.url + "/v1/models", timeout=30) as resp:
+            model = json.load(resp)["data"][0]["id"]
     with open(a.prompt_file, encoding="utf-8", errors="replace") as f:
         text = f.read()[: a.chars]
     body = {
-        "model": "default",
+        "model": model,
         "messages": [
             {"role": "user", "content": text + "\n\nSummarize the text above in three sentences. /no_think"}
         ],
@@ -69,6 +75,7 @@ def main() -> int:
     print(
         json.dumps(
             {
+                "model": model,
                 "ttft_ms": round(ttft, 1) if ttft is not None else None,
                 "wall_ms": round(wall, 1),
                 "prompt_tokens": usage.get("prompt_tokens"),

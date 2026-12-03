@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Roadmap row 126 acceptance: the prefix cache survives a graceful restart. Per model, deterministic greedy:
-#   start (kv_cache.persist_dir) -> turn A (~20k-token prompt, cold) -> same turn again (in-process hit)
-#   -> docker stop (SIGTERM: drain, Engine teardown writes the file) -> start -> same turn (restored hit)
-#   -> CONTROL=1: start with a KV-changing key (gemm.moe_imma_prefill=false): the file must be ignored.
-# PASS = after the restart cached_tokens > 0 and the text sha256 equals the cold turn's; the control start
-# reports cached_tokens 0. TTFT, /health-ready time and the persist log lines are reported for every start.
+#   start1 (kv_cache.persist_dir) -> cold turn (~20k-token prompt) -> same turn again (in-process hit)
+#   -> docker stop (SIGTERM: drain, Engine teardown writes the file) -> start2 -> same turn (restored hit)
+#   -> CONTROL=1: start3 with a KV-changing key (gemm.moe_imma_prefill=false): the file must be ignored.
+#   -> FP8 KV checkpoints only: start4 at the default kv_cache.fp8_scale (legacy): persistence must refuse.
+# A checkpoint with per-layer k_scale/v_scale runs starts 1-3 at kv_cache.fp8_scale=checkpoint, the FP8 KV
+# mode persistence accepts (Qwen3-8B-FP8 serves FP8 KV by default).
+# PASS = start1 logged "saved", start2 logged "restored" with blocks > 0, the restart turn reports
+# cached_tokens > 0 and its text sha256 equals the cold turn's; the control start logged "written for
+# another config"; the refusal start logged "off (FP8 KV". TTFT and /health-ready time per start.
 # Usage: tools/analysis/prefix_persist_e2e.sh [MODEL_DIR_NAME ...]
 #   default models: Qwen3-8B-FP8 (dense) Qwen3.8-27B-NVFP4-vllm (GDN hybrid, snapshots persisted too)
 #   IMP_SERVER_IMG=imp:toolchain (default) runs build-dev/imp-server from this tree; imp:test the image's.
@@ -12,7 +16,7 @@
 #   PROMPT_FILE=$MODELS_DIR/calib_corpus.txt, CHARS=84000 (~20k tokens), MAX_TOKENS=96, CONTROL=1,
 #   EXTRA="--set k=v ..." appended to every start.
 # Output (stdout, TSV): model, run, health_s, ttft_ms, wall_ms, prompt_tokens, cached_tokens, sha256[:12];
-# then one PASS/FAIL line per model. Logs: $OUT/<model>/.
+# then one PASS/FAIL line per model; exit 1 when any model fails. Logs: $OUT/<model>/.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 IMG=${IMP_SERVER_IMG:-imp:toolchain}
@@ -76,44 +80,87 @@ stop_server() {
     grep -h "kv_cache.persist" "$1/$2.log" | sed "s/^/  [$2] /" >&2
 }
 
-# turn LOGDIR TAG HEALTH_S: one client turn, prints the TSV row, keeps the JSON.
+# turn LOGDIR TAG HEALTH_S: one client turn (model id from /v1/models), prints the TSV row, keeps the JSON.
 turn() {
-    docker run --rm --network host -v "$PWD/tools/analysis:/t:ro" -v "$(dirname "$PROMPT_FILE"):/p:ro" "$PY_IMG" \
-        python -I /t/prefix_persist_client.py --url "http://127.0.0.1:$PORT" \
+    rm -f "$1/$2.json"
+    if ! docker run --rm --network host -v "$PWD/tools/analysis:/t:ro" -v "$(dirname "$PROMPT_FILE"):/p:ro" \
+        "$PY_IMG" python -I /t/prefix_persist_client.py --url "http://127.0.0.1:$PORT" \
         --prompt-file "/p/$(basename "$PROMPT_FILE")" --chars "$CHARS" --max-tokens "$MAX_TOKENS" \
-        > "$1/$2.json" 2> "$1/$2.client.err" || { cat "$1/$2.client.err" >&2; return 1; }
+        > "$1/$2.json" 2> "$1/$2.client.err"; then
+        tail -3 "$1/$2.client.err" >&2
+        rm -f "$1/$2.json"
+        printf '%s\t%s\t%s\trequest failed\n' "$MODEL" "$2" "$3"
+        return 1
+    fi
     jq -r --arg m "$MODEL" --arg r "$2" --arg h "$3" \
         '[$m, $r, $h, .ttft_ms, .wall_ms, .prompt_tokens, .cached_tokens, .sha256[0:12]] | @tsv' "$1/$2.json"
 }
 
-field() { jq -r ".$2" "$1"; }
+# field JSON KEY: the value, or "missing" when the turn failed.
+field() { [[ -s "$1" ]] && jq -r ".$2" "$1" || echo missing; }
+# logged LOG PATTERN: the server log has a line matching the extended regex.
+logged() { grep -qE "$2" "$1" 2>/dev/null; }
 
+rc=0
 printf 'model\trun\thealth_s\tttft_ms\twall_ms\tprompt_tokens\tcached_tokens\tsha256\n'
 for MODEL in "${MODELS[@]}"; do
     dir="$OUT/$MODEL"
     mkdir -p "$dir/persist"
-    rm -f "$dir/persist/"*.impkv "$dir/"*.json "$dir/"*.log
-    h=$(start_server "$dir" start1) || { echo "$MODEL: start 1 failed" >&2; continue; }
-    turn "$dir" cold "$h"
-    turn "$dir" inproc "-"
-    stop_server "$dir" start1
-    ls -l "$dir/persist" >&2
-    h=$(start_server "$dir" start2) || { echo "$MODEL: start 2 failed" >&2; continue; }
-    turn "$dir" restart "$h"
-    stop_server "$dir" start2
+    rm -f "$dir/persist/"*.impkv "$dir/"*.json "$dir/"*.log "$dir/"*.err
+    # FP8 KV with checkpoint scales: the static-scale mode is the one persistence accepts.
+    base=()
+    fp8_ckpt=0
+    if grep -q 'k_scale"' "$MODELS_DIR/$MODEL/model.safetensors.index.json" 2>/dev/null; then
+        base=(--set kv_cache.fp8_scale=checkpoint)
+        fp8_ckpt=1
+    fi
     verdict=PASS
     why=()
-    [[ "$(field "$dir/restart.json" cached_tokens)" -gt 0 ]] || { verdict=FAIL; why+=("restart cached_tokens 0"); }
-    [[ "$(field "$dir/restart.json" sha256)" == "$(field "$dir/cold.json" sha256)" ]] ||
-        { verdict=FAIL; why+=("restart text differs from cold"); }
+    fail() { verdict=FAIL; why+=("$1"); }
+
+    if h=$(start_server "$dir" start1 "${base[@]}"); then
+        turn "$dir" cold "$h"
+        turn "$dir" inproc "-"
+        stop_server "$dir" start1
+    else
+        fail "start1 failed"
+    fi
+    logged "$dir/start1.log" 'kv_cache\.persist: saved [1-9]' || fail "start1 saved nothing"
+    ls -l "$dir/persist" >&2
+    if h=$(start_server "$dir" start2 "${base[@]}"); then
+        turn "$dir" restart "$h"
+        stop_server "$dir" start2
+    else
+        fail "start2 failed"
+    fi
+    logged "$dir/start2.log" 'kv_cache\.persist: restored [1-9]' || fail "start2 restored no block"
+    cached=$(field "$dir/restart.json" cached_tokens)
+    [[ "$cached" =~ ^[0-9]+$ && "$cached" -gt 0 ]] || fail "restart cached_tokens $cached"
+    [[ "$(field "$dir/restart.json" sha256)" == "$(field "$dir/cold.json" sha256)" &&
+        "$(field "$dir/cold.json" sha256)" != missing ]] || fail "restart text differs from cold"
     [[ "$(field "$dir/inproc.json" sha256)" == "$(field "$dir/cold.json" sha256)" ]] ||
         why+=("note: in-process resend also differs from cold")
     if [[ "$CONTROL" == 1 ]]; then
-        h=$(start_server "$dir" start3 --set gemm.moe_imma_prefill=false) || { echo "$MODEL: control start failed" >&2; }
-        turn "$dir" control "$h"
-        stop_server "$dir" start3
-        [[ "$(field "$dir/control.json" cached_tokens)" -eq 0 ]] ||
-            { verdict=FAIL; why+=("control (other config) restored KV"); }
+        if h=$(start_server "$dir" start3 "${base[@]}" --set gemm.moe_imma_prefill=false); then
+            turn "$dir" control "$h"
+            stop_server "$dir" start3
+        else
+            fail "control start failed"
+        fi
+        logged "$dir/start3.log" 'kv_cache\.persist: .* ignored, written for another config' ||
+            fail "control (other config) not refused by identity"
+        ctl=$(field "$dir/control.json" cached_tokens)
+        [[ "$ctl" == 0 ]] || fail "control cached_tokens $ctl"
+    fi
+    if [[ "$fp8_ckpt" == 1 ]]; then
+        if h=$(start_server "$dir" start4); then
+            stop_server "$dir" start4
+        else
+            fail "refusal start failed"
+        fi
+        logged "$dir/start4.log" 'kv_cache\.persist: off \(FP8 KV' || fail "default fp8_scale not refused"
     fi
     echo "$MODEL $verdict ${why[*]:-}"
+    [[ "$verdict" == PASS ]] || rc=1
 done
+exit "$rc"

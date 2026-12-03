@@ -297,6 +297,11 @@ void PrefixPersist::save_(cudaStream_t stream) {
         return;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    // Host-tier snapshot demotions are D2H on any engine stream; their bytes must have landed.
+    if (const cudaError_t err = cudaDeviceSynchronize(); err != cudaSuccess) {
+        IMP_LOG_WARN("kv_cache.persist: not saved, device sync failed: %s", cudaGetErrorString(err));
+        return;
+    }
     const std::vector<KVCacheManager::PersistedBinding> bindings = svc_.kv_manager->persist_bindings();
     const RecurrentSnapshotStore* store = snapshot_bytes_ > 0 ? svc_.recurrent_snapshots.get() : nullptr;
     const auto snaps = store ? store->entries_by_age()
