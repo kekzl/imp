@@ -163,7 +163,7 @@ bool DecodeGraphRunner::launch_loop(const std::shared_ptr<Request>& req, int32_t
     if (!stage_async_tables(*req, in.agl_bt, in.agl_bt_swa, in.pool_bt_cap, tables, stream))
         return false;
 
-    svc_.executor->resize_workspace(1, stream);
+    svc_.executor->workspace().arena().resize_workspace(1, stream);
 
     InferenceState state_template;
     state_template.kv_cache = svc_.kv_cache;

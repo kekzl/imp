@@ -546,7 +546,7 @@ bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
     // Workspace pinned to the largest batch: every N's graph then bakes the
     // same activation carve, and growing N never reallocates (which would
     // drop every cached graph).
-    if (!svc_.executor->try_resize_workspace(bv.cap_rows, stream)) {
+    if (!svc_.executor->workspace().arena().try_resize_workspace(bv.cap_rows, stream)) {
         rollback_groups(*svc_.kv_manager, b, N);
         return false;
     }

@@ -13,99 +13,6 @@
 
 namespace imp {
 
-// ---------------------------------------------------------------------------
-// Shared workspace configuration (pure pointer arithmetic, no allocation)
-// ---------------------------------------------------------------------------
-
-void GraphExecutor::configure_ffn_workspace(int max_tokens) {
-    const auto& cfg = model_->config();
-    int d = cfg.d_model;
-    int ff = cfg.d_ff;
-    size_t es = dtype_size(compute_dtype_);
-
-    char* ptr = static_cast<char*>(ws_.shared());
-
-    gate_out_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, ff,
-                                      align256(static_cast<size_t>(max_tokens) * ff * es));
-    up_out_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, ff,
-                                    align256(static_cast<size_t>(max_tokens) * ff * es));
-    swiglu_out_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, ff,
-                                        align256(static_cast<size_t>(max_tokens) * ff * es));
-    ffn_out_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, d,
-                                     align256(static_cast<size_t>(max_tokens) * d * es));
-}
-
-void GraphExecutor::configure_moe_workspace(int max_tokens) {
-    const auto& cfg = model_->config();
-    int d = cfg.d_model;
-    int ne = cfg.n_experts;
-    int top_k = cfg.n_experts_active;
-    int eff = max_expert_eff_;
-    size_t es = dtype_size(compute_dtype_);
-    int expanded = max_tokens * top_k;
-
-    char* ptr = static_cast<char*>(ws_.shared());
-
-    // gate_logits: FP32
-    moe_.gate_logits = make_workspace_tensor(ptr, QType::F32, max_tokens, ne,
-                                             align256(static_cast<size_t>(max_tokens) * ne * sizeof(float)));
-
-    moe_.gathered = make_workspace_tensor(ptr, compute_dtype_, expanded, d,
-                                          align256(static_cast<size_t>(expanded) * d * es));
-    moe_.expert_gate = make_workspace_tensor(ptr, compute_dtype_, expanded, eff,
-                                             align256(static_cast<size_t>(expanded) * eff * es));
-    moe_.expert_up = make_workspace_tensor(ptr, compute_dtype_, expanded, eff,
-                                           align256(static_cast<size_t>(expanded) * eff * es));
-    moe_.expert_swiglu = make_workspace_tensor(ptr, compute_dtype_, expanded, eff,
-                                               align256(static_cast<size_t>(expanded) * eff * es));
-    moe_.expert_down = make_workspace_tensor(ptr, compute_dtype_, expanded, d,
-                                             align256(static_cast<size_t>(expanded) * d * es));
-    moe_.scatter_out = make_workspace_tensor(ptr, QType::F32, max_tokens, d,
-                                             align256(static_cast<size_t>(max_tokens) * d * sizeof(float)));
-}
-
-void GraphExecutor::configure_ssm_workspace(int max_tokens) {
-    const auto& cfg = model_->config();
-    int d = cfg.d_model;
-    int inner = cfg.ssm_inner_size;
-    int n_heads = cfg.ssm_dt_rank;
-    int conv_channels = cfg.ssm_conv_channels();
-    int ssm_in_dim = cfg.ssm_proj_dim();
-    size_t es = dtype_size(compute_dtype_);
-
-    char* ptr = static_cast<char*>(ws_.shared());
-
-    // GDN layers need FP32 intermediate (4 bytes/elem) for numerical precision.
-    // Non-GDN SSM layers only need FP16 (es bytes/elem).
-    size_t proj_elem_size = has_gdn_ ? sizeof(float) : es;
-    ssm_proj_buf_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, ssm_in_dim,
-                                          exec_ssm_proj_bytes(max_tokens, ssm_in_dim, proj_elem_size));
-    ssm_xBC_buf_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, conv_channels,
-                                         align256(static_cast<size_t>(max_tokens) * conv_channels * es));
-    ssm_y_buf_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, inner,
-                                       align256(static_cast<size_t>(max_tokens) * inner * es));
-    // The attention output gate borrows this buffer, so it is sized for the
-    // wider of the two tenants (exec_ssm_z_cols) — not for `inner` alone.
-    const int z_cols = ssm_z_cols_ > 0 ? ssm_z_cols_ : inner;
-    ssm_z_buf_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, z_cols,
-                                       align256(static_cast<size_t>(max_tokens) * z_cols * es));
-    ssm_out_buf_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, d,
-                                         align256(static_cast<size_t>(max_tokens) * d * es));
-    // GDN layers store BOTH alpha and beta projections in ssm_dt_buf_ (sequentially).
-    // Allocate 2x n_heads to fit both. Non-GDN SSM only uses 1x (dt projection).
-    size_t dt_multiplier = has_gdn_ ? 2 : 1;
-    ssm_dt_buf_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, n_heads * dt_multiplier,
-                                        has_gdn_ ? exec_gdn_dt_bytes(max_tokens, n_heads, es)
-                                                 : align256(static_cast<size_t>(max_tokens) * n_heads * es));
-    // Output buffer for the fused GDN input projection (4-way: ssm_in + gdn_gate +
-    // gdn_alpha + gdn_beta concatenated along N). Only sized on has_gdn_ models.
-    int fused_total_out = conv_channels + inner + (2 * n_heads);
-    size_t fused_bytes =
-        has_gdn_ ? align256(static_cast<size_t>(max_tokens) * fused_total_out * es) : align256(0);
-    gdn_fused_proj_buf_ =
-        make_workspace_tensor(ptr, compute_dtype_, max_tokens, fused_total_out, fused_bytes);
-}
-
 void Workspace::resize_workspace(int new_max_tokens, cudaStream_t stream) {
     if (!try_resize_workspace(new_max_tokens, stream))
         throw std::runtime_error("shared workspace: grow to " + std::to_string(new_max_tokens) +
@@ -155,20 +62,6 @@ bool Workspace::try_resize_workspace(int new_max_tokens, cudaStream_t stream) {
     return true;
 }
 
-bool GraphExecutor::layer_has_attention(int layer) const { return layer_is_attention(model_->layer(layer)); }
-
-bool GraphExecutor::layer_has_ssm(int layer) const { return layer_is_ssm(model_->layer(layer)); }
-
-bool GraphExecutor::layer_has_gdn(int layer) const { return layer_is_gdn(model_->layer(layer)); }
-
-bool GraphExecutor::layer_has_moe(int layer) const { return layer_is_moe(model_->layer(layer)); }
-
-bool GraphExecutor::layer_has_dense_ffn(int layer) const { return layer_is_dense_ffn(model_->layer(layer)); }
-
-Tensor GraphExecutor::view_tokens(const Tensor& buf, int n_tokens) const {
-    return svc_.view_tokens(buf, n_tokens);
-}
-
 Tensor ExecServices::view_tokens(const Tensor& buf, int n_tokens) const {
     // buf is always [max_tokens_, cols] from allocate_buffers.
     // Return a [n_tokens, cols] view. The view may be a writer: a small-M producer stamp on buf retires.
@@ -177,8 +70,6 @@ Tensor ExecServices::view_tokens(const Tensor& buf, int n_tokens) const {
     norm_fold.touch(buf.data);
     return slice_rows(buf, n_tokens);
 }
-
-Tensor GraphExecutor::block_norm_view_(int n) { return svc_.block_norm_view(n); }
 
 Tensor ExecServices::block_norm_view(int n) const {
     const bool pre = prenorm.live();

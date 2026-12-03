@@ -32,8 +32,8 @@ template <class Take>
 // Shared/persistent scratch arena, extracted from GraphExecutor (D2, component
 // 3): owns the forward-pass scratch arena (buffers + sizes).
 // The cross-cutting auxiliary-buffer hub (qscratch/moe/attn) stays on GraphExecutor.
-// PER-PHASE activation tensors are still carved by GraphExecutor's
-// configure_*_workspace methods (pure slicing, they read the buffer via ws_.shared());
+// PER-PHASE activation tensors are carved by WorkspacePlanner's (workspace/workspace_planner.h)
+// configure_*_workspace methods (pure slicing, they read the buffer via shared());
 // only the six PERSISTENT tensors (hidden_/residual_/norm_out_/logits_/
 // fp32_accum_buf_/fp32_hidden_) are written here, mirroring how QuantPipeline writes the
 // caller-owned caches. Sizing logic is unchanged; the move is behaviour-neutral.
@@ -58,7 +58,7 @@ public:
         const int* max_expert_eff = nullptr;
         const int* max_logit_tokens = nullptr;
         // persistent activation tensors (carved by allocate_persistent; the four
-        // per-phase configure_* carvers are back on GraphExecutor, so the 16 phase
+        // per-phase configure_* carvers are WorkspacePlanner's, so the 16 phase
         // tensors no longer pass through here)
         Tensor* hidden = nullptr;
         Tensor* residual = nullptr;
@@ -137,7 +137,7 @@ private:
 
     // Persistent activation tensors owned by GraphExecutor, carved by
     // allocate_persistent_workspace, which stays here. The 16 per-phase activation tensors moved out with the
-    // configure_*_workspace carvers (back on GraphExecutor).
+    // configure_*_workspace carvers (WorkspacePlanner).
     Tensor* hidden_ = nullptr;
     Tensor* residual_ = nullptr;
     Tensor* norm_out_ = nullptr;

@@ -104,7 +104,7 @@ int32_t pinned_token_or_throw(bool enqueued, const int32_t* h_pinned, cudaStream
 
 void GraphExecutor::pool_hidden_sum(int n_tokens, float* d_out, cudaStream_t stream) {
     // HF mean pooling reads last_hidden_state, the rows after the final norm.
-    Tensor no = view_tokens(norm_out_, n_tokens);  // scratch: the forward that filled hidden_ is done
+    Tensor no = svc_.view_tokens(norm_out_, n_tokens);  // scratch: the forward that filled hidden_ is done
     rmsnorm(view_hidden(n_tokens), model_->output_norm(), no, model_->config().rms_norm_eps, stream,
             norm_w_off_);
     const int d_model = static_cast<int>(no.shape[no.ndim - 1]);
@@ -116,8 +116,8 @@ void GraphExecutor::pool_hidden_sum(int n_tokens, float* d_out, cudaStream_t str
 }
 
 void GraphExecutor::pool_hidden_last(int n_tokens, float* d_out, cudaStream_t stream) {
-    Tensor last = view_tokens(hidden_, n_tokens).slice(n_tokens - 1, n_tokens);
-    Tensor no = view_tokens(norm_out_, 1);  // scratch: the forward that filled hidden_ is done
+    Tensor last = svc_.view_tokens(hidden_, n_tokens).slice(n_tokens - 1, n_tokens);
+    Tensor no = svc_.view_tokens(norm_out_, 1);  // scratch: the forward that filled hidden_ is done
     rmsnorm(last, model_->output_norm(), no, model_->config().rms_norm_eps, stream, norm_w_off_);
     const int d_model = static_cast<int>(no.shape[no.ndim - 1]);
     half_row_to_float_kernel<<<(d_model + 255) / 256, 256, 0, stream>>>(static_cast<const __half*>(no.data),

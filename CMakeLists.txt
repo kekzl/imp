@@ -582,7 +582,8 @@ set(IMP_EXEC_SOURCES
     src/exec/workspace_sizes.cpp
     src/exec/executor_workspace.cpp
     src/exec/executor_workspace_buffers.cpp
-    src/exec/executor_lazy_scratch.cpp
+    src/exec/workspace/workspace_planner.cpp
+    src/exec/workspace/workspace_planner_prefill.cpp
     src/exec/attention/attention_runner_sparse_prefill.cpp
     src/exec/attention/attention_runner_kv_write.cu
     src/exec/executor_pre_dequant.cpp
@@ -645,6 +646,7 @@ set(IMP_EXEC_SOURCES
     src/exec/moe/moe_runner_decode.cu
     src/exec/moe/moe_runner_decode_overlap.cpp
     src/exec/moe/moe_runner_legacy.cpp
+    src/exec/moe/moe_runner_diagnostics.cpp
     src/exec/expert_cache.cu
     src/exec/expert_cache_device.cu
     src/exec/expert_cache_prefetch.cu

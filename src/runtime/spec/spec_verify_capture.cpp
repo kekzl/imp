@@ -19,7 +19,7 @@
 // warmup); second use captures. Capture/launch failure falls back to eager;
 // repeated failures permanently disable capture for the process. Graphs bake
 // pointers into the executor workspace and spec staging buffers; both
-// invalidate the cache on move (workspace_generation; free_buffers ->
+// invalidate the cache on move (Workspace::generation; free_buffers ->
 // free_graphs).
 
 #include "runtime/spec/spec_verifier.h"
@@ -148,7 +148,7 @@ bool SpecVerifier::capture_ready(int ctx_padded, int rows, bool paged_attn) {
         return false;
     if (capture_ctx_cap_ < 0) {  // resolve once per engine
         capture_ctx_cap_ = 0;
-        if (ex->chunk_capture_supported()) {
+        if (ex->workspace().chunk_capture_supported()) {
             int cap = cfg::kSpecCaptureCtxCap;
             if (svc_.rt.max_seq_len > 0)
                 cap = std::min(cap, svc_.rt.max_seq_len);
@@ -172,7 +172,7 @@ bool SpecVerifier::captured_forward(InferenceState& state, Tensor& logits_out, c
     // A capture-on step: the capture, its eager warmup and fidelity forwards share one GEMM route.
     state.spec_verify_smallm = true;
     // The graphs bake workspace pointers — invalidate when the arena moved.
-    const uint64_t ws_gen = svc_.executor->workspace_generation();
+    const uint64_t ws_gen = Workspace::generation();
     if (ws_gen != capture_ws_gen_) {
         if (!graphs_.empty()) {
             IMP_LOG_INFO("[spec-capture] workspace reallocated — dropping %zu cached graphs", graphs_.size());

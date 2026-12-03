@@ -1,6 +1,6 @@
 // MoE FFN forward pass, extracted from executor_forward.cu.
 // MoeRunner::run_moe_ffn(): routing -> expert dispatch -> scatter -> residual add. The caller carves the
-// moe_ phase views first (GraphExecutor::configure_moe_workspace).
+// moe_ phase views first (WorkspacePlanner::configure_moe_workspace).
 // Dispatch paths: 1 NVFP4 decode fast (n=1); 2 TC fused (Q6K/Q4K GEMM);
 // 3 scalar fused (dp4a GEMV, small experts); 4 batch (cuBLASLt / own grouped
 // NVFP4 GEMM, large batches); 5 shared expert (parallel dense FFN when present).

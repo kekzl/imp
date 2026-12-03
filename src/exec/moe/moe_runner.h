@@ -6,7 +6,7 @@
 // expert gather overlap and prefetch, expert imbalance. Held by value in GraphExecutor (moe_runner());
 // reads executor state through ExecServices, GEMM routing through GemmRouter, no back-pointer. Owns the
 // side streams; the caches stay on GraphExecutor. The caller carves the moe_ phase views first
-// (GraphExecutor::configure_moe_workspace).
+// (WorkspacePlanner::configure_moe_workspace).
 
 #include "compute/moe_routing.h"
 #include "core/cuda_raii.h"
@@ -97,6 +97,9 @@ public:
         return {svc_.moe.imb_acc.get(), svc_.moe.imb_layers, svc_.moe.imb_experts};
     }
     static std::vector<MoeImbalance> read_moe_imbalance(const MoeImbalanceSource& src);
+    // Writes and releases the expert histogram, then the per-token trace (diagnostics.moe_expert_*).
+    // ~GraphExecutor calls it, so it covers the whole process (moe_runner_diagnostics.cpp).
+    void dump_moe_expert_diagnostics();
 
 private:
     // ── run_moe_ffn phases (moe_runner.cu) ────────────────────────────

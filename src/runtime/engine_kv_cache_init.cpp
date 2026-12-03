@@ -283,9 +283,8 @@ size_t recurrent_snapshot_plan_bytes(const KvInitCtx& c, size_t ssm_footprint_by
 
 // plan_memory() input. `distributable` and `spec_decode_bytes` are read by the caller in this order.
 ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, const KvShape& kv,
-                                   const GraphExecutor* executor, size_t distributable,
-                                   size_t spec_decode_bytes, size_t mtp_workspace_bytes,
-                                   int ssm_reserved_slots) {
+                                   GraphExecutor* executor, size_t distributable, size_t spec_decode_bytes,
+                                   size_t mtp_workspace_bytes, int ssm_reserved_slots) {
     ShadowPlanProbe probe;
     probe.distributable_bytes = distributable;
     // Steady-state demand only: transient init headroom is free again by
@@ -314,8 +313,8 @@ ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, con
     if (executor) {
         // allocate_workspaces() ran before distributable was read: charge only the part of the
         // estimate not yet resident (Qwen3.8-27B: 887 estimated, 749 held, #2365).
-        const size_t est = executor->workspace_estimate();
-        const size_t held = executor->workspace_allocated();
+        const size_t est = executor->workspace().workspace_estimate();
+        const size_t held = executor->workspace().arena().allocated_bytes();
         probe.engine_persistent_bytes = est > held ? est - held : 0;
         probe.engine_persistent_resident_bytes = held;
         probe.workspace_estimate_available = true;
@@ -874,7 +873,7 @@ void build_post_cache_gemm_buffers(const EngineConfig& ec, GraphExecutor& execut
     // Pre-allocate the gemm_nvfp4 fallback dequant workspace, sized from
     // wcache_.nvfp4 (populated above, so must come AFTER pre_dequant_weights).
     // Lets the M>1 fallback path run inside CUDA stream capture without cudaMalloc.
-    (void)executor.allocate_nvfp4_dequant_workspace();
+    (void)executor.workspace().allocate_nvfp4_dequant_workspace();
     // NVFP4 tile-GEMM LM head for batched-decode GEMM: only n>1 decode consumes
     // it, so skip the 19-47 MiB SfAtom-scale VRAM when max_batch_size==1 (the
     // perplexity harness lazy-builds its own). Must run AFTER pre_dequant_weights

@@ -66,7 +66,7 @@ static bool ffn_gate_up_dp4a_multi(const Tensor& w_gate, const Tensor& w_up, con
 
 void GraphExecutor::run_ffn(int layer, cudaStream_t stream) {
     // Configure shared workspace for dense FFN phase
-    configure_ffn_workspace(ws_.shared_max_tokens());
+    planner_.configure_ffn_workspace(ws_.shared_max_tokens());
     FfnLayerPass pass{*this, layer, stream};
     pass.run();
 }
@@ -96,13 +96,13 @@ void FfnLayerPass::bind_views() {
     n = ex.cur_n_tokens_;
     eps = cfg.rms_norm_eps;
 
-    h = ex.view_tokens(ex.hidden_, n);
-    r = ex.view_tokens(ex.residual_, n);
-    no = ex.block_norm_view_(n);
-    go = ex.view_tokens(ex.gate_out_, n);
-    uo = ex.view_tokens(ex.up_out_, n);
-    so = ex.view_tokens(ex.swiglu_out_, n);
-    fo = ex.view_tokens(ex.ffn_out_, n);
+    h = ex.svc_.view_tokens(ex.hidden_, n);
+    r = ex.svc_.view_tokens(ex.residual_, n);
+    no = ex.svc_.block_norm_view(n);
+    go = ex.svc_.view_tokens(ex.gate_out_, n);
+    uo = ex.svc_.view_tokens(ex.up_out_, n);
+    so = ex.svc_.view_tokens(ex.swiglu_out_, n);
+    fo = ex.svc_.view_tokens(ex.ffn_out_, n);
 }
 
 // L2 streaming hint: deprioritize FFN weight data in L2 to preserve cached
@@ -483,7 +483,7 @@ void FfnLayerPass::down_fp32_post_norm_or_gemm(block_q8_1* q8) {
         gemv_nvfp4_kpar(wd_nvfp4, static_cast<const half*>(so.data), static_cast<half*>(fo.data), M_d, K_d,
                         stream);
         ex.gemm_.record_dense_({ly.w_down_id}, DensePath::GEMV_NVFP4);
-        Tensor fp32_h = ex.view_tokens(ex.fp32_hidden_, n);
+        Tensor fp32_h = ex.svc_.view_tokens(ex.fp32_hidden_, n);
         rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
             static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
             static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, eps, ex.norm_w_off_);
@@ -504,7 +504,7 @@ void FfnLayerPass::down_fp32_post_norm_or_gemm(block_q8_1* q8) {
         dispatch_dp4a_gemv(ly.w_down.qtype, ly.w_down.data, q8, ex.qscratch_.d8_buf.data(), fo_ptr, M_d, K_d,
                            stream);
         ex.gemm_.record_dense_({ly.w_down_id}, DensePath::DP4A_GEMV);
-        Tensor fp32_h = ex.view_tokens(ex.fp32_hidden_, n);
+        Tensor fp32_h = ex.svc_.view_tokens(ex.fp32_hidden_, n);
         rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
             static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
             static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, eps, ex.norm_w_off_);
@@ -551,7 +551,7 @@ void FfnLayerPass::down_gemm() {
         ex.gemm_.ffn_down_gemm_(ly.w_down_id, so, fo, prequant_hint(ctx, down_prequant, so, n));
         if (has_post_ffn_norm && using_fp32_accum) {
             // Post-FFN norm → FP32 accumulation (no D2D copy needed)
-            Tensor fp32_h = ex.view_tokens(ex.fp32_hidden_, n);
+            Tensor fp32_h = ex.svc_.view_tokens(ex.fp32_hidden_, n);
             rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
                 static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
                 static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, eps,
