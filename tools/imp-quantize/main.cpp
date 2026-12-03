@@ -463,7 +463,7 @@ int main(int argc, char** argv) {
         const auto it = forced_scale.find(name);
         return it == forced_scale.end() ? 0.0f : it->second;
     };
-    // Mixed NVFP4 + FP8 (row 101, fp8_keep_run.h): BF16/FP16-source dense projections only.
+    // Mixed NVFP4 + FP8 (rows 101, 132, fp8_keep_run.h): BF16/FP16-source projections with an FP8 unit.
     quantize::Fp8Keep fp8_keep;
     auto nvfp4_target = [&](const RawTensor& t) {
         std::string why;
