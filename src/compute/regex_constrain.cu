@@ -56,6 +56,7 @@ bool RegexConstrainer::init_pattern_only(const std::string& pattern) {
     // Without clearing here, the previous pattern's cached masks stay live and get served
     // for the new FSM's states - manifests as one token repeating forever.
     mask_cache_.clear();
+    last_allow_ = nullptr;
     initialized_ = false;
     pattern_ = pattern;
     // Keep `pattern_` as the caller wrote it — diagnostics should quote what was
@@ -223,6 +224,7 @@ const std::vector<uint8_t>& RegexConstrainer::allow_for_current_state(int vocab_
 }
 
 void RegexConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t stream) {
+    last_allow_ = nullptr;
     if (!initialized_ || !dev_.has_token_allow())
         return;
     if (preamble_.active())
@@ -240,6 +242,8 @@ void RegexConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t 
     const int blocks = (vocab_size + threads - 1) / threads;
     regex_mask_kernel<<<blocks, threads, 0, stream>>>(d_logits, dev_.token_allow(), vocab_size, n_classified);
     IMP_CUDA_CHECK_LAUNCH();
+    last_allow_ = &allow;
+    last_mask_n_ = n_classified;
 }
 
 }  // namespace imp

@@ -232,8 +232,9 @@ const char* SpecVerifyDriver::gate_refusal(const Request& req, bool ignore_think
     // Logit-shaping the verify chunk does not replicate disqualifies.
     if ((needs & lane_refuses::kNgramShaping) != 0)
         return "logit_shaping";
-    if ((needs & lane_refuses::kNgramHostLogits) != 0 || SpecDecoder::constrained_refused(req))
-        return "constrained_decode";  // greedy constrained rows are mask-checked
+    if ((needs & lane_refuses::kNgramHostLogits) != 0 ||
+        SpecDecoder::constrained_refused(req, *svc_.rc.speculative))
+        return "constrained_decode";  // greedy rows mask-checked, sampled rows masked
                                       // (spec/spec_constrained.cpp)
     // Think budget forces tokens INSIDE the think block (loop/host-side);
     // verify runs only outside it, since think interior loop bursts handle

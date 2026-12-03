@@ -68,10 +68,30 @@ public:
 
     const std::string& pattern() const { return pattern_; }
 
+    // FSM state as a value (NFA state set + preamble gate), no device buffers or caches (sampled
+    // verify, row 125).
+    struct Snapshot {
+        std::vector<int> states;
+        PreambleGate preamble;
+    };
+    Snapshot snapshot() const { return {states_, preamble_}; }
+    void restore(const Snapshot& s) {
+        states_ = s.states;
+        preamble_ = s.preamble;
+    }
+    // The last apply_mask's verdict on `tok`; true when that call masked nothing.
+    [[nodiscard]] bool last_mask_allows(int32_t tok) const {
+        return last_allow_ == nullptr || (tok >= 0 && tok < last_mask_n_ && (*last_allow_)[tok] != 0);
+    }
+
 private:
     // Per-token allow list for the current state set, cached: recomputing it
     // walks the whole vocabulary, which is far too slow to do every step.
     const std::vector<uint8_t>& allow_for_current_state(int vocab_size);
+
+    // The list the last apply_mask uploaded (a mask_cache_ entry) and its classified width; null = none.
+    const std::vector<uint8_t>* last_allow_ = nullptr;
+    int last_mask_n_ = 0;
 
     // False when no input can ever reach an accepting state — such a pattern is
     // refused at init rather than silently producing an empty completion.

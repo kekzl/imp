@@ -28,6 +28,7 @@ bool GrammarConstrainer::init_grammar_only(const std::string& gbnf) {
     // in the SAME object. Without clearing here, the cached masks of the
     // PREVIOUS grammar stay live and get served for state sets of the new one.
     mask_cache_.clear();
+    last_allow_ = nullptr;
     initialized_ = false;
     error_.clear();
     source_ = gbnf;
@@ -134,6 +135,7 @@ const std::vector<uint8_t>& GrammarConstrainer::allow_for_current_state(int voca
 }
 
 void GrammarConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t stream) {
+    last_allow_ = nullptr;
     if (!initialized_ || !dev_.has_token_allow())
         return;
     if (preamble_.active())
@@ -152,6 +154,8 @@ void GrammarConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_
     grammar_mask_kernel<<<blocks, threads, 0, stream>>>(d_logits, dev_.token_allow(), vocab_size,
                                                         n_classified);
     IMP_CUDA_CHECK_LAUNCH();
+    last_allow_ = &allow;
+    last_mask_n_ = n_classified;
 }
 
 }  // namespace imp

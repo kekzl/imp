@@ -7,6 +7,7 @@
 // capture and batched state (SpecVerifier, spec_verifier.h, held here by value). The verify drivers
 // and gates: SpecVerifyDriver (spec_verify_driver.h, held by Engine after stop_ and graph_).
 
+#include "core/dispatch_policy_fwd.h"
 #include "runtime/engine_metrics_snapshot.h"
 #include "runtime/engine_services.h"
 #include "runtime/spec/mtp_drafter.h"
@@ -80,8 +81,11 @@ public:
     [[nodiscard]] const char* sampling_refusal(const Request& req) const;
     // Multi-candidate chunks: refused under penalties (not replicated) and sampling (draws per candidate).
     [[nodiscard]] static bool mc_refused(const Request& req);
-    // A constrained request the verify cannot serve: a sampled one.
-    [[nodiscard]] static bool constrained_refused(const Request& req);
+    // A constrained request the verify cannot serve: a sampled one with speculative.sampled_constrained off.
+    [[nodiscard]] static bool constrained_refused(const Request& req, const cfg::Speculative& scfg);
+    // Sampled with a live constraint: the verify masks every row on the device (spec_constrained_rows.h)
+    // instead of mask-checking a greedy row's argmax.
+    [[nodiscard]] static bool masks_rows(const Request& req);
     // Does req's constraint mask, in its current FSM state, allow `tok`? apply_mask over a zero row,
     // one float back; false on any error (the caller then stops accepting).
     [[nodiscard]] bool constraint_allows(const Request& req, int32_t tok, cudaStream_t stream);

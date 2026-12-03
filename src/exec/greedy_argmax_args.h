@@ -3,12 +3,18 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <functional>
 
 namespace imp {
 
+// Per-row constraint mask of a verify chunk (row 125): masks chunk row `row`'s FP32 logits in place.
+using VerifyRowMask = std::function<void(float* d_row, int row)>;
+
 // GraphExecutor::greedy_argmax_all arguments in the old parameter order (audit D-11, B-133);
 // n_rows, d_out and stream required, the rest default to the old trailing defaults: no penalty
-// history, no top-m harvest, no ban lists, FP16-activation LM head, no per-row histories.
+// history, no top-m harvest, no ban lists, FP16-activation LM head, no per-row histories, no row mask.
+// row_mask: called once per row in row order, after the penalties and bans, before the row pick (the
+// eager chain's place for the constraint mask).
 struct GreedyArgmaxArgs {
     int n_rows = 0;
     int32_t* d_out = nullptr;
@@ -30,6 +36,7 @@ struct GreedyArgmaxArgs {
     const int32_t* const* h_row_hist = nullptr;
     const int* h_row_hist_n = nullptr;
     const float* h_row_pens = nullptr;
+    const VerifyRowMask* row_mask = nullptr;
 };
 
 }  // namespace imp

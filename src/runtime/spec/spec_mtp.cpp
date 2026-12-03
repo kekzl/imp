@@ -150,7 +150,7 @@ void MtpDrafter::release(int req_id) {
 
 bool MtpDrafter::feed_wanted(const Request& req) const {
     return mtp_binds_request({.mtp_armed = enabled() && mtp_ws_storage_ != nullptr,
-                              .constrained = SpecDecoder::constrained_refused(req),
+                              .constrained = SpecDecoder::constrained_refused(req, *svc_.rc.speculative),
                               .sampling_refused = spec_sampling_refusal(svc_, req) != nullptr});
 }
 
