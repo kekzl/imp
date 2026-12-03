@@ -273,7 +273,7 @@ def scan(roots, skip_dirs):
     for full, text in texts.items():
         if os.path.normpath(full) not in included:
             measure(full, text)
-    # Included at namespace scope (executor_attention.cpp's AttnLayerPass phases): its own functions.
+    # Included at namespace scope (attention_runner.cpp's AttnLayerPass phases): its own functions.
     for full, text in texts.items():
         if os.path.normpath(full) in included and os.path.normpath(full) not in in_body:
             measure(full, text)

@@ -55,26 +55,6 @@ void GraphExecutor::release_nvfp4_dequant_ws_() {
     nvfp4_dequant_ws_deferred_ = false;
 }
 
-bool GraphExecutor::take_chunk_capture_scratch_() {
-    if (chunk_capture_k_)
-        return true;
-    StableSpan<std::byte> k_slab = engine_arena().take_bytes(chunk_capture_bytes_);
-    StableSpan<std::byte> v_slab = engine_arena().take_bytes(chunk_capture_bytes_);
-    if (k_slab.empty() || v_slab.empty()) {
-        IMP_LOG_WARN(
-            "chunk-capture scratch unavailable from the T2 arena (2x %.1f MiB, %.1f MiB "
-            "free) — captured verify disabled",
-            chunk_capture_bytes_ / (1024.0 * 1024.0), engine_arena().remaining() / (1024.0 * 1024.0));
-        chunk_capture_ctx_ = 0;
-        return false;
-    }
-    chunk_capture_k_ = k_slab.as<half>();
-    chunk_capture_v_ = v_slab.as<half>();
-    IMP_LOG_INFO("chunk-capture K/V scratch: 2x %.1f MiB taken from the engine arena",
-                 chunk_capture_bytes_ / (1024.0 * 1024.0));
-    return true;
-}
-
 void* GraphExecutor::provide_nvfp4_dequant_ws_(void* self) {
     auto* ex = static_cast<GraphExecutor*>(self);
     (void)ex->nvfp4_dequant_ws_buf_.set_view(engine_arena().take_bytes(ex->nvfp4_dequant_ws_size_));

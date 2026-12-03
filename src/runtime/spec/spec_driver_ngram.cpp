@@ -866,7 +866,7 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     VerifyChunk& ch = st.ch;
     ch = chunk_rows(req.output_tokens.back(), req.context_len() - 1, kv_bs, !mc.empty(), st.mc_depth,
                     static_cast<int>(st.nd.size()));
-    if (svc_.executor && !clamp_to_attn_scores(svc_.executor->attn_scores_cap(), ch, mc.size())) {
+    if (svc_.executor && !clamp_to_attn_scores(svc_.executor->attention().attn_scores_cap(), ch, mc.size())) {
         spec_.count_miss();
         return false;
     }

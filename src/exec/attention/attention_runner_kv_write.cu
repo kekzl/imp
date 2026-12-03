@@ -1,7 +1,14 @@
 // KV cache write dispatch — extracted from executor_forward.cu (RF-004).
 // Handles all KV cache dtype paths: TurboQuant, INT4, INT8, FP8, FP16.
 
-#include "exec/executor.h"
+#include "exec/attention/attention_runner.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/inference_state.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_handle.h"
+#include "exec/workspace.h"
+#include "model/model.h"
 #include "exec/executor_kernels.h"
 #include "exec/executor_kernels.cuh"
 #include "exec/executor_helpers.h"
@@ -64,8 +71,8 @@ static void add_fp8_kv_hist(const Tensor& t, uint32_t* hist, cudaStream_t stream
         ++hist[fp8_kv_hist_bin(b)];
 }
 
-Fp8KvScalePair GraphExecutor::fp8_kv_scales_(int kv_layer, int row_begin, int n, int row_elems,
-                                             cudaStream_t stream) {
+Fp8KvScalePair AttentionRunner::fp8_kv_scales_(int kv_layer, int row_begin, int n, int row_elems,
+                                               cudaStream_t stream) {
     // FP8 E4M3 KV scale per layer: the first prefill after Engine::warmup() resets calibrated_
     // sets it (max with the 1.0 floor), every later prefill reuses it (cached FP8 blocks were
     // written with it). The reset avoids warmup pollution (synthetic BOS tokens give a too-small scale).
@@ -77,9 +84,9 @@ Fp8KvScalePair GraphExecutor::fp8_kv_scales_(int kv_layer, int row_begin, int n,
         // absmax-reduce over uninitialized memory past the live region for
         // smaller-head_dim layers, locking the FP8 range to junk (was the root cause of the Gemma-4
         // force-FP16 carve-out, engine.cpp:516).
-        const auto& cfg = model_->config();
-        Tensor kv_cal = kv_rows_view(view_tokens(k_, n), cfg, row_begin, row_elems);
-        Tensor vv_cal = kv_rows_view(view_tokens(v_, n), cfg, row_begin, row_elems);
+        const auto& cfg = svc_.model->config();
+        Tensor kv_cal = kv_rows_view(svc_.view_tokens(k_, n), cfg, row_begin, row_elems);
+        Tensor vv_cal = kv_rows_view(svc_.view_tokens(v_, n), cfg, row_begin, row_elems);
         const int64_t live_cols = row_elems;
         if (kv_cal.shape[1] != live_cols) {
             kv_cal.shape[1] = live_cols;
@@ -117,7 +124,7 @@ Fp8KvScalePair GraphExecutor::fp8_kv_scales_(int kv_layer, int row_begin, int n,
     return {};
 }
 
-void GraphExecutor::set_kv_layer_map(std::vector<int> map) {
+void AttentionRunner::set_kv_layer_map(std::vector<int> map) {
     kv_layer_map_ = std::move(map);
     int n_kv = 0;
     for (int idx : kv_layer_map_)
@@ -127,7 +134,7 @@ void GraphExecutor::set_kv_layer_map(std::vector<int> map) {
     kv_scales_static_ = false;
 }
 
-void GraphExecutor::reset_kv_calibration() {
+void AttentionRunner::reset_kv_calibration() {
     if (kv_scales_static_)
         return;  // kv_cache.fp8_scale checkpoint / calibrate: fixed for the process
     std::fill(kv_scales_.begin(), kv_scales_.end(), Fp8KvScalePair{});
@@ -135,11 +142,11 @@ void GraphExecutor::reset_kv_calibration() {
     ++kv_calib_gen_;
 }
 
-bool GraphExecutor::kv_scales_calibrated() const {
+bool AttentionRunner::kv_scales_calibrated() const {
     return std::find(kv_calibrated_.begin(), kv_calibrated_.end(), false) == kv_calibrated_.end();
 }
 
-void GraphExecutor::set_static_kv_scales(const std::vector<Fp8KvScalePair>& scales) {
+void AttentionRunner::set_static_kv_scales(const std::vector<Fp8KvScalePair>& scales) {
     IMP_CHECK(scales.size() == kv_scales_.size(), "set_static_kv_scales: %zu scales for %zu KV layers",
               scales.size(), kv_scales_.size());
     kv_scales_ = scales;
@@ -149,7 +156,7 @@ void GraphExecutor::set_static_kv_scales(const std::vector<Fp8KvScalePair>& scal
     ++kv_calib_gen_;  // prefill graphs keyed on the generation never replay an older scale
 }
 
-void GraphExecutor::begin_kv_scale_calibration() {
+void AttentionRunner::begin_kv_scale_calibration() {
     // Scale 0 drops the 1.0 floor: the std::max above keeps the calibration prefill's own amax / 448.
     kv_scales_static_ = false;
     kv_cal_collect_ = true;
@@ -160,16 +167,17 @@ void GraphExecutor::begin_kv_scale_calibration() {
     ++kv_calib_gen_;
 }
 
-void GraphExecutor::round_prefill_kv_to_cache(int layer, const InferenceState& state, Tensor& seq_k,
-                                              Tensor& seq_v, int row_begin, int n_rows, cudaStream_t stream) {
+void AttentionRunner::round_prefill_kv_to_cache(int layer, const InferenceState& state, Tensor& seq_k,
+                                                Tensor& seq_v, int row_begin, int n_rows,
+                                                cudaStream_t stream) {
     if (state.kv_cache == nullptr || n_rows <= 0 || state.kv_cache->qtype() != QType::FP8_E4M3)
         return;
     const int kv_layer = get_kv_layer(kv_layer_map_, layer);
-    if (kv_layer < 0 || model_->config().layer_kv_shared(layer))
+    if (kv_layer < 0 || svc_.model->config().layer_kv_shared(layer))
         return;  // no write of its own (see write_kv_cache)
     int nkv = 0;
     int hd = 0;
-    kv_layer_geometry(model_->config(), *state.kv_cache, layer, nkv, hd);
+    kv_layer_geometry(svc_.model->config(), *state.kv_cache, layer, nkv, hd);
     const int row_elems = nkv * hd;
     IMP_CHECK(seq_k.shape[1] >= row_elems && seq_v.shape[1] >= row_elems,
               "round_prefill_kv_to_cache: K/V rows narrower than nkv*hd=%d", row_elems);
@@ -181,9 +189,9 @@ void GraphExecutor::round_prefill_kv_to_cache(int layer, const InferenceState& s
     IMP_CUDA_CHECK_LAUNCH();
 }
 
-void GraphExecutor::write_kv_cache(int layer, const InferenceState& state, cudaStream_t stream,
-                                   int row_begin, int n_rows, const int* bt_flat,
-                                   const int* bt_swa_flat, const int* positions_override) {
+void AttentionRunner::write_kv_cache(int layer, const InferenceState& state, cudaStream_t stream,
+                                     int row_begin, int n_rows, const int* bt_flat, const int* bt_swa_flat,
+                                     const int* positions_override) {
     if (!state.kv_cache || !state.block_tables)
         return;
 
@@ -191,7 +199,7 @@ void GraphExecutor::write_kv_cache(int layer, const InferenceState& state, cudaS
     int kv_layer = get_kv_layer(kv_layer_map_, layer);
     if (kv_layer < 0)
         return;  // not an attention layer
-    if (model_->config().layer_kv_shared(layer))
+    if (svc_.model->config().layer_kv_shared(layer))
         return;  // Gemma-4 KV-shared layer: its slot is the source layer's, written there
 
     KVCache* cache = state.kv_cache;
@@ -202,11 +210,11 @@ void GraphExecutor::write_kv_cache(int layer, const InferenceState& state, cudaS
     // semantics); the default mode keeps the historical 2D/flat selection.
     const int wr_max_blocks = row_range ? 0 : state.max_blocks_per_seq;
     const int wr_n_seq = row_range ? 1 : state.n_sequences;
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     // SWA-aware KV sizing (kv_cache.swa_sizing): windowed layers write into
     // the SWA block group through the parallel table (-1 holes below the
     // window are skipped by the kernels' block_id<0 guard).
-    const bool layer_swa = layer_swa_window(cfg, model_->profile(), layer) > 0;
+    const bool layer_swa = layer_swa_window(cfg, svc_.model->profile(), layer) > 0;
     const int* block_tables = row_range ? bt_flat : state.block_tables;
     if (row_range) {
         if (bt_swa_flat != nullptr && layer_swa)
@@ -221,7 +229,7 @@ void GraphExecutor::write_kv_cache(int layer, const InferenceState& state, cudaS
     int row_elems = nkv * hd;
     int block_stride = kv_block_size * row_elems;
     auto view_rows = [&](const Tensor& buf, int rows) -> Tensor {
-        return kv_rows_view(view_tokens(buf, rows), cfg, row_begin, row_elems);
+        return kv_rows_view(svc_.view_tokens(buf, rows), cfg, row_begin, row_elems);
     };
 
     int threads = std::min(row_elems, 256);
@@ -311,10 +319,9 @@ void GraphExecutor::write_kv_cache(int layer, const InferenceState& state, cudaS
         Tensor vv = view_rows(v_, n);
         dim3 fused_grid(n, 2);  // blockIdx.y: 0=K, 1=V
         write_kv_cache_fused_kernel<<<fused_grid, threads, 0, stream>>>(
-            static_cast<const half*>(kv.data), static_cast<const half*>(vv.data), positions,
-            block_tables, static_cast<half*>(cache->k_ptr(kv_layer, 0)),
-            static_cast<half*>(cache->v_ptr(kv_layer, 0)), block_stride, row_elems, kv_block_size, n,
-            wr_max_blocks, wr_n_seq);
+            static_cast<const half*>(kv.data), static_cast<const half*>(vv.data), positions, block_tables,
+            static_cast<half*>(cache->k_ptr(kv_layer, 0)), static_cast<half*>(cache->v_ptr(kv_layer, 0)),
+            block_stride, row_elems, kv_block_size, n, wr_max_blocks, wr_n_seq);
         IMP_CUDA_CHECK_LAUNCH();
     }
 

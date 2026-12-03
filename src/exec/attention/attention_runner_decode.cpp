@@ -1,5 +1,5 @@
-// Decode attention dispatch of GraphExecutor::run_attention (AttnLayerPass, executor_attention_pass.h).
-// NOT a standalone TU: textually #include'd at the end of executor_attention.cpp (one TU, see
+// Decode attention dispatch of AttentionRunner::run_attention (AttnLayerPass, attention_runner_pass.h).
+// NOT a standalone TU: textually #include'd at the end of attention_runner.cpp (one TU, see
 // filesize_thresholds.toml). Omitted from CMake; must not be compiled alone.
 // clang-format off: designated-initializer argument lists stay packed (file-size gate)
 #include <utility>
@@ -66,9 +66,9 @@ void AttnLayerPass::decode_attend(const InferenceState& sub_state, int sub_n, in
     // NVFP4 split-K sizes on the context the kernel walks (#2440): past the engage length a sparse row
     // holds the budget, below it the identity copy of the whole context.
     const bool sparse_selects = attn_bt != sub_block_tables &&
-                                sub_state.max_context_len > ex.qscratch_.sparse_engage_blocks * kv_bs;
+                                sub_state.max_context_len > ex.svc_.qscratch.sparse_engage_blocks * kv_bs;
     const int attn_max_ctx = sparse_selects ? std::min(sub_state.max_context_len,
-                                                       ex.qscratch_.sparse_budget_blocks * kv_bs)
+                                                       ex.svc_.qscratch.sparse_budget_blocks * kv_bs)
                                             : sub_state.max_context_len;
 
     // Every KV dtype takes split-K from the engine scratch (null = none). INT4, INT8 and MXFP4-KV
@@ -89,8 +89,8 @@ void AttnLayerPass::decode_attend(const InferenceState& sub_state, int sub_n, in
                                      .n_sinks = layer_n_sinks,
                                      .attn_sinks = attn_sinks,
                                      .q8_epi = &q8_epi,
-                                     .splitk = {.ptr = ex.qscratch_.splitk.data(),
-                                                .size = ex.qscratch_.splitk_size}};
+                                     .splitk = {.ptr = ex.svc_.qscratch.splitk.data(),
+                                                .size = ex.svc_.qscratch.splitk_size}};
     PagedDecodeTensorArgs sel = full;
     sel.block_tables = attn_bt;
     sel.context_lens = attn_ctx_lens;
@@ -128,7 +128,7 @@ void AttnLayerPass::decode_mla_absorbed(const InferenceState& sub_state, const T
                          .nope_dim = cfg.qk_nope_head_dim,
                          .kv_lora_rank = cfg.kv_lora_rank,
                          .v_head_dim = cfg.v_head_dim,
-                         .max_seq = ex.mla_absorb_max_seq_,
+                         .max_seq = ex.svc_.mla_absorb_max_seq,
                          .scale = scale,
                          .stream = stream});
 }
@@ -194,7 +194,7 @@ void AttnLayerPass::decode_sparse_select(const InferenceState& sub_state, int su
                                          const Tensor& q4, KVCache* cache, int kv_layer, int kv_bs,
                                          const int* sub_block_tables, const int*& attn_bt,
                                          const int*& attn_ctx_lens, int& attn_max_blocks) {
-    auto& qs = ex.qscratch_;
+    auto& qs = ex.svc_.qscratch;
     // max_context_len bounds every row (a captured graph holds its pow2 high-water mark): at or
     // below the engage length the selection is an identity copy, so skip both kernels (6.7 us
     // per layer at 32 streams, Qwen3-14B-NVFP4).

@@ -160,7 +160,7 @@ bool RaggedPrefill::plan_chunk(Wave& w, Request& req, const SnapshotInputs& in, 
                 IMP_LOG_ERROR(
                     "Prompt (%d tokens) exceeds the chunked-attention workspace for this model "
                     "(S-matrix cap %d) — cancelling request %d.",
-                    c.total, ex->attn_scores_cap(), req.id);
+                    c.total, ex->attention().attn_scores_cap(), req.id);
                 req.status = RequestStatus::CANCELLED;
                 return false;
             }

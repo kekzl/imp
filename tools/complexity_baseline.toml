@@ -2,7 +2,7 @@
 #
 # Threshold 25: lizard's "hard to test" band; 203 functions in src/ exceeded it
 # on 467bd5f8 (lizard 1.17.31), 148 of them below the 200-LOC function-size warn.
-# This counter: 202 (lizard's #203 is the executor_attention_prefill.cpp fragment,
+# This counter: 202 (lizard's #203 is the attention_runner_prefill.cpp fragment,
 # charged here to run_attention); 3789 of 3821 shared functions equal lizard's CCN.
 # Every entry is a CEILING: growth by 1 fails, shrinking is a NOTE.
 # Pins only shrink: scripts/ci_static_gates.sh passes the base branch's copy as

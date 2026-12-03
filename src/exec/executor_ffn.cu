@@ -132,7 +132,7 @@ void FfnLayerPass::set_l2_hint() {
 //    For FP32 accumulator path: residual is kept in fp32_hidden_, skip FP16 copy.
 // Qwen3.5: uses post_attn_norm instead of ffn_norm (ffn_norm is null)
 void FfnLayerPass::plan_down_fusion_m1() {
-    ffn_norm_w = &GraphExecutor::ffn_norm_weight_(ly);
+    ffn_norm_w = &ffn_norm_weight(ly);
     has_post_ffn_norm = (ly.post_ffn_norm.data != nullptr);
     using_fp32_accum = (ex.fp32_accum_buf_.get() != nullptr && has_post_ffn_norm);
 
@@ -244,8 +244,8 @@ void FfnLayerPass::gate_up_nvfp4(const WeightHandle* hwg, const WeightHandle* hw
     const bool nv_g_secondary = (nv_g_e != nullptr);
     const bool nv_u_secondary = (nv_u_e != nullptr);
     int d = static_cast<int>(h.shape[1]);
-    const NvFP4NormFoldIn ffn_fold = ex.norm_fold_or_norm_(true, h, *ffn_norm_w, no, kInvalidTensorID, n, eps,
-                                                           ctx.mode, stream);
+    const NvFP4NormFoldIn ffn_fold = ex.fold_.norm_fold_or_norm_(true, h, *ffn_norm_w, no, kInvalidTensorID,
+                                                                 n, eps, ctx.mode, stream);
     int ffn_rows = static_cast<int>(ly.w_gate.shape[0]);
     // Pick source: secondary NVFP4 cache (Q8_0/Q6_K/Q5_K) is already a
     // populated struct; primary-tier handle needs reconstruction.
@@ -435,7 +435,7 @@ void FfnLayerPass::down_nvfp4() {
         }
         gemv_nvfp4_residual(wd_nvfp4, static_cast<const half*>(so.data), static_cast<half*>(h.data),
                             static_cast<const half*>(h.data), M_d, K_d, stream,
-                            ex.norm_fold_arm_(layer, /*after_ffn=*/true, no));
+                            ex.fold_.norm_fold_arm_(layer, /*after_ffn=*/true, no));
     }
     ex.gemm_.record_dense_({ly.w_down_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }

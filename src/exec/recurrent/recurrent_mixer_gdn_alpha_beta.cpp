@@ -14,7 +14,14 @@
 #include "core/logging.h"
 #include "core/process_diag.h"
 #include "compute/mmq_q8_imma.h"
-#include "exec/executor.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/gemm/norm_fold.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_caches.h"
+#include "exec/recurrent/recurrent_mixer.h"
+#include "exec/weight_handle.h"
+#include "model/model.h"
 #include "exec/gemm_context.h"
 #include "exec/workspace_sizes.h"
 #include "quant/fp8_gemv_fold.h"
@@ -50,30 +57,30 @@ bool narrow_operands_ok(const Tensor& input, const Tensor& alpha_out, const Tens
 
 }  // namespace
 
-bool GraphExecutor::try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_id, const Tensor& input,
-                                               Tensor& alpha_out, Tensor& beta_out, cudaStream_t stream) {
+bool RecurrentMixer::try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_id, const Tensor& input,
+                                                Tensor& alpha_out, Tensor& beta_out, cudaStream_t stream) {
     const int M = static_cast<int>(input.shape[0]);
     const bool prefill = M > 32;
     // runtime.deterministic: prefill at split 1 (no workspace), a row's bits independent of M.
     // cuBLAS picks its algorithm per M bucket (#2556).
     const bool det_prefill = prefill && process_diag_deterministic();
-    if (prefill ? (!det_prefill && gdn_ws_.ab_prefill.get() == nullptr) : gdn_ws_.ab.get() == nullptr)
+    if (prefill ? (!det_prefill && svc_.gdn_ws.ab_prefill.get() == nullptr) : svc_.gdn_ws.ab.get() == nullptr)
         return false;
     if (alpha_id == kInvalidTensorID || beta_id == kInvalidTensorID)
         return false;
-    if (lora_ != nullptr || calib_)
+    if (svc_.lora != nullptr || svc_.calib)
         return false;
     const TensorID ab_ids[2] = {alpha_id, beta_id};
     if (!narrow_operands_ok(input, alpha_out, beta_out))
         return false;
     const int64_t K = input.shape[1];
     const int64_t N = alpha_out.shape[1];
-    const half* wa = fp16_weight_ptr(registry_.handle(alpha_id), N, K);
-    const half* wb = fp16_weight_ptr(registry_.handle(beta_id), N, K);
+    const half* wa = fp16_weight_ptr(svc_.registry.handle(alpha_id), N, K);
+    const half* wb = fp16_weight_ptr(svc_.registry.handle(beta_id), N, K);
     if (!wa || !wb) {
-        if (!gdn_ws_.ab_narrow_logged) {
-            gdn_ws_.ab_narrow_logged = true;
-            const auto& h = registry_.handle(alpha_id);
+        if (!svc_.gdn_ws.ab_narrow_logged) {
+            svc_.gdn_ws.ab_narrow_logged = true;
+            const auto& h = svc_.registry.handle(alpha_id);
             IMP_LOG_INFO(
                 "gdn alpha/beta narrow GEMM declined: alpha tier=%d source_qtype=%d shape=[%lld,%lld] "
                 "expected [%lld,%lld] fp16_cache=%d (two-call route)",
@@ -86,10 +93,10 @@ bool GraphExecutor::try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_
         const bool ok = gemm_f16_narrow_prefill(static_cast<const half*>(input.data), M, static_cast<int>(K),
                                                 wa, static_cast<half*>(alpha_out.data), static_cast<int>(N),
                                                 wb, static_cast<half*>(beta_out.data), static_cast<int>(N),
-                                                det_prefill ? nullptr : gdn_ws_.ab_prefill.get(),
-                                                det_prefill ? 0 : gdn_ws_.ab_prefill_bytes, stream);
-        if (ok && !gdn_ws_.ab_prefill_logged) {
-            gdn_ws_.ab_prefill_logged = true;
+                                                det_prefill ? nullptr : svc_.gdn_ws.ab_prefill.get(),
+                                                det_prefill ? 0 : svc_.gdn_ws.ab_prefill_bytes, stream);
+        if (ok && !svc_.gdn_ws.ab_prefill_logged) {
+            svc_.gdn_ws.ab_prefill_logged = true;
             IMP_LOG_INFO("gdn alpha/beta prefill GEMM ACTIVE (M=%d, K=%lld, N=%lld x 2)", M, (long long)K,
                          (long long)N);
         }
@@ -98,9 +105,9 @@ bool GraphExecutor::try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_
     const bool ok = gemm_f16_narrow_smallm(static_cast<const half*>(input.data), M, static_cast<int>(K), wa,
                                            static_cast<half*>(alpha_out.data), static_cast<int>(N), wb,
                                            static_cast<half*>(beta_out.data), static_cast<int>(N),
-                                           gdn_ws_.ab.get(), gdn_ws_.ab_bytes, stream);
-    if (ok && !gdn_ws_.ab_narrow_logged) {
-        gdn_ws_.ab_narrow_logged = true;
+                                           svc_.gdn_ws.ab.get(), svc_.gdn_ws.ab_bytes, stream);
+    if (ok && !svc_.gdn_ws.ab_narrow_logged) {
+        svc_.gdn_ws.ab_narrow_logged = true;
         IMP_LOG_INFO("gdn alpha/beta narrow GEMM ACTIVE (M=%d, K=%lld, N=%lld x 2)", M, (long long)K,
                      (long long)N);
     }
@@ -108,10 +115,10 @@ bool GraphExecutor::try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_
 }
 
 // Mirrors the M=1, beta=0 NVFP4 cases of gemm_via_handle_ (gemm/gemm_router_dispatch.cpp).
-bool GraphExecutor::nvfp4_decode_weight_(TensorID id, NvFP4QuantResult& out) const {
+bool RecurrentMixer::nvfp4_decode_weight_(TensorID id, NvFP4QuantResult& out) const {
     if (id == kInvalidTensorID)
         return false;
-    const WeightHandle& h = registry_.handle(id);
+    const WeightHandle& h = svc_.registry.handle(id);
     const StorageTier decode = (h.decode_tier == StorageTier::Undefined) ? h.primary_tier : h.decode_tier;
     if (decode == StorageTier::NVFP4_LINEAR) {
         if (h.entries.nvfp4 == nullptr)
@@ -152,13 +159,13 @@ static bool gdn_ab_rows(const TransformerLayer& ly, const Registry& reg, int64_t
     return wa && wb;
 }
 
-bool GraphExecutor::try_gdn_input_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
-                                            Tensor& gate_out, int n_heads, const GemmMode& mode,
-                                            cudaStream_t stream, const NvFP4NormFoldIn& fold) {
-    if (!m1_fusion_mode_ok(mode) || calib_ || n_heads <= 0)
+bool RecurrentMixer::try_gdn_input_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
+                                             Tensor& gate_out, int n_heads, const GemmMode& mode,
+                                             cudaStream_t stream, const NvFP4NormFoldIn& fold) {
+    if (!m1_fusion_mode_ok(mode) || svc_.calib || n_heads <= 0)
         return false;
     if (input.shape[0] != 1 || input.qtype != QType::F16 || proj.qtype != QType::F16 ||
-        gate_out.qtype != QType::F16 || compute_dtype_ != QType::F16 || ssm_dt_buf_.data == nullptr)
+        gate_out.qtype != QType::F16 || svc_.compute_dtype != QType::F16 || svc_.ssm_dt_buf.data == nullptr)
         return false;
     const int64_t K = input.shape[1];
     NvFP4QuantResult w_in, w_gate;
@@ -169,17 +176,18 @@ bool GraphExecutor::try_gdn_input_fused_m1_(const TransformerLayer& ly, const Te
     const int64_t N = n_heads;
     const half* wa = nullptr;
     const half* wb = nullptr;
-    if (!gdn_ab_rows(ly, registry_, N, K, wa, wb))
+    if (!gdn_ab_rows(ly, svc_.registry, N, K, wa, wb))
         return false;
-    half* alpha_out = static_cast<half*>(ssm_dt_buf_.data);
-    half* beta_out = reinterpret_cast<half*>(static_cast<char*>(ssm_dt_buf_.data) +
+    half* alpha_out = static_cast<half*>(svc_.ssm_dt_buf.data);
+    half* beta_out = reinterpret_cast<half*>(static_cast<char*>(svc_.ssm_dt_buf.data) +
                                              exec_gdn_beta_offset(1, static_cast<int>(N), sizeof(half)));
     const bool ok = gemv_nvfp4_gdn_input_fused(w_in, w_gate, wa, wb, static_cast<int>(N),
-                                               static_cast<const half*>(input.data), static_cast<half*>(proj.data),
+                                               static_cast<const half*>(input.data),
+                                               static_cast<half*>(proj.data),
                                                static_cast<half*>(gate_out.data), alpha_out, beta_out,
                                                static_cast<int>(K), stream, fold);
-    if (ok && !gdn_ws_.m1_input_logged) {
-        gdn_ws_.m1_input_logged = true;
+    if (ok && !svc_.gdn_ws.m1_input_logged) {
+        svc_.gdn_ws.m1_input_logged = true;
         IMP_LOG_INFO("gdn M=1 fused input GEMV ACTIVE (K=%lld, rows %lld + %lld + 2 x %lld)", (long long)K,
                      (long long)w_in.N, (long long)w_gate.N, (long long)N);
     }
@@ -187,16 +195,16 @@ bool GraphExecutor::try_gdn_input_fused_m1_(const TransformerLayer& ly, const Te
     return gemm_.record_dense_if_(ok, ids, 4, DensePath::GDN_INPUT_GEMV_NVFP4);
 }
 
-int GraphExecutor::gdn_unpacked_input_(const TransformerLayer& ly, const Tensor& h, Tensor& no, Tensor& proj,
-                                       int inner, int n_heads, float eps, const NvFP4NormFoldIn& in_fold,
-                                       const GemmContext& ctx, cudaStream_t stream) {
+int RecurrentMixer::gdn_unpacked_input_(const TransformerLayer& ly, const Tensor& h, Tensor& no, Tensor& proj,
+                                        int inner, int n_heads, float eps, const NvFP4NormFoldIn& in_fold,
+                                        const GemmContext& ctx, cudaStream_t stream) {
     const int n = static_cast<int>(no.shape[0]);
     // Batched-decode sibling pair: in-projection and gate both consume `no`,
     // and the gate output buffer (ssm_z_buf_) is untouched until
     // RMSNormGated after the scan, so computing the gate here is a pure
     // reorder; one smallm v2 launch for both when both route there.
     int64_t gate_shape_early[2] = {static_cast<int64_t>(n), static_cast<int64_t>(inner)};
-    Tensor gate_early(ssm_z_buf_.data, compute_dtype_, 2, gate_shape_early, true);
+    Tensor gate_early(svc_.ssm_z_buf.data, svc_.compute_dtype, 2, gate_shape_early, true);
     // M=1: in_proj, gate, alpha and beta in one GEMV
     // launch; alpha/beta land in the 4-call layout of step 4 of run_gdn.
     if (try_gdn_input_fused_m1_(ly, no, proj, gate_early, n_heads, ctx.mode, stream, in_fold))
@@ -206,7 +214,7 @@ int GraphExecutor::gdn_unpacked_input_(const TransformerLayer& ly, const Tensor&
         try_gdn_input_fp8_fold_m1_(ly, no, proj, gate_early, n_heads, ctx.mode, stream, in_fold))
         return kGdnM1Fused | kGdnGateDone;
     if (in_fold.ssq)
-        rmsnorm(h, ly.attn_norm, no, eps, stream, norm_w_off_);
+        rmsnorm(h, ly.attn_norm, no, eps, stream, svc_.norm_w_off);
     // M=1 GGUF: the dp4a-routed projections of mixed qtypes in one launch.
     int d = try_gdn_input_dp4a_m1_(ly, no, proj, gate_early, n_heads, ctx, stream);
     bool in_done = (d & kGdnDp4aIn) != 0;
@@ -222,10 +230,10 @@ int GraphExecutor::gdn_unpacked_input_(const TransformerLayer& ly, const Tensor&
     return d;
 }
 
-const void* GraphExecutor::dp4a_m1_source_(TensorID id, int64_t N, int64_t K, QType& qtype) const {
-    if (id < 0 || id >= static_cast<TensorID>(registry_.size()))
+const void* RecurrentMixer::dp4a_m1_source_(TensorID id, int64_t N, int64_t K, QType& qtype) const {
+    if (id < 0 || id >= static_cast<TensorID>(svc_.registry.size()))
         return nullptr;
-    const WeightHandle& h = registry_.handle(id);
+    const WeightHandle& h = svc_.registry.handle(id);
     const StorageTier decode = (h.decode_tier == StorageTier::Undefined) ? h.primary_tier : h.decode_tier;
     if ((decode != StorageTier::FP16 && decode != StorageTier::Undefined) || h.source_released ||
         h.source_data == nullptr || h.shape[0] != N || h.shape[1] != K ||
@@ -236,17 +244,17 @@ const void* GraphExecutor::dp4a_m1_source_(TensorID id, int64_t N, int64_t K, QT
     return h.source_data;
 }
 
-int GraphExecutor::try_gdn_input_dp4a_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
-                                          Tensor& gate_out, int n_heads, const GemmContext& ctx,
-                                          cudaStream_t stream) {
-    if (ctx.mode.spec_verify || calib_ || lora_ != nullptr || n_heads <= 0 || ctx.force_mmvq ||
+int RecurrentMixer::try_gdn_input_dp4a_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
+                                           Tensor& gate_out, int n_heads, const GemmContext& ctx,
+                                           cudaStream_t stream) {
+    if (ctx.mode.spec_verify || svc_.calib || svc_.lora != nullptr || n_heads <= 0 || ctx.force_mmvq ||
         input.shape[0] != 1 || input.qtype != QType::F16 || proj.qtype != QType::F16 ||
-        gate_out.qtype != QType::F16 || ssm_dt_buf_.data == nullptr ||
-        ly.gdn_alpha_beta_packed.data != nullptr || qscratch_.q8_1_buf.data() == nullptr ||
-        qscratch_.d8_buf.data() == nullptr)
+        gate_out.qtype != QType::F16 || svc_.ssm_dt_buf.data == nullptr ||
+        ly.gdn_alpha_beta_packed.data != nullptr || svc_.qscratch.q8_1_buf.data() == nullptr ||
+        svc_.qscratch.d8_buf.data() == nullptr)
         return 0;
     const int64_t K = input.shape[1];
-    if (K % 32 != 0 || K / 32 > qscratch_.q8_1_max_blocks)
+    if (K % 32 != 0 || K / 32 > svc_.qscratch.q8_1_max_blocks)
         return 0;
     Dp4aGemvSeg segs[kDp4aMultiMaxSegs];
     int n = 0;
@@ -267,18 +275,18 @@ int GraphExecutor::try_gdn_input_dp4a_m1_(const TransformerLayer& ly, const Tens
     QType qb = QType::NONE;
     if (dp4a_m1_source_(ly.gdn_alpha_id, n_heads, K, qa) != nullptr &&
         dp4a_m1_source_(ly.gdn_beta_id, n_heads, K, qb) != nullptr) {
-        half* alpha_out = static_cast<half*>(ssm_dt_buf_.data);
-        half* beta_out = reinterpret_cast<half*>(static_cast<char*>(ssm_dt_buf_.data) +
+        half* alpha_out = static_cast<half*>(svc_.ssm_dt_buf.data);
+        half* beta_out = reinterpret_cast<half*>(static_cast<char*>(svc_.ssm_dt_buf.data) +
                                                  exec_gdn_beta_offset(1, n_heads, sizeof(half)));
         add(ly.gdn_alpha_id, n_heads, alpha_out, kGdnDp4aAb);
         add(ly.gdn_beta_id, n_heads, beta_out, kGdnDp4aAb);
     }
     if (n < 2)
         return 0;  // nothing to merge: the per-projection route is the same launch count
-    auto* q8 = qscratch_.q8_1_buf.data();
-    quantize_fp16_to_q8_1(static_cast<const half*>(input.data), q8, qscratch_.d8_buf.data(),
+    auto* q8 = svc_.qscratch.q8_1_buf.data();
+    quantize_fp16_to_q8_1(static_cast<const half*>(input.data), q8, svc_.qscratch.d8_buf.data(),
                           static_cast<int>(K), stream);
-    if (!gemv_dp4a_multi(segs, n, q8, qscratch_.d8_buf.data(), static_cast<int>(K), stream))
+    if (!gemv_dp4a_multi(segs, n, q8, svc_.qscratch.d8_buf.data(), static_cast<int>(K), stream))
         throw std::runtime_error("try_gdn_input_dp4a_m1_: gemv_dp4a_multi refused vetted segments");
     static LogOnce logged;  // activity proof, once
     if (logged.first()) {
@@ -289,14 +297,14 @@ int GraphExecutor::try_gdn_input_dp4a_m1_(const TransformerLayer& ly, const Tens
     return done;
 }
 
-bool GraphExecutor::dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int n, const Tensor& input,
-                                   const GemmContext& ctx, cudaStream_t stream) {
-    if (ctx.mode.spec_verify || calib_ || lora_ != nullptr || n < 2 || n > kDp4aMultiMaxSegs ||
+bool RecurrentMixer::dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int n, const Tensor& input,
+                                    const GemmContext& ctx, cudaStream_t stream) {
+    if (ctx.mode.spec_verify || svc_.calib || svc_.lora != nullptr || n < 2 || n > kDp4aMultiMaxSegs ||
         ctx.force_mmvq || input.shape[0] != 1 || input.qtype != QType::F16 ||
-        qscratch_.q8_1_buf.data() == nullptr || qscratch_.d8_buf.data() == nullptr)
+        svc_.qscratch.q8_1_buf.data() == nullptr || svc_.qscratch.d8_buf.data() == nullptr)
         return false;
     const int64_t K = input.shape[1];
-    if (K % 32 != 0 || K / 32 > qscratch_.q8_1_max_blocks)
+    if (K % 32 != 0 || K / 32 > svc_.qscratch.q8_1_max_blocks)
         return false;
     Dp4aGemvSeg segs[kDp4aMultiMaxSegs];
     for (int i = 0; i < n; ++i) {
@@ -307,10 +315,10 @@ bool GraphExecutor::dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int
             return false;
         segs[i] = {w, qt, static_cast<half*>(outs[i]->data), static_cast<int>(outs[i]->shape[1])};
     }
-    auto* q8 = qscratch_.q8_1_buf.data();
-    quantize_fp16_to_q8_1(static_cast<const half*>(input.data), q8, qscratch_.d8_buf.data(),
+    auto* q8 = svc_.qscratch.q8_1_buf.data();
+    quantize_fp16_to_q8_1(static_cast<const half*>(input.data), q8, svc_.qscratch.d8_buf.data(),
                           static_cast<int>(K), stream);
-    if (!gemv_dp4a_multi(segs, n, q8, qscratch_.d8_buf.data(), static_cast<int>(K), stream))
+    if (!gemv_dp4a_multi(segs, n, q8, svc_.qscratch.d8_buf.data(), static_cast<int>(K), stream))
         throw std::runtime_error("dp4a_multi_m1_: gemv_dp4a_multi refused vetted segments");
     static LogOnce logged;  // activity proof, once
     if (logged.first()) {
@@ -320,11 +328,11 @@ bool GraphExecutor::dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int
     return gemm_.record_dense_if_(true, ids, n, DensePath::DP4A_MULTI_M1);
 }
 
-bool GraphExecutor::gdn_out_residual_m1_ok_(const TransformerLayer& ly, int n, const Tensor& h,
-                                            const GemmMode& mode) const {
+bool RecurrentMixer::gdn_out_residual_m1_ok_(const TransformerLayer& ly, int n, const Tensor& h,
+                                             const GemmMode& mode) const {
     if (n != 1 || h.qtype != QType::F16)
         return false;
-    if (!m1_fusion_mode_ok(mode) || calib_ || lora_ != nullptr)
+    if (!m1_fusion_mode_ok(mode) || svc_.calib || svc_.lora != nullptr)
         return false;
     NvFP4QuantResult w;
     if (nvfp4_decode_weight_(ly.ssm_out_id, w))
@@ -334,10 +342,10 @@ bool GraphExecutor::gdn_out_residual_m1_ok_(const TransformerLayer& ly, int n, c
 }
 
 // Mirrors the M=1 FP8 case of gemm_via_handle_ (gemm/gemm_router_dispatch.cpp).
-bool GraphExecutor::fp8_decode_weight_(TensorID id, Fp8M1Weight& out) const {
+bool RecurrentMixer::fp8_decode_weight_(TensorID id, Fp8M1Weight& out) const {
     if (id == kInvalidTensorID)
         return false;
-    const WeightHandle& h = registry_.handle(id);
+    const WeightHandle& h = svc_.registry.handle(id);
     const StorageTier decode = (h.decode_tier == StorageTier::Undefined) ? h.primary_tier : h.decode_tier;
     if (decode != StorageTier::FP8)
         return false;
@@ -352,13 +360,13 @@ bool GraphExecutor::fp8_decode_weight_(TensorID id, Fp8M1Weight& out) const {
     return true;
 }
 
-bool GraphExecutor::try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
-                                               Tensor& gate_out, int n_heads, const GemmMode& mode,
-                                               cudaStream_t stream, const NvFP4NormFoldIn& fold) {
-    if (!m1_fusion_mode_ok(mode) || calib_ || lora_ != nullptr || n_heads <= 0)
+bool RecurrentMixer::try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
+                                                Tensor& gate_out, int n_heads, const GemmMode& mode,
+                                                cudaStream_t stream, const NvFP4NormFoldIn& fold) {
+    if (!m1_fusion_mode_ok(mode) || svc_.calib || svc_.lora != nullptr || n_heads <= 0)
         return false;
     if (input.shape[0] != 1 || input.qtype != QType::F16 || proj.qtype != QType::F16 ||
-        gate_out.qtype != QType::F16 || compute_dtype_ != QType::F16 || ssm_dt_buf_.data == nullptr)
+        gate_out.qtype != QType::F16 || svc_.compute_dtype != QType::F16 || svc_.ssm_dt_buf.data == nullptr)
         return false;
     const int64_t K = input.shape[1];
     Fp8M1Weight w_in, w_gate;
@@ -369,7 +377,7 @@ bool GraphExecutor::try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const
     const int64_t N = n_heads;
     const half* wa = nullptr;
     const half* wb = nullptr;
-    if (!gdn_ab_rows(ly, registry_, N, K, wa, wb))
+    if (!gdn_ab_rows(ly, svc_.registry, N, K, wa, wb))
         return false;
     Fp8GdnInputArgs a;
     a.w_in = static_cast<const uint8_t*>(w_in.data);
@@ -383,8 +391,8 @@ bool GraphExecutor::try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const
     a.x = static_cast<const half*>(input.data);
     a.y_in = static_cast<half*>(proj.data);
     a.y_gate = static_cast<half*>(gate_out.data);
-    a.y_alpha = static_cast<half*>(ssm_dt_buf_.data);
-    a.y_beta = reinterpret_cast<half*>(static_cast<char*>(ssm_dt_buf_.data) +
+    a.y_alpha = static_cast<half*>(svc_.ssm_dt_buf.data);
+    a.y_beta = reinterpret_cast<half*>(static_cast<char*>(svc_.ssm_dt_buf.data) +
                                        exec_gdn_beta_offset(1, static_cast<int>(N), sizeof(half)));
     a.n_in = static_cast<int>(w_in.N);
     a.n_gate = static_cast<int>(w_gate.N);
@@ -392,8 +400,8 @@ bool GraphExecutor::try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const
     a.K = static_cast<int>(K);
     a.fold = fold;
     gemv_fp8_gdn_input(a, stream);
-    if (!gdn_ws_.m1_fp8_input_logged) {
-        gdn_ws_.m1_fp8_input_logged = true;
+    if (!svc_.gdn_ws.m1_fp8_input_logged) {
+        svc_.gdn_ws.m1_fp8_input_logged = true;
         IMP_LOG_INFO(
             "gdn M=1 FP8 fused input GEMV on the folded norm row ACTIVE (K=%lld, rows %lld + %lld + 2 x "
             "%lld)",
@@ -404,8 +412,8 @@ bool GraphExecutor::try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const
     return true;
 }
 
-void GraphExecutor::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, const Tensor& y, Tensor& h,
-                                         cudaStream_t stream) {
+void RecurrentMixer::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, const Tensor& y, Tensor& h,
+                                          cudaStream_t stream) {
     NvFP4QuantResult w;
     Fp8M1Weight w8;
     if (!nvfp4_decode_weight_(ly.ssm_out_id, w) && fp8_decode_weight_(ly.ssm_out_id, w8)) {
@@ -413,9 +421,11 @@ void GraphExecutor::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, 
             throw std::runtime_error("gdn_out_residual_m1_: FP8 out-projection shape changed after the gate");
         gemv_fp8_residual(w8.data, w8.scale, w8.row_scales, static_cast<const half*>(y.data),
                           static_cast<half*>(h.data), static_cast<int>(w8.N), static_cast<int>(w8.K),
-                          norm_fold_arm_(layer, /*after_ffn=*/false, view_tokens(norm_out_, 1)), stream);
-        if (!gdn_ws_.m1_out_logged) {
-            gdn_ws_.m1_out_logged = true;
+                          fold_.norm_fold_arm_(layer, /*after_ffn=*/false,
+                                               svc_.view_tokens(svc_.norm_out, 1)),
+                          stream);
+        if (!svc_.gdn_ws.m1_out_logged) {
+            svc_.gdn_ws.m1_out_logged = true;
             IMP_LOG_INFO("gdn M=1 FP8 out-projection with residual epilogue ACTIVE (N=%lld, K=%lld)",
                          (long long)w8.N, (long long)w8.K);
         }
@@ -428,20 +438,21 @@ void GraphExecutor::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, 
     // One thread owns each output row: it reads residual[row] before it
     // writes y[row], so h may be both.
     gemv_nvfp4_residual(w, static_cast<const half*>(y.data), static_cast<half*>(h.data),
-                        static_cast<const half*>(h.data), static_cast<int>(w.N), static_cast<int>(w.K), stream,
-                        norm_fold_arm_(layer, /*after_ffn=*/false, view_tokens(norm_out_, 1)));
-    if (!gdn_ws_.m1_out_logged) {
-        gdn_ws_.m1_out_logged = true;
+                        static_cast<const half*>(h.data), static_cast<int>(w.N), static_cast<int>(w.K),
+                        stream,
+                        fold_.norm_fold_arm_(layer, /*after_ffn=*/false, svc_.view_tokens(svc_.norm_out, 1)));
+    if (!svc_.gdn_ws.m1_out_logged) {
+        svc_.gdn_ws.m1_out_logged = true;
         IMP_LOG_INFO("gdn M=1 out-projection with residual epilogue ACTIVE (N=%lld, K=%lld)", (long long)w.N,
                      (long long)w.K);
     }
     gemm_.record_dense_({ly.ssm_out_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }
 
-bool GraphExecutor::try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
-                                           Tensor& k_out, Tensor& v_out, const GemmMode& mode,
-                                           cudaStream_t stream, const NvFP4NormFoldIn& fold) {
-    if (!m1_fusion_mode_ok(mode) || calib_)
+bool RecurrentMixer::try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
+                                            Tensor& k_out, Tensor& v_out, const GemmMode& mode,
+                                            cudaStream_t stream, const NvFP4NormFoldIn& fold) {
+    if (!m1_fusion_mode_ok(mode) || svc_.calib)
         return false;
     if (input.shape[0] != 1 || input.qtype != QType::F16 || q_out.qtype != QType::F16 ||
         k_out.qtype != QType::F16 || v_out.qtype != QType::F16)
@@ -455,8 +466,9 @@ bool GraphExecutor::try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Ten
         wv.N != v_out.shape[1])
         return false;
     gemv_nvfp4_qkv_fused(wq, wk, wv, static_cast<const half*>(input.data), static_cast<half*>(q_out.data),
-                         static_cast<half*>(k_out.data), static_cast<half*>(v_out.data), static_cast<int>(wq.N),
-                         static_cast<int>(wk.N), static_cast<int>(wv.N), static_cast<int>(K), stream, fold);
+                         static_cast<half*>(k_out.data), static_cast<half*>(v_out.data),
+                         static_cast<int>(wq.N), static_cast<int>(wk.N), static_cast<int>(wv.N),
+                         static_cast<int>(K), stream, fold);
     if (!attn_m1_qkv_logged_) {
         attn_m1_qkv_logged_ = true;
         IMP_LOG_INFO("attention M=1 fused q|k|v NVFP4 GEMV ACTIVE (K=%lld, rows %lld + %lld + %lld)",
@@ -468,12 +480,12 @@ bool GraphExecutor::try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Ten
 
 // Uncached Q8_0 gate/alpha/beta at rows 2..32 reuse the IMMA quantize of `no` that ssm_in (any IMMA
 // kind) or the gate wrote. The tag is cleared first, so only this layer's quantize counts (#2416).
-GemmContext GraphExecutor::gdn_q8_reuse_ctx_(int layer, const Tensor& no, const GemmContext& ctx) const {
+GemmContext RecurrentMixer::gdn_q8_reuse_ctx_(int layer, const Tensor& no, const GemmContext& ctx) const {
     const int n = static_cast<int>(no.shape[0]);
-    const auto& ly = model_->layer(layer);
+    const auto& ly = svc_.model->layer(layer);
     auto raw_q8 = [&](TensorID id) {
-        return id >= 0 && id < static_cast<TensorID>(registry_.size()) &&
-               registry_.handle(id).source_qtype == QType::Q8_0 &&
+        return id >= 0 && id < static_cast<TensorID>(svc_.registry.size()) &&
+               svc_.registry.handle(id).source_qtype == QType::Q8_0 &&
                !gemm_.prefill_routes_nvfp4_sfatom_(id, n, ctx.mode);
     };
     if (n < 2 || n > 32 || !raw_q8(ly.gdn_gate_id) || !raw_q8(ly.gdn_alpha_id) || !raw_q8(ly.gdn_beta_id))

@@ -390,7 +390,7 @@ void Engine::warmup() {
     // monotonically non-decreasing, so warmup's contribution survives if already wider than real
     // prefill, and real prefill widens it further when needed.
     if (executor_)
-        executor_->reset_kv_calibration();
+        executor_->attention().reset_kv_calibration();
     prewarm_prefill_graphs_(warmup_id);  // after the reset: the key carries the calibration generation
     const ModelConfig& mc = model_->config();
     attention_apa_warmup(mc.n_heads, mc.n_kv_heads, mc.head_dim, mc.d_model,

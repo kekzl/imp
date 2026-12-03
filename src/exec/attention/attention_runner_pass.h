@@ -1,12 +1,25 @@
 #pragma once
 
-// Per-call state and phases of GraphExecutor::run_attention (executor_attention.cpp and its
-// #include'd fragments). A friend, not members: GraphExecutor is pinned by the class-size gate.
+// Per-call state and phases of AttentionRunner::run_attention (attention_runner.cpp and its
+// #include'd fragments). The runner's only friend; holds the runner, never GraphExecutor.
 // Built on the stack once per layer call; no heap allocation, no virtual call.
 
 #include "compute/attention_paged.h"
 #include "exec/attention_prefill_args.h"
-#include "exec/executor.h"
+#include "exec/attention/attention_runner.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/gemma_pli_state.h"
+#include "exec/weight_caches.h"
+#include "exec/workspace.h"
+#include "quant/mxfp4_sfatom.h"
+#include "exec/inference_state.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_handle.h"
+#include "exec/gemm/norm_fold.h"
+#include "exec/recurrent/recurrent_mixer.h"
+#include "exec/steering/exec_steering.h"
+#include "model/model.h"
 #include "exec/gemm_context.h"
 
 namespace imp {
@@ -14,16 +27,16 @@ namespace imp {
 struct AttnLayerPass {
     using AttnVariant = ModelProfile::AttnVariant;
 
-    AttnLayerPass(GraphExecutor& e, int l, const InferenceState& s, cudaStream_t st)
+    AttnLayerPass(AttentionRunner& e, int l, const InferenceState& s, cudaStream_t st)
         : ex(e), layer(l), state(s), stream(st) {}
 
-    GraphExecutor& ex;
+    AttentionRunner& ex;  // the runner
     const int layer;
     const InferenceState& state;
     const cudaStream_t stream;
-    const ModelConfig& cfg = ex.model_->config();
-    const ModelProfile& prof = ex.model_->profile();
-    const TransformerLayer& ly = ex.model_->layer(layer);
+    const ModelConfig& cfg = ex.svc_.model->config();
+    const ModelProfile& prof = ex.svc_.model->profile();
+    const TransformerLayer& ly = ex.svc_.model->layer(layer);
 
     // Geometry (resolve_geometry): per-layer heads and head_dim.
     int n = 0;
@@ -72,7 +85,7 @@ struct AttnLayerPass {
 
     void run();
 
-    // Prologue (executor_attention.cpp).
+    // Prologue (attention_runner.cpp).
     void resolve_geometry();
     void narrow_heads_from_tensors();
     void bind_views();
@@ -82,7 +95,7 @@ struct AttnLayerPass {
     void save_residual_if_unfused();
     [[nodiscard]] const WeightHandle* handle_of(TensorID id) const;
 
-    // QKV projections (executor_attention_qkv.cpp).
+    // QKV projections (attention_runner_qkv.cpp).
     void project_qkv();
     void project_qkv_mla();
     void project_qkv_dense();
@@ -98,7 +111,7 @@ struct AttnLayerPass {
     [[nodiscard]] GemmContext qkv_kv_ctx() const;
     void qkv_bias_and_lora();
 
-    // Q/K/V post-processing (executor_attention.cpp).
+    // Q/K/V post-processing (attention_runner.cpp).
     void finish_kv_inputs();
     void resolve_rope_window();
     void resolve_tables_and_freqs();
@@ -111,13 +124,13 @@ struct AttnLayerPass {
     void kv_share_and_temperature();
     void prepare_attention();
 
-    // Attention dispatch (executor_attention.cpp).
+    // Attention dispatch (attention_runner.cpp).
     void attend();
     void attend_ragged();
     void attend_prefill_single();
     void attend_decode();
 
-    // Decode attention (executor_attention_decode.cpp).
+    // Decode attention (attention_runner_decode.cpp).
     void decode_attend(const InferenceState& sub_state, int sub_n, int row_begin, Tensor sub_q, Tensor sub_k,
                        Tensor sub_v, Tensor sub_ao, const int* sub_block_tables);
     void decode_mla_absorbed(const InferenceState& sub_state, const Tensor& sub_q, const Tensor& sub_ao);
@@ -129,7 +142,7 @@ struct AttnLayerPass {
     void decode_paged_kernel(QType cache_dtype, const PagedDecodeTensorArgs& full, PagedDecodeTensorArgs sel,
                              KVCache* cache, int kv_layer, int attn_max_ctx, int vhd, const Tensor& sub_k);
 
-    // Prefill attention (executor_attention_prefill.cpp).
+    // Prefill attention (attention_runner_prefill.cpp).
     void prefill_attend_seq(int seq_n, int q_offset, int row_begin, Tensor seq_q, Tensor seq_k, Tensor seq_v,
                             Tensor seq_ao, const int* seq_block_tables, const int* bt_flat,
                             const int* bt_swa_flat, const int* seq_positions);
@@ -151,7 +164,7 @@ struct AttnLayerPass {
                                 Tensor& seq_ao, const Tensor& k_full_t, const Tensor& v_full_t, int seq_n,
                                 int att_ctx, int att_off);
 
-    // Output (executor_attention.cpp).
+    // Output (attention_runner.cpp).
     void mla_compact_output();
     void output_projection();
     void wo_nvfp4_residual();

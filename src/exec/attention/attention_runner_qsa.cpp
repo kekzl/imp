@@ -13,7 +13,14 @@
 #include "core/fallback_site.h"
 #include "core/log_once.h"
 #include "core/logging.h"
-#include "exec/executor.h"
+#include "exec/attention/attention_runner.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/inference_state.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_handle.h"
+#include "exec/workspace.h"
+#include "model/model.h"
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/attention.h"
 #include "exec/executor_helpers.h"
@@ -26,16 +33,17 @@ namespace imp {
 namespace {
 
 FallbackSite s_fb_qsa_debug{"qsa_debug_scratch"};
+}  // namespace
+
+bool AttentionRunner::qsa_layer_(int layer) const {
+    return attention_section(svc_.dispatch_policy()).qsa &&
+           svc_.model->layer(layer).qsa_index_qk.data != nullptr;
 }
 
-bool GraphExecutor::qsa_layer_(int layer) const {
-    return attention_section(dispatch_policy()).qsa && model_->layer(layer).qsa_index_qk.data != nullptr;
-}
-
-QsaGeom GraphExecutor::qsa_geom_(int layer) const {
-    const auto& cfg = model_->config();
+QsaGeom AttentionRunner::qsa_geom_(int layer) const {
+    const auto& cfg = svc_.model->config();
     QsaGeom g{};
-    g.n_heads = (static_cast<int>(model_->layer(layer).qsa_index_qk.shape[0]) / kQsaDim) - 1;
+    g.n_heads = (static_cast<int>(svc_.model->layer(layer).qsa_index_qk.shape[0]) / kQsaDim) - 1;
     g.ratio = cfg.qsa_ratio;
     g.budget = cfg.qsa_budget;
     g.rope_dim = std::min(cfg.rope_dim > 0 ? cfg.rope_dim : cfg.head_dim, kQsaDim);
@@ -44,28 +52,29 @@ QsaGeom GraphExecutor::qsa_geom_(int layer) const {
     return g;
 }
 
-bool GraphExecutor::qsa_alloc_(int max_tokens) {
-    const auto& cfg = model_->config();
+bool AttentionRunner::qsa_alloc_(int max_tokens) {
+    const auto& cfg = svc_.model->config();
     int layer = -1;
     for (int i = 0; i < cfg.n_layers; ++i)
-        if (model_->layer(i).qsa_index_qk.data != nullptr)
+        if (svc_.model->layer(i).qsa_index_qk.data != nullptr)
             layer = i;
     if (layer < 0)
         return true;
-    const int cols = static_cast<int>(model_->layer(layer).qsa_index_qk.shape[0]);
+    const int cols = static_cast<int>(svc_.model->layer(layer).qsa_index_qk.shape[0]);
     const int n_heads = (cols / kQsaDim) - 1;
     if (cols % kQsaDim != 0 || n_heads < 1 || n_heads > 4 || cfg.qsa_ratio <= 0 || cfg.qsa_budget <= 0 ||
-        compute_dtype_ != QType::F16) {
-        IMP_LOG_ERROR("QSA indexer: unsupported shape (index_qk_proj rows %d, ratio %d, budget %d) or "
-                      "compute dtype",
-                      cols, cfg.qsa_ratio, cfg.qsa_budget);
+        svc_.compute_dtype != QType::F16) {
+        IMP_LOG_ERROR(
+            "QSA indexer: unsupported shape (index_qk_proj rows %d, ratio %d, budget %d) or "
+            "compute dtype",
+            cols, cfg.qsa_ratio, cfg.qsa_budget);
         return false;
     }
     const int cap = cfg.qsa_budget + cfg.qsa_ratio - 1;
     qsa_rows_ = cfg::kQsaRows;
     // I5: qsa_store_ owns every QSA device buffer, the members are views of it.
     auto take = [&](size_t bytes, const char* tag) -> void* {
-        qsa_store_.push_back(DeviceOwned<void>::allocate(vram_alloc_, bytes, tag));
+        qsa_store_.push_back(DeviceOwned<void>::allocate(svc_.vram, bytes, tag));
         return qsa_store_.back().get();
     };
     auto alloc_f16 = [&](Tensor& t, int64_t r, int64_t c, const char* tag) {
@@ -92,10 +101,10 @@ bool GraphExecutor::qsa_alloc_(int max_tokens) {
 
 // Context-sized state, sized from the KV cache on the first forward (the cache is built after
 // the workspaces): raw and block keys per QSA layer, score scratch, scratch paged K/V.
-bool GraphExecutor::qsa_ensure_ctx_(const InferenceState& state, cudaStream_t stream) {
+bool AttentionRunner::qsa_ensure_ctx_(const InferenceState& state, cudaStream_t stream) {
     if (qsa_max_ctx_ > 0)
         return true;
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     KVCache* cache = state.kv_cache;
     if (!cache)
         return false;
@@ -106,12 +115,12 @@ bool GraphExecutor::qsa_ensure_ctx_(const InferenceState& state, cudaStream_t st
     const int bpr = (cap + bs - 1) / bs;
     qsa_layers_.assign(cfg.n_layers, QsaLayerState{});
     auto take = [&](size_t bytes, const char* tag) -> void* {
-        qsa_store_.push_back(DeviceOwned<void>::allocate(vram_alloc_, bytes, tag));
+        qsa_store_.push_back(DeviceOwned<void>::allocate(svc_.vram, bytes, tag));
         return qsa_store_.back().get();
     };
     size_t bytes = 0;
     for (int i = 0; i < cfg.n_layers; ++i) {
-        if (model_->layer(i).qsa_index_qk.data == nullptr)
+        if (svc_.model->layer(i).qsa_index_qk.data == nullptr)
             continue;
         QsaLayerState& L = qsa_layers_[i];
         const size_t rk = align256(static_cast<size_t>(max_ctx) * kQsaDim * 2);
@@ -140,7 +149,7 @@ bool GraphExecutor::qsa_ensure_ctx_(const InferenceState& state, cudaStream_t st
     return true;
 }
 
-void GraphExecutor::qsa_free_() {
+void AttentionRunner::qsa_free_() {
     // The views first, then the one release of every buffer (allocation order).
     qsa_layers_.clear();
     qsa_qk_.data = nullptr;
@@ -160,10 +169,10 @@ void GraphExecutor::qsa_free_() {
 
 // Selected-token attention for `rows` query rows (q_rows/o_rows: [rows, nh*hd] FP16) whose
 // token lists sit in qsa_sel_tokens_[0..rows).
-void GraphExecutor::qsa_attend_rows_(int layer, const InferenceState& state, const void* q_rows, void* o_rows,
-                                     int rows, const int* bt, float scale, int ctx_hint,
-                                     cudaStream_t stream) {
-    const auto& cfg = model_->config();
+void AttentionRunner::qsa_attend_rows_(int layer, const InferenceState& state, const void* q_rows,
+                                       void* o_rows, int rows, const int* bt, float scale, int ctx_hint,
+                                       cudaStream_t stream) {
+    const auto& cfg = svc_.model->config();
     KVCache* cache = state.kv_cache;
     const int bs = cache->block_size();
     const int nkv = cfg.n_kv_heads, hd = cfg.head_dim, nh = cfg.n_heads;
@@ -197,37 +206,38 @@ void GraphExecutor::qsa_attend_rows_(int layer, const InferenceState& state, con
     // the dense path splits on the real context, so this must too or the same bytes
     // reduce in a different order.
     const int max_ctx = std::max(1, std::min(cap, ctx_hint > 0 ? ctx_hint : cap));
-    paged_attention_decode({.Q = &Q,
-                            .K_cache = &Ks,
-                            .V_cache = &Vs,
-                            .O = &O,
-                            .block_tables = qsa_scratch_bt_,
-                            .context_lens = qsa_scratch_ctx_,
-                            .block_size = bs,
-                            .scale = scale,
-                            .max_context_len = max_ctx,
-                            .softcap = cfg.attn_logit_softcap,
-                            .stream = stream,
-                            .max_blocks_per_seq = qsa_blocks_per_row_,
-                            .v_head_dim = hd,
-                            .splitk = {.ptr = qscratch_.splitk.data(), .size = qscratch_.splitk_size}});
+    paged_attention_decode(
+        {.Q = &Q,
+         .K_cache = &Ks,
+         .V_cache = &Vs,
+         .O = &O,
+         .block_tables = qsa_scratch_bt_,
+         .context_lens = qsa_scratch_ctx_,
+         .block_size = bs,
+         .scale = scale,
+         .max_context_len = max_ctx,
+         .softcap = cfg.attn_logit_softcap,
+         .stream = stream,
+         .max_blocks_per_seq = qsa_blocks_per_row_,
+         .v_head_dim = hd,
+         .splitk = {.ptr = svc_.qscratch.splitk.data(), .size = svc_.qscratch.splitk_size}});
 }
 
-bool GraphExecutor::qsa_decode_(int layer, const InferenceState& state, const Tensor& no, Tensor& qv,
-                                Tensor& ao, const int* bt, float scale, cudaStream_t stream) {
+bool AttentionRunner::qsa_decode_(int layer, const InferenceState& state, const Tensor& no, Tensor& qv,
+                                  Tensor& ao, const int* bt, float scale, cudaStream_t stream) {
     if (!qsa_seq_ok_ || !qsa_ensure_ctx_(state, stream))
         return false;
     // Proof-of-activity for A/B arms: below budget + ratio - 1 the selection is every
     // token in order, so an arm that never logs this ran bit-identically to dense.
     static LogOnce logged_qsa_active;
-    if (state.max_context_len > model_->config().qsa_budget && logged_qsa_active.first()) {
+    if (state.max_context_len > svc_.model->config().qsa_budget && logged_qsa_active.first()) {
         IMP_LOG_INFO("QSA indexer ACTIVE: ctx %d > budget %d tokens", state.max_context_len,
-                     model_->config().qsa_budget);
+                     svc_.model->config().qsa_budget);
     }
-    const auto& ly = model_->layer(layer);
+    const auto& ly = svc_.model->layer(layer);
     const QsaGeom g = qsa_geom_(layer);
     const QsaLayerState& L = qsa_layers_[layer];
-    Tensor qk = view_tokens(qsa_qk_, 1);
+    Tensor qk = svc_.view_tokens(qsa_qk_, 1);
     gemm(no, ly.qsa_index_qk, qk, 1.0f, 0.0f, stream);
     qsa_prep_queries(static_cast<const half*>(qk.data), state.positions,
                      static_cast<const half*>(ly.qsa_index_q_norm.data), static_cast<half*>(qsa_q_.data),
@@ -240,8 +250,8 @@ bool GraphExecutor::qsa_decode_(int layer, const InferenceState& state, const Te
     return true;
 }
 
-void GraphExecutor::qsa_prefill_(int layer, const InferenceState& state, int n, const Tensor& no, Tensor& qv,
-                                 Tensor& ao, const int* bt, float scale, cudaStream_t stream) {
+void AttentionRunner::qsa_prefill_(int layer, const InferenceState& state, int n, const Tensor& no,
+                                   Tensor& qv, Tensor& ao, const int* bt, float scale, cudaStream_t stream) {
     const int pos0 = state.prefill_offset;
     if (pos0 == 0) {
         qsa_valid_ = 0;
@@ -257,18 +267,19 @@ void GraphExecutor::qsa_prefill_(int layer, const InferenceState& state, int n, 
     if (pos0 > qsa_valid_ || pos0 + n > qsa_max_ctx_) {
         static LogOnce warned;
         if (warned.first()) {
-            IMP_LOG_WARN("QSA indexer: chunk at %d with keys valid to %d (context %d): a resumed prefix has "
-                         "no indexer keys; attention stays dense for this sequence",
-                         pos0, qsa_valid_, qsa_max_ctx_);
+            IMP_LOG_WARN(
+                "QSA indexer: chunk at %d with keys valid to %d (context %d): a resumed prefix has "
+                "no indexer keys; attention stays dense for this sequence",
+                pos0, qsa_valid_, qsa_max_ctx_);
         }
         qsa_seq_ok_ = false;
         return;
     }
-    const auto& ly = model_->layer(layer);
-    const auto& cfg = model_->config();
+    const auto& ly = svc_.model->layer(layer);
+    const auto& cfg = svc_.model->config();
     const QsaGeom g = qsa_geom_(layer);
     const QsaLayerState& L = qsa_layers_[layer];
-    Tensor qk = view_tokens(qsa_qk_, n);
+    Tensor qk = svc_.view_tokens(qsa_qk_, n);
     gemm(no, ly.qsa_index_qk, qk, 1.0f, 0.0f, stream);
     qsa_prep_queries(static_cast<const half*>(qk.data), state.positions,
                      static_cast<const half*>(ly.qsa_index_q_norm.data), static_cast<half*>(qsa_q_.data),
@@ -280,9 +291,9 @@ void GraphExecutor::qsa_prefill_(int layer, const InferenceState& state, int n, 
     qsa_valid_ = pos0 + n;
 
     const int cap = g.budget + g.ratio - 1;
-    const int r0 = attention_section(dispatch_policy()).qsa_force ? 0 : std::max(0, cap - pos0);
+    const int r0 = attention_section(svc_.dispatch_policy()).qsa_force ? 0 : std::max(0, cap - pos0);
     const size_t q_row = static_cast<size_t>(cfg.n_heads) * cfg.head_dim * 2;
-    const bool dbg = attention_section(dispatch_policy()).qsa_debug && layer == 3;
+    const bool dbg = attention_section(svc_.dispatch_policy()).qsa_debug && layer == 3;
     for (int r = r0; r < n; r += qsa_rows_) {
         const int rows = std::min(qsa_rows_, n - r);
         qsa_select(static_cast<const half*>(qsa_q_.data) + (static_cast<size_t>(r) * g.n_heads * kQsaDim),
@@ -300,10 +311,10 @@ void GraphExecutor::qsa_prefill_(int layer, const InferenceState& state, int n, 
 // Diagnostics (attention.qsa_debug): for `rows` query rows (positions p0..), the paged kernel
 // on the REAL cache (ctx = p + 1, the sequence's block table replicated per row) against the
 // dense output already in `o_dense` (FA2) and against the selected path. Logs max |diff|.
-void GraphExecutor::qsa_debug_rows_(int layer, const InferenceState& state, const void* q_rows,
-                                    const void* o_dense, int rows, int p0, const int* bt, float scale,
-                                    cudaStream_t stream) {
-    const auto& cfg = model_->config();
+void AttentionRunner::qsa_debug_rows_(int layer, const InferenceState& state, const void* q_rows,
+                                      const void* o_dense, int rows, int p0, const int* bt, float scale,
+                                      cudaStream_t stream) {
+    const auto& cfg = svc_.model->config();
     KVCache* cache = state.kv_cache;
     const int bs = cache->block_size(), nkv = cfg.n_kv_heads, hd = cfg.head_dim, nh = cfg.n_heads;
     // Prefill hands a flat block table (max_blocks_per_seq = 0): replicate the blocks in use.
@@ -318,10 +329,10 @@ void GraphExecutor::qsa_debug_rows_(int layer, const InferenceState& state, cons
         h_ctx[r] = p0 + r + 1;
     }
     // Owners: released at every return (a partial allocation used to leak here).
-    const auto bt_own = DeviceOwned<int>::allocate(vram_alloc_, h_bt.size() * sizeof(int), "qsa_debug");
-    const auto ctx_own = DeviceOwned<int>::allocate(vram_alloc_, h_ctx.size() * sizeof(int), "qsa_debug");
-    const auto o_own = DeviceOwned<half>::allocate(vram_alloc_, o_elems * sizeof(half), "qsa_debug");
-    const auto o2_own = DeviceOwned<half>::allocate(vram_alloc_, o_elems * sizeof(half), "qsa_debug");
+    const auto bt_own = DeviceOwned<int>::allocate(svc_.vram, h_bt.size() * sizeof(int), "qsa_debug");
+    const auto ctx_own = DeviceOwned<int>::allocate(svc_.vram, h_ctx.size() * sizeof(int), "qsa_debug");
+    const auto o_own = DeviceOwned<half>::allocate(svc_.vram, o_elems * sizeof(half), "qsa_debug");
+    const auto o2_own = DeviceOwned<half>::allocate(svc_.vram, o_elems * sizeof(half), "qsa_debug");
     int *d_bt = bt_own.get(), *d_ctx = ctx_own.get();
     half *d_o = o_own.get(), *d_o2 = o2_own.get();
     if (!d_bt || !d_ctx || !d_o || !d_o2) {
@@ -369,9 +380,10 @@ void GraphExecutor::qsa_debug_rows_(int layer, const InferenceState& state, cons
         d_ps = std::max(d_ps, std::fabs(p - s));
         mx = std::max(mx, std::fabs(f));
     }
-    IMP_LOG_INFO("[qsa-debug] layer %d rows %d..%d: max|fa2 - paged_cache| %.4g, max|paged_cache - selected| %.4g, "
-                 "max|fa2| %.3g",
-                 layer, p0, p0 + rows - 1, d_fp, d_ps, mx);
+    IMP_LOG_INFO(
+        "[qsa-debug] layer %d rows %d..%d: max|fa2 - paged_cache| %.4g, max|paged_cache - selected| %.4g, "
+        "max|fa2| %.3g",
+        layer, p0, p0 + rows - 1, d_fp, d_ps, mx);
 }
 
 }  // namespace imp

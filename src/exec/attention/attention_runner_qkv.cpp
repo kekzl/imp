@@ -1,6 +1,6 @@
-// NOT a standalone TU: textually #include'd at the end of executor_attention.cpp (one TU, see
+// NOT a standalone TU: textually #include'd at the end of attention_runner.cpp (one TU, see
 // filesize_thresholds.toml). Omitted from CMake; must not be compiled alone. QKV projection
-// phases of AttnLayerPass (executor_attention_pass.h); the includes come from the includer.
+// phases of AttnLayerPass (attention_runner_pass.h); the includes come from the includer.
 
 namespace imp {
 
@@ -22,7 +22,7 @@ void AttnLayerPass::project_qkv() {
 // the latent kv_a/kv_b projections have no LoRA wiring); a LoRA adapter on
 // a DeepSeek MLA model is silently ignored except for a one-time warning.
 void AttnLayerPass::project_qkv_mla() {
-    if (ex.lora_ && ex.lora_->has_any()) {
+    if (ex.svc_.lora && ex.svc_.lora->has_any()) {
         static LogOnce mla_lora_warned;
         if (mla_lora_warned.first()) {
             IMP_LOG_WARN(
@@ -36,7 +36,7 @@ void AttnLayerPass::project_qkv_mla() {
     // Helper (with no small-M consumer named) keeps the producer-
     // quantize tag honest when this arm rewrites a tagged buffer.
     ex.gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, kInvalidTensorID, n, eps, ctx.mode, stream,
-                                 ex.norm_w_off_);
+                                 ex.svc_.norm_w_off);
 
     const int kv_lora_rank = cfg.kv_lora_rank;
     const int rope_dim = cfg.qk_rope_head_dim;
@@ -141,7 +141,7 @@ void AttnLayerPass::project_qkv_dense() {
 // MXFP4 fused QKV: RMSNorm, optional Hadamard, then MXFP4 GEMV
 void AttnLayerPass::qkv_mxfp4(const WeightHandle* mxfp4_hwq, const WeightHandle* mxfp4_hwk,
                               const WeightHandle* mxfp4_hwv) {
-    rmsnorm(h, ly.attn_norm, no, eps, stream, ex.norm_w_off_);
+    rmsnorm(h, ly.attn_norm, no, eps, stream, ex.svc_.norm_w_off);
     int q_rows = static_cast<int>(mxfp4_hwq->shape[0]);
     int k_rows = static_cast<int>(mxfp4_hwk->shape[0]);
     int v_rows = static_cast<int>(mxfp4_hwv->shape[0]);
@@ -180,8 +180,8 @@ void AttnLayerPass::qkv_nvfp4(const WeightHandle* mxfp4_hwq, const WeightHandle*
     const bool nv_k_secondary = (nv_k_e != nullptr);
     const bool nv_v_secondary = (nv_v_e != nullptr);
     // QSA decode reads the normalised `no` after this GEMV: no fold on its layers.
-    const NvFP4NormFoldIn qkv_fold = ex.norm_fold_or_norm_(!ex.qsa_layer_(layer), h, ly.attn_norm, no,
-                                                           kInvalidTensorID, n, eps, ctx.mode, stream);
+    const NvFP4NormFoldIn qkv_fold = ex.fold_.norm_fold_or_norm_(!ex.qsa_layer_(layer), h, ly.attn_norm, no,
+                                                                 kInvalidTensorID, n, eps, ctx.mode, stream);
     // Pick the NvFP4QuantResult: secondary cache (Q8_0+NVFP4-decode) is
     // already a populated struct; primary-tier handle needs reconstruction.
     auto from_handle = [](const WeightHandle* hw) {
@@ -222,7 +222,7 @@ void AttnLayerPass::qkv_gemm() {
     bool fp8_qkv_available = (fp8_tier(fp8_hwq) && fp8_tier(fp8_hwk) && fp8_tier(fp8_hwv));
     // The FP8 x FP8 rows quantize `no` themselves and know no fold: with a pending one (NVFP4
     // producer, n == 1) they read an unnormalised row. Declined here, the norm runs instead.
-    const bool fp8_qkv_rows = fp8_qkv_rows_take(n, ex.fp8x8_min_rows_, state.force_fp16_gemm,
+    const bool fp8_qkv_rows = fp8_qkv_rows_take(n, ex.svc_.fp8x8_min_rows, state.force_fp16_gemm,
                                                 fp8_qkv_available);
     // Norm fold: only try_attn_qkv_fused_m1_ below reads a folded `no` (n == 1).
     NvFP4NormFoldIn m1_fold{};
@@ -232,9 +232,9 @@ void AttnLayerPass::qkv_gemm() {
         // Producer fusion: quantize into the small-M scratch inside
         // the norm kernel when Q will take that route (batched
         // decode, NVFP4_SFATOM tier); falls back to plain rmsnorm.
-        m1_fold = ex.norm_fold_or_norm_(attn_norm_fold_rows(n, fp8_qkv_rows) && !ex.qsa_layer_(layer) &&
-                                            ly.wv.data != nullptr,
-                                        h, ly.attn_norm, no, ly.wq_id, n, eps, ctx.mode, stream);
+        m1_fold = ex.fold_.norm_fold_or_norm_(attn_norm_fold_rows(n, fp8_qkv_rows) && !ex.qsa_layer_(layer) &&
+                                                  ly.wv.data != nullptr,
+                                              h, ly.attn_norm, no, ly.wq_id, n, eps, ctx.mode, stream);
     }
 
     // q/k/v share the quantized input: all three GEMMs take the scale it was quantized with.
@@ -248,7 +248,7 @@ void AttnLayerPass::qkv_gemm() {
 
 void AttnLayerPass::qkv_fp8x8(const WeightHandle* fp8_hwq, const WeightHandle* fp8_hwk,
                               const WeightHandle* fp8_hwv, Fp8ActScale fp8_a_scale) {
-    Tensor fp8_no(ex.qscratch_.fp8_act.get(), QType::FP8_E4M3, no.ndim, no.shape, true);
+    Tensor fp8_no(ex.svc_.qscratch.fp8_act.get(), QType::FP8_E4M3, no.ndim, no.shape, true);
     // Reconstruct FP8 weight tensors from handle payloads.
     auto make_fp8_tensor = [](const WeightHandle* hw) {
         int64_t wshape[2] = {hw->shape[0], hw->shape[1]};
@@ -273,7 +273,7 @@ void AttnLayerPass::qkv_fp16_routes(const NvFP4NormFoldIn& m1_fold) {
     const Tensor* fused_kv = nullptr;
     Tensor fused_from_handle;
     if (ly.fused_kv_id != kInvalidTensorID) {
-        const auto& kv_h = ex.registry_.handle(ly.fused_kv_id);
+        const auto& kv_h = ex.svc_.registry.handle(ly.fused_kv_id);
         if (kv_h.payload.fp16.data) {
             fused_from_handle = Tensor(kv_h.payload.fp16.data, QType::F16, 2, kv_h.shape, true);
             fused_kv = &fused_from_handle;
@@ -299,9 +299,10 @@ GemmContext AttnLayerPass::qkv_kv_ctx() const {
         ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.wk_id, n, ctx.mode) &&
         (ly.wv.data == nullptr || ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.wv_id, n, ctx.mode))) {
         kv_ctx = ctx.with_act_quant_hint(no.data, n, static_cast<int>(no.shape[1]));
-    } else if (n > 32 && ly.wv.data != nullptr && ex.registry_.handle(ly.wq_id).source_qtype == QType::Q8_0 &&
-               ex.registry_.handle(ly.wk_id).source_qtype == QType::Q8_0 &&
-               ex.registry_.handle(ly.wv_id).source_qtype == QType::Q8_0) {
+    } else if (n > 32 && ly.wv.data != nullptr &&
+               ex.svc_.registry.handle(ly.wq_id).source_qtype == QType::Q8_0 &&
+               ex.svc_.registry.handle(ly.wk_id).source_qtype == QType::Q8_0 &&
+               ex.svc_.registry.handle(ly.wv_id).source_qtype == QType::Q8_0) {
         // Q8_0 IMMA prefill: same dedupe through the IMMA activation scratch. The tag is
         // cleared first, so k/v reuse only a quantize q's own dispatch wrote (#2416).
         mmq_imma_act_forget();
@@ -328,14 +329,14 @@ void AttnLayerPass::qkv_per_weight(const NvFP4NormFoldIn& m1_fold) {
     // nvfp4_qkv path above already fuses): q|k|v in one
     // NVFP4 GEMV launch instead of three.
     if (!qkv_multi && n == 1 && ly.wv.data != nullptr)
-        qkv_multi = ex.try_attn_qkv_fused_m1_(ly, no, q_target, kk, vv, ctx.mode, stream, m1_fold);
+        qkv_multi = ex.recurrent_.try_attn_qkv_fused_m1_(ly, no, q_target, kk, vv, ctx.mode, stream, m1_fold);
     if (!qkv_multi && m1_fold.ssq)
-        rmsnorm(h, ly.attn_norm, no, eps, stream, ex.norm_w_off_);
+        rmsnorm(h, ly.attn_norm, no, eps, stream, ex.svc_.norm_w_off);
     // GGUF twin: q|k|v of mixed qtypes in one dp4a launch, one quantize.
     if (!qkv_multi && n == 1 && ly.wv.data != nullptr) {
         const TensorID qkv_ids[3] = {ly.wq_id, ly.wk_id, ly.wv_id};
         Tensor* qkv_outs[3] = {&q_target, &kk, &vv};
-        qkv_multi = ex.dp4a_multi_m1_(qkv_ids, qkv_outs, 3, no, ctx, stream);
+        qkv_multi = ex.recurrent_.dp4a_multi_m1_(qkv_ids, qkv_outs, 3, no, ctx, stream);
     }
     if (!qkv_multi)
         qkv_multi = ex.try_i8b32_qkv_(ly, no, q_target, kk, vv, ctx);
@@ -357,13 +358,14 @@ void AttnLayerPass::qkv_bias_and_lora() {
     // LoRA deltas on the raw projection outputs (pre QK-norm/pre RoPE, matches
     // HF PEFT's wrapped-Linear semantics). Every QKV arm materializes the
     // normed input in `no` (the fused dp4a arm side-writes it when an adapter is active).
-    if (ex.lora_) {
-        if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::Q))  // gated: [q | gate] before the split
-            ex.steering().lora_delta_(*w, no.data, q_target.data, n, stream);
-        if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::K))
-            ex.steering().lora_delta_(*w, no.data, kk.data, n, stream);
-        if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::V))
-            ex.steering().lora_delta_(*w, no.data, vv.data, n, stream);
+    if (ex.svc_.lora) {
+        if (const LoraWeights* w = ex.svc_.lora->get(layer,
+                                                     LoraProj::Q))  // gated: [q | gate] before the split
+            ex.steering_.lora_delta_(*w, no.data, q_target.data, n, stream);
+        if (const LoraWeights* w = ex.svc_.lora->get(layer, LoraProj::K))
+            ex.steering_.lora_delta_(*w, no.data, kk.data, n, stream);
+        if (const LoraWeights* w = ex.svc_.lora->get(layer, LoraProj::V))
+            ex.steering_.lora_delta_(*w, no.data, vv.data, n, stream);
     }
 }
 

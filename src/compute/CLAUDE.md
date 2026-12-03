@@ -24,7 +24,7 @@ Attention, GEMM/GEMV, norms, sampling, SSM/GDN scans. `sm_120a` only.
 - `gemm.cpp`: generic dispatch, packed-weight guard
 - `gemm_grouped_nvfp4_tile.cu`: MoE prefill, grouped NVFP4 GEMM (device- and host-args)
 - `gdn.cu`, `gdn_scan.cu`, `gdn_scan_chunkpar*.cu`: Gated DeltaNet scans (fused, chunkwise, chunk-parallel)
-- Decode-attention selection: `src/exec/executor_attention_decode.cpp` (`dispatch_record::set_attn_decode`); prefill gate: `src/exec/executor_attention_prefill.cpp`
+- Decode-attention selection: `src/exec/attention/attention_runner_decode.cpp` (`dispatch_record::set_attn_decode`); prefill gate: `src/exec/attention/attention_runner_prefill.cpp`
 
 ## Test
 

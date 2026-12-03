@@ -21,5 +21,15 @@ namespace imp {
 [[nodiscard]] inline bool layer_is_ssm(const TransformerLayer& ly) { return ly.ssm_in.data != nullptr; }
 [[nodiscard]] inline bool layer_is_gdn(const TransformerLayer& ly) { return ly.gdn_gate.data != nullptr; }
 [[nodiscard]] inline bool layer_is_moe(const TransformerLayer& ly) { return ly.moe_gate.data != nullptr; }
+[[nodiscard]] inline bool layer_is_dense_ffn(const TransformerLayer& ly) {
+    return ly.w_up.data != nullptr && ly.moe_gate.data == nullptr;
+}
+
+// Pre-FFN norm weight; Qwen3.5+ carries post_attn_norm instead of ffn_norm; null = identity.
+[[nodiscard]] inline const Tensor& ffn_norm_weight(const TransformerLayer& ly) {
+    if (ly.ffn_norm.data != nullptr || post_norm_only(ly))
+        return ly.ffn_norm;
+    return ly.post_attn_norm.data != nullptr ? ly.post_attn_norm : ly.attn_norm;
+}
 
 }  // namespace imp

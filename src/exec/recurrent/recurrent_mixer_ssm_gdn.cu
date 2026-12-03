@@ -1,7 +1,13 @@
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/gdn.h"
-#include "exec/executor.h"
-#include "exec/executor_gdn_pass.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/gemm/norm_fold.h"
+#include "exec/recurrent/recurrent_mixer_gdn_pass.h"
+#include "exec/steering/exec_steering.h"
+#include "exec/weight_handle.h"
+#include "lora/lora_adapter.h"
+#include "model/model.h"
 #include "exec/executor_kernels.h"
 #include "exec/executor_kernels.cuh"
 #include "exec/executor_debug.h"
@@ -102,16 +108,14 @@ static void ssm_conv_silu_separate(const InferenceState& state, bool batched, vo
 // SSM (Mamba2) sub-pass for one layer
 // ---------------------------------------------------------------------------
 
-void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t stream) {
+void RecurrentMixer::run_ssm(int layer, const InferenceState& state, cudaStream_t stream) {
     // Mamba2 has no ragged-prefill path (phase 1 covers attention + GDN only);
     // the engine's eligibility gate excludes SSM models from ragged assembly.
     if (state.ragged_prefill())
         throw std::runtime_error("run_ssm: ragged cross-sequence prefill is not supported on Mamba2");
-    // Configure shared workspace for SSM phase
-    configure_ssm_workspace(ws_.shared_max_tokens());
 
-    const auto& cfg = model_->config();
-    const auto& ly = model_->layer(layer);
+    const auto& cfg = svc_.model->config();
+    const auto& ly = svc_.model->layer(layer);
     int n = state.n_tokens;
     float eps = cfg.rms_norm_eps;
     int inner = cfg.ssm_inner_size;
@@ -122,9 +126,9 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
     int n_heads = cfg.ssm_dt_rank;
     int head_dim_ssm = inner / n_heads;
 
-    Tensor h = view_tokens(hidden_, n);
-    Tensor r = view_tokens(residual_, n);
-    Tensor no = block_norm_view_(n);
+    Tensor h = svc_.view_tokens(svc_.hidden, n);
+    Tensor r = svc_.view_tokens(svc_.residual, n);
+    Tensor no = svc_.block_norm_view(n);
 
     // The verify mode in gemm_ctx_ is load-bearing here (missing until 2026-08-18): without
     // it ctx.spec_verify_small_m stays false, the M<=4 batched-GEMV branch
@@ -138,16 +142,16 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
     // Producer fusion: quantizes into the small-M scratch inside the norm
     // kernel when ssm_in will take that route (batched decode, NVFP4_SFATOM
     // tier); falls back to plain rmsnorm. n==1 packed-input path is unaffected (producer gate requires n>=2).
-    gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode, stream, norm_w_off_);
+    gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode, stream, svc_.norm_w_off);
 
     // 2. ssm_in projection: [n, d_model] @ ssm_in^T -> [n, ssm_in_dim]
     //    ssm_in_dim = inner(z) + conv_channels(xBC) + n_heads(dt)
-    Tensor proj = view_tokens(ssm_proj_buf_, n);
+    Tensor proj = svc_.view_tokens(svc_.ssm_proj_buf, n);
     gemm_.gemm_via_handle_(ly.ssm_in_id, no, proj, ctx);
 
     // 3. Split projection output [n, total_dim] into z, xBC, dt by column slices.
     //    proj layout: each row has [z(inner) | xBC(conv_channels) | dt(n_heads)].
-    size_t es = dtype_size(compute_dtype_);
+    size_t es = dtype_size(svc_.compute_dtype);
     int total_dim = inner + conv_channels + n_heads;
 
     Tensor z_buf, xBC_in, dt_buf;
@@ -157,28 +161,28 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
         // Decode (n=1): create views directly into proj — no copies needed.
         // Conv1d output is redirected to ssm_xBC_buf_ to preserve z/dt views.
         int64_t z_shape[2] = {1, static_cast<int64_t>(inner)};
-        z_buf = Tensor(proj.data, compute_dtype_, 2, z_shape, true);
+        z_buf = Tensor(proj.data, svc_.compute_dtype, 2, z_shape, true);
 
         char* xbc_ptr = static_cast<char*>(proj.data) + (static_cast<size_t>(inner) * es);
         int64_t xbc_shape[2] = {1, static_cast<int64_t>(conv_channels)};
-        xBC_in = Tensor(xbc_ptr, compute_dtype_, 2, xbc_shape, true);
+        xBC_in = Tensor(xbc_ptr, svc_.compute_dtype, 2, xbc_shape, true);
 
         char* dt_ptr = static_cast<char*>(proj.data) + (static_cast<size_t>(inner + conv_channels) * es);
         int64_t dt_shape2[2] = {1, static_cast<int64_t>(n_heads)};
-        dt_buf = Tensor(dt_ptr, compute_dtype_, 2, dt_shape2, true);
+        dt_buf = Tensor(dt_ptr, svc_.compute_dtype, 2, dt_shape2, true);
     } else {
         // Prefill (n>1): strided column extraction via cudaMemcpy2DAsync.
         size_t src_pitch = static_cast<size_t>(total_dim) * es;
 
-        z_buf = view_tokens(ssm_z_buf_, n);
+        z_buf = svc_.view_tokens(svc_.ssm_z_buf, n);
         IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(z_buf.data, static_cast<size_t>(inner) * es, proj.data,
                                              src_pitch, static_cast<size_t>(inner) * es, n,
                                              cudaMemcpyDeviceToDevice, stream));
 
         // xBC is copied out in step 4, unless the fused front end reads it from proj.
-        xBC_in = view_tokens(ssm_xBC_buf_, n);
+        xBC_in = svc_.view_tokens(svc_.ssm_xBC_buf, n);
 
-        dt_buf = view_tokens(ssm_dt_buf_, n);
+        dt_buf = svc_.view_tokens(svc_.ssm_dt_buf, n);
         char* dt_src = static_cast<char*>(proj.data) + (static_cast<size_t>(inner + conv_channels) * es);
         IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(dt_buf.data, static_cast<size_t>(n_heads) * es, dt_src,
                                              src_pitch, static_cast<size_t>(n_heads) * es, n,
@@ -189,21 +193,21 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
     //    For decode with views_into_proj: output to ssm_xBC_buf_ (preserves z/dt in proj).
     //    For prefill: output to ssm_proj_buf_ (proj data already copied out).
     int64_t conv_out_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(conv_channels)};
-    void* conv_out_ptr = views_into_proj ? ssm_xBC_buf_.data : ssm_proj_buf_.data;
-    Tensor xBC_out(conv_out_ptr, compute_dtype_, 2, conv_out_shape, true);
+    void* conv_out_ptr = views_into_proj ? svc_.ssm_xBC_buf.data : svc_.ssm_proj_buf.data;
+    Tensor xBC_out(conv_out_ptr, svc_.compute_dtype, 2, conv_out_shape, true);
 
-    int ssm_idx = get_ssm_layer(ssm_layer_map_, layer);
+    int ssm_idx = get_ssm_layer(svc_.ssm_layer_map, layer);
     const bool batched_dec = ssm_batched_decode_rows(state, n, ssm_idx);
     void* conv_st = (state.ssm_state && ssm_idx >= 0) ? state.ssm_state->conv_state(state.ssm_seq_id, ssm_idx)
                                                       : nullptr;
 
     const int BC_size = n_groups * ssize;
-    Tensor y_buf = view_tokens(ssm_y_buf_, n);
+    Tensor y_buf = svc_.view_tokens(svc_.ssm_y_buf, n);
 
     // 4-5. Conv1d + SiLU: one fused launch on prefill, separate kernels otherwise.
     const bool front_fused =
         !views_into_proj &&
-        ssm_prefill_front_fused(state, conv_st, compute_dtype_ == QType::F16,
+        ssm_prefill_front_fused(state, conv_st, svc_.compute_dtype == QType::F16,
                                 reinterpret_cast<const half*>(static_cast<char*>(proj.data) + (inner * es)),
                                 total_dim, ly.ssm_conv1d_w, ly.ssm_conv1d_b, static_cast<half*>(y_buf.data),
                                 static_cast<half*>(xBC_in.data), xBC_in.data, es, n, inner, BC_size,
@@ -232,17 +236,18 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
             // Decode: single token, just pass pointers directly into xBC_out row
             char* row = static_cast<char*>(xBC_out.data);
             int64_t x_shape[1] = {static_cast<int64_t>(inner)};
-            Tensor x_t(row, compute_dtype_, 1, x_shape, true);
+            Tensor x_t(row, svc_.compute_dtype, 1, x_shape, true);
 
             int64_t bc_shape[1] = {static_cast<int64_t>(BC_size)};
-            Tensor B_t(row + (static_cast<size_t>(inner) * es), compute_dtype_, 1, bc_shape, true);
-            Tensor C_t(row + (static_cast<size_t>(inner + BC_size) * es), compute_dtype_, 1, bc_shape, true);
+            Tensor B_t(row + (static_cast<size_t>(inner) * es), svc_.compute_dtype, 1, bc_shape, true);
+            Tensor C_t(row + (static_cast<size_t>(inner + BC_size) * es), svc_.compute_dtype, 1, bc_shape,
+                       true);
 
             int64_t dt_shape[1] = {static_cast<int64_t>(n_heads)};
-            Tensor dt_t(dt_buf.data, compute_dtype_, 1, dt_shape, true);
+            Tensor dt_t(dt_buf.data, svc_.compute_dtype, 1, dt_shape, true);
 
             int64_t y_shape[1] = {static_cast<int64_t>(inner)};
-            Tensor y_t(y_buf.data, compute_dtype_, 1, y_shape, true);
+            Tensor y_t(y_buf.data, svc_.compute_dtype, 1, y_shape, true);
 
             ssm_scan_decode({.x = &x_t,
                              .B = &B_t,
@@ -272,17 +277,17 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
 
             // Build tensors for the fused scan
             int64_t x_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(inner)};
-            Tensor x_all(x_contig, compute_dtype_, 2, x_shape, true);
+            Tensor x_all(x_contig, svc_.compute_dtype, 2, x_shape, true);
 
             int64_t bc_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(BC_size)};
-            Tensor B_all(B_contig, compute_dtype_, 2, bc_shape, true);
-            Tensor C_all(C_contig, compute_dtype_, 2, bc_shape, true);
+            Tensor B_all(B_contig, svc_.compute_dtype, 2, bc_shape, true);
+            Tensor C_all(C_contig, svc_.compute_dtype, 2, bc_shape, true);
 
             int64_t dt_shape_all[2] = {static_cast<int64_t>(n), static_cast<int64_t>(n_heads)};
-            Tensor dt_all(dt_buf.data, compute_dtype_, 2, dt_shape_all, true);
+            Tensor dt_all(dt_buf.data, svc_.compute_dtype, 2, dt_shape_all, true);
 
             // Output goes into y_buf (overwrites x_contig which was temporary)
-            Tensor y_all(y_buf.data, compute_dtype_, 2, x_shape, true);
+            Tensor y_all(y_buf.data, svc_.compute_dtype, 2, x_shape, true);
 
             if (batched_dec)
                 ssm_scan_decode_batched({.x = &x_all,
@@ -325,7 +330,7 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
                                   .d_real_n = state.d_chunk_len,
                                   .h_snap = h_snap,
                                   .d_snap_n = h_snap ? state.d_snap_n : nullptr,
-                                  .ssd = gdn_section(dispatch_policy()).ssd_scan});
+                                  .ssd = gdn_section(svc_.dispatch_policy()).ssd_scan});
         }
     }
 
@@ -335,7 +340,7 @@ void GraphExecutor::run_ssm(int layer, const InferenceState& state, cudaStream_t
     group_rmsnorm(y_buf, ly.ssm_norm_w, y_buf, n_groups, eps, stream);
 
     // ssm_out projection + residual.
-    Tensor out_buf = view_tokens(ssm_out_buf_, n);
+    Tensor out_buf = svc_.view_tokens(svc_.ssm_out_buf, n);
     gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
     elementwise_add(out_buf, r, stream);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h.data, out_buf.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
@@ -350,9 +355,7 @@ static bool gdn_ab_pack_m1(const TransformerLayer& ly, int n, bool m1_fused_inpu
     return n == 1 && ly.gdn_alpha_beta_packed.data && !m1_fused_input;
 }
 
-void GraphExecutor::run_gdn(int layer, const InferenceState& state, cudaStream_t stream) {
-    configure_ssm_workspace(ws_.shared_max_tokens());
-
+void RecurrentMixer::run_gdn(int layer, const InferenceState& state, cudaStream_t stream) {
     // Padded verify chunk (#847): state.d_chunk_len carries the real chunk
     // length on device. conv1d and the delta-rule scan commit conv tail +
     // h_state at the real last row; pad rows only produce their (causally discarded) y values. Same contract
@@ -372,7 +375,7 @@ void GdnLayerPass::run() {
     {
         int64_t cf_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(conv_channels)};
         Tensor conv_f32_t(conv_f32, QType::F32, 2, cf_shape, true);
-        dump_tensor_npy("gdn_conv_f32", conv_f32_t, stream, layer, ex.cur_decode_step_);
+        dump_tensor_npy("gdn_conv_f32", conv_f32_t, stream, layer, mx.svc_.cur_decode_step);
     }
 
     bind_scan_state();
@@ -385,7 +388,7 @@ void GdnLayerPass::run() {
 }
 
 void GdnLayerPass::resolve() {
-    n = ex.cur_n_tokens_;
+    n = mx.svc_.cur_n_tokens;
     eps = cfg.rms_norm_eps;
     inner = cfg.ssm_inner_size;
     n_groups = cfg.ssm_group_count;
@@ -395,19 +398,19 @@ void GdnLayerPass::resolve() {
     n_heads = cfg.ssm_dt_rank;
     head_dim_ssm = (n_heads > 0) ? inner / n_heads : 0;
 
-    ctx = ex.gemm_.gemm_ctx_(stream);
+    ctx = mx.gemm_.gemm_ctx_(stream);
 
-    h = ex.view_tokens(ex.hidden_, n);
-    r = ex.view_tokens(ex.residual_, n);
-    no = ex.block_norm_view_(n);
-    q8_reuse_ctx = ex.gdn_q8_reuse_ctx_(layer, no, ctx);
+    h = mx.svc_.view_tokens(mx.svc_.hidden, n);
+    r = mx.svc_.view_tokens(mx.svc_.residual, n);
+    no = mx.svc_.block_norm_view(n);
+    q8_reuse_ctx = mx.gdn_q8_reuse_ctx_(layer, no, ctx);
 }
 
 void GdnLayerPass::input_projection() {
     // Save residual + RMSNorm; the M=1 out-projection with the residual in its epilogue
     // (gdn_out_residual_m1_ok_) never reads r, so skip the save there. Kernel copy, not
     // cudaMemcpyAsync: a memcpy node has no programmatic edge, cutting the PDL chain once per layer.
-    const bool skip_residual_save = !dump_hidden_dir() && ex.gdn_out_residual_m1_ok_(ly, n, h, ctx.mode);
+    const bool skip_residual_save = !dump_hidden_dir() && mx.gdn_out_residual_m1_ok_(ly, n, h, ctx.mode);
     if (!skip_residual_save)
         device_copy_async(r.data, h.data, h.nbytes(), stream);
     // Producer fusion: quantizes into the small-M scratch inside the norm
@@ -418,12 +421,12 @@ void GdnLayerPass::input_projection() {
     // the output for proj/gate_out/alpha/beta, saving 3 GEMV launches per
     // layer per decode step. Prefill (n>1) keeps the 4-call path (avoids deinterleaving the GEMM output).
     // A dropped pack (Phase 4b) is served by its FP8 sidecar, which writes F16 only.
-    fused_input = (n == 1) && ly.gdn_input_packed.data && ex.gdn_fused_proj_buf_.data &&
-                  (!ly.gdn_input_packed.dropped_source || ex.compute_dtype_ == QType::F16);
+    fused_input = (n == 1) && ly.gdn_input_packed.data && mx.svc_.gdn_fused_proj_buf.data &&
+                  (!ly.gdn_input_packed.dropped_source || mx.svc_.compute_dtype == QType::F16);
     // Norm fold: only the M=1 fused NVFP4 input GEMV reads a folded `no`; if it declines, the
     // norm runs right before the fallback projections.
-    in_fold = ex.norm_fold_or_norm_(!fused_input, h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode,
-                                    stream);
+    in_fold = mx.fold_.norm_fold_or_norm_(!fused_input, h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode,
+                                          stream);
     packed_conv_channels = fused_input ? ly.gdn_packed_conv_channels : 0;
     packed_inner = fused_input ? ly.gdn_packed_inner : 0;
     packed_n_heads = fused_input ? ly.gdn_packed_n_heads : 0;
@@ -436,39 +439,39 @@ void GdnLayerPass::input_projection() {
         // gdn_fused_proj_buf_; the views below take offset slices.
         int total_out = packed_conv_channels + packed_inner + (2 * packed_n_heads);
         int64_t fused_shape[2] = {1, total_out};
-        Tensor fused_out(ex.gdn_fused_proj_buf_.data, ex.compute_dtype_, 2, fused_shape, true);
-        ex.gemm_.gemm_via_handle_(ly.gdn_input_packed_id, no, fused_out, ctx);
-        proj = Tensor(ex.gdn_fused_proj_buf_.data, ex.compute_dtype_, 2, proj_shape, true);
+        Tensor fused_out(mx.svc_.gdn_fused_proj_buf.data, mx.svc_.compute_dtype, 2, fused_shape, true);
+        mx.gemm_.gemm_via_handle_(ly.gdn_input_packed_id, no, fused_out, ctx);
+        proj = Tensor(mx.svc_.gdn_fused_proj_buf.data, mx.svc_.compute_dtype, 2, proj_shape, true);
     } else {
         // Original path: ssm_proj_buf_ is [max_tokens, ssm_in_dim] but we only
         // need [n, conv_channels].
-        proj = Tensor(ex.ssm_proj_buf_.data, ex.compute_dtype_, 2, proj_shape, true);
-        dp4a_done = ex.gdn_unpacked_input_(ly, h, no, proj, inner, n_heads, eps, in_fold, ctx, stream);
-        gate_paired = (dp4a_done & GraphExecutor::kGdnGateDone) != 0;
-        m1_fused_input = (dp4a_done & GraphExecutor::kGdnM1Fused) != 0;
+        proj = Tensor(mx.svc_.ssm_proj_buf.data, mx.svc_.compute_dtype, 2, proj_shape, true);
+        dp4a_done = mx.gdn_unpacked_input_(ly, h, no, proj, inner, n_heads, eps, in_fold, ctx, stream);
+        gate_paired = (dp4a_done & RecurrentMixer::kGdnGateDone) != 0;
+        m1_fused_input = (dp4a_done & RecurrentMixer::kGdnM1Fused) != 0;
     }
     // LoRA (in_proj_qkv) before the conv reads it. Under an adapter every arm materializes `no` (norm
     // fold off) and the dp4a / m1 fusions decline; the fused n==1 slice is one contiguous row.
-    ex.steering().lora_on_(layer, LoraProj::GDN_QKV, no.data, proj.data, n, stream);
-    dump_tensor_npy("gdn_ssm_in_out", proj, stream, layer, ex.cur_decode_step_);
+    mx.steering_.lora_on_(layer, LoraProj::GDN_QKV, no.data, proj.data, n, stream);
+    dump_tensor_npy("gdn_ssm_in_out", proj, stream, layer, mx.svc_.cur_decode_step);
 }
 
 // 3. Conv1d on full projection output [n, conv_channels]
 void GdnLayerPass::conv1d() {
     int64_t conv_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(conv_channels)};
-    xBC_in = Tensor(proj.data, ex.compute_dtype_, 2, conv_shape, true);
-    xBC_out = Tensor(ex.ssm_xBC_buf_.data, ex.compute_dtype_, 2, conv_shape, true);
+    xBC_in = Tensor(proj.data, mx.svc_.compute_dtype, 2, conv_shape, true);
+    xBC_out = Tensor(mx.svc_.ssm_xBC_buf.data, mx.svc_.compute_dtype, 2, conv_shape, true);
 
-    ssm_idx = get_ssm_layer(ex.ssm_layer_map_, layer);
+    ssm_idx = get_ssm_layer(mx.svc_.ssm_layer_map, layer);
     conv_st = (state.ssm_state && ssm_idx >= 0) ? state.ssm_state->conv_state(state.ssm_seq_id, ssm_idx)
                                                 : nullptr;
 
     // conv_f32 destination for FP32 pipeline (conv+SiLU output). At n == 1 it
     // sits past the FP16 input row, so the decode conv reads proj in place
     // (no xBC copy); every tail scratch below is relative to conv_f32.
-    conv_f32 = reinterpret_cast<float*>(static_cast<char*>(ex.ssm_proj_buf_.data) +
+    conv_f32 = reinterpret_cast<float*>(static_cast<char*>(mx.svc_.ssm_proj_buf.data) +
                                         exec_ssm_conv_f32_offset(n, conv_channels,
-                                                                 dtype_size(ex.compute_dtype_),
+                                                                 dtype_size(mx.svc_.compute_dtype),
                                                                  /*kda=*/false));
 
     if (conv_st) {
@@ -477,7 +480,7 @@ void GdnLayerPass::conv1d() {
             // mixed-step riders on one batched decode conv (exec/gdn_ragged.h).
             IMP_CUDA_CHECK_LOG(
                 cudaMemcpyAsync(xBC_out.data, xBC_in.data,
-                                static_cast<size_t>(n) * conv_channels * dtype_size(ex.compute_dtype_),
+                                static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype),
                                 cudaMemcpyDeviceToDevice, stream));
             gdn_ragged_conv(gdn_ragged_rows(state), *state.ssm_state, ssm_idx, xBC_out, ly.ssm_conv1d_w,
                             ly.ssm_conv1d_b, conv_f32, conv_kernel, stream);
@@ -502,7 +505,7 @@ void GdnLayerPass::conv1d() {
 // group's row 0 is the same committed-state token.
 void GdnLayerPass::conv1d_grouped() {
     device_copy_async(xBC_out.data, xBC_in.data,
-                      static_cast<size_t>(n) * conv_channels * dtype_size(ex.compute_dtype_), stream);
+                      static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype), stream);
     const int T = state.ssm_seq_tokens;
     void* conv_snap = (state.spec_snap_slab && state.ssm_state && ssm_idx >= 0)
                           ? state.ssm_state->conv_state_in(state.spec_snap_slab, ssm_idx)
@@ -511,7 +514,7 @@ void GdnLayerPass::conv1d_grouped() {
                                 ? state.ssm_state->conv_state_in(state.spec_prev_slab, ssm_idx)
                                 : nullptr;
     int64_t grp_shape[2] = {static_cast<int64_t>(state.ssm_n_seq) * T, static_cast<int64_t>(conv_channels)};
-    Tensor xBC_g(xBC_out.data, ex.compute_dtype_, 2, grp_shape, true);
+    Tensor xBC_g(xBC_out.data, mx.svc_.compute_dtype, 2, grp_shape, true);
     // Batched verify: per-group commit/snapshot slots replace the slab
     // snapshot (ssm_out_slots/ssm_snap_slots). Taps (bound verify, 2+ drafts, always with
     // ssm_out_slots): the commits stay, the taps are the ssm_tap_levels rows from d_snap_n on,
@@ -548,18 +551,19 @@ void GdnLayerPass::conv1d_grouped() {
         IMP_CUDA_CHECK_LOG(cudaMemsetAsync(conv_f32 + (static_cast<size_t>(grouped_rows) * conv_channels), 0,
                                            pad_rows * conv_channels * sizeof(float), stream));
         IMP_CUDA_CHECK_LOG(cudaMemsetAsync(
-            static_cast<char*>(ex.ssm_y_buf_.data) +
-                (static_cast<size_t>(grouped_rows) * n_heads * head_dim_ssm * dtype_size(ex.compute_dtype_)),
-            0, pad_rows * n_heads * head_dim_ssm * dtype_size(ex.compute_dtype_), stream));
+            static_cast<char*>(mx.svc_.ssm_y_buf.data) + (static_cast<size_t>(grouped_rows) * n_heads *
+                                                          head_dim_ssm * dtype_size(mx.svc_.compute_dtype)),
+            0, pad_rows * n_heads * head_dim_ssm * dtype_size(mx.svc_.compute_dtype), stream));
     }
 }
 
 // Fused: conv1d + SiLU + FP32 output in one kernel (saves 2 launches).
 // Copy FP16 input to xBC_out first to avoid aliasing (conv_f32 = ssm_proj_buf_ = xBC_in).
 void GdnLayerPass::conv1d_prefill() {
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(xBC_out.data, xBC_in.data,
-                                       static_cast<size_t>(n) * conv_channels * dtype_size(ex.compute_dtype_),
-                                       cudaMemcpyDeviceToDevice, stream));
+    IMP_CUDA_CHECK_LOG(
+        cudaMemcpyAsync(xBC_out.data, xBC_in.data,
+                        static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype),
+                        cudaMemcpyDeviceToDevice, stream));
     // Speculative verify: also write the conv window as of d_snap_n
     // rows into the snapshot slab, so a partial acceptance landing on
     // that row can adopt the state instead of re-forwarding to it.
@@ -583,7 +587,7 @@ void GdnLayerPass::conv1d_prefill() {
 void GdnLayerPass::conv1d_decode() {
     if (n > 1)
         device_copy_async(xBC_out.data, xBC_in.data,
-                          static_cast<size_t>(n) * conv_channels * dtype_size(ex.compute_dtype_), stream);
+                          static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype), stream);
     // Batched decode: ssm_n_seq sequences, one token each, each with
     // its own conv state. Falls through to the single-sequence call
     // when the step carries one sequence.
@@ -602,9 +606,10 @@ void GdnLayerPass::conv1d_decode() {
 
 // Fallback: copy input to output + SiLU + FP32 conversion
 void GdnLayerPass::conv1d_fallback() {
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(xBC_out.data, xBC_in.data,
-                                       static_cast<size_t>(n) * conv_channels * dtype_size(ex.compute_dtype_),
-                                       cudaMemcpyDeviceToDevice, stream));
+    IMP_CUDA_CHECK_LOG(
+        cudaMemcpyAsync(xBC_out.data, xBC_in.data,
+                        static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype),
+                        cudaMemcpyDeviceToDevice, stream));
     silu_inplace(xBC_out, stream);
     int64_t total = static_cast<int64_t>(n) * conv_channels;
     int threads = 256;
@@ -616,7 +621,7 @@ void GdnLayerPass::conv1d_fallback() {
 
 // 5. Run delta rule scan
 void GdnLayerPass::bind_scan_state() {
-    y_buf = ex.view_tokens(ex.ssm_y_buf_, n);
+    y_buf = mx.svc_.view_tokens(mx.svc_.ssm_y_buf, n);
 
     h_st = (state.ssm_state && ssm_idx >= 0) ? state.ssm_state->h_state(state.ssm_seq_id, ssm_idx) : nullptr;
     h_snap = (state.spec_snap_slab && state.ssm_state && ssm_idx >= 0)
@@ -630,71 +635,71 @@ void GdnLayerPass::bind_scan_state() {
 void GdnLayerPass::gate_projection() {
     int64_t gate_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(inner)};
     if (fused_input) {
-        size_t es_loc = dtype_size(ex.compute_dtype_);
-        char* gate_ptr = static_cast<char*>(ex.gdn_fused_proj_buf_.data) +
+        size_t es_loc = dtype_size(mx.svc_.compute_dtype);
+        char* gate_ptr = static_cast<char*>(mx.svc_.gdn_fused_proj_buf.data) +
                          (static_cast<size_t>(packed_conv_channels) * es_loc);
-        gate_out = Tensor(gate_ptr, ex.compute_dtype_, 2, gate_shape, true);
+        gate_out = Tensor(gate_ptr, mx.svc_.compute_dtype, 2, gate_shape, true);
     } else {
-        gate_out = Tensor(ex.ssm_z_buf_.data, ex.compute_dtype_, 2, gate_shape, true);
+        gate_out = Tensor(mx.svc_.ssm_z_buf.data, mx.svc_.compute_dtype, 2, gate_shape, true);
         // Pair path already produced it in step 2 (one launch with ssm_in).
         if (!gate_paired) {
             // ssm_in already quantized the same normed input into the activation
             // scratch with no GEMM dispatches in between, so mark it shared (the
             // dispatch verifies against its scratch tag before skipping).
             GemmContext gate_ctx = q8_reuse_ctx;
-            if (n > 1 && ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.ssm_in_id, n, ctx.mode) &&
-                ex.gemm_.prefill_routes_nvfp4_sfatom_(ly.gdn_gate_id, n, ctx.mode))
+            if (n > 1 && mx.gemm_.prefill_routes_nvfp4_sfatom_(ly.ssm_in_id, n, ctx.mode) &&
+                mx.gemm_.prefill_routes_nvfp4_sfatom_(ly.gdn_gate_id, n, ctx.mode))
                 gate_ctx = ctx.with_act_quant_hint(no.data, n, static_cast<int>(no.shape[1]));
-            ex.gemm_.gemm_via_handle_(ly.gdn_gate_id, no, gate_out, gate_ctx);
+            mx.gemm_.gemm_via_handle_(ly.gdn_gate_id, no, gate_out, gate_ctx);
         }
     }
-    ex.steering().lora_on_(layer, LoraProj::GDN_Z, no.data, gate_out.data, n, stream);
+    mx.steering_.lora_on_(layer, LoraProj::GDN_Z, no.data, gate_out.data, n, stream);
 }
 
 // Compute alpha/beta projections from norm_out (input to this layer)
 void GdnLayerPass::alpha_beta() {
-    size_t es = dtype_size(ex.compute_dtype_);
+    size_t es = dtype_size(mx.svc_.compute_dtype);
     int64_t ab_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(n_heads)};
 
     if (fused_input) {
         // Step 2: alpha and beta slices are at the tail of the fused
         // GEMV output. No dispatch, no copies.
-        char* alpha_ptr = static_cast<char*>(ex.gdn_fused_proj_buf_.data) +
+        char* alpha_ptr = static_cast<char*>(mx.svc_.gdn_fused_proj_buf.data) +
                           (static_cast<size_t>(packed_conv_channels + packed_inner) * es);
         char* beta_ptr = alpha_ptr + (static_cast<size_t>(packed_n_heads) * es);
-        alpha_proj_out = Tensor(alpha_ptr, ex.compute_dtype_, 2, ab_shape, true);
-        beta_proj_out = Tensor(beta_ptr, ex.compute_dtype_, 2, ab_shape, true);
+        alpha_proj_out = Tensor(alpha_ptr, mx.svc_.compute_dtype, 2, ab_shape, true);
+        beta_proj_out = Tensor(beta_ptr, mx.svc_.compute_dtype, 2, ab_shape, true);
     } else if (gdn_ab_pack_m1(ly, n, m1_fused_input)) {
         // Step 1: alpha+beta-only fusion. One GEMV against [2*n_heads,
         // d_model] produces [α | β] contiguous in ssm_dt_buf_.
         int64_t ab2_shape[2] = {1, static_cast<int64_t>(2 * n_heads)};
-        Tensor ab_packed_out(ex.ssm_dt_buf_.data, ex.compute_dtype_, 2, ab2_shape, true);
-        alpha_proj_out = Tensor(ex.ssm_dt_buf_.data, ex.compute_dtype_, 2, ab_shape, true);
-        beta_proj_out = Tensor(static_cast<char*>(ex.ssm_dt_buf_.data) + (n_heads * es), ex.compute_dtype_, 2,
-                               ab_shape, true);
-        ex.gemm_.gemm_via_handle_(ly.gdn_alpha_beta_packed_id, no, ab_packed_out, ctx);
+        Tensor ab_packed_out(mx.svc_.ssm_dt_buf.data, mx.svc_.compute_dtype, 2, ab2_shape, true);
+        alpha_proj_out = Tensor(mx.svc_.ssm_dt_buf.data, mx.svc_.compute_dtype, 2, ab_shape, true);
+        beta_proj_out = Tensor(static_cast<char*>(mx.svc_.ssm_dt_buf.data) + (n_heads * es),
+                               mx.svc_.compute_dtype, 2, ab_shape, true);
+        mx.gemm_.gemm_via_handle_(ly.gdn_alpha_beta_packed_id, no, ab_packed_out, ctx);
     } else {
         // 4-call fallback: ssm_dt_buf_ for alpha, +offset for beta. Batched decode
         // and prefill run both in one narrow FP16 launch first (alpha/beta narrow GEMM,
         // alpha/beta prefill); the two calls remain for every shape/tier declined.
-        alpha_proj_out = Tensor(ex.ssm_dt_buf_.data, ex.compute_dtype_, 2, ab_shape, true);
-        char* beta_ptr = static_cast<char*>(ex.ssm_dt_buf_.data) + exec_gdn_beta_offset(n, n_heads, es);
-        beta_proj_out = Tensor(beta_ptr, ex.compute_dtype_, 2, ab_shape, true);
+        alpha_proj_out = Tensor(mx.svc_.ssm_dt_buf.data, mx.svc_.compute_dtype, 2, ab_shape, true);
+        char* beta_ptr = static_cast<char*>(mx.svc_.ssm_dt_buf.data) + exec_gdn_beta_offset(n, n_heads, es);
+        beta_proj_out = Tensor(beta_ptr, mx.svc_.compute_dtype, 2, ab_shape, true);
         // m1_fused_input / kGdnDp4aAb: step 2 already wrote both into this layout.
-        if (!m1_fused_input && (dp4a_done & GraphExecutor::kGdnDp4aAb) == 0 &&
-            !ex.try_gdn_alpha_beta_narrow_(ly.gdn_alpha_id, ly.gdn_beta_id, no, alpha_proj_out, beta_proj_out,
+        if (!m1_fused_input && (dp4a_done & RecurrentMixer::kGdnDp4aAb) == 0 &&
+            !mx.try_gdn_alpha_beta_narrow_(ly.gdn_alpha_id, ly.gdn_beta_id, no, alpha_proj_out, beta_proj_out,
                                            stream)) {
-            ex.gemm_.gemm_via_handle_(ly.gdn_alpha_id, no, alpha_proj_out, q8_reuse_ctx);
-            ex.gemm_.gemm_via_handle_(ly.gdn_beta_id, no, beta_proj_out, q8_reuse_ctx);
+            mx.gemm_.gemm_via_handle_(ly.gdn_alpha_id, no, alpha_proj_out, q8_reuse_ctx);
+            mx.gemm_.gemm_via_handle_(ly.gdn_beta_id, no, beta_proj_out, q8_reuse_ctx);
         }
     }
     // LoRA on the raw projections: in_proj_a is the decay (alpha), in_proj_b the rate (beta).
-    ex.steering().lora_on_(layer, LoraProj::GDN_A, no.data, alpha_proj_out.data, n, stream);
-    ex.steering().lora_on_(layer, LoraProj::GDN_B, no.data, beta_proj_out.data, n, stream);
+    mx.steering_.lora_on_(layer, LoraProj::GDN_A, no.data, alpha_proj_out.data, n, stream);
+    mx.steering_.lora_on_(layer, LoraProj::GDN_B, no.data, beta_proj_out.data, n, stream);
     // Per-element dump: pre-softplus alpha and pre-sigmoid beta projections.
     // Compare to llama's `alpha-{layer}` and `beta-{layer}`.
-    dump_tensor_npy("gdn_alpha", alpha_proj_out, stream, layer, ex.cur_decode_step_);
-    dump_tensor_npy("gdn_beta", beta_proj_out, stream, layer, ex.cur_decode_step_);
+    dump_tensor_npy("gdn_alpha", alpha_proj_out, stream, layer, mx.svc_.cur_decode_step);
+    dump_tensor_npy("gdn_beta", beta_proj_out, stream, layer, mx.svc_.cur_decode_step);
 }
 
 void GdnLayerPass::scan() {
@@ -702,12 +707,13 @@ void GdnLayerPass::scan() {
     // register-cached state (n*32 fewer launches, far less state traffic).
     // gdn.ref_kernel: reference kernel with shared-memory state, no fusion
     // (use when debugging new architectures to isolate fused-kernel bugs).
-    const bool use_ref = gdn_section(ex.dispatch_policy()).ref_kernel;
+    const bool use_ref = gdn_section(mx.svc_.dispatch_policy()).ref_kernel;
     // BF16 recurrent state (gdn.state_bf16): only the fused scan has a
     // BF16-state kernel — the chunkwise route stays FP32-only, so a BF16
     // pool drops it here (the init resolver already refused ref_kernel).
     const bool state_bf16 = (state.ssm_state && state.ssm_state->h_dtype() == QType::BF16);
-    const bool use_chunkwise = gdn_section(ex.dispatch_policy()).chunkwise_scan && !use_ref && !state_bf16;
+    const bool use_chunkwise = gdn_section(mx.svc_.dispatch_policy()).chunkwise_scan && !use_ref &&
+                               !state_bf16;
     // Ragged prefill only exists for the fused batched scan (half y);
     // the ref route has no ragged entry and the engine's
     // assembly gate refuses those configs — defense in depth here.
@@ -776,7 +782,7 @@ void GdnLayerPass::scan_batched(bool state_bf16) {
     // (gdn.chunkpar_scan): the fused batched kernel walks every token of every
     // member serially on n_heads x n_seq CTAs. Riders share one batched decode launch.
     bool ragged_split = false;
-    if (ragged && !grouped && gdn_section(ex.dispatch_policy()).chunkpar_scan)
+    if (ragged && !grouped && gdn_section(mx.svc_.dispatch_policy()).chunkpar_scan)
         ragged_split = scan_ragged_split(gl);
     if (!ragged_split)
         scan_batched_launch(state_bf16, gl, scan_n_tokens, row_offs, fac_out, real_n, snap, snap_n,
@@ -798,8 +804,8 @@ bool GdnLayerPass::scan_ragged_split(int gl) {
     io.state_size = ssize;
     io.n_groups = n_groups;
     io.grouped_layout = gl;
-    io.chunkpar_ws = static_cast<float*>(ex.gdn_ws_.chunkpar.get());
-    io.chunkpar_bytes = ex.gdn_ws_.chunkpar_bytes;
+    io.chunkpar_ws = static_cast<float*>(mx.svc_.gdn_ws.chunkpar.get());
+    io.chunkpar_bytes = mx.svc_.gdn_ws.chunkpar_bytes;
     io.chunkpar_strip = imp::cfg::kGdnChunkparStrip;
     return gdn_ragged_scan_split(gdn_ragged_rows(state), *state.ssm_state, ssm_idx, io, stream);
 }
@@ -850,8 +856,8 @@ void GdnLayerPass::scan_single(bool state_bf16, bool use_ref, bool use_chunkwise
     // grid (chunks x heads) plus a cheap sequential state pass, instead of 32
     // CTAs walking every token. Single-sequence prefill only (n>=128); padded
     // verify chunks and short inputs stay on the routes below. Works for both state dtypes.
-    const bool use_chunkpar = gdn_section(ex.dispatch_policy()).chunkpar_scan && !use_ref && n >= 128 &&
-                              state.d_chunk_len == nullptr && ex.gdn_ws_.chunkpar.get() != nullptr &&
+    const bool use_chunkpar = gdn_section(mx.svc_.dispatch_policy()).chunkpar_scan && !use_ref && n >= 128 &&
+                              state.d_chunk_len == nullptr && mx.svc_.gdn_ws.chunkpar.get() != nullptr &&
                               head_dim_ssm == 128 && ssize == 128 && h_snap == nullptr;
     // The fields every route below passes; StateT follows the state pointer (FP32 or BF16 state).
     auto scan_args = [&](auto* h_state, auto* snap) {
@@ -893,8 +899,8 @@ void GdnLayerPass::scan_single(bool state_bf16, bool use_ref, bool use_chunkwise
             .n_groups = n_groups,
             .stream = stream,
             .grouped_layout = gl,
-            .ws = static_cast<float*>(ex.gdn_ws_.chunkpar.get()),
-            .ws_bytes = ex.gdn_ws_.chunkpar_bytes,
+            .ws = static_cast<float*>(mx.svc_.gdn_ws.chunkpar.get()),
+            .ws_bytes = mx.svc_.gdn_ws.chunkpar_bytes,
             .strip_chunks = imp::cfg::kGdnChunkparStrip};
     };
     if (use_chunkpar) {
@@ -921,7 +927,7 @@ void GdnLayerPass::out_projection() {
 
     // Per-element dump of the raw scan output (FP16), pre-rmsnorm_gated_silu.
     // Compare against llama's attn_output-{layer}.
-    dump_tensor_npy("gdn_y_post_scan", y_buf, stream, layer, ex.cur_decode_step_);
+    dump_tensor_npy("gdn_y_post_scan", y_buf, stream, layer, mx.svc_.cur_decode_step);
 
     // Fused RMSNormGated + SiLU: y = rmsnorm(y)*silu(gate), one kernel launch
     // for all tokens x heads (replaces n*32*2 launches).
@@ -931,21 +937,21 @@ void GdnLayerPass::out_projection() {
 
     // Per-element dump: post-rmsnorm-gated scan output (FP16), pre-ssm_out GEMM.
     // Compare to llama's final_output tensor before build_lora_mm(ssm_out, ...).
-    dump_tensor_npy("gdn_y_post_norm", y_buf, stream, layer, ex.cur_decode_step_);
+    dump_tensor_npy("gdn_y_post_norm", y_buf, stream, layer, mx.svc_.cur_decode_step);
 
     // ssm_out projection [n,inner]->[n,d_model] + residual.
-    Tensor out_buf = ex.view_tokens(ex.ssm_out_buf_, n);
-    if (ex.gdn_out_residual_m1_ok_(ly, n, h, ctx.mode) && !dump_hidden_dir()) {
+    Tensor out_buf = mx.svc_.view_tokens(mx.svc_.ssm_out_buf, n);
+    if (mx.gdn_out_residual_m1_ok_(ly, n, h, ctx.mode) && !dump_hidden_dir()) {
         // M=1: h = out_proj(y) + h in the GEMV epilogue; the residual save above was skipped
         // under the same gate.
-        ex.gdn_out_residual_m1_(layer, ly, y_buf, h, stream);
+        mx.gdn_out_residual_m1_(layer, ly, y_buf, h, stream);
     } else {
-        ex.gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
+        mx.gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
         // The M=1 residual epilogue above declines under an adapter.
-        ex.steering().lora_on_(layer, LoraProj::GDN_OUT, y_buf.data, out_buf.data, n, stream);
+        mx.steering_.lora_on_(layer, LoraProj::GDN_OUT, y_buf.data, out_buf.data, n, stream);
         // Per-element dump: linear_attn_out post-ssm_out GEMM, pre-residual.
         // Compare to llama's `linear_attn_out-{layer}` from eval-callback.
-        dump_tensor_npy("gdn_linear_attn_out", out_buf, stream, layer, ex.cur_decode_step_);
+        dump_tensor_npy("gdn_linear_attn_out", out_buf, stream, layer, mx.svc_.cur_decode_step);
         elementwise_add(out_buf, r, stream);
         device_copy_async(h.data, out_buf.data, h.nbytes(), stream);
     }

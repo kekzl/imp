@@ -1166,8 +1166,9 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
     // materialized two-step KV projection never calls cudaMallocAsync inside
     // the CUDA-graph-captured decode region. Sized for max_tokens.
     if (cfg.is_mla() && max_tokens_ > 0) {
-        if (!take_mla_quartet(cfg, max_tokens_, mla_kv_a_buf_, mla_latent_buf_, mla_k_rope_buf_,
-                              mla_kv_b_buf_, mla_q_a_buf_)) {
+        if (!take_mla_quartet(cfg, max_tokens_, attention_.mla_kv_a_buf_, attention_.mla_latent_buf_,
+                              attention_.mla_k_rope_buf_, attention_.mla_kv_b_buf_,
+                              attention_.mla_q_a_buf_)) {
             mla_scratch_unservable_ = true;
             return;
         }
@@ -1176,8 +1177,8 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         // Phase 3 absorbed-decode latent KV cache, opt-in via attention.mla_absorb. Requires
         // every layer's kv_b_proj FP16 (absorbed path slices W_UK/W_UV from it); else skip+warn.
         if (dispatch_policy().attention.mla_absorb && mla_absorb_max_seq_ > 0)
-            take_mla_absorb_cache(*model_, mla_absorb_max_seq_, mla_absorb_layer_stride_, mla_absorb_cache_,
-                                  mla_absorb_scores_);
+            take_mla_absorb_cache(*model_, mla_absorb_max_seq_, attention_.mla_absorb_layer_stride_,
+                                  attention_.mla_absorb_cache_, attention_.mla_absorb_scores_);
     }
 
     alloc_dequant_scratch(*model_, vram_alloc_, qscratch_);
@@ -1189,7 +1190,7 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
     take_sparse_decode_scratch(dispatch_policy(), qscratch_, mla_absorb_max_seq_, max_tokens_, kv_block_size_,
                                max_logit_tokens_);
 
-    allocate_sparse_prefill_scratch_();  // attention.sparse_prefill_topk_tokens (executor_sparse_prefill.cpp)
+    attention_.allocate_sparse_prefill_scratch_();  // attention.sparse_prefill_topk_tokens
 
     // cuBLAS attention S-matrix workspace [n_heads, attn_seq, attn_seq] FP16; only the
     // materialized cuBLAS prefill fallback uses it. Skip when FP16-QK FA2 serves all prefill
@@ -1200,8 +1201,9 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
             "cuBLAS attention S-matrix: skipped (FP16-QK FA2 serves all prefill — "
             "no S-matrix needed)");
     } else if (!skip_batch_dequant) {
-        alloc_attn_scores(dispatch_policy(), vram_alloc_, cfg.n_heads, max_tokens_, attn_scores_buf_,
-                          attn_scores_buf_size_, attn_scores_);
+        alloc_attn_scores(dispatch_policy(), vram_alloc_, cfg.n_heads, max_tokens_,
+                          attention_.attn_scores_buf_, attention_.attn_scores_buf_size_,
+                          attention_.attn_scores_);
     } else {
         IMP_LOG_INFO("cuBLAS attention S-matrix: skipped (VRAM-constrained, using tiled WMMA FMHA fallback)");
     }
@@ -1211,7 +1213,7 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
     // so the threshold is moot (cap=0 -> threshold=1). Dispatch uses prefer_fmha = (n >=
     // threshold), so threshold = cap+1: the chunk with n == cap fits the S-matrix and goes to cuBLAS.
     if (dispatch_policy().attention.fmha_prefill_threshold == -1) {
-        int auto_threshold = attn_scores_cap() > 0 ? attn_scores_cap() + 1 : 1;
+        int auto_threshold = attention_.attn_scores_cap() > 0 ? attention_.attn_scores_cap() + 1 : 1;
         const_cast<cfg::Attention&>(dispatch_policy().attention).fmha_prefill_threshold = auto_threshold;
         IMP_LOG_INFO("auto fmha_prefill_threshold = %d (S-matrix cap + 1)", auto_threshold);
     }
@@ -1484,37 +1486,37 @@ void GraphExecutor::free_buffers() {
     gemm_.release_lm_head_sfatom();
     // MLA quartet and absorbed cache are arena-owned since A7 step 4b.2: no frees here;
     // ~Engine closes the arena after every executor teardown.
-    mla_kv_a_buf_ = {};
-    mla_latent_buf_ = {};
-    mla_k_rope_buf_ = {};
-    mla_kv_b_buf_ = {};
-    mla_q_a_buf_ = {};
-    par_in_buf_ = {};
-    par_attn_buf_ = {};
-    mla_absorb_cache_ = {};
-    mla_absorb_scores_ = {};
+    attention_.mla_kv_a_buf_ = {};
+    attention_.mla_latent_buf_ = {};
+    attention_.mla_k_rope_buf_ = {};
+    attention_.mla_kv_b_buf_ = {};
+    attention_.mla_q_a_buf_ = {};
+    attention_.par_in_buf_ = {};
+    attention_.par_attn_buf_ = {};
+    attention_.mla_absorb_cache_ = {};
+    attention_.mla_absorb_scores_ = {};
     sampler_.release_sample_buffers();
-    attn_scores_buf_.reset();
-    attn_scores_buf_size_ = 0;
+    attention_.attn_scores_buf_.reset();
+    attention_.attn_scores_buf_size_ = 0;
     // Arena-owned since A7 step 4b.2 — ~Engine closes the region; re-arm only.
-    chunk_capture_k_ = {};
-    chunk_capture_v_ = {};
-    chunk_capture_ctx_ = 0;
+    attention_.chunk_capture_k_ = {};
+    attention_.chunk_capture_v_ = {};
+    attention_.chunk_capture_ctx_ = 0;
     // cudaFreeAsync, not cudaFree: the grow path (executor_attention_prefill.cu) allocates
     // these with cudaMallocAsync, and a sync free on a stream-ordered allocation returns
     // success without returning the block to the async mempool (#834). Null stream + sync,
     // matching ~Model.
-    chunk_eager_k_.set_release_stream(nullptr);
-    chunk_eager_v_.set_release_stream(nullptr);
-    chunk_eager_k_.reset();
-    chunk_eager_v_.reset();
-    if (chunk_eager_bytes_ > 0)
+    attention_.chunk_eager_k_.set_release_stream(nullptr);
+    attention_.chunk_eager_v_.set_release_stream(nullptr);
+    attention_.chunk_eager_k_.reset();
+    attention_.chunk_eager_v_.reset();
+    if (attention_.chunk_eager_bytes_ > 0)
         IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(nullptr));  // retire the frees for the pool
-    chunk_eager_bytes_ = 0;
+    attention_.chunk_eager_bytes_ = 0;
     hc_free_();          // Qwen4Exp gated-residual streams (executor-owned)
     ple_free_();         // Qwen4Exp PLE staging + conv state
     gemma_pli_free_();   // Gemma-4 E-variant per-layer inputs + KV-share rows
-    qsa_free_();         // Qwen4Exp QSA indexer key caches + scratch
+    attention_.qsa_free_();  // Qwen4Exp QSA indexer key caches + scratch
     ws_.free_buffers();  // shared + persistent workspace (Workspace-owned)
     fp32_accum_buf_.reset();
     ssm_layer_map_.clear();
@@ -1552,7 +1554,7 @@ bool GraphExecutor::fa2_serves_all_prefill() const {
 }
 
 int GraphExecutor::max_safe_prefill_chunk(int offset, int desired, int kv_bs) const {
-    const int s_cap = attn_scores_cap();
+    const int s_cap = attention_.attn_scores_cap();
     // No S-matrix allocated: the chunked path is served by the O(n) FA2/FMHA
     // family (fa2_serves_all_prefill) — no capacity constraint applies here.
     if (s_cap <= 0 || desired <= 0)
@@ -1692,51 +1694,6 @@ bool GraphExecutor::chunk_capture_supported() const {
                 return false;
         }
     }
-    return true;
-}
-
-bool GraphExecutor::ensure_chunk_capture_scratch(int ctx_capacity) {
-    if (ctx_capacity <= 0)
-        return false;
-    if (chunk_capture_k_ && chunk_capture_ctx_ >= ctx_capacity)
-        return true;
-    const auto& cfg = model_->config();
-    // Size for the largest per-layer shape (uniform under the eligibility
-    // gate, but the max keeps the scratch safe regardless).
-    int nkv_u = 0;
-    for (int x : cfg.n_kv_heads_per_layer) nkv_u = std::max(nkv_u, x);
-    if (nkv_u <= 0) nkv_u = cfg.n_kv_heads;
-    int hd_u = 0;
-    for (int x : cfg.head_dim_per_layer) hd_u = std::max(hd_u, x);
-    if (hd_u <= 0)
-        hd_u = cfg.head_dim > 0 ? cfg.head_dim
-                                : (cfg.n_heads > 0 ? cfg.d_model / cfg.n_heads : 0);
-    if (nkv_u <= 0 || hd_u <= 0)
-        return false;
-    const size_t bytes = static_cast<size_t>(ctx_capacity) * nkv_u * hd_u * sizeof(half);
-    // T2 (A7 step 4b.2, the last exec/ holdout): charges 2 x capture_ctx_cap x nkv x hd
-    // halves once (not a growing staircase of takes), matching what the caller asks for
-    // (spec/spec_verify_capture.cpp clamps the cap to max_seq_len). Both pointers are baked into
-    // the captured verify graph, so cudaFree here would hand a replay a freed address (AUDIT B13).
-    chunk_capture_ctx_ = 0;
-    chunk_capture_k_ = {};
-    chunk_capture_v_ = {};
-    chunk_capture_bytes_ = bytes;
-    if (engine_arena().lazy() && engine_arena().remaining() >= 2 * bytes + 512) {
-        // Taken at the first captured chunk (take_chunk_capture_scratch_): the lazy arena backs
-        // the pair only then (Qwen3.8-27B: 128 MiB held, 0 written without a captured chunk).
-        chunk_capture_ctx_ = ctx_capacity;
-        IMP_LOG_INFO(
-            "chunk-capture K/V scratch: 2x %.1f MiB reserved, taken at the first captured chunk "
-            "(ctx_capacity=%d, nkv=%d, hd=%d)",
-            bytes / (1024.0 * 1024.0), ctx_capacity, nkv_u, hd_u);
-        return true;
-    }
-    if (!take_chunk_capture_scratch_())
-        return false;
-    chunk_capture_ctx_ = ctx_capacity;
-    IMP_LOG_INFO("chunk-capture K/V scratch: 2x %.1f MiB (ctx_capacity=%d, nkv=%d, hd=%d)",
-                 bytes / (1024.0 * 1024.0), ctx_capacity, nkv_u, hd_u);
     return true;
 }
 

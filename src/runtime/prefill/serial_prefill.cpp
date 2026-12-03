@@ -211,7 +211,7 @@ bool SerialPrefill::servable_(Request& req, Chunk& c) const {
                     "Prompt (%d tokens) exceeds the chunked-attention workspace for this model "
                     "(S-matrix cap %d; learned-sink/heterogeneous attention requires cuBLAS) — "
                     "cancelling request %d. Reduce the prompt or raise attention.attn_scores_mib.",
-                    total_input, ex->attn_scores_cap(), req.id);
+                    total_input, ex->attention().attn_scores_cap(), req.id);
                 req.status = RequestStatus::CANCELLED;
                 return false;
             }

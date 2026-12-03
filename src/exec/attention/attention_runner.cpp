@@ -1,7 +1,7 @@
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/attention.h"
 #include "memory/device_alloc_all.h"
-#include "exec/executor.h"
+#include "exec/attention/attention_runner.h"
 #include <stdexcept>
 #include "lora/lora_adapter.h"
 #include "exec/executor_kernels.h"
@@ -11,16 +11,13 @@
 #include "exec/executor_debug.h"
 #include "exec/gemm_context.h"
 #include "exec/weight_tier_entries.h"
-#include "compute/embedding.h"
 #include "compute/layernorm.h"
 #include "compute/rope.h"
 #include "compute/gemm.h"
-#include "compute/gemm_grouped.h"
-#include "compute/gemm_moe_fused.h"
-#include "compute/gemm_moe_fused_tc.h"
 #include "compute/gemm_q6k.h"
 #include "compute/nvfp4_sfatom_quant.h"
 #include "compute/activation.h"
+#include "compute/ssm.h"
 #include "compute/attention.h"
 #include "compute/attention_cublas.h"
 #include "compute/attention_fmha_sm120.h"
@@ -28,10 +25,6 @@
 #include "compute/dispatch_record.h"  // resolved-path recording (#1205)
 #include "compute/kv_gather.h"
 #include "compute/mmq_q8_imma.h"
-#include "compute/moe_routing.h"
-#include "compute/sampling.h"
-#include "compute/ssm.h"
-#include "compute/gdn.h"
 #include "quant/quant_gemm.h"
 #include "quant/dequant_gpu.h"
 #include "quant/fp8_quant.h"
@@ -56,22 +49,22 @@
 #include <algorithm>
 #include <utility>
 
-#include "exec/executor_attention_internal.h"
-#include "exec/executor_attention_pass.h"
+#include "exec/attention/attention_runner_internal.h"
+#include "exec/attention/attention_runner_pass.h"
 namespace imp {
 
-// File-local attention helpers moved to executor_attention_internal.h
+// File-local attention helpers moved to attention_runner_internal.h
 // (try_fa2_fp16qk_prefill, dispatch_gemv_qkv_fused, set_l2_persist_kv,
 //  clear_l2_persist) to keep this TU under the file-size gate.
 
-void GraphExecutor::dp4a_qkv_(const TransformerLayer& ly, int layer, const Tensor& h, Tensor& no, Tensor& qv,
-                              Tensor& kk, Tensor& vv, float eps, cudaStream_t stream) {
-    auto* q8 = qscratch_.q8_1_buf.data();
+void AttentionRunner::dp4a_qkv_(const TransformerLayer& ly, int layer, const Tensor& h, Tensor& no,
+                                Tensor& qv, Tensor& kk, Tensor& vv, float eps, cudaStream_t stream) {
+    auto* q8 = svc_.qscratch.q8_1_buf.data();
     const int K = static_cast<int>(ly.wq.shape[1]);
     // LoRA reads the normed input: side-write norm_out.
-    half* lora_no = (lora_ && lora_->has_qkv(layer)) ? static_cast<half*>(no.data) : nullptr;
+    half* lora_no = (svc_.lora && svc_.lora->has_qkv(layer)) ? static_cast<half*>(no.data) : nullptr;
     rmsnorm_quantize_q8_1(static_cast<const half*>(h.data), static_cast<const half*>(ly.attn_norm.data), q8,
-                          qscratch_.d8_buf.data(), lora_no, K, eps, stream, norm_w_off_);
+                          svc_.qscratch.d8_buf.data(), lora_no, K, eps, stream, svc_.norm_w_off);
     const int q_rows = static_cast<int>(ly.wq.shape[0]);
     const int k_rows = static_cast<int>(ly.wk.shape[0]);
     const int v_rows = static_cast<int>(ly.wv.shape[0]);
@@ -81,7 +74,7 @@ void GraphExecutor::dp4a_qkv_(const TransformerLayer& ly, int layer, const Tenso
                              .W_k = ly.wk.data,
                              .W_v = v_same ? ly.wv.data : nullptr,
                              .q8_1 = q8,
-                             .d8 = qscratch_.d8_buf.data(),
+                             .d8 = svc_.qscratch.d8_buf.data(),
                              .y_q = static_cast<half*>(qv.data),
                              .y_k = static_cast<half*>(kk.data),
                              .y_v = v_same ? static_cast<half*>(vv.data) : nullptr,
@@ -91,8 +84,8 @@ void GraphExecutor::dp4a_qkv_(const TransformerLayer& ly, int layer, const Tenso
                              .K = K,
                              .stream = stream});
     if (!v_same)
-        dispatch_dp4a_gemv(ly.wv.qtype, ly.wv.data, q8, qscratch_.d8_buf.data(), static_cast<half*>(vv.data),
-                           v_rows, K, stream);
+        dispatch_dp4a_gemv(ly.wv.qtype, ly.wv.data, q8, svc_.qscratch.d8_buf.data(),
+                           static_cast<half*>(vv.data), v_rows, K, stream);
     gemm_.record_dense_({ly.wq_id, ly.wk_id, ly.wv_id}, DensePath::QKV_DP4A);
 }
 
@@ -100,9 +93,9 @@ void GraphExecutor::dp4a_qkv_(const TransformerLayer& ly, int layer, const Tenso
 // Attention sub-pass for one layer
 // ---------------------------------------------------------------------------
 
-void GraphExecutor::run_attention(int layer, const InferenceState& state, cudaStream_t stream) {
+void AttentionRunner::run_attention(int layer, const InferenceState& state, cudaStream_t stream) {
     // Configure shared workspace for attention phase
-    configure_attn_workspace(ws_.shared_max_tokens());
+    configure_attn_workspace(svc_.ws.shared_max_tokens());
     AttnLayerPass pass{*this, layer, state, stream};
     pass.run();
 }
@@ -186,9 +179,9 @@ void AttnLayerPass::narrow_heads_from_tensors() {
 
 void AttnLayerPass::bind_views() {
     // Sized views for this call (never mutates member tensors).
-    h = ex.view_tokens(ex.hidden_, n);
-    r = ex.view_tokens(ex.residual_, n);
-    no = ex.block_norm_view_(n);
+    h = ex.svc_.view_tokens(ex.svc_.hidden, n);
+    r = ex.svc_.view_tokens(ex.svc_.residual, n);
+    no = ex.svc_.block_norm_view(n);
 
     // Qwen3.5 attention: Q projection has ×2 output (Q + output_gate fused).
     // Detect by checking if wq output dim > n_heads * head_dim.
@@ -196,11 +189,11 @@ void AttnLayerPass::bind_views() {
     has_attn_output_gate = (q_out_dim > nh * hd);
     q_actual_dim = nh * hd;  // actual Q dimension (without gate)
 
-    qv = ex.view_tokens(ex.q_, n);
-    kk = ex.view_tokens(ex.k_, n);
-    vv = ex.view_tokens(ex.v_, n);
-    ao = ex.view_tokens(ex.attn_out_, n);
-    po = ex.view_tokens(ex.proj_out_, n);
+    qv = ex.svc_.view_tokens(ex.q_, n);
+    kk = ex.svc_.view_tokens(ex.k_, n);
+    vv = ex.svc_.view_tokens(ex.v_, n);
+    ao = ex.svc_.view_tokens(ex.attn_out_, n);
+    po = ex.svc_.view_tokens(ex.proj_out_, n);
 
     per_layer_shapes = (!cfg.head_dim_per_layer.empty() || !cfg.n_kv_heads_per_layer.empty());
     // Gemma-4 KV-shared layer: Q only, K/V are the source layer's (kv_share_bind below).
@@ -227,12 +220,12 @@ void AttnLayerPass::bind_views() {
     // all share the same ws_.shared() memory).
     if (has_attn_output_gate) {
         auto align256 = [](size_t x) -> size_t { return (x + 255) & ~size_t(255); };
-        size_t es_a = dtype_size(ex.compute_dtype_);
+        size_t es_a = dtype_size(ex.svc_.compute_dtype);
         // Place after proj_out_ (last standard buffer)
         char* after_proj = static_cast<char*>(po.data) +
                            align256(static_cast<size_t>(n) * cfg.d_model * es_a);
         int64_t qfull_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(q_out_dim)};
-        qv_full = Tensor(after_proj, ex.compute_dtype_, 2, qfull_shape, true);
+        qv_full = Tensor(after_proj, ex.svc_.compute_dtype, 2, qfull_shape, true);
     }
 
     // Per-step diagnostics for n>1 decode debugging (layer 0 only)
@@ -254,7 +247,7 @@ void AttnLayerPass::resolve_post_norm() {
     // FP32 residual accumulator (Gemma-3 dense + Gemma-4 MoE post-norm architecture).
     // Kernel semantics: fp32_h += rmsnorm(po) * w. llama's build_norm(attn) + residual
     // is mathematically identical for both Gemma-3 and Gemma-4 (normalize-then-add).
-    using_fp32_accum = (ex.fp32_accum_buf_.get() != nullptr && has_post_attn_norm);
+    using_fp32_accum = (ex.svc_.fp32_accum_buf.get() != nullptr && has_post_attn_norm);
     if (debug_forward_enabled() && layer <= 1) {
         IMP_LOG_DEBUG(
             "[DEBUG_FWD] L%d attn: has_post_attn_norm=%d using_fp32_accum=%d "
@@ -264,36 +257,36 @@ void AttnLayerPass::resolve_post_norm() {
 }
 
 void AttnLayerPass::plan_o_fusion_m1() {
-    wo_tier = (ly.wo_id != kInvalidTensorID) ? ex.registry_.handle(ly.wo_id).primary_tier
+    wo_tier = (ly.wo_id != kInvalidTensorID) ? ex.svc_.registry.handle(ly.wo_id).primary_tier
                                              : StorageTier::Undefined;
     // NVFP4 wo: primary tier OR Phase-3 secondary NVFP4 decode cache
     // (Q8_0/Q6_K/Q5_K models). c8763ad refactor dropped the secondary check.
-    wo_nv_e = (ly.wo_id != kInvalidTensorID) ? ex.registry_.handle(ly.wo_id).entries.nvfp4 : nullptr;
+    wo_nv_e = (ly.wo_id != kInvalidTensorID) ? ex.svc_.registry.handle(ly.wo_id).entries.nvfp4 : nullptr;
     wo_nvfp4_secondary = (wo_nv_e != nullptr);
     will_fuse_o_nvfp4 = (!has_post_attn_norm && n == 1 && h.qtype == QType::F16 &&
                          (wo_tier == StorageTier::NVFP4_LINEAR || wo_nvfp4_secondary));
     will_fuse_o_residual = (!has_post_attn_norm && !will_fuse_o_nvfp4 && n == 1 &&
-                            ex.qscratch_.q8_1_buf.data() != nullptr &&
-                            ex.qscratch_.d8_buf.data() != nullptr && h.qtype == QType::F16 &&
+                            ex.svc_.qscratch.q8_1_buf.data() != nullptr &&
+                            ex.svc_.qscratch.d8_buf.data() != nullptr && h.qtype == QType::F16 &&
                             is_dp4a_qtype(ly.wo.qtype));
     // The split-K reduce writes ao as Q8_1 too; quantize_attn_out_q8_ skips the quantize then.
     // Local to this layer call (audit D-9): a path without a reduce leaves nothing armed.
     if (ex.attn_out_q8_epilogue_ok_(will_fuse_o_residual, has_attn_output_gate, cfg.is_mla())) {
-        q8_epi.q8 = ex.qscratch_.q8_1_buf.data();
-        q8_epi.d8 = ex.qscratch_.d8_buf.data();
+        q8_epi.q8 = ex.svc_.qscratch.q8_1_buf.data();
+        q8_epi.d8 = ex.svc_.qscratch.d8_buf.data();
     }
 }
 
 void AttnLayerPass::plan_o_fusion_beta1() {
     // Released wo at n <= 32: the beta = 0 FP8 row GEMV plus the residual add, not a per-call F16 rebuild.
     const bool wo_released_small = n <= 32 && ly.wo_id != kInvalidTensorID &&
-                                   ex.registry_.handle(ly.wo_id).source_released;
+                                   ex.svc_.registry.handle(ly.wo_id).source_released;
     will_fuse_o_beta1 = (!has_post_attn_norm && !will_fuse_o_residual && !will_fuse_o_nvfp4 &&
-                         fp8_beta1_rows(n, ex.fp8x8_min_rows_, wo_tier) && !wo_released_small &&
+                         fp8_beta1_rows(n, ex.svc_.fp8x8_min_rows, wo_tier) && !wo_released_small &&
                          (wo_tier == StorageTier::FP16 || wo_tier == StorageTier::FP8));
     // Dequant beta=1 path: when force_fp16_gemm bypasses FP8, dequant weights on-the-fly
     will_fuse_o_dequant_beta1 = (!has_post_attn_norm && !will_fuse_o_residual && !will_fuse_o_nvfp4 &&
-                                 !will_fuse_o_beta1 && n > 1 && ex.qscratch_.dequant.get() != nullptr &&
+                                 !will_fuse_o_beta1 && n > 1 && ex.svc_.qscratch.dequant.get() != nullptr &&
                                  dequant_gpu_supported(ly.wo.qtype));
 }
 
@@ -309,7 +302,7 @@ void AttnLayerPass::save_residual_if_unfused() {
 }
 
 const WeightHandle* AttnLayerPass::handle_of(TensorID id) const {
-    return (id != kInvalidTensorID) ? &ex.registry_.handle(id) : nullptr;
+    return (id != kInvalidTensorID) ? &ex.svc_.registry.handle(id) : nullptr;
 }
 
 void AttnLayerPass::finish_kv_inputs() {
@@ -325,11 +318,11 @@ void AttnLayerPass::finish_kv_inputs() {
     // V-normalization (Gemma 4): per-head RMSNorm with NO learned weight.
     // Matches llama.cpp's `Vcur = ggml_rms_norm(Vcur, eps)` (gemma4-iswa.cpp:82).
     // Required for both K=V-shared global layers and standard SWA layers.
-    if (prof.v_rmsnorm && !kv_shared && ex.v_norm_ones_buf_ != nullptr) {
+    if (prof.v_rmsnorm && !kv_shared && ex.svc_.v_norm_ones != nullptr) {
         int64_t vflat_shape[4] = {static_cast<int64_t>(n) * nkv, hd, 0, 0};
         Tensor v_flat(vv.data, vv.qtype, 2, vflat_shape, true);
         int64_t ones_shape[4] = {hd, 0, 0, 0};
-        Tensor ones_w(ex.v_norm_ones_buf_, QType::F16, 1, ones_shape, true);
+        Tensor ones_w(ex.svc_.v_norm_ones, QType::F16, 1, ones_shape, true);
         rmsnorm(v_flat, ones_w, v_flat, eps, stream, 0.0f);
     }
 
@@ -391,9 +384,10 @@ void AttnLayerPass::resolve_tables_and_freqs() {
 
     // Select LongRoPE frequency table based on context length (nullptr if not longrope)
     longrope_freqs = nullptr;
-    if (ex.longrope_short_freqs_.get()) {
-        longrope_freqs = (state.max_context_len <= ex.longrope_orig_max_pos_) ? ex.longrope_short_freqs_.get()
-                                                                              : ex.longrope_long_freqs_.get();
+    if (ex.svc_.longrope_short_freqs.get()) {
+        longrope_freqs = (state.max_context_len <= ex.svc_.longrope_orig_max_pos)
+                             ? ex.svc_.longrope_short_freqs.get()
+                             : ex.svc_.longrope_long_freqs.get();
     }
     // Gemma 4: per-layer rope_freqs (pre-computed effective frequencies for
     // global layers, gguf_loader.cpp:1160), matching llama.cpp's
@@ -414,20 +408,20 @@ void AttnLayerPass::resolve_tables_and_freqs() {
 void AttnLayerPass::split_output_gate() {
     if (has_attn_output_gate) {
         // The gate borrows the SSM z buffer (carved only by
-        // configure_ssm_workspace(), which runs only from run_ssm()/run_gdn()).
+        // configure_ssm_workspace(), which forward_logits runs only before a GDN or SSM layer).
         // Every gated checkpoint today is recurrent with a recurrent layer before
         // its first attention layer, so the buffer is live here, but this is not
         // guaranteed by construction: getting it wrong writes through a null/stale pointer silently, prefill
         // only.
-        if (ex.ssm_z_buf_.data == nullptr) {
+        if (ex.svc_.ssm_z_buf.data == nullptr) {
             throw std::runtime_error(
                 "attention output gate has no buffer: it borrows the SSM z buffer, which this "
                 "model never carved (no recurrent layer ran before the first attention layer). "
                 "See exec_ssm_z_cols() — the gate needs its own allocation on such a model.");
         }
-        size_t es_q = dtype_size(ex.compute_dtype_);
+        size_t es_q = dtype_size(ex.svc_.compute_dtype);
         int64_t gate_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(q_actual_dim)};
-        attn_gate_buf = Tensor(ex.ssm_z_buf_.data, ex.compute_dtype_, 2, gate_shape, true);
+        attn_gate_buf = Tensor(ex.svc_.ssm_z_buf.data, ex.svc_.compute_dtype, 2, gate_shape, true);
 
         // Per-head interleaved (Qwen 3.5 layout): Q[t,h*hd:(h+1)*hd] =
         // src[t,h*2*hd:h*2*hd+hd], Gate = src[t,h*2*hd+hd:(h+1)*2*hd]. One fused
@@ -481,10 +475,10 @@ void AttnLayerPass::qknorm_rope_launch(half* K, const Tensor& k_norm, int n_kv, 
                        .rope_dim = fused_rope_dim,
                        .neox = cfg.rope_neox,
                        .stream = stream,
-                       .weight_offset = ex.norm_w_off_,
+                       .weight_offset = ex.svc_.norm_w_off,
                        .ext_factor = cfg.yarn_ext_factor,
                        .attn_factor = cfg.yarn_attn_factor,
-                       .corr_dims = cfg.yarn_ext_factor > 0.0f ? ex.yarn_corr_dims_ : nullptr,
+                       .corr_dims = cfg.yarn_ext_factor > 0.0f ? ex.svc_.yarn_corr_dims : nullptr,
                        .longrope_inv_freqs = longrope_freqs,
                        .mrope = state.mrope,
                        .n_tokens = n});
@@ -547,7 +541,7 @@ void AttnLayerPass::rope_separate(bool layer_rope) {
                       .neox = cfg.rope_neox,
                       .ext_factor = cfg.yarn_ext_factor,
                       .attn_factor = cfg.yarn_attn_factor,
-                      .corr_dims = cfg.yarn_ext_factor > 0.0f ? ex.yarn_corr_dims_ : nullptr,
+                      .corr_dims = cfg.yarn_ext_factor > 0.0f ? ex.svc_.yarn_corr_dims : nullptr,
                       .stream = stream,
                       .longrope_inv_freqs = longrope_freqs,
                       .mrope = state.mrope});
@@ -561,10 +555,10 @@ void AttnLayerPass::kv_share_and_temperature() {
     // Gemma-4 KV sharing: a source layer keeps this chunk's K/V rows (no-op on other layers); a
     // shared layer attends to them plus the source's paged past (kv_layer_map_ -> source slot).
     if (kv_shared) {
-        if (rope_k_deferred || !kv_share_bind(ex.gpli_, cfg, layer, kk, vv, n))
+        if (rope_k_deferred || !kv_share_bind(ex.svc_.gpli, cfg, layer, kk, vv, n))
             throw std::runtime_error("Gemma 4 KV-shared layer has no source K/V rows");
     } else {
-        kv_share_save(ex.gpli_, layer, kk, vv, n, stream);
+        kv_share_save(ex.svc_.gpli, layer, kk, vv, n, stream);
     }
 
     if (debug_attn_steps) {
@@ -586,14 +580,14 @@ void AttnLayerPass::prepare_attention() {
     // MLA absorbed-decode (opt-in): populates the per-layer latent cache with
     // this step's RMSNorm'd latent + post-RoPE decoupled key for BOTH prefill
     // and decode, so the cache is warm before the first decode step. Single-sequence only.
-    mla_absorb_active = attention_section(ex.dispatch_policy()).mla_absorb && cfg.is_mla() &&
+    mla_absorb_active = attention_section(ex.svc_.dispatch_policy()).mla_absorb && cfg.is_mla() &&
                         ex.mla_absorb_cache_.data() != nullptr && state.n_sequences == 1;
     if (mla_absorb_active) {
         half* cache_layer = ex.mla_absorb_cache_.data() +
                             (static_cast<size_t>(layer) * ex.mla_absorb_layer_stride_);
         mla_latent_cache_write(ex.mla_latent_buf_.data(), static_cast<const half*>(kk.data), cache_layer,
                                state.positions, n, nh, hd, cfg.qk_rope_head_dim, cfg.kv_lora_rank,
-                               ex.mla_absorb_max_seq_, stream);
+                               ex.svc_.mla_absorb_max_seq, stream);
     }
 }
 
@@ -616,7 +610,7 @@ void AttnLayerPass::attend() {
 // row sub-ranges. QKV projection / QK-norm / RoPE above already
 // ran row-wise over the concatenation.
 void AttnLayerPass::attend_ragged() {
-    const size_t es_r = dtype_size(ex.compute_dtype_);
+    const size_t es_r = dtype_size(ex.svc_.compute_dtype);
     auto rows_view = [&](const Tensor& t, int64_t cols, int row0, int nrows) -> Tensor {
         int64_t shape[2] = {static_cast<int64_t>(nrows), cols};
         char* p = static_cast<char*>(t.data) + (static_cast<size_t>(row0) * cols * es_r);
@@ -742,14 +736,14 @@ void AttnLayerPass::output_projection() {
     } else if (will_fuse_o_residual) {
         wo_dp4a_residual();
     } else if (will_fuse_o_beta1 && !ctx.mode.force_fp16 && wo_tier == StorageTier::FP8 &&
-               ex.qscratch_.fp8_act.get() != nullptr && ex.qscratch_.d_act_scale.data() != nullptr) {
+               ex.svc_.qscratch.fp8_act.get() != nullptr && ex.svc_.qscratch.d_act_scale.data() != nullptr) {
         wo_fp8_beta1();
     } else if (will_fuse_o_beta1 && wo_tier == StorageTier::FP16) {
         // Fused: hidden = attn_out @ wo^T + hidden (cuBLAS beta=1).
         // Safe: hidden is only READ (never written) between attn_norm and here.
         ex.gemm_.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
-    } else if ((will_fuse_o_beta1 || will_fuse_o_dequant_beta1) && ex.qscratch_.dequant.get() != nullptr &&
-               dequant_gpu_supported(ly.wo.qtype) &&
+    } else if ((will_fuse_o_beta1 || will_fuse_o_dequant_beta1) &&
+               ex.svc_.qscratch.dequant.get() != nullptr && dequant_gpu_supported(ly.wo.qtype) &&
                !per_layer_shapes) {  // Gemma 4: workspace stride mismatch with narrow ao
         // Dequant beta=1: dequant weights on-the-fly, then FP16 GEMM + residual
         ex.gemm_.gemm_via_handle_(ly.wo_id, ao, h, ctx.with_beta(1.0f));
@@ -767,7 +761,7 @@ void AttnLayerPass::wo_nvfp4_residual() {
         // NOLINTNEXTLINE(cppcoreguidelines-slicing): the base is the view (weight_cache_entries.h)
         wo_nvfp4 = *wo_nv_e;
     } else {
-        const WeightHandle& wo_h = ex.registry_.handle(ly.wo_id);
+        const WeightHandle& wo_h = ex.svc_.registry.handle(ly.wo_id);
         wo_nvfp4.packed_data = wo_h.payload.nvfp4.data;
         wo_nvfp4.micro_scales = wo_h.payload.nvfp4.block_scales;
         wo_nvfp4.tensor_scale = (wo_h.payload.nvfp4.tensor_scale != nullptr)
@@ -780,7 +774,8 @@ void AttnLayerPass::wo_nvfp4_residual() {
     int K_o = static_cast<int>(wo_nvfp4.K);
     gemv_nvfp4_residual(wo_nvfp4, static_cast<const half*>(ao.data), static_cast<half*>(h.data),
                         static_cast<const half*>(h.data), M_o, K_o, stream,
-                        ex.norm_fold_arm_(layer, /*after_ffn=*/false, ex.view_tokens(ex.norm_out_, 1)));
+                        ex.fold_.norm_fold_arm_(layer, /*after_ffn=*/false,
+                                                ex.svc_.view_tokens(ex.svc_.norm_out, 1)));
     ex.gemm_.record_dense_({ly.wo_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }
 
@@ -790,19 +785,20 @@ void AttnLayerPass::wo_dp4a_residual() {
     // Q8_1 of ao (reduce epilogue or a separate quantize), then the K-parallel GEMV + residual.
     const half* residual_ptr = static_cast<const half*>(h.data);
     ex.quantize_attn_out_q8_(ao, K_o, q8_epi.written, stream);
-    dispatch_gemv_residual(ly.wo.qtype, ly.wo.data, ex.qscratch_.q8_1_buf.data(), ex.qscratch_.d8_buf.data(),
-                           static_cast<half*>(h.data), residual_ptr, M_o, K_o, stream);
+    dispatch_gemv_residual(ly.wo.qtype, ly.wo.data, ex.svc_.qscratch.q8_1_buf.data(),
+                           ex.svc_.qscratch.d8_buf.data(), static_cast<half*>(h.data), residual_ptr, M_o, K_o,
+                           stream);
     ex.gemm_.record_dense_({ly.wo_id}, DensePath::DP4A_RESIDUAL);
 }
 
 void AttnLayerPass::wo_fp8_beta1() {
     // FP8 beta=1: hidden = fp8(attn_out) @ fp8(wo)^T + hidden. The checkpoint's input scale or per-token
     // scales, as q/k/v and the FFN: a batch-wide absmax made a row depend on its neighbours.
-    const WeightHandle& wo_h = ex.registry_.handle(ly.wo_id);
+    const WeightHandle& wo_h = ex.svc_.registry.handle(ly.wo_id);
     if (const Fp8ActScale a = ex.gemm_.quantize_act_fp8_(wo_h, ao, stream)) {
         int64_t wshape[2] = {wo_h.shape[0], wo_h.shape[1]};
         Tensor fp8_wo(wo_h.payload.fp8.data, QType::FP8_E4M3, 2, wshape, true);
-        Tensor fp8_ao(ex.qscratch_.fp8_act.get(), QType::FP8_E4M3, ao.ndim, ao.shape, true);
+        Tensor fp8_ao(ex.svc_.qscratch.fp8_act.get(), QType::FP8_E4M3, ao.ndim, ao.shape, true);
         ex.gemm_.record_dense_({ly.wo_id}, ex.gemm_.gemm_fp8x8_(fp8_ao, fp8_wo, h, 1.0f, a,
                                                                 wo_h.payload.fp8.d_scale, ctx.mode, stream));
     } else {
@@ -814,10 +810,10 @@ void AttnLayerPass::wo_unfused() {
     // Fallback: separate O-projection + optional post-norm + residual add.
     ex.gemm_.gemm_via_handle_(ly.wo_id, ao, po, ctx);
     if (debug_attn_steps) {
-        debug_tensor_stats_all("L0_ao_pre_wo", ex.view_tokens(ao, n), stream);
-        debug_tensor_stats_all("L0_po_after_wo", ex.view_tokens(po, n), stream);
-        debug_tensor_rows("po_wo-0", ex.view_tokens(po, n), stream);
-        debug_tensor_rows("ao_pre_wo-0", ex.view_tokens(ao, n), stream);
+        debug_tensor_stats_all("L0_ao_pre_wo", ex.svc_.view_tokens(ao, n), stream);
+        debug_tensor_stats_all("L0_po_after_wo", ex.svc_.view_tokens(po, n), stream);
+        debug_tensor_rows("po_wo-0", ex.svc_.view_tokens(po, n), stream);
+        debug_tensor_rows("ao_pre_wo-0", ex.svc_.view_tokens(ao, n), stream);
         // dump wo weight shape info
         IMP_LOG_DEBUG("[DEBUG_FWD] wo_shape: ndim=%d shape=[%ld,%ld] qtype=%d", ly.wo.ndim,
                       (long)ly.wo.shape[0], (long)ly.wo.shape[1], std::to_underlying(ly.wo.qtype));
@@ -827,21 +823,21 @@ void AttnLayerPass::wo_unfused() {
     } else if (ex.attn_norm_then_add_(ly, prof.sandwich_norms)) {
         // Gemma 4 sandwich norm, Olmo-3 post-norm: h = r + post_attn_norm(po).
         // Normalize attention output first, THEN add residual (HF reference order).
-        rmsnorm(po, ly.post_attn_norm, po, ex.model_->config().rms_norm_eps, stream, ex.norm_w_off_);
+        rmsnorm(po, ly.post_attn_norm, po, ex.svc_.model->config().rms_norm_eps, stream, ex.svc_.norm_w_off);
         elementwise_add_store(po, r, h, stream);
     } else if (has_post_attn_norm) {
         // Sandwich norm without FP32 accumulator: h = rmsnorm(po + r)
         // Fused: 3 ops (add_store + rmsnorm + memcpy) → 1 kernel
-        add_rmsnorm_inplace(po, r, h, ly.post_attn_norm, ex.model_->config().rms_norm_eps, stream,
-                            ex.norm_w_off_);
+        add_rmsnorm_inplace(po, r, h, ly.post_attn_norm, ex.svc_.model->config().rms_norm_eps, stream,
+                            ex.svc_.norm_w_off);
     } else {
         // Standard pre-norm: h = attn_out + residual. Batched decode with a dense FFN: the
         // add, the FFN residual save and the FFN norm run as one launch (#2414).
-        const bool fuse_ffn_norm = ex.layer_has_dense_ffn(layer) && !ex.layer_has_moe(layer) &&
-                                   ly.o_bias.data == nullptr && !debug_attn_steps;
+        const bool fuse_ffn_norm = layer_is_dense_ffn(ly) && !layer_is_moe(ly) && ly.o_bias.data == nullptr &&
+                                   !debug_attn_steps;
         if (!(fuse_ffn_norm &&
-              ex.gemm_.add_norm_for_smallm_(po, r, h, ex.ffn_norm_weight_(ly), no, ly.w_gate_id, n,
-                                            ex.model_->config().rms_norm_eps, ctx.mode, stream)))
+              ex.gemm_.add_norm_for_smallm_(po, r, h, ffn_norm_weight(ly), no, ly.w_gate_id, n,
+                                            ex.svc_.model->config().rms_norm_eps, ctx.mode, stream)))
             elementwise_add_store(po, r, h, stream);
     }
 }
@@ -849,11 +845,11 @@ void AttnLayerPass::wo_unfused() {
 // Sandwich norm with FP32 accumulator (Gemma-3):
 // FP32 residual += attn_out, then post_attn_norm → FP16 hidden.
 void AttnLayerPass::post_attn_fp32_accum() {
-    Tensor fp32_h = ex.view_tokens(ex.fp32_hidden_, n);
-    float post_eps = ex.model_->config().rms_norm_eps;
+    Tensor fp32_h = ex.svc_.view_tokens(ex.svc_.fp32_hidden, n);
+    float post_eps = ex.svc_.model->config().rms_norm_eps;
     if (layer == 0 && debug_attn_steps) {
         IMP_LOG_DEBUG("[DEBUG_FWD] L0 fp32_accum_kernel: po=%p h=%p fp32_h=%p d=%d n=%d", po.data, h.data,
-                      fp32_h.data, ex.model_->config().d_model, n);
+                      fp32_h.data, ex.svc_.model->config().d_model, n);
     }
     // Add attn output to FP32 accumulator, apply post_attn_norm, write FP16
     // 256 threads: d_model_v = d_model/8 (e.g. 480 for Gemma-3 3840),
@@ -864,17 +860,17 @@ void AttnLayerPass::post_attn_fp32_accum() {
     // Fused with the residual save and the MoE pre-norm where it can be (gemm/gemm_router_fp32_residual.cpp).
     ex.gemm_.fp32_post_attn_(layer, po, h, fp32_h, n, post_eps, ctx.mode, stream);
     if (layer == 0 && debug_attn_steps) {
-        debug_tensor_stats_all("L0_post_fp32accum_h", ex.view_tokens(h, n), stream);
+        debug_tensor_stats_all("L0_post_fp32accum_h", ex.svc_.view_tokens(h, n), stream);
     }
 }
 
 void AttnLayerPass::debug_fp32_accum_pre(const Tensor& fp32_h) {
-    debug_tensor_stats_all("L0_pre_fp32accum_h", ex.view_tokens(h, n), stream);
-    debug_tensor_stats_all("L0_pre_fp32accum_po", ex.view_tokens(po, n), stream);
-    debug_tensor_rows("pre_fp32accum_po_rows", ex.view_tokens(po, n), stream);
-    debug_tensor_rows("pre_fp32accum_h_rows", ex.view_tokens(h, n), stream);
+    debug_tensor_stats_all("L0_pre_fp32accum_h", ex.svc_.view_tokens(h, n), stream);
+    debug_tensor_stats_all("L0_pre_fp32accum_po", ex.svc_.view_tokens(po, n), stream);
+    debug_tensor_rows("pre_fp32accum_po_rows", ex.svc_.view_tokens(po, n), stream);
+    debug_tensor_rows("pre_fp32accum_h_rows", ex.svc_.view_tokens(h, n), stream);
     // Dump FP32 accumulator state
-    std::vector<float> fp32_tmp(static_cast<int64_t>(n) * ex.model_->config().d_model);
+    std::vector<float> fp32_tmp(static_cast<int64_t>(n) * ex.svc_.model->config().d_model);
     if (const cudaError_t cp_err = cudaMemcpy(fp32_tmp.data(), fp32_h.data, fp32_tmp.size() * sizeof(float),
                                               cudaMemcpyDeviceToHost);
         cp_err != cudaSuccess) {
@@ -888,9 +884,9 @@ void AttnLayerPass::debug_fp32_accum_pre(const Tensor& fp32_h) {
         IMP_LOG_DEBUG("[DEBUG_FWD] L0_fp32_accum_pre: sum=%.4f L2=%.4f [0..2]=%.6f %.6f %.6f", fs,
                       std::sqrt(fss), fp32_tmp[0], fp32_tmp[1], fp32_tmp[2]);
         // Last row (row n-1)
-        int off = (n - 1) * ex.model_->config().d_model;
+        int off = (n - 1) * ex.svc_.model->config().d_model;
         double rs = 0, rss = 0;
-        for (int i = 0; i < ex.model_->config().d_model; i++) {
+        for (int i = 0; i < ex.svc_.model->config().d_model; i++) {
             rs += fp32_tmp[off + i];
             rss += static_cast<double>(fp32_tmp[off + i]) * fp32_tmp[off + i];
         }
@@ -903,7 +899,7 @@ void AttnLayerPass::epilogue() {
     // gpt-oss o_proj bias (#547): h holds residual + Wo·ao from whichever arm
     // ran — broadcast-add the bias per token here, after all fused variants.
     if (ly.o_bias.data != nullptr) {
-        Tensor hv = ex.view_tokens(h, n);
+        Tensor hv = ex.svc_.view_tokens(h, n);
         add_bias(hv, ly.o_bias, stream);
     }
 
@@ -911,29 +907,30 @@ void AttnLayerPass::epilogue() {
     // arm ran (all fused arms require !has_post_attn_norm), so accumulating
     // s.(ao.A^T).B^T afterwards matches PEFT's wrapped-Linear semantics.
     // Sandwich-norm archs would need the delta INSIDE the norm; declined in v1 (logged).
-    if (ex.lora_) {
-        if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::O)) {
+    if (ex.svc_.lora) {
+        if (const LoraWeights* w = ex.svc_.lora->get(layer, LoraProj::O)) {
             if (!has_post_attn_norm) {
-                ex.steering().lora_delta_(*w, ao.data, h.data, n, stream);
+                ex.steering_.lora_delta_(*w, ao.data, h.data, n, stream);
             } else {
                 static LogOnce warned;
                 if (warned.first()) {
-                    IMP_LOG_WARN("LoRA: o_proj adapter on a post-attn-norm arch is unsupported (v1) — "
-                                 "delta skipped");
+                    IMP_LOG_WARN(
+                        "LoRA: o_proj adapter on a post-attn-norm arch is unsupported (v1) — "
+                        "delta skipped");
                 }
             }
         }
     }
     if (debug_attn_steps) {
         debug_tensor_stats("L0_step4_after_oproj_residual", h, stream);
-        debug_tensor_rows("step4_h-0", ex.view_tokens(h, n), stream);
-        debug_tensor_stats_all("L0_step4_post_attn_all", ex.view_tokens(h, n), stream);
+        debug_tensor_rows("step4_h-0", ex.svc_.view_tokens(h, n), stream);
+        debug_tensor_stats_all("L0_step4_post_attn_all", ex.svc_.view_tokens(h, n), stream);
     }
 }
 
 }  // namespace imp
 
 // Phase bodies kept in their historical files (one TU: see the file-size note in filesize_thresholds.toml).
-#include "exec/executor_attention_qkv.cpp"  // NOLINT(bugprone-suspicious-include): AttnLayerPass QKV phases
-#include "exec/executor_attention_decode.cpp"  // NOLINT(bugprone-suspicious-include): AttnLayerPass decode phases
-#include "exec/executor_attention_prefill.cpp"  // NOLINT(bugprone-suspicious-include): AttnLayerPass prefill phases
+#include "exec/attention/attention_runner_qkv.cpp"  // NOLINT(bugprone-suspicious-include): AttnLayerPass QKV phases
+#include "exec/attention/attention_runner_decode.cpp"  // NOLINT(bugprone-suspicious-include): AttnLayerPass decode phases
+#include "exec/attention/attention_runner_prefill.cpp"  // NOLINT(bugprone-suspicious-include): AttnLayerPass prefill phases

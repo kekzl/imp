@@ -152,7 +152,7 @@ bool SpecVerifier::capture_ready(int ctx_padded, int rows, bool paged_attn) {
             int cap = cfg::kSpecCaptureCtxCap;
             if (svc_.rt.max_seq_len > 0)
                 cap = std::min(cap, svc_.rt.max_seq_len);
-            if (cap > 0 && ex->ensure_chunk_capture_scratch(cap))
+            if (cap > 0 && ex->attention().ensure_chunk_capture_scratch(cap))
                 capture_ctx_cap_ = cap;
         }
         IMP_LOG_INFO("[spec-capture] %s (ctx_cap=%d)",
