@@ -580,8 +580,9 @@ bool MtpDrafter::draft_one(int prev_token_id, const void* d_h_prev, int hidden_d
     const float* lm_fp8_scales = nullptr;
     // An NVFP4 view wins over the FP8 head for drafts (draft-only precision, verification reads FP8).
     if (svc_.executor && lm_nvfp4_p == nullptr)
-        (void)svc_.executor->lm_head_fp8_view(lm_fp8,
-                                              lm_fp8_scales);  // false: no FP8 head, pointers stay null
+        (void)svc_.executor->gemm_router().lm_head_fp8_view(
+            lm_fp8,
+            lm_fp8_scales);  // false: no FP8 head, pointers stay null
     return imp::mtp_draft_step({.prev_token_id = prev_token_id,
                                 .d_h_prev = d_h_prev,
                                 .mtp = &*svc_.model->mtp_,

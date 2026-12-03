@@ -88,7 +88,7 @@ NvFP4NormFoldIn GraphExecutor::norm_fold_or_norm_(bool allow, const Tensor& h, c
     if (!allow)
         f = {};
     if (!f.ssq)
-        rmsnorm_for_smallm_(h, w, no, consumer_id, n, eps, mode, stream, norm_w_off_);
+        gemm_.rmsnorm_for_smallm_(h, w, no, consumer_id, n, eps, mode, stream, norm_w_off_);
     return f;
 }
 

@@ -324,17 +324,28 @@ def name_hole(sig):
     return sig
 
 
+def qualifier_hole(sig):
+    """sig with the class qualifier of function_name(sig) cut out: equal for a move to another class."""
+    name = function_name(sig)
+    if "::" not in name:
+        return sig
+    i = sig.rfind(name + "(") if name + "(" in sig else sig.rfind(name)
+    return sig[:i] + "@" + name.rpartition("::")[2] + sig[i + len(name):]
+
+
 def pin_ratchet(base, head):
     """[(key, base_pin, head_pin)] for pins added or raised vs the base baseline.
 
     A key absent from the base passes as a move (a base key gone from head with the same signature,
     text after the first '::'), as a signature change (a base key gone from head in the same file with
-    the same function name) or as a function rename (a base key gone from head, any file, whose
-    signature differs only in the last name component), each with a pin >= the new one.
+    the same function name), as a function rename (a base key gone from head, any file, whose
+    signature differs only in the last name component) or as a class move (B-173: a base key gone from
+    head, any file, whose signature differs only in the class qualifier), each with a pin >= the new one.
     """
     moved_from = {}
     renamed_from = {}
     retitled_from = {}
+    reclassed_from = {}
     for k, p in base.items():
         if k not in head:
             path, _, sig = k.partition("::")
@@ -342,6 +353,7 @@ def pin_ratchet(base, head):
             key = (path, function_name(sig))
             renamed_from[key] = max(renamed_from.get(key, 0), p)
             retitled_from[name_hole(sig)] = max(retitled_from.get(name_hole(sig), 0), p)
+            reclassed_from[qualifier_hole(sig)] = max(reclassed_from.get(qualifier_hole(sig), 0), p)
     out = []
     for k, p in sorted(head.items()):
         if k in base:
@@ -350,7 +362,7 @@ def pin_ratchet(base, head):
             continue
         path, _, sig = k.partition("::")
         if p > max(moved_from.get(sig, 0), renamed_from.get((path, function_name(sig)), 0),
-                   retitled_from.get(name_hole(sig), 0)):
+                   retitled_from.get(name_hole(sig), 0), reclassed_from.get(qualifier_hole(sig), 0)):
             out.append((k, None, p))
     return out
 
@@ -459,6 +471,12 @@ def selftest():
          {"a::bool C::new_(int l, int m)": 71}, 1),
         ("renamed function in another class is a new pin", {"a::bool C::old_(int l)": 71},
          {"a::bool D::new_(int l)": 71}, 1),
+        ("moved to another class and file, same pin passes", {"a::bool C::f_(int l)": 28},
+         {"b::bool D::f_(int l)": 28}, 0),
+        ("moved to another class with a raised pin fails", {"a::bool C::f_(int l)": 28},
+         {"b::bool D::f_(int l)": 29}, 1),
+        ("moved to another class with other parameters is a new pin", {"a::bool C::f_(int l)": 28},
+         {"b::bool D::f_(int l, int m)": 28}, 1),
     ]
     for name, base, head, want in ratchet_cases:
         got = len(pin_ratchet(base, head))

@@ -47,6 +47,9 @@
 #include "exec/quant_pipeline.h"
 #include "exec/workspace.h"
 #include "exec/storage_planner.h"
+#include "exec/exec_services.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/layer_shape.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -296,102 +299,23 @@ public:
     // runtime.deterministic passes no stream-K workspace. false = refused (the GEMV path takes over).
     [[nodiscard]] bool lm_head_nvfp4_gemm_f32_(int rows, float* logits, cudaStream_t stream);
 
-    // Split-K workspace for gemm_nvfp4_smallm (batched-decode small-M GEMMs).
-    // Sized lazily on the first eager use, stable across graph capture.
-    // Each a T2 arena slice (never freed) or, after a lazy regrowth, a private allocation the
-    // handle releases: per scratch, the workspace can outgrow its slice while xq keeps its own.
-    ViewOrOwned<void> smallm_ws_;
-    size_t smallm_ws_bytes_ = 0;
-    ViewOrOwned<void> smallm_xq_;  // A4 activation quantize scratch [32, Kmax]
-    size_t smallm_xq_bytes_ = 0;
     // What smallm_xq_ holds: a matching tag skips the re-quantize with an act-quant hint (gate/up,
     // q/k/v, GDN in/z) or while a producer stamp is live (view_tokens retires it). Never read by
     // the SfAtom prefill consumer.
     SmallMXqTag smallm_xq_tag_;
 
-    // Grow the small-M xq scratch (no-op while capturing; resize
-    // invalidates the shared-activation tag).
-    void ensure_smallm_xq_(size_t xq_need, cudaStream_t stream);
-    // Producer-fusion gate + scratch handout: returns the xq packed/scales
-    // pointers when consumer_id's weight will take the small-M NVFP4 route for
-    // [M,K] F16 activations and the scratch fits; nullptr otherwise (caller
-    // runs unfused kernels). Never allocates while `stream` is capturing. *act_scale_out: quantize with it.
-    // k_align: K multiple the producer accepts (256 for the norm producers, 64 for GeGLU).
-    uint8_t* smallm_producer_xq_(TensorID consumer_id, int M, int K, const GemmMode& mode,
-                                 cudaStream_t stream, uint8_t** scales_out, float* act_scale_out,
-                                 int k_align = 256);
-    [[nodiscard]] float act_scale_of_(TensorID id) const;  // WeightHandle::act_scale, 1.0 for an invalid id
-    // The plain-NVFP4 weight the small-M GEMM reads for `h`: the native
-    // NVFP4_SFATOM source, or on decode rows (#1897) the NVFP4 decode overlay
-    // of a dequantable GGUF source. False when neither exists; prompt rows on
-    // a GGUF source keep the full-precision dequant route. Single gate shared
-    // by the dispatch block, sibling-pair dispatch and producer fusion.
-    [[nodiscard]] bool smallm_weight_(const WeightHandle& h, NvFP4QuantResult& out, bool decode_rows) const;
-    // Grow the small-M GEMM workspace to `need` bytes; a no-op while
-    // `stream` is capturing (twin of ensure_smallm_xq_).
-    void ensure_smallm_ws_(size_t need, cudaStream_t stream);
-    // Fused rmsnorm+quantize when the consumer takes the small-M route; falls
-    // back to plain rmsnorm() internally. `consumer_id` is the FIRST GEMM
-    // reading `no` (q/gate/GDN in); further readers skip via the act-quant hint.
-    void rmsnorm_for_smallm_(const Tensor& h, const Tensor& w, Tensor& no, TensorID consumer_id, int n,
-                             float eps, const GemmMode& mode, cudaStream_t stream, float weight_offset);
-    // Producer-side residual fusion (#2414): h = a + r, r = h and the NEXT block's
-    // rmsnorm_for_smallm_(h, w, no) in one launch. The consumer then skips its residual copy and
-    // its norm (prenorm_matches_). False = caller runs elementwise_add_store as before.
-    [[nodiscard]] bool add_norm_for_smallm_(const Tensor& a, Tensor& r, Tensor& h, const Tensor& w,
-                                            Tensor& no, TensorID consumer_id, int n, float eps,
-                                            const GemmMode& mode, cudaStream_t stream);
-    [[nodiscard]] bool prenorm_matches_(const Tensor& w, const Tensor& no, int n) const {
-        return prenorm_.matches(no.data, w.data, n);
-    }
     // A block's entry view of norm_out_: carries the prenorm and norm-fold stamps aimed at this block.
     Tensor block_norm_view_(int n);
-    // No other writer of h between producer and consumer: no LoRA, gated residual, parallel
-    // block, FP32 residual or debug forward; small-M rows only.
-    [[nodiscard]] bool residual_fusion_ok_(int n) const;
-    // Block-start residual save r = h, skipped when the producer already wrote it for (norm_w, no, n).
-    void save_residual_(Tensor& r, const Tensor& h, const Tensor& norm_w, const Tensor& no, int n,
-                        cudaStream_t stream);
-    // FFN end, no post-norm: h = fo + r, fused with the next layer's residual save + attn norm when
-    // that layer is plain attention and nothing scales h in between.
-    void ffn_residual_add_(int layer, const Tensor& fo, Tensor& r, Tensor& h, Tensor& no, int n, float eps,
-                           const GemmMode& mode, cudaStream_t stream);
     // A producer (add_norm_for_smallm_, fp32_post_attn_fused_, fp32_tail_fused_) wrote no for (w, n).
     BufferStamp<PrenormPayload> prenorm_;
-    // FP32-residual sandwich-norm fusion (executor_fp32_residual.cpp, Gemma-4
-    // decode): each replaces a chain of norm / add / copy / scale / quantize launches, same bits.
-    [[nodiscard]] bool fp32_resid_fuse_ok_(int n, const GemmMode& mode) const;
-    // Q/K/V input from fp32_hidden_: skipped when the previous layer's tail wrote it, else one launch
-    // with the small-M NVFP4 quantize of the Q GEMM.
-    void fp32_attn_norm_(int layer, Tensor& no, int n, float eps, const GemmMode& mode, cudaStream_t stream);
-    // Post-attention accumulate + residual save + the MoE pre-norm (phase 2 then skips both).
-    [[nodiscard]] bool fp32_post_attn_fused_(int layer, const Tensor& po, int n, const GemmMode& mode,
-                                             cudaStream_t stream);
-    // The post-attention FP32 accumulate: fused as above, else rmsnorm_fp32_accum_to_fp16.
-    void fp32_post_attn_(int layer, const Tensor& po, Tensor& h, Tensor& fp32_h, int n, float eps,
-                         const GemmMode& mode, cudaStream_t stream);
-    // Phase-8 tail: both branch post-norms, add, post_ffn_norm accumulate, layer_out_scale and the
-    // next layer's attention norm + quantize. Sets fp32_tail_layer_ so the forward skips the scale.
-    [[nodiscard]] bool fp32_tail_ok_(int layer, int n, const GemmMode& mode) const;
-    void fp32_tail_fused_(int layer, Tensor& h, const Tensor& sd, int n, const GemmMode& mode,
-                          cudaStream_t stream);
     // Not a BufferStamp: a retired tag would apply layer_out_scale twice, not re-run a launch.
     int fp32_tail_layer_ = -1;
     // Norm fold (quant/nvfp4_gemm.h), executor_norm_fold.cu. begin: per forward. arm: at an M=1
     // NVFP4 residual producer, targets the next norm. take: at that norm; ssq == nullptr means
     // run rmsnorm() as before.
-    // Olmo-3 block: no pre-norms, h += post_attn_norm(attn(h)); h += post_ffn_norm(mlp(h)).
-    [[nodiscard]] static bool post_norm_only_(const TransformerLayer& ly) {
-        return ly.attn_norm.data == nullptr && ly.ffn_norm.data == nullptr &&
-               ly.post_attn_norm.data != nullptr && ly.post_ffn_norm.data != nullptr;
-    }
-    // post_attn_norm applied to the attention output (Gemma sandwich, Olmo-3), not as the FFN input norm.
-    [[nodiscard]] static bool attn_post_norm_(const TransformerLayer& ly) {
-        return ly.post_attn_norm.data != nullptr && (ly.ffn_norm.data != nullptr || post_norm_only_(ly));
-    }
     // h = r + post_attn_norm(po) (Gemma-4 sandwich, Olmo-3) instead of h = rmsnorm(po + r).
     [[nodiscard]] static bool attn_norm_then_add_(const TransformerLayer& ly, bool sandwich_norms) {
-        return attn_post_norm_(ly) && (sandwich_norms || post_norm_only_(ly));
+        return attn_post_norm(ly) && (sandwich_norms || post_norm_only(ly));
     }
     // Fused QK-norm+RoPE serves a per-head norm (weight hd), or a sub-head norm at n == 1.
     // A norm over all heads (Olmo-3, weight heads*hd) takes qk_norm_separate_().
@@ -423,7 +347,7 @@ public:
                    Tensor& vv, float eps, cudaStream_t stream);
     // Pre-FFN norm weight; Qwen3.5+ carries post_attn_norm instead of ffn_norm; null = identity.
     static const Tensor& ffn_norm_weight_(const TransformerLayer& ly) {
-        if (ly.ffn_norm.data != nullptr || post_norm_only_(ly))
+        if (ly.ffn_norm.data != nullptr || post_norm_only(ly))
             return ly.ffn_norm;
         return ly.post_attn_norm.data != nullptr ? ly.post_attn_norm : ly.attn_norm;
     }
@@ -442,35 +366,12 @@ public:
     int norm_fold_slot_ = 0;
     bool norm_fold_on_ = false;       // this forward: n == 1, flag on, not deterministic
     BufferStamp<unsigned long long*> norm_fold_;  // armed: out = no, key = gamma, payload = ssq slot
-    // Fused swiglu+quantize when the down projection takes the small-M
-    // route (true: tile act scratch holds quantize(so), M > 32); else plain swiglu(). gelu: GeGLU,
-    // small-M rows only (K % 64: Gemma-4 shared down K 2112), else plain geglu().
-    [[nodiscard]] bool swiglu_for_smallm_(const Tensor& go, const Tensor& uo, Tensor& so,
-                                          TensorID consumer_id, int n, const GemmMode& mode,
-                                          cudaStream_t stream, bool gelu = false);
-    // Gate + up GEMMs (NVFP4 act-quant dedupe). SwiGLU quant epilogue: the up epilogue writes the down
-    // input (packed + SfAtom in uo's buffer) into swiglu_epi_, uo / so stay unwritten; reset per run_ffn.
-    void gate_up_prefill_(const TransformerLayer& ly, const Tensor& no, Tensor& go, Tensor& uo, int n,
-                          const GemmContext& ctx);
-    [[nodiscard]] bool swiglu_epi_eligible_(const TransformerLayer& ly, const Tensor& no, const Tensor& go,
-                                            const Tensor& uo, int n, const GemmMode& mode) const;
-    struct SwigluEpi {
-        const void* act = nullptr;
-        const void* sf = nullptr;
-    } swiglu_epi_;
-    // FFN down GEMM: on swiglu_epi_ when set (gemm_nvfp4_prequant_), else gemm_via_handle_.
-    void ffn_down_gemm_(TensorID id, const Tensor& so, Tensor& fo, const GemmContext& ctx);
-    // NVFP4 tile GEMM on activation bytes quantized elsewhere (`input`: shape only); a refusal fails loud.
-    void gemm_nvfp4_prequant_(TensorID id, const Tensor& input, const void* act, const void* act_sf,
-                              Tensor& output, const GemmContext& ctx);
     // NVFP4 view of the LM head for the MTP draft chain's M=1 logits GEMV:
     // fills `out` from the secondary decode cache or the native-NVFP4 registry
     // tier (same sources the decode-path LM head uses). False when the LM head
     // isn't NVFP4-served; callers then keep the FP16 GEMV. Returned pointers borrow executor storage, do not
     // free.
     [[nodiscard]] bool lm_head_nvfp4_view(NvFP4QuantResult& out) const;
-    // FP8 per-row LM head (gemm.nvfp4_lm_head=fp8) for the MTP draft chain; false when not built.
-    [[nodiscard]] bool lm_head_fp8_view(const void*& weight, const float*& row_scales) const;
 
     // Set KV layer mapping (must be called before forward pass for hybrid models)
     // Also sizes the per-KV-layer FP8 scale vectors (scale 1.0, uncalibrated). executor_kv_write.cu.
@@ -507,13 +408,6 @@ public:
     [[nodiscard]] bool try_resize_workspace(int n, cudaStream_t s) { return ws_.try_resize_workspace(n, s); }
     void resize_workspace(int rows, cudaStream_t s) { ws_.resize_workspace(rows, s); }
     int max_tokens() const { return max_tokens_; }
-
-    // Takes the small-M NVFP4 workspace + activation scratch for the largest
-    // eligible weight from the T2 arena before the first captured decode step:
-    // a capture cannot allocate, and on a GGUF source no eager forward reaches
-    // the small-M block first, so without this every captured batched-decode
-    // graph baked in the dequant fallback (#1897). Falls back to lazy cudaMalloc growth otherwise.
-    void allocate_smallm_scratch(cudaStream_t stream);
 
     // Capacity of the [n_heads, attn_seq, attn_seq] FP16 attn-scores workspace.
     // Engine's chunked-prefill path must clamp chunk_len so n × ctx_len ≤ cap².
@@ -661,6 +555,8 @@ public:
         // Hard-failing here would crash unit tests; cold default is acceptable.
         return dispatch_policy_or_default(dispatch_policy_);
     }
+    // GEMM routing (exec/gemm/gemm_router.h): dense dispatch, small-M, FP8, LM-head views, fusions.
+    GemmRouter& gemm_router() noexcept { return gemm_; }
 
 private:
     // The init-time weight-quantization pipeline (23 pre_dequant_*/
@@ -696,13 +592,6 @@ private:
     // FP8 per-row LM head (gemm.nvfp4_lm_head=fp8): final norm + gemv_fp8_rowscale_fp32 over h's rows
     // into lg (FP32). False = no FP8 head built; the caller keeps its own dispatch.
     [[nodiscard]] bool lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream);
-    // FP8-tier head on normed rows `no` -> FP32 lg, per-token activation scales. False: not served.
-    [[nodiscard]] bool lm_head_fp8_tier_(const WeightHandle& lm_h, const Tensor& no, Tensor& lg,
-                                         cudaStream_t stream);
-    // Inputs of lm_head_route() (exec/lm_head_route.h) for the loaded head.
-    [[nodiscard]] LmHeadFacts lm_head_facts_() const;
-    // The NVFP4 head the GEMVs read: the Phase-3 secondary cache entry, else the registry payload.
-    [[nodiscard]] NvFP4QuantResult lm_head_nvfp4_() const;
     void finalize_logits_(Tensor& logits_out, int n, cudaStream_t stream);  // soft-cap + final-logit dump
     // Prompt logprobs (#2257): LM head for hidden_[row0, row0 + csz) into lg (FP32, vocab slabs of
     // slab_w columns, compute/prompt_logprobs_rows.h). False = no one-GEMM route, nothing written.
@@ -783,12 +672,6 @@ private:
     int cur_decode_step_ = 0;      // set by forward_logits for debug dump tagging
     // Set once by forward_logits; read only where a GemmContext is built, every helper takes ctx.mode.
     GemmMode cur_mode_;
-    // Every GemmContext of this forward: cur_mode_ plus the model's force_mmvq (audit D-7).
-    [[nodiscard]] GemmContext gemm_ctx_(cudaStream_t stream, bool verify_small_m_routes = true) const;
-    // Captured verify rows on the small-M block: only above kSpecVerifyA16MaxRows.
-    [[nodiscard]] static bool verify_smallm_rows_(const GemmMode& mode, int M) {
-        return mode.verify_smallm && M > kSpecVerifyA16MaxRows;
-    }
     // Fewest rows on the FP8 x FP8 route: 1 on a one-row decode step under gemm.fp8_smallm_m1, else 2.
     int fp8x8_min_rows_ = 2;
     bool cur_per_row_lm_ = false;  // set by forward_logits, per-row Q8_1 LM head
@@ -1185,47 +1068,6 @@ private:
     friend struct GdnLayerPass;
     void run_moe_ffn(int layer, cudaStream_t stream);
 
-    // 5.1.3.d transitional: route M>1 prefill through WeightHandle dispatch
-    // (tier-aware, no raw-data deref), M=1 decode through legacy dispatch
-    // (dp4a on original quant is fastest). Caller passes both the TensorID
-    void gemm_via_handle_(TensorID id, const Tensor& input,
-                          Tensor& output, const GemmContext& ctx);
-    // The ladder itself: every exit returns the DensePath it ran (dispatch_record::set_dense).
-    DensePath gemm_via_handle_(const WeightHandle& h, const Tensor& input, Tensor& output,
-                               const GemmContext& ctx);
-    // FP16 input -> qscratch_.fp8_act for an FP8-tier weight: the weight's static input scale
-    // (gemm.fp8_static_act_scale), else per-token dynamic scales; a row never depends on its neighbours.
-    // Null = no scratch.
-    Fp8ActScale quantize_act_fp8_(const WeightHandle& hw, const Tensor& input, cudaStream_t stream);
-    // M>1 GEMM on an FP8-tier weight: FP8 x FP8 cuBLASLt, else (native) FP16 dequant scratch.
-    void gemm_fp8_prefill_(const WeightHandle& h, const FP8CacheEntry& e, const Tensor& input, Tensor& output,
-                           const GemmContext& ctx);
-    // out = as * *w_scale * a8 w8^T + beta out, E4M3 operands: own small-M / tile, else cuBLASLt (scalar a
-    // only). Returns the exit it took.
-    DensePath gemm_fp8x8_(const Tensor& a8, const Tensor& w8, Tensor& out, float beta, Fp8ActScale a,
-                          const float* w_scale, const GemmMode& mode, cudaStream_t stream);
-    // 2-3 FP8 weights on one FP8 activation, beta 0 (q|k|v, gate|up): one small-M launch on decode rows,
-    // else gemm_fp8x8_ per weight. ids/w8/out/w_scale arrays of `count`; records each id's exit.
-    void gemm_fp8x8_multi_(const TensorID* ids, const Tensor& a8, const Tensor* w8, Tensor* const* out,
-                           const float* const* w_scale, int count, Fp8ActScale a, const GemmMode& mode,
-                           cudaStream_t stream);
-    // dispatch_record::set_dense_each under each weight's own kind; an invalid id records nothing.
-    void record_dense_(std::initializer_list<TensorID> ids, DensePath p) const;
-    // Records `ids` under `p` when ok; returns ok (a sibling launch that may decline).
-    [[nodiscard]] bool record_dense_if_(bool ok, const TensorID* ids, int n, DensePath p) const;
-    // --gpu-layers: ensure_layer + prefetch / release_layer around layer i. Streamed layers rebind
-    // handle.source_data to the matmul's current data (slot, then host): gemm_via_handle_ reads it.
-    void offload_enter_(int layer, int n_layers, cudaStream_t stream);
-    void offload_leave_(int layer, cudaStream_t stream);
-    void rebind_streamed_sources_(int layer);
-    // Source freed in Phase 4b: rebuild from a copy (executor_gemm_dispatch.cu).
-    void released_source_gemm_(const WeightHandle& h, const Tensor& input, Tensor& output, const GemmContext& ctx);
-    // Sibling-pair small-M dispatch: two weights consuming the SAME input,
-    // both routing to the smallm v2 kernel, run as one launch
-    // (gemm_nvfp4_smallm_v2_pair_a4). False (and no-op) when either weight
-    // would not take that route; caller then issues the two separate calls it would have anyway.
-    [[nodiscard]] bool try_smallm_pair_dispatch_(TensorID id_a, TensorID id_b, const Tensor& input,
-                                   Tensor& out_a, Tensor& out_b, const GemmContext& ctx);
     // Batched-decode GDN alpha+beta projections in one narrow FP16 launch
     // False and no-op when a weight is not
     // FP16-resident or a shape doesn't fit; caller then issues its two calls.
@@ -1281,16 +1123,6 @@ private:
     // every present projection has an I8B32 copy. False = nothing launched.
     [[nodiscard]] bool try_i8b32_qkv_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
                                       Tensor& k_out, Tensor& v_out, const GemmContext& ctx);
-    // General form: 2..3 weights on one input (attention q|k|v adds the
-    // striped k/v shapes to q's single-stripe wave). Outputs must have row
-    // stride N.
-    [[nodiscard]] bool try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* outs, int count, const Tensor& input,
-                                    const GemmContext& ctx);
-    // True when an M>1 dispatch of `id` is guaranteed to take the NVFP4
-    // tile prefill block (which quantizes input into shared activation
-    // scratch). Gates the act-quant-hint dedupe at QKV/gate-up call sites;
-    // must be CONSERVATIVE: false negative just re-quantizes, false positive skips with stale scratch.
-    [[nodiscard]] bool prefill_routes_nvfp4_sfatom_(TensorID id, int M, const GemmMode& mode) const;
     // MoE forward-pass phase helpers. The per-call locals live in the
     // MoeFfnContext struct declared just above the GraphExecutor class.
     void moe_ffn_phase1_setup_();
@@ -1300,10 +1132,6 @@ private:
     // [calibration]: pooled expert-input statistic plus one down-input statistic per expert.
     void calibrate_moe_experts_(int layer, cudaStream_t stream, const MoeFfnContext& ctx);
     void moe_ffn_phase8_post_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    // Phase 2 on the FP32 residual: take fp32_post_attn_fused_'s r + no (true = done), and the
-    // pre-norm from fp32_hidden_ (skipped when prenormed) + the n == 1 Q8_1 copy for dp4a.
-    [[nodiscard]] bool moe_take_prenorm_(const Tensor& norm_w, MoeFfnContext& ctx);
-    void moe_fp32_prenorm_(const Tensor& norm_w, MoeFfnContext& ctx, bool prenormed, cudaStream_t stream);
     // Gemma-4 FP16 router input (scatter_out scratch); skipped when fp32_post_attn_fused_ wrote it.
     Tensor moe_router_in_fp16_(const TransformerLayer& ly, const MoeFfnContext& ctx, cudaStream_t stream);
     // Phase 8 without fp32_tail_fused_: sanitize, branch post-norms, shared FFN, residual.
@@ -1603,6 +1431,39 @@ private:
 
     // Create a Tensor view of the first n_tokens rows of a max_tokens buffer.
     Tensor view_tokens(const Tensor& buf, int n_tokens) const;
+
+    // Last: svc_ binds members declared above (references only); components die before them.
+    ExecServices svc_{model_,
+                      vram_alloc_,
+                      registry_,
+                      wcache_,
+                      qscratch_,
+                      ws_,
+                      calib_,
+                      compute_dtype_,
+                      norm_w_off_,
+                      cur_layer_,
+                      cur_mode_,
+                      fp8x8_min_rows_,
+                      fp32_tail_layer_,
+                      lora_,
+                      cvec_,
+                      sae_rows_,
+                      looped_,
+                      offload_mgr_,
+                      dispatch_policy_,
+                      fp32_accum_buf_,
+                      fp32_hidden_,
+                      hidden_,
+                      residual_,
+                      norm_out_,
+                      moe_,
+                      gpli_,
+                      shexp_overlap_.pending,
+                      prenorm_,
+                      smallm_xq_tag_,
+                      norm_fold_};
+    GemmRouter gemm_{svc_};
 };
 
 }  // namespace imp

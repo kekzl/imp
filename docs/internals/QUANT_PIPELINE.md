@@ -117,7 +117,7 @@ Flint, 4095 rows, W4A16 CPU reference, against BF16 (PPL 12.717), `tools/analysi
 ## GEMM dispatch: the registry pattern
 
 `src/exec/gemm_kernel_registry.{cpp,h}` is a (strategy key -> function pointer) table that
-`GraphExecutor::gemm_via_handle_` (`src/exec/executor_gemm_dispatch.cpp`) consults at three
+`GemmRouter::gemm_via_handle_` (`src/exec/gemm/gemm_router_dispatch.cpp`) consults at three
 sites. The FP8, NVFP4 GEMV/GEMM, MXFP4 and FP16 arms stay inside `gemm_via_handle_` (the R5
 migration stopped there; the 9 registrations without a dispatch site were retired in
 AUDIT_ARCH_2026 dispatch #8, decision (b), `docs/audit/SETTLED.md` section H).

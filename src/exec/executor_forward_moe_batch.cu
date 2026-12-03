@@ -1159,25 +1159,27 @@ Tensor GraphExecutor::shared_expert_core_(int layer, cudaStream_t stream, int n,
     int64_t sh_down_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(d)};
     Tensor sh_down(down_buf, compute_dtype_, 2, sh_down_shape, true);
 
-    auto ctx = gemm_ctx_(stream, /*verify_small_m_routes=*/false);
+    auto ctx = gemm_.gemm_ctx_(stream, /*verify_small_m_routes=*/false);
     if (shared_gated) {
         Tensor sh_gate(gate_buf, compute_dtype_, 2, sh_shape, true);
         // Decode rows: gate|up as one small-M launch on one activation quantize; declines to two calls.
-        if (!try_smallm_pair_dispatch_(ly.w_gate_shared_id, ly.w_up_shared_id, no, sh_gate, sh_up, ctx)) {
-            gemm_via_handle_(ly.w_up_shared_id, no, sh_up, ctx);
-            gemm_via_handle_(ly.w_gate_shared_id, no, sh_gate, ctx);
+        if (!gemm_.try_smallm_pair_dispatch_(ly.w_gate_shared_id, ly.w_up_shared_id, no, sh_gate, sh_up,
+                                             ctx)) {
+            gemm_.gemm_via_handle_(ly.w_up_shared_id, no, sh_up, ctx);
+            gemm_.gemm_via_handle_(ly.w_gate_shared_id, no, sh_gate, ctx);
         }
         // Decode rows, GeGLU: the down input's small-M NVFP4 quantize inside the activation kernel
         // (fused GeGLU quant); declines to geglu() + the down GEMM's own quantize.
         if (cfg.ffn_activation == FFNActivation::GEGLU && n <= 32)
-            (void)swiglu_for_smallm_(sh_gate, sh_up, sh_swiglu, ly.w_down_shared_id, n, ctx.mode, stream,
-                                     /*gelu=*/true);
+            (void)gemm_.swiglu_for_smallm_(sh_gate, sh_up, sh_swiglu, ly.w_down_shared_id, n, ctx.mode,
+                                           stream,
+                                           /*gelu=*/true);
         else if (cfg.ffn_activation == FFNActivation::GEGLU)
             geglu(sh_gate, sh_up, sh_swiglu, stream);
         else
             swiglu(sh_gate, sh_up, sh_swiglu, stream);
     } else {
-        gemm_via_handle_(ly.w_up_shared_id, no, sh_up, ctx);
+        gemm_.gemm_via_handle_(ly.w_up_shared_id, no, sh_up, ctx);
         // Non-gated: relu^2(up) in-place [Nemotron-H uses squared ReLU]
         relu_sqr_inplace(sh_up, stream);
     }
@@ -1191,7 +1193,7 @@ Tensor GraphExecutor::shared_expert_core_(int layer, cudaStream_t stream, int n,
     Tensor& sh_act = shared_gated ? sh_swiglu : sh_up;
     if (layer == 0)
         debug_tensor_stats_all("L0_sh_act_preDown", sh_act, stream);
-    gemm_via_handle_(ly.w_down_shared_id, sh_act, sh_down, ctx);
+    gemm_.gemm_via_handle_(ly.w_down_shared_id, sh_act, sh_down, ctx);
 
     if (layer == 0) {
         debug_tensor_stats_all("L0_sh_down_raw", sh_down, stream);

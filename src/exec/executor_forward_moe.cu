@@ -184,7 +184,7 @@ void GraphExecutor::moe_ffn_phase2_state_and_norm_(int layer, cudaStream_t strea
                                       nullptr;  // must not have shared expert for full residual fusion
 
     // fp32_post_attn_fused_ already wrote r = h and no = norm_w(fp32 residual) for this layer.
-    const bool prenormed = moe_take_prenorm_(norm_w, ctx);
+    const bool prenormed = gemm_.moe_take_prenorm_(norm_w, ctx);
     if (!ctx.will_skip_residual_copy && !prenormed) {
         // Kernel copy, not cudaMemcpyAsync: the D2D DMA submission blocked
         // the host ~165 us per call — at one residual copy per MoE layer per
@@ -217,7 +217,7 @@ void GraphExecutor::moe_ffn_phase2_state_and_norm_(int layer, cudaStream_t strea
     } else {
         // Gemma-4 FP32 accum: read FP32 residual directly to avoid FP16 round-trip.
         if (ctx.gemma4_fp32_norm) {
-            moe_fp32_prenorm_(norm_w, ctx, prenormed, stream);
+            gemm_.moe_fp32_prenorm_(norm_w, ctx, prenormed, stream);
         } else {
             rmsnorm(ctx.h, norm_w, ctx.no, ctx.eps, stream, norm_w_off_);
         }
@@ -425,7 +425,7 @@ bool GraphExecutor::moe_grouped_will_use_device_args_(int layer, const MoeFfnCon
 
 void GraphExecutor::run_moe_ffn(int layer, cudaStream_t stream) {
     MoeFfnContext ctx;
-    ctx.mode = gemm_ctx_(stream).mode;
+    ctx.mode = gemm_.gemm_ctx_(stream).mode;
 
     moe_ffn_phase1_setup_();
     moe_ffn_phase2_state_and_norm_(layer, stream, ctx);
@@ -698,15 +698,15 @@ void GraphExecutor::moe_ffn_phase8_post_(int layer, cudaStream_t stream, MoeFfnC
     const auto& ly = model_->layer(layer);
     // Gemma-4 decode: the shared MLP input norm + its quantize, then one tail launch for both branch
     // post-norms, the add, post_ffn_norm, layer_out_scale and the next attn_norm
-    // (executor_fp32_residual.cpp).
-    if (!ctx.residual_fused && fp32_tail_ok_(layer, ctx.n, ctx.mode)) {
-        rmsnorm_for_smallm_(ctx.r, ly.ffn_norm, ctx.no, ly.w_up_shared_id, ctx.n, ctx.eps, ctx.mode, stream,
-                            norm_w_off_);
+    // (gemm/gemm_router_fp32_residual.cpp).
+    if (!ctx.residual_fused && gemm_.fp32_tail_ok_(layer, ctx.n, ctx.mode)) {
+        gemm_.rmsnorm_for_smallm_(ctx.r, ly.ffn_norm, ctx.no, ly.w_up_shared_id, ctx.n, ctx.eps, ctx.mode,
+                                  stream, norm_w_off_);
         const Tensor sd = shared_expert_core_(layer, stream, ctx.n, ctx.d, ctx.eps, ctx.no,
                                               moe_.expert_gate.data, moe_.expert_up.data,
                                               moe_.expert_swiglu.data, moe_.expert_down.data,
                                               /*raw=*/true);
-        fp32_tail_fused_(layer, ctx.h, sd, ctx.n, ctx.mode, stream);
+        gemm_.fp32_tail_fused_(layer, ctx.h, sd, ctx.n, ctx.mode, stream);
     } else {
         moe_ffn_phase8_unfused_(layer, stream, ctx);
     }

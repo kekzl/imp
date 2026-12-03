@@ -64,14 +64,14 @@ void GraphExecutor::mla_q_projection_(const TransformerLayer& ly, const Tensor& 
                                       float eps, const GemmContext& ctx) {
     mla_head_gate_logits_(ly, no, n, ctx.stream);
     if (ly.q_a_proj.data == nullptr) {
-        gemm_via_handle_(ly.wq_id, no, qv, ctx);
+        gemm_.gemm_via_handle_(ly.wq_id, no, qv, ctx);
         return;
     }
     const int64_t shape[2] = {n, model_->config().q_lora_rank};
     Tensor q_a(mla_q_a_buf_.data(), QType::F16, 2, shape, true);
-    gemm_via_handle_(ly.q_a_proj_id, no, q_a, ctx);
+    gemm_.gemm_via_handle_(ly.q_a_proj_id, no, q_a, ctx);
     rmsnorm(q_a, ly.q_a_layernorm, q_a, eps, ctx.stream, 0.0f);  // plain gamma, like kv_a_layernorm
-    gemm_via_handle_(ly.wq_id, q_a, qv, ctx);
+    gemm_.gemm_via_handle_(ly.wq_id, q_a, qv, ctx);
 }
 
 void GraphExecutor::quantize_attn_out_q8_(const Tensor& ao, int K, bool epilogue_written,
@@ -156,7 +156,7 @@ bool GraphExecutor::try_i8b32_qkv_(const TransformerLayer& ly, const Tensor& inp
         IMP_LOG_INFO("attention decode q|k|v I8B32 GEMV as one launch ACTIVE (K=%d, rows %d + %d + %d)", K,
                      p[0].M, p[1].M, has_v ? p[2].M : 0);
     }
-    return record_dense_if_(true, ids, n, DensePath::GEMV_I8B32);
+    return gemm_.record_dense_if_(true, ids, n, DensePath::GEMV_I8B32);
 }
 
 }  // namespace imp

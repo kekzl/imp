@@ -130,7 +130,7 @@ void GraphExecutor::kda_split_qkv_(int layer, const Tensor& normed, const GemmCo
     for (int i = 0; i < 3; ++i) {
         char* blk = static_cast<char*>(ssm_proj_buf_.data) + exec_kda_split_qkv_offset(n, inner, es, i);
         Tensor out(blk, compute_dtype_, 2, shape, true);
-        gemm_via_handle_(ids[i], normed, out, ctx);
+        gemm_.gemm_via_handle_(ids[i], normed, out, ctx);
         IMP_CUDA_CHECK_LOG(
             cudaMemcpy2DAsync(static_cast<char*>(ssm_xBC_buf_.data) + (static_cast<size_t>(i) * inner * es),
                               static_cast<size_t>(conv_channels) * es, blk, static_cast<size_t>(inner) * es,
@@ -148,8 +148,8 @@ void GraphExecutor::kda_lora_(TensorID a_id, TensorID b_id, const Tensor& normed
         throw std::runtime_error("run_kda: LoRA intermediate does not fit ssm_y_buf_");
     int64_t shape[2] = {n, rank};
     Tensor lo(ssm_y_buf_.data, compute_dtype_, 2, shape, true);
-    gemm_via_handle_(a_id, normed, lo, ctx);
-    gemm_via_handle_(b_id, lo, out, ctx);
+    gemm_.gemm_via_handle_(a_id, normed, lo, ctx);
+    gemm_.gemm_via_handle_(b_id, lo, out, ctx);
 }
 
 void GraphExecutor::run_kda(int layer, const InferenceState& state, cudaStream_t stream) {
@@ -166,14 +166,14 @@ void GraphExecutor::run_kda(int layer, const InferenceState& state, cudaStream_t
     const int conv_channels = cfg.ssm_conv_channels();
     const int n_heads = cfg.ssm_dt_rank;
     const size_t es = dtype_size(compute_dtype_);
-    auto ctx = gemm_ctx_(stream);
+    auto ctx = gemm_.gemm_ctx_(stream);
 
     Tensor h = view_tokens(hidden_, n);
     Tensor r = view_tokens(residual_, n);
     Tensor no = block_norm_view_(n);
     device_copy_async(r.data, h.data, h.nbytes(), stream);
-    rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, cfg.rms_norm_eps, ctx.mode, stream,
-                        norm_w_off_);
+    gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, cfg.rms_norm_eps, ctx.mode, stream,
+                              norm_w_off_);
 
     // Kimi-Linear: NVFP4 q / k / v (three global scales) as three GEMMs, f and the gate as LoRA pairs.
     const bool split_qkv = ly.kda_k_proj_id != kInvalidTensorID;
@@ -186,16 +186,16 @@ void GraphExecutor::run_kda(int layer, const InferenceState& state, cudaStream_t
     if (split_qkv)
         kda_split_qkv_(layer, no, ctx, stream);
     else
-        gemm_via_handle_(ly.ssm_in_id, no, proj, ctx);
+        gemm_.gemm_via_handle_(ly.ssm_in_id, no, proj, ctx);
     int64_t gate_shape[2] = {n, inner};
     Tensor gate(ssm_z_buf_.data, compute_dtype_, 2, gate_shape, true);
     if (lora)
         kda_lora_(ly.kda_g_a_id, ly.gdn_gate_id, no, gate, ctx);
     else
-        gemm_via_handle_(ly.gdn_gate_id, no, gate, ctx);
+        gemm_.gemm_via_handle_(ly.gdn_gate_id, no, gate, ctx);
     int64_t beta_shape[2] = {n, n_heads};
     Tensor beta(ssm_dt_buf_.data, compute_dtype_, 2, beta_shape, true);
-    gemm_via_handle_(ly.gdn_beta_id, no, beta, ctx);
+    gemm_.gemm_via_handle_(ly.gdn_beta_id, no, beta, ctx);
 
     float* conv_f32 = reinterpret_cast<float*>(static_cast<char*>(ssm_proj_buf_.data) +
                                                exec_ssm_conv_f32_offset(n, conv_channels, es, /*kda=*/true));
@@ -207,7 +207,7 @@ void GraphExecutor::run_kda(int layer, const InferenceState& state, cudaStream_t
     if (lora)
         kda_lora_(ly.kda_f_a_id, ly.gdn_alpha_id, no, f, ctx);  // its [n, rank] dies before the scan writes y
     else
-        gemm_via_handle_(ly.gdn_alpha_id, no, f, ctx);
+        gemm_.gemm_via_handle_(ly.gdn_alpha_id, no, f, ctx);
 
     Tensor y = view_tokens(ssm_y_buf_, n);
     KdaScanArgs a;
@@ -222,7 +222,7 @@ void GraphExecutor::run_kda(int layer, const InferenceState& state, cudaStream_t
                            static_cast<const half*>(ly.ssm_norm_w.data), cfg.rms_norm_eps, n, n_heads,
                            inner / n_heads, stream, /*sigmoid_gate=*/true);
     Tensor out = view_tokens(ssm_out_buf_, n);
-    gemm_via_handle_(ly.ssm_out_id, y, out, ctx);
+    gemm_.gemm_via_handle_(ly.ssm_out_id, y, out, ctx);
     elementwise_add(out, r, stream);
     device_copy_async(h.data, out.data, h.nbytes(), stream);
 }

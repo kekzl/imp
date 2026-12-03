@@ -1,6 +1,6 @@
 // FP16-output per-row-scale FP8 GEMM for 2 <= M <= 32 rows: GDN / attention projections with a released F16
-// source (executor_gemm_released.cpp) and the DSpark drafter (dspark_drafter.cu). The streamed kernel reads
-// the weight in full 128 B lines (cp.async ring) instead of the split-K kernel's 8 rows x 64 B fragment
+// source (gemm/gemm_router_released.cpp) and the DSpark drafter (dspark_drafter.cu). The streamed kernel
+// reads the weight in full 128 B lines (cp.async ring) instead of the split-K kernel's 8 rows x 64 B fragment
 // loads; same chunk MMAs and quarter fold, so every output bit equals the split-K twin's.
 
 #include "compute/gemm.h"

@@ -554,7 +554,7 @@ set(IMP_EXEC_SOURCES
     src/exec/storage_planner.cpp
     src/exec/executor.cu
     src/exec/executor_sampling.cu
-    src/exec/executor_gemm_smallm.cpp
+    src/exec/gemm/gemm_router_smallm.cpp
     src/exec/executor_norm_fold.cu
     src/exec/executor_kernels.cu
     src/exec/executor_kv_write_kernels.cu
@@ -565,10 +565,10 @@ set(IMP_EXEC_SOURCES
     src/exec/pre_dequant_phase3_sfatom.cpp
     src/exec/pre_dequant_phase3_gdn_prefill.cpp
     src/exec/pre_dequant_phase3_moe.cpp
-    src/exec/executor_gemm_dispatch.cpp
+    src/exec/gemm/gemm_router_dispatch.cpp
     src/exec/gemm_dispatch_uncached.cpp
-    src/exec/executor_gemm_released.cpp
-    src/exec/executor_gemm_fp8.cpp
+    src/exec/gemm/gemm_router_released.cpp
+    src/exec/gemm/gemm_router_fp8.cpp
     src/exec/activation_calibrator.cu
     src/exec/activation_calibrator_hessian.cpp
     src/exec/gemm_kernel_registry.cpp
@@ -599,7 +599,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_perplexity.cu
     src/exec/executor_draft_draws.cpp
     src/exec/executor_prompt_logprobs.cu
-    src/exec/executor_lm_head_fp8.cpp
+    src/exec/gemm/gemm_router_lm_head.cpp
     src/exec/executor_lora.cpp
     src/exec/executor_looped.cpp
     src/exec/executor_control_vector.cu
@@ -630,7 +630,7 @@ set(IMP_EXEC_SOURCES
     src/exec/inkling_forward_attn.cu
     src/exec/inkling_registry.cpp
     src/exec/executor_gated_residual.cpp
-    src/exec/executor_fp32_residual.cpp
+    src/exec/gemm/gemm_router_fp32_residual.cpp
     src/exec/executor_ple.cpp
     src/exec/executor_gemma_pli.cpp
     src/exec/executor_gdn_alpha_beta.cpp

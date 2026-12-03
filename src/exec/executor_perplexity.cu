@@ -124,10 +124,10 @@ void GraphExecutor::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, boo
 
     // The Eval route of lm_head_route() (exec/lm_head_route.h): NVFP4 heads take the batched GEMV
     // (gemm_via_handle_ does not read the NVFP4 cache), GGUF heads the dp4a arm.
-    const LmHeadRoute route = lm_head_route(lm_head_facts_(), LmHeadUse::Eval);
+    const LmHeadRoute route = lm_head_route(gemm_.lm_head_facts_(), LmHeadUse::Eval);
     const bool lm_is_nvfp4 = route == LmHeadRoute::Nvfp4;
     const auto out_qtype = model_->out_proj_.qtype;
-    const NvFP4QuantResult nvfp4_lm_r = lm_is_nvfp4 ? lm_head_nvfp4_() : NvFP4QuantResult{};
+    const NvFP4QuantResult nvfp4_lm_r = lm_is_nvfp4 ? gemm_.lm_head_nvfp4_() : NvFP4QuantResult{};
 
     Tensor hidden_all = lm_head_rows_(chunk_len);
     for (int c = 0; c < chunk_len; c += mb) {
@@ -197,7 +197,7 @@ void GraphExecutor::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, boo
         } else {
             Tensor noc = view_tokens(norm_out_, csz);      // [csz, d]
             rmsnorm(hc, model_->output_norm(), noc, cfg.rms_norm_eps, stream, norm_w_off_);
-            gemm_via_handle_(model_->out_proj_id, noc, lg, ctx);
+            gemm_.gemm_via_handle_(model_->out_proj_id, noc, lg, ctx);
         }
         // Final logit softcap (Gemma-2/3/4): production forward_logits applies
         // it before sampling — without it the eval NLL measures a different
@@ -566,7 +566,7 @@ bool GraphExecutor::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t*
     const float* s8 = nullptr;
     const DraftHeadRoute route = draft_head_route(draft_nvfp4 != nullptr &&
                                                       draft_nvfp4->packed_data != nullptr,
-                                                  lm_head_fp8_view(w8, s8), lm_head_sfatom_ready_,
+                                                  gemm_.lm_head_fp8_view(w8, s8), lm_head_sfatom_ready_,
                                                   qscratch_.tile_act_data.get() != nullptr &&
                                                       qscratch_.tile_act_sf.get() != nullptr);
     if (route == DraftHeadRoute::None)

@@ -61,7 +61,7 @@ enum class MoePrefillPath {
     LEGACY,       // per-expert legacy fallback (gather + serial GEMM)
 };
 
-// Exits of the dense GEMM ladder GraphExecutor::gemm_via_handle_ (exec/executor_gemm_dispatch.cpp),
+// Exits of the dense GEMM ladder GemmRouter::gemm_via_handle_ (exec/gemm/gemm_router_dispatch.cpp),
 // in ladder order. The ladder returns one per exit, so a new rung must name its path to compile.
 // After GENERIC_DISPATCH: the fused / sibling projection routes that bypass the ladder.
 enum class DensePath : unsigned char {

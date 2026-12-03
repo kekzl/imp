@@ -80,8 +80,8 @@ void FfnLayerPass::run() {
     save_residual_if_unfused();
 
     // GemmContext for all weight GEMM dispatches in this function.
-    ctx = ex.gemm_ctx_(stream);
-    ex.swiglu_epi_ = {};  // set by gate_up_prefill_ when the up epilogue wrote the down input
+    ctx = ex.gemm_.gemm_ctx_(stream);
+    ex.gemm_.swiglu_epi_ = {};  // set by gate_up_prefill_ when the up epilogue wrote the down input
 
     gate_up();
     down();
@@ -167,7 +167,8 @@ void FfnLayerPass::plan_down_fusion_beta1() {
 void FfnLayerPass::save_residual_if_unfused() {
     if (!will_fuse_down_residual && !will_fuse_down_beta1 && !will_fuse_down_dequant_beta1 &&
         !will_fuse_down_nvfp4 && !will_fuse_down_mxfp4 && !using_fp32_accum) {
-        ex.save_residual_(r, h, *ffn_norm_w, no, n, stream);  // skipped when the producer saved it (#2414)
+        ex.gemm_.save_residual_(r, h, *ffn_norm_w, no, n,
+                                stream);  // skipped when the producer saved it (#2414)
     }
 }
 
@@ -234,7 +235,7 @@ void FfnLayerPass::gate_up_mxfp4(const WeightHandle* hwg, const WeightHandle* hw
     auto mw_u = make_mxfp4(hwu);
     gemv_mxfp4_gate_up_fused(mw_g, mw_u, static_cast<const half*>(no.data), static_cast<half*>(go.data),
                              static_cast<half*>(uo.data), ffn_rows, d, stream);
-    ex.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::GATE_UP_GEMV_MXFP4);
+    ex.gemm_.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::GATE_UP_GEMV_MXFP4);
 }
 
 // NVFP4 gate+up: RMSNorm to FP16 (or folded into the producer), then NVFP4 fused GEMV
@@ -264,7 +265,7 @@ void FfnLayerPass::gate_up_nvfp4(const WeightHandle* hwg, const WeightHandle* hw
     NvFP4QuantResult nv_u = nv_u_secondary ? NvFP4QuantResult(*nv_u_e) : from_handle(hwu);
     gemv_nvfp4_gate_up_fused(nv_g, nv_u, static_cast<const half*>(no.data), static_cast<half*>(go.data),
                              static_cast<half*>(uo.data), ffn_rows, d, stream, ffn_fold);
-    ex.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::GATE_UP_GEMV_NVFP4);
+    ex.gemm_.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::GATE_UP_GEMV_NVFP4);
 }
 
 // Fused RMSNorm + Q8_1: quantize once, use for both gate and up
@@ -279,14 +280,14 @@ void FfnLayerPass::gate_up_dp4a(block_q8_1* q8, int d) {
         gemv_gate_up_fused(ly.w_gate.data, ly.w_up.data, q8, ex.qscratch_.d8_buf.data(),
                            static_cast<half*>(go.data), static_cast<half*>(uo.data), ffn_rows, d,
                            ly.w_gate.qtype, stream);
-        ex.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::GATE_UP_DP4A);
+        ex.gemm_.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::GATE_UP_DP4A);
     } else if (!ffn_gate_up_dp4a_multi(ly.w_gate, ly.w_up, q8, ex.qscratch_.d8_buf.data(), go, uo, d,
                                        stream)) {
         dispatch_dp4a_gemv(ly.w_gate.qtype, ly.w_gate.data, q8, ex.qscratch_.d8_buf.data(),
                            static_cast<half*>(go.data), ffn_rows, d, stream);
         dispatch_dp4a_gemv(ly.w_up.qtype, ly.w_up.data, q8, ex.qscratch_.d8_buf.data(),
                            static_cast<half*>(uo.data), static_cast<int>(ly.w_up.shape[0]), d, stream);
-        ex.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::DP4A_GEMV);
+        ex.gemm_.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::DP4A_GEMV);
     }
 }
 
@@ -294,11 +295,11 @@ void FfnLayerPass::gate_up_gemm(const WeightHandle* hwg, const WeightHandle* hwu
     // Producer fusion: quantize into the small-M scratch inside the
     // norm kernel when gate will take that route (batched decode,
     // NVFP4_SFATOM tier); falls back to plain rmsnorm.
-    ex.rmsnorm_for_smallm_(h, *ffn_norm_w, no, ly.w_gate_id, n, eps, ctx.mode, stream, ex.norm_w_off_);
+    ex.gemm_.rmsnorm_for_smallm_(h, *ffn_norm_w, no, ly.w_gate_id, n, eps, ctx.mode, stream, ex.norm_w_off_);
 
     // FP8 prefill path: quantize norm_out→FP8 once, 2 separate FP8 GEMMs
     const bool fp8_ffn = (n >= ex.fp8x8_min_rows_ && !ctx.mode.force_fp16 && fp8_tier(hwg) && fp8_tier(hwu));
-    const Fp8ActScale fp8_a_scale = fp8_ffn ? ex.quantize_act_fp8_(*hwg, no, stream) : Fp8ActScale{};
+    const Fp8ActScale fp8_a_scale = fp8_ffn ? ex.gemm_.quantize_act_fp8_(*hwg, no, stream) : Fp8ActScale{};
     if (fp8_a_scale) {
         // Reconstruct FP8 weight tensors from handle payloads.
         auto make_fp8_tensor = [](const WeightHandle* hw) {
@@ -312,7 +313,7 @@ void FfnLayerPass::gate_up_gemm(const WeightHandle* hwg, const WeightHandle* hwu
         Tensor* const o2[2] = {&go, &uo};
         const float* const s2[2] = {hwg->payload.fp8.d_scale, hwu->payload.fp8.d_scale};
         const TensorID i2[2] = {ly.w_gate_id, ly.w_up_id};
-        ex.gemm_fp8x8_multi_(i2, fp8_no, w2, o2, s2, 2, fp8_a_scale, ctx.mode, stream);
+        ex.gemm_.gemm_fp8x8_multi_(i2, fp8_no, w2, o2, s2, 2, fp8_a_scale, ctx.mode, stream);
         return;
     }
     // Read fused gate+up via WeightRegistry handle — the wcache_
@@ -330,12 +331,12 @@ void FfnLayerPass::gate_up_gemm(const WeightHandle* hwg, const WeightHandle* hwu
     if (n > 1 && fused_gu) {
         // Batched gate+up: single cuBLAS call for both projections
         gemm_pair_batched(no, *fused_gu, go, uo, stream);
-        ex.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::FP16_PAIR_BATCHED);
-    } else if (ex.try_smallm_pair_dispatch_(ly.w_gate_id, ly.w_up_id, no, go, uo, ctx)) {
+        ex.gemm_.record_dense_({ly.w_gate_id, ly.w_up_id}, DensePath::FP16_PAIR_BATCHED);
+    } else if (ex.gemm_.try_smallm_pair_dispatch_(ly.w_gate_id, ly.w_up_id, no, go, uo, ctx)) {
         // Batched-decode sibling pair: gate and up in ONE smallm
         // v2 launch (same quantized activation, two weight sets).
     } else {
-        ex.gate_up_prefill_(ly, no, go, uo, n, ctx);
+        ex.gemm_.gate_up_prefill_(ly, no, go, uo, n, ctx);
     }
 }
 
@@ -389,7 +390,7 @@ void FfnLayerPass::down_mxfp4() {
                                   static_cast<const half*>(uo.data), static_cast<half*>(h.data),
                                   static_cast<const half*>(h.data), M_d, K_d, stream);
     }
-    ex.record_dense_({ly.w_down_id}, DensePath::GEMV_MXFP4_RESIDUAL);
+    ex.gemm_.record_dense_({ly.w_down_id}, DensePath::GEMV_MXFP4_RESIDUAL);
 }
 
 void FfnLayerPass::down_nvfp4() {
@@ -436,7 +437,7 @@ void FfnLayerPass::down_nvfp4() {
                             static_cast<const half*>(h.data), M_d, K_d, stream,
                             ex.norm_fold_arm_(layer, /*after_ffn=*/true, no));
     }
-    ex.record_dense_({ly.w_down_id}, DensePath::GEMV_NVFP4_RESIDUAL);
+    ex.gemm_.record_dense_({ly.w_down_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }
 
 void FfnLayerPass::down_dp4a_residual(block_q8_1* q8) {
@@ -457,7 +458,7 @@ void FfnLayerPass::down_dp4a_residual(block_q8_1* q8) {
     const half* residual_ptr = static_cast<const half*>(h.data);
     dispatch_gemv_residual(ly.w_down.qtype, ly.w_down.data, q8, ex.qscratch_.d8_buf.data(),
                            static_cast<half*>(h.data), residual_ptr, M_d, K_d, stream);
-    ex.record_dense_({ly.w_down_id}, DensePath::DP4A_RESIDUAL);
+    ex.gemm_.record_dense_({ly.w_down_id}, DensePath::DP4A_RESIDUAL);
 }
 
 void FfnLayerPass::down_fp32_post_norm_or_gemm(block_q8_1* q8) {
@@ -481,7 +482,7 @@ void FfnLayerPass::down_fp32_post_norm_or_gemm(block_q8_1* q8) {
             geglu(go, uo, so, stream);
         gemv_nvfp4_kpar(wd_nvfp4, static_cast<const half*>(so.data), static_cast<half*>(fo.data), M_d, K_d,
                         stream);
-        ex.record_dense_({ly.w_down_id}, DensePath::GEMV_NVFP4);
+        ex.gemm_.record_dense_({ly.w_down_id}, DensePath::GEMV_NVFP4);
         Tensor fp32_h = ex.view_tokens(ex.fp32_hidden_, n);
         rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
             static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
@@ -502,7 +503,7 @@ void FfnLayerPass::down_fp32_post_norm_or_gemm(block_q8_1* q8) {
         half* fo_ptr = static_cast<half*>(fo.data);
         dispatch_dp4a_gemv(ly.w_down.qtype, ly.w_down.data, q8, ex.qscratch_.d8_buf.data(), fo_ptr, M_d, K_d,
                            stream);
-        ex.record_dense_({ly.w_down_id}, DensePath::DP4A_GEMV);
+        ex.gemm_.record_dense_({ly.w_down_id}, DensePath::DP4A_GEMV);
         Tensor fp32_h = ex.view_tokens(ex.fp32_hidden_, n);
         rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
             static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
@@ -524,29 +525,30 @@ void FfnLayerPass::down_gemm() {
             // Producer fusion: quantize into the small-M scratch
             // inside the activation kernel when down will take that
             // route; falls back to plain swiglu.
-            down_prequant = ex.swiglu_for_smallm_(go, uo, so, ly.w_down_id, n, ctx.mode, stream);
+            down_prequant = ex.gemm_.swiglu_for_smallm_(go, uo, so, ly.w_down_id, n, ctx.mode, stream);
             break;
     }
     const Fp8ActScale down_a_scale = (will_fuse_down_beta1 && !ctx.mode.force_fp16 &&
                                       wd_tier == StorageTier::FP8)
-                                         ? ex.quantize_act_fp8_(*hwd, so, stream)
+                                         ? ex.gemm_.quantize_act_fp8_(*hwd, so, stream)
                                          : Fp8ActScale{};
     if (down_a_scale) {
         // FP8 beta=1: hidden = fp8(swiglu_out) @ fp8(w_down)^T + hidden
         Tensor fp8_so(ex.qscratch_.fp8_act.get(), QType::FP8_E4M3, so.ndim, so.shape, true);
         int64_t wshape[2] = {hwd->shape[0], hwd->shape[1]};
         Tensor fp8_wd(hwd->payload.fp8.data, QType::FP8_E4M3, 2, wshape, true);
-        ex.record_dense_({ly.w_down_id}, ex.gemm_fp8x8_(fp8_so, fp8_wd, h, 1.0f, down_a_scale,
-                                                        hwd->payload.fp8.d_scale, ctx.mode, stream));
+        ex.gemm_.record_dense_({ly.w_down_id},
+                               ex.gemm_.gemm_fp8x8_(fp8_so, fp8_wd, h, 1.0f, down_a_scale,
+                                                    hwd->payload.fp8.d_scale, ctx.mode, stream));
     } else if (will_fuse_down_beta1 && wd_tier == StorageTier::FP16) {
         // Fused: hidden = swiglu_out @ w_down^T + hidden (cuBLAS beta=1).
-        ex.gemm_via_handle_(ly.w_down_id, so, h, ctx.with_beta(1.0f));
+        ex.gemm_.gemm_via_handle_(ly.w_down_id, so, h, ctx.with_beta(1.0f));
     } else if ((will_fuse_down_beta1 || will_fuse_down_dequant_beta1) &&
                ex.qscratch_.dequant.get() != nullptr && dequant_gpu_supported(ly.w_down.qtype)) {
         // Dequant into scratch, then beta=1.0 GEMM directly into hidden (which holds residual)
-        ex.gemm_via_handle_(ly.w_down_id, so, h, ctx.with_beta(1.0f));
+        ex.gemm_.gemm_via_handle_(ly.w_down_id, so, h, ctx.with_beta(1.0f));
     } else {
-        ex.ffn_down_gemm_(ly.w_down_id, so, fo, prequant_hint(ctx, down_prequant, so, n));
+        ex.gemm_.ffn_down_gemm_(ly.w_down_id, so, fo, prequant_hint(ctx, down_prequant, so, n));
         if (has_post_ffn_norm && using_fp32_accum) {
             // Post-FFN norm → FP32 accumulation (no D2D copy needed)
             Tensor fp32_h = ex.view_tokens(ex.fp32_hidden_, n);
@@ -561,7 +563,7 @@ void FfnLayerPass::down_gemm() {
             rmsnorm_add_residual(fo, ly.post_ffn_norm, r, h, eps, stream, ex.norm_w_off_);
         } else {
             // No post-norm: h = fo + residual, fused with the next layer's attn norm (#2414)
-            ex.ffn_residual_add_(layer, fo, r, h, no, n, eps, ctx.mode, stream);
+            ex.gemm_.ffn_residual_add_(layer, fo, r, h, no, n, eps, ctx.mode, stream);
         }
     }
 }

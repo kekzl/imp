@@ -24,7 +24,7 @@ namespace imp {
                                        const GemmContext& ctx, bool decode_rows);
 
 // gemm_dispatch_uncached.cpp: the route for a weight with no cache entry (F16 source, dequantable
-// quant, dropped source); also the tail of released_source_gemm_ (executor_gemm_released.cpp).
+// quant, dropped source); also the tail of released_source_gemm_ (gemm/gemm_router_released.cpp).
 // decode_rows: M>1 decode/verify rows (GemmMode::decode_rows); never a prompt row (#2152).
 void gemm_dispatch_uncached_fallback(const Tensor& input, const Tensor& weight, Tensor& output,
                                      const GemmContext& ctx, bool decode_rows = false);

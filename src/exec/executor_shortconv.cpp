@@ -33,11 +33,11 @@ void GraphExecutor::run_shortconv(int layer, const InferenceState& state, cudaSt
     Tensor no = block_norm_view_(n);
 
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(r.data, h.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
-    auto ctx = gemm_ctx_(stream);
-    rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, cfg.rms_norm_eps, ctx.mode, stream,
-                        norm_w_off_);
+    auto ctx = gemm_.gemm_ctx_(stream);
+    gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, cfg.rms_norm_eps, ctx.mode, stream,
+                              norm_w_off_);
     Tensor bcx = view_tokens(ssm_proj_buf_, n);  // [n, 3 * hidden]
-    gemm_via_handle_(ly.ssm_in_id, no, bcx, ctx);
+    gemm_.gemm_via_handle_(ly.ssm_in_id, no, bcx, ctx);
 
     const int ssm_idx = ssm_layer_map_[layer];
     if (!state.ssm_state || ssm_idx < 0)
@@ -57,7 +57,7 @@ void GraphExecutor::run_shortconv(int layer, const InferenceState& state, cudaSt
                       cfg.ssm_conv_kernel, stream);
 
     Tensor out_buf = view_tokens(ssm_out_buf_, n);
-    gemm_via_handle_(ly.ssm_out_id, y, out_buf, ctx);
+    gemm_.gemm_via_handle_(ly.ssm_out_id, y, out_buf, ctx);
     elementwise_add(out_buf, r, stream);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h.data, out_buf.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
 }

@@ -1,0 +1,75 @@
+#pragma once
+
+// The executor state a component split off GraphExecutor reads (B-173): references to the owning members,
+// bound in GraphExecutor's member initializer, valid once init() filled them. A component never holds a
+// GraphExecutor* or GraphExecutor&.
+
+#include "core/dispatch_policy_fwd.h"
+#include "core/qtype.h"
+#include "core/tensor.h"
+#include "exec/buffer_stamp.h"
+#include "exec/smallm_xq_tag.h"
+#include "memory/device_owned.h"
+
+#include <memory>
+#include <vector>
+
+namespace imp {
+
+class Model;
+class VRAMAllocator;
+class WeightRegistry;
+struct WeightCaches;
+struct QuantScratch;
+class Workspace;
+class ActivationCalibrator;
+struct GemmMode;
+class LoraAdapter;
+struct ControlVectorDevice;
+struct SaeRowSpec;
+struct LoopedDevice;
+class LayerOffloadManager;
+struct MoEWorkspace;
+struct GemmaPliState;
+
+struct ExecServices {
+    const Model* const& model;
+    VRAMAllocator* const& vram;  // set_vram_allocator: small-M scratch growth
+    WeightRegistry& registry;
+    WeightCaches& wcache;
+    QuantScratch& qscratch;
+    Workspace& ws;  // T2 arena: small-M scratch slices, graph generation
+    const std::unique_ptr<ActivationCalibrator>& calib;
+    const QType& compute_dtype;
+    const float& norm_w_off;
+    const int& cur_layer;      // forward_logits: keys calibration entries
+    const GemmMode& cur_mode;  // forward_logits: every GemmContext of this forward
+    const int& fp8x8_min_rows;
+    int& fp32_tail_layer;  // fp32_tail_fused_ sets it, the forward skips layer_out_scale there
+    const LoraAdapter* const& lora;
+    const ControlVectorDevice* const& cvec;
+    const std::vector<SaeRowSpec>& sae_rows;
+    const std::shared_ptr<LoopedDevice>& looped;
+    LayerOffloadManager* const& offload_mgr;
+    const DispatchPolicy* const& policy;
+    const DeviceOwned<void>& fp32_accum_buf;
+    const Tensor& fp32_hidden;
+    const Tensor& hidden;
+    const Tensor& residual;
+    const Tensor& norm_out;
+    const MoEWorkspace& moe;
+    const GemmaPliState& gpli;
+    const bool& shexp_pending;  // shared-expert overlap forked, phase 8 not joined
+    BufferStamp<PrenormPayload>& prenorm;
+    SmallMXqTag& smallm_xq_tag;
+    const BufferStamp<unsigned long long*>& norm_fold;
+
+    [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
+        return dispatch_policy_or_default(policy);
+    }
+    // [n_tokens, cols] view of a [max_tokens, cols] buffer; touches the small-M, prenorm and norm-fold
+    // stamps on it (executor_workspace_config.cpp).
+    [[nodiscard]] Tensor view_tokens(const Tensor& buf, int n_tokens) const;
+};
+
+}  // namespace imp

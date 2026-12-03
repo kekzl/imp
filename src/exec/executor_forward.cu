@@ -546,9 +546,9 @@ void lm_head_nvfp4_batched(GraphExecutor& ex, const LmHeadArgs& a, const NvFP4Qu
     if (a.dp.gemm.nvfp4_lm_head_smallm && n <= 32 && (cfg.d_model % 256) == 0 && (cfg.vocab_size % 64) == 0) {
         const int K = cfg.d_model;
         const size_t xq_need = ((size_t)32 * (K / 2)) + ((size_t)32 * (K / 16));
-        ex.ensure_smallm_xq_(xq_need, stream);
-        if (ex.smallm_xq_bytes_ >= xq_need) {
-            uint8_t* xq_packed = static_cast<uint8_t*>(ex.smallm_xq_.get());
+        ex.gemm_router().ensure_smallm_xq_(xq_need, stream);
+        if (ex.gemm_router().smallm_xq_bytes_ >= xq_need) {
+            uint8_t* xq_packed = static_cast<uint8_t*>(ex.gemm_router().smallm_xq_.get());
             uint8_t* xq_scales = xq_packed + ((size_t)32 * (K / 2));
             if (!rmsnorm_nvfp4(h_final, a.model.output_norm(), no_final, xq_packed, xq_scales,
                                cfg.rms_norm_eps, stream, a.norm_w_off)) {
@@ -778,7 +778,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     for (int i = 0; i < max_layer; ++i) {
         if (layer_skipped(state, i))
             continue;
-        offload_enter_(i, cfg.n_layers, stream);  // --gpu-layers: slot copy, prefetch next layer
+        gemm_.offload_enter_(i, cfg.n_layers, stream);  // --gpu-layers: slot copy, prefetch next layer
 
         cur_layer_ = i;  // keys activation-calibration entries in gemm_via_handle_
         looped_before_layer_(i, n, stream);  // Looped Qwen3.8 pass hooks, no-op otherwise
@@ -844,7 +844,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         debug_after_last_layer(i, max_layer, h, stream);
         prof.ffn_done(i, stream);
 
-        offload_leave_(i, stream);  // --gpu-layers: host pointers back, slot free after this layer
+        gemm_.offload_leave_(i, stream);  // --gpu-layers: host pointers back, slot free after this layer
     }
     cur_layer_ = -1;  // past the layers: the LM head is not a calibration target
 
@@ -863,10 +863,10 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     // Q6_K/Q8_0 output projection at n=1 uses fused RMSNorm->Q8_1 + dp4a GEMV
     // with FP32 output (reads quantized weights directly, saves bandwidth vs cuBLAS FP16).
     // The route is lm_head_route() (exec/lm_head_route.h), shared with perplexity and logprobs.
-    const LmHeadFacts lm_facts = lm_head_facts_();
+    const LmHeadFacts lm_facts = gemm_.lm_head_facts_();
 
     // GemmContext for LM head GEMM dispatches.
-    auto ctx = gemm_ctx_(stream, /*verify_small_m_routes=*/false);
+    auto ctx = gemm_.gemm_ctx_(stream, /*verify_small_m_routes=*/false);
 
     const WeightHandle* lm_h = lm_head_handle(*model_, registry_);
     const StorageTier lm_tier = lm_facts.tier;
@@ -880,7 +880,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
                         .norm_w_off = norm_w_off_,
                         .stream = stream};
     auto norm_view = [&](int rows) { return view_tokens(norm_out_, rows); };
-    auto nvfp4_w = [this] { return lm_head_nvfp4_(); };
+    auto nvfp4_w = [this] { return gemm_.lm_head_nvfp4_(); };
     if (state.skip_lm_head) {
         logits_out = Tensor{};  // verify: greedy_argmax_all projects every chunk row itself
     } else if (lm_head_last_row_only(state, ragged_lm)) {
@@ -896,7 +896,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
             debug_tensor_stats("W_output_norm", model_->output_norm(), stream);
             rmsnorm(h_last, model_->output_norm(), no_last, cfg.rms_norm_eps, stream, norm_w_off_);
             debug_tensor_stats("after_final_rmsnorm", no_last, stream);
-            gemm_via_handle_(model_->out_proj_id, no_last, lg, ctx);
+            gemm_.gemm_via_handle_(model_->out_proj_id, no_last, lg, ctx);
         }
         logits_out = lg;
         debug_top_logits(lg, stream);
@@ -918,8 +918,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
             // For n>1 decode with quantized output weights, use FP8 GEMM or FP16 cache.
             // Raw gemm() can't handle Q8_0/Q6_K weights with cuBLAS.
-            if (lm_tier != StorageTier::FP8 || !lm_head_fp8_tier_(*lm_h, no_final, lg, stream))
-                gemm_via_handle_(model_->out_proj_id, no_final, lg, ctx);
+            if (lm_tier != StorageTier::FP8 || !gemm_.lm_head_fp8_tier_(*lm_h, no_final, lg, stream))
+                gemm_.gemm_via_handle_(model_->out_proj_id, no_final, lg, ctx);
         }
         logits_out = lg;
         debug_top_logits(lg, stream);
