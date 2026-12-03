@@ -27,10 +27,20 @@ std::vector<TokenSpan> token_runs(std::span<const int32_t> tokens, int32_t id);
 // HF sliding-layer mask: kv > q - window AND (kv <= q OR q, kv in one span).
 [[nodiscard]] bool vision_sliding_allows(int q, int kv, int window, std::span<const TokenSpan> spans);
 
+// Prompt length, chunk cap and the fewest rows a chunk and the rows after it keep (or none after).
+struct ChunkLimits {
+    int total = 1 << 30;
+    int cap = 1 << 30;
+    int min_rows = 0;
+};
+
 // Length of the prefill chunk [offset, offset + chunk_len) moved so it does not end inside a span:
-// a split span's first rows would miss the span's later keys. Back to the span start when that
-// leaves rows in the chunk, else on to the span end (the caller checks its chunk capacity).
-int span_safe_chunk_len(int offset, int chunk_len, std::span<const TokenSpan> spans);
+// a split span's first rows would miss the span's later keys. New end: the span start, its end or
+// the prompt end, the first within `cap` that leaves >= min_rows rows on both sides (#2152: fewer
+// rows take decode kernels, a 5-row chunk before a picture moved Gemma-4 logprobs by 7), else the
+// first within `cap`. -1: none fits.
+[[nodiscard]] int span_safe_chunk_len(int offset, int chunk_len, std::span<const TokenSpan> spans,
+                                      const ChunkLimits& lim = {});
 
 // One non-causal attention re-run inside a prefill chunk: query rows [q_begin, q_end) of the chunk
 // against K/V rows [0, kv_end), kernel q_offset = the K row of query row q_begin.

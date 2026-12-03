@@ -37,22 +37,24 @@ bool meta_ok(Request& req, cudaError_t err, const char* op) {
 }
 
 // HF use_bidirectional_attention "vision" (B-175): fills the prompt's picture runs once, then moves the
-// chunk end out of a picture (its earlier rows would miss the picture's later keys). false: the move
-// passes the chunk cap `eff`.
+// chunk end out of a picture (its earlier rows would miss the picture's later keys), keeping
+// kMinPromptChunkRows on both sides where the cap allows. false: no picture-safe end within `eff`.
 bool image_safe_chunk(Request& req, int32_t soft_id, int offset, int eff, int& chunk_len, bool& is_last) {
     if (req.image_spans.empty())
         req.image_spans = token_runs(req.input_tokens, soft_id);
-    const int safe = span_safe_chunk_len(offset, chunk_len, req.image_spans);
+    const int total = static_cast<int>(req.input_tokens.size());
+    const int safe = span_safe_chunk_len(offset, chunk_len, req.image_spans,
+                                         {.total = total, .cap = eff, .min_rows = kMinPromptChunkRows});
     if (safe == chunk_len)
         return true;
-    if (safe > eff) {
+    if (safe < 0) {
         IMP_LOG_ERROR("prefill: chunk cap %d cannot hold the picture at %d, cancelling request %d", eff,
                       offset, req.id);
         req.status = RequestStatus::CANCELLED;
         return false;
     }
     chunk_len = safe;
-    is_last = offset + safe >= static_cast<int>(req.input_tokens.size());
+    is_last = offset + safe >= total;
     return true;
 }
 }  // namespace
@@ -155,10 +157,12 @@ int SerialPrefill::chunk_size() const {
         return 0;
     }
     // B-175: a bidirectional picture prefills in one chunk; a smaller cap would cancel every request
-    // carrying the largest picture (280 rows on Gemma-4), so the cap rises to it (vLLM refuses such a
-    // max_num_batched_tokens at start).
+    // carrying the largest picture (280 rows on Gemma-4), so the cap rises to it plus kMinPromptChunkRows
+    // on each side, whole KV blocks: 352 (vLLM refuses such a max_num_batched_tokens at start).
     if (bidir_image_token() >= 0) {
-        const int need = media_.mmproj().max_image_tokens();
+        const int bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
+        const int rows = media_.mmproj().max_image_tokens() + (2 * kMinPromptChunkRows);
+        const int need = ((rows + bs - 1) / bs) * bs;
         if (explicit_val < need) {
             static LogOnce warned;
             if (warned.first())

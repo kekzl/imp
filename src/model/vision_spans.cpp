@@ -1,6 +1,7 @@
 #include "model/vision_spans.h"
 
 #include <algorithm>
+#include <array>
 
 namespace imp {
 
@@ -28,12 +29,24 @@ bool vision_sliding_allows(int q, int kv, int window, std::span<const TokenSpan>
     });
 }
 
-int span_safe_chunk_len(int offset, int chunk_len, std::span<const TokenSpan> spans) {
+int span_safe_chunk_len(int offset, int chunk_len, std::span<const TokenSpan> spans, const ChunkLimits& lim) {
     const int end = offset + chunk_len;
-    for (const TokenSpan& s : spans)
-        if (s.begin < end && end < s.end)
-            return (s.begin > offset ? s.begin : s.end) - offset;
-    return chunk_len;
+    const auto split = std::ranges::find_if(spans,
+                                            [&](const TokenSpan& s) { return s.begin < end && end < s.end; });
+    if (split == spans.end())
+        return chunk_len;
+    const std::array<int, 3> ends = {split->begin, split->end, std::max(lim.total, split->end)};
+    const auto fits = [&](int e) { return e > offset && e - offset <= lim.cap; };
+    const auto keeps_rows = [&](int e) {
+        return e - offset >= lim.min_rows && (lim.total <= e || lim.total - e >= lim.min_rows);
+    };
+    for (const int e : ends)
+        if (fits(e) && keeps_rows(e))
+            return e - offset;
+    for (const int e : ends)
+        if (fits(e))
+            return e - offset;
+    return -1;
 }
 
 std::expected<std::vector<BidirRerun>, std::string> vision_bidir_reruns(std::span<const TokenSpan> spans,

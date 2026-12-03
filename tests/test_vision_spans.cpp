@@ -143,6 +143,23 @@ TEST(VisionSpans, ChunkEndLeavesPictures) {
     EXPECT_EQ(span_safe_chunk_len(0, 1000, {}), 1000);
 }
 
+// #2152: a chunk under kMinPromptChunkRows (33) takes decode kernels. The lp probe's 284-token
+// prompt (picture [5, 271)) at chunk 280 (keep_prompt_tail: 251) prefilled [0, 5) + [5, 284): logprob of
+// "5" -6.696 -> -13.786. With the cap raised to 352 the prompt stays one chunk.
+TEST(VisionSpans, ChunkEndKeepsMinRowsBothSides) {
+    const std::vector<TokenSpan> probe = {{5, 271}};
+    const auto lim = [](int total, int cap) {
+        return ChunkLimits{.total = total, .cap = cap, .min_rows = 33};
+    };
+    EXPECT_EQ(span_safe_chunk_len(0, 251, probe, lim(284, 352)), 284);  // 5 before, 13 after: whole prompt
+    EXPECT_EQ(span_safe_chunk_len(0, 251, probe, lim(284, 280)), 5);    // cap too small: picture-safe only
+    EXPECT_EQ(span_safe_chunk_len(0, 251, probe, lim(400, 352)), 271);  // tail 129: on to the picture end
+    const std::vector<TokenSpan> late = {{150, 416}};
+    EXPECT_EQ(span_safe_chunk_len(0, 352, late, lim(430, 352)), 150);    // 150 rows before: back to its start
+    EXPECT_EQ(span_safe_chunk_len(150, 280, late, lim(430, 352)), 280);  // rest of the prompt: unchanged
+    EXPECT_EQ(span_safe_chunk_len(200, 100, late, lim(430, 100)), -1);   // restored prefix inside, cap short
+}
+
 TEST(VisionSpans, RefusesAPictureSplitByTheChunkEnd) {
     const std::vector<TokenSpan> runs = {{10, 290}};
     EXPECT_FALSE(vision_bidir_reruns(runs, 0, 256, 0));
