@@ -393,6 +393,12 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         (ctx.params.json_mode || !ctx.params.json_schema_str.empty() || !ctx.params.regex_pattern.empty() ||
          !ctx.params.grammar.empty()))
         ctx.snap.suppress_thinking = true;
+    // B-178: Gemma-4 with tools rendered thinking on for enable_thinking:false (377 tokens both arms).
+    const int tpl_switch = imp::server::template_thinking_switch(
+        ctx.snap.is_think_model, ctx.snap.have_template && ctx.snap.chat_tpl.mentions_thinking(),
+        ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY, ctx.params.enable_thinking_set,
+        ctx.params.enable_thinking_requested);
+    ctx.snap.suppress_thinking = ctx.snap.suppress_thinking || tpl_switch < 0;
     // Harmony: suppress_thinking makes the template end on <|channel|>final<|message|>, only for a
     // whole-reply constraint. gpt-oss cannot skip analysis: prefilled final, it wrote its reasoning
     // into content (3/18 replies vs 0/18 at effort low). Thinking off = effort low, reasoning dropped.
@@ -433,8 +439,9 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // force_thinking stamps enable_thinking=true into the Jinja render so a template defaulting to a
     // pre-closed block (Qwen3.5-4B) actually opens thinking when the caller explicitly asks - an
     // explicit enable_thinking:true was otherwise a silent no-op on such templates.
-    const bool force_thinking = ctx.params.enable_thinking_set && ctx.params.enable_thinking_requested &&
-                                ctx.snap.enable_thinking;
+    const bool force_thinking = tpl_switch > 0 ||
+                                (ctx.params.enable_thinking_set && ctx.params.enable_thinking_requested &&
+                                 ctx.snap.enable_thinking);
 
     // The byte bound before any render or merge walk: --max-input-tokens is
     // checked on the token count below, which exists only after the cost has

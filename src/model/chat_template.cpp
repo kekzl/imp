@@ -167,9 +167,11 @@ static std::string strip_generation_tags(const std::string& s) {
     return out;
 }
 
-// Bailing (Ling-3.0) template: thinking switched by "detailed thinking on/off" in its SYSTEM turn.
-static bool bailing_think_switch(const std::string& jinja_str) {
-    return jinja_str.contains("<role>SYSTEM</role>") && jinja_str.contains("detailed thinking ");
+// Templates that switch thinking in their own system turn, so no Qwen3 "/no_think" suffix: Bailing
+// (Ling-3.0) by "detailed thinking on/off", Gemma-4 by <|think|> (HF adds no suffix, B-178).
+static bool own_think_switch(ChatTemplateFamily family, const std::string& jinja_str) {
+    return family == ChatTemplateFamily::GEMMA ||
+           (jinja_str.contains("<role>SYSTEM</role>") && jinja_str.contains("detailed thinking "));
 }
 
 bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, const std::string& jinja_str) {
@@ -178,7 +180,7 @@ bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, c
     use_jinja_ = false;
     mentions_thinking_ = false;  // resolved below once the Jinja engine is up
     tool_xml_dialect_ = false;
-    own_think_switch_ = bailing_think_switch(jinja_str);
+    own_think_switch_ = own_think_switch(family, jinja_str);
     parse_effort_spec_("");
 
     // Try Jinja2 rendering if template string provided

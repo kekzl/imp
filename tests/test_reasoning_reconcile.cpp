@@ -126,6 +126,20 @@ TEST(StructuredOutputThinking, NeverStampsWhenThinkingIsActuallyOn) {
     EXPECT_FALSE(should_stamp_thinking_off(/*is_think_model=*/false, false, true, false));
 }
 
+// B-178: Gemma-4 has no <think> token but its template reads enable_thinking; the explicit switch
+// reached it neither way (tools: thinking on for enable_thinking:false, 377 tokens both arms).
+TEST(StructuredOutputThinking, TemplateSwitchReachesNonThinkTokenTemplates) {
+    using imp::server::template_thinking_switch;
+    EXPECT_EQ(template_thinking_switch(false, /*mentions=*/true, false, /*set=*/true, /*on=*/false), -1);
+    EXPECT_EQ(template_thinking_switch(false, true, false, true, /*on=*/true), 1);
+    // Unset: the template default (Gemma-4 tools path stamps on itself).
+    EXPECT_EQ(template_thinking_switch(false, true, false, /*set=*/false, false), 0);
+    // <think> models keep should_stamp_thinking_off; Harmony its channel rule; no switch, no stamp.
+    EXPECT_EQ(template_thinking_switch(/*is_think_model=*/true, true, false, true, false), 0);
+    EXPECT_EQ(template_thinking_switch(false, true, /*harmony=*/true, true, false), 0);
+    EXPECT_EQ(template_thinking_switch(false, /*mentions=*/false, false, true, false), 0);
+}
+
 // gpt-oss reasons in the analysis channel regardless of enable_thinking: a whole-reply constraint
 // with no channel header landed nowhere and content came back empty (degen_suite constrained 4/4).
 TEST(StructuredOutputThinking, HarmonyConstraintSkipsTheAnalysisChannel) {
