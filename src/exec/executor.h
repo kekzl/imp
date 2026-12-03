@@ -85,7 +85,6 @@ struct LoopedDevice;
 // standard forward pass for efficiency. No graph walking at runtime.
 struct GemmContext;  // defined in gemm_context.h
 struct LmHeadFacts;  // defined in exec/lm_head_route.h
-struct VRAMBudget;   // defined in runtime/vram_budget.h; only pre_dequant_weights() names it
 class GraphExecutor {
 public:
     GraphExecutor() = default;
@@ -159,12 +158,6 @@ public:
     // Must be called before allocate_workspaces() / pre_dequant_weights().
     void set_vram_allocator(class VRAMAllocator* alloc) { vram_alloc_ = alloc; }
 
-    // Pre-dequantize quantized weights to FP16 on GPU for fast prefill GEMM.
-    // Must be called AFTER model weights are uploaded to GPU.
-    // budget: VRAM budget with per-phase caps computed by Engine::plan_vram_budget().
-    void pre_dequant_weights(cudaStream_t stream, const VRAMBudget& budget);
-    void regrow_expert_cache_();
-
     // Allocates the gemm_nvfp4 dequant workspace sized to the max NVFP4 weight.
     // Must run AFTER pre_dequant_weights(). Skips if no NVFP4 weights exist or
     // the largest exceeds the 512 MiB sanity cap; the fallback then lazy-cudaMallocs on non-captured streams.
@@ -182,12 +175,6 @@ public:
     // Not a BufferStamp: a retired tag would apply layer_out_scale twice, not re-run a launch.
     int fp32_tail_layer_ = -1;
     BufferStamp<unsigned long long*> norm_fold_;  // armed: out = no, key = gamma, payload = ssq slot
-    // NVFP4 view of the LM head for the MTP draft chain's M=1 logits GEMV:
-    // fills `out` from the secondary decode cache or the native-NVFP4 registry
-    // tier (same sources the decode-path LM head uses). False when the LM head
-    // isn't NVFP4-served; callers then keep the FP16 GEMV. Returned pointers borrow executor storage, do not
-    // free.
-    [[nodiscard]] bool lm_head_nvfp4_view(NvFP4QuantResult& out) const;
 
     // Set layer offload manager (optional, for weight offloading)
     void set_offload_manager(LayerOffloadManager* mgr) { offload_mgr_ = mgr; }
@@ -298,12 +285,11 @@ public:
     MoeRunner& moe_runner() noexcept { return moe_runner_; }
     // PLE, Gemma-4 PLI + KV share, Looped hooks, Inkling2-Loop branch (exec/layer_extras/layer_extras.h).
     LayerExtras& layer_extras() noexcept { return layer_extras_; }
+    // Init-time weight quantization (exec/quant_pipeline.h): pre_dequant_weights, expert cache sizing,
+    // the MTP draft's NVFP4 LM-head view.
+    QuantPipeline& quant_pipeline() noexcept { return quant_pipeline_; }
 
 private:
-    // The init-time weight-quantization pipeline (23 pre_dequant_*/
-    // nvfp4_decode_* methods + the build-only StoragePlan) was extracted to
-    // QuantPipeline (exec/quant_pipeline.h); GraphExecutor owns one and
-    // delegates pre_dequant_weights() to it.
 
     class VRAMAllocator* vram_alloc_ = nullptr;
     const Model* model_ = nullptr;
@@ -420,13 +406,6 @@ private:
     QType kv_plan_dtype_ = QType::F16;
     int kv_ctx_tokens_ = 0;  // engine max_seq_len as init() got it
     int kv_ctx_batch_ = 0;   // engine max_batch_size, 0 = unknown
-    size_t ssm_pool_bytes_ = 0;  // VRAMBudget::ssm_footprint_bytes: lazy state slots, committed while serving
-    size_t library_reserve_pending_ = 0;  // VRAMBudget::library_reserve_bytes: claimed on the first forward
-    [[nodiscard]] size_t expert_cache_full_bytes_(size_t slot_raw) const;
-    [[nodiscard]] std::vector<bool> host_expert_layers_() const;
-    [[nodiscard]] size_t expert_cache_ctx_slack_bytes_() const;
-    [[nodiscard]] size_t expert_cache_free_slack_bytes_() const;
-    [[nodiscard]] size_t kv_bytes_per_token_() const;
 
     // Pre-allocated dequant scratch for the gemm_nvfp4 fallback (M>1 only): a view of the
     // engine-persistent arena (freed wholesale) or a private allocation (arena closed or short).
@@ -458,10 +437,6 @@ public:
     [[nodiscard]] bool nvfp4_dequant_uncapturable() const { return nvfp4_dequant_uncapturable_; }
 
 private:
-    // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
-    // StoragePlan; fills the long-lived caches below by reference in build().
-    QuantPipeline quant_pipeline_;
-
     // Weight caches (FP16, FP8, NVFP4, SfAtom NVFP4/MXFP4, fused KV/gate+up)
     WeightCaches wcache_;
 
@@ -645,7 +620,15 @@ private:
                       nvfp4_dequant_ws_,
                       hc_normed_,
                       hc_mixw_,
-                      hc_mixed_};
+                      hc_mixed_,
+                      hints_,
+                      expert_cache_budget_,
+                      expert_cache_slot_raw_,
+                      expert_cache_nvfp4_slots_,
+                      expert_cache_layers_,
+                      kv_plan_dtype_,
+                      kv_ctx_tokens_,
+                      kv_ctx_batch_};
     GemmRouter gemm_{svc_};
     ExecSampler sampler_{svc_, gemm_};
     ExecSteering steering_{svc_, sampler_};
@@ -654,6 +637,9 @@ private:
     AttentionRunner attention_{svc_, gemm_, steering_, fold_, recurrent_};
     LayerExtras layer_extras_{svc_, gemm_};
     MoeRunner moe_runner_{svc_, gemm_};
+    // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
+    // StoragePlan; fills the long-lived caches above by reference in build().
+    QuantPipeline quant_pipeline_{svc_};
 };
 
 }  // namespace imp

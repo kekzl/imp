@@ -25,22 +25,21 @@ namespace imp {
 
 static FallbackSite s_fb_expert_cache_grow{"expert_cache_grow"};
 
-// Delegates to QuantPipeline for the init-time quantization pipeline; the
-// engine call site (engine_kv_cache_init.cpp) is unchanged. The four
+// The engine call site (engine_kv_cache_init.cpp) reaches it through quant_pipeline(). The four
 // long-lived caches + moe_ stay owned by GraphExecutor, filled by
 // reference, so the forward hot path reads them byte-identically to before.
-void GraphExecutor::pre_dequant_weights(cudaStream_t stream, const VRAMBudget& budget) {
-    if (!initialized_ || !model_)
+void QuantPipeline::pre_dequant_weights(cudaStream_t stream, const VRAMBudget& budget) {
+    if (!svc_.initialized || !svc_.model)
         return;
-    quant_pipeline_.build(*model_, dispatch_policy(), *vram_alloc_, budget, stream,
-                          wcache_, qscratch_, registry_, hints_, moe_, max_tokens_);
+    build(*svc_.model, svc_.dispatch_policy(), *svc_.vram, budget, stream, svc_.wcache, svc_.qscratch,
+          svc_.registry, svc_.hints, svc_.moe, svc_.max_tokens);
     // Phase 4 rebuilt the registry from the Model's tensors; Inkling's own weights follow (B-111 S5).
-    if (inkling_) {
-        const size_t before = registry_.size();
-        inkling_->proj_ids = register_inkling_weights(inkling_->w, registry_);
+    if (svc_.inkling) {
+        const size_t before = svc_.registry.size();
+        svc_.inkling->proj_ids = register_inkling_weights(svc_.inkling->w, svc_.registry);
         IMP_LOG_INFO(
             "inkling2_loop: %zu projection handles in the WeightRegistry (%zu layers, fp16, borrowed)",
-            registry_.size() - before, inkling_->proj_ids.size());
+            svc_.registry.size() - before, svc_.inkling->proj_ids.size());
     }
     ssm_pool_bytes_ = budget.ssm_footprint_bytes;
     library_reserve_pending_ = budget.library_reserve_bytes;
@@ -50,33 +49,34 @@ void GraphExecutor::pre_dequant_weights(cudaStream_t stream, const VRAMBudget& b
 // The expert cache was sized in allocate_workspaces, before Phase 4b freed the F16 GDN input
 // packs. It is still empty here (the device tables and the first request come later), so it
 // is re-created with those bytes on top: everything allocated after sees the same free VRAM.
-void GraphExecutor::regrow_expert_cache_() {
-    const size_t freed = wcache_.dropped_released_bytes + wcache_.lm_head_released_bytes;
-    if (expert_cache_budget_ == 0 || expert_cache_.n_slots_ == 0)
+void QuantPipeline::regrow_expert_cache_() {
+    const size_t freed = svc_.wcache.dropped_released_bytes + svc_.wcache.lm_head_released_bytes;
+    if (svc_.expert_cache_budget == 0 || svc_.expert_cache.n_slots_ == 0)
         return;
     // Native-NVFP4 host experts also take measured free VRAM beyond the KV ceiling: prefill copies
     // a pipeline did not build stay free otherwise (Flash-Next GDN fp8rows: 924 MiB idle).
-    const size_t slack = expert_cache_nvfp4_slots_ ? expert_cache_free_slack_bytes_() : 0;
+    const size_t slack = svc_.expert_cache_nvfp4_slots ? expert_cache_free_slack_bytes_() : 0;
     const size_t grow = std::max(freed, slack);
     if (grow == 0)
         return;
-    const auto& mcfg = model_->config();
-    const int before = expert_cache_.slots_per_layer_;
-    const size_t budget = std::min(expert_cache_budget_ + grow,
-                                   expert_cache_full_bytes_(expert_cache_slot_raw_));
-    if (budget <= expert_cache_budget_)
+    const auto& mcfg = svc_.model->config();
+    const int before = svc_.expert_cache.slots_per_layer_;
+    const size_t budget = std::min(svc_.expert_cache_budget + grow,
+                                   expert_cache_full_bytes_(svc_.expert_cache_slot_raw));
+    if (budget <= svc_.expert_cache_budget)
         return;  // every expert already has a slot
-    const size_t got = expert_cache_.reinit_or_disable(expert_cache_slot_raw_, budget, expert_cache_budget_,
-                                                       vram_alloc_, mcfg.n_layers, mcfg.n_experts,
-                                                       dispatch_policy().moe.expert_cache_debug_parity,
-                                                       expert_cache_nvfp4_slots_, expert_cache_layers_);
+    const size_t got = svc_.expert_cache.reinit_or_disable(
+        svc_.expert_cache_slot_raw, budget, svc_.expert_cache_budget, svc_.vram, mcfg.n_layers,
+        mcfg.n_experts, svc_.dispatch_policy().moe.expert_cache_debug_parity, svc_.expert_cache_nvfp4_slots,
+        svc_.expert_cache_layers);
     if (got == 0) {
         // Disabled cache: host experts take the staging path (GGUF) or
         // verify_host_expert_placement() refuses the load (NVFP4).
-        IMP_LOG_ERROR("Expert LRU cache: re-init at %.0f MiB and retry at the original %.0f MiB both "
-                      "failed, cache disabled (0 slots/layer, was %d)",
-                      budget / (1024.0 * 1024.0), expert_cache_budget_ / (1024.0 * 1024.0), before);
-        expert_cache_budget_ = 0;
+        IMP_LOG_ERROR(
+            "Expert LRU cache: re-init at %.0f MiB and retry at the original %.0f MiB both "
+            "failed, cache disabled (0 slots/layer, was %d)",
+            budget / (1024.0 * 1024.0), svc_.expert_cache_budget / (1024.0 * 1024.0), before);
+        svc_.expert_cache_budget = 0;
         return;
     }
     if (got != budget) {
@@ -84,30 +84,30 @@ void GraphExecutor::regrow_expert_cache_() {
             s_fb_expert_cache_grow,
             "Expert LRU cache: growing to %.0f MiB failed, kept the original %.0f MiB: %.0f MiB "
             "fewer expert slots, more host-expert cache misses",
-            budget / (1024.0 * 1024.0), expert_cache_budget_ / (1024.0 * 1024.0),
-            (budget - expert_cache_budget_) / (1024.0 * 1024.0));
+            budget / (1024.0 * 1024.0), svc_.expert_cache_budget / (1024.0 * 1024.0),
+            (budget - svc_.expert_cache_budget) / (1024.0 * 1024.0));
         return;
     }
-    expert_cache_budget_ = budget;
+    svc_.expert_cache_budget = budget;
     IMP_LOG_INFO(
         "Expert LRU cache: %d -> %d slots/layer with %.1f MiB (freed weights %.1f: GDN + attention %.1f, "
         "LM head %.1f; free beyond the KV ceiling %.1f)",
-        before, expert_cache_.slots_per_layer_, grow / (1024.0 * 1024.0), freed / (1024.0 * 1024.0),
-        wcache_.dropped_released_bytes / (1024.0 * 1024.0),
-        wcache_.lm_head_released_bytes / (1024.0 * 1024.0), slack / (1024.0 * 1024.0));
+        before, svc_.expert_cache.slots_per_layer_, grow / (1024.0 * 1024.0), freed / (1024.0 * 1024.0),
+        svc_.wcache.dropped_released_bytes / (1024.0 * 1024.0),
+        svc_.wcache.lm_head_released_bytes / (1024.0 * 1024.0), slack / (1024.0 * 1024.0));
 }
 
 // KV bytes the engine's context leaves unused against the auto default (model context, capped at
 // 131072 tokens): max_seq_len x max_batch_size below it. 0 when the batch is unknown or the context
 // is the default. Flash-Next (12 attention layers, FP16 KV, 24 KiB/token) at 32768 x 1: 2304 MiB.
-size_t GraphExecutor::kv_bytes_per_token_() const {
-    const auto& cfg = model_->config();
+size_t QuantPipeline::kv_bytes_per_token_() const {
+    const auto& cfg = svc_.model->config();
     size_t elems = 0;  // K + V elements per token over the attention layers
     for (int i = 0; i < cfg.n_layers; ++i)
-        if (model_->layer(i).wq.data != nullptr && model_->layer(i).gdn_gate.data == nullptr)
+        if (svc_.model->layer(i).wq.data != nullptr && svc_.model->layer(i).gdn_gate.data == nullptr)
             elems += 2ULL * (cfg.n_kv_heads > 0 ? cfg.n_kv_heads : cfg.n_heads) *
                      (cfg.head_dim > 0 ? cfg.head_dim : cfg.d_model / std::max(cfg.n_heads, 1));
-    return kv_data_bytes(kv_plan_dtype_, elems);
+    return kv_data_bytes(svc_.kv_plan_dtype, elems);
 }
 
 // Free VRAM a regrow may take: free now minus the KV pool at its ceiling (context x
@@ -116,55 +116,56 @@ size_t GraphExecutor::kv_bytes_per_token_() const {
 // 110k-token prompt, batch 1: 1101-1220 MiB over 3 starts) and at least the library reserve the first
 // forward claims (Qwen3-30B-A3B-NVFP4: 2897 MiB; below it the KV pool could not grow past 16 blocks).
 // 0 when the batch is unknown.
-size_t GraphExecutor::expert_cache_free_slack_bytes_() const {
-    if (kv_ctx_batch_ <= 0 || kv_ctx_tokens_ <= 0)
+size_t QuantPipeline::expert_cache_free_slack_bytes_() const {
+    if (svc_.kv_ctx_batch <= 0 || svc_.kv_ctx_tokens <= 0)
         return 0;
     const size_t free_mem = vram_planned_free_bytes();  // imp's own books, not the device (I4)
     vram_i4_probe("expert_cache_regrow_slack");
     constexpr size_t kTail = 1536ULL << 20;
-    const size_t kv = static_cast<size_t>(kv_ctx_tokens_) * kv_ceiling_seqs(kv_ctx_batch_, true) *
+    const size_t kv = static_cast<size_t>(svc_.kv_ctx_tokens) * kv_ceiling_seqs(svc_.kv_ctx_batch, true) *
                       kv_bytes_per_token_();
-    const size_t state = ssm_pool_bytes_ / static_cast<size_t>(kv_ctx_batch_) * (kv_ctx_batch_ - 1);
+    const size_t state = ssm_pool_bytes_ / static_cast<size_t>(svc_.kv_ctx_batch) * (svc_.kv_ctx_batch - 1);
     const size_t tail = std::max(kTail, library_reserve_pending_);
-    const size_t keep = kv + state + (vram_alloc_ ? vram_alloc_->headroom() : 0) + tail;
+    const size_t keep = kv + state + (svc_.vram ? svc_.vram->headroom() : 0) + tail;
     return free_mem > keep ? free_mem - keep : 0;
 }
 
 // A pool where every (projection, expert) of every layer has a slot: more slots stay empty
 // (Qwen3-30B-A3B-NVFP4, 48 host layers: 600 slots/layer for 384 keys, 8.7 GB idle).
-size_t GraphExecutor::expert_cache_full_bytes_(size_t slot_raw) const {
-    const auto& cfg = model_->config();
+size_t QuantPipeline::expert_cache_full_bytes_(size_t slot_raw) const {
+    const auto& cfg = svc_.model->config();
     if (cfg.n_experts <= 0)
         return static_cast<size_t>(-1);
-    const size_t layers = expert_cache_layers_.empty()
+    const size_t layers = svc_.expert_cache_layers.empty()
                               ? static_cast<size_t>(cfg.n_layers)
-                              : static_cast<size_t>(std::count(expert_cache_layers_.begin(),
-                                                               expert_cache_layers_.end(), true));
+                              : static_cast<size_t>(std::count(svc_.expert_cache_layers.begin(),
+                                                               svc_.expert_cache_layers.end(), true));
     return layers * kExpertProjCount * static_cast<size_t>(cfg.n_experts) * slot_raw;
 }
 
 // Layers whose experts (3-D GGUF packs or per-expert NVFP4) stay on the host: the cache's rows.
-std::vector<bool> GraphExecutor::host_expert_layers_() const {
-    std::vector<bool> mask(model_->n_layers(), false);
+std::vector<bool> QuantPipeline::host_expert_layers_() const {
+    std::vector<bool> mask(svc_.model->n_layers(), false);
     auto host = [](const Tensor& t) { return t.data != nullptr && !t.on_device; };
     auto host_nv = [&](const std::vector<Tensor>& ex) { return !ex.empty() && host(ex[0]); };
-    for (int i = 0; i < model_->n_layers(); ++i) {
-        const auto& L = model_->layer(i);
+    for (int i = 0; i < svc_.model->n_layers(); ++i) {
+        const auto& L = svc_.model->layer(i);
         mask[i] = host(L.expert_up_packed) || host(L.expert_down_packed) || host(L.expert_gate_packed) ||
                   host_nv(L.expert_w_up) || host_nv(L.expert_w_down) || host_nv(L.expert_w_gate);
     }
     return mask;
 }
 
-size_t GraphExecutor::expert_cache_ctx_slack_bytes_() const {
-    const auto& cfg = model_->config();
+size_t QuantPipeline::expert_cache_ctx_slack_bytes_() const {
+    const auto& cfg = svc_.model->config();
     const long long dflt = std::min(cfg.max_seq_len > 0 ? cfg.max_seq_len : 131072, 131072);
-    const long long need = static_cast<long long>(kv_ctx_tokens_) * kv_ceiling_seqs(kv_ctx_batch_, true);
-    if (kv_ctx_batch_ <= 0 || kv_ctx_tokens_ <= 0 || need >= dflt)
+    const long long need = static_cast<long long>(svc_.kv_ctx_tokens) *
+                           kv_ceiling_seqs(svc_.kv_ctx_batch, true);
+    if (svc_.kv_ctx_batch <= 0 || svc_.kv_ctx_tokens <= 0 || need >= dflt)
         return 0;
     const size_t slack = static_cast<size_t>(dflt - need) * kv_bytes_per_token_();
     IMP_LOG_INFO("Expert cache: +%.0f MiB of KV room unused at %d x %d tokens (default %lld)",
-                 slack / (1024.0 * 1024.0), kv_ctx_tokens_, kv_ctx_batch_, dflt);
+                 slack / (1024.0 * 1024.0), svc_.kv_ctx_tokens, svc_.kv_ctx_batch, dflt);
     return slack;
 }
 
@@ -307,18 +308,18 @@ QuantPipeline::~QuantPipeline() {
 
 // NVFP4 view of the LM head for the MTP draft chain: the draft-only copy of an FP8-served head first,
 // then the decode-path order (executor_forward.cu): secondary wcache_.nvfp4 entry, native-NVFP4 tier.
-bool GraphExecutor::lm_head_nvfp4_view(NvFP4QuantResult& out) const {
-    if (!model_)
+bool QuantPipeline::lm_head_nvfp4_view(NvFP4QuantResult& out) const {
+    if (!svc_.model)
         return false;
-    if (wcache_.mtp_lm_head_nvfp4.packed_data != nullptr) {
+    if (svc_.wcache.mtp_lm_head_nvfp4.packed_data != nullptr) {
         // NOLINTNEXTLINE(cppcoreguidelines-slicing): the base is the view (weight_cache_entries.h)
-        out = wcache_.mtp_lm_head_nvfp4;
+        out = svc_.wcache.mtp_lm_head_nvfp4;
         return true;
     }
     // A head with data has a handle (Phase 4 registers every non-null tensor).
-    if (!model_->output_proj().data || model_->out_proj_id == kInvalidTensorID)
+    if (!svc_.model->output_proj().data || svc_.model->out_proj_id == kInvalidTensorID)
         return false;
-    const WeightHandle& h = registry_.handle(model_->out_proj_id);
+    const WeightHandle& h = svc_.registry.handle(svc_.model->out_proj_id);
     if (h.entries.fp8 != nullptr)
         return false;
     if (h.entries.nvfp4 != nullptr) {
@@ -333,8 +334,8 @@ bool GraphExecutor::lm_head_nvfp4_view(NvFP4QuantResult& out) const {
     out.tensor_scale = (h.payload.nvfp4.tensor_scale != nullptr)
                            ? *h.payload.nvfp4.tensor_scale
                            : 1.0f;
-    out.N = model_->config().vocab_size;
-    out.K = model_->config().d_model;
+    out.N = svc_.model->config().vocab_size;
+    out.K = svc_.model->config().d_model;
     return true;
 }
 

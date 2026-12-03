@@ -1000,7 +1000,7 @@ bool Engine::init_kv_cache() {
     // graph replay writes it in place exactly as eager. runtime.cuda_graphs=never opts out.
 
     // Dequant weights → FP16/FP8/NVFP4 caches
-    executor_->pre_dequant_weights(stream_, vram_budget);
+    executor_->quant_pipeline().pre_dequant_weights(stream_, vram_budget);
     // After pre-dequant (layer-indexed weight caches are TensorID-keyed from here) and before the KV
     // map and recurrent state, which were sized over the executed layers already.
     if (!looped_engine_expand(looped_.get(), *model_, *executor_, stream_))

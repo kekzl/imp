@@ -596,7 +596,7 @@ MoeHostPlan plan_moe_host(const Model& model, const MoeStagingScan& scan) {
     return plan;
 }
 
-// Expert LRU cache budget. ctx_slack: GraphExecutor::expert_cache_ctx_slack_bytes_, called only on
+// Expert LRU cache budget. ctx_slack: QuantPipeline::expert_cache_ctx_slack_bytes_, called only on
 // the automatic share with host NVFP4 experts, as before.
 template <class CtxSlackFn>
 size_t expert_cache_budget(const DispatchPolicy& policy, bool nvfp4_host_experts, size_t stage_reserve,
@@ -1236,12 +1236,12 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         if (scan.max_expert_raw > 0) {
             const MoeHostPlan plan = plan_moe_host(*model_, scan);
             if (plan.has_host_experts && !dispatch_policy().moe.no_expert_cache) {
-                size_t budget = expert_cache_budget(dispatch_policy(), scan.nvfp4_host_experts,
-                                                    plan.stage_reserve,
-                                                    [this] { return expert_cache_ctx_slack_bytes_(); });
+                size_t budget =
+                    expert_cache_budget(dispatch_policy(), scan.nvfp4_host_experts, plan.stage_reserve,
+                                        [this] { return quant_pipeline_.expert_cache_ctx_slack_bytes_(); });
                 const auto& mcfg = model_->config();
-                expert_cache_layers_ = host_expert_layers_();
-                budget = std::min(budget, expert_cache_full_bytes_(scan.max_expert_raw));
+                expert_cache_layers_ = quant_pipeline_.host_expert_layers_();
+                budget = std::min(budget, quant_pipeline_.expert_cache_full_bytes_(scan.max_expert_raw));
                 if (init_expert_cache(dispatch_policy(), expert_cache_, moe_, vram_alloc_, mcfg,
                                       scan.max_expert_raw, budget, scan.nvfp4_host_experts,
                                       expert_cache_layers_)) {
