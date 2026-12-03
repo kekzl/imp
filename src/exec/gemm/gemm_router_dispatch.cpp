@@ -197,17 +197,17 @@ void GemmRouter::gemm_nvfp4_prequant_(TensorID id, const Tensor& input, const vo
     dispatch_record::set_dense(h.kind, DensePath::NVFP4_PREQUANT);
 }
 
-// gemm.nvfp4_gdn_proj_prefill: an FP16-primary handle with an NVFP4 prefill copy (phase 3d,
-// keyed by source pointer; the handle's tiers stay FP16 so every other M keeps its route).
+// gemm.nvfp4_gdn_proj_prefill: an FP16-primary handle with an NVFP4 prefill copy (phase 3d, bound
+// into h.entries; the handle's tiers stay FP16 so every other M keeps its route).
 // True prefill only: M>32 keeps the batched decode rows on FP16, the spec verify chunk
 // stays on the path its acceptance was measured on.
 // The source is F16 with tier FP16 (FP8 decode sidecar demoted it) or Undefined (no cache
 // entry at all, e.g. gdn_gate and ssm_in on Qwen3.6-35B), never a quantized one.
-static bool nvfp4_prefill_copy_routes(const WeightHandle& h, int M, bool spec_verify, const WeightCaches& wc,
+static bool nvfp4_prefill_copy_routes(const WeightHandle& h, int M, bool spec_verify,
                                       const QuantScratch& qs) {
     return M > 32 && !spec_verify && h.source_qtype == QType::F16 &&
            (h.primary_tier == StorageTier::FP16 || h.primary_tier == StorageTier::Undefined) &&
-           wc.nvfp4_sfatom_prefill.contains(h.source_data) && qs.tile_act_data.get() != nullptr &&
+           h.entries.nvfp4_prefill != nullptr && qs.tile_act_data.get() != nullptr &&
            qs.tile_act_sf.get() != nullptr;
 }
 
@@ -365,7 +365,7 @@ bool GemmRouter::prefill_routes_nvfp4_sfatom_(TensorID id, int M, const GemmMode
     if (id == kInvalidTensorID)
         return false;
     const auto& h = svc_.registry.handle(id);
-    if (nvfp4_prefill_copy_routes(h, M, mode.spec_verify, svc_.wcache, svc_.qscratch))
+    if (nvfp4_prefill_copy_routes(h, M, mode.spec_verify, svc_.qscratch))
         return true;
     if (h.primary_tier != StorageTier::NVFP4_SFATOM)
         return false;
@@ -647,7 +647,7 @@ DenseGemmFacts GemmRouter::dense_facts_(const WeightHandle& h, const Tensor& inp
     f.mxfp8_copy_ok = f.M > 32 && f.has_mxfp8_prefill &&
                       mxfp8_prefill_copy_ok(h, input, output, ctx, svc_.qscratch);
     f.nvfp4_copy_ok = f.M > 32 && f.has_nvfp4_prefill && f.beta == 0.0f && f.in_f16 && f.out_f16 &&
-                      nvfp4_prefill_copy_routes(h, f.M, ctx.mode.spec_verify, svc_.wcache, svc_.qscratch);
+                      nvfp4_prefill_copy_routes(h, f.M, ctx.mode.spec_verify, svc_.qscratch);
     f.source_gemv_ok = source_gemv_ready(h, input, output, ctx);
     if (NvFP4QuantResult nv; f.M <= 32 && smallm_weight_(h, nv, ctx.mode.decode_rows)) {
         f.smallm_weight = true;
