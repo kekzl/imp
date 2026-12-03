@@ -1088,6 +1088,11 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     if (st.recycle_m > 0)
         feed_recycle_rows(spec_.recycle_table(), ch, st.nd.tokens, st.mc, vb.h_topm, st.recycle_m);
 
+    // diagnostics.mtp_alt_probe, before the next draft replaces the chain (MTP drafts never take mc).
+    spec_.mtp().alt_probe_score(*req, st.draft_from_mtp, !st.sampled,
+                                {st.nd.tokens.data(),
+                                 std::min(st.nd.tokens.size(), static_cast<size_t>(ch.K))},
+                                vb.h_argmax.as<int32_t>(), matched);
     // MTP bookkeeping runs BEFORE the hybrid re-forward below: it consumes
     // this chunk's hidden rows, which the re-forward overwrites.
     if (spec_.mtp().enabled())

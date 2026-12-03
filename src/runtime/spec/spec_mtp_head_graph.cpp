@@ -139,6 +139,7 @@ struct HeadPassInputs {
     const Tensor* post_norm;       // the target's final norm on the gathered rows, or null
     int draft_vocab;               // speculative.mtp_draft_vocab: head rows scored, 0 = all
     int draw_top_k;                // staged draft draws (stage_draft_draws), 0 = argmax drafts
+    int32_t* d_top2;               // diagnostics.mtp_alt_probe: ranks 1-2 per draft row, or null
 };
 
 // The pass after the table upload: feed, draft LM head, the chain when asked; drafts in ws.d_chain_tokens.
@@ -169,7 +170,7 @@ int run_head_pass(const HeadPassInputs& in, const MtpPassTables& tab, int chain,
     // The next draft per request: LM head over the last fed row of each.
     mtp_gather_rows(ws.d_b_h_final, tab.last, ws.d_b_gather, hidden_dim, m, stream);
     if (!in.executor.sampler().lm_head_rows_argmax(ws.d_b_gather, m, ws.d_chain_tokens, stream, in.head,
-                                                   in.draft_vocab, 0, in.draw_top_k))
+                                                   in.draft_vocab, 0, in.draw_top_k, in.d_top2))
         return -2;
     // Draft lv + 1 per bound request: (draft lv, the head's own final-norm row) at the request's next
     // position in one more ragged pass, the device chain of mtp_feed_pairs batched over requests (drafts
@@ -190,7 +191,8 @@ int run_head_pass(const HeadPassInputs& in, const MtpPassTables& tab, int chain,
                                          .stream = stream}) &&
             in.executor.sampler().lm_head_rows_argmax(ws.d_b_h_final, m,
                                                       ws.d_chain_tokens + (static_cast<ptrdiff_t>(lv) * m),
-                                                      stream, in.head, in.draft_vocab, lv * m, in.draw_top_k);
+                                                      stream, in.head, in.draft_vocab, lv * m, in.draw_top_k,
+                                                      alt_top2_row(in.d_top2, lv * m));
         if (!ok)
             return lv * m;
     }
@@ -221,7 +223,7 @@ int MtpDrafter::head_pass(const MtpPassTables& tab, const void* hidden, const Nv
     // The head takes the target's post-norm hidden.
     const HeadPassInputs in{*svc_.model, *svc_.executor, *mtp_ws_storage_,
                             hidden,      head,           &svc_.model->output_norm(),
-                            draft_vocab, draw_top_k};
+                            draft_vocab, draw_top_k,     d_alt_top2_.get()};
     auto run = [&](int feed_max, int chain_max) {
         return run_head_pass(in, tab, chain, feed_max, chain_max, stream);
     };

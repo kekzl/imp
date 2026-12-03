@@ -217,6 +217,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("attention.mla_absorb", cfg.attention->mla_absorb);
     B("diagnostics.spec_trace", cfg.diagnostics->spec_trace);
     I("diagnostics.mtp_verify_pin", cfg.diagnostics->mtp_verify_pin);
+    B("diagnostics.mtp_alt_probe", cfg.diagnostics->mtp_alt_probe);
     B("diagnostics.spec_capture_fidelity", cfg.diagnostics->spec_capture_fidelity);
     S("diagnostics.ppl_dump", cfg.diagnostics->ppl_dump);
     S("diagnostics.decode_logits_dump", cfg.diagnostics->decode_logits_dump);

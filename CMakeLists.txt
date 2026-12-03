@@ -1065,6 +1065,8 @@ if(IMP_BUILD_TESTS)
         # GGUF MoE NVFP4 decode cache: whole layer or nothing.
         tests/test_moe_nvfp4_cache_rule.cpp
         tests/test_batch_verify_predicates.cpp
+        # diagnostics.mtp_alt_probe scoring (roadmap row 128).
+        tests/test_mtp_alt_probe.cpp
         # Batched MTP head pass graph cache: replay / capture / eager, scan smem rows.
         tests/test_mtp_head_graph.cpp
         tests/test_forward_profile.cpp
