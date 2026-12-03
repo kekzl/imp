@@ -70,7 +70,7 @@ bool DecodeGraphRunner::batch_eligible(const std::vector<std::shared_ptr<Request
         return false;
     if (svc_.swa_sizing_active || svc_.rt.streaming_kv)
         return false;
-    if (!svc_.executor->sample_pipeline_ready())
+    if (!svc_.executor->sampler().sample_pipeline_ready())
         return false;
     for (const auto& r : rows)
         if (!row_eligible(*r))
@@ -98,7 +98,7 @@ void DecodeGraphRunner::log_gate_once(const std::vector<std::shared_ptr<Request>
         (int)rows.size(), (int)svc_.rt.cuda_graphs, (int)svc_.rc.diagnostics->profile,
         (int)svc_.decode_batch_pool.is_allocated(), (int)(svc_.offload_mgr != nullptr),
         (int)(svc_.model->ngram_table() != nullptr), (int)svc_.swa_sizing_active, (int)svc_.rt.streaming_kv,
-        (int)svc_.executor->sample_pipeline_ready(), (int)rows_ok);
+        (int)svc_.executor->sampler().sample_pipeline_ready(), (int)rows_ok);
 }
 
 void DecodeGraphRunner::finish_row_state(Request& req, int row_idx, InferenceState& per, int32_t think_end_id,
@@ -244,7 +244,7 @@ bool DecodeGraphRunner::chain_forward(int parity, CudaGraphRunner& runner, int c
     // block ids. Stream-ordered after the in-flight step's samplers, before
     // this step's forward.
     decode_pipeline_advance({.n_rows = n,
-                             .slot_tokens = svc_.executor->sample_slot_base(parity ^ 1),
+                             .slot_tokens = svc_.executor->sampler().sample_slot_base(parity ^ 1),
                              .slot_stride_bytes = SAMPLE_SCRATCH_BYTES,
                              .d_token_ids = pipe_.gpu.d_token_ids,
                              .d_positions = pipe_.gpu.d_positions,
@@ -310,7 +310,7 @@ bool DecodeGraphRunner::enqueue_next(int parity, CudaGraphRunner& runner, int ca
     mtp_.carry_rows(bd.rows, 1, stream);
 
     auto& ex = *svc_.executor;
-    ex.set_sample_parity(parity);
+    ex.sampler().set_sample_parity(parity);
     Tensor logits = ex.get_logits_view(n);
     for (int i = 0; i < n; ++i) {
         // Per-row sampling state for a CHAINED step (seed one step ahead of the host-visible
@@ -319,14 +319,14 @@ bool DecodeGraphRunner::enqueue_next(int parity, CudaGraphRunner& runner, int ca
         stop_.fill_sampling_params(*bd.rows[i], per);
         finish_row_state(*bd.rows[i], i, per, stop_.vocab().think_end_id, stop_.vocab().think_newline_id);
         Tensor seq_logits = logits.slice(i, i + 1);
-        if (!ex.sample_single_from_logits_async(seq_logits, per, i, stream)) {
+        if (!ex.sampler().sample_single_from_logits_async(seq_logits, per, i, stream)) {
             // Statically unreachable (eligibility excludes every decline
             // mode); abandoning the half-enqueued step is safe (see above).
             IMP_LOG_ERROR("decode-pipeline: unexpected sampler decline (row %d) — not chaining", i);
             return false;
         }
     }
-    return ex.gather_sampled_tokens_async(n, stream);
+    return ex.sampler().gather_sampled_tokens_async(n, stream);
 }
 
 bool DecodeGraphRunner::enter(std::vector<std::shared_ptr<Request>>& rows, const GPUBatch& gpu_batch,
@@ -345,7 +345,7 @@ bool DecodeGraphRunner::enter(std::vector<std::shared_ptr<Request>>& rows, const
         if (static_cast<int>(req->output_tokens.size()) + 2 > hist_stride())
             return false;
     }
-    ex.set_sample_parity(0);
+    ex.sampler().set_sample_parity(0);
     for (int i = 0; i < n; ++i) {
         auto& req = rows[i];
         InferenceState per = state;
@@ -375,15 +375,15 @@ bool DecodeGraphRunner::enter(std::vector<std::shared_ptr<Request>>& rows, const
         per.grammar_constrainer = nullptr;
         per.n_sequences = 1;
         Tensor seq_logits = logits.slice(i, i + 1);
-        if (!ex.sample_single_from_logits_async(seq_logits, per, i, stream)) {
+        if (!ex.sampler().sample_single_from_logits_async(seq_logits, per, i, stream)) {
             // Statically unreachable; the already-applied row filters are
             // idempotent under the eligibility gates, so the legacy collect
             // path can safely re-run every row.
             return false;
         }
     }
-    if (!ex.gather_sampled_tokens_async(n, stream)) {
-        const int32_t* toks = ex.collect_sampled_tokens(n, stream);
+    if (!ex.sampler().gather_sampled_tokens_async(n, stream)) {
+        const int32_t* toks = ex.sampler().collect_sampled_tokens(n, stream);
         if (!toks)
             return false;
         tokens_out.assign(toks, toks + n);
@@ -406,12 +406,12 @@ bool DecodeGraphRunner::enter(std::vector<std::shared_ptr<Request>>& rows, const
     } else {
         // A partially attempted chain may have left the executor on the
         // other parity half — every non-pipelined caller expects parity 0.
-        ex.set_sample_parity(0);
+        ex.sampler().set_sample_parity(0);
         bd.rows.clear();
         bd.n = 0;
     }
 
-    const int32_t* toks = ex.wait_gathered_tokens(0);
+    const int32_t* toks = ex.sampler().wait_gathered_tokens(0);
     if (!toks) {
         // No event support — should not happen past sample_pipeline_ready. Abandon the chain
         // (Engine::abandon_decode_pipeline minus the release: entry runs with nothing in flight, so
@@ -447,7 +447,7 @@ bool DecodeGraphRunner::chain_continues(const std::vector<std::shared_ptr<Reques
 
 void DecodeGraphRunner::collect_in_flight() {
     auto& bd = pipe_;
-    const int32_t* toks = svc_.executor->wait_gathered_tokens(bd.parity);
+    const int32_t* toks = svc_.executor->sampler().wait_gathered_tokens(bd.parity);
     if (!toks)
         return;
     for (int i = 0; i < bd.n; ++i) {
@@ -485,7 +485,7 @@ void DecodeGraphRunner::stop_chain() {
 
 void DecodeGraphRunner::clear_chain() {
     if (svc_.executor)
-        svc_.executor->set_sample_parity(0);
+        svc_.executor->sampler().set_sample_parity(0);
     pipe_.rows.clear();
     pipe_.n = 0;
 }

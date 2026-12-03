@@ -556,7 +556,7 @@ set(IMP_RUNTIME_SOURCES
 set(IMP_EXEC_SOURCES
     src/exec/storage_planner.cpp
     src/exec/executor.cu
-    src/exec/executor_sampling.cu
+    src/exec/output/exec_sampler_sampling.cu
     src/exec/gemm/gemm_router_smallm.cpp
     src/exec/executor_norm_fold.cu
     src/exec/executor_kernels.cu
@@ -599,15 +599,15 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_attention_helpers.cpp
     src/exec/executor_forward.cu
     src/exec/executor_forward_diag.cpp
-    src/exec/executor_perplexity.cu
-    src/exec/executor_draft_draws.cpp
-    src/exec/executor_prompt_logprobs.cu
+    src/exec/output/exec_sampler_perplexity.cu
+    src/exec/output/exec_sampler_buffers.cpp
+    src/exec/output/exec_sampler_prompt_logprobs.cu
     src/exec/gemm/gemm_router_lm_head.cpp
-    src/exec/executor_lora.cpp
+    src/exec/steering/exec_steering_lora.cpp
     src/exec/executor_looped.cpp
-    src/exec/executor_control_vector.cu
-    src/exec/executor_logit_lens.cpp
-    src/exec/executor_sae.cu
+    src/exec/steering/exec_steering_control_vector.cu
+    src/exec/steering/exec_steering_logit_lens.cpp
+    src/exec/steering/exec_steering_sae.cu
     src/exec/sae_load.cpp
     src/lora/lora_adapter.cpp
     src/model/looped_adapter.cpp

@@ -62,7 +62,7 @@ TEST_F(SamplerRowBansTest, StashedRowsKeepTheirOwnBanList) {
     ASSERT_NE(engine, nullptr);
     GraphExecutor* ex = engine->executor();
     ASSERT_NE(ex, nullptr);
-    ASSERT_TRUE(ex->sample_pipeline_ready()) << "row-batched sampler scratch not armed";
+    ASSERT_TRUE(ex->sampler().sample_pipeline_ready()) << "row-batched sampler scratch not armed";
 
     constexpr int kRows = 2;
     const int vocab = 64;
@@ -92,9 +92,9 @@ TEST_F(SamplerRowBansTest, StashedRowsKeepTheirOwnBanList) {
     // Both rows enqueue before either samples: the stash flush is where a shared
     // device copy of the ban list would serve row 1's list to row 0.
     for (int r = 0; r < kRows; ++r)
-        ASSERT_TRUE(ex->sample_single_from_logits_async(logits.slice(r, r + 1), st[r], r, stream))
+        ASSERT_TRUE(ex->sampler().sample_single_from_logits_async(logits.slice(r, r + 1), st[r], r, stream))
             << "row " << r << " declined the async path";
-    const int32_t* toks = ex->collect_sampled_tokens(kRows, stream);
+    const int32_t* toks = ex->sampler().collect_sampled_tokens(kRows, stream);
     ASSERT_NE(toks, nullptr);
     EXPECT_EQ(toks[0], 7) << "row 0 bans 5 only";
     EXPECT_EQ(toks[1], 5) << "row 1 bans 7 only";

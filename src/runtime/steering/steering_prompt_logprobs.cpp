@@ -80,10 +80,10 @@ void RequestSteering::prompt_logprobs_chunk(Request& req, int offset, int chunk_
     const size_t ntop = nrows * static_cast<size_t>(top_n);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(s.targets.get(), req.input_tokens.data() + offset + 1,
                                        nrows * sizeof(int32_t), cudaMemcpyHostToDevice, stream));
-    svc_.executor->prompt_logprobs_partial(s.targets.get(), rows, top_n, s.lp.get(), s.rank.get(),
-                                           top_n > 0 ? s.top_ids.get() : nullptr,
-                                           top_n > 0 ? s.top_lp.get() : nullptr, logits.get(),
-                                           std::min(rows, logit_rows), stream);
+    svc_.executor->sampler().prompt_logprobs_partial(s.targets.get(), rows, top_n, s.lp.get(), s.rank.get(),
+                                                     top_n > 0 ? s.top_ids.get() : nullptr,
+                                                     top_n > 0 ? s.top_lp.get() : nullptr, logits.get(),
+                                                     std::min(rows, logit_rows), stream);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(out.token_lp.data() + offset, s.lp.get(), nrows * sizeof(float),
                                        cudaMemcpyDeviceToHost, stream));
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(out.rank.data() + offset, s.rank.get(), nrows * sizeof(int32_t),

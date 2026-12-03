@@ -117,13 +117,14 @@ bool looped_engine_expand(LoopedEngine* lep, Model& model, GraphExecutor& ex, cu
             return false;
         }
     }
-    if (!lora->check_dims(looped_lora_dims(model), &why) || !ex.reserve_lora_scratch(lora->max_rank())) {
+    if (!lora->check_dims(looped_lora_dims(model), &why) ||
+        !ex.steering().reserve_lora_scratch(lora->max_rank())) {
         IMP_LOG_ERROR("looped: LoRAs refused: %s",
                       why.empty() ? "no VRAM for the rank scratch" : why.c_str());
         return false;
     }
     le.lora = std::move(lora);
-    ex.set_lora(le.lora.get());
+    ex.steering().set_lora(le.lora.get());
     le.host.reset();  // ~240 MB of host F32
     return true;
 }

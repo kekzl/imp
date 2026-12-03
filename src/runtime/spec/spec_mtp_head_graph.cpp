@@ -168,30 +168,29 @@ int run_head_pass(const HeadPassInputs& in, const MtpPassTables& tab, int chain,
         return -1;
     // The next draft per request: LM head over the last fed row of each.
     mtp_gather_rows(ws.d_b_h_final, tab.last, ws.d_b_gather, hidden_dim, m, stream);
-    if (!in.executor.lm_head_rows_argmax(ws.d_b_gather, m, ws.d_chain_tokens, stream, in.head, in.draft_vocab,
-                                         0, in.draw_top_k))
+    if (!in.executor.sampler().lm_head_rows_argmax(ws.d_b_gather, m, ws.d_chain_tokens, stream, in.head,
+                                                   in.draft_vocab, 0, in.draw_top_k))
         return -2;
     // Draft lv + 1 per bound request: (draft lv, the head's own final-norm row) at the request's next
     // position in one more ragged pass, the device chain of mtp_feed_pairs batched over requests (drafts
     // never leave the device). Level 1 reads the last fed row, levels 2+ the chain's own rows 0..m-1.
     for (int lv = 1; lv <= chain; ++lv) {
-        const bool ok = mtp_feed_rows_multislot_dev(
-                            {.d_tokens = ws.d_chain_tokens + (static_cast<ptrdiff_t>(lv - 1) * m),
-                             .d_hidden_all = ws.d_b_h_final,
-                             .d_src_rows = lv == 1 ? tab.last : tab.chain_rows,
-                             .n_rows = m,
-                             .d_slots = tab.chain_slots,
-                             .d_pos = tab.chain_pos[lv - 1],
-                             .max_pos = chain_max + lv - 1,
-                             .mtp = model.mtp_.get(),
-                             .main_tok_emb = &model.tok_emb_,
-                             .ws = &ws,
-                             .hidden_dim = hidden_dim,
-                             .stream = stream}) &&
-                        in.executor.lm_head_rows_argmax(ws.d_b_h_final, m,
-                                                        ws.d_chain_tokens + (static_cast<ptrdiff_t>(lv) * m),
-                                                        stream, in.head, in.draft_vocab, lv * m,
-                                                        in.draw_top_k);
+        const bool ok =
+            mtp_feed_rows_multislot_dev({.d_tokens = ws.d_chain_tokens + (static_cast<ptrdiff_t>(lv - 1) * m),
+                                         .d_hidden_all = ws.d_b_h_final,
+                                         .d_src_rows = lv == 1 ? tab.last : tab.chain_rows,
+                                         .n_rows = m,
+                                         .d_slots = tab.chain_slots,
+                                         .d_pos = tab.chain_pos[lv - 1],
+                                         .max_pos = chain_max + lv - 1,
+                                         .mtp = model.mtp_.get(),
+                                         .main_tok_emb = &model.tok_emb_,
+                                         .ws = &ws,
+                                         .hidden_dim = hidden_dim,
+                                         .stream = stream}) &&
+            in.executor.sampler().lm_head_rows_argmax(ws.d_b_h_final, m,
+                                                      ws.d_chain_tokens + (static_cast<ptrdiff_t>(lv) * m),
+                                                      stream, in.head, in.draft_vocab, lv * m, in.draw_top_k);
         if (!ok)
             return lv * m;
     }
@@ -216,8 +215,8 @@ int MtpDrafter::head_pass(const MtpPassTables& tab, const void* hidden, const Nv
     // Coupled drafts: every level's draw args go up before the pass (a replayed graph reads them too).
     const int draw_rows = (1 + chain) * tab.m;
     const int draw_top_k = draws != nullptr && n_draws >= draw_rows
-                               ? svc_.executor->stage_draft_draws(draws, draw_rows, tab.m, head, draft_vocab,
-                                                                  stream)
+                               ? svc_.executor->sampler().stage_draft_draws(draws, draw_rows, tab.m, head,
+                                                                            draft_vocab, stream)
                                : 0;
     // The head takes the target's post-norm hidden.
     const HeadPassInputs in{*svc_.model, *svc_.executor, *mtp_ws_storage_,

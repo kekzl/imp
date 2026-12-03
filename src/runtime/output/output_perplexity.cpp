@@ -20,8 +20,8 @@ namespace imp {
 void OutputCapture::perplexity_chunk(int offset, int chunk_len, cudaStream_t stream) {
     if (!ppl_.active)
         return;
-    svc_.executor->perplexity_nll_partial(ppl_.d_tokens.get(), ppl_.n, offset, chunk_len, ppl_.d_nll.get(),
-                                          stream, ppl_.d_match.get());
+    svc_.executor->sampler().perplexity_nll_partial(ppl_.d_tokens.get(), ppl_.n, offset, chunk_len,
+                                                    ppl_.d_nll.get(), stream, ppl_.d_match.get());
 }
 
 bool OutputCapture::begin_perplexity_capture(std::span<const int32_t> tokens) {

@@ -50,8 +50,8 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     }
     // Tap after layer id (HF hidden_states[id + 1]): taps at id - 1 / id + 1 measured lower tok/verify for
     // both checkpoints (PERF_LOG 2026-11-01).
-    feature_tap_configure(svc_.executor->feature_tap, dr->target_layer_ids(), mc.n_layers, mc.d_model,
-                          dspark_feat_.get(), rows);
+    feature_tap_configure(svc_.executor->steering().feature_tap, dr->target_layer_ids(), mc.n_layers,
+                          mc.d_model, dspark_feat_.get(), rows);
     IMP_LOG_INFO(
         "dspark: %s, block %d, %d drafts per propose, %zu target layers, %zu MiB drafter + %zu MiB "
         "feature rows (%d)",

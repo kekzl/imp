@@ -212,10 +212,10 @@ int32_t GraphExecutor::forward(const InferenceState& state, cudaStream_t stream)
     if (state.mirostat == 2) {
         // Mirostat v2: handles temperature + filtering internally, skip min_p
         unsigned int seed = state.seed >= 0 ? static_cast<unsigned int>(state.seed) : 42u;
-        token = d_sample_result_.data()
+        token = sampler_.d_sample_result()
                     ? sample_mirostat_v2(last_logits, state.temperature, state.mirostat_tau,
                                          state.mirostat_eta, &state.mirostat_mu, seed,
-                                         d_sample_result_.data(), stream)
+                                         sampler_.d_sample_result(), stream)
                     : sample_mirostat_v2(last_logits, state.temperature, state.mirostat_tau,
                                          state.mirostat_eta, &state.mirostat_mu, seed, stream);
     } else {
@@ -227,12 +227,12 @@ int32_t GraphExecutor::forward(const InferenceState& state, cudaStream_t stream)
         }
 
         if (state.temperature <= 0.0f || state.top_k == 1) {
-            if (d_sample_result_.data() && h_sample_pinned_.as<int32_t>()) {
-                const bool enqueued = sample_greedy_device(last_logits, d_sample_result_.data(),
-                                                           h_sample_pinned_.as<int32_t>(), stream);
-                token = pinned_token_or_throw(enqueued, h_sample_pinned_.as<int32_t>(), stream);
-            } else if (d_sample_result_.data()) {
-                token = sample_greedy(last_logits, d_sample_result_.data(), stream);
+            if (sampler_.d_sample_result() && sampler_.h_sample_pinned()) {
+                const bool enqueued = sample_greedy_device(last_logits, sampler_.d_sample_result(),
+                                                           sampler_.h_sample_pinned(), stream);
+                token = pinned_token_or_throw(enqueued, sampler_.h_sample_pinned(), stream);
+            } else if (sampler_.d_sample_result()) {
+                token = sample_greedy(last_logits, sampler_.d_sample_result(), stream);
             } else {
                 token = sample_greedy(last_logits, stream);
             }
@@ -240,14 +240,14 @@ int32_t GraphExecutor::forward(const InferenceState& state, cudaStream_t stream)
             int top_k = state.top_k > 0 ? state.top_k : 50;
             float top_p = state.top_p > 0.0f ? state.top_p : 1.0f;
             unsigned int seed = state.seed >= 0 ? static_cast<unsigned int>(state.seed) : 42u;
-            if (d_sample_result_.data() && h_sample_pinned_.as<int32_t>()) {
+            if (sampler_.d_sample_result() && sampler_.h_sample_pinned()) {
                 const bool enqueued = sample_topk_topp_device(last_logits, top_k, top_p, state.temperature,
-                                                              seed, d_sample_result_.data(),
-                                                              h_sample_pinned_.as<int32_t>(), stream);
-                token = pinned_token_or_throw(enqueued, h_sample_pinned_.as<int32_t>(), stream);
-            } else if (d_sample_result_.data()) {
+                                                              seed, sampler_.d_sample_result(),
+                                                              sampler_.h_sample_pinned(), stream);
+                token = pinned_token_or_throw(enqueued, sampler_.h_sample_pinned(), stream);
+            } else if (sampler_.d_sample_result()) {
                 token = sample_topk_topp(last_logits, top_k, top_p, state.temperature, seed,
-                                         d_sample_result_.data(), stream);
+                                         sampler_.d_sample_result(), stream);
             } else {
                 token = sample_topk_topp(last_logits, top_k, top_p, state.temperature, seed, stream);
             }
@@ -259,8 +259,7 @@ int32_t GraphExecutor::forward(const InferenceState& state, cudaStream_t stream)
 
 // The per-row / row-batched sampling family (sample_from_logits,
 // sample_single_from_logits{,_async}, apply_row_filters_, token collectors)
-// lives in executor_sampling.cu; see the header comment there.
-
+// lives in ExecSampler (output/exec_sampler_sampling.cu).
 
 // ---------------------------------------------------------------------------
 // Async decode: embedding from device token → forward → sample to device

@@ -419,7 +419,7 @@ bool RaggedPrefill::last_row_(Request& req, const Tensor& row, cudaStream_t stre
     sst.n_sequences = 1;
     stop_.fill_sampling_params(req, sst);
     stop_.upload_penalties(req, sst, stream);
-    auto sampled = svc_.executor->sample_from_logits(row, sst, stream);
+    auto sampled = svc_.executor->sampler().sample_from_logits(row, sst, stream);
     const int32_t next_token = sampled[0];
     if (req.mirostat == 2)
         req.mirostat_mu = sst.mirostat_mu;

@@ -207,9 +207,9 @@ void FfnLayerPass::gate_up() {
     // the raw projection outputs before the activation.
     if (ex.lora_) {
         if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::GATE))
-            ex.lora_delta_(*w, no.data, go.data, n, stream);
+            ex.steering().lora_delta_(*w, no.data, go.data, n, stream);
         if (const LoraWeights* w = ex.lora_->get(layer, LoraProj::UP))
-            ex.lora_delta_(*w, no.data, uo.data, n, stream);
+            ex.steering().lora_delta_(*w, no.data, uo.data, n, stream);
     }
 }
 
@@ -580,7 +580,7 @@ void FfnLayerPass::lora_down() {
                     geglu(go, uo, so, stream);
                 else
                     swiglu(go, uo, so, stream);
-                ex.lora_delta_(*w, so.data, h.data, n, stream);
+                ex.steering().lora_delta_(*w, so.data, h.data, n, stream);
             } else {
                 static LogOnce warned;
                 if (warned.first()) {

@@ -69,7 +69,7 @@ bool RequestSteering::control_vector_select(int id, float scale, bool& changed) 
         return true;
     active_cvec_ = id;
     active_cvec_scale_ = scale;
-    svc_.executor->set_control_vector(id == 0 ? nullptr : control_vectors_[id - 1].get(), scale);
+    svc_.executor->steering().set_control_vector(id == 0 ? nullptr : control_vectors_[id - 1].get(), scale);
     changed =
         true;  // captured graphs hold the add launches (or their absence) with the old pointer and scale
     IMP_LOG_INFO("control vector: active -> %d (scale %.3f)", id, scale);

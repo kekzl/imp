@@ -1,10 +1,11 @@
-// LM-head pieces GemmRouter serves: the per-row FP8 head view (gemm.nvfp4_lm_head=fp8, #2156; its
-// dispatch GraphExecutor::lm_head_fp8_ is in executor_inkling.cu), the FP8-tier head, lm_head_route()
-// inputs and the NVFP4 head the GEMVs read.
+// LM-head pieces GemmRouter serves: the per-row FP8 head (gemm.nvfp4_lm_head=fp8, #2156) and its view,
+// the FP8-tier head, lm_head_route() inputs, the NVFP4 head the GEMVs read and the batched-decode SfAtom
+// head (#2937).
 
 #include "exec/gemm/gemm_router.h"
 #include "exec/gemm_context.h"
 #include "exec/activation_calibrator.h"
+#include "exec/inkling_forward.h"
 #include "exec/quant_scratch.h"
 #include "exec/weight_caches.h"
 #include "exec/weight_handle.h"
@@ -14,12 +15,19 @@
 #include "exec/lm_head_route.h"
 #include "compute/gemm.h"
 #include "compute/layernorm.h"
+#include "compute/nvfp4_sfatom_owned.h"
+#include "compute/nvfp4_sfatom_quant.h"
+#include "core/dispatch_policy.h"
 #include "core/logging.h"
+#include "core/process_diag.h"
 #include "core/qtype.h"
 #include "quant/fp8_quant.h"
+#include "quant/nvfp4_gemm_tile.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+
+#include <utility>
 
 namespace imp {
 
@@ -79,6 +87,91 @@ NvFP4QuantResult GemmRouter::lm_head_nvfp4_() const {
     r.N = cfg.vocab_size;
     r.K = cfg.d_model;
     return r;
+}
+
+bool GemmRouter::inkling_take_logits_(Tensor& lg, cudaStream_t stream) {
+    if (!svc_.inkling || !svc_.inkling->logit_src || lg.shape[0] != 1)
+        return false;
+    const float* src = svc_.inkling->logit_src;
+    svc_.inkling->logit_src = nullptr;
+    return cudaMemcpyAsync(lg.data, src, static_cast<size_t>(lg.shape[1]) * sizeof(float),
+                           cudaMemcpyDeviceToDevice, stream) == cudaSuccess;
+}
+
+// LM-head dispatch for the per-row FP8 E4M3 head (gemm.nvfp4_lm_head=fp8, #2156). One kernel
+// family for n==1 decode, batched decode, ragged prefill and --perplexity: row bits never depend on n.
+// An Inkling2 lookahead row takes its stored logits first.
+bool GemmRouter::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream) {
+    const FP8CacheEntry& e = svc_.wcache.lm_head_fp8;
+    if (e.weight.data == nullptr)
+        return false;
+    if (inkling_take_logits_(lg, stream))  // a row of an Inkling2 lookahead call: its logits exist
+        return true;
+    // Phase 4b may have freed the source head: no fallback exists past this point.
+    IMP_CHECK(h.qtype == QType::F16 && lg.qtype == QType::F32,
+              "FP8 LM head: hidden %s / logits %s, need F16 / F32", qtype_name(h.qtype),
+              qtype_name(lg.qtype));
+    const auto& cfg = svc_.model->config();
+    const int n = static_cast<int>(h.shape[0]);
+    Tensor no = svc_.view_tokens(svc_.norm_out, n);
+    rmsnorm(h, svc_.model->output_norm(), no, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+    return gemv_fp8_rowscale_fp32(e.weight.data, e.d_row_scales, static_cast<const half*>(no.data),
+                                  static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model, n, stream);
+}
+
+void GemmRouter::build_lm_head_sfatom_(cudaStream_t stream) {
+    if (lm_head_sfatom_ready_)
+        return;
+    // Opt-in (gemm.nvfp4_lm_head_cutlass). Only batched decode (n>1) uses it;
+    // single-stream (n==1) keeps the weight-bound M=1 GEMV.
+    if (!dispatch_policy().gemm.nvfp4_lm_head_cutlass)
+        return;
+    // No handle = no head data (Phase 4 registers every non-null tensor).
+    if (svc_.model->out_proj_id == kInvalidTensorID)
+        return;
+    const WeightCacheRefs& lm_e = svc_.registry.handle(svc_.model->out_proj_id).entries;
+    if (lm_e.nvfp4 == nullptr)
+        return;  // LM head is not in the NVFP4 decode cache (nvfp4_lm_head off / GDN)
+    // Phase 3b's prefill cache may already hold the head's SfAtom: borrow it (both freed in
+    // free_buffers). Qwen3-14B-NVFP4, gemm.nvfp4_lm_head=on: 46.4 MiB not built twice.
+    if (const NvFP4SfAtomCacheEntry* ct = lm_e.nvfp4_sfatom; ct != nullptr && ct->scale_factors != nullptr) {
+        NvFP4SfAtomWeight view = *ct;  // NOLINT(cppcoreguidelines-slicing): a sliced entry is a view
+        lm_head_sfatom_ = NvFP4SfAtomCacheEntry(std::move(view));
+        lm_head_sfatom_ready_ = lm_head_sfatom_.data != nullptr;
+        IMP_LOG_INFO("LM head: batched-decode W4A4 GEMM borrows the prefill SfAtom (%zu KiB not duplicated)",
+                     lm_head_sfatom_.sf_bytes / 1024);
+        return;
+    }
+    // Borrows the FP4 data from the decode cache; allocates only the SfAtom scales.
+    NvFP4SfAtomOwned built;
+    convert_nvfp4_to_sfatom(*lm_e.nvfp4, built, stream);
+    lm_head_sfatom_ = NvFP4SfAtomCacheEntry(std::move(built));  // owns the SfAtom scales
+    if (const cudaError_t err = cudaStreamSynchronize(stream); err != cudaSuccess) {
+        IMP_LOG_WARN("LM head: SfAtom conversion failed (%s), GEMV path stays", cudaGetErrorString(err));
+        lm_head_sfatom_ = NvFP4SfAtomCacheEntry{};
+        return;
+    }
+    lm_head_sfatom_ready_ = (lm_head_sfatom_.data != nullptr && lm_head_sfatom_.scale_factors != nullptr);
+    if (lm_head_sfatom_ready_)
+        IMP_LOG_INFO(
+            "LM head: NVFP4 tile GEMM enabled for batched decode "
+            "(N=%lld K=%lld, +%zu KiB SfAtom scales)",
+            static_cast<long long>(lm_head_sfatom_.N), static_cast<long long>(lm_head_sfatom_.K),
+            lm_head_sfatom_.sf_bytes / 1024);
+}
+
+bool GemmRouter::lm_head_nvfp4_gemm_f32_(int rows, float* logits, cudaStream_t stream) {
+    const auto& cfg = svc_.model->config();
+    void* const ws = process_diag_deterministic() ? nullptr : svc_.qscratch.tile_workspace.get();
+    return gemm_nvfp4_tile_f32(svc_.qscratch.tile_act_data.get(), svc_.qscratch.tile_act_sf.get(),
+                               lm_head_sfatom_.data, lm_head_sfatom_.scale_factors,
+                               lm_head_sfatom_.tensor_scale, logits, rows, cfg.vocab_size, cfg.d_model,
+                               stream, ws, svc_.qscratch.tile_workspace_size);
+}
+
+void GemmRouter::release_lm_head_sfatom() {
+    lm_head_sfatom_ = NvFP4SfAtomCacheEntry{};
+    lm_head_sfatom_ready_ = false;
 }
 
 }  // namespace imp

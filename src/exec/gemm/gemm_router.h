@@ -10,6 +10,7 @@
 #include "exec/exec_services.h"
 #include "exec/gemm_mode.h"
 #include "exec/inference_state.h"
+#include "exec/weight_cache_entries.h"
 #include "memory/view_or_owned.h"
 
 #include <cuda_runtime.h>
@@ -173,6 +174,20 @@ public:
     [[nodiscard]] LmHeadFacts lm_head_facts_() const;
     // The NVFP4 head the GEMVs read: the Phase-3 secondary cache entry, else the registry payload.
     [[nodiscard]] NvFP4QuantResult lm_head_nvfp4_() const;
+    // FP8 per-row LM head (gemm.nvfp4_lm_head=fp8): final norm + gemv_fp8_rowscale_fp32 over h's rows
+    // into lg (FP32). False = no FP8 head built; the caller keeps its own dispatch.
+    [[nodiscard]] bool lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream);
+    // Builds the SfAtom NVFP4 LM-head weight for batched decode (n>1): one
+    // tensor-core GEMM (weight read once) instead of per-row/batched-M GEMV
+    // (read ceil(M/4)x). Only the SfAtom scale buffer is allocated; FP4 data
+    // borrows the NVFP4 decode cache. No-op unless serving and LM head is NVFP4. Must run AFTER
+    // pre_dequant_weights().
+    void build_lm_head_sfatom_(cudaStream_t stream);
+    // LM head as one NVFP4 GEMM (own tile), fp32 logits [rows, vocab] from the rows quantized into qscratch_;
+    // runtime.deterministic passes no stream-K workspace. false = refused (the GEMV path takes over).
+    [[nodiscard]] bool lm_head_nvfp4_gemm_f32_(int rows, float* logits, cudaStream_t stream);
+    // free_buffers: releases only SfAtom scales it built itself; .data and a borrowed SfAtom are cache views.
+    void release_lm_head_sfatom();
 
     // Split-K workspace for gemm_nvfp4_smallm (batched-decode small-M GEMMs).
     // Sized lazily on the first eager use, stable across graph capture.
@@ -186,8 +201,15 @@ public:
         const void* act = nullptr;
         const void* sf = nullptr;
     } swiglu_epi_;
+    // SfAtom NVFP4 LM head for the batched-decode (n>1) tile GEMM (#2937). Borrows
+    // the FP4 data from the NVFP4 decode cache; owns only the SfAtom scales.
+    // Built by build_lm_head_sfatom_() when serving; freed in the destructor.
+    NvFP4SfAtomCacheEntry lm_head_sfatom_;  // SfAtom owned, or a view of the prefill cache entry
+    bool lm_head_sfatom_ready_ = false;
 
 private:
+    // lm_head_fp8_: a row of an Inkling2 lookahead call copies its stored logits (true = copied).
+    [[nodiscard]] bool inkling_take_logits_(Tensor& lg, cudaStream_t stream);
     // Captured verify rows on the small-M block: only above kSpecVerifyA16MaxRows.
     [[nodiscard]] static bool verify_smallm_rows_(const GemmMode& mode, int M) {
         return mode.verify_smallm && M > kSpecVerifyA16MaxRows;

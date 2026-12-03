@@ -2,7 +2,7 @@
 // of hidden_ are encoded in tiles of kSaeTile rows; readout rows also get the reconstruction
 // error of the unclamped residual, clamped features are written back into the residual.
 
-#include "exec/executor.h"
+#include "exec/steering/exec_steering.h"
 #include "exec/sae.h"
 #include "core/logging.h"
 
@@ -10,6 +10,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace imp {
 
@@ -126,27 +127,27 @@ __global__ void sae_clamp_kernel(half* __restrict__ h16, float* __restrict__ h32
 
 }  // namespace
 
-void GraphExecutor::set_sae_rows(std::vector<SaeRowSpec> rows, cudaStream_t stream) {
-    sae_rows_ = std::move(rows);
+void ExecSteering::set_sae_rows(std::vector<SaeRowSpec> rows, cudaStream_t stream) {
+    svc_.sae_rows = std::move(rows);
     sae_n_readout_ = 0;
-    if (sae_rows_.empty())
+    if (svc_.sae_rows.empty())
         return;
-    if (sae_ == nullptr || vram_alloc_ == nullptr) {
-        sae_rows_.clear();
+    if (sae_ == nullptr || svc_.vram == nullptr) {
+        svc_.sae_rows.clear();
         return;
     }
     // Host mirror of the device index arrays: rows | slot | clamp offsets, then clamp ids.
-    const int r_n = static_cast<int>(sae_rows_.size());
+    const int r_n = static_cast<int>(svc_.sae_rows.size());
     auto& hi = sae_h_int_;
     auto& hf = sae_h_vals_;
     hi.assign((3 * static_cast<size_t>(r_n)) + 1, 0);
     hf.clear();
     std::vector<int32_t> ids;
     for (int r = 0; r < r_n; r++) {
-        hi[r] = sae_rows_[r].row;
-        hi[r_n + r] = sae_rows_[r].readout ? sae_n_readout_++ : -1;
+        hi[r] = svc_.sae_rows[r].row;
+        hi[r_n + r] = svc_.sae_rows[r].readout ? sae_n_readout_++ : -1;
         hi[(2 * r_n) + r] = static_cast<int>(ids.size());
-        for (const auto& [j, v] : sae_rows_[r].clamp)
+        for (const auto& [j, v] : svc_.sae_rows[r].clamp)
             if (j >= 0 && j < sae_->width) {
                 ids.push_back(j);
                 hf.push_back(v);
@@ -156,7 +157,7 @@ void GraphExecutor::set_sae_rows(std::vector<SaeRowSpec> rows, cudaStream_t stre
     hi.insert(hi.end(), ids.begin(), ids.end());
     auto grow = [&](auto& buf, size_t count, const char* tag) {
         if (buf.count() < count)
-            buf = std::remove_reference_t<decltype(buf)>(*vram_alloc_, std::max<size_t>(count, 1), tag);
+            buf = std::remove_reference_t<decltype(buf)>(*svc_.vram, std::max<size_t>(count, 1), tag);
         return static_cast<bool>(buf);
     };
     const size_t d = static_cast<size_t>(sae_->d_model), w = static_cast<size_t>(sae_->width);
@@ -166,7 +167,7 @@ void GraphExecutor::set_sae_rows(std::vector<SaeRowSpec> rows, cudaStream_t stre
                     grow(sae_out_, std::max(sae_n_readout_, 1) * (w + 2), "sae_out");
     if (!ok) {
         IMP_LOG_ERROR("sae: scratch for %d rows not allocatable, SAE off for this step", r_n);
-        sae_rows_.clear();
+        svc_.sae_rows.clear();
         return;
     }
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(sae_idx_.get(), hi.data(), hi.size() * sizeof(int32_t),
@@ -180,15 +181,16 @@ void GraphExecutor::set_sae_rows(std::vector<SaeRowSpec> rows, cudaStream_t stre
                                            stream));
 }
 
-void GraphExecutor::sae_apply_(int n, cudaStream_t stream) {
+void ExecSteering::sae_apply_(int n, cudaStream_t stream) {
     cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(stream, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone)
         return;  // the engine runs SAE steps eager; a capture must not bake the edits
     const int d = sae_->d_model, w = sae_->width;
-    const int r_n = static_cast<int>(sae_rows_.size());
-    half* h16 = static_cast<half*>(view_tokens(hidden_, n).data);
+    const int r_n = static_cast<int>(svc_.sae_rows.size());
+    half* h16 = static_cast<half*>(svc_.view_tokens(svc_.hidden, n).data);
     // Post-norm models (Gemma-3, Gemma-4) carry the residual in fp32_hidden_; hidden_ is its FP16 copy.
-    float* h32 = fp32_accum_buf_.get() ? static_cast<float*>(view_tokens(fp32_hidden_, n).data) : nullptr;
+    float* h32 = svc_.fp32_accum_buf.get() ? static_cast<float*>(svc_.view_tokens(svc_.fp32_hidden, n).data)
+                                           : nullptr;
     const int* idx = sae_idx_.get();
     const int* rows = idx;
     const int* slot = idx + r_n;
@@ -199,8 +201,8 @@ void GraphExecutor::sae_apply_(int n, cudaStream_t stream) {
         const int t_n = std::min(kSaeTile, r_n - base);
         bool any_ro = false, any_clamp = false;
         for (int t = 0; t < t_n; t++) {
-            any_ro = any_ro || sae_rows_[base + t].readout;
-            any_clamp = any_clamp || !sae_rows_[base + t].clamp.empty();
+            any_ro = any_ro || svc_.sae_rows[base + t].readout;
+            any_clamp = any_clamp || !svc_.sae_rows[base + t].clamp.empty();
         }
         const dim3 gd((d + kThreads - 1) / kThreads, t_n);
         sae_gather_kernel<<<gd, kThreads, 0, stream>>>(h16, h32, rows, base, t_n, d, sae_x_.get());
@@ -232,7 +234,7 @@ void GraphExecutor::sae_apply_(int n, cudaStream_t stream) {
     sae_ran_ = true;
 }
 
-bool GraphExecutor::sae_readout(SaeReadout& out, cudaStream_t stream) {
+bool ExecSteering::sae_readout(SaeReadout& out, cudaStream_t stream) {
     out = {};
     const bool ran = sae_ran_;
     sae_ran_ = false;

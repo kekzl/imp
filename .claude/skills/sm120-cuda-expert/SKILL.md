@@ -118,7 +118,7 @@ Padding two access patterns at once may not fit (chunkpar histories at stride 13
 
 - `src/compute/`: attention (`attention_fmha_*`, `attention_paged_nvfp4.cu`), GDN (`gdn_scan_chunkpar*.cu`, `gdn_scan.cu`), `pdl_device.cuh`, sparse attention kernels.
 - `src/quant/`: dequant, `nvfp4_gemm_smallm_v2.cu`, `nvfp4_pack.cuh`.
-- `src/exec/`: `gemm/gemm_router_dispatch.cpp`, `gemm/gemm_router_smallm.cpp`, `executor_sampling.cu`, `executor_attention_decode.cu`, producer-fused norm/swiglu+quantize, `sparse_attn_geometry.h`.
+- `src/exec/`: `gemm/gemm_router_dispatch.cpp`, `gemm/gemm_router_smallm.cpp`, `output/exec_sampler_sampling.cu`, `executor_attention_decode.cu`, producer-fused norm/swiglu+quantize, `sparse_attn_geometry.h`.
 - `src/runtime/`: `cuda_graph.h`, `pdl.h`, `init/init_resolver.cpp`.
 - Gates: `make kernel-resources` (`tools/kernel_resources.py`), `tools/check_launch_guards.py`, `tools/check_filesize.py` (kernel `.cu` hard 600 code LOC; split kernel / launcher / instantiations).
 - Docs: `docs/internals/SM120.md`, `docs/internals/KERNELS.md`, `docs/internals/PROFILING.md`, `docs/PERF.md`, `docs/ROADMAP.md` (verdict ledgers), `tools/roofline/history/BASELINE`.

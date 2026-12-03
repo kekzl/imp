@@ -7,7 +7,11 @@
 // PPL = exp((1/(n-1)) * sum_{i=0}^{n-2} -log softmax(logits_i)[tokens_{i+1}]).
 // Bench/eval only, does not touch production forward_logits; reuses gemm_via_handle_.
 
-#include "exec/executor.h"
+#include "exec/output/exec_sampler.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_caches.h"
+#include "model/model.h"
 #include "exec/executor_helpers.h"
 #include "exec/executor_gemv_helpers.h"
 #include "exec/executor_sampling_internal.h"
@@ -38,13 +42,12 @@ namespace imp {
 // position). Per-position writes in fixed index order keep the NLL
 // bit-reproducible; cross-block atomicAdd order varies run-to-run.
 __global__ void perplexity_nll_kernel(const float* __restrict__ logits,  // [csz, V]
-                                       const int32_t* __restrict__ tokens, int chunk_start, int n,
-                                       int V, double* __restrict__ nll_per_pos,
-                                       int32_t* __restrict__ match_per_pos) {
-    int row = blockIdx.x;                 // local row in this chunk
-    int global_pos = chunk_start + row;   // position in the corpus
+                                      const int32_t* __restrict__ tokens, int chunk_start, int n, int V,
+                                      double* __restrict__ nll_per_pos, int32_t* __restrict__ match_per_pos) {
+    int row = blockIdx.x;                // local row in this chunk
+    int global_pos = chunk_start + row;  // position in the corpus
     if (global_pos >= n - 1)
-        return;                           // last position has no target
+        return;  // last position has no target
     const float* lg = logits + (static_cast<int64_t>(row) * V);
     int target = tokens[global_pos + 1];
 
@@ -71,8 +74,7 @@ __global__ void perplexity_nll_kernel(const float* __restrict__ logits,  // [csz
     __syncthreads();
     for (int s = blockDim.x / 2; s > 0; s >>= 1) {
         if (tid < s) {
-            if (red[tid + s] > red[tid] ||
-                (red[tid + s] == red[tid] && redi[tid + s] < redi[tid])) {
+            if (red[tid + s] > red[tid] || (red[tid + s] == red[tid] && redi[tid + s] < redi[tid])) {
                 red[tid] = red[tid + s];
                 redi[tid] = redi[tid + s];
             }
@@ -106,79 +108,85 @@ __global__ void perplexity_nll_kernel(const float* __restrict__ logits,  // [csz
     }
 }
 
+Tensor ExecSampler::lm_head_rows_(int n) const {
+    return lm_rows_ ? *lm_rows_ : svc_.view_tokens(svc_.hidden, n);
+}
+
 // Shared eval-side LM-head driver (perplexity + spec-decode greedy
 // verify): applies the tier-aware LM head to hidden_[0..n_rows) in batches
 // of max_logit_tokens_, handing each batch's logits_ view (softcap applied) to `consume`.
-void GraphExecutor::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool allow_w4a4_head,
-                                            const std::function<void(const Tensor&, int, int)>& consume) {
-    if (!initialized_ || n_rows <= 0) {
+void ExecSampler::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool allow_w4a4_head,
+                                          const std::function<void(const Tensor&, int, int)>& consume) {
+    if (!svc_.initialized || n_rows <= 0) {
         return;
     }
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     const int V = cfg.vocab_size;
-    const int mb = max_logit_tokens_ > 0 ? max_logit_tokens_ : 1;
+    const int mb = svc_.max_logit_tokens > 0 ? svc_.max_logit_tokens : 1;
     const int chunk_len = n_rows;
 
-    GemmContext ctx = GemmContext::make(stream, wcache_, qscratch_, cur_mode_, /*force_mmvq=*/false,
+    GemmContext ctx = GemmContext::make(stream, svc_.wcache, svc_.qscratch, svc_.cur_mode,
+                                        /*force_mmvq=*/false,
                                         /*verify_small_m_routes=*/false);
 
     // The Eval route of lm_head_route() (exec/lm_head_route.h): NVFP4 heads take the batched GEMV
     // (gemm_via_handle_ does not read the NVFP4 cache), GGUF heads the dp4a arm.
     const LmHeadRoute route = lm_head_route(gemm_.lm_head_facts_(), LmHeadUse::Eval);
     const bool lm_is_nvfp4 = route == LmHeadRoute::Nvfp4;
-    const auto out_qtype = model_->out_proj_.qtype;
+    const auto out_qtype = svc_.model->out_proj_.qtype;
     const NvFP4QuantResult nvfp4_lm_r = lm_is_nvfp4 ? gemm_.lm_head_nvfp4_() : NvFP4QuantResult{};
 
     Tensor hidden_all = lm_head_rows_(chunk_len);
     for (int c = 0; c < chunk_len; c += mb) {
         int csz = (chunk_len - c < mb) ? (chunk_len - c) : mb;
-        Tensor hc = hidden_all.slice(c, c + csz);          // [csz, d]
-        Tensor lg = view_tokens(logits_, csz);             // [csz, V]
+        Tensor hc = hidden_all.slice(c, c + csz);        // [csz, d]
+        Tensor lg = svc_.view_tokens(svc_.logits, csz);  // [csz, V]
         bool lm_sfatom_done = false;
-        if (allow_w4a4_head && lm_is_nvfp4 && lm_head_sfatom_ready_ &&
-            qscratch_.tile_act_data.get() != nullptr && qscratch_.tile_act_sf.get() != nullptr) {
+        if (allow_w4a4_head && lm_is_nvfp4 && gemm_.lm_head_sfatom_ready_ &&
+            svc_.qscratch.tile_act_data.get() != nullptr && svc_.qscratch.tile_act_sf.get() != nullptr) {
             // Same NVFP4-activation tensor-core path as batched decode, letting the
             // perplexity harness measure its quality directly (the per-row GEMV below
             // keeps FP16 activations; toggling gemm.nvfp4_lm_head_cutlass gives the
             // PPL trade). NVFP4 act quant is per-row, so M (csz) affects only speed.
-            Tensor noc = view_tokens(norm_out_, csz);
-            rmsnorm(hc, model_->output_norm(), noc, cfg.rms_norm_eps, stream, norm_w_off_);
-            quantize_fp16_to_nvfp4_sfatom(noc.data, qscratch_.tile_act_data.get(),
-                                          qscratch_.tile_act_sf.get(), csz, cfg.d_model, stream);
-            lm_sfatom_done = lm_head_nvfp4_gemm_f32_(csz, static_cast<float*>(lg.data), stream);
+            Tensor noc = svc_.view_tokens(svc_.norm_out, csz);
+            rmsnorm(hc, svc_.model->output_norm(), noc, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+            quantize_fp16_to_nvfp4_sfatom(noc.data, svc_.qscratch.tile_act_data.get(),
+                                          svc_.qscratch.tile_act_sf.get(), csz, cfg.d_model, stream);
+            lm_sfatom_done = gemm_.lm_head_nvfp4_gemm_f32_(csz, static_cast<float*>(lg.data), stream);
         }
         if (lm_sfatom_done) {
             // logits already written
-        } else if (lm_head_fp8_(hc, lg, stream)) {
+        } else if (gemm_.lm_head_fp8_(hc, lg, stream)) {
         } else if (lm_is_nvfp4) {
             // Batched-M GEMV: one weight pass per MR=4 rows instead of a full
             // vocab*d_model weight read per row, cutting the dominant cost of a
             // multi-row verify chunk. Row math unchanged (FP16 activations, same
             // kernel family as production batched decode).
-            Tensor noc = view_tokens(norm_out_, csz);
-            rmsnorm(hc, model_->output_norm(), noc, cfg.rms_norm_eps, stream, norm_w_off_);
+            Tensor noc = svc_.view_tokens(svc_.norm_out, csz);
+            rmsnorm(hc, svc_.model->output_norm(), noc, cfg.rms_norm_eps, stream, svc_.norm_w_off);
             gemv_nvfp4_kpar_batched_fp32(nvfp4_lm_r, static_cast<const half*>(noc.data),
-                                         static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model,
-                                         csz, stream);
+                                         static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model, csz,
+                                         stream);
         } else if (route == LmHeadRoute::Dp4a) {
             // Fused RMSNorm->Q8_1 quantize per row, then ONE batched dp4a GEMV sharing
             // the weight pass across rows (#847 lever 2), replacing a per-row loop
             // that re-read the full LM head every row. Falls back to per-row when the
             // multi-row scratch is unavailable or the batch is a single row.
-            auto* q8 = qscratch_.q8_1_buf.data();
-            const int stride = qscratch_.q8_1_max_blocks;
-            if (csz > 1 && qscratch_.q8_1_rows >= 2) {
-                for (int r0 = 0; r0 < csz; r0 += qscratch_.q8_1_rows) {
-                    const int rn = std::min(qscratch_.q8_1_rows, csz - r0);
+            auto* q8 = svc_.qscratch.q8_1_buf.data();
+            const int stride = svc_.qscratch.q8_1_max_blocks;
+            if (csz > 1 && svc_.qscratch.q8_1_rows >= 2) {
+                for (int r0 = 0; r0 < csz; r0 += svc_.qscratch.q8_1_rows) {
+                    const int rn = std::min(svc_.qscratch.q8_1_rows, csz - r0);
                     for (int r = 0; r < rn; ++r) {
                         Tensor h_row = hc.slice(r0 + r, r0 + r + 1);
                         rmsnorm_quantize_q8_1(static_cast<const half*>(h_row.data),
-                                              static_cast<const half*>(model_->output_norm().data),
+                                              static_cast<const half*>(svc_.model->output_norm().data),
                                               q8 + ((size_t)r * stride),
-                                              qscratch_.d8_buf.data() + ((size_t)r * stride), nullptr,
-                                              cfg.d_model, cfg.rms_norm_eps, stream, norm_w_off_);
+                                              svc_.qscratch.d8_buf.data() + ((size_t)r * stride), nullptr,
+                                              cfg.d_model, cfg.rms_norm_eps, stream, svc_.norm_w_off);
                     }
-                    gemv_dp4a_fp32_batched(out_qtype, model_->output_proj().data, q8, qscratch_.d8_buf.data(),
+                    gemv_dp4a_fp32_batched(out_qtype, svc_.model->output_proj().data, q8,
+                                           svc_.qscratch.d8_buf.data(),
                                            static_cast<float*>(lg.data) + ((size_t)r0 * cfg.vocab_size),
                                            cfg.vocab_size, cfg.d_model, rn, stride, stream);
                 }
@@ -187,17 +195,18 @@ void GraphExecutor::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, boo
                     Tensor h_row = hc.slice(r, r + 1);
                     Tensor lg_row = lg.slice(r, r + 1);
                     rmsnorm_quantize_q8_1(static_cast<const half*>(h_row.data),
-                                          static_cast<const half*>(model_->output_norm().data), q8,
-                                          qscratch_.d8_buf.data(), nullptr, cfg.d_model, cfg.rms_norm_eps,
-                                          stream, norm_w_off_);
-                    dispatch_gemv_fp32(out_qtype, model_->output_proj().data, q8, qscratch_.d8_buf.data(),
-                                       static_cast<float*>(lg_row.data), cfg.vocab_size, cfg.d_model, stream);
+                                          static_cast<const half*>(svc_.model->output_norm().data), q8,
+                                          svc_.qscratch.d8_buf.data(), nullptr, cfg.d_model, cfg.rms_norm_eps,
+                                          stream, svc_.norm_w_off);
+                    dispatch_gemv_fp32(out_qtype, svc_.model->output_proj().data, q8,
+                                       svc_.qscratch.d8_buf.data(), static_cast<float*>(lg_row.data),
+                                       cfg.vocab_size, cfg.d_model, stream);
                 }
             }
         } else {
-            Tensor noc = view_tokens(norm_out_, csz);      // [csz, d]
-            rmsnorm(hc, model_->output_norm(), noc, cfg.rms_norm_eps, stream, norm_w_off_);
-            gemm_.gemm_via_handle_(model_->out_proj_id, noc, lg, ctx);
+            Tensor noc = svc_.view_tokens(svc_.norm_out, csz);  // [csz, d]
+            rmsnorm(hc, svc_.model->output_norm(), noc, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+            gemm_.gemm_via_handle_(svc_.model->out_proj_id, noc, lg, ctx);
         }
         // Final logit softcap (Gemma-2/3/4): production forward_logits applies
         // it before sampling — without it the eval NLL measures a different
@@ -206,34 +215,32 @@ void GraphExecutor::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, boo
             int64_t total = static_cast<int64_t>(csz) * V;
             int threads = 256;
             int blocks = static_cast<int>((total + threads - 1) / threads);
-            logit_softcap_fp32_kernel<<<blocks, threads, 0, stream>>>(
-                static_cast<float*>(lg.data), cfg.final_logit_softcap,
-                1.0f / cfg.final_logit_softcap, total);
+            logit_softcap_fp32_kernel<<<blocks, threads, 0, stream>>>(static_cast<float*>(lg.data),
+                                                                      cfg.final_logit_softcap,
+                                                                      1.0f / cfg.final_logit_softcap, total);
             IMP_CUDA_CHECK_LAUNCH();
         }
         consume(lg, c, csz);
     }
 }
 
-void GraphExecutor::perplexity_nll_partial(const int32_t* d_tokens, int n_total, int chunk_start,
-                                           int chunk_len, double* d_nll, cudaStream_t stream,
-                                           int32_t* d_match) {
-    if (!initialized_ || chunk_len <= 0 || n_total < 2 || !d_tokens || !d_nll) {
+void ExecSampler::perplexity_nll_partial(const int32_t* d_tokens, int n_total, int chunk_start, int chunk_len,
+                                         double* d_nll, cudaStream_t stream, int32_t* d_match) {
+    if (!svc_.initialized || chunk_len <= 0 || n_total < 2 || !d_tokens || !d_nll) {
         return;
     }
-    const int V = model_->config().vocab_size;
+    const int V = svc_.model->config().vocab_size;
     // Lazy-builds the SfAtom LM head: engine init only builds it when serving
     // (max_batch_size>1), but the harness must measure the batched-decode
     // quality trade from a batch=1 CLI run too. No-op if the flag is off or the LM head isn't in the NVFP4
     // decode cache.
-    build_lm_head_sfatom_(stream);
-    for_each_lm_head_batch_(chunk_len, stream, /*allow_w4a4_head=*/true,
-                            [&](const Tensor& lg, int row0, int csz) {
-                                perplexity_nll_kernel<<<csz, 256, 0, stream>>>(
-                                    static_cast<const float*>(lg.data), d_tokens, chunk_start + row0,
-                                    n_total, V, d_nll, d_match);
-                                IMP_CUDA_CHECK_LAUNCH();
-                            });
+    gemm_.build_lm_head_sfatom_(stream);
+    for_each_lm_head_batch_(
+        chunk_len, stream, /*allow_w4a4_head=*/true, [&](const Tensor& lg, int row0, int csz) {
+            perplexity_nll_kernel<<<csz, 256, 0, stream>>>(static_cast<const float*>(lg.data), d_tokens,
+                                                           chunk_start + row0, n_total, V, d_nll, d_match);
+            IMP_CUDA_CHECK_LAUNCH();
+        });
 }
 
 // Two-phase row-wise argmax: phase 1 splits each row across kArgmaxSplits
@@ -243,8 +250,7 @@ void GraphExecutor::perplexity_nll_partial(const int32_t* d_tokens, int n_total,
 constexpr int kArgmaxSplits = 16;
 
 __global__ void rowwise_argmax_partial_kernel(const float* __restrict__ logits, int V,
-                                              float* __restrict__ pvals,
-                                              int* __restrict__ pidxs) {
+                                              float* __restrict__ pvals, int* __restrict__ pidxs) {
     const int row = blockIdx.x;
     const int split = blockIdx.y;
     const int chunk = (V + kArgmaxSplits - 1) / kArgmaxSplits;
@@ -283,9 +289,8 @@ __global__ void rowwise_argmax_partial_kernel(const float* __restrict__ logits, 
 }
 
 // One thread per row: 16 partials is a trivial sequential reduce.
-__global__ void rowwise_argmax_reduce_kernel(const float* __restrict__ pvals,
-                                             const int* __restrict__ pidxs, int n_rows,
-                                             int32_t* __restrict__ out) {
+__global__ void rowwise_argmax_reduce_kernel(const float* __restrict__ pvals, const int* __restrict__ pidxs,
+                                             int n_rows, int32_t* __restrict__ out) {
     const int row = (blockIdx.x * blockDim.x) + threadIdx.x;
     if (row >= n_rows)
         return;
@@ -308,10 +313,12 @@ __global__ void rowwise_argmax_reduce_kernel(const float* __restrict__ pvals,
 __global__ void verify_hist_count_kernel(const int32_t* __restrict__ hist, int n_hist, int V,
                                          int32_t* __restrict__ counts) {
     const int idx = (blockIdx.x * blockDim.x) + threadIdx.x;
-    if (idx >= V) return;
+    if (idx >= V)
+        return;
     int c = 0;
     for (int i = 0; i < n_hist; ++i)
-        if (hist[i] == idx) c++;
+        if (hist[i] == idx)
+            c++;
     counts[idx] = c;
 }
 
@@ -321,16 +328,18 @@ __global__ void verify_hist_count_kernel(const int32_t* __restrict__ hist, int n
 // eager path would have emitted before this prediction). Same formulas as apply_penalties_kernel in
 // sampling.cu.
 __global__ void verify_penalties_kernel(float* __restrict__ logits, int row0, int V,
-                                        const int32_t* __restrict__ counts,
-                                        const int32_t* __restrict__ draft, float rep_pen,
-                                        float freq_pen, float pres_pen) {
+                                        const int32_t* __restrict__ counts, const int32_t* __restrict__ draft,
+                                        float rep_pen, float freq_pen, float pres_pen) {
     const int idx = (blockIdx.x * blockDim.x) + threadIdx.x;
-    if (idx >= V) return;
+    if (idx >= V)
+        return;
     const int row = row0 + blockIdx.y;
     int count = counts[idx];
     for (int i = 0; i < row; ++i)
-        if (draft[i] == idx) count++;
-    if (count == 0) return;
+        if (draft[i] == idx)
+            count++;
+    if (count == 0)
+        return;
     float* lg = logits + (static_cast<size_t>(blockIdx.y) * V) + idx;
     float logit = *lg;
     if (rep_pen != 1.0f) {
@@ -348,14 +357,13 @@ __global__ void verify_penalties_kernel(float* __restrict__ logits, int row0, in
 // constants (max_logit_tokens_, vocab_size). Calling from
 // prewarm_verify_scratch() removes the last per-serving allocations the
 // --wrap interposer saw; the lazy calls remain for paths without a prewarm.
-bool GraphExecutor::ensure_verify_scratch(bool with_penalties) {
-    const int mb = max_logit_tokens_ > 0 ? max_logit_tokens_ : 1;
-    const size_t scratch_needed =
-        static_cast<size_t>(mb) * kArgmaxSplits * (sizeof(float) + sizeof(int));
+bool ExecSampler::ensure_verify_scratch(bool with_penalties) {
+    const int mb = svc_.max_logit_tokens > 0 ? svc_.max_logit_tokens : 1;
+    const size_t scratch_needed = static_cast<size_t>(mb) * kArgmaxSplits * (sizeof(float) + sizeof(int));
     if (verify_argmax_scratch_sz_ < scratch_needed) {
         const void* const before = verify_argmax_scratch_.get();
         verify_argmax_scratch_.reset();
-        verify_argmax_scratch_ = DeviceOwned<void>::allocate(vram_alloc_, scratch_needed,
+        verify_argmax_scratch_ = DeviceOwned<void>::allocate(svc_.vram, scratch_needed,
                                                              "verify_argmax_scratch",
                                                              /*force=*/true);
         // I3: lm_head_rows_argmax launches on it inside the MTP head graph; 0 bumps on the first allocation.
@@ -368,11 +376,11 @@ bool GraphExecutor::ensure_verify_scratch(bool with_penalties) {
     }
     if (!with_penalties)
         return true;
-    const int V = model_->config().vocab_size;
+    const int V = svc_.model->config().vocab_size;
     if (verify_pen_counts_cap_ < V) {
         const void* const before = verify_pen_counts_.get();
         verify_pen_counts_.reset();
-        verify_pen_counts_ = DeviceOwned<int32_t>::allocate(vram_alloc_,
+        verify_pen_counts_ = DeviceOwned<int32_t>::allocate(svc_.vram,
                                                             static_cast<size_t>(V) * sizeof(int32_t),
                                                             "verify_pen_counts", /*force=*/true);
         (void)bump_graph_epoch_if_moved(before, verify_pen_counts_.get());  // I3: as the argmax scratch
@@ -387,13 +395,13 @@ bool GraphExecutor::ensure_verify_scratch(bool with_penalties) {
 
 // Grows before any row of a call uses it (pick_verify_rows_ asks for the call's n_rows), and the
 // verify step syncs its stream per call, so the released buffer has no kernel in flight.
-bool GraphExecutor::ensure_verify_sample_scratch(int rows) {
+bool ExecSampler::ensure_verify_sample_scratch(int rows) {
     if (rows <= verify_sample_rows_cap_)
         return true;
-    if (vram_alloc_ == nullptr)
+    if (svc_.vram == nullptr)
         return false;
     verify_sample_rows_cap_ = 0;
-    verify_sample_scratch_ = VramOwned<char>(*vram_alloc_,
+    verify_sample_scratch_ = VramOwned<char>(*svc_.vram,
                                              verify_sample_args_bytes(rows) +
                                                  (static_cast<size_t>(rows) * SAMPLE_SCRATCH_BYTES),
                                              "verify_sample_rows");
@@ -405,8 +413,8 @@ bool GraphExecutor::ensure_verify_sample_scratch(int rows) {
     return true;
 }
 
-void GraphExecutor::prewarm_verify_scratch(int sample_rows, bool draft_draws) {
-    if (!initialized_)
+void ExecSampler::prewarm_verify_scratch(int sample_rows, bool draft_draws) {
+    if (!svc_.initialized)
         return;
     // Penalties included unconditionally: the buffer is one int per vocab entry
     // (~0.6 MiB) and whether a request sets a penalty is not knowable at init.
@@ -416,9 +424,9 @@ void GraphExecutor::prewarm_verify_scratch(int sample_rows, bool draft_draws) {
         (void)ensure_draft_draw_scratch_();
 }
 
-void GraphExecutor::pick_verify_rows_(const Tensor& lg, int row0, int csz, int n_rows, int32_t* d_out,
-                                      cudaStream_t stream) {
-    const int V = model_->config().vocab_size;
+void ExecSampler::pick_verify_rows_(const Tensor& lg, int row0, int csz, int n_rows, int32_t* d_out,
+                                    cudaStream_t stream) {
+    const int V = svc_.model->config().vocab_size;
     if (verify_sampling_ && ensure_verify_sample_scratch(n_rows)) {
         auto* d_args = reinterpret_cast<TopkRowArgs*>(verify_sample_scratch_.get());
         char* slots = verify_sample_scratch_.get() + verify_sample_args_bytes(verify_sample_rows_cap_);
@@ -432,7 +440,7 @@ void GraphExecutor::pick_verify_rows_(const Tensor& lg, int row0, int csz, int n
         IMP_LOG_ERROR("sampled verify rows %d..%d: %s, argmax instead", row0, row0 + csz,
                       cudaGetErrorString(e));
     }
-    const int mb = max_logit_tokens_ > 0 ? max_logit_tokens_ : 1;
+    const int mb = svc_.max_logit_tokens > 0 ? svc_.max_logit_tokens : 1;
     float* pvals = static_cast<float*>(verify_argmax_scratch_.get());
     int* pidxs = reinterpret_cast<int*>(pvals + (static_cast<size_t>(mb) * kArgmaxSplits));
     dim3 grid(csz, kArgmaxSplits);
@@ -445,9 +453,9 @@ void GraphExecutor::pick_verify_rows_(const Tensor& lg, int row0, int csz, int n
         draw_verify_row_runs_(lg, row0, csz, n_rows, d_out, stream);
 }
 
-void GraphExecutor::draw_verify_row_runs_(const Tensor& lg, int row0, int csz, int n_rows, int32_t* d_out,
-                                          cudaStream_t stream) {
-    const int V = model_->config().vocab_size;
+void ExecSampler::draw_verify_row_runs_(const Tensor& lg, int row0, int csz, int n_rows, int32_t* d_out,
+                                        cudaStream_t stream) {
+    const int V = svc_.model->config().vocab_size;
     const int end = std::min(row0 + csz, static_cast<int>(verify_rows_.size()));
     if (end <= row0 || !ensure_verify_sample_scratch(n_rows))
         return;
@@ -473,19 +481,19 @@ void GraphExecutor::draw_verify_row_runs_(const Tensor& lg, int row0, int csz, i
     }
 }
 
-void GraphExecutor::greedy_argmax_all(const GreedyArgmaxArgs& a) {
+void ExecSampler::greedy_argmax_all(const GreedyArgmaxArgs& a) {
     const auto& [n_rows, d_out, stream, d_hist, n_hist, d_draft, rep_pen, freq_pen, pres_pen, d_topm, topm,
                  d_banned, n_banned, allow_w4a4_head, d_banned_alt, n_banned_alt, h_row_alt, h_row_hist,
                  h_row_hist_n, h_row_pens] = a;
-    if (!initialized_ || n_rows <= 0 || d_out == nullptr) {
+    if (!svc_.initialized || n_rows <= 0 || d_out == nullptr) {
         return;
     }
-    const int V = model_->config().vocab_size;
+    const int V = svc_.model->config().vocab_size;
     if (!ensure_verify_scratch(/*with_penalties=*/false))
         return;
 
-    const bool penalties = (rep_pen != 1.0f || freq_pen != 0.0f || pres_pen != 0.0f) &&
-                           d_hist != nullptr && d_draft != nullptr;
+    const bool penalties = (rep_pen != 1.0f || freq_pen != 0.0f || pres_pen != 0.0f) && d_hist != nullptr &&
+                           d_draft != nullptr;
     if (penalties) {
         if (!ensure_verify_scratch(/*with_penalties=*/true))
             return;
@@ -541,7 +549,7 @@ namespace {
 bool pick_head_rows(const float* lg, int csz, int V, const char* draw_scratch, int row0, int top_k,
                     float* pvals, int* pidxs, int32_t* d_out, cudaStream_t stream) {
     if (top_k > 0) {
-        const char* slots = draw_scratch + verify_sample_args_bytes(GraphExecutor::kDraftDrawRows);
+        const char* slots = draw_scratch + verify_sample_args_bytes(ExecSampler::kDraftDrawRows);
         return draw_uploaded_rows(reinterpret_cast<const TopkRowArgs*>(draw_scratch) + row0, csz, top_k, V,
                                   slots + (static_cast<size_t>(row0) * SAMPLE_SCRATCH_BYTES), d_out,
                                   stream) == cudaSuccess;
@@ -555,10 +563,10 @@ bool pick_head_rows(const float* lg, int csz, int V, const char* draw_scratch, i
 }
 }  // namespace
 
-bool GraphExecutor::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t* d_out, cudaStream_t stream,
-                                        const NvFP4QuantResult* draft_nvfp4, int draft_vocab, int draw_row0,
-                                        int draw_top_k) {
-    if (!initialized_ || n_rows <= 0 || d_out == nullptr || d_rows == nullptr)
+bool ExecSampler::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t* d_out, cudaStream_t stream,
+                                      const NvFP4QuantResult* draft_nvfp4, int draft_vocab, int draw_row0,
+                                      int draw_top_k) {
+    if (!svc_.initialized || n_rows <= 0 || d_out == nullptr || d_rows == nullptr)
         return false;
     // Draft copy first, one weight read per 4 rows: 270 MiB over rows [0, 98304), 682 MiB over all. Without
     // it an FP8-served head (Qwen3.8-27B-NVFP4) reads its rows once in one FP8 GEMV: no W4A4 head is built.
@@ -566,15 +574,15 @@ bool GraphExecutor::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t*
     const float* s8 = nullptr;
     const DraftHeadRoute route = draft_head_route(draft_nvfp4 != nullptr &&
                                                       draft_nvfp4->packed_data != nullptr,
-                                                  gemm_.lm_head_fp8_view(w8, s8), lm_head_sfatom_ready_,
-                                                  qscratch_.tile_act_data.get() != nullptr &&
-                                                      qscratch_.tile_act_sf.get() != nullptr);
+                                                  gemm_.lm_head_fp8_view(w8, s8), gemm_.lm_head_sfatom_ready_,
+                                                  svc_.qscratch.tile_act_data.get() != nullptr &&
+                                                      svc_.qscratch.tile_act_sf.get() != nullptr);
     if (route == DraftHeadRoute::None)
         return false;
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     // Rows scored: a head prefix (speculative.mtp_draft_vocab, the draft copy), the logits packed V to a row.
     const int V = draft_rows_vocab_(draft_nvfp4, draft_vocab);
-    const int mb = max_logit_tokens_ > 0 ? max_logit_tokens_ : 1;
+    const int mb = svc_.max_logit_tokens > 0 ? svc_.max_logit_tokens : 1;
     if (!ensure_verify_scratch(/*with_penalties=*/false))
         return false;
     if (draw_top_k > 0 && (draw_row0 < 0 || draw_row0 + n_rows > kDraftDrawRows || !draft_draw_scratch_))
@@ -585,7 +593,7 @@ bool GraphExecutor::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t*
         const int csz = std::min(mb, n_rows - c);
         const void* rows = static_cast<const char*>(d_rows) +
                            (static_cast<size_t>(c) * cfg.d_model * sizeof(half));
-        Tensor lg = view_tokens(logits_, csz);
+        Tensor lg = svc_.view_tokens(svc_.logits, csz);
         if (route == DraftHeadRoute::W4a16Draft) {
             gemv_nvfp4_kpar_batched_fp32(*draft_nvfp4, static_cast<const half*>(rows),
                                          static_cast<float*>(lg.data), V, cfg.d_model, csz, stream);
@@ -594,9 +602,9 @@ bool GraphExecutor::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t*
                                         V, cfg.d_model, csz, stream))
                 return false;
         } else {
-            quantize_fp16_to_nvfp4_sfatom(rows, qscratch_.tile_act_data.get(), qscratch_.tile_act_sf.get(),
-                                          csz, cfg.d_model, stream);
-            if (!lm_head_nvfp4_gemm_f32_(csz, static_cast<float*>(lg.data), stream))
+            quantize_fp16_to_nvfp4_sfatom(rows, svc_.qscratch.tile_act_data.get(),
+                                          svc_.qscratch.tile_act_sf.get(), csz, cfg.d_model, stream);
+            if (!gemm_.lm_head_nvfp4_gemm_f32_(csz, static_cast<float*>(lg.data), stream))
                 return false;
         }
         if (!pick_head_rows(static_cast<const float*>(lg.data), csz, V, draft_draw_scratch_.get(),
@@ -606,10 +614,10 @@ bool GraphExecutor::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t*
     return true;
 }
 
-void GraphExecutor::project_logits_all(int n_rows, float* d_out, cudaStream_t stream) {
-    if (!initialized_ || n_rows <= 0 || d_out == nullptr)
+void ExecSampler::project_logits_all(int n_rows, float* d_out, cudaStream_t stream) {
+    if (!svc_.initialized || n_rows <= 0 || d_out == nullptr)
         return;
-    const size_t V = static_cast<size_t>(model_->config().vocab_size);
+    const size_t V = static_cast<size_t>(svc_.model->config().vocab_size);
     // allow_w4a4_head=false: same batch=1 verify-path reasoning as greedy_argmax_all.
     for_each_lm_head_batch_(n_rows, stream, /*allow_w4a4_head=*/false,
                             [&](const Tensor& lg, int row0, int csz) {
@@ -620,9 +628,9 @@ void GraphExecutor::project_logits_all(int n_rows, float* d_out, cudaStream_t st
                             });
 }
 
-double GraphExecutor::perplexity_nll(std::span<const int32_t> tokens, cudaStream_t stream) {
+double ExecSampler::perplexity_nll(std::span<const int32_t> tokens, cudaStream_t stream) {
     const int n = static_cast<int>(tokens.size());
-    if (!initialized_ || n < 2) {
+    if (!svc_.initialized || n < 2) {
         IMP_LOG_ERROR("perplexity_nll: not initialized or n < 2 (n=%d)", n);
         return -1.0;
     }

@@ -61,7 +61,7 @@ void spec_trace_emit_verify(int p0, int t0, const std::vector<int32_t>* draft, i
     // docs/LIMITATIONS.md notes it can read <|im_end|> without saying by
     // how much.
     if (d_logits != nullptr && !h_logits.empty() && exec != nullptr) {
-        exec->project_logits_all(chunk_len, d_logits, stream);
+        exec->sampler().project_logits_all(chunk_len, d_logits, stream);
         const size_t v = static_cast<size_t>(vocab);
         if (cudaMemcpyAsync(h_logits.data(), d_logits, static_cast<size_t>(chunk_len) * v * sizeof(float),
                             cudaMemcpyDeviceToHost, stream) == cudaSuccess &&
