@@ -85,6 +85,13 @@ public:
     // token), batch worker only; false without a tower.
     const AudioPipeline& audio() const noexcept { return audio_; }
     [[nodiscard]] bool encode_audio_for(Request& req);
+    // Pictures and clips in one request (B-176): the Gemma-4 audio tower beside the mmproj / gemma4v
+    // tower, two distinct splice ids. Qwen3-VL / InternVL / Inkling2 towers never mix.
+    [[nodiscard]] bool takes_image_and_audio() const noexcept {
+        return audio_.is_ready() && vision_.is_available() && !has_qwen_vision() &&
+               vision_.soft_token_id() >= 0 && vision_.soft_token_id() != audio_.audio_token_id() &&
+               vision_.lm_d() == audio_.lm_d();
+    }
     // mmproj splice and marker ids, soft tokens per picture (0 without a tower): the server's render check.
     [[nodiscard]] MmprojImageTokens mmproj_image_tokens() const noexcept { return vision_.image_tokens(); }
 
@@ -115,6 +122,9 @@ private:
                                           const std::vector<std::vector<int32_t>>& kept);
     // Inkling2's CPU half: decode, box-average down to the encoder's token budget.
     [[nodiscard]] bool inkling_preprocess_image_(std::span<const uint8_t> data, QwenPatches& out) const;
+    // Gemma-4 pictures and clips in one request (B-176, media_mixed.cpp): one buffer, rows in prompt
+    // order across both placeholder ids; encode_image_for hands over when req.audios is non-empty.
+    [[nodiscard]] bool encode_image_audio_for_(Request& req);
 
     EngineServices svc_;
     VisionPipeline vision_;

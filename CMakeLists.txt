@@ -234,6 +234,7 @@ set(IMP_MODEL_SOURCES
     src/model/awq_load.cpp
     src/model/mrope_positions.cpp
     src/model/image_placeholders.cpp
+    src/model/media_block_plan.cpp
     src/model/hf_hub.cpp
     src/model/hf_fetch.cpp
     src/model/hf_fetch_repo.cpp
@@ -498,6 +499,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/prefill/serial_prefill.cpp
     src/runtime/prefill/serial_prefill_forward.cpp
     src/runtime/media/media_frontend.cpp
+    src/runtime/media/media_mixed.cpp
     src/runtime/media/media_inkling.cpp
     src/runtime/qwen3vl/mrope_binder.cpp
     src/runtime/decode_graph/decode_graph_runner.cpp
@@ -1128,6 +1130,8 @@ if(IMP_BUILD_TESTS)
         tests/test_gemma4v_vision_load.cpp
         tests/test_sentencepiece_loader.cpp
         tests/test_vision_cache_keys.cpp
+        # Gemma-4 pictures + audio in one request (B-176): prompt-order row plan, two-id offset, PLE id.
+        tests/test_media_block_plan.cpp
         tests/test_config.cpp
         tests/test_config_bindings.cpp
         # C-9: an explicit EngineConfig value, default included, wins over imp.conf; unset falls through.
@@ -1481,6 +1485,7 @@ if(IMP_BUILD_TESTS)
             tests/test_capability_refusal.cpp
             tests/test_server_json_key_order.cpp
             tests/test_server_vision_inline.cpp
+            tests/test_audio_mix_policy.cpp
             tests/test_tool_result_images.cpp
             tests/test_server_args.cpp
             # SSRF destination classifier (#1610). Pure address arithmetic plus

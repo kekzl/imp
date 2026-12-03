@@ -7,12 +7,18 @@
 
 namespace imp {
 
+// PLE table row of token `id`: pad_id for either placeholder id (HF Gemma4Model.forward masks image,
+// video and audio alike) or an id outside [0, vocab). Host and device (--expt-relaxed-constexpr).
+constexpr int32_t pli_table_id(int32_t id, int32_t mm_id, int32_t mm_id2, int32_t pad_id, int vocab) {
+    const bool placeholder = (mm_id >= 0 && id == mm_id) || (mm_id2 >= 0 && id == mm_id2);
+    return placeholder || id < 0 || id >= vocab ? pad_id : id;
+}
+
 // In place over proj [n, n_layers * dim] (already * hidden_size^-0.5 by the GEMM alpha):
 //   proj[t, l, :] = (rmsnorm(proj[t, l, :]) * norm_w + table[id_t, l, :] * tok_scale) * out_scale
-// with id_t = ids[t], replaced by pad_id when it equals mm_token_id or is outside [0, vocab)
-// (HF swaps multimodal placeholders for the pad token). table is FP16 [vocab, n_layers * dim]
-// and may be mapped pinned host memory. dim <= 1024.
-// Arguments in the old parameter order (audit D-11); all required.
+// with id_t = pli_table_id(ids[t], ...) (HF swaps multimodal placeholders for the pad token).
+// table is FP16 [vocab, n_layers * dim] and may be mapped pinned host memory. dim <= 1024.
+// Arguments in the old parameter order (audit D-11) plus mm_token_id2 (-1 = none, B-176).
 struct PliProjectCombineArgs {
     void* proj = nullptr;
     const void* table = nullptr;
@@ -23,6 +29,7 @@ struct PliProjectCombineArgs {
     int dim = 0;
     int vocab = 0;
     int32_t mm_token_id = 0;
+    int32_t mm_token_id2 = -1;  // second placeholder kind (audio beside images)
     int32_t pad_id = 0;
     float eps = 0.0f;
     float tok_scale = 0.0f;

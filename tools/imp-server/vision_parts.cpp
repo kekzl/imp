@@ -1,5 +1,6 @@
 #include "vision_parts.h"
 
+#include "audio_mix.h"
 #include "vision_inline.h"
 #include "vision/vision_family.h"
 
@@ -223,8 +224,10 @@ std::string audio_parts_error(const imp::Engine* engine, ChatRequestParams& para
                " input_audio part(s) would be ignored. Audio input needs a Gemma-4 checkpoint that carries "
                "model.audio_tower.* (E2B, E4B).";
     }
-    if (!params.images.empty() || !params.videos.empty())
-        return "input_audio cannot be combined with image or video parts in one request";
+    if (std::string err = imp::server::audio_mix_error(!params.images.empty(), !params.videos.empty(),
+                                                       engine->media().takes_image_and_audio());
+        !err.empty())
+        return err;
     if (!params.audio_error.empty())
         return params.audio_error;
     if (std::string err = preprocess_audio_parts(engine->media().audio(), params, snap); !err.empty())
@@ -245,6 +248,13 @@ bool prepare_audio_parts(httplib::Response& res, const imp::Engine* engine, Chat
         return true;
     send_json_error(res, 400, "invalid_request_error", err, "input_audio", code);
     return false;
+}
+
+void fold_audio_hashes(ChatStateSnapshot& snap) {
+    for (const auto& a : snap.audio_inputs) {
+        snap.vision_content_hash = imp::combine_image_hash(snap.vision_content_hash, a->content_hash);
+        snap.vision_part_hashes.push_back(a->content_hash);
+    }
 }
 
 bool expand_audio_parts(httplib::Response& res, const imp::Engine* engine, ChatStateSnapshot& snap) {

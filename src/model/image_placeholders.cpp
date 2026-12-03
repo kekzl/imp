@@ -188,13 +188,13 @@ size_t combine_image_hash(size_t running, size_t next) {
     return h ? h : 1;
 }
 
-int image_tokens_before(const std::vector<int32_t>& tokens, int32_t pad_id, int upto) {
+int image_tokens_before(const std::vector<int32_t>& tokens, int32_t pad_id, int upto, int32_t pad_id2) {
     if (upto <= 0)
         return 0;
     const size_t end = std::min(static_cast<size_t>(upto), tokens.size());
     int n = 0;
     for (size_t i = 0; i < end; ++i)
-        n += (tokens[i] == pad_id);
+        n += (tokens[i] == pad_id || (pad_id2 >= 0 && tokens[i] == pad_id2));
     return n;
 }
 
