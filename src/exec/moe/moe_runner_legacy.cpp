@@ -1,8 +1,13 @@
 // Legacy MoE prefill fallback: D2H sync + serial/batch dequant + cuBLAS.
-// Extracted from executor_forward_moe.cu for maintainability.
+// Extracted from moe_runner.cu for maintainability.
 
-#include "exec/executor.h"
-#include "exec/executor_forward_moe_internal.h"
+#include "exec/moe/moe_runner.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_handle.h"
+#include "model/model.h"
+#include "exec/moe/moe_runner_internal.h"
 #include "exec/nvfp4_expert_offload.h"
 #include "exec/executor_kernels.h"
 #include "exec/gemm_context.h"
@@ -57,22 +62,21 @@ const void* staged_or_null(cudaError_t st, const void* staging, int eidx) {
 }
 }  // namespace
 
-void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
-    const auto& cfg = model_->config();
-    const auto& ly  = model_->layer(layer);
-    int&    n        = ctx.n;
-    int&    d        = ctx.d;
-    int&    ne       = ctx.ne;
-    int&    eff      = ctx.eff;
-    int&    expanded = ctx.expanded;
-    size_t& es       = ctx.es;
-    bool&   non_gated_experts  = ctx.non_gated_experts;
-    bool&   use_packed_dequant = ctx.use_packed_dequant;
-    MoeRoutingResult& routing  = ctx.routing;
+void MoeRunner::run_moe_legacy_fallback_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
+    const auto& cfg = svc_.model->config();
+    const auto& ly = svc_.model->layer(layer);
+    int& n = ctx.n;
+    int& d = ctx.d;
+    int& ne = ctx.ne;
+    int& eff = ctx.eff;
+    int& expanded = ctx.expanded;
+    size_t& es = ctx.es;
+    bool& non_gated_experts = ctx.non_gated_experts;
+    bool& use_packed_dequant = ctx.use_packed_dequant;
+    MoeRoutingResult& routing = ctx.routing;
 
     if (layer == 0)
-        IMP_LOG_INFO("MoE prefill: legacy FP16 fallback path (n=%d, expanded=%d)", n,
-                     expanded);
+        IMP_LOG_INFO("MoE prefill: legacy FP16 fallback path (n=%d, expanded=%d)", n, expanded);
     {
         moe_host_args_capture_guard(stream);
         std::vector<int32_t> h_offsets(ne + 1);
@@ -100,8 +104,8 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
         // staging, so eviction is harmless; this is a performance heuristic only.
         // Tested: a pool at ~79% of the working set still retains ~0% hit rate and
         // is slower than bypassing the cache, so the full-fit threshold stays exact.
-        const bool use_expert_cache = expert_cache_.layer_cached(layer) &&
-                                      dispatch_cells <= expert_cache_.slots_per_layer_;
+        const bool use_expert_cache = svc_.expert_cache.layer_cached(layer) &&
+                                      dispatch_cells <= svc_.expert_cache.slots_per_layer_;
 
         // Host-resident NVFP4 experts, n>1: stage the layer once instead of two H2D per
         // expert per projection. Only the experts the routing touched move (the gather
@@ -110,17 +114,17 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
         // would be strictly more traffic than the slot cache it already uses. Reuses a grouped-NVFP4-staged
         // layer rather than transferring twice.
         if (!ctx.staged_done && n > 1)
-            ctx.staged_done = stage_nvfp4_layer_(
-                layer, stream, static_cast<const int32_t*>(routing.expert_offsets.data),
-                ctx.staged);
+            ctx.staged_done = stage_nvfp4_layer_(layer, stream,
+                                                 static_cast<const int32_t*>(routing.expert_offsets.data),
+                                                 ctx.staged);
         const StagedProj* staged = ctx.staged;
         const bool layer_staged = ctx.staged_done;
 
         // Dequants one expert's weight from packed tensor into dequant scratch
         // slot 0, returning a [rows,cols] FP16 view. Slot 0 is always safe: all
         // ops share one stream, so the previous GEMM reading it completes before the next dequant writes it.
-        auto dequant_expert = [&](const Tensor& packed, QType qtype,
-                                  int expert_idx, ExpertProj proj) -> Tensor {
+        auto dequant_expert = [&](const Tensor& packed, QType qtype, int expert_idx,
+                                  ExpertProj proj) -> Tensor {
             int64_t rows = packed.shape[1];
             int64_t cols = packed.shape[2];
             size_t row_bytes = qtype_row_bytes(qtype, cols);
@@ -133,18 +137,18 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                 IMP_LOG_ERROR(
                     "dequant_expert: OOB! expert %d offset=%zu + raw=%zu > total=%zu "
                     "(packed shape [%ld,%ld,%ld] qtype=%u)",
-                    expert_idx, offset, expert_raw, total_raw, (long)packed.shape[0],
-                    (long)packed.shape[1], (long)packed.shape[2], std::to_underlying(qtype));
+                    expert_idx, offset, expert_raw, total_raw, (long)packed.shape[0], (long)packed.shape[1],
+                    (long)packed.shape[2], std::to_underlying(qtype));
                 return Tensor();
             }
 
             // Check dequant buffer is large enough
             size_t dequant_needed = static_cast<size_t>(rows) * cols * sizeof(uint16_t);
-            if (dequant_needed > moe_.dequant_buf_size) {
+            if (dequant_needed > svc_.moe.dequant_buf_size) {
                 IMP_LOG_ERROR(
                     "dequant_expert: dequant buffer too small! "
                     "need=%zu have=%zu (rows=%ld cols=%ld)",
-                    dequant_needed, moe_.dequant_buf_size, (long)rows, (long)cols);
+                    dequant_needed, svc_.moe.dequant_buf_size, (long)rows, (long)cols);
                 return Tensor();
             }
 
@@ -155,26 +159,24 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                 const char* host_ptr = static_cast<const char*>(packed.data) + offset;
                 if (use_expert_cache) {
                     ExpertCacheKey ck{packed.data, expert_idx};
-                    void* cached = expert_cache_.get_or_load(layer, proj, ck, host_ptr,
-                                                             expert_raw, stream);
+                    void* cached = svc_.expert_cache.get_or_load(layer, proj, ck, host_ptr, expert_raw,
+                                                                 stream);
                     src = static_cast<const char*>(cached);
-                } else if (moe_.raw_staging_buf.get()) {
-                    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(moe_.raw_staging_buf.get(), host_ptr, expert_raw,
+                } else if (svc_.moe.raw_staging_buf.get()) {
+                    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(svc_.moe.raw_staging_buf.get(), host_ptr, expert_raw,
                                                        cudaMemcpyHostToDevice, stream));
-                    src = static_cast<const char*>(moe_.raw_staging_buf.get());
+                    src = static_cast<const char*>(svc_.moe.raw_staging_buf.get());
                 } else {
-                    IMP_LOG_ERROR("dequant_expert: no staging buffer for host expert %d",
-                                  expert_idx);
+                    IMP_LOG_ERROR("dequant_expert: no staging buffer for host expert %d", expert_idx);
                     return Tensor();
                 }
             } else {
                 src = static_cast<const char*>(packed.data) + offset;
             }
 
-            char* dst = static_cast<char*>(moe_.dequant_buf.get());  // always slot 0
+            char* dst = static_cast<char*>(svc_.moe.dequant_buf.get());  // always slot 0
 
-            dequant_gpu(src, dst, qtype, static_cast<int>(rows), static_cast<int>(cols),
-                        stream);
+            dequant_gpu(src, dst, qtype, static_cast<int>(rows), static_cast<int>(cols), stream);
 
             int64_t shape[2] = {rows, cols};
             return Tensor(dst, QType::F16, 2, shape, true);
@@ -195,10 +197,8 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             if (qtype == QType::NVFP4) {
                 if (const NvFP4MoEQuantResult* moe_entry = nvfp4_moe_entry(ly, proj)) {
                     const auto& moe_cache = *moe_entry;
-                    size_t pkd_off = static_cast<size_t>(eidx) *
-                                     moe_cache.expert_stride_packed;
-                    size_t ms_off = static_cast<size_t>(eidx) *
-                                    moe_cache.expert_stride_ms;
+                    size_t pkd_off = static_cast<size_t>(eidx) * moe_cache.expert_stride_packed;
+                    size_t ms_off = static_cast<size_t>(eidx) * moe_cache.expert_stride_ms;
                     // tensor_scale per expert is a device array read with a sync; for prefill
                     // this fires once per active expert per layer (~9k syncs for a 200-token
                     // prompt on a 128-expert model). Pre-caching to host is a follow-up (correctness first).
@@ -211,29 +211,22 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                         moe_host_args_ok_or_throw(cudaStreamSynchronize(stream), "legacy tensor_scale");
                     }
                     NvFP4QuantResult nw;
-                    nw.packed_data = static_cast<char*>(moe_cache.packed_data) +
-                                     pkd_off;
-                    nw.micro_scales = static_cast<char*>(moe_cache.micro_scales) +
-                                      ms_off;
+                    nw.packed_data = static_cast<char*>(moe_cache.packed_data) + pkd_off;
+                    nw.micro_scales = static_cast<char*>(moe_cache.micro_scales) + ms_off;
                     nw.tensor_scale = ts_h;
                     nw.N = static_cast<int>(moe_cache.N);
                     nw.K = static_cast<int>(moe_cache.K);
                     int M = static_cast<int>(a.shape[0]);
                     if (M == 1) {
-                        gemv_nvfp4_kpar(nw, static_cast<const half*>(a.data),
-                                        static_cast<half*>(c.data),
-                                        static_cast<int>(nw.N),
-                                        static_cast<int>(nw.K), stream);
+                        gemv_nvfp4_kpar(nw, static_cast<const half*>(a.data), static_cast<half*>(c.data),
+                                        static_cast<int>(nw.N), static_cast<int>(nw.K), stream);
                     } else {
-                        int64_t a_shape[2] = {a.shape[0],
-                                              static_cast<int64_t>(nw.K)};
-                        int64_t c_shape[2] = {a.shape[0],
-                                              static_cast<int64_t>(nw.N)};
-                        Tensor a_t(
-                            const_cast<void*>(static_cast<const void*>(a.data)),
-                            QType::F16, 2, a_shape, true);
+                        int64_t a_shape[2] = {a.shape[0], static_cast<int64_t>(nw.K)};
+                        int64_t c_shape[2] = {a.shape[0], static_cast<int64_t>(nw.N)};
+                        Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)), QType::F16, 2,
+                                   a_shape, true);
                         Tensor c_t(c.data, QType::F16, 2, c_shape, true);
-                        gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &nvfp4_dequant_ws_);
+                        gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &svc_.nvfp4_dequant_ws);
                     }
                     return;
                 }
@@ -251,8 +244,7 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             // not `qtype`: that parameter stays empty for host-resident NVFP4 layers
             // (Phase 3 only stamps it for device-resident ones); testing it instead is
             // the mismatch that made #1384 and #1403 miss what they meant to catch.
-            if (static_cast<size_t>(eidx) < fallback.size() &&
-                fallback[eidx].qtype == QType::NVFP4) {
+            if (static_cast<size_t>(eidx) < fallback.size() && fallback[eidx].qtype == QType::NVFP4) {
                 const Tensor& w = fallback[eidx];
                 if (w.data && !w.on_device && w.scales && w.ndim == 2) {
                     const auto layout = nvfp4_slot_layout(w.shape[0], w.shape[1] * 2);
@@ -275,38 +267,38 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                             gemv_nvfp4_kpar(nw, static_cast<const half*>(a.data), static_cast<half*>(c.data),
                                             static_cast<int>(nw.N), static_cast<int>(nw.K), stream);
                         } else {
-                            int64_t a_shape[2] = {static_cast<int64_t>(M),
-                                                  static_cast<int64_t>(nw.K)};
-                            int64_t c_shape[2] = {static_cast<int64_t>(M),
-                                                  static_cast<int64_t>(nw.N)};
-                            Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)),
-                                       QType::F16, 2, a_shape, true);
+                            int64_t a_shape[2] = {static_cast<int64_t>(M), static_cast<int64_t>(nw.K)};
+                            int64_t c_shape[2] = {static_cast<int64_t>(M), static_cast<int64_t>(nw.N)};
+                            Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)), QType::F16, 2,
+                                       a_shape, true);
                             Tensor c_t(c.data, QType::F16, 2, c_shape, true);
-                            gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &nvfp4_dequant_ws_);
+                            gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &svc_.nvfp4_dequant_ws);
                         }
                         return;
                     }
 
                     void* staged_ptr = nullptr;
                     if (layout.slot_bytes() > 0) {
-                        if (use_expert_cache && nvfp4_host_pool_ready_for_staging(expert_cache_, layer) &&
-                            layout.slot_bytes() <= expert_cache_.slot_size_) {
+                        if (use_expert_cache && nvfp4_host_pool_ready_for_staging(svc_.expert_cache, layer) &&
+                            layout.slot_bytes() <= svc_.expert_cache.slot_size_) {
                             ExpertCacheKey ck{fallback[0].data, eidx};
-                            staged_ptr = expert_cache_.get_or_load_nvfp4(
-                                layer, proj, ck, w.data, layout.packed_bytes, w.scales,
-                                layout.ms_bytes, layout.packed_off(), w.tensor_scale, stream);
-                            expert_cache_.flush_staging(stream);
-                        } else if (moe_.raw_staging_buf.get() &&
-                                   moe_.raw_staging_size >= layout.slot_bytes()) {
+                            staged_ptr = svc_.expert_cache.get_or_load_nvfp4(layer, proj, ck, w.data,
+                                                                             layout.packed_bytes, w.scales,
+                                                                             layout.ms_bytes,
+                                                                             layout.packed_off(),
+                                                                             w.tensor_scale, stream);
+                            svc_.expert_cache.flush_staging(stream);
+                        } else if (svc_.moe.raw_staging_buf.get() &&
+                                   svc_.moe.raw_staging_size >= layout.slot_bytes()) {
                             // Same slot layout, one buffer: packed at 0, the
                             // micro-scales behind it, so the NvFP4QuantResult
                             // below is built the same way for both routes.
-                            char* st = static_cast<char*>(moe_.raw_staging_buf.get());
+                            char* st = static_cast<char*>(svc_.moe.raw_staging_buf.get());
                             IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(st, w.data, layout.packed_bytes,
                                                                cudaMemcpyHostToDevice, stream));
                             IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(st + layout.packed_off(), w.scales,
-                                                               layout.ms_bytes,
-                                                               cudaMemcpyHostToDevice, stream));
+                                                               layout.ms_bytes, cudaMemcpyHostToDevice,
+                                                               stream));
                             staged_ptr = st;
                         }
                     }
@@ -325,14 +317,12 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                             // M>1 routes through gemm_nvfp4 for the same reason the resident path
                             // does: the per-row gemv loop is wrong on multi-token expert prefill (bisected
                             // 2026-04-27, see below).
-                            int64_t a_shape[2] = {static_cast<int64_t>(M),
-                                                  static_cast<int64_t>(nw.K)};
-                            int64_t c_shape[2] = {static_cast<int64_t>(M),
-                                                  static_cast<int64_t>(nw.N)};
-                            Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)),
-                                       QType::F16, 2, a_shape, true);
+                            int64_t a_shape[2] = {static_cast<int64_t>(M), static_cast<int64_t>(nw.K)};
+                            int64_t c_shape[2] = {static_cast<int64_t>(M), static_cast<int64_t>(nw.N)};
+                            Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)), QType::F16, 2,
+                                       a_shape, true);
                             Tensor c_t(c.data, QType::F16, 2, c_shape, true);
-                            gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &nvfp4_dequant_ws_);
+                            gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &svc_.nvfp4_dequant_ws);
                         }
                         return;
                     }
@@ -342,8 +332,8 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                               "MoE legacy fallback: host-resident NVFP4 expert %d on layer %d cannot be "
                               "staged by either route (needs %zu B; cache slot %zu B, staging buffer "
                               "%zu B). Continuing would hand a host pointer to a device kernel.",
-                              eidx, layer, layout.slot_bytes(), expert_cache_.slot_size_,
-                              moe_.raw_staging_size);
+                              eidx, layer, layout.slot_bytes(), svc_.expert_cache.slot_size_,
+                              svc_.moe.raw_staging_size);
                 }
             }
 
@@ -351,18 +341,17 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             const bool has_nvfp4_id = (!fallback_ids.empty() &&
                                        static_cast<size_t>(eidx) < fallback_ids.size() &&
                                        fallback_ids[eidx] != kInvalidTensorID &&
-                                       registry_.handle(fallback_ids[eidx]).primary_tier ==
+                                       svc_.registry.handle(fallback_ids[eidx]).primary_tier ==
                                            StorageTier::NVFP4_LINEAR);
             if (has_nvfp4_id) {
-                const auto& wh = registry_.handle(fallback_ids[eidx]);
+                const auto& wh = svc_.registry.handle(fallback_ids[eidx]);
                 NvFP4QuantResult nw;
                 nw.packed_data = wh.payload.nvfp4.data;
                 nw.micro_scales = wh.payload.nvfp4.block_scales;
                 // tensor_scale: payload.nvfp4.tensor_scale is a HOST float pointer
                 // (borrowed from wcache_.nvfp4 map entry - stable address). Read directly.
-                nw.tensor_scale = (wh.payload.nvfp4.tensor_scale != nullptr)
-                                      ? *wh.payload.nvfp4.tensor_scale
-                                      : 1.0f;
+                nw.tensor_scale = (wh.payload.nvfp4.tensor_scale != nullptr) ? *wh.payload.nvfp4.tensor_scale
+                                                                             : 1.0f;
                 nw.N = wh.shape[0];
                 // wh.shape[1] stores the PACKED column count (K/2 for FP4 packed format).
                 // NvFP4QuantResult.K must be the logical K = packed_cols * 2.
@@ -373,8 +362,8 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
 
                 if (M == 1) {
                     // Single-token decode: direct NVFP4 GEMV (verified coherent).
-                    gemv_nvfp4_kpar(nw, static_cast<const half*>(a.data),
-                                    static_cast<half*>(c.data), N_dim, K_dim, stream);
+                    gemv_nvfp4_kpar(nw, static_cast<const half*>(a.data), static_cast<half*>(c.data), N_dim,
+                                    K_dim, stream);
                 } else {
                     // Multi-token (legacy MoE prefill): the per-row gemv_nvfp4_kpar loop
                     // produces wrong output on Gemma-4 NVFP4 experts (works for Mistral dense
@@ -382,18 +371,16 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                     // path mirror, is correct on Gemma-4 and already serves Mistral dense
                     // prefill, so multi-token expert prefill routes through it too. Bisected:
                     // M=1 gemv_kpar + M>1 gemm_nvfp4 -> correct; M>1 on gemv_kpar -> token-stuck loop.
-                    int64_t a_shape[2] = {static_cast<int64_t>(M),
-                                          static_cast<int64_t>(K_dim)};
-                    int64_t c_shape[2] = {static_cast<int64_t>(M),
-                                          static_cast<int64_t>(N_dim)};
-                    Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)),
-                               QType::F16, 2, a_shape, true);
+                    int64_t a_shape[2] = {static_cast<int64_t>(M), static_cast<int64_t>(K_dim)};
+                    int64_t c_shape[2] = {static_cast<int64_t>(M), static_cast<int64_t>(N_dim)};
+                    Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)), QType::F16, 2, a_shape,
+                               true);
                     Tensor c_t(c.data, QType::F16, 2, c_shape, true);
-                    gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &nvfp4_dequant_ws_);
+                    gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &svc_.nvfp4_dequant_ws);
                 }
                 return;
             }
-            if (a.shape[0] == 1 && use_packed_dequant && compute_dtype_ == QType::F16 &&
+            if (a.shape[0] == 1 && use_packed_dequant && svc_.compute_dtype == QType::F16 &&
                 (qtype == QType::Q6_K || qtype == QType::Q8_0)) {
                 int64_t rows = packed.shape[1];
                 int64_t cols = packed.shape[2];
@@ -410,13 +397,12 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                     const char* host_ptr = static_cast<const char*>(packed.data) + offset;
                     if (use_expert_cache) {
                         ExpertCacheKey ck{packed.data, eidx};
-                        w = expert_cache_.get_or_load(layer, proj, ck, host_ptr,
-                                                       expert_raw, stream);
-                    } else if (moe_.raw_staging_buf.get() && expert_raw <= moe_.raw_staging_size) {
+                        w = svc_.expert_cache.get_or_load(layer, proj, ck, host_ptr, expert_raw, stream);
+                    } else if (svc_.moe.raw_staging_buf.get() && expert_raw <= svc_.moe.raw_staging_size) {
                         // Failed staging: w stays null, the dequant + GEMM fallback below runs.
-                        w = staged_or_null(cudaMemcpyAsync(moe_.raw_staging_buf.get(), host_ptr, expert_raw,
-                                                           cudaMemcpyHostToDevice, stream),
-                                           moe_.raw_staging_buf.get(), eidx);
+                        w = staged_or_null(cudaMemcpyAsync(svc_.moe.raw_staging_buf.get(), host_ptr,
+                                                           expert_raw, cudaMemcpyHostToDevice, stream),
+                                           svc_.moe.raw_staging_buf.get(), eidx);
                     }
                 }
 
@@ -429,8 +415,7 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             }
             // Fallback: separate dequant + cuBLAS GEMM
             {
-                Tensor b = use_packed_dequant ? dequant_expert(packed, qtype, eidx, proj)
-                                              : fallback[eidx];
+                Tensor b = use_packed_dequant ? dequant_expert(packed, qtype, eidx, proj) : fallback[eidx];
                 if (!b.data)
                     return;  // dequant_expert failed (OOB or buffer too small)
 
@@ -446,16 +431,15 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                     nw.N = static_cast<int>(b.shape[0]);
                     nw.K = static_cast<int64_t>(static_cast<int>(b.shape[1])) * 2;  // packed → logical
                     if (a.shape[0] == 1) {
-                        gemv_nvfp4_kpar(nw, static_cast<const half*>(a.data),
-                                        static_cast<half*>(c.data), static_cast<int>(nw.N),
-                                        static_cast<int>(nw.K), stream);
+                        gemv_nvfp4_kpar(nw, static_cast<const half*>(a.data), static_cast<half*>(c.data),
+                                        static_cast<int>(nw.N), static_cast<int>(nw.K), stream);
                     } else {
                         int64_t a_shape[2] = {a.shape[0], static_cast<int64_t>(nw.K)};
                         int64_t c_shape[2] = {a.shape[0], static_cast<int64_t>(nw.N)};
-                        Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)),
-                                   QType::F16, 2, a_shape, true);
+                        Tensor a_t(const_cast<void*>(static_cast<const void*>(a.data)), QType::F16, 2,
+                                   a_shape, true);
                         Tensor c_t(c.data, QType::F16, 2, c_shape, true);
-                        gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &nvfp4_dequant_ws_);
+                        gemm_nvfp4(nw, a_t, c_t, stream, 0.0f, &svc_.nvfp4_dequant_ws);
                     }
                     return;
                 }
@@ -464,26 +448,25 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             }
         };
 
-        char* gathered_base = static_cast<char*>(moe_.gathered.data);
-        char* expert_gate_base = static_cast<char*>(moe_.expert_gate.data);
-        char* expert_up_base = static_cast<char*>(moe_.expert_up.data);
-        char* expert_swiglu_base = static_cast<char*>(moe_.expert_swiglu.data);
-        char* expert_down_base = static_cast<char*>(moe_.expert_down.data);
+        char* gathered_base = static_cast<char*>(svc_.moe.gathered.data);
+        char* expert_gate_base = static_cast<char*>(svc_.moe.expert_gate.data);
+        char* expert_up_base = static_cast<char*>(svc_.moe.expert_up.data);
+        char* expert_swiglu_base = static_cast<char*>(svc_.moe.expert_swiglu.data);
+        char* expert_down_base = static_cast<char*>(svc_.moe.expert_down.data);
 
         // Helper: get FP16 expert weight pointer from pre-dequant cache or unpacked weights.
         // fp16_cache is the borrowed Tensor* for the packed tensor's FP16 cache entry.
         auto get_fp16_expert_ptr = [&](const Tensor& packed, QType /*qtype*/,
-                                       const std::vector<Tensor>& fallback,
-                                       const Tensor* fp16_cache, int eidx) -> const void* {
+                                       const std::vector<Tensor>& fallback, const Tensor* fp16_cache,
+                                       int eidx) -> const void* {
             if (fp16_cache != nullptr) {
                 int64_t rows = packed.shape[1];
                 int64_t cols = packed.shape[2];
                 size_t expert_offset = static_cast<size_t>(eidx) * rows * cols * sizeof(half);
                 return static_cast<const char*>(fp16_cache->data) + expert_offset;
             }
-            if (!fallback.empty() && static_cast<size_t>(eidx) < fallback.size() &&
-                fallback[eidx].data && fallback[eidx].qtype == QType::F16 &&
-                fallback[eidx].on_device) {
+            if (!fallback.empty() && static_cast<size_t>(eidx) < fallback.size() && fallback[eidx].data &&
+                fallback[eidx].qtype == QType::F16 && fallback[eidx].on_device) {
                 return fallback[eidx].data;
             }
             return nullptr;
@@ -494,14 +477,13 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
         // (gemm_moe_batched: cuBLASLt, one call per group of equal M).
         auto chunked_dequant_gemm = [&](const Tensor& packed, QType qtype,
                                         const std::vector<Tensor>& fallback,
-                                        const std::vector<TensorID>& fallback_ids,
-                                        const char* a_base, char* c_base, int K_dim,
-                                        int N_dim, ExpertProj proj) {
+                                        const std::vector<TensorID>& fallback_ids, const char* a_base,
+                                        char* c_base, int K_dim, int N_dim, ExpertProj proj) {
             int64_t rows = packed.shape[1];
             int64_t cols = packed.shape[2];
             size_t expert_fp16_sz = static_cast<size_t>(rows) * cols * sizeof(half);
 
-            if (!moe_.batch_dequant_buf.get() || expert_fp16_sz == 0) {
+            if (!svc_.moe.batch_dequant_buf.get() || expert_fp16_sz == 0) {
                 // No buffer - serial fallback
                 for (int e = 0; e < ne; ++e) {
                     int start = h_offsets[e];
@@ -512,24 +494,22 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                     int64_t a_shape[2] = {count64, static_cast<int64_t>(K_dim)};
                     Tensor a_view(const_cast<void*>(static_cast<const void*>(
                                       a_base + (static_cast<size_t>(start) * K_dim * es))),
-                                  compute_dtype_, 2, a_shape, true);
+                                  svc_.compute_dtype, 2, a_shape, true);
                     int64_t c_shape[2] = {count64, static_cast<int64_t>(N_dim)};
-                    Tensor c_view(c_base + (static_cast<size_t>(start) * N_dim * es), compute_dtype_, 2,
+                    Tensor c_view(c_base + (static_cast<size_t>(start) * N_dim * es), svc_.compute_dtype, 2,
                                   c_shape, true);
-                    expert_gemm(a_view, c_view, packed, qtype, fallback, fallback_ids, e,
-                                proj);
+                    expert_gemm(a_view, c_view, packed, qtype, fallback, fallback_ids, e, proj);
                 }
                 return;
             }
 
             const uint8_t* raw_base = static_cast<const uint8_t*>(packed.data);
-            char* buf = static_cast<char*>(moe_.batch_dequant_buf.get());
+            char* buf = static_cast<char*>(svc_.moe.batch_dequant_buf.get());
 
             // Dequant all experts in one batch, then single GEMM.
             // With pp=512 and top_k=8, nearly all 128 experts are active, so
             // dequanting all at once is optimal (one big bandwidth-saturating kernel).
-            dequant_gpu(raw_base, buf, qtype, ne * static_cast<int>(rows),
-                        static_cast<int>(cols), stream);
+            dequant_gpu(raw_base, buf, qtype, ne * static_cast<int>(rows), static_cast<int>(cols), stream);
 
             std::vector<const void*> b_ptrs(ne);
             for (int e = 0; e < ne; ++e)
@@ -539,7 +519,7 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             // already available from the D2H sync above, so no need for
             // gemm_moe_device_grouped (which does its own D2H sync + per-expert cublasLtMatmul calls).
             gemm_moe_batched(a_base, c_base, h_offsets.data(), b_ptrs.data(), K_dim, N_dim, QType::F16, ne,
-                             stream, moe_.d_work_ptrs.data());
+                             stream, svc_.moe.d_work_ptrs.data());
         };
 
         // Path selection: 1 pre-cached FP16 (all experts in fp16_packed_*_cache,
@@ -548,7 +528,7 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
         // the D2H sync.
 
         bool has_precached_up = (ly.fp16_packed_up_cache != nullptr);
-        bool can_dequant_batch = (moe_.batch_dequant_buf.get() != nullptr &&
+        bool can_dequant_batch = (svc_.moe.batch_dequant_buf.get() != nullptr &&
                                   ly.expert_up_packed.data != nullptr && ly.expert_up_packed.on_device &&
                                   dequant_gpu_supported(ly.expert_up_packed.qtype));
 
@@ -560,35 +540,29 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             std::vector<const void*> down_w_ptrs(ne, nullptr);
 
             for (int e = 0; e < ne; e++) {
-                up_w_ptrs[e] = get_fp16_expert_ptr(ly.expert_up_packed,
-                                                   ly.expert_up_packed.qtype, ly.expert_w_up,
-                                                   ly.fp16_packed_up_cache, e);
+                up_w_ptrs[e] = get_fp16_expert_ptr(ly.expert_up_packed, ly.expert_up_packed.qtype,
+                                                   ly.expert_w_up, ly.fp16_packed_up_cache, e);
                 if (!non_gated_experts)
-                    gate_w_ptrs[e] = get_fp16_expert_ptr(ly.expert_gate_packed,
-                                                         ly.expert_gate_packed.qtype,
-                                                         ly.expert_w_gate,
-                                                         ly.fp16_packed_gate_cache, e);
-                down_w_ptrs[e] = get_fp16_expert_ptr(ly.expert_down_packed,
-                                                     ly.expert_down_packed.qtype,
-                                                     ly.expert_w_down,
-                                                     ly.fp16_packed_down_cache, e);
+                    gate_w_ptrs[e] = get_fp16_expert_ptr(ly.expert_gate_packed, ly.expert_gate_packed.qtype,
+                                                         ly.expert_w_gate, ly.fp16_packed_gate_cache, e);
+                down_w_ptrs[e] = get_fp16_expert_ptr(ly.expert_down_packed, ly.expert_down_packed.qtype,
+                                                     ly.expert_w_down, ly.fp16_packed_down_cache, e);
             }
 
             if (!non_gated_experts)
                 gemm_moe_batched(gathered_base, expert_gate_base, h_offsets.data(), gate_w_ptrs.data(), d,
-                                 eff, QType::F16, ne, stream, moe_.d_work_ptrs.data());
+                                 eff, QType::F16, ne, stream, svc_.moe.d_work_ptrs.data());
             gemm_moe_batched(gathered_base, expert_up_base, h_offsets.data(), up_w_ptrs.data(), d, eff,
-                             QType::F16, ne, stream, moe_.d_work_ptrs.data());
+                             QType::F16, ne, stream, svc_.moe.d_work_ptrs.data());
 
-            apply_expert_activation(moe_.expert_gate.data, moe_.expert_up.data,
-                                    moe_.expert_swiglu.data, non_gated_experts, expanded, eff,
-                                    compute_dtype_, cfg.ffn_activation, stream);
+            apply_expert_activation(svc_.moe.expert_gate.data, svc_.moe.expert_up.data,
+                                    svc_.moe.expert_swiglu.data, non_gated_experts, expanded, eff,
+                                    svc_.compute_dtype, cfg.ffn_activation, stream);
 
             {
-                char* batch_down_act = non_gated_experts ? expert_up_base
-                                                         : expert_swiglu_base;
+                char* batch_down_act = non_gated_experts ? expert_up_base : expert_swiglu_base;
                 gemm_moe_batched(batch_down_act, expert_down_base, h_offsets.data(), down_w_ptrs.data(), eff,
-                                 d, QType::F16, ne, stream, moe_.d_work_ptrs.data());
+                                 d, QType::F16, ne, stream, svc_.moe.d_work_ptrs.data());
             }
 
         } else if (can_dequant_batch) {
@@ -596,23 +570,21 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
             // Dequant all experts to FP16, then single grouped GEMM via cuBLASLt.
 
             if (!non_gated_experts)
-                chunked_dequant_gemm(ly.expert_gate_packed, ly.expert_gate_packed.qtype,
-                                     ly.expert_w_gate, ly.expert_gate_ids, gathered_base,
-                                     expert_gate_base, d, eff, ExpertProj::Gate);
-            chunked_dequant_gemm(ly.expert_up_packed, ly.expert_up_packed.qtype,
-                                 ly.expert_w_up, ly.expert_up_ids, gathered_base,
-                                 expert_up_base, d, eff, ExpertProj::Up);
+                chunked_dequant_gemm(ly.expert_gate_packed, ly.expert_gate_packed.qtype, ly.expert_w_gate,
+                                     ly.expert_gate_ids, gathered_base, expert_gate_base, d, eff,
+                                     ExpertProj::Gate);
+            chunked_dequant_gemm(ly.expert_up_packed, ly.expert_up_packed.qtype, ly.expert_w_up,
+                                 ly.expert_up_ids, gathered_base, expert_up_base, d, eff, ExpertProj::Up);
 
-            apply_expert_activation(moe_.expert_gate.data, moe_.expert_up.data,
-                                    moe_.expert_swiglu.data, non_gated_experts, expanded, eff,
-                                    compute_dtype_, cfg.ffn_activation, stream);
+            apply_expert_activation(svc_.moe.expert_gate.data, svc_.moe.expert_up.data,
+                                    svc_.moe.expert_swiglu.data, non_gated_experts, expanded, eff,
+                                    svc_.compute_dtype, cfg.ffn_activation, stream);
 
             {
-                char* dequant_down_act = non_gated_experts ? expert_up_base
-                                                           : expert_swiglu_base;
-                chunked_dequant_gemm(ly.expert_down_packed, ly.expert_down_packed.qtype,
-                                     ly.expert_w_down, ly.expert_down_ids, dequant_down_act,
-                                     expert_down_base, eff, d, ExpertProj::Down);
+                char* dequant_down_act = non_gated_experts ? expert_up_base : expert_swiglu_base;
+                chunked_dequant_gemm(ly.expert_down_packed, ly.expert_down_packed.qtype, ly.expert_w_down,
+                                     ly.expert_down_ids, dequant_down_act, expert_down_base, eff, d,
+                                     ExpertProj::Down);
             }
 
         } else {
@@ -626,31 +598,29 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                 int64_t count64 = static_cast<int64_t>(count);
 
                 int64_t a_shape[2] = {count64, static_cast<int64_t>(d)};
-                Tensor a_view(gathered_base + (static_cast<size_t>(start) * d * es), compute_dtype_, 2,
+                Tensor a_view(gathered_base + (static_cast<size_t>(start) * d * es), svc_.compute_dtype, 2,
                               a_shape, true);
 
                 if (!non_gated_experts) {
                     int64_t c_shape[2] = {count64, static_cast<int64_t>(eff)};
-                    Tensor c_view(expert_gate_base + (static_cast<size_t>(start) * eff * es), compute_dtype_,
-                                  2, c_shape, true);
-                    expert_gemm(a_view, c_view, ly.expert_gate_packed,
-                                ly.expert_gate_packed.qtype, ly.expert_w_gate,
-                                ly.expert_gate_ids, e, ExpertProj::Gate);
+                    Tensor c_view(expert_gate_base + (static_cast<size_t>(start) * eff * es),
+                                  svc_.compute_dtype, 2, c_shape, true);
+                    expert_gemm(a_view, c_view, ly.expert_gate_packed, ly.expert_gate_packed.qtype,
+                                ly.expert_w_gate, ly.expert_gate_ids, e, ExpertProj::Gate);
                 }
 
                 {
                     int64_t c_shape[2] = {count64, static_cast<int64_t>(eff)};
-                    Tensor c_view(expert_up_base + (static_cast<size_t>(start) * eff * es), compute_dtype_, 2,
-                                  c_shape, true);
-                    expert_gemm(a_view, c_view, ly.expert_up_packed,
-                                ly.expert_up_packed.qtype, ly.expert_w_up, ly.expert_up_ids,
-                                e, ExpertProj::Up);
+                    Tensor c_view(expert_up_base + (static_cast<size_t>(start) * eff * es),
+                                  svc_.compute_dtype, 2, c_shape, true);
+                    expert_gemm(a_view, c_view, ly.expert_up_packed, ly.expert_up_packed.qtype,
+                                ly.expert_w_up, ly.expert_up_ids, e, ExpertProj::Up);
                 }
             }
 
-            apply_expert_activation(moe_.expert_gate.data, moe_.expert_up.data,
-                                    moe_.expert_swiglu.data, non_gated_experts, expanded, eff,
-                                    compute_dtype_, cfg.ffn_activation, stream);
+            apply_expert_activation(svc_.moe.expert_gate.data, svc_.moe.expert_up.data,
+                                    svc_.moe.expert_swiglu.data, non_gated_experts, expanded, eff,
+                                    svc_.compute_dtype, cfg.ffn_activation, stream);
 
             // Down projection activation source: up buffer for non-gated (relu² in-place),
             // swiglu buffer for gated.
@@ -664,14 +634,13 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
                 int64_t count64 = static_cast<int64_t>(count);
 
                 int64_t a_shape[2] = {count64, static_cast<int64_t>(eff)};
-                Tensor a_view(down_act_base + (static_cast<size_t>(start) * eff * es), compute_dtype_, 2,
+                Tensor a_view(down_act_base + (static_cast<size_t>(start) * eff * es), svc_.compute_dtype, 2,
                               a_shape, true);
                 int64_t c_shape[2] = {count64, static_cast<int64_t>(d)};
-                Tensor c_view(expert_down_base + (static_cast<size_t>(start) * d * es), compute_dtype_, 2,
+                Tensor c_view(expert_down_base + (static_cast<size_t>(start) * d * es), svc_.compute_dtype, 2,
                               c_shape, true);
-                expert_gemm(a_view, c_view, ly.expert_down_packed,
-                            ly.expert_down_packed.qtype, ly.expert_w_down, ly.expert_down_ids,
-                            e, ExpertProj::Down);
+                expert_gemm(a_view, c_view, ly.expert_down_packed, ly.expert_down_packed.qtype,
+                            ly.expert_w_down, ly.expert_down_ids, e, ExpertProj::Down);
             }
         }
     }

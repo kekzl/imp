@@ -6,13 +6,14 @@
 //   before every pass layer: h = mixer_{p,i}(h, m_prev)
 //   before the coda: h = LoopCD(h, m_prev) (m_prev = pass T-2's output, or m0 for cd_ref first)
 
-#include "exec/executor.h"
+#include "exec/layer_extras/layer_extras.h"
 
 #include "compute/looped_kernels.h"
 #include "core/logging.h"
-#include "exec/looped_device.h"
+#include "exec/layer_extras/looped_device.h"
 #include "exec/executor_kernels.h"
 #include "model/looped_adapter.h"
+#include "model/model.h"
 
 #include <cuda_runtime.h>
 
@@ -43,8 +44,8 @@ struct Slab {
 
 }  // namespace
 
-bool GraphExecutor::looped_install(const LoopedFolded& f, cudaStream_t stream, std::string* why) {
-    const auto& cfg = model_->config();
+bool LayerExtras::looped_install(const LoopedFolded& f, cudaStream_t stream, std::string* why) {
+    const auto& cfg = svc_.model->config();
     const LoopedPlan& p = f.plan;
     const int d = cfg.d_model, r = p.entry_rank, L = p.core_len();
     if (f.entries.empty() || f.mixers.size() != f.entries.size() || p.mixer_rank != r ||
@@ -82,7 +83,7 @@ bool GraphExecutor::looped_install(const LoopedFolded& f, cudaStream_t stream, s
     auto dev = std::make_shared<LoopedDevice>();
     dev->plan = p;
     dev->rank = r;
-    dev->max_rows = max_tokens_;
+    dev->max_rows = svc_.max_tokens;
     dev->params = DeviceOwned<void>::allocate_plain(s.v.size() * sizeof(float));
     // Pageable host source: drain the copy before the slab goes out of scope.
     if (!dev->params ||
@@ -105,10 +106,10 @@ bool GraphExecutor::looped_install(const LoopedFolded& f, cudaStream_t stream, s
         }
         dev->mixer.push_back(std::move(pm));
     }
-    const size_t row_halves = static_cast<size_t>(max_tokens_) * d;
+    const size_t row_halves = static_cast<size_t>(svc_.max_tokens) * d;
     const int n_stream_bufs = p.cd_ref_first ? 3 : 2;
     const size_t stream_bytes = static_cast<size_t>(n_stream_bufs) * row_halves * sizeof(half);
-    const size_t scratch_bytes = looped_scratch_floats(max_tokens_, d, r) * sizeof(float);
+    const size_t scratch_bytes = looped_scratch_floats(svc_.max_tokens, d, r) * sizeof(float);
     dev->bufs = DeviceOwned<void>::allocate_plain(stream_bytes + scratch_bytes);
     if (!dev->bufs) {
         *why = "pass buffers do not fit";
@@ -120,30 +121,30 @@ bool GraphExecutor::looped_install(const LoopedFolded& f, cudaStream_t stream, s
     dev->scratch = reinterpret_cast<float*>(static_cast<char*>(dev->bufs.get()) + stream_bytes);
 
     // The recurrent slot map was built at init over the base list: one slot per executed GDN layer now.
-    ssm_layer_map_.assign(cfg.n_layers, -1);
+    svc_.ssm_layer_map.assign(cfg.n_layers, -1);
     int ssm_idx = 0;
     for (int i = 0; i < cfg.n_layers; i++)
-        if (model_->layer(i).ssm_in.data != nullptr)
-            ssm_layer_map_[i] = ssm_idx++;
+        if (svc_.model->layer(i).ssm_in.data != nullptr)
+            svc_.ssm_layer_map[i] = ssm_idx++;
     IMP_LOG_INFO(
         "Looped: %d passes over layers %d..%d, %d executed layers (%d recurrent), adapter %.1f MiB, "
         "pass buffers %.1f MiB, LoopCD omega %.3f ref %s",
         p.passes, p.core_start, p.core_end - 1, cfg.n_layers, ssm_idx,
         (s.v.size() * sizeof(float)) / (1024.0 * 1024.0), (stream_bytes + scratch_bytes) / (1024.0 * 1024.0),
         p.cd_omega, p.cd_ref_first ? "first" : "prev");
-    looped_ = std::move(dev);
+    svc_.looped = std::move(dev);
     return true;
 }
 
-void GraphExecutor::looped_before_layer_(int layer, int n, cudaStream_t stream) {
-    if (!looped_)
+void LayerExtras::looped_before_layer_(int layer, int n, cudaStream_t stream) {
+    if (!svc_.looped)
         return;
-    LoopedDevice& L = *looped_;
+    LoopedDevice& L = *svc_.looped;
     const LoopedPlan& p = L.plan;
     if (layer < p.core_start || (layer > p.core_start && layer < p.core_end) || layer > p.coda_start())
         return;
-    const int d = model_->config().d_model;
-    half* h = static_cast<half*>(view_tokens(hidden_, n).data);
+    const int d = svc_.model->config().d_model;
+    half* h = static_cast<half*>(svc_.view_tokens(svc_.hidden, n).data);
     const size_t bytes = static_cast<size_t>(n) * d * sizeof(half);
     if (layer == p.core_start) {
         device_copy_async(L.anchor, h, bytes, stream);

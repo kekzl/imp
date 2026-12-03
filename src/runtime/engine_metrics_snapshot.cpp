@@ -61,7 +61,7 @@ void Engine::publish_metrics_snapshot() {
         s.snap_unused_tokens = h.unused_tokens.load(std::memory_order_relaxed);
     }
     if (executor_) {
-        const GraphExecutor::MoeImbalanceSource m = executor_->moe_imbalance_source();
+        const MoeRunner::MoeImbalanceSource m = executor_->moe_runner().moe_imbalance_source();
         s.moe_imb_acc = m.acc;
         s.moe_imb_layers = m.layers;
         s.moe_imb_experts = m.experts;

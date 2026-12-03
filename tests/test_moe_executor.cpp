@@ -697,15 +697,16 @@ TEST(MoEExecutorTest, HostExpertFp16DecodeReadsTheSlotPool) {
     {
         GraphExecutor ex;
         ASSERT_NO_FATAL_FAILURE(init_host_expert_executor(ex, *tm.model));
-        ASSERT_GT(ex.expert_cache_slots_per_layer(), 0)
+        ASSERT_GT(ex.moe_runner().expert_cache_slots_per_layer(), 0)
             << "no expert LRU cache: the host path is not reached";
         ref = decode_logits(ex);
-        const int64_t misses = ex.expert_cache_misses();
+        const int64_t misses = ex.moe_runner().expert_cache_misses();
         ASSERT_EQ(misses, 3 * kTopK) << "decode did not stage the routed experts into the slot pool";
         for (const Tensor* t : {&ly.expert_gate_packed, &ly.expert_up_packed, &ly.expert_down_packed})
             zero_scales(*t);
         after = decode_logits(ex);
-        EXPECT_EQ(ex.expert_cache_misses(), misses) << "second decode reloaded experts from the host";
+        EXPECT_EQ(ex.moe_runner().expert_cache_misses(), misses)
+            << "second decode reloaded experts from the host";
     }
     // Control: zeroed host experts, fresh cache. The zeroing must be visible, else forward 2 proves nothing.
     std::vector<float> zeroed;

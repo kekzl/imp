@@ -156,6 +156,7 @@ public:
                          const GemmMode& mode, cudaStream_t stream);
     // Phase-8 tail: both branch post-norms, add, post_ffn_norm accumulate, layer_out_scale and the
     // next layer's attention norm + quantize. Sets fp32_tail_layer_ so the forward skips the scale.
+    // The caller also requires no forked shared expert (MoeRunner::shexp_pending).
     [[nodiscard]] bool fp32_tail_ok_(int layer, int n, const GemmMode& mode) const;
     void fp32_tail_fused_(int layer, Tensor& h, const Tensor& sd, int n, const GemmMode& mode,
                           cudaStream_t stream);

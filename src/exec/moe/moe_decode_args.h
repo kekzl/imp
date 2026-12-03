@@ -7,7 +7,7 @@ namespace imp {
 struct MoeRoutingResult;
 struct Tensor;
 
-// GraphExecutor::run_moe_decode_fast / run_moe_decode_nvfp4_host arguments in their old parameter
+// MoeRunner::run_moe_decode_fast / run_moe_decode_nvfp4_host arguments in their old parameter
 // order (audit D-11); routing and Tensors by pointer, residual_fused the out flag.
 struct MoeDecodeFastArgs {
     int layer = 0;

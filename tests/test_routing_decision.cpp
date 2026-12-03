@@ -5,8 +5,8 @@
 
 #include "compute/attention_dispatch_decision.h"
 #include "core/dispatch_policy.h"
-#include "exec/moe_prefill_decision.h"
-#include "exec/moe_imbalance.h"
+#include "exec/moe/moe_prefill_decision.h"
+#include "exec/moe/moe_imbalance.h"
 
 #include <gtest/gtest.h>
 

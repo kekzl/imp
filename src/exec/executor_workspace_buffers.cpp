@@ -1402,7 +1402,7 @@ bool GraphExecutor::allocate_nvfp4_dequant_workspace() {
 }
 
 void GraphExecutor::free_buffers() {
-    free_shexp_overlap_();
+    moe_runner_.free_shexp_overlap_();
     gemm_.release_smallm_scratch();
     steering_.release_lora_scratch();
     sampler_.release_verify_scratch();
@@ -1514,9 +1514,9 @@ void GraphExecutor::free_buffers() {
         IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(nullptr));  // retire the frees for the pool
     attention_.chunk_eager_bytes_ = 0;
     hc_free_();          // Qwen4Exp gated-residual streams (executor-owned)
-    ple_free_();         // Qwen4Exp PLE staging + conv state
-    gemma_pli_free_();   // Gemma-4 E-variant per-layer inputs + KV-share rows
-    attention_.qsa_free_();  // Qwen4Exp QSA indexer key caches + scratch
+    layer_extras_.ple_free_();        // Qwen4Exp PLE staging + conv state
+    layer_extras_.gemma_pli_free_();  // Gemma-4 E-variant per-layer inputs + KV-share rows
+    attention_.qsa_free_();           // Qwen4Exp QSA indexer key caches + scratch
     ws_.free_buffers();  // shared + persistent workspace (Workspace-owned)
     fp32_accum_buf_.reset();
     ssm_layer_map_.clear();
@@ -1656,7 +1656,7 @@ bool GraphExecutor::chunk_capture_supported() const {
     // moe.skip (debug) removes the MoE pass from eager and capture alike —
     // the recorded graph stays consistent, so it does not block capture.
     if (any_moe && !dispatch_policy().moe.skip) {
-        if (moe_host_rows_capture_max() > 0)
+        if (moe_runner_.moe_host_rows_capture_max() > 0)
             return true;  // per-row device expert cache path; the engine caps the chunk rows
         if (!gemm_grouped_nvfp4_moe_supports(cfg.n_experts, cfg.d_model, max_expert_eff_))
             return false;

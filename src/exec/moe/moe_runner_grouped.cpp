@@ -1,10 +1,15 @@
 // Grouped NVFP4 MoE prefill path (gemm_grouped_nvfp4_tile.cu), extracted from
-// executor_forward_moe.cu: GraphExecutor::try_run_moe_grouped_nvfp4_prefill_().
+// moe_runner.cu: MoeRunner::try_run_moe_grouped_nvfp4_prefill_().
 
-#include "exec/executor.h"
+#include "exec/moe/moe_runner.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/quant_scratch.h"
+#include "exec/weight_handle.h"
+#include "model/model.h"
 #include "exec/executor_kernels.h"
-#include "exec/executor_forward_moe_internal.h"
-#include "exec/moe_prefill_decision.h"  // select_moe_prefill_path — the mirror this file verifies against
+#include "exec/moe/moe_runner_internal.h"
+#include "exec/moe/moe_prefill_decision.h"  // select_moe_prefill_path — the mirror this file verifies against
 #include "core/dispatch_policy.h"
 #include "compute/nvfp4_sfatom_quant.h"
 #include "compute/gemm_grouped_nvfp4_decode.h"
@@ -271,10 +276,11 @@ static void add_expert_down_bias(bool run, MoeFfnContext& ctx, QType compute_dty
         moe_add_expert_bias_sorted(down, bias, offs, ne, expanded, d, s);
 }
 
-bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
-    const auto& cfg = model_->config();
-    const auto& ly = model_->layer(layer);
-    const MoEWorkspace::ActScales las = moe_.act_scales(layer);  // static act scales, gate|up and down input
+bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
+    const auto& cfg = svc_.model->config();
+    const auto& ly = svc_.model->layer(layer);
+    const MoEWorkspace::ActScales las = svc_.moe.act_scales(
+        layer);  // static act scales, gate|up and down input
     int& n = ctx.n;
     int& d = ctx.d;
     int& ne = ctx.ne;
@@ -289,7 +295,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
         for (int e = 0; e < ctx.ne; ++e) {
             if (ids[e] == kInvalidTensorID)
                 return false;
-            if (registry_.handle(ids[e]).primary_tier != StorageTier::NVFP4_SFATOM)
+            if (svc_.registry.handle(ids[e]).primary_tier != StorageTier::NVFP4_SFATOM)
                 return false;
         }
         return true;
@@ -305,10 +311,11 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
     obs.staged_blocks = ctx.staged_blocks;
     const bool ids_cover = covers_ids(ly.expert_up_ids) && covers_ids(ly.expert_down_ids) &&
                            (ctx.non_gated_experts || covers_ids(ly.expert_gate_ids));
-    obs.grouped_available = gemm_grouped_nvfp4_moe_supports(ne, d, eff) && moe_.grouped_packed.get() &&
-                            moe_.grouped_sf.get() && (staged_covers || ids_cover);
+    obs.grouped_available = gemm_grouped_nvfp4_moe_supports(ne, d, eff) && svc_.moe.grouped_packed.get() &&
+                            svc_.moe.grouped_sf.get() && (staged_covers || ids_cover);
     if (!obs.grouped_available) {
-        verify_against_moe_routing_model(model_->profile().moe_expert_bias_glu, obs, MoePrefillPath::LEGACY);
+        verify_against_moe_routing_model(svc_.model->profile().moe_expert_bias_glu, obs,
+                                         MoePrefillPath::LEGACY);
         return false;
     }
 
@@ -321,11 +328,12 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
         // per-expert bias hooks; the unstaged path below runs bias + apply_expert_activation
         // (GPT_OSS_GLU) + a plain quantize instead. The staged path keeps gpt-oss on legacy.
         const bool use_device_args = (cfg.arch != ModelArch::GPT_OSS || !ctx.staged_blocks) &&
-                                     moe_.d_M_per.data() && moe_.d_M_per_count >= ne &&
-                                     moe_.d_sfa_offsets.data() && moe_.d_B_ptrs_cache.data() &&
-                                     moe_.d_SFB_ptrs_cache.data() && moe_.d_alpha_full.data() &&
-                                     moe_.grouped_packed.get() && moe_.grouped_sf.get() &&
-                                     moe_.grouped_sfa_ptrs.data() && moe_.grouped_sfa_ptrs_count >= ne;
+                                     svc_.moe.d_M_per.data() && svc_.moe.d_M_per_count >= ne &&
+                                     svc_.moe.d_sfa_offsets.data() && svc_.moe.d_B_ptrs_cache.data() &&
+                                     svc_.moe.d_SFB_ptrs_cache.data() && svc_.moe.d_alpha_full.data() &&
+                                     svc_.moe.grouped_packed.get() && svc_.moe.grouped_sf.get() &&
+                                     svc_.moe.grouped_sfa_ptrs.data() &&
+                                     svc_.moe.grouped_sfa_ptrs_count >= ne;
         if (use_device_args) {
             // Log once per model load; layer==0 fires on every
             // forward, but only the first ever needs to flag
@@ -337,27 +345,28 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                     "(default)");
             // Populate device-resident d_M_per (no D2H).
             imp::compute_M_per_from_offsets_device(static_cast<const int32_t*>(routing.expert_offsets.data),
-                                                   moe_.d_M_per.data(), ne, stream);
+                                                   svc_.moe.d_M_per.data(), ne, stream);
 
             // gathered_base intentionally not bound: gate/up input quantize reads
             // ctx.no via sorted_token_ids directly (skip-the-read half of the
             // gather+quant fusion). Down projection input comes from
             // fused_act_quantize_device, which reads gate/up outputs directly.
-            char* expert_gate_base = static_cast<char*>(moe_.expert_gate.data);
-            char* expert_up_base = static_cast<char*>(moe_.expert_up.data);
-            char* expert_down_base = static_cast<char*>(moe_.expert_down.data);
+            char* expert_gate_base = static_cast<char*>(svc_.moe.expert_gate.data);
+            char* expert_up_base = static_cast<char*>(svc_.moe.expert_up.data);
+            char* expert_down_base = static_cast<char*>(svc_.moe.expert_down.data);
 
             // SFA buffer prep — shared by both gate/up quant
             // (K_in = d) and the fused down-input quant (K_in = eff).
             auto prep_sfa = [&](int K_in) {
-                imp::compute_sfa_offsets_device(moe_.d_M_per.data(), moe_.d_sfa_offsets.data(), ne, K_in,
-                                                stream, moe_.grouped_sfa_ptrs.data(), moe_.grouped_sf.get());
+                imp::compute_sfa_offsets_device(svc_.moe.d_M_per.data(), svc_.moe.d_sfa_offsets.data(), ne,
+                                                K_in, stream, svc_.moe.grouped_sfa_ptrs.data(),
+                                                svc_.moe.grouped_sf.get());
                 // Zeroes only the ACTIVE prefix of the SFA staging buffer: padded rows of
                 // the SfAtom layout must be 0 for clean grouped-GEMM reads. QW5 (#604) replaces
                 // the full cudaMemsetAsync with a bounded device kernel that reads
                 // d_sfa_offsets[ne] as the byte count, capped at grouped_sf_size.
-                imp::bzero_sfa_active(moe_.grouped_sf.get(), moe_.d_sfa_offsets.data(), ne,
-                                      moe_.grouped_sf_size, stream);
+                imp::bzero_sfa_active(svc_.moe.grouped_sf.get(), svc_.moe.d_sfa_offsets.data(), ne,
+                                      svc_.moe.grouped_sf_size, stream);
             };
             // (Former quantize_device lambda removed — the gate/up call site
             // below uses quantize_fp16_to_nvfp4_sfatom_moe_gather inline.
@@ -372,7 +381,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                                                  const void* up_bias = nullptr) {
                 prep_sfa(K_in);
                 imp::fused_act_quantize_fp16_to_nvfp4_sfatom_moe(
-                    gate_base, up_base, moe_.grouped_packed.get(), moe_.grouped_sfa_ptrs.data(),
+                    gate_base, up_base, svc_.moe.grouped_packed.get(), svc_.moe.grouped_sfa_ptrs.data(),
                     static_cast<const int*>(routing.expert_offsets.data), expanded, K_in, ne, act_type,
                     stream, gate_bias, up_bias, las.dn);
             };
@@ -381,15 +390,15 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
             // three projections feed dispatch_device with device-resident ptr arrays,
             // no per-call host iteration or H2D. Falls back to per-call upload via the
             // Step 1 workspace caches when the pre-cache isn't built.
-            const bool da_cache_ready = layer < static_cast<int>(moe_.per_layer_da_cache.size()) &&
-                                        moe_.per_layer_da_cache[layer].ready;
+            const bool da_cache_ready = layer < static_cast<int>(svc_.moe.per_layer_da_cache.size()) &&
+                                        svc_.moe.per_layer_da_cache[layer].ready;
 
             // Host-resident experts: the staged copy stands in for the resident
             // one, so from here this layer is dispatched like any other. See
             // build_staged_device_args_().
             MoEWorkspace::PerLayerNvfp4DeviceArgsCache da_cache{};
             if (!build_staged_device_args_(ctx, non_gated_experts, da_cache) && da_cache_ready)
-                da_cache = moe_.per_layer_da_cache[layer];
+                da_cache = svc_.moe.per_layer_da_cache[layer];
 
             auto dispatch_device = [&](const std::vector<TensorID>& weight_ids, const void** pre_d_B,
                                        const void** pre_d_SFB, float* pre_d_alpha, char* c_base, int K_in,
@@ -401,16 +410,17 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                 const void** d_SFB = pre_d_SFB;
                 float* d_a = pre_d_alpha;
                 const float as = &weight_ids == &ly.expert_down_ids ? las.dn : las.gu;
-                if (!resolve_expert_tables(registry_, weight_ids, ne, moe_, stream, d_B, d_SFB, d_a, as))
+                if (!resolve_expert_tables(svc_.registry, weight_ids, ne, svc_.moe, stream, d_B, d_SFB, d_a,
+                                           as))
                     return false;
 
                 imp::GroupedNvfp4DeviceArgs dargs{};
-                dargs.d_M_per = moe_.d_M_per.data() + e0;
+                dargs.d_M_per = svc_.moe.d_M_per.data() + e0;
                 dargs.d_expert_offsets = static_cast<const int32_t*>(routing.expert_offsets.data) + e0;
-                dargs.d_sfa_offsets = moe_.d_sfa_offsets.data() + e0;
+                dargs.d_sfa_offsets = svc_.moe.d_sfa_offsets.data() + e0;
                 dargs.d_alpha = d_a + e0;
-                dargs.base_A_packed = moe_.grouped_packed.get();
-                dargs.base_A_sf = moe_.grouped_sf.get();
+                dargs.base_A_packed = svc_.moe.grouped_packed.get();
+                dargs.base_A_sf = svc_.moe.grouped_sf.get();
                 dargs.d_B_ptrs = d_B + e0;
                 dargs.d_SFB_ptrs = d_SFB + e0;
                 dargs.base_D = c_base;
@@ -424,15 +434,15 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                 prep_sfa(d);
                 imp::quantize_fp16_to_nvfp4_sfatom_moe_gather(
                     ctx.no.data, static_cast<const int32_t*>(routing.sorted_token_ids.data),
-                    moe_.grouped_packed.get(), moe_.grouped_sfa_ptrs.data(),
+                    svc_.moe.grouped_packed.get(), svc_.moe.grouped_sfa_ptrs.data(),
                     static_cast<const int*>(routing.expert_offsets.data), expanded, d, ne, stream, las.gu);
             };
             // gemm.nvfp4_prompt_a16_moe takes prompt rows past the decode-rows launch, so it runs first; it
             // reads FP16, the NVFP4 gather-quantize feeds only the paths below.
             const bool a16_done = try_moe_prompt_a16(
-                {dispatch_policy().gemm.nvfp4_prompt_a16_moe, ctx.staged_blocks, n, non_gated_experts,
-                 cfg.ffn_activation, model_->profile().moe_expert_bias_glu, calib_ != nullptr},
-                {ctx.no, routing, moe_.gathered, ly.nvfp4_moe_gate_ptr, ly.nvfp4_moe_up_ptr,
+                {svc_.dispatch_policy().gemm.nvfp4_prompt_a16_moe, ctx.staged_blocks, n, non_gated_experts,
+                 cfg.ffn_activation, svc_.model->profile().moe_expert_bias_glu, svc_.calib != nullptr},
+                {ctx.no, routing, svc_.moe.gathered, ly.nvfp4_moe_gate_ptr, ly.nvfp4_moe_up_ptr,
                  ly.nvfp4_moe_down_ptr, expert_gate_base, expert_up_base, expert_down_base, ne, d, eff,
                  expanded},
                 ctx.moe_gather_done, stream);
@@ -461,13 +471,12 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                                                   non_gated_experts ? FFNActivation::RELU_SQR
                                                                     : cfg.ffn_activation);
                     });
-            } else if (run_moe_decode_grouped({da_cache, moe_,
-                                               static_cast<const int32_t*>(routing.expert_offsets.data), n,
-                                               ne, d, eff, expanded, imp::cfg::kMoeNvfp4DecodeRows,
-                                               calib_ == nullptr && !model_->profile().moe_expert_bias_glu,
-                                               non_gated_experts, cfg.ffn_activation, expert_down_base,
-                                               las.dn},
-                                              stream)) {
+            } else if (run_moe_decode_grouped(
+                           {da_cache, svc_.moe, static_cast<const int32_t*>(routing.expert_offsets.data), n,
+                            ne, d, eff, expanded, imp::cfg::kMoeNvfp4DecodeRows,
+                            svc_.calib == nullptr && !svc_.model->profile().moe_expert_bias_glu,
+                            non_gated_experts, cfg.ffn_activation, expert_down_base, las.dn},
+                           stream)) {
                 // Decode rows done: gate + up + act + quantize, down (gemm_grouped_nvfp4_decode.h).
             } else {
                 if (!non_gated_experts)
@@ -484,14 +493,14 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                                                                      : cfg.ffn_activation;
                     const char* gate_for_fused = non_gated_experts ? nullptr : expert_gate_base;
                     const auto* d_offs = static_cast<const int32_t*>(routing.expert_offsets.data);
-                    const bool gpt_oss = model_->profile().moe_expert_bias_glu;
+                    const bool gpt_oss = svc_.model->profile().moe_expert_bias_glu;
                     // gpt-oss (#547, #2466): gate/up biases + clamped GLU fused into the quantize (cfg act is
                     // GPT_OSS_GLU); the down bias rides the fused scatter when phase 7 takes it.
                     fused_act_quantize_device(gate_for_fused, expert_up_base, eff, act_type,
                                               ly.expert_gate_bias.data, ly.expert_up_bias.data);
                     ok = dispatch_device(ly.expert_down_ids, da_cache.d_down_B_ptrs, da_cache.d_down_SFB_ptrs,
                                          da_cache.d_down_alpha, expert_down_base, eff, d);
-                    add_expert_down_bias(ok && gpt_oss, ctx, compute_dtype_, ly.expert_down_bias.data,
+                    add_expert_down_bias(ok && gpt_oss, ctx, svc_.compute_dtype, ly.expert_down_bias.data,
                                          expert_down_base, d_offs, ne, expanded, d, stream);
                 }
             }
@@ -502,7 +511,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                 // host-args path below.
                 obs.device_args_ready = true;
                 dispatch_record::set_moe_prefill_tier(MoePrefillPath::DEVICE_ARGS);
-                verify_against_moe_routing_model(model_->profile().moe_expert_bias_glu, obs,
+                verify_against_moe_routing_model(svc_.model->profile().moe_expert_bias_glu, obs,
                                                  MoePrefillPath::DEVICE_ARGS);
             } else {
                 IMP_LOG_ERROR("device-args full path failed; falling back to legacy");
@@ -516,7 +525,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
         // the gathered FP16 intermediate. Idempotent (moe_gather_done guard).
         if (!ctx.moe_gather_done) {
             int64_t gath_shape[2] = {static_cast<int64_t>(expanded), static_cast<int64_t>(d)};
-            Tensor gathered(moe_.gathered.data, compute_dtype_, 2, gath_shape, true);
+            Tensor gathered(svc_.moe.gathered.data, svc_.compute_dtype, 2, gath_shape, true);
             moe_gather(ctx.no, routing, gathered, stream);
             ctx.moe_gather_done = true;
             IMP_LOG_WARN(
@@ -535,9 +544,9 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
         // Populate device-resident d_M_per in parallel with the D2H copy.
         // Phase 1 of MoE-prefill-graphs lever: foundation for graph-safe
         // dispatch (Phase 2+ migrates host M_per[] uses to this buffer).
-        if (moe_.d_M_per.data() && moe_.d_M_per_count >= ne) {
+        if (svc_.moe.d_M_per.data() && svc_.moe.d_M_per_count >= ne) {
             imp::compute_M_per_from_offsets_device(static_cast<const int32_t*>(routing.expert_offsets.data),
-                                                   moe_.d_M_per.data(), ne, stream);
+                                                   svc_.moe.d_M_per.data(), ne, stream);
         }
         moe_host_args_ok_or_throw(cudaStreamSynchronize(stream), "grouped NVFP4 legacy prefill");
 
@@ -545,15 +554,16 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
         for (int e = 0; e < ne; ++e)
             M_per[e] = h_offsets[e + 1] - h_offsets[e];
 
-        char* gathered_base = static_cast<char*>(moe_.gathered.data);
-        char* expert_gate_base = static_cast<char*>(moe_.expert_gate.data);
-        char* expert_up_base = static_cast<char*>(moe_.expert_up.data);
-        char* expert_swiglu_base = static_cast<char*>(moe_.expert_swiglu.data);
-        char* expert_down_base = static_cast<char*>(moe_.expert_down.data);
+        char* gathered_base = static_cast<char*>(svc_.moe.gathered.data);
+        char* expert_gate_base = static_cast<char*>(svc_.moe.expert_gate.data);
+        char* expert_up_base = static_cast<char*>(svc_.moe.expert_up.data);
+        char* expert_swiglu_base = static_cast<char*>(svc_.moe.expert_swiglu.data);
+        char* expert_down_base = static_cast<char*>(svc_.moe.expert_down.data);
 
         dispatch_record::set_moe_prefill_tier(MoePrefillPath::GROUPED);
         obs.grouped_ready = true;
-        verify_against_moe_routing_model(model_->profile().moe_expert_bias_glu, obs, MoePrefillPath::GROUPED);
+        verify_against_moe_routing_model(svc_.model->profile().moe_expert_bias_glu, obs,
+                                         MoePrefillPath::GROUPED);
         if (layer == 0)
             IMP_LOG_INFO("MoE prefill: grouped NVFP4 host-args (n=%d, expanded=%d)", n, expanded);
 
@@ -571,25 +581,27 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                 sfa_offsets[e + 1] = sfa_offsets[e] + nvfp4_sfatom_size(M_per[e], K_in);
             }
             const size_t total_sfa = sfa_offsets[ne];
-            if (total_packed > moe_.grouped_packed_size || total_sfa > moe_.grouped_sf_size) {
+            if (total_packed > svc_.moe.grouped_packed_size || total_sfa > svc_.moe.grouped_sf_size) {
                 IMP_LOG_ERROR("grouped NVFP4 MoE staging too small: need packed=%zu sf=%zu, have %zu/%zu",
-                              total_packed, total_sfa, moe_.grouped_packed_size, moe_.grouped_sf_size);
+                              total_packed, total_sfa, svc_.moe.grouped_packed_size,
+                              svc_.moe.grouped_sf_size);
                 return false;
             }
-            uint8_t* all_sfa = static_cast<uint8_t*>(moe_.grouped_sf.get());
+            uint8_t* all_sfa = static_cast<uint8_t*>(svc_.moe.grouped_sf.get());
             for (int e = 0; e < ne; ++e) {
                 if (M_per[e] > 0)
                     h_sfa_bases[e] = all_sfa + sfa_offsets[e];
             }
             // Upload SFA pointer array to device (~1 KB).
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(static_cast<void*>(moe_.grouped_sfa_ptrs.data()),
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(static_cast<void*>(svc_.moe.grouped_sfa_ptrs.data()),
                                                static_cast<const void*>(h_sfa_bases.data()),
                                                static_cast<size_t>(ne) * sizeof(uint8_t*),
                                                cudaMemcpyHostToDevice, stream));
             // Zero active SFA region (SfAtom pads rows to 128).
             IMP_CUDA_CHECK_LOG(cudaMemsetAsync(all_sfa, 0, total_sfa, stream));
             // Fused per-expert quantize in one kernel launch.
-            quantize_fp16_to_nvfp4_sfatom_moe(a_base, moe_.grouped_packed.get(), moe_.grouped_sfa_ptrs.data(),
+            quantize_fp16_to_nvfp4_sfatom_moe(a_base, svc_.moe.grouped_packed.get(),
+                                              svc_.moe.grouped_sfa_ptrs.data(),
                                               routing.expert_offsets.data
                                                   ? static_cast<const int*>(routing.expert_offsets.data)
                                                   : nullptr,
@@ -605,7 +617,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
             std::vector<const void*> hB(ne), hSFB(ne);
             std::vector<float> hAlpha(ne);
             for (int e = 0; e < ne; ++e) {
-                const auto& h = registry_.handle(weight_ids[e]);
+                const auto& h = svc_.registry.handle(weight_ids[e]);
                 hB[e] = h.payload.nvfp4_sfatom.weight;
                 hSFB[e] = h.payload.nvfp4_sfatom.sf;
                 hAlpha[e] = h.nvfp4_sfatom_alpha(act_scale);
@@ -616,8 +628,8 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
             args.B = hB.data();
             args.SFB = hSFB.data();
             args.alpha = hAlpha.data();
-            args.base_A_packed = moe_.grouped_packed.get();
-            args.base_A_sf = moe_.grouped_sf.get();
+            args.base_A_packed = svc_.moe.grouped_packed.get();
+            args.base_A_sf = svc_.moe.grouped_sf.get();
             args.base_D = c_base;
             // Last tier: an unwritten expert output fails the request instead of reaching the logits (#2446).
             if (!gemm_grouped_nvfp4_host_args(ne, N_out, K_in, expanded, args, stream))
@@ -638,7 +650,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
 
         // gpt-oss (#547): per-expert biases on gate/up BEFORE activation (rows are
         // expert-sorted — same seam as the dequant batch path).
-        const int32_t* gpt_oss_offsets = model_->profile().moe_expert_bias_glu
+        const int32_t* gpt_oss_offsets = svc_.model->profile().moe_expert_bias_glu
                                              ? static_cast<const int32_t*>(routing.expert_offsets.data)
                                              : nullptr;
         if (gpt_oss_offsets) {
@@ -648,8 +660,9 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                                        eff, stream);
         }
 
-        apply_expert_activation(moe_.expert_gate.data, moe_.expert_up.data, moe_.expert_swiglu.data,
-                                non_gated_experts, expanded, eff, compute_dtype_, cfg.ffn_activation, stream);
+        apply_expert_activation(svc_.moe.expert_gate.data, svc_.moe.expert_up.data,
+                                svc_.moe.expert_swiglu.data, non_gated_experts, expanded, eff,
+                                svc_.compute_dtype, cfg.ffn_activation, stream);
 
         // Down has a different activation (post-SwiGLU, K_in=eff): re-quantize.
         // A fused silu(gate)*up+quantize kernel regressed short-prompt decode

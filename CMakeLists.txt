@@ -514,7 +514,7 @@ set(IMP_RUNTIME_SOURCES
     src/compute/dspark_attention.cu
     src/runtime/spec/spec_dspark.cpp
     src/runtime/inkling/inkling_serving.cpp
-    src/exec/executor_inkling.cu
+    src/exec/layer_extras/layer_extras_inkling.cu
     src/runtime/spec/spec_decoder.cpp
     src/runtime/spec/spec_mtp.cpp
     src/runtime/spec/spec_mtp_workspace.cpp
@@ -604,7 +604,7 @@ set(IMP_EXEC_SOURCES
     src/exec/output/exec_sampler_prompt_logprobs.cu
     src/exec/gemm/gemm_router_lm_head.cpp
     src/exec/steering/exec_steering_lora.cpp
-    src/exec/executor_looped.cpp
+    src/exec/layer_extras/layer_extras_looped.cpp
     src/exec/steering/exec_steering_control_vector.cu
     src/exec/steering/exec_steering_logit_lens.cpp
     src/exec/steering/exec_steering_sae.cu
@@ -634,16 +634,17 @@ set(IMP_EXEC_SOURCES
     src/exec/inkling_registry.cpp
     src/exec/executor_gated_residual.cpp
     src/exec/gemm/gemm_router_fp32_residual.cpp
-    src/exec/executor_ple.cpp
-    src/exec/executor_gemma_pli.cpp
+    src/exec/layer_extras/layer_extras_ple.cpp
+    src/exec/layer_extras/layer_extras_gemma_pli.cpp
     src/exec/recurrent/recurrent_mixer_gdn_alpha_beta.cpp
-    src/exec/executor_forward_moe.cu
-    src/exec/executor_forward_moe_grouped.cpp
-    src/exec/executor_forward_moe_batch.cu
-    src/exec/moe_router_route.cpp
-    src/exec/executor_forward_moe_nvfp4_host.cu
-    src/exec/executor_moe_decode_overlap.cpp
-    src/exec/executor_forward_moe_legacy.cpp
+    src/exec/moe/moe_runner.cu
+    src/exec/moe/moe_runner_grouped.cpp
+    src/exec/moe/moe_runner_batch.cu
+    src/exec/moe/moe_router_route.cpp
+    src/exec/moe/moe_runner_nvfp4_host.cu
+    src/exec/moe/moe_runner_decode.cu
+    src/exec/moe/moe_runner_decode_overlap.cpp
+    src/exec/moe/moe_runner_legacy.cpp
     src/exec/expert_cache.cu
     src/exec/expert_cache_device.cu
     src/exec/expert_cache_prefetch.cu

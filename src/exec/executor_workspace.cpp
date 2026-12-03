@@ -1,6 +1,5 @@
 #include "exec/executor.h"
 #include "exec/forward_rows.h"
-#include "exec/looped_device.h"
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/diagnostics.h"
 #include "memory/device_alloc_all.h"
@@ -56,7 +55,7 @@ void GraphExecutor::dump_moe_expert_hist_() {
     // them BEFORE the early return below: they are allocated whenever a MoE
     // model runs a prefill, while the histogram needs a diagnostics key, so
     // tying their release to the histogram's presence would leak them normally.
-    const auto imb = moe_imbalance();
+    const auto imb = moe_runner_.moe_imbalance();
     moe_.imb_acc.reset();
     moe_.imb_layers = 0;
     if (moe_.expert_hist.get() == nullptr)
@@ -431,7 +430,7 @@ bool GraphExecutor::allocate_workspaces(bool experts_on_host) {
     if (!initialized_ || !model_)
         return false;
     inkling_ = make_inkling_runtime(*model_, vram_alloc_, max_tokens_, kv_ctx_tokens_, kv_ctx_batch_,
-                                    inkling_slab_, inkling_lookahead_);
+                                    layer_extras_.inkling_slab(), layer_extras_.inkling_lookahead());
 
     if (!ws_.allocate_persistent_workspace(max_tokens_)) {
         IMP_LOG_ERROR("Persistent workspace allocation failed — cannot run inference");
@@ -441,11 +440,11 @@ bool GraphExecutor::allocate_workspaces(bool experts_on_host) {
         IMP_LOG_ERROR("Gated residual workspace allocation failed — cannot run inference");
         return false;
     }
-    if (!ple_alloc_(max_tokens_)) {
+    if (!layer_extras_.ple_alloc_(max_tokens_)) {
         IMP_LOG_ERROR("PLE workspace allocation failed, cannot run inference");
         return false;
     }
-    if (!gemma_pli_alloc_(max_tokens_)) {
+    if (!layer_extras_.gemma_pli_alloc_(max_tokens_)) {
         IMP_LOG_ERROR("Gemma 4 per-layer input / KV-share workspace allocation failed, cannot run inference");
         return false;
     }

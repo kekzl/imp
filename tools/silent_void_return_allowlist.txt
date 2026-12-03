@@ -14,7 +14,7 @@ src/exec/activation_calibrator.cu  # 2  fallback calib_shape_change: a mismatche
 src/exec/activation_calibrator_hessian.cpp  # 1  fallback calib_hessian_vram: no Hessian for that weight, imp-quantize rounds it RTN
 src/exec/attention/attention_runner_internal.h  # 1  fallback l2_persist_query: no KV L2-persistence hint, output unchanged
 src/exec/executor_debug.h  # 3  fallback debug_dump: a diagnostics dump is skipped, forward output unchanged
-src/exec/executor_forward_moe.cu  # 1  fallback calib_moe_experts: experts get no calibration statistic, AWQ leaves them unscaled
+src/exec/moe/moe_runner.cu  # 1  fallback calib_moe_experts: experts get no calibration statistic, AWQ leaves them unscaled
 src/exec/executor_pre_dequant.cpp  # 1  fallback expert_cache_grow: expert cache keeps its old budget, more host-expert misses
 src/exec/attention/attention_runner_qsa.cpp  # 1  fallback qsa_debug_scratch: the QSA debug comparison is skipped, output unchanged
 src/exec/attention/attention_runner_sparse_prefill.cpp  # 1  fallback sparse_prefill_scratch: sparse prefill off, dense prefill attention

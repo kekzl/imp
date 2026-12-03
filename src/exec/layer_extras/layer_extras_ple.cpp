@@ -14,30 +14,32 @@
 #include "compute/ple.h"
 #include "core/log_once.h"
 #include "core/logging.h"
-#include "exec/executor.h"
 #include "exec/executor_helpers.h"
+#include "exec/layer_extras/layer_extras.h"
+#include "model/model.h"
 #include "model/ngram_table.h"
+#include "memory/ssm_state.h"
 
 namespace imp {
 
-bool GraphExecutor::ple_alloc_(int max_tokens) {
-    const NGramTable* tab = model_->ngram_table();
+bool LayerExtras::ple_alloc_(int max_tokens) {
+    const NGramTable* tab = svc_.model->ngram_table();
     if (tab == nullptr)
         return true;
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     const int hc = cfg.hc_count;
     const int d = cfg.d_model;
-    if (tab->embed_dim() != d || compute_dtype_ != QType::F16) {
+    if (tab->embed_dim() != d || svc_.compute_dtype != QType::F16) {
         IMP_LOG_ERROR("PLE: embed_dim %d must equal d_model %d and compute dtype must be FP16",
                       tab->embed_dim(), d);
         return false;
     }
     int layer = -1;
     for (int i = 0; i < cfg.n_layers; i++) {
-        if (model_->layer(i).ple_key_proj.data != nullptr)
+        if (svc_.model->layer(i).ple_key_proj.data != nullptr)
             layer = i;
     }
-    const Tensor& conv = model_->layer(layer).ple_conv1d;
+    const Tensor& conv = svc_.model->layer(layer).ple_conv1d;
     const int channels = hc * d;
     const int kernel = static_cast<int>(conv.numel() / channels);
     const int state_len = (kernel - 1) * tab->ngram_size();
@@ -47,7 +49,7 @@ bool GraphExecutor::ple_alloc_(int max_tokens) {
         return false;
     }
     const size_t emb_bytes = align256(static_cast<size_t>(max_tokens) * d * 2);
-    ple_emb_buf_ = DeviceOwned<void>::allocate(vram_alloc_, emb_bytes, "ple_emb");
+    ple_emb_buf_ = DeviceOwned<void>::allocate(svc_.vram, emb_bytes, "ple_emb");
     void* pe = ple_emb_buf_.get();
     if (pe == nullptr)
         return false;
@@ -63,22 +65,22 @@ bool GraphExecutor::ple_alloc_(int max_tokens) {
     return true;
 }
 
-void GraphExecutor::ple_free_() {
+void LayerExtras::ple_free_() {
     ple_host_.reset();
     ple_emb_buf_.reset();
     ple_emb_dev_.data = nullptr;
     ple_h2d_done_.reset();
 }
 
-int GraphExecutor::ple_context_len() const {
-    const NGramTable* tab = model_->ngram_table();
+int LayerExtras::ple_context_len() const {
+    const NGramTable* tab = svc_.model->ngram_table();
     return tab ? tab->context_len() : 0;
 }
 
-void GraphExecutor::ple_run_(const InferenceState& state, int layer, int n, cudaStream_t stream) {
-    const NGramTable* tab = model_->ngram_table();
-    const auto& cfg = model_->config();
-    const auto& L = model_->layer(layer);
+void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaStream_t stream) {
+    const NGramTable* tab = svc_.model->ngram_table();
+    const auto& cfg = svc_.model->config();
+    const auto& L = svc_.model->layer(layer);
     const int hc = cfg.hc_count;
     const int d = cfg.d_model;
     const int ctx_len = tab->context_len();
@@ -117,10 +119,10 @@ void GraphExecutor::ple_run_(const InferenceState& state, int layer, int n, cuda
             rb_fallback.resize(static_cast<size_t>(n) + 1);
             rb = rb_fallback.data();
         }
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(rb, state.token_ids, n * sizeof(int32_t),
-                                           cudaMemcpyDeviceToHost, stream));
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(rb + n, state.positions, sizeof(int),
-                                           cudaMemcpyDeviceToHost, stream));
+        IMP_CUDA_CHECK_LOG(
+            cudaMemcpyAsync(rb, state.token_ids, n * sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
+        IMP_CUDA_CHECK_LOG(
+            cudaMemcpyAsync(rb + n, state.positions, sizeof(int), cudaMemcpyDeviceToHost, stream));
         IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
         const int pos0 = rb[n];
         int32_t ctx[8];
@@ -142,15 +144,15 @@ void GraphExecutor::ple_run_(const InferenceState& state, int layer, int n, cuda
             }
         }
         if (pos0 == 0)
-            IMP_CUDA_CHECK_LOG(cudaMemsetAsync(conv_state, 0, model_->ple_state_bytes(), stream));
+            IMP_CUDA_CHECK_LOG(cudaMemsetAsync(conv_state, 0, svc_.model->ple_state_bytes(), stream));
         ple_prepare_host_(rb, n, 1, ctx, stream);
     }
 
-    Tensor emb = view_tokens(ple_emb_dev_, n);  // [n, d] the gathered n-gram embedding
-    Tensor key = view_tokens(hc_mixw_, n);     // [n, hc*d]: key_proj, then q, then gv (in place)
-    Tensor keyn = view_tokens(hc_normed_, n);  // [n, hc*d]: normed key, then normed gv
-    Tensor value = view_tokens(hc_mixed_, n);  // [n, d]
-    Tensor hw = view_tokens(hc_hidden_, n);
+    Tensor emb = svc_.view_tokens(ple_emb_dev_, n);     // [n, d] the gathered n-gram embedding
+    Tensor key = svc_.view_tokens(svc_.hc_mixw, n);     // [n, hc*d]: key_proj, then q, then gv (in place)
+    Tensor keyn = svc_.view_tokens(svc_.hc_normed, n);  // [n, hc*d]: normed key, then normed gv
+    Tensor value = svc_.view_tokens(svc_.hc_mixed, n);  // [n, d]
+    Tensor hw = svc_.view_tokens(svc_.hc_hidden, n);
     gemm(emb, L.ple_key_proj, key, 1.0f, 0.0f, stream);  // [n, d] x [hc*d, d]^T
     hc_grouped_rmsnorm(key, L.ple_norm_key, keyn, hc, d, cfg.rms_norm_eps, stream);
     gemm(emb, L.ple_value_proj, value, 1.0f, 0.0f, stream);  // [n, d] x [d, d]^T
@@ -180,10 +182,10 @@ void GraphExecutor::ple_run_(const InferenceState& state, int layer, int n, cuda
                   .d_real_n = batched ? nullptr : state.d_chunk_len});
 }
 
-void GraphExecutor::ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx,
-                                      cudaStream_t stream) {
-    const NGramTable* tab = model_->ngram_table();
-    const int d = model_->config().d_model;
+void LayerExtras::ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx,
+                                    cudaStream_t stream) {
+    const NGramTable* tab = svc_.model->ngram_table();
+    const int d = svc_.model->config().d_model;
     const int ctx_len = tab->context_len();
     const int rows = n / n_seq;
     for (int s = 0; s < n_seq; s++)
@@ -192,16 +194,15 @@ void GraphExecutor::ple_prepare_host_(const int32_t* ids, int n, int n_seq, cons
     // The previous chunk's H2D must have drained before the staging rows are rewritten.
     IMP_CUDA_CHECK_LOG(cudaEventSynchronize(ple_h2d_done_));
     tab->gather(ple_ids_.data(), n, ple_host_.as<uint16_t>());
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ple_emb_dev_.data, ple_host_.data(),
-                                       static_cast<size_t>(n) * d * 2, cudaMemcpyHostToDevice, stream));
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ple_emb_dev_.data, ple_host_.data(), static_cast<size_t>(n) * d * 2,
+                                       cudaMemcpyHostToDevice, stream));
     IMP_CUDA_CHECK_LOG(cudaEventRecord(ple_h2d_done_, stream));
 }
 
-bool GraphExecutor::prepare_decode_step_host(const int32_t* ids, int n, int n_seq, const int32_t* ple_ctx,
-                                             cudaStream_t stream) {
-    dev_expert_cache_.take_over(stream);
-    if (model_->ngram_table() == nullptr || n <= 0 || n_seq <= 0 || n % n_seq != 0 || ple_ctx == nullptr ||
-        n > static_cast<int>(ple_emb_dev_.shape[0]))
+bool LayerExtras::ple_stage_decode_step(const int32_t* ids, int n, int n_seq, const int32_t* ple_ctx,
+                                        cudaStream_t stream) {
+    if (svc_.model->ngram_table() == nullptr || n <= 0 || n_seq <= 0 || n % n_seq != 0 ||
+        ple_ctx == nullptr || n > static_cast<int>(ple_emb_dev_.shape[0]))
         return false;
     ple_prepare_host_(ids, n, n_seq, ple_ctx, stream);
     return true;

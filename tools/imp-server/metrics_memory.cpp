@@ -56,7 +56,7 @@ void append_memory_metrics(std::string& out, imp::Engine* engine, const imp::Eng
         // Scraped live (not written at shutdown): a serving process is exactly the one that couldn't be asked
         // before.
         {
-            const auto imb = imp::GraphExecutor::read_moe_imbalance(
+            const auto imb = imp::MoeRunner::read_moe_imbalance(
                 {es.moe_imb_acc, es.moe_imb_layers, es.moe_imb_experts});
             bool any = false;
             for (const auto& l : imb)

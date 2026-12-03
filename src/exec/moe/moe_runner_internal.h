@@ -119,8 +119,7 @@ inline size_t expert_stride(const Tensor& packed, QType qtype) {
         return false;
     const bool non_gated = (ly.expert_gate_packed.data == nullptr &&
                             (ly.expert_w_gate.empty() || ly.expert_w_gate[0].data == nullptr));
-    return nvfp4_host_experts_servable(ly.expert_w_up) &&
-           nvfp4_host_experts_servable(ly.expert_w_down) &&
+    return nvfp4_host_experts_servable(ly.expert_w_up) && nvfp4_host_experts_servable(ly.expert_w_down) &&
            (non_gated || nvfp4_host_experts_servable(ly.expert_w_gate));
 }
 

@@ -165,7 +165,7 @@ bool GemmRouter::fp32_tail_ok_(int layer, int n, const GemmMode& mode) const {
     return fp32_resid_fuse_ok_(n, mode) && prof.sandwich_norms && prof.sanitize_ffn_fp16 &&
            f16_weight(ly.ffn_post_norm_2) && f16_weight(ly.ffn_post_norm_1) && f16_weight(ly.post_ffn_norm) &&
            f16_weight(ly.ffn_pre_norm_2) && f16_weight(ly.ffn_norm) && ly.w_up_shared.data != nullptr &&
-           ly.shared_expert_gate_inp.data == nullptr && !svc_.shexp_pending &&
+           ly.shared_expert_gate_inp.data == nullptr &&
            (svc_.gpli.inputs.data == nullptr || ly.pli_gate.data == nullptr) &&
            fp32_residual_norm_fits(Fp32ResidMode::kTail, svc_.model->config().d_model);
 }

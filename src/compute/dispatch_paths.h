@@ -40,7 +40,7 @@ enum class AttnDecodePath {
     MXFP4_KV,
 };
 
-// MoE prefill: the outer 5-way chain in exec/executor_forward_moe.cu.
+// MoE prefill: the outer 5-way chain in exec/moe/moe_runner.cu.
 enum class MoePrefillOuter {
     UNSET,
     NONE,            // dense model — no MoE layers
@@ -54,7 +54,7 @@ enum class MoePrefillOuter {
 };
 
 // Tiers inside try_run_moe_grouped_nvfp4_prefill_
-// (exec/executor_forward_moe_grouped.cpp).
+// (exec/moe/moe_runner_grouped.cpp).
 enum class MoePrefillPath {
     DEVICE_ARGS,  // gemm_grouped_nvfp4_dispatch, device-args full path (fast)
     GROUPED,      // gemm_grouped_nvfp4_host_args (+ gpt-oss bias seams)

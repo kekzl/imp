@@ -215,7 +215,7 @@ void InklingServing::attach_pool(Scheduler* sched, bool& replan_armed, HeldFn he
     replan_armed = false;
     // Draft weights and contexts now, not at the first forward (B-111): Phase 4 built the FP8 LM head they
     // read, the draft's full-context layer is the pool layer bound above.
-    svc_.executor->inkling_attach_draft(svc_.decode_stream);
+    svc_.executor->layer_extras().inkling_attach_draft(svc_.decode_stream);
     // runtime.inkling_slot_batch=false: one forward per decode row, the A/B arm of #3389.
     rt->batch_rows = svc_.rc.runtime.inkling_slot_batch;
     if (!rt->batch_rows)
