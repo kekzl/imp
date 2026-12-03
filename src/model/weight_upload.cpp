@@ -1,23 +1,15 @@
 #include "model/model.h"
+#include "model/weight_upload_internal.h"
 #include "memory/vram_query.h"
 #include "memory/weight_snapshot.h"
 #include "memory/weight_cache_file.h"
-#include "model/expert_pack.h"
-#include "model/host_expert_fit.h"
-#include "model/host_expert_pin.h"
-#include "model/expert_placement.h"
 #include "model/weight_upload_traits.h"
-#include "model/layer_host_keep.h"
 #include "model/host_embedding.h"
 #include "exec/nvfp4_expert_offload.h"
-#include "model/gguf_loader.h"
 #include "memory/mem_account.h"
 #include "quant/dequant_gpu.h"
-#include "quant/dequant_awq.h"
 #include "core/config/lm_head_mode.h"
 #include "core/cuda_raii.h"
-#include "core/device_info.h"
-#include "core/fp_bits.h"
 #include "core/logging.h"
 #include "core/process_diag.h"
 #include "model/mtp_head.h"
@@ -37,66 +29,30 @@
 #include <utility>
 #endif
 
-namespace imp {
+// Weight upload entry (Model::upload_weights_gpu) and the pass state every upload TU shares
+// (weight_upload_internal.h). Pass 1 layers, Pass 2 experts and the MTP head live in
+// weight_upload_layers.cpp, weight_upload_experts.cpp and weight_upload_mtp.cpp.
+
+namespace imp::wupload::detail {
 
 // Checked GPU allocation prevents oversubscription: an unchecked cudaMalloc on Linux
 // silently backs with system RAM (unified memory), causing cuBLASLt INTERNAL_ERROR on the
 // resulting pointers. VRAM state is cached, refreshed once per upload pass instead of
 // per-tensor, to avoid hundreds of cudaMemGetInfo roundtrips.
-static size_t g_cached_free_mem = 0;
-static size_t g_total_allocated = 0;
+size_t g_cached_free_mem = 0;
+size_t g_total_allocated = 0;
 static size_t g_upload_freed = 0;  // release_upload_alloc bytes this pass; trimmed at the end
-static size_t g_vram_reserve = 0;  // set from Engine's computed reserve
+size_t g_vram_reserve = 0;         // set from Engine's computed reserve
 
 // Suspend-to-RAM (memory/weight_snapshot.h): active upload log + armed warm
 // snapshot for the current upload_weights_gpu pass. Installed/cleared by
 // StagingGuard alongside g_stager; nullptr everywhere else.
-static WeightUploadLog* g_upload_log = nullptr;
-static WeightSnapshot* g_warm = nullptr;
-
-// Pinned pages are not reclaimable, so pinning past what /proc/meminfo reports does not
-// slow the host down, it kills the process: host_ram_holds keeps max(6 GiB, 10 % RAM).
-
-// Whether the WHOLE set of host-resident NVFP4 experts fits in pinned memory. Decided once
-// per upload (upload_expert_weights) and read by both the weight and the micro-scale slab
-// builders: pinning some of them costs that RAM and buys nothing, because the device expert
-// cache needs a device view on every host-resident layer or it serves none of them.
-static bool g_pin_host_experts_fits = true;
-
-// False when the host-resident experts stay unpinned: host RAM short, or moe.host_expert_pool_mib
-// caps the host expert tier below them. Either way the tier serves them (#2621).
-static bool host_experts_pinnable(const std::vector<size_t>& layer_expert_bytes,
-                                  const std::vector<bool>& experts_upload_layer, int n_layers) {
-    size_t host_expert_bytes = 0;
-    for (int i = 0; i < n_layers; ++i)
-        if (!experts_upload_layer[i])
-            host_expert_bytes += layer_expert_bytes[i];
-    if (host_expert_bytes == 0)
-        return true;
-    const int pool_mib = process_diag_moe_host_expert_pool_mib();
-    if (host_expert_pool_caps(host_expert_bytes, pool_mib)) {
-        IMP_LOG_INFO(
-            "Host NVFP4 experts: not pinning %.2f GiB, moe.host_expert_pool_mib=%d caps the "
-            "host expert tier below them",
-            host_expert_bytes / (1024.0 * 1024.0 * 1024.0), pool_mib);
-        return false;
-    }
-    if (host_ram_holds(host_expert_bytes))
-        return true;
-    IMP_LOG_WARN(
-        "Host NVFP4 experts: not pinning %.2f GiB, host RAM available is %.2f GiB (%.2f GiB "
-        "headroom kept) - the host expert tier (moe.host_expert_pool_mib) pins what fits "
-        "and reads the rest from the checkpoint. Free host RAM or raise the container "
-        "memory limit.",
-        host_expert_bytes / (1024.0 * 1024.0 * 1024.0),
-        host_mem_available_bytes() / (1024.0 * 1024.0 * 1024.0),
-        kHostExpertPinHeadroomBytes / (1024.0 * 1024.0 * 1024.0));
-    return false;
-}
+WeightUploadLog* g_upload_log = nullptr;
+WeightSnapshot* g_warm = nullptr;
 
 // Allocations run through malloc_async_in_scope: weights Phase 4b may free (GDN projections)
 // are uploaded inside a ReleasePoolScope so every freed byte reaches the driver.
-static cudaError_t checked_cuda_malloc(void** ptr, size_t size, cudaStream_t stream = nullptr) {
+cudaError_t checked_cuda_malloc(void** ptr, size_t size, cudaStream_t stream) {
     size_t reserve = g_vram_reserve;
     // Use cached free memory (updated at start of each upload pass)
     if (g_cached_free_mem > 0) {
@@ -129,7 +85,7 @@ static cudaError_t checked_cuda_malloc(void** ptr, size_t size, cudaStream_t str
 
 // Frees a checked_cuda_malloc allocation of this pass and drops it from gpu_allocs, the WEIGHTS
 // ledger, the snapshot log and the pass budget.
-static void release_upload_alloc(WeightSet& gpu_allocs, void* ptr, size_t size, cudaStream_t stream) {
+void release_upload_alloc(WeightSet& gpu_allocs, void* ptr, size_t size, cudaStream_t stream) {
     WeightOwned h = gpu_allocs.extract(ptr);
     if (!h)  // allocated this pass and never tracked (a dequant source)
         h = WeightOwned::adopt(ptr, size, stream);
@@ -225,7 +181,7 @@ struct PinnedStager {
 static PinnedStager* g_stager = nullptr;
 
 // H2D copy that routes through pinned staging when available
-[[nodiscard]] static cudaError_t h2d_copy(void* dst, const void* src, size_t n, cudaStream_t s) {
+[[nodiscard]] cudaError_t h2d_copy(void* dst, const void* src, size_t n, cudaStream_t s) {
     if (g_stager)
         return g_stager->copy(dst, src, n, s);
     return cudaMemcpyAsync(dst, src, n, cudaMemcpyHostToDevice, s);
@@ -252,34 +208,6 @@ static void* scale_to_device(const void* src, size_t bytes, cudaStream_t stream,
     return e == cudaSuccess ? d_ptr : nullptr;
 }
 
-// GGUF block-quant MTP projection (UD nextn block): the raw blocks through a scratch, dequantized into a
-// WEIGHTS FP16 allocation that replaces the tensor; the MTP forward reads FP16 views only.
-static bool upload_dequant_fp16(Tensor& t, cudaStream_t stream, WeightSet& allocs) {
-    const int rows = static_cast<int>(t.shape[0]);
-    const int cols = static_cast<int>(t.shape[1]);
-    const size_t raw_bytes = static_cast<size_t>(rows) * qtype_row_bytes(t.qtype, cols);
-    const size_t out_bytes = static_cast<size_t>(rows) * cols * sizeof(half);
-    void* d_raw = nullptr;
-    void* d_out = nullptr;
-    if (checked_cuda_malloc(&d_raw, raw_bytes, stream) != cudaSuccess)
-        return false;
-    allocs.adopt(d_raw, raw_bytes);
-    const bool out_ok = checked_cuda_malloc(&d_out, out_bytes, stream) == cudaSuccess;
-    if (out_ok)
-        allocs.adopt(d_out, out_bytes);
-    const bool ok = out_ok &&
-                    cudaMemcpyAsync(d_raw, t.data, raw_bytes, cudaMemcpyHostToDevice, stream) == cudaSuccess;
-    if (ok)
-        dequant_gpu(d_raw, d_out, t.qtype, rows, cols, stream);
-    release_upload_alloc(allocs, d_raw, raw_bytes, stream);
-    if (!ok)
-        return false;
-    t.data = d_out;
-    t.qtype = QType::F16;
-    t.on_device = true;
-    return true;
-}
-
 // Copies each expert's host weight_scale into `slab`; false = copy e failed, experts >= e stay on host.
 static bool upload_scale_slab(void* slab, const std::vector<NvFP4PreQuantWeight*>& grp, size_t e_ms,
                               cudaStream_t stream, int& scale_count) {
@@ -297,9 +225,6 @@ static bool upload_scale_slab(void* slab, const std::vector<NvFP4PreQuantWeight*
     }
     return true;
 }
-
-using wupload::float_to_fp16;
-using wupload::fp16_to_float;
 
 namespace {
 // upload_weight: uploads one weight tensor from host (mmap) to GPU. Q4_0 splits into
@@ -339,7 +264,7 @@ struct CudaUploadDev {
 
 // Warm-restore hooks: route the snapshot's device allocs through the same
 // budget-checked allocator and staged H2D copy as a cold upload.
-static const WarmRestoreOps kWarmOps{&checked_cuda_malloc, &h2d_copy};
+const WarmRestoreOps kWarmOps{&checked_cuda_malloc, &h2d_copy};
 
 // Per-qtype dispatch, split out of upload_weight so the wrapper can bracket it
 // with the suspend-to-RAM restore/record hooks.
@@ -351,9 +276,9 @@ static bool upload_weight_dispatch_(Tensor& weight, QType qtype, cudaStream_t st
 
 // wname/wlayer: canonical suspend-to-RAM key parts (make_weight_key). Sites
 // that pass nullptr stay cold-only — they re-upload normally at resume.
-static bool upload_weight(Tensor& weight, QType qtype, [[maybe_unused]] QType compute_dtype,
-                          cudaStream_t stream, WeightSet& gpu_allocs, bool raw_quant = true,
-                          float weight_offset = 0.0f, const char* wname = nullptr, int wlayer = -1) {
+bool upload_weight(Tensor& weight, QType qtype, [[maybe_unused]] QType compute_dtype, cudaStream_t stream,
+                   WeightSet& gpu_allocs, bool raw_quant, float weight_offset, const char* wname,
+                   int wlayer) {
     // weight_offset: added to each FP32 element BEFORE FP16 conversion, applied only on
     // BF16-source paths (qtype==BF16, or F32/NONE with weight.qtype==BF16). F32-source paths
     // leave it unused: GGUF norms already carry the offset from the converter; SafeTensors
@@ -401,81 +326,10 @@ static bool upload_weight(Tensor& weight, QType qtype, [[maybe_unused]] QType co
 // Uploads a weight tensor with no associated quant type (norm weights, embeddings);
 // detects the dtype from the tensor itself.
 
-static bool upload_unquantized_weight(Tensor& weight, QType qtype, QType compute_dtype, cudaStream_t stream,
-                                      WeightSet& gpu_allocs, bool raw_quant = true,
-                                      const char* wname = nullptr, int wlayer = -1) {
+bool upload_unquantized_weight(Tensor& weight, QType qtype, QType compute_dtype, cudaStream_t stream,
+                               WeightSet& gpu_allocs, bool raw_quant, const char* wname, int wlayer) {
     return upload_weight(weight, qtype, compute_dtype, stream, gpu_allocs, raw_quant, 0.0f, wname, wlayer);
 }
-
-namespace {
-// Bundles the repeated parameters needed by all upload helpers, passed by reference to
-// avoid more than 8 params on every helper call.
-struct UploadCtx {
-    QType compute_dtype{};
-    cudaStream_t stream = nullptr;
-    WeightSet& gpu_allocs;
-    std::vector<HostRegistration>& host_pinned;
-    std::vector<PinnedBuffer>& host_pinned_allocs;
-    // Architecture-specific norm-weight offset: Qwen3.5/3.6 SafeTensors stores block-norm
-    // gammas as deltas (gamma=1+W) while GGUF bakes the +1 in at conversion. Applied only on
-    // BF16-source paths in upload_weight(). 1.0f for QWEN35[_MOE]/QWEN36_MOE/QWEN4_EXP, 0.0f otherwise.
-    float arch_norm_offset = 0.0f;
-    // gpt-oss MXFP4 MoE experts must stay host-resident through weight upload: the
-    // MXFP4->NVFP4 conversion runs at pre_dequant (needs the executor's wcache). True for
-    // ModelArch::GPT_OSS so upload_packed_experts skips them instead of uploading raw MXFP4 the
-    // executor cannot consume.
-    bool mxfp4_experts_deferred = false;
-    // NVFP4-prequant SafeTensors: the MoE host-offload path does not support native-NVFP4
-    // experts (they'd stay QType::INT8 packed and leak to the generic cuBLAS GEMM, status-15
-    // garbage). Forces all experts on-device for these models so Phase-0 promotes them; see
-    // decide_expert_layer_placement_.
-    bool is_nvfp4_prequant = false;
-    // Back-pointer for upload-time in-place device transforms (Gemma-4 fused
-    // expert split) to mark the model suspend-unsupported.
-    Model* model = nullptr;
-};
-}  // namespace
-
-// UPLOAD_OR_FAIL / UPLOAD_UNQUANT_OR_FAIL: reduces the per-weight boilerplate of
-// upload_weight() + error log + early return.
-#define UPLOAD_OR_FAIL(tensor, qtype, msg, layer_idx, ctx)                                          \
-    do {                                                                                            \
-        if (!upload_weight((tensor), (qtype), (ctx).compute_dtype, (ctx).stream, (ctx).gpu_allocs, \
-                           true, 0.0f, (msg), (layer_idx))) {                                       \
-            IMP_LOG_ERROR("Failed to upload " msg " for layer %d", (layer_idx));                    \
-            return false;                                                                           \
-        }                                                                                           \
-    } while (0)
-
-// A dense layer weight Phase 4c may free (Q8_0) uploads into its own
-// release-on-free pool: the default pool kept 2336 of 7038 freed MiB on Qwen3-8B-Q8_0.
-#define UPLOAD_DENSE_OR_FAIL(tensor, msg, layer_idx, ctx)            \
-    do {                                                             \
-        std::optional<ReleasePoolScope> q8_scope;                    \
-        if ((tensor).qtype == QType::Q8_0)                           \
-            q8_scope.emplace(ReleasePool::Q8Sources);                \
-        UPLOAD_OR_FAIL(tensor, (tensor).qtype, msg, layer_idx, ctx); \
-    } while (0)
-
-#define UPLOAD_OR_FAIL_RAW(tensor, qtype, raw, msg, layer_idx, ctx)                                 \
-    do {                                                                                            \
-        if (!upload_weight((tensor), (qtype), (ctx).compute_dtype, (ctx).stream, (ctx).gpu_allocs, \
-                           (raw), 0.0f, (msg), (layer_idx))) {                                      \
-            IMP_LOG_ERROR("Failed to upload " msg " for layer %d", (layer_idx));                    \
-            return false;                                                                           \
-        }                                                                                           \
-    } while (0)
-
-#define UPLOAD_UNQUANT_OR_FAIL(tensor, msg, layer_idx, ctx)                                          \
-    do {                                                                                             \
-        if ((tensor).data && !(tensor).on_device) {                                                  \
-            if (!upload_unquantized_weight((tensor), QType::NONE, (ctx).compute_dtype, (ctx).stream, \
-                                           (ctx).gpu_allocs, true, (msg), (layer_idx))) {            \
-                IMP_LOG_ERROR("Failed to upload " msg " for layer %d", (layer_idx));                 \
-                return false;                                                                        \
-            }                                                                                        \
-        }                                                                                            \
-    } while (0)
 
 // ---------------------------------------------------------------------------
 // upload_embeddings_and_output: token embedding, output norm, output projection
@@ -559,1443 +413,379 @@ static bool upload_lm_head_row_scales(const Tensor& head, const Tensor& norm, Te
     return d != nullptr;
 }
 
-// Qwen4Exp MTP experts: F8_E4M3 bytes go up unchanged, one allocation per expert (gate|up|down,
-// 4.7 MiB) so no multi-GiB request hits the async pool; BF16 128x128 block scales become FP32.
-// The forward addresses experts through the device pointer tables (gemv_fp8_block_moe.h).
-static bool upload_mtp_fp8_experts(MtpHead& head, const UploadCtx& ctx) {
-    const int ne = static_cast<int>(head.experts_fp8.size());
-    if (ne == 0)
-        return true;
-    const MtpFp8Expert& x0 = head.experts_fp8[0];
-    const int64_t eff = x0.gate_proj.shape[0];
-    const int64_t hid = x0.gate_proj.shape[1];
-    const size_t gu_sc = static_cast<size_t>(eff / 128) * (hid / 128);  // scales per [eff, hid] matrix
-    auto shape_ok = [&](const Tensor& w, int64_t r, int64_t c, const Tensor& s) {
-        return w.data && w.qtype == QType::FP8_E4M3 && w.ndim == 2 && w.shape[0] == r && w.shape[1] == c &&
-               s.data && s.qtype == QType::BF16 && s.ndim == 2 && s.shape[0] == r / 128 && s.shape[1] == c / 128;
-    };
-    if (eff % 128 != 0 || hid % 128 != 0) {
-        IMP_LOG_ERROR("MTP FP8 experts: [%lld, %lld] is not a multiple of the 128x128 scale block",
-                      (long long)eff, (long long)hid);
-        return false;
-    }
-    const size_t mat = static_cast<size_t>(eff) * hid;  // bytes per E4M3 matrix
-    std::vector<const uint8_t*> gu_tab(static_cast<size_t>(ne) * 2), dn_tab(static_cast<size_t>(ne));
-    std::vector<float> gu_s(static_cast<size_t>(ne) * 2 * gu_sc), dn_s(static_cast<size_t>(ne) * gu_sc);
-    auto widen = [](const Tensor& s, float* dst, size_t n) {
-        const uint16_t* p = static_cast<const uint16_t*>(s.data);
-        for (size_t i = 0; i < n; ++i)
-            dst[i] = bf16_to_float(p[i]);
-    };
-    for (int e = 0; e < ne; ++e) {
-        const MtpFp8Expert& x = head.experts_fp8[static_cast<size_t>(e)];
-        if (!shape_ok(x.gate_proj, eff, hid, x.gate_scale_inv) || !shape_ok(x.up_proj, eff, hid, x.up_scale_inv) ||
-            !shape_ok(x.down_proj, hid, eff, x.down_scale_inv)) {
-            IMP_LOG_ERROR("MTP FP8 expert %d: dtype or shape differs from expert 0", e);
-            return false;
-        }
-        void* d = nullptr;
-        checked_cuda_malloc(&d, 3 * mat, ctx.stream);
-        if (d == nullptr) {
-            IMP_LOG_ERROR("MTP FP8 expert %d: device allocation failed (%zu MiB)", e, 3 * mat >> 20);
-            return false;
-        }
-        ctx.gpu_allocs.adopt(d, 3 * mat);
-        uint8_t* b = static_cast<uint8_t*>(d);
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(b, x.gate_proj.data, mat, cudaMemcpyHostToDevice, ctx.stream));
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(b + mat, x.up_proj.data, mat, cudaMemcpyHostToDevice, ctx.stream));
-        IMP_CUDA_CHECK_LOG(
-            cudaMemcpyAsync(b + (2 * mat), x.down_proj.data, mat, cudaMemcpyHostToDevice, ctx.stream));
-        gu_tab[size_t{2} * e] = b;
-        gu_tab[(size_t{2} * e) + 1] = b + mat;
-        dn_tab[e] = b + (2 * mat);
-        widen(x.gate_scale_inv, &gu_s[(2 * static_cast<size_t>(e)) * gu_sc], gu_sc);
-        widen(x.up_scale_inv, &gu_s[((2 * static_cast<size_t>(e)) + 1) * gu_sc], gu_sc);
-        widen(x.down_scale_inv, &dn_s[static_cast<size_t>(e) * gu_sc], gu_sc);
-    }
-    // Tables and scales: four small uploads, synchronous so the host vectors may die here.
-    auto put = [&](const void* src, size_t bytes, const void** out) -> bool {
-        void* d = nullptr;
-        checked_cuda_malloc(&d, bytes, ctx.stream);
-        if (d == nullptr)
-            return false;
-        ctx.gpu_allocs.adopt(d, bytes);
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d, src, bytes, cudaMemcpyHostToDevice, ctx.stream));
-        *out = d;
-        return true;
-    };
-    const void *gt = nullptr, *dt = nullptr, *gs = nullptr, *ds = nullptr;
-    const bool ok = put(static_cast<const void*>(gu_tab.data()), gu_tab.size() * sizeof(void*), &gt) &&
-                    put(static_cast<const void*>(dn_tab.data()), dn_tab.size() * sizeof(void*), &dt) &&
-                    put(gu_s.data(), gu_s.size() * sizeof(float), &gs) &&
-                    put(dn_s.data(), dn_s.size() * sizeof(float), &ds);
-    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(ctx.stream));
-    if (!ok)
-        return false;
-    head.fp8_gate_up_tab = static_cast<const uint8_t* const*>(gt);
-    head.fp8_down_tab = static_cast<const uint8_t* const*>(dt);
-    head.fp8_gate_up_scales = static_cast<const float*>(gs);
-    head.fp8_down_scales = static_cast<const float*>(ds);
-    IMP_LOG_INFO("MTP FP8 experts: %d x (gate, up, down) [%lld x %lld] E4M3 on device, %.1f MiB", ne,
-                 (long long)eff, (long long)hid, 3.0 * mat * ne / (1024.0 * 1024.0));
-    return true;
-}
+// ---------------------------------------------------------------------------
+// Model::upload_weights_gpu phases
+// ---------------------------------------------------------------------------
 
-// One MTP projection to FP16: a GGUF block quant (UD nextn block) dequantized, else the BF16 / F16 path.
-static bool upload_mtp_tensor(Tensor& t, const UploadCtx& ctx, const char* name) {
-    if (t.ndim == 2 && dequant_gpu_supported(t.qtype))
-        return upload_dequant_fp16(t, ctx.stream, ctx.gpu_allocs);
-    return upload_unquantized_weight(t, t.qtype, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true, name,
-                                     kMtpKeyLayer);
-}
-
-// upload_mtp_weights: BF16->FP16 upload of the MTP head. Walks all 19 named MtpHead
-// tensors; MoE expert tensors (3D [n_experts,...]) upload raw as 3D FP16, per-expert
-// slicing is the forward kernel's concern. CRITICAL: Qwen3.5/3.6 SafeTensors RMSNorm gammas
-// are deltas (actual gamma=1+W); without ctx.arch_norm_offset on norm tensors the MTP norms
-// run at scale~0, zeroing output and locking the LM-head argmax to a noise token.
-
-static bool upload_mtp_weights(MtpHead& head, const UploadCtx& ctx) {
-    if (!head.loaded) return true;  // nothing to upload
-
-    // Norm uploader: applies arch_norm_offset for Qwen3.5/3.6's `gamma = 1 + W`
-    // convention. Non-norm tensors use the no-offset path.
-    auto up_norm = [&](Tensor& t, const char* name) -> bool {
-        if (t.data == nullptr || t.on_device)
-            return true;
-        if (!upload_weight(t, t.qtype, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs,
-                           /*raw_quant=*/true, ctx.arch_norm_offset, name, kMtpKeyLayer)) {
-            IMP_LOG_ERROR("Failed to upload MTP norm: %s", name);
-            return false;
-        }
-        return true;
-    };
-    auto up = [&](Tensor& t, const char* name) -> bool {
-        if (t.data == nullptr || t.on_device)
-            return true;
-        if (!upload_mtp_tensor(t, ctx, name)) {
-            IMP_LOG_ERROR("Failed to upload MTP tensor: %s", name);
-            return false;
-        }
-        return true;
-    };
-
-    bool ok = true;
-    // Norm weights — REQUIRE arch_norm_offset for Qwen3.5/3.6
-    ok &= up_norm(head.pre_fc_norm_embedding,    "pre_fc_norm_embedding");
-    ok &= up_norm(head.pre_fc_norm_hidden,       "pre_fc_norm_hidden");
-    ok &= up_norm(head.input_layernorm,          "input_layernorm");
-    ok &= up_norm(head.post_attention_layernorm, "post_attention_layernorm");
-    ok &= up_norm(head.q_norm,                   "q_norm");
-    ok &= up_norm(head.k_norm,                   "k_norm");
-    ok &= up_norm(head.final_norm,               "final_norm");
-    // Projection / MoE weights — no offset
-    ok &= up(head.fc,                        "fc");
-    ok &= up(head.q_proj,                   "q_proj");
-    ok &= up(head.k_proj,                   "k_proj");
-    ok &= up(head.v_proj,                   "v_proj");
-    ok &= up(head.o_proj,                   "o_proj");
-    ok &= up(head.router,                   "router");
-    ok &= up(head.experts_gate_up_packed,   "experts_gate_up_packed");
-    ok &= up(head.experts_down_packed,      "experts_down_packed");
-    ok &= up(head.shared_expert_gate_proj,  "shared_expert_gate_proj");
-    ok &= up(head.shared_expert_up_proj,    "shared_expert_up_proj");
-    ok &= up(head.shared_expert_down_proj,  "shared_expert_down_proj");
-    ok &= up(head.shared_expert_gate,       "shared_expert_gate");
-    // Qwen4Exp layout: split fc, hyper-connection modules (norm WITHOUT offset: hc_grouped_rmsnorm
-    // applies 1 + W itself), FP8 experts. The QSA indexer stays on the host (dense draft attention).
-    ok &= up(head.fc_embedding, "fc_embedding");
-    ok &= up(head.fc_hidden, "fc_hidden");
-    for (MtpHyperConnection* hc : {&head.attn_hc, &head.mlp_hc, &head.final_mixer}) {
-        ok &= up(hc->norm, "hc_norm");
-        ok &= up(hc->mix_down, "hc_mix_down");
-        ok &= up(hc->mix_up, "hc_mix_up");
-        ok &= up(hc->block_inject, "hc_block_inject");
-    }
-    if (ok && head.layout == MtpLayout::Qwen4Exp)
-        ok &= upload_mtp_fp8_experts(head, ctx);
-    // Nemotron layout: per-expert 2-D weights instead of the packed pair above.
-    // Left on the host these would be read as device pointers by the draft
-    // forward, so they upload here with everything else.
-    ok &= up(head.router_score_bias, "router_score_bias");
-    for (size_t e = 0; e < head.experts_up.size() && ok; ++e)
-        ok &= up(head.experts_up[e], "mtp_expert_up");
-    for (size_t e = 0; e < head.experts_down.size() && ok; ++e)
-        ok &= up(head.experts_down[e], "mtp_expert_down");
-
-    // Restacks per-expert weights into one contiguous slab each so the decode GEMV can address
-    // an expert by device-side id; without this the draft has to copy routing D2H and loop on
-    // host, which is what makes the draft path uncapturable. Per-expert Tensors are repointed
-    // INTO the slab; the originals are NOT freed (stay in gpu_allocs until teardown), so both
-    // copies are resident for the process lifetime - mtp_upload_peak_bytes counts the slabs on
-    // top of the head for exactly this reason.
-    if (ok && !head.experts_up.empty() && head.experts_up[0].data != nullptr) {
-        auto stack = [&](std::vector<Tensor>& parts, Tensor& out, const char* what) -> bool {
-            const int64_t ne = static_cast<int64_t>(parts.size());
-            const int64_t rows = parts[0].shape[0];
-            const int64_t cols = parts[0].shape[1];
-            const size_t per = static_cast<size_t>(rows) * cols * sizeof(half);
-            void* slab = nullptr;
-            checked_cuda_malloc(&slab, per * static_cast<size_t>(ne), ctx.stream);
-            if (!slab) {
-                IMP_LOG_ERROR("MTP %s: slab allocation failed (%zu MiB)", what,
-                              per * static_cast<size_t>(ne) / (size_t{1024} * 1024));
-                return false;
-            }
-            ctx.gpu_allocs.adopt(slab, per * static_cast<size_t>(ne));
-            for (int64_t e = 0; e < ne; ++e) {
-                // A shape mismatch here would silently stride into the wrong
-                // expert, so it fails loud instead.
-                if (parts[e].shape[0] != rows || parts[e].shape[1] != cols || !parts[e].data) {
-                    IMP_LOG_ERROR("MTP %s: expert %lld has shape [%lld,%lld], expected [%lld,%lld]", what,
-                                  (long long)e, (long long)parts[e].shape[0], (long long)parts[e].shape[1],
-                                  (long long)rows, (long long)cols);
-                    return false;
-                }
-                char* dst = static_cast<char*>(slab) + (static_cast<size_t>(e) * per);
-                IMP_CUDA_CHECK_LOG(
-                    cudaMemcpyAsync(dst, parts[e].data, per, cudaMemcpyDeviceToDevice, ctx.stream));
-            }
-            IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(ctx.stream));
-            int64_t shape[4] = {ne, rows, cols, 0};
-            out = Tensor(slab, QType::F16, 3, shape, /*on_device=*/true);
-            // Repoint the per-expert views into the slab; the standalone
-            // allocations stay owned by gpu_allocs and are freed at teardown.
-            for (int64_t e = 0; e < ne; ++e)
-                parts[e].data = static_cast<char*>(slab) + (static_cast<size_t>(e) * per);
-            return true;
-        };
-        ok &= stack(head.experts_up, head.experts_up_stacked, "experts_up");
-        ok &= stack(head.experts_down, head.experts_down_stacked, "experts_down");
-        if (ok)
-            IMP_LOG_INFO("MTP experts restacked contiguously for device-side decode dispatch");
-    }
-    return ok;
-}
-
-bool upload_mtp_head(MtpHead& head, QType compute_dtype, float arch_norm_offset, cudaStream_t stream,
-                     WeightSet& gpu_allocs) {
-    std::vector<HostRegistration> pinned;
-    std::vector<PinnedBuffer> pinned_allocs;
-    const UploadCtx ctx{compute_dtype, stream, gpu_allocs, pinned, pinned_allocs, arch_norm_offset};
-    return upload_mtp_weights(head, ctx);
-}
-
-// Model MTP head upload with a VRAM pre-check: a head that does not fit is skipped (spec-decode
-// off) BEFORE any of it uploads, since a refusal partway through strands what already uploaded.
-static void upload_mtp_head_checked(MtpHead& head, const UploadCtx& ctx) {
-    if (!head.loaded)
-        return;
-    size_t mtp_free = 0;
-    const size_t mtp_need = mtp_upload_peak_bytes(head);
-    // The margin covers the reserve every head allocation is checked against (checked_cuda_malloc):
-    // a dense model whose batch fit trimmed the KV reserve to the free VRAM failed all 15 tensors of
-    // the Qwen3.8-27B-Q8_0 head after passing a headroom-only check (B-140).
-    const size_t mtp_headroom = std::max(vram_allocator_headroom(vram_budget_total_bytes()), g_vram_reserve);
-    // A failed query skips the head as well (vram_fits is false then).
-    if (!vram_fits(mtp_need, mtp_headroom, 0, &mtp_free)) {
-        IMP_LOG_WARN(
-            "MTP head: needs %zu MiB plus %zu MiB upload reserve / allocator headroom, %zu MiB free. "
-            "Skipping the head, spec-decode disabled.",
-            mtp_need / (size_t{1024} * 1024), mtp_headroom / (size_t{1024} * 1024),
-            mtp_free / (size_t{1024} * 1024));
-        head.loaded = false;
-        return;
-    }
-    const size_t allocs_before = ctx.gpu_allocs.size();
-    size_t mtp_free_before = 0;
-    (void)vram_diag_mem_info(&mtp_free_before, nullptr);  // measurement for the log line below
-    if (!upload_mtp_weights(head, ctx)) {
-        IMP_LOG_WARN("MTP head: GPU upload failed — spec-decode disabled");
-        head.loaded = false;
-        return;
-    }
-    // What the device gave up, not the size on disk: the restacking copy makes it ~2.5x the file.
-    size_t mtp_free_after = 0;
-    (void)vram_diag_mem_info(&mtp_free_after, nullptr);
-    const size_t mtp_used = mtp_free_before > mtp_free_after ? mtp_free_before - mtp_free_after : 0;
-    IMP_LOG_INFO("MTP head: uploaded to GPU (%zu allocations, %zu MiB of device free, %.2f GiB on disk)",
-                 ctx.gpu_allocs.size() - allocs_before, mtp_used / (size_t{1024} * 1024),
-                 static_cast<double>(head.info.file_bytes) / (1024.0 * 1024.0 * 1024.0));
-}
-
-// GPTQ staging copy status: false + ERROR naming the buffer.
-static bool gptq_h2d_ok(cudaError_t e, const char* what) {
-    if (e == cudaSuccess)
-        return true;
-    IMP_LOG_ERROR("GPTQ: H2D copy of %s failed: %s", what, cudaGetErrorString(e));
-    return false;
-}
-
-// upload_gptq_weight: dequantizes a GPTQ- or AWQ-packed (awq_gemm) weight to FP16 on GPU. Uploads
-// qweight/qzeros/scales/g_idx to temporary GPU buffers, runs the dequant kernel, frees the
-// temporaries, and sets the output tensor to the resulting FP16 GPU weight.
-static bool upload_gptq_weight(const TransformerLayer::GPTQWeight& gptq, Tensor& output, cudaStream_t stream,
-                               WeightSet& gpu_allocs) {
-    if (!gptq.qweight.data || !gptq.scales.data)
-        return false;
-    if (gptq.bits != 4 || gptq.zero_offset < 0 || !gptq.qzeros.data) {
-        IMP_LOG_ERROR("GPTQ: projection not validated at load (bits=%d zero_offset=%d, qzeros required)",
-                      gptq.bits, gptq.zero_offset);
-        return false;
-    }
-
-    // qweight: GPTQ [K/8, N], AWQ GEMM [K, N/8] (shapes checked at load); 8 nibbles per INT32.
-    const int64_t d0 = gptq.qweight.shape[0], d1 = gptq.qweight.shape[1];
-    const int K = static_cast<int>(gptq.awq_gemm ? d0 : d0 * 8);
-    const int N = static_cast<int>(gptq.awq_gemm ? d1 * 8 : d1);
-
-    // Owners of the 4 staging buffers, freed on `stream`. Declared in reverse so every early
-    // return frees qweight, qzeros, scales, g_idx in that order.
-    WeightOwned own_g_idx, own_scales, own_qzeros, own_qweight;
-
-    // 1. Upload qweight to GPU
-    size_t qw_bytes = static_cast<size_t>(d0) * d1 * sizeof(int32_t);
-    int32_t* d_qweight = nullptr;
-    if (checked_cuda_malloc(reinterpret_cast<void**>(&d_qweight), qw_bytes, stream) != cudaSuccess || !d_qweight) {
-        IMP_LOG_ERROR("GPTQ: failed to allocate qweight (%zu bytes)", qw_bytes);
-        return false;
-    }
-    own_qweight = WeightOwned::adopt(d_qweight, qw_bytes, stream);
-    // Staging status (copies + g_idx alloc); checked at step 5 so one path frees every temporary.
-    bool staged_ok = gptq_h2d_ok(h2d_copy(d_qweight, gptq.qweight.data, qw_bytes, stream), "qweight");
-
-    // 2. Upload qzeros to GPU (required, checked at load)
-    int32_t* d_qzeros = nullptr;
-    size_t qz_bytes = static_cast<size_t>(gptq.qzeros.shape[0]) * gptq.qzeros.shape[1] * sizeof(int32_t);
-    if (checked_cuda_malloc(reinterpret_cast<void**>(&d_qzeros), qz_bytes, stream) != cudaSuccess ||
-        !d_qzeros) {
-        IMP_LOG_ERROR("GPTQ: failed to allocate qzeros");
-        return false;
-    }
-    own_qzeros = WeightOwned::adopt(d_qzeros, qz_bytes, stream);
-    staged_ok &= gptq_h2d_ok(h2d_copy(d_qzeros, gptq.qzeros.data, qz_bytes, stream), "qzeros");
-
-    // 3. Upload scales to GPU
-    size_t sc_bytes = static_cast<size_t>(gptq.scales.shape[0]) * gptq.scales.shape[1] * sizeof(half);
-    half* d_scales = nullptr;
-    if (checked_cuda_malloc(reinterpret_cast<void**>(&d_scales), sc_bytes, stream) != cudaSuccess || !d_scales) {
-        IMP_LOG_ERROR("GPTQ: failed to allocate scales");
-        return false;
-    }
-    own_scales = WeightOwned::adopt(d_scales, sc_bytes, stream);
-    staged_ok &= gptq_h2d_ok(h2d_copy(d_scales, gptq.scales.data, sc_bytes, stream), "scales");
-
-    // 4. Upload g_idx to GPU (optional, for desc_act reordering)
-    int32_t* d_g_idx = nullptr;
-    if (gptq.g_idx.data) {
-        size_t gi_bytes = static_cast<size_t>(K) * sizeof(int32_t);
-        if (checked_cuda_malloc(reinterpret_cast<void**>(&d_g_idx), gi_bytes, stream) != cudaSuccess || !d_g_idx) {
-            // #2253: no sequential-group fallback; fails through the step-5 cleanup below.
-            IMP_LOG_ERROR("GPTQ: failed to allocate g_idx (%zu bytes)", gi_bytes);
-            staged_ok = false;
+// Suspend-to-RAM log and warm sources for this pass; returns the on-disk cache g_warm may point into.
+static std::unique_ptr<WeightSnapshot> arm_warm_sources_(Model& m, bool warm_cache,
+                                                         const std::string& warm_cache_dir) {
+    // Suspend-to-RAM: always log uploads (metadata only); consume an armed
+    // warm snapshot for this pass if one matches (memory/weight_snapshot.h).
+    if (!m.upload_log_)
+        m.upload_log_ = std::make_unique<WeightUploadLog>();
+    g_upload_log = m.upload_log_.get();
+    if (WeightSnapshot* warm = weight_snapshot_take_armed()) {
+        if (warm->matches(m)) {
+            g_warm = warm;
+            IMP_LOG_INFO("Warm resume: weight snapshot armed (%.2f GiB host)",
+                         warm->total_bytes() / (1024.0 * 1024.0 * 1024.0));
         } else {
-            own_g_idx = WeightOwned::adopt(d_g_idx, gi_bytes, stream);
-            staged_ok &= gptq_h2d_ok(h2d_copy(d_g_idx, gptq.g_idx.data, gi_bytes, stream), "g_idx");
+            IMP_LOG_WARN("Armed weight snapshot does not match this model (arch/layers) — ignoring");
         }
     }
-    // desc_act=true without g_idx is refused at load (gptq_refuses, #2253).
 
-    // 5. Allocate FP16 output [N, K]
-    size_t out_bytes = static_cast<size_t>(N) * K * sizeof(half);
-    half* d_out = nullptr;
-    if (!staged_ok ||
-        checked_cuda_malloc(reinterpret_cast<void**>(&d_out), out_bytes, stream) != cudaSuccess || !d_out) {
-        if (staged_ok)
-            IMP_LOG_ERROR("GPTQ: failed to allocate output (%zu bytes)", out_bytes);
+    // On-disk warm cache (memory/weight_cache_file.h): consulted only when no
+    // suspend snapshot is armed. Owns its blobs for the duration of this pass.
+    std::unique_ptr<WeightSnapshot> disk_cache;
+    if (!g_warm && warm_cache && !m.source_path_.empty()) {
+        disk_cache = weight_cache_load(weight_cache_path_for(m.source_path_, warm_cache_dir), m);
+        if (disk_cache)
+            g_warm = disk_cache.get();
+    }
+    return disk_cache;
+}
+
+// Model-level tensors before Pass 1: embeddings, output norm / projection / row scales, encoder
+// extras, the Qwen4Exp mixer and the Gemma-4 E-variant per-layer input tensors.
+static bool upload_model_globals_(Model& m, const UploadCtx& ctx) {
+    // --- Embeddings, output norm, output projection ---
+    if (!upload_embeddings_and_output(m.tok_emb_, m.out_norm_, m.out_proj_, ctx)) {
         return false;
     }
-
-    // 6. Run dequantization kernel
-    dequant_packed4(gptq.awq_gemm, d_out, d_qweight, d_qzeros, d_scales, d_g_idx, N, K, gptq.group_size,
-                    static_cast<gptq::ZeroFormat>(gptq.zero_offset), stream);
-
-    // 7. Sync and free temporary GPU buffers
-    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-    IMP_CUDA_CHECK_LOG(own_qweight.reset());
-    IMP_CUDA_CHECK_LOG(own_qzeros.reset());
-    IMP_CUDA_CHECK_LOG(own_scales.reset());
-    IMP_CUDA_CHECK_LOG(own_g_idx.reset());
-
-    // 8. Set output tensor
-    int64_t out_shape[4] = {N, K, 0, 0};
-    output = Tensor(d_out, QType::F16, 2, out_shape, true);
-    gpu_allocs.adopt(d_out, out_bytes);
-
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// upload_layer_attention_weights: wq/wk/wv/wo + norms + biases for one layer
-// ---------------------------------------------------------------------------
-// MLA (DeepSeek-V2/V3, GLM) RMSNorms on the latent after kv_a_proj and q_a_proj: uploaded with NO
-// offset (DeepSeek stores plain gamma, not the Qwen3.5/3.6 1+W delta). No-op for non-MLA layers.
-static bool upload_mla_latent_norms(TransformerLayer& L, int i, const UploadCtx& ctx) {
-    for (auto [norm, label] : {std::pair<Tensor*, const char*>{&L.kv_a_layernorm, "kv_a_layernorm"},
-                               {&L.q_a_layernorm, "q_a_layernorm"}}) {
-        if (norm->data && !norm->on_device &&
-            !upload_weight(*norm, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true, 0.0f,
-                           label, i)) {
-            IMP_LOG_ERROR("Failed to upload %s for layer %d", label, i);
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool upload_layer_attention_weights(TransformerLayer& L, int i, const UploadCtx& ctx) {
-    // Attention weights — try regular upload first, fall back to GPTQ dequant
-    std::optional<ReleasePoolScope> attn_scope;  // Phase 4b may free 16-bit q/k/v/o
-    if (L.wq.qtype == QType::F16 || L.wq.qtype == QType::BF16)
-        attn_scope.emplace(ReleasePool::AttnSources);
-    UPLOAD_DENSE_OR_FAIL(L.wq, "wq", i, ctx);
-    UPLOAD_DENSE_OR_FAIL(L.wk, "wk", i, ctx);
-    UPLOAD_DENSE_OR_FAIL(L.wv, "wv", i, ctx);
-    UPLOAD_DENSE_OR_FAIL(L.wo, "wo", i, ctx);
-    attn_scope.reset();
-    // MLA (DeepSeek-V2/V3) latent-attention projections. UPLOAD_OR_FAIL no-ops when
-    // tensor.data==nullptr (non-MLA layers) or already on device, so safe to call
-    // unconditionally for every architecture. kv_a_layernorm uploads separately (QK-norm section).
-    UPLOAD_OR_FAIL(L.kv_a_proj, L.kv_a_proj.qtype, "kv_a_proj", i, ctx);
-    UPLOAD_OR_FAIL(L.kv_b_proj, L.kv_b_proj.qtype, "kv_b_proj", i, ctx);
-    UPLOAD_OR_FAIL(L.q_a_proj, L.q_a_proj.qtype, "q_a_proj", i, ctx);
-
-    // GPTQ fallback: if regular weight is missing but GPTQ tensors are present
-    struct {
-        Tensor& w;
-        TransformerLayer::GPTQWeight& gptq;
-        const char* name;
-    } attn_gptq[] = {
-        {L.wq, L.gptq_q, "q_proj"},
-        {L.wk, L.gptq_k, "k_proj"},
-        {L.wv, L.gptq_v, "v_proj"},
-        {L.wo, L.gptq_o, "o_proj"},
-    };
-    for (auto& [w, gptq, name] : attn_gptq) {
-        if (!w.on_device && gptq.qweight.data) {
-            if (!upload_gptq_weight(gptq, w, ctx.stream, ctx.gpu_allocs)) {
-                IMP_LOG_ERROR("Failed to dequant GPTQ %s for layer %d", name, i);
-                return false;
-            }
-            IMP_LOG_DEBUG("GPTQ dequant %s layer %d -> [%lld, %lld] FP16", name, i, (long long)w.shape[0],
-                          (long long)w.shape[1]);
-        }
-    }
-
-    // Attention norm (typically F32/F16, unquantized). For Qwen3.5/3.6 SafeTensors the BF16
-    // weight stores W (delta from 1.0); ctx.arch_norm_offset bakes the +1 in during BF16->FP16.
-    // GGUF F32 norms already carry the offset and are unaffected.
-    if (L.attn_norm.data && !L.attn_norm.on_device) {
-        if (!upload_weight(L.attn_norm, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true,
-                           ctx.arch_norm_offset, "attn_norm", i)) {
-            IMP_LOG_ERROR("Failed to upload attn_norm for layer %d", i);
-            return false;
-        }
-    }
-
-    // QK-norm weights (Qwen3-style per-head RMSNorm, F32 [head_dim]).
-    // Qwen3.5/3.6 also use the `1 + W` convention here.
-    if (L.attn_q_norm.data && !L.attn_q_norm.on_device) {
-        if (!upload_weight(L.attn_q_norm, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true,
-                           ctx.arch_norm_offset, "attn_q_norm", i)) {
-            IMP_LOG_ERROR("Failed to upload attn_q_norm for layer %d", i);
-            return false;
-        }
-    }
-    if (L.attn_k_norm.data && !L.attn_k_norm.on_device) {
-        if (!upload_weight(L.attn_k_norm, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true,
-                           ctx.arch_norm_offset, "attn_k_norm", i)) {
-            IMP_LOG_ERROR("Failed to upload attn_k_norm for layer %d", i);
-            return false;
-        }
-    }
-    if (!upload_mla_latent_norms(L, i, ctx))
+    if (!upload_lm_head_row_scales(m.out_proj_, m.out_norm_, m.out_proj_row_scales_, ctx))
         return false;
-    // Qwen4Exp gated residual: eight BF16 tensors per layer, uploaded with NO offset. hc_norm is
-    // the (1 + W) delta like the other Qwen norms, but hc_grouped_rmsnorm applies the +1 itself.
-    {
-        struct HcSlot {
-            Tensor* t;
-            const char* name;
-        };
-        const HcSlot hc_slots[] = {
-            {&L.hc_attn_norm, "hc_attn_norm"},     {&L.hc_attn_down, "hc_attn_down"},
-            {&L.hc_attn_up, "hc_attn_up"},         {&L.hc_attn_inject, "hc_attn_inject"},
-            {&L.hc_mlp_norm, "hc_mlp_norm"},       {&L.hc_mlp_down, "hc_mlp_down"},
-            {&L.hc_mlp_up, "hc_mlp_up"},           {&L.hc_mlp_inject, "hc_mlp_inject"},
-        };
-        for (const auto& s : hc_slots) {
-            if (s.t->data && !s.t->on_device) {
-                if (!upload_weight(*s.t, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true, 0.0f,
-                                   s.name, i)) {
-                    IMP_LOG_ERROR("Failed to upload %s for layer %d", s.name, i);
-                    return false;
-                }
-            }
-        }
-        // PLE (one layer) and QSA indexer (attention layers): BF16 tensors go up, no offset (the
-        // norms apply 1 + W in the kernel). The I64 hash buffers and the F8 table scale stay on the host.
-        const HcSlot ple_slots[] = {
-            {&L.ple_key_proj, "ple_key_proj"},   {&L.ple_value_proj, "ple_value_proj"},
-            {&L.ple_conv1d, "ple_conv1d"},       {&L.ple_norm_key, "ple_norm_key"},
-            {&L.ple_norm_query, "ple_norm_query"}, {&L.ple_norm_conv, "ple_norm_conv"},
-            {&L.qsa_index_qk, "qsa_index_qk"},     {&L.qsa_index_q_norm, "qsa_index_q_norm"},
-            {&L.qsa_index_k_norm, "qsa_index_k_norm"},
-        };
-        for (const auto& s : ple_slots) {
-            if (s.t->data && !s.t->on_device) {
-                if (!upload_weight(*s.t, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true, 0.0f,
-                                   s.name, i)) {
-                    IMP_LOG_ERROR("Failed to upload %s for layer %d", s.name, i);
-                    return false;
-                }
-            }
-        }
-    }
 
-    // Attention biases (Qwen2-style Q/K/V biases, F32)
-    struct NamedTensor {
-        Tensor* t;
-        const char* name;
-    };
-    const NamedTensor biases[] = {
-        {&L.q_bias, "q_bias"},
-        {&L.k_bias, "k_bias"},
-        {&L.v_bias, "v_bias"},
-        {&L.o_bias, "o_bias"},
-        {&L.attn_sinks, "attn_sinks"},
-        {&L.router_bias, "router_bias"},
-        {&L.expert_gate_bias, "expert_gate_bias"},
-        {&L.expert_up_bias, "expert_up_bias"},
-        {&L.expert_down_bias, "expert_down_bias"},
-    };
-    for (const auto& [bias, name] : biases) {
-        if (bias->data && !bias->on_device) {
-            if (!upload_unquantized_weight(*bias, QType::NONE, ctx.compute_dtype, ctx.stream,
-                                           ctx.gpu_allocs, true, name, i)) {
-                IMP_LOG_ERROR("Failed to upload attention bias for layer %d", i);
-                return false;
-            }
-        }
-    }
-
-    // Post-layer norms (Gemma-3/4)
-    const NamedTensor post_norms[] = {
-        {&L.post_attn_norm, "post_attn_norm"},
-        {&L.post_ffn_norm, "post_ffn_norm"},
-        {&L.post_attn_norm_bias, "post_attn_norm_bias"},
-        {&L.post_ffn_norm_bias, "post_ffn_norm_bias"},
-        {&L.ffn_pre_norm_2, "ffn_pre_norm_2"},
-        {&L.ffn_post_norm_1, "ffn_post_norm_1"},
-        {&L.ffn_post_norm_2, "ffn_post_norm_2"},
-        {&L.ffn_gate_inp_scale, "ffn_gate_inp_scale"},
-        {&L.layer_out_scale, "layer_out_scale"},
-        {&L.expert_down_scale, "expert_down_scale"},
-        {&L.pli_gate, "pli_gate"},
-        {&L.pli_proj, "pli_proj"},
-        {&L.pli_norm, "pli_norm"},
-    };
-    for (const auto& [norm, name] : post_norms) {
-        if (norm->data && !norm->on_device) {
-            if (!upload_unquantized_weight(*norm, QType::NONE, ctx.compute_dtype, ctx.stream,
-                                           ctx.gpu_allocs, true, name, i)) {
-                IMP_LOG_ERROR("Failed to upload post-layer norm for layer %d", i);
-                return false;
-            }
-        }
-    }
-
-    // rope_freqs: upload as raw FP32 (NOT converted to FP16).
-    // The RoPE kernel reads these as float* — FP16 conversion would corrupt them.
-    if (L.rope_freqs.data && !L.rope_freqs.on_device && L.rope_freqs.qtype == QType::F32) {
-        IMP_LOG_INFO("Layer %d: uploading rope_freqs as raw FP32 (%lld elements)", i,
-                     (long long)L.rope_freqs.numel());
-        size_t bytes = L.rope_freqs.nbytes();
-        void* d_data = nullptr;
-        IMP_CUDA_CHECK_LOG(weights_alloc(&d_data, bytes, ctx.stream, /*in_scope=*/false));
-        if (!d_data) {
-            IMP_LOG_ERROR("Failed to allocate GPU memory for rope_freqs layer %d", i);
-            return false;
-        }
-        IMP_CUDA_CHECK_LOG(
-            cudaMemcpyAsync(d_data, L.rope_freqs.data, bytes, cudaMemcpyHostToDevice, ctx.stream));
-        ctx.gpu_allocs.adopt(d_data, bytes);
-        L.rope_freqs.data = d_data;
-        L.rope_freqs.on_device = true;
-    }
-
-    return true;
-}
-
-// upload_layer_ffn_weights: w_gate/w_up/w_down + norms + MoE routing + shared experts for
-// one layer.
-static bool upload_layer_ffn_weights(TransformerLayer& L, int i, const UploadCtx& ctx) {
-    // FFN weights (dense path)
-    UPLOAD_DENSE_OR_FAIL(L.w_gate, "w_gate", i, ctx);
-    UPLOAD_DENSE_OR_FAIL(L.w_up, "w_up", i, ctx);
-    UPLOAD_DENSE_OR_FAIL(L.w_down, "w_down", i, ctx);
-
-    // GPTQ fallback for FFN weights
-    struct {
-        Tensor& w;
-        TransformerLayer::GPTQWeight& gptq;
-        const char* name;
-    } ffn_gptq[] = {
-        {L.w_gate, L.gptq_gate, "gate_proj"},
-        {L.w_up, L.gptq_up, "up_proj"},
-        {L.w_down, L.gptq_down, "down_proj"},
-    };
-    for (auto& [w, gptq, name] : ffn_gptq) {
-        if (!w.on_device && gptq.qweight.data) {
-            if (!upload_gptq_weight(gptq, w, ctx.stream, ctx.gpu_allocs)) {
-                IMP_LOG_ERROR("Failed to dequant GPTQ %s for layer %d", name, i);
-                return false;
-            }
-            IMP_LOG_DEBUG("GPTQ dequant %s layer %d -> [%lld, %lld] FP16", name, i, (long long)w.shape[0],
-                          (long long)w.shape[1]);
-        }
-    }
-
-    // FFN norm (typically F32/F16, no quant). Qwen3.5/3.6 SafeTensors stores
-    // it as delta `W` (actual gamma = 1 + W); ctx.arch_norm_offset adds the +1
-    // during BF16→FP16 conversion. GGUF F32 norms unaffected.
-    if (L.ffn_norm.data && !L.ffn_norm.on_device) {
-        if (!upload_weight(L.ffn_norm, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true,
-                           ctx.arch_norm_offset)) {
-            IMP_LOG_ERROR("Failed to upload ffn_norm for layer %d", i);
-            return false;
-        }
-    }
-
-    // MoE gate (routing weights, typically F32/F16)
-    UPLOAD_UNQUANT_OR_FAIL(L.moe_gate, "moe_gate", i, ctx);
-    UPLOAD_UNQUANT_OR_FAIL(L.attn_head_gate, "attn_head_gate", i, ctx);
-
-    // Router bias (Nemotron MoE)
-    UPLOAD_UNQUANT_OR_FAIL(L.moe_router_bias, "moe_router_bias", i, ctx);
-
-    // Shared expert weights (Nemotron/DeepSeek style)
-    if (L.w_up_shared.data && !L.w_up_shared.on_device) {
-        UPLOAD_DENSE_OR_FAIL(L.w_up_shared, "w_up_shared", i, ctx);
-    }
-    if (L.w_down_shared.data && !L.w_down_shared.on_device) {
-        UPLOAD_DENSE_OR_FAIL(L.w_down_shared, "w_down_shared", i, ctx);
-    }
-    if (L.w_gate_shared.data && !L.w_gate_shared.on_device) {
-        UPLOAD_DENSE_OR_FAIL(L.w_gate_shared, "w_gate_shared", i, ctx);
-    }
-    // Qwen3-Next / Qwen3.6 shared-expert input gate (FP32 [d_model]).
-    if (L.shared_expert_gate_inp.data && !L.shared_expert_gate_inp.on_device) {
-        UPLOAD_OR_FAIL(L.shared_expert_gate_inp, QType::F32, "shared_expert_gate_inp", i, ctx);
-    }
-
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// upload_layer_ssm_weights: SSM weights for one layer (Mamba2/Nemotron-H)
-// ---------------------------------------------------------------------------
-static bool upload_layer_ssm_weights(TransformerLayer& L, int i, const UploadCtx& ctx) {
-    // SSM weights (Mamba2)
-    if (L.ssm_in.data && !L.ssm_in.on_device) {
-        ReleasePoolScope scope(ReleasePool::GdnSources);
-        UPLOAD_OR_FAIL(L.ssm_in, L.ssm_in.qtype, "ssm_in", i, ctx);
-    }
-    if (L.ssm_out.data && !L.ssm_out.on_device) {
-        ReleasePoolScope scope(ReleasePool::GdnSources);
-        UPLOAD_OR_FAIL(L.ssm_out, L.ssm_out.qtype, "ssm_out", i, ctx);
-    }
-    // SSM tensors that convert to compute_dtype (FP16): conv1d weights, norm
-    struct NamedSsm {
-        Tensor* t;
-        const char* name;
-    };
-    const NamedSsm ssm_fp16[] = {
-        {&L.ssm_conv1d_w, "ssm_conv1d_w"},
-        {&L.ssm_conv1d_b, "ssm_conv1d_b"},
-        {&L.ssm_norm_w, "ssm_norm_w"},
-    };
-    for (const auto& [t, name] : ssm_fp16) {
+    // --- Encoder embedder extras (#836, nomic-bert) ---
+    for (auto* t : {&m.tok_emb_norm_, &m.tok_emb_norm_bias_, &m.token_types_}) {
         if (t->data && !t->on_device) {
-            if (!upload_unquantized_weight(*t, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs,
-                                           true, name, i)) {
-                IMP_LOG_ERROR("Failed to upload SSM tensor for layer %d", i);
+            if (!upload_unquantized_weight(*t, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs)) {
+                IMP_LOG_ERROR("Failed to upload encoder embedding norm/type tensor");
                 return false;
             }
         }
     }
-    // SSM scalars (A_log, D, dt_bias) must end up FP32 on device: the GDN/Mamba scan kernels
-    // read them as const float*. GGUF emits F32 directly; SafeTensors BF16-model checkpoints
-    // emit BF16, and h2d-copying the bytes verbatim let the kernel reinterpret BF16 as F32
-    // (wrong sign/exponent/mantissa), producing NaN in the first GDN layer - convert on host
-    // first. ssm_a additionally needs -exp() (HF stores the raw pre-transform A_log; GGUF/imp's
-    // kernel expects the post-transform value): verified GGUF[i] == -exp(HF_A_log[perm(i)]).
-    for (Tensor* t : {&L.ssm_a, &L.ssm_d, &L.ssm_dt_b}) {
-        if (!t->data || t->on_device)
-            continue;
-        const int64_t n_elem = t->numel();
-        const size_t fp32_bytes = static_cast<size_t>(n_elem) * sizeof(float);
-        void* d_data = nullptr;
-        checked_cuda_malloc(&d_data, fp32_bytes, ctx.stream);
-        if (!d_data) {
-            IMP_LOG_ERROR("Failed to allocate GPU memory for SSM F32 tensor in layer %d", i);
-            return false;
-        }
 
-        std::vector<float> h_fp32(static_cast<size_t>(n_elem));
-        if (t->qtype == QType::F32 || t->qtype == QType::NONE) {
-            std::memcpy(h_fp32.data(), t->data, fp32_bytes);
-        } else if (t->qtype == QType::BF16) {
-            const uint16_t* src = static_cast<const uint16_t*>(t->data);
-            for (int64_t k = 0; k < n_elem; ++k)
-                h_fp32[k] = bf16_to_float(src[k]);
-        } else if (t->qtype == QType::F16) {
-            const uint16_t* src = static_cast<const uint16_t*>(t->data);
-            for (int64_t k = 0; k < n_elem; ++k) {
-                h_fp32[k] = fp16_to_float(src[k]);
-            }
-        } else {
-            IMP_LOG_ERROR("SSM scalar tensor has unexpected qtype %u (layer %d)",
-                          std::to_underlying(t->qtype), i);
-            return false;
-        }
-
-        // Deciding the HF-to-GGUF A_log transform (-exp()) from dtype alone doesn't work: an HF
-        // checkpoint may store A_log as F32 too (Qwen3.5-4B does), and skipping the transform then
-        // fed the scan a positive decay rate that grew the state to inf (#1282). Decide from
-        // VALUES instead: -exp(x) is strictly negative for any real x, so any value >=0 can only be
-        // raw HF A_log. dtype is kept as an OR since BF16/F16 storage is HF-only regardless of sign.
-        const bool has_nonnegative = std::any_of(h_fp32.begin(), h_fp32.end(), [](float v) { return v >= 0.0f; });
-        const bool is_ssm_a_hf = (t == &L.ssm_a) &&
-                                 (t->qtype == QType::BF16 || t->qtype == QType::F16 || has_nonnegative);
-        if (is_ssm_a_hf) {
-            for (int64_t k = 0; k < n_elem; ++k) {
-                h_fp32[k] = -std::exp(h_fp32[k]);
-            }
-            if (i == 0) {
-                IMP_LOG_INFO(
-                    "HF GDN A_log: applied -exp() transform to ssm_a (layer 0 first 4 values: %.4f %.4f %.4f "
-                    "%.4f)",
-                    h_fp32[0], h_fp32[1], h_fp32[2], h_fp32[3]);
+    // Gemma-4 E-variant PLE table (E4B 262144 x 10752, 5.25 GiB FP16): read 21 KiB per token, so
+    // mapped pinned host memory (no-op without the table); the loop below uploads it on refusal.
+    (void)place_embedding_on_host(m.pli_table_, ctx.host_pinned_allocs);
+    // --- Qwen4Exp final hyper-connection mixer (BF16, no offset: the kernel applies 1 + W) and the
+    // Gemma-4 E-variant per-layer input tensors (plain w norm) ---
+    for (auto* t : {&m.hc_mixer_norm_, &m.hc_mixer_down_, &m.hc_mixer_up_, &m.pli_table_, &m.pli_model_proj_,
+                    &m.pli_proj_norm_}) {
+        if (t->data && !t->on_device) {
+            if (!upload_unquantized_weight(*t, QType::NONE, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs)) {
+                IMP_LOG_ERROR("Failed to upload hyper_connection_mixer / per-layer input tensor");
+                return false;
             }
         }
-        if (const cudaError_t e = h2d_copy(d_data, h_fp32.data(), fp32_bytes, ctx.stream); e != cudaSuccess) {
-            IMP_LOG_ERROR("SSM F32 tensor H2D copy failed (layer %d): %s", i, cudaGetErrorString(e));
-            ctx.gpu_allocs.adopt(d_data, fp32_bytes);  // owner frees it with the rest of the failed load
-            return false;
-        }
-
-        ctx.gpu_allocs.adopt(d_data, fp32_bytes);
-        t->data = d_data;
-        t->qtype = QType::F32;
-        t->on_device = true;
     }
-
-    // GDN alpha/beta upload via gemm_dispatch like every quantized weight. Pre-dequanting to
-    // FP16 on host (raw_quant=false) left L.gdn_*_qtype at Q8_0 after conversion, so
-    // gemm_dispatch re-interpreted the FP16 bytes as Q8_0 blocks (~80x too-large values,
-    // immediate state collapse). Upload raw Q8_0 instead so the qtype stays consistent with the
-    // on-device bytes.
-    if (L.gdn_gate.data && !L.gdn_gate.on_device) {
-        ReleasePoolScope scope(ReleasePool::GdnSources);
-        UPLOAD_OR_FAIL(L.gdn_gate, L.gdn_gate.qtype, "gdn_gate", i, ctx);
-    }
-    if (L.gdn_alpha.data && !L.gdn_alpha.on_device) {
-        UPLOAD_OR_FAIL(L.gdn_alpha, L.gdn_alpha.qtype, "gdn_alpha", i, ctx);
-    }
-    if (L.gdn_beta.data && !L.gdn_beta.on_device) {
-        UPLOAD_OR_FAIL(L.gdn_beta, L.gdn_beta.qtype, "gdn_beta", i, ctx);
-    }
-    // Kimi-Linear KDA (null elsewhere, UPLOAD_OR_FAIL no-ops on them).
-    UPLOAD_OR_FAIL(L.kda_k_proj, L.kda_k_proj.qtype, "kda_k_proj", i, ctx);
-    UPLOAD_OR_FAIL(L.kda_v_proj, L.kda_v_proj.qtype, "kda_v_proj", i, ctx);
-    UPLOAD_OR_FAIL(L.kda_f_a, L.kda_f_a.qtype, "kda_f_a", i, ctx);
-    UPLOAD_OR_FAIL(L.kda_g_a, L.kda_g_a.qtype, "kda_g_a", i, ctx);
-
-    // GDN input projection fusion (M=1 decode GEMV): tries the full 4-way pack (ssm_in+
-    // gdn_gate+gdn_alpha+gdn_beta -> one weight) first, falls back to the alpha+beta-only 2-way
-    // pack if ssm_in/gdn_gate aren't FP16/BF16 (raw-quant Q*_K, NVFP4 prequant). Originals stay
-    // live for prefill's unchanged 4-call path; decode opts in via the executor at n==1.
-    auto& a = L.ssm_in;
-    auto& b = L.gdn_gate;
-    auto& c = L.gdn_alpha;
-    auto& d = L.gdn_beta;
-
-    auto fp_uniform = [](QType q, QType expect) {
-        return q == expect && (q == QType::F16 || q == QType::BF16);
-    };
-
-    bool four_way_ok =
-        a.data && a.on_device && b.data && b.on_device && c.data && c.on_device && d.data && d.on_device &&
-        a.ndim == 2 && b.ndim == 2 && c.ndim == 2 && d.ndim == 2 &&
-        (a.qtype == QType::F16 || a.qtype == QType::BF16) && fp_uniform(b.qtype, a.qtype) &&
-        fp_uniform(c.qtype, a.qtype) && fp_uniform(d.qtype, a.qtype) && a.shape[1] == b.shape[1] &&
-        a.shape[1] == c.shape[1] && a.shape[1] == d.shape[1] && c.shape[0] == d.shape[0];
-
-    if (four_way_ok) {
-        int64_t conv_channels = a.shape[0];
-        int64_t inner = b.shape[0];
-        int64_t n_heads = c.shape[0];
-        int64_t d_model = a.shape[1];
-        int64_t total_out = conv_channels + inner + (2 * n_heads);
-        size_t es = 2;  // F16 / BF16 = 2 bytes
-        size_t total_bytes = static_cast<size_t>(total_out) * d_model * es;
-        void* d_packed = nullptr;
-        ReleasePoolScope pack_scope(ReleasePool::GdnPacks);  // Phase 4b frees it (default pool kept 1137 MiB)
-        if (weights_alloc(&d_packed, total_bytes, ctx.stream) == cudaSuccess && d_packed) {
-            ctx.gpu_allocs.adopt(d_packed, total_bytes);
-            char* base = static_cast<char*>(d_packed);
-            // Concat in N (rows): each weight is a contiguous [out, d_model] block,
-            // so plain cudaMemcpyAsync into the packed buffer's row range is the
-            // entire pack op.
-            size_t bytes_a = static_cast<size_t>(conv_channels) * d_model * es;
-            size_t bytes_b = static_cast<size_t>(inner) * d_model * es;
-            size_t bytes_c = static_cast<size_t>(n_heads) * d_model * es;
-            IMP_CUDA_CHECK_LOG(
-                cudaMemcpyAsync(base, a.data, bytes_a, cudaMemcpyDeviceToDevice, ctx.stream));
-            IMP_CUDA_CHECK_LOG(
-                cudaMemcpyAsync(base + bytes_a, b.data, bytes_b, cudaMemcpyDeviceToDevice, ctx.stream));
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(base + bytes_a + bytes_b, c.data, bytes_c,
-                                                cudaMemcpyDeviceToDevice, ctx.stream));
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(base + bytes_a + bytes_b + bytes_c, d.data, bytes_c,
-                                                cudaMemcpyDeviceToDevice, ctx.stream));
-            int64_t packed_shape[2] = {total_out, d_model};
-            L.gdn_input_packed = Tensor(d_packed, a.qtype, 2, packed_shape, true);
-            L.gdn_packed_conv_channels = static_cast<int>(conv_channels);
-            L.gdn_packed_inner = static_cast<int>(inner);
-            L.gdn_packed_n_heads = static_cast<int>(n_heads);
-            IMP_LOG_DEBUG("  layer %d: gdn_input_packed [%lld, %lld] %.2f MiB", i, (long long)total_out,
-                          (long long)d_model, total_bytes / (1024.0 * 1024.0));
-        } else {
-            IMP_LOG_WARN(
-                "layer %d: gdn_input_packed alloc failed (%zu bytes), falling back to 2-way / 4-call", i,
-                total_bytes);
-        }
-    }
-
-    // Step-1 fallback: alpha+beta only (decode 2-way fusion). Skipped if
-    // gdn_input_packed already covers the same case.
-    if (!L.gdn_input_packed.data && c.data && c.on_device && d.data && d.on_device && c.ndim == 2 &&
-        d.ndim == 2 && c.qtype == d.qtype && (c.qtype == QType::F16 || c.qtype == QType::BF16) &&
-        c.shape[0] == d.shape[0] && c.shape[1] == d.shape[1]) {
-        // Weights are [out, in] = [n_heads, d_model]: the pack is the row concat [2 * n_heads,
-        // d_model], alpha rows first. A column interleave ([n_heads, 2 * d_model]) leaves beta unwritten.
-        int64_t n_heads = c.shape[0];
-        int64_t d_model = c.shape[1];
-        size_t es = 2;
-        size_t half_bytes = static_cast<size_t>(n_heads) * static_cast<size_t>(d_model) * es;
-        size_t total_bytes = 2 * half_bytes;
-        void* d_packed = nullptr;
-        if (weights_alloc(&d_packed, total_bytes, ctx.stream, /*in_scope=*/false) == cudaSuccess &&
-            d_packed) {
-            ctx.gpu_allocs.adopt(d_packed, total_bytes);
-            IMP_CUDA_CHECK_LOG(
-                cudaMemcpyAsync(d_packed, c.data, half_bytes, cudaMemcpyDeviceToDevice, ctx.stream));
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(static_cast<char*>(d_packed) + half_bytes, d.data, half_bytes,
-                                               cudaMemcpyDeviceToDevice, ctx.stream));
-            int64_t packed_shape[2] = {2 * n_heads, d_model};
-            L.gdn_alpha_beta_packed = Tensor(d_packed, c.qtype, 2, packed_shape, true);
-            IMP_LOG_DEBUG("  layer %d: gdn_alpha_beta_packed [%lld, %lld] %.2f KiB (Step-1 fallback)", i,
-                          (long long)(2 * n_heads), (long long)d_model, total_bytes / 1024.0);
-        }
-    }
-
     return true;
 }
 
-// Pass 1: non-expert per-layer weights. model.upload_host_layers_ (--gpu-layers) layers keep their
-// verbatim matmuls on host, pinned when the whole set fits host RAM (layer_host_keep.h).
-static bool upload_pass1_layers(Model& model, const UploadCtx& ctx) {
-    const bool pin_ok = host_ram_holds(host_keep_bytes(model, &dequant_gpu_supported));
-    auto pin = [&](size_t bytes) -> void* {
-        PinnedBuffer buf = pin_ok ? PinnedBuffer::acquire(cuda_host_pinned_allocator(), bytes) : PinnedBuffer();
-        void* p = buf.data();
-        if (p)
-            ctx.host_pinned_allocs.push_back(std::move(buf));
-        return p;
-    };
-    return upload_pass1_keeping_host(model, &dequant_gpu_supported, pin, [&](TransformerLayer& L, int i) {
-        return upload_layer_attention_weights(L, i, ctx) && upload_layer_ffn_weights(L, i, ctx) &&
-               upload_layer_ssm_weights(L, i, ctx);
-    });
-}
-
-// upload_expert_weights (Pass 2): handles packed 3D and per-expert 2D expert tensors.
-// Phase 1 fills layer_expert_bytes (host_expert_fit.h) and returns total_expert_bytes.
-static size_t compute_expert_layer_costs_(const std::vector<TransformerLayer>& layers, int n_layers,
-                                          std::vector<size_t>& layer_expert_bytes, bool nvfp4_prequant) {
-    size_t total_expert_bytes = 0;
-    layer_expert_bytes.assign(n_layers, 0);
-    for (int i = 0; i < n_layers; ++i) {
-        // NVFP4 experts on the card also get their phase-3 SfAtom scales (host_expert_fit.h).
-        layer_expert_bytes[i] = layer_host_expert_bytes(layers[i]) +
-                                (nvfp4_prequant ? layer_nvfp4_expert_sf_bytes(layers[i]) : 0);
-        total_expert_bytes += layer_expert_bytes[i];
-    }
-    return total_expert_bytes;
-}
-
-// Phase 2: picks which MoE layers' experts stay on GPU vs go to host. Honors the VRAM
-// reserve Engine passes (KV cache + workspaces + FP16 cache), WSL2/WDDM driver overhead
-// (10% aggressive if all fit, else 30% conservative, or an explicit override), and
-// moe.force_host_experts=N. Re-arms the g_cached_free_mem/g_total_allocated/g_vram_reserve
-// trio so per-expert checked_cuda_malloc calls don't double-count the reserve.
-static void decide_expert_layer_placement_(const std::vector<size_t>& layer_expert_bytes,
-                                           size_t total_expert_bytes, size_t expert_reserve_bytes,
-                                           int n_layers, std::vector<bool>& experts_upload_layer,
-                                           bool is_nvfp4_prequant) {
-    if (total_expert_bytes == 0)
+// One NVFP4 prequant scale tensor to the device; on failure it stays on host.
+static void upload_scale_(Tensor& t, cudaStream_t stream, WeightSet& allocs, int& scale_count) {
+    if (!t.data || t.on_device || t.numel() == 0)
         return;
+    void* d_ptr = scale_to_device(t.data, t.nbytes(), stream, allocs);
+    if (!d_ptr)
+        return;  // stays on host
+    t.data = d_ptr;
+    t.on_device = true;
+    scale_count++;
+}
 
-    // imp's own books, not the device (I4): the placement is identical on identical starts.
-    const size_t free_mem = vram_planned_free_bytes();
-    vram_i4_probe("expert_placement");
+// Experts that stayed on host keep their micro-scales there: the expert cache stages both
+// halves of an NVFP4 expert into one slot, so a scale in VRAM would be the wrong address
+// space and wasted VRAM on a layer moved out precisely because it didn't fit. They are
+// still pinned, in ONE slab per projection, for the same per-allocation discipline as the
+// weights.
+static void pin_host_proj_scales_(Model& m, int N, int layer, const char* kind) {
+    size_t total = 0;
+    std::vector<Tensor*> host_scales;
+    host_scales.reserve(N);
+    for (int e = 0; e < N; ++e) {
+        std::string k = "L" + std::to_string(layer) + "." + kind + "." + std::to_string(e);
+        auto it = m.nvfp4_scratch_.find(k);
+        if (it == m.nvfp4_scratch_.end())
+            return;
+        Tensor& ws = it->second.weight_scale;
+        if (!ws.data || ws.on_device || ws.numel() == 0)
+            return;
+        total += ws.nbytes();
+        host_scales.push_back(&ws);
+    }
+    if (total == 0)
+        return;
+    // Same rule as the weights above: the device expert cache reads these
+    // through a device view, so an unpinned scale keeps the whole layer on
+    // the host LRU path. Skipped only when the host has no RAM to spare.
+    if (!process_diag_moe_pin_host_experts() && !g_pin_host_experts_fits)
+        return;  // stays on host, unpinned
+    PinnedBuffer pin = PinnedBuffer::acquire(cuda_host_pinned_allocator(), total, HostPinnedKind::Mapped);
+    if (pin.empty())
+        return;  // stays on mmap: slower, still correct
+    char* dst = static_cast<char*>(pin.data());
+    for (Tensor* ws : host_scales) {
+        const size_t b = ws->nbytes();
+        std::memcpy(dst, ws->data, b);
+        ws->data = dst;
+        dst += b;
+    }
+    m.host_pinned_allocs_.push_back(std::move(pin));
+}
 
-    // Overhead 10 % (aggressive, former moe.expert_overhead_pct) if ALL experts fit with it, else 30 %
-    // (conservative). Saves users from a silent large perf penalty on Qwen3-Coder-30B/
-    // Qwen3.6-35B-class MoE models where the conservative default unnecessarily offloads
-    // experts to host.
-    int overhead_pct = 10;
-    {
-        size_t aggressive_overhead = static_cast<size_t>(free_mem * 10 / 100);
-        size_t aggressive_reserve = expert_reserve_bytes + aggressive_overhead;
-        size_t aggressive_budget = (free_mem > aggressive_reserve) ? (free_mem - aggressive_reserve) : 0;
-        if (aggressive_budget < total_expert_bytes) {
-            overhead_pct = 30;
-        } else {
-            IMP_LOG_INFO(
-                "Expert offload: all experts fit with 10%% overhead "
-                "(%.2f GiB experts, %.2f GiB free) — picking aggressive.",
-                total_expert_bytes / (1024.0 * 1024.0 * 1024.0), free_mem / (1024.0 * 1024.0 * 1024.0));
+// One (layer, projection) of NVFP4 expert micro-scales: host-resident experts pin, device
+// experts get one contiguous device slab. Returns 1 when a device slab uploaded, else 0.
+static int slab_proj_scales_(Model& m, std::vector<Tensor>& experts, int layer, const char* kind,
+                             cudaStream_t stream, int& scale_count) {
+    const int N = static_cast<int>(experts.size());
+    if (N == 0)
+        return 0;
+    if (!experts[0].on_device) {
+        pin_host_proj_scales_(m, N, layer, kind);
+        return 0;
+    }
+    std::vector<NvFP4PreQuantWeight*> grp(N, nullptr);
+    size_t e_ms = 0;
+    for (int e = 0; e < N; ++e) {
+        std::string k = "L" + std::to_string(layer) + "." + kind + "." + std::to_string(e);
+        auto it = m.nvfp4_scratch_.find(k);
+        if (it == m.nvfp4_scratch_.end())
+            return 0;  // not NVFP4-prequant experts — leave to per-tensor upload
+        Tensor& ws = it->second.weight_scale;
+        if (!ws.data || ws.on_device || ws.numel() == 0)
+            return 0;
+        size_t b = ws.nbytes();
+        if (e == 0)
+            e_ms = b;
+        else if (b != e_ms)
+            return 0;  // ragged — bail, per-tensor upload still correct
+        grp[e] = &it->second;
+    }
+    if (e_ms == 0)
+        return 0;
+    void* slab = nullptr;
+    // Booked as WEIGHTS (gpt-oss-20b NVFP4: 72 slabs, 1139 MiB).
+    if (weights_alloc(&slab, static_cast<size_t>(N) * e_ms, stream, /*in_scope=*/false) != cudaSuccess)
+        return 0;
+    // Single base alloc; ~Model frees it once.
+    m.gpu_allocations_.adopt(slab, static_cast<size_t>(N) * e_ms);
+    return static_cast<int>(upload_scale_slab(slab, grp, e_ms, stream, scale_count));
+}
+
+namespace {
+// diagnostics.audit_nvfp4_scales: weight_scale_2 and input_scale stats over the prequant scratch.
+struct Nvfp4ScaleAudit {
+    float ws2_min = 1e30f, ws2_max = -1e30f, ws2_sum = 0.0f;
+    int ws2_count = 0, ws2_zero = 0;
+    std::vector<std::pair<std::string, float>> ws2_samples;
+    // Same stats for input_scale (FP32 scalar per Linear, optional).
+    float is_min = 1e30f, is_max = -1e30f, is_sum = 0.0f;
+    int is_count = 0, is_zero = 0, is_present = 0;
+    int is_scalar_count = 0, is_per_channel_count = 0;
+    struct InputScaleSample {
+        std::string name;
+        int ndim = 0;
+        int64_t shape[4] = {};
+        size_t numel = 0;
+        float first_val = 0.0f;
+    };
+    std::vector<InputScaleSample> is_samples;
+};
+}  // namespace
+
+// Adds one scratch entry's host-side weight_scale_2 and input_scale to the audit stats.
+static void audit_scale_stats_(Nvfp4ScaleAudit& a, const std::string& name, const NvFP4PreQuantWeight& sc) {
+    // Audit weight_scale_2 BEFORE upload (it's still a host pointer).
+    if (sc.weight_scale_2.data && !sc.weight_scale_2.on_device) {
+        size_t n = sc.weight_scale_2.numel();
+        const float* p = static_cast<const float*>(sc.weight_scale_2.data);
+        for (size_t i = 0; i < n; ++i) {
+            float v = p[i];
+            if (v == 0.0f)
+                a.ws2_zero++;
+            a.ws2_min = std::min(a.ws2_min, v);
+            a.ws2_max = std::max(a.ws2_max, v);
+            a.ws2_sum += v;
+            a.ws2_count++;
+        }
+        if (a.ws2_samples.size() < 8) {
+            a.ws2_samples.emplace_back(name, p[0]);
         }
     }
-    // NVFP4 experts: 10 % like the aggressive pick. Host-resident they are served by the expert
-    // cache; at 0 % Kimi-Linear (24.7 GiB experts + SfAtom, 28.5 GiB free) went all-on-card and
-    // the phase-3 SfAtom build ran out of memory.
-    if (is_nvfp4_prequant)
-        overhead_pct = 10;
-    size_t overhead = static_cast<size_t>(free_mem * overhead_pct / 100);
-    size_t total_reserve = expert_reserve_bytes + overhead;
-    size_t budget = (free_mem > total_reserve) ? (free_mem - total_reserve) : 0;
-    int force_host_n = process_diag_moe_force_host_experts();
-    force_host_n = std::max(force_host_n, 0);
-
-    // NVFP4 experts that do not all fit: every layer goes to the host and the VRAM the
-    // partial upload would have taken becomes expert-cache slots. A resident layer buys a
-    // 100% hit rate on 1/n_layers of the work for ~1.17 GiB; the same VRAM in the cache
-    // buys ~27 slots/layer on EVERY layer. Measured 2026-09-22, Qwen3.8-Flash-Next: the
-    // greedy partial upload put 13 layers on the card, left the cache 0 slots and the load
-    // was refused outright; all-on-host with the freed VRAM serves 77 tok/s.
-    if (is_nvfp4_prequant && budget < total_expert_bytes && force_host_n == 0) {
-        int moe_layers = 0;
-        for (int i = 0; i < n_layers; ++i)
-            if (layer_expert_bytes[i] > 0)
-                moe_layers++;
-        IMP_LOG_INFO(
-            "NVFP4 experts (%.2f GiB) do not fit the %.2f GiB budget: all %d MoE layer(s) stay "
-            "host-resident so the expert cache gets the VRAM (a partial upload starves it).",
-            total_expert_bytes / (1024.0 * 1024.0 * 1024.0), budget / (1024.0 * 1024.0 * 1024.0),
-            moe_layers);
-        return;  // experts_upload_layer stays all-false
-    }
-
-    if (budget >= total_expert_bytes && force_host_n == 0) {
-        for (int i = 0; i < n_layers; ++i) {
-            if (layer_expert_bytes[i] > 0)
-                experts_upload_layer[i] = true;
+    if (sc.input_scale.data && !sc.input_scale.on_device) {
+        a.is_present++;
+        size_t n = sc.input_scale.numel();
+        if (n <= 1)
+            a.is_scalar_count++;
+        else
+            a.is_per_channel_count++;
+        const float* p = static_cast<const float*>(sc.input_scale.data);
+        for (size_t i = 0; i < n; ++i) {
+            float v = p[i];
+            if (v == 0.0f)
+                a.is_zero++;
+            a.is_min = std::min(a.is_min, v);
+            a.is_max = std::max(a.is_max, v);
+            a.is_sum += v;
+            a.is_count++;
         }
+        if (a.is_samples.size() < 8) {
+            Nvfp4ScaleAudit::InputScaleSample s;
+            s.name = name;
+            s.ndim = sc.input_scale.ndim;
+            for (int d = 0; d < s.ndim && d < 4; ++d)
+                s.shape[d] = sc.input_scale.shape[d];
+            s.numel = n;
+            s.first_val = p[0];
+            a.is_samples.push_back(std::move(s));
+        }
+    }
+}
+
+static void log_nvfp4_audit_(const Nvfp4ScaleAudit& a, size_t n_scratch) {
+    if (a.ws2_count > 0) {
         IMP_LOG_INFO(
-            "Expert weights: %.2f GiB -> uploading ALL to GPU "
-            "(%.2f GiB free, %.2f GiB reserve)",
-            total_expert_bytes / (1024.0 * 1024.0 * 1024.0), free_mem / (1024.0 * 1024.0 * 1024.0),
-            expert_reserve_bytes / (1024.0 * 1024.0 * 1024.0));
-    } else if (force_host_n > 0) {
-        // Debug: force last N MoE layers to host. Still respect budget for
-        // the ones we do upload.
-        std::vector<int> moe_layer_idxs;
-        for (int i = 0; i < n_layers; ++i)
-            if (layer_expert_bytes[i] > 0)
-                moe_layer_idxs.push_back(i);
-        int skip_from = std::max(0, (int)moe_layer_idxs.size() - force_host_n);
-        size_t uploaded = 0;
-        int n_uploaded = 0;
-        for (int k = 0; k < skip_from; ++k) {
-            int i = moe_layer_idxs[k];
-            if (uploaded + layer_expert_bytes[i] <= budget) {
-                experts_upload_layer[i] = true;
-                uploaded += layer_expert_bytes[i];
-                n_uploaded++;
+            "NVFP4 audit: weight_scale_2 stats — count=%d zeros=%d "
+            "min=%.6g max=%.6g mean=%.6g",
+            a.ws2_count, a.ws2_zero, a.ws2_min, a.ws2_max, a.ws2_sum / a.ws2_count);
+        for (const auto& [n, v] : a.ws2_samples) {
+            IMP_LOG_INFO("  sample: %s = %.6g", n.c_str(), v);
+        }
+    }
+    if (a.is_count > 0) {
+        IMP_LOG_INFO(
+            "NVFP4 audit: input_scale present in %d/%zu Linears "
+            "(scalar=%d per_channel=%d), "
+            "stats — count=%d zeros=%d min=%.6g max=%.6g mean=%.6g",
+            a.is_present, n_scratch, a.is_scalar_count, a.is_per_channel_count, a.is_count, a.is_zero,
+            a.is_min, a.is_max, a.is_sum / a.is_count);
+        for (const auto& s : a.is_samples) {
+            char shape_str[64];
+            int off = 0;
+            off += snprintf(shape_str + off, sizeof(shape_str) - off, "[");
+            for (int d = 0; d < s.ndim; ++d) {
+                off += snprintf(shape_str + off, sizeof(shape_str) - off, "%s%lld", d > 0 ? "," : "",
+                                (long long)s.shape[d]);
             }
+            snprintf(shape_str + off, sizeof(shape_str) - off, "]");
+            IMP_LOG_INFO("  sample: %s.input_scale ndim=%d shape=%s numel=%zu first=%.6g", s.name.c_str(),
+                         s.ndim, shape_str, s.numel, s.first_val);
         }
-        IMP_LOG_INFO(
-            "Expert weights (IMP_FORCE_HOST_EXPERTS=%d): uploading %d/%zu MoE layers, %d forced to host",
-            force_host_n, n_uploaded, moe_layer_idxs.size(), force_host_n);
     } else {
-        // Partial upload: greedily upload layers until budget exhausted
-        size_t uploaded = 0;
-        int n_uploaded = 0, n_total_moe = 0;
-        for (int i = 0; i < n_layers; ++i) {
-            if (layer_expert_bytes[i] == 0)
-                continue;
-            n_total_moe++;
-            if (uploaded + layer_expert_bytes[i] <= budget) {
-                experts_upload_layer[i] = true;
-                uploaded += layer_expert_bytes[i];
-                n_uploaded++;
-            }
-        }
         IMP_LOG_INFO(
-            "Expert weights: %.2f GiB total, uploading %d/%d MoE layers "
-            "(%.2f GiB on GPU, %.2f GiB on host, %.2f GiB free, "
-            "%.2f GiB reserve)",
-            total_expert_bytes / (1024.0 * 1024.0 * 1024.0), n_uploaded, n_total_moe,
-            uploaded / (1024.0 * 1024.0 * 1024.0),
-            (total_expert_bytes - uploaded) / (1024.0 * 1024.0 * 1024.0),
-            free_mem / (1024.0 * 1024.0 * 1024.0), expert_reserve_bytes / (1024.0 * 1024.0 * 1024.0));
+            "NVFP4 audit: no input_scale tensors found "
+            "(model uses purely dynamic input act-quant)");
     }
-
-    // Re-arm the cached free-memory window so per-expert checked_cuda_malloc
-    // calls don't fall back to a sync cudaMemGetInfo on every tensor.
-    g_cached_free_mem = free_mem;
-    g_total_allocated = 0;
-    g_vram_reserve = 0;  // budget already accounted for above
 }
 
-static bool upload_expert_weights(std::vector<TransformerLayer>& layers, int n_layers,
-                                  size_t expert_reserve_bytes, const UploadCtx& ctx) {
-    std::vector<size_t> layer_expert_bytes;
-    size_t total_expert_bytes = compute_expert_layer_costs_(layers, n_layers, layer_expert_bytes,
-                                                            ctx.is_nvfp4_prequant);
-
-    std::vector<bool> experts_upload_layer(n_layers, false);
-    decide_expert_layer_placement_(layer_expert_bytes, total_expert_bytes, expert_reserve_bytes, n_layers,
-                                   experts_upload_layer, ctx.is_nvfp4_prequant);
-
-    // A host-resident NVFP4 placement is servable: the expert cache stages those experts per
-    // layer and the fused kernels address its slot pool. Whether the cache will be big enough
-    // cannot be decided here - it's sized in init_weights()' workspace pass, which runs after.
-    // This only reports; the refusal lives in GraphExecutor::verify_host_expert_placement(),
-    // once both the promotion and the real cache exist.
-    // One decision for the whole model, before the first projection is pinned.
-    g_pin_host_experts_fits = !ctx.is_nvfp4_prequant ||
-                              host_experts_pinnable(layer_expert_bytes, experts_upload_layer, n_layers);
-    if (expert_placement_needs_host_path(ctx.is_nvfp4_prequant, layer_expert_bytes,
-                                         experts_upload_layer)) {
-        const int host_layers = expert_placement_host_layers(layer_expert_bytes, experts_upload_layer);
-        size_t free_mem = 0;
-        (void)vram_diag_mem_info(&free_mem, nullptr);  // log line only
-        IMP_LOG_INFO(
-            "NVFP4 experts: %d MoE layer(s) stay host-resident (%zu MiB of experts, %zu MiB free) — "
-            "they will be served from the expert cache. Decode on those layers is materially "
-            "slower than resident; the load is refused later if the cache cannot hold them.",
-            host_layers, total_expert_bytes / (size_t{1024} * 1024), free_mem / (size_t{1024} * 1024));
+// Same rule as the slab path: a scale whose weight is host-resident stays on host, for
+// experts declined for ragged shapes or a bailed-out projection. Asking the weight itself
+// rather than tracking a parallel flag keeps the two in agreement (the failure mode behind
+// both #1384 and #1403).
+static bool weight_is_host_expert_(const Model& m, const std::string& name) {
+    bool weight_is_host_expert = false;
+    if (const auto ek = parse_expert_key(name); ek.valid && ek.layer < m.n_layers()) {
+        const auto& L = m.layers_[ek.layer];
+        const std::vector<Tensor>& vec = (ek.kind == NvFP4ExpertKey::Kind::Gate) ? L.expert_w_gate
+                                         : (ek.kind == NvFP4ExpertKey::Kind::Up) ? L.expert_w_up
+                                                                                 : L.expert_w_down;
+        if (ek.expert < static_cast<int>(vec.size()))
+            weight_is_host_expert = (vec[ek.expert].data != nullptr && !vec[ek.expert].on_device);
     }
-
-    HostExpertPinner pinner(ctx.host_pinned_allocs);  // joins on every return path
-
-    // Upload expert weights for each layer
-    for (int i = 0; i < n_layers; ++i) {
-        TransformerLayer& L = layers[i];
-
-        // MoE expert weights, two paths: (A) packed 3D *_exps - quantized types (Q6_K/Q8_0/Q4_0)
-        // upload raw bytes and dequant on-the-fly in run_moe_ffn; F16/BF16/F32 dequant/upload and
-        // slice into per-expert views. (B) per-expert 2D tensors upload individually (legacy
-        // per-expert GGUF format).
-
-        auto upload_packed_experts = [&](Tensor& packed, QType qtype, std::vector<Tensor>& expert_vec,
-                                         const char* name) -> bool {
-            if (!packed.data || packed.ndim < 3)
-                return true;  // nothing to do
-            if (packed.on_device)
-                return true;  // already on GPU (e.g. from Gemma 4 fused split)
-
-            // gpt-oss MXFP4 experts stay host-resident raw: the executor's pre_dequant phase converts
-            // them to NVFP4 and registers the grouped NVFP4 path. Uploading raw MXFP4 here would
-            // leave them in a format no MoE kernel consumes (NaN); the F16-slice fallback also
-            // mis-strides MXFP4 bytes.
-            if (ctx.mxfp4_experts_deferred && qtype == QType::MXFP4) {
-                IMP_LOG_DEBUG("  %s: gpt-oss MXFP4 experts kept host-resident for NVFP4 convert", name);
-                return true;
-            }
-
-            int n_experts = static_cast<int>(packed.shape[0]);
-            int64_t rows = packed.shape[1];
-            int64_t cols = packed.shape[2];
-
-            // Path A1: Quantized types -- upload raw bytes to GPU if they fit,
-            // otherwise keep on host (mmap'd) with optional pinning for H2D.
-            if (dequant_gpu_supported(qtype)) {
-                size_t row_bytes = qtype_row_bytes(qtype, cols);
-                size_t expert_raw = static_cast<size_t>(rows) * row_bytes;
-                size_t total_raw = static_cast<size_t>(n_experts) * expert_raw;
-
-                if (experts_upload_layer[i]) {
-                    // Suspend-to-RAM warm hit: restore the raw expert bytes from
-                    // the host snapshot instead of re-copying from mmap.
-                    char keybuf[96];
-                    const char* key = (g_warm || g_upload_log) ? make_weight_key(keybuf, name, i) : nullptr;
-                    if (key && g_warm &&
-                        g_warm->try_restore(key, packed, ctx.stream, ctx.gpu_allocs, kWarmOps,
-                                            g_upload_log)) {
-                        IMP_LOG_DEBUG("  %s: %d experts restored from snapshot (%.2f MiB)", name,
-                                      n_experts, total_raw / (1024.0 * 1024.0));
-                        return true;
-                    }
-                    // Upload raw quantized bytes to GPU (respects VRAM reserve)
-                    void* gpu_ptr = nullptr;
-                    cudaError_t err = checked_cuda_malloc(&gpu_ptr, total_raw, ctx.stream);
-                    if (err == cudaSuccess) {
-                        // Freed on ctx.stream if the copy fails, else handed to the model's set.
-                        WeightOwned gpu = WeightOwned::adopt(gpu_ptr, total_raw, ctx.stream);
-                        cudaError_t cpy_err = h2d_copy(gpu_ptr, packed.data, total_raw, ctx.stream);
-                        if (cpy_err != cudaSuccess) {
-                            IMP_LOG_ERROR("  %s: h2d_copy failed: %s", name, cudaGetErrorString(cpy_err));
-                            return false;
-                        }
-                        const QType src_qtype = packed.qtype;
-                        const int64_t src_numel = packed.numel();
-                        packed.data = gpu_ptr;
-                        packed.on_device = true;
-                        ctx.gpu_allocs.adopt(gpu.release(), total_raw);
-                        if (key && g_upload_log) {
-                            const void* const rec_allocs[] = {gpu_ptr};
-                            g_upload_log->record(key, rec_allocs, 1, packed, src_qtype, src_numel,
-                                                 total_raw);
-                        }
-                        IMP_LOG_DEBUG("  %s: %d experts uploaded to GPU (%.2f MiB)", name, n_experts,
-                                      total_raw / (1024.0 * 1024.0));
-                        return true;
-                    }
-                    // cudaMalloc failed — fall through to host path
-                    IMP_LOG_WARN("  %s: cudaMalloc failed for %.2f MiB, falling back to host", name,
-                                 total_raw / (1024.0 * 1024.0));
-                }
-
-                // Host path: pin memory for fast async DMA H2D during decode.
-                // WSL2: cudaHostRegister on mmap'd memory can succeed and DMA stale data.
-                if (device_under_wddm()) {
-                    // WSL2: cudaHostRegister fails on mmap'd memory. Instead,
-                    // allocate fresh pinned memory and copy mmap'd data there.
-                    // This enables true async DMA H2D (no per-token CPU memcpy).
-                    // Mapped: the device expert cache gathers misses zero-copy from this slab.
-                    const void* src_raw = packed.data;
-                    PinnedBuffer pinned_buf = PinnedBuffer::acquire_filled(total_raw, HostPinnedKind::Mapped,
-                                                                           [&](void* p) {
-                                                                               memcpy(p, src_raw, total_raw);
-                                                                           });
-                    if (!pinned_buf.empty()) {
-                        packed.data = pinned_buf.data();
-                        ctx.host_pinned_allocs.push_back(std::move(pinned_buf));
-                        IMP_LOG_INFO("  %s: WSL2 pinned copy (%.2f MiB, DMA-ready)", name,
-                                     total_raw / (1024.0 * 1024.0));
-                    } else {
-                        cudaGetLastError();  // clear sticky CUDA error state
-                        IMP_LOG_INFO(
-                            "  %s: WSL2 pinned alloc failed, falling back to "
-                            "unpinned mmap (%.2f MiB)",
-                            name, total_raw / (1024.0 * 1024.0));
-                    }
-                } else {
-                    // T5b: the registration is owned, so an early return between
-                    // here and teardown cannot leave a page-locked region behind
-                    // (memory/host_pinned.h). It logs its own failure.
-                    HostRegistration reg =
-                        HostRegistration::acquire_read_only(packed.data, total_raw);
-                    if (!reg.empty()) {
-                        ctx.host_pinned.push_back(std::move(reg));
-                        IMP_LOG_DEBUG("  %s: %d experts, raw %s pinned on host (%.2f MiB)", name, n_experts,
-                                      qtype == QType::Q6_K   ? "Q6_K"
-                                      : qtype == QType::Q8_0 ? "Q8_0"
-                                                             : "Q4_0",
-                                      total_raw / (1024.0 * 1024.0));
-                    }
-                }
-
-                return true;
-            }
-
-            // Path A2: Unquantized (F16/BF16/F32) -- dequant to FP16, slice per-expert.
-            int64_t flat_shape[4] = {static_cast<int64_t>(n_experts) * rows, cols, 0, 0};
-            Tensor flat(packed.data, packed.qtype, 2, flat_shape, packed.on_device);
-
-            if (!upload_weight(flat, qtype, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs, true, 0.0f,
-                               name, i)) {
-                IMP_LOG_ERROR("Failed to upload packed %s for layer %d", name, i);
-                return false;
-            }
-
-            expert_vec.resize(n_experts);
-            size_t expert_bytes = static_cast<size_t>(rows) * cols * sizeof(uint16_t);
-            for (int e = 0; e < n_experts; e++) {
-                char* ptr = static_cast<char*>(flat.data) + (e * expert_bytes);
-                int64_t eshape[4] = {rows, cols, 0, 0};
-                expert_vec[e] = Tensor(ptr, QType::F16, 2, eshape, true);
-            }
-            packed = Tensor();
-            return true;
-        };
-
-        {
-            // Fused gate_up (Gemma 4) is freed by the split below: its own release-on-free pool, so
-            // the freed chunks leave the process instead of parking beside live weights (1134 MiB).
-            std::optional<ReleasePoolScope> split_scope;
-            if (L.expert_up_packed.data == nullptr && L.expert_gate_packed.ndim >= 3)
-                split_scope.emplace(ReleasePool::ExpertSplit);
-            if (!upload_packed_experts(L.expert_gate_packed, L.expert_gate_packed.qtype, L.expert_w_gate,
-                                       "expert_gate_exps"))
-                return false;
-        }
-
-        // Gemma 4: splits the fused ffn_gate_up_exps [n_exp,2*n_ff_exp,d_model] (rows [0,n_ff_exp)
-        // = gate, [n_ff_exp,2*n_ff_exp) = up) into separate gate/up packed tensors via cudaMemcpy2D
-        // on GPU, then frees the fused buffer. Host-resident layers get the same split so MoE
-        // dispatch finds expert_up_packed; without it a host-resident layer's null
-        // expert_up_packed falls back to an uninitialized expert_w_up[eidx] (garbage output). Gated
-        // on !experts_upload_layer[i]; upload-destined layers use the GPU split path instead.
-        if (!experts_upload_layer[i] && L.expert_gate_packed.data && !L.expert_gate_packed.on_device &&
-            L.expert_up_packed.data == nullptr && L.expert_gate_packed.ndim >= 3 &&
-            (L.expert_gate_packed.shape[1] & 1) == 0 && dequant_gpu_supported(L.expert_gate_packed.qtype)) {
-            int64_t n_exp = L.expert_gate_packed.shape[0];
-            int64_t fused_rows = L.expert_gate_packed.shape[1];
-            int64_t cols = L.expert_gate_packed.shape[2];
-            int64_t half_rows = fused_rows / 2;
-            size_t row_bytes = qtype_row_bytes(L.expert_gate_packed.qtype, cols);
-            size_t half_raw = static_cast<size_t>(n_exp) * half_rows * row_bytes;
-            size_t src_pitch = static_cast<size_t>(fused_rows) * row_bytes;
-            size_t dst_pitch = static_cast<size_t>(half_rows) * row_bytes;
-
-            // Allocate two pinned host buffers for the split halves.
-            PinnedBuffer gate_pin = PinnedBuffer::acquire(cuda_host_pinned_allocator(), half_raw);
-            PinnedBuffer up_pin = PinnedBuffer::acquire(cuda_host_pinned_allocator(), half_raw);
-            if (gate_pin.empty() || up_pin.empty()) {
-                // Whichever one succeeded releases itself on the way out — the
-                // hand-written unwind is gone (T5a/T5b, memory/host_pinned.h).
-                IMP_LOG_ERROR("Gemma 4: host split pinned alloc failed (layer %d, %.1f MiB each)", i,
-                              half_raw / (1024.0 * 1024.0));
-                return false;
-            }
-            void* gate_buf = gate_pin.data();
-            void* up_buf = up_pin.data();
-
-            const char* src_base = static_cast<const char*>(L.expert_gate_packed.data);
-            for (int64_t e = 0; e < n_exp; ++e) {
-                // gate half = rows [0, half_rows)
-                memcpy(static_cast<char*>(gate_buf) + (e * dst_pitch), src_base + (e * src_pitch), dst_pitch);
-                // up half = rows [half_rows, fused_rows)
-                memcpy(static_cast<char*>(up_buf) + (e * dst_pitch), src_base + (e * src_pitch) + dst_pitch,
-                       dst_pitch);
-            }
-
-            int64_t split_shape[4] = {n_exp, half_rows, cols, 0};
-            L.expert_gate_packed = Tensor(gate_buf, L.expert_gate_packed.qtype, 3, split_shape, false);
-            L.expert_up_packed = Tensor(up_buf, L.expert_gate_packed.qtype, 3, split_shape, false);
-            L.expert_up_packed.qtype = L.expert_gate_packed.qtype;
-            ctx.host_pinned_allocs.push_back(std::move(gate_pin));
-            ctx.host_pinned_allocs.push_back(std::move(up_pin));
-            IMP_LOG_INFO("Gemma 4: host-split fused gate_up_exps layer %d (n_ff_exp=%ld, %.1f MiB each)", i,
-                         (long)half_rows, half_raw / (1024.0 * 1024.0));
-        }
-
-        if (L.expert_gate_packed.data && L.expert_gate_packed.on_device &&
-            L.expert_up_packed.data == nullptr && L.expert_gate_packed.ndim >= 3 &&
-            (L.expert_gate_packed.shape[1] & 1) == 0 && dequant_gpu_supported(L.expert_gate_packed.qtype)) {
-            int64_t n_exp = L.expert_gate_packed.shape[0];
-            int64_t fused_rows = L.expert_gate_packed.shape[1];
-            int64_t cols = L.expert_gate_packed.shape[2];
-            int64_t half_rows = fused_rows / 2;
-            size_t row_bytes = qtype_row_bytes(L.expert_gate_packed.qtype, cols);
-            size_t half_raw = static_cast<size_t>(n_exp) * half_rows * row_bytes;
-
-            // Two half buffers, fused freed after the copies: transient 1.0x fused, resident 1.0x.
-            void* up_buf = nullptr;
-            cudaError_t e2 = checked_cuda_malloc(&up_buf, half_raw, ctx.stream);
-            if (e2 != cudaSuccess) {
-                IMP_LOG_ERROR("Gemma 4: cudaMalloc failed for fused expert split (layer %d, %.1f MiB)", i,
-                              half_raw / (1024.0 * 1024.0));
-                return false;
-            }
-            // Freed on ctx.stream by the 2 copy-failure returns below, else handed to the model's set.
-            WeightOwned up = WeightOwned::adopt(up_buf, half_raw, ctx.stream);
-
-            size_t dst_pitch = static_cast<size_t>(half_rows) * row_bytes;
-            size_t src_pitch = static_cast<size_t>(fused_rows) * row_bytes;
-            const char* src_base = static_cast<const char*>(L.expert_gate_packed.data);
-
-            // Copy up half (rows [half_rows, fused_rows)) into the new up buffer.
-            cudaError_t cp = cudaMemcpy2DAsync(up_buf, dst_pitch, src_base + dst_pitch, src_pitch, dst_pitch,
-                                               n_exp, cudaMemcpyDeviceToDevice, ctx.stream);
-            if (cp != cudaSuccess) {
-                IMP_LOG_ERROR("Gemma 4: cudaMemcpy2DAsync failed (layer %d): %s", i, cudaGetErrorString(cp));
-                return false;
-            }
-            // Gate half into its own buffer, then the fused buffer is freed. The in-place fallback
-            // keeps the fused allocation with a dead back half (Gemma-4-26B: 30 x 136 MiB).
-            void* gate_buf = L.expert_gate_packed.data;
-            void* gate_own = nullptr;
-            if (checked_cuda_malloc(&gate_own, half_raw, ctx.stream) == cudaSuccess) {
-                cp = cudaMemcpy2DAsync(gate_own, dst_pitch, src_base, src_pitch, dst_pitch, n_exp,
-                                       cudaMemcpyDeviceToDevice, ctx.stream);
-                if (cp != cudaSuccess) {
-                    IMP_LOG_ERROR("Gemma 4: gate split memcpy failed (layer %d): %s", i,
-                                  cudaGetErrorString(cp));
-                    ctx.gpu_allocs.adopt(gate_own, half_raw);  // ctx.gpu_allocs is the model's: freed with it
-                    ctx.gpu_allocs.adopt(up.release(), half_raw);
-                    return false;
-                }
-                release_upload_alloc(ctx.gpu_allocs, gate_buf, 2 * half_raw, ctx.stream);
-                gate_buf = gate_own;
-                ctx.gpu_allocs.adopt(gate_own, half_raw);
-            } else {
-                // Compacts the gate half in-place: row e (offset e*src_pitch) moves to e*dst_pitch.
-                // With dst_pitch < src_pitch expert e+1's dst overlaps expert e's src region, so
-                // experts are walked forward and copied one at a time, not as one 2D launch.
-                for (int64_t e = 1; e < n_exp; ++e) {  // e=0 already at the right offset
-                    cudaError_t cp_e = cudaMemcpyAsync(const_cast<char*>(src_base) + (e * dst_pitch),
-                                                       src_base + (e * src_pitch), dst_pitch,
-                                                       cudaMemcpyDeviceToDevice, ctx.stream);
-                    if (cp_e != cudaSuccess) {
-                        IMP_LOG_ERROR("Gemma 4: gate compact memcpy failed (layer %d, expert %ld): %s", i,
-                                      (long)e, cudaGetErrorString(cp_e));
-                        return false;
-                    }
-                }
-            }
-
-            // The fused source buffer was compacted in place or freed: a weight snapshot taken later
-            // would capture post-split bytes the resume replay would split again. Suspend is
-            // unsupported for this model.
-            if (ctx.model)
-                ctx.model->mark_device_sources_mutated();
-
-            int64_t split_shape[4] = {n_exp, half_rows, cols, 0};
-            L.expert_gate_packed = Tensor(gate_buf, L.expert_gate_packed.qtype, 3, split_shape, true);
-            L.expert_up_packed = Tensor(up_buf, L.expert_gate_packed.qtype, 3, split_shape, true);
-            L.expert_up_packed.qtype = L.expert_gate_packed.qtype;
-            ctx.gpu_allocs.adopt(up.release(), half_raw);
-            IMP_LOG_INFO("Gemma 4: split fused gate_up_exps layer %d (n_ff_exp=%ld, %.1f MiB each)", i,
-                         (long)half_rows, half_raw / (1024.0 * 1024.0));
-        }
-
-        if (!upload_packed_experts(L.expert_up_packed, L.expert_up_packed.qtype, L.expert_w_up,
-                                   "expert_up_exps"))
-            return false;
-        if (!upload_packed_experts(L.expert_down_packed, L.expert_down_packed.qtype, L.expert_w_down,
-                                   "expert_down_exps"))
-            return false;
-
-        // Path B: per-expert 2D tensors (from per-expert GGUF or llm-compressor NVFP4 format).
-        // Respect the experts_upload_layer budget flag — skip if experts for this layer
-        // don't fit in the remaining VRAM budget.
-        if (experts_upload_layer[i]) {
-            char ename[48];
-            for (size_t e = 0; e < L.expert_w_gate.size(); ++e) {
-                if (!L.expert_w_gate[e].data || L.expert_w_gate[e].on_device)
-                    continue;
-                snprintf(ename, sizeof(ename), "expert_w_gate.%zu", e);
-                if (!upload_weight(L.expert_w_gate[e], L.expert_gate_packed.qtype, ctx.compute_dtype,
-                                   ctx.stream, ctx.gpu_allocs, true, 0.0f, ename, i)) {
-                    IMP_LOG_ERROR("Failed to upload expert_w_gate[%zu] for layer %d", e, i);
-                    return false;
-                }
-            }
-            for (size_t e = 0; e < L.expert_w_up.size(); ++e) {
-                if (!L.expert_w_up[e].data || L.expert_w_up[e].on_device)
-                    continue;
-                snprintf(ename, sizeof(ename), "expert_w_up.%zu", e);
-                if (!upload_weight(L.expert_w_up[e], L.expert_up_packed.qtype, ctx.compute_dtype, ctx.stream,
-                                   ctx.gpu_allocs, true, 0.0f, ename, i)) {
-                    IMP_LOG_ERROR("Failed to upload expert_w_up[%zu] for layer %d", e, i);
-                    return false;
-                }
-            }
-            for (size_t e = 0; e < L.expert_w_down.size(); ++e) {
-                if (!L.expert_w_down[e].data || L.expert_w_down[e].on_device)
-                    continue;
-                snprintf(ename, sizeof(ename), "expert_w_down.%zu", e);
-                if (!upload_weight(L.expert_w_down[e], L.expert_down_packed.qtype, ctx.compute_dtype,
-                                   ctx.stream, ctx.gpu_allocs, true, 0.0f, ename, i)) {
-                    IMP_LOG_ERROR("Failed to upload expert_w_down[%zu] for layer %d", e, i);
-                    return false;
-                }
-            }
-            // F16 experts -> one [ne, rows, cols] buffer each (expert_pack.h).
-            const ExpertPackAlloc pa = [&](size_t b) {
-                void* d = nullptr;
-                return checked_cuda_malloc(&d, b, ctx.stream) == cudaSuccess ? d : nullptr;
-            };
-            const ExpertPackRelease pr = [&](void* p, size_t b) {
-                release_upload_alloc(ctx.gpu_allocs, p, b, ctx.stream);
-            };
-            for (auto [v, pk] : {std::pair{&L.expert_w_gate, &L.expert_gate_packed},
-                                 std::pair{&L.expert_w_up, &L.expert_up_packed},
-                                 std::pair{&L.expert_w_down, &L.expert_down_packed}})
-                (void)pack_device_experts(*v, *pk, ctx.gpu_allocs, pa, pr, ctx.stream);
-        } else {
-            // Host-resident per-expert 2D BF16 tensors: converted BF16->FP16 in pinned host memory,
-            // since the legacy MoE GEMM path's cuBLAS call rejects mixed FP16-activation x BF16-weight
-            // (status 15). Only fires for unquantized per-expert BF16 (e.g. DeepSeek-V2 SafeTensors);
-            // quantized types stay raw and go through dequant-on-the-fly instead.
-            auto convert_host_bf16 = [&](std::vector<Tensor>& expert_vec) {
-                for (Tensor& w : expert_vec) {
-                    if (!w.data || w.on_device || w.qtype != QType::BF16)
-                        continue;
-                    int64_t n_elem = w.numel();
-                    size_t bytes = static_cast<size_t>(n_elem) * sizeof(uint16_t);
-                    PinnedBuffer pin = PinnedBuffer::acquire(cuda_host_pinned_allocator(), bytes);
-                    if (pin.empty()) {
-                        IMP_LOG_WARN(
-                            "Host expert BF16→FP16: pinned alloc failed "
-                            "(%.1f MiB) — expert stays BF16, GEMM will fail",
-                            bytes / (1024.0 * 1024.0));
-                        continue;
-                    }
-                    uint16_t* pinned = pin.as<uint16_t>();
-                    const uint16_t* src = static_cast<const uint16_t*>(w.data);
-                    for (int64_t k = 0; k < n_elem; ++k)
-                        pinned[k] = float_to_fp16(bf16_to_float(src[k]));
-                    w = Tensor(pinned, QType::F16, w.ndim, w.shape, /*on_device=*/false);
-                    ctx.host_pinned_allocs.push_back(std::move(pin));
-                }
-            };
-            convert_host_bf16(L.expert_w_gate);
-            convert_host_bf16(L.expert_w_up);
-            convert_host_bf16(L.expert_w_down);
-
-            // Host-resident NVFP4 experts: copies mmap'd bytes into pinned host memory (same reason as
-            // the packed-GGUF path - WSL2 can't page-lock an mmap in place, so cudaMemcpyAsync from it
-            // stages synchronously in-driver at far lower bandwidth). ONE pinned buffer per projection,
-            // not one per expert: pinning is syscall-heavy, and a per-expert buffer costs orders of
-            // magnitude more time in cudaHostAlloc/cudaFreeHost than the transfer time it saves; a
-            // per-projection buffer also lands the experts contiguously as a side benefit.
-            auto pin_host_nvfp4_experts = [&](std::vector<Tensor>& expert_vec) {
-                if (!ctx.is_nvfp4_prequant || expert_vec.empty())
-                    return;
-                size_t total = 0;
-                for (const Tensor& w : expert_vec) {
-                    if (!w.data || w.on_device || w.qtype == QType::BF16)
-                        return;  // mixed placement: leave the whole projection alone
-                    total += w.nbytes();
-                }
-                if (total == 0)
-                    return;
-                // Host-resident NVFP4 experts reach this line, and for them the pinned slab is
-                // not the opt-in trade moe.pin_host_experts describes: it is what the device
-                // expert cache maps. Without it decode falls to the host LRU path and CUDA
-                // graphs stay off - measured 2026-09-22 on Qwen3.8-Flash-Next, real prose:
-                // 30.3 tok/s on the host path against 74.5-79.6 with the device cache.
-                // Pinning is skipped only when the host cannot spare the pages.
-                if (!process_diag_moe_pin_host_experts() && !g_pin_host_experts_fits)
-                    return;
-                pinner.pin(expert_vec, total);  // joined when upload_expert_weights returns
-            };
-            pin_host_nvfp4_experts(L.expert_w_gate);
-            pin_host_nvfp4_experts(L.expert_w_up);
-            pin_host_nvfp4_experts(L.expert_w_down);
-        }
-    }
-
-    return true;
+    return weight_is_host_expert;
 }
+
+// Upload NVFP4 pre-quantized scale tensors. Single scratch map keyed by
+// canonical slot name; replaced the per-layer NvFP4PreQuantWeight slots.
+static void upload_nvfp4_scales_(Model& m, cudaStream_t stream) {
+    int scale_count = 0;
+    // Diagnostic (diagnostics.audit_nvfp4_scales): dumps per-slot weight_scale_2 (tensor-level
+    // FP32 scalar) stats before upload, to bisect NVFP4 long-form bugs by comparing scale
+    // ranges against a known-good model.
+    const bool audit = imp::process_diag_audit_nvfp4_scales();
+    Nvfp4ScaleAudit stats;
+    if (audit) {
+        stats.ws2_samples.reserve(8);
+        stats.is_samples.reserve(8);
+    }
+    // NVFP4 MoE expert micro-scales: uploads one CONTIGUOUS slab per (layer, projection) so
+    // experts[e].scales = base + e*e_ms. Otherwise each expert's weight_scale is a separate
+    // cudaMallocAsync landing at non-adjacent addresses, forcing the decode-cache borrow to
+    // allocate a contiguous copy and free the scattered originals at load time (#679 copy/free
+    // dance). A single slab makes that borrow zero-copy; per-expert sub-blocks stay
+    // byte-identical to individual uploads.
+    {
+        int moe_scale_slabs = 0;
+        for (size_t i = 0; i < m.layers_.size(); ++i) {
+            moe_scale_slabs += slab_proj_scales_(m, m.layers_[i].expert_w_gate, static_cast<int>(i),
+                                                 "expert_w_gate", stream, scale_count);
+            moe_scale_slabs += slab_proj_scales_(m, m.layers_[i].expert_w_up, static_cast<int>(i),
+                                                 "expert_w_up", stream, scale_count);
+            moe_scale_slabs += slab_proj_scales_(m, m.layers_[i].expert_w_down, static_cast<int>(i),
+                                                 "expert_w_down", stream, scale_count);
+        }
+        if (moe_scale_slabs > 0)
+            IMP_LOG_INFO(
+                "NVFP4 MoE expert micro-scales: %d contiguous (layer,proj) slabs "
+                "(zero-copy decode borrow, no load-time scale copy)",
+                moe_scale_slabs);
+    }
+    for (auto& [name, sc] : m.nvfp4_scratch_) {
+        if (audit)
+            audit_scale_stats_(stats, name, sc);
+        const bool weight_is_host_expert = weight_is_host_expert_(m, name);
+        // A host expert's scale stays on host. The slab pass above already
+        // pinned it per projection; if that pass declined (ragged shapes,
+        // missing entry) it stays on the mmap, which is slower but correct.
+        if (!weight_is_host_expert) {
+            upload_scale_(sc.weight_scale, stream, m.gpu_allocations_, scale_count);
+        }
+        upload_scale_(sc.weight_scale_2, stream, m.gpu_allocations_, scale_count);
+        // input_scale: Phase 0 reads the scalar from the mmap into Tensor::act_scale
+        // (pre_dequant_phase0_nvfp4_loader.cpp); no GEMM reads the tensor. Uploaded in audit mode only.
+        if (audit) {
+            upload_scale_(sc.input_scale, stream, m.gpu_allocations_, scale_count);
+        }
+    }
+    if (audit)
+        log_nvfp4_audit_(stats, m.nvfp4_scratch_.size());
+    if (scale_count > 0)
+        IMP_LOG_INFO("NVFP4 prequant: uploaded %d scale tensors to GPU", scale_count);
+}
+
+// After the final sync: freed-source log, ready flag, warm-hit count and log, warm-cache write,
+// closing log line.
+static void finish_upload_(Model& m, const WeightSnapshot* disk_cache, bool warm_cache, bool fully_cold,
+                           const std::string& warm_cache_dir) {
+    if (g_upload_freed > 0)
+        IMP_LOG_INFO(
+            "Weight upload: freed %.1f MiB of fused expert sources, split pool still reserves %.1f MiB",
+            g_upload_freed / (1024.0 * 1024.0),
+            release_on_free_pool_reserved(ReleasePool::ExpertSplit) / (1024.0 * 1024.0));
+
+    m.gpu_weights_ready_ = true;
+    m.last_warm_hits_ = g_warm ? g_warm->hits() : 0;
+    if (g_warm)
+        IMP_LOG_INFO("Warm restore: %d uploads served from %s", g_warm->hits(),
+                     disk_cache ? "the on-disk warm cache" : "the suspend snapshot");
+
+    // Fully-cold load: persist the transformed records so the NEXT boot skips
+    // the conversion work. Best-effort; skipped for models whose device
+    // sources were mutated in place during upload (Gemma-4 fused split).
+    if (warm_cache && fully_cold && !m.device_sources_mutated_ && !m.source_path_.empty())
+        (void)weight_cache_write(m,
+                                 weight_cache_path_for(m.source_path_, warm_cache_dir));  // best-effort, logs
+
+    IMP_LOG_INFO("All model weights uploaded to GPU (%zu allocations)", m.gpu_allocations_.size());
+}
+
+}  // namespace imp::wupload::detail
+
+namespace imp {
+
+using namespace wupload::detail;  // upload pass state and phases (weight_upload_internal.h, above)
 
 // ---------------------------------------------------------------------------
 // Model::upload_weights_gpu
@@ -2026,29 +816,7 @@ bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t 
         }
     } staging_guard;
 
-    // Suspend-to-RAM: always log uploads (metadata only); consume an armed
-    // warm snapshot for this pass if one matches (memory/weight_snapshot.h).
-    if (!upload_log_)
-        upload_log_ = std::make_unique<WeightUploadLog>();
-    g_upload_log = upload_log_.get();
-    if (WeightSnapshot* warm = weight_snapshot_take_armed()) {
-        if (warm->matches(*this)) {
-            g_warm = warm;
-            IMP_LOG_INFO("Warm resume: weight snapshot armed (%.2f GiB host)",
-                         warm->total_bytes() / (1024.0 * 1024.0 * 1024.0));
-        } else {
-            IMP_LOG_WARN("Armed weight snapshot does not match this model (arch/layers) — ignoring");
-        }
-    }
-
-    // On-disk warm cache (memory/weight_cache_file.h): consulted only when no
-    // suspend snapshot is armed. Owns its blobs for the duration of this pass.
-    std::unique_ptr<WeightSnapshot> disk_cache;
-    if (!g_warm && warm_cache && !source_path_.empty()) {
-        disk_cache = weight_cache_load(weight_cache_path_for(source_path_, warm_cache_dir), *this);
-        if (disk_cache)
-            g_warm = disk_cache.get();
-    }
+    std::unique_ptr<WeightSnapshot> disk_cache = arm_warm_sources_(*this, warm_cache, warm_cache_dir);
     const bool fully_cold = (g_warm == nullptr);
 
     // Use Engine's computed reserve (workspace + KV cache + SSM state + safety)
@@ -2092,39 +860,8 @@ bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t 
                   config_.is_nvfp4_prequant,
                   this};
 
-    // --- Embeddings, output norm, output projection ---
-    if (!upload_embeddings_and_output(tok_emb_, out_norm_, out_proj_, ctx)) {
+    if (!upload_model_globals_(*this, ctx))
         return false;
-    }
-    if (!upload_lm_head_row_scales(out_proj_, out_norm_, out_proj_row_scales_, ctx))
-        return false;
-
-    // --- Encoder embedder extras (#836, nomic-bert) ---
-    for (auto* t : {&tok_emb_norm_, &tok_emb_norm_bias_, &token_types_}) {
-        if (t->data && !t->on_device) {
-            if (!upload_unquantized_weight(*t, QType::NONE, ctx.compute_dtype, ctx.stream,
-                                           ctx.gpu_allocs)) {
-                IMP_LOG_ERROR("Failed to upload encoder embedding norm/type tensor");
-                return false;
-            }
-        }
-    }
-
-    // Gemma-4 E-variant PLE table (E4B 262144 x 10752, 5.25 GiB FP16): read 21 KiB per token, so
-    // mapped pinned host memory (no-op without the table); the loop below uploads it on refusal.
-    (void)place_embedding_on_host(pli_table_, ctx.host_pinned_allocs);
-    // --- Qwen4Exp final hyper-connection mixer (BF16, no offset: the kernel applies 1 + W) and the
-    // Gemma-4 E-variant per-layer input tensors (plain w norm) ---
-    for (auto* t :
-         {&hc_mixer_norm_, &hc_mixer_down_, &hc_mixer_up_, &pli_table_, &pli_model_proj_, &pli_proj_norm_}) {
-        if (t->data && !t->on_device) {
-            if (!upload_unquantized_weight(*t, QType::NONE, ctx.compute_dtype, ctx.stream,
-                                           ctx.gpu_allocs)) {
-                IMP_LOG_ERROR("Failed to upload hyper_connection_mixer / per-layer input tensor");
-                return false;
-            }
-        }
-    }
 
     // Two-pass upload: Pass 1 uploads all non-expert per-layer weights (attention, FFN, norms,
     // SSM, shared experts, routing), whose VRAM cost is hard to estimate up front. Pass 2 reads
@@ -2148,253 +885,13 @@ bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t 
     g_cached_free_mem = 0;
     g_total_allocated = 0;
 
-
     if (!upload_expert_weights(layers_, n_layers(), expert_reserve_bytes, ctx)) {
         return false;
     }
     upload_batch_fit_.host_experts_unpinned = !g_pin_host_experts_fits;
 
-    // Upload NVFP4 pre-quantized scale tensors. Single scratch map keyed by
-    // canonical slot name; replaced the per-layer NvFP4PreQuantWeight slots.
-    if (config_.is_nvfp4_prequant) {
-        int scale_count = 0;
-        // Diagnostic (diagnostics.audit_nvfp4_scales): dumps per-slot weight_scale_2 (tensor-level
-        // FP32 scalar) stats before upload, to bisect NVFP4 long-form bugs by comparing scale
-        // ranges against a known-good model.
-        const bool audit = imp::process_diag_audit_nvfp4_scales();
-        float ws2_min = 1e30f, ws2_max = -1e30f, ws2_sum = 0.0f;
-        int ws2_count = 0, ws2_zero = 0;
-        std::vector<std::pair<std::string, float>> ws2_samples;
-        // Same stats for input_scale (FP32 scalar per Linear, optional).
-        float is_min = 1e30f, is_max = -1e30f, is_sum = 0.0f;
-        int is_count = 0, is_zero = 0, is_present = 0;
-        int is_scalar_count = 0, is_per_channel_count = 0;
-        struct InputScaleSample {
-            std::string name;
-            int ndim = 0;
-            int64_t shape[4] = {};
-            size_t numel = 0;
-            float first_val = 0.0f;
-        };
-        std::vector<InputScaleSample> is_samples;
-        if (audit) {
-            ws2_samples.reserve(8);
-            is_samples.reserve(8);
-        }
-        auto upload_scale = [&](Tensor& t) {
-            if (!t.data || t.on_device || t.numel() == 0)
-                return;
-            void* d_ptr = scale_to_device(t.data, t.nbytes(), stream, gpu_allocations_);
-            if (!d_ptr)
-                return;  // stays on host
-            t.data = d_ptr;
-            t.on_device = true;
-            scale_count++;
-        };
-        // NVFP4 MoE expert micro-scales: uploads one CONTIGUOUS slab per (layer, projection) so
-        // experts[e].scales = base + e*e_ms. Otherwise each expert's weight_scale is a separate
-        // cudaMallocAsync landing at non-adjacent addresses, forcing the decode-cache borrow to
-        // allocate a contiguous copy and free the scattered originals at load time (#679 copy/free
-        // dance). A single slab makes that borrow zero-copy; per-expert sub-blocks stay
-        // byte-identical to individual uploads.
-        {
-            int moe_scale_slabs = 0;
-            auto slab_proj_scales = [&](std::vector<Tensor>& experts, int layer, const char* kind) {
-                const int N = static_cast<int>(experts.size());
-                if (N == 0)
-                    return;
-                // Experts that stayed on host keep their micro-scales there: the expert cache stages both
-                // halves of an NVFP4 expert into one slot, so a scale in VRAM would be the wrong address
-                // space and wasted VRAM on a layer moved out precisely because it didn't fit. They are
-                // still pinned, in ONE slab per projection, for the same per-allocation discipline as the
-                // weights.
-                if (!experts[0].on_device) {
-                    size_t total = 0;
-                    std::vector<Tensor*> host_scales;
-                    host_scales.reserve(N);
-                    for (int e = 0; e < N; ++e) {
-                        std::string k = "L" + std::to_string(layer) + "." + kind + "." +
-                                        std::to_string(e);
-                        auto it = nvfp4_scratch_.find(k);
-                        if (it == nvfp4_scratch_.end())
-                            return;
-                        Tensor& ws = it->second.weight_scale;
-                        if (!ws.data || ws.on_device || ws.numel() == 0)
-                            return;
-                        total += ws.nbytes();
-                        host_scales.push_back(&ws);
-                    }
-                    if (total == 0)
-                        return;
-                    // Same rule as the weights above: the device expert cache reads these
-                    // through a device view, so an unpinned scale keeps the whole layer on
-                    // the host LRU path. Skipped only when the host has no RAM to spare.
-                    if (!process_diag_moe_pin_host_experts() && !g_pin_host_experts_fits)
-                        return;  // stays on host, unpinned
-                    PinnedBuffer pin = PinnedBuffer::acquire(cuda_host_pinned_allocator(), total, HostPinnedKind::Mapped);
-                    if (pin.empty())
-                        return;  // stays on mmap: slower, still correct
-                    char* dst = static_cast<char*>(pin.data());
-                    for (Tensor* ws : host_scales) {
-                        const size_t b = ws->nbytes();
-                        std::memcpy(dst, ws->data, b);
-                        ws->data = dst;
-                        dst += b;
-                    }
-                    host_pinned_allocs_.push_back(std::move(pin));
-                    return;
-                }
-                std::vector<NvFP4PreQuantWeight*> grp(N, nullptr);
-                size_t e_ms = 0;
-                for (int e = 0; e < N; ++e) {
-                    std::string k =
-                        "L" + std::to_string(layer) + "." + kind + "." + std::to_string(e);
-                    auto it = nvfp4_scratch_.find(k);
-                    if (it == nvfp4_scratch_.end())
-                        return;  // not NVFP4-prequant experts — leave to per-tensor upload
-                    Tensor& ws = it->second.weight_scale;
-                    if (!ws.data || ws.on_device || ws.numel() == 0)
-                        return;
-                    size_t b = ws.nbytes();
-                    if (e == 0)
-                        e_ms = b;
-                    else if (b != e_ms)
-                        return;  // ragged — bail, per-tensor upload still correct
-                    grp[e] = &it->second;
-                }
-                if (e_ms == 0)
-                    return;
-                void* slab = nullptr;
-                // Booked as WEIGHTS (gpt-oss-20b NVFP4: 72 slabs, 1139 MiB).
-                if (weights_alloc(&slab, static_cast<size_t>(N) * e_ms, stream, /*in_scope=*/false) !=
-                    cudaSuccess)
-                    return;
-                // Single base alloc; ~Model frees it once.
-                gpu_allocations_.adopt(slab, static_cast<size_t>(N) * e_ms);
-                moe_scale_slabs += upload_scale_slab(slab, grp, e_ms, stream, scale_count);
-            };
-            for (size_t i = 0; i < layers_.size(); ++i) {
-                slab_proj_scales(layers_[i].expert_w_gate, static_cast<int>(i), "expert_w_gate");
-                slab_proj_scales(layers_[i].expert_w_up, static_cast<int>(i), "expert_w_up");
-                slab_proj_scales(layers_[i].expert_w_down, static_cast<int>(i), "expert_w_down");
-            }
-            if (moe_scale_slabs > 0)
-                IMP_LOG_INFO("NVFP4 MoE expert micro-scales: %d contiguous (layer,proj) slabs "
-                             "(zero-copy decode borrow, no load-time scale copy)",
-                             moe_scale_slabs);
-        }
-        for (auto& [name, sc] : nvfp4_scratch_) {
-            // Audit weight_scale_2 BEFORE upload (it's still a host pointer).
-            if (audit && sc.weight_scale_2.data && !sc.weight_scale_2.on_device) {
-                size_t n = sc.weight_scale_2.numel();
-                const float* p = static_cast<const float*>(sc.weight_scale_2.data);
-                for (size_t i = 0; i < n; ++i) {
-                    float v = p[i];
-                    if (v == 0.0f)
-                        ws2_zero++;
-                    ws2_min = std::min(ws2_min, v);
-                    ws2_max = std::max(ws2_max, v);
-                    ws2_sum += v;
-                    ws2_count++;
-                }
-                if (ws2_samples.size() < 8) {
-                    ws2_samples.emplace_back(name, p[0]);
-                }
-            }
-            if (audit && sc.input_scale.data && !sc.input_scale.on_device) {
-                is_present++;
-                size_t n = sc.input_scale.numel();
-                if (n <= 1)
-                    is_scalar_count++;
-                else
-                    is_per_channel_count++;
-                const float* p = static_cast<const float*>(sc.input_scale.data);
-                for (size_t i = 0; i < n; ++i) {
-                    float v = p[i];
-                    if (v == 0.0f)
-                        is_zero++;
-                    is_min = std::min(is_min, v);
-                    is_max = std::max(is_max, v);
-                    is_sum += v;
-                    is_count++;
-                }
-                if (is_samples.size() < 8) {
-                    InputScaleSample s;
-                    s.name = name;
-                    s.ndim = sc.input_scale.ndim;
-                    for (int d = 0; d < s.ndim && d < 4; ++d)
-                        s.shape[d] = sc.input_scale.shape[d];
-                    s.numel = n;
-                    s.first_val = p[0];
-                    is_samples.push_back(std::move(s));
-                }
-            }
-            // Same rule as the slab path: a scale whose weight is host-resident stays on host, for
-            // experts declined for ragged shapes or a bailed-out projection. Asking the weight itself
-            // rather than tracking a parallel flag keeps the two in agreement (the failure mode behind
-            // both #1384 and #1403).
-            bool weight_is_host_expert = false;
-            if (const auto ek = parse_expert_key(name); ek.valid && ek.layer < n_layers()) {
-                const auto& L = layers_[ek.layer];
-                const std::vector<Tensor>& vec = (ek.kind == NvFP4ExpertKey::Kind::Gate) ? L.expert_w_gate
-                                                 : (ek.kind == NvFP4ExpertKey::Kind::Up) ? L.expert_w_up
-                                                                                         : L.expert_w_down;
-                if (ek.expert < static_cast<int>(vec.size()))
-                    weight_is_host_expert = (vec[ek.expert].data != nullptr && !vec[ek.expert].on_device);
-            }
-            // A host expert's scale stays on host. The slab pass above already
-            // pinned it per projection; if that pass declined (ragged shapes,
-            // missing entry) it stays on the mmap, which is slower but correct.
-            if (!weight_is_host_expert) {
-                upload_scale(sc.weight_scale);
-            }
-            upload_scale(sc.weight_scale_2);
-            // input_scale: Phase 0 reads the scalar from the mmap into Tensor::act_scale
-            // (pre_dequant_phase0_nvfp4_loader.cpp); no GEMM reads the tensor. Uploaded in audit mode only.
-            if (audit) {
-                upload_scale(sc.input_scale);
-            }
-        }
-        if (audit && ws2_count > 0) {
-            IMP_LOG_INFO(
-                "NVFP4 audit: weight_scale_2 stats — count=%d zeros=%d "
-                "min=%.6g max=%.6g mean=%.6g",
-                ws2_count, ws2_zero, ws2_min, ws2_max, ws2_sum / ws2_count);
-            for (auto& [n, v] : ws2_samples) {
-                IMP_LOG_INFO("  sample: %s = %.6g", n.c_str(), v);
-            }
-        }
-        if (audit) {
-            if (is_count > 0) {
-                IMP_LOG_INFO(
-                    "NVFP4 audit: input_scale present in %d/%zu Linears "
-                    "(scalar=%d per_channel=%d), "
-                    "stats — count=%d zeros=%d min=%.6g max=%.6g mean=%.6g",
-                    is_present, nvfp4_scratch_.size(),
-                    is_scalar_count, is_per_channel_count,
-                    is_count, is_zero, is_min, is_max, is_sum / is_count);
-                for (auto& s : is_samples) {
-                    char shape_str[64];
-                    int off = 0;
-                    off += snprintf(shape_str + off, sizeof(shape_str) - off, "[");
-                    for (int d = 0; d < s.ndim; ++d) {
-                        off += snprintf(shape_str + off, sizeof(shape_str) - off,
-                                        "%s%lld", d > 0 ? "," : "", (long long)s.shape[d]);
-                    }
-                    snprintf(shape_str + off, sizeof(shape_str) - off, "]");
-                    IMP_LOG_INFO(
-                        "  sample: %s.input_scale ndim=%d shape=%s numel=%zu first=%.6g",
-                        s.name.c_str(), s.ndim, shape_str, s.numel, s.first_val);
-                }
-            } else {
-                IMP_LOG_INFO(
-                    "NVFP4 audit: no input_scale tensors found "
-                    "(model uses purely dynamic input act-quant)");
-            }
-        }
-        if (scale_count > 0)
-            IMP_LOG_INFO("NVFP4 prequant: uploaded %d scale tensors to GPU", scale_count);
-    }
+    if (config_.is_nvfp4_prequant)
+        upload_nvfp4_scales_(*this, stream);
 
     if (!mtp_head_joins_pass1(config_.n_experts) && mtp_)
         upload_mtp_head_checked(*mtp_, ctx);
@@ -2402,30 +899,8 @@ bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t 
     // Final sync
     if (!sync_upload(stream, "final"))
         return false;
-    if (g_upload_freed > 0)
-        IMP_LOG_INFO(
-            "Weight upload: freed %.1f MiB of fused expert sources, split pool still reserves %.1f MiB",
-            g_upload_freed / (1024.0 * 1024.0),
-            release_on_free_pool_reserved(ReleasePool::ExpertSplit) / (1024.0 * 1024.0));
-
-    gpu_weights_ready_ = true;
-    last_warm_hits_ = g_warm ? g_warm->hits() : 0;
-    if (g_warm)
-        IMP_LOG_INFO("Warm restore: %d uploads served from %s", g_warm->hits(),
-                     disk_cache ? "the on-disk warm cache" : "the suspend snapshot");
-
-    // Fully-cold load: persist the transformed records so the NEXT boot skips
-    // the conversion work. Best-effort; skipped for models whose device
-    // sources were mutated in place during upload (Gemma-4 fused split).
-    if (warm_cache && fully_cold && !device_sources_mutated_ && !source_path_.empty())
-        (void)weight_cache_write(*this, weight_cache_path_for(source_path_, warm_cache_dir));  // best-effort, logs
-
-    IMP_LOG_INFO("All model weights uploaded to GPU (%zu allocations)", gpu_allocations_.size());
+    finish_upload_(*this, disk_cache.get(), warm_cache, fully_cold, warm_cache_dir);
     return true;
 }
-
-#undef UPLOAD_OR_FAIL
-#undef UPLOAD_OR_FAIL_RAW
-#undef UPLOAD_UNQUANT_OR_FAIL
 
 }  // namespace imp
