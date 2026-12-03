@@ -91,7 +91,7 @@ Inkling2-Loop (`ModelArch::INKLING2`) is a private runtime inside `GraphExecutor
 
 | Part | Files | What it does |
 |---|---|---|
-| Branch point | `src/exec/executor_forward.cu` (`run_inkling_`), `src/exec/executor_inkling.cu` | replaces the generic layer loop: `run_inkling_` returns 0 when the Inkling branch ran every layer |
+| Branch point | `src/exec/executor_forward.cu` (`run_inkling_`), `src/exec/layer_extras/layer_extras_inkling.cu` | replaces the generic layer loop: `run_inkling_` returns 0 when the Inkling branch ran every layer |
 | Forward | `src/exec/inkling_forward.{h,cpp}`, `inkling_forward_attn.cu`, `inkling_forward_moe.cpp`, `inkling_forward_spec.cpp`, `inkling_forward_batch.cpp` | `InklingForward`: one kept sequence per slot; conv state and the 40 sliding rings stay in the slot, the 8 full-attention applications read and write their K/V in the paged KV pool through a per-slot copy of the request's block table (`set_table`); a decode step of several slots is one call on slot 0's buffers (`run_peers`), each row reading its slot's state, position and table through `inkling::SeqRows` |
 | Kernels | `src/compute/inkling_*.cu`, `src/compute/inkling_ops.h` | attention, MoE, gate and fused building blocks: FP32 residual stream, FP16 linear inputs and outputs |
 | Draft | `src/exec/inkling_draft.{h,cu}`, `inkling_draft_head.{h,cu}`, `inkling_draft_weights.cu`, `inkling_draft_policy.h` | DSpark lookahead (`mtp.safetensors`): a small dense transformer over the target's feature rows, then a recurrent Markov head |

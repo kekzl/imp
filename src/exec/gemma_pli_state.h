@@ -1,5 +1,5 @@
 #pragma once
-// Gemma-4 E-variant executor state (executor_gemma_pli.cpp): per-layer input (PLE) scratch and,
+// Gemma-4 E-variant executor state (layer_extras_gemma_pli.cpp): per-layer input (PLE) scratch and,
 // per KV source layer, its normed + rotated K/V rows of the current forward for the shared layers.
 
 #include "core/tensor.h"

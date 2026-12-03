@@ -11,7 +11,7 @@ namespace imp {
 // The facts of one load the capabilities follow from.
 struct ForwardFacts {
     bool model_loaded = false;
-    // GraphExecutor::run_inkling_ ran every layer and returns 0: the generic layer loop runs no
+    // LayerExtras::run_inkling_ ran every layer and returns 0: the generic layer loop runs no
     // iteration, so nothing hooked into it (taps, deltas, per-layer adds) runs.
     bool layer_loop_replaced = false;
     // That forward applies an adapter's q / k / v / o deltas itself (InklingForward::delta_, B-111 S5).

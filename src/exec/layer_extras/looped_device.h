@@ -1,7 +1,7 @@
 #pragma once
 
 // Device side of a Looped Qwen3.8 executor (model/looped_adapter.h): the folded adapter in one FP32
-// slab and the pass buffers the hooks keep between layers. Built once by GraphExecutor::looped_install.
+// slab and the pass buffers the hooks keep between layers. Built once by LayerExtras::looped_install.
 
 #include "memory/device_owned.h"
 #include "model/looped_plan.h"

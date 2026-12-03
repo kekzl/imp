@@ -1,7 +1,9 @@
-// GraphExecutor's Inkling2-Loop branch: the standard path embeds, norms and projects; the 48 layer
-// applications run in exec/inkling_forward.h, one kept sequence per slot.
+// The executor's Inkling2-Loop branch (LayerExtras): the standard path embeds, norms and projects;
+// the 48 layer applications run in exec/inkling_forward.h, one kept sequence per slot.
 
-#include "exec/executor.h"
+#include "exec/layer_extras/layer_extras.h"
+#include "exec/gemm/gemm_router.h"
+#include "model/model.h"
 #include "memory/vram_query.h"
 
 #include "compute/gemm.h"
@@ -121,10 +123,10 @@ std::unique_ptr<InklingRuntime> make_inkling_runtime(const Model& model, VRAMAll
     return rt;
 }
 
-int GraphExecutor::run_inkling_(const InferenceState& state, Tensor& h, int n, cudaStream_t stream) {
-    if (!inkling_)
-        return model_->config().n_layers;
-    InklingRuntime& rt = *inkling_;
+int LayerExtras::run_inkling_(const InferenceState& state, Tensor& h, int n, cudaStream_t stream) {
+    if (!svc_.inkling)
+        return svc_.model->config().n_layers;
+    InklingRuntime& rt = *svc_.inkling;
     const size_t N = static_cast<size_t>(n);
     rt.logit_src = nullptr;
     // Host reads of the rows' positions and tokens: this path is eager. Slots are keyed by request
@@ -177,8 +179,8 @@ int GraphExecutor::run_inkling_(const InferenceState& state, Tensor& h, int n, c
 
 // A lookahead call's rows go through the LM head in one pass (0.30 ms of head weights per pass, whatever
 // the rows): the step and the steps served from the call then copy their row instead.
-void GraphExecutor::inkling_look_logits_(int slot, cudaStream_t stream) {
-    InklingRuntime& rt = *inkling_;
+void LayerExtras::inkling_look_logits_(int slot, cudaStream_t stream) {
+    InklingRuntime& rt = *svc_.inkling;
     const InklingForward& f = *rt.slots[static_cast<size_t>(slot)];
     float* stash = static_cast<size_t>(slot) < rt.look_logits.size()
                        ? rt.look_logits[static_cast<size_t>(slot)]
@@ -186,11 +188,11 @@ void GraphExecutor::inkling_look_logits_(int slot, cudaStream_t stream) {
     const int row = f.look_row();
     if (!stash || row < 0)
         return;
-    const int64_t V = model_->config().vocab_size;
+    const int64_t V = svc_.model->config().vocab_size;
     if (row == 0) {
         int rows = 0;
         const half* hs = f.look_states(rows);
-        const int64_t hshape[2] = {rows, model_->config().d_model}, lshape[2] = {rows, V};
+        const int64_t hshape[2] = {rows, svc_.model->config().d_model}, lshape[2] = {rows, V};
         Tensor ht(const_cast<half*>(hs), QType::F16, 2, hshape, true);
         Tensor lt(stash, QType::F32, 2, lshape, true);
         rt.look_serial[static_cast<size_t>(slot)] = -1;
@@ -293,14 +295,14 @@ bool InklingRuntime::bind_kv(KVCache& kv) {
 
 // The checkpoint's draft model behind every slot's decode lookahead; without it (no mtp.safetensors,
 // no FP8 view of the LM head, speculative.mtp_k = 0, no VRAM) the slots decode one row per step.
-void GraphExecutor::inkling_attach_draft(cudaStream_t stream) {
-    if (!inkling_ || inkling_->draft_tried)
+void LayerExtras::inkling_attach_draft(cudaStream_t stream) {
+    if (!svc_.inkling || svc_.inkling->draft_tried)
         return;
-    InklingRuntime& rt = *inkling_;
+    InklingRuntime& rt = *svc_.inkling;
     rt.draft_tried = true;
-    const Tensor& emb = model_->token_embedding();
+    const Tensor& emb = svc_.model->token_embedding();
     InklingHeadView head;
-    head.vocab = model_->config().vocab_size;
+    head.vocab = svc_.model->config().vocab_size;
     const bool region = inkling_slab_ && inkling_slab_->look_slots() > 0;
     if (!inkling_lookahead_ || rt.draft_layer < 0 || !region || emb.qtype != QType::F16 || !emb.data ||
         !gemm_.lm_head_fp8_view(head.w8, head.row_scales)) {
@@ -312,7 +314,7 @@ void GraphExecutor::inkling_attach_draft(cudaStream_t stream) {
         return;
     }
     auto w = std::make_shared<InklingDraftWeights>();
-    if (!w->load(model_->inkling_dir, *vram_alloc_, rt.w.embed_norm, head, stream))
+    if (!w->load(svc_.model->inkling_dir, *svc_.vram, rt.w.embed_norm, head, stream))
         return;
     rt.draft_w = w;
     // The first kInklingLookaheadSlots slots get a draft context: its full-context layer in the pool, its
@@ -325,7 +327,7 @@ void GraphExecutor::inkling_attach_draft(cudaStream_t stream) {
             break;
         InklingForward& slot = *rt.slots[i];
         auto d = std::make_shared<InklingDraft>();
-        if (!d->init(*w, *vram_alloc_, rt.max_ctx, rt.cap, InklingForward::kSeg + InklingForward::kSlack,
+        if (!d->init(*w, *svc_.vram, rt.max_ctx, rt.cap, InklingForward::kSeg + InklingForward::kSlack,
                      /*own_kv=*/false, look) ||
             !d->bind_kv(rt.kv_k[dl], rt.kv_v[dl], slot.table()) ||
             !slot.enable_lookahead(d->hooks(), w->cfg.taps, static_cast<const half*>(emb.data), look))
