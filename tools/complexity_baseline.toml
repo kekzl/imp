@@ -11,6 +11,9 @@
 # [baseline] are generated.
 #
 # Pin changes (newest first):
+#   WeightMap::apply_weights 405 -> 15, map_name 126 -> 8 (entries removed): name rules and per-family
+#   layer matchers as tables (weight_map.cpp, weight_map_layer.cpp; 48 helpers, largest
+#   assign_deepseek_moe 16).
 #   B-172 step 4b: Engine::mtp_feed_pairs_ 39, mtp_batched_feed_ 28, enable_mtp_spec_decode 26 split under
 #   the threshold on the move into MtpDrafter (feed_chain, collect_feed_rows, mtp_configure_rope);
 #   step_decode_forward 83 -> 43 (MTP accuracy block to spec_mtp_decode.cpp), step_decode 56 -> 55,
@@ -151,8 +154,6 @@ skip_dirs = ["apa"]
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gemma4(const std::string& text) const" = 42
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gpt2(const std::string& text) const" = 36
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_spm(const std::string& text, bool no_prefix) const" = 37
-"src/model/weight_map.cpp::bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string, Tensor>& tensors)" = 405
-"src/model/weight_map.cpp::std::string WeightMap::map_name(const std::string& name) const" = 126
 "src/model/weight_upload.cpp::bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t expert_reserve_bytes, bool warm_cache, const std::string& warm_cache_dir)" = 107
 "src/model/weight_upload.cpp::static bool upload_expert_weights(std::vector<TransformerLayer>& layers, int n_layers, size_t expert_reserve_bytes, const UploadCtx& ctx)" = 85
 "src/model/weight_upload.cpp::static bool upload_layer_attention_weights(TransformerLayer& L, int i, const UploadCtx& ctx)" = 37

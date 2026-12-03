@@ -235,6 +235,7 @@ set(IMP_MODEL_SOURCES
     src/model/hf_fetch.cpp
     src/model/hf_fetch_repo.cpp
     src/model/weight_map.cpp
+    src/model/weight_map_layer.cpp
     src/model/lfm2_names.cpp
     src/model/inkling_weights.cpp
     src/model/weight_map_arch.cpp
