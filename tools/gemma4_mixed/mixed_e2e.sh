@@ -6,6 +6,7 @@
 # Env: IMP_MODELS_DIR (default $HOME/models), IMP_E2E_MODEL (default gemma-4-E4B-it), IMP_E2E_PORT (8097),
 #   IMP_E2E_AUDIO (a PCM16 mono 16 kHz WAV; default: 1.flac fetched from huggingface.co once, converted,
 #   cached in IMP_E2E_CACHE, default $HOME/.cache/imp-e2e), IMP_E2E_LOGDIR (keep responses + server log),
+#   IMP_E2E_PICTURE (default shapes.png) with IMP_E2E_PICTURE_RE1 / _RE2 (what the answer must name),
 #   IMP_E2E_AUDIO_RE (transcript words the clip must yield; default the 1.flac words), IMP_E2E_HF_REF=1 (also
 #   run the HF fp32 CPU reference on the audio, mixed and reversed requests, ~32 GB RAM, prompt from the
 #   processor's apply_chat_template: prompt token count, first token and the greedy text must match).
@@ -22,7 +23,9 @@ MODEL="${IMP_E2E_MODEL:-gemma-4-E4B-it}"
 PORT="${IMP_E2E_PORT:-8097}"
 CACHE="${IMP_E2E_CACHE:-$HOME/.cache/imp-e2e}"
 AUDIO_RE="${IMP_E2E_AUDIO_RE:-stew|dinner|turnip|carrot|potato}"
-PICTURE="$TREE/tests/fixtures/gemma4v_e4b/shapes.png"
+PICTURE="${IMP_E2E_PICTURE:-$TREE/tests/fixtures/gemma4v_e4b/shapes.png}"
+PICTURE_RE1="${IMP_E2E_PICTURE_RE1:-square|rectangle}"
+PICTURE_RE2="${IMP_E2E_PICTURE_RE2:-circle|triangle}"
 CLIP_URL="https://huggingface.co/datasets/Narsil/asr_dummy/resolve/main/1.flac"
 PROMPT="What shapes are in the image and what does the speaker say?"
 WORK="$(mktemp -d)"
@@ -83,8 +86,8 @@ echo "image: $image"
 mixed=$(ask mixed "$PROMPT" "$WORK/part_i.json" "$WORK/part_a.json")
 echo "mixed: $mixed"
 echo "mixed usage: $(jq -c '.usage' "$WORK/resp_mixed.json")"
-check mixed 'square|rectangle' "$mixed"
-check mixed 'circle|triangle' "$mixed"
+check mixed "$PICTURE_RE1" "$mixed"
+check mixed "$PICTURE_RE2" "$mixed"
 check mixed "$AUDIO_RE" "$mixed"
 # >= 3 of the audio-only transcript's words of 5+ letters reappear in the mixed answer.
 hits=0
@@ -98,8 +101,8 @@ echo "transcript words in the mixed answer: $hits"
 reversed=$(ask reversed "$PROMPT" "$WORK/part_a.json" "$WORK/part_i.json")
 echo "reversed: $reversed"
 echo "reversed usage: $(jq -c '.usage' "$WORK/resp_reversed.json")"
-check reversed 'square|rectangle' "$reversed"
-check reversed 'circle|triangle' "$reversed"
+check reversed "$PICTURE_RE1" "$reversed"
+check reversed "$PICTURE_RE2" "$reversed"
 check reversed "$AUDIO_RE" "$reversed"
 [ "$(jq .usage.prompt_tokens "$WORK/resp_reversed.json")" = "$(jq .usage.prompt_tokens "$WORK/resp_mixed.json")" ] ||
     { echo "FAIL reversed prompt token count differs from mixed"; rc=1; }
