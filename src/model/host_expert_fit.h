@@ -1,5 +1,5 @@
 #pragma once
-// Host-resident expert bytes and whether host RAM can pin them: weight_upload.cpp decides
+// Host-resident expert bytes and whether host RAM can pin them: weight_upload_experts.cpp decides
 // placement with these, the auto max_batch_size resolver asks the same before the upload.
 #include <cstddef>
 

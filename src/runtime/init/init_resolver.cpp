@@ -68,7 +68,7 @@ size_t approx_weight_footprint_bytes(const ModelConfig& mcfg, int host_expert_la
 }
 
 // How many MoE layers the loader will leave on the host. It uploads experts only while
-// they fit (weight_upload.cpp decide_expert_layer_placement_), so a model whose full
+// they fit (weight_upload_experts.cpp decide_expert_layer_placement_), so a model whose full
 // footprint exceeds the card ends up serving every MoE layer from the expert cache.
 // Without this the auto resolvers plan as if the experts were free and hand the KV pool
 // VRAM the expert cache needs: on Qwen3.8-Flash-Next that produced max_seq_len 131072

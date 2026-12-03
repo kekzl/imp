@@ -25,7 +25,7 @@ GGUF/SafeTensors loading, arch registry, tensor-name mapping, upload and placeme
 - `gguf_loader.cpp` / `safetensors_loader.cpp`: the two formats
 - `hf_config_loader.cpp`: `config.json` detection + `load_config`; generic keys `hf_config_generic.cpp`, per-arch `hf_config/<arch>.cpp`, one `kHfConfigHooks` row each in `arch_registry.cpp` (#2537)
 - `weight_map.cpp`, `tensor_kind_matcher.cpp`: tensor name -> role
-- `weight_upload.cpp`: device placement, expert offload
+- `weight_upload.cpp`: upload entry and pass state; Pass 1 layers `weight_upload_layers.cpp`, Pass 2 experts `weight_upload_experts.cpp`, MTP head `weight_upload_mtp.cpp`
 - `expert_placement.h`: pure predicate for a servable MoE placement
 
 ## Test

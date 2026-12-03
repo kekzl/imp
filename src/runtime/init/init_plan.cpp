@@ -40,7 +40,7 @@ namespace imp {
 
 namespace {
 
-// Whether the upload will pin the host-resident experts (weight_upload.cpp host_experts_pinnable),
+// Whether the upload will pin the host-resident experts (weight_upload_experts.cpp host_experts_pinnable),
 // from the loaded expert tensors: all of them count, the upload may still keep some on the card.
 bool host_pins_experts(const Model& model, int host_expert_pool_mib) {
     const size_t bytes = model_host_expert_bytes(model);
