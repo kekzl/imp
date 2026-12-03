@@ -415,6 +415,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/schema_constrain.cu
     src/compute/schema_constrain_mask.cpp
     src/compute/schema_constrain_steps.cpp
+    src/compute/schema_constrain_sim.cpp
     src/compute/moe_routing.cu
     src/compute/moe_token_permute.cu
     src/compute/ssm.cu
@@ -567,6 +568,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_gemm_dispatch.cpp
     src/exec/gemm_dispatch_uncached.cpp
     src/exec/executor_gemm_released.cpp
+    src/exec/executor_gemm_fp8.cpp
     src/exec/activation_calibrator.cu
     src/exec/activation_calibrator_hessian.cpp
     src/exec/gemm_kernel_registry.cpp
@@ -593,6 +595,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_attention.cpp
     src/exec/executor_attention_helpers.cpp
     src/exec/executor_forward.cu
+    src/exec/executor_forward_diag.cpp
     src/exec/executor_perplexity.cu
     src/exec/executor_draft_draws.cpp
     src/exec/executor_prompt_logprobs.cu

@@ -7,6 +7,8 @@
 #include "compute/preamble_gate.h"
 #include "model/tokenizer.h"
 #include <cuda_runtime.h>
+#include <algorithm>
+#include <climits>
 #include <vector>
 #include <set>
 #include <string>
@@ -155,6 +157,35 @@ void push_free_value(std::vector<SchemaFrame>& stk);
 // Pushes a VALUE_START frame for an already resolved (non-REF) node.
 void push_schema_value(std::vector<SchemaFrame>& stk, const SchemaNode* resolved);
 
+// Effective item ceiling for an array frame: explicit maxItems wins; an enum-items array
+// without one caps at the enum's cardinality (repeating a member more than the enum has
+// carries no information; unbounded is the observed degeneration loop of a budget-closed
+// reasoning model, #1014). Same anti-runaway class as the digit cap (#751). INT_MAX =
+// unbounded.
+inline int effective_max_items(const SchemaNode* root, const SchemaNode* array_node) {
+    if (!array_node)
+        return INT_MAX;
+    // "items": false after prefixItems is a hard ceiling, not a heuristic.
+    const int prefix = static_cast<int>(array_node->prefix_items.size());
+    if (array_node->items_false)
+        return array_node->max_items >= 0 ? std::min(array_node->max_items, prefix) : prefix;
+    if (array_node->max_items >= 0)
+        return array_node->max_items;
+    const SchemaNode* items = resolve_schema_ref(root, array_node->items.get());
+    if (items && items->type == SchemaType::ENUM && items->has_enum())
+        return prefix + static_cast<int>(items->enum_values.size() + items->enum_literals.size());
+    return INT_MAX;
+}
+
+// TOOL_CALL keys are ORDERED: "name" must be emitted before "arguments" so the
+// argument schema is bound before any argument content is generated (#1002).
+[[nodiscard]] inline bool tool_call_key_available(const std::string& key,
+                                                  const std::set<std::string>& emitted) {
+    if (!emitted.contains("name"))
+        return key == "name";
+    return key == "arguments" && !emitted.contains("arguments");
+}
+
 class SchemaConstrainer {
 public:
     SchemaConstrainer() = default;
@@ -292,6 +323,22 @@ private:
     // phase. Drives both the real update path (stack_) and per-token mask simulation (cloned
     // stack) - one source of truth for the schema grammar.
     [[nodiscard]] bool sim_advance(std::vector<SchemaFrame>& stk, char c) const;
+    // schema_constrain_sim.cpp: one step per phase sim_advance dispatches to; `space` = isspace(c).
+    [[nodiscard]] bool sim_tool_phase(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_value_start(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_object_open(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_object_key(SchemaFrame& f, char c) const;
+    [[nodiscard]] bool sim_object_after_key(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_free_value(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_object_next(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_array_open(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_array_after_item(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_string_pattern(std::vector<SchemaFrame>& stk, char c) const;
+    [[nodiscard]] bool sim_enum_value(std::vector<SchemaFrame>& stk, char c) const;
+    [[nodiscard]] bool sim_envelope_open(std::vector<SchemaFrame>& stk, char c, bool space) const;
+    [[nodiscard]] bool sim_xml_fn_name(SchemaFrame& f, char c) const;
+    [[nodiscard]] bool sim_xml_param_key(SchemaFrame& f, char c) const;
+    [[nodiscard]] bool sim_xml_raw_value(SchemaFrame& f, char c) const;
 
     // Find property schema by key name
     const SchemaNode* find_property(const SchemaNode* obj, const std::string& key) const;

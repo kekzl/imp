@@ -9,7 +9,8 @@ METRIC: McCabe CCN with lizard's C/C++ rule: 1 + one per `if`, `for`, `while`,
 `#else`/`#elif` branches skipped (lizard does the same). Every function body is
 measured: free functions, class-inline methods, kernels, header definitions.
 Lambdas and nested blocks are charged to the enclosing function; a
-`#include "x.cu"` fragment inside a body is charged to that body.
+`#include "x.cu"` fragment inside a body is charged to that body. A fragment
+#include'd at namespace scope holds whole functions and is measured as its own file.
 
 RATCHET: tools/complexity_baseline.toml pins every function over the threshold
 at its measured CCN, keyed `path::signature` like function_size_thresholds.toml.
@@ -253,21 +254,29 @@ def scan(roots, skip_dirs):
             m = INCLUDE_CU.match(ln)
             if m:
                 included.add(os.path.normpath(os.path.join(REPO_ROOT, "src", m.group(1))))
-    cache = {}
+    cache, in_body = {}, set()
 
     def frag_decisions(rel):  # a body fragment has no function of its own: count its decisions
+        in_body.add(os.path.normpath(os.path.join(REPO_ROOT, "src", rel)))
         if rel not in cache:
             full = os.path.normpath(os.path.join(REPO_ROOT, "src", rel))
             cache[rel] = len(DECISION.findall(preprocess(texts.get(full, ""))[0]))
         return cache[rel]
 
     rows = []
-    for full, text in texts.items():
-        if os.path.normpath(full) in included:
-            continue
+
+    def measure(full, text):
         rel = os.path.relpath(full, REPO_ROOT)
         for sig, line, c in functions(text, frag_decisions):
             rows.append({"key": f"{rel}::{sig}", "path": rel, "line": line, "cyclomatic": c})
+
+    for full, text in texts.items():
+        if os.path.normpath(full) not in included:
+            measure(full, text)
+    # Included at namespace scope (executor_attention.cpp's AttnLayerPass phases): its own functions.
+    for full, text in texts.items():
+        if os.path.normpath(full) in included and os.path.normpath(full) not in in_body:
+            measure(full, text)
     return rows, len(files)
 
 
@@ -405,6 +414,12 @@ def selftest():
     failures += not ok
     print(f"  {'ok  ' if ok else 'FAIL'}  included .cpp fragment is charged to its body: "
           f"expected [8], got {[c for _, _, c in frag]}")
+    seen = []
+    frag = functions('void f() {\n    a();\n}\n#include "exec/frag.cpp"\n', lambda rel: seen.append(rel) or 7)
+    ok = [c for _, _, c in frag] == [1] and not seen
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'}  namespace-scope fragment is charged to no body (scanned alone): "
+          f"expected [1] and no charge, got {[c for _, _, c in frag]} charged {seen}")
     sig = functions("C::C(int a) : a_(a) {\n}\n")[0][0]
     ok = sig == "C::C(int a)"
     failures += not ok
@@ -450,7 +465,7 @@ def selftest():
         ok = got == want
         failures += not ok
         print(f"  {'ok  ' if ok else 'FAIL'}  {name}: expected {want}, got {got}")
-    total = len(cases) + 2 + len(gate_cases) + len(ratchet_cases)
+    total = len(cases) + 3 + len(gate_cases) + len(ratchet_cases)
     print(f"selftest: {total - failures}/{total} cases")
     return 1 if failures else 0
 

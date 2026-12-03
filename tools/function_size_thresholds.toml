@@ -16,7 +16,8 @@
 #      state ("This is NOT a standalone translation unit"). The function the
 #      compiler sees is 1223 code LOC — the largest in the repo — and the file
 #      gate was counting four files that do not exist as compilation objects.
-#      Both gates now expand those includes.
+#      Both gates now expand those includes. Since the CCN split the fragments
+#      sit at namespace scope and hold AttnLayerPass phase functions.
 #
 # METRIC: code LOC of the body, stripped by the SAME state machine the file gate
 # uses (imported from check_filesize.py, not copied — two gates that disagree
@@ -54,7 +55,3 @@ skip_dirs = ["refs"]
 #   (a) bundles independent concerns -> split candidate
 #   (c) one indivisible sequence (a linear load/init flow, one FSM, one dispatch)
 
-"src/exec/executor_attention.cpp::void GraphExecutor::run_attention(int layer, const InferenceState& state, cudaStream_t stream)" = { code_loc = 1157, reason = "(a) largest body in the repo, and the only one assembled from three textually #include'd .cu fragments. AUDIT_FILESIZE.md's 2026-06-24 remediation calls this out in its own footnote: the fragments 'satisfy the file-size gate (each fragment measures separately)' but 'being one translation unit, yield no recompile-isolation win ... a genuine split is left as future work'. Listed here so the number is visible and ratcheted while that work is pending; 82 commits in 6 months across the four files" }
-"src/exec/executor_workspace_buffers.cpp::void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant)" = { code_loc = 903, reason = "(c) one bump-allocation sequence over the shared workspace: every take depends on the offset the previous take left, so the order is the contract and extracting a middle phase changes the layout rather than the text. 71 commits in 6 months, second-highest in the repo - the split candidate is a phase table, not a cut of this body" }
-"src/exec/executor_forward.cu::void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_out, cudaStream_t stream)" = { code_loc = 777, reason = "(c) the forward pass itself. +2 for the FP8 LM-head arm (gemm.nvfp4_lm_head=fp8, #2156). docs/audit/SETTLED.md records it as intrinsically forward-pass-coupled (checked on the god-function-by-callee-count sweep and NOT a finding, 216 callees)" }
-"src/compute/schema_constrain.cu::bool SchemaConstrainer::sim_advance(std::vector<SchemaFrame>& stk, char c) const" = { code_loc = 515, reason = "(c) the single source of truth the frame-stack simulator has for two body grammars (JSON schema + Qwen-Coder XML tool calls). docs/audit/SETTLED.md D2 records two correctness defects that came from second-guessing this FSM; splitting it into per-grammar halves is exactly the drift D2 warns about. +14 = ENUM_LITERAL entry and dispatch; the literal logic itself lives in enum_literal_step (2026-09-24)" }

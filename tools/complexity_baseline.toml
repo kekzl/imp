@@ -11,6 +11,13 @@
 # [baseline] are generated.
 #
 # Pin changes (newest first):
+#   Hot-path phase split, entries removed: run_attention 385 -> 1 (55 AttnLayerPass phases, max 19), run_ffn
+#   136 -> 1 (19 FfnLayerPass phases, max 18), run_gdn 110 -> 1 (18 GdnLayerPass phases, max 21). The
+#   attention fragments sit at namespace scope now and are measured as their own files.
+#   Hot-path dispatch splits (entries removed, all under the threshold): sim_advance 202 -> 19 (per-phase
+#   steps in schema_constrain_sim.cpp, max 18), gemm_via_handle_ 147 -> 23 (14 route helpers, max 20),
+#   allocate_auxiliary_buffers 201 -> 21 (30 allocation-phase helpers, max 14), forward_logits 189 -> 23
+#   (42 phase and LM-head route helpers, debug dumps in executor_forward_diag.cpp, max 13).
 #   WeightMap::apply_weights 405 -> 15, map_name 126 -> 8 (entries removed): name rules and per-family
 #   layer matchers as tables (weight_map.cpp, weight_map_layer.cpp; 48 helpers, largest
 #   assign_deepseek_moe 16).
@@ -98,32 +105,25 @@ skip_dirs = ["apa"]
 "src/compute/regex_nfa.cpp::bool RegexNfa::parse_repeat(Frag& out)" = 32
 "src/compute/sampling_filters.cu::__global__ void apply_typical_p_kernel(float* __restrict__ logits, int vocab_size, float typical_p, bool deterministic)" = 35
 "src/compute/sampling_internal.cuh::__device__ __forceinline__ void block_reduce_topk(float* local_vals, int* local_idxs, int local_count, int top_k, float* s_warp_vals, int* s_warp_idxs, float* out_val, int* out_idx)" = 27
-"src/compute/schema_constrain.cu::bool SchemaConstrainer::sim_advance(std::vector<SchemaFrame>& stk, char c) const" = 202
 "src/compute/schema_constrain.cu::uint16_t SchemaConstrainer::compute_category_mask() const" = 39
 "src/compute/schema_constrain_mask.cpp::void SchemaConstrainer::compute_token_allow_mask(uint16_t cat_mask)" = 52
 "src/compute/ssm_scan_reg.cu::__global__ void ssm_scan_reg_kernel(const half* __restrict__ x, const half* __restrict__ B_in, const half* __restrict__ C_in, const half* __restrict__ dt_raw, const float* __restrict__ A_log, const float* __restrict__ D_skip, const float* __restrict__ dt_bias, void* __restrict__ h_state, half* __restrict__ y, const half* __restrict__ z, int n_tokens, int n_heads, int head_dim_ssm, int n_groups, const int* __restrict__ d_real_n, void* __restrict__ h_snap, const int* __restrict__ d_snap_n)" = 35
 "src/exec/executor.cu::int32_t GraphExecutor::forward(const InferenceState& state, cudaStream_t stream)" = 41
-"src/exec/executor_attention.cpp::void GraphExecutor::run_attention(int layer, const InferenceState& state, cudaStream_t stream)" = 385
-"src/exec/executor_ffn.cu::void GraphExecutor::run_ffn(int layer, cudaStream_t stream)" = 136
-"src/exec/executor_forward.cu::void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_out, cudaStream_t stream)" = 189
 "src/exec/executor_forward_moe.cu::void GraphExecutor::run_moe_ffn(int layer, cudaStream_t stream)" = 41
 "src/exec/executor_forward_moe_batch.cu::void GraphExecutor::compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k, const Tensor& router_in, bool fp32_gate_logits_ready, bool will_decode_fast, const void* router_bias_ptr, bool use_sigmoid, bool norm_weights, MoeRoutingOwned& routing)" = 43
 "src/exec/executor_forward_moe_batch.cu::void GraphExecutor::run_moe_decode_fast(const MoeDecodeFastArgs& a)" = 56
 "src/exec/executor_forward_moe_grouped.cpp::bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx)" = 71
 "src/exec/executor_forward_moe_legacy.cpp::void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, MoeFfnContext& ctx)" = 83
 "src/exec/executor_forward_moe_nvfp4_host.cu::bool GraphExecutor::stage_nvfp4_layer_(int layer, cudaStream_t stream, const int32_t* expert_offsets, StagedProj out[kExpertProjCount])" = 26
-"src/exec/executor_gemm_dispatch.cpp::DensePath GraphExecutor::gemm_via_handle_(const WeightHandle& h, const Tensor& input, Tensor& output, const GemmContext& ctx)" = 147
 "src/exec/executor_gemm_smallm.cpp::bool GraphExecutor::try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* outs, int count, const Tensor& input, const GemmContext& ctx)" = 28
 "src/exec/executor_perplexity.cu::void GraphExecutor::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool allow_w4a4_head, const std::function<void(const Tensor&, int, int)>& consume)" = 32
 "src/exec/executor_perplexity.cu::void GraphExecutor::greedy_argmax_all(const GreedyArgmaxArgs& a)" = 29
 "src/exec/executor_ple.cpp::void GraphExecutor::ple_run_(const InferenceState& state, int layer, int n, cudaStream_t stream)" = 29
 "src/exec/executor_sampling.cu::bool GraphExecutor::sample_single_from_logits_async(const Tensor& logits, const InferenceState& state, int slot_idx, cudaStream_t stream)" = 56
 "src/exec/executor_sampling.cu::std::vector<int32_t> GraphExecutor::sample_from_logits(const Tensor& logits, const InferenceState& state, cudaStream_t stream)" = 53
-"src/exec/executor_ssm_gdn.cu::void GraphExecutor::run_gdn(int layer, const InferenceState& state, cudaStream_t stream)" = 110
 "src/exec/executor_workspace_buffers.cpp::bool GraphExecutor::allocate_nvfp4_dequant_workspace()" = 28
 "src/exec/executor_workspace_buffers.cpp::bool GraphExecutor::chunk_capture_supported() const" = 41
 "src/exec/executor_workspace_buffers.cpp::int GraphExecutor::max_safe_prefill_chunk(int offset, int desired, int kv_bs) const" = 26
-"src/exec/executor_workspace_buffers.cpp::void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant)" = 201
 "src/exec/executor_workspace_buffers.cpp::void GraphExecutor::free_buffers()" = 59
 "src/exec/pre_dequant_phase0_nvfp4_loader.cpp::void QuantPipeline::pre_dequant_phase0_promote_nvfp4_sidecars_(const ModelConfig& cfg, cudaStream_t stream)" = 73
 "src/exec/pre_dequant_phase1_fp16_cache.cpp::void QuantPipeline::pre_dequant_phase1_fp16_cache_(const ModelConfig& cfg, const VRAMBudget& budget, size_t& remaining_budget, cudaStream_t stream)" = 26
