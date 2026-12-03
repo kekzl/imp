@@ -23,7 +23,7 @@ static void init_executor(GraphExecutor& executor, Model& model, int n_sequences
     ASSERT_TRUE(executor.allocate_workspaces());
     VRAMBudget budget;
     budget.strategy = VRAMBudget::FP16_ONLY;
-    executor.pre_dequant_weights(nullptr, budget);
+    executor.quant_pipeline().pre_dequant_weights(nullptr, budget);
     cudaDeviceSynchronize();
 }
 

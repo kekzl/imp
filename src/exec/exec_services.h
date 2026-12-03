@@ -11,6 +11,7 @@
 #include "exec/smallm_xq_tag.h"
 #include "memory/device_owned.h"
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -39,6 +40,7 @@ struct Nvfp4DequantWorkspace;
 struct NvFP4NormFoldOut;
 struct NvFP4NormFoldIn;
 struct LayerFacts;
+struct PlanHints;
 template <class T>
 class StableSpan;
 
@@ -120,6 +122,15 @@ struct ExecServices {
     Tensor& up_out;
     Tensor& swiglu_out;
     Tensor& ffn_out;
+    // QuantPipeline: build() plan hints; expert cache sizing allocate_auxiliary_buffers set, regrow raises
+    PlanHints& hints;
+    size_t& expert_cache_budget;
+    const size_t& expert_cache_slot_raw;
+    const bool& expert_cache_nvfp4_slots;
+    const std::vector<bool>& expert_cache_layers;
+    const QType& kv_plan_dtype;
+    const int& kv_ctx_tokens;
+    const int& kv_ctx_batch;
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

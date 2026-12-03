@@ -86,7 +86,6 @@ struct LoopedDevice;
 // standard forward pass for efficiency. No graph walking at runtime.
 struct GemmContext;  // defined in gemm_context.h
 struct LmHeadFacts;  // defined in exec/lm_head_route.h
-struct VRAMBudget;   // defined in runtime/vram_budget.h; only pre_dequant_weights() names it
 class GraphExecutor {
 public:
     GraphExecutor() = default;
@@ -151,12 +150,6 @@ public:
     // Must be called before allocate_workspaces() / pre_dequant_weights().
     void set_vram_allocator(class VRAMAllocator* alloc) { vram_alloc_ = alloc; }
 
-    // Pre-dequantize quantized weights to FP16 on GPU for fast prefill GEMM.
-    // Must be called AFTER model weights are uploaded to GPU.
-    // budget: VRAM budget with per-phase caps computed by Engine::plan_vram_budget().
-    void pre_dequant_weights(cudaStream_t stream, const VRAMBudget& budget);
-    void regrow_expert_cache_();
-
     // What smallm_xq_ holds: a matching tag skips the re-quantize with an act-quant hint (gate/up,
     // q/k/v, GDN in/z) or while a producer stamp is live (view_tokens retires it). Never read by
     // the SfAtom prefill consumer.
@@ -167,12 +160,6 @@ public:
     // Not a BufferStamp: a retired tag would apply layer_out_scale twice, not re-run a launch.
     int fp32_tail_layer_ = -1;
     BufferStamp<unsigned long long*> norm_fold_;  // armed: out = no, key = gamma, payload = ssq slot
-    // NVFP4 view of the LM head for the MTP draft chain's M=1 logits GEMV:
-    // fills `out` from the secondary decode cache or the native-NVFP4 registry
-    // tier (same sources the decode-path LM head uses). False when the LM head
-    // isn't NVFP4-served; callers then keep the FP16 GEMV. Returned pointers borrow executor storage, do not
-    // free.
-    [[nodiscard]] bool lm_head_nvfp4_view(NvFP4QuantResult& out) const;
 
     // Set layer offload manager (optional, for weight offloading)
     void set_offload_manager(LayerOffloadManager* mgr) { offload_mgr_ = mgr; }
@@ -253,12 +240,11 @@ public:
     // Workspace planning (exec/workspace/workspace_planner.h): phase carvers, NVFP4 dequant workspace, the
     // workspace estimate, prefill chunk clamp and verify-chunk capture; the arena itself via arena().
     WorkspacePlanner& workspace() noexcept { return planner_; }
+    // Init-time weight quantization (exec/quant_pipeline.h): pre_dequant_weights, expert cache sizing,
+    // the MTP draft's NVFP4 LM-head view.
+    QuantPipeline& quant_pipeline() noexcept { return quant_pipeline_; }
 
 private:
-    // The init-time weight-quantization pipeline (23 pre_dequant_*/
-    // nvfp4_decode_* methods + the build-only StoragePlan) was extracted to
-    // QuantPipeline (exec/quant_pipeline.h); GraphExecutor owns one and
-    // delegates pre_dequant_weights() to it.
 
     class VRAMAllocator* vram_alloc_ = nullptr;
     const Model* model_ = nullptr;
@@ -375,13 +361,6 @@ private:
     QType kv_plan_dtype_ = QType::F16;
     int kv_ctx_tokens_ = 0;  // engine max_seq_len as init() got it
     int kv_ctx_batch_ = 0;   // engine max_batch_size, 0 = unknown
-    size_t ssm_pool_bytes_ = 0;  // VRAMBudget::ssm_footprint_bytes: lazy state slots, committed while serving
-    size_t library_reserve_pending_ = 0;  // VRAMBudget::library_reserve_bytes: claimed on the first forward
-    [[nodiscard]] size_t expert_cache_full_bytes_(size_t slot_raw) const;
-    [[nodiscard]] std::vector<bool> host_expert_layers_() const;
-    [[nodiscard]] size_t expert_cache_ctx_slack_bytes_() const;
-    [[nodiscard]] size_t expert_cache_free_slack_bytes_() const;
-    [[nodiscard]] size_t kv_bytes_per_token_() const;
 
     // gemm_nvfp4 M>1 fallback workspace descriptor: qscratch_.nvfp4_dequant points here (audit D-9);
     // workspace/ (WorkspacePlanner) owns the buffer behind it and fills or clears it.
@@ -392,10 +371,6 @@ private:
     // an arena that cannot serve it fails the load instead of handing out a
     // pointer the KV projection will dereference (A7 step 4b.2, I6).
     bool mla_scratch_unservable_ = false;
-
-    // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
-    // StoragePlan; fills the long-lived caches below by reference in build().
-    QuantPipeline quant_pipeline_;
 
     // Weight caches (FP16, FP8, NVFP4, SfAtom NVFP4/MXFP4, fused KV/gate+up)
     WeightCaches wcache_;
@@ -555,7 +530,15 @@ private:
                       gate_out_,
                       up_out_,
                       swiglu_out_,
-                      ffn_out_};
+                      ffn_out_,
+                      hints_,
+                      expert_cache_budget_,
+                      expert_cache_slot_raw_,
+                      expert_cache_nvfp4_slots_,
+                      expert_cache_layers_,
+                      kv_plan_dtype_,
+                      kv_ctx_tokens_,
+                      kv_ctx_batch_};
     GemmRouter gemm_{svc_};
     ExecSampler sampler_{svc_, gemm_};
     ExecSteering steering_{svc_, sampler_};
@@ -565,6 +548,9 @@ private:
     LayerExtras layer_extras_{svc_, gemm_};
     MoeRunner moe_runner_{svc_, gemm_};
     WorkspacePlanner planner_{svc_, attention_, moe_runner_};
+    // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
+    // StoragePlan; fills the long-lived caches above by reference in build().
+    QuantPipeline quant_pipeline_{svc_};
 };
 
 }  // namespace imp
