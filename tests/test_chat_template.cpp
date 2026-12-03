@@ -806,6 +806,34 @@ TEST(ChatTemplateVisionTest, GemmaSeveralImagesRenderOneBlockEach) {
     EXPECT_EQ(tpl.apply_with_image(tok, msgs, 4, false, false, "", 1), tpl.apply_with_image(tok, msgs, 4));
 }
 
+// Gemma-4 keeps each picture's aspect ratio (B-175): one block per count, in order, each with its own
+// soft tokens; equal counts render byte-equal to the fixed-count call.
+TEST(ChatTemplateVisionTest, GemmaPerPictureCounts) {
+    Tokenizer tok = make_chat_tokenizer();
+    ChatTemplate tpl;
+    ASSERT_TRUE(tpl.init(ChatTemplateFamily::GEMMA, tok));
+
+    std::vector<ChatMessage> msgs = {{"user", "Compare them."}};
+    const std::vector<int> counts = {2, 5, 3};
+    auto ids = tpl.apply_with_image(tok, msgs, /*n_image_tokens=*/4, false, false, "", /*n_images=*/1,
+                                    counts);
+    EXPECT_EQ(std::count(ids.begin(), ids.end(), BOI), 3);
+    std::vector<int> runs;
+    for (size_t i = 0; i < ids.size(); ++i)
+        if (ids[i] == BOI) {
+            size_t n = 0;
+            while (i + 1 + n < ids.size() && ids[i + 1 + n] == IMG_SOFT)
+                ++n;
+            runs.push_back(static_cast<int>(n));
+            ASSERT_LT(i + 1 + n, ids.size());
+            EXPECT_EQ(ids[i + 1 + n], EOI);
+        }
+    EXPECT_EQ(runs, counts);
+    const std::vector<int> fours = {4, 4, 4};
+    EXPECT_EQ(tpl.apply_with_image(tok, msgs, 9, false, false, "", 1, fours),
+              tpl.apply_with_image(tok, msgs, 4, false, false, "", 3));
+}
+
 // A conversation with no user message at all must not lose the block silently —
 // it has nowhere to go, and a text-only prompt beside an encoded image is the
 // exact failure this test file now guards.

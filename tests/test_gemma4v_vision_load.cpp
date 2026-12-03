@@ -145,6 +145,11 @@ TEST(Gemma4vProcessorConfig, SquareGeometryAndPixelAffine) {
     EXPECT_EQ(c->image_size, 768);
     EXPECT_EQ(c->num_patches, 48 * 48);
     EXPECT_EQ(c->num_image_tokens, 256);
+    // Every other picture keeps its aspect ratio: workspace for the 280-token budget, 2520 patches.
+    EXPECT_EQ(c->gemma4v_max_soft, 280);
+    EXPECT_EQ(c->max_patches(), 2520);
+    EXPECT_EQ(c->max_image_tokens(), 280);
+    EXPECT_EQ(c->max_pixels(), 2520 * 16 * 16);
     // px / 255, no normalize, then 2 * (v - 0.5): (px / 255 - 0.5) / 0.5.
     for (int ch = 0; ch < 3; ++ch) {
         EXPECT_NEAR(c->image_mean[ch], 0.5f, 1e-6f);
@@ -174,10 +179,12 @@ TEST(Gemma4vProcessorConfig, SquareGeometryAndPixelAffine) {
     EXPECT_EQ(cf->num_image_tokens, 256);
 }
 
+// The last case: a thin picture of 3414 cells needs 10242 patch positions, the table holds 10240.
 TEST(Gemma4vProcessorConfig, RefusesAContradiction) {
     for (const char* bad : {R"({"patch_size": 14})", R"({"pooling_kernel_size": 2})",
                             R"({"max_soft_tokens": 280, "image_seq_length": 256})", R"({"do_resize": false})",
-                            R"({"image_processor_type": "SiglipImageProcessor"})"}) {
+                            R"({"image_processor_type": "SiglipImageProcessor"})",
+                            R"({"max_soft_tokens": 3414, "image_seq_length": 3414})"}) {  // 10242-patch side
         auto c = parse_gemma4v_vision_config(parse(k26bConfig));
         const JValue ip = parse(bad);
         EXPECT_FALSE(apply_gemma4v_processor_config(&ip, *c)) << bad;

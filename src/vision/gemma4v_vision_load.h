@@ -23,10 +23,10 @@ namespace imp {
 [[nodiscard]] std::expected<VisionConfig, std::string> parse_gemma4v_vision_config(const JValue& root);
 
 // `ip`: processor_config.json `image_processor` (nullptr = file absent: HF Gemma4ImageProcessor defaults,
-// max_soft_tokens = config.json vision_soft_tokens_per_image). imp feeds one square: the side HF's
-// get_aspect_ratio_preserving_size picks for a square input, floor(sqrt(max_soft_tokens)) *
-// pooling * patch (280 -> 768 px, 256 tokens). Pixel affine folds rescale, normalize and the
-// tower's 2 * (x - 0.5) into image_mean / image_std.
+// max_soft_tokens = config.json vision_soft_tokens_per_image). gemma4v_max_soft = max_soft_tokens: each
+// picture keeps its aspect ratio (gemma4v_aspect_grid). image_size / num_image_tokens are a square
+// picture's, floor(sqrt(max_soft_tokens)) * pooling * patch (280 -> 768 px, 256 tokens). Pixel affine
+// folds rescale, normalize and the tower's 2 * (x - 0.5) into image_mean / image_std.
 [[nodiscard]] std::expected<void, std::string> apply_gemma4v_processor_config(const JValue* ip,
                                                                               VisionConfig& c);
 

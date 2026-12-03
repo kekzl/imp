@@ -20,12 +20,13 @@ struct MediaBlock {
     int rows = 0;   // rows it fills
 };
 
-// Blocks of `tokens` holding n_images x image_rows image_id placeholders and audio_rows[k] audio_id
-// placeholders for clip k, in prompt order. Refuses (the request must fail, not run text-only): an id
-// < 0 or both ids equal, a placeholder count that differs from what the pictures or clips fill, a
-// picture's or clip's run broken by the other kind's placeholder.
+// Blocks of `tokens` holding image_rows[k] image_id placeholders for picture k (its own count: Gemma-4
+// keeps the aspect ratio, B-175) and audio_rows[k] audio_id placeholders for clip k, in prompt order.
+// Refuses (the request must fail, not run text-only): an id < 0 or both ids equal, a placeholder count
+// that differs from what the pictures or clips fill, a picture's or clip's run broken by the other
+// kind's placeholder.
 [[nodiscard]] std::expected<std::vector<MediaBlock>, std::string> plan_media_blocks(
-    std::span<const int32_t> tokens, int32_t image_id, int n_images, int image_rows, int32_t audio_id,
+    std::span<const int32_t> tokens, int32_t image_id, std::span<const int> image_rows, int32_t audio_id,
     std::span<const int> audio_rows);
 
 }  // namespace imp

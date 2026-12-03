@@ -27,8 +27,11 @@ bool MediaFrontend::encode_image_audio_for_(Request& req) {
     clip_rows.reserve(req.audios.size());
     for (const auto& a : req.audios)
         clip_rows.push_back(a->n_tokens);
-    const auto plan = plan_media_blocks(req.input_tokens, vision_.soft_token_id(),
-                                        static_cast<int>(req.images.size()), vision_.num_image_tokens(),
+    std::vector<int> picture_rows;  // each picture its own count (aspect ratio, B-175)
+    picture_rows.reserve(req.images.size());
+    for (const auto& img : req.images)
+        picture_rows.push_back(vision_.image_tokens(*img));
+    const auto plan = plan_media_blocks(req.input_tokens, vision_.soft_token_id(), picture_rows,
                                         audio_.audio_token_id(), clip_rows);
     if (!plan) {
         IMP_LOG_ERROR("image + audio: %s, request %llu not served", plan.error().c_str(), id);

@@ -168,14 +168,36 @@ std::string mmproj_request_error(const ChatRequestParams& params) {
                                            params.enable_thinking_requested, params.reasoning_effort);
 }
 
+namespace {
+
+// Soft tokens of each preprocessed picture, content order: a Gemma-4 SafeTensors tower keeps the
+// aspect ratio (768 x 768: 256, 480 x 640: 266), every other tower its fixed square.
+std::vector<int> picture_soft_tokens(const imp::Engine& engine, const ChatStateSnapshot& snap) {
+    std::vector<int> counts;
+    counts.reserve(snap.vision_images.size());
+    for (const auto& img : snap.vision_images)
+        counts.push_back(engine.media().mmproj().image_tokens(*img));
+    return counts;
+}
+
+int64_t sum_of(const std::vector<int>& counts) {
+    int64_t n = 0;
+    for (const int c : counts)
+        n += c;
+    return n;
+}
+
+}  // namespace
+
 std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& params,
                                  ChatStateSnapshot& snap, bool force_thinking) {
-    const int n_images = static_cast<int>(snap.vision_images.size());
     const imp::MmprojImageTokens mm = engine.media().mmproj_image_tokens();
+    const std::vector<int> counts = picture_soft_tokens(engine, snap);
     snap.tokens = snap.chat_tpl.apply_with_image(*snap.tok, params.chat_msgs, mm.per_image,
                                                  snap.suppress_thinking, force_thinking,
-                                                 snap.reasoning_effort, n_images);
-    return imp::mmproj_placeholder_error(snap.tokens, mm.soft, static_cast<int64_t>(n_images) * mm.per_image);
+                                                 snap.reasoning_effort, static_cast<int>(counts.size()),
+                                                 counts);
+    return imp::mmproj_placeholder_error(snap.tokens, mm.soft, sum_of(counts));
 }
 
 namespace {
@@ -195,9 +217,9 @@ std::string place_gemma4v_images(const imp::Engine& engine, ChatRequestParams& p
             return "the tokenizer has no text for the image token " + std::to_string(id);
         ++i;
     }
-    const std::vector<std::string> blocks(snap.vision_images.size(),
-                                          imp::server::gemma4v_image_block(text[0], text[1], text[2],
-                                                                           mm.per_image));
+    std::vector<std::string> blocks;  // picture k: its own soft-token count (aspect ratio kept)
+    for (const int n : picture_soft_tokens(engine, snap))
+        blocks.push_back(imp::server::gemma4v_image_block(text[0], text[1], text[2], n));
     if (!imp::server::place_trimmed_vision_blocks(params.chat_msgs, blocks))
         return "the image parts do not pair with their places in the messages";
     return {};
@@ -299,8 +321,8 @@ bool expand_media_parts(httplib::Response& res, const imp::Engine* engine, ChatS
                         imp::server::VisionPromptRoute route) {
     if (route == imp::server::VisionPromptRoute::kTemplate && engine != nullptr) {
         const imp::MmprojImageTokens mm = engine->media().mmproj_image_tokens();
-        const std::string err = imp::mmproj_placeholder_error(
-            snap.tokens, mm.soft, static_cast<int64_t>(snap.vision_images.size()) * mm.per_image);
+        const std::string err = imp::mmproj_placeholder_error(snap.tokens, mm.soft,
+                                                              sum_of(picture_soft_tokens(*engine, snap)));
         if (!err.empty()) {
             send_json_error(res, 400, "invalid_request_error", err, "messages");
             return false;

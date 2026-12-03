@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # HF fp32 CPU references for the Gemma-4 vision tower (gen_ref.py), no GPU.
-#   tools/gemma4v_fixture/run_ref.sh [MODEL_DIR] [OUT_DIR] [extra.jpg ...]
+#   tools/gemma4v_fixture/run_ref.sh [MODEL_DIR] [OUT_DIR] [--images-only] [--keep-aspect] [extra.jpg ...]
 # Default OUT_DIR tests/fixtures/gemma4v; the test reads <stem>.png + <stem>_embeds.f16 there.
 set -euo pipefail
 

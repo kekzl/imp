@@ -381,7 +381,7 @@ void VisionEncoder::free_buffers() {
 }
 
 size_t VisionEncoder::demand_bytes(const VisionConfig& cfg) {
-    const int64_t np = cfg.num_patches;
+    const int64_t np = cfg.max_patches();  // gemma4v aspect budget: 280 tokens -> 2520 patches
     const int64_t hd = cfg.hidden_size;
     const int64_t ff = cfg.intermediate_size;
     const int64_t nh = cfg.num_heads;
@@ -390,7 +390,7 @@ size_t VisionEncoder::demand_bytes(const VisionConfig& cfg) {
     total += static_cast<size_t>(np * hd) * sizeof(half) * 6;            // hidden,residual,q,k,v,attn_out
     total += static_cast<size_t>(nh * np * np) * sizeof(half);           // attn scores
     total += static_cast<size_t>(np * ff) * sizeof(half);                // ffn
-    total += static_cast<size_t>(cfg.num_image_tokens * hd) * sizeof(half);  // pooled
+    total += static_cast<size_t>(cfg.max_image_tokens() * hd) * sizeof(half);  // pooled
     if (cfg.is_gemma4v) {
         total += static_cast<size_t>(np * ff) * sizeof(half);            // geglu gate
         total += static_cast<size_t>(np) * sizeof(int) * 2;              // axial pos x/y
@@ -405,7 +405,7 @@ bool VisionEncoder::init(const VisionModel& model, int lm_d_model, cudaStream_t 
     taken_bytes_ = 0;
 
     const auto& cfg = model.config;
-    int np = cfg.num_patches;                      // 4096
+    int np = cfg.max_patches();                    // 4096; gemma4v aspect budget 2520
     int hd = cfg.hidden_size;                      // 1152
     int ff = cfg.intermediate_size;                // 4304
     int nh = cfg.num_heads;                        // 16
@@ -434,14 +434,14 @@ bool VisionEncoder::init(const VisionModel& model, int lm_d_model, cudaStream_t 
         !alloc(d_attn_out_, static_cast<int64_t>(np) * hd) ||
         !alloc(d_attn_scores_, static_cast<size_t>(nh) * np * np) ||
         !alloc(d_ffn_, static_cast<int64_t>(np) * ff) ||
-        !alloc(d_pooled_, static_cast<int64_t>(cfg.num_image_tokens) * hd)) {
+        !alloc(d_pooled_, static_cast<int64_t>(cfg.max_image_tokens()) * hd)) {
         IMP_LOG_ERROR("Vision encoder: workspace allocation failed");
         free_buffers();
         return false;
     }
 
-    // gemma4v needs a separate GeGLU gate buffer and precomputed axial position
-    // indices (column = patch % grid, row = patch / grid).
+    // gemma4v needs a separate GeGLU gate buffer and per-grid axial position indices (column, row),
+    // here the square's.
     if (cfg.is_gemma4v) {
         int grid = cfg.image_size / cfg.patch_size;
         d_pos_x_ = take(np * sizeof(int)).as<int>();
@@ -454,16 +454,8 @@ bool VisionEncoder::init(const VisionModel& model, int lm_d_model, cudaStream_t 
             free_buffers();
             return false;
         }
-        std::vector<int> hx(np), hy(np);
-        for (int i = 0; i < np; i++) {
-            hx[i] = i % grid;
-            hy[i] = i / grid;
-        }
-        cudaError_t e = cudaMemcpy(d_pos_x_.data(), hx.data(), np * sizeof(int), cudaMemcpyHostToDevice);
-        if (e == cudaSuccess)
-            e = cudaMemcpy(d_pos_y_.data(), hy.data(), np * sizeof(int), cudaMemcpyHostToDevice);
-        if (e != cudaSuccess) {
-            IMP_LOG_ERROR("Vision encoder: gemma4v position upload failed: %s", cudaGetErrorString(e));
+        grid_h_ = grid_w_ = 0;
+        if (!upload_positions_(grid, grid, stream) || cudaStreamSynchronize(stream) != cudaSuccess) {
             free_buffers();
             return false;
         }
@@ -475,14 +467,55 @@ bool VisionEncoder::init(const VisionModel& model, int lm_d_model, cudaStream_t 
     return true;
 }
 
-bool VisionEncoder::encode(const half* d_pixels, half* d_output, cudaStream_t stream) {
+// (col, row) of every patch of a grid_h x grid_w picture, row-major (HF image_position_ids, x = col).
+bool VisionEncoder::upload_positions_(int grid_h, int grid_w, cudaStream_t stream) {
+    const int np = grid_h * grid_w;
+    h_pos_.resize(static_cast<size_t>(2) * np);
+    for (int i = 0; i < np; i++) {
+        h_pos_[static_cast<size_t>(i)] = i % grid_w;
+        h_pos_[static_cast<size_t>(np) + i] = i / grid_w;
+    }
+    // Pageable source: the copy is staged before the call returns, so h_pos_ may change afterwards.
+    cudaError_t e = cudaMemcpyAsync(d_pos_x_.data(), h_pos_.data(), np * sizeof(int), cudaMemcpyHostToDevice,
+                                    stream);
+    if (e == cudaSuccess)
+        e = cudaMemcpyAsync(d_pos_y_.data(), h_pos_.data() + np, np * sizeof(int), cudaMemcpyHostToDevice,
+                            stream);
+    if (e != cudaSuccess) {
+        IMP_LOG_ERROR("Vision encoder: gemma4v position upload failed: %s", cudaGetErrorString(e));
+        grid_h_ = grid_w_ = 0;
+        return false;
+    }
+    grid_h_ = grid_h;
+    grid_w_ = grid_w;
+    return true;
+}
+
+bool VisionEncoder::encode(const half* d_pixels, half* d_output, cudaStream_t stream, int grid_h,
+                           int grid_w) {
+    const VisionConfig& cfg = model_->config;
+    if (cfg.is_gemma4v) {
+        if (grid_h <= 0 || grid_w <= 0)
+            grid_h = grid_w = cfg.image_size / cfg.patch_size;
+        if (grid_h % cfg.n_merge != 0 || grid_w % cfg.n_merge != 0 ||
+            static_cast<int64_t>(grid_h) * grid_w > cfg.max_patches()) {
+            IMP_LOG_ERROR("Vision encoder: %d x %d patch grid outside the %d-patch workspace (pool %d)",
+                          grid_h, grid_w, cfg.max_patches(), cfg.n_merge);
+            return false;
+        }
+        if ((grid_h != grid_h_ || grid_w != grid_w_) && !upload_positions_(grid_h, grid_w, stream))
+            return false;
+    }
     // Captures/replays the full encoder forward as a CUDA graph: the 27-layer SigLIP ViT
     // launches 200+ kernels per image, graph replay eliminates per-kernel launch overhead. Keyed
-    // on (d_pixels, d_output); any pointer change invalidates the captured slot.
-    if (d_pixels != graph_d_pixels_ || d_output != graph_d_output_) {
+    // on (d_pixels, d_output, gemma4v grid); any change invalidates the captured slot.
+    if (d_pixels != graph_d_pixels_ || d_output != graph_d_output_ || grid_h_ != graph_grid_h_ ||
+        grid_w_ != graph_grid_w_) {
         encode_graph_.invalidate();
         graph_d_pixels_ = d_pixels;
         graph_d_output_ = d_output;
+        graph_grid_h_ = grid_h_;
+        graph_grid_w_ = grid_w_;
     }
 
     bool ok = true;
@@ -807,21 +840,20 @@ void g4v_linear32(const half* A, half* scratch, const Tensor& W, float* C, int M
 // RMSNorm + linear projector. See docs/internals/VISION_GEMMA4V_SPEC.md.
 bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cudaStream_t stream) {
     const auto& cfg = model_->config;
-    int np = cfg.num_patches;
+    const int grid_h = grid_h_, grid_w = grid_w_;  // this picture's patch grid (encode)
+    int np = grid_h * grid_w;
     int hd = cfg.hidden_size;
     int ff = cfg.intermediate_size;
     int nh = cfg.num_heads;
     int head_dim = cfg.head_dim;
     int ps = cfg.patch_size;
-    int img = cfg.image_size;
-    int grid = img / ps;
     int patch_dim = ps * ps * 3;
     float eps = 1e-6f;
     float rope_base = cfg.rope_theta;
 
     // ---- Patch embed (no bias) ----
-    extract_patches_kernel<<<np, 256, 0, stream>>>(d_pixels, d_patches_.data(), img, img, ps, grid, grid,
-                                                   patch_dim);
+    extract_patches_kernel<<<np, 256, 0, stream>>>(d_pixels, d_patches_.data(), grid_h * ps, grid_w * ps, ps,
+                                                   grid_h, grid_w, patch_dim);
     IMP_CUDA_CHECK_LAUNCH();
     g4v_gemm_f32out(d_patches_.data(), static_cast<const half*>(model_->patch_embd_w.data), d_resid32_.data(),
                     np, hd, patch_dim, stream);
@@ -963,9 +995,8 @@ bool VisionEncoder::encode_impl_gemma4v(const half* d_pixels, half* d_output, cu
 
     // ---- Pooler: avg-pool(n_merge) ----
     int pool = cfg.n_merge;
-    int out_w = grid / pool;
-    int n_pooled = out_w * out_w;
-    g4v_avg_pool(d_resid32_.data(), d_proj32_.data(), grid, hd, pool, stream);
+    int n_pooled = (grid_h / pool) * (grid_w / pool);
+    g4v_avg_pool(d_resid32_.data(), d_proj32_.data(), grid_h, grid_w, hd, pool, stream);
 
     // ---- Fused FP32 tail: ×√hd → (x-std_bias)*std_scale → pre-projection RMSNorm.
     // Gemma vision activations reach ~3000; ×√hd would overflow FP16 if stored, so

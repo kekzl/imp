@@ -3,6 +3,7 @@
 
 #include "vision/image_processor.h"
 #include "vision/image_decode.h"
+#include "vision/gemma4v_geometry.h"
 #include "core/logging.h"
 
 #include <algorithm>
@@ -56,6 +57,23 @@ SmartResize qwen_smart_resize(int height, int width, int factor, int64_t min_pix
     return out;
 }
 
+// [h, w, 3] u8 -> [3, h, w] FP16, (px / 255 - mean) / std.
+static void normalize_to_chw(const uint8_t* rgb, int w, int h, const float mean[3], const float std[3],
+                             ImageData& out) {
+    out.width = w;
+    out.height = h;
+    const int n_pixels = w * h;
+    out.pixels.resize(static_cast<size_t>(3) * n_pixels);
+    for (int c = 0; c < 3; c++) {
+        float inv_std = 1.0f / std[c];
+        for (int i = 0; i < n_pixels; i++) {
+            float val = static_cast<float>(rgb[(static_cast<size_t>(i) * 3) + c]) / 255.0f;
+            val = (val - mean[c]) * inv_std;
+            out.pixels[(static_cast<size_t>(c) * n_pixels) + i] = __float2half(val);
+        }
+    }
+}
+
 static bool preprocess_pixels(const uint8_t* rgb, int w, int h, int target_size, const float mean[3],
                               const float std[3], ImageData& out) {
     // Square resize, stb default filters: Mitchell down, Catmull-Rom up (HF resamples bilinear, V-9).
@@ -72,22 +90,7 @@ static bool preprocess_pixels(const uint8_t* rgb, int w, int h, int target_size,
         IMP_LOG_ERROR("image resize %dx%d -> %dx%d failed", w, h, target_size, target_size);
         return false;
     }
-
-    // Convert to normalized FP16 in CHW layout
-    out.width = target_size;
-    out.height = target_size;
-    int n_pixels = target_size * target_size;
-    out.pixels.resize(static_cast<size_t>(3) * n_pixels);
-
-    for (int c = 0; c < 3; c++) {
-        float inv_std = 1.0f / std[c];
-        for (int i = 0; i < n_pixels; i++) {
-            float val = static_cast<float>(resized[(i * 3) + c]) / 255.0f;
-            val = (val - mean[c]) * inv_std;
-            out.pixels[(c * n_pixels) + i] = __float2half(val);
-        }
-    }
-
+    normalize_to_chw(resized.data(), target_size, target_size, mean, std, out);
     return true;
 }
 
@@ -412,6 +415,31 @@ bool internvl_preprocess(const uint8_t* rgb, int width, int height, const Intern
                 }
     if (resized)
         *resized = std::move(tile);
+    return true;
+}
+
+bool gemma4v_preprocess(const uint8_t* rgb, int width, int height, const Gemma4vPreprocessConfig& cfg,
+                        ImageData& out) {
+    if (!rgb || cfg.patch <= 0 || cfg.pooling <= 0)
+        return false;
+    const auto g = gemma4v_aspect_grid(height, width, cfg.patch, cfg.max_soft, cfg.pooling);
+    if (!g) {
+        IMP_LOG_ERROR("Vision: %s", g.error().c_str());
+        return false;
+    }
+    if (width == height) {  // HF's square target for every square picture: the fixed-square path
+        if (!preprocess_pixels(rgb, width, height, cfg.square, cfg.mean, cfg.std, out))
+            return false;
+    } else if (g->px_w == width && g->px_h == height) {
+        normalize_to_chw(rgb, width, height, cfg.mean, cfg.std, out);
+    } else {
+        std::vector<uint8_t> resized(static_cast<size_t>(g->px_h) * g->px_w * 3);
+        pil_resize_bicubic_u8(rgb, width, height, resized.data(), g->px_w, g->px_h);
+        normalize_to_chw(resized.data(), g->px_w, g->px_h, cfg.mean, cfg.std, out);
+    }
+    out.grid_h = out.height / cfg.patch;
+    out.grid_w = out.width / cfg.patch;
+    out.tokens = (out.grid_h / cfg.pooling) * (out.grid_w / cfg.pooling);
     return true;
 }
 

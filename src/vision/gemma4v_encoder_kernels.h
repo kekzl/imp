@@ -25,8 +25,9 @@ void g4v_rmsnorm_add(float* resid, const float* x, const half* w, int rows, int 
 void g4v_axial_pos_add(float* x, const half* tbl, const int* pos_x, const int* pos_y, int np, int D,
                        int pos_size, cudaStream_t stream);
 
-// [grid, grid, D] -> [grid / pool, grid / pool, D] mean, FP32 (the tail subtracts std_bias up to 53760).
-void g4v_avg_pool(const float* in, float* out, int grid, int D, int pool, cudaStream_t stream);
+// [grid_h, grid_w, D] -> [grid_h / pool, grid_w / pool, D] mean, row-major like HF _avg_pool_by_positions
+// (x // pool + (grid_w / pool) * (y // pool)), FP32 (the tail subtracts std_bias up to 53760).
+void g4v_avg_pool(const float* in, float* out, int grid_h, int grid_w, int D, int pool, cudaStream_t stream);
 
 // use_clipped_linears (E2B / E4B towers): out = clamp(in, lo, hi), in == out allowed; NaN stays NaN.
 void g4v_clamp16(const half* in, half* out, int64_t n, float lo, float hi, cudaStream_t stream);

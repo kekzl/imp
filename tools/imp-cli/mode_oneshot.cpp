@@ -125,7 +125,7 @@ int run_oneshot(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGenerate
             }
         } else if (have_template && ctx->engine->media().has_vision_input()) {
             std::vector<imp::ChatMessage> msgs = {{"user", args.prompt}};
-            tokens = chat_tpl.apply_with_image(*tok, msgs, 256);
+            tokens = chat_tpl.apply_with_image(*tok, msgs, ctx->engine->media().mmproj().input_tokens());
         } else if (have_template) {
             std::vector<imp::ChatMessage> msgs = {{"user", args.prompt}};
             tokens = chat_tpl.apply(*tok, msgs);

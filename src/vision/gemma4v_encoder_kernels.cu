@@ -50,14 +50,14 @@ __global__ void axial_pos_add_kernel(float* __restrict__ x, const half* __restri
               __half2float(tbl[((static_cast<int64_t>(pos_size) + pos_y[p]) * D) + d]);
 }
 
-__global__ void avg_pool_kernel(const float* __restrict__ in, float* __restrict__ out, int grid, int D,
+__global__ void avg_pool_kernel(const float* __restrict__ in, float* __restrict__ out, int grid_w, int D,
                                 int pool, int out_w) {
     const int oy = static_cast<int>(blockIdx.x) / out_w, ox = static_cast<int>(blockIdx.x) % out_w;
     for (int d = threadIdx.x; d < D; d += blockDim.x) {
         float sum = 0.0f;
         for (int py = 0; py < pool; py++)
             for (int px = 0; px < pool; px++) {
-                const int64_t cell = (static_cast<int64_t>((oy * pool) + py) * grid) + ((ox * pool) + px);
+                const int64_t cell = (static_cast<int64_t>((oy * pool) + py) * grid_w) + ((ox * pool) + px);
                 sum += in[(cell * D) + d];
             }
         out[(static_cast<int64_t>(blockIdx.x) * D) + d] = sum / static_cast<float>(pool * pool);
@@ -125,9 +125,9 @@ void g4v_axial_pos_add(float* x, const half* tbl, const int* pos_x, const int* p
     IMP_CUDA_CHECK_LAUNCH();
 }
 
-void g4v_avg_pool(const float* in, float* out, int grid, int D, int pool, cudaStream_t stream) {
-    const int out_w = grid / pool;
-    avg_pool_kernel<<<out_w * out_w, kBlock, 0, stream>>>(in, out, grid, D, pool, out_w);
+void g4v_avg_pool(const float* in, float* out, int grid_h, int grid_w, int D, int pool, cudaStream_t stream) {
+    const int out_w = grid_w / pool;
+    avg_pool_kernel<<<(grid_h / pool) * out_w, kBlock, 0, stream>>>(in, out, grid_w, D, pool, out_w);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

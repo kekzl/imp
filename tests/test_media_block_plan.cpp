@@ -49,12 +49,15 @@ void expect_block(const MediaBlock& b, MediaBlock::Kind kind, int index, int row
     EXPECT_EQ(b.rows, rows);
 }
 
+// n pictures of `rows` placeholders each.
+std::vector<int> pics(int n, int rows) { return std::vector<int>(static_cast<size_t>(n), rows); }
+
 }  // namespace
 
 TEST(MediaBlockPlan, PicturesThenClipsInPromptOrder) {
     const std::vector<int> clips{5, 3};
     const auto tokens = mmproj_render(2, 4, clips);
-    const auto plan = plan_media_blocks(tokens, kImg, 2, 4, kAud, clips);
+    const auto plan = plan_media_blocks(tokens, kImg, pics(2, 4), kAud, clips);
     ASSERT_TRUE(plan) << plan.error();
     ASSERT_EQ(plan->size(), 4u);
     expect_block((*plan)[0], MediaBlock::Kind::Image, 0, 0, 4);
@@ -67,7 +70,7 @@ TEST(MediaBlockPlan, PicturesThenClipsInPromptOrder) {
 TEST(MediaBlockPlan, InterleavedKindsKeepPromptOrder) {
     const std::vector<int32_t> tokens{1, kAud, kAud, 7, kImg, kImg, kImg, 8, kAud, 9, kImg, kImg, kImg};
     const std::vector<int> clips{2, 1};
-    const auto plan = plan_media_blocks(tokens, kImg, 2, 3, kAud, clips);
+    const auto plan = plan_media_blocks(tokens, kImg, pics(2, 3), kAud, clips);
     ASSERT_TRUE(plan) << plan.error();
     ASSERT_EQ(plan->size(), 4u);
     expect_block((*plan)[0], MediaBlock::Kind::Audio, 0, 0, 2);
@@ -80,7 +83,7 @@ TEST(MediaBlockPlan, InterleavedKindsKeepPromptOrder) {
 TEST(MediaBlockPlan, AdjacentPicturesSplitByRowCount) {
     const std::vector<int32_t> tokens{kImg, kImg, kImg, kImg, kAud, kAud, kAud};
     const std::vector<int> clips{1, 2};
-    const auto plan = plan_media_blocks(tokens, kImg, 2, 2, kAud, clips);
+    const auto plan = plan_media_blocks(tokens, kImg, pics(2, 2), kAud, clips);
     ASSERT_TRUE(plan) << plan.error();
     ASSERT_EQ(plan->size(), 4u);
     expect_block((*plan)[1], MediaBlock::Kind::Image, 1, 2, 2);
@@ -88,32 +91,51 @@ TEST(MediaBlockPlan, AdjacentPicturesSplitByRowCount) {
     expect_block((*plan)[3], MediaBlock::Kind::Audio, 1, 5, 2);
 }
 
+// B-175: a wide picture (3 rows) and a tall one (5 rows) next to a clip, each its own count; the
+// fixed-count split would cut the second picture after 3 rows.
+TEST(MediaBlockPlan, PicturesKeepTheirOwnRowCounts) {
+    const std::vector<int32_t> tokens{1, kImg, kImg, kImg, 7, kAud, kAud, 8, kImg, kImg, kImg, kImg, kImg};
+    const std::vector<int> clips{2};
+    const std::vector<int> rows{3, 5};
+    const auto plan = plan_media_blocks(tokens, kImg, rows, kAud, clips);
+    ASSERT_TRUE(plan) << plan.error();
+    ASSERT_EQ(plan->size(), 3u);
+    expect_block((*plan)[0], MediaBlock::Kind::Image, 0, 0, 3);
+    expect_block((*plan)[1], MediaBlock::Kind::Audio, 0, 3, 2);
+    expect_block((*plan)[2], MediaBlock::Kind::Image, 1, 5, 5);
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, std::vector<int>{5, 3}, kAud, clips))
+        << "counts in the wrong order cut the first picture with the clip";
+}
+
 TEST(MediaBlockPlan, RefusesCountMismatches) {
     const std::vector<int> clips{5};
     auto tokens = mmproj_render(1, 4, clips);
-    EXPECT_FALSE(plan_media_blocks(tokens, kImg, 2, 4, kAud, clips)) << "one picture rendered, two sent";
-    EXPECT_FALSE(plan_media_blocks(tokens, kImg, 1, 4, kAud, std::vector<int>{6})) << "clip rows differ";
-    EXPECT_FALSE(plan_media_blocks(tokens, kImg, 1, 4, kAud, std::vector<int>{5, 1})) << "a clip has no run";
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, pics(2, 4), kAud, clips))
+        << "one picture rendered, two sent";
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, pics(1, 4), kAud, std::vector<int>{6}))
+        << "clip rows differ";
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, pics(1, 4), kAud, std::vector<int>{5, 1}))
+        << "a clip has no run";
     tokens.push_back(kAud);  // a literal audio placeholder typed into the text
-    const auto typed = plan_media_blocks(tokens, kImg, 1, 4, kAud, clips);
+    const auto typed = plan_media_blocks(tokens, kImg, pics(1, 4), kAud, clips);
     ASSERT_FALSE(typed);
     EXPECT_NE(typed.error().find("audio"), std::string::npos) << typed.error();
 }
 
 TEST(MediaBlockPlan, RefusesAPictureCutByAClip) {
     const std::vector<int32_t> tokens{kImg, kImg, kAud, kImg, kImg};
-    const auto plan = plan_media_blocks(tokens, kImg, 1, 4, kAud, std::vector<int>{1});
+    const auto plan = plan_media_blocks(tokens, kImg, pics(1, 4), kAud, std::vector<int>{1});
     ASSERT_FALSE(plan);
     EXPECT_NE(plan.error().find("cut"), std::string::npos) << plan.error();
 }
 
 TEST(MediaBlockPlan, RefusesBadIdsAndEmptyParts) {
     const std::vector<int32_t> tokens{kImg, kAud};
-    EXPECT_FALSE(plan_media_blocks(tokens, -1, 1, 1, kAud, std::vector<int>{1}));
-    EXPECT_FALSE(plan_media_blocks(tokens, kImg, 1, 1, -1, std::vector<int>{1}));
-    EXPECT_FALSE(plan_media_blocks(tokens, kImg, 1, 1, kImg, std::vector<int>{1})) << "one id for both";
-    EXPECT_FALSE(plan_media_blocks(tokens, kImg, 1, 0, kAud, std::vector<int>{1}));
-    EXPECT_FALSE(plan_media_blocks(tokens, kImg, 1, 1, kAud, std::vector<int>{0}));
+    EXPECT_FALSE(plan_media_blocks(tokens, -1, pics(1, 1), kAud, std::vector<int>{1}));
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, pics(1, 1), -1, std::vector<int>{1}));
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, pics(1, 1), kImg, std::vector<int>{1})) << "one id for both";
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, pics(1, 0), kAud, std::vector<int>{1}));
+    EXPECT_FALSE(plan_media_blocks(tokens, kImg, pics(1, 1), kAud, std::vector<int>{0}));
 }
 
 // The chunk offset counts both ids, the planner's row order: a chunk starting at p resumes at the

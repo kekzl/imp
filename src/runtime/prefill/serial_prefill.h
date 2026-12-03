@@ -129,6 +129,8 @@ public:
     // config prefill_chunk_size by arch + KV dtype: -1 -> 2048 if chunked prefill is supported, else 0;
     // 0 -> 0 (single chunk); > 0 -> that value if supported, else 0 with WARN.
     [[nodiscard]] int chunk_size() const;
+    // The mmproj image soft token on a ModelConfig::vision_bidir_sliding model with its tower, else -1.
+    [[nodiscard]] int32_t bidir_image_token() const;
 
     // ── Phases (Engine::step_prefill_one) ──
     // Scope and servability checks, chunk geometry, snapshot boundary, workspace resize.

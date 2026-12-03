@@ -148,6 +148,9 @@ struct ModelConfig {
     int rope_scaling_orig_max_pos = 0;     // threshold: short if seqlen <= this, else long
     int sliding_window = 0;                // 0 = disabled, >0 = window size (Qwen3, Mistral)
     int sliding_window_pattern = 0;        // Gemma-3: 6 = every 6th layer is global (no window)
+    // Gemma-4 use_bidirectional_attention "vision": one picture's tokens see each other on the
+    // sliding-window layers (model/vision_spans.h); null (E2B / E4B) keeps every layer causal.
+    bool vision_bidir_sliding = false;
     float rope_local_theta = 0.0f;         // Gemma-3: RoPE theta for local/sliding layers (10000)
     FFNActivation ffn_activation = FFNActivation::SWIGLU;
     NormPlacement norm_placement = NormPlacement::PRE_NORM;

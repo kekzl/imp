@@ -2,8 +2,10 @@
 # Gemma-4 vision references for tests/test_gemma4v_vision.cpp: HF Gemma4ImageProcessor, Gemma4VisionModel and
 # Gemma4MultimodalEmbedder in fp32 on CPU from the checkpoint's BF16 tower (transformers 5.22.1, torch CPU).
 # Container only (tools/gemma4v_fixture/run_ref.sh). Also writes the synthetic fixture images.
-#   gen_ref.py <model_dir> <out_dir> [--images-only] [extra.jpg ...]
-# Writes <stem>.png (768 x 768 synthetic scenes), <stem>_embeds.f16 [tokens, lm_width], refs.txt.
+#   gen_ref.py <model_dir> <out_dir> [--images-only] [--keep-aspect] [extra.jpg ...]
+# Writes <stem>.png (768 x 768 synthetic scenes, and `wide`, 1024 x 576, which the processor resizes to
+# 1056 x 576: 264 soft tokens), <stem>_embeds.f16 [tokens, lm_width], refs.txt (tokens and patch grid).
+# --keep-aspect: an extra photo keeps its size (the processor picks its grid); else centre square, 768.
 import json
 import os
 import sys
@@ -15,13 +17,14 @@ from safetensors import safe_open
 
 model_dir, out_dir = sys.argv[1], sys.argv[2]
 images_only = "--images-only" in sys.argv[3:]
+keep_aspect = "--keep-aspect" in sys.argv[3:]
 extra = [a for a in sys.argv[3:] if not a.startswith("--")]
 os.makedirs(out_dir, exist_ok=True)
 S = 768
 
 
-def scene(stem, draw_fn):
-    img = Image.new("RGB", (S, S), (255, 255, 255))
+def scene(stem, draw_fn, size=(S, S)):
+    img = Image.new("RGB", size, (255, 255, 255))
     draw_fn(ImageDraw.Draw(img))
     path = os.path.join(out_dir, stem + ".png")
     img.save(path)
@@ -51,12 +54,20 @@ def shapes(d):
     d.polygon([(200, 440), (80, 690), (320, 690)], fill=(20, 170, 40))
 
 
-paths = [scene("colors", colors), scene("count", count), scene("text", text), scene("shapes", shapes)]
+def wide(d):  # 1024 x 576, left to right: red square, green circle, blue triangle
+    d.rectangle([90, 168, 330, 408], fill=(220, 20, 20))
+    d.ellipse([392, 168, 632, 408], fill=(20, 170, 40))
+    d.polygon([(814, 168), (694, 408), (934, 408)], fill=(30, 60, 220))
+
+
+paths = [scene("colors", colors), scene("count", count), scene("text", text), scene("shapes", shapes),
+         scene("wide", wide, (1024, 576))]
 for src in extra:  # a photo: centre square, PIL bicubic to 768 (the processor leaves 768 x 768 untouched)
     im = Image.open(src).convert("RGB")
-    side = min(im.size)
-    left, top = (im.size[0] - side) // 2, (im.size[1] - side) // 2
-    im = im.crop((left, top, left + side, top + side)).resize((S, S), Image.BICUBIC)
+    if not keep_aspect:
+        side = min(im.size)
+        left, top = (im.size[0] - side) // 2, (im.size[1] - side) // 2
+        im = im.crop((left, top, left + side, top + side)).resize((S, S), Image.BICUBIC)
     p = os.path.join(out_dir, os.path.splitext(os.path.basename(src))[0] + ".png")
     im.save(p)
     paths.append(p)
@@ -104,6 +115,8 @@ for p in paths:
     emb = emb.reshape(-1, emb.shape[-1]).numpy().astype(np.float32)
     emb.astype(np.float16).tofile(os.path.join(out_dir, stem + "_embeds.f16"))
     n = int(feats["num_soft_tokens_per_image"][0])
-    lines.append(f"{stem} tokens={n} rows={emb.shape[0]} width={emb.shape[1]} absmax={np.abs(emb).max():.4f}")
+    gw, gh = int(pos[0, :, 0].max()) + 1, int(pos[0, :, 1].max()) + 1  # padding rows are -1
+    lines.append(f"{stem} tokens={n} grid={gh}x{gw} rows={emb.shape[0]} width={emb.shape[1]} "
+                 f"absmax={np.abs(emb).max():.4f}")
     print(lines[-1], flush=True)
 open(os.path.join(out_dir, "refs.txt"), "w").write("\n".join(lines) + "\n")

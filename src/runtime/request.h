@@ -12,6 +12,7 @@
 #include "runtime/spec_request.h"
 #include "runtime/spec_mask_econ.h"
 #include "exec/sae_token.h"
+#include "model/vision_spans.h"
 #include "vision/video_evs.h"
 
 namespace imp {
@@ -407,6 +408,10 @@ struct Request {
     int32_t vision_token_id = -1;
     int32_t vision_token_id2 = -1;  // second splice id; -1 = one kind of placeholder
     int n_vision_tokens = 0;
+    // Runs of the mmproj image soft token (model/vision_spans.h), filled by SerialPrefill::plan on a
+    // ModelConfig::vision_bidir_sliding model: prefill chunks end outside them, their rows re-run
+    // non-causally on sliding layers. Empty elsewhere.
+    std::vector<TokenSpan> image_spans;
 
     // Qwen3-VL, per-request. `qwen_patches` holds CPU-preprocessed images in prompt order; the
     // batch worker encodes them into ONE concatenated `vision_emb` (+ one `deepstack_emb` per tap)

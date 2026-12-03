@@ -44,8 +44,7 @@ bool prefill_vision_ready(const Request& req, int offset, const VisionPipeline& 
     }
     if (offset != 0 || req.vision_emb || !mm.has_input() || !mm.is_available())
         return true;
-    const std::string why = mmproj_placeholder_error(req.input_tokens, mm.soft_token_id(),
-                                                     mm.num_image_tokens(),
+    const std::string why = mmproj_placeholder_error(req.input_tokens, mm.soft_token_id(), mm.input_tokens(),
                                                      /*allow_none=*/true);
     if (!why.empty())
         IMP_LOG_ERROR("mmproj: %s, cancelling request %llu", why.c_str(),
@@ -157,6 +156,8 @@ SerialPrefill::Outcome SerialPrefill::build_state_(std::shared_ptr<Request>& req
     state.n_tokens = c.chunk_len;
     mrope_.bind_prefill(state, *req, offset, c.chunk_len, pf_stream);
     bind_request_vision_(*req, offset, state);
+    state.image_spans = req->image_spans.data();  // empty unless SerialPrefill::plan filled them
+    state.n_image_spans = static_cast<int>(req->image_spans.size());
     state.kv_cache = svc_.kv_cache;
     state.block_tables = c.dev.bt;
     state.block_tables_swa = c.dev.bt_swa;
@@ -214,7 +215,7 @@ void SerialPrefill::bind_prompt_vision_(const Request& req, int offset, Inferenc
         state.vision_embeddings = media_.mmproj().embeddings();
         state.vision_token_id = media_.mmproj().soft_token_id();
         state.vision_token_id2 = -1;
-        state.n_vision_tokens = media_.mmproj().num_image_tokens();
+        state.n_vision_tokens = media_.mmproj().input_tokens();
     }
 }
 
@@ -250,7 +251,7 @@ bool SerialPrefill::can_capture_(const Chunk& c, const InferenceState& state, bo
            // PLE gathers its n-gram rows on the host per chunk (D2H + sync).
            svc_.model->ngram_table() == nullptr &&
            // n_vision_tokens is a host arg; the graph outlives the request.
-           state.vision_embeddings == nullptr &&
+           state.vision_embeddings == nullptr && state.n_image_spans == 0 &&
            // a capture skips the SAE hook (row 116)
            !ex->steering().sae_armed();
 }

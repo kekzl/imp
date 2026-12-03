@@ -101,6 +101,25 @@ TEST_F(Gemma4EConfig, DoubleWideMlpIsRefused) {
     EXPECT_FALSE(load(json, cfg));
 }
 
+// use_bidirectional_attention: null (E4B) stays causal, "vision" (26B / 31B) opens the picture blocks on
+// sliding layers, "all" (non-causal LM) is refused (B-175).
+TEST_F(Gemma4EConfig, BidirectionalAttentionMode) {
+    ModelConfig e4b;
+    ASSERT_TRUE(load(fixture(), e4b));
+    EXPECT_FALSE(e4b.vision_bidir_sliding);
+    const std::string key = "\"use_bidirectional_attention\": null";
+    std::string json = fixture();
+    const size_t at = json.find(key);
+    ASSERT_NE(at, std::string::npos);
+    json.replace(at, key.size(), "\"use_bidirectional_attention\": \"vision\"");
+    ModelConfig vision;
+    ASSERT_TRUE(load(json, vision));
+    EXPECT_TRUE(vision.vision_bidir_sliding);
+    json.replace(json.find("\"vision\"", at), 8, "\"all\"");
+    ModelConfig all;
+    EXPECT_FALSE(load(json, all));
+}
+
 TEST_F(Gemma4EConfig, DenseGemma4HasNoPerLayerInputs) {
     std::string json = fixture();
     for (const char* key : {"\"hidden_size_per_layer_input\": 256", "\"num_kv_shared_layers\": 18"}) {

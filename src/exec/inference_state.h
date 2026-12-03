@@ -22,6 +22,7 @@ class JsonConstrainer;
 class SchemaConstrainer;
 class RegexConstrainer;
 class GrammarConstrainer;
+struct TokenSpan;  // model/vision_spans.h
 
 // All the state needed for a single forward pass invocation.
 struct InferenceState {
@@ -228,6 +229,11 @@ struct InferenceState {
     // this the k-th placeholder of a later chunk would take the k-th embedding of the image,
     // the wrong region, silently. Zero when the prompt is prefilled in one go.
     int vision_emb_offset = 0;
+
+    // Serial prefill of a ModelConfig::vision_bidir_sliding model: the prompt's picture runs (HOST,
+    // prompt positions). Their rows re-run each sliding layer non-causally (vision_bidir_rerun.h).
+    const TokenSpan* image_spans = nullptr;
+    int n_image_spans = 0;
 
     // DeepStack (Qwen3-VL): extra visual features ADDED at image-token positions after each
     // of the LM's first n_deepstack layers. Indexed by LM layer (0/1/2), not the vision block

@@ -3,6 +3,8 @@
 // the epilogue: serial_prefill_forward.cpp.
 
 #include "runtime/prefill/serial_prefill.h"
+#include "core/log_once.h"
+#include "runtime/media/media_frontend.h"
 #include "runtime/prompt_tail.h"
 #include "runtime/snapshot_boundary.h"
 #include "runtime/config.h"
@@ -33,7 +35,35 @@ bool meta_ok(Request& req, cudaError_t err, const char* op) {
     }
     return err == cudaSuccess;
 }
+
+// HF use_bidirectional_attention "vision" (B-175): fills the prompt's picture runs once, then moves the
+// chunk end out of a picture (its earlier rows would miss the picture's later keys), keeping
+// kMinPromptChunkRows on both sides where the cap allows. false: no picture-safe end within `eff`.
+bool image_safe_chunk(Request& req, int32_t soft_id, int offset, int eff, int& chunk_len, bool& is_last) {
+    if (req.image_spans.empty())
+        req.image_spans = token_runs(req.input_tokens, soft_id);
+    const int total = static_cast<int>(req.input_tokens.size());
+    const int safe = span_safe_chunk_len(offset, chunk_len, req.image_spans,
+                                         {.total = total, .cap = eff, .min_rows = kMinPromptChunkRows});
+    if (safe == chunk_len)
+        return true;
+    if (safe < 0) {
+        IMP_LOG_ERROR("prefill: chunk cap %d cannot hold the picture at %d, cancelling request %d", eff,
+                      offset, req.id);
+        req.status = RequestStatus::CANCELLED;
+        return false;
+    }
+    chunk_len = safe;
+    is_last = offset + safe >= total;
+    return true;
+}
 }  // namespace
+
+int32_t SerialPrefill::bidir_image_token() const {
+    return svc_.model && svc_.model->config().vision_bidir_sliding && media_.mmproj().is_available()
+               ? media_.mmproj().soft_token_id()
+               : -1;
+}
 
 // Returns true for full-attention models (Qwen3, Llama, Mistral) and hybrid
 // GDN+MoE / Mamba2+MoE models (Qwen3.5/3.6, Nemotron-H) with any KV dtype that
@@ -126,6 +156,23 @@ int SerialPrefill::chunk_size() const {
             svc_.kv_cache ? std::to_underlying(svc_.kv_cache->qtype()) : -1);
         return 0;
     }
+    // B-175: a bidirectional picture prefills in one chunk; a smaller cap would cancel every request
+    // carrying the largest picture (280 rows on Gemma-4), so the cap rises to it plus kMinPromptChunkRows
+    // on each side, whole KV blocks: 352 (vLLM refuses such a max_num_batched_tokens at start).
+    if (bidir_image_token() >= 0) {
+        const int bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
+        const int rows = media_.mmproj().max_image_tokens() + (2 * kMinPromptChunkRows);
+        const int need = ((rows + bs - 1) / bs) * bs;
+        if (explicit_val < need) {
+            static LogOnce warned;
+            if (warned.first())
+                IMP_LOG_WARN(
+                    "prefill_chunk_size=%d raised to %d: a picture attends bidirectionally and "
+                    "prefills in one chunk",
+                    explicit_val, need);
+            return need;
+        }
+    }
     return explicit_val;
 }
 
@@ -167,6 +214,9 @@ SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effecti
         c.chunk_len = snap_chunk;
         c.is_last = false;
     }
+    if (const int32_t img = bidir_image_token();
+        img >= 0 && !image_safe_chunk(req, img, offset, c.eff, c.chunk_len, c.is_last))
+        return Outcome::Cancelled;
 
     c.ctx_len = offset + c.chunk_len;
     svc_.executor->workspace().arena().resize_workspace(c.chunk_len, stream);
@@ -293,6 +343,10 @@ SerialPrefill::Outcome SerialPrefill::allocate_kv(Request& req, const SnapshotIn
                     chunk_len = effective_chunk;
                     is_last_chunk = false;
                 }
+                if (const int32_t img = bidir_image_token();
+                    img >= 0 &&
+                    !image_safe_chunk(req, img, offset, effective_chunk, chunk_len, is_last_chunk))
+                    return Outcome::Cancelled;
                 ctx_len = offset + chunk_len;
                 svc_.executor->workspace().arena().resize_workspace(chunk_len, pf_stream);
             }

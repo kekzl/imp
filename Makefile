@@ -401,7 +401,7 @@ test-vision: build
 		-e IMP_TEST_IMAGE_CAT=/models/gemma-3-4b-vl/test_cat_pil.png \
 		-e IMP_TEST_IMAGE_CAT_JPG=/models/gemma-3-4b-vl/test_cat.jpg $(DOCKER_IMG) test-e2e --gtest_filter="InternVLEncoder.*"
 	$(GPU_LOCKED) bash tools/internvl_fixture/internvl_e2e.sh $(DOCKER_IMG)
-	@# Gemma-4-26B-A4B NVFP4: SafeTensors tower vs HF fp32 (tests/fixtures/gemma4v), then 8 image requests + sight check.
+	@# Gemma-4-26B-A4B NVFP4: SafeTensors tower vs HF fp32 (tests/fixtures/gemma4v), then 9 image requests (one 1024 x 576) + sight check.
 	$(GPU_DOCKER) -v $(HOME)/models:/models -e IMP_TEST_MODEL_GEMMA4_NVFP4=/models/Gemma-4-26B-A4B-it-NVFP4 \
 		$(DOCKER_IMG) test-e2e --gtest_filter="Gemma4vVisionSafeTensors.*"
 	@# gemma-4-E4B-it: the clipped-linear tower (use_clipped_linears) vs HF fp32 (tests/fixtures/gemma4v_e4b), then the same e2e.

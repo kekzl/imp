@@ -6,6 +6,8 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 
+#include <vector>
+
 namespace imp {
 
 class VisionEncoder {
@@ -23,9 +25,11 @@ public:
     size_t taken_bytes() const { return taken_bytes_; }
 
     // Encode a preprocessed image.
-    // d_pixels: [3, image_size, image_size] FP16 on device
-    // d_output: [num_image_tokens, lm_d_model] FP16 on device (caller-allocated)
-    [[nodiscard]] bool encode(const half* d_pixels, half* d_output, cudaStream_t stream);
+    // d_pixels: [3, grid_h * patch, grid_w * patch] FP16 on device
+    // d_output: [(grid_h / n_merge) * (grid_w / n_merge), lm_d_model] FP16 on device (caller-allocated)
+    // grid_h / grid_w: gemma4v patch grid of this picture (ImageData), 0 = the config's square.
+    [[nodiscard]] bool encode(const half* d_pixels, half* d_output, cudaStream_t stream, int grid_h = 0,
+                              int grid_w = 0);
 
 private:
     size_t taken_bytes_ = 0;
@@ -51,12 +55,22 @@ private:
     StableSpan<float> d_resid32_;  // [num_patches, hidden_size]
     StableSpan<float> d_proj32_;   // [num_patches, hidden_size]
 
+    // gemma4v patch grid of the next encode; d_pos_x_ / d_pos_y_ hold its (col, row) indices,
+    // re-uploaded (outside capture) when the grid changes.
+    int grid_h_ = 0;
+    int grid_w_ = 0;
+    std::vector<int> h_pos_;  // [2, grid_h * grid_w] host staging of the async upload
+
     // CUDA graph for the full encoder forward: topology fixed once model/workspace sizes are
-    // known, only input/output pointers change across calls. Invalidated when those pointers
-    // differ from the ones baked in at capture time.
+    // known, only input/output pointers and the gemma4v grid change across calls. Invalidated
+    // when any of them differs from the one baked in at capture time.
     CudaGraphRunner encode_graph_;
     const half* graph_d_pixels_ = nullptr;
     half* graph_d_output_ = nullptr;
+    int graph_grid_h_ = 0;
+    int graph_grid_w_ = 0;
+
+    [[nodiscard]] bool upload_positions_(int grid_h, int grid_w, cudaStream_t stream);
 
     [[nodiscard]] bool encode_impl(const half* d_pixels, half* d_output, cudaStream_t stream);
     [[nodiscard]] bool encode_impl_gemma4v(const half* d_pixels, half* d_output, cudaStream_t stream);

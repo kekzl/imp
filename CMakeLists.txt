@@ -237,6 +237,7 @@ set(IMP_MODEL_SOURCES
     src/model/mrope_positions.cpp
     src/model/image_placeholders.cpp
     src/model/media_block_plan.cpp
+    src/model/vision_spans.cpp
     src/model/hf_hub.cpp
     src/model/hf_fetch.cpp
     src/model/hf_fetch_repo.cpp
@@ -606,6 +607,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_workspace_config.cpp
     src/exec/attention/attention_runner.cpp
     src/exec/attention/attention_runner_helpers.cpp
+    src/exec/attention/vision_bidir_rerun.cpp
     src/exec/executor_forward.cu
     src/exec/executor_forward_diag.cpp
     src/exec/output/exec_sampler_perplexity.cu
@@ -680,6 +682,7 @@ set(IMP_VISION_SOURCES
     src/vision/qwen3vl_vision_grid.cpp
     src/vision/qwen3vl_vision_upload.cpp
     src/vision/gemma4v_vision_load.cpp
+    src/vision/gemma4v_geometry.cpp
     src/vision/qwen3vl_encoder_kernels.cu
     src/vision/inkling_vision.cu
     src/vision/qwen3vl_encoder.cpp
@@ -1140,6 +1143,9 @@ if(IMP_BUILD_TESTS)
         tests/test_qwen3vl_vision_grid.cpp
         # Gemma-4 vision tower from SafeTensors: config / processor parse, tensor map (no checkpoint).
         tests/test_gemma4v_vision_load.cpp
+        tests/test_gemma4v_geometry.cpp
+        # Image token runs and the Gemma-4 bidirectional image mask vs HF (B-175).
+        tests/test_vision_spans.cpp
         tests/test_sentencepiece_loader.cpp
         tests/test_vision_cache_keys.cpp
         # Gemma-4 pictures + audio in one request (B-176): prompt-order row plan, two-id offset, PLE id.

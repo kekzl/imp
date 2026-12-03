@@ -50,16 +50,20 @@ public:
 
     // --- Per-request binding API (server batched path) -------------------
     // CPU-only preprocess (decode/resize/normalize) — safe to call off the
-    // batch worker (e.g. an HTTP handler thread). Fills `out` with FP16 pixels.
+    // batch worker (e.g. an HTTP handler thread). Fills `out` with FP16 pixels; a SafeTensors gemma4v
+    // tower keeps the aspect ratio and sets out.grid_h / grid_w / tokens (gemma4v_preprocess).
     [[nodiscard]] bool preprocess(std::span<const uint8_t> data, ImageData& out) const;
     // Encodes into the caller's `out` buffer via the STABLE scratch d_embeddings_ first, then
     // copies out (the encoder's CUDA graph is keyed on the output pointer, so a per-request
     // output would force a full recapture every image). Serialized: caller MUST be the sole GPU
-    // driver (batch worker).
+    // driver (batch worker). Writes image_tokens(img) rows.
     [[nodiscard]] bool encode_to(const ImageData& img, half* out, cudaStream_t stream);
-    size_t embeddings_bytes() const noexcept {
-        return static_cast<size_t>(num_image_tokens()) * static_cast<size_t>(lm_d_) * sizeof(half);
+    // Soft tokens of a preprocessed picture: its own count, else the square's.
+    int image_tokens(const ImageData& img) const noexcept;
+    size_t embeddings_bytes(int tokens) const noexcept {
+        return static_cast<size_t>(tokens) * static_cast<size_t>(lm_d_) * sizeof(half);
     }
+    size_t embeddings_bytes() const noexcept { return embeddings_bytes(num_image_tokens()); }
     int lm_d() const noexcept { return lm_d_; }
 
     // Accessors
@@ -67,6 +71,10 @@ public:
     bool has_input() const noexcept { return has_input_; }
     half* embeddings() const noexcept { return d_embeddings_.data(); }
     int num_image_tokens() const noexcept { return model_ ? model_->config.num_image_tokens : 0; }
+    // Soft tokens of the largest picture the tower takes (aspect budget, else the square).
+    int max_image_tokens() const noexcept { return model_ ? model_->config.max_image_tokens() : 0; }
+    // Soft tokens of the image set_image encoded (global C-API / imp-cli path).
+    int input_tokens() const noexcept { return input_tokens_ > 0 ? input_tokens_ : num_image_tokens(); }
     int32_t soft_token_id() const noexcept { return soft_token_id_; }
     MmprojImageTokens image_tokens() const noexcept {
         return {soft_token_id_, boi_id_, eoi_id_, num_image_tokens()};
@@ -89,7 +97,8 @@ private:
     size_t d_pixels_size_ = 0;
 
     bool has_input_ = false;
-    int lm_d_ = 0;  // LLM embedding dim (vision embeddings are [num_image_tokens, lm_d_])
+    int input_tokens_ = 0;  // soft tokens of the last encode (d_embeddings_ rows)
+    int lm_d_ = 0;          // LLM embedding dim (vision embeddings are [tokens, lm_d_])
     int32_t soft_token_id_ = -1;
     int32_t boi_id_ = -1;
     int32_t eoi_id_ = -1;
@@ -98,7 +107,8 @@ private:
     void drop_model_();
 
     // Internal: upload pixels and encode
-    [[nodiscard]] bool encode_image(const half* h_pixels, int n_pixels, cudaStream_t stream);
+    [[nodiscard]] bool encode_image(const ImageData& img, cudaStream_t stream);
+    [[nodiscard]] bool preprocess_rgb_(const uint8_t* rgb, int width, int height, ImageData& out) const;
 };
 
 // Arena demand for the mmproj vision path, answerable before the file is loaded.
