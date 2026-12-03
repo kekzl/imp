@@ -781,12 +781,12 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
         // Control vector (row 114): after every residual and layer_out_scale, before the snapshot.
         if (cvec_on_layer(cvec_, i))
-            control_vector_add_(i, n, stream);
+            steering_.control_vector_add_(i, n, stream);
         // SAE (row 116): features of the residual after its layer, clamps edited in before the lens.
-        if (sae_on_layer(sae_, i, !sae_rows_.empty()))
-            sae_apply_(n, stream);
+        if (sae_on_layer(steering_.sae(), i, !sae_rows_.empty()))
+            steering_.sae_apply_(n, stream);
         // Logit lens (row 115) and the DSpark feature tap: the residual the next layer reads.
-        post_layer_taps_(i, n, stream);
+        steering_.post_layer_taps_(i, n, stream);
 
         dump_layer_end(*this, i, n, decode_step, fp32_accum, fp32_view, stream);
         inject_deepstack(state, i, n, h, cfg.d_model, stream);

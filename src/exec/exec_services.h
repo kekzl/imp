@@ -47,9 +47,10 @@ struct ExecServices {
     const GemmMode& cur_mode;  // forward_logits: every GemmContext of this forward
     const int& fp8x8_min_rows;
     int& fp32_tail_layer;  // fp32_tail_fused_ sets it, the forward skips layer_out_scale there
-    const LoraAdapter* const& lora;
-    const ControlVectorDevice* const& cvec;
-    const std::vector<SaeRowSpec>& sae_rows;
+    // lora, cvec, sae_rows: steering/ sets them (set_lora, set_control_vector, set_sae_rows).
+    const LoraAdapter*& lora;
+    const ControlVectorDevice*& cvec;
+    std::vector<SaeRowSpec>& sae_rows;
     const std::shared_ptr<LoopedDevice>& looped;
     LayerOffloadManager* const& offload_mgr;
     const DispatchPolicy* const& policy;
@@ -64,10 +65,13 @@ struct ExecServices {
     BufferStamp<PrenormPayload>& prenorm;
     SmallMXqTag& smallm_xq_tag;
     const BufferStamp<unsigned long long*>& norm_fold;
-    const bool& initialized;                         // ExecSampler: entry points no-op before init()
-    const int& max_logit_tokens;                     // LM-head batch rows, max(max_batch_size, 8)
-    const Tensor& logits;                            // [max_logit_tokens, vocab] FP32 forward logits
-    const std::unique_ptr<InklingRuntime>& inkling;  // lm_head_fp8_: a lookahead row takes its stored logits
+    const bool& initialized;      // ExecSampler: entry points no-op before init()
+    const int& max_logit_tokens;  // LM-head batch rows, max(max_batch_size, 8)
+    const Tensor& logits;         // [max_logit_tokens, vocab] FP32 forward logits
+    // lm_head_fp8_: a lookahead row takes its stored logits; steering/: LoRA scratch size,
+    // InklingRuntime::lora
+    const std::unique_ptr<InklingRuntime>& inkling;
+    const int& max_tokens;  // steering/: LoRA prefill scratch rows
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

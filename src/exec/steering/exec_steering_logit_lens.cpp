@@ -2,13 +2,17 @@
 // stash; the readout runs the tier-aware LM head once over [layers x rows] stashed rows and reports
 // the sampled token's logprob and rank, the top-N and the entropy per (layer, row).
 
-#include "exec/executor.h"
+#include "exec/steering/exec_steering.h"
 #include "exec/logit_lens.h"
+#include "exec/output/exec_sampler.h"
 #include "compute/prompt_logprobs_rows.h"
 #include "core/logging.h"
+#include "model/model.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+
+#include <algorithm>
 
 namespace imp {
 
@@ -22,17 +26,17 @@ size_t lens_row_bytes(int d_model) {
 
 }  // namespace
 
-void GraphExecutor::set_lens_rows(std::vector<int> rows) {
+void ExecSteering::set_lens_rows(std::vector<int> rows) {
     lens_rows_ = std::move(rows);
     lens_layers_ = 0;
-    if (lens_rows_.empty() || vram_alloc_ == nullptr)
+    if (lens_rows_.empty() || svc_.vram == nullptr)
         return;
-    const size_t need = (static_cast<size_t>(model_->n_layers()) * lens_rows_.size() *
-                         lens_row_bytes(model_->config().d_model)) +
+    const size_t need = (static_cast<size_t>(svc_.model->n_layers()) * lens_rows_.size() *
+                         lens_row_bytes(svc_.model->config().d_model)) +
                         (6 * size_t{256});  // alignment of the six output arrays
     if (need > lens_scratch_bytes_) {
         lens_scratch_bytes_ = 0;
-        lens_scratch_ = VramOwned<char>(*vram_alloc_, need, "logit_lens");
+        lens_scratch_ = VramOwned<char>(*svc_.vram, need, "logit_lens");
         if (lens_scratch_)
             lens_scratch_bytes_ = need;
     }
@@ -42,25 +46,25 @@ void GraphExecutor::set_lens_rows(std::vector<int> rows) {
     }
 }
 
-void GraphExecutor::post_layer_taps_(int layer, int n, cudaStream_t stream) {
+void ExecSteering::post_layer_taps_(int layer, int n, cudaStream_t stream) {
     const FeatureTap& ft = feature_tap;
     if (layer < static_cast<int>(ft.slot.size()) && ft.slot[static_cast<size_t>(layer)] >= 0) {
-        const size_t row_b = static_cast<size_t>(model_->config().d_model) * sizeof(half);
+        const size_t row_b = static_cast<size_t>(svc_.model->config().d_model) * sizeof(half);
         IMP_CUDA_CHECK_LOG(
             cudaMemcpy2DAsync(static_cast<char*>(ft.dst) + (ft.slot[static_cast<size_t>(layer)] * row_b),
-                              ft.ld, hidden_.data, row_b, row_b, static_cast<size_t>(std::min(n, ft.rows)),
-                              cudaMemcpyDeviceToDevice, stream));
+                              ft.ld, svc_.hidden.data, row_b, row_b,
+                              static_cast<size_t>(std::min(n, ft.rows)), cudaMemcpyDeviceToDevice, stream));
     }
-    if (lens_rows_.empty() || layer >= model_->n_layers())
+    if (lens_rows_.empty() || layer >= svc_.model->n_layers())
         return;
     cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(stream, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone)
         return;  // the engine runs lens steps eager; a capture must not bake the copies
-    const int d = model_->config().d_model;
+    const int d = svc_.model->config().d_model;
     const int r_n = static_cast<int>(lens_rows_.size());
     const size_t row_b = static_cast<size_t>(d) * sizeof(half);
     char* dst = lens_scratch_.get() + (static_cast<size_t>(layer) * r_n * row_b);
-    const char* src = static_cast<const char*>(hidden_.data);
+    const char* src = static_cast<const char*>(svc_.hidden.data);
     for (int r = 0; r < r_n; ++r) {
         if (lens_rows_[r] < 0 || lens_rows_[r] >= n)
             continue;
@@ -71,17 +75,17 @@ void GraphExecutor::post_layer_taps_(int layer, int n, cudaStream_t stream) {
     lens_layers_ = std::max(lens_layers_, layer + 1);
 }
 
-bool GraphExecutor::logit_lens_readout(const std::vector<int32_t>& targets, int top_n, LogitLensResult& out,
-                                       cudaStream_t stream) {
+bool ExecSteering::logit_lens_readout(const std::vector<int32_t>& targets, int top_n, LogitLensResult& out,
+                                      cudaStream_t stream) {
     const int r_n = static_cast<int>(lens_rows_.size());
-    if (!initialized_ || r_n == 0 || lens_layers_ == 0 || static_cast<int>(targets.size()) != r_n)
+    if (!svc_.initialized || r_n == 0 || lens_layers_ == 0 || static_cast<int>(targets.size()) != r_n)
         return false;
     top_n = std::clamp(top_n, 0, kPlpMaxTopN);
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     const int d = cfg.d_model;
     const int n = lens_layers_ * r_n;
     // Stash first (sized for every layer), then the per-row outputs behind it.
-    char* p = lens_scratch_.get() + (static_cast<size_t>(model_->n_layers()) * r_n * d * sizeof(half));
+    char* p = lens_scratch_.get() + (static_cast<size_t>(svc_.model->n_layers()) * r_n * d * sizeof(half));
     auto take = [&](size_t bytes) {
         char* q = p;
         p += (bytes + 255) & ~size_t{255};

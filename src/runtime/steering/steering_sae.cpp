@@ -48,7 +48,7 @@ int RequestSteering::sae_load(const std::string& dir) {
         return 0;
     }
     sae_ = std::move(dev);
-    svc_.executor->set_sae(sae_.get());
+    svc_.executor->steering().set_sae(sae_.get());
     IMP_LOG_INFO("sae: %s loaded, layer %d, width %d", dir.c_str(), sae_->layer, sae_->width);
     return sae_->width;
 }
@@ -67,8 +67,8 @@ bool RequestSteering::sae_arm_decode_(const std::vector<std::shared_ptr<Request>
         if (wants_sae(*rows[i]))
             spec.push_back({i, rows[i]->sae_top > 0, rows[i]->sae_clamp});
     const bool on = !spec.empty();
-    if (on || svc_.executor->sae_armed())  // never leave an earlier arm on a foreign forward
-        svc_.executor->set_sae_rows(std::move(spec), svc_.decode_stream);
+    if (on || svc_.executor->steering().sae_armed())  // never leave an earlier arm on a foreign forward
+        svc_.executor->steering().set_sae_rows(std::move(spec), svc_.decode_stream);
     return on;
 }
 
@@ -86,16 +86,16 @@ void RequestSteering::arm_prefill_sae(const Request& req, int n_tokens, bool las
                 spec.push_back({i, last_chunk && req.sae_top > 0 && i == n_tokens - 1, req.sae_clamp});
         }
     }
-    if (!spec.empty() || svc_.executor->sae_armed())
-        svc_.executor->set_sae_rows(std::move(spec), stream);
+    if (!spec.empty() || svc_.executor->steering().sae_armed())
+        svc_.executor->steering().set_sae_rows(std::move(spec), stream);
 }
 
 void RequestSteering::sae_collect_(const std::vector<std::shared_ptr<Request>>& rows, cudaStream_t stream) {
-    if (!sae_ || !svc_.executor->sae_armed())
+    if (!sae_ || !svc_.executor->steering().sae_armed())
         return;
     SaeReadout out;
-    const bool ok = svc_.executor->sae_readout(out, stream);
-    svc_.executor->set_sae_rows({}, stream);
+    const bool ok = svc_.executor->steering().sae_readout(out, stream);
+    svc_.executor->steering().set_sae_rows({}, stream);
     int r = 0;  // readout rows come in row order: one per request with sae_top
     for (const auto& req : rows) {
         if (req->sae_top <= 0)

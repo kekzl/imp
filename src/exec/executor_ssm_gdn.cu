@@ -449,7 +449,7 @@ void GdnLayerPass::input_projection() {
     }
     // LoRA (in_proj_qkv) before the conv reads it. Under an adapter every arm materializes `no` (norm
     // fold off) and the dp4a / m1 fusions decline; the fused n==1 slice is one contiguous row.
-    ex.lora_on_(layer, LoraProj::GDN_QKV, no.data, proj.data, n, stream);
+    ex.steering().lora_on_(layer, LoraProj::GDN_QKV, no.data, proj.data, n, stream);
     dump_tensor_npy("gdn_ssm_in_out", proj, stream, layer, ex.cur_decode_step_);
 }
 
@@ -648,7 +648,7 @@ void GdnLayerPass::gate_projection() {
             ex.gemm_.gemm_via_handle_(ly.gdn_gate_id, no, gate_out, gate_ctx);
         }
     }
-    ex.lora_on_(layer, LoraProj::GDN_Z, no.data, gate_out.data, n, stream);
+    ex.steering().lora_on_(layer, LoraProj::GDN_Z, no.data, gate_out.data, n, stream);
 }
 
 // Compute alpha/beta projections from norm_out (input to this layer)
@@ -689,8 +689,8 @@ void GdnLayerPass::alpha_beta() {
         }
     }
     // LoRA on the raw projections: in_proj_a is the decay (alpha), in_proj_b the rate (beta).
-    ex.lora_on_(layer, LoraProj::GDN_A, no.data, alpha_proj_out.data, n, stream);
-    ex.lora_on_(layer, LoraProj::GDN_B, no.data, beta_proj_out.data, n, stream);
+    ex.steering().lora_on_(layer, LoraProj::GDN_A, no.data, alpha_proj_out.data, n, stream);
+    ex.steering().lora_on_(layer, LoraProj::GDN_B, no.data, beta_proj_out.data, n, stream);
     // Per-element dump: pre-softplus alpha and pre-sigmoid beta projections.
     // Compare to llama's `alpha-{layer}` and `beta-{layer}`.
     dump_tensor_npy("gdn_alpha", alpha_proj_out, stream, layer, ex.cur_decode_step_);
@@ -942,7 +942,7 @@ void GdnLayerPass::out_projection() {
     } else {
         ex.gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
         // The M=1 residual epilogue above declines under an adapter.
-        ex.lora_on_(layer, LoraProj::GDN_OUT, y_buf.data, out_buf.data, n, stream);
+        ex.steering().lora_on_(layer, LoraProj::GDN_OUT, y_buf.data, out_buf.data, n, stream);
         // Per-element dump: linear_attn_out post-ssm_out GEMM, pre-residual.
         // Compare to llama's `linear_attn_out-{layer}` from eval-callback.
         dump_tensor_npy("gdn_linear_attn_out", out_buf, stream, layer, ex.cur_decode_step_);

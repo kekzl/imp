@@ -56,7 +56,7 @@ int RequestSteering::lora_load(const std::string& path) {
         }
     }
     // I2: the rank scratch now, not when a request switches to the adapter.
-    if (executor && !executor->reserve_lora_scratch(a->max_rank())) {
+    if (executor && !executor->steering().reserve_lora_scratch(a->max_rank())) {
         IMP_LOG_ERROR("LoRA: %s refused: no VRAM for its rank scratch", path.c_str());
         return 0;
     }
@@ -75,7 +75,7 @@ bool RequestSteering::lora_select(int id, bool& changed) {
     if (id == active_lora_)
         return true;
     active_lora_ = id;
-    svc_.executor->set_lora(id == 0 ? nullptr : lora_adapters_[id - 1].get());
+    svc_.executor->steering().set_lora(id == 0 ? nullptr : lora_adapters_[id - 1].get());
     changed = true;  // captured graphs hold the previous forward (with/without the LoRA kernels)
     return true;
 }

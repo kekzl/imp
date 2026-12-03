@@ -6,12 +6,13 @@
 // intermediate lives in a persistent scratch sized when the adapter loads
 // (reserve_lora_scratch); the engine invalidates decode graphs on adapter swap.
 
-#include "exec/executor.h"
+#include "exec/steering/exec_steering.h"
 #include "memory/device_alloc_all.h"
 #include "compute/gemm.h"
 #include "compute/lora_rows.h"
 #include "core/graph_epoch.h"
 #include "core/logging.h"
+#include "exec/inkling_forward.h"
 #include "exec/inkling_registry.h"
 #include "lora/lora_adapter.h"
 
@@ -24,12 +25,12 @@ namespace imp {
 // (prefill, never captured).
 constexpr int kLoraRowsMax = 32;
 
-bool GraphExecutor::reserve_lora_scratch(int max_rank) {
+bool ExecSteering::reserve_lora_scratch(int max_rank) {
     // Generic: fp32 [kLoraRowsMax x max_rank] for decode rows + fp16 [max_tokens x max_rank] for prefill.
     // Inkling: fp32 [rows][max_rank] per q / k / v stream (inkling_lora_scratch_bytes). Grow-only.
-    const size_t need = inkling_ ? inkling_lora_scratch_bytes(inkling_->rows_cap, max_rank)
-                                 : (sizeof(float) * kLoraRowsMax * static_cast<size_t>(max_rank)) +
-                                       (sizeof(half) * static_cast<size_t>(max_tokens_) * max_rank);
+    const size_t need = svc_.inkling ? inkling_lora_scratch_bytes(svc_.inkling->rows_cap, max_rank)
+                                     : (sizeof(float) * kLoraRowsMax * static_cast<size_t>(max_rank)) +
+                                           (sizeof(half) * static_cast<size_t>(svc_.max_tokens) * max_rank);
     if (need <= lora_scratch_sz_)
         return true;
     // The new buffer first: a failed grow keeps the active adapter's scratch.
@@ -47,25 +48,33 @@ bool GraphExecutor::reserve_lora_scratch(int max_rank) {
     return true;
 }
 
-void GraphExecutor::set_lora(const LoraAdapter* adapter) {
-    lora_ = adapter;
+void ExecSteering::set_lora(const LoraAdapter* adapter) {
+    svc_.lora = adapter;
     if (adapter && !reserve_lora_scratch(adapter->max_rank())) {
         IMP_LOG_ERROR("LoRA: adapter disabled");
-        lora_ = nullptr;
+        svc_.lora = nullptr;
     }
     wire_inkling_lora_();
 }
 
+void ExecSteering::release_lora_scratch() {
+    if (lora_scratch_) {
+        lora_scratch_.reset();
+        lora_scratch_sz_ = 0;
+    }
+}
+
 // Inkling's forward applies the active adapter to q / k / v / o itself (InklingForward::delta_).
-void GraphExecutor::wire_inkling_lora_() {
-    if (!inkling_)
+void ExecSteering::wire_inkling_lora_() {
+    if (!svc_.inkling)
         return;
-    InklingLora& l = inkling_->lora;
+    InklingLora& l = svc_.inkling->lora;
     l = InklingLora{};
-    if (!lora_ || !lora_scratch_)
+    if (!svc_.lora || !lora_scratch_)
         return;
-    l.a = lora_;
-    const size_t plane = static_cast<size_t>(inkling_->rows_cap) * static_cast<size_t>(lora_->max_rank());
+    l.a = svc_.lora;
+    const size_t plane = static_cast<size_t>(svc_.inkling->rows_cap) *
+                         static_cast<size_t>(svc_.lora->max_rank());
     for (int i = 0; i < 3; ++i)
         l.t[i] = static_cast<float*>(lora_scratch_.get()) + (plane * static_cast<size_t>(i));
 }
@@ -73,8 +82,8 @@ void GraphExecutor::wire_inkling_lora_() {
 // Apply one projection's delta. x must be the projection INPUT in F16
 // ([n, K] row-major, contiguous), y the projection OUTPUT ([n, N] F16);
 // the delta accumulates into y.
-void GraphExecutor::lora_delta_(const LoraWeights& w, const void* x, void* y, int n, cudaStream_t stream) {
-    const float s = lora_->scale();
+void ExecSteering::lora_delta_(const LoraWeights& w, const void* x, void* y, int n, cudaStream_t stream) {
+    const float s = svc_.lora->scale();
     // Decode rows (batched decode, spec verify) run inside captured graphs: the rows kernels, no cuBLAS.
     if (n <= kLoraRowsMax) {
         LoraRowsArgs a;
@@ -90,7 +99,7 @@ void GraphExecutor::lora_delta_(const LoraWeights& w, const void* x, void* y, in
     // Prefill: t = x · A^T  (gemm computes C = alpha · A_in @ B_w^T + beta · C
     // with B_w row-major [N, K] — exactly A's [r, K] layout).
     half* t_buf = reinterpret_cast<half*>(static_cast<float*>(lora_scratch_.get()) +
-                                          (kLoraRowsMax * static_cast<size_t>(lora_->max_rank())));
+                                          (kLoraRowsMax * static_cast<size_t>(svc_.lora->max_rank())));
     int64_t x_shape[2] = {n, w.K};
     int64_t a_shape[2] = {w.r, w.K};
     int64_t t_shape[2] = {n, w.r};
@@ -105,8 +114,8 @@ void GraphExecutor::lora_delta_(const LoraWeights& w, const void* x, void* y, in
     gemm(tt, bt, yt, s, 1.0f, stream);
 }
 
-void GraphExecutor::lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream) {
-    if (const LoraWeights* w = lora_ != nullptr ? lora_->get(layer, p) : nullptr)
+void ExecSteering::lora_on_(int layer, LoraProj p, const void* x, void* y, int n, cudaStream_t stream) {
+    if (const LoraWeights* w = svc_.lora != nullptr ? svc_.lora->get(layer, p) : nullptr)
         lora_delta_(*w, x, y, n, stream);
 }
 
