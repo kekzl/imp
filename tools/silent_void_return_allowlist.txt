@@ -12,12 +12,12 @@ src/compute/mmq_q8_imma_scratch.cu  # 1  fallback imma_act_prealloc: no IMMA act
 src/compute/sampling_penalties.cu  # 1  fallback logit_bias_prealloc: no device slots, logit_bias applied by per-token copies
 src/exec/activation_calibrator.cu  # 2  fallback calib_shape_change: a mismatched batch is not counted, the entry keeps its first shape
 src/exec/activation_calibrator_hessian.cpp  # 1  fallback calib_hessian_vram: no Hessian for that weight, imp-quantize rounds it RTN
-src/exec/executor_attention_internal.h  # 1  fallback l2_persist_query: no KV L2-persistence hint, output unchanged
+src/exec/attention/attention_runner_internal.h  # 1  fallback l2_persist_query: no KV L2-persistence hint, output unchanged
 src/exec/executor_debug.h  # 3  fallback debug_dump: a diagnostics dump is skipped, forward output unchanged
 src/exec/executor_forward_moe.cu  # 1  fallback calib_moe_experts: experts get no calibration statistic, AWQ leaves them unscaled
 src/exec/executor_pre_dequant.cpp  # 1  fallback expert_cache_grow: expert cache keeps its old budget, more host-expert misses
-src/exec/executor_qsa.cpp  # 1  fallback qsa_debug_scratch: the QSA debug comparison is skipped, output unchanged
-src/exec/executor_sparse_prefill.cpp  # 1  fallback sparse_prefill_scratch: sparse prefill off, dense prefill attention
+src/exec/attention/attention_runner_qsa.cpp  # 1  fallback qsa_debug_scratch: the QSA debug comparison is skipped, output unchanged
+src/exec/attention/attention_runner_sparse_prefill.cpp  # 1  fallback sparse_prefill_scratch: sparse prefill off, dense prefill attention
 src/exec/pre_dequant_fp8_lm_head.cpp  # 2  fallback fp8_lm_head: no FP8 head, the head keeps its source path
 src/exec/pre_dequant_phase1_fp16_cache.cpp  # 1  fallback fp16_weight_cache: remaining weights dequantize on the fly
 src/exec/pre_dequant_phase2_fp8_cache.cpp  # 2  fallback fp8_ssm_sidecar: no FP8 SSM projections, decode reads FP16

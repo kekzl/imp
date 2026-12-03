@@ -1,5 +1,5 @@
-// Prefill attention dispatch of GraphExecutor::run_attention (AttnLayerPass, executor_attention_pass.h).
-// NOT a standalone TU: textually #include'd at the end of executor_attention.cpp (one TU, see
+// Prefill attention dispatch of AttentionRunner::run_attention (AttnLayerPass, attention_runner_pass.h).
+// NOT a standalone TU: textually #include'd at the end of attention_runner.cpp (one TU, see
 // filesize_thresholds.toml). Omitted from CMake; must not be compiled alone. Per-sequence geometry
 // arrives as parameters; the ragged cross-sequence path loops it.
 // clang-format off: designated-initializer argument lists stay packed (file-size gate)
@@ -33,7 +33,7 @@ void AttnLayerPass::prefill_attend_seq(int seq_n, int q_offset, int row_begin, T
     // FMHA only above the S-matrix threshold (see the chunked path for why the
     // #493 prefer-FA2-everywhere override was reverted). hd=512 never prefers
     // the fused path (slower than cuBLAS); stays on cuBLAS until the S-matrix no longer fits.
-    const bool prefer_fmha = (seq_n >= attention_section(ex.dispatch_policy()).fmha_prefill_threshold) &&
+    const bool prefer_fmha = (seq_n >= attention_section(ex.svc_.dispatch_policy()).fmha_prefill_threshold) &&
                              hd != 512;
 
     // FP16-QK FA2 is the primary hd=128 prefill kernel at EVERY length: O(n)
@@ -47,7 +47,7 @@ void AttnLayerPass::prefill_attend_seq(int seq_n, int q_offset, int row_begin, T
     // softmax mask); the historic hd=256+window failure was root-caused to
     // the deleted fp8-QK kernel's raw e4m3 conversion (#511); the
     // FP16 WMMA kernel serving hd=256 is PPL-identical to cuBLAS.
-    const Fa2PrefillArgs fa2{.rcfg = &ex.dispatch_policy(), .q = &seq_q, .k = &seq_k, .v = &seq_v,
+    const Fa2PrefillArgs fa2{.rcfg = &ex.svc_.dispatch_policy(), .q = &seq_q, .k = &seq_k, .v = &seq_v,
                              .o = &seq_ao, .n = seq_n, .kv_len = seq_n, .nh = nh, .nkv = nkv, .hd = hd,
                              .scale = scale,
                              .sliding_window = layer_sliding_window, .softcap = cfg.attn_logit_softcap,
@@ -88,7 +88,7 @@ void AttnLayerPass::prefill_attend_seq(int seq_n, int q_offset, int row_begin, T
         Tensor o4 = seq_ao.reshape(4, o4s);
         dispatch_record::set_attn_prefill_outer(AttnPrefillOuter::FMHA_CHAIN);
         attention_prefill_dispatch(q4, k4, v4, o4, scale, /*causal=*/true, layer_sliding_window,
-                                   cfg.attn_logit_softcap, stream, ex.dispatch_policy(), /*q_offset=*/0,
+                                   cfg.attn_logit_softcap, stream, ex.svc_.dispatch_policy(), /*q_offset=*/0,
                                    static_cast<const half*>(attn_sinks));
     }
 
@@ -121,7 +121,7 @@ void AttnLayerPass::prefill_chunked(int seq_n, int q_offset, int row_begin, Tens
                                                             attn_sinks, stream);
     // APA straight from the FP16 paged cache: no gather, no K/V scratch (FP16 cache only). Tile
     // cache only over the uncompacted past.
-    if (try_apa_paged_prefill({.rcfg = &ex.dispatch_policy(), .cap_replay = cap_replay, .q = &seq_q,
+    if (try_apa_paged_prefill({.rcfg = &ex.svc_.dispatch_policy(), .cap_replay = cap_replay, .q = &seq_q,
                                .cache = cache, .kv_layer = kv_layer, .past_bt = past_bt, .kv_bs = kv_bs,
                                .kk = &seq_k, .vv = &seq_v, .att_off = att_off, .o = &seq_ao, .n = seq_n,
                                .nh = nh, .nkv = nkv, .hd = hd, .scale = scale,
@@ -182,7 +182,7 @@ void AttnLayerPass::prefill_chunked(int seq_n, int q_offset, int row_begin, Tens
     // fall through to the tiled FP16 WMMA dispatch; fp8-QK stays opt-in only (#511). cuBLAS below the
     // threshold.
     // Replay: the captured KV capacity plus the live device length; else the host length.
-    const Fa2PrefillArgs fa2{.rcfg = &ex.dispatch_policy(), .q = &seq_q, .k = &k_full_t, .v = &v_full_t,
+    const Fa2PrefillArgs fa2{.rcfg = &ex.svc_.dispatch_policy(), .q = &seq_q, .k = &k_full_t, .v = &v_full_t,
                              .o = &seq_ao, .n = seq_n,
                              .kv_len = cap_replay ? state.ctx_capacity : att_ctx, .nh = nh,
                              .nkv = nkv, .hd = hd, .scale = scale, .sliding_window = layer_sliding_window,
@@ -257,8 +257,8 @@ AttnLayerPass::ChunkPlan AttnLayerPass::plan_chunk(int seq_n, int ctx_len) const
     // several times slower than cuBLAS there. Stays on cuBLAS while the
     // S-matrix fits; the fused hd=512 kernel serves only the S-matrix-overflow (O(n)) fallback.
     p.prefer_fmha = chunk_fmha_ok && hd != 512 &&
-                    ((attention_section(ex.dispatch_policy()).fmha_prefill_threshold > 0 &&
-                      ctx_len >= attention_section(ex.dispatch_policy()).fmha_prefill_threshold) ||
+                    ((attention_section(ex.svc_.dispatch_policy()).fmha_prefill_threshold > 0 &&
+                      ctx_len >= attention_section(ex.svc_.dispatch_policy()).fmha_prefill_threshold) ||
                      small_growing_chunk);
     if (!p.chunk_fa2_serves && !chunk_fmha_ok && !p.smatrix_fits) {
         // Sinks/heterogeneous shapes can ONLY be served by cuBLAS — the
@@ -372,7 +372,7 @@ void AttnLayerPass::chunk_attention_kernel(const Fa2PrefillArgs& fa2, const Chun
         Tensor o4 = seq_ao.reshape(4, o4s);
         dispatch_record::set_attn_prefill_outer(AttnPrefillOuter::FMHA_CHAIN);
         attention_prefill_dispatch(q4, k4, v4, o4, scale, /*causal=*/true, layer_sliding_window,
-                                   cfg.attn_logit_softcap, stream, ex.dispatch_policy(), att_off,
+                                   cfg.attn_logit_softcap, stream, ex.svc_.dispatch_policy(), att_off,
                                    static_cast<const half*>(attn_sinks));
     }
 }

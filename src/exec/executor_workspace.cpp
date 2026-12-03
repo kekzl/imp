@@ -449,7 +449,7 @@ bool GraphExecutor::allocate_workspaces(bool experts_on_host) {
         IMP_LOG_ERROR("Gemma 4 per-layer input / KV-share workspace allocation failed, cannot run inference");
         return false;
     }
-    if (!qsa_alloc_(max_tokens_)) {
+    if (!attention_.qsa_alloc_(max_tokens_)) {
         IMP_LOG_ERROR("QSA indexer workspace allocation failed, cannot run inference");
         return false;
     }
@@ -468,7 +468,7 @@ bool GraphExecutor::allocate_workspaces(bool experts_on_host) {
                       "load rather than running with a null KV projection buffer");
         return false;
     }
-    if (!take_parallel_block_buffers_())
+    if (!attention_.take_parallel_block_buffers_())
         return false;
     (void)experts_on_host;
 

@@ -558,7 +558,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor.cu
     src/exec/output/exec_sampler_sampling.cu
     src/exec/gemm/gemm_router_smallm.cpp
-    src/exec/executor_norm_fold.cu
+    src/exec/gemm/norm_fold.cu
     src/exec/executor_kernels.cu
     src/exec/executor_kv_write_kernels.cu
     src/exec/sparse_attn_select.cu
@@ -583,8 +583,8 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_workspace.cpp
     src/exec/executor_workspace_buffers.cpp
     src/exec/executor_lazy_scratch.cpp
-    src/exec/executor_sparse_prefill.cpp
-    src/exec/executor_kv_write.cu
+    src/exec/attention/attention_runner_sparse_prefill.cpp
+    src/exec/attention/attention_runner_kv_write.cu
     src/exec/executor_pre_dequant.cpp
     src/exec/pre_dequant_phase0_nvfp4_loader.cpp
     src/exec/pre_dequant_phase1_fp16_cache.cpp
@@ -595,8 +595,8 @@ set(IMP_EXEC_SOURCES
     src/exec/pre_dequant_phase4_tensor_registry.cpp
     src/exec/pre_dequant_phase4c_q8_planes.cpp
     src/exec/executor_workspace_config.cpp
-    src/exec/executor_attention.cpp
-    src/exec/executor_attention_helpers.cpp
+    src/exec/attention/attention_runner.cpp
+    src/exec/attention/attention_runner_helpers.cpp
     src/exec/executor_forward.cu
     src/exec/executor_forward_diag.cpp
     src/exec/output/exec_sampler_perplexity.cu
@@ -648,7 +648,7 @@ set(IMP_EXEC_SOURCES
     src/exec/expert_cache_device.cu
     src/exec/expert_cache_prefetch.cu
     src/exec/expert_cache_device_tier.cpp
-    src/exec/executor_qsa.cpp
+    src/exec/attention/attention_runner_qsa.cpp
     src/compute/qsa_indexer.cu
     src/exec/weight_handle.cpp
     src/exec/moe_workspace.cpp

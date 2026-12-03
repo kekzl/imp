@@ -577,7 +577,7 @@ TEST_F(PrefixCacheE2ETest, DenseFp8KvCalibratedScaleHitsAtTwoOffsetsBitEqual) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_EQ(engine->kv_cache()->qtype(), imp::QType::FP8_E4M3) << "FP8 KV was not applied: proves nothing";
-    const std::vector<imp::Fp8KvScalePair> scales = engine->executor()->kv_scales();
+    const std::vector<imp::Fp8KvScalePair> scales = engine->executor()->attention().kv_scales();
     ASSERT_FALSE(scales.empty());
     ASSERT_TRUE(std::any_of(scales.begin(), scales.end(), [](const auto& s) { return s.k < 1.0f; }))
         << "every layer on 1.0: calibrate did not run, the test would pass on legacy";
@@ -594,7 +594,7 @@ TEST_F(PrefixCacheE2ETest, DenseFp8KvCalibratedScaleHitsAtTwoOffsetsBitEqual) {
     ASSERT_GE(n_full, 320);
     hits_at_two_offsets(engine, std::vector<int32_t>(full.begin(), full.begin() + 6 * kv_bs),
                         std::vector<int32_t>(full.begin(), full.begin() + 320));
-    EXPECT_EQ(engine->executor()->kv_scales(), scales) << "a request moved a static scale";
+    EXPECT_EQ(engine->executor()->attention().kv_scales(), scales) << "a request moved a static scale";
 }
 
 // NVFP4 MoE in the default config (IMP_TEST_MODEL_NVFP4_MOE, IMP_TEST_MODEL_GEMMA4_NVFP4): the fused

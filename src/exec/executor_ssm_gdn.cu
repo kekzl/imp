@@ -422,8 +422,8 @@ void GdnLayerPass::input_projection() {
                   (!ly.gdn_input_packed.dropped_source || ex.compute_dtype_ == QType::F16);
     // Norm fold: only the M=1 fused NVFP4 input GEMV reads a folded `no`; if it declines, the
     // norm runs right before the fallback projections.
-    in_fold = ex.norm_fold_or_norm_(!fused_input, h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode,
-                                    stream);
+    in_fold = ex.fold_.norm_fold_or_norm_(!fused_input, h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode,
+                                          stream);
     packed_conv_channels = fused_input ? ly.gdn_packed_conv_channels : 0;
     packed_inner = fused_input ? ly.gdn_packed_inner : 0;
     packed_n_heads = fused_input ? ly.gdn_packed_n_heads : 0;

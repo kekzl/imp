@@ -464,9 +464,9 @@ void lm_head_nvfp4_row(GraphExecutor& ex, const LmHeadArgs& a, const NvFP4QuantR
                        const Tensor& h_row, Tensor& lg, const GemmMode& mode) {
     const auto& cfg = a.model.config();
     Tensor no_last = ex.block_norm_view_(1);
-    const NvFP4NormFoldIn lm_fold = ex.norm_fold_or_norm_(true, h_row, a.model.output_norm(), no_last,
-                                                          kInvalidTensorID, 1, cfg.rms_norm_eps, mode,
-                                                          a.stream);
+    const NvFP4NormFoldIn lm_fold = ex.norm_fold().norm_fold_or_norm_(true, h_row, a.model.output_norm(),
+                                                                      no_last, kInvalidTensorID, 1,
+                                                                      cfg.rms_norm_eps, mode, a.stream);
     debug_tensor_stats("after_final_rmsnorm", no_last, a.stream);
     gemv_nvfp4_kpar_fp32(nvfp4_lm_r, static_cast<const half*>(no_last.data), static_cast<float*>(lg.data),
                          cfg.vocab_size, cfg.d_model, a.stream, lm_fold);
@@ -682,7 +682,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
     // Store for use by run_ffn (which doesn't receive the InferenceState).
     cur_n_tokens_ = n;
-    norm_fold_begin_(n, stream);
+    fold_.norm_fold_begin_(n, stream);
     const int decode_step = next_decode_step(n);
     cur_decode_step_ = decode_step;
     cur_mode_ = GemmMode{.force_fp16 = state.force_fp16_gemm,
@@ -744,7 +744,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
             hc_read_(hly.hc_attn_norm, hly.hc_attn_down, hly.hc_attn_up, &hly.hc_attn_inject, n, stream);
         }
 
-        parallel_block_step_(0, n, stream);
+        attention_.parallel_block_step_(0, n, stream);
         // Attention, GDN, or SSM (mutually exclusive per layer).
         // GDN check first: GDN layers have ssm_in (from attn_qkv) but use delta rule.
         if (layer_has_gdn(i)) {
@@ -752,7 +752,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         } else if (layer_has_ssm(i)) {
             run_ssm_layer_(i, state, stream);
         } else if (layer_has_attention(i)) {
-            run_attention(i, state, stream);
+            attention_.run_attention(i, state, stream);
         }
         // Layer-diff dump: Snapshot B — post-attention residual-added state (input to FFN).
         dump_tensor_npy("B_post_attn", view_tokens(h, n), stream, i, decode_step);
@@ -766,9 +766,9 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
             hc_read_(hly.hc_mlp_norm, hly.hc_mlp_down, hly.hc_mlp_up, &hly.hc_mlp_inject, n, stream);
         }
         // FFN: MoE, dense, or none (attention-only layers may have no FFN)
-        parallel_block_step_(1, n, stream);
+        attention_.parallel_block_step_(1, n, stream);
         run_ffn_phase_(i, stream);  // graph-replayed on eligible prefills (executor_ffn_graph.cpp)
-        parallel_block_step_(2, n, stream);
+        attention_.parallel_block_step_(2, n, stream);
         if (model_->profile().gated_residual)
             hc_write_(n, stream);
         forward_diag::debug_after_ffn(*this, i, n, decode_step, layer_has_moe(i), layer_has_dense_ffn(i),

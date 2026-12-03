@@ -55,7 +55,7 @@ KvPressure::ValveAction KvPressure::valve_check(Scheduler& sched, bool auto_demo
             if (win <= 0)
                 win = 4096;
             rt_.streaming_kv_window = win;
-            svc_.executor->set_streaming_kv(n_sinks, win);
+            svc_.executor->attention().set_streaming_kv(n_sinks, win);
             IMP_LOG_WARN(
                 "KV cache >90%% full (%d free + %d reclaimable of %d blocks, live sequences need "
                 "%d more) - auto-enabling StreamingLLM (sinks=%d, window=%d, kv_cache.dtype=%s)",
@@ -77,7 +77,7 @@ KvPressure::ValveAction KvPressure::valve_check(Scheduler& sched, bool auto_demo
         if (kv_pressure_repromotes_graphs(st.free_blocks, reclaimable, pool_total,
                                           sched.active_evicted_count())) {
             rt_.streaming_kv = false;
-            svc_.executor->set_streaming_kv(0, 0);
+            svc_.executor->attention().set_streaming_kv(0, 0);
             IMP_LOG_INFO(
                 "KV cache pressure cleared (%d free + %d reclaimable of %d blocks, no live "
                 "sequence evicted) - StreamingLLM auto-enable lifted",

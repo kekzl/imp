@@ -1,8 +1,8 @@
 #pragma once
 
-// File-local helpers shared across the executor_attention.cu TU, split out
+// File-local helpers shared across the attention_runner.cpp TU, split out
 // to keep each TU under the file-size gate. Included only by
-// executor_attention.cu and its dispatch fragments; static helpers assume single-TU inclusion.
+// attention_runner.cpp and its dispatch fragments; static helpers assume single-TU inclusion.
 
 #include "compute/attention_fa2_hd512.h"
 #include "exec/attention_dispatch_rules.h"
@@ -381,7 +381,8 @@ static size_t chunk_kv_bytes(size_t kv_bytes) { return 2 * chunk_kv_v_offset(kv_
 
 // Sets *k / *v only when the allocation succeeded; they stay nullptr otherwise.
 static void chunk_kv_split(cudaError_t err, half* kv, size_t kv_bytes, half** k, half** v) {
-    if (err != cudaSuccess || kv == nullptr) return;
+    if (err != cudaSuccess || kv == nullptr)
+        return;
     const size_t v_elems = chunk_kv_v_offset(kv_bytes) / sizeof(half);
     *k = kv;
     *v = kv + v_elems;

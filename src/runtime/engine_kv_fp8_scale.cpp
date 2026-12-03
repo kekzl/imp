@@ -109,7 +109,7 @@ void apply_checkpoint_fp8_kv_scales(GraphExecutor& ex, const Model& model,
     if (kv_dtype != QType::FP8_E4M3 || mode != Fp8KvScaleMode::Checkpoint)
         return;
     const auto& mc = model.config();
-    const int n_kv = static_cast<int>(ex.kv_scales().size());
+    const int n_kv = static_cast<int>(ex.attention().kv_scales().size());
     const bool split = rc.kv_cache->fp8_scale_split;
     std::vector<Fp8KvScalePair> scales(n_kv, Fp8KvScalePair{0.0f, 0.0f});
     int present = 0;
@@ -130,7 +130,7 @@ void apply_checkpoint_fp8_kv_scales(GraphExecutor& ex, const Model& model,
         s.v = s.v > 0.0f ? s.v : 1.0f;
         below_one += (s.k < 1.0f || s.v < 1.0f) ? 1 : 0;
     }
-    ex.set_static_kv_scales(scales);
+    ex.attention().set_static_kv_scales(scales);
     if (present == 0)
         IMP_LOG_WARN(
             "kv_cache.fp8_scale=checkpoint: no k_scale / v_scale tensor in the checkpoint, "
@@ -165,7 +165,7 @@ void calibrate_fp8_kv_scales(Engine& engine, QType kv_dtype, int prefill_chunk_s
         resolve_fp8_kv_scale_mode(rc) != Fp8KvScaleMode::Calibrate)
         return;
     if (!run_forward) {
-        if (!ex->kv_scales_calibrated())
+        if (!ex->attention().kv_scales_calibrated())
             IMP_LOG_WARN(
                 "kv_cache.fp8_scale=calibrate: no calibration ran (warmup skipped its forward, or a "
                 "WARN above refused it), the legacy FP8 KV scale applies");
@@ -189,7 +189,7 @@ void calibrate_fp8_kv_scales(Engine& engine, QType kv_dtype, int prefill_chunk_s
         return;
     }
 
-    ex->begin_kv_scale_calibration();
+    ex->attention().begin_kv_scale_calibration();
     auto req = std::make_shared<Request>();
     req->input_tokens = ids;
     req->max_tokens = 1;
@@ -203,7 +203,7 @@ void calibrate_fp8_kv_scales(Engine& engine, QType kv_dtype, int prefill_chunk_s
     }  // no block written under the calibration scale survives
     req->status = RequestStatus::CANCELLED;
 
-    const std::vector<float>& amax = ex->kv_calibration_amax();  // [2l] K, [2l+1] V
+    const std::vector<float>& amax = ex->attention().kv_calibration_amax();  // [2l] K, [2l+1] V
     const float headroom = cfg::kKvFp8ScaleHeadroom;
     const bool split = rc.kv_cache->fp8_scale_split;
     const size_t n_kv = amax.size() / 2;
@@ -222,13 +222,13 @@ void calibrate_fp8_kv_scales(Engine& engine, QType kv_dtype, int prefill_chunk_s
                       std::ilogb(scales[l].k), std::ilogb(scales[l].v));
         per_layer += buf;
     }
-    ex->set_static_kv_scales(scales);
+    ex->attention().set_static_kv_scales(scales);
     IMP_LOG_INFO(
         "kv_cache.fp8_scale=calibrate: %zu tokens, headroom %.2f, split %d, %d of %zu KV layers below "
         "1.0, %d not written",
         ids.size(), headroom, split ? 1 : 0, below_one, n_kv, missing);
     IMP_LOG_INFO("kv_cache.fp8_scale=calibrate: layer:K amax/V amax/K scale/V scale %s", per_layer.c_str());
-    log_fp8_kv_edge_counts(ex->kv_calibration_hist(), amax, headroom);
+    log_fp8_kv_edge_counts(ex->attention().kv_calibration_hist(), amax, headroom);
 }
 
 }  // namespace imp

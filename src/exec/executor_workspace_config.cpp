@@ -17,36 +17,6 @@ namespace imp {
 // Shared workspace configuration (pure pointer arithmetic, no allocation)
 // ---------------------------------------------------------------------------
 
-void GraphExecutor::configure_attn_workspace(int max_tokens) {
-    const auto& cfg = model_->config();
-    int d = cfg.d_model;
-    int nh = cfg.n_heads;
-    int nkv = cfg.n_kv_heads;
-    int hd = cfg.head_dim > 0 ? cfg.head_dim : (d / nh);
-    size_t es = dtype_size(compute_dtype_);
-
-    char* ptr = static_cast<char*>(ws_.shared());
-
-    q_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, static_cast<int64_t>(nh) * hd,
-                               align256(static_cast<size_t>(max_tokens) * nh * hd * es));
-    // K and V are contiguous (no alignment gap) for strided batched GEMM: v_.data == k_.data
-    // + kv_raw exactly, so output_stride = kv_raw / es.
-    // MLA: mla_assemble_kv materializes K/V for all n_heads (not just n_kv_heads=1); size the
-    // workspace to n_heads * head_dim to avoid overflow.
-    {
-        int kv_cols = cfg.is_mla() ? (nh * hd) : (nkv * hd);
-        size_t kv_raw = static_cast<size_t>(max_tokens) * kv_cols * es;
-        int64_t kv_shape[2] = {static_cast<int64_t>(max_tokens), static_cast<int64_t>(kv_cols)};
-        k_ = Tensor(ptr, compute_dtype_, 2, kv_shape, true);
-        v_ = Tensor(ptr + kv_raw, compute_dtype_, 2, kv_shape, true);
-        ptr += align256(2 * kv_raw);
-    }
-    attn_out_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, static_cast<int64_t>(nh) * hd,
-                                      align256(static_cast<size_t>(max_tokens) * nh * hd * es));
-    proj_out_ = make_workspace_tensor(ptr, compute_dtype_, max_tokens, d,
-                                      align256(static_cast<size_t>(max_tokens) * d * es));
-}
-
 void GraphExecutor::configure_ffn_workspace(int max_tokens) {
     const auto& cfg = model_->config();
     int d = cfg.d_model;
@@ -193,10 +163,7 @@ bool GraphExecutor::layer_has_gdn(int layer) const { return layer_is_gdn(model_-
 
 bool GraphExecutor::layer_has_moe(int layer) const { return layer_is_moe(model_->layer(layer)); }
 
-bool GraphExecutor::layer_has_dense_ffn(int layer) const {
-    const auto& ly = model_->layer(layer);
-    return ly.w_up.data != nullptr && ly.moe_gate.data == nullptr;
-}
+bool GraphExecutor::layer_has_dense_ffn(int layer) const { return layer_is_dense_ffn(model_->layer(layer)); }
 
 Tensor GraphExecutor::view_tokens(const Tensor& buf, int n_tokens) const {
     return svc_.view_tokens(buf, n_tokens);
@@ -211,12 +178,14 @@ Tensor ExecServices::view_tokens(const Tensor& buf, int n_tokens) const {
     return slice_rows(buf, n_tokens);
 }
 
-Tensor GraphExecutor::block_norm_view_(int n) {
-    const bool pre = prenorm_.live();
-    const bool fold = norm_fold_.live();
-    Tensor no = view_tokens(norm_out_, n);
-    prenorm_.carry(pre);
-    norm_fold_.carry(fold);
+Tensor GraphExecutor::block_norm_view_(int n) { return svc_.block_norm_view(n); }
+
+Tensor ExecServices::block_norm_view(int n) const {
+    const bool pre = prenorm.live();
+    const bool fold = norm_fold.live();
+    Tensor no = view_tokens(norm_out, n);
+    prenorm.carry(pre);
+    norm_fold.carry(fold);
     return no;
 }
 

@@ -14,7 +14,7 @@ inkling_path() {
     case "$1" in
         src/*inkling* | tests/*inkling* | scripts/inkling_*) echo "Inkling path $1" ;;
         src/memory/*) echo "allocation path $1" ;;
-        src/*/kv_* | src/*/engine_kv_* | src/*/executor_kv_*) echo "KV path $1" ;;
+        src/*/kv_* | src/*/engine_kv_* | src/*/executor_kv_* | src/*/attention_runner_kv_*) echo "KV path $1" ;;
         src/*block_pool* | src/*scheduler*) echo "BlockPool / scheduler path $1" ;;
         *) return 1 ;;
     esac
@@ -80,7 +80,7 @@ selftest() {
     expect on  "allocation"        - src/memory/device_alloc_all.cpp
     expect on  "kv manager"        - src/memory/kv_cache_manager.cpp
     expect on  "kv init"           - src/runtime/engine_kv_cache_init.cpp
-    expect on  "kv write"          - src/exec/executor_kv_write.cu
+    expect on  "kv write"          - src/exec/attention/attention_runner_kv_write.cu
     expect on  "kv config"         - src/core/config/kv_cache.h
     expect on  "scheduler"         - src/runtime/scheduler.cpp
     expect on  "engine scheduler"  - src/runtime/engine_scheduler.cpp

@@ -413,7 +413,8 @@ void GraphExecutor::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, 
             throw std::runtime_error("gdn_out_residual_m1_: FP8 out-projection shape changed after the gate");
         gemv_fp8_residual(w8.data, w8.scale, w8.row_scales, static_cast<const half*>(y.data),
                           static_cast<half*>(h.data), static_cast<int>(w8.N), static_cast<int>(w8.K),
-                          norm_fold_arm_(layer, /*after_ffn=*/false, view_tokens(norm_out_, 1)), stream);
+                          fold_.norm_fold_arm_(layer, /*after_ffn=*/false, view_tokens(norm_out_, 1)),
+                          stream);
         if (!gdn_ws_.m1_out_logged) {
             gdn_ws_.m1_out_logged = true;
             IMP_LOG_INFO("gdn M=1 FP8 out-projection with residual epilogue ACTIVE (N=%lld, K=%lld)",
@@ -428,8 +429,8 @@ void GraphExecutor::gdn_out_residual_m1_(int layer, const TransformerLayer& ly, 
     // One thread owns each output row: it reads residual[row] before it
     // writes y[row], so h may be both.
     gemv_nvfp4_residual(w, static_cast<const half*>(y.data), static_cast<half*>(h.data),
-                        static_cast<const half*>(h.data), static_cast<int>(w.N), static_cast<int>(w.K), stream,
-                        norm_fold_arm_(layer, /*after_ffn=*/false, view_tokens(norm_out_, 1)));
+                        static_cast<const half*>(h.data), static_cast<int>(w.N), static_cast<int>(w.K),
+                        stream, fold_.norm_fold_arm_(layer, /*after_ffn=*/false, view_tokens(norm_out_, 1)));
     if (!gdn_ws_.m1_out_logged) {
         gdn_ws_.m1_out_logged = true;
         IMP_LOG_INFO("gdn M=1 out-projection with residual epilogue ACTIVE (N=%lld, K=%lld)", (long long)w.N,

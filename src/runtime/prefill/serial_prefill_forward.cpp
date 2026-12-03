@@ -232,7 +232,7 @@ bool SerialPrefill::can_capture_(const Chunk& c, const InferenceState& state, bo
     // (#874). FP8 KV calibrates its scale (a D2H absmax) on the first prefill after warmup only; once
     // every layer holds its scale, the append is a plain kernel with inv_scale baked in.
     kv_append_capturable = rt.kv_cache_dtype == QType::F16 ||
-                           (rt.kv_cache_dtype == QType::FP8_E4M3 && ex->kv_scales_calibrated());
+                           (rt.kv_cache_dtype == QType::FP8_E4M3 && ex->attention().kv_scales_calibrated());
     // Continuation chunks (offset > 0) bake ctx_len/q_offset as host args
     // into attention launches, so a replay only fits that exact offset,
     // which never repeats within a request. Replaying chunk 1's graph for
@@ -278,7 +278,7 @@ void SerialPrefill::forward_logits_(const Chunk& c, InferenceState& state,
     // Recurrent slot in the key: a replay for another request wrote the captured request's
     // slot (Nemotron-H, two equal-length prompts; GDN prompts take the ragged path).
     const PrefillGraphCache::Key key{c.chunk_len, static_cast<int>(block_table.size()),
-                                     ex->kv_calibration_generation(),
+                                     ex->attention().kv_calibration_generation(),
                                      state.ssm_state ? state.ssm_seq_id : -1};
     CudaGraphRunner* runner = can_capture ? graphs_.select(key) : nullptr;
     if (runner != nullptr) {

@@ -5,13 +5,13 @@
 set(IMP_FROM_NVCC_SOURCES
     src/compute/moe_decode_select.cpp
     src/exec/activation_calibrator_hessian.cpp
-    src/exec/executor_attention.cpp
-    src/exec/executor_attention_helpers.cpp
+    src/exec/attention/attention_runner.cpp
+    src/exec/attention/attention_runner_helpers.cpp
     src/exec/executor_kda.cpp
     src/exec/steering/exec_steering_logit_lens.cpp
     src/exec/executor_looped.cpp
     src/exec/steering/exec_steering_lora.cpp
-    src/exec/executor_sparse_prefill.cpp
+    src/exec/attention/attention_runner_sparse_prefill.cpp
     src/exec/executor_workspace_buffers.cpp
     src/exec/gdn_ragged.cpp
     src/exec/inkling_forward.cpp

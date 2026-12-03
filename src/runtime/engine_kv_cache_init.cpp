@@ -1074,7 +1074,7 @@ bool Engine::init_kv_cache() {
     enable_prefix_caching(ctx, *kv_manager_, fingerprint, stream_);
     inkling_.attach_pool(scheduler_.get(), kv_replan_.armed, [this](int id) { return held_request_(id); });
 
-    executor_->set_kv_layer_map(kv.layer_map);
+    executor_->attention().set_kv_layer_map(kv.layer_map);
     apply_checkpoint_fp8_kv_scales(*executor_, *model_, kv.layer_map, rt_.kv_cache_dtype, runtime_config_);
 
     if (offload_mgr_)

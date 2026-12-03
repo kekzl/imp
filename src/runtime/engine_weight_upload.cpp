@@ -209,7 +209,7 @@ bool Engine::init_weights() {
             int n_sinks = (config_.streaming_kv_n_sinks > 0) ? config_.streaming_kv_n_sinks : 4;
             int win = (rt_.streaming_kv_window > 0) ? rt_.streaming_kv_window
                                                     : model_->config().sliding_window;
-            executor_->set_streaming_kv(n_sinks, win);
+            executor_->attention().set_streaming_kv(n_sinks, win);
             if (n_sinks > 0 && win > 0) {
                 IMP_LOG_INFO("StreamingLLM smart KV cache enabled: %d sinks + %d-token window", n_sinks, win);
                 // Block-table contents change every step once eviction begins;

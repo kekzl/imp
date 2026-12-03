@@ -206,7 +206,7 @@ TEST(ServingSignalsTest, QuantizedKvPressureArmsTheValveAndTheRequestFinishes) {
     ASSERT_TRUE(drain(b, 60000)) << "the second request never finished";
     EXPECT_EQ(b.finish, "length");
     EXPECT_EQ(b.sr->request->evicted_kv_tokens, 0) << "StreamingLLM outlived the sequence it evicted";
-    EXPECT_EQ(engine->executor()->streaming_window(), 0) << "StreamingLLM stayed armed";
+    EXPECT_EQ(engine->executor()->attention().streaming_window(), 0) << "StreamingLLM stayed armed";
     EXPECT_EQ(settled(engine).graph_repromotions, 1u) << "the graph demotion outlived the evicting sequence";
     be.stop();
 }
