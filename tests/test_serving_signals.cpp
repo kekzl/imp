@@ -250,7 +250,8 @@ TEST(ServingSignalsTest, QueueTimeIsTheSchedulerWaitAndTheSplitIsVisible) {
     ASSERT_TRUE(m.open(/*max_batch_size=*/1, /*kv_blocks=*/0));
     BatchingEngine be;
     be.start(m.ctx);
-    // 256 tokens: at 64, a fast build finished r1 in ~92 ms and q2 fell under the 100 ms bound.
+    // The repeated prompt lets n-gram drafting accept 240 of 265 drafts: q2 read 89-94 ms in 3 of 12 runs
+    // (2026-12-03), so the bound is 20 ms. A stamp at worker pickup reads 0.006-0.018 ms.
     Served r1{make_request(m.ctx, long_prompt(), 256, 1.0f)};
     Served r2{make_request(m.ctx, long_prompt(), 4, 1.0f)};
     be.submit(r1.sr);
@@ -268,7 +269,9 @@ TEST(ServingSignalsTest, QueueTimeIsTheSchedulerWaitAndTheSplitIsVisible) {
     const double q1 = r1.sr->queue_ms.load();
     const double q2 = r2.sr->queue_ms.load();
     EXPECT_GE(q1, 0.0);
-    EXPECT_GT(q2, 100.0) << "r2 waited for r1's 256 tokens;a stamp at worker pickup reads ~0 here";
+    EXPECT_GT(q2, 20.0) << "r2 waited for r1's 256 tokens; a stamp at worker pickup reads ~0 here"
+                        << " (r1 drafted " << r1.sr->request->spec_drafted << ", accepted "
+                        << r1.sr->request->spec_accepted << ")";
     EXPECT_GT(q2, q1);
     be.stop();
 }
