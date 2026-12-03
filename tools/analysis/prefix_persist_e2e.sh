@@ -7,7 +7,8 @@
 # A checkpoint with per-layer k_scale/v_scale runs starts 1-3 at kv_cache.fp8_scale=checkpoint, the FP8 KV
 # mode persistence accepts (Qwen3-8B-FP8 serves FP8 KV by default).
 # PASS = start1 logged "saved", start2 logged "restored" with blocks > 0, the restart turn reports
-# cached_tokens > 0 and its text sha256 equals the cold turn's; the control start logged "written for
+# cached_tokens > 0 and its text sha256 equals the in-process resend's (a cached prefix may answer
+# other bytes than cold); the control start logged "written for
 # another config"; the refusal start logged "off (FP8 KV". TTFT and /health-ready time per start.
 # Usage: tools/analysis/prefix_persist_e2e.sh [MODEL_DIR_NAME ...]
 #   default models: Qwen3-8B-FP8 (dense) Qwen3.8-27B-NVFP4-vllm (GDN hybrid, snapshots persisted too)
@@ -136,10 +137,12 @@ for MODEL in "${MODELS[@]}"; do
     logged "$dir/start2.log" 'kv_cache\.persist: restored [1-9]' || fail "start2 restored no block"
     cached=$(field "$dir/restart.json" cached_tokens)
     [[ "$cached" =~ ^[0-9]+$ && "$cached" -gt 0 ]] || fail "restart cached_tokens $cached"
-    [[ "$(field "$dir/restart.json" sha256)" == "$(field "$dir/cold.json" sha256)" &&
-        "$(field "$dir/cold.json" sha256)" != missing ]] || fail "restart text differs from cold"
+    # The unrestarted server's answer to a cached resend is the in-process one: a cached prefix can
+    # answer other bytes than a cold prefill (Qwen3-8B-FP8 KV, 2026-12-03), persisted or not.
+    [[ "$(field "$dir/restart.json" sha256)" == "$(field "$dir/inproc.json" sha256)" &&
+        "$(field "$dir/inproc.json" sha256)" != missing ]] || fail "restart text differs from the in-process resend"
     [[ "$(field "$dir/inproc.json" sha256)" == "$(field "$dir/cold.json" sha256)" ]] ||
-        why+=("note: in-process resend also differs from cold")
+        why+=("note: the cached resend differs from cold in process too")
     if [[ "$CONTROL" == 1 ]]; then
         if h=$(start_server "$dir" start3 "${base[@]}" --set gemm.moe_imma_prefill=false); then
             turn "$dir" control "$h"
