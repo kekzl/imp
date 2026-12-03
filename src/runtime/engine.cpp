@@ -363,6 +363,8 @@ bool Engine::lora_unload(int id) {
     if (id == steering_.active_lora() && !lora_set(0))
         return false;
     steering_.lora_free(id);
+    if (steering_.lora_mixed())  // the forward's union of adapted projections shrank (roadmap row 129)
+        invalidate_forward_graphs("lora_unload");
     return true;
 }
 
@@ -372,7 +374,7 @@ bool Engine::lora_unload(int id) {
 // Computed once at admission; five call sites read it and must agree.
 size_t Engine::prefix_salt_(const Request& req) const {
     size_t salt = req.cache_key_tokens.empty() ? req.vision_content_hash : 0;
-    if (const int lora = steering_.active_lora(); lora != 0)
+    if (const int lora = steering_.lora_id_for(req); lora != 0)
         salt ^= (static_cast<size_t>(lora) + 1) * 0x9E3779B97F4A7C15ULL;
     salt ^= steering_.control_vector_salt();   // steered KV must not serve an unsteered prompt
     for (const auto& [id, v] : req.sae_clamp)  // SAE clamps edit the prompt's residual too (row 116)

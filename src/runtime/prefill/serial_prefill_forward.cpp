@@ -9,6 +9,7 @@
 #include "runtime/constraint_manager.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/output/output_capture.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/steering/request_steering.h"
@@ -165,6 +166,7 @@ SerialPrefill::Outcome SerialPrefill::build_state_(std::shared_ptr<Request>& req
     state.prefill_offset = offset;  // absolute pos of state.positions[0]
     state.prefill_req_id = req->id;
     state.h_seq_ids = &req->id;
+    lora_bind_uniform(*svc_.executor, *req, c.chunk_len, pf_stream);  // mixed-adapter rows (roadmap row 129)
     stop_.fill_sampling_params(*req, state);
 
     // Constraints via the per-request ConstraintManager: prepared once on

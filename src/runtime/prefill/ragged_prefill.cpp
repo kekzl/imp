@@ -19,6 +19,7 @@
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
 #include "runtime/output/output_capture.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/stop/stop_and_snapshot.h"
@@ -379,6 +380,7 @@ bool RaggedPrefill::forward(Wave& w, Tensor& logits_out, cudaStream_t stream) {
             rl.push_back(g.chunk_len);
         }
         mrope_.bind_prefill_ragged(state, rr, ro, rl, w.total, stream);
+        lora_bind_rows(*svc_.executor, rr, rl, stream);  // mixed-adapter rows, riders included (row 129)
     }
 
     svc_.executor->workspace().arena().resize_workspace(w.total, stream);

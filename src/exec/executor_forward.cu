@@ -682,6 +682,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
     // Store for use by run_ffn (which doesn't receive the InferenceState).
     cur_n_tokens_ = n;
+    steering_.lora_forward_begin_(n, stream);  // mixed-adapter rows bound on this stream (roadmap row 129)
     fold_.norm_fold_begin_(n, stream);
     const int decode_step = next_decode_step(n);
     cur_decode_step_ = decode_step;

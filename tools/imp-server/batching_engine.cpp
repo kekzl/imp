@@ -1,5 +1,7 @@
 #include "runtime/engine.h"
 #include "runtime/config.h"
+#include "lora/lora_batch.h"
+#include "runtime/steering/request_steering.h"
 #include "core/config/diagnostics.h"
 #include "runtime/scheduler.h"
 #include "batching_engine.h"
@@ -368,23 +370,26 @@ void BatchingEngine::worker_loop() {
             if (!pause_requested_.load(std::memory_order_relaxed)) {
                 // Move all pending requests to active
                 while (!pending_queue_.empty()) {
-                    // Per-request LoRA (AUDIT_ARCH_2026 E-1): the adapter is engine-global (executor pointer,
-                    // decode graphs), so a request naming a different one waits until in-flight requests
-                    // drain,
-                    // then this thread switches and admits it. FIFO barrier: nothing behind it admits
-                    // meanwhile, so
-                    // it can't starve behind same-adapter traffic.
+                    // Per-request LoRA (AUDIT_ARCH_2026 E-1, lora/lora_batch.h). Single-adapter engine: the
+                    // adapter is engine-global (executor pointer, decode graphs), so a request naming a
+                    // different one waits until in-flight requests drain, then this thread switches and
+                    // admits it. FIFO barrier: nothing behind it admits meanwhile, so it can't starve behind
+                    // same-adapter traffic. Mixed engine (server.lora_batch_adapters > 1, roadmap row 129):
+                    // any loaded adapter batches with the requests in flight.
                     const int want_lora = pending_queue_.front()->request->lora_id;
-                    if (want_lora != engine->steering().active_lora()) {
-                        if (!active_requests_.empty())
-                            break;
-                        if (!engine->lora_set(want_lora)) {
-                            auto sr = std::move(pending_queue_.front());
-                            pending_queue_.pop_front();
-                            sr->request->status = imp::RequestStatus::CANCELLED;
-                            sr->push_finish("lora_unavailable");
-                            continue;
-                        }
+                    const auto& st = engine->steering();
+                    const imp::LoraGate gate = imp::lora_gate(st.lora_mixed(), want_lora, st.active_lora(),
+                                                              st.lora_loaded(want_lora),
+                                                              !active_requests_.empty());
+                    if (gate == imp::LoraGate::kWait)
+                        break;
+                    if (gate == imp::LoraGate::kRefuse ||
+                        (gate == imp::LoraGate::kSwitch && !engine->lora_set(want_lora))) {
+                        auto sr = std::move(pending_queue_.front());
+                        pending_queue_.pop_front();
+                        sr->request->status = imp::RequestStatus::CANCELLED;
+                        sr->push_finish("lora_unavailable");
+                        continue;
                     }
                     // Control vector (roadmap row 114): engine-global like the adapter, same barrier.
                     const auto& want_req = *pending_queue_.front()->request;
