@@ -1179,6 +1179,10 @@ private:
     // Per-layer helpers
     void run_attention(int layer, const InferenceState& state, cudaStream_t stream);
     void run_ffn(int layer, cudaStream_t stream);
+    // Per-call phases of run_attention / run_ffn / run_gdn: friends, not members (class-size gate).
+    friend struct AttnLayerPass;
+    friend struct FfnLayerPass;
+    friend struct GdnLayerPass;
     void run_moe_ffn(int layer, cudaStream_t stream);
 
     // 5.1.3.d transitional: route M>1 prefill through WeightHandle dispatch

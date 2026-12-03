@@ -94,6 +94,15 @@ struct HandleTiers {
     return h != nullptr ? h->entries.nvfp4 : nullptr;
 }
 
+// Primary tiers the fused M=1 GEMVs and the FP8 x FP8 rows read (no handle = no route).
+[[nodiscard]] inline bool mxfp4_linear_tier(const WeightHandle* h) {
+    return h && h->primary_tier == StorageTier::MXFP4 && h->payload.mxfp4.linear_scales;
+}
+[[nodiscard]] inline bool nvfp4_tier_or_entry(const WeightHandle* h, const NvFP4CacheEntry* e) {
+    return (h && h->primary_tier == StorageTier::NVFP4_LINEAR) || (e != nullptr);
+}
+[[nodiscard]] inline bool fp8_tier(const WeightHandle* h) { return h && h->primary_tier == StorageTier::FP8; }
+
 // The first tier of `h` whose dispatch reads a cache entry that h.entries lacks, or nullptr.
 // Checked: NVFP4 primary / decode (nvfp4), FP8 decode / prefill (fp8). An FP16 prefill tier
 // without an fp16 entry is a designed state (the source is the weight), not checked.
