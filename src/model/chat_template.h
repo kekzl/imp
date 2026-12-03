@@ -121,6 +121,13 @@ public:
                              bool add_generation_prompt = true, bool suppress_thinking = false,
                              bool force_thinking = false,
                              const std::string& reasoning_effort = "") const;
+    // Same, with tool definitions: the string apply_with_tools tokenizes (Gemma-4 image golden, B-177).
+    std::string render_jinja_with_tools(const Tokenizer& tok, const std::vector<ChatMessage>& msgs,
+                                        const std::vector<ToolFunction>& tools,
+                                        const std::string& tool_choice = "auto",
+                                        bool add_generation_prompt = true, bool suppress_thinking = false,
+                                        bool force_thinking = false,
+                                        const std::string& reasoning_effort = "") const;
 
     // Finished transcripts' ids: tokenize_rendered() keeps their split for a resent reply
     // and tokenizes only the tail, so the KV chain survives a non-canonical BPE split.

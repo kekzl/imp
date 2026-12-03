@@ -326,9 +326,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // global image state. Batch worker encodes+binds per-request on admission so vision batches like text.
     if (ctx.snap.has_vision_request) {
         auto fail = [&](const std::string& why) {
-            res.status = 400;
-            json error = {{"error", {{"message", why}, {"type", "invalid_request_error"}}}};
-            res.set_content(dump_safe(error), "application/json");
+            send_json_error(res, 400, "invalid_request_error", why);
             return false;
         };
         // An image_url that could not be read is fatal, not skipped: dropping
@@ -448,9 +446,11 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
 
     // Tokenize with chat template (with image tokens if vision is active)
     ctx.snap.chat_tpl.set_continue_final(ctx.params.continue_final);
-    const bool qwen_vision_prompt = ctx.snap.have_template && !ctx.snap.qwen_patches.empty();
-    const bool mmproj_vision_prompt = !qwen_vision_prompt && ctx.snap.have_template &&
-                                      ctx.snap.has_vision_request;
+    imp::server::VisionPromptRoute route{};  // kTemplate (Gemma-4 SafeTensors): renders as text below
+    if (!route_vision_prompt(res, state.ctx ? state.ctx->engine.get() : nullptr, ctx.params, ctx.snap, route))
+        return false;
+    const bool qwen_vision_prompt = route == imp::server::VisionPromptRoute::kQwen;
+    const bool mmproj_vision_prompt = route == imp::server::VisionPromptRoute::kMmproj;
     std::string mmproj_error = mmproj_vision_prompt ? mmproj_request_error(ctx.params) : std::string{};
     std::vector<imp::ChatMessage> vision_msgs;  // the marked copy; every other render sees none
     if (qwen_vision_prompt)
@@ -481,9 +481,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
                                                         *ctx.snap.tok, ctx.snap.qwen_image_tokens,
                                                         ctx.snap.qwen_video_layouts);
         if (!expanded) {
-            res.status = 400;
-            json error = {{"error", {{"message", expanded.error()}, {"type", "invalid_request_error"}}}};
-            res.set_content(dump_safe(error), "application/json");
+            send_json_error(res, 400, "invalid_request_error", expanded.error());
             return false;
         }
     } else if (mmproj_vision_prompt) {
@@ -536,7 +534,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
             raw.pop_back();  // the prefix continues on its own line
         ctx.snap.tokens = ctx.snap.tok->encode(raw);
     }
-    if (!expand_audio_parts(res, state.ctx ? state.ctx->engine.get() : nullptr, ctx.snap))
+    if (!expand_media_parts(res, state.ctx ? state.ctx->engine.get() : nullptr, ctx.snap, route))
         return false;
     cfg_render_negative(ctx, force_thinking);     // guidance shadow prompt (row 117), same template state
     ctx.snap.chat_tpl.set_continue_final(false);  // the cache_control prefix renders closed turns

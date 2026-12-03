@@ -791,17 +791,6 @@ std::string ChatTemplate::render_jinja(const Tokenizer& tok, const std::vector<C
     return rendered;
 }
 
-std::vector<int32_t> ChatTemplate::apply_jinja(const Tokenizer& tok, const std::vector<ChatMessage>& msgs,
-                                               bool add_generation_prompt, bool suppress_thinking,
-                                               bool force_thinking,
-                                               const std::string& reasoning_effort) const {
-    const std::string rendered = render_jinja(tok, msgs, add_generation_prompt, suppress_thinking,
-                                              force_thinking, reasoning_effort);
-    if (rendered.empty())
-        return {};
-    return tokenize_rendered(tok, rendered);
-}
-
 // Render a minimal fresh conversation and report whether the generation
 // prompt itself contains "<think>" — i.e. the template (not the model)
 // enters reasoning mode on a new turn. See init() for why this exists.
@@ -853,10 +842,11 @@ bool ChatTemplate::probe_render_teaches_xml_tools(const Tokenizer& tok) const {
 // Jinja2 rendering with tool definitions in context
 // ---------------------------------------------------------------------------
 
-std::vector<int32_t> ChatTemplate::apply_jinja_with_tools(
-    const Tokenizer& tok, const std::vector<ChatMessage>& msgs, const std::vector<ToolFunction>& tools,
-    const std::string& tool_choice, bool add_generation_prompt, bool suppress_thinking,
-    bool force_thinking, const std::string& reasoning_effort) const {
+std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const std::vector<ChatMessage>& msgs,
+                                                  const std::vector<ToolFunction>& tools,
+                                                  const std::string& tool_choice, bool add_generation_prompt,
+                                                  bool suppress_thinking, bool force_thinking,
+                                                  const std::string& reasoning_effort) const {
     if (!jinja_tpl_)
         return {};
 
@@ -912,12 +902,10 @@ std::vector<int32_t> ChatTemplate::apply_jinja_with_tools(
     }
     IMP_LOG_DEBUG("Jinja2 tools rendered (%zu chars): %.200s", rendered.size(), rendered.c_str());
 
-    auto result = tokenize_rendered(tok, rendered);
-
     // Auto-detect stop tokens if needed
     auto_detect_stop_tokens(ctx);
 
-    return result;
+    return rendered;
 }
 
 // ---------------------------------------------------------------------------

@@ -9,10 +9,14 @@
 
 using imp::ChatMessage;
 using imp::server::count_vision_marks;
+using imp::server::gemma4v_image_block;
 using imp::server::kVisionPartMark;
 using imp::server::mmproj_unsupported;
+using imp::server::place_trimmed_vision_blocks;
 using imp::server::place_vision_blocks;
 using imp::server::strip_vision_marks;
+using imp::server::vision_prompt_route;
+using imp::server::VisionPromptRoute;
 
 namespace {
 
@@ -85,4 +89,41 @@ TEST(ServerVisionInline, MmprojRefusesWhatItsImageTurnCannotRender) {
     EXPECT_NE(mmproj_unsupported(later, false, false, ""), "");
     const std::vector<ChatMessage> tool_turn = {{"user", "q"}, {"tool", mark()}};
     EXPECT_NE(mmproj_unsupported(tool_turn, false, false, ""), "");
+}
+
+// B-177: the Gemma-4 SafeTensors tower under its Jinja template skips the mmproj refusals above; a GGUF
+// mmproj, or that tower under a hard-coded --chat-template, keeps them.
+TEST(ServerVisionInline, Gemma4SafeTensorsTakesTheTemplateRoute) {
+    EXPECT_EQ(vision_prompt_route(true, true, false, true, true), VisionPromptRoute::kTemplate);
+    EXPECT_EQ(vision_prompt_route(true, true, false, true, false), VisionPromptRoute::kMmproj);
+    EXPECT_EQ(vision_prompt_route(true, true, false, false, true), VisionPromptRoute::kMmproj);
+    EXPECT_EQ(vision_prompt_route(true, true, true, true, false), VisionPromptRoute::kQwen);
+    EXPECT_EQ(vision_prompt_route(true, false, false, true, true), VisionPromptRoute::kNone);
+    EXPECT_EQ(vision_prompt_route(false, true, false, true, true), VisionPromptRoute::kNone);
+}
+
+TEST(ServerVisionInline, Gemma4ImageBlockIsBoiSoftsEoi) {
+    EXPECT_EQ(gemma4v_image_block("<|image>", "<|image|>", "<image|>", 3),
+              "<|image><|image|><|image|><|image|><image|>");
+    EXPECT_EQ(gemma4v_image_block("[", "x", "]", 0), "[]");
+}
+
+// HF trims every text part, so whitespace beside a picture goes; whitespace elsewhere stays.
+TEST(ServerVisionInline, TrimmedBlocksDropOnlyTheWhitespaceBesideAMark) {
+    std::vector<ChatMessage> msgs = {{"system", "keep  this "},
+                                     {"user", "  Compare  " + mark() + " and\n" + mark() + "which?\n"},
+                                     {"assistant", "a b"},
+                                     {"user", "\t" + mark()}};
+    ASSERT_TRUE(place_trimmed_vision_blocks(msgs, std::vector<std::string>{"<A>", "<B>", "<C>"}));
+    EXPECT_EQ(msgs[0].content, "keep  this ");
+    EXPECT_EQ(msgs[1].content, "  Compare<A>and<B>which?\n");
+    EXPECT_EQ(msgs[2].content, "a b");
+    EXPECT_EQ(msgs[3].content, "<C>");
+}
+
+TEST(ServerVisionInline, TrimmedBlocksCountMismatchLeavesTheMessages) {
+    const std::vector<ChatMessage> before = {{"user", "a " + mark() + " b"}};
+    std::vector<ChatMessage> msgs = before;
+    EXPECT_FALSE(place_trimmed_vision_blocks(msgs, std::vector<std::string>{"<A>", "<B>"}));
+    EXPECT_EQ(msgs[0].content, before[0].content);
 }
