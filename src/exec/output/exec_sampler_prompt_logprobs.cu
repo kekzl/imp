@@ -2,7 +2,10 @@
 // fused log-softmax/rank/top-N pass per row (compute/prompt_logprobs_rows.cu). Heads without a
 // one-GEMM route keep the per-batch driver of perplexity_nll_partial.
 
-#include "exec/executor.h"
+#include "exec/output/exec_sampler.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/quant_scratch.h"
+#include "model/model.h"
 #include "exec/executor_kernels.h"
 #include "exec/executor_kernels.cuh"
 #include "exec/lm_head_route.h"
@@ -80,43 +83,43 @@ __global__ void __launch_bounds__(kPlpNormThreads) plp_rmsnorm_q8_roundtrip_kern
 
 }  // namespace
 
-bool GraphExecutor::prompt_lm_head_chunk_(int row0, int csz, float* lg, int& slab_w, cudaStream_t stream) {
-    const auto& cfg = model_->config();
+bool ExecSampler::prompt_lm_head_chunk_(int row0, int csz, float* lg, int& slab_w, cudaStream_t stream) {
+    const auto& cfg = svc_.model->config();
     const int V = cfg.vocab_size;
     const int K = cfg.d_model;
     const int64_t lg_shape[2] = {csz, V};
     Tensor lgt(lg, QType::F32, 2, lg_shape, true);
-    Tensor hc = view_tokens(hidden_, row0 + csz).slice(row0, row0 + csz);
+    Tensor hc = svc_.view_tokens(svc_.hidden, row0 + csz).slice(row0, row0 + csz);
     slab_w = V;
-    if (lm_head_fp8_(hc, lgt, stream))
+    if (gemm_.lm_head_fp8_(hc, lgt, stream))
         return true;
 
     // Only where for_each_lm_head_batch_ takes its dp4a arm (lm_head_route, Eval).
-    const void* w = model_->output_proj().data;
-    const QType qt = model_->out_proj_.qtype;
+    const void* w = svc_.model->output_proj().data;
+    const QType qt = svc_.model->out_proj_.qtype;
     const bool dp4a = lm_head_route(gemm_.lm_head_facts_(), LmHeadUse::Eval) == LmHeadRoute::Dp4a;
     // Vocab slab = dequant-scratch rows; below 256 rows the per-batch driver wins.
-    const int slab = qscratch_.dequant.get()
-                         ? static_cast<int>(std::min<size_t>(qscratch_.dequant_size /
+    const int slab = svc_.qscratch.dequant.get()
+                         ? static_cast<int>(std::min<size_t>(svc_.qscratch.dequant_size /
                                                                  (static_cast<size_t>(K) * sizeof(half)),
                                                              static_cast<size_t>(V)))
                          : 0;
     if (!w || !dp4a || !dequant_gpu_supported(qt) || slab < 256 || (K % 32) != 0 || K > 32768)
         return false;
 
-    Tensor noc = view_tokens(norm_out_, csz);
+    Tensor noc = svc_.view_tokens(svc_.norm_out, csz);
     plp_rmsnorm_q8_roundtrip_kernel<<<csz, kPlpNormThreads, 0, stream>>>(
-        static_cast<const half*>(hc.data), static_cast<const half*>(model_->output_norm().data),
-        static_cast<half*>(noc.data), K, cfg.rms_norm_eps, norm_w_off_);
+        static_cast<const half*>(hc.data), static_cast<const half*>(svc_.model->output_norm().data),
+        static_cast<half*>(noc.data), K, cfg.rms_norm_eps, svc_.norm_w_off);
     IMP_CUDA_CHECK_LAUNCH();
     const size_t row_bytes = qtype_row_bytes(qt, K);
     for (int n0 = 0; n0 < V; n0 += slab) {
         const int ws = std::min(slab, V - n0);
         dequant_gpu(static_cast<const uint8_t*>(w) + (static_cast<size_t>(n0) * row_bytes),
-                    qscratch_.dequant.get(), qt, ws, K, stream);
+                    svc_.qscratch.dequant.get(), qt, ws, K, stream);
         const int64_t w_shape[2] = {ws, K};
         const int64_t c_shape[2] = {csz, ws};
-        Tensor wt(qscratch_.dequant.get(), QType::F16, 2, w_shape, true);
+        Tensor wt(svc_.qscratch.dequant.get(), QType::F16, 2, w_shape, true);
         Tensor ct(lg + (static_cast<size_t>(n0) * csz), QType::F32, 2, c_shape, true);
         gemm(noc, wt, ct, 1.0f, 0.0f, stream);
     }
@@ -129,14 +132,14 @@ bool GraphExecutor::prompt_lm_head_chunk_(int row0, int csz, float* lg, int& sla
     return true;
 }
 
-void GraphExecutor::prompt_logprobs_partial(const int32_t* d_targets, int n_rows, int top_n, float* d_lp,
-                                            int32_t* d_rank, int32_t* d_top_ids, float* d_top_lp,
-                                            float* d_logits, int chunk_rows, cudaStream_t stream) {
-    if (!initialized_ || n_rows <= 0 || !d_targets || !d_lp || !d_rank)
+void ExecSampler::prompt_logprobs_partial(const int32_t* d_targets, int n_rows, int top_n, float* d_lp,
+                                          int32_t* d_rank, int32_t* d_top_ids, float* d_top_lp,
+                                          float* d_logits, int chunk_rows, cudaStream_t stream) {
+    if (!svc_.initialized || n_rows <= 0 || !d_targets || !d_lp || !d_rank)
         return;
     if (top_n > 0 && (!d_top_ids || !d_top_lp))
         return;
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     const int V = cfg.vocab_size;
     auto top_at = [&](auto* p, int row0) { return p ? p + static_cast<int64_t>(row0) * top_n : nullptr; };
     for (int row0 = 0; d_logits && chunk_rows > 0 && row0 < n_rows; row0 += chunk_rows) {

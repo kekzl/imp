@@ -82,7 +82,7 @@ void SpecDecoder::prewarm_scratch() {
             chunk_cap, table_cap);
         return;
     }
-    svc_.executor->prewarm_verify_scratch(scfg.sampled ? chunk_cap : 0, scfg.sampled);
+    svc_.executor->sampler().prewarm_verify_scratch(scfg.sampled ? chunk_cap : 0, scfg.sampled);
     // Hybrid verify state scratch: 2 x one recurrent slot, charged in the KV plan (#2452).
     verifier_.prewarm_state_scratch();
     IMP_LOG_INFO("[spec] scratch prewarmed: chunk_cap=%d table_cap=%d ctx_cap=%d", chunk_cap, table_cap,

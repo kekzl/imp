@@ -190,16 +190,17 @@ int32_t StopAndSnapshot::phrase_first_token(Request& req, int32_t token, cudaStr
         upload_penalties(req, st, stream);
         const int64_t shape[2] = {1, v};
         const Tensor lg(phrase_scratch_.get(), QType::F32, 2, shape, true);
-        token = svc_.executor->sample_from_logits(lg, st, stream)[0];
+        token = svc_.executor->sampler().sample_from_logits(lg, st, stream)[0];
         text = tok->decode_token(token);
         const size_t pos = req.output_tokens.size();  // 0: the token is pushed by the caller
         if (req.logprobs) {
-            svc_.executor->ensure_logits_pinned(v);
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(svc_.executor->h_logits_pinned(), phrase_scratch_.get(),
-                                               v * sizeof(float), cudaMemcpyDeviceToHost, stream));
+            svc_.executor->sampler().ensure_logits_pinned(v);
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(svc_.executor->sampler().h_logits_pinned(),
+                                               phrase_scratch_.get(), v * sizeof(float),
+                                               cudaMemcpyDeviceToHost, stream));
             IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-            auto info = engine_internal::build_logprob_info(svc_.executor->h_logits_pinned(), v, token,
-                                                            req.top_logprobs, tok);
+            auto info = engine_internal::build_logprob_info(svc_.executor->sampler().h_logits_pinned(), v,
+                                                            token, req.top_logprobs, tok);
             if (req.output_logprobs.size() > pos)
                 req.output_logprobs[pos] = std::move(info);
             else

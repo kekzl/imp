@@ -22,8 +22,6 @@ size_t lens_row_bytes(int d_model) {
 
 }  // namespace
 
-Tensor GraphExecutor::lm_head_rows_(int n) const { return lm_rows_ ? *lm_rows_ : view_tokens(hidden_, n); }
-
 void GraphExecutor::set_lens_rows(std::vector<int> rows) {
     lens_rows_ = std::move(rows);
     lens_layers_ = 0;
@@ -108,15 +106,16 @@ bool GraphExecutor::logit_lens_readout(const std::vector<int32_t>& targets, int 
     const Tensor rows(lens_scratch_.get(), QType::F16, 2, shape, true);
     // allow_w4a4_head=false: the FP16-activation head of batch-1 decode, so the last layer's row
     // reproduces the logprob the sampler saw.
-    lm_rows_ = &rows;
-    for_each_lm_head_batch_(n, stream, /*allow_w4a4_head=*/false, [&](const Tensor& lg, int row0, int csz) {
-        prompt_logprobs_rows(static_cast<const float*>(lg.data), csz, cfg.vocab_size, cfg.vocab_size,
-                             d_tgt + row0, top_n, d_lp + row0, d_rank + row0,
-                             top_n > 0 ? d_top_ids + (static_cast<int64_t>(row0) * top_n) : nullptr,
-                             top_n > 0 ? d_top_lp + (static_cast<int64_t>(row0) * top_n) : nullptr, stream,
-                             d_ent + row0);
-    });
-    lm_rows_ = nullptr;
+    sampler_.lm_rows_ = &rows;
+    sampler_.for_each_lm_head_batch_(
+        n, stream, /*allow_w4a4_head=*/false, [&](const Tensor& lg, int row0, int csz) {
+            prompt_logprobs_rows(static_cast<const float*>(lg.data), csz, cfg.vocab_size, cfg.vocab_size,
+                                 d_tgt + row0, top_n, d_lp + row0, d_rank + row0,
+                                 top_n > 0 ? d_top_ids + (static_cast<int64_t>(row0) * top_n) : nullptr,
+                                 top_n > 0 ? d_top_lp + (static_cast<int64_t>(row0) * top_n) : nullptr,
+                                 stream, d_ent + row0);
+        });
+    sampler_.lm_rows_ = nullptr;
 
     out.layers = lens_layers_;
     out.rows = r_n;

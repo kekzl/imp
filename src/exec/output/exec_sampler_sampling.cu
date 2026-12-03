@@ -1,10 +1,7 @@
-// Per-row and row-batched sampling family, moved VERBATIM out of
-// executor.cu (batched greedy/penalty stash pushed that TU over the
-// 600-LOC kernel hard threshold). Mechanical split only: apply_constraint_mask
-// now comes from executor_sampling_internal.h; the in-family ban_logits_kernel call goes through
-// launch_ban_logits.
+// Per-row and row-batched sampling family of ExecSampler: apply_constraint_mask comes from
+// executor_sampling_internal.h; the in-family ban_logits_kernel call goes through launch_ban_logits.
 
-#include "exec/executor.h"
+#include "exec/output/exec_sampler.h"
 #include "exec/executor_helpers.h"
 #include "exec/executor_sampling_internal.h"
 #include "compute/sampling.h"
@@ -19,8 +16,8 @@
 
 namespace imp {
 
-std::vector<int32_t> GraphExecutor::sample_from_logits(const Tensor& logits, const InferenceState& state,
-                                                       cudaStream_t stream) {
+std::vector<int32_t> ExecSampler::sample_from_logits(const Tensor& logits, const InferenceState& state,
+                                                     cudaStream_t stream) {
     int n_seq = state.n_sequences;
     std::vector<int32_t> tokens(n_seq);
 
@@ -65,9 +62,9 @@ std::vector<int32_t> GraphExecutor::sample_from_logits(const Tensor& logits, con
                 int32_t tid = st.banned_tokens[bi];
                 if (tid >= 0 && tid < vocab) {
                     // Failed ban copy leaves the token samplable: throw (#2313).
-                    cuda_call_or_throw(
-                        cudaMemcpyAsync(lp + tid, &neg_inf, sizeof(float), cudaMemcpyHostToDevice, stream),
-                        "sample_tokens ban copy");
+                    cuda_call_or_throw(cudaMemcpyAsync(lp + tid, &neg_inf, sizeof(float),
+                                                       cudaMemcpyHostToDevice, stream),
+                                       "sample_tokens ban copy");
                 }
             }
         }
@@ -88,15 +85,13 @@ std::vector<int32_t> GraphExecutor::sample_from_logits(const Tensor& logits, con
         if (state.mirostat == 2) {
             unsigned int seed = state.seed >= 0 ? static_cast<unsigned int>(state.seed) : 42u;
             tokens[0] = slot ? sample_mirostat_v2(last_logits, state.temperature, state.mirostat_tau,
-                                                  state.mirostat_eta, &state.mirostat_mu, seed, slot,
-                                                  stream)
+                                                  state.mirostat_eta, &state.mirostat_mu, seed, slot, stream)
                              : sample_mirostat_v2(last_logits, state.temperature, state.mirostat_tau,
                                                   state.mirostat_eta, &state.mirostat_mu, seed, stream);
         } else {
             tokens[0] =
                 (state.temperature <= 0.0f || state.top_k == 1)
-                    ? (slot ? sample_greedy(last_logits, slot, stream)
-                            : sample_greedy(last_logits, stream))
+                    ? (slot ? sample_greedy(last_logits, slot, stream) : sample_greedy(last_logits, stream))
                     : (slot ? sample_topk_topp(last_logits, state.top_k > 0 ? state.top_k : 50,
                                                state.top_p > 0.0f ? state.top_p : 1.0f, state.temperature,
                                                state.seed >= 0 ? static_cast<unsigned int>(state.seed) : 42u,
@@ -132,10 +127,10 @@ std::vector<int32_t> GraphExecutor::sample_from_logits(const Tensor& logits, con
                     sampler_enqueued_or_throw(sample_greedy_async(seq_logits, slot, stream),
                                               "sample_tokens");  // false = launch failed (#2310)
                 } else {
-                    unsigned int seed =
-                        state.seed >= 0 ? static_cast<unsigned int>(state.seed + i) : (42u + i);
-                    bool ok = sample_topk_topp_async(seq_logits, top_k, top_p, state.temperature, seed,
-                                                     slot, stream);
+                    unsigned int seed = state.seed >= 0 ? static_cast<unsigned int>(state.seed + i)
+                                                        : (42u + i);
+                    bool ok = sample_topk_topp_async(seq_logits, top_k, top_p, state.temperature, seed, slot,
+                                                     stream);
                     sampler_enqueued_or_throw(ok,
                                               "sample_tokens");  // false = CUB scratch unavailable (#2307)
                 }
@@ -181,7 +176,7 @@ std::vector<int32_t> GraphExecutor::sample_from_logits(const Tensor& logits, con
 // every step): uploaded once per list identity, then served from cache for
 // every row of every step. nullptr when the list is empty; alloc or upload
 // failure throws, since a skipped ban lets a banned token be sampled (#2313).
-const int32_t* GraphExecutor::banned_cache_(const InferenceState& state, cudaStream_t stream) {
+const int32_t* ExecSampler::banned_cache_(const InferenceState& state, cudaStream_t stream) {
     if (state.banned_tokens == nullptr || state.n_banned_tokens <= 0)
         return nullptr;
     for (const auto& e : banned_cache_entries_)
@@ -197,7 +192,7 @@ const int32_t* GraphExecutor::banned_cache_(const InferenceState& state, cudaStr
         // forward; captured forwards read the engine-owned state.d_banned_tokens instead.
         e.d.reset();  // the undersized old buffer; nothing reads it after
         e.cap = 0;
-        e.d = DeviceOwned<int32_t>::allocate(vram_alloc_, ban_bytes, "banned_cache");
+        e.d = DeviceOwned<int32_t>::allocate(svc_.vram, ban_bytes, "banned_cache");
         if (!e.d) {
             e.src = nullptr;
             e.n = 0;
@@ -220,8 +215,7 @@ const int32_t* GraphExecutor::banned_cache_(const InferenceState& state, cudaStr
 // Shared per-row logits filter chain (penalties, DRY, token bans, logit
 // bias, forced token, schema/json masks, min-p, typical-p), used by both
 // the synchronous sample_single_from_logits and the enqueue-only async variant.
-void GraphExecutor::apply_row_filters_(float* lp, int vocab, const InferenceState& state,
-                                       cudaStream_t stream) {
+void ExecSampler::apply_row_filters_(float* lp, int vocab, const InferenceState& state, cudaStream_t stream) {
     if (state.penalty_tokens != nullptr && state.n_penalty_tokens > 0) {
         const int32_t* pen_ptr = state.penalty_tokens;
         int pen_n = state.n_penalty_tokens;
@@ -259,8 +253,8 @@ void GraphExecutor::apply_row_filters_(float* lp, int vocab, const InferenceStat
         apply_typical_p(lp, vocab, state.typical_p, stream);
 }
 
-int32_t GraphExecutor::sample_single_from_logits(const Tensor& logits, const InferenceState& state,
-                                                 cudaStream_t stream) {
+int32_t ExecSampler::sample_single_from_logits(const Tensor& logits, const InferenceState& state,
+                                               cudaStream_t stream) {
     // Flatten [1, V] to [V]
     int64_t vocab_shape[1] = {logits.shape[logits.ndim - 1]};
     Tensor flat = logits.slice(0, 1).reshape(1, vocab_shape);
@@ -292,8 +286,8 @@ int32_t GraphExecutor::sample_single_from_logits(const Tensor& logits, const Inf
                                          stream));
 }
 
-bool GraphExecutor::sample_single_from_logits_async(const Tensor& logits, const InferenceState& state,
-                                                    int slot_idx, cudaStream_t stream) {
+bool ExecSampler::sample_single_from_logits_async(const Tensor& logits, const InferenceState& state,
+                                                  int slot_idx, cudaStream_t stream) {
     // Enqueue-only per-row sampling for batched decode: filters+sampler write
     // into scratch slot `slot_idx`; caller gathers ALL rows with
     // collect_sampled_tokens (one pinned D2H + one sync). Replaces a
@@ -327,13 +321,12 @@ bool GraphExecutor::sample_single_from_logits_async(const Tensor& logits, const 
     // typical-p) keeps the whole chain inline, since per-row order (penalties first) must hold.
     const bool ban_present = state.banned_tokens != nullptr && state.n_banned_tokens > 0;
     const int32_t* d_ban = ban_present ? banned_cache_(state, stream) : nullptr;
-    const bool tail_empty =
-        !(state.dry_multiplier > 0.0f && state.host_penalty_tokens != nullptr &&
-          state.n_penalty_tokens > 0) &&
-        (!ban_present || d_ban != nullptr) && state.force_token < 0 &&
-        state.grammar_constrainer == nullptr && state.regex_constrainer == nullptr &&
-        state.schema_constrainer == nullptr && state.json_constrainer == nullptr &&
-        state.min_p <= 0.0f && !(state.typical_p > 0.0f && state.typical_p < 1.0f);
+    const bool tail_empty = !(state.dry_multiplier > 0.0f && state.host_penalty_tokens != nullptr &&
+                              state.n_penalty_tokens > 0) &&
+                            (!ban_present || d_ban != nullptr) && state.force_token < 0 &&
+                            state.grammar_constrainer == nullptr && state.regex_constrainer == nullptr &&
+                            state.schema_constrainer == nullptr && state.json_constrainer == nullptr &&
+                            state.min_p <= 0.0f && !(state.typical_p > 0.0f && state.typical_p < 1.0f);
     const bool pen_active = state.penalty_tokens != nullptr && state.n_penalty_tokens > 0 &&
                             (state.repetition_penalty != 1.0f || state.frequency_penalty != 0.0f ||
                              state.presence_penalty != 0.0f);
@@ -409,8 +402,8 @@ bool GraphExecutor::sample_single_from_logits_async(const Tensor& logits, const 
         pending_topk_vocab_ = vocab;
         return true;
     }
-    bool ok = sample_topk_topp_async(flat, top_k, state.top_p > 0.0f ? state.top_p : 1.0f,
-                                     state.temperature, seed, slot, stream);
+    bool ok = sample_topk_topp_async(flat, top_k, state.top_p > 0.0f ? state.top_p : 1.0f, state.temperature,
+                                     seed, slot, stream);
     sampler_enqueued_or_throw(ok,
                               "sample_single_from_logits_async");  // false = CUB scratch unavailable (#2307)
     return true;
@@ -420,7 +413,7 @@ bool GraphExecutor::sample_single_from_logits_async(const Tensor& logits, const 
 // one batched vocab sweep. Must run BEFORE the greedy/top-k flushes (each
 // row's penalties precede its sampler on the stream).
 // Failed args upload: no launch on stale args, rows reset, error returned (#2313).
-cudaError_t GraphExecutor::flush_pending_penalty_rows_(cudaStream_t stream) {
+cudaError_t ExecSampler::flush_pending_penalty_rows_(cudaStream_t stream) {
     if (n_pending_pen_rows_ <= 0)
         return cudaSuccess;
     PenaltyRowArgs* h_base = h_pen_args_.as<PenaltyRowArgs>() +
@@ -437,7 +430,7 @@ cudaError_t GraphExecutor::flush_pending_penalty_rows_(cudaStream_t stream) {
 // Flush the stashed greedy rows: one pinned H2D, one batched partial + one
 // batched reduce covering every row (bit-identical per row to
 // sample_greedy_async — same geometry, same slot scratch).
-cudaError_t GraphExecutor::flush_pending_greedy_rows_(cudaStream_t stream) {
+cudaError_t ExecSampler::flush_pending_greedy_rows_(cudaStream_t stream) {
     if (n_pending_greedy_rows_ <= 0)
         return cudaSuccess;
     GreedyRowArgs* h_base = h_greedy_args_.as<GreedyRowArgs>() +
@@ -445,17 +438,16 @@ cudaError_t GraphExecutor::flush_pending_greedy_rows_(cudaStream_t stream) {
     GreedyRowArgs* d_base = d_greedy_args_.data() + (static_cast<ptrdiff_t>(sample_parity_) * sample_slots_);
     const cudaError_t copied = cudaMemcpyAsync(d_base, h_base, sizeof(GreedyRowArgs) * n_pending_greedy_rows_,
                                                cudaMemcpyHostToDevice, stream);
-    const cudaError_t launched =
-        copied == cudaSuccess
-            ? launch_greedy_rows(d_base, n_pending_greedy_rows_, pending_sample_vocab_, stream)
-            : copied;
+    const cudaError_t launched = copied == cudaSuccess ? launch_greedy_rows(d_base, n_pending_greedy_rows_,
+                                                                            pending_sample_vocab_, stream)
+                                                       : copied;
     n_pending_greedy_rows_ = 0;
     return launched;
 }
 
 // Flush the stashed top-k rows of the ACTIVE parity half: one pinned H2D of
 // the args, one partial + one finalize launch covering every row.
-cudaError_t GraphExecutor::flush_pending_topk_rows_(cudaStream_t stream) {
+cudaError_t ExecSampler::flush_pending_topk_rows_(cudaStream_t stream) {
     if (n_pending_topk_rows_ <= 0)
         return cudaSuccess;
     TopkRowArgs* h_base = h_row_args_.as<TopkRowArgs>() +
@@ -463,17 +455,17 @@ cudaError_t GraphExecutor::flush_pending_topk_rows_(cudaStream_t stream) {
     TopkRowArgs* d_base = d_row_args_.data() + (static_cast<ptrdiff_t>(sample_parity_) * sample_slots_);
     const cudaError_t copied = cudaMemcpyAsync(d_base, h_base, sizeof(TopkRowArgs) * n_pending_topk_rows_,
                                                cudaMemcpyHostToDevice, stream);
-    const cudaError_t launched =
-        copied == cudaSuccess ? launch_topk_topp_rows(d_base, n_pending_topk_rows_, pending_topk_max_k_,
-                                                      pending_topk_vocab_, stream)
-                              : copied;
+    const cudaError_t launched = copied == cudaSuccess
+                                     ? launch_topk_topp_rows(d_base, n_pending_topk_rows_,
+                                                             pending_topk_max_k_, pending_topk_vocab_, stream)
+                                     : copied;
     n_pending_topk_rows_ = 0;
     pending_topk_max_k_ = 0;
     return launched;
 }
 
-bool GraphExecutor::append_sampled_history(const PenaltyAppendArgs& args, int32_t* d_hist,
-                                           cudaStream_t stream) {
+bool ExecSampler::append_sampled_history(const PenaltyAppendArgs& args, int32_t* d_hist,
+                                         cudaStream_t stream) {
     if (!d_sample_result_.data() || args.n <= 0 || args.n > sample_slots_ || d_hist == nullptr)
         return false;
     const char* base = reinterpret_cast<const char*>(d_sample_result_.data()) +
@@ -482,7 +474,7 @@ bool GraphExecutor::append_sampled_history(const PenaltyAppendArgs& args, int32_
     return true;
 }
 
-const int32_t* GraphExecutor::collect_sampled_tokens(int n_slots, cudaStream_t stream) {
+const int32_t* ExecSampler::collect_sampled_tokens(int n_slots, cudaStream_t stream) {
     if (!d_sample_result_.data() || !h_sample_pinned_.as<int32_t>() || n_slots <= 0 ||
         n_slots > sample_slots_) {
         n_pending_topk_rows_ = 0;
@@ -514,7 +506,7 @@ const int32_t* GraphExecutor::collect_sampled_tokens(int n_slots, cudaStream_t s
 // Event-based split of collect_sampled_tokens for pipelined decode: flush
 // + strided D2H + event record, NO stream sync. The engine enqueues the
 // next step's work after this and only waits on the event, so the wait covers exactly this gather.
-bool GraphExecutor::gather_sampled_tokens_async(int n_slots, cudaStream_t stream) {
+bool ExecSampler::gather_sampled_tokens_async(int n_slots, cudaStream_t stream) {
     if (!sample_pipeline_ready() || n_slots <= 0 || n_slots > sample_slots_) {
         n_pending_topk_rows_ = 0;
         pending_topk_max_k_ = 0;
@@ -542,7 +534,7 @@ bool GraphExecutor::gather_sampled_tokens_async(int n_slots, cudaStream_t stream
     return true;
 }
 
-const int32_t* GraphExecutor::wait_gathered_tokens(int parity) {
+const int32_t* ExecSampler::wait_gathered_tokens(int parity) {
     parity &= 1;
     if (!h_sample_pinned_.as<int32_t>() || !sample_gather_evt_[parity])
         return nullptr;
@@ -550,7 +542,7 @@ const int32_t* GraphExecutor::wait_gathered_tokens(int parity) {
     return h_sample_pinned_.as<int32_t>() + (static_cast<size_t>(parity) * sample_slots_);
 }
 
-const int32_t* GraphExecutor::sample_slot_base(int parity) const {
+const int32_t* ExecSampler::sample_slot_base(int parity) const {
     if (!d_sample_result_.data())
         return nullptr;
     return reinterpret_cast<const int32_t*>(

@@ -764,7 +764,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
 
     if (n == 1) {
         auto& req = valid_decode[0];
-        int32_t tok = executor_->sample_single_from_logits(logits, state, dec_stream);
+        int32_t tok = executor_->sampler().sample_single_from_logits(logits, state, dec_stream);
         if (state.mirostat == 2)
             req->mirostat_mu = state.mirostat_mu;
         return {tok};
@@ -841,7 +841,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
         }
         per_state.n_sequences = 1;
         Tensor seq_logits = logits.slice(i, i + 1);
-        if (!executor_->sample_single_from_logits_async(seq_logits, per_state, i, dec_stream)) {
+        if (!executor_->sampler().sample_single_from_logits_async(seq_logits, per_state, i, dec_stream)) {
             sync_rows.push_back(i);
             // Sync-row token never lands in sample slot i — the device
             // history would diverge; force a resync next step.
@@ -863,14 +863,16 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
         // when it was launched only after the sync (+0.5 % median, 3 alternating pairs).
         const int32_t* toks = nullptr;
         bool appended = false;
-        if (executor_->gather_sampled_tokens_async(n, dec_stream)) {
+        if (executor_->sampler().gather_sampled_tokens_async(n, dec_stream)) {
             if (any_append)
-                appended = executor_->append_sampled_history(pen_append, penalty_hist_.d.get(), dec_stream);
-            toks = executor_->wait_gathered_tokens(executor_->sample_parity());
+                appended = executor_->sampler().append_sampled_history(pen_append, penalty_hist_.d.get(),
+                                                                       dec_stream);
+            toks = executor_->sampler().wait_gathered_tokens(executor_->sampler().sample_parity());
         } else {
-            toks = executor_->collect_sampled_tokens(n, dec_stream);
+            toks = executor_->sampler().collect_sampled_tokens(n, dec_stream);
             if (toks && any_append)
-                appended = executor_->append_sampled_history(pen_append, penalty_hist_.d.get(), dec_stream);
+                appended = executor_->sampler().append_sampled_history(pen_append, penalty_hist_.d.get(),
+                                                                       dec_stream);
         }
         if (toks) {
             for (int i = 0; i < n; i++)
@@ -919,7 +921,7 @@ std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state,
         }
         per_state.n_sequences = 1;
         Tensor seq_logits = logits.slice(i, i + 1);
-        result[i] = executor_->sample_single_from_logits(seq_logits, per_state, dec_stream);
+        result[i] = executor_->sampler().sample_single_from_logits(seq_logits, per_state, dec_stream);
         if (per_state.mirostat == 2)
             req->mirostat_mu = per_state.mirostat_mu;
     }
@@ -1180,8 +1182,8 @@ void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& 
         for (const auto& r : valid_decode)
             if (r->logprobs)
                 n_lp++;
-        executor_->ensure_logits_pinned(vocab_size * n_lp);
-        float* h_base = executor_->h_logits_pinned();
+        executor_->sampler().ensure_logits_pinned(vocab_size * n_lp);
+        float* h_base = executor_->sampler().h_logits_pinned();
 
         int slot = 0;
         for (int i = 0; i < static_cast<int>(valid_decode.size()); i++) {

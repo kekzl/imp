@@ -31,6 +31,7 @@ struct LoopedDevice;
 class LayerOffloadManager;
 struct MoEWorkspace;
 struct GemmaPliState;
+struct InklingRuntime;
 
 struct ExecServices {
     const Model* const& model;
@@ -63,6 +64,10 @@ struct ExecServices {
     BufferStamp<PrenormPayload>& prenorm;
     SmallMXqTag& smallm_xq_tag;
     const BufferStamp<unsigned long long*>& norm_fold;
+    const bool& initialized;                         // ExecSampler: entry points no-op before init()
+    const int& max_logit_tokens;                     // LM-head batch rows, max(max_batch_size, 8)
+    const Tensor& logits;                            // [max_logit_tokens, vocab] FP32 forward logits
+    const std::unique_ptr<InklingRuntime>& inkling;  // lm_head_fp8_: a lookahead row takes its stored logits
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

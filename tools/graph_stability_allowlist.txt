@@ -11,6 +11,6 @@
 # G3 take site(s) not kept as a StableSpan: closed at 0, not allowlistable (a hit fails outright)
 
 G1n src/exec/executor_attention_prefill.cpp  # 1
-G1n src/exec/executor_sampling.cu  # 1
+G1n src/exec/output/exec_sampler_sampling.cu  # 1
 G1n src/quant/nvfp4_gemm.cu  # 1
 G1n src/runtime/spec/spec_mtp_decode.cpp  # 1

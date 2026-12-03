@@ -578,7 +578,7 @@ void lm_head_nvfp4_batched(GraphExecutor& ex, const LmHeadArgs& a, const NvFP4Qu
         a.qs.tile_act_sf.get() != nullptr) {
         quantize_fp16_to_nvfp4_sfatom(no_final.data, a.qs.tile_act_data.get(), a.qs.tile_act_sf.get(), n,
                                       cfg.d_model, stream);
-        lm_done = ex.lm_head_nvfp4_gemm_f32_(n, static_cast<float*>(lg.data), stream);
+        lm_done = ex.gemm_router().lm_head_nvfp4_gemm_f32_(n, static_cast<float*>(lg.data), stream);
     }
     if (!lm_done) {
         gemv_nvfp4_kpar_batched_fp32(nvfp4_lm_r, static_cast<const half*>(no_final.data),
@@ -673,56 +673,6 @@ void debug_after_last_layer(int i, int max_layer, const Tensor& h, cudaStream_t 
 // ---------------------------------------------------------------------------
 // Full forward pass
 // ---------------------------------------------------------------------------
-
-void GraphExecutor::build_lm_head_sfatom_(cudaStream_t stream) {
-    if (lm_head_sfatom_ready_)
-        return;
-    // Opt-in (gemm.nvfp4_lm_head_cutlass). Only batched decode (n>1) uses it;
-    // single-stream (n==1) keeps the weight-bound M=1 GEMV.
-    if (!dispatch_policy().gemm.nvfp4_lm_head_cutlass)
-        return;
-    // No handle = no head data (Phase 4 registers every non-null tensor).
-    if (model_->out_proj_id == kInvalidTensorID)
-        return;
-    const WeightCacheRefs& lm_e = registry_.handle(model_->out_proj_id).entries;
-    if (lm_e.nvfp4 == nullptr)
-        return;  // LM head is not in the NVFP4 decode cache (nvfp4_lm_head off / GDN)
-    // Phase 3b's prefill cache may already hold the head's SfAtom: borrow it (both freed in
-    // free_buffers). Qwen3-14B-NVFP4, gemm.nvfp4_lm_head=on: 46.4 MiB not built twice.
-    if (const NvFP4SfAtomCacheEntry* ct = lm_e.nvfp4_sfatom; ct != nullptr && ct->scale_factors != nullptr) {
-        NvFP4SfAtomWeight view = *ct;  // NOLINT(cppcoreguidelines-slicing): a sliced entry is a view
-        lm_head_sfatom_ = NvFP4SfAtomCacheEntry(std::move(view));
-        lm_head_sfatom_ready_ = lm_head_sfatom_.data != nullptr;
-        IMP_LOG_INFO("LM head: batched-decode W4A4 GEMM borrows the prefill SfAtom (%zu KiB not duplicated)",
-                     lm_head_sfatom_.sf_bytes / 1024);
-        return;
-    }
-    // Borrows the FP4 data from the decode cache; allocates only the SfAtom scales.
-    NvFP4SfAtomOwned built;
-    convert_nvfp4_to_sfatom(*lm_e.nvfp4, built, stream);
-    lm_head_sfatom_ = NvFP4SfAtomCacheEntry(std::move(built));  // owns the SfAtom scales
-    if (const cudaError_t err = cudaStreamSynchronize(stream); err != cudaSuccess) {
-        IMP_LOG_WARN("LM head: SfAtom conversion failed (%s), GEMV path stays", cudaGetErrorString(err));
-        lm_head_sfatom_ = NvFP4SfAtomCacheEntry{};
-        return;
-    }
-    lm_head_sfatom_ready_ = (lm_head_sfatom_.data != nullptr && lm_head_sfatom_.scale_factors != nullptr);
-    if (lm_head_sfatom_ready_)
-        IMP_LOG_INFO(
-            "LM head: NVFP4 tile GEMM enabled for batched decode "
-            "(N=%lld K=%lld, +%zu KiB SfAtom scales)",
-            static_cast<long long>(lm_head_sfatom_.N), static_cast<long long>(lm_head_sfatom_.K),
-            lm_head_sfatom_.sf_bytes / 1024);
-}
-
-bool GraphExecutor::lm_head_nvfp4_gemm_f32_(int rows, float* logits, cudaStream_t stream) {
-    const auto& cfg = model_->config();
-    void* const ws = process_diag_deterministic() ? nullptr : qscratch_.tile_workspace.get();
-    return gemm_nvfp4_tile_f32(qscratch_.tile_act_data.get(), qscratch_.tile_act_sf.get(),
-                               lm_head_sfatom_.data, lm_head_sfatom_.scale_factors,
-                               lm_head_sfatom_.tensor_scale, logits, rows, cfg.vocab_size, cfg.d_model,
-                               stream, ws, qscratch_.tile_workspace_size);
-}
 
 void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_out, cudaStream_t stream) {
     check_forward_rows(initialized_, state.n_tokens, max_tokens_);
@@ -888,7 +838,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         Tensor lg = view_tokens(logits_, 1);
 
         const LmHeadRoute route = lm_head_route(lm_facts, LmHeadUse::ServeRow);
-        if (lm_head_fp8_(h_last, lg, stream)) {
+        if (gemm_.lm_head_fp8_(h_last, lg, stream)) {
         } else if (lm_head_quant_last_row(*this, lm, route, h_last, lg, ctx.mode, norm_view, nvfp4_w)) {
         } else {
             Tensor no_last = view_tokens(norm_out_, 1);
@@ -906,8 +856,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
         const LmHeadRoute route = lm_head_route(lm_facts,
                                                 n == 1 ? LmHeadUse::ServeRow : LmHeadUse::ServeBatch);
-        if (lm_head_fp8_(h_final, lg, stream)) {
-        } else if (lm_head_quant_rows(*this, lm, route, h_final, lg, n, ctx.mode, lm_head_sfatom_ready_,
+        if (gemm_.lm_head_fp8_(h_final, lg, stream)) {
+        } else if (lm_head_quant_rows(*this, lm, route, h_final, lg, n, ctx.mode, gemm_.lm_head_sfatom_ready_,
                                       norm_view, nvfp4_w)) {
         } else {
             Tensor no_final = view_tokens(norm_out_, n);

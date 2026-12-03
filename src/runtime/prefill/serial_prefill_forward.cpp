@@ -375,7 +375,7 @@ int32_t SerialPrefill::sample_synced_(Chunk& c, InferenceState& state, const std
         }
     }
 
-    int32_t* sample_slot = ex->d_sample_result();
+    int32_t* sample_slot = ex->sampler().d_sample_result();
     const bool sample_enqueued = sample_greedy_device(last_logits, sample_slot, sample_pinned_.as<int32_t>(),
                                                       pf_stream);
 
@@ -397,7 +397,7 @@ int32_t SerialPrefill::sample_first_(Request& req, Chunk& c, InferenceState& sta
                                      const std::vector<int>& block_table, Tensor& prefill_logits_out,
                                      cudaStream_t pf_stream) {
     const auto& ex = svc_.executor;
-    bool use_event_sync = (!sample_pinned_.empty() && ex->d_sample_result() != nullptr &&
+    bool use_event_sync = (!sample_pinned_.empty() && ex->sampler().d_sample_result() != nullptr &&
                            (state.temperature <= 0.0f || state.top_k == 1) && !req.needs_prefill_logits() &&
                            !state.json_constrainer && !state.schema_constrainer && !state.regex_constrainer &&
                            !state.grammar_constrainer);
@@ -409,7 +409,7 @@ int32_t SerialPrefill::sample_first_(Request& req, Chunk& c, InferenceState& sta
         stop_.phrase_save_logits(req, prefill_logits_out, pf_stream);  // before sampling shapes them
         steering_.cfg_prefill_logits(req, prefill_logits_out,
                                      pf_stream);  // guidance: save (shadow) or combine (owner)
-        auto sampled = ex->sample_from_logits(prefill_logits_out, state, pf_stream);
+        auto sampled = ex->sampler().sample_from_logits(prefill_logits_out, state, pf_stream);
         const int32_t next_token = sampled[0];
 
         c.meta.reset();  // empty on the pool path
@@ -425,14 +425,14 @@ void SerialPrefill::first_logprobs_(Request& req, const Tensor& prefill_logits_o
                                     cudaStream_t pf_stream) {
     const auto& ex = svc_.executor;
     int vocab_size = static_cast<int>(prefill_logits_out.shape[prefill_logits_out.ndim - 1]);
-    ex->ensure_logits_pinned(vocab_size);
+    ex->sampler().ensure_logits_pinned(vocab_size);
 
     const float* d_logits = static_cast<const float*>(prefill_logits_out.data);
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ex->h_logits_pinned(), d_logits, vocab_size * sizeof(float),
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ex->sampler().h_logits_pinned(), d_logits, vocab_size * sizeof(float),
                                        cudaMemcpyDeviceToHost, pf_stream));
     IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(pf_stream));
 
-    req.output_logprobs.push_back(build_logprob_info(ex->h_logits_pinned(), vocab_size, next_token,
+    req.output_logprobs.push_back(build_logprob_info(ex->sampler().h_logits_pinned(), vocab_size, next_token,
                                                      req.top_logprobs, svc_.model->tokenizer()));
 }
 

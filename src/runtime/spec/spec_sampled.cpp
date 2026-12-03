@@ -43,11 +43,11 @@ bool SpecDecoder::mc_refused(const Request& req) {
 
 bool SpecDecoder::arm_verify_sampling(const Request& req) {
     if (greedy_request(req)) {
-        svc_.executor->set_verify_sampling(nullptr);
+        svc_.executor->sampler().set_verify_sampling(nullptr);
         return false;
     }
     const VerifySampling s = engine_internal::verify_sampling_for(req, svc_.model->config().vocab_size);
-    svc_.executor->set_verify_sampling(&s);
+    svc_.executor->sampler().set_verify_sampling(&s);
     return true;
 }
 

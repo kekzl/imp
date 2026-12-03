@@ -1,10 +1,11 @@
-// Shared between executor.cu and executor_sampling.cu after the
+// Shared between executor.cu and output/exec_sampler_sampling.cu after the
 // 2026-08-27 TU split: host-inline helper + the launcher for the ban kernel that stays defined in
 // executor.cu.
 #pragma once
 
 #include "core/tensor.h"
-#include "exec/executor.h"
+#include "exec/inference_state.h"
+#include "compute/sampling.h"
 #include "compute/json_constrain.h"
 #include "compute/schema_constrain.h"
 #include "compute/regex_constrain.h"

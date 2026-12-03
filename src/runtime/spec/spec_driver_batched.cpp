@@ -637,20 +637,20 @@ bool SpecVerifyDriver::batch_argmax_(Batch& b, cudaStream_t stream) {
     const std::vector<VerifySampling> row_draw =
         engine_internal::verify_row_draws(b.reqs, T, svc_.model->config().vocab_size);
     b.sampled = !row_draw.empty();
-    ex.set_verify_sampling_rows(row_draw.data(), static_cast<int>(row_draw.size()));
-    ex.greedy_argmax_all({.n_rows = n_rows,
-                          .d_out = bv.d_argmax.get(),
-                          .stream = stream,
-                          .d_banned = d_ban,
-                          .n_banned = n_ban,
-                          .allow_w4a4_head = true,
-                          .d_banned_alt = d_alt,
-                          .n_banned_alt = n_alt,
-                          .h_row_alt = any_alt ? row_alt.data() : nullptr,
-                          .h_row_hist = b.any_pen ? b.pen_hist.data() : nullptr,
-                          .h_row_hist_n = b.any_pen ? b.pen_n.data() : nullptr,
-                          .h_row_pens = b.any_pen ? b.pen_v.data() : nullptr});
-    ex.set_verify_sampling(nullptr);
+    ex.sampler().set_verify_sampling_rows(row_draw.data(), static_cast<int>(row_draw.size()));
+    ex.sampler().greedy_argmax_all({.n_rows = n_rows,
+                                    .d_out = bv.d_argmax.get(),
+                                    .stream = stream,
+                                    .d_banned = d_ban,
+                                    .n_banned = n_ban,
+                                    .allow_w4a4_head = true,
+                                    .d_banned_alt = d_alt,
+                                    .n_banned_alt = n_alt,
+                                    .h_row_alt = any_alt ? row_alt.data() : nullptr,
+                                    .h_row_hist = b.any_pen ? b.pen_hist.data() : nullptr,
+                                    .h_row_hist_n = b.any_pen ? b.pen_n.data() : nullptr,
+                                    .h_row_pens = b.any_pen ? b.pen_v.data() : nullptr});
+    ex.sampler().set_verify_sampling(nullptr);
     int32_t* h_am = bv.h_argmax.as<int32_t>();
     if (!batch_cuda_ok(cudaMemcpyAsync(h_am, bv.d_argmax.get(), static_cast<size_t>(n_rows) * sizeof(int32_t),
                                        cudaMemcpyDeviceToHost, stream),

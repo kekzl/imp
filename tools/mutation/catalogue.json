@@ -202,7 +202,7 @@
   {
    "id": "M22",
    "category": "sampling",
-   "file": "src/exec/executor_sampling.cu",
+   "file": "src/exec/output/exec_sampler_sampling.cu",
    "desc": "temperature<=0 no longer routes to greedy in the batched decode path (deterministic request becomes stochastic).",
    "focus": "test-e2e",
    "find": "        const bool greedy = (state.temperature <= 0.0f || state.top_k == 1);\n        const int top_k = state.top_k > 0 ? state.top_k : 50;\n        const float top_p = state.top_p > 0.0f ? state.top_p : 1.0f;",

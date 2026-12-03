@@ -194,7 +194,7 @@ void GraphExecutor::inkling_look_logits_(int slot, cudaStream_t stream) {
         Tensor ht(const_cast<half*>(hs), QType::F16, 2, hshape, true);
         Tensor lt(stash, QType::F32, 2, lshape, true);
         rt.look_serial[static_cast<size_t>(slot)] = -1;
-        if (!lm_head_fp8_(ht, lt, stream))
+        if (!gemm_.lm_head_fp8_(ht, lt, stream))
             return;
         rt.look_serial[static_cast<size_t>(slot)] = f.spec_stats().steps;
     }
@@ -202,36 +202,6 @@ void GraphExecutor::inkling_look_logits_(int slot, cudaStream_t stream) {
     if (rt.look_serial[static_cast<size_t>(slot)] != f.spec_stats().steps)
         return;
     rt.logit_src = stash + static_cast<size_t>(row) * static_cast<size_t>(V);
-}
-
-bool GraphExecutor::inkling_take_logits_(Tensor& lg, cudaStream_t stream) {
-    if (!inkling_ || !inkling_->logit_src || lg.shape[0] != 1)
-        return false;
-    const float* src = inkling_->logit_src;
-    inkling_->logit_src = nullptr;
-    return cudaMemcpyAsync(lg.data, src, static_cast<size_t>(lg.shape[1]) * sizeof(float),
-                           cudaMemcpyDeviceToDevice, stream) == cudaSuccess;
-}
-
-// LM-head dispatch for the per-row FP8 E4M3 head (gemm.nvfp4_lm_head=fp8, #2156). One kernel
-// family for n==1 decode, batched decode, ragged prefill and --perplexity: row bits never depend on n.
-// Stays on GraphExecutor: an Inkling2 lookahead row takes its stored logits first.
-bool GraphExecutor::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream) {
-    const FP8CacheEntry& e = wcache_.lm_head_fp8;
-    if (e.weight.data == nullptr)
-        return false;
-    if (inkling_take_logits_(lg, stream))  // a row of an Inkling2 lookahead call: its logits exist
-        return true;
-    // Phase 4b may have freed the source head: no fallback exists past this point.
-    IMP_CHECK(h.qtype == QType::F16 && lg.qtype == QType::F32,
-              "FP8 LM head: hidden %s / logits %s, need F16 / F32", qtype_name(h.qtype),
-              qtype_name(lg.qtype));
-    const auto& cfg = model_->config();
-    const int n = static_cast<int>(h.shape[0]);
-    Tensor no = view_tokens(norm_out_, n);
-    rmsnorm(h, model_->output_norm(), no, cfg.rms_norm_eps, stream, norm_w_off_);
-    return gemv_fp8_rowscale_fp32(e.weight.data, e.d_row_scales, static_cast<const half*>(no.data),
-                                  static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model, n, stream);
 }
 
 bool InklingRuntime::decode(half* h, size_t ld, const int* tables, int stride, cudaStream_t s) {
