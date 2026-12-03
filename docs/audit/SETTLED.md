@@ -92,6 +92,9 @@ loop, and the shared part is already factored out.
   not worth it (4 of 47 executor.h commits in 30 days changed fields only, 42 also method
   declarations); the lever is includers: `engine.h` forward-declares (`exec/executor_fwd.h`),
   `pre_dequant_*` include `quant_pipeline.h`: one edit 125 -> 78 compiles, 68.8 -> 47.4 s.
+  2026-12-03 (owner): the runner verdict is lifted for the B-172 pattern (components own their
+  fields, shared state as references, no `friend`, no `GraphExecutor*`): B-173,
+  `docs/plans/2026-12-03-executor-split.md`. The friend-backdoor verdict stands for any other shape.
 
 ## C — Hunted and absent (07-29 §6.2 — the sweep already ran)
 
