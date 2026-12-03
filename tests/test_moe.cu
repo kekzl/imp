@@ -11,7 +11,7 @@
 #include <set>
 #include <cstring>
 #include "core/process_diag.h"
-#include "exec/moe_imbalance.h"
+#include "exec/moe/moe_imbalance.h"
 
 namespace imp {
 namespace {

@@ -932,7 +932,7 @@ bool Engine::decode_graph_usable_(int n_seq) const {
     if (!rt_.cuda_graphs || n_seq <= 0 || n_seq > kMaxGraphPoolSize || !decode_batch_pool_.is_allocated())
         return false;
     // F16 experts: a 2+ row MoE forward reads routing on the host, its capture would throw (B-170).
-    return n_seq == 1 || !executor_->moe_batch_decode_uncapturable();
+    return n_seq == 1 || !executor_->moe_runner().moe_batch_decode_uncapturable();
 }
 
 void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode,

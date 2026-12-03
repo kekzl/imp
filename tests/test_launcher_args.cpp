@@ -210,7 +210,7 @@ static_assert(imp::GreedyArgmaxArgs{}.h_row_hist == nullptr &&
 #include "compute/mla_absorb.h"
 #include "exec/decode_pipeline_advance.h"
 #include "exec/moe/moe_decode_args.h"
-#include "exec/moe_router_route.h"
+#include "exec/moe/moe_router_route.h"
 #include "exec/workspace.h"
 #include "quant/nvfp4_gemm_tile.h"
 

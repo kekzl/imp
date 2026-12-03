@@ -637,14 +637,14 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_ple.cpp
     src/exec/executor_gemma_pli.cpp
     src/exec/recurrent/recurrent_mixer_gdn_alpha_beta.cpp
-    src/exec/executor_forward_moe.cu
-    src/exec/executor_forward_moe_grouped.cpp
-    src/exec/executor_forward_moe_batch.cu
-    src/exec/moe_router_route.cpp
+    src/exec/moe/moe_runner.cu
+    src/exec/moe/moe_runner_grouped.cpp
+    src/exec/moe/moe_runner_batch.cu
+    src/exec/moe/moe_router_route.cpp
     src/exec/moe/moe_runner_nvfp4_host.cu
     src/exec/moe/moe_runner_decode.cu
     src/exec/moe/moe_runner_decode_overlap.cpp
-    src/exec/executor_forward_moe_legacy.cpp
+    src/exec/moe/moe_runner_legacy.cpp
     src/exec/expert_cache.cu
     src/exec/expert_cache_device.cu
     src/exec/expert_cache_prefetch.cu

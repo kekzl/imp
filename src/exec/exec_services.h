@@ -35,6 +35,7 @@ struct InklingRuntime;
 struct GdnWorkspace;
 struct ExpertLRUCache;
 class DeviceExpertCache;
+struct Nvfp4DequantWorkspace;
 struct NvFP4NormFoldOut;
 struct NvFP4NormFoldIn;
 template <class T>
@@ -99,10 +100,13 @@ struct ExecServices {
     const Tensor& ssm_dt_buf;
     const Tensor& gdn_fused_proj_buf;
     GdnWorkspace& gdn_ws;
-    // moe/: the host-expert LRU cache and the device expert cache, the hc streams the expert prefetch reads
+    // moe/: expert LRU + device caches, hc streams (prefetch), MoE flags, legacy prefill dequant scratch
     ExpertLRUCache& expert_cache;
     DeviceExpertCache& dev_expert_cache;
     const Tensor& hc_hidden;
+    const bool& has_moe;
+    const int& max_expert_eff;
+    Nvfp4DequantWorkspace& nvfp4_dequant_ws;
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

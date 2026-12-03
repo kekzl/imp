@@ -56,7 +56,7 @@ void GraphExecutor::dump_moe_expert_hist_() {
     // them BEFORE the early return below: they are allocated whenever a MoE
     // model runs a prefill, while the histogram needs a diagnostics key, so
     // tying their release to the histogram's presence would leak them normally.
-    const auto imb = moe_imbalance();
+    const auto imb = moe_runner_.moe_imbalance();
     moe_.imb_acc.reset();
     moe_.imb_layers = 0;
     if (moe_.expert_hist.get() == nullptr)

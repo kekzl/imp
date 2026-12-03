@@ -32,7 +32,7 @@ int GraphExecutor::ffn_graph_begin_(const InferenceState& state, int n, cudaStre
     if (diag.profile || !diag.moe_expert_hist.empty() || debug_forward_enabled() ||
         dump_hidden_dir() != nullptr)
         return 0;
-    if (moe_prefill_uncapturable() || nvfp4_dequant_uncapturable())
+    if (moe_runner_.moe_prefill_uncapturable() || nvfp4_dequant_uncapturable())
         return 0;
     // Inside the serial prefill graph's capture: that graph already holds the whole forward.
     cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
@@ -60,10 +60,12 @@ void GraphExecutor::run_ffn_phase_(int layer, cudaStream_t stream) {
     if (!moe && !layer_has_dense_ffn(layer))
         return;
     auto fn = [&] {
-        if (moe)
-            run_moe_ffn(layer, stream);
-        else
+        if (moe) {
+            configure_moe_workspace(ws_.shared_max_tokens());  // the moe_ phase views run_moe_ffn reads
+            moe_runner_.run_moe_ffn(layer, stream);
+        } else {
             run_ffn(layer, stream);
+        }
     };
     if (ffn_graph_rows_ <= 0) {
         fn();

@@ -21,6 +21,7 @@ class Model;
 class Scheduler;
 class KVCache;
 class SSMState;
+class MoeRunner;  // exec/moe/moe_runner.h
 class SpecDecoder;
 class ChatTemplate;
 class Tokenizer;
@@ -77,7 +78,7 @@ void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KV
                                             EngineRuntimeState& rt);
 // Decode graph pool sizes the warmup ladder captures: 0 = none, 1 = only size 1 (F16 experts).
 [[nodiscard]] int graph_prewarm_sizes(const EngineRuntimeState& rt, SSMState* ssm_state,
-                                      const GraphExecutor& executor);
+                                      const MoeRunner& moe);
 // init(family), else an unrecognised checkpoint template (GLM-4.7) renders as its own Jinja.
 [[nodiscard]] bool init_chat_template(ChatTemplate& chat_template, ChatTemplateFamily family,
                                       const Tokenizer& tok);

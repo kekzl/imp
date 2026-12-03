@@ -318,7 +318,7 @@ void Engine::warmup() {
     // ~1000-token prompt so max_ctx sits in the 1024 pow2 bucket, keeping the growth-only
     // re-capture trigger (engine_scheduler.cpp) quiet for real requests up to that context. Runs
     // before reset_kv_calibration below so synthetic tokens leave no calibration trace.
-    const int prewarm_n = graph_prewarm_sizes(rt_, ssm_state_.get(), *executor_);
+    const int prewarm_n = graph_prewarm_sizes(rt_, ssm_state_.get(), executor_->moe_runner());
     if (prewarm_n > 0) {
         const auto t0 = std::chrono::steady_clock::now();
         const int n = prewarm_n;

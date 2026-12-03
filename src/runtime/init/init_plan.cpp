@@ -314,7 +314,7 @@ void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KV
     rt.max_seq_len = reach;
 }
 
-int graph_prewarm_sizes(const EngineRuntimeState& rt, SSMState* ssm_state, const GraphExecutor& executor) {
+int graph_prewarm_sizes(const EngineRuntimeState& rt, SSMState* ssm_state, const MoeRunner& moe) {
     // Each prewarm row holds its own recurrent slot. On a lazy slab the rows beyond what the card
     // can commit threw out of context create (Qwen3.6-35B-A3B at defaults: slot 1 of 26), where
     // serving would have admitted them one by one; prewarm only the sizes whose slots commit.
@@ -333,7 +333,7 @@ int graph_prewarm_sizes(const EngineRuntimeState& rt, SSMState* ssm_state, const
     if (!rt.cuda_graphs || n <= 1)
         return 0;
     // F16 experts: sizes 2+ never capture (B-170), the ladder would cost one thrown capture each.
-    if (executor.moe_batch_decode_uncapturable()) {
+    if (moe.moe_batch_decode_uncapturable()) {
         IMP_LOG_INFO(
             "graph prewarm: batch size 1 only, F16 experts run decode batches of 2..%d eager "
             "(host-args MoE path)",

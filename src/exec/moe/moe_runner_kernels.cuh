@@ -1,6 +1,6 @@
 #pragma once
 
-// MoE kernel declarations + launchers for the MoE TUs (moe_runner*.cu, executor_forward_moe*.cu); kept out
+// MoE kernel declarations + launchers for the moe_runner*.cu TUs; kept out of moe_runner_internal.h
 // of moe_runner_internal.h so host-only MoE TUs compile as C++ (#2209).
 
 #include "core/logging.h"

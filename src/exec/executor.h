@@ -474,16 +474,6 @@ private:
 public:
     [[nodiscard]] bool nvfp4_dequant_uncapturable() const { return nvfp4_dequant_uncapturable_; }
 
-    // True when MoE prefill will run the legacy host-args fallback (no grouped
-    // NVFP4 workspace, e.g. GGUF Q*_K MoE). That path reads routing on
-    // the host (D2H+sync) and throws under active capture, so the scheduler
-    // must not attempt prefill-graph capture at all (#874).
-    [[nodiscard]] bool moe_prefill_uncapturable() const;
-
-    // F16 experts (BF16 checkpoints): every M > 1 MoE forward, batched decode included, runs the
-    // host-args legacy path, so decode graphs for 2+ sequences are never attempted (B-170).
-    [[nodiscard]] bool moe_batch_decode_uncapturable() const;
-
 private:
     // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
     // StoragePlan; fills the long-lived caches below by reference in build().
@@ -561,107 +551,16 @@ private:
     void run_ffn(int layer, cudaStream_t stream);
     // Per-call phases of run_ffn: a friend, not a member (class-size gate).
     friend struct FfnLayerPass;
-    void run_moe_ffn(int layer, cudaStream_t stream);
-
-    // MoE forward-pass phase helpers. The per-call locals live in the
-    // MoeFfnContext struct declared just above the GraphExecutor class.
-    void moe_ffn_phase1_setup_();
-    void moe_ffn_phase2_state_and_norm_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    void moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    void moe_ffn_phase7_scatter_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    // [calibration]: pooled expert-input statistic plus one down-input statistic per expert.
-    void calibrate_moe_experts_(int layer, cudaStream_t stream, const MoeFfnContext& ctx);
-    void moe_ffn_phase8_post_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    // Gemma-4 FP16 router input (scatter_out scratch); skipped when fp32_post_attn_fused_ wrote it.
-    Tensor moe_router_in_fp16_(const TransformerLayer& ly, const MoeFfnContext& ctx, cudaStream_t stream);
-    // Phase 8 without fp32_tail_fused_: sanitize, branch post-norms, shared FFN, residual.
-    void moe_ffn_phase8_unfused_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    // NVFP4→FP16 batch dequant fallback (when the grouped NVFP4
-    // GEMM can't fire). Predicate is checked internally; returns true if the
-    // path ran.
-    [[nodiscard]] bool try_run_moe_nvfp4_dequant_batch_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    // Legacy MoE prefill path (D2H-sync + serial / batched-dequant /
-    // pre-cached-FP16 dispatch). Unconditional — caller selects when no
-    // other path matched.
-    void run_moe_legacy_fallback_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    // Own grouped NVFP4 GEMM MoE prefill (device-args / smallM / legacy host-args
-    // sub-variants). Predicate is checked
-    // internally; returns true if the path ran.
-    [[nodiscard]] bool try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx);
-    // Cheap precondition mirror for the device-args fast path, read upstream
-    // of moe_gather to skip the gather when the path is guaranteed to fire (it
-    // reads ctx.no via sorted_token_ids and doesn't need the gathered
-    // intermediate). A mismatch costs at most one wasted gather, never wrong output.
-    [[nodiscard]] bool moe_grouped_will_use_device_args_(int layer, const MoeFfnContext& ctx) const;
-    [[nodiscard]] bool moe_skip_gather_(int layer, const MoeFfnContext& ctx) const;
 
 public:
     // Expert cache holds native NVFP4 host experts (the device expert cache path).
     [[nodiscard]] bool expert_cache_nvfp4_slots() const { return expert_cache_nvfp4_slots_; }
 
 private:
-    // Computes MoE routing: gate logits (FP32 router fast-path for Gemma-4
-    // already done by caller, signaled via fp32_gate_logits_ready) + topk
-    // gating + per-expert weight scaling (Nemotron, Gemma-4). Caller passes
-    // pre-normalized router_in if !fp32_gate_logits_ready.
-    void compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
-                             const Tensor& router_in, bool fp32_gate_logits_ready, bool will_decode_fast,
-                             const void* router_bias_ptr, bool use_sigmoid, bool norm_weights,
-                             MoeRoutingOwned& routing);
-
-public:
-    // Per-layer expert imbalance, readable while serving (#1548). peak = worst
-    // max(M_e) on that layer; mean_max = average per-launch maxima; mean_rows
-    // = average rows per expert per launch. mean_max/mean_rows says whether a
-    // layer is padding-bound (grouped GEMM pads every expert to one M tile).
-    struct MoeImbalance {
-        uint32_t peak_max = 0;
-        double mean_max = 0.0;
-        double mean_rows = 0.0;
-        uint32_t launches = 0;
-    };
-    std::vector<MoeImbalance> moe_imbalance() const;
-    // The accumulator moe_imbalance() reads, for the per-step metrics snapshot (C-13); null until
-    // the first MoE prefill allocates it. read_moe_imbalance: one D2H, any thread, buffer alive.
-    struct MoeImbalanceSource {
-        const unsigned int* acc = nullptr;
-        int layers = 0, experts = 0;
-    };
-    MoeImbalanceSource moe_imbalance_source() const {
-        return {moe_.imb_acc.get(), moe_.imb_layers, moe_.imb_experts};
-    }
-    static std::vector<MoeImbalance> read_moe_imbalance(const MoeImbalanceSource& src);
-
-private:
     // Write + release the expert-activation histogram (diagnostics.moe_expert_hist).
     // Destructor-time, so it covers the whole process rather than one request.
     void dump_moe_expert_hist_();
     void dump_moe_expert_trace_();
-    // Fused Q6_K prefill MoE path: reads Q6_K weights directly, no FP16
-    // dequant scratch. TC variant uses gather-free sorted_token_ids
-    // indirection; scalar variant materializes the gathered buffer. Fills
-    // moe_.expert_{gate,up,swiglu,down}; true when the path was taken.
-    [[nodiscard]] bool try_run_moe_q6k_prefill(int layer, cudaStream_t stream, int n, int d, int eff,
-                                 int ne, int expanded, bool non_gated_experts, QType up_qtype,
-                                 const MoeRoutingResult& routing, const Tensor& no);
-    // Fused Q4_K prefill: reads Q4_K weights directly, FP16 activations from
-    // L1/L2 cache. Same interface as Q6_K but with Q4_K dequant logic.
-    [[nodiscard]] bool try_run_moe_q4k_prefill(int layer, cudaStream_t stream, int n, int d, int eff,
-                                 int ne, int expanded, bool non_gated_experts, QType up_qtype,
-                                 const MoeRoutingResult& routing, const Tensor& no);
-    // Gemma-4 ggml MMVQ per-token prefill: FP16 batch dequant + gemm_moe_batched
-    // per projection (one cuBLASLt batch per expert M; dequants all experts in one
-    // shot). One D2H sync per layer for offsets (unavoidable for the grouped
-    // GEMM API). Falls through to scatter; true when the path was taken.
-    [[nodiscard]] bool try_run_moe_fp16_batch_prefill(int layer, cudaStream_t stream, int n, int d, int eff, int ne,
-                                        int expanded, bool non_gated_experts, QType up_qtype,
-                                        const MoeRoutingResult& routing);
-    // FP8 batch prefill: Q6_K → FP8 dequant, per-expert FP16→FP8 quantize,
-    // cuBLAS FP8 grouped GEMM → FP16. Falls back to FP16 batch when scales
-    // unavailable. Used when FP16 batch buffer can't fit but FP8 can.
-    [[nodiscard]] bool try_run_moe_fp8_batch_prefill(int layer, cudaStream_t stream, int n, int d, int eff,
-                                       int ne, int expanded, bool non_gated_experts,
-                                       QType up_qtype, const MoeRoutingResult& routing);
     // executor_inkling.cu: Inkling2-Loop runs all its layers there and returns 0, else n_layers.
     int run_inkling_(const InferenceState& state, Tensor& h, int n, cudaStream_t stream);
     // Lookahead: one head pass for a stored call's rows; a decode step copies its row in
@@ -778,7 +677,10 @@ private:
                       gdn_ws_,
                       expert_cache_,
                       dev_expert_cache_,
-                      hc_hidden_};
+                      hc_hidden_,
+                      has_moe_,
+                      max_expert_eff_,
+                      nvfp4_dequant_ws_};
     GemmRouter gemm_{svc_};
     ExecSampler sampler_{svc_, gemm_};
     ExecSteering steering_{svc_, sampler_};
