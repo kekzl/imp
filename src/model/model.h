@@ -223,6 +223,9 @@ public:
     // Heap-allocated buffers used to hold permuted weight copies (e.g. Qwen3.5/3.6
     // GDN head reordering grouped→tiled). Freed with std::free() in destructor.
     std::vector<void*> host_owned_buffers_;
+    // BF16 bytes the loader widened beyond the file (block-scaled FP8): the upload check adds them to the
+    // checkpoint size.
+    size_t widened_bytes_ = 0;
 };
 
 // Uploads an MTP head that belongs to no Model (tests/test_mtp_qwen4exp_reference.cpp) through the

@@ -1,14 +1,13 @@
 #include "fp8_source.h"
 
 #include "core/fp_bits.h"
+#include "model/fp8_block_widen.h"
 
 #include <cstring>
 
 namespace imp::quantize {
 
 namespace {
-
-int64_t ceil_div(int64_t a, int64_t b) { return b > 0 ? (a + b - 1) / b : 0; }
 
 // Every scale value as float, in whichever precision it was stored.
 std::expected<std::vector<float>, std::string> read_scales(const RawTensor& scale) {
@@ -44,25 +43,9 @@ bool is_fp8_e4m3_dtype(const std::string& dtype) {
 
 float e4m3_to_float(uint8_t bits) { return imp::e4m3_to_float(bits); }
 
+// One rule for the tool and the loader (model/fp8_block_widen.cpp).
 int derive_block_edge(int64_t n, int64_t k, int64_t scale_rows, int64_t scale_cols) {
-    if (n <= 0 || k <= 0 || scale_rows <= 0 || scale_cols <= 0)
-        return 0;
-    auto explains = [&](int64_t b) {
-        return b > 0 && ceil_div(n, b) == scale_rows && ceil_div(k, b) == scale_cols;
-    };
-    // Dividing the rows gives the edge exactly when the dimension is a multiple
-    // of it, which is the case in every released checkpoint seen.
-    const int64_t from_rows = ceil_div(n, scale_rows);
-    if (explains(from_rows))
-        return static_cast<int>(from_rows);
-    // When a dimension isn't a multiple, the block size is underdetermined by the shapes alone
-    // (300 rows in 3 scale rows fits any b from 100-150); trying only the edges real quantizers use
-    // resolves it. Anything else returns 0, since a wrong stride here is silent.
-    for (int64_t b : {128, 64, 256, 32, 512}) {
-        if (explains(b))
-            return static_cast<int>(b);
-    }
-    return 0;
+    return imp::derive_fp8_block_edge(n, k, scale_rows, scale_cols);
 }
 
 std::expected<std::vector<uint16_t>, std::string> fp8_block_scaled_to_fp16(const RawTensor& weight,

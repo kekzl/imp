@@ -147,6 +147,12 @@ TEST(ModelProfileTable, ArchKeyedFieldsAndSwaWindows) {
         // Gemma-4 keeps its FP8 FFN copy.
         EXPECT_EQ(p.i8_ffn_proj_auto, r->gemma4) << "16-bit checkpoint";
         EXPECT_FALSE(q.i8_ffn_proj_auto);
+        // Block-scaled FP8 widened to BF16 at load: q/k/v/o and the FFN trio on the FP8 sidecar, any arch.
+        ModelConfig widened = cfg;
+        widened.fp8_block_widened = true;
+        const ModelProfile w = profile_for(arch, widened);
+        EXPECT_TRUE(w.fp8_attn_proj_full);
+        EXPECT_TRUE(w.fp8_ffn_proj_auto);
         EXPECT_EQ(imp::fp8_sidecar_scope("auto", p.fp8_attn_proj_full, "auto", p.fp8_ffn_proj_auto, "auto",
                                          p.i8_attn_proj_auto, "auto", p.i8_ffn_proj_auto)
                       .ffn_i8,

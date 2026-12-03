@@ -246,6 +246,7 @@ set(IMP_MODEL_SOURCES
     src/model/kimi_linear_tensors.cpp
     src/model/gdn_fused_split.cpp
     src/model/mxfp8_widen.cpp
+    src/model/fp8_block_widen.cpp
     src/model/host_expert_fit.cpp
     src/model/expert_pack.cpp
     src/model/host_expert_pin.cpp
@@ -1101,6 +1102,7 @@ if(IMP_BUILD_TESTS)
         # Host-placed token embedding: FP16 bits equal to the VRAM upload (#2484).
         tests/test_host_embedding.cpp
         tests/test_mxfp8_widen.cpp
+        tests/test_fp8_block_widen.cpp
         # Qwen3-Next fused GDN inputs regrouped into the Qwen3.5 slots (#2410).
         tests/test_gdn_fused_split.cpp
         # Golden ModelConfig dump per HF config fixture (#2537).

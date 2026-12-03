@@ -290,7 +290,7 @@ bool Engine::init_weights() {
     // whole card as free until a process allocates, so a server started beside
     // a neighbour only learns of it THROUGH its own upload (MEMORY.md B8).
     const size_t upload_consumed = free_before - free_after;
-    const size_t on_disk = model_source_bytes(model_->source_path());
+    const size_t on_disk = model_source_bytes(model_->source_path()) + model_->widened_bytes_;
     IMP_LOG_INFO(
         "GPU memory after weight upload: %zu MiB free / %zu MiB total (upload consumed "
         "%zu MiB of device free)",

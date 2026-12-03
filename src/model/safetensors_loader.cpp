@@ -2,6 +2,7 @@
 #include "model/model_limits.h"
 #include "model/model_arch.h"
 #include "model/mxfp8_widen.h"
+#include "model/fp8_block_widen.h"
 #include "model/inkling_loader_hooks.h"
 #include "model/weight_map.h"
 #include "model/weight_map_arch.h"
@@ -1163,6 +1164,8 @@ static bool resolve_safetensors_config(Model& model, const std::string& model_di
                                            model.out_proj_);
     const bool inkling = !model.inkling_dir.empty();
     widen_mxfp8_pairs(tensor_map, model.host_owned_buffers_);
+    cfg.fp8_block_widened = widen_fp8_block_pairs(tensor_map, model.host_owned_buffers_,
+                                                  &model.widened_bytes_) > 0;
 
     // 2. Detect architecture from weights if config.json didn't provide it
     if (!has_config || cfg.arch == ModelArch::GENERIC) {
