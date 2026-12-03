@@ -1291,6 +1291,8 @@ if(IMP_BUILD_TESTS)
         tests/test_suffix_shadow.cpp
         tests/test_token_recycle_draft.cpp
         tests/test_routing_decision.cpp
+        # select_dense_path: every dense GEMM ladder exit from its facts (B-109).
+        tests/test_dense_gemm_decision.cpp
         tests/test_think_stop_logic.cpp
         tests/test_step_seed.cpp
         tests/test_stream_pipeline.cpp

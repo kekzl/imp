@@ -101,15 +101,18 @@ static bool imma_source_prefill(const WeightHandle& h, const Tensor& input, Tens
     return false;
 }
 
-// Last route of gemm_via_handle_. A GGUF source with an SfAtom-less NVFP4_SFATOM entry (Phase 3 G3)
-// has no SfAtom form for the M=1 beta != 0 call that lands here: the source serves it.
-// M=1 GEMV on the quantized source (dp4a/MMVQ via the kernel registry). False when the source is
-// 16-bit, absent, or the registry declines.
+// M=1 GEMV on the quantized source (dp4a/MMVQ via the kernel registry). Not ready when the source is
+// 16-bit or absent; false when the registry declines.
+static bool source_gemv_ready(const WeightHandle& h, const Tensor& input, const Tensor& output,
+                              const GemmContext& ctx) {
+    return ctx.qscratch != nullptr && h.source_qtype != QType::NONE && h.source_qtype != QType::F16 &&
+           h.source_qtype != QType::BF16 && h.source_data != nullptr && output.qtype != QType::F32 &&
+           input.stride[0] == h.shape[1];
+}
+
 static bool source_gemv(const WeightHandle& h, const Tensor& input, Tensor& output, const GemmContext& ctx) {
     const auto* qs = ctx.qscratch;
-    if (!qs || h.source_qtype == QType::NONE || h.source_qtype == QType::F16 ||
-        h.source_qtype == QType::BF16 || h.source_data == nullptr || output.qtype == QType::F32 ||
-        input.stride[0] != h.shape[1])
+    if (!source_gemv_ready(h, input, output, ctx))
         return false;
     Tensor src(const_cast<void*>(h.source_data), h.source_qtype, 2, h.shape, true);
     GemmKernelArgs args{};
@@ -126,21 +129,16 @@ static bool source_gemv(const WeightHandle& h, const Tensor& input, Tensor& outp
     return GemmKernelRegistry::instance().dispatch(strat, args) == GemmDispatchResult::Ok;
 }
 
-static DensePath gemm_handle_last_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                        const GemmContext& ctx, bool decode_rows, void* ws, size_t ws_size) {
-    if (h.primary_tier == StorageTier::NVFP4_SFATOM && h.payload.nvfp4_sfatom.sf == nullptr &&
-        h.source_data != nullptr && dequant_gpu_supported(h.source_qtype)) {
-        static LogOnce logged;
-        if (logged.first()) {
-            IMP_LOG_INFO("gemm: GGUF %s weight without SfAtom, M=%lld beta=%.0f runs on the source",
-                         qtype_name(h.source_qtype), static_cast<long long>(input.shape[0]), ctx.beta);
-        }
-        gguf_source_fallback(h, input, output, ctx, decode_rows);
-        return DensePath::GGUF_SOURCE_NO_SFATOM;
+// Next-to-last route: a GGUF source with an SfAtom-less NVFP4_SFATOM entry (Phase 3 G3) has no SfAtom
+// form for the M=1 beta != 0 call that lands here, so the source serves it.
+static void launch_gguf_source_no_sfatom(const WeightHandle& h, const Tensor& input, Tensor& output,
+                                         const GemmContext& ctx) {
+    static LogOnce logged;
+    if (logged.first()) {
+        IMP_LOG_INFO("gemm: GGUF %s weight without SfAtom, M=%lld beta=%.0f runs on the source",
+                     qtype_name(h.source_qtype), static_cast<long long>(input.shape[0]), ctx.beta);
     }
-    imp::gemm_dispatch(nullptr, h, input, output, 1.0f, ctx.beta, ws, ws_size, ctx.stream,
-                       ctx.nvfp4_dequant_ws());
-    return DensePath::GENERIC_DISPATCH;
+    gguf_source_fallback(h, input, output, ctx, ctx.mode.decode_rows);
 }
 
 // One NVFP4 prefill GEMM (own tile, cuBLASLt on refusal) via the kernel registry: quantizes `input`
@@ -249,16 +247,12 @@ static bool mxfp8_prefill_copy_ok(const WeightHandle& h, const Tensor& input, co
            mxfp8_sfatom_size(Mp, Kp) <= qs.mxfp8_act_sf_size;
 }
 
-// gemm.i8_attn_proj: decode rows (M = 1, or <= 16 generated / draft rows) read the I8B32 copy; a row's bits
-// do not depend on M. Prompt rows keep the 16-bit source. False = not served here.
-static bool i8b32_decode(const WeightHandle& h, const Tensor& input, Tensor& output, const GemmContext& ctx) {
+// gemm.i8_attn_proj on the I8B32 copy; a row's bits do not depend on M. False = refused at launch.
+static bool launch_i8b32(const WeightHandle& h, const Tensor& input, Tensor& output, const GemmContext& ctx) {
     const I8B32CacheEntry* i8 = h.entries.i8b32;
-    const int rows = static_cast<int>(input.shape[0]);
-    return i8 != nullptr && ctx.beta == 0.0f && input.qtype == QType::F16 && output.qtype == QType::F16 &&
-           (rows == 1 || (rows <= 16 && ctx.mode.decode_rows)) &&
-           gemv_i8b32_f16(i8->q, i8->scales, static_cast<const half*>(input.data),
+    return gemv_i8b32_f16(i8->q, i8->scales, static_cast<const half*>(input.data),
                           static_cast<half*>(output.data), static_cast<int>(h.shape[0]),
-                          static_cast<int>(h.shape[1]), rows, ctx.stream);
+                          static_cast<int>(h.shape[1]), static_cast<int>(input.shape[0]), ctx.stream);
 }
 
 // Own MXFP8 GEMM on the quantized activation (column scale fused); false on refusal (N % 8 != 0), the caller
@@ -350,19 +344,12 @@ static void mxfp4_prefill_gemm(const QuantScratch& qs, const WeightHandle& h, co
 
 // gemm.nvfp4_prompt_a16_attn: prompt rows (M>32) of an NVFP4_SFATOM attention projection read the plain
 // NVFP4 bytes (source_data + linear E4M3 source_scales, as smallm_weight_) with FP16 activations.
-static bool prompt_a16_view(const WeightHandle& h, int M, bool on, NvFP4QuantResult& nv) {
+static bool prompt_a16_view_ok(const WeightHandle& h, int M, bool on) {
     const bool attn = h.kind == TensorKind::WQ || h.kind == TensorKind::WK || h.kind == TensorKind::WV ||
                       h.kind == TensorKind::WO || h.kind == TensorKind::QKV_FUSED;
-    if (!on || !attn || M <= 32 || h.primary_tier != StorageTier::NVFP4_SFATOM || h.source_released ||
-        h.source_data == nullptr || h.source_scales == nullptr || ((h.shape[1] * 2) % 64) != 0 ||
-        (h.shape[0] % 8) != 0)
-        return false;
-    nv.packed_data = const_cast<void*>(h.source_data);
-    nv.micro_scales = h.source_scales;
-    nv.tensor_scale = h.source_tensor_scale;
-    nv.N = h.shape[0];
-    nv.K = h.shape[1] * 2;
-    return true;
+    return on && attn && M > 32 && h.primary_tier == StorageTier::NVFP4_SFATOM && !h.source_released &&
+           h.source_data != nullptr && h.source_scales != nullptr && ((h.shape[1] * 2) % 64) == 0 &&
+           (h.shape[0] % 8) == 0;
 }
 
 GemmContext GemmRouter::gemm_ctx_(cudaStream_t stream, bool verify_small_m_routes) const {
@@ -382,7 +369,7 @@ bool GemmRouter::prefill_routes_nvfp4_sfatom_(TensorID id, int M, const GemmMode
         return true;
     if (h.primary_tier != StorageTier::NVFP4_SFATOM)
         return false;
-    if (NvFP4QuantResult nv; prompt_a16_view(h, M, svc_.dispatch_policy().gemm.nvfp4_prompt_a16_attn, nv))
+    if (prompt_a16_view_ok(h, M, svc_.dispatch_policy().gemm.nvfp4_prompt_a16_attn))
         return false;
     // #1055: small-M verify chunks divert to the batched NVFP4 GEMV overlay
     // (native branch in gemm_via_handle_) — no SfAtom activation quant.
@@ -462,513 +449,339 @@ bool GemmRouter::record_dense_if_(bool ok, const TensorID* ids, int n, DensePath
     return ok;
 }
 
-// gemm_via_handle_ routes, in dispatch order. Each returns the DensePath it launched, or
-// DensePath::UNSET when it declines and the next route runs (bodies moved verbatim).
+// gemm_via_handle_ launchers, one per DensePath. Each launches its path and returns true, or false when the
+// kernel refused at launch (dense_path_can_decline); the gates live in select_dense_path.
 
-// MXFP8 / NVFP4 prefill copies of an F16 GDN projection (M > 32), ahead of the tier split.
-static DensePath gdn_proj_prefill_copy_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                             const GemmContext& ctx, const QuantScratch& qscratch,
-                                             const WeightCaches& wcache) {
-    // MXFP8 prefill copy of an F16 GDN projection (gemm.mxfp8_gdn_proj_prefill): the same
-    // gate as the NVFP4 copy below, checked first. Quantizes the activation into the MXFP8
-    // scratch on every call (ssm_in and gdn_gate share one input; the dedupe is a later lever).
-    if (static_cast<int>(input.shape[0]) > 32 && h.entries.mxfp8_prefill != nullptr) {
-        const int Mp = static_cast<int>(input.shape[0]);
-        const int Kp = static_cast<int>(input.shape[1]);
-        const auto& cw = *h.entries.mxfp8_prefill;
-        const auto& qs = qscratch;
-        bool active = mxfp8_prefill_copy_ok(h, input, output, ctx, qs);
-        if (active) {
-            quantize_fp16_to_mxfp8_sfatom(input.data, qs.mxfp8_act_data.get(), qs.mxfp8_act_sf.get(), Mp, Kp,
-                                          ctx.stream);
-            active = mxfp8_prefill_gemm(qs, cw, output.data, Mp, Kp, ctx.stream);
-        }
-        log_mxfp8_prefill_copy_route(h, Mp, ctx.beta, active);
-        if (active)
-            return DensePath::MXFP8_PREFILL_COPY;
-    }
-
-    // NVFP4 prefill copy of an F16 GDN projection (gemm.nvfp4_gdn_proj_prefill). Ahead of the
-    // tier split: on Qwen3.6-35B ssm_in and gdn_gate sit in no cache (tier Undefined) and
-    // ssm_out carries the FP8 sidecar (tier FP16). Declines (beta=1, M<=32, spec verify, no
-    // scratch) fall through to the route the handle had before.
-    if (static_cast<int>(input.shape[0]) > 32 && h.entries.nvfp4_prefill != nullptr) {
-        const int Mp = static_cast<int>(input.shape[0]);
-        const bool active = ctx.beta == 0.0f && input.qtype == QType::F16 && output.qtype == QType::F16 &&
-                            nvfp4_prefill_copy_routes(h, Mp, ctx.mode.spec_verify, wcache, qscratch) &&
-                            dispatch_nvfp4_sfatom_prefill(*h.entries.nvfp4_prefill, input, output, ctx, Mp);
-        log_nvfp4_prefill_copy_route(h, Mp, ctx.beta, active);
-        if (active)
-            return DensePath::NVFP4_PREFILL_COPY;
-    }
-    return DensePath::UNSET;
+static bool launch_mxfp8_prefill_copy(const WeightHandle& h, const Tensor& input, Tensor& output,
+                                      const GemmContext& ctx, const QuantScratch& qs) {
+    // Quantizes the activation into the MXFP8 scratch on every call (ssm_in and gdn_gate share one input).
+    const int Mp = static_cast<int>(input.shape[0]);
+    const int Kp = static_cast<int>(input.shape[1]);
+    quantize_fp16_to_mxfp8_sfatom(input.data, qs.mxfp8_act_data.get(), qs.mxfp8_act_sf.get(), Mp, Kp,
+                                  ctx.stream);
+    return mxfp8_prefill_gemm(qs, *h.entries.mxfp8_prefill, output.data, Mp, Kp, ctx.stream);
 }
 
-// Undefined tier (budget-exhausted): reconstructs the weight from the handle, uncached fallback.
-static DensePath undefined_tier_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                      const GemmContext& ctx) {
-    // Q4_K token GEMV without an FP16 tier (Q4_K in place): the same kernel the FP16 tier runs.
-    if (h.source_qtype == QType::Q4_K && input.shape[0] == 1 && ctx.beta == 0.0f &&
-        source_gemv(h, input, output, ctx))
-        return DensePath::SOURCE_GEMV;
+// The source is the weight (Undefined tier, or an FP16 prefill tier without a cache entry): the uncached
+// fallback keeps the kind (diagnosis) and the NVFP4 scale sidecars (a real dequant, never raw bytes to
+// cuBLAS).
+static void launch_uncached_fallback(const WeightHandle& h, const Tensor& input, Tensor& output,
+                                     const GemmContext& ctx) {
     Tensor weight(const_cast<void*>(h.source_data), h.source_qtype, 2, h.shape, true);
-    // Preserve semantic identity + NVFP4 scale sidecars so the uncached
-    // fallback can (a) diagnose which weight leaked and (b) route packed
-    // NVFP4 to a real dequant instead of feeding raw bytes to cuBLAS.
     weight.kind = h.kind;
     weight.scales = h.source_scales;
     weight.tensor_scale = h.source_tensor_scale;
     gemm_dispatch_uncached_fallback(input, weight, output, ctx, ctx.mode.decode_rows);
-    return DensePath::UNCACHED_FALLBACK;
 }
 
-// ---- Decode (M=1, beta=0): use decode_tier for GEMV dispatch ----
-static DensePath decode_gemv_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                   const GemmContext& ctx) {
-    StorageTier decode = h.decode_tier;
-    if (decode == StorageTier::Undefined)
-        decode = h.primary_tier;
-
-    switch (decode) {
-        case StorageTier::NVFP4_LINEAR: {
-            if (const NvFP4CacheEntry* nv = h.entries.nvfp4) {
-                gemv_nvfp4_kpar(*nv, reinterpret_cast<const half*>(input.data),
-                                reinterpret_cast<half*>(output.data), static_cast<int>(nv->N),
-                                static_cast<int>(nv->K), ctx.stream);
-                return DensePath::GEMV_NVFP4;
-            }
-            break;
-        }
-        case StorageTier::FP8: {
-            const FP8CacheEntry* fp8 = h.entries.fp8;
-            // gemv_fp8 writes half: decline non-F16 outputs (falls back
-            // to the source-tier GEMV below, matching the FP16 case).
-            if (fp8 != nullptr && output.qtype == QType::F16) {
-                int64_t wshape[2] = {h.shape[0], (h.primary_tier == StorageTier::NVFP4_SFATOM)
-                                                     ? h.shape[1] * 2
-                                                     : h.shape[1]};
-                Tensor fp8_w(fp8->weight.data, QType::FP8_E4M3, 2, wshape, true);
-                if (fp8->d_row_scales) {
-                    gemv_fp8_rowscale(fp8_w, input, output, fp8->d_row_scales, ctx.stream);
-                    return DensePath::GEMV_FP8_ROWSCALE;
-                }
-                gemv_fp8(fp8_w, input, output, fp8->host_scale, ctx.stream);
-                return DensePath::GEMV_FP8;
-            }
-            break;
-        }
-        case StorageTier::NVFP4_SFATOM: {
-            // Native NVFP4: use source data for GEMV (micro_scales in source_scales)
-            if (h.source_data && h.source_scales) {
-                NvFP4QuantResult nv;
-                nv.packed_data = const_cast<void*>(h.source_data);
-                nv.micro_scales = h.source_scales;
-                nv.tensor_scale = h.source_tensor_scale;
-                nv.N = h.shape[0];
-                nv.K = h.shape[1] * 2;
-                gemv_nvfp4_kpar(nv, reinterpret_cast<const half*>(input.data),
-                                reinterpret_cast<half*>(output.data), static_cast<int>(nv.N),
-                                static_cast<int>(nv.K), ctx.stream);
-                return DensePath::GEMV_NVFP4_SOURCE;
-            }
-            break;
-        }
-        case StorageTier::MXFP4:
-            // The MXFP4 GEMV writes fp16: fp32 rows (perplexity LM head, one-row tail) take the prefill
-            // route.
-            if (output.qtype == QType::F32)
-                break;
-            imp::gemv_dispatch(h, input, output, ctx.stream);
-            return DensePath::GEMV_DISPATCH;
-        case StorageTier::FP16: {
-            if (source_gemv(h, input, output, ctx))
-                return DensePath::SOURCE_GEMV;
-            imp::gemv_dispatch(h, input, output, ctx.stream);
-            return DensePath::GEMV_DISPATCH;
-        }
-        default:
-            imp::gemv_dispatch(h, input, output, ctx.stream);
-            return DensePath::GEMV_DISPATCH;
-    }
-    return DensePath::UNSET;
+// The native NVFP4 source as an NVFP4 view (packed K / 2 bytes per row, linear micro-scales).
+static NvFP4QuantResult native_nvfp4_view(const WeightHandle& h) {
+    NvFP4QuantResult nv;
+    nv.packed_data = const_cast<void*>(h.source_data);
+    nv.micro_scales = h.source_scales;
+    nv.tensor_scale = h.source_tensor_scale;
+    nv.N = h.shape[0];
+    nv.K = h.shape[1] * 2;
+    return nv;
 }
 
-// Spec-verify chunk (#998): reads the NVFP4 decode overlay in one weight
-// pass per MR<=4 tile instead of dequantizing the source (GGUF K-quants
-// with no direct small-M kernel, e.g. Q6_K, otherwise pay ~7x a decode
-// step per verify). Also aligns verify argmax with the decode path. M cap
-// = largest capture bucket (33). Scoped to dequantable GGUF sources;
-// native-ST NVFP4 weights read NVFP4 directly via the NVFP4 tile block below
-// (prefill_routes_nvfp4_sfatom_ must answer false here for those).
-// A graph-captured verify routes the chunk to the small-M block instead.
-static DensePath verify_overlay_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                      const GemmContext& ctx, int M, bool verify_smallm) {
-    if (ctx.spec_verify_small_m && !verify_smallm && (ctx.beta == 0.0f || ctx.beta == 1.0f) && M <= 33 &&
-        input.qtype == QType::F16 && output.qtype == QType::F16 && h.source_data != nullptr &&
-        dequant_gpu_supported(h.source_qtype)) {
-        if (const NvFP4CacheEntry* nv = h.entries.nvfp4) {
-            // beta=1 (o/down residual add, #1055): accumulate variant -
-            // previously these two fell through to the per-chunk dequant
-            // path the overlay exists to avoid.
-            auto& fn = (ctx.beta == 1.0f) ? gemm_nvfp4_batched_acc : gemm_nvfp4_batched;
-            fn(*nv, reinterpret_cast<const half*>(input.data), reinterpret_cast<half*>(output.data),
-               static_cast<int>(h.shape[0]), static_cast<int>(h.shape[1]), M, ctx.stream);
-            return DensePath::VERIFY_NVFP4_OVERLAY;
-        }
-    }
-    return DensePath::UNSET;
+static void launch_gemv_nvfp4(const NvFP4QuantResult& nv, const Tensor& input, Tensor& output,
+                              const GemmContext& ctx) {
+    gemv_nvfp4_kpar(nv, reinterpret_cast<const half*>(input.data), reinterpret_cast<half*>(output.data),
+                    static_cast<int>(nv.N), static_cast<int>(nv.K), ctx.stream);
 }
 
-// #1055: native ST-NVFP4 verify chunks. The NVFP4 tile prefill block serves
-// them correctly (CUTLASS, measured then: low bandwidth at tiny M); the batched GEMV
-// reads the weight once per MR=4 tile, winning only in the single-tile regime:
-// hard cap M<=4, larger chunks stay on the tile block. Same weight + linear
-// micro-scales as the M=1 decode GEMV, but NOT the same kernel (decode
-// uses gemv_nvfp4_kpar, verify uses gemm_nvfp4_batched); no argmax parity
-// with non-speculative greedy output either way (docs/LIMITATIONS.md).
-static DensePath verify_native_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                     const GemmContext& ctx, int M, bool verify_smallm) {
-    if (ctx.spec_verify_small_m && !verify_smallm && (ctx.beta == 0.0f || ctx.beta == 1.0f) &&
-        M <= kSpecVerifyA16MaxRows && input.qtype == QType::F16 && output.qtype == QType::F16 &&
-        h.primary_tier == StorageTier::NVFP4_SFATOM && h.source_data != nullptr &&
-        h.source_scales != nullptr && !dequant_gpu_supported(h.source_qtype)) {
-        NvFP4QuantResult nv;
-        nv.packed_data = const_cast<void*>(h.source_data);
-        nv.micro_scales = h.source_scales;
-        nv.tensor_scale = h.source_tensor_scale;
-        nv.N = h.shape[0];
-        nv.K = h.shape[1] * 2;
-        auto& fn = (ctx.beta == 1.0f) ? gemm_nvfp4_batched_acc : gemm_nvfp4_batched;
-        fn(nv, reinterpret_cast<const half*>(input.data), reinterpret_cast<half*>(output.data),
-           static_cast<int>(nv.N), static_cast<int>(nv.K), M, ctx.stream);
-        return DensePath::VERIFY_NVFP4_SOURCE;
-    }
-    return DensePath::UNSET;
+// gemv_fp8 writes half; an NVFP4_SFATOM primary stores K / 2 bytes per row, the FP8 copy K.
+static void launch_gemv_fp8(const WeightHandle& h, const Tensor& input, Tensor& output,
+                            const GemmContext& ctx) {
+    const FP8CacheEntry* fp8 = h.entries.fp8;
+    int64_t wshape[2] = {h.shape[0],
+                         (h.primary_tier == StorageTier::NVFP4_SFATOM) ? h.shape[1] * 2 : h.shape[1]};
+    Tensor fp8_w(fp8->weight.data, QType::FP8_E4M3, 2, wshape, true);
+    if (fp8->d_row_scales)
+        gemv_fp8_rowscale(fp8_w, input, output, fp8->d_row_scales, ctx.stream);
+    else
+        gemv_fp8(fp8_w, input, output, fp8->host_scale, ctx.stream);
 }
 
-// A4 small-M: quantizes activation rows into the executor scratch (plain layout,
-// unit tensor scale) and reads both sides packed. The FP16 variant lost to
-// L2 eviction of its large x tile; packed x is far smaller. Scratch sized
-// for K_max on first eager use, like the split-K workspace.
-static DensePath smallm_a4_route(GemmRouter& ex, const WeightHandle& h, const NvFP4QuantResult& nv,
-                                 const Tensor& input, Tensor& output, const GemmContext& ctx, int M) {
+// Spec-verify chunk (#998, #1055): one weight pass per MR <= 4 tile, beta = 1 accumulates (o / down
+// residual). The GGUF overlay arm aligns verify argmax with decode; the native arm wins only in the
+// single-tile regime.
+static void launch_verify_batched(const NvFP4QuantResult& nv, const Tensor& input, Tensor& output,
+                                  const GemmContext& ctx, int M) {
+    auto& fn = (ctx.beta == 1.0f) ? gemm_nvfp4_batched_acc : gemm_nvfp4_batched;
+    fn(nv, reinterpret_cast<const half*>(input.data), reinterpret_cast<half*>(output.data),
+       static_cast<int>(nv.N), static_cast<int>(nv.K), M, ctx.stream);
+}
+
+// A16 small-M (gemm.nvfp4_smallm_a4=false): FP16 activations into the dequant+HMMA kernel (K % 128, M <= 32).
+static bool launch_smallm_a16(GemmRouter& ex, const NvFP4QuantResult& nv, const Tensor& input, Tensor& output,
+                              const GemmContext& ctx, int M) {
+    const int N = static_cast<int>(nv.N);
+    const size_t need16 = gemm_nvfp4_smallm_workspace_bytes(N);
+    ex.ensure_smallm_ws_(need16, ctx.stream);
+    return ex.smallm_ws_bytes_ >= need16 &&
+           gemm_nvfp4_smallm(nv, reinterpret_cast<const half*>(input.data),
+                             reinterpret_cast<half*>(output.data), M, N, static_cast<int>(nv.K),
+                             ex.smallm_ws_.get(), ctx.stream,
+                             /*accumulate=*/ctx.beta == 1.0f);
+}
+
+// A4 small-M: quantizes activation rows into the executor scratch (plain layout, unit tensor scale) and reads
+// both sides packed (the FP16 variant lost to L2 eviction of its x tile). smallm_policy.h picks the kernel;
+// a shape none serves, or a capture with a too-small workspace, refuses (prewarm_smallm_workspace sizes
+// both).
+static bool launch_smallm_a4(GemmRouter& ex, const WeightHandle& h, const NvFP4QuantResult& nv,
+                             const Tensor& input, Tensor& output, const GemmContext& ctx, int M) {
     const int N = static_cast<int>(nv.N);
     const int K = static_cast<int>(nv.K);
-    // smallm_policy.h: impl 3 = v2 on its single-stripe shapes, else the weight-streaming kernel
-    // (ws, K % 64); impl 2 = v2 (K % 256); else the dequant+HMMA kernel on packed activations
-    // (v1, K % 128). A shape no kernel serves skips the activation quantize.
     const SmallMKernel kern = smallm_kernel_for(kSmallMImpl, N, K);
     const size_t need = smallm_workspace_bytes(kern, N, K);
-    const bool kernel_ok = kern != SmallMKernel::kNone;
-    // Capturing with a too-small workspace falls through (the NVFP4 tile on
-    // a native source, the dequant route on a GGUF one);
-    // prewarm_smallm_workspace sizes both scratches at init.
     ex.ensure_smallm_ws_(need, ctx.stream);
     const size_t xq_need = ((size_t)32 * (K / 2)) + ((size_t)32 * (K / 16));
     ex.ensure_smallm_xq_(xq_need, ctx.stream);
-    if (kernel_ok && ex.smallm_ws_bytes_ >= need && ex.smallm_xq_bytes_ >= xq_need) {
-        uint8_t* xq_packed = static_cast<uint8_t*>(ex.smallm_xq_.get());
-        uint8_t* xq_scales = xq_packed + ((size_t)32 * (K / 2));
-        // Shared-activation skip: the call site marked this input as already
-        // quantized by the PREVIOUS dispatch (act-quant hint), and the scratch tag
-        // confirms it still holds exactly that quantize. Saves one quantize launch
-        // + a [M,K] FP16 read per second member of a gate/up, q/k/v or GDN in/z pair.
-        const float as = h.act_scale;
-        const bool tag_match = ex.smallm_xq_tag().holds(input.data, M, K, as);
-        const bool hint_match = ctx.act_quant_hint_data != nullptr && ctx.act_quant_hint_data == input.data &&
-                                ctx.act_quant_hint_m == M && ctx.act_quant_hint_k == K;
-        // Producer fusion (fused rmsnorm/swiglu+quantize) accepts a matching tag
-        // without a hint while its stamp is live: no view of the buffer handed out since.
-        const bool prequant = tag_match && (hint_match || ex.smallm_xq_tag().producer_live());
-        if (!prequant) {
-            quantize_fp16_to_nvfp4_into(input.data, M, K, xq_packed, xq_scales,
-                                        /*tensor_scale=*/as, ctx.stream);
-            ex.smallm_xq_tag().stamp_quantize(input.data, M, K, as);
+    if (kern == SmallMKernel::kNone || ex.smallm_ws_bytes_ < need || ex.smallm_xq_bytes_ < xq_need)
+        return false;
+    uint8_t* xq_packed = static_cast<uint8_t*>(ex.smallm_xq_.get());
+    uint8_t* xq_scales = xq_packed + ((size_t)32 * (K / 2));
+    // Shared-activation skip: the previous dispatch quantized this input (act-quant hint, or a live producer
+    // stamp from a fused rmsnorm / swiglu + quantize) and the scratch tag confirms it: one quantize saved.
+    const float as = h.act_scale;
+    const bool tag_match = ex.smallm_xq_tag().holds(input.data, M, K, as);
+    const bool hint_match = ctx.act_quant_hint_data != nullptr && ctx.act_quant_hint_data == input.data &&
+                            ctx.act_quant_hint_m == M && ctx.act_quant_hint_k == K;
+    if (!(tag_match && (hint_match || ex.smallm_xq_tag().producer_live()))) {
+        quantize_fp16_to_nvfp4_into(input.data, M, K, xq_packed, xq_scales, /*tensor_scale=*/as, ctx.stream);
+        ex.smallm_xq_tag().stamp_quantize(input.data, M, K, as);
+    }
+    NvFP4QuantResult xq;
+    xq.packed_data = xq_packed;
+    xq.micro_scales = xq_scales;
+    xq.tensor_scale = as;
+    xq.N = M;
+    xq.K = K;
+    return smallm_launch_a4(kern, nv, xq, reinterpret_cast<half*>(output.data), M, N, K, ex.smallm_ws_.get(),
+                            ctx.beta, ctx.stream);
+}
+
+// dp4a dense straight from Q4_K / Q5_K blocks (0.55 vs 2.0 B/elem), weight-stationary TILE_M = 16: wins at
+// M <= 64. The q8_1 / d8 prefill scratch and the smem tile (sm_120 opt-in 99 KiB, K up to ~4400) must fit.
+static bool dp4a_dense_fits(const WeightHandle& h, const GemmContext& ctx, int M) {
+    const auto* qs = ctx.qscratch;
+    if (!qs || !qs->q8_1_prefill_buf.data() || !qs->d8_prefill_buf.data())
+        return false;
+    const int K = static_cast<int>(h.shape[1]);
+    const size_t smem_needed = static_cast<size_t>(16) * (K / 32) * 36;
+    const size_t needed_q8 = static_cast<size_t>(M) * ((K + 31) / 32) * sizeof(block_q8_1);
+    const size_t needed_d8 = static_cast<size_t>(M) * ((K + 31) / 32) * sizeof(float);
+    return smem_needed <= kSm120SmemOptinBytes && needed_q8 <= qs->q8_1_prefill_bytes &&
+           needed_d8 <= qs->d8_prefill_bytes;
+}
+
+static void launch_dp4a_dense(const WeightHandle& h, const Tensor& input, Tensor& output,
+                              const GemmContext& ctx, int M) {
+    const auto* qs = ctx.qscratch;
+    auto& fn = (h.source_qtype == QType::Q4_K) ? gemm_q4k_dp4a_dense : gemm_q5k_dp4a_dense;
+    fn(h.source_data, reinterpret_cast<const half*>(input.data), reinterpret_cast<half*>(output.data),
+       qs->q8_1_prefill_buf.data(), qs->d8_prefill_buf.data(), M, static_cast<int>(h.shape[0]),
+       static_cast<int>(h.shape[1]), ctx.stream);
+}
+
+// gemm.nvfp4_prompt_a16_attn (B-85): FP16 activations on the W4A16 decode tile; alpha folds the tensor scale
+// and the decoder's 2^-8 (gemm_nvfp4_f16_tile.h).
+static bool launch_prompt_a16(const WeightHandle& h, const Tensor& input, Tensor& output,
+                              const GemmContext& ctx, int M) {
+    const NvFP4QuantResult nv = native_nvfp4_view(h);
+    if (!gemm_nvfp4_f16_tile(input.data, nv.packed_data, nv.micro_scales, output.data, M,
+                             static_cast<int>(nv.N), static_cast<int>(nv.K), nv.tensor_scale * 256.0f,
+                             ctx.beta, false, ctx.stream))
+        return false;
+    static LogOnce logged;  // activity proof, once
+    if (logged.first()) {
+        IMP_LOG_INFO("nvfp4_prompt_a16_attn: W4A16 prompt GEMM ACTIVE (M=%d N=%lld K=%lld)", M,
+                     static_cast<long long>(nv.N), static_cast<long long>(nv.K));
+    }
+    return true;
+}
+
+// NVFP4_SFATOM legacy FP8 companion after a tile refusal.
+static void launch_sfatom_fp8(const WeightHandle& h, const Tensor& input, Tensor& output,
+                              const GemmContext& ctx) {
+    const FP8CacheEntry* fp8 = h.entries.fp8;
+    int64_t wshape[2] = {h.shape[0], h.shape[1] * 2};
+    Tensor fp8_w(fp8->weight.data, QType::FP8_E4M3, 2, wshape, true);
+    gemm_cublaslt(input, fp8_w, output, 1.0f, ctx.beta, nullptr, fp8->d_scale, ctx.stream);
+}
+
+// Facts for select_dense_path. Scratch- and map-reading gates run only where their rung can be reached.
+DenseGemmFacts GemmRouter::dense_facts_(const WeightHandle& h, const Tensor& input, const Tensor& output,
+                                        const GemmContext& ctx) const {
+    DenseGemmFacts f;
+    f.M = static_cast<int>(input.shape[0]);
+    f.beta = ctx.beta;
+    f.in_f16 = input.qtype == QType::F16;
+    f.out_f16 = output.qtype == QType::F16;
+    f.out_f32 = output.qtype == QType::F32;
+    f.decode_rows = ctx.mode.decode_rows;
+    f.spec_verify = ctx.mode.spec_verify;
+    f.spec_verify_small_m = ctx.spec_verify_small_m;
+    f.verify_smallm = ctx.spec_verify_small_m && verify_smallm_rows_(ctx.mode, f.M);
+    f.verify_a16_rows = f.M <= kSpecVerifyA16MaxRows;
+    f.primary = h.primary_tier;
+    f.decode = h.decode_tier != StorageTier::Undefined ? h.decode_tier : h.primary_tier;
+    f.prefill = h.prefill_tier != StorageTier::Undefined ? h.prefill_tier : h.primary_tier;
+    f.source_qtype = h.source_qtype;
+    f.has_source = h.source_data != nullptr;
+    f.has_source_scales = h.source_scales != nullptr;
+    f.source_released = h.source_released;
+    f.source_dequantable = dequant_gpu_supported(h.source_qtype);
+    f.has_sfatom_sf = h.payload.nvfp4_sfatom.sf != nullptr;
+    f.has_mxfp8_prefill = h.entries.mxfp8_prefill != nullptr;
+    f.has_nvfp4_prefill = h.entries.nvfp4_prefill != nullptr;
+    f.has_i8b32 = h.entries.i8b32 != nullptr;
+    f.has_nvfp4 = h.entries.nvfp4 != nullptr;
+    f.has_fp8 = h.entries.fp8 != nullptr;
+    f.fp8_row_scales = f.has_fp8 && h.entries.fp8->d_row_scales != nullptr;
+    f.has_fp16 = h.entries.fp16 != nullptr;
+    f.q8_planes_only = h.entries.q8_planes_only;
+    f.mxfp8_copy_ok = f.M > 32 && f.has_mxfp8_prefill &&
+                      mxfp8_prefill_copy_ok(h, input, output, ctx, svc_.qscratch);
+    f.nvfp4_copy_ok = f.M > 32 && f.has_nvfp4_prefill && f.beta == 0.0f && f.in_f16 && f.out_f16 &&
+                      nvfp4_prefill_copy_routes(h, f.M, ctx.mode.spec_verify, svc_.wcache, svc_.qscratch);
+    f.source_gemv_ok = source_gemv_ready(h, input, output, ctx);
+    if (NvFP4QuantResult nv; f.M <= 32 && smallm_weight_(h, nv, ctx.mode.decode_rows)) {
+        f.smallm_weight = true;
+        f.smallm_k = static_cast<int>(nv.K);
+    }
+    f.smallm_a4 = dispatch_policy().gemm.nvfp4_smallm_a4;
+    f.dp4a_fits = f.M <= 64 && (h.source_qtype == QType::Q4_K || h.source_qtype == QType::Q5_K) &&
+                  dp4a_dense_fits(h, ctx, f.M);
+    f.prompt_a16_ok = f.in_f16 && f.out_f16 &&
+                      prompt_a16_view_ok(h, f.M, dispatch_policy().gemm.nvfp4_prompt_a16_attn) &&
+                      input.shape[1] == h.shape[1] * 2 && output.shape[1] == h.shape[0];
+    return f;
+}
+
+// Launches `p`; false = its kernel refused at launch.
+bool GemmRouter::run_dense_path_(DensePath p, const WeightHandle& h, const Tensor& input, Tensor& output,
+                                 const GemmContext& ctx) {
+    const int M = static_cast<int>(input.shape[0]);
+    switch (p) {
+        case DensePath::MXFP8_PREFILL_COPY:
+            return launch_mxfp8_prefill_copy(h, input, output, ctx, svc_.qscratch);
+        case DensePath::NVFP4_PREFILL_COPY:
+            return dispatch_nvfp4_sfatom_prefill(*h.entries.nvfp4_prefill, input, output, ctx, M);
+        case DensePath::GEMV_I8B32:
+            return launch_i8b32(h, input, output, ctx);
+        case DensePath::RELEASED_SOURCE:
+            released_source_gemm_(h, input, output, ctx);
+            return true;
+        case DensePath::SOURCE_GEMV:
+            return source_gemv(h, input, output, ctx);
+        case DensePath::UNCACHED_FALLBACK:
+            launch_uncached_fallback(h, input, output, ctx);
+            return true;
+        case DensePath::GEMV_NVFP4:
+            launch_gemv_nvfp4(*h.entries.nvfp4, input, output, ctx);
+            return true;
+        case DensePath::GEMV_FP8:
+        case DensePath::GEMV_FP8_ROWSCALE:
+            launch_gemv_fp8(h, input, output, ctx);
+            return true;
+        case DensePath::GEMV_NVFP4_SOURCE:
+            launch_gemv_nvfp4(native_nvfp4_view(h), input, output, ctx);
+            return true;
+        case DensePath::GEMV_DISPATCH:
+            imp::gemv_dispatch(h, input, output, ctx.stream);
+            return true;
+        case DensePath::VERIFY_NVFP4_OVERLAY:
+            launch_verify_batched(*h.entries.nvfp4, input, output, ctx, M);
+            return true;
+        case DensePath::VERIFY_NVFP4_SOURCE:
+            launch_verify_batched(native_nvfp4_view(h), input, output, ctx, M);
+            return true;
+        case DensePath::SMALLM_A16:
+        case DensePath::SMALLM_A4: {
+            NvFP4QuantResult nv;
+            if (!smallm_weight_(h, nv, ctx.mode.decode_rows))
+                return false;
+            return p == DensePath::SMALLM_A16 ? launch_smallm_a16(*this, nv, input, output, ctx, M)
+                                              : launch_smallm_a4(*this, h, nv, input, output, ctx, M);
         }
-        NvFP4QuantResult xq;
-        xq.packed_data = xq_packed;
-        xq.micro_scales = xq_scales;
-        xq.tensor_scale = as;
-        xq.N = M;
-        xq.K = K;
-        if (smallm_launch_a4(kern, nv, xq, reinterpret_cast<half*>(output.data), M, N, K, ex.smallm_ws_.get(),
-                             ctx.beta, ctx.stream))
-            return DensePath::SMALLM_A4;
-    }
-    return DensePath::UNSET;
-}
-
-// Small-M NVFP4 GEMM: batched decode at
-// n_seq<=32. impl 2/3 (kSmallMImpl) is the native mxf4nvf4 producer/consumer
-// pipeline on the SAME plain weight bytes the M=1 decode GEMVs read (vs
-// the CUTLASS 128x128 block-scaled tile it replaces); impl 1 keeps the
-// refuted W4A16 dequant+HMMA kernel for A/B. Spec-verify chunks keep their
-// documented paths (#1055). Weight is the native NVFP4 source or, on
-// decode rows of a GGUF source, its NVFP4 decode overlay (smallm_weight_, #1897).
-static DensePath smallm_route(GemmRouter& ex, const WeightHandle& h, const Tensor& input, Tensor& output,
-                              const GemmContext& ctx, int M, bool verify_smallm) {
-    NvFP4QuantResult nv;
-    if ((!ctx.spec_verify_small_m || verify_smallm) && M <= 32 && (ctx.beta == 0.0f || ctx.beta == 1.0f) &&
-        input.qtype == QType::F16 && output.qtype == QType::F16 &&
-        ex.smallm_weight_(h, nv, ctx.mode.decode_rows)) {
-        const int N = static_cast<int>(nv.N);
-        const int K = static_cast<int>(nv.K);
-        // A16 (gemm.nvfp4_smallm_a4=false): FP16 activations into the
-        // dequant+HMMA kernel, no activation quantize (K%128, M<=32).
-        if (!ex.dispatch_policy().gemm.nvfp4_smallm_a4 && (K % 128) == 0) {
-            const size_t need16 = gemm_nvfp4_smallm_workspace_bytes(N);
-            ex.ensure_smallm_ws_(need16, ctx.stream);
-            if (ex.smallm_ws_bytes_ >= need16 &&
-                gemm_nvfp4_smallm(nv, reinterpret_cast<const half*>(input.data),
-                                  reinterpret_cast<half*>(output.data), M, N, K, ex.smallm_ws_.get(),
-                                  ctx.stream,
-                                  /*accumulate=*/ctx.beta == 1.0f))
-                return DensePath::SMALLM_A16;
+        case DensePath::GGUF_IN_PLACE: {
+            const Tensor w(const_cast<void*>(h.source_data), h.source_qtype, 2, h.shape, true);
+            return gemm_uncached_in_place(input, w, output, ctx, ctx.mode.decode_rows);
         }
-        return smallm_a4_route(ex, h, nv, input, output, ctx, M);
+        case DensePath::DP4A_Q4K:
+        case DensePath::DP4A_Q5K:
+            launch_dp4a_dense(h, input, output, ctx, M);
+            return true;
+        case DensePath::FP16_CACHE:
+            gemm(input, *h.entries.fp16, output, 1.0f, ctx.beta, ctx.stream);
+            return true;
+        default:
+            return run_prompt_path_(p, h, input, output, ctx);
     }
-    return DensePath::UNSET;
 }
 
-// dp4a dense: computes directly from Q4_K/Q5_K blocks (0.55 B/elem)
-// instead of the FP16 cache (2.0 B/elem). Weight-stationary TILE_M=16, so
-// it re-reads the weight ceil(M/16) times; only wins at small M (<=64,
-// memory-bound). sm_120 smem cap 99 KiB fits K up to ~4400.
-// M <= 32 on a Q4_K / Q5_K source, 2..32 on the other GGUF sources: the in-place kernels read the
-// blocks once (UD-Q4_K_M pp16 Q4_K avg 137 us; the FP16 copy at verify rows: 116 us per 17408 x 5120
-// cuBLAS call). Other qtypes decline there; M = 1 keeps its route.
-static DensePath gguf_small_m_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                    const GemmContext& ctx, int M, StorageTier prefill) {
-    const bool k_quant = h.source_qtype == QType::Q4_K || h.source_qtype == QType::Q5_K;
-    if (prefill == StorageTier::FP16 && M <= 32 && (M >= 2 || k_quant) && h.source_data != nullptr &&
-        !h.entries.q8_planes_only) {  // dropped Q8_0 source
-        Tensor w(const_cast<void*>(h.source_data), h.source_qtype, 2, h.shape, true);
-        if (gemm_uncached_in_place(input, w, output, ctx, ctx.mode.decode_rows))
-            return DensePath::GGUF_IN_PLACE;
+// The exits after the FP16 tier: the FP8 tier, prompt rows on quantized primaries and the last routes.
+bool GemmRouter::run_prompt_path_(DensePath p, const WeightHandle& h, const Tensor& input, Tensor& output,
+                                  const GemmContext& ctx) {
+    const int M = static_cast<int>(input.shape[0]);
+    switch (p) {
+        case DensePath::FP8_PREFILL:
+            gemm_fp8_prefill_(h, *h.entries.fp8, input, output, ctx);
+            return true;
+        case DensePath::IMMA_SOURCE:
+            return imma_source_prefill(h, input, output, ctx, M, ctx.mode.decode_rows);
+        case DensePath::GGUF_SOURCE_DEQUANT:
+            gguf_source_fallback(h, input, output, ctx, ctx.mode.decode_rows);
+            return true;
+        case DensePath::NVFP4_PROMPT_A16:
+            return launch_prompt_a16(h, input, output, ctx, M);
+        case DensePath::NVFP4_TILE:
+            return dispatch_nvfp4_sfatom_prefill(sfatom_weight_of(h), input, output, ctx, M, h.act_scale);
+        case DensePath::NVFP4_TIER_FP8:
+            launch_sfatom_fp8(h, input, output, ctx);
+            return true;
+        case DensePath::NVFP4_DEQUANT:
+            gemm_nvfp4(native_nvfp4_view(h), input, output, ctx.stream, ctx.beta, ctx.nvfp4_dequant_ws());
+            return true;
+        case DensePath::MXFP4_PREFILL:
+            mxfp4_prefill_gemm(svc_.qscratch, h, input, output, ctx);
+            return true;
+        case DensePath::GGUF_SOURCE_NO_SFATOM:
+            launch_gguf_source_no_sfatom(h, input, output, ctx);
+            return true;
+        case DensePath::GENERIC_DISPATCH:
+            imp::gemm_dispatch(nullptr, h, input, output, 1.0f, ctx.beta, svc_.ws.shared(),
+                               svc_.ws.shared_size(), ctx.stream, ctx.nvfp4_dequant_ws());
+            return true;
+        default:
+            IMP_CHECK(false, "gemm_via_handle_: %s is not a ladder exit", dense_path_name(p));
+            return false;
     }
-    if (prefill == StorageTier::FP16 && ctx.beta == 0.0f && M <= 64) {
-        const auto* qs = ctx.qscratch;
-        if (qs && qs->q8_1_prefill_buf.data() && qs->d8_prefill_buf.data()) {
-            int N = static_cast<int>(h.shape[0]);
-            int K = static_cast<int>(h.shape[1]);
-            size_t smem_needed = static_cast<size_t>(16) * (K / 32) * 36;
-            size_t needed_q8 = static_cast<size_t>(M) * ((K + 31) / 32) * sizeof(block_q8_1);
-            size_t needed_d8 = static_cast<size_t>(M) * ((K + 31) / 32) * sizeof(float);
-            if (smem_needed <= kSm120SmemOptinBytes && needed_q8 <= qs->q8_1_prefill_bytes &&
-                needed_d8 <= qs->d8_prefill_bytes) {
-                if (h.source_qtype == QType::Q4_K) {
-                    gemm_q4k_dp4a_dense(h.source_data, reinterpret_cast<const half*>(input.data),
-                                        reinterpret_cast<half*>(output.data), qs->q8_1_prefill_buf.data(),
-                                        qs->d8_prefill_buf.data(), M, N, K, ctx.stream);
-                    return DensePath::DP4A_Q4K;
-                }
-                if (h.source_qtype == QType::Q5_K) {
-                    gemm_q5k_dp4a_dense(h.source_data, reinterpret_cast<const half*>(input.data),
-                                        reinterpret_cast<half*>(output.data), qs->q8_1_prefill_buf.data(),
-                                        qs->d8_prefill_buf.data(), M, N, K, ctx.stream);
-                    return DensePath::DP4A_Q5K;
-                }
-            }
-        }
-    }
-    return DensePath::UNSET;
-}
-
-// FP16 prefill tier: the FP16 cache entry, else the source itself.
-static DensePath fp16_tier_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                 const GemmContext& ctx, StorageTier prefill) {
-    if (prefill != StorageTier::FP16)
-        return DensePath::UNSET;
-    if (const Fp16CacheEntry* fp16 = h.entries.fp16) {
-        gemm(input, *fp16, output, 1.0f, ctx.beta, ctx.stream);
-        return DensePath::FP16_CACHE;
-    }
-    // FP16-resident or dequantable source with no cache entry: the source IS
-    // the weight (e.g. only the fp8_ssm_proj decode sidecar exists). Routes
-    // through the uncached fallback exactly as the pre-sidecar Undefined tier
-    // did; falling further through would hand cuBLAS a null payload.
-    if (h.source_data && (h.source_qtype == QType::F16 || h.source_qtype == QType::BF16 ||
-                          dequant_gpu_supported(h.source_qtype))) {
-        Tensor weight(const_cast<void*>(h.source_data), h.source_qtype, 2, h.shape, true);
-        weight.kind = h.kind;
-        weight.scales = h.source_scales;
-        weight.tensor_scale = h.source_tensor_scale;
-        gemm_dispatch_uncached_fallback(input, weight, output, ctx, ctx.mode.decode_rows);
-        return DensePath::UNCACHED_FALLBACK;
-    }
-    return DensePath::UNSET;
-}
-
-// GGUF source with an NVFP4 decode-only overlay (mode 1 additive): for
-// prefill (M>1) must dequant the ORIGINAL Q*_K source to FP16, since
-// running prefill on the 4-bit NVFP4 overlay corrupts the prompt context
-// and degenerates output. Reached only when no FP16/FP8 prefill cache
-// exists (sm_120 disables FP8 prefill, #428). Decode rows read the NVFP4
-// cache instead (M=1 and 2..32-row small-M, #1897). Native NVFP4
-// SafeTensors models are excluded (source_qtype rejected by dequant_gpu_supported()) and use the NVFP4
-// tile path.
-static DensePath gguf_overlay_prefill_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                            const GemmContext& ctx, int M) {
-    if (M > 1 && h.source_data != nullptr && dequant_gpu_supported(h.source_qtype) &&
-        (h.primary_tier == StorageTier::NVFP4_SFATOM || h.primary_tier == StorageTier::NVFP4_LINEAR)) {
-        if (imma_source_prefill(h, input, output, ctx, M, ctx.mode.decode_rows))
-            return DensePath::IMMA_SOURCE;
-        gguf_source_fallback(h, input, output, ctx, ctx.mode.decode_rows);
-        return DensePath::GGUF_SOURCE_DEQUANT;
-    }
-    return DensePath::UNSET;
-}
-
-// gemm.nvfp4_prompt_a16_attn (B-85): FP16 activations on the W4A16 decode tile; alpha folds the
-// tensor scale and the decoder's 2^-8 (gemm_nvfp4_f16_tile.h). Declines fall through to W4A4.
-static DensePath prompt_a16_route(const GemmRouter& ex, const WeightHandle& h, const Tensor& input,
-                                  Tensor& output, const GemmContext& ctx, int M) {
-    if (NvFP4QuantResult nv; input.qtype == QType::F16 && output.qtype == QType::F16 &&
-                             prompt_a16_view(h, M, ex.dispatch_policy().gemm.nvfp4_prompt_a16_attn, nv) &&
-                             input.shape[1] == nv.K && output.shape[1] == nv.N &&
-                             gemm_nvfp4_f16_tile(input.data, nv.packed_data, nv.micro_scales, output.data, M,
-                                                 static_cast<int>(nv.N), static_cast<int>(nv.K),
-                                                 nv.tensor_scale * 256.0f, ctx.beta, false, ctx.stream)) {
-        static LogOnce logged;  // activity proof, once
-        if (logged.first()) {
-            IMP_LOG_INFO("nvfp4_prompt_a16_attn: W4A16 prompt GEMM ACTIVE (M=%d N=%lld K=%lld)", M,
-                         static_cast<long long>(nv.N), static_cast<long long>(nv.K));
-        }
-        return DensePath::NVFP4_PROMPT_A16;
-    }
-    return DensePath::UNSET;
-}
-
-// ---- NVFP4_SFATOM tier prefill via GemmKernelRegistry (own tile GEMM, qscratch buffers) ----
-static DensePath sfatom_tier_prefill_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                           const GemmContext& ctx, int M) {
-    if (M > 1 && h.primary_tier == StorageTier::NVFP4_SFATOM) {
-        // Act-quant dedupe (QKV / gate-up share one normed input, see the
-        // with_act_quant_hint call sites) and the beta=1 decline live in the helper.
-        if (dispatch_nvfp4_sfatom_prefill(sfatom_weight_of(h), input, output, ctx, M, h.act_scale))
-            return DensePath::NVFP4_TILE;
-        // FP8 fallback for NVFP4_SFATOM (legacy path)
-        if (const FP8CacheEntry* fp8 = h.entries.fp8) {
-            int64_t wshape[2] = {h.shape[0], h.shape[1] * 2};
-            Tensor fp8_w(fp8->weight.data, QType::FP8_E4M3, 2, wshape, true);
-            gemm_cublaslt(input, fp8_w, output, 1.0f, ctx.beta, nullptr, fp8->d_scale, ctx.stream);
-            return DensePath::NVFP4_TIER_FP8;
-        }
-    }
-    return DensePath::UNSET;
-}
-
-// Native-NVFP4 prefill (M>1) safety net: dequant the packed weight to FP16
-// and run gemm() (cuBLASLt). Reached when the NVFP4 tile path declines and
-// there is no FP16/FP8 prefill companion (native source rejected by
-// dequant_gpu_supported()). Without this, dispatch falls to the generic
-// gemm(), which hands cuBLAS an unsupported FP16xINT8 GEMM
-// (CUBLAS_STATUS_NOT_SUPPORTED) -> silent repeated-token garbage + IMA
-// (hit Qwen3.6-35B-A3B-NVFP4's shared-expert gate/up). Slower than the tile GEMM but correct; only
-// fires on decline.
-static DensePath native_nvfp4_dequant_route(const WeightHandle& h, const Tensor& input, Tensor& output,
-                                            const GemmContext& ctx, int M) {
-    if (M > 1 && h.source_data && h.source_scales &&
-        (h.primary_tier == StorageTier::NVFP4_SFATOM || h.primary_tier == StorageTier::NVFP4_LINEAR) &&
-        (h.source_qtype == QType::NVFP4 || h.source_qtype == QType::INT8)) {
-        NvFP4QuantResult nv;
-        nv.packed_data = const_cast<void*>(h.source_data);
-        nv.micro_scales = h.source_scales;
-        nv.tensor_scale = h.source_tensor_scale;
-        nv.N = h.shape[0];
-        nv.K = h.shape[1] * 2;  // packed K/2 → logical K
-        gemm_nvfp4(nv, input, output, ctx.stream, ctx.beta, ctx.nvfp4_dequant_ws());
-        return DensePath::NVFP4_DEQUANT;
-    }
-    return DensePath::UNSET;
-}
-
-// MXFP4 tier: prompt rows, and fp32 rows the MXFP4 GEMV cannot write.
-static DensePath mxfp4_prefill_route(const QuantScratch& qscratch, const WeightHandle& h, const Tensor& input,
-                                     Tensor& output, const GemmContext& ctx, int M) {
-    if ((M > 1 || output.qtype == QType::F32) && h.primary_tier == StorageTier::MXFP4) {
-        mxfp4_prefill_gemm(qscratch, h, input, output, ctx);
-        return DensePath::MXFP4_PREFILL;
-    }
-    return DensePath::UNSET;
 }
 
 DensePath GemmRouter::gemm_via_handle_(const WeightHandle& h, const Tensor& input, Tensor& output,
                                        const GemmContext& ctx) {
-    // Activation calibration ([calibration] enabled). Placed before the tier
-    // switch so the statistic is the activation the weight consumes, not
-    // whatever a particular tier's kernel happens to materialise.
+    // Activation calibration ([calibration] enabled): the activation the weight consumes, before any tier.
     if (svc_.calib)
         svc_.calib->accumulate(svc_.cur_layer, h.kind, input, ctx.stream);
 
-    if (const DensePath p = gdn_proj_prefill_copy_route(h, input, output, ctx, svc_.qscratch, svc_.wcache);
-        p != DensePath::UNSET)
-        return p;
-
-    if (i8b32_decode(h, input, output, ctx))
-        return DensePath::GEMV_I8B32;
-
-    // Phase 4b freed the source: rebuild it from a copy, never read source_data.
-    if (h.source_released) {
-        released_source_gemm_(h, input, output, ctx);
-        return DensePath::RELEASED_SOURCE;
+    DenseGemmFacts f = dense_facts_(h, input, output, ctx);
+    DensePath p = select_dense_path(f);
+    while (!run_dense_path_(p, h, input, output, ctx)) {
+        IMP_CHECK(dense_path_can_decline(p), "gemm_via_handle_: %s refused but cannot decline",
+                  dense_path_name(p));
+        f.decline(p);
+        p = select_dense_path(f);
     }
-
-    if (h.primary_tier == StorageTier::Undefined)
-        return undefined_tier_route(h, input, output, ctx);
-
-    int M = static_cast<int>(input.shape[0]);
-
-    if (M == 1 && ctx.beta == 0.0f) {
-        if (const DensePath p = decode_gemv_route(h, input, output, ctx); p != DensePath::UNSET)
-            return p;
-    }
-
-    // ---- Prefill (M>1): use prefill_tier for GEMM dispatch ----
-    {
-        StorageTier prefill = h.prefill_tier;
-        if (prefill == StorageTier::Undefined)
-            prefill = h.primary_tier;
-        // Graph-captured verify steps above kSpecVerifyA16MaxRows rows take the small-M block; eager
-        // verify keeps the batched GEMV (smallm there: 10.93 -> 15.02 ms per verify).
-        const bool verify_smallm = ctx.spec_verify_small_m && verify_smallm_rows_(ctx.mode, M);
-
-        if (const DensePath p = verify_overlay_route(h, input, output, ctx, M, verify_smallm);
-            p != DensePath::UNSET)
-            return p;
-        if (const DensePath p = verify_native_route(h, input, output, ctx, M, verify_smallm);
-            p != DensePath::UNSET)
-            return p;
-        if (const DensePath p = smallm_route(*this, h, input, output, ctx, M, verify_smallm);
-            p != DensePath::UNSET)
-            return p;
-        if (const DensePath p = gguf_small_m_route(h, input, output, ctx, M, prefill); p != DensePath::UNSET)
-            return p;
-        if (const DensePath p = fp16_tier_route(h, input, output, ctx, prefill); p != DensePath::UNSET)
-            return p;
-        if (prefill == StorageTier::FP8) {
-            if (const FP8CacheEntry* fp8 = h.entries.fp8) {
-                gemm_fp8_prefill_(h, *fp8, input, output, ctx);
-                return DensePath::FP8_PREFILL;
-            }
-        }
-    }
-
-    if (const DensePath p = gguf_overlay_prefill_route(h, input, output, ctx, M); p != DensePath::UNSET)
-        return p;
-    if (const DensePath p = prompt_a16_route(*this, h, input, output, ctx, M); p != DensePath::UNSET)
-        return p;
-    if (const DensePath p = sfatom_tier_prefill_route(h, input, output, ctx, M); p != DensePath::UNSET)
-        return p;
-    if (const DensePath p = native_nvfp4_dequant_route(h, input, output, ctx, M); p != DensePath::UNSET)
-        return p;
-
-    if (const DensePath p = mxfp4_prefill_route(svc_.qscratch, h, input, output, ctx, M);
-        p != DensePath::UNSET)
-        return p;
-
-    return gemm_handle_last_route(h, input, output, ctx, ctx.mode.decode_rows, svc_.ws.shared(),
-                                  svc_.ws.shared_size());
+    if (f.M > 32 && f.has_mxfp8_prefill)
+        log_mxfp8_prefill_copy_route(h, f.M, ctx.beta, p == DensePath::MXFP8_PREFILL_COPY);
+    if (f.M > 32 && f.has_nvfp4_prefill && p != DensePath::MXFP8_PREFILL_COPY)
+        log_nvfp4_prefill_copy_route(h, f.M, ctx.beta, p == DensePath::NVFP4_PREFILL_COPY);
+    return p;
 }
 
 // The small-M family (scratch growth, producer fusions, sibling dispatch) lives in gemm_router_smallm.cpp,

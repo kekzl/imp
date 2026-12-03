@@ -8,6 +8,7 @@
 #include "core/tensor.h"
 #include "core/tensor_kind.h"
 #include "exec/exec_services.h"
+#include "exec/gemm/dense_gemm_decision.h"
 #include "exec/gemm_mode.h"
 #include "exec/inference_state.h"
 #include "exec/weight_cache_entries.h"
@@ -220,6 +221,15 @@ private:
                               Tensor& output, const GemmContext& ctx);
     // offload_enter_: a streamed layer's handle.source_data follows its matmul's current data.
     void rebind_streamed_sources_(int layer);
+    // Facts select_dense_path (exec/gemm/dense_gemm_decision.h) decides gemm_via_handle_ from.
+    [[nodiscard]] DenseGemmFacts dense_facts_(const WeightHandle& h, const Tensor& input,
+                                              const Tensor& output, const GemmContext& ctx) const;
+    // Launches one ladder exit; false = its kernel refused at launch (dense_path_can_decline).
+    [[nodiscard]] bool run_dense_path_(DensePath p, const WeightHandle& h, const Tensor& input,
+                                       Tensor& output, const GemmContext& ctx);
+    // run_dense_path_ for the exits after the FP16 tier.
+    [[nodiscard]] bool run_prompt_path_(DensePath p, const WeightHandle& h, const Tensor& input,
+                                        Tensor& output, const GemmContext& ctx);
     // Source freed in Phase 4b: rebuild from a copy (gemm_router_released.cpp).
     void released_source_gemm_(const WeightHandle& h, const Tensor& input, Tensor& output,
                                const GemmContext& ctx);
