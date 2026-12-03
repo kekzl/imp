@@ -291,6 +291,9 @@ ImpError imp_lora_load(ImpContext ctx, const char* path, int32_t* out_id) {
         int id = ctx->engine->steering().lora_load(path);
         if (id <= 0)
             return IMP_ERROR_INVALID_MODEL;
+        // Mixed batches (roadmap row 129): the new adapter is in every forward from now on.
+        if (ctx->engine->steering().lora_mixed())
+            ctx->engine->invalidate_forward_graphs("lora_load");
         *out_id = id;
         return IMP_SUCCESS;
     } catch (const std::exception& e) {

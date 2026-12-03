@@ -480,6 +480,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/phrase_regex.cpp
     src/runtime/steering/steering_cfg.cpp
     src/runtime/steering/steering_lora.cpp
+    src/runtime/lora/lora_rows_bind.cpp
     src/runtime/init/init_resolver.cpp
     src/runtime/init/init_plan.cpp
     src/runtime/init/init_inkling.cpp
@@ -614,12 +615,14 @@ set(IMP_EXEC_SOURCES
     src/exec/output/exec_sampler_prompt_logprobs.cu
     src/exec/gemm/gemm_router_lm_head.cpp
     src/exec/steering/exec_steering_lora.cpp
+    src/exec/steering/lora_batch_device.cpp
     src/exec/layer_extras/layer_extras_looped.cpp
     src/exec/steering/exec_steering_control_vector.cu
     src/exec/steering/exec_steering_logit_lens.cpp
     src/exec/steering/exec_steering_sae.cu
     src/exec/sae_load.cpp
     src/lora/lora_adapter.cpp
+    src/lora/lora_batch.cpp
     src/model/looped_adapter.cpp
     src/model/model_loop.cpp
     src/lora/control_vector.cpp
@@ -1076,6 +1079,8 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_head_graph.cpp
         tests/test_forward_profile.cpp
         tests/test_lora_dims.cpp
+        # Mixed-adapter batches (roadmap row 129): slot pool, admission gate, row map, BGMV host twin.
+        tests/test_lora_batch.cpp
         tests/test_looped_adapter.cpp
         tests/test_control_vector.cpp
         tests/test_sae.cpp

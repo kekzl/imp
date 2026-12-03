@@ -1,12 +1,16 @@
-// LoRA hot-swap (#522): load, select and free adapters. One adapter is active engine-wide (executor
-// pointer, captured graphs); Engine::lora_set re-captures graphs on a switch and logs it.
+// LoRA hot-swap (#522): load, select and free adapters. Single-adapter engine: one adapter engine-wide
+// (executor pointer, captured graphs), Engine::lora_set re-captures graphs on a switch. Mixed engine
+// (server.lora_batch_adapters > 1, roadmap row 129): every loaded adapter holds a slot, rows pick theirs.
 
 #include "runtime/steering/request_steering.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/inkling_forward.h"  // InklingRuntime, kInklingLoraTargets
 #include "lora/lora_adapter.h"
+#include "lora/lora_batch.h"
 #include "model/model.h"
+#include "runtime/config.h"
+#include "runtime/request.h"
 
 #include <algorithm>
 
@@ -55,13 +59,41 @@ int RequestSteering::lora_load(const std::string& path) {
             return 0;
         }
     }
+    // Mixed batches (roadmap row 129): the slot table and row buffers at the first load (I2), before the
+    // scratch, whose mixed size covers every row count.
+    const int slots = ink ? 0 : lora_batch_slots(svc_.rc.server.lora_batch_adapters);
+    if (executor && slots > 0 &&
+        !executor->steering().lora_batch().init(slots, n_layers, std::max(executor->max_tokens(), 1))) {
+        IMP_LOG_ERROR("LoRA: %s refused: mixed-adapter tables not allocated", path.c_str());
+        return 0;
+    }
     // I2: the rank scratch now, not when a request switches to the adapter.
     if (executor && !executor->steering().reserve_lora_scratch(a->max_rank())) {
         IMP_LOG_ERROR("LoRA: %s refused: no VRAM for its rank scratch", path.c_str());
         return 0;
     }
+    const int id = static_cast<int>(lora_adapters_.size()) + 1;  // 1-based, never reused
+    if (lora_mixed()) {
+        if (executor->steering().lora_batch().attach(id, a.get()) < 0) {
+            IMP_LOG_ERROR(
+                "LoRA: %s refused: all %d mixed-batch slots hold adapters (server.lora_batch_adapters)",
+                path.c_str(), executor->steering().lora_batch().pool().capacity());
+            return 0;
+        }
+        executor->steering().lora_batch_sync();  // the caller re-captures graphs: the view grew
+    }
     lora_adapters_.push_back(std::move(a));
-    return static_cast<int>(lora_adapters_.size());  // 1-based id
+    return id;
+}
+
+bool RequestSteering::lora_mixed() const {
+    return svc_.executor && svc_.executor->steering().lora_batch().active();
+}
+
+int RequestSteering::lora_id_for(const Request& req) const {
+    if (lora_mixed() && req.lora_id != 0)
+        return req.lora_id;
+    return active_lora_;
 }
 
 bool RequestSteering::lora_select(int id, bool& changed) {
@@ -75,6 +107,11 @@ bool RequestSteering::lora_select(int id, bool& changed) {
     if (id == active_lora_)
         return true;
     active_lora_ = id;
+    if (lora_mixed()) {
+        // The adapter of requests that name none; rows read it through their slot, no re-capture.
+        svc_.executor->steering().lora_batch().set_default(id);
+        return true;
+    }
     svc_.executor->steering().set_lora(id == 0 ? nullptr : lora_adapters_[id - 1].get());
     changed = true;  // captured graphs hold the previous forward (with/without the LoRA kernels)
     return true;
@@ -85,6 +122,10 @@ bool RequestSteering::lora_loaded(int id) const {
 }
 
 void RequestSteering::lora_free(int id) {
+    if (lora_mixed()) {
+        svc_.executor->steering().lora_batch().detach(id);
+        svc_.executor->steering().lora_batch_sync();  // the caller re-captures graphs: the view shrank
+    }
     lora_adapters_[id - 1].reset();
     IMP_LOG_INFO("LoRA: adapter %d unloaded", id);
 }

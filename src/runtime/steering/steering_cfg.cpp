@@ -47,6 +47,8 @@ std::shared_ptr<Request> RequestSteering::cfg_admit(std::shared_ptr<Request> req
     shadow->cfg = std::make_shared<CfgState>();
     shadow->cfg->owner = req;
     shadow->ignore_eos = true;  // ends with its owner, never on its own
+    shadow->lora_id =
+        req->lora_id;  // the unconditional branch runs the same adapter (mixed batches, row 129)
     shadow->max_tokens = req->max_tokens + 8;
     shadow->trace_id = req->trace_id.empty() ? std::string() : req->trace_id + "-cfg";
     cfg_shadows_.push_back(shadow);

@@ -12,6 +12,7 @@
 #include "memory/kv_cache_manager.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
+#include "runtime/lora/lora_rows_bind.h"
 #include "runtime/qwen3vl/mrope_binder.h"
 #include "runtime/request.h"
 #include "runtime/stop/stop_and_snapshot.h"
@@ -123,6 +124,7 @@ bool DecodeGraphRunner::launch_constrained(const std::shared_ptr<Request>& req, 
     // Prime the pipeline: forward for the NEXT token starts now; the mask for
     // it is computed on the next tick (the FSM already absorbed first_token in
     // step_decode_process_outputs).
+    lora_bind_uniform(*svc_.executor, *req, 1, stream);  // mixed-adapter row (roadmap row 129)
     if (!p.runner.execute(stream)) {
         teardown_constrained(/*synchronize=*/true);
         return false;
@@ -185,9 +187,12 @@ int DecodeGraphRunner::step_constrained(std::shared_ptr<Request>& finished) {
     //    d_token (just written by the sampler) on the GPU timeline.
     bool more = (p.produced + 1 < p.budget) &&
                 (static_cast<int>(req->output_tokens.size()) + 1 < req->max_tokens);
-    if (more)
+    if (more) {
+        // Another forward on this stream may have bound its rows since the last tick (roadmap row 129).
+        lora_bind_uniform(*svc_.executor, *req, 1, stream);
         // false only without a decode fn; capture/replay failures fall back to eager inside execute().
         (void)p.runner.execute(stream);
+    }
     p.forward_in_flight = more;
 
     // 3. Wait only for the sampled token (GPU continues in forward N+1).

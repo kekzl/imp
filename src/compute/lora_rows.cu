@@ -1,10 +1,13 @@
 // LoRA delta over row-strided fp16 buffers: t = x . A^T, y += scale * t . B^T (compute/lora_rows.h).
-// The decode GEMV of executor_lora.cpp is the rows = 1 case of these kernels.
+// The decode GEMV of executor_lora.cpp is the rows = 1 case of these kernels. The gathered pair (roadmap
+// row 129) runs the same per-row device code with the adapter picked per row, so a row's bits do not
+// depend on which adapters share its batch.
 
 #include "compute/lora_rows.h"
 
 #include "core/logging.h"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace imp {
@@ -27,17 +30,12 @@ __device__ __forceinline__ float dot8(const uint4& a, const uint4& b) {
     return s;
 }
 
-// t[row][j] = dot(A[j, :], x[row, :]), fp32: one block per (rank row j, row). Vec: K and ldx multiples
-// of 8, A and x 16-byte aligned; 4 x 16-byte loads in flight per thread (the scalar loop took 12.2 us
-// per call on Looped-Qwen3.8 decode, 264 calls per token).
+// This thread's share of dot(arow, xrow). Vec: K and ldx multiples of 8, A and x 16-byte aligned; 4 x
+// 16-byte loads in flight per thread (the scalar loop took 12.2 us per call on Looped-Qwen3.8 decode,
+// 264 calls per token).
 template <bool Vec>
-__global__ void lora_rows_a_k(const half* __restrict__ A, const half* __restrict__ x, int ldx,
-                              float* __restrict__ t, int r, int K) {
-    const int j = blockIdx.x;
-    if (j >= r)
-        return;
-    const half* arow = A + (static_cast<int64_t>(j) * K);
-    const half* xrow = x + (static_cast<int64_t>(blockIdx.y) * ldx);
+__device__ __forceinline__ float a_partial(const half* __restrict__ arow, const half* __restrict__ xrow,
+                                           int K) {
     float acc = 0.0f;
     if constexpr (Vec) {
         const uint4* a4 = reinterpret_cast<const uint4*>(arow);
@@ -59,6 +57,11 @@ __global__ void lora_rows_a_k(const half* __restrict__ A, const half* __restrict
         for (int k = threadIdx.x; k < K; k += kThreads)
             acc += __half2float(arow[k]) * __half2float(xrow[k]);
     }
+    return acc;
+}
+
+// Block sum of acc (warp butterfly, then warps 0..7 in order); thread 0 stores it.
+__device__ __forceinline__ void block_sum_store(float acc, float* __restrict__ dst) {
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1)
         acc += __shfl_xor_sync(0xffffffffu, acc, o);
@@ -70,8 +73,29 @@ __global__ void lora_rows_a_k(const half* __restrict__ A, const half* __restrict
         float s = 0.0f;
         for (int w = 0; w < kThreads / 32; ++w)
             s += red[w];
-        t[(static_cast<int64_t>(blockIdx.y) * r) + j] = s;
+        *dst = s;
     }
+}
+
+// *yi += scale * dot(brow, trow) over r, rounded to fp16 once.
+__device__ __forceinline__ void b_apply(const half* __restrict__ brow, const float* __restrict__ trow,
+                                        half* __restrict__ yi, float scale, int r) {
+    float acc = 0.0f;
+    for (int k = 0; k < r; k++)
+        acc += __half2float(brow[k]) * trow[k];
+    *yi = __float2half(__half2float(*yi) + (scale * acc));
+}
+
+// t[row][j] = dot(A[j, :], x[row, :]), fp32: one block per (rank row j, row).
+template <bool Vec>
+__global__ void lora_rows_a_k(const half* __restrict__ A, const half* __restrict__ x, int ldx,
+                              float* __restrict__ t, int r, int K) {
+    const int j = blockIdx.x;
+    if (j >= r)
+        return;
+    const float acc = a_partial<Vec>(A + (static_cast<int64_t>(j) * K),
+                                     x + (static_cast<int64_t>(blockIdx.y) * ldx), K);
+    block_sum_store(acc, t + (static_cast<int64_t>(blockIdx.y) * r) + j);
 }
 
 // y[row][i] += scale * dot(B[i, :], t[row, :]): r is tiny, one thread per output column.
@@ -80,13 +104,41 @@ __global__ void lora_rows_b_k(const half* __restrict__ B, const float* __restric
     const int i = (blockIdx.x * blockDim.x) + threadIdx.x;
     if (i >= N)
         return;
-    const half* brow = B + (static_cast<int64_t>(i) * r);
-    const float* trow = t + (static_cast<int64_t>(blockIdx.y) * r);
-    half* yrow = y + (static_cast<int64_t>(blockIdx.y) * ldy);
-    float acc = 0.0f;
-    for (int k = 0; k < r; k++)
-        acc += __half2float(brow[k]) * trow[k];
-    yrow[i] = __float2half(__half2float(yrow[i]) + (scale * acc));
+    b_apply(B + (static_cast<int64_t>(i) * r), t + (static_cast<int64_t>(blockIdx.y) * r),
+            y + (static_cast<int64_t>(blockIdx.y) * ldy) + i, scale, r);
+}
+
+// Gathered A: block (j, row) of the row's own adapter; base rows, absent pairs and j past the adapter's
+// rank exit before the first load. The Vec predicate is the host one of lora_delta_rows, per adapter.
+__global__ void lora_gather_a_k(const LoraSlotPair* __restrict__ table, const int* __restrict__ row_slot,
+                                const half* __restrict__ x, int ldx, float* __restrict__ t, int ldt, int K) {
+    const int slot = row_slot[blockIdx.y];
+    if (slot < 0)
+        return;
+    const LoraSlotPair p = table[slot];
+    const int j = blockIdx.x;
+    if (p.A == nullptr || p.B == nullptr || j >= p.r)
+        return;
+    const half* arow = static_cast<const half*>(p.A) + (static_cast<int64_t>(j) * K);
+    const half* xrow = x + (static_cast<int64_t>(blockIdx.y) * ldx);
+    const bool vec = K % 8 == 0 && ldx % 8 == 0 &&
+                     ((reinterpret_cast<uintptr_t>(p.A) | reinterpret_cast<uintptr_t>(x)) % 16) == 0;
+    const float acc = vec ? a_partial<true>(arow, xrow, K) : a_partial<false>(arow, xrow, K);
+    block_sum_store(acc, t + (static_cast<int64_t>(blockIdx.y) * ldt) + j);
+}
+
+__global__ void lora_gather_b_k(const LoraSlotPair* __restrict__ table, const int* __restrict__ row_slot,
+                                const float* __restrict__ t, int ldt, half* __restrict__ y, int ldy, int N) {
+    const int slot = row_slot[blockIdx.y];
+    if (slot < 0)
+        return;
+    const LoraSlotPair p = table[slot];
+    const int i = (blockIdx.x * blockDim.x) + threadIdx.x;
+    if (p.A == nullptr || p.B == nullptr || p.r <= 0 || i >= N)
+        return;
+    b_apply(static_cast<const half*>(p.B) + (static_cast<int64_t>(i) * p.r),
+            t + (static_cast<int64_t>(blockIdx.y) * ldt), y + (static_cast<int64_t>(blockIdx.y) * ldy) + i,
+            p.scale, p.r);
 }
 
 }  // namespace
@@ -104,6 +156,24 @@ void lora_delta_rows(const LoraRowsArgs& a, cudaStream_t s) {
     lora_rows_b_k<<<dim3((a.N + kThreads - 1) / kThreads, a.rows), kThreads, 0, s>>>(a.B, a.t, a.y, a.ldy,
                                                                                      a.scale, a.N, a.r);
     IMP_CUDA_CHECK_LAUNCH();
+}
+
+void lora_delta_rows_gathered(const LoraGatherArgs& a, cudaStream_t s) {
+    if (a.rows <= 0 || a.max_r <= 0)
+        return;
+    constexpr int kRowsPerLaunch = 65535;  // gridDim.y limit: longer prefills run in row chunks
+    for (int r0 = 0; r0 < a.rows; r0 += kRowsPerLaunch) {
+        const int n = std::min(kRowsPerLaunch, a.rows - r0);
+        const int* slot = a.row_slot + r0;
+        const half* x = a.x + (static_cast<int64_t>(r0) * a.ldx);
+        float* t = a.t + (static_cast<int64_t>(r0) * a.max_r);
+        half* y = a.y + (static_cast<int64_t>(r0) * a.ldy);
+        lora_gather_a_k<<<dim3(a.max_r, n), kThreads, 0, s>>>(a.table, slot, x, a.ldx, t, a.max_r, a.K);
+        IMP_CUDA_CHECK_LAUNCH();
+        lora_gather_b_k<<<dim3((a.N + kThreads - 1) / kThreads, n), kThreads, 0, s>>>(a.table, slot, t,
+                                                                                      a.max_r, y, a.ldy, a.N);
+        IMP_CUDA_CHECK_LAUNCH();
+    }
 }
 
 }  // namespace imp
