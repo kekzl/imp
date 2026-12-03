@@ -22,7 +22,8 @@ added three more friend structs (`AttnLayerPass`, `FfnLayerPass`, `GdnLayerPass`
 | back-pointer | `GraphExecutor*` | none; a sibling component is a reference bound at construction (declared earlier) |
 | gate | none on the coupling | `friend` declarations in `executor.h` 3 -> 0 by step 4; no `GraphExecutor` in a component header |
 
-Overriding the D2 verdict is the owner's call; until it is made, this plan is a proposal.
+Owner 2026-12-03: the D2 verdict is lifted for this pattern (`SETTLED.md`); B-173 tracks it,
+B-174 the `weight_upload.cpp` part.
 
 ## Clusters
 
