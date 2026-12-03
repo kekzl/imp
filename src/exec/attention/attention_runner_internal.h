@@ -7,6 +7,7 @@
 #include "compute/attention_fa2_hd512.h"
 #include "exec/attention_dispatch_rules.h"
 #include "exec/attention_prefill_args.h"
+#include "exec/attention/vision_bidir_rerun.h"
 #include "exec/executor_kernels.h"
 #include "exec/executor_helpers.h"
 #include "exec/executor_gemv_helpers.h"

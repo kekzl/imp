@@ -3,6 +3,7 @@
 // the epilogue: serial_prefill_forward.cpp.
 
 #include "runtime/prefill/serial_prefill.h"
+#include "runtime/media/media_frontend.h"
 #include "runtime/prompt_tail.h"
 #include "runtime/snapshot_boundary.h"
 #include "runtime/config.h"
@@ -33,7 +34,33 @@ bool meta_ok(Request& req, cudaError_t err, const char* op) {
     }
     return err == cudaSuccess;
 }
+
+// HF use_bidirectional_attention "vision" (B-175): fills the prompt's picture runs once, then moves the
+// chunk end out of a picture (its earlier rows would miss the picture's later keys). false: the move
+// passes the chunk cap `eff`.
+bool image_safe_chunk(Request& req, int32_t soft_id, int offset, int eff, int& chunk_len, bool& is_last) {
+    if (req.image_spans.empty())
+        req.image_spans = token_runs(req.input_tokens, soft_id);
+    const int safe = span_safe_chunk_len(offset, chunk_len, req.image_spans);
+    if (safe == chunk_len)
+        return true;
+    if (safe > eff) {
+        IMP_LOG_ERROR("prefill: chunk cap %d cannot hold the picture at %d, cancelling request %d", eff,
+                      offset, req.id);
+        req.status = RequestStatus::CANCELLED;
+        return false;
+    }
+    chunk_len = safe;
+    is_last = offset + safe >= static_cast<int>(req.input_tokens.size());
+    return true;
+}
 }  // namespace
+
+int32_t SerialPrefill::bidir_image_token() const {
+    return svc_.model && svc_.model->config().vision_bidir_sliding && media_.mmproj().is_available()
+               ? media_.mmproj().soft_token_id()
+               : -1;
+}
 
 // Returns true for full-attention models (Qwen3, Llama, Mistral) and hybrid
 // GDN+MoE / Mamba2+MoE models (Qwen3.5/3.6, Nemotron-H) with any KV dtype that
@@ -167,6 +194,9 @@ SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effecti
         c.chunk_len = snap_chunk;
         c.is_last = false;
     }
+    if (const int32_t img = bidir_image_token();
+        img >= 0 && !image_safe_chunk(req, img, offset, c.eff, c.chunk_len, c.is_last))
+        return Outcome::Cancelled;
 
     c.ctx_len = offset + c.chunk_len;
     svc_.executor->workspace().arena().resize_workspace(c.chunk_len, stream);
@@ -293,6 +323,10 @@ SerialPrefill::Outcome SerialPrefill::allocate_kv(Request& req, const SnapshotIn
                     chunk_len = effective_chunk;
                     is_last_chunk = false;
                 }
+                if (const int32_t img = bidir_image_token();
+                    img >= 0 &&
+                    !image_safe_chunk(req, img, offset, effective_chunk, chunk_len, is_last_chunk))
+                    return Outcome::Cancelled;
                 ctx_len = offset + chunk_len;
                 svc_.executor->workspace().arena().resize_workspace(chunk_len, pf_stream);
             }

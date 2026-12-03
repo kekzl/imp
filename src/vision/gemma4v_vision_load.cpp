@@ -3,6 +3,7 @@
 #include "core/fp_bits.h"
 #include "core/logging.h"
 #include "model/model_limits.h"
+#include "vision/gemma4v_geometry.h"
 #include "vision/vision_pipeline.h"
 
 #include <array>
@@ -273,16 +274,17 @@ std::expected<void, std::string> apply_gemma4v_processor_config(const JValue* ip
         c.image_mean[ch] = (m + (0.5f * s)) / r;
         c.image_std[ch] = (0.5f * s) / r;
     }
-    // HF get_aspect_ratio_preserving_size on a square: floor(sqrt(max_soft)) pooled cells a side.
-    const int cells = static_cast<int>(std::floor(std::sqrt(static_cast<double>(max_soft))));
-    const int grid = cells * c.n_merge;
-    if (cells <= 0 || grid > c.pos_embed_grid)
+    // HF get_aspect_ratio_preserving_size on a square (any square picture): floor(sqrt(max_soft)) cells a
+    // side.
+    const auto sq = gemma4v_aspect_grid(1, 1, c.patch_size, max_soft, c.n_merge);
+    if (!sq || sq->grid_h > c.pos_embed_grid)
         return std::unexpected("max_soft_tokens " + std::to_string(max_soft) + " gives a " +
-                               std::to_string(grid) + "-patch side past position_embedding_size " +
+                               std::to_string(sq ? sq->grid_h : 0) +
+                               "-patch side past position_embedding_size " +
                                std::to_string(c.pos_embed_grid));
-    c.image_size = grid * c.patch_size;
-    c.num_patches = grid * grid;
-    c.num_image_tokens = cells * cells;
+    c.image_size = sq->px_h;
+    c.num_patches = sq->grid_h * sq->grid_w;
+    c.num_image_tokens = sq->tokens;
     return {};
 }
 

@@ -1,8 +1,10 @@
 // AttentionRunner helpers split from attention_runner.cpp (file-size gate): the separate QK RMSNorm, the
 // n == 1 dp4a QKV route, the wo Q8_1 input, the MLA q_lora Q projection, the Cohere2 parallel-block
-// residual pair, the I8B32 q|k|v decode launch, the attention workspace views, the chunk-capture K/V scratch.
+// residual pair, the I8B32 q|k|v decode launch, the attention workspace views, the chunk-capture K/V scratch,
+// the chunked-prefill KV dtype check.
 #include "core/logging.h"
 #include "exec/attention/attention_runner.h"
+#include "exec/attention/attention_runner_pass.h"
 #include "exec/activation_calibrator.h"
 #include "exec/gemm/gemm_router.h"
 #include "exec/inference_state.h"
@@ -266,6 +268,24 @@ bool AttentionRunner::take_chunk_capture_scratch_() {
     IMP_LOG_INFO("chunk-capture K/V scratch: 2x %.1f MiB taken from the engine arena",
                  chunk_capture_bytes_ / (1024.0 * 1024.0));
     return true;
+}
+
+void AttnLayerPass::check_chunk_kv_dtype() const {
+    KVCache* cache = state.kv_cache;
+    QType kvt = cache->qtype();
+    // Defense-in-depth: engine resolves out-of-scope models to chunk_size=0,
+    // so this code only runs for FP16 / FP8 / NVFP4 / MXFP4_KV KV.
+    const bool kvt_ok = (kvt == QType::F16 || kvt == QType::FP8_E4M3 || kvt == QType::NVFP4 ||
+                         kvt == QType::MXFP4_KV || kvt == QType::INT4 || kvt == QType::INT8);
+    // sliding_active and attn_shapes_vary are both supported: cuBLAS softmax
+    // accepts a sliding_window arg, the rectangular cuBLAS path dispatches
+    // per-layer with nh/nkv/hd. KV dtype remains the only hard gate (gather kernels wired for
+    // FP16/FP8/NVFP4 only).
+    if (!kvt_ok) {
+        IMP_LOG_ERROR("chunked_prefill: unsupported KV dtype %d at L%d — engine should have prevented this",
+                      (int)kvt, layer);
+        std::abort();
+    }
 }
 
 }  // namespace imp

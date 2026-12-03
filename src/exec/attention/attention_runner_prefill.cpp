@@ -91,6 +91,7 @@ void AttnLayerPass::prefill_attend_seq(int seq_n, int q_offset, int row_begin, T
                                    cfg.attn_logit_softcap, stream, ex.svc_.dispatch_policy(), /*q_offset=*/0,
                                    static_cast<const half*>(attn_sinks));
     }
+    rerun_vision_bidir_rows(fa2, state, q_offset);
 
     // Persist K, V into cache for later decode steps
     ex.write_kv_cache(layer, state, stream, row_begin, seq_n, bt_flat, bt_swa_flat, seq_positions);
@@ -120,8 +121,9 @@ void AttnLayerPass::prefill_chunked(int seq_n, int q_offset, int row_begin, Tens
                                                             nkv, hd, cap_replay, layer_sliding_window,
                                                             attn_sinks, stream);
     // APA straight from the FP16 paged cache: no gather, no K/V scratch (FP16 cache only). Tile
-    // cache only over the uncompacted past.
-    if (try_apa_paged_prefill({.rcfg = &ex.svc_.dispatch_policy(), .cap_replay = cap_replay, .q = &seq_q,
+    // cache only over the uncompacted past. Picture rows re-run over the gathered K/V below.
+    if (state.n_image_spans == 0 &&
+        try_apa_paged_prefill({.rcfg = &ex.svc_.dispatch_policy(), .cap_replay = cap_replay, .q = &seq_q,
                                .cache = cache, .kv_layer = kv_layer, .past_bt = past_bt, .kv_bs = kv_bs,
                                .kk = &seq_k, .vv = &seq_v, .att_off = att_off, .o = &seq_ao, .n = seq_n,
                                .nh = nh, .nkv = nkv, .hd = hd, .scale = scale,
@@ -190,6 +192,7 @@ void AttnLayerPass::prefill_chunked(int seq_n, int q_offset, int row_begin, Tens
                              .d_kv_len = cap_replay ? state.context_lens : nullptr,
                              .sinks = attn_sinks};
     chunk_attention_kernel(fa2, plan, seq_q, seq_ao, k_full_t, v_full_t, seq_n, att_ctx, att_off);
+    rerun_vision_bidir_rows(fa2, state, q_offset);
 
     if (!cap_replay && !used_eager_scratch) {
         kv_own.reset();  // stream-ordered, behind the attention above; v_full lives in the same allocation
@@ -197,24 +200,6 @@ void AttnLayerPass::prefill_chunked(int seq_n, int q_offset, int row_begin, Tens
 
     // Persist current chunk's K/V (same as non-chunked path).
     ex.write_kv_cache(layer, state, stream, row_begin, seq_n, bt_flat, bt_swa_flat, seq_positions);
-}
-
-void AttnLayerPass::check_chunk_kv_dtype() const {
-    KVCache* cache = state.kv_cache;
-    QType kvt = cache->qtype();
-    // Defense-in-depth: engine resolves out-of-scope models to chunk_size=0,
-    // so this code only runs for FP16 / FP8 / NVFP4 / MXFP4_KV KV.
-    const bool kvt_ok = (kvt == QType::F16 || kvt == QType::FP8_E4M3 || kvt == QType::NVFP4 ||
-                         kvt == QType::MXFP4_KV || kvt == QType::INT4 || kvt == QType::INT8);
-    // sliding_active and attn_shapes_vary are both supported: cuBLAS softmax
-    // accepts a sliding_window arg, the rectangular cuBLAS path dispatches
-    // per-layer with nh/nkv/hd. KV dtype remains the only hard gate (gather kernels wired for
-    // FP16/FP8/NVFP4 only).
-    if (!kvt_ok) {
-        IMP_LOG_ERROR("chunked_prefill: unsupported KV dtype %d at L%d — engine should have prevented this",
-                      (int)kvt, layer);
-        std::abort();
-    }
 }
 
 // The chunked kernel choice and its preconditions; aborts / throws where the engine's gates and

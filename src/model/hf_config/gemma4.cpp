@@ -135,6 +135,17 @@ bool parse_gemma4_e_variant(const JValue& eff, ModelConfig& cfg) {
 // num_key_value_heads/num_global_key_value_heads define the dual geometry. Builds
 // per-layer vectors so executor_attention.cu picks the right shape/theta per layer.
 bool parse_gemma4_config(const JValue& /*root*/, const JValue& eff, ModelConfig& cfg) {
+    // HF modeling_gemma4.py: "vision" opens the image blocks on sliding layers
+    // (create_masks_for_vision_model), "all" makes every layer non-causal (Gemma4TextAttention.is_causal),
+    // which imp does not run.
+    std::string bidir;
+    jobj_opt_string(eff, "use_bidirectional_attention", bidir);
+    if (!bidir.empty() && bidir != "vision") {
+        IMP_LOG_ERROR("Gemma 4: use_bidirectional_attention '%s' is not supported (null or vision)",
+                      bidir.c_str());
+        return false;
+    }
+    cfg.vision_bidir_sliding = bidir == "vision";
     int global_head_dim = 0;
     int num_global_kv = 0;
     jobj_opt_int(eff, "global_head_dim", global_head_dim);

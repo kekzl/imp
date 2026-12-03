@@ -154,6 +154,8 @@ SerialPrefill::Outcome SerialPrefill::build_state_(std::shared_ptr<Request>& req
     state.n_tokens = c.chunk_len;
     mrope_.bind_prefill(state, *req, offset, c.chunk_len, pf_stream);
     bind_request_vision_(*req, offset, state);
+    state.image_spans = req->image_spans.data();  // empty unless SerialPrefill::plan filled them
+    state.n_image_spans = static_cast<int>(req->image_spans.size());
     state.kv_cache = svc_.kv_cache;
     state.block_tables = c.dev.bt;
     state.block_tables_swa = c.dev.bt_swa;
@@ -244,7 +246,7 @@ bool SerialPrefill::can_capture_(const Chunk& c, const InferenceState& state, bo
            // PLE gathers its n-gram rows on the host per chunk (D2H + sync).
            svc_.model->ngram_table() == nullptr &&
            // n_vision_tokens is a host arg; the graph outlives the request.
-           state.vision_embeddings == nullptr &&
+           state.vision_embeddings == nullptr && state.n_image_spans == 0 &&
            // a capture skips the SAE hook (row 116)
            !ex->steering().sae_armed();
 }
