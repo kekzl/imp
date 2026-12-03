@@ -117,6 +117,12 @@ Four multimodal families are supported, in two shapes. Gemma-3 and Gemma-4 GGUF 
 
 Several images per request are supported on this tower (repeat `--image`, or several `image_url` parts), read in prompt order.
 
+Gemma-4 SafeTensors prompt (both towers above):
+
+- Each image part renders through the model's own chat template where it sits, as HF Gemma4Processor expands it (`<|image>` + 256 x `<|image|>` + `<image|>`, the whitespace beside it trimmed): any user turn, with `tools` and `enable_thinking`.
+- Prompt ids equal HF's on gemma-4-E4B-it for a picture in the second user turn with tools and thinking (358 tokens) and for two pictures between text (531 tokens): `Gemma4vPromptTokens`, fixture `tests/fixtures/gemma4v_prompt.json`.
+- The GGUF mmproj towers keep the first-user-turn layout ([API_FEATURES](API_FEATURES.md#images)).
+
 `Qwen3VLForConditionalGeneration`, `Qwen3VLMoeForConditionalGeneration`, `Qwen3_5MoeForConditionalGeneration` and `Qwen3_5ForConditionalGeneration` are registered; the dense 4B, the Qwen3.6-35B MoE and the dense Qwen3.8-27B are validated end to end. A VL checkpoint also loads text-only: the tower is never run without an image.
 
 `vision_config.model_type` decides, matched against the family registry (`src/vision/vision_family.cpp`): `qwen3_vl`, `qwen3_5` and `qwen3_5_moe` name the Qwen3-VL tower, `internvl_vision` the InternVL one, `gemma4_vision` the Gemma-4 one. Exact names rather than a shape fingerprint on purpose: a checkpoint that merely *resembles* a layout must keep hitting the loud text-only path.

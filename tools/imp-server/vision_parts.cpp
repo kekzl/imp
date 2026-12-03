@@ -179,6 +179,48 @@ std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& p
 
 namespace {
 
+// Mark k -> picture k's HF Gemma4Processor text. "" or the 400 message.
+std::string place_gemma4v_images(const imp::Engine& engine, ChatRequestParams& params,
+                                 const ChatStateSnapshot& snap) {
+    if (!params.videos.empty())
+        return "video parts need a vision model that takes video";
+    const imp::MmprojImageTokens mm = engine.media().mmproj_image_tokens();
+    if (mm.per_image <= 0)
+        return "the vision tower reports no image tokens per picture";
+    std::string text[3];
+    for (int i = 0; const int32_t id : {mm.boi, mm.soft, mm.eoi}) {
+        text[i] = id >= 0 ? snap.tok->token_text(id) : std::string();
+        if (text[i].empty() || snap.tok->find_token(text[i]) != id)
+            return "the tokenizer has no text for the image token " + std::to_string(id);
+        ++i;
+    }
+    const std::vector<std::string> blocks(snap.vision_images.size(),
+                                          imp::server::gemma4v_image_block(text[0], text[1], text[2],
+                                                                           mm.per_image));
+    if (!imp::server::place_trimmed_vision_blocks(params.chat_msgs, blocks))
+        return "the image parts do not pair with their places in the messages";
+    return {};
+}
+
+}  // namespace
+
+bool route_vision_prompt(httplib::Response& res, const imp::Engine* engine, ChatRequestParams& params,
+                         const ChatStateSnapshot& snap, imp::server::VisionPromptRoute& route) {
+    route = imp::server::vision_prompt_route(snap.have_template, snap.has_vision_request,
+                                             !snap.qwen_patches.empty(), snap.chat_tpl.has_jinja(),
+                                             snap.has_vision_request && engine &&
+                                                 engine->media().mmproj().checkpoint_gemma4v());
+    if (route != imp::server::VisionPromptRoute::kTemplate)
+        return true;
+    const std::string err = place_gemma4v_images(*engine, params, snap);
+    if (err.empty())
+        return true;
+    send_json_error(res, 400, "invalid_request_error", err, "messages");
+    return false;
+}
+
+namespace {
+
 std::string preprocess_audio_parts(const imp::AudioPipeline& audio, const ChatRequestParams& params,
                                    ChatStateSnapshot& snap) {
     size_t hash = 0;
@@ -247,7 +289,17 @@ bool prepare_audio_parts(httplib::Response& res, const imp::Engine* engine, Chat
     return false;
 }
 
-bool expand_audio_parts(httplib::Response& res, const imp::Engine* engine, ChatStateSnapshot& snap) {
+bool expand_media_parts(httplib::Response& res, const imp::Engine* engine, ChatStateSnapshot& snap,
+                        imp::server::VisionPromptRoute route) {
+    if (route == imp::server::VisionPromptRoute::kTemplate && engine != nullptr) {
+        const imp::MmprojImageTokens mm = engine->media().mmproj_image_tokens();
+        const std::string err = imp::mmproj_placeholder_error(
+            snap.tokens, mm.soft, static_cast<int64_t>(snap.vision_images.size()) * mm.per_image);
+        if (!err.empty()) {
+            send_json_error(res, 400, "invalid_request_error", err, "messages");
+            return false;
+        }
+    }
     if (snap.audio_inputs.empty() || engine == nullptr)
         return true;
     std::vector<int> counts;
