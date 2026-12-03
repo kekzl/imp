@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstddef>
 
 namespace imp {
 
@@ -160,6 +161,15 @@ void rowwise_topm(const float* d_logits, int rows, int vocab, int m, int32_t* d_
     rowwise_topm_reduce_kernel<<<rows, 32, 0, stream>>>(g_topm_pvals.data(), g_topm_pidxs.data(), vocab, m,
                                                         d_out);
     IMP_CUDA_CHECK_LAUNCH();
+}
+
+void rowwise_top2_probe(const float* d_logits, int rows, int vocab, int32_t* d_out, int out_row0,
+                        cudaStream_t stream) {
+    if (d_out == nullptr || rows <= 0)
+        return;
+    int32_t* out = d_out + (2 * static_cast<std::ptrdiff_t>(out_row0));
+    IMP_CUDA_CHECK_LOG(cudaMemsetAsync(out, 0xff, static_cast<size_t>(rows) * 2 * sizeof(int32_t), stream));
+    rowwise_topm(d_logits, rows, vocab, 2, out, stream);
 }
 
 }  // namespace imp

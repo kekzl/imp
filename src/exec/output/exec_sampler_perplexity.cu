@@ -565,7 +565,7 @@ bool pick_head_rows(const float* lg, int csz, int V, const char* draw_scratch, i
 
 bool ExecSampler::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t* d_out, cudaStream_t stream,
                                       const NvFP4QuantResult* draft_nvfp4, int draft_vocab, int draw_row0,
-                                      int draw_top_k) {
+                                      int draw_top_k, int32_t* d_top2) {
     if (!svc_.initialized || n_rows <= 0 || d_out == nullptr || d_rows == nullptr)
         return false;
     // Draft copy first, one weight read per 4 rows: 270 MiB over rows [0, 98304), 682 MiB over all. Without
@@ -607,6 +607,7 @@ bool ExecSampler::lm_head_rows_argmax(const void* d_rows, int n_rows, int32_t* d
             if (!gemm_.lm_head_nvfp4_gemm_f32_(csz, static_cast<float*>(lg.data), stream))
                 return false;
         }
+        rowwise_top2_probe(static_cast<const float*>(lg.data), csz, V, d_top2, c, stream);
         if (!pick_head_rows(static_cast<const float*>(lg.data), csz, V, draft_draw_scratch_.get(),
                             draw_row0 + c, draw_top_k, pvals, pidxs, d_out + c, stream))
             return false;

@@ -270,6 +270,8 @@ struct MtpDraftStepArgs {
     int32_t* d_out_token = nullptr;
     const void* lm_head_fp8 = nullptr;
     const float* lm_head_fp8_scales = nullptr;
+    // diagnostics.mtp_alt_probe: ranks 1-2 of the draft logits (rowwise_top2_probe), nullptr = none.
+    int32_t* d_top2 = nullptr;
 };
 [[nodiscard]] bool mtp_draft_step(const MtpDraftStepArgs& a);
 

@@ -47,6 +47,11 @@ struct Diagnostics {
     // Paired depth A/Bs: N draft rows staged per request at every bound verify step below 4 requests (pad
     // rows past the drafts, mtp_batch_verify_k..8): texts then match across depth policies. 0 = off.
     int mtp_verify_pin = 0;
+    // Roadmap row 128 headroom: every MTP draft level also keeps the head's rank-2 token; each greedy MTP
+    // verify counts whether it equals the target's token at the first rejected position (one more token
+    // for a top-2 sibling there). [mtp-alt-probe] log line every 64 verifies and at request end. Outputs
+    // unchanged; adds a top-2 pass and a D2H per draft pass. Default off.
+    bool mtp_alt_probe = false;
     // Per-row NLL from --perplexity: "1" sparse / "full" to the debug log, a path ('/') to a file.
     std::string ppl_dump;
     // Teacher-forced decode rows (imp-cli --teacher-force): decode_logits_dump writes every forced row's

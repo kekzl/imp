@@ -77,6 +77,10 @@ struct MtpBind {
     int slot = 0;
     std::vector<int32_t> history, pending;
     int draft_ctx = -1;
+    // diagnostics.mtp_alt_probe: the head's best non-draft token per level of alt_draft (drafted for
+    // alt_ctx); scored only while alt_ctx == draft_ctx and alt_draft is the verified chain.
+    std::vector<int32_t> alt_draft, alt;
+    int alt_ctx = -1;
     // Economics guard (docs/archive/plans/2026-08-31-mtp-multicandidate-hybrid.md):
     // emitted per MTP verify vs the k that ran; adaptive chain depth
     // (AIMD, 0 = not bound yet).
