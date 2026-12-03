@@ -288,7 +288,7 @@ struct RuntimeConfig {
     // matches against the request's own prompt+output tokens, no draft
     // model or MTP head. Verify replays the draft as a teacher-forced chunk
     // and accepts the longest argmax-matching prefix, so output is
-    // token-identical to plain greedy decode. spec_verify_gates_ok_ confines
+    // token-identical to plain greedy decode. SpecVerifyDriver::gates_ok confines
     // engagement to batch-1/greedy/no-penalty-window/no-json/no-logprobs/
     // non-recurrent requests (MoE additionally needs native-NVFP4 experts,
     // see `moe` below); everything else falls back cleanly, so default-ON

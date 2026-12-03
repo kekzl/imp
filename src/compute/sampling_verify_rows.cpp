@@ -1,5 +1,5 @@
-// Sampled speculative verify rows (engine_spec_ngram.cpp, engine_spec_batch_verify.cpp): each chunk row draws
-// from the request's distribution with the eager sampler's seed for that output index. Accepting a
+// Sampled speculative verify rows (spec/spec_driver_ngram.cpp, spec/spec_driver_batched.cpp): each chunk row
+// draws from the request's distribution with the eager sampler's seed for that output index. Accepting a
 // one-token-per-row draft while the draw equals it is exact rejection sampling: accept d with p(d), else a
 // draw from p without d.
 

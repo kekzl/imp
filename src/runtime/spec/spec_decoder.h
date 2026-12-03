@@ -3,12 +3,14 @@
 // Speculative decoding (B-172 step 4): draft sources, verify gates and counters. Held by value in
 // Engine; reaches shared engine state only through EngineServices, never a back-pointer.
 // 4a: n-gram/suffix, token recycling, sampled + constrained verify, stats. 4b: the MTP head
-// (MtpDrafter, mtp_drafter.h, held here by value) and DSpark. The verify driver, capture and
-// buffers (4c) still live on Engine and join here; until then they pass BatchVerifyState in.
+// (MtpDrafter, mtp_drafter.h, held here by value) and DSpark. 4c: the verify chunk's buffers,
+// capture and batched state (SpecVerifier, spec_verifier.h, held here by value). The verify drivers
+// and gates: SpecVerifyDriver (spec_verify_driver.h, held by Engine after stop_ and graph_).
 
 #include "runtime/engine_metrics_snapshot.h"
 #include "runtime/engine_services.h"
 #include "runtime/spec/mtp_drafter.h"
+#include "runtime/spec/spec_verifier.h"
 #include "runtime/spec_gates.h"
 #include "runtime/suffix_draft.h"
 #include "memory/vram_owned.h"
@@ -34,7 +36,7 @@ public:
     SpecDecoder& operator=(const SpecDecoder&) = delete;
 
     // ── Model-level gate ──
-    // Model-level half of Engine::spec_verify_gates_ok_, read per decode step. Resolved ONCE at the end
+    // Model-level half of SpecVerifyDriver::gates_ok, read per decode step. Resolved ONCE at the end
     // of Engine::init, never lazily: a lazy cache locks the answer in before ssm_state_ is final.
     void resolve_model_capable(bool recurrent, bool experts_on_host, bool chunked_prefill);
     [[nodiscard]] bool model_capable() const noexcept { return model_capable_; }
@@ -46,7 +48,7 @@ public:
     // decode loop chops itself into miss_burst bursts whenever this says
     // yes, and a model whose gates always fail made greedy output depend
     // on request history via those burst boundaries (#1299). This is
-    // what makes spec_verify_gates_ok_'s "GGUF-MoE stays on the async
+    // what makes SpecVerifyDriver::gate_refusal's "GGUF-MoE stays on the async
     // loop" comment true.
     [[nodiscard]] bool ngram_enabled(const Request& req) const {
         return spec_ngram_source(drafter_state(req));
@@ -89,10 +91,28 @@ public:
     // ── MTP head (mtp_drafter.h) ──
     MtpDrafter& mtp() noexcept { return mtp_; }
     const MtpDrafter& mtp() const noexcept { return mtp_; }
+    // Enable MTP-based speculative decoding (MtpDrafter::enable): K = draft length (1-4 typical); the
+    // hybrid verify scratch is prewarmed in the same labelled scope. False when the head is absent or the
+    // workspace alloc fails. API glue (imp_enable_mtp_spec_decode), init time only.
+    [[nodiscard]] bool enable_mtp(int k);
+
+    // ── Verify chunk: buffers, capture, batched state (spec_verifier.h) ──
+    SpecVerifier& verifier() noexcept { return verifier_; }
+    const SpecVerifier& verifier() const noexcept { return verifier_; }
+    // Pre-size the speculative verify path's lazy scratch at init (A7 step 5.4, spec_verify_capture.cpp).
+    void prewarm_scratch();
+    // A verify that ran its chunk forward and emits nothing: restore the committed hybrid state,
+    // roll the KV back to p0, count a miss if asked. Always false (the eager step runs).
+    [[nodiscard]] bool verify_abandon(int req_id, bool hybrid, int rec_slot, int p0, bool count_miss,
+                                      cudaStream_t stream);
+    // Batched verify (spec_batch_verify.cpp): up to depth draft tokens for the request's next positions,
+    // written to out; returns the count.
+    int batch_draft(Request& req, int depth, int32_t* out, bool& from_mtp);
 
     // ── DSpark block drafter (speculative.dspark_model, spec_dspark.cpp) ──
     // Loads the drafter and arms the executor feature tap; true when none is configured. offloaded =
-    // --gpu-layers is on (refused). Engine::init_dspark_ clamps the batch to one sequence after it.
+    // --gpu-layers is on (refused). init_dspark (init/init_plan.cpp) clamps the batch to one sequence after
+    // it.
     [[nodiscard]] bool load_dspark(bool offloaded);
     [[nodiscard]] bool dspark_on() const noexcept { return dspark_ != nullptr; }
     void dspark_prefill_feed(const Request& req, int offset, int n);
@@ -135,6 +155,8 @@ private:
     std::unique_ptr<DSparkDrafter> dspark_;
     VramOwned<char> dspark_feat_;
     int dspark_req_ = -1;  // request whose context the drafter holds
+
+    SpecVerifier verifier_{svc_, mtp_};  // after mtp_: reads its draft depth
 };
 
 }  // namespace imp

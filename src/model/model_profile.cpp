@@ -24,7 +24,7 @@ ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
     p.is_dense = !p.is_moe;
 
     // Recurrent / hybrid classification: scan the layers ONCE here (the ≥6 sites
-    // that re-derive this — engine_init_resolver, engine_kv_cache_init,
+    // that re-derive this — init/init_resolver, engine_kv_cache_init,
     // vram_budget, engine_weight_upload — read these flags instead).
     bool any_gdn = false, any_ssm = false, any_attn = false, any_pure_ssm = false, any_hc = false;
     const int n = model.n_layers();

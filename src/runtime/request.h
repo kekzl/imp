@@ -247,12 +247,13 @@ struct Request {
     // its own conversation freed to keep decoding). The engine only WARNs, which the caller
     // never sees; surfaced as usage.prompt_tokens_details.evicted_tokens (roadmap gap 6).
     int evicted_kv_tokens = 0;
-    // KV swapped to host while SWAPPED (#2486): engine-owned (engine_kv_swap.cpp), null otherwise.
+    // KV swapped to host while SWAPPED (#2486): engine-owned (kv_pressure/kv_pressure_swap.cpp), null
+    // otherwise.
     std::shared_ptr<struct KvSwapState> kv_swap;
     // Hybrid (SSM/GDN) prefix caching: snapshot of the recurrent state at
     // exactly `cached_tokens` tokens, set at admission when the prompt prefix
     // matches a stored snapshot. Restored into the request's recurrent slot
-    // on the first prefill chunk instead of zeroing (engine_sampling_stop).
+    // on the first prefill chunk instead of zeroing (stop/stop_slots.cpp).
     std::shared_ptr<const struct RecurrentSnapshotEntry> recurrent_restore;
     // Finished inside a hybrid verify chunk past its stop row: the recurrent slab holds rows
     // the transcript does not, so the finish-time transcript snapshot is skipped.
@@ -273,7 +274,7 @@ struct Request {
     std::string session_id;
 
     // SSE streaming request: the client consumes tokens as they are produced via the async
-    // conditional graph loop. step_async_graph_resume polls the mapped ring buffer (device
+    // conditional graph loop. DecodeGraphRunner::resume_loop polls the mapped ring buffer (device
     // publishes each token behind __threadfence_system + a separate poll counter) (#754).
     bool stream = false;
 
@@ -319,7 +320,7 @@ struct Request {
     std::string grammar;
     // Per-request constraint FSM (JsonConstrainer/SchemaConstrainer wrapper), owned by the
     // request so concurrent prefills/finishes of OTHER requests cannot clobber state and batched
-    // decode can mask per row. Checked out of Engine::constraint_pool_ on first need, returned at finish.
+    // decode can mask per row. Checked out of the OutputCapture pool on first need, returned at finish.
     std::shared_ptr<class ConstraintManager> constraints;
 
     // Tool-call coordination: when true and (json_mode || !json_schema.empty()), the preamble
@@ -476,7 +477,7 @@ struct Request {
     }
 
     // May this request be a row of the cross-sequence ragged prefill? Score rows yes: the
-    // epilogue reads their compacted last row (#2198 shared). Engine::prefill_ragged_req_ok_.
+    // epilogue reads their compacted last row (#2198 shared). RaggedPrefill::member_ok.
     [[nodiscard]] bool ragged_prefill_allowed() const {
         const bool has_vision = !images.empty() || !audios.empty() || !qwen_patches.empty() || vision_emb ||
                                 n_vision_tokens > 0;

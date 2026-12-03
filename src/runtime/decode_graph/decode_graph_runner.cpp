@@ -1,6 +1,6 @@
 // Async graph loop tables, KV pre-booking for the graph loops, constrained-pipeline teardown and the
-// MoE decode-cache coverage check (B-172 step 6). The launches themselves are Engine glue in
-// engine_graph_decode.cpp.
+// MoE decode-cache coverage check (B-172 step 6). The launches: decode_graph_loop.cpp,
+// decode_graph_constrained.cpp.
 
 #include "runtime/decode_graph/decode_graph_runner.h"
 
@@ -178,7 +178,7 @@ void DecodeGraphRunner::teardown_constrained(bool synchronize) {
     p.d_token = nullptr;
     p.d_pos = nullptr;
     p.d_ctx = nullptr;
-    p.d_banned = nullptr;  // engine-owned (d_banned_tokens_)
+    p.d_banned = nullptr;  // engine-owned (StopVocab::d_banned_ids)
     // h_token and ev stay for the next pipeline; ~Engine releases them.
     p.req = nullptr;
     p.active = false;

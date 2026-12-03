@@ -301,7 +301,7 @@ ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, con
     probe.ssm_state_bytes = vb.ssm_footprint_bytes;
     probe.recurrent_snapshot_bytes = recurrent_snapshot_plan_bytes(c, vb.ssm_footprint_bytes,
                                                                    ssm_reserved_slots);
-    // Inkling2-Loop: the cross-slot snapshot store's device slots (Engine::inkling_init_snapshots_).
+    // Inkling2-Loop: the cross-slot snapshot store's device slots (InklingServing::init_snapshots).
     if (const InklingRuntime* rt = executor ? executor->inkling_runtime() : nullptr;
         rt && !rt->slots.empty() && c.rt.use_prefix_caching && c.rc.server.recurrent_snapshot_mb > 0) {
         const size_t e = rt->slots[0]->snapshot_bytes(),
@@ -489,7 +489,7 @@ int size_kv_from_residual(VRAMBudget& vb, const EngineConfig& ec, const KvShape&
     // holds less than one max_seq_len sequence - load reports success while
     // every full-length request is cancelled at admission (#1251).
     // Only warn for an operator-set max_seq_len: an AUTO value is expected to
-    // be undercut by this clamp (init_compute_max_seq_len_ sizes from raw
+    // be undercut by this clamp (resolve_max_seq_len sizes from raw
     // free VRAM on purpose, then clamped to the built pool), so warning there would bury real faults.
     if (vram_budget_bytes() == 0 && max_seq_len_explicit &&
         kv_pool_verdict(sizing, ec.max_seq_len, kv_bs) == KvPoolVerdict::ShortOfOneSequence) {
@@ -901,24 +901,25 @@ void log_gpu_memory(VRAMAllocator& alloc) {
 bool Engine::init_kv_cache() {
     const auto& mcfg = model_->config();
     const KvInitCtx ctx{*model_, mcfg, config_, rt_, runtime_config_};
+    const InitResolveCtx ictx{*model_, config_, runtime_config_, rt_, init_plan_};
     KvShape kv;
     kv.head_dim = mcfg.head_dim > 0 ? mcfg.head_dim : (mcfg.d_model / mcfg.n_heads);
-    kv.layer_map = map_kv_layers(*model_, inkling_kv_layers_(), kv.n_kv_layers);
+    kv.layer_map = map_kv_layers(*model_, inkling_kv_layers(ictx, executor_.get()), kv.n_kv_layers);
     const int n_kv_layers = kv.n_kv_layers;
     const int head_dim = kv.head_dim;
 
-    // Resolved in init_resolve_kv_block_size_() before the executor sizes its
+    // Resolved in resolve_kv_block_size (init/init_resolver.cpp) before the executor sizes its
     // workspaces - anything sized there needs the real value, not kKVBlockSize.
     // Fallback keeps this function correct if that resolver was skipped.
     if (rt_.kv_block_size <= 0)
         rt_.kv_block_size = kKVBlockSize;
     const int kv_bs = rt_.kv_block_size;
     kv.kv_bs = kv_bs;
-    // A decode step's table holds kv_ahead_tokens_ more rows (Inkling lookahead).
-    int blocks_per_seq = (rt_.max_seq_len + kv_ahead_tokens_ + kv_bs - 1) / kv_bs;
+    // A decode step's table holds kv_ahead_tokens more rows (Inkling lookahead).
+    int blocks_per_seq = (rt_.max_seq_len + init_plan_.kv_ahead_tokens + kv_bs - 1) / kv_bs;
 
     const SwaGate swa = resolve_swa_sizing(ctx, kv.layer_map, n_kv_layers, kv_bs, executor_.get(),
-                                           [this] { return resolve_prefill_chunk_size_(); });
+                                           [this] { return serial_.chunk_size(); });
     swa_sizing_active_ = swa.active;
     swa_window_max_ = swa.window_max;
     if (swa.active) {
@@ -934,7 +935,7 @@ bool Engine::init_kv_cache() {
 
     // VRAM budget: KV charges the full measured cache demand, phase 3 floors at
     // it (no held-back reserve, AUDIT B62).
-    const auto fingerprint = [this] { return model_fingerprint_(); };
+    const auto fingerprint = [this] { return model_fingerprint(*model_); };
     load_library_reserve(ctx, fingerprint, library_reserve_key_, library_reserve_cache_path_);
 
     // Reserved pool slots: mc verify W-1 + batched-verify spares (recomputed after the clamp).
@@ -952,7 +953,7 @@ bool Engine::init_kv_cache() {
                                            live_free > mtp_workspace_planned_bytes
                                                ? live_free - mtp_workspace_planned_bytes
                                                : 0,
-                                           kv.swa_live_tokens, kv.n_swa_layers, &native_cache_demand(),
+                                           kv.swa_live_tokens, kv.n_swa_layers, &native_cache_demand(ictx),
                                            ssm_reserved_slots, /*q8_imma_prefill=*/true,
                                            runtime_config_.gemm->moe_imma_prefill);
     // Cap the IMMA prefill planes at what the pass just charged: they are taken
@@ -962,24 +963,24 @@ bool Engine::init_kv_cache() {
     kv.minmax_bytes_per_layer = sparse_minmax_plan_bytes(ctx, head_dim, kv.swa_active);
 
     const size_t distributable = effective_free_vram();
-    const size_t spec_decode_bytes = spec_state_scratch_plan_bytes_(vram_budget.ssm_footprint_bytes,
-                                                                    ssm_reserved_slots);
+    const size_t spec_decode_bytes =
+        spec_.verifier().state_scratch_plan_bytes(vram_budget.ssm_footprint_bytes, ssm_reserved_slots);
     ShadowPlanProbe probe = build_shadow_probe(ctx, vram_budget, kv, executor_.get(), distributable,
                                                spec_decode_bytes, mtp_workspace_planned_bytes,
                                                ssm_reserved_slots);
     PlanResult plan = plan_memory(shadow_plan_input(probe));
     IMP_LOG_INFO("%s", shadow_plan_report(probe, plan, vram_budget.kv_max_blocks).c_str());
-    clamp_max_batch_to_plan_(probe, plan, ssm_reserved_slots, vram_budget);
+    clamp_max_batch_to_plan(ictx, scheduler_.get(), probe, plan, ssm_reserved_slots, vram_budget);
     // Mode-2 weight caches stop at the plan's grant and leave its KV pool free (vram_budget.h).
     apply_plan_to_weight_caches(vram_budget, plan, probe.distributable_bytes, mcfg.is_nvfp4_prequant);
     const int plan_blocks = kv_blocks_from_plan(resolved_engine_config(config_, rt_), plan, vram_budget);
     // Inkling2-Loop: an auto context shrinks to what the plan's pool holds for every slot, and the pool never
     // outgrows every slot at max_seq_len, whatever is free.
-    inkling_fit_context_(plan_blocks,
-                         cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
-                                                  kv.layer_block_bytes),
-                         kv_bs);
-    const int ink_cap = inkling_pool_cap_(kv_bs);
+    inkling_fit_context(ictx, executor_.get(), plan_blocks,
+                        cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
+                                                 kv.layer_block_bytes),
+                        kv_bs);
+    const int ink_cap = inkling_pool_cap(executor_.get(), rt_, kv_bs);
     int max_blocks = std::min(plan_blocks, ink_cap);
     kv_replan_arm(kv_replan_, probe, vram_budget, max_blocks, plan.ok,
                   rt_.library_reserve_mb < 0 && config_.kv_cache_max_blocks.value_or(0) <= 0);
@@ -1030,9 +1031,9 @@ bool Engine::init_kv_cache() {
                                       : std::max(max_blocks, vram_budget.kv_max_blocks);
     max_blocks = size_kv_from_residual(vram_budget, resolved_engine_config(config_, rt_), kv,
                                        per_block_total_bytes, swa_fixed_bytes, max_blocks, kv_blocks_planned,
-                                       max_seq_len_explicit_, kv_pool_floored_);
+                                       init_plan_.max_seq_len_explicit, kv_pool_floored_);
     if (!kv_pool_fits_vram_budget(resolved_engine_config(config_, rt_), kv_bs, per_block_total_bytes,
-                                  max_blocks, max_seq_len_explicit_))
+                                  max_blocks, init_plan_.max_seq_len_explicit))
         return false;
 
     // The clamp above answers "what fits right now"; a growable pool keeps the
@@ -1042,10 +1043,11 @@ bool Engine::init_kv_cache() {
                                                                      : 0;
     // What the pool was actually built with; the retry loop below may lower it.
     int kv_ceiling_effective = kv_ceiling_blocks;
-    max_blocks = inkling_initial_blocks_(growable_initial_blocks(runtime_config_, max_blocks,
-                                                                 kv_ceiling_blocks, kv_bs,
-                                                                 per_block_total_bytes),
-                                         kv_ceiling_blocks, kv_bs);
+    max_blocks = inkling_initial_blocks(executor_.get(), rt_,
+                                        growable_initial_blocks(runtime_config_, max_blocks,
+                                                                kv_ceiling_blocks, kv_bs,
+                                                                per_block_total_bytes),
+                                        kv_ceiling_blocks, kv_bs);
     log_kv_pool_summary(ctx, kv, max_blocks);
 
     std::unique_ptr<KVCache> kv_cache = allocate_kv_pool(ctx, kv, &vram_alloc_, vram_budget.swa_max_blocks,
@@ -1053,7 +1055,7 @@ bool Engine::init_kv_cache() {
     kv_replan_set_pool(kv_replan_, per_block_total_bytes, kv_ceiling_blocks, kv_ceiling_effective);
     kv_cache_raw_ = kv_cache.get();
     kv_manager_ = std::make_unique<KVCacheManager>(std::move(kv_cache));
-    if (!max_seq_len_explicit_) {
+    if (!init_plan_.max_seq_len_explicit) {
         // Constant library reserve charged: warmup's measurement raises the ceiling (apply_measured_
         // library_reserve_), so clamp at the zero-reserve ceiling and let the post-init clamp settle it.
         // At the charged ceiling DaisyRose kept 89056 of a 158080-token pool on a first start.
@@ -1070,7 +1072,7 @@ bool Engine::init_kv_cache() {
     }
     enable_sparse_key_minmax(ctx, *kv_cache_raw_);
     enable_prefix_caching(ctx, *kv_manager_, fingerprint, stream_);
-    inkling_attach_pool_();
+    inkling_.attach_pool(scheduler_.get(), kv_replan_.armed, [this](int id) { return held_request_(id); });
 
     executor_->set_kv_layer_map(kv.layer_map);
     apply_checkpoint_fp8_kv_scales(*executor_, *model_, kv.layer_map, rt_.kv_cache_dtype, runtime_config_);
@@ -1081,13 +1083,13 @@ bool Engine::init_kv_cache() {
 
     init_recurrent_state(
         ctx, *kv_manager_, ssm_reserved_slots, &vram_alloc_, scheduler_.get(),
-        [this] { return recurrent_slot_admissible_(); },
-        [this](Request& r) { return hybrid_prefix_reuse_limit_(r); },
+        [this] { return stop_.recurrent_slot_admissible(*scheduler_); },
+        [this](Request& r) { return stop_.hybrid_prefix_reuse_limit(r, snapshot_inputs_()); },
         {ssm_state_, d_ssm_seq_slots_, h_ssm_seq_slots_, recurrent_snapshots_});
     init_swa_snapshots(
         ctx, swa_sizing_active_, *kv_manager_, scheduler_.get(),
-        [this](Request& r) { return swa_prefix_reuse_limit_(r); }, swa_snapshots_, swa_snap_slab_,
-        vram_alloc_);
+        [this](Request& r) { return stop_.swa_prefix_reuse_limit(r, snapshot_inputs_()); },
+        stop_.swa_snapshots(), stop_.swa_snap_slab(), vram_alloc_);
 
     IMP_CUDA_CHECK_BOOL(cudaStreamSynchronize(stream_));
 
@@ -1102,29 +1104,31 @@ bool Engine::init_kv_cache() {
     // The "can the verify run" gate lives inside the callee: gating here on the
     // spare slot count left speculative.factored_spare permanently disabled
     // (it reserves none by design).
-    if (!ensure_batch_verify_bufs_(stream_))  // init-time staging
+    if (!spec_.verifier().ensure_batch_bufs(runtime_config_.speculative->mtp_batch_verify_k,
+                                            stream_))  // init-time staging
         IMP_LOG_WARN("spec-batch: staging buffers unavailable - batched verify stays off");
     {
-        d_penalty_tokens_capacity_ = static_cast<size_t>(rt_.max_seq_len);
-        d_penalty_tokens_ = VramOwned<int32_t>(vram_alloc_, d_penalty_tokens_capacity_, "penalty_tokens");
-        if (!d_penalty_tokens_) {
+        PenaltyUpload& pen = stop_.penalty();
+        pen.capacity = static_cast<size_t>(rt_.max_seq_len);
+        pen.d_tokens = VramOwned<int32_t>(vram_alloc_, pen.capacity, "penalty_tokens");
+        if (!pen.d_tokens) {
             IMP_LOG_WARN("Failed to pre-allocate penalty token buffer");
-            d_penalty_tokens_capacity_ = 0;
+            pen.capacity = 0;
         }
         // Batched-decode penalty histories (see engine.h). max_batch_size
         // slots x max_seq_len tokens; 32 x 4096 = 512 KiB, 64 x 131072 = 32 MiB.
-        penalty_hist_slots_ = std::min(rt_.max_batch_size, (int)imp::PenaltyAppendArgs::kMaxRows);
-        penalty_hist_cap_ = rt_.max_seq_len;
-        if (penalty_hist_slots_ > 1 && penalty_hist_cap_ > 0) {
-            d_penalty_hist_ = VramOwned<int32_t>(vram_alloc_, (size_t)penalty_hist_slots_ * penalty_hist_cap_,
+        penalty_hist_.slots = std::min(rt_.max_batch_size, (int)imp::PenaltyAppendArgs::kMaxRows);
+        penalty_hist_.cap = rt_.max_seq_len;
+        if (penalty_hist_.slots > 1 && penalty_hist_.cap > 0) {
+            penalty_hist_.d = VramOwned<int32_t>(vram_alloc_, (size_t)penalty_hist_.slots * penalty_hist_.cap,
                                                  "penalty_hist");
-            if (d_penalty_hist_) {
-                penalty_hist_state_.assign(penalty_hist_slots_, {});
+            if (penalty_hist_.d) {
+                penalty_hist_.state.assign(penalty_hist_.slots, {});
             } else {
                 IMP_LOG_WARN("penalty_hist: alloc failed — batched sampling keeps the "
                              "per-row upload path");
-                penalty_hist_slots_ = 0;
-                penalty_hist_cap_ = 0;
+                penalty_hist_.slots = 0;
+                penalty_hist_.cap = 0;
             }
         }
     }
@@ -1134,11 +1138,13 @@ bool Engine::init_kv_cache() {
 
         // T5b: an empty buffer means "no staging", which the prefill path
         // already tests for (memory/host_pinned.h).
-        h_pf_positions_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                                static_cast<size_t>(rt_.max_seq_len) * sizeof(int));
-        h_pf_token_ids_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                                static_cast<size_t>(rt_.max_seq_len) * sizeof(int32_t));
-        (void)pf_staging_evt_.create(cudaEventDisableTiming);  // stays null on failure
+        serial_.staging().positions = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                                            static_cast<size_t>(rt_.max_seq_len) *
+                                                                sizeof(int));
+        serial_.staging().token_ids = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                                            static_cast<size_t>(rt_.max_seq_len) *
+                                                                sizeof(int32_t));
+        (void)serial_.staging().evt.create(cudaEventDisableTiming);  // stays null on failure
         // The constrained pipeline's pinned landing for the sampled token and
         // its ready event: engine-lifetime, so a first json request does not
         // allocate while serving (I2 gate phase B counted the lazy acquire).
@@ -1178,29 +1184,26 @@ void Engine::init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effectiv
     }
     char* base = prefill_pool_.get();
     auto ints = [base](size_t o) { return reinterpret_cast<int*>(base + o); };
-    d_pf_token_ids_ = reinterpret_cast<int32_t*>(base + lay.pf_tok);
-    d_pf_positions_ = ints(lay.pf_pos);
-    d_pf_block_tables_ = ints(lay.pf_bt);
-    d_pf_context_lens_ = ints(lay.pf_ctx);
-    d_rg_token_ids_ = reinterpret_cast<int32_t*>(base + lay.rg_tok);
-    d_rg_positions_ = ints(lay.rg_pos);
-    d_rg_block_tables_ = ints(lay.rg_bt);
-    d_rg_context_lens_ = ints(lay.rg_ctx);
-    d_rg_seq_offsets_ = ints(lay.rg_soff);
-    d_rg_ssm_slots_ = ints(lay.rg_slots);
+    serial_.bind_pool({reinterpret_cast<int32_t*>(base + lay.pf_tok), ints(lay.pf_pos), ints(lay.pf_bt),
+                       swa_sizing_active_ ? ints(lay.pf_bt_swa) : nullptr, ints(lay.pf_ctx)});
     d_agl_block_tables_ = ints(lay.agl_bt);
     d_cp_block_tables_ = ints(lay.cp_bt);
     d_cp_token_ = reinterpret_cast<int32_t*>(base + lay.cp_token);
     d_cp_pos_ = ints(lay.cp_pos);
     d_cp_ctx_ = ints(lay.cp_ctx);
-    if (swa_sizing_active_) {
-        d_pf_block_tables_swa_ = ints(lay.pf_bt_swa);
+    if (swa_sizing_active_)
         d_agl_block_tables_swa_ = ints(lay.agl_bt_swa);
-    }
     // diagnostics.graph_slot_pool=false: capacity 0, so both graph runners take their per-burst fallback.
     pool_bt_cap_ = runtime_config_.diagnostics->graph_slot_pool ? bt_cap : 0;
-    rg_rows_cap_ = rt_.max_seq_len;
-    rg_seq_cap_ = seq_cap;
+    ragged_.bind_pool({.rows_cap = rt_.max_seq_len,
+                       .seq_cap = seq_cap,
+                       .bt_cap = pool_bt_cap_,
+                       .tok = reinterpret_cast<int32_t*>(base + lay.rg_tok),
+                       .pos = ints(lay.rg_pos),
+                       .bt = ints(lay.rg_bt),
+                       .ctx = ints(lay.rg_ctx),
+                       .soff = ints(lay.rg_soff),
+                       .slots = ints(lay.rg_slots)});
     // M-RoPE uploads sized once: prefill rows to the executor's chunk ceiling, decode rows to the batch
     // ceiling.
     if (model_->config_.has_mrope())

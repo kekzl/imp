@@ -74,7 +74,7 @@ Many "obvious" optimizations are proven failures on sm_120. If the installed CUD
 
 ## Negative results (don't repeat)
 
-- **FP8×FP8 cuBLAS prefill on sm_120.** Disabled by default since 2026-05-28: cuBLAS FP8 returns `NOT_SUPPORTED` at non-aligned M on consumer Blackwell (`engine_init_resolver.cpp`, config `attention.fp8_prefill`). Prefill levers are the FA2 family instead.
+- **FP8×FP8 cuBLAS prefill on sm_120.** Disabled by default since 2026-05-28: cuBLAS FP8 returns `NOT_SUPPORTED` at non-aligned M on consumer Blackwell (`init/init_resolver.cpp`, config `attention.fp8_prefill`). Prefill levers are the FA2 family instead.
 - **NVFP4 on GDN in/out projections.** REGRESSES −9 to −20% on wide shapes; FP16 wins. Shipped answer: byte-aligned `gemm.fp8_ssm_proj` (key removed 2026-11-14) sidecar (+19% #949, +21% #962 GGUF-Q8_0). `gemm.nvfp4_ssm_proj` GGUF opt-in removed 2026-07-11 (bit-rotted to 71 tok/s).
 - **Load order / PDL prefetch on the M=1 FP16 GEMV `gemv_fp16_kernel` (2026-11-23, B-87).** 8 bit-equal variants (2 / 4 / 8 lane iterations of weight loads before the first use, x hoisted, PDL with the loads before the wait, 128-1024 threads per block): cold minimum 14.86-15.34 us vs 15.08 shipped at 4096 x 2304. Memory-bound plus 3-4 us per launch. Bench `GemvFp16HotCold.DISABLED_Bench`.
 - **Occupancy raise / KPAR→MR reroute on the NVFP4 decode GEMV path.** Refuted by the 2026-05-30 nsys+ncu roofline sweep - decode plateau is a 4-bit-dequant co-limit (L1TEX 91%), not occupancy.

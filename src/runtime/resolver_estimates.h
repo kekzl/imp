@@ -1,6 +1,7 @@
 #pragma once
 
-// Pre-upload estimates of the auto resolvers (engine_init_resolver.cpp), pure over the config.
+// Pre-upload estimates of the auto resolvers (init/init_resolver.cpp, init/init_plan.cpp), pure over the
+// config.
 
 #include <cstddef>
 

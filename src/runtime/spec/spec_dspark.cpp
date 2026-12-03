@@ -1,6 +1,6 @@
 // DSpark block drafter (speculative.dspark_model): load, context feed from the executor feature tap,
 // draft per verify step. Drafter: runtime/dspark_drafter.h; reference: tools/analysis/dspark_reference.py.
-// The batch clamp to one sequence after the load stays on Engine (init_dspark_, engine_weight_upload.cpp).
+// The batch clamp to one sequence after the load is init_dspark (init/init_plan.cpp).
 
 #include "runtime/spec/spec_decoder.h"
 

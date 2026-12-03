@@ -46,8 +46,8 @@ check() {
 
 check src/runtime/engine_scheduler.cpp "SpecBatchRrState rr_state" "spec_rr_yield_interval_ =" \
       "the scheduler round-robin branch"
-check src/runtime/engine_spec_batch_verify.cpp "++graph_.pipe().steps_since_spec_yield" "bool Engine::step_spec_verify_batched_" \
-      "the #1003 pipeline spec yield (pipeline_yields_)"
+check src/runtime/spec/spec_driver_batched.cpp "++graph_.pipe().steps_since_spec_yield" "bool SpecVerifyDriver::batch_decline_" \
+      "the #1003 pipeline spec yield (SpecVerifyDriver::pipeline_yields)"
 
 if [ "$FAIL" -ne 0 ]; then
     exit 1

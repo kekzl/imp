@@ -192,7 +192,7 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
     const int kv_bs = engine->kv_cache()->block_size();
     const int min_snap = imp::kSnapshotMinPromptTokens;
 
-    // The engine RESOLVES the requested dtype (init_resolve_ssm_dtype_), so the
+    // The engine RESOLVES the requested dtype (resolve_ssm_dtype), so the
     // arm asserts against what it got, not against what it asked for.
     const QType h_dtype = ssm->h_dtype();
     const int n_layers = ssm->n_ssm_layers();
@@ -241,7 +241,7 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
                 break;
             (void)engine->step();
             if (!captured && out_state && !req->output_tokens.empty()) {
-                const int slot = engine->recurrent_slot(req->id);
+                const int slot = engine->stop_snapshot().recurrent_slot(req->id);
                 if (slot >= 0) {
                     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
                     IMP_CUDA_CHECK_LOG(
@@ -489,7 +489,7 @@ TEST_P(HybridRestoreChainTest, TranscriptRestoreStateStaysClose) {
                 break;
             (void)engine->step();
             if (!captured && out_state && !req->output_tokens.empty()) {
-                const int slot = engine->recurrent_slot(req->id);
+                const int slot = engine->stop_snapshot().recurrent_slot(req->id);
                 if (slot >= 0) {
                     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
                     IMP_CUDA_CHECK_LOG(

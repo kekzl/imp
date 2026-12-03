@@ -1,6 +1,6 @@
 #pragma once
 
-// diagnostics.spec_trace helpers, split out of engine_spec_ngram.cpp so the
+// diagnostics.spec_trace helpers, split out of the n-gram verify so the
 // speculation loop is not carrying its diagnostics: the top-2 formatting
 // below is the only part of that file that reads full logits.
 

@@ -94,7 +94,7 @@ TEST(EngineConfigBridge, ResolvedFieldsLiveInTheRuntimeState) {
     EXPECT_EQ(rt.kv_cache_dtype, imp::QType::FP8_E4M3);
     EXPECT_TRUE(rt.streaming_kv_auto);
     EXPECT_FALSE(rt.cuda_graphs);
-    // What init_inkling_limits_ writes: 2 slots, 81920 positions, fp16 K/V, no StreamingLLM auto.
+    // What resolve_inkling_limits writes: 2 slots, 81920 positions, fp16 K/V, no StreamingLLM auto.
     rt.max_batch_size = 2;
     rt.max_seq_len = 81920;
     rt.kv_cache_dtype = imp::QType::F16;

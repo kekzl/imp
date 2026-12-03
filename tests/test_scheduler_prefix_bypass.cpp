@@ -56,7 +56,7 @@ TEST(SchedulerTest, BypassPrefixCacheSkipsReuse) {
     EXPECT_EQ(direct->prefill_offset, 0);
 }
 
-// Hybrid/SWA admission: the snapshot-boundary callback (Engine::hybrid_prefix_reuse_limit_ in
+// Hybrid/SWA admission: the snapshot-boundary callback (StopAndSnapshot::hybrid_prefix_reuse_limit in
 // production) must never be consulted for a bypass request; the control arm still reuses.
 TEST(SchedulerTest, BypassPrefixCacheSkipsSnapshotReuseCallback) {
     auto cache = KVCache::for_accounting(

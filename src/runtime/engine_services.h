@@ -8,6 +8,7 @@
 #include "exec/executor_fwd.h"
 #include "runtime/engine_capabilities.h"
 #include "runtime/engine_config.h"
+#include "runtime/recurrent_slot.h"
 
 #include <memory>
 
@@ -20,6 +21,9 @@ class KVCacheManager;
 class KVCache;
 class GPUBatchPool;
 class LayerOffloadManager;
+class SSMState;
+class RecurrentSnapshotStore;
+class ChatTemplate;
 
 struct EngineServices {
     const RuntimeConfig& rc;
@@ -34,6 +38,11 @@ struct EngineServices {
     const GPUBatchPool& decode_batch_pool;                    // pipeline gate, block-table stride
     const std::unique_ptr<LayerOffloadManager>& offload_mgr;  // pipeline gate
     const bool& swa_sizing_active;                            // kv_cache.swa_sizing (init_kv_cache)
+    const std::unique_ptr<SSMState>&
+        ssm_state;  // recurrent state pool (stop/: slots, snapshots; spec/: verify scratch, spare slots)
+    RecurrentSlotMap& recurrent_slot_of;  // req.id -> recurrent slot (prefill, decode, spec)
+    const std::unique_ptr<RecurrentSnapshotStore>& recurrent_snapshots;  // hybrid + Inkling prefix snapshots
+    const ChatTemplate& chat_template;  // stop ids, special-token ids (stop vocabulary)
 };
 
 }  // namespace imp

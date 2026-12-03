@@ -19,7 +19,7 @@ struct SparseGeometry {
 };
 
 // max_ctx_tokens: the engine's effective max_seq_len. The +16 slack mirrors the
-// spec verify row tables (engine_spec_capture.cpp table_cap "+ 16"); the
+// spec verify row tables (spec/spec_verify_capture.cpp table_cap "+ 16"); the
 // dispatch gate compares the incoming table stride against this capacity.
 inline SparseGeometry sparse_geometry(int topk_tokens, int sink_tokens, int recent_tokens, int min_ctx,
                                       int max_ctx_tokens, int block_size) {

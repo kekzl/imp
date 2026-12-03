@@ -1,7 +1,7 @@
 #pragma once
 
 // speculative.mtp_k = -1 ("auto") resolution, shared by imp-cli and imp-server. Cannot live
-// in engine_init_resolver: both tools must decide whether to LOAD the MTP head
+// in runtime/init/init_resolver.cpp: both tools must decide whether to LOAD the MTP head
 // (imp_model_load_ex's load_mtp_head, ~0.79 GiB dead VRAM if unused) before an engine exists.
 // Resolution runs in two phases around the load and writes back into RuntimeConfig; the engine
 // only ever sees a plain 0 or >0. Rule and evidence: cfg::Speculative::mtp_k.

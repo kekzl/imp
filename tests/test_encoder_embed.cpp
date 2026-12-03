@@ -45,7 +45,7 @@ TEST(EncoderEmbedTest, NomicBertEmbedsMatchReferenceStructure) {
     imp::EngineConfig ecfg{};
     imp::Engine engine;
     ASSERT_TRUE(engine.init(model, ecfg));
-    ASSERT_TRUE(engine.is_encoder_model());
+    ASSERT_TRUE(engine.output().is_encoder_model());
 
     auto embed = [&](const std::string& text) {
         std::vector<int32_t> t = tok->encode(text);
@@ -54,7 +54,7 @@ TEST(EncoderEmbedTest, NomicBertEmbedsMatchReferenceStructure) {
         framed.insert(framed.end(), t.begin(), t.end());
         framed.push_back(102);  // [SEP]
         std::vector<float> out;
-        EXPECT_TRUE(engine.encoder_embed(framed, out));
+        EXPECT_TRUE(engine.output().encoder_embed(framed, out));
         return out;
     };
 
