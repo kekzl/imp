@@ -44,6 +44,10 @@ all 9 clusters; `ssm_state_`, `kv_cache_raw_` in 8).
 
 ## Steps
 
+Status 2026-12-03: `Engine` 87 member functions (`tools/class_size_baseline.toml`), goal reached.
+What stays is the core: `step`, scheduling, prefill and decode glue, `finish_request` /
+`cancel_request`, the allocating init phases in VRAM order.
+
 | # | step | moves | Engine after (estimate) | size |
 |---|---|---|---|---|
 | 1 | ~~counter getters -> `EngineMetricsSnapshot` (14: `kv_pool_floored`, `kv_pressure_rejections`, `kv_swaps_out`, `mixed_decode_steps`, `ragged_prefill_max_seqs` + `reset_`, `kv_pool_growths`, `prefill_graphs`, `streaming_kv_auto_enables`, `streaming_kv_evicted_blocks`, `graph_repromotions`, `prefix_cache_evictions`, `decode_graph_replays`, `graph_demotion_reason`); `kv_host_spill()` has no caller: delete~~ DONE 2026-12-02 (#3469): 12 getters into fields, `ragged_prefill_max_seqs` + `reset_` stay (per-wave test reset) | 13 | 319 measured | S, 32 call sites |
