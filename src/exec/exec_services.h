@@ -33,6 +33,8 @@ struct MoEWorkspace;
 struct GemmaPliState;
 struct InklingRuntime;
 struct GdnWorkspace;
+struct ExpertLRUCache;
+class DeviceExpertCache;
 struct NvFP4NormFoldOut;
 struct NvFP4NormFoldIn;
 template <class T>
@@ -64,9 +66,8 @@ struct ExecServices {
     const Tensor& hidden;
     const Tensor& residual;
     const Tensor& norm_out;
-    const MoEWorkspace& moe;
+    MoEWorkspace& moe;  // moe/ writes the routing, staging and diagnostic buffers
     const GemmaPliState& gpli;
-    const bool& shexp_pending;  // shared-expert overlap forked, phase 8 not joined
     BufferStamp<PrenormPayload>& prenorm;
     SmallMXqTag& smallm_xq_tag;
     BufferStamp<unsigned long long*>& norm_fold;
@@ -98,6 +99,10 @@ struct ExecServices {
     const Tensor& ssm_dt_buf;
     const Tensor& gdn_fused_proj_buf;
     GdnWorkspace& gdn_ws;
+    // moe/: the host-expert LRU cache and the device expert cache, the hc streams the expert prefetch reads
+    ExpertLRUCache& expert_cache;
+    DeviceExpertCache& dev_expert_cache;
+    const Tensor& hc_hidden;
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

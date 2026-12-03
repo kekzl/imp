@@ -1,7 +1,9 @@
-// Decode side streams of the device expert cache path (executor_forward_moe_nvfp4_host.cu): the shared
+// Decode side streams of the device expert cache path (moe_runner_nvfp4_host.cu): the shared
 // expert FFN and the miss gather run beside the
 // routed GEMVs; joins keep the add order, so output bits match the serial path.
-#include "exec/executor.h"
+#include "exec/moe/moe_runner.h"
+#include "exec/layer_shape.h"
+#include "model/model.h"
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/diagnostics.h"
 #include "core/config/moe.h"  // kMoeExpertPrefetch*
@@ -13,7 +15,7 @@
 #include "compute/gated_residual.h"
 #include "compute/moe_routing.h"
 #include "exec/executor_debug.h"
-#include "exec/executor_forward_moe_internal.h"
+#include "exec/moe/moe_runner_internal.h"
 
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -24,24 +26,24 @@ namespace imp {
 
 static_assert(kHostExpertAutoBatch <= kDevExpertMaxRows, "auto batch rows must fit one device resolve");
 
-void GraphExecutor::init_shexp_overlap_() {
+void MoeRunner::init_shexp_overlap_() {
     free_shexp_overlap_();
-    const auto& prof = model_->profile();
-    if (compute_dtype_ != QType::F16 || prof.sandwich_norms || prof.sanitize_ffn_fp16)
+    const auto& prof = svc_.model->profile();
+    if (svc_.compute_dtype != QType::F16 || prof.sandwich_norms || prof.sanitize_ffn_fp16)
         return;
-    const auto& cfg = model_->config();
+    const auto& cfg = svc_.model->config();
     int eff = 0;
     for (int i = 0; i < cfg.n_layers; ++i) {
-        const auto& ly = model_->layer(i);
+        const auto& ly = svc_.model->layer(i);
         const bool resident_nvfp4 = ly.nvfp4_moe_up_ptr != nullptr && ly.nvfp4_moe_down_ptr != nullptr;
-        if ((dev_expert_cache_.layer_ready(i) || resident_nvfp4) && ly.w_up_shared.data != nullptr)
+        if ((svc_.dev_expert_cache.layer_ready(i) || resident_nvfp4) && ly.w_up_shared.data != nullptr)
             eff = std::max(eff, static_cast<int>(ly.w_up_shared.shape[0]));
     }
     if (eff == 0)
         return;
     auto& o = shexp_overlap_;
     const size_t bytes = kDevExpertMaxRows * ((3 * static_cast<size_t>(eff)) + cfg.d_model) * sizeof(half);
-    o.buf = DeviceOwned<char>::allocate(vram_alloc_, bytes, "shexp_overlap");
+    o.buf = DeviceOwned<char>::allocate(svc_.vram, bytes, "shexp_overlap");
     if (!o.buf || !o.stream.create() || !o.fork.create() || !o.join.create()) {
         IMP_LOG_WARN("shared_expert_overlap: side stream setup failed, shared expert stays serial");
         free_shexp_overlap_();
@@ -55,7 +57,7 @@ void GraphExecutor::init_shexp_overlap_() {
         eff);
 }
 
-void GraphExecutor::free_shexp_overlap_() {
+void MoeRunner::free_shexp_overlap_() {
     auto& o = shexp_overlap_;
     o.stream.reset();
     o.fork.reset();
@@ -65,14 +67,14 @@ void GraphExecutor::free_shexp_overlap_() {
     o.pending = false;
 }
 
-void GraphExecutor::init_gather_overlap_() {
+void MoeRunner::init_gather_overlap_() {
     auto& g = gather_overlap_;
     g.stream.reset();
     g.resolved.reset();
     g.gathered.reset();
     g.pf_stream.reset();
     g.pf_layer = -1;
-    if (moe_.entry_miss() == nullptr)
+    if (svc_.moe.entry_miss() == nullptr)
         return;
     if (!g.stream.create() || !g.resolved.create() || !g.gathered.create()) {
         IMP_LOG_WARN("expert_gather_overlap: side stream setup failed, the gather stays in line");
@@ -83,63 +85,66 @@ void GraphExecutor::init_gather_overlap_() {
     // imp::cfg::kMoeExpertPrefetch keys issue prefetches; diagnostics.moe_expert_trace alone records the
     // predictions (main stream, in trace order) without prefetching.
     const int budget = std::clamp(imp::cfg::kMoeExpertPrefetch, 0, kDevExpertPrefetchMax);
-    const bool trace = !diagnostics_section(dispatch_policy()).moe_expert_trace.empty();
+    const bool trace = !diagnostics_section(svc_.dispatch_policy()).moe_expert_trace.empty();
     if ((budget > 0 || trace) &&
-        !dev_expert_cache_.enable_prefetch(budget > 0 ? budget : 1, imp::cfg::kMoeExpertPrefetchBlocks))
+        !svc_.dev_expert_cache.enable_prefetch(budget > 0 ? budget : 1, imp::cfg::kMoeExpertPrefetchBlocks))
         IMP_LOG_WARN("expert_prefetch: tables not allocated, no next-layer prediction");
-    if (budget > 0 && dev_expert_cache_.prefetch_on() &&
+    if (budget > 0 && svc_.dev_expert_cache.prefetch_on() &&
         (!g.pf_stream.create() || !g.pf_fork.create() || !g.pf_read.create() || !g.pf_ready.create() ||
          !g.pf_gathered.create())) {
         IMP_LOG_WARN("expert_prefetch: side stream setup failed, no prefetch");
         g.pf_stream.reset();
     }
     g.pf_x = {};
-    if (dev_expert_cache_.prefetch_on() && model_->profile().gated_residual && vram_alloc_ != nullptr)
-        g.pf_x = VramOwned<char>(*vram_alloc_, model_->config().d_model * sizeof(half), "expert_prefetch_x");
+    if (svc_.dev_expert_cache.prefetch_on() && svc_.model->profile().gated_residual && svc_.vram != nullptr)
+        g.pf_x = VramOwned<char>(*svc_.vram, svc_.model->config().d_model * sizeof(half),
+                                 "expert_prefetch_x");
 }
 
-bool GraphExecutor::predict_next_experts_(int layer, const void* x, cudaStream_t stream) {
+bool MoeRunner::predict_next_experts_(int layer, const void* x, cudaStream_t stream) {
     auto& g = gather_overlap_;
     const int next = layer + 1;
-    const auto& cfg = model_->config();
-    if (!dev_expert_cache_.prefetch_on() || x == nullptr || cur_n_tokens_ != 1 || next >= cfg.n_layers ||
-        !layer_has_moe(next) || !dev_expert_cache_.layer_ready(next) || dev_expert_cache_.layer_tiered(next))
+    const auto& cfg = svc_.model->config();
+    if (!svc_.dev_expert_cache.prefetch_on() || x == nullptr || svc_.cur_n_tokens != 1 ||
+        next >= cfg.n_layers || !layer_is_moe(svc_.model->layer(next)) ||
+        !svc_.dev_expert_cache.layer_ready(next) || svc_.dev_expert_cache.layer_tiered(next))
         return false;
-    const Tensor& gate = model_->layer(next).moe_gate;
-    if (gate.data == nullptr || gate.qtype != QType::F16 || !gate.on_device || compute_dtype_ != QType::F16 ||
-        gate.shape[0] != cfg.n_experts || gate.shape[1] != cfg.d_model)
+    const Tensor& gate = svc_.model->layer(next).moe_gate;
+    if (gate.data == nullptr || gate.qtype != QType::F16 || !gate.on_device ||
+        svc_.compute_dtype != QType::F16 || gate.shape[0] != cfg.n_experts || gate.shape[1] != cfg.d_model)
         return false;
     const bool issue = static_cast<bool>(g.pf_stream);
     cudaStream_t ps = issue ? static_cast<cudaStream_t>(g.pf_stream) : stream;
     if (issue) {
-        dev_expert_cache_.take_over(stream);  // a table reset must precede the fork, not race the resolve
+        svc_.dev_expert_cache.take_over(stream);  // a table reset must precede the fork, not race the resolve
         IMP_CUDA_CHECK_LOG(cudaEventRecord(g.pf_fork, stream));
         IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(ps, g.pf_fork, 0));
     }
     // Qwen4Exp: the hc streams this MoE block read, normed with the next block's mlp weights and summed.
-    const auto& nly = model_->layer(next);
+    const auto& nly = svc_.model->layer(next);
     if (g.pf_x && nly.hc_mlp_norm.data != nullptr &&
-        hc_norm_sum(static_cast<const half*>(hc_hidden_.data), static_cast<const half*>(nly.hc_mlp_norm.data),
-                    reinterpret_cast<half*>(g.pf_x.get()), cfg.hc_count, cfg.d_model, cfg.rms_norm_eps, ps))
+        hc_norm_sum(static_cast<const half*>(svc_.hc_hidden.data),
+                    static_cast<const half*>(nly.hc_mlp_norm.data), reinterpret_cast<half*>(g.pf_x.get()),
+                    cfg.hc_count, cfg.d_model, cfg.rms_norm_eps, ps))
         x = g.pf_x.get();
     gemv_gate_fp32(static_cast<const half*>(gate.data), static_cast<const half*>(x),
-                   dev_expert_cache_.pf_logits(), cfg.n_experts, cfg.d_model, ps);
+                   svc_.dev_expert_cache.pf_logits(), cfg.n_experts, cfg.d_model, ps);
     if (issue)  // x (norm_out_) and hc_hidden_ read: main may overwrite after (it waits on the gather)
         IMP_CUDA_CHECK_LOG(cudaEventRecord(g.pf_read, ps));
     DeviceExpertCache::PredTrace tr;
-    if (moe_.expert_trace.get() != nullptr && moe_.trace_top_k == cfg.n_experts_active)
-        tr = {moe_.expert_trace.get(), moe_.trace_weights, moe_.trace_cursor.get(),
-              static_cast<unsigned long long>(moe_.trace_capacity)};
-    dev_expert_cache_.predict_topk(dev_expert_cache_.pf_logits(), cfg.n_experts, cfg.n_experts_active, next,
-                                   tr, ps);
+    if (svc_.moe.expert_trace.get() != nullptr && svc_.moe.trace_top_k == cfg.n_experts_active)
+        tr = {svc_.moe.expert_trace.get(), svc_.moe.trace_weights, svc_.moe.trace_cursor.get(),
+              static_cast<unsigned long long>(svc_.moe.trace_capacity)};
+    svc_.dev_expert_cache.predict_topk(svc_.dev_expert_cache.pf_logits(), cfg.n_experts, cfg.n_experts_active,
+                                       next, tr, ps);
     if (!issue)
         return false;
-    dev_expert_cache_.prefetch_resolve(next, cfg.n_experts_active, ps);
+    svc_.dev_expert_cache.prefetch_resolve(next, cfg.n_experts_active, ps);
     IMP_CUDA_CHECK_LOG(cudaEventRecord(g.pf_ready, ps));
     return true;
 }
 
-void GraphExecutor::join_expert_prefetch_(cudaStream_t stream) {
+void MoeRunner::join_expert_prefetch_(cudaStream_t stream) {
     auto& g = gather_overlap_;
     if (g.pf_layer < 0)
         return;
@@ -148,9 +153,9 @@ void GraphExecutor::join_expert_prefetch_(cudaStream_t stream) {
     g.pf_layer = -1;
 }
 
-bool GraphExecutor::fork_shared_expert_(int layer, cudaStream_t stream, int d, const Tensor& no) {
+bool MoeRunner::fork_shared_expert_(int layer, cudaStream_t stream, int d, const Tensor& no) {
     auto& o = shexp_overlap_;
-    const auto& ly = model_->layer(layer);
+    const auto& ly = svc_.model->layer(layer);
     if (!o.stream || o.pending || ly.w_up_shared.data == nullptr || no.shape[0] > kDevExpertMaxRows ||
         d != o.d || ly.w_up_shared.shape[0] > o.eff)
         return false;
@@ -159,14 +164,14 @@ bool GraphExecutor::fork_shared_expert_(int layer, cudaStream_t stream, int d, c
     IMP_CUDA_CHECK_LOG(cudaEventRecord(o.fork, stream));
     IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(o.stream, o.fork, 0));
     char* const b = o.buf.get();
-    (void)shared_expert_core_(layer, o.stream, n, d, model_->config().rms_norm_eps, no, b, b + e, b + (2 * e),
-                              b + (3 * e));
+    (void)shared_expert_core_(layer, o.stream, n, d, svc_.model->config().rms_norm_eps, no, b, b + e,
+                              b + (2 * e), b + (3 * e));
     IMP_CUDA_CHECK_LOG(cudaEventRecord(o.join, o.stream));
     o.pending = true;
     return true;
 }
 
-bool GraphExecutor::join_shared_expert_(cudaStream_t stream, int n, int d, Tensor& h) {
+bool MoeRunner::join_shared_expert_(cudaStream_t stream, int n, int d, Tensor& h) {
     auto& o = shexp_overlap_;
     if (!o.pending)
         return false;
@@ -174,60 +179,62 @@ bool GraphExecutor::join_shared_expert_(cudaStream_t stream, int n, int d, Tenso
     IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(stream, o.join, 0));
     const int64_t shape[2] = {n, d};
     Tensor sh_down(o.buf.get() + (3 * static_cast<size_t>(kDevExpertMaxRows) * o.eff * sizeof(half)),
-                   compute_dtype_, 2, shape, true);
+                   svc_.compute_dtype, 2, shape, true);
     elementwise_add(h, sh_down, stream);
     return true;
 }
 
 // Exactly the decode rows run_moe_decode_fast sends to run_moe_decode_nvfp4_host's device cache branch, and
 // no reader of the routing in between (histogram, trace, weight scales, debug dumps).
-bool GraphExecutor::defer_topk_to_resolve_(int layer, const Tensor& logits, int top_k, bool sigmoid,
-                                           const void* score_bias, MoeGroupLimit grp, bool decode_fast) {
-    const auto& ly = model_->layer(layer);
-    const auto& prof = model_->profile();
-    const auto& diag = diagnostics_section(dispatch_policy());
+bool MoeRunner::defer_topk_to_resolve_(int layer, const Tensor& logits, int top_k, bool sigmoid,
+                                       const void* score_bias, MoeGroupLimit grp, bool decode_fast) {
+    const auto& ly = svc_.model->layer(layer);
+    const auto& prof = svc_.model->profile();
+    const auto& diag = diagnostics_section(svc_.dispatch_policy());
     return logits.shape[0] == 1 && decode_fast && !sigmoid && score_bias == nullptr && !grp.active() &&
-           top_k <= kDevExpertMaxTopK && moe_.routing_buffers.pool != nullptr &&
-           dev_expert_cache_.layer_ready(layer) && ly.nvfp4_moe_up_ptr == nullptr &&
+           top_k <= kDevExpertMaxTopK && svc_.moe.routing_buffers.pool != nullptr &&
+           svc_.dev_expert_cache.layer_ready(layer) && ly.nvfp4_moe_up_ptr == nullptr &&
            !prof.moe_expert_bias_glu && !prof.expert_out_scale &&
-           model_->config().expert_weights_scale == 1.0f &&
-           nvfp4_host_decode_ready(ly, layer, expert_cache_, moe_, top_k) && diag.moe_expert_hist.empty() &&
-           diag.moe_expert_trace.empty() && !debug_forward_enabled();
+           svc_.model->config().expert_weights_scale == 1.0f &&
+           nvfp4_host_decode_ready(ly, layer, svc_.expert_cache, svc_.moe, top_k) &&
+           diag.moe_expert_hist.empty() && diag.moe_expert_trace.empty() && !debug_forward_enabled();
 }
 
-void GraphExecutor::run_topk_or_defer_(int layer, const Tensor& logits, int top_k, bool sigmoid,
-                                       bool normalize, const void* score_bias, MoeGroupLimit grp,
-                                       bool decode_fast, MoeRoutingOwned& routing, cudaStream_t stream) {
+void MoeRunner::run_topk_or_defer_(int layer, const Tensor& logits, int top_k, bool sigmoid, bool normalize,
+                                   const void* score_bias, MoeGroupLimit grp, bool decode_fast,
+                                   MoeRoutingOwned& routing, cudaStream_t stream) {
     IMP_CHECK(pending_route_.logits == nullptr, "MoE layer %d: a deferred top-k was never resolved", layer);
     if (defer_topk_to_resolve_(layer, logits, top_k, sigmoid, score_bias, grp, decode_fast)) {
-        pending_route_ = {static_cast<const float*>(logits.data), moe_.routing_buffers.expert_indices,
-                          moe_.routing_buffers.expert_weights, normalize};
+        pending_route_ = {static_cast<const float*>(logits.data), svc_.moe.routing_buffers.expert_indices,
+                          svc_.moe.routing_buffers.expert_weights, normalize};
         // skip_sorting: no launch, only the result views over the routing buffers.
-        moe_topk_finish(1, static_cast<int>(logits.shape[1]), top_k, moe_.routing_buffers, routing, stream,
+        moe_topk_finish(1, static_cast<int>(logits.shape[1]), top_k, svc_.moe.routing_buffers, routing,
+                        stream,
                         /*skip_sorting=*/true);
-    } else if (moe_.routing_buffers.pool) {
-        moe_topk_gating(logits, top_k, moe_.routing_buffers, routing, stream, sigmoid, normalize, score_bias,
+    } else if (svc_.moe.routing_buffers.pool) {
+        moe_topk_gating(logits, top_k, svc_.moe.routing_buffers, routing, stream, sigmoid, normalize,
+                        score_bias,
                         /*skip_sorting=*/decode_fast, grp);
     } else {
         moe_topk_gating(logits, top_k, routing, stream, sigmoid, normalize, score_bias, grp);
     }
 }
 
-bool GraphExecutor::stage_dev_experts_(int layer, const int32_t* expert_indices, int top_k, int n_rows,
-                                       bool non_gated_experts, size_t* ms_off, const void* x,
-                                       cudaStream_t stream) {
+bool MoeRunner::stage_dev_experts_(int layer, const int32_t* expert_indices, int top_k, int n_rows,
+                                   bool non_gated_experts, size_t* ms_off, const void* x,
+                                   cudaStream_t stream) {
     const DevRouteTopk route = std::exchange(pending_route_, DevRouteTopk{});
     for (int p = 0; p < kExpertProjCount; ++p)
-        ms_off[p] = dev_expert_cache_.ms_off(layer, p);
+        ms_off[p] = svc_.dev_expert_cache.ms_off(layer, p);
     // Gated only: relu_sqr runs in place, a second pass would square the hit rows twice.
     auto& g = gather_overlap_;
     const bool pf_here = g.pf_layer == layer && n_rows == 1;
-    if (!g.stream || non_gated_experts || dev_expert_cache_.layer_tiered(layer) || !pf_here)
+    if (!g.stream || non_gated_experts || svc_.dev_expert_cache.layer_tiered(layer) || !pf_here)
         join_expert_prefetch_(stream);  // no-op without a prefetch in flight
     // Tiered layers too: the miss gather waits for the tier ack on the gather stream, the hit GEMVs run.
     if (!g.stream || non_gated_experts) {
-        dev_expert_cache_.resolve_and_stage(layer, expert_indices, top_k, n_rows, moe_.d_slot_idx.get(),
-                                            stream, route);
+        svc_.dev_expert_cache.resolve_and_stage(layer, expert_indices, top_k, n_rows,
+                                                svc_.moe.d_slot_idx.get(), stream, route);
         return false;
     }
     if (pf_here)  // this layer's tables are settled once its prefetch resolve ran
@@ -235,17 +242,17 @@ bool GraphExecutor::stage_dev_experts_(int layer, const int32_t* expert_indices,
     g.pf_layer = -1;
     const bool pf_next = !non_gated_experts &&
                          predict_next_experts_(layer, n_rows == 1 ? x : nullptr, stream);
-    dev_expert_cache_.resolve(layer, expert_indices, top_k, n_rows, moe_.d_slot_idx.get(), moe_.entry_miss(),
-                              stream, route);
+    svc_.dev_expert_cache.resolve(layer, expert_indices, top_k, n_rows, svc_.moe.d_slot_idx.get(),
+                                  svc_.moe.entry_miss(), stream, route);
     IMP_CUDA_CHECK_LOG(cudaEventRecord(g.resolved, stream));
     IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(g.stream, g.resolved, 0));
-    dev_expert_cache_.gather(layer, top_k, n_rows, g.stream);
+    svc_.dev_expert_cache.gather(layer, top_k, n_rows, g.stream);
     if (pf_next)  // main overwrites the predictor's inputs only after `gathered`; the copy does not wait
         IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(g.stream, g.pf_read, 0));
     IMP_CUDA_CHECK_LOG(cudaEventRecord(g.gathered, g.stream));
     if (pf_next) {  // behind this layer's misses on the same stream: the next layer's gather follows it
         IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(g.stream, g.pf_ready, 0));
-        dev_expert_cache_.prefetch_gather(layer + 1, g.stream);
+        svc_.dev_expert_cache.prefetch_gather(layer + 1, g.stream);
         IMP_CUDA_CHECK_LOG(cudaEventRecord(g.pf_gathered, g.stream));
         g.pf_layer = layer + 1;
     }

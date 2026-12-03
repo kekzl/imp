@@ -8,8 +8,8 @@
 #include "memory/device_alloc_all.h"
 #include "exec/executor.h"
 #include "exec/executor_kernels.h"
-#include "exec/executor_forward_moe_internal.h"
-#include "exec/executor_forward_moe_kernels.cuh"
+#include "exec/moe/moe_runner_internal.h"
+#include "exec/moe/moe_runner_kernels.cuh"
 #include "exec/gemm_context.h"
 #include "exec/pre_dequant_internal.h"
 #include "exec/executor_debug.h"
@@ -313,7 +313,7 @@ void GraphExecutor::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfn
     // Resident NVFP4 experts: the shared expert reads only ctx.no, so it runs on the side stream beside
     // routing and the routed GEMVs; phase 8 joins and adds in the serial order (bit-identical output).
     if (ctx.will_decode_fast && ly.nvfp4_moe_up_ptr != nullptr && ly.nvfp4_moe_down_ptr != nullptr)
-        (void)fork_shared_expert_(layer, stream, ctx.d, ctx.no);
+        (void)moe_runner_.fork_shared_expert_(layer, stream, ctx.d, ctx.no);
     compute_moe_routing(layer, stream, ctx.n, ctx.d, ctx.ne, ctx.top_k, router_in,
                         ctx.fp32_gate_logits_ready, ctx.will_decode_fast, router_bias_ptr,
                         use_sigmoid, norm_weights, ctx.routing);
@@ -464,26 +464,26 @@ void GraphExecutor::run_moe_ffn(int layer, cudaStream_t stream) {
     // gather/scatter + D2H sync. NVFP4 and dp4a/FP16 sub-paths handled
     // internally. Always exits via moe_after_experts.
     if (will_decode_fast) {
-        run_moe_decode_fast({.layer = layer,
-                             .stream = stream,
-                             .n = n,
-                             .d = d,
-                             .eff = eff,
-                             .top_k = top_k,
-                             .routing = &routing,
-                             .no = &no,
-                             .h = &h,
-                             .r = &r,
-                             .moe_use_fp32_residual = moe_use_fp32_residual,
-                             .moe_fused_norm_q8 = moe_fused_norm_q8,
-                             .will_skip_residual_copy = will_skip_residual_copy,
-                             .residual_fused = &residual_fused});
+        moe_runner_.run_moe_decode_fast({.layer = layer,
+                                         .stream = stream,
+                                         .n = n,
+                                         .d = d,
+                                         .eff = eff,
+                                         .top_k = top_k,
+                                         .routing = &routing,
+                                         .no = &no,
+                                         .h = &h,
+                                         .r = &r,
+                                         .moe_use_fp32_residual = moe_use_fp32_residual,
+                                         .moe_fused_norm_q8 = moe_fused_norm_q8,
+                                         .will_skip_residual_copy = will_skip_residual_copy,
+                                         .residual_fused = &residual_fused});
         goto moe_after_experts;
     }
     // Host-resident NVFP4 experts, 2..8 rows (a speculative verify, n = k + 1): row by row through
     // the n == 1 host-expert path. The general path below stages whole layers over PCIe.
-    if (host_decode_rows_ok_(layer, n, top_k)) {
-        run_moe_decode_rows_host_(layer, stream, ctx);
+    if (moe_runner_.host_decode_rows_ok_(layer, n, top_k)) {
+        moe_runner_.run_moe_decode_rows_host_(layer, stream, ctx);
         goto moe_after_experts;
     }
 
@@ -699,13 +699,13 @@ void GraphExecutor::moe_ffn_phase8_post_(int layer, cudaStream_t stream, MoeFfnC
     // Gemma-4 decode: the shared MLP input norm + its quantize, then one tail launch for both branch
     // post-norms, the add, post_ffn_norm, layer_out_scale and the next attn_norm
     // (gemm/gemm_router_fp32_residual.cpp).
-    if (!ctx.residual_fused && gemm_.fp32_tail_ok_(layer, ctx.n, ctx.mode)) {
+    if (!ctx.residual_fused && !moe_runner_.shexp_pending() && gemm_.fp32_tail_ok_(layer, ctx.n, ctx.mode)) {
         gemm_.rmsnorm_for_smallm_(ctx.r, ly.ffn_norm, ctx.no, ly.w_up_shared_id, ctx.n, ctx.eps, ctx.mode,
                                   stream, norm_w_off_);
-        const Tensor sd = shared_expert_core_(layer, stream, ctx.n, ctx.d, ctx.eps, ctx.no,
-                                              moe_.expert_gate.data, moe_.expert_up.data,
-                                              moe_.expert_swiglu.data, moe_.expert_down.data,
-                                              /*raw=*/true);
+        const Tensor sd = moe_runner_.shared_expert_core_(layer, stream, ctx.n, ctx.d, ctx.eps, ctx.no,
+                                                          moe_.expert_gate.data, moe_.expert_up.data,
+                                                          moe_.expert_swiglu.data, moe_.expert_down.data,
+                                                          /*raw=*/true);
         gemm_.fp32_tail_fused_(layer, ctx.h, sd, ctx.n, ctx.mode, stream);
     } else {
         moe_ffn_phase8_unfused_(layer, stream, ctx);
@@ -743,7 +743,7 @@ void GraphExecutor::moe_ffn_phase8_unfused_(int layer, cudaStream_t stream, MoeF
         rmsnorm(ctx.r, ly.ffn_norm, ctx.no, ctx.eps, stream, norm_w_off_);
     }
 
-    run_shared_expert_ffn(layer, stream, ctx.n, ctx.d, ctx.eps, ctx.no, ctx.h);
+    moe_runner_.run_shared_expert_ffn(layer, stream, ctx.n, ctx.d, ctx.eps, ctx.no, ctx.h);
     if (debug_forward_enabled() && layer == 0) {
         debug_tensor_rows("L0_combined", view_tokens(ctx.h, ctx.n), stream);
     }

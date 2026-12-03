@@ -5,7 +5,7 @@
 
 #include <cuda_runtime.h>
 
-#include "exec/executor_forward_moe_internal.h"
+#include "exec/moe/moe_runner_internal.h"
 #include "exec/ffn_graph_cache.h"
 
 namespace imp {

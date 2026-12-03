@@ -1402,7 +1402,7 @@ bool GraphExecutor::allocate_nvfp4_dequant_workspace() {
 }
 
 void GraphExecutor::free_buffers() {
-    free_shexp_overlap_();
+    moe_runner_.free_shexp_overlap_();
     gemm_.release_smallm_scratch();
     steering_.release_lora_scratch();
     sampler_.release_verify_scratch();
@@ -1656,7 +1656,7 @@ bool GraphExecutor::chunk_capture_supported() const {
     // moe.skip (debug) removes the MoE pass from eager and capture alike —
     // the recorded graph stays consistent, so it does not block capture.
     if (any_moe && !dispatch_policy().moe.skip) {
-        if (moe_host_rows_capture_max() > 0)
+        if (moe_runner_.moe_host_rows_capture_max() > 0)
             return true;  // per-row device expert cache path; the engine caps the chunk rows
         if (!gemm_grouped_nvfp4_moe_supports(cfg.n_experts, cfg.d_model, max_expert_eff_))
             return false;

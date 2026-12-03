@@ -3,7 +3,7 @@
 
 #include "exec/executor.h"
 #include "exec/executor_kernels.h"
-#include "exec/executor_forward_moe_internal.h"
+#include "exec/moe/moe_runner_internal.h"
 #include "exec/moe_prefill_decision.h"  // select_moe_prefill_path — the mirror this file verifies against
 #include "core/dispatch_policy.h"
 #include "compute/nvfp4_sfatom_quant.h"
@@ -299,7 +299,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
     // as the chain is walked; a tier the chain never reaches keeps its false
     // (see verify_against_moe_routing_model's KNOWN LIMIT). Host-resident
     // NVFP4 experts: staging the layer here is why `covers_ids` cannot see these weights.
-    const bool staged_covers = stage_layer_for_prefill_(layer, stream, ctx);
+    const bool staged_covers = moe_runner_.stage_layer_for_prefill_(layer, stream, ctx);
 
     MoePrefillWorkspace obs{};
     obs.staged_blocks = ctx.staged_blocks;
@@ -388,7 +388,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
             // one, so from here this layer is dispatched like any other. See
             // build_staged_device_args_().
             MoEWorkspace::PerLayerNvfp4DeviceArgsCache da_cache{};
-            if (!build_staged_device_args_(ctx, non_gated_experts, da_cache) && da_cache_ready)
+            if (!moe_runner_.build_staged_device_args_(ctx, non_gated_experts, da_cache) && da_cache_ready)
                 da_cache = moe_.per_layer_da_cache[layer];
 
             auto dispatch_device = [&](const std::vector<TensorID>& weight_ids, const void** pre_d_B,
@@ -443,7 +443,7 @@ bool GraphExecutor::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t s
                 // Routed experts done on FP16 activations (gemm_grouped_nvfp4_f16_tile.h).
             } else if (ctx.staged_blocks) {
                 const auto& da = da_cache;
-                ok = run_staged_blocks_(
+                ok = moe_runner_.run_staged_blocks_(
                     layer, stream, ctx,
                     [&](ExpertProj p, int e0, int n_ex) {
                         if (p == ExpertProj::Gate)

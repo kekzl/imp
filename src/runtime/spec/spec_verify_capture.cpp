@@ -158,7 +158,7 @@ bool SpecVerifier::capture_ready(int ctx_padded, int rows, bool paged_attn) {
         IMP_LOG_INFO("[spec-capture] %s (ctx_cap=%d)",
                      capture_ctx_cap_ > 0 ? "enabled" : "not applicable for this model", capture_ctx_cap_);
     }
-    const int max_rows = ex->moe_host_rows_capture_max();  // 0 = no row cap
+    const int max_rows = ex->moe_runner().moe_host_rows_capture_max();  // 0 = no row cap
     const int ctx_cap = paged_attn ? std::max(capture_ctx_cap_, svc_.rt.max_seq_len) : capture_ctx_cap_;
     return capture_ctx_cap_ > 0 && ctx_padded <= ctx_cap && (max_rows == 0 || rows <= max_rows);
 }

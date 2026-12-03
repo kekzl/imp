@@ -420,11 +420,11 @@ void apply_gdn_precision_gates(const KvInitCtx& c, GraphExecutor* executor) {
     }
 }
 
-void warn_host_expert_batch(const EngineConfig& ec, const GraphExecutor& executor, bool experts_on_host) {
+void warn_host_expert_batch(const EngineConfig& ec, const MoeRunner& moe, bool experts_on_host) {
     if (const std::string w = host_expert_batch_warning(ec.max_batch_size, experts_on_host,
-                                                        executor.device_expert_cache_tiered(),
-                                                        executor.expert_cache_bytes(),
-                                                        executor.expert_cache_slots_per_layer());
+                                                        moe.device_expert_cache_tiered(),
+                                                        moe.expert_cache_bytes(),
+                                                        moe.expert_cache_slots_per_layer());
         !w.empty())
         IMP_LOG_WARN("%s", w.c_str());
 }
@@ -1010,10 +1010,10 @@ bool Engine::init_kv_cache() {
     // Requires two facts that exist only now: Phase 0 (inside pre_dequant) has
     // labelled host-resident NVFP4 experts, and the expert cache was sized in
     // init_weights(). Refusing here, not at weight-upload time, is the point.
-    executor_->verify_host_expert_placement();
-    if (!executor_->init_device_expert_cache() && experts_on_host_)
+    executor_->moe_runner().verify_host_expert_placement();
+    if (!executor_->moe_runner().init_device_expert_cache() && experts_on_host_)
         demote_graphs_(GraphDemotionReason::ExpertsOnHost);
-    warn_host_expert_batch(resolved_engine_config(config_, rt_), *executor_, experts_on_host_);
+    warn_host_expert_batch(resolved_engine_config(config_, rt_), executor_->moe_runner(), experts_on_host_);
 
     const size_t per_block_total_bytes = cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
                                                                   kv.layer_block_bytes);

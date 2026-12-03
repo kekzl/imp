@@ -641,8 +641,9 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_forward_moe_grouped.cpp
     src/exec/executor_forward_moe_batch.cu
     src/exec/moe_router_route.cpp
-    src/exec/executor_forward_moe_nvfp4_host.cu
-    src/exec/executor_moe_decode_overlap.cpp
+    src/exec/moe/moe_runner_nvfp4_host.cu
+    src/exec/moe/moe_runner_decode.cu
+    src/exec/moe/moe_runner_decode_overlap.cpp
     src/exec/executor_forward_moe_legacy.cpp
     src/exec/expert_cache.cu
     src/exec/expert_cache_device.cu

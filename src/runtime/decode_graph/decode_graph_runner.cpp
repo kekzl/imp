@@ -214,7 +214,7 @@ void DecodeGraphRunner::check_moe_decode_cache_coverage(const std::function<void
             demote();
         // Host-resident uncovered layers are capture-safe when the device expert cache serves them.
         const bool host_rest_cached = uncovered_on_device == 0 &&
-                                      svc_.executor->device_expert_cache_covers_host_layers();
+                                      svc_.executor->moe_runner().device_expert_cache_covers_host_layers();
         if (moe_layers > 0 && covered == moe_layers) {
             IMP_LOG_INFO(
                 "NVFP4 decode caches: FULL (%d/%d MoE layers) — decode graph "

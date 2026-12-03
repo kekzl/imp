@@ -2,7 +2,7 @@
 // Extracted from executor_forward_moe.cu for maintainability.
 
 #include "exec/executor.h"
-#include "exec/executor_forward_moe_internal.h"
+#include "exec/moe/moe_runner_internal.h"
 #include "exec/nvfp4_expert_offload.h"
 #include "exec/executor_kernels.h"
 #include "exec/gemm_context.h"
@@ -110,9 +110,8 @@ void GraphExecutor::run_moe_legacy_fallback_(int layer, cudaStream_t stream, Moe
         // would be strictly more traffic than the slot cache it already uses. Reuses a grouped-NVFP4-staged
         // layer rather than transferring twice.
         if (!ctx.staged_done && n > 1)
-            ctx.staged_done = stage_nvfp4_layer_(
-                layer, stream, static_cast<const int32_t*>(routing.expert_offsets.data),
-                ctx.staged);
+            ctx.staged_done = moe_runner_.stage_nvfp4_layer_(
+                layer, stream, static_cast<const int32_t*>(routing.expert_offsets.data), ctx.staged);
         const StagedProj* staged = ctx.staged;
         const bool layer_staged = ctx.staged_done;
 

@@ -8,7 +8,7 @@
 #include "compute/layernorm.h"
 #include "exec/executor_kernels.h"
 #include "exec/executor_kernels.cuh"
-#include "exec/executor_forward_moe_kernels.cuh"
+#include "exec/moe/moe_runner_kernels.cuh"
 #include "quant/nvfp4_quant.h"
 #include "core/tensor.h"
 
