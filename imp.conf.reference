@@ -516,8 +516,6 @@ mxfp8_gdn_proj_prefill = "auto"
 # +12.1% decode, teacher-forced PPL unaffected by construction). "qo" = only
 # the q/o projections (~76% of the bytes, conservative middle mode), "on" =
 # full q/k/v/o for any full-precision attention weights, "off" disables.
-# "auto" also covers block-scaled FP8 checkpoints widened to BF16 at load, with
-# fp8_ffn_proj (Qwen3-4B-FP8: decode 179.0 -> 290.3 tok/s, +3465 MiB).
 fp8_attn_proj        = "auto"
 # The same FP8 E4M3 per-row-scale decode sidecar for the dense full-precision
 # FFN weights (w_gate / w_up / w_down, and the shared-expert slots that hold the
@@ -525,8 +523,7 @@ fp8_attn_proj        = "auto"
 # Gemma-4-26B-A4B: decode 212.7 -> 225.8 tok/s, +514 MiB after start, decode
 # top-1 agreement 99.06 % (docs/ROADMAP.md B-141). "auto" (default) = on for
 # Gemma-4 NVFP4 checkpoints (their dense 16-bit FFN weights), off for the
-# all-BF16 gemma-4-E4B-it (decode top-1 98.25 %) and every other arch except
-# block-scaled FP8 checkpoints widened at load (see fp8_attn_proj);
+# all-BF16 gemma-4-E4B-it (decode top-1 98.25 %) and every other arch;
 # "on" forces it for any arch, "off" disables (bool spellings map to on / off).
 fp8_ffn_proj         = "auto"
 # Int8 decode copy of the full-precision q/k/v/o with one fp16 scale per 32

@@ -16,12 +16,21 @@ namespace imp {
 // The edge B that explains both dimensions, else 0 (a wrong stride loads and generates, just wrong).
 [[nodiscard]] int derive_fp8_block_edge(int64_t n, int64_t k, int64_t scale_rows, int64_t scale_cols);
 
-// Widens every pair in `map` to a host BF16 weight (malloc'd, appended to `owned`) and erases the grid;
-// `mtp.*` tensors stay for the MTP head's own FP8 path. Returns the pair count. Throws on a grid no edge
-// explains, on a `.weight_scale_inv` left without an E4M3 weight (served unscaled it is garbage) and when
-// the BF16 copies do not fit in free host RAM (`host_ram_spares`).
-// `extra_bytes` (optional) grows by the bytes the BF16 copies add over the E4M3 file.
-int widen_fp8_block_pairs(std::unordered_map<std::string, Tensor>& map, std::vector<void*>& owned,
-                          size_t* extra_bytes = nullptr);
+struct Fp8BlockCounts {
+    int requantized = 0;             // dense weights now E4M3 + one F32 `<m>.weight_scale`
+    int widened = 0;                 // MoE experts now host BF16
+    size_t widened_extra_bytes = 0;  // bytes the BF16 copies add over the E4M3 file
+};
+
+// Every pair in `map` (host copies malloc'd, appended to `owned`), grid erased:
+// - dense weight: requantized to E4M3 with one scale (amax / 448), the Modelopt per-tensor form; its native
+//   FP8 prefill and decode serve it at 1 byte per element. Qwen3-4B-FP8 against BF16 + FP8 decode copy
+//   (#3492): decode-step PPL 18.0906 -> 18.0883, own VRAM 11324 -> 4898 MiB, pp512 29142 -> 48506 tok/s.
+// - `.experts.` weight: widened to BF16 (no MoE expert path checked on per-tensor FP8).
+// `mtp.*` stays for the MTP head's own FP8 path. Throws on a grid no edge explains, on a
+// `.weight_scale_inv` left without an E4M3 weight or beside a `.weight_scale`, and when the copies do not
+// fit in free host RAM (`host_ram_spares`).
+[[nodiscard]] Fp8BlockCounts convert_fp8_block_pairs(std::unordered_map<std::string, Tensor>& map,
+                                                     std::vector<void*>& owned);
 
 }  // namespace imp
