@@ -30,7 +30,7 @@ void apply_gdn_layout(ModelConfig& cfg) {
 }  // namespace
 
 // Qwen3.5/3.6 GDN: HF exposes linear_* fields, mapped onto ssm_* slots read by
-// executor_ssm_gdn.cu. Missing this leaves ssm_inner_size=0, conv_channels=0,
+// recurrent/recurrent_mixer_ssm_gdn.cu. Missing this leaves ssm_inner_size=0, conv_channels=0,
 // ssm_proj_buf_ allocates 0 bytes: IMA on first GDN GEMM.
 //   linear_value_head_dim x linear_num_value_heads -> ssm_inner_size
 //   linear_key_head_dim                            -> ssm_state_size

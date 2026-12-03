@@ -329,14 +329,14 @@ void AttnLayerPass::qkv_per_weight(const NvFP4NormFoldIn& m1_fold) {
     // nvfp4_qkv path above already fuses): q|k|v in one
     // NVFP4 GEMV launch instead of three.
     if (!qkv_multi && n == 1 && ly.wv.data != nullptr)
-        qkv_multi = ex.try_attn_qkv_fused_m1_(ly, no, q_target, kk, vv, ctx.mode, stream, m1_fold);
+        qkv_multi = ex.recurrent_.try_attn_qkv_fused_m1_(ly, no, q_target, kk, vv, ctx.mode, stream, m1_fold);
     if (!qkv_multi && m1_fold.ssq)
         rmsnorm(h, ly.attn_norm, no, eps, stream, ex.svc_.norm_w_off);
     // GGUF twin: q|k|v of mixed qtypes in one dp4a launch, one quantize.
     if (!qkv_multi && n == 1 && ly.wv.data != nullptr) {
         const TensorID qkv_ids[3] = {ly.wq_id, ly.wk_id, ly.wv_id};
         Tensor* qkv_outs[3] = {&q_target, &kk, &vv};
-        qkv_multi = ex.dp4a_multi_m1_(qkv_ids, qkv_outs, 3, no, ctx, stream);
+        qkv_multi = ex.recurrent_.dp4a_multi_m1_(qkv_ids, qkv_outs, 3, no, ctx, stream);
     }
     if (!qkv_multi)
         qkv_multi = ex.try_i8b32_qkv_(ly, no, q_target, kk, vv, ctx);

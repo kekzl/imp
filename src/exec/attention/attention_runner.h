@@ -3,7 +3,8 @@
 // Attention of the forward pass (B-173 step 4): run_attention and its per-call phases (AttnLayerPass,
 // attention_runner_pass.h), QSA indexer, KV write and FP8 KV scale calibration, MLA head gate, sparse
 // prefill, Cohere2 parallel block. Held by value in GraphExecutor (attention()); reads executor state through
-// ExecServices, GEMM routing through GemmRouter, LoRA through ExecSteering, the norm fold through NormFold.
+// ExecServices, GEMM routing through GemmRouter, LoRA through ExecSteering, the norm fold through NormFold,
+// the n == 1 q|k|v GEMVs shared with GDN through RecurrentMixer.
 
 #include "compute/qsa_indexer.h"
 #include "core/kv_fp8_scale.h"
@@ -28,26 +29,14 @@ class ExecSteering;
 class NormFold;
 class KVCache;
 struct GemmContext;
-struct GemmMode;
 struct InferenceState;
-struct NvFP4NormFoldIn;
-
-// The two n == 1 q|k|v GEMVs still on GraphExecutor (recurrent cluster, B-173 step 5 moves them): the runner
-// calls them through these pointers until then. `self` is the executor, opaque here; no other use.
-struct AttnM1Glue {
-    void* self = nullptr;
-    bool (*qkv_nvfp4_m1)(void* self, const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
-                         Tensor& k_out, Tensor& v_out, const GemmMode& mode, cudaStream_t stream,
-                         const NvFP4NormFoldIn& fold) = nullptr;
-    bool (*dp4a_multi_m1)(void* self, const TensorID* ids, Tensor* const* outs, int n, const Tensor& input,
-                          const GemmContext& ctx, cudaStream_t stream) = nullptr;
-};
+class RecurrentMixer;  // exec/recurrent/recurrent_mixer.h: the n == 1 q|k|v GEMVs it shares with GDN
 
 class AttentionRunner {
 public:
     AttentionRunner(ExecServices svc, GemmRouter& gemm, ExecSteering& steering, NormFold& fold,
-                    AttnM1Glue glue)
-        : svc_(svc), gemm_(gemm), steering_(steering), fold_(fold), glue_(glue) {}
+                    RecurrentMixer& recurrent)
+        : svc_(svc), gemm_(gemm), steering_(steering), fold_(fold), recurrent_(recurrent) {}
     AttentionRunner(const AttentionRunner&) = delete;
     AttentionRunner& operator=(const AttentionRunner&) = delete;
 
@@ -201,16 +190,6 @@ private:
     // every present projection has an I8B32 copy. False = nothing launched.
     [[nodiscard]] bool try_i8b32_qkv_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
                                       Tensor& k_out, Tensor& v_out, const GemmContext& ctx);
-    // GraphExecutor::try_attn_qkv_fused_m1_ / dp4a_multi_m1_ through glue_ (AttnM1Glue above).
-    [[nodiscard]] bool try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
-                                              Tensor& k_out, Tensor& v_out, const GemmMode& mode,
-                                              cudaStream_t stream, const NvFP4NormFoldIn& fold) {
-        return glue_.qkv_nvfp4_m1(glue_.self, ly, input, q_out, k_out, v_out, mode, stream, fold);
-    }
-    [[nodiscard]] bool dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int n, const Tensor& input,
-                                      const GemmContext& ctx, cudaStream_t stream) {
-        return glue_.dp4a_multi_m1(glue_.self, ids, outs, n, input, ctx, stream);
-    }
 
     // Qwen4Exp QSA indexer (attention_runner_qsa.cpp). qsa_decode_ replaces the dense decode kernel
     // for one sequence (false: caller runs dense); qsa_prefill_ recomputes the rows whose
@@ -261,7 +240,7 @@ private:
     GemmRouter& gemm_;
     ExecSteering& steering_;
     NormFold& fold_;
-    AttnM1Glue glue_;
+    RecurrentMixer& recurrent_;
 
     // StreamingLLM (sinks + window). 0 = disabled.
     int streaming_n_sinks_ = 0;

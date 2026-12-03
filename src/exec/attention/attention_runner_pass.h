@@ -17,6 +17,7 @@
 #include "exec/quant_scratch.h"
 #include "exec/weight_handle.h"
 #include "exec/gemm/norm_fold.h"
+#include "exec/recurrent/recurrent_mixer.h"
 #include "exec/steering/exec_steering.h"
 #include "model/model.h"
 #include "exec/gemm_context.h"

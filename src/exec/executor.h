@@ -53,6 +53,7 @@
 #include "exec/steering/exec_steering.h"
 #include "exec/gemm/norm_fold.h"
 #include "exec/attention/attention_runner.h"
+#include "exec/recurrent/recurrent_mixer.h"
 #include "exec/layer_shape.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -83,7 +84,6 @@ struct LoopedFolded;
 // a DAG for visualization/debugging only; this executor hardcodes the
 // standard forward pass for efficiency. No graph walking at runtime.
 struct GemmContext;  // defined in gemm_context.h
-struct KdaScanArgs;  // defined in compute/kda.h; only executor_kda.cpp builds one
 struct LmHeadFacts;  // defined in exec/lm_head_route.h
 struct VRAMBudget;   // defined in runtime/vram_budget.h; only pre_dequant_weights() names it
 class GraphExecutor {
@@ -304,6 +304,8 @@ public:
     AttentionRunner& attention() noexcept { return attention_; }
     // Norm fold across an M=1 NVFP4 residual GEMV and the next NVFP4 GEMV (exec/gemm/norm_fold.h).
     NormFold& norm_fold() noexcept { return fold_; }
+    // Recurrent mixers (exec/recurrent/recurrent_mixer.h): GDN, KDA, Mamba2 SSM, LFM2 short conv.
+    RecurrentMixer& recurrent() noexcept { return recurrent_; }
 
 private:
     // The init-time weight-quantization pipeline (23 pre_dequant_*/
@@ -419,7 +421,6 @@ private:
                                  // built; sized only for has_gdn_ models.
 
     GdnWorkspace gdn_ws_;  // GDN scan / alpha-beta workspaces and their log flags (gdn_workspace.h)
-    bool attn_m1_qkv_logged_ = false;
 
     // --- Separately allocated buffers (not part of unified workspace) ---
 
@@ -579,62 +580,10 @@ private:
 
     // Per-layer helpers
     void run_ffn(int layer, cudaStream_t stream);
-    // Per-call phases of run_ffn / run_gdn: friends, not members (class-size gate).
+    // Per-call phases of run_ffn: a friend, not a member (class-size gate).
     friend struct FfnLayerPass;
-    friend struct GdnLayerPass;
     void run_moe_ffn(int layer, cudaStream_t stream);
 
-    // Batched-decode GDN alpha+beta projections in one narrow FP16 launch
-    // False and no-op when a weight is not
-    // FP16-resident or a shape doesn't fit; caller then issues its two calls.
-    [[nodiscard]] bool try_gdn_alpha_beta_narrow_(TensorID alpha_id, TensorID beta_id, const Tensor& input, Tensor& alpha_out,
-                                    Tensor& beta_out, cudaStream_t stream);
-    GemmContext gdn_q8_reuse_ctx_(int layer, const Tensor& no, const GemmContext& ctx) const;
-    // The NVFP4 view gemm_via_handle_ would hand the M=1 decode GEMV for this
-    // weight (decode tier NVFP4_LINEAR in wcache_.nvfp4, or native NVFP4_SFATOM via
-    // its source bytes). false = that dispatch would not take the GEMV.
-    [[nodiscard]] bool nvfp4_decode_weight_(TensorID id, NvFP4QuantResult& out) const;
-    // FP8 bytes gemm_via_handle_ would hand gemv_fp8 at M=1 (decode tier FP8 in wcache_.fp8).
-    [[nodiscard]] bool fp8_decode_weight_(TensorID id, Fp8M1Weight& out) const;
-    // M=1 GDN input on FP8 in/gate + FP16 alpha/beta reading a folded norm row (one launch,
-    // no rmsnorm). Same decline contract and output layout as try_gdn_input_fused_m1_.
-    [[nodiscard]] bool try_gdn_input_fp8_fold_m1_(const TransformerLayer& ly, const Tensor& input,
-                                                  Tensor& proj, Tensor& gate_out, int n_heads,
-                                                  const GemmMode& mode, cudaStream_t stream,
-                                                  const NvFP4NormFoldIn& fold);
-    // M=1 GDN launch fusion : in_proj+gate+alpha+beta in one
-    // GEMV; out-proj adds the residual in its epilogue. False and no-op when a
-    // weight/shape doesn't fit. alpha/beta land in ssm_dt_buf_ (alpha at 0,
-    // beta at the 256-byte-aligned offset) for the scan to read.
-    [[nodiscard]] bool try_gdn_input_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
-                                               Tensor& gate_out, int n_heads, const GemmMode& mode,
-                                               cudaStream_t stream, const NvFP4NormFoldIn& fold);
-    // M=1 GGUF twin: the dp4a-routed ones of in_proj / gate / alpha+beta in one gemv_dp4a_multi
-    // launch on one q8_1 quantize. Returns the kGdnDp4a* bits written (alpha/beta as above); 0 = no launch.
-    enum : int { kGdnDp4aIn = 1, kGdnDp4aGate = 2, kGdnDp4aAb = 4, kGdnGateDone = 8, kGdnM1Fused = 16 };
-    [[nodiscard]] int try_gdn_input_dp4a_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& proj,
-                                             Tensor& gate_out, int n_heads, const GemmContext& ctx,
-                                             cudaStream_t stream);
-    // run_gdn step 2 without the load-time pack: proj, early gate, (M=1 fused) alpha/beta. Returns kGdnDp4a*
-    // | kGdnGateDone (gate written) | kGdnM1Fused (the NVFP4 4-way GEMV ran).
-    int gdn_unpacked_input_(const TransformerLayer& ly, const Tensor& h, Tensor& no, Tensor& proj, int inner,
-                            int n_heads, float eps, const NvFP4NormFoldIn& in_fold, const GemmContext& ctx,
-                            cudaStream_t stream);
-    // GGUF blocks of a weight whose M=1 GEMV is the dp4a source kernel (tier FP16/Undefined, no NVFP4/FP8
-    // copy).
-    [[nodiscard]] const void* dp4a_m1_source_(TensorID id, int64_t N, int64_t K, QType& qtype) const;
-    // All n weights dp4a-routed: one q8_1 quantize of `input` + one gemv_dp4a_multi; false = nothing
-    // launched.
-    [[nodiscard]] bool dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int n, const Tensor& input,
-                                      const GemmContext& ctx, cudaStream_t stream);
-    [[nodiscard]] bool gdn_out_residual_m1_ok_(const TransformerLayer& ly, int n, const Tensor& h,
-                                               const GemmMode& mode) const;
-    void gdn_out_residual_m1_(int layer, const TransformerLayer& ly, const Tensor& y, Tensor& h, cudaStream_t stream);
-    // M=1 attention q|k|v in one NVFP4 GEMV launch on gated-attention models
-    // (the ungated nvfp4_qkv path already does this). Same decline contract.
-    [[nodiscard]] bool try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
-                                              Tensor& k_out, Tensor& v_out, const GemmMode& mode,
-                                              cudaStream_t stream, const NvFP4NormFoldIn& fold);
     // MoE forward-pass phase helpers. The per-call locals live in the
     // MoeFfnContext struct declared just above the GraphExecutor class.
     void moe_ffn_phase1_setup_();
@@ -825,11 +774,6 @@ private:
     [[nodiscard]] bool try_run_moe_fp8_batch_prefill(int layer, cudaStream_t stream, int n, int d, int eff,
                                        int ne, int expanded, bool non_gated_experts,
                                        QType up_qtype, const MoeRoutingResult& routing);
-    void run_ssm(int layer, const InferenceState& state, cudaStream_t stream);
-    // Recurrent non-GDN layer: LFM2 short conv (cfg.ssm_short_conv) or Mamba2.
-    void run_ssm_layer_(int layer, const InferenceState& state, cudaStream_t stream);
-    // LFM2 short-conv layer.
-    void run_shortconv(int layer, const InferenceState& state, cudaStream_t stream);
     // executor_inkling.cu: Inkling2-Loop runs all its layers there and returns 0, else n_layers.
     int run_inkling_(const InferenceState& state, Tensor& h, int n, cudaStream_t stream);
     // Lookahead: one head pass for a stored call's rows; a decode step copies its row in
@@ -838,18 +782,6 @@ private:
     std::unique_ptr<InklingRuntime> inkling_;
     bool inkling_lookahead_ = true;
     InklingSlab* inkling_slab_ = nullptr;  // not owned: the engine's
-    void run_gdn(int layer, const InferenceState& state, cudaStream_t stream);
-    // GDN-slot layer: Kimi Delta Attention when cfg.gdn_kda (executor_kda.cpp), else run_gdn.
-    void run_recurrent_mixer_(int layer, const InferenceState& state, cudaStream_t stream);
-    void run_kda(int layer, const InferenceState& state, cudaStream_t stream);
-    // proj_in_xbc: the q|k|v rows are already in ssm_xBC_buf_ (kda_split_qkv_), no copy of proj.
-    void kda_conv_(int layer, const InferenceState& state, const Tensor& proj, float* conv_f32, int ssm_idx,
-                   cudaStream_t stream, bool proj_in_xbc = false);
-    // Kimi-Linear: NVFP4 q / k / v as three GEMMs (three global scales), interleaved into ssm_xBC_buf_ rows.
-    void kda_split_qkv_(int layer, const Tensor& normed, const GemmContext& ctx, cudaStream_t stream);
-    // Kimi-Linear rank-r LoRA projection out = (x @ a^T) @ b^T, the [n, r] intermediate in ssm_y_buf_.
-    void kda_lora_(TensorID a_id, TensorID b_id, const Tensor& normed, Tensor& out, const GemmContext& ctx);
-    void kda_scan_(int layer, const InferenceState& state, KdaScanArgs a, int ssm_idx, cudaStream_t stream);
     // Qwen4Exp gated residual (executor_gated_residual.cpp). hc_read_ turns the hc streams into the
     // block input in hidden_[n] (and the inject gates when `inject` is set); hc_write_ recovers the
     // block output from hidden_ (block convention: h = mixed + out) and injects it into the streams.
@@ -952,23 +884,23 @@ private:
                       longrope_short_freqs_,
                       longrope_long_freqs_,
                       longrope_orig_max_pos_,
-                      mla_absorb_max_seq_};
+                      mla_absorb_max_seq_,
+                      cur_n_tokens_,
+                      cur_decode_step_,
+                      ssm_layer_map_,
+                      ssm_proj_buf_,
+                      ssm_xBC_buf_,
+                      ssm_y_buf_,
+                      ssm_out_buf_,
+                      ssm_dt_buf_,
+                      gdn_fused_proj_buf_,
+                      gdn_ws_};
     GemmRouter gemm_{svc_};
     ExecSampler sampler_{svc_, gemm_};
     ExecSteering steering_{svc_, sampler_};
     NormFold fold_{svc_, gemm_};
-    AttentionRunner attention_{
-        svc_, gemm_, steering_, fold_,
-        AttnM1Glue{this,
-                   [](void* s, const TransformerLayer& ly, const Tensor& in, Tensor& q, Tensor& k, Tensor& v,
-                      const GemmMode& m, cudaStream_t st, const NvFP4NormFoldIn& f) {
-                       return static_cast<GraphExecutor*>(s)->try_attn_qkv_fused_m1_(ly, in, q, k, v, m, st,
-                                                                                     f);
-                   },
-                   [](void* s, const TensorID* ids, Tensor* const* outs, int n, const Tensor& in,
-                      const GemmContext& ctx, cudaStream_t st) {
-                       return static_cast<GraphExecutor*>(s)->dp4a_multi_m1_(ids, outs, n, in, ctx, st);
-                   }}};
+    RecurrentMixer recurrent_{svc_, gemm_, steering_, fold_};
+    AttentionRunner attention_{svc_, gemm_, steering_, fold_, recurrent_};
 };
 
 }  // namespace imp

@@ -3,7 +3,11 @@
 #include "core/cuda_errors.h"
 #include "core/log_once.h"
 #include "core/logging.h"
-#include "exec/executor.h"
+#include "exec/activation_calibrator.h"
+#include "exec/gemm/gemm_router.h"
+#include "exec/recurrent/recurrent_mixer.h"
+#include "exec/weight_handle.h"
+#include "model/model.h"
 #include "exec/executor_kernels.h"
 #include "exec/gemm_context.h"
 
@@ -11,8 +15,8 @@
 
 namespace imp {
 
-void GraphExecutor::run_ssm_layer_(int layer, const InferenceState& state, cudaStream_t stream) {
-    if (model_->config().ssm_short_conv)
+void RecurrentMixer::run_ssm_layer_(int layer, const InferenceState& state, cudaStream_t stream) {
+    if (svc_.model->config().ssm_short_conv)
         run_shortconv(layer, state, stream);
     else
         run_ssm(layer, state, stream);
@@ -20,29 +24,28 @@ void GraphExecutor::run_ssm_layer_(int layer, const InferenceState& state, cudaS
 
 // LFM2 short-conv layer: h += out_proj(C * conv3(B * x)) with [B | C | x] = in_proj(rmsnorm(h)).
 // The conv window lives in the SSM pool (inner = hidden, kernel = conv_L_cache).
-void GraphExecutor::run_shortconv(int layer, const InferenceState& state, cudaStream_t stream) {
+void RecurrentMixer::run_shortconv(int layer, const InferenceState& state, cudaStream_t stream) {
     if (state.ragged_prefill())
         throw std::runtime_error("run_shortconv: ragged cross-sequence prefill is not supported on LFM2");
-    configure_ssm_workspace(ws_.shared_max_tokens());
-    const auto& cfg = model_->config();
-    const auto& ly = model_->layer(layer);
+    const auto& cfg = svc_.model->config();
+    const auto& ly = svc_.model->layer(layer);
     const int n = state.n_tokens;
     const int hidden = cfg.ssm_inner_size;
-    Tensor h = view_tokens(hidden_, n);
-    Tensor r = view_tokens(residual_, n);
-    Tensor no = block_norm_view_(n);
+    Tensor h = svc_.view_tokens(svc_.hidden, n);
+    Tensor r = svc_.view_tokens(svc_.residual, n);
+    Tensor no = svc_.block_norm_view(n);
 
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(r.data, h.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
     auto ctx = gemm_.gemm_ctx_(stream);
     gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, cfg.rms_norm_eps, ctx.mode, stream,
-                              norm_w_off_);
-    Tensor bcx = view_tokens(ssm_proj_buf_, n);  // [n, 3 * hidden]
+                              svc_.norm_w_off);
+    Tensor bcx = svc_.view_tokens(svc_.ssm_proj_buf, n);  // [n, 3 * hidden]
     gemm_.gemm_via_handle_(ly.ssm_in_id, no, bcx, ctx);
 
-    const int ssm_idx = ssm_layer_map_[layer];
+    const int ssm_idx = svc_.ssm_layer_map[layer];
     if (!state.ssm_state || ssm_idx < 0)
         throw std::runtime_error("run_shortconv: no conv window for this layer");
-    Tensor y = view_tokens(ssm_y_buf_, n);  // [n, hidden]
+    Tensor y = svc_.view_tokens(svc_.ssm_y_buf, n);  // [n, hidden]
     const bool batched = state.ssm_seq_slots != nullptr && !state.is_prefill;
     static LogOnce logged_batched;
     if (batched && logged_batched.first()) {
@@ -56,7 +59,7 @@ void GraphExecutor::run_shortconv(int layer, const InferenceState& state, cudaSt
                       static_cast<half*>(y.data), batched ? n : 1, batched ? 1 : n, hidden,
                       cfg.ssm_conv_kernel, stream);
 
-    Tensor out_buf = view_tokens(ssm_out_buf_, n);
+    Tensor out_buf = svc_.view_tokens(svc_.ssm_out_buf, n);
     gemm_.gemm_via_handle_(ly.ssm_out_id, y, out_buf, ctx);
     elementwise_add(out_buf, r, stream);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h.data, out_buf.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));

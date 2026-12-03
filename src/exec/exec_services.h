@@ -32,6 +32,11 @@ class LayerOffloadManager;
 struct MoEWorkspace;
 struct GemmaPliState;
 struct InklingRuntime;
+struct GdnWorkspace;
+struct NvFP4NormFoldOut;
+struct NvFP4NormFoldIn;
+template <class T>
+class StableSpan;
 
 struct ExecServices {
     const Model* const& model;
@@ -82,6 +87,17 @@ struct ExecServices {
     const DeviceOwned<float>& longrope_long_freqs;
     const int& longrope_orig_max_pos;
     const int& mla_absorb_max_seq;
+    // recurrent/: row count, dump step, SSM slot map, ssm_* views, GDN workspaces
+    const int& cur_n_tokens;
+    const int& cur_decode_step;
+    const std::vector<int>& ssm_layer_map;
+    const Tensor& ssm_proj_buf;
+    const Tensor& ssm_xBC_buf;
+    const Tensor& ssm_y_buf;
+    const Tensor& ssm_out_buf;
+    const Tensor& ssm_dt_buf;
+    const Tensor& gdn_fused_proj_buf;
+    GdnWorkspace& gdn_ws;
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

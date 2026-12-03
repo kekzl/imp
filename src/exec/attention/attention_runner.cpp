@@ -408,7 +408,7 @@ void AttnLayerPass::resolve_tables_and_freqs() {
 void AttnLayerPass::split_output_gate() {
     if (has_attn_output_gate) {
         // The gate borrows the SSM z buffer (carved only by
-        // configure_ssm_workspace(), which runs only from run_ssm()/run_gdn()).
+        // configure_ssm_workspace(), which forward_logits runs only before a GDN or SSM layer).
         // Every gated checkpoint today is recurrent with a recurrent layer before
         // its first attention layer, so the buffer is live here, but this is not
         // guaranteed by construction: getting it wrong writes through a null/stale pointer silently, prefill
