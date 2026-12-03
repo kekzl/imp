@@ -919,7 +919,7 @@ bool Engine::init_kv_cache() {
     int blocks_per_seq = (rt_.max_seq_len + init_plan_.kv_ahead_tokens + kv_bs - 1) / kv_bs;
 
     const SwaGate swa = resolve_swa_sizing(ctx, kv.layer_map, n_kv_layers, kv_bs, executor_.get(),
-                                           [this] { return resolve_prefill_chunk_size_(); });
+                                           [this] { return serial_.chunk_size(); });
     swa_sizing_active_ = swa.active;
     swa_window_max_ = swa.window_max;
     if (swa.active) {
@@ -1138,11 +1138,13 @@ bool Engine::init_kv_cache() {
 
         // T5b: an empty buffer means "no staging", which the prefill path
         // already tests for (memory/host_pinned.h).
-        h_pf_positions_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                                static_cast<size_t>(rt_.max_seq_len) * sizeof(int));
-        h_pf_token_ids_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
-                                                static_cast<size_t>(rt_.max_seq_len) * sizeof(int32_t));
-        (void)pf_staging_evt_.create(cudaEventDisableTiming);  // stays null on failure
+        serial_.staging().positions = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                                            static_cast<size_t>(rt_.max_seq_len) *
+                                                                sizeof(int));
+        serial_.staging().token_ids = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                                            static_cast<size_t>(rt_.max_seq_len) *
+                                                                sizeof(int32_t));
+        (void)serial_.staging().evt.create(cudaEventDisableTiming);  // stays null on failure
         // The constrained pipeline's pinned landing for the sampled token and
         // its ready event: engine-lifetime, so a first json request does not
         // allocate while serving (I2 gate phase B counted the lazy acquire).
@@ -1182,19 +1184,15 @@ void Engine::init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effectiv
     }
     char* base = prefill_pool_.get();
     auto ints = [base](size_t o) { return reinterpret_cast<int*>(base + o); };
-    d_pf_token_ids_ = reinterpret_cast<int32_t*>(base + lay.pf_tok);
-    d_pf_positions_ = ints(lay.pf_pos);
-    d_pf_block_tables_ = ints(lay.pf_bt);
-    d_pf_context_lens_ = ints(lay.pf_ctx);
+    serial_.bind_pool({reinterpret_cast<int32_t*>(base + lay.pf_tok), ints(lay.pf_pos), ints(lay.pf_bt),
+                       swa_sizing_active_ ? ints(lay.pf_bt_swa) : nullptr, ints(lay.pf_ctx)});
     d_agl_block_tables_ = ints(lay.agl_bt);
     d_cp_block_tables_ = ints(lay.cp_bt);
     d_cp_token_ = reinterpret_cast<int32_t*>(base + lay.cp_token);
     d_cp_pos_ = ints(lay.cp_pos);
     d_cp_ctx_ = ints(lay.cp_ctx);
-    if (swa_sizing_active_) {
-        d_pf_block_tables_swa_ = ints(lay.pf_bt_swa);
+    if (swa_sizing_active_)
         d_agl_block_tables_swa_ = ints(lay.agl_bt_swa);
-    }
     // diagnostics.graph_slot_pool=false: capacity 0, so both graph runners take their per-burst fallback.
     pool_bt_cap_ = runtime_config_.diagnostics->graph_slot_pool ? bt_cap : 0;
     ragged_.bind_pool({.rows_cap = rt_.max_seq_len,

@@ -1,38 +1,19 @@
-// Engine prefill execution: step_prefill driver, per-request chunked prefill
-// (step_prefill_one), KV-block allocation and metadata upload.
+// Engine prefill glue: the step_prefill driver (pacing, token budget, rotor, serial vs ragged) and
+// step_prefill_one, which runs SerialPrefill's phases (prefill/serial_prefill.h) after the Inkling slot
+// resume and applies their Outcome (cancel, finish) in the original order.
 
 #include "runtime/prompt_tail.h"
-#include "runtime/snapshot_boundary.h"
 #include "runtime/engine.h"
-#include "memory/recurrent_snapshot_store.h"
-#include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "runtime/prefill_pacing.h"
 #include "runtime/config.h"
-#include "memory/buffer.h"
-#include "core/cuda_errors.h"
-#include "compute/mtp_forward.h"
-#include "compute/dispatch_record.h"
-#include "model/image_placeholders.h"
 #include "memory/kv_cache.h"
-#include "compute/gemm.h"
-#include "compute/sampling.h"
-#include "exec/executor_sampling_internal.h"  // launch_ban_logits
 #include "core/logging.h"
 
-#include <climits>
-#include <cstdio>
-#include <cmath>
-#include <cstring>
 #include <algorithm>
-#include <chrono>
 #include <vector>
-#include <utility>
 
 namespace imp {
-
-using engine_internal::build_logprob_info;
-using engine_internal::PrefillMetaFallback;
 
 namespace {
 // Hybrid riders wait on the whole chunk forward: min(cap, 512). Qwen3.8-27B-NVFP4, 31 riders + a
@@ -41,27 +22,6 @@ constexpr int kPrefillChunkDecodeCapHybrid = 512;
 int step_decode_cap(int cap, bool hybrid, size_t n_riders) {
     return (hybrid && n_riders > 0 && cap > 0) ? std::min(cap, kPrefillChunkDecodeCapHybrid) : cap;
 }
-
-// Qwen patches encode once (the encode clears them), then a global mmproj image (C API / imp-cli)
-// needs all of its soft tokens or none (a later text turn): soft token k takes row k (audit V-5).
-template <class EncodeQwen>
-bool prefill_vision_ready(const Request& req, int offset, const VisionPipeline& mm,
-                          const EncodeQwen& encode_qwen) {
-    if (!req.qwen_patches.empty() && !encode_qwen()) {
-        IMP_LOG_ERROR("Qwen3-VL: image encode failed, cancelling request %llu",
-                      static_cast<unsigned long long>(req.id));
-        return false;
-    }
-    if (offset != 0 || req.vision_emb || !mm.has_input() || !mm.is_available())
-        return true;
-    const std::string why = mmproj_placeholder_error(req.input_tokens, mm.soft_token_id(),
-                                                     mm.num_image_tokens(),
-                                                     /*allow_none=*/true);
-    if (!why.empty())
-        IMP_LOG_ERROR("mmproj: %s, cancelling request %llu", why.c_str(),
-                      static_cast<unsigned long long>(req.id));
-    return why.empty();
-}
 }  // namespace
 
 void Engine::step_prefill(cudaStream_t stream) {
@@ -69,7 +29,7 @@ void Engine::step_prefill(cudaStream_t stream) {
     // capped to 2048 for SSM/GDN hybrids, executor_workspace.cu:240). Without
     // this a server-side prefill_chunk_size default overflows the workspace
     // (`n_tokens (X) exceeds max_tokens (Y)` -> reshape numel mismatch).
-    int effective_chunk = base_prefill_chunk(resolve_prefill_chunk_size_(), executor_->max_tokens(),
+    int effective_chunk = base_prefill_chunk(serial_.chunk_size(), executor_->max_tokens(),
                                              kv_manager_ ? kv_manager_->kv_cache()->block_size() : 0);
 
     // Decode-aware chunking: prefill and decode share one CUDA stream, so
@@ -195,721 +155,53 @@ void Engine::step_prefill(cudaStream_t stream) {
         sched_prefill_last_id_ = -1;
 }
 
-// Allocate KV blocks for a prefill step. Two sub-paths:
-//   - prefix caching: allocate_blocks_with_prefix, evict + retry on budget
-//     pressure, advance `offset` past the reused prefix.
-//   - plain: allocate `additional` blocks, evict + retry, cancel on hard failure.
-// Returns false on unrecoverable failure (req->status already CANCELLED). On
-// prefix-cache reuse, mutates offset/chunk_len/is_last_chunk/ctx_len in place.
-bool Engine::prefill_allocate_kv_blocks_(std::shared_ptr<Request>& req, int kv_bs, int total_input,
-                                         int effective_chunk, int& offset, int& chunk_len,
-                                         bool& is_last_chunk, int& ctx_len, cudaStream_t pf_stream) {
-    int num_blocks = (ctx_len + kv_bs - 1) / kv_bs;
-    int prefix_reused = 0;
-    int existing = static_cast<int>(kv_manager_->block_table(req->id).size());
-
-    // Perplexity capture must forward EVERY position: a prefix-cache hit skips
-    // the reused prefix's forward, leaving those NLL slots at 0.
-    // Embedding requests mean-pool EVERY position's hidden state: a hit would
-    // skip the reused forward and silently bias the pooled vector (#1005).
-    // An image request participates only through its content hash (cache is
-    // addressed by TOKEN IDS, every image token shares one id): a request with
-    // an image but no hash is excluded outright, degrading to "no reuse", never to "the previous picture".
-    // Inkling2-Loop: inkling_.resume already rewound its slot to this offset, reuse is decided at admission.
-    const bool cacheable = req->prefix_reuse_allowed() && model_->config().arch != ModelArch::INKLING2;
-    if (kv_manager_->prefix_caching_enabled() && existing == 0 && offset == 0 &&
-        !output_.perplexity_active() && !req->embedding_request && cacheable) {
-        // Hybrid models cap reuse at the recurrent-snapshot boundary, same as
-        // the scheduler's admission path (scheduler.cpp): reuse past the last
-        // snapshot would decode from a zeroed GDN state. Unreachable today
-        // (scheduler pre-allocates every admitted request) but must stay guarded for a caller that skips
-        // admission. Attention-only: keep >= kMinPromptChunkRows rows to re-prefill (prompt_tail.h).
-        const int max_reuse = (recurrent_snapshots_ && ssm_state_)
-                                  ? stop_.hybrid_prefix_reuse_limit(*req, snapshot_inputs_())
-                                  : prompt_reuse_cap_blocks(total_input, kv_bs);
-        prefix_reused = kv_manager_->allocate_blocks_with_prefix(req->id, req->key_tokens(), max_reuse,
-                                                                 req->prefix_salt,
-                                                                 restore_chain_of(req->recurrent_restore));
-        if (prefix_reused < 0) {
-            // KV exhausted even after cached-block reclamation. The old fallback
-            // evicted live sequences (every lru_order_ entry is live; no
-            // recompute path) → silent corruption. Reject-newest instead.
-            req->status = RequestStatus::CANCELLED;
-            return false;
-        }
-
-        if (prefix_reused > 0) {
-            int effective_reused = (prefix_reused > 1) ? prefix_reused - 1 : 0;
-            int skip_tokens = effective_reused * kv_bs;
-            if (skip_tokens >= total_input) {
-                skip_tokens = (total_input / kv_bs) * kv_bs;
-                if (skip_tokens >= total_input) {
-                    skip_tokens = total_input - 1;
-                }
-            }
-            if (skip_tokens > offset) {
-                IMP_LOG_INFO("PrefixCache: seq %d skipping %d/%d prefill tokens (%d blocks reused)", req->id,
-                             skip_tokens, total_input, prefix_reused);
-                req->cached_tokens = skip_tokens;
-                offset = skip_tokens;
-                req->prefill_offset = offset;
-                chunk_len = total_input - offset;
-                is_last_chunk = true;
-                // Re-apply the offset-aware S-matrix clamp: effective_chunk was
-                // computed for the pre-skip offset, but a cuBLAS-served chunk at
-                // the new offset may need to shrink (n × ctx_len ≤ s_cap²).
-                int max_chunk = executor_->max_safe_prefill_chunk(offset, effective_chunk, kv_bs);
-                if (max_chunk > 0 && max_chunk < effective_chunk)
-                    effective_chunk = max_chunk;
-                if (chunk_len > effective_chunk) {
-                    chunk_len = effective_chunk;
-                    is_last_chunk = false;
-                }
-                ctx_len = offset + chunk_len;
-                executor_->resize_workspace(chunk_len, pf_stream);
-            }
-        }
-
-        // StopAndSnapshot::hybrid_prefix_reuse_limit attached a snapshot valid only if the
-        // prefill resumes at its OWN boundary. Since the skip here is
-        // `prefix_reused - 1` blocks then clamped, a mismatch could pair a
-        // restore at block b with a prefill resuming at b-1 (state one block ahead of its KV) - dropping
-        // costs a prefill, keeping corrupts silently.
-        if (req->recurrent_restore && req->recurrent_restore->n_tokens != req->cached_tokens) {
-            IMP_LOG_WARN(
-                "PrefixCache: seq %d snapshot boundary %d != %d skipped tokens - discarding the "
-                "recurrent snapshot and prefilling from scratch",
-                req->id, req->recurrent_restore->n_tokens, req->cached_tokens);
-            req->recurrent_restore.reset();
-        }
-    } else {
-        int additional = num_blocks - existing;
-        if (additional > 0) {
-            // allocate_blocks already reclaims cached blocks; if it still fails
-            // the KV cache is genuinely exhausted. Reject-newest: cancel this
-            // request, leave in-flight ones intact (evicting a live sequence corrupts silently).
-            if (!kv_manager_->allocate_blocks(req->id, additional)) {
-                kv_pressure_rejections_.fetch_add(1, std::memory_order_relaxed);
-                req->cancel_reason = CancelReason::KvCapacity;
-                cancel_sequence_(req);
-                req->status = RequestStatus::CANCELLED;
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-// Upload prefill metadata to device: uses the prefill_pool_ pre-allocated
-// buffers when chunk_len fits, else falls back to cudaMallocAsync (freed on
-// failure). Pinned staging buffers avoid an internal pageable->pinned copy.
-bool Engine::prefill_upload_metadata_(std::shared_ptr<Request>& req, const std::vector<int>& block_table,
-                                      const std::vector<int>& swa_block_table, int chunk_len, int offset,
-                                      int ctx_len, cudaStream_t pf_stream, int32_t*& d_token_ids,
-                                      int*& d_positions, int*& d_block_tables, int*& d_block_tables_swa,
-                                      int*& d_context_lens, bool& pf_pool_used) {
-    d_token_ids = nullptr;
-    d_positions = nullptr;
-    d_block_tables = nullptr;
-    d_block_tables_swa = nullptr;
-    d_context_lens = nullptr;
-    pf_pool_used = false;
-    const bool want_swa = swa_sizing_active_ && !swa_block_table.empty();
-
-    auto check = [&req](cudaError_t err, const char* op) {
-        if (err != cudaSuccess) {
-            IMP_LOG_ERROR("Engine::step prefill %s failed: %s", op, cudaGetErrorString(err));
-            req->status = RequestStatus::CANCELLED;
-        }
-        return err == cudaSuccess;
-    };
-
-    if (prefill_pool_ && chunk_len <= rt_.max_seq_len) {
-        d_token_ids = d_pf_token_ids_;
-        d_positions = d_pf_positions_;
-        d_block_tables = d_pf_block_tables_;
-        if (want_swa)
-            d_block_tables_swa = d_pf_block_tables_swa_;
-        d_context_lens = d_pf_context_lens_;
-        pf_pool_used = true;
-    } else {
-        // All five or none (the SWA table is 0 bytes and stays null without SWA).
-        if (!check(device_alloc_all_async(pf_stream, dev_req(d_token_ids, chunk_len * sizeof(int32_t)),
-                                          dev_req(d_positions, chunk_len * sizeof(int)),
-                                          dev_req(d_block_tables, block_table.size() * sizeof(int)),
-                                          dev_req(d_block_tables_swa,
-                                                  want_swa ? swa_block_table.size() * sizeof(int) : 0),
-                                          dev_req(d_context_lens, sizeof(int))),
-                   "metadata malloc")) {
-            // Not counted as KV pressure: this is a metadata allocation
-            // failure, not the KV pool refusing blocks (#1641).
+bool Engine::prefill_outcome_(std::shared_ptr<Request>& req, SerialPrefill::Outcome o) {
+    using Outcome = SerialPrefill::Outcome;
+    switch (o) {
+        case Outcome::Continue:
+            return true;
+        case Outcome::Finish:
+            finish_request(req);
+            return true;
+        case Outcome::KvRefused:
+            kv_pressure_rejections_.fetch_add(1, std::memory_order_relaxed);
+            req->cancel_reason = CancelReason::KvCapacity;
+            [[fallthrough]];
+        case Outcome::CancelSequence:
             cancel_sequence_(req);
+            req->status = RequestStatus::CANCELLED;
             return false;
-        }
+        case Outcome::Cancelled:
+            break;
     }
-
-    // PINNED sources are truly asynchronous: the H2D reads the buffer when the
-    // copy EXECUTES (stream order), not when enqueued. Must wait for the
-    // previous chunk's copies to run first, or a host running several
-    // fully-async chunks ahead uploads chunk c+N's data for chunk c (#548).
-    // Pageable sources below (block_table, ctx_len) are safe by CUDA semantics.
-    if (pf_staging_evt_ && (h_pf_token_ids_.as<int32_t>() || h_pf_positions_.as<int>()) &&
-        chunk_len <= rt_.max_seq_len)
-        IMP_CUDA_CHECK_LOG(cudaEventSynchronize(pf_staging_evt_));
-    if (h_pf_token_ids_.as<int32_t>() && chunk_len <= rt_.max_seq_len) {
-        memcpy(h_pf_token_ids_.as<int32_t>(), req->input_tokens.data() + offset, chunk_len * sizeof(int32_t));
-        check(cudaMemcpyAsync(d_token_ids, h_pf_token_ids_.as<int32_t>(), chunk_len * sizeof(int32_t),
-                              cudaMemcpyHostToDevice, pf_stream),
-              "memcpy token_ids");
-    } else {
-        check(cudaMemcpyAsync(d_token_ids, req->input_tokens.data() + offset, chunk_len * sizeof(int32_t),
-                              cudaMemcpyHostToDevice, pf_stream),
-              "memcpy token_ids");
-    }
-
-    if (int* h_pos = h_pf_positions_.as<int>(); h_pos && chunk_len <= rt_.max_seq_len) {
-        for (int i = 0; i < chunk_len; i++)
-            h_pos[i] = offset + i;
-        check(cudaMemcpyAsync(d_positions, h_pos, chunk_len * sizeof(int), cudaMemcpyHostToDevice, pf_stream),
-              "memcpy positions");
-    } else {
-        std::vector<int> positions(chunk_len);
-        for (int i = 0; i < chunk_len; i++)
-            positions[i] = offset + i;
-        check(cudaMemcpyAsync(d_positions, positions.data(), chunk_len * sizeof(int), cudaMemcpyHostToDevice,
-                              pf_stream),
-              "memcpy positions");
-    }
-
-    if (pf_staging_evt_ && (h_pf_token_ids_.as<int32_t>() || h_pf_positions_.as<int>()) &&
-        chunk_len <= rt_.max_seq_len)
-        IMP_CUDA_CHECK_LOG(cudaEventRecord(pf_staging_evt_, pf_stream));
-
-    check(cudaMemcpyAsync(d_block_tables, block_table.data(), block_table.size() * sizeof(int),
-                          cudaMemcpyHostToDevice, pf_stream),
-          "memcpy block_tables");
-    if (want_swa && d_block_tables_swa) {
-        check(cudaMemcpyAsync(d_block_tables_swa, swa_block_table.data(),
-                              swa_block_table.size() * sizeof(int), cudaMemcpyHostToDevice, pf_stream),
-              "memcpy block_tables_swa");
-    }
-    check(cudaMemcpyAsync(d_context_lens, &ctx_len, sizeof(int), cudaMemcpyHostToDevice, pf_stream),
-          "memcpy context_lens");
-    return true;
+    return false;
 }
 
 void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t pf_stream) {
-    const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
-    int total_input = static_cast<int>(req->input_tokens.size());
-    int offset = inkling_.resume(*req, req->prefill_offset, pf_stream,
-                                 [this](int id) { return held_request_(id); });
+    const int offset = inkling_.resume(*req, req->prefill_offset, pf_stream,
+                                       [this](int id) { return held_request_(id); });
     if (offset < 0) {  // Inkling: no sequence slot for it, or its pictures failed to encode
         req->status = RequestStatus::CANCELLED;
         cancel_sequence_(req);
         return;
     }
-
-    // Out-of-scope archs (Gemma-3/4 SWA, Llama-4, sub-byte KV) lack a paged
-    // chunked-prefill path: executor_attention.cu aborts on chunk 2+. Reject
-    // prompts > effective_chunk gracefully here instead of hitting std::abort.
-    // Real fix is the paged hybrid-prefill kernel (roadmap).
-    if (offset == 0 && total_input > effective_chunk && !supports_chunked_prefill_()) {
-        IMP_LOG_ERROR(
-            "Prompt has %d tokens but max_tokens=%d on hybrid/out-of-scope arch — "
-            "chunked prefill not supported. Cancelling request %d.",
-            total_input, effective_chunk, req->id);
-        req->status = RequestStatus::CANCELLED;
+    using Outcome = SerialPrefill::Outcome;
+    const SnapshotInputs snap_in = snapshot_inputs_();
+    SerialPrefill::Chunk c;
+    Outcome o = serial_.plan(*req, offset, effective_chunk, snap_in, pf_stream, c);
+    if (o == Outcome::Continue)
+        o = serial_.allocate_kv(*req, snap_in, c.kv_bs, c.total, c.eff, c.offset, c.chunk_len, c.is_last,
+                                c.ctx_len, pf_stream);
+    if (o == Outcome::Continue)
+        o = serial_.run(req, c, pf_stream);
+    if (!prefill_outcome_(req, o))
         return;
-    }
-
-    // Admission heads-up: the KV pool is often VRAM-clamped below the requested
-    // max_seq_len, so a prompt that fills it prefills fine then gets cancelled
-    // mid-decode. Flag it here, at submit time, where it is actionable.
-    // req->max_tokens is NOT usable here (imp_prefill seeds a 4096 placeholder).
-    if (offset == 0 && kv_cache_raw_) {
-        int64_t pool_tokens = static_cast<int64_t>(kv_cache_raw_->total_blocks()) * kv_bs;
-        if (pool_tokens > 0 && total_input > pool_tokens - kv_bs) {
-            IMP_LOG_WARN(
-                "Request %d: prompt (%d tokens) leaves <1 KV block of decode headroom in the "
-                "%lld-token pool (VRAM-clamped) — decode will be cancelled almost immediately. "
-                "Lower max_seq_len, shorten the prompt, or halve KV with kv_cache.dtype=fp8 "
-                "(--kv-fp8).",
-                req->id, total_input, (long long)pool_tokens);
-        }
-    }
-
-    // Clamp effective_chunk so the chunked-attention S-matrix cannot overflow
-    // (cuBLAS stores an [nh, n, ctx_len] matrix; n × ctx_len ≤ s_cap²).
-    // max_safe_prefill_chunk mirrors the executor dispatch, clamping only
-    // chunks landing on cuBLAS (learned sinks → gpt-oss, heterogeneous shapes
-    // → Gemma-4); O(n) FA2/FMHA chunks pass unclamped. Offset-aware: early
-    // chunks stay large, only late chunks shrink.
-    if (executor_) {
-        if (offset == 0 && total_input > kv_bs) {
-            // Upfront servability check: if even a kv_bs-sized final chunk
-            // cannot fit the S-matrix, reject cleanly instead of letting the
-            // kernel capacity guard abort the process mid-prefill.
-            int last_off = ((total_input - 1) / kv_bs) * kv_bs;
-            if (executor_->max_safe_prefill_chunk(last_off, kv_bs, kv_bs) < kv_bs) {
-                IMP_LOG_ERROR(
-                    "Prompt (%d tokens) exceeds the chunked-attention workspace for this model "
-                    "(S-matrix cap %d; learned-sink/heterogeneous attention requires cuBLAS) — "
-                    "cancelling request %d. Reduce the prompt or raise attention.attn_scores_mib.",
-                    total_input, executor_->attn_scores_cap(), req->id);
-                req->status = RequestStatus::CANCELLED;
-                return;
-            }
-        }
-        int max_chunk = executor_->max_safe_prefill_chunk(offset, effective_chunk, kv_bs);
-        if (max_chunk > 0 && effective_chunk > max_chunk)
-            effective_chunk = max_chunk;
-    }
-
-    int chunk_len = total_input - offset;
-    bool is_last_chunk = true;
-    if (chunk_len > effective_chunk) {
-        chunk_len = keep_prompt_tail(effective_chunk, total_input - offset);
-        is_last_chunk = false;
-    }
-
-    // Snapshot boundary (hybrid recurrent state / SWA window): end a chunk at a block-aligned
-    // prompt position so state there can be captured; both sides keep >= kMinPromptChunkRows rows
-    // (snapshot_boundary.h, #2560, #2562).
-    const int snap_end = stop_.snapshot_end(*req, offset, snapshot_inputs_());
-    const int snap_chunk = snapshot_chunk_len(offset, chunk_len, is_last_chunk, snap_end);
-    if (snap_chunk != chunk_len) {
-        chunk_len = snap_chunk;
-        is_last_chunk = false;
-    }
-
-    int ctx_len = offset + chunk_len;
-    executor_->resize_workspace(chunk_len, pf_stream);
-
-    if (!prefill_allocate_kv_blocks_(req, kv_bs, total_input, effective_chunk, offset, chunk_len,
-                                     is_last_chunk, ctx_len, pf_stream)) {
-        return;  // caller already set req->status = CANCELLED
-    }
-
-    // SWA-aware sizing: live window blocks for this chunk's write range plus
-    // the window its queries/continuation-gathers read back into. Trimming of
-    // blocks that fell out of the window happens after the chunk commits.
-    if (swa_sizing_active_) {
-        // SWA snapshot restore (prefix-cache hit): fill the window blocks at
-        // the reused-prefix boundary BEFORE the continuation chunk's gathers
-        // read them - a failed restore is treated like a swa_prepare failure below.
-        if (req->swa_restore && offset > 0 && offset == req->cached_tokens) {
-            const auto rt0 = std::chrono::steady_clock::now();
-            const auto& entry = *req->swa_restore;
-            const bool ok = entry.data && entry.n_tokens == offset && stop_.swa_snapshots() &&
-                            stop_.swa_snapshots()->entry_bytes() == kv_manager_->swa_snapshot_bytes() &&
-                            kv_manager_->swa_snapshot_restore(req->id, offset, entry.data, pf_stream);
-            req->swa_restore.reset();
-            if (!ok) {
-                IMP_LOG_WARN("SwaSnapshot: restore failed for req %d at %d tokens — cancelling", req->id,
-                             offset);
-                // Not KV pressure: a snapshot that does not match, not a pool
-                // that cannot allocate (#1641).
-                cancel_sequence_(req);
-                req->status = RequestStatus::CANCELLED;
-                return;
-            }
-            IMP_LOG_INFO(
-                "SwaSnapshot: restored %d-token window for req %d (enqueue %.2f ms)", offset, req->id,
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt0).count());
-        }
-        kv_manager_->swa_trim(req->id, offset);
-        if (!kv_manager_->swa_prepare(req->id, offset, ctx_len)) {
-            kv_pressure_rejections_.fetch_add(1, std::memory_order_relaxed);
-            req->cancel_reason = CancelReason::KvCapacity;
-            cancel_sequence_(req);
-            req->status = RequestStatus::CANCELLED;
-            return;
-        }
-    }
-
-    const auto& block_table = kv_manager_->block_table(req->id);
-    const auto& swa_block_table = kv_manager_->swa_block_table(req->id);
-
-    int32_t* d_token_ids = nullptr;
-    int* d_positions = nullptr;
-    int* d_block_tables = nullptr;
-    int* d_block_tables_swa = nullptr;
-    int* d_context_lens = nullptr;
-    bool pf_pool_used = false;
-    if (!prefill_upload_metadata_(req, block_table, swa_block_table, chunk_len, offset, ctx_len, pf_stream,
-                                  d_token_ids, d_positions, d_block_tables, d_block_tables_swa,
-                                  d_context_lens, pf_pool_used)) {
-        return;  // caller already set req->status = CANCELLED
-    }
-    // Fallback buffers (sizes as allocated in prefill_upload_metadata_): released on pf_stream
-    // behind the kernels enqueued so far, at the reset() below or on any earlier exit.
-    PrefillMetaFallback pf_meta;
-    if (!pf_pool_used)
-        pf_meta.adopt(pf_stream, {{{d_token_ids, chunk_len * sizeof(int32_t)},
-                                   {d_positions, chunk_len * sizeof(int)},
-                                   {d_block_tables, block_table.size() * sizeof(int)},
-                                   {d_block_tables_swa, swa_block_table.size() * sizeof(int)},
-                                   {d_context_lens, sizeof(int)}}});
-
-    // First chunk of a request is where its image becomes device-resident: the
-    // layout needs the prompt's final token sequence, which only exists now.
-    // CLI leaves the image pending on the engine; server puts it on the request; both end up in
-    // `MediaFrontend::encode_qwen_image_for`.
-    if (offset == 0) {
-        (void)media_.attach_qwen_image(*req);
-        // The legacy global-image path (imp_set_image + mmproj pipeline) never
-        // puts anything on the request, so the prefix-cache guard can't see it.
-        // Stamp the hash here, or a session switching pictures matches stale blocks.
-        if (req->vision_content_hash == 0 && media_.mmproj().has_input() && media_.mmproj().is_available())
-            req->vision_content_hash = media_.pending_image_hash();
-    }
-    if (!prefill_vision_ready(*req, offset, media_.mmproj(),
-                              [&] { return media_.encode_qwen_image_for(*req, pf_stream); })) {
-        req->status = RequestStatus::CANCELLED;
-        return;
-    }
-
-    // Build InferenceState
-    InferenceState state;
-    state.token_ids = d_token_ids;
-    state.positions = d_positions;
-    state.n_tokens = chunk_len;
-    mrope_.bind_prefill(state, *req, offset, chunk_len, pf_stream);
-    if (req->n_vision_tokens > 0 && req->vision_token_id >= 0 && req->vision_emb) {
-        state.vision_embeddings = req->vision_emb->as<half>();
-        state.vision_token_id = req->vision_token_id;
-        state.n_vision_tokens = req->n_vision_tokens;
-        // The kernels index placeholders within the chunk they're handed, so
-        // they need how many this request already placed. A long prompt can
-        // put an image across a chunk boundary; without this the second chunk
-        // re-uses the FIRST embeddings silently. Counted over the whole prompt so a prefix-cache hit (starts at `cached_tokens`) is covered too.
-        state.vision_emb_offset = image_tokens_before(req->input_tokens, req->vision_token_id, offset);
-        state.n_deepstack = std::min<int>(static_cast<int>(req->deepstack_emb.size()),
-                                          InferenceState::kMaxDeepStack);
-        for (int d = 0; d < state.n_deepstack; ++d)
-            state.deepstack_embeddings[d] = req->deepstack_emb[d]->as<half>();
-    }
-    state.kv_cache = kv_cache_raw_;
-    state.block_tables = d_block_tables;
-    state.block_tables_swa = d_block_tables_swa;
-    state.context_lens = d_context_lens;
-    state.max_context_len = ctx_len;
-    state.n_sequences = 1;
-    state.max_blocks_per_seq = 0;
-    state.is_prefill = true;
-    state.prefill_offset = offset;  // absolute pos of state.positions[0]
-    state.prefill_req_id = req->id;
-    state.h_seq_ids = &req->id;
-    stop_.fill_sampling_params(*req, state);
-
-    // Constraints via the per-request ConstraintManager: prepared once on
-    // first need, later chunks reuse the state (the old engine-global manager
-    // re-prepared on EVERY prefill, clobbering concurrently decoding requests' FSM).
-    // thinking_open = req->in_think_block: if the prompt already closed
-    // <think> (e.g. /no_think), the preamble gate must enforce immediately instead of absorbing prose until the budget.
-    output_.ensure_constraints(req);
-    if (req->constraints) {
-        state.json_constrainer = req->constraints->json_constrainer();
-        state.regex_constrainer = req->constraints->regex_constrainer();
-        state.grammar_constrainer = req->constraints->grammar_constrainer();
-        state.schema_constrainer = req->constraints->schema_constrainer();
-    }
-
-    // Penalties
-    stop_.upload_penalties(*req, state, pf_stream);
-
-    // Reset on the first chunk of a new request so previous-request state
-    // doesn't leak in; subsequent chunks must NOT reset. First chunk starts at
-    // cached_tokens (>0 on a prefix-cache hit: "reset" restores the snapshot instead of zeroing).
-    if (!stop_.fill_recurrent_state(*req, state, /*reset=*/(offset == req->cached_tokens), pf_stream)) {
-        // Not KV pressure: the transcript snapshot's tail block is gone (#1641 class).
-        cancel_sequence_(req);
-        req->status = RequestStatus::CANCELLED;
-        return;
-    }
-
-    if (req->vision_emb && offset == 0) {
-        // Per-request (server batched path): the worker encoded req->images into
-        // req->vision_emb on admission, so vision batches with text.
-        state.vision_embeddings = req->vision_emb->as<half>();
-        state.vision_token_id = req->vision_token_id;
-        state.n_vision_tokens = req->n_vision_tokens;
-    } else if (media_.mmproj().has_input() && media_.mmproj().is_available() && offset == 0) {
-        // Global path: the C-API (imp_set_image) / imp-cli set ONE image on the
-        // engine for the next generation with no per-request embeddings, so
-        // bind the global ones (imp_prefill_with_params builds a bare request).
-        state.vision_embeddings = media_.mmproj().embeddings();
-        state.vision_token_id = media_.mmproj().soft_token_id();
-        state.n_vision_tokens = media_.mmproj().num_image_tokens();
-    }
-
-    // Prefill forward, graph-replayed where it can be (see can_capture): offset-0 chunks, the last
-    // chunk included, share one runner keyed on (chunk_len, block count, FP8 KV calibration generation).
-    auto forward_prefill_logits = [&](Tensor& logits_out) {
-        // Prefill graph capture (opt-in): env-gated, pool path (stable device
-        // buffers), chunk shape stable (non-last chunks share chunk_len =
-        // prefill_chunk_size). Captured region is forward_logits only, analogous to the decode graph pattern.
-        const bool prefill_graph_enabled = runtime_config_.runtime.prefill_graph;
-        // The M>1 NVFP4 dequant fallback lazy-cudaMallocs when its workspace
-        // couldn't be pre-allocated - illegal under CUDA graph capture
-        // (cublasLt status 14, cascading capture failure). Run eager for those models (Qwen3.6-35B pp>=4096).
-        // The recurrent-snapshot boundary chunk has a request-dependent odd
-        // shape: capturing it churns the graph every request, and the odd-M
-        // cuBLASLt call can lazily allocate workspace, illegal under capture. Run eager.
-        const bool ends_at_snapshot = (snap_end > 0 && offset + chunk_len == snap_end);
-        // moe_prefill_uncapturable: legacy host-args MoE prefill (GGUF Q*_K
-        // MoE) reads routing on the host - its capture guard throws, wasting a forward per chunk. Run eager
-        // (#874). FP8 KV calibrates its scale (a D2H absmax) on the first prefill after warmup only; once
-        // every layer holds its scale, the append is a plain kernel with inv_scale baked in.
-        const bool kv_append_capturable = rt_.kv_cache_dtype == QType::F16 ||
-                                          (rt_.kv_cache_dtype == QType::FP8_E4M3 &&
-                                           executor_->kv_scales_calibrated());
-        // Continuation chunks (offset > 0) bake ctx_len/q_offset as host args
-        // into attention launches, so a replay only fits that exact offset,
-        // which never repeats within a request. Replaying chunk 1's graph for
-        // chunk 2+ silently truncated long-context prefill (#981). Capture only the offset-0 chunk; continuations run eager.
-        const bool can_capture = prefill_graph_enabled && pf_pool_used && rt_.cuda_graphs &&
-                                 kv_append_capturable && offset == 0 && !ends_at_snapshot &&
-                                 !executor_->nvfp4_dequant_uncapturable() &&
-                                 !executor_->moe_prefill_uncapturable() &&
-                                 // PLE gathers its n-gram rows on the host per chunk (D2H + sync).
-                                 model_->ngram_table() == nullptr &&
-                                 // n_vision_tokens is a host arg; the graph outlives the request.
-                                 state.vision_embeddings == nullptr &&
-                                 // a capture skips the SAE hook (row 116)
-                                 !executor_->sae_armed();
-        // Capture a shape on its second sighting (PrefillGraphCache): capture + instantiate cost more than
-        // one eager forward (26.5 ms instantiate at pp512 on Qwen3-30B-A3B), so a one-off prompt
-        // length runs eager and leaves the cached graph in place.
-        // Recurrent slot in the key: a replay for another request wrote the captured request's
-        // slot (Nemotron-H, two equal-length prompts; GDN prompts take the ragged path).
-        const PrefillGraphCache::Key key{chunk_len, static_cast<int>(block_table.size()),
-                                         executor_->kv_calibration_generation(),
-                                         state.ssm_state ? state.ssm_seq_id : -1};
-        CudaGraphRunner* runner = can_capture ? prefill_graphs_.select(key) : nullptr;
-        if (runner != nullptr) {
-            runner->set_decode_fn([this, &state, &logits_out](cudaStream_t s) {
-                // cuBLASLt records into the capture as in the verify graphs (#847): this shape ran
-                // eagerly before (hysteresis), so Lt's algo cache is warm. The WMMA capture
-                // fallback changed greedy output on Qwen3-30B-A3B at token 11.
-                gemm_set_lt_capture_allowed(true);
-                struct LtReset {
-                    ~LtReset() { gemm_set_lt_capture_allowed(false); }
-                } lt_reset;
-                executor_->forward_logits(state, logits_out, s);
-            });
-            // false only without a decode fn; capture/replay failures fall back to eager inside execute().
-            (void)runner->execute(pf_stream);
-            if (logits_out.data == nullptr) {
-                logits_out = executor_->get_logits_view(/*n=*/1);
-            }
-        } else {
-            // `runtime.prefill_graph` defaults to true, but seven conditions
-            // gate the capture with no logging, so a model that never captures
-            // looked identical to one that does. Report the failing condition once per engine.
-            if (prefill_graph_enabled && !can_capture && !log_latch_.no_prefill_capture) {
-                log_latch_.no_prefill_capture = true;
-                IMP_LOG_INFO(
-                    "prefill graph: not capturing (runtime.prefill_graph=true) — "
-                    "pf_pool=%d cuda_graphs=%d kv_append_capturable=%d offset0=%d "
-                    "not_snapshot_end=%d nvfp4_dequant_capturable=%d moe_capturable=%d no_ple=%d",
-                    (int)pf_pool_used, (int)rt_.cuda_graphs, (int)kv_append_capturable, (int)(offset == 0),
-                    (int)!ends_at_snapshot, (int)!executor_->nvfp4_dequant_uncapturable(),
-                    (int)!executor_->moe_prefill_uncapturable(), (int)(model_->ngram_table() == nullptr));
-            }
-            executor_->forward_logits(state, logits_out, pf_stream);
-        }
-    };
-
-    steering_.arm_prefill_sae(*req, state.n_tokens, is_last_chunk,
-                              pf_stream);  // SAE clamps/features (row 116)
-    if (!is_last_chunk) {
-        Tensor logits_out;
-
-        forward_prefill_logits(logits_out);
-        executor_->set_sae_rows({}, pf_stream);  // interleaved decode steps must not inherit an SAE arm
-
-        // Teacher-forced NLL for this chunk's positions (imp_perplexity).
-        // Runs eagerly after the (possibly graph-replayed) forward; hidden_
-        // holds exactly this chunk and nothing reads logits_ afterwards.
-        output_.perplexity_chunk(offset, chunk_len, pf_stream);
-        steering_.prompt_logprobs_chunk(*req, offset, chunk_len, pf_stream);
-
-        // Embedding pooling for this chunk (#1005): hidden_ still holds it.
-        if (req->embedding_request)
-            output_.embed_accumulate_chunk(*req, chunk_len, pf_stream, /*last_chunk=*/false);
-
-        pf_meta.reset();  // empty on the pool path
-
-        // MTP: feed this chunk's (token, hidden) pairs while the executor's
-        // hidden_ buffer still holds it (feed-only forwards, no lm_head).
-        if (spec_.mtp().enabled())
-            spec_.mtp().prefill_feed_chunk(*req, offset, chunk_len, /*next_token=*/-1);
-        spec_.dspark_prefill_feed(*req, offset, chunk_len);
-
-        req->prefill_offset = offset + chunk_len;
-        IMP_LOG_DEBUG("Chunked prefill: req %d chunk [%d, %d) of %d", req->id, offset, offset + chunk_len,
-                      total_input);
-        // The chunk ended exactly at the snapshot boundary: capture the
-        // recurrent state / SWA window now, before the next chunk advances it.
-        if (snap_end > 0 && req->prefill_offset == snap_end) {
-            stop_.maybe_save_recurrent_snapshot(*req, snap_end, pf_stream);
-            stop_.maybe_save_swa_snapshot_span(req->id, req->key_tokens(), pf_stream, /*hard_sync=*/false,
-                                               kMinPromptChunkRows);
-        }
-    } else if (!req->score_token_ids.empty()) {
-        // Rerank scoring (/v1/rerank): a cross-encoder reads its verdict from
-        // the last position's logits and never samples. Same no-sampling shape
-        // as the embedding branch above, but the pooling is a two-logit read.
-        Tensor score_logits;
-        executor_->forward_logits(state, score_logits, pf_stream);
-        pf_meta.reset();  // empty on the pool path
-        OutputCapture::score_capture(*req, score_logits, pf_stream);
-        finish_request(req);
-    } else if (req->embedding_request) {
-        // Embedding request (#1005): last chunk forward, pool, finish. No
-        // sampling, no DECODING transition; rides the normal finish path (KV
-        // free + prefix-hash registration), so re-embedding the same document hits the cache for OTHER requests.
-        Tensor logits_unused;
-        executor_->forward_logits(state, logits_unused, pf_stream);
-        pf_meta.reset();  // empty on the pool path
-        output_.embed_accumulate_chunk(*req, chunk_len, pf_stream, /*last_chunk=*/true);
-        output_.embed_finish(*req);
-        finish_request(req);
-    } else {
-        // Last chunk: forward + sample
-        int32_t next_token;
-        bool use_event_sync = (!h_sample_pinned_.empty() && executor_->d_sample_result() != nullptr &&
-                               (state.temperature <= 0.0f || state.top_k == 1) &&
-                               !req->needs_prefill_logits() && !state.json_constrainer &&
-                               !state.schema_constrainer && !state.regex_constrainer &&
-                               !state.grammar_constrainer);
-
-        Tensor prefill_logits_out;
-
-        if (use_event_sync) {
-            Tensor logits_out;
-            forward_prefill_logits(logits_out);
-            Tensor last_logits = logits_out.slice(0, 1);
-            int64_t vocab_shape[1] = {last_logits.shape[1]};
-            last_logits = last_logits.reshape(1, vocab_shape);
-
-            // Ban special tokens (e.g. Gemma-4 <|channel>) before greedy
-            // argmax, or the channel marker triggers is_stop_token and the
-            // request finishes with 0 completion tokens. Same logic as
-            // GraphExecutor::forward/apply_pre_sample (executor.cu), inlined here because sample_greedy_device runs on raw logits.
-            if (state.banned_tokens != nullptr && state.n_banned_tokens > 0 &&
-                state.d_banned_tokens != nullptr && state.n_d_banned_tokens == state.n_banned_tokens) {
-                launch_ban_logits(static_cast<float*>(last_logits.data), state.d_banned_tokens,
-                                  state.n_banned_tokens, static_cast<int>(last_logits.shape[0]), pf_stream);
-            } else if (state.banned_tokens != nullptr && state.n_banned_tokens > 0) {
-                float* lp = static_cast<float*>(last_logits.data);
-                int vocab = static_cast<int>(last_logits.shape[0]);
-                float neg_inf = -1e30f;
-                for (int bi = 0; bi < state.n_banned_tokens; bi++) {
-                    int32_t tid = state.banned_tokens[bi];
-                    if (tid >= 0 && tid < vocab) {
-                        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(lp + tid, &neg_inf, sizeof(float),
-                                                           cudaMemcpyHostToDevice, pf_stream));
-                    }
-                }
-            }
-
-            int32_t* sample_slot = executor_->d_sample_result();
-            const bool sample_enqueued = sample_greedy_device(last_logits, sample_slot,
-                                                              h_sample_pinned_.as<int32_t>(), pf_stream);
-
-            if (!prefill_done_)
-                (void)prefill_done_.create();
-            const cudaError_t rec_err = cudaEventRecord(prefill_done_, pf_stream);
-
-            pf_meta.reset();  // empty on the pool path
-
-            // Unrecorded or failed event: h_sample_pinned_ was never written.
-            cuda_sync_or_throw(rec_err, "step_prefill_one event record");
-            cuda_sync_or_throw(cudaEventSynchronize(prefill_done_), "step_prefill_one");
-            sampler_enqueued_or_throw(sample_enqueued, "step_prefill_one");
-            next_token = *h_sample_pinned_.as<int32_t>();
-        } else if (req->needs_prefill_logits()) {
-            steering_.arm_prefill_lens(*req, state.n_tokens);
-            executor_->forward_logits(state, prefill_logits_out, pf_stream);
-            stop_.phrase_save_logits(*req, prefill_logits_out, pf_stream);  // before sampling shapes them
-            steering_.cfg_prefill_logits(*req, prefill_logits_out,
-                                         pf_stream);  // guidance: save (shadow) or combine (owner)
-            auto sampled = executor_->sample_from_logits(prefill_logits_out, state, pf_stream);
-            next_token = sampled[0];
-
-            pf_meta.reset();  // empty on the pool path
-        } else {
-            next_token = executor_->forward(state, pf_stream);
-
-            pf_meta.reset();  // empty on the pool path
-        }
-
-        if (req->mirostat == 2)
-            req->mirostat_mu = state.mirostat_mu;
-
-        if (req->logprobs && prefill_logits_out.data != nullptr) {
-            int vocab_size = static_cast<int>(prefill_logits_out.shape[prefill_logits_out.ndim - 1]);
-            executor_->ensure_logits_pinned(vocab_size);
-
-            const float* d_logits = static_cast<const float*>(prefill_logits_out.data);
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(executor_->h_logits_pinned(), d_logits,
-                                               vocab_size * sizeof(float), cudaMemcpyDeviceToHost,
-                                               pf_stream));
-            IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(pf_stream));
-
-            req->output_logprobs.push_back(build_logprob_info(executor_->h_logits_pinned(), vocab_size,
-                                                              next_token, req->top_logprobs,
-                                                              model_->tokenizer()));
-        }
-        steering_.collect({req}, {next_token}, pf_stream);  // lens + SAE of token 0, after the logits_ reads
-
-        // Teacher-forced NLL for the LAST chunk (imp_perplexity), after
-        // sampling + logprob extraction: the partial pass overwrites logits_,
-        // so it must run once nothing else reads this chunk's logits.
-        output_.perplexity_chunk(offset, chunk_len, pf_stream);
-        steering_.prompt_logprobs_chunk(*req, offset, chunk_len, pf_stream);
-
-        next_token = stop_.phrase_first_token(*req, next_token,
-                                              pf_stream);  // banned phrase in token 0: resampled
-        req->output_tokens.push_back(next_token);
-        steering_.cfg_first_token(*req);  // a guidance owner hands its first token to its shadow
-        stop_.track_think_state(*req, next_token);
-
-        Tokenizer* tok = model_->tokenizer();
-        IMP_LOG_DEBUG("Prefill -> token %d (ctx=%d): id=%d [%s]", (int)req->output_tokens.size(),
-                      req->context_len(), next_token, tok->decode_token(next_token).c_str());
-
-        // MTP: feed the last chunk's (token, hidden) pairs, earlier chunks
-        // were fed inside the chunked-prefill branch above; the final pair
-        // uses the just-sampled next_token and seeds the pending draft chain.
-        if (spec_.mtp().enabled())
-            spec_.mtp().prefill_feed_chunk(*req, offset, chunk_len, next_token);
-        spec_.dspark_prefill_feed(*req, offset, chunk_len);
-
-        if (req->constraints)
-            req->constraints->update(next_token);
-
-        if (stop_.should_stop(*req, next_token) ||
-            static_cast<int>(req->output_tokens.size()) >= req->max_tokens) {
-            finish_request(req);
-        } else {
-            req->status = RequestStatus::DECODING;
-            // Publish under the same salt these blocks were looked up with, so
-            // they can only ever be offered to a prompt with the same picture.
-            const bool had_image = req->n_vision_tokens > 0 || !req->images.empty() || req->vision_emb;
-            if (kv_manager_->prefix_caching_enabled() && (!had_image || req->vision_content_hash != 0)) {
-                kv_manager_->register_block_hashes(req->id, req->key_tokens(), req->prefix_salt);
-            }
-        }
-    }
 
     // Free the window blocks this chunk left behind now, not on the sequence's next step: the
     // SWA group charges the chunk once per pool. Safe on enqueue: SWA sizing is off under green
     // contexts and ragged prefill, so every reuse is ordered behind this chunk on one stream.
     if (swa_sizing_active_)
-        kv_manager_->swa_trim(req->id, ctx_len);
+        kv_manager_->swa_trim(req->id, c.ctx_len);
 }
 
 }  // namespace imp

@@ -24,8 +24,8 @@ void Engine::publish_metrics_snapshot() {
     s.decode_graph_replays = graph_.loop().tokens_delivered;
     for (const auto& r : decode_graph_pool_)
         s.decode_graph_replays += r.replay_count();
-    s.prefill_graph_captures = prefill_graphs_.captures();
-    s.prefill_graph_replays = prefill_graphs_.replays();
+    s.prefill_graph_captures = serial_.graphs().captures();
+    s.prefill_graph_replays = serial_.graphs().replays();
     if (kv_cache_raw_) {
         s.has_kv = true;
         s.kv_total_blocks = kv_cache_raw_->total_blocks();

@@ -11,6 +11,8 @@ FILES="src/runtime/engine_scheduler.cpp \
        src/runtime/engine_prefill.cpp \
        src/runtime/engine_prefill_ragged.cpp \
        src/runtime/prefill/ragged_prefill.cpp \
+       src/runtime/prefill/serial_prefill.cpp \
+       src/runtime/prefill/serial_prefill_forward.cpp \
        src/runtime/engine_decode_pipeline.cpp"
 
 CALLS=0
@@ -35,7 +37,9 @@ done
 
 # Asserts the positive too: the cancel sites the helper replaced must still call it, so
 # renaming/moving the code or deleting the helper fails here instead of passing on "found nothing".
-MIN_CALLS=6
+# 5 since B-172 step 10b: the serial prefill cancels return SerialPrefill::Outcome and share the one
+# call in Engine::prefill_outcome_ (engine_prefill.cpp).
+MIN_CALLS=5
 
 if [ "$CALLS" -lt "$MIN_CALLS" ]; then
     echo "check_cancel_teardown: FAIL" >&2

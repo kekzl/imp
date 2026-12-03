@@ -485,6 +485,8 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_decode_pipeline.cpp
     src/runtime/engine_prefill_ragged.cpp
     src/runtime/prefill/ragged_prefill.cpp
+    src/runtime/prefill/serial_prefill.cpp
+    src/runtime/prefill/serial_prefill_forward.cpp
     src/runtime/media/media_frontend.cpp
     src/runtime/media/media_inkling.cpp
     src/runtime/qwen3vl/mrope_binder.cpp

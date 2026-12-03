@@ -159,10 +159,10 @@ Engine::~Engine() {
     spec_.log_stats();
     spec_.verifier().free_buffers();
     prefill_pool_.reset();
-    pf_staging_evt_.reset();
+    serial_.staging().evt.reset();
     output_.free_encoder();
     spec_.mtp().free_workspace();
-    // stream_, prefill_done_, decode_done_ cleaned up by CudaStream/CudaEvent RAII
+    // stream_, decode_done_ cleaned up by CudaStream/CudaEvent RAII (serial_ owns the prefill event)
     // media_ (vision and audio pipelines) cleaned up by RAII
 }
 
@@ -329,7 +329,7 @@ void Engine::invalidate_graphs() {
     cudaStreamCaptureStatus pf_capture = cudaStreamCaptureStatusNone;
     if (prefill_stream() && cudaStreamIsCapturing(prefill_stream(), &pf_capture) == cudaSuccess &&
         pf_capture != cudaStreamCaptureStatusNone)
-        prefill_graphs_.invalidate_all();
+        serial_.graphs().invalidate_all();
     abort_stream_capture(prefill_stream());
 }
 
@@ -338,7 +338,7 @@ void Engine::invalidate_forward_graphs(const char* reason) {
     // teardown below covers in-flight state and the 2 runner families that need 1 eager step first.
     const uint64_t epoch = bump_graph_epoch();
     invalidate_graphs();
-    prefill_graphs_.invalidate_all();
+    serial_.graphs().invalidate_all();
     for (auto& g : decode_graph_pool_)
         g.invalidate();
     IMP_LOG_INFO("forward graphs invalidated (%s): graph epoch -> %llu", reason,
@@ -741,7 +741,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
         static_cast<size_t>(std::max(0, runtime_config_.kv_cache->host_spill_mb)) << 20, spill_auto);
     kv_pressure_.wire(scheduler_.get());
     executor_->set_ffn_graphs_enabled(rt_.cuda_graphs);
-    prefill_graphs_.set_short_max(runtime_config_.runtime.prefill_graph_prewarm);
+    serial_.graphs().set_short_max(runtime_config_.runtime.prefill_graph_prewarm);
     MemAccount::instance().checkpoint("03_kv_cache");
     // Before warmup's graph prewarm: a captured decode step cannot allocate
     // the small-M scratches (#1897). Charged in the T2 arena demand above.
@@ -792,7 +792,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
 
     // Model + profile + ssm_state_ are final here and none of the inputs can
     // change afterwards, so the answer is taken once, off the per-step path.
-    spec_.resolve_model_capable(ssm_state_ != nullptr, experts_on_host_, supports_chunked_prefill_());
+    spec_.resolve_model_capable(ssm_state_ != nullptr, experts_on_host_, serial_.chunked_supported());
     // An Inkling2-Loop executor holds its sequence slots: its forward replaces the layer loop.
     caps_ = derive_capabilities({.model_loaded = true,
                                  .layer_loop_replaced = executor_->inkling_slots() != nullptr,

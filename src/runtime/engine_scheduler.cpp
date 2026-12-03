@@ -16,7 +16,6 @@
 //   DecodeGraphRunner::resume_loop — for the CUDA-graph-captured decode path.
 
 #include "runtime/engine.h"
-#include "exec/forward_rows.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
@@ -251,97 +250,6 @@ bool Engine::step_schedule() {
 }
 
 // =====================================================================
-// supports_chunked_prefill_ / resolve_prefill_chunk_size_
-// Whether the model arch + KV dtype combination supports chunked prefill.
-// Returns true for full-attention models (Qwen3, Llama, Mistral) and hybrid
-// GDN+MoE / Mamba2+MoE models (Qwen3.5/3.6, Nemotron-H) with any KV dtype that
-// has a paged_kv_gather kernel (FP16, FP8, NVFP4, MXFP4_KV, INT4, INT8).
-// Returns false for Llama-4 and KV dtypes lacking a gather kernel.
-// =====================================================================
-
-bool Engine::supports_chunked_prefill_() const {
-    if (!model_)
-        return false;
-    const auto& cfg = model_->config();
-    // Out-of-scope archs. Hybrid GDN+MoE / Mamba2+MoE archs (QWEN35*,
-    // QWEN36_MOE, QWEN4_EXP, NEMOTRON_H_MOE) ARE supported. Gemma-4 (SWA + dual
-    // head_dim 256/512) is supported via cuBLAS softmax sliding_window plus
-    // per-layer dispatch (each layer call uses its own nh/nkv/hd). GEMMA3
-    // (SWA, uniform head_dim/kv_heads) reuses the same per-layer dispatch and
-    // passes the uniformity gates below.
-    if (model_->profile().is_llama4) return false;       // MoE + SWA, untested
-    // Per-layer attention shape uniformity gate. Hybrid archs (QWEN35*, QWEN36_MOE,
-    // NEMOTRON_H_MOE) populate n_kv_heads_per_layer with zeros for non-attention
-    // layers: uniformity here means all *nonzero* values agree. Gemma-4 (dual
-    // head_dim 256/512) is allowed because the chunked path dispatches
-    // per-layer with the correct nh/nkv/hd from layer-local vars.
-    auto first_nonzero_int = [](const std::vector<int>& v) -> int {
-        for (int x : v) if (x > 0) return x;
-        return 0;
-    };
-    auto any_nonzero_differs = [](const std::vector<int>& v, int ref) -> bool {
-        for (int x : v) if (x > 0 && x != ref) return true;
-        return false;
-    };
-    if (!cfg.n_kv_heads_per_layer.empty()) {
-        int ref = first_nonzero_int(cfg.n_kv_heads_per_layer);
-        if (ref > 0 && any_nonzero_differs(cfg.n_kv_heads_per_layer, ref)) {
-            // Allow Gemma-4: per-layer dispatch covers heterogeneous shapes.
-            if (cfg.arch != ModelArch::GEMMA4) return false;
-        }
-    }
-    if (!cfg.head_dim_per_layer.empty()) {
-        int ref = first_nonzero_int(cfg.head_dim_per_layer);
-        if (ref > 0 && any_nonzero_differs(cfg.head_dim_per_layer, ref)) {
-            if (cfg.arch != ModelArch::GEMMA4) return false;
-        }
-    }
-    // KV dtypes wired through paged_kv_gather: FP16, FP8_E4M3, NVFP4, MXFP4_KV,
-    // INT4, INT8. TurboQuant variants would need their own gather kernels.
-    // Before the pool exists (executor init sizes its workspaces from the chunk), the configured dtype.
-    {
-        QType kvt = kv_cache_raw_ ? kv_cache_raw_->qtype() : rt_.kv_cache_dtype;
-        if (kvt != QType::F16 && kvt != QType::FP8_E4M3 && kvt != QType::NVFP4 && kvt != QType::MXFP4_KV &&
-            kvt != QType::INT4 && kvt != QType::INT8)
-            return false;
-    }
-    return true;
-}
-
-int Engine::resolve_prefill_chunk_size_() const {
-    int explicit_val = config_.prefill_chunk_size;
-    // #1645: the EngineConfig field is set by the CLI flag and the per-request
-    // override; imp.conf reaches it through runtime.prefill_chunk_size, which
-    // yields to an explicit CLI value.
-    if (explicit_val < 0 && runtime_config_.runtime.prefill_chunk_size >= 0)
-        explicit_val = runtime_config_.runtime.prefill_chunk_size;
-    if (explicit_val < 0) {
-        // Default 2048. Chunked prefill re-reads every weight once per
-        // chunk, so smaller chunks pay more weight-traffic overhead; 2048 is
-        // the sweet spot that still bounds workspace VRAM and multi-request
-        // interleaving latency. Hybrids stay safe: step_prefill clamps to
-        // executor max_tokens (256/512), and step_prefill_one clamps
-        // n × ctx_len into the attn-scores capacity. Host-resident experts: every chunk copies each
-        // touched expert into the stage buffer (73 % of Flash-Next prefill GPU time at 2048), so a
-        // larger chunk amortizes it.
-        if (!supports_chunked_prefill_())
-            return 0;
-        return rt_.host_expert_layers_est > 0 ? kHostExpertPrefillChunk : 2048;
-    }
-    if (explicit_val == 0)
-        return 0;
-    // explicit_val > 0
-    if (!supports_chunked_prefill_()) {
-        IMP_LOG_WARN(
-            "prefill_chunk_size=%d ignored: arch=%d / kv_dtype=%d not in chunked-prefill scope; using 0",
-            explicit_val, std::to_underlying(model_->config().arch),
-            kv_cache_raw_ ? std::to_underlying(kv_cache_raw_->qtype()) : -1);
-        return 0;
-    }
-    return explicit_val;
-}
-
-// =====================================================================
 // step_decode — process all decode requests (batched)
 // =====================================================================
 
@@ -524,7 +432,7 @@ void Engine::step_decode(cudaStream_t dec_stream) {
                     r.logit_bias.size(), (int)r.logprobs, (int)r.json_mode, (int)!r.json_schema.empty(),
                     r.think_budget, (int)(ssm_state_ != nullptr), (int)model_->profile().is_moe,
                     (int)model_->profile().moe_experts_nvfp4, (int)runtime_config_.speculative->moe,
-                    (int)spec_.mtp().enabled(), (int)supports_chunked_prefill_());
+                    (int)spec_.mtp().enabled(), (int)serial_.chunked_supported());
             }
         }
     }

@@ -8,7 +8,7 @@
 #include "runtime/batch.h"
 #include "core/cuda_raii.h"
 #include "runtime/cuda_graph.h"
-#include "runtime/prefill_graph_cache.h"
+#include "runtime/prefill/serial_prefill.h"
 #include "runtime/decode_graph/decode_graph_runner.h"
 #include "runtime/inkling/inkling_serving.h"
 #include "runtime/kv_pressure/kv_pressure.h"
@@ -211,7 +211,6 @@ private:
     InklingSlab inkling_slab_;
     std::unique_ptr<GraphExecutor> executor_;
     CudaStream stream_;
-    CudaEvent prefill_done_;
     CudaEvent decode_done_;
     int next_request_id_ = 0;
 
@@ -258,15 +257,10 @@ private:
     // Request-id key of the batch at the last (re)capture; read under runtime.deterministic only.
     uint64_t last_decode_batch_key_per_graph_[kMaxGraphPoolSize] = {};
 
-    // Serial offset-0 prefill graphs (runtime.prefill_graph) keyed by (chunk_len, block count, FP8
-    // KV calibration generation, recurrent slot or -1): the recurrent kernels bake their slot's
-    // state pointers into the graph. One runner per short length (runtime.prefill_graph_prewarm).
-    PrefillGraphCache prefill_graphs_;
+    // Serial offset-0 prefill graphs and the pinned greedy-sample staging: serial_.graphs(),
+    // serial_.sample_pinned() (prefill/serial_prefill.h).
     // runtime.prefill_graph_prewarm: capture the short prompt lengths before the engine goes ready.
     void prewarm_prefill_graphs_(int32_t token_id);
-    // T5b (memory/host_pinned.h): pinned staging for the graph-captured
-    // greedy sample. NOT the executor's same-named member — see AUDIT B59.
-    PinnedBuffer h_sample_pinned_;
     // Async conditional graph loop: graph_.loop() (DecodeGraphRunner::AsyncLoop).
     // Teacher-forced perplexity capture: output_ (output/output_perplexity.cpp).
 
@@ -321,11 +315,7 @@ private:
     // ── Pre-allocated prefill metadata (eliminates per-request cudaMalloc) ──
     VramOwned<char> prefill_pool_;
     size_t prefill_pool_size_ = 0;
-    int32_t* d_pf_token_ids_ = nullptr;
-    int* d_pf_positions_ = nullptr;
-    int* d_pf_block_tables_ = nullptr;
-    int* d_pf_block_tables_swa_ = nullptr;  // SWA-group mirror (kv_cache.swa_sizing)
-    int* d_pf_context_lens_ = nullptr;
+    // Serial prefill regions and pinned staging: serial_ (SerialPrefill::MetaPool, Staging).
     // The same pool carries every other per-chunk / per-request int array
     // the serving paths upload, one fixed region per path, so none of them
     // allocates while serving (invariant I2). Sized in engine_kv_cache_init.cpp
@@ -339,15 +329,6 @@ private:
     int32_t* d_cp_token_ = nullptr;     // SAMPLE_SCRATCH_BYTES
     int* d_cp_pos_ = nullptr;
     int* d_cp_ctx_ = nullptr;
-    PinnedBuffer h_pf_positions_;  // pinned host staging (T5b)
-    PinnedBuffer h_pf_token_ids_;  // pinned host staging (T5b)
-    // Guards reuse of the pinned staging above: records after the H2D copies
-    // are enqueued; the next chunk host-waits on it before REWRITING the
-    // pinned source. Without this the host runs many fully-async chunks
-    // ahead (no implicit syncs on the FA2 path) and overwrites the staging
-    // while earlier copies are still queued -> chunk c uploads chunk c+N's
-    // tokens/positions (#548: catastrophic chunked-prefill NLL on Llama).
-    CudaEvent pf_staging_evt_;
 
     // ── Penalty token buffer ─────────────────────────────────────────
     // #1003: round-robin cursor for batched spec verify — id of the request
@@ -365,7 +346,7 @@ private:
     struct LogLatches {
         bool spec_gate = false;           // why n-gram speculation is off (engine_scheduler.cpp)
         bool pipeline_entered = false;    // first eligible batch entered or declined the pipeline
-        bool no_prefill_capture = false;  // which condition kept the prefill graph off (engine_prefill.cpp)
+        // which condition kept the prefill graph off: serial_ (prefill/serial_prefill.h)
     };
     LogLatches log_latch_;
     // Embedding scratch, encoder workspace: output_. MTP spec-decode state: spec_ (spec/spec_decoder.h).
@@ -430,6 +411,11 @@ private:
     // Ragged prefill gates, wave geometry, forward and epilogue, mixed riders (prefill/); after stop_,
     // spec_ and mrope_, which it holds by reference.
     RaggedPrefill ragged_{services_, stop_, spec_, mrope_};
+    // Serial chunked prefill: scope, chunk size, geometry, KV allocation, upload, forward, epilogue
+    // (prefill/); after config_ and the siblings it holds by reference.
+    SerialPrefill serial_{services_, config_, stop_, spec_, mrope_, media_, output_, steering_};
+    // Applies a SerialPrefill::Outcome (finish, cancel) in the original order; true = the chunk's tail runs.
+    [[nodiscard]] bool prefill_outcome_(std::shared_ptr<Request>& req, SerialPrefill::Outcome o);
     // The init-time Engine fields the decode graph launches read (serving pool views, SWA burst cap).
     [[nodiscard]] DecodeGraphRunner::LaunchInputs launch_inputs_() const;
     // The Engine state StopAndSnapshot's prefix-snapshot decisions read (chunking, C-API picture).
@@ -473,29 +459,6 @@ private:
     // recorded a new exit (decode routes, captured graphs).
     void log_resolved_dispatch_once_();
 
-    // step_prefill_one sub-phase: allocate KV blocks for `req`. Handles
-    // prefix-cache reuse + eviction fallback. Returns false on
-    // unrecoverable allocation failure (caller cancels request). On
-    // successful prefix-cache reuse, advances `offset` / `chunk_len` /
-    // `is_last_chunk` / `ctx_len` to skip the cached prefix.
-    [[nodiscard]] bool prefill_allocate_kv_blocks_(std::shared_ptr<Request>& req, int kv_bs,
-                                                   int total_input, int effective_chunk,
-                                                   int& offset, int& chunk_len, bool& is_last_chunk,
-                                                   int& ctx_len, cudaStream_t pf_stream);
-    // step_prefill_one sub-phase: upload token_ids / positions / block_tables /
-    // context_lens to device. Uses the prefill_pool_ buffers when chunk_len <=
-    // max_seq_len, otherwise falls back to cudaMallocAsync. Returns false on
-    // alloc / memcpy failure (caller sets req->status = CANCELLED, frees its
-    // KV blocks). Outputs: device buffer pointers + `pf_pool_used` flag for
-    // the matching free path.
-    [[nodiscard]] bool prefill_upload_metadata_(std::shared_ptr<Request>& req,
-                                                const std::vector<int>& block_table,
-                                                const std::vector<int>& swa_block_table,
-                                                int chunk_len, int offset, int ctx_len,
-                                                cudaStream_t pf_stream,
-                                                int32_t*& d_token_ids, int*& d_positions,
-                                                int*& d_block_tables, int*& d_block_tables_swa,
-                                                int*& d_context_lens, bool& pf_pool_used);
     // step_decode_forward sub-phase: populate `state` from the uploaded
     // GPU batch + per-seq residual metadata + sampling params + recurrent
     // state + JSON/schema constrainers. Returns `needs_logprobs` so the
@@ -507,17 +470,7 @@ private:
                                        InferenceState& state, bool& needs_logprobs,
                                        bool& needs_constrained);
 
-    // ── Inference helpers ────────────────────────────────────────────
-    // Whether the model arch + KV dtype combination supports chunked prefill.
-    // Returns true for full-attention models (Qwen3, Llama, Mistral) and
-    // hybrid GDN+MoE / Mamba2+MoE models (Qwen3.5/3.6, Nemotron-H) with FP16,
-    // FP8, or NVFP4 KV cache. Returns false for SWA archs (Gemma-3/4, Llama-4)
-    // and sub-byte KV dtypes lacking gather kernels (INT4, TurboQuant).
-    bool supports_chunked_prefill_() const;
-
-    // config_.prefill_chunk_size by arch + KV dtype: -1 -> 2048 if chunked prefill is supported, else 0;
-    // 0 -> 0 (single chunk); > 0 -> that value if supported, else 0 with WARN.
-    int resolve_prefill_chunk_size_() const;
+    // Chunked-prefill scope and the resolved chunk size: serial_.chunked_supported(), serial_.chunk_size().
 
     // Every table keyed by request id (runtime/request_tables.h, 7 rows), built on first use.
     // Finish and cancel release through release_request_tables_ only.
@@ -553,7 +506,7 @@ private:
     // Process all prefill requests in sched_prefill_batch_.
     void step_prefill(cudaStream_t stream);
 
-    // Process one prefill request (called from step_prefill).
+    // Process one prefill request (called from step_prefill): Inkling resume, then serial_ phases.
     void step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t stream);
 
     // ── Cross-sequence ragged prefill (runtime.prefill_batch, roadmap 0(d)), glue over ragged_ ──

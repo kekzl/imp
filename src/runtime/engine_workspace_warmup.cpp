@@ -68,9 +68,9 @@ bool Engine::init_features() {
         return false;
 
     // Pinned sample buffer for CUDA graphs
-    if (!h_sample_pinned_) {
-        h_sample_pinned_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), sizeof(int32_t));
-        if (h_sample_pinned_.empty())
+    if (!serial_.sample_pinned()) {
+        serial_.sample_pinned() = PinnedBuffer::acquire(cuda_host_pinned_allocator(), sizeof(int32_t));
+        if (serial_.sample_pinned().empty())
             demote_graphs_(GraphDemotionReason::PinnedSampleBufUnavailable);
     }
     if (!decode_done_)
@@ -406,13 +406,13 @@ void Engine::warmup() {
 // two prompts differ in their token so the second cannot reuse the first's prefix-cache blocks.
 void Engine::prewarm_prefill_graphs_(int32_t token_id) {
     const int n_max = std::min(
-        {runtime_config_.runtime.prefill_graph_prewarm, prefill_graphs_.short_max(), rt_.max_seq_len - 2});
+        {runtime_config_.runtime.prefill_graph_prewarm, serial_.graphs().short_max(), rt_.max_seq_len - 2});
     // F16 KV only: an FP8 pool captures once calibrated, and these synthetic prompts must not calibrate it.
     if (n_max <= 0 || !runtime_config_.runtime.prefill_graph || !rt_.cuda_graphs ||
         rt_.kv_cache_dtype != QType::F16)
         return;
     const auto t0 = std::chrono::steady_clock::now();
-    const int captures0 = prefill_graphs_.captures();
+    const int captures0 = serial_.graphs().captures();
     const int vocab = std::max(2, model_->config().vocab_size);
     for (int n = 1; n <= n_max; n++) {
         for (int pass = 0; pass < 2; pass++) {
@@ -432,7 +432,7 @@ void Engine::prewarm_prefill_graphs_(int32_t token_id) {
     }
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
     IMP_LOG_INFO("prefill graph prewarm: lengths 1..%d, %d graphs captured, %zu cached (%.2f s)", n_max,
-                 prefill_graphs_.captures() - captures0, prefill_graphs_.size(),
+                 serial_.graphs().captures() - captures0, serial_.graphs().size(),
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 }
 

@@ -27,7 +27,7 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 - `engine_kv_cache_init.cpp`: KV block geometry, pool sizing
 - `cuda_graph.cu`: capture and replay
 - `config.h` / `config.cpp`: every key with default and rationale
-- `steering/`: `RequestSteering` (CFG, SAE, lens, control vectors, LoRA, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio, Inkling2 tower); `spec/`: `SpecDecoder`, `MtpDrafter`, `SpecVerifier`, `SpecVerifyDriver`; `decode_graph/`: `DecodeGraphRunner` (pipeline, async loop, constrained); `stop/`: `StopAndSnapshot` (stop, think, sampling, recurrent slots, snapshots, phrase bans); `init/`: `EngineInitPlan`; `kv_pressure/`: `KvPressure` (StreamingLLM valve, KV swap); `output/`: `OutputCapture` (embeddings, scores, perplexity, encoder, constraint pool); `inkling/`: `InklingServing` (Inkling2 pool, slots, snapshots); `prefill/`: `RaggedPrefill` (ragged prefill, mixed riders); shared state: `engine_services.h`
+- `steering/`: `RequestSteering` (CFG, SAE, lens, control vectors, LoRA, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio, Inkling2 tower); `spec/`: `SpecDecoder`, `MtpDrafter`, `SpecVerifier`, `SpecVerifyDriver`; `decode_graph/`: `DecodeGraphRunner` (pipeline, async loop, constrained); `stop/`: `StopAndSnapshot` (stop, think, sampling, recurrent slots, snapshots, phrase bans); `init/`: `EngineInitPlan`; `kv_pressure/`: `KvPressure` (StreamingLLM valve, KV swap); `output/`: `OutputCapture` (embeddings, scores, perplexity, encoder, constraint pool); `inkling/`: `InklingServing` (Inkling2 pool, slots, snapshots); `prefill/`: `RaggedPrefill` (ragged, mixed riders), `SerialPrefill`; shared state: `engine_services.h`
 
 ## Test
 
@@ -35,7 +35,7 @@ CPU tests: `make dev-test`, new ones in `test-core`. KV, graphs, scheduling: `ma
 
 ## Pitfalls
 
-- `runtime.prefill_graph` (default `true`) covers serial offset-0 prefill only, not ragged. Eager: legacy host-args MoE prefill, KV dtypes other than F16 / calibrated FP8 (`engine_prefill.cpp`). Other prefills replay only FFN/MoE from per-(layer, padded rows) graphs (always on, `exec/ffn_graph_cache.h`). Source of truth: `config.h`.
+- `runtime.prefill_graph` (default `true`) covers serial offset-0 prefill only, not ragged. Eager: legacy host-args MoE prefill, KV dtypes other than F16 / calibrated FP8 (`prefill/`). Other prefills replay only FFN/MoE from per-(layer, padded rows) graphs (always on, `exec/ffn_graph_cache.h`). Source of truth: `config.h`.
 - `kv_cache.swa_snapshot_mb` below one snapshot disables prefix caching entirely (worse than 0).
 - A/B on anything sized off free VRAM: pin `runtime.max_batch_size`.
 

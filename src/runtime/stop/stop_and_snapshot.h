@@ -73,7 +73,7 @@ struct PenaltyUpload {
 
 // Engine state the prefix-snapshot decisions read, passed explicitly (B-172: no back-pointer).
 struct SnapshotInputs {
-    bool chunked_prefill = false;  // Engine::supports_chunked_prefill_: a restore is a chunked continuation
+    bool chunked_prefill = false;  // SerialPrefill::chunked_supported: a restore is a chunked continuation
     bool vision_input = false;     // the engine-global C-API picture never matches a snapshot
     int prefill_grid = 0;          // base_prefill_chunk of the resolved chunk size, 0 without chunking
 };

@@ -15,12 +15,12 @@ namespace imp {
 
 SnapshotInputs Engine::snapshot_inputs_() const {
     SnapshotInputs in;
-    in.chunked_prefill = supports_chunked_prefill_();
+    in.chunked_prefill = serial_.chunked_supported();
     in.vision_input = media_.has_vision_input();
-    // resolve_prefill_chunk_size_ logs only when chunking is unsupported: computed only when it is.
+    // serial_.chunk_size() logs only when chunking is unsupported: computed only when it is.
     if (in.chunked_prefill && executor_) {
         const int bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
-        in.prefill_grid = base_prefill_chunk(resolve_prefill_chunk_size_(), executor_->max_tokens(), bs);
+        in.prefill_grid = base_prefill_chunk(serial_.chunk_size(), executor_->max_tokens(), bs);
     }
     return in;
 }

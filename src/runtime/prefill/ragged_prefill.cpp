@@ -142,7 +142,7 @@ bool RaggedPrefill::plan_chunk(Wave& w, Request& req, const SnapshotInputs& in, 
     c.total = static_cast<int>(req.input_tokens.size());
     c.offset = req.prefill_offset;
 
-    // Same guards as step_prefill_one: out-of-scope archs cannot chunk,
+    // Same guards as SerialPrefill::plan: out-of-scope archs cannot chunk,
     // and cuBLAS-only attention configs must fit the S-matrix.
     if (c.offset == 0 && c.total > w.effective_chunk && !in.chunked_prefill) {
         IMP_LOG_ERROR(

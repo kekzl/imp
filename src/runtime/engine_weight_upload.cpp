@@ -183,7 +183,7 @@ bool Engine::init_weights() {
     // BLOCKS, and the conversion from a token count needs the real block size.
     executor_->set_kv_block_size(rt_.kv_block_size);
     executor_->set_kv_cache_dtype(rt_.kv_cache_dtype);
-    executor_->set_prefill_chunk(resolve_prefill_chunk_size_());
+    executor_->set_prefill_chunk(serial_.chunk_size());
     {
         int eff_batch = rt_.max_batch_size;
         if (!executor_->init(*model_, config_.compute_dtype, config_.use_pdl, eff_batch, rt_.max_seq_len,

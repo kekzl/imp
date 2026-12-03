@@ -33,8 +33,8 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
         RaggedPrefill::Chunk c;
         if (!ragged_.plan_chunk(w, *req, snap_in, c))
             continue;
-        if (!prefill_allocate_kv_blocks_(req, kv_bs, c.total, c.eff, c.offset, c.chunk_len, c.is_last,
-                                         c.ctx_len, stream))
+        if (!prefill_outcome_(req, serial_.allocate_kv(*req, snap_in, kv_bs, c.total, c.eff, c.offset,
+                                                       c.chunk_len, c.is_last, c.ctx_len, stream)))
             continue;  // cancelled; req->status already set
         if (!ragged_.admit_chunk(w, req, c, stream)) {
             cancel_sequence_(req);

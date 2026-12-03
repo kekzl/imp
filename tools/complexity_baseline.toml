@@ -15,6 +15,10 @@
 #   on the move into spec/SpecVerifyDriver (verify, draft_, plan_, bind_, accept_, settle; batch_begin,
 #   batch_rows_, batch_penalties_, batch_stage_, batch_forward_, batch_argmax_, batch_accept, batch_settle,
 #   batch_end); the Engine glue left behind is under the threshold too.
+#   B-172 step 10b: Engine::step_prefill_one 114 -> 6 (Inkling resume + phase glue) and
+#   prefill_upload_metadata_ 33 split under the threshold on the move into prefill/SerialPrefill (plan,
+#   servable_, allocate_kv, prepare_window_, select_meta_, stage_tokens_, build_state_, can_capture_,
+#   forward_logits_, mid_chunk_, sample_synced_, sample_first_, last_chunk_).
 #   B-172 step 7: Engine::init_resolve_kv_dtype_policy_ 84 and init_resolve_quant_flags_ 40 split under the
 #   threshold on the move into runtime/init/ (kv dtype phases, resolve_max_batch_size, NVFP4 decode auto,
 #   FP8 prefill gates, outlier-logit carve-outs).
@@ -170,9 +174,7 @@ skip_dirs = ["apa"]
 "src/runtime/config.cpp::bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::string& raw, bool* value_ok = nullptr)" = 28
 "src/runtime/cuda_graph.cu::bool CudaGraphConditionalRunner::setup(GraphExecutor* executor, const InferenceState& state_template, int32_t first_token, Config config, cudaStream_t stream)" = 62
 "src/runtime/engine.cpp::bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config)" = 43
-"src/runtime/engine_prefill.cpp::bool Engine::prefill_upload_metadata_(std::shared_ptr<Request>& req, const std::vector<int>& block_table, const std::vector<int>& swa_block_table, int chunk_len, int offset, int ctx_len, cudaStream_t pf_stream, int32_t*& d_token_ids, int*& d_positions, int*& d_block_tables, int*& d_block_tables_swa, int*& d_context_lens, bool& pf_pool_used)" = 33
 "src/runtime/engine_prefill.cpp::void Engine::step_prefill(cudaStream_t stream)" = 30
-"src/runtime/engine_prefill.cpp::void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t pf_stream)" = 114
 "src/runtime/engine_scheduler.cpp::bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs)" = 33
 "src/runtime/engine_scheduler.cpp::std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state, std::vector<std::shared_ptr<Request>>& valid_decode, const Tensor& logits, cudaStream_t dec_stream)" = 40
 "src/runtime/engine_scheduler.cpp::void Engine::step_decode(cudaStream_t dec_stream)" = 55
