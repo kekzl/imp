@@ -1,4 +1,5 @@
-// ChatTemplate: rendered text -> token ids (control-token split, transcript id splice).
+// ChatTemplate: rendered text -> token ids (control-token split, transcript id splice); apply_jinja*
+// = render_jinja* + tokenize_rendered.
 #include "model/chat_template.h"
 #include "core/logging.h"
 #include "model/unicode_class.h"
@@ -105,6 +106,28 @@ std::vector<int32_t> ChatTemplate::tokenize_rendered(const Tokenizer& tok,
     }
 
     return result;
+}
+
+std::vector<int32_t> ChatTemplate::apply_jinja(const Tokenizer& tok, const std::vector<ChatMessage>& msgs,
+                                               bool add_generation_prompt, bool suppress_thinking,
+                                               bool force_thinking,
+                                               const std::string& reasoning_effort) const {
+    const std::string rendered = render_jinja(tok, msgs, add_generation_prompt, suppress_thinking,
+                                              force_thinking, reasoning_effort);
+    if (rendered.empty())
+        return {};
+    return tokenize_rendered(tok, rendered);
+}
+
+std::vector<int32_t> ChatTemplate::apply_jinja_with_tools(
+    const Tokenizer& tok, const std::vector<ChatMessage>& msgs, const std::vector<ToolFunction>& tools,
+    const std::string& tool_choice, bool add_generation_prompt, bool suppress_thinking, bool force_thinking,
+    const std::string& reasoning_effort) const {
+    const std::string rendered = render_jinja_with_tools(tok, msgs, tools, tool_choice, add_generation_prompt,
+                                                         suppress_thinking, force_thinking, reasoning_effort);
+    if (rendered.empty())
+        return {};
+    return tokenize_rendered(tok, rendered);
 }
 
 }  // namespace imp

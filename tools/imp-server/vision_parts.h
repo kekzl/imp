@@ -5,6 +5,7 @@
 // imp::expand_vision_prompt.
 
 #include "handlers_internal.h"
+#include "vision_inline.h"
 #include "vision/mmproj_prompt.h"
 
 #include <string>
@@ -52,6 +53,14 @@ std::string mmproj_request_error(const ChatRequestParams& params);
 std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& params,
                                  ChatStateSnapshot& snap, bool force_thinking);
 
+// Before rendering, on the still-marked messages: which builder takes the pictures (vision_inline.h).
+// kTemplate, the Gemma-4 SafeTensors tower under its Jinja template (B-177): mark k becomes picture k's
+// HF Gemma4Processor text (boi + per_image soft tokens + eoi), so the model's own template renders it
+// in any turn, with tools and the thinking switch, as for text. False = 400 sent.
+[[nodiscard]] bool route_vision_prompt(httplib::Response& res, const imp::Engine* engine,
+                                       ChatRequestParams& params, const ChatStateSnapshot& snap,
+                                       imp::server::VisionPromptRoute& route);
+
 // Before rendering: refuses input_audio without a tower (400 audio_unavailable), mixed with video or
 // with images on a model that cannot take both (audio_mix.h), or undecodable; else WAV -> log-mel
 // into snap.audio_inputs (CPU), salts the prefix cache and prepends one audio placeholder per clip
@@ -64,6 +73,7 @@ std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& p
 // text). No-op without clips.
 void fold_audio_hashes(ChatStateSnapshot& snap);
 
-// After tokenizing: each placeholder -> <boa> + n_tokens x <audio> + <eoa>. False = 400 sent.
-[[nodiscard]] bool expand_audio_parts(httplib::Response& res, const imp::Engine* engine,
-                                      ChatStateSnapshot& snap);
+// After tokenizing: each audio placeholder -> <boa> + n_tokens x <audio> + <eoa>; on the kTemplate route
+// the soft tokens must equal pictures x per_image (a typed <|image|> shifts every row). False = 400 sent.
+[[nodiscard]] bool expand_media_parts(httplib::Response& res, const imp::Engine* engine,
+                                      ChatStateSnapshot& snap, imp::server::VisionPromptRoute route);

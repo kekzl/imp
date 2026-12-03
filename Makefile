@@ -287,7 +287,8 @@ test-e2e: build
 		-e IMP_TEST_TOKENIZER_QWEN3=/models/Qwen3-8B-NVFP4-cortecs \
 		-e IMP_TEST_FIM_TOKENIZER=/models/Qwen3-Coder-30B-A3B-Instruct-FP4 \
 		-e IMP_TEST_NOFIM_TOKENIZER=/models/Gemma-4-26B-A4B-it-NVFP4 \
-		$(DOCKER_IMG) test-e2e --gtest_filter="GreedyLockTest.*:DegenerationTest.*:PrefixCacheE2ETest.*:TokenizerCompatTest.*:CancelLifecycleTest.*:CandidateTokenGuardTest.*:FimRealTokenizer.*" \
+		-e IMP_TEST_GEMMA4_E4B_TOKENIZER=/models/gemma-4-E4B-it \
+		$(DOCKER_IMG) test-e2e --gtest_filter="GreedyLockTest.*:DegenerationTest.*:PrefixCacheE2ETest.*:TokenizerCompatTest.*:CancelLifecycleTest.*:CandidateTokenGuardTest.*:FimRealTokenizer.*:Gemma4vPromptTokens.*" \
 		|| echo locks-degeneration-prefix >> $(E2E_FAILED)
 	@# The hybrid recurrent paths: the snapshot restore and the decode-graph
 	@# buckets. Both skip on a dense checkpoint, and every line above loads a

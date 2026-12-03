@@ -1486,6 +1486,8 @@ if(IMP_BUILD_TESTS)
             tests/test_server_json_key_order.cpp
             tests/test_server_vision_inline.cpp
             tests/test_audio_mix_policy.cpp
+            # B-177: Gemma-4 picture prompt vs HF Gemma4Processor text (fixture, toy vocabulary).
+            tests/test_gemma4v_template_prompt.cpp
             tests/test_tool_result_images.cpp
             tests/test_server_args.cpp
             # SSRF destination classifier (#1610). Pure address arithmetic plus
@@ -1843,9 +1845,11 @@ if(IMP_BUILD_TESTS)
     # (tools/imp-server/batching_engine.cpp, no httplib or json dependency).
     target_link_libraries(test-e2e PRIVATE imp_server_engine)
     # Qwen4Exp MTP draft step vs the numpy reference of the vLLM math (tests/fixtures). Reads
-    # safetensors headers with nlohmann, which only the server build fetches.
+    # safetensors headers with nlohmann, which only the server build fetches. The B-177 Gemma-4 prompt
+    # ids vs HF on the real tokenizer read their fixture with it too.
     if(TARGET nlohmann_json::nlohmann_json)
-        target_sources(test-e2e PRIVATE tests/test_mtp_qwen4exp_reference.cpp)
+        target_sources(test-e2e PRIVATE tests/test_mtp_qwen4exp_reference.cpp
+                                        tests/test_gemma4v_prompt_tokens.cpp)
         target_link_libraries(test-e2e PRIVATE nlohmann_json::nlohmann_json)
     endif()
 
