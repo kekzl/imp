@@ -62,8 +62,7 @@ namespace imp {
 
 // Quant type dispatch helpers. Shared helpers: executor_helpers.h
 // (get_kv_layer, vram_alloc, etc.). Layer methods: executor_attention.cu,
-// executor_ffn.cu, executor_ssm_gdn.cu.
-
+// executor_ffn.cu, recurrent/recurrent_mixer_ssm_gdn.cu.
 
 // Gemma 4: per-layer output scale. Multiplies all elements of `data` by the
 // scalar half stored at `scale_ptr` (device memory). Used at end of each layer
@@ -668,7 +667,7 @@ void debug_after_last_layer(int i, int max_layer, const Tensor& h, cudaStream_t 
 
 // run_ffn: moved to executor_ffn.cu
 
-// run_ssm, run_gdn: moved to executor_ssm_gdn.cu
+// run_ssm, run_gdn: RecurrentMixer (recurrent/recurrent_mixer_ssm_gdn.cu)
 
 // ---------------------------------------------------------------------------
 // Full forward pass
@@ -747,10 +746,13 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         parallel_block_step_(0, n, stream);
         // Attention, GDN, or SSM (mutually exclusive per layer).
         // GDN check first: GDN layers have ssm_in (from attn_qkv) but use delta rule.
+        // A recurrent layer carves the ssm_* views first (host only; was at the top of each run_*).
         if (layer_has_gdn(i)) {
-            run_recurrent_mixer_(i, state, stream);
+            configure_ssm_workspace(ws_.shared_max_tokens());
+            recurrent_.run_recurrent_mixer_(i, state, stream);
         } else if (layer_has_ssm(i)) {
-            run_ssm_layer_(i, state, stream);
+            configure_ssm_workspace(ws_.shared_max_tokens());
+            recurrent_.run_ssm_layer_(i, state, stream);
         } else if (layer_has_attention(i)) {
             run_attention(i, state, stream);
         }

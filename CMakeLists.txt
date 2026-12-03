@@ -617,10 +617,10 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_ffn.cu
     src/exec/executor_ffn_graph.cpp
     src/exec/ffn_graph_cache.cpp
-    src/exec/executor_ssm_gdn.cu
+    src/exec/recurrent/recurrent_mixer_ssm_gdn.cu
     src/exec/gdn_ragged.cpp
-    src/exec/executor_kda.cpp
-    src/exec/executor_shortconv.cpp
+    src/exec/recurrent/recurrent_mixer_kda.cpp
+    src/exec/recurrent/recurrent_mixer_shortconv.cpp
     src/compute/inkling_conv_state.cu
     src/exec/inkling_draft.cu
     src/exec/inkling_draft_weights.cu
@@ -636,7 +636,7 @@ set(IMP_EXEC_SOURCES
     src/exec/gemm/gemm_router_fp32_residual.cpp
     src/exec/executor_ple.cpp
     src/exec/executor_gemma_pli.cpp
-    src/exec/executor_gdn_alpha_beta.cpp
+    src/exec/recurrent/recurrent_mixer_gdn_alpha_beta.cpp
     src/exec/executor_forward_moe.cu
     src/exec/executor_forward_moe_grouped.cpp
     src/exec/executor_forward_moe_batch.cu

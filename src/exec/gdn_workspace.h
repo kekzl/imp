@@ -7,7 +7,7 @@
 
 namespace imp {
 
-// FP8 bytes gemm_via_handle_ hands gemv_fp8 at M=1 (GraphExecutor::fp8_decode_weight_).
+// FP8 bytes gemm_via_handle_ hands gemv_fp8 at M=1 (RecurrentMixer::fp8_decode_weight_).
 struct Fp8M1Weight {
     const void* data = nullptr;
     float scale = 1.0f;

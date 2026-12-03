@@ -7,7 +7,7 @@ set(IMP_FROM_NVCC_SOURCES
     src/exec/activation_calibrator_hessian.cpp
     src/exec/executor_attention.cpp
     src/exec/executor_attention_helpers.cpp
-    src/exec/executor_kda.cpp
+    src/exec/recurrent/recurrent_mixer_kda.cpp
     src/exec/steering/exec_steering_logit_lens.cpp
     src/exec/executor_looped.cpp
     src/exec/steering/exec_steering_lora.cpp

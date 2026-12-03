@@ -211,12 +211,14 @@ Tensor ExecServices::view_tokens(const Tensor& buf, int n_tokens) const {
     return slice_rows(buf, n_tokens);
 }
 
-Tensor GraphExecutor::block_norm_view_(int n) {
-    const bool pre = prenorm_.live();
-    const bool fold = norm_fold_.live();
-    Tensor no = view_tokens(norm_out_, n);
-    prenorm_.carry(pre);
-    norm_fold_.carry(fold);
+Tensor GraphExecutor::block_norm_view_(int n) { return svc_.block_norm_view(n); }
+
+Tensor ExecServices::block_norm_view(int n) const {
+    const bool pre = prenorm.live();
+    const bool fold = norm_fold.live();
+    Tensor no = view_tokens(norm_out, n);
+    prenorm.carry(pre);
+    norm_fold.carry(fold);
     return no;
 }
 

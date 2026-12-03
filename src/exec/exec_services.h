@@ -32,6 +32,11 @@ class LayerOffloadManager;
 struct MoEWorkspace;
 struct GemmaPliState;
 struct InklingRuntime;
+struct GdnWorkspace;
+struct NvFP4NormFoldOut;
+struct NvFP4NormFoldIn;
+template <class T>
+class StableSpan;
 
 struct ExecServices {
     const Model* const& model;
@@ -64,7 +69,8 @@ struct ExecServices {
     const bool& shexp_pending;  // shared-expert overlap forked, phase 8 not joined
     BufferStamp<PrenormPayload>& prenorm;
     SmallMXqTag& smallm_xq_tag;
-    const BufferStamp<unsigned long long*>& norm_fold;
+    // recurrent/: block_norm_view carries it, norm_fold_arm arms it
+    BufferStamp<unsigned long long*>& norm_fold;
     const bool& initialized;      // ExecSampler: entry points no-op before init()
     const int& max_logit_tokens;  // LM-head batch rows, max(max_batch_size, 8)
     const Tensor& logits;         // [max_logit_tokens, vocab] FP32 forward logits
@@ -72,6 +78,21 @@ struct ExecServices {
     // InklingRuntime::lora
     const std::unique_ptr<InklingRuntime>& inkling;
     const int& max_tokens;  // steering/: LoRA prefill scratch rows
+    // recurrent/: norm-fold arm state, row count, dump step, SSM slot map, ssm_* views, GDN workspaces
+    const StableSpan<unsigned long long>& norm_fold_ssq;
+    int& norm_fold_slot;
+    const bool& norm_fold_on;
+    const int& cur_n_tokens;
+    const int& cur_decode_step;
+    const std::vector<int>& ssm_layer_map;
+    const Tensor& ssm_proj_buf;
+    const Tensor& ssm_xBC_buf;
+    const Tensor& ssm_y_buf;
+    const Tensor& ssm_z_buf;
+    const Tensor& ssm_out_buf;
+    const Tensor& ssm_dt_buf;
+    const Tensor& gdn_fused_proj_buf;
+    GdnWorkspace& gdn_ws;
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);
@@ -79,6 +100,14 @@ struct ExecServices {
     // [n_tokens, cols] view of a [max_tokens, cols] buffer; touches the small-M, prenorm and norm-fold
     // stamps on it (executor_workspace_config.cpp).
     [[nodiscard]] Tensor view_tokens(const Tensor& buf, int n_tokens) const;
+    // A block's entry view of norm_out: carries the prenorm and norm-fold stamps aimed at this block
+    // (executor_workspace_config.cpp).
+    [[nodiscard]] Tensor block_norm_view(int n) const;
+    // Norm fold (executor_norm_fold.cu). arm: at an M=1 NVFP4 residual producer, targets the next norm.
+    // take: at that norm; ssq == nullptr means run rmsnorm() as before.
+    [[nodiscard]] NvFP4NormFoldOut norm_fold_arm(int layer, bool after_ffn, const Tensor& no) const;
+    [[nodiscard]] NvFP4NormFoldIn norm_fold_take(const Tensor& norm_w, const Tensor& no, const Tensor& h,
+                                                 float eps) const;
 };
 
 }  // namespace imp

@@ -1,24 +1,25 @@
 #pragma once
 
-// Per-call state and phases of GraphExecutor::run_gdn (executor_ssm_gdn.cu). A friend, not
-// members: GraphExecutor is pinned by the class-size gate. Built on the stack once per layer
+// Per-call state and phases of RecurrentMixer::run_gdn (recurrent_mixer_ssm_gdn.cu). A friend, not
+// members: keeps the per-call state off the component. Built on the stack once per layer
 // call; no heap allocation, no virtual call.
 
-#include "exec/executor.h"
+#include "exec/recurrent/recurrent_mixer.h"
+#include "model/model.h"
 #include "exec/gemm_context.h"
 
 namespace imp {
 
 struct GdnLayerPass {
-    GdnLayerPass(GraphExecutor& e, int l, const InferenceState& s, cudaStream_t st)
-        : ex(e), layer(l), state(s), stream(st) {}
+    GdnLayerPass(RecurrentMixer& m, int l, const InferenceState& s, cudaStream_t st)
+        : mx(m), layer(l), state(s), stream(st) {}
 
-    GraphExecutor& ex;
+    RecurrentMixer& mx;
     const int layer;
     const InferenceState& state;
     const cudaStream_t stream;
-    const ModelConfig& cfg = ex.model_->config();
-    const TransformerLayer& ly = ex.model_->layer(layer);
+    const ModelConfig& cfg = mx.svc_.model->config();
+    const TransformerLayer& ly = mx.svc_.model->layer(layer);
 
     // Geometry and views (resolve).
     int n = 0;

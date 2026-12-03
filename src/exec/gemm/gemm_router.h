@@ -25,6 +25,7 @@ struct GemmContext;    // exec/gemm_context.h
 struct WeightHandle;   // core/weight_handle.h
 struct FP8CacheEntry;  // exec/weight_caches.h
 struct NvFP4QuantResult;
+struct NvFP4NormFoldIn;  // quant/nvfp4_gemm.h
 struct Fp8ActScale;    // exec/quant_scratch.h
 struct MoeFfnContext;  // exec/moe_ffn_context.h
 struct LmHeadFacts;    // exec/lm_head_route.h
@@ -118,6 +119,10 @@ public:
     // reading `no` (q/gate/GDN in); further readers skip via the act-quant hint.
     void rmsnorm_for_smallm_(const Tensor& h, const Tensor& w, Tensor& no, TensorID consumer_id, int n,
                              float eps, const GemmMode& mode, cudaStream_t stream, float weight_offset);
+    // Norm fold take (when allow), else rmsnorm_for_smallm_() into no (executor_norm_fold.cu).
+    NvFP4NormFoldIn norm_fold_or_norm_(bool allow, const Tensor& h, const Tensor& w, Tensor& no,
+                                       TensorID consumer_id, int n, float eps, const GemmMode& mode,
+                                       cudaStream_t stream);
     // Producer-side residual fusion (#2414): h = a + r, r = h and the NEXT block's
     // rmsnorm_for_smallm_(h, w, no) in one launch. The consumer then skips its residual copy and
     // its norm (prenorm_matches_). False = caller runs elementwise_add_store as before.

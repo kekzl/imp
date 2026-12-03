@@ -46,49 +46,60 @@ void GraphExecutor::norm_fold_begin_(int n, cudaStream_t stream) {
 }
 
 NvFP4NormFoldOut GraphExecutor::norm_fold_arm_(int layer, bool after_ffn, const Tensor& no) {
-    norm_fold_.clear();
-    if (!norm_fold_on_ || norm_fold_slot_ >= norm_fold_slots(model_->config().n_layers))
+    return svc_.norm_fold_arm(layer, after_ffn, no);
+}
+
+NvFP4NormFoldOut ExecServices::norm_fold_arm(int layer, bool after_ffn, const Tensor& no) const {
+    norm_fold.clear();
+    if (!norm_fold_on || norm_fold_slot >= norm_fold_slots(model->config().n_layers))
         return {};
-    const int n_layers = model_->config().n_layers;
+    const int n_layers = model->config().n_layers;
     const Tensor* gamma = nullptr;
     if (!after_ffn)
-        gamma = &ffn_norm_weight_(model_->layer(layer));
+        gamma = &GraphExecutor::ffn_norm_weight_(model->layer(layer));
     else if (layer + 1 < n_layers)
-        gamma = &model_->layer(layer + 1).attn_norm;
+        gamma = &model->layer(layer + 1).attn_norm;
     else
-        gamma = &model_->output_norm();
+        gamma = &model->output_norm();
     if (gamma->data == nullptr || gamma->qtype != QType::F16 || no.qtype != QType::F16 ||
         gamma->numel() != no.shape[no.ndim - 1])
         return {};
     NvFP4NormFoldOut f;
     f.gamma = static_cast<const half*>(gamma->data);
-    f.offset = norm_w_off_;
+    f.offset = norm_w_off;
     f.out = static_cast<half*>(no.data);
-    f.ssq = norm_fold_ssq_.data() + norm_fold_slot_++;
-    norm_fold_.stamp(no.data, gamma->data, 1, f.ssq);
+    f.ssq = norm_fold_ssq.data() + norm_fold_slot++;
+    norm_fold.stamp(no.data, gamma->data, 1, f.ssq);
     return f;
 }
 
-NvFP4NormFoldIn GraphExecutor::norm_fold_take_(const Tensor& norm_w, const Tensor& no, const Tensor& h,
-                                               float eps) {
+NvFP4NormFoldIn ExecServices::norm_fold_take(const Tensor& norm_w, const Tensor& no, const Tensor& h,
+                                             float eps) const {
     NvFP4NormFoldIn f;
-    if (norm_fold_.matches(no.data, norm_w.data, 1) && h.shape[0] == 1) {
-        f.ssq = norm_fold_.payload;
+    if (norm_fold.matches(no.data, norm_w.data, 1) && h.shape[0] == 1) {
+        f.ssq = norm_fold.payload;
         f.d = static_cast<float>(h.shape[h.ndim - 1]);
         f.eps = eps;
     }
-    norm_fold_.clear();
+    norm_fold.clear();
     return f;
 }
 
 NvFP4NormFoldIn GraphExecutor::norm_fold_or_norm_(bool allow, const Tensor& h, const Tensor& w, Tensor& no,
                                                   TensorID consumer_id, int n, float eps,
                                                   const GemmMode& mode, cudaStream_t stream) {
-    NvFP4NormFoldIn f = norm_fold_take_(w, no, h, eps);
+    return gemm_.norm_fold_or_norm_(allow, h, w, no, consumer_id, n, eps, mode, stream);
+}
+
+// GemmRouter member, kept beside the fold it takes: the recurrent mixer calls it without GraphExecutor.
+NvFP4NormFoldIn GemmRouter::norm_fold_or_norm_(bool allow, const Tensor& h, const Tensor& w, Tensor& no,
+                                               TensorID consumer_id, int n, float eps, const GemmMode& mode,
+                                               cudaStream_t stream) {
+    NvFP4NormFoldIn f = svc_.norm_fold_take(w, no, h, eps);
     if (!allow)
         f = {};
     if (!f.ssq)
-        gemm_.rmsnorm_for_smallm_(h, w, no, consumer_id, n, eps, mode, stream, norm_w_off_);
+        rmsnorm_for_smallm_(h, w, no, consumer_id, n, eps, mode, stream, svc_.norm_w_off);
     return f;
 }
 
