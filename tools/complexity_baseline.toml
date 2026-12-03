@@ -11,6 +11,12 @@
 # [baseline] are generated.
 #
 # Pin changes (newest first):
+#   WeightMap::apply_weights 405 -> 15, map_name 126 -> 8 (entries removed): name rules and per-family
+#   layer matchers as tables (weight_map.cpp, weight_map_layer.cpp; 48 helpers, largest
+#   assign_deepseek_moe 16).
+#   Loader phases (below the threshold, entries removed): load_gguf 239 -> 15 (phases in gguf_loader.cpp,
+#   metadata -> config in gguf_config.cpp, tokenizer in gguf_tokenizer.cpp; largest census_layer 19),
+#   load_safetensors 117 -> 13 (largest 12), Tokenizer::load 103 -> 21 (tokenizer_json.cpp, largest 20).
 #   B-172 step 10a: Engine::step_spec_verify_ 59 and step_spec_verify_batched_ 79 split under the threshold
 #   on the move into spec/SpecVerifyDriver (verify, draft_, plan_, bind_, accept_, settle; batch_begin,
 #   batch_rows_, batch_penalties_, batch_stage_, batch_forward_, batch_argmax_, batch_accept, batch_settle,
@@ -141,7 +147,6 @@ skip_dirs = ["apa"]
 "src/memory/weight_cache_file.cpp::std::unique_ptr<WeightSnapshot> weight_cache_load(const std::string& cache_path, const Model& model)" = 27
 "src/model/chat_template.cpp::bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, const std::string& jinja_str)" = 54
 "src/model/chat_template.cpp::static jinja::Value json_string_to_value(const std::string& json_str)" = 68
-"src/model/gguf_loader.cpp::std::unique_ptr<Model> load_gguf(const std::string& path)" = 239
 "src/model/gguf_tensor_assign.cpp::bool assign_tensor(Model& model, const std::string& name, const Tensor& tensor, GgufWireType gtype)" = 89
 "src/model/hf_config_loader.cpp::bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config& cfg)" = 31
 "src/model/jinja.cpp::Value eval_call(const CallExpr& call)" = 27
@@ -155,17 +160,13 @@ skip_dirs = ["apa"]
 "src/model/safetensors_loader.cpp::static bool load_shard(const std::string& path, std::unordered_map<std::string, Tensor>& tensor_map, ShardInfo& shard, bool llm_compressor_format, bool keep_vision, imp::llm_compressor::TranslationCounters& counters, std::unordered_map<std::string, Tensor>* mtp_out = nullptr, bool sparse = false)" = 57
 "src/model/safetensors_loader.cpp::static bool load_sharded(const std::string& model_dir, std::unordered_map<std::string, Tensor>& tensor_map, std::vector<ShardInfo>& shards, bool keep_vision, std::unordered_map<std::string, Tensor>* mtp_out)" = 26
 "src/model/safetensors_loader.cpp::static void infer_config(ModelConfig& cfg, const std::unordered_map<std::string, Tensor>& tensors)" = 29
-"src/model/safetensors_loader.cpp::std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_head)" = 117
 "src/model/safetensors_writer.cpp::std::string write_safetensors(const std::string& path, const std::vector<SafeTensorsOut>& tensors, const std::vector<std::pair<std::string, std::string>>& metadata)" = 28
 "src/model/sentencepiece_loader.cpp::bool parse_sentencepiece_model(const void* data, size_t size, SentencePieceModel* out, std::string* err)" = 34
 "src/model/tensor_kind_matcher.cpp::TensorKind match_tensor_kind(std::string_view name)" = 78
 "src/model/tensor_kind_name.cpp::const char* tensor_kind_name(TensorKind k)" = 48
-"src/model/tokenizer.cpp::bool Tokenizer::load(const std::string& path)" = 103
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gemma4(const std::string& text) const" = 42
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gpt2(const std::string& text) const" = 36
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_spm(const std::string& text, bool no_prefix) const" = 37
-"src/model/weight_map.cpp::bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string, Tensor>& tensors)" = 405
-"src/model/weight_map.cpp::std::string WeightMap::map_name(const std::string& name) const" = 126
 "src/model/weight_upload.cpp::bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t expert_reserve_bytes, bool warm_cache, const std::string& warm_cache_dir)" = 107
 "src/model/weight_upload.cpp::static bool upload_expert_weights(std::vector<TransformerLayer>& layers, int n_layers, size_t expert_reserve_bytes, const UploadCtx& ctx)" = 85
 "src/model/weight_upload.cpp::static bool upload_layer_attention_weights(TransformerLayer& L, int i, const UploadCtx& ctx)" = 37

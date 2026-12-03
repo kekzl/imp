@@ -9,13 +9,13 @@
 #include "model/llm_compressor_loader.h"
 #include "model/ngram_table.h"
 #include "model/nvfp4_module_policy.h"
-#include "model/sentencepiece_loader.h"
 #include "model/tokenizer.h"
 #include "model/json_util.h"
 #include "model/awq_load.h"
 #include "quant/dequant_gptq.h"
 #include "core/logging.h"
 #include "model/mtp_head.h"
+#include "model/safetensors_post_load.h"
 #include "audio/gemma4_audio_model.h"
 
 #include <fcntl.h>
@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -983,83 +984,13 @@ static void install_gemma4_rope_freqs(Model& model, const ModelConfig& cfg) {
     IMP_LOG_INFO("Gemma 4: proportional RoPE table (%zu pairs) on %d global layers", n, n_global);
 }
 
-// generation_config.json (optional): sampling/EOS defaults; its EOS ids join the tokenizer's stop list.
-static void apply_generation_config(Model& model, const std::string& model_dir) {
-    if (model_dir.empty())
-        return;
-    // Optional file: absent or unparsable keeps the defaults.
-    (void)HFConfigLoader::load_generation_config(model_dir, model.generation_config_);
-    if (!model.tokenizer_)
-        return;
-    for (int32_t eid : model.generation_config_.eos_token_ids)
-        model.tokenizer_->add_eos_id(eid);
-}
+// ---- load_safetensors phases, in call order (the steps after the quant checks are in
+//      safetensors_post_load.cpp) ----
 
-// Installs the tokenizer the checkpoint ships, keeping a chat template loaded before it.
-static void install_tokenizer(Model& model, std::unique_ptr<Tokenizer> tok) {
-    if (model.tokenizer_ && !model.tokenizer_->chat_template_str().empty())
-        tok->set_chat_template_str(model.tokenizer_->chat_template_str());
-    model.set_tokenizer(std::move(tok));
-}
-
-// tiktoken.model when tokenizer.json is absent (Kimi), else tokenizer.json, else tokenizer.model.
-static void load_tokenizer_files(Model& model, const std::string& model_dir) {
-    const std::string tok_json_path = model_dir + "/tokenizer.json";
-    const std::string tok_spm_path = model_dir + "/tokenizer.model";
-    const std::string tok_tiktoken_path = model_dir + "/tiktoken.model";
-    const bool has_json = std::filesystem::exists(tok_json_path);
-    if (!has_json && std::filesystem::exists(tok_tiktoken_path)) {
-        auto tok = std::make_unique<Tokenizer>();
-        if (tok->load_tiktoken(tok_tiktoken_path, model_dir + "/tokenizer_config.json")) {
-            install_tokenizer(model, std::move(tok));
-            IMP_LOG_INFO("Loaded tiktoken tokenizer from %s", tok_tiktoken_path.c_str());
-        } else {
-            IMP_LOG_ERROR("Found %s but failed to load it; no tokenizer", tok_tiktoken_path.c_str());
-        }
-        return;
-    }
-    if (has_json) {
-        auto tok = std::make_unique<Tokenizer>();
-        if (tok->load(tok_json_path)) {
-            install_tokenizer(model, std::move(tok));
-            IMP_LOG_INFO("Loaded tokenizer from %s", tok_json_path.c_str());
-        }
-        return;
-    }
-    if (!std::filesystem::exists(tok_spm_path)) {
-        IMP_LOG_WARN(
-            "No tokenizer.json or tokenizer.model in %s — model will load "
-            "without a tokenizer; chat input cannot be encoded.",
-            model_dir.c_str());
-        return;
-    }
-    // SentencePiece-only checkpoint (older Llama 1/2, Mistral): native protobuf parser fills
-    // vocab, scores, token types; BPE-from-spm checkpoints share the vocab table.
-    SentencePieceModel spm = load_sentencepiece_model_file(tok_spm_path);
-    if (spm.empty()) {
-        IMP_LOG_ERROR(
-            "Found %s but failed to parse — checkpoint may be corrupt or "
-            "use an unsupported SentencePiece variant. Workaround: convert via\n"
-            "  python -c \"from transformers import AutoTokenizer; "
-            "AutoTokenizer.from_pretrained('%s').save_pretrained('%s')\"",
-            tok_spm_path.c_str(), model_dir.c_str(), model_dir.c_str());
-        return;
-    }
-    auto tok = std::make_unique<Tokenizer>();
-    tok->set_type("spm");
-    // spm.pieces is non-empty and load_vocab refuses only an empty vocab: cannot fail.
-    (void)tok->load_vocab(spm.pieces, spm.scores, spm.bos_id, spm.eos_id);
-    tok->load_token_types(spm.types);
-    install_tokenizer(model, std::move(tok));
-    IMP_LOG_INFO("Loaded SentencePiece tokenizer from %s (no tokenizer.json present)", tok_spm_path.c_str());
-}
-
-std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_head) {
+// A directory is the checkpoint; a file is a single shard whose parent holds the side files.
+static bool resolve_safetensors_path(const std::string& path, std::string& model_dir,
+                                     std::string& single_file) {
     namespace fs = std::filesystem;
-
-    std::string model_dir;
-    std::string single_file;
-
     if (fs::is_directory(path)) {
         model_dir = path;
     } else if (fs::is_regular_file(path)) {
@@ -1067,50 +998,43 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
         model_dir = fs::path(path).parent_path().string();
     } else {
         IMP_LOG_ERROR("Path does not exist: %s", path.c_str());
-        return nullptr;
+        return false;
     }
+    return true;
+}
 
-    std::unordered_map<std::string, Tensor> tensor_map;
-    std::vector<ShardInfo> shards;
+// Decided once per checkpoint, before any shard is mapped, so all shards translate consistently.
+struct ShardFlags {
+    bool llm_compressor_format = false;
+    bool keep_vision = false;
+    std::unordered_map<std::string, Tensor>* mtp_collect = nullptr;
+};
 
-    // Detect format ONCE so all shards translate consistently.
-    imp::HFConfigLoader::NvFP4Config probe_cfg;
-    bool probe_ok = imp::HFConfigLoader::load_nvfp4_config(model_dir, probe_cfg);
-    bool llm_compressor_format = probe_ok &&
-                                 probe_cfg.format == imp::HFConfigLoader::NvFP4Format::LLM_COMPRESSOR;
+// single_file, else model.safetensors.index.json (sharded), else model.safetensors; true when mapped.
+static bool map_checkpoint_shards(const std::string& single_file, const std::string& model_dir,
+                                  const ShardFlags& fl, std::unordered_map<std::string, Tensor>& tensor_map,
+                                  std::vector<ShardInfo>& shards) {
     imp::llm_compressor::TranslationCounters tcounters{};
-
-    // Whether to keep model.visual.*. Decided here from config.json alone, since load_config()
-    // runs only after shards are mapped and a dropped shard cannot be recovered later. A
-    // checkpoint with no vision_config answers false and loads byte-for-byte as before.
-    const bool keep_vision = imp::HFConfigLoader::probe_vision_tower(model_dir);
-
-    // Try loading tensors. embedded_mtp_map collects `mtp.*` tensors that
-    // dense Qwen3.6 checkpoints embed in the main shard (no sidecar); only
-    // populated when the caller asked for the MTP head.
     bool loaded = false;
-    std::unordered_map<std::string, Tensor> embedded_mtp_map;
-    auto* mtp_collect = load_mtp_head ? &embedded_mtp_map : nullptr;
-
     if (!single_file.empty()) {
         // Single file mode
         ShardInfo shard;
-        loaded = load_shard(single_file, tensor_map, shard, llm_compressor_format, keep_vision, tcounters,
-                            mtp_collect);
+        loaded = load_shard(single_file, tensor_map, shard, fl.llm_compressor_format, fl.keep_vision,
+                            tcounters, fl.mtp_collect);
         if (loaded)
             shards.push_back(shard);
     } else {
         // Directory mode: try sharded first, then single
         std::string index_path = model_dir + "/model.safetensors.index.json";
-        if (fs::exists(index_path)) {
-            loaded = load_sharded(model_dir, tensor_map, shards, keep_vision, mtp_collect);
+        if (std::filesystem::exists(index_path)) {
+            loaded = load_sharded(model_dir, tensor_map, shards, fl.keep_vision, fl.mtp_collect);
         }
         if (!loaded) {
             std::string st_path = model_dir + "/model.safetensors";
-            if (fs::exists(st_path)) {
+            if (std::filesystem::exists(st_path)) {
                 ShardInfo shard;
-                loaded = load_shard(st_path, tensor_map, shard, llm_compressor_format, keep_vision, tcounters,
-                                    mtp_collect);
+                loaded = load_shard(st_path, tensor_map, shard, fl.llm_compressor_format, fl.keep_vision,
+                                    tcounters, fl.mtp_collect);
                 if (loaded)
                     shards.push_back(shard);
             }
@@ -1120,68 +1044,71 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
     // For the single-file paths (single_file mode or directory fallback to model.safetensors),
     // emit the summary here. The sharded path (load_sharded) emits its own summary internally
     // with its own counters — tcounters is only populated by the two load_shard calls above.
-    if (llm_compressor_format && (tcounters.suffix_renames + tcounters.prefix_strips +
-                                  tcounters.vision_skipped + tcounters.vision_kept + tcounters.mtp_skipped +
-                                  tcounters.gemma4_extras + tcounters.passed_through) > 0) {
+    if (fl.llm_compressor_format &&
+        (tcounters.suffix_renames + tcounters.prefix_strips + tcounters.vision_skipped +
+         tcounters.vision_kept + tcounters.mtp_skipped + tcounters.gemma4_extras + tcounters.passed_through) >
+            0) {
         imp::llm_compressor::log_summary(tcounters);
     }
+    return loaded;
+}
 
-    if (!loaded || tensor_map.empty()) {
-        IMP_LOG_ERROR("Failed to load SafeTensors from %s", path.c_str());
-        return nullptr;
-    }
-
-    IMP_LOG_INFO("Parsed %zu tensors from SafeTensors", tensor_map.size());
-
-    // Detects + loads the MTP head sidecar (DeepSeek-V3-family, e.g. Qwen3.6): a separate host
-    // tensor_map keyed by raw mtp.* names, dispatched to MtpHead fields; mmap retained via
-    // Model::split_mmaps_ so Tensor pointers stay valid. Gated on load_mtp_head: the head is
-    // ~1.57 GiB BF16 (Qwen3.6) of dead VRAM unless MTP spec-decode is actually enabled.
-    std::optional<imp::MtpHead> mtp_local;
+// Sidecar variant: model_mtp.safetensors as a standalone shard; its mmap is returned in mtp_shard.
+static std::optional<imp::MtpHead> load_mtp_sidecar(const std::string& mtp_path, size_t file_bytes,
+                                                    ShardInfo& mtp_shard) {
     std::unordered_map<std::string, Tensor> mtp_tensor_map;
-    ShardInfo mtp_shard{};
+    // llm_compressor_format=false so translate_name() is NOT applied —
+    // MTP tensor names need to stay literal for dispatch.
+    imp::llm_compressor::TranslationCounters mtp_counters{};
+    bool mtp_loaded = load_shard(mtp_path, mtp_tensor_map, mtp_shard,
+                                 /*llm_compressor_format=*/false,
+                                 /*keep_vision=*/false, mtp_counters);
+    if (mtp_loaded)
+        return dispatch_mtp_head(mtp_tensor_map, mtp_path, file_bytes);
+    IMP_LOG_WARN("MTP head file %s present but failed to load", mtp_path.c_str());
+    return std::nullopt;
+}
 
-    // Set when the checkpoint carries an MTP head this load did not take
-    // (#1537), so /health can report it instead of only the startup log.
-    bool mtp_available_unloaded = false;
+// Embedded variant: llm-compressor checkpoints divert their mtp.* tensors into
+// embedded_mtp_map during load_shard (translate_name SKIPs them); Model-Optimizer
+// checkpoints keep them in the main tensor_map (weight_map skips them later) - harvest
+// from there instead.
+static std::optional<imp::MtpHead> load_mtp_embedded(
+    const std::unordered_map<std::string, Tensor>& tensor_map,
+    std::unordered_map<std::string, Tensor>& embedded_mtp_map, const std::string& path) {
+    if (embedded_mtp_map.empty()) {
+        for (const auto& kv : tensor_map) {
+            if (!name_is_mtp_tensor(kv.first))
+                continue;
+            const bool prefixed = kv.first.starts_with("model.mtp.");
+            embedded_mtp_map.emplace(prefixed ? kv.first.substr(6) : kv.first, kv.second);
+        }
+    }
+    if (embedded_mtp_map.empty())
+        return std::nullopt;
+    size_t bytes = 0;
+    for (const auto& kv : embedded_mtp_map)
+        bytes += kv.second.nbytes();
+    return dispatch_mtp_head(embedded_mtp_map, path + " (embedded mtp.*)", bytes);
+}
+
+// Detects + loads the MTP head (DeepSeek-V3-family, e.g. Qwen3.6): sidecar, else embedded mtp.*.
+// Without load_mtp_head, mtp_available_unloaded marks a head this load did not take (#1537), so
+// /health can report it instead of only the startup log.
+static std::optional<imp::MtpHead> resolve_mtp_head(bool load_mtp_head, const std::string& model_dir,
+                                                    const std::string& path,
+                                                    const std::unordered_map<std::string, Tensor>& tensor_map,
+                                                    std::unordered_map<std::string, Tensor>& embedded_mtp_map,
+                                                    ShardInfo& mtp_shard, bool& mtp_available_unloaded) {
     if (load_mtp_head && !model_dir.empty()) {
         std::string mtp_path = model_dir + "/model_mtp.safetensors";
         std::error_code ec;
-        auto sz = fs::file_size(mtp_path, ec);
-        if (!ec && sz > 0) {
-            // Sidecar variant. Load the file as a standalone shard.
-            // llm_compressor_format=false so translate_name() is NOT applied —
-            // MTP tensor names need to stay literal for dispatch.
-            imp::llm_compressor::TranslationCounters mtp_counters{};
-            bool mtp_loaded = load_shard(mtp_path, mtp_tensor_map, mtp_shard,
-                                         /*llm_compressor_format=*/false,
-                                         /*keep_vision=*/false, mtp_counters);
-            if (mtp_loaded) {
-                mtp_local = dispatch_mtp_head(mtp_tensor_map, mtp_path, static_cast<size_t>(sz));
-            } else {
-                IMP_LOG_WARN("MTP head file %s present but failed to load", mtp_path.c_str());
-            }
-        } else {
-            // Embedded variant: llm-compressor checkpoints divert their mtp.* tensors into
-            // embedded_mtp_map during load_shard (translate_name SKIPs them); Model-Optimizer
-            // checkpoints keep them in the main tensor_map (weight_map skips them later) - harvest
-            // from there instead.
-            if (embedded_mtp_map.empty()) {
-                for (const auto& kv : tensor_map) {
-                    if (!name_is_mtp_tensor(kv.first))
-                        continue;
-                    const bool prefixed = kv.first.starts_with("model.mtp.");
-                    embedded_mtp_map.emplace(prefixed ? kv.first.substr(6) : kv.first, kv.second);
-                }
-            }
-            if (!embedded_mtp_map.empty()) {
-                size_t bytes = 0;
-                for (const auto& kv : embedded_mtp_map)
-                    bytes += kv.second.nbytes();
-                mtp_local = dispatch_mtp_head(embedded_mtp_map, path + " (embedded mtp.*)", bytes);
-            }
-        }
-    } else if (probe_mtp_head(model_dir)) {
+        auto sz = std::filesystem::file_size(mtp_path, ec);
+        if (!ec && sz > 0)
+            return load_mtp_sidecar(mtp_path, static_cast<size_t>(sz), mtp_shard);
+        return load_mtp_embedded(tensor_map, embedded_mtp_map, path);
+    }
+    if (probe_mtp_head(model_dir)) {
         // The caller asked for no head and this checkpoint has one: say so once, since
         // speculative.mtp_k=auto declines the head outside a single-stream run, and an option
         // nobody is told about isn't a choice the operator gets to make. Costs a name scan, no bytes.
@@ -1195,8 +1122,15 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
             "greedy trajectories. See docs/LIMITATIONS.md");
         mtp_available_unloaded = true;
     }
+    return std::nullopt;
+}
 
-    // Create model
+// The Model owns every mapping: the first shard as mmap_base_, the MTP sidecar and the other
+// shards in split_mmaps_ (freed by ~Model).
+static std::unique_ptr<Model> new_model_owning_shards(const std::string& path, bool mtp_available_unloaded,
+                                                      std::optional<imp::MtpHead>& mtp_local,
+                                                      const ShardInfo& mtp_shard,
+                                                      const std::vector<ShardInfo>& shards) {
     auto model = std::make_unique<Model>();
     model->mtp_head_available_unloaded_ = mtp_available_unloaded;
     model->source_path_ = path;
@@ -1215,14 +1149,20 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
     for (size_t i = 1; i < shards.size(); i++) {
         model->split_mmaps_.emplace_back(shards[i].mmap_base, shards[i].mmap_size);
     }
+    return model;
+}
 
-    ModelConfig& cfg = model->config_;
+// Steps 1-4: config.json, arch from weights, shape inference, arch defaults. True for an
+// Inkling2-Loop checkpoint (its vocab tensors are taken here, its layers skip the weight map).
+static bool resolve_safetensors_config(Model& model, const std::string& model_dir,
+                                       std::unordered_map<std::string, Tensor>& tensor_map) {
+    ModelConfig& cfg = model.config_;
     // 1. Try config.json (authoritative for all hyperparams)
-    bool has_config = HFConfigLoader::load_config(model_dir, cfg, &model->vision_tower);
-    model->inkling_dir = inkling_take_vocab(cfg, model_dir, tensor_map, model->tok_emb_, model->out_norm_,
-                                            model->out_proj_);
-    const bool inkling = !model->inkling_dir.empty();
-    widen_mxfp8_pairs(tensor_map, model->host_owned_buffers_);
+    bool has_config = HFConfigLoader::load_config(model_dir, cfg, &model.vision_tower);
+    model.inkling_dir = inkling_take_vocab(cfg, model_dir, tensor_map, model.tok_emb_, model.out_norm_,
+                                           model.out_proj_);
+    const bool inkling = !model.inkling_dir.empty();
+    widen_mxfp8_pairs(tensor_map, model.host_owned_buffers_);
 
     // 2. Detect architecture from weights if config.json didn't provide it
     if (!has_config || cfg.arch == ModelArch::GENERIC) {
@@ -1258,80 +1198,78 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
         IMP_LOG_INFO("MoE: %d experts, %d active, expert_d_ff=%d", cfg.n_experts, cfg.n_experts_active,
                      cfg.expert_d_ff);
     }
+    return inkling;
+}
 
-    // Every number below came out of the file (config.json, or inferred from tensor names when
-    // absent), so it is checked before it sizes anything: num_hidden_layers alone reaches
-    // 18.9 TiB at INT_MAX.
-    {
-        std::string dim_err;
-        if (!validate_declared_dimensions(cfg, &dim_err)) {
-            IMP_LOG_ERROR("SafeTensors: %s", dim_err.c_str());
-            return nullptr;
-        }
+// Every number below came out of the file (config.json, or inferred from tensor names when
+// absent), so it is checked before it sizes anything: num_hidden_layers alone reaches
+// 18.9 TiB at INT_MAX.
+static bool allocate_layers(Model& model) {
+    const ModelConfig& cfg = model.config_;
+    std::string dim_err;
+    if (!validate_declared_dimensions(cfg, &dim_err)) {
+        IMP_LOG_ERROR("SafeTensors: %s", dim_err.c_str());
+        return false;
     }
-    model->layers_.resize(cfg.n_layers);
+    model.layers_.resize(cfg.n_layers);
     if (cfg.n_experts > 0) {
-        for (auto& layer : model->layers_) {
+        for (auto& layer : model.layers_) {
             layer.expert_w_gate.resize(cfg.n_experts);
             layer.expert_w_up.resize(cfg.n_experts);
             layer.expert_w_down.resize(cfg.n_experts);
         }
     }
+    return true;
+}
 
-    // 5a. Gemma-4 audio tower: same shard map, own loader; the weight map skips its names.
-    if (cfg.has_audio_config)
-        model->audio_tower = load_gemma4_audio_from_checkpoint(model_dir, tensor_map);
-
-    // 6. Assign tensors via WeightMap (after the arch whole-map rewrite, model/weight_map_arch.h)
-    arch_prepare_tensor_map(cfg, tensor_map, model->host_owned_buffers_);
-    WeightMap wmap(cfg.arch);
-    if (!apply_weights_unless(inkling, wmap, *model, tensor_map))
-        return nullptr;  // logged by apply_weights
-    install_gemma4_rope_freqs(*model, cfg);
-    // 6a. Qwen4Exp PLE: the layer's projections came through the weight map, its n-gram table
-    // (F8 shards + I64 hash buffers) is opened host-side. Missing table = unservable, refuse.
-    for (size_t i = 0; i < model->layers_.size(); i++) {
-        if (model->layers_[i].ple_key_proj.data == nullptr)
+// 6a. Qwen4Exp PLE: the layer's projections came through the weight map, its n-gram table
+// (F8 shards + I64 hash buffers) is opened host-side. Missing table = unservable, refuse.
+static bool open_ple_ngram_tables(Model& model, const std::string& model_dir) {
+    for (size_t i = 0; i < model.layers_.size(); i++) {
+        if (model.layers_[i].ple_key_proj.data == nullptr)
             continue;
-        model->ngram_table_ = NGramTable::open(model_dir, static_cast<int>(i), cfg.ple_eos_token_id);
-        if (!model->ngram_table_) {
+        model.ngram_table_ = NGramTable::open(model_dir, static_cast<int>(i), model.config_.ple_eos_token_id);
+        if (!model.ngram_table_) {
             IMP_LOG_ERROR("SafeTensors: layer %zu has PLE weights but no n-gram table; refusing to load", i);
-            return nullptr;
+            return false;
         }
     }
+    return true;
+}
 
-    // 6b. GPTQ: validate projections, stamp bits/group_size/zero format for upload_gptq_weight.
-    if (gptq_refuses(*model, tensor_map, model_dir))
-        return nullptr;
-
-    // NVFP4: scale tensors were already routed into model->nvfp4_scratch_ by weight_map.cpp;
-    // executor_pre_dequant.cpp Phase 0 promote() resolves them back onto the weight's sidecars,
-    // no load-side linking needed here. MXFP4: gpt-oss experts decode natively (transcoded
-    // MXFP4->NVFP4 at init, prefill on the grouped NVFP4 GEMM); other MXFP4 SafeTensors
-    // archs have no decode path yet and still need the GGUF conversion warning.
+// MXFP4: gpt-oss experts decode natively (transcoded MXFP4->NVFP4 at init, prefill on the grouped
+// NVFP4 GEMM); other MXFP4 SafeTensors archs have no decode path yet and still need the GGUF
+// conversion warning.
+static void apply_mxfp4_config(ModelConfig& cfg, const std::string& model_dir) {
     HFConfigLoader::MxFP4Config mxfp4_cfg;
-    if (HFConfigLoader::load_mxfp4_config(model_dir, mxfp4_cfg)) {
-        cfg.is_mxfp4_prequant = true;
-        cfg.mxfp4_block_size = mxfp4_cfg.block_size;
-        if (cfg.arch == ModelArch::GPT_OSS) {
-            IMP_LOG_INFO(
-                "MXFP4 SafeTensors (block_size=%d): gpt-oss experts will be "
-                "transcoded MXFP4→NVFP4 at init (native decode).",
-                cfg.mxfp4_block_size);
-        } else {
-            IMP_LOG_WARN(
-                "MXFP4 SafeTensors detected (block_size=%d) — imp has no SafeTensors "
-                "MXFP4 decode path for this architecture yet. Weights will load as "
-                "their wire dtype and inference will likely be incorrect. Convert to "
-                "GGUF for actual MXFP4 support.",
-                cfg.mxfp4_block_size);
-        }
+    if (!HFConfigLoader::load_mxfp4_config(model_dir, mxfp4_cfg))
+        return;
+    cfg.is_mxfp4_prequant = true;
+    cfg.mxfp4_block_size = mxfp4_cfg.block_size;
+    if (cfg.arch == ModelArch::GPT_OSS) {
+        IMP_LOG_INFO(
+            "MXFP4 SafeTensors (block_size=%d): gpt-oss experts will be "
+            "transcoded MXFP4→NVFP4 at init (native decode).",
+            cfg.mxfp4_block_size);
+    } else {
+        IMP_LOG_WARN(
+            "MXFP4 SafeTensors detected (block_size=%d) — imp has no SafeTensors "
+            "MXFP4 decode path for this architecture yet. Weights will load as "
+            "their wire dtype and inference will likely be incorrect. Convert to "
+            "GGUF for actual MXFP4 support.",
+            cfg.mxfp4_block_size);
     }
+}
 
+// AWQ and NVFP4 declarations against the tensor inventory, then the author's KV-cache hint;
+// false (logged) when the load is refused.
+static bool apply_quant_declarations(Model& model, const std::unordered_map<std::string, Tensor>& tensor_map,
+                                     const std::string& model_dir, bool inkling) {
+    ModelConfig& cfg = model.config_;
     HFConfigLoader::NvFP4Config nvfp4_cfg;
     bool is_nvfp4 = load_nvfp4_config_unless(inkling, model_dir, nvfp4_cfg);
-    if (awq_refuses(*model, cfg, tensor_map, model_dir) || nvfp4_undeclared(tensor_map, is_nvfp4, model_dir))
-        return nullptr;
+    if (awq_refuses(model, cfg, tensor_map, model_dir) || nvfp4_undeclared(tensor_map, is_nvfp4, model_dir))
+        return false;
     if (is_nvfp4) {
         cfg.is_nvfp4_prequant = true;
         cfg.nvfp4_group_size = nvfp4_cfg.group_size;
@@ -1340,9 +1278,9 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
         std::string refusal;
         if (nvfp4_inventory_refuses(tensor_map, cfg, &refusal)) {
             IMP_LOG_ERROR("%s", refusal.c_str());
-            return nullptr;
+            return false;
         }
-        IMP_LOG_INFO("NVFP4 pre-quantized: %zu scratch entries (group_size=%d)", model->nvfp4_scratch_.size(),
+        IMP_LOG_INFO("NVFP4 pre-quantized: %zu scratch entries (group_size=%d)", model.nvfp4_scratch_.size(),
                      nvfp4_cfg.group_size);
     }
     // Any Modelopt quant_algo carries the KV hint, not only NVFP4 (Qwen3-8B-FP8 ran FP16 KV).
@@ -1354,244 +1292,84 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
             "FP8 KV, else keeps FP16. Force with --kv-fp8 or opt out with kv_cache.dtype=fp16.",
             cfg.kv_cache_quant_hint.c_str());
     }
+    return true;
+}
 
-    // Cross-checks the author's tie_word_embeddings flag against actual lm_head.weight
-    // presence. Mismatch is a real surprise: most models tie, so silently tying when the
-    // author declared tie=false would mask a genuinely missing lm_head.
-    const bool out_proj_missing = (model->out_proj_.data == nullptr && model->tok_emb_.data != nullptr);
-    if (cfg.tie_word_embeddings == 0 && out_proj_missing) {
-        IMP_LOG_WARN(
-            "config.json declares tie_word_embeddings=false but lm_head.weight "
-            "is absent in the SafeTensors files; tying anyway as a fallback.");
-    }
-    if (cfg.tie_word_embeddings == 1 && model->out_proj_.data != nullptr && model->tok_emb_.data != nullptr &&
-        model->out_proj_.data != model->tok_emb_.data) {
-        IMP_LOG_INFO(
-            "config.json declares tie_word_embeddings=true but lm_head.weight "
-            "was loaded as a separate tensor; honoring the file (no tying).");
-    }
-    if (out_proj_missing) {
-        model->out_proj_ = model->tok_emb_;
-        IMP_LOG_INFO("Tied output projection to token embedding");
-    }
+std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_head) {
+    std::string model_dir;
+    std::string single_file;
+    if (!resolve_safetensors_path(path, model_dir, single_file))
+        return nullptr;
 
-    // 8. Load chat template from tokenizer_config.json
-    if (!model_dir.empty()) {
-        std::string chat_tpl = HFConfigLoader::load_chat_template(model_dir);
-        if (!chat_tpl.empty()) {
-            if (!model->tokenizer_) {
-                auto tok = std::make_unique<Tokenizer>();
-                tok->set_chat_template_str(chat_tpl);
-                model->set_tokenizer(std::move(tok));
-            } else {
-                model->tokenizer_->set_chat_template_str(chat_tpl);
-            }
-        }
-    }
+    std::unordered_map<std::string, Tensor> tensor_map;
+    std::vector<ShardInfo> shards;
 
-    // 9. Tokenizer: tiktoken.model, tokenizer.json or tokenizer.model.
-    if (!model_dir.empty())
-        load_tokenizer_files(*model, model_dir);
+    // Detect format ONCE so all shards translate consistently.
+    imp::HFConfigLoader::NvFP4Config probe_cfg;
+    bool probe_ok = imp::HFConfigLoader::load_nvfp4_config(model_dir, probe_cfg);
+    ShardFlags flags;
+    flags.llm_compressor_format = probe_ok &&
+                                  probe_cfg.format == imp::HFConfigLoader::NvFP4Format::LLM_COMPRESSOR;
 
-    // tokenizer_config.json tokenizer-side flags (add_bos_token, add_prefix_space), mirroring
-    // gguf_loader.cpp's tokenizer.ggml.add_bos_token/add_space_prefix. Without this the
-    // SafeTensors path used the hardcoded add_bos_=true default, wrong for any model shipping
-    // add_bos_token=false (e.g. Qwen3-Coder-30B-A3B-FP4 auto-prepending <|endoftext|>).
-    if (!model_dir.empty() && model->tokenizer_) {
-        HFConfigLoader::TokenizerFlags tflags;
-        if (HFConfigLoader::load_tokenizer_flags(model_dir, tflags)) {
-            if (tflags.add_bos_token >= 0) {
-                model->tokenizer_->set_add_bos(tflags.add_bos_token != 0);
-            } else if (model->tokenizer_->type() == "gpt2") {
-                // Match GGUF default: BPE tokenizers without an explicit
-                // flag don't add BOS.
-                model->tokenizer_->set_add_bos(false);
-            }
-            if (tflags.add_prefix_space >= 0) {
-                model->tokenizer_->set_add_space_prefix(tflags.add_prefix_space != 0);
-            }
-            if (tflags.use_default_system_prompt >= 0) {
-                model->tokenizer_->set_use_default_system_prompt(tflags.use_default_system_prompt != 0);
-            }
-            // Resolves BOS/EOS token IDs from the token content strings. Handles models (e.g.
-            // DeepSeek) whose BOS string is not in tokenizer.cpp's hardcoded detection list: they land
-            // in added_tokens and are already in the vocabulary, only the ID needs wiring.
-            if (!tflags.bos_token.empty()) {
-                int32_t bid = model->tokenizer_->find_token(tflags.bos_token);
-                if (bid >= 0) {
-                    model->tokenizer_->set_bos_id(bid);
-                    IMP_LOG_INFO("tokenizer_config.json: resolved bos_token '%s' -> id %d",
-                                 tflags.bos_token.c_str(), bid);
-                } else {
-                    IMP_LOG_WARN("tokenizer_config.json: bos_token '%s' not found in vocab",
-                                 tflags.bos_token.c_str());
-                }
-            }
-            if (!tflags.eos_token.empty()) {
-                int32_t eid = model->tokenizer_->find_token(tflags.eos_token);
-                if (eid >= 0) {
-                    model->tokenizer_->add_eos_id(eid);
-                    IMP_LOG_INFO("tokenizer_config.json: resolved eos_token '%s' -> id %d",
-                                 tflags.eos_token.c_str(), eid);
-                } else {
-                    IMP_LOG_WARN("tokenizer_config.json: eos_token '%s' not found in vocab",
-                                 tflags.eos_token.c_str());
-                }
-            }
-        }
+    // Whether to keep model.visual.*. Decided here from config.json alone, since load_config()
+    // runs only after shards are mapped and a dropped shard cannot be recovered later. A
+    // checkpoint with no vision_config answers false and loads byte-for-byte as before.
+    flags.keep_vision = imp::HFConfigLoader::probe_vision_tower(model_dir);
+
+    // Try loading tensors. embedded_mtp_map collects `mtp.*` tensors that
+    // dense Qwen3.6 checkpoints embed in the main shard (no sidecar); only
+    // populated when the caller asked for the MTP head.
+    std::unordered_map<std::string, Tensor> embedded_mtp_map;
+    flags.mtp_collect = load_mtp_head ? &embedded_mtp_map : nullptr;
+    const bool loaded = map_checkpoint_shards(single_file, model_dir, flags, tensor_map, shards);
+
+    if (!loaded || tensor_map.empty()) {
+        IMP_LOG_ERROR("Failed to load SafeTensors from %s", path.c_str());
+        return nullptr;
     }
 
-    // Re-infer vocab_size from token embedding if needed
-    if (cfg.vocab_size == 0 && model->tok_emb_.data != nullptr) {
-        cfg.vocab_size = static_cast<int>(model->tok_emb_.shape[0]);
-    }
+    IMP_LOG_INFO("Parsed %zu tensors from SafeTensors", tensor_map.size());
 
-    // generation_config.json: sampling/EOS defaults shipped by the model author, loaded into
-    // model->generation_config_ for engine + CLI consumers. EOS IDs are additionally pushed
-    // onto the tokenizer's eos list so the existing stop-condition path picks them up.
-    apply_generation_config(*model, model_dir);
+    // The MTP head is ~1.57 GiB BF16 (Qwen3.6) of dead VRAM unless MTP spec-decode is actually
+    // enabled, hence gated on load_mtp_head; its mmap is retained via Model::split_mmaps_.
+    ShardInfo mtp_shard{};
+    bool mtp_available_unloaded = false;
+    std::optional<imp::MtpHead> mtp_local = resolve_mtp_head(load_mtp_head, model_dir, path, tensor_map,
+                                                             embedded_mtp_map, mtp_shard,
+                                                             mtp_available_unloaded);
 
-    // Cross-checks special_tokens_map.json against the loaded tokenizer's special-flag column.
-    // The model author's list is authoritative: a string in additional_special_tokens that
-    // exists in vocab but isn't marked CONTROL (token_type=3) gets patched, caught by the
-    // engine's banned-token scan.
-    if (!model_dir.empty() && model->tokenizer_) {
-        HFConfigLoader::SpecialTokensMap stm;
-        if (HFConfigLoader::load_special_tokens_map(model_dir, stm)) {
-            int patched = 0, missing = 0;
-            for (const auto& s : stm.additional_special_tokens) {
-                int32_t id = model->tokenizer_->find_token(s);
-                if (id < 0) {
-                    missing++;
-                    continue;
-                }
-                if (!model->tokenizer_->is_control_token(id)) {
-                    model->tokenizer_->mark_as_control(id);
-                    patched++;
-                }
-            }
-            if (patched > 0 || missing > 0) {
-                IMP_LOG_INFO(
-                    "special_tokens_map: cross-check patched %d, "
-                    "missing-from-vocab %d",
-                    patched, missing);
-            }
-        }
-    }
+    auto model = new_model_owning_shards(path, mtp_available_unloaded, mtp_local, mtp_shard, shards);
+    ModelConfig& cfg = model->config_;
+    const bool inkling = resolve_safetensors_config(*model, model_dir, tensor_map);
+    if (!allocate_layers(*model))
+        return nullptr;
 
-    // Validates config-promised biases against actual tensor presence: some HF configs declare
-    // attention_bias/mlp_bias but the export omits the tensors. Without this the loader
-    // silently leaves bias slots null and inference runs with undefined behavior depending on
-    // which kernels short-circuit on null biases.
-    if (cfg.attention_bias == 1) {
-        int missing_q = 0, missing_k = 0, missing_v = 0;
-        for (const auto& layer : model->layers_) {
-            if (layer.q_bias.data == nullptr)
-                missing_q++;
-            if (layer.k_bias.data == nullptr)
-                missing_k++;
-            if (layer.v_bias.data == nullptr)
-                missing_v++;
-        }
-        if (missing_q || missing_k || missing_v) {
-            IMP_LOG_WARN(
-                "config.json says attention_bias=true but %d/%d Q-biases, "
-                "%d/%d K-biases, %d/%d V-biases are missing from the SafeTensors "
-                "export. Inference will proceed without those biases.",
-                missing_q, static_cast<int>(model->layers_.size()), missing_k,
-                static_cast<int>(model->layers_.size()), missing_v, static_cast<int>(model->layers_.size()));
-        }
-    }
+    // 5a. Gemma-4 audio tower: same shard map, own loader; the weight map skips its names.
+    if (cfg.has_audio_config)
+        model->audio_tower = load_gemma4_audio_from_checkpoint(model_dir, tensor_map);
 
-    if (cfg.arch_inferred_fallback) {
-        IMP_LOG_WARN(
-            "Architecture detection fell back to GENERIC + tensor-name "
-            "heuristics (config.json had no recognized architectures/model_type). "
-            "Inference may be incoherent.");
-    }
+    // 6. Assign tensors via WeightMap (after the arch whole-map rewrite, model/weight_map_arch.h)
+    arch_prepare_tensor_map(cfg, tensor_map, model->host_owned_buffers_);
+    WeightMap wmap(cfg.arch);
+    if (!apply_weights_unless(inkling, wmap, *model, tensor_map))
+        return nullptr;  // logged by apply_weights
+    install_gemma4_rope_freqs(*model, cfg);
+    if (!open_ple_ngram_tables(*model, model_dir))
+        return nullptr;
 
-    // gpt-oss post-load pass (#547): de-interleaves the fused gate_up expert bias (g0,u0,g1,
-    // u1,...) into separate gate/up bias tensors for standard per-projection bias plumbing.
-    // Packed MXFP4 expert weights stay host-mmap'd; MXFP4->NVFP4 conversion happens at
-    // executor pre-dequant. Host copies live in host_owned_buffers_ (freed in ~Model).
-    if (cfg.arch == ModelArch::GPT_OSS) {
-        for (auto& layer : model->layers_) {
-            const Tensor& fused = layer.expert_gate_up_bias_fused;
-            if (!fused.data || fused.ndim != 2)
-                continue;
-            const int64_t ne = fused.shape[0];
-            const int64_t two_ff = fused.shape[1];
-            const int64_t ff = two_ff / 2;
-            const uint16_t* src = static_cast<const uint16_t*>(fused.data);  // BF16
-            auto* g = static_cast<uint16_t*>(std::malloc(sizeof(uint16_t) * ne * ff));
-            auto* u = static_cast<uint16_t*>(std::malloc(sizeof(uint16_t) * ne * ff));
-            if (!g || !u) {
-                std::free(g);
-                std::free(u);
-                IMP_LOG_ERROR("gpt-oss: bias de-interleave alloc failed");
-                return nullptr;
-            }
-            for (int64_t e = 0; e < ne; e++) {
-                const uint16_t* row = src + (e * two_ff);
-                for (int64_t i = 0; i < ff; i++) {
-                    g[(e * ff) + i] = row[2 * i];
-                    u[(e * ff) + i] = row[(2 * i) + 1];
-                }
-            }
-            model->host_owned_buffers_.push_back(g);
-            model->host_owned_buffers_.push_back(u);
-            int64_t bshape[4] = {ne, ff, 0, 0};
-            layer.expert_gate_bias = Tensor(g, QType::BF16, 2, bshape, /*on_device=*/false);
-            layer.expert_up_bias = Tensor(u, QType::BF16, 2, bshape, /*on_device=*/false);
-        }
-        IMP_LOG_INFO("gpt-oss: expert gate_up biases de-interleaved for %zu layers", model->layers_.size());
+    // 6b. GPTQ: validate projections, stamp bits/group_size/zero format for upload_gptq_weight.
+    if (gptq_refuses(*model, tensor_map, model_dir))
+        return nullptr;
 
-        // Residual-stream 2^-4 rescale (#547): gpt-oss's BF16 activations overflow FP16 hidden
-        // (inf by L23, NaN logits). FP16 scaling is a lossless exponent shift; RMSNorm is
-        // scale-invariant and lm_head reads only normed values, so scaling every h-contributor is
-        // exact. Contributors: embeddings (cfg.embed_scale), Wo+o_bias+expert down bias (scaled
-        // here), expert down weights (tensor_scales in pre_dequant_phase3_nvfp4_decode.cpp).
-        auto scale_bf16_pow2 = [&](Tensor& t, int neg_exp) -> bool {
-            if (!t.data || t.on_device)
-                return true;
-            // An NVFP4-packed Wo (U8 nibbles, INT8 wire qtype until Phase 0 promotes it) carries
-            // the 2^-4 in its tensor_scale instead: pre_dequant_phase0_nvfp4_loader.cpp.
-            if (cfg.is_nvfp4_prequant && t.qtype == QType::INT8)
-                return true;
-            if (t.qtype != QType::BF16) {
-                IMP_LOG_ERROR("gpt-oss rescale: expected BF16, got qtype %d", std::to_underlying(t.qtype));
-                return false;
-            }
-            int64_t n = t.numel();
-            auto* dst = static_cast<uint16_t*>(std::malloc(sizeof(uint16_t) * n));
-            if (!dst)
-                return false;
-            const uint16_t* src = static_cast<const uint16_t*>(t.data);
-            for (int64_t i = 0; i < n; i++) {
-                uint16_t v = src[i];
-                int exp = (v >> 7) & 0xFF;
-                if (exp == 0xFF || exp == 0)
-                    dst[i] = v;  // inf/nan/zero/subnormal: keep as-is
-                else if (exp <= neg_exp)
-                    dst[i] = static_cast<uint16_t>(v & 0x8000);  // underflow → signed zero
-                else
-                    dst[i] = static_cast<uint16_t>(v - (neg_exp << 7));
-            }
-            model->host_owned_buffers_.push_back(dst);
-            t.data = dst;
-            return true;
-        };
-        bool rescale_ok = true;
-        for (auto& layer : model->layers_) {
-            rescale_ok = rescale_ok && scale_bf16_pow2(layer.wo, 4) && scale_bf16_pow2(layer.o_bias, 4) &&
-                         scale_bf16_pow2(layer.expert_down_bias, 4);
-        }
-        if (!rescale_ok) {
-            IMP_LOG_ERROR("gpt-oss: residual-stream rescale failed");
-            return nullptr;
-        }
-        IMP_LOG_INFO("gpt-oss: residual stream rescaled by 2^-4 (FP16 range headroom)");
-    }
+    // NVFP4: scale tensors were already routed into model->nvfp4_scratch_ by weight_map.cpp;
+    // executor_pre_dequant.cpp Phase 0 promote() resolves them back onto the weight's sidecars,
+    // no load-side linking needed here.
+    apply_mxfp4_config(cfg, model_dir);
+    if (!apply_quant_declarations(*model, tensor_map, model_dir, inkling))
+        return nullptr;
+
+    if (!finish_safetensors_load(*model, model_dir))
+        return nullptr;
 
     IMP_LOG_INFO("SafeTensors model loaded successfully from %s", path.c_str());
     return model;

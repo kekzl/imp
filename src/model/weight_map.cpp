@@ -1,15 +1,19 @@
 #include "model/weight_map.h"
 #include "model/weight_map_report.h"
 #include "model/weight_map_arch.h"
-#include "model/gdn_fused_split.h"
+#include "model/weight_map_layer.h"
 #include "model/multimodal_wrapper.h"
 #include "model/tensor_kind_matcher.h"
 #include "model/kv_scale_tensor.h"
 #include "core/config/lm_head_mode.h"
 #include "core/logging.h"
 #include "model/model_limits.h"
+#include <array>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <algorithm>
 #include <cstdlib>
@@ -60,37 +64,6 @@ static bool ensure_layer(Model& model, int idx) {
     return true;
 }
 
-// Ensure expert vectors within a layer have at least (idx + 1) elements.
-static bool ensure_expert(TransformerLayer& layer, int idx) {
-    if (idx >= kMaxModelExperts) {
-        IMP_LOG_WARN("WeightMap: expert index %d exceeds the %d-expert limit, tensor dropped", idx,
-                     kMaxModelExperts);
-        return false;
-    }
-    int needed = idx + 1;
-    if (static_cast<int>(layer.expert_w_gate.size()) < needed)
-        layer.expert_w_gate.resize(needed);
-    if (static_cast<int>(layer.expert_w_up.size()) < needed)
-        layer.expert_w_up.resize(needed);
-    if (static_cast<int>(layer.expert_w_down.size()) < needed)
-        layer.expert_w_down.resize(needed);
-    return true;
-}
-
-// Helper: write one of weight_scale / weight_scale_2 / input_scale into
-// model.nvfp4_scratch_[key], depending on `kind`. Used by every NVFP4-
-// prequant scale-routing branch in apply_weights().
-static void route_nvfp4_scale(Model& model, const std::string& key, const std::string& kind,
-                              const Tensor& t) {
-    auto& sc = model.nvfp4_scratch_[key];
-    if (kind == "weight_scale")
-        sc.weight_scale = t;
-    else if (kind == "weight_scale_2")
-        sc.weight_scale_2 = t;
-    else if (kind == "input_scale")
-        sc.input_scale = t;
-}
-
 // ---------------------------------------------------------------------------
 // WeightMap
 // ---------------------------------------------------------------------------
@@ -106,6 +79,142 @@ WeightMap::WeightMap(ModelArch arch) : arch_(arch) {
     name_map_["lm_head.weight"] = "out_proj";
 }
 
+namespace {
+
+// ---------------------------------------------------------------------------
+// map_name: model.layers.{i}.<rest> -> "layer.{i}.<slot>", one rule per checkpoint form, first match
+// wins (the order is the old if-ladder's).
+// ---------------------------------------------------------------------------
+
+using NamePair = std::pair<std::string_view, std::string_view>;
+
+enum class NameForm : uint8_t {
+    Slot,        // prefix + slot
+    Expert,      // prefix + "expert." + parts[5] + "." + slot; parts[5] must parse as an index
+    ExpertsRaw,  // prefix + "experts." + parts[5] (gpt-oss packed experts, no table)
+    GptqField,   // prefix + parts[4] + "." + parts[5]; parts[5] a table key
+};
+
+struct NameCond {
+    int idx = -1;  // -1 = no condition
+    std::string_view val;
+};
+
+struct NameRule {
+    size_t min_parts;
+    std::array<NameCond, 3> conds;
+    int key;  // part looked up in `table`
+    NameForm form;
+    std::span<const NamePair> table;
+};
+
+// Attention weights: self_attn.{q,k,v,o}_proj.weight
+// Also MLA (DeepSeek-V2/V3): kv_a_proj_with_mqa, kv_a_layernorm, kv_b_proj
+constexpr NamePair kNameAttnW[] = {{"q_proj", "wq"},
+                                   {"k_proj", "wk"},
+                                   {"v_proj", "wv"},
+                                   {"o_proj", "wo"},
+                                   {"kv_a_proj_with_mqa", "kv_a_proj"},
+                                   {"kv_a_layernorm", "kv_a_norm"},
+                                   {"kv_b_proj", "kv_b_proj"}};
+// Attention norm, FFN norm
+constexpr NamePair kNameLayerNorms[] = {{"input_layernorm", "attn_norm"},
+                                        {"post_attention_layernorm", "ffn_norm"}};
+// Dense MLP: mlp.{gate_proj,up_proj,down_proj}.weight; DeepSeek MoE experts use the same names
+constexpr NamePair kNameMlp[] = {{"gate_proj", "w_gate"}, {"up_proj", "w_up"}, {"down_proj", "w_down"}};
+constexpr NamePair kNameMoeGate[] = {{"gate", "moe_gate"}};
+// Mixtral MoE experts: block_sparse_moe.experts.{e}.w{1,2,3}.weight
+constexpr NamePair kNameMixtralExperts[] = {{"w1", "w_gate"}, {"w3", "w_up"}, {"w2", "w_down"}};
+// DeepSeek MoE router: mlp.gate.{weight,bias}; gpt-oss router: mlp.router.{weight,bias}
+constexpr NamePair kNameRouter[] = {{"weight", "moe_gate"}, {"bias", "moe_router_bias"}};
+constexpr NamePair kNameShared[] = {{"gate_proj", "w_gate_shared"},
+                                    {"up_proj", "w_up_shared"},
+                                    {"down_proj", "w_down_shared"}};
+// Attention biases: self_attn.{q,k,v,o}_proj.bias
+constexpr NamePair kNameAttnBias[] = {{"q_proj", "q_bias"},
+                                      {"k_proj", "k_bias"},
+                                      {"v_proj", "v_bias"},
+                                      {"o_proj", "o_bias"}};
+constexpr NamePair kNameSinks[] = {{"sinks", "attn_sinks"}};
+constexpr NamePair kNameQkNorm[] = {{"q_norm", "attn_q_norm"}, {"k_norm", "attn_k_norm"}};
+// Post-layer norms (Gemma-3)
+constexpr NamePair kNamePostNorms[] = {{"post_feedforward_layernorm", "post_ffn_norm"},
+                                       {"pre_feedforward_layernorm", "ffn_norm"}};
+constexpr NamePair kNameRouterBias[] = {{"bias", "moe_router_bias"}};
+// GPTQ weights: {self_attn,mlp}.<proj>.{qweight,qzeros,scales,g_idx} (value unused)
+constexpr NamePair kNameGptqFields[] = {{"qweight", ""}, {"qzeros", ""}, {"scales", ""}, {"g_idx", ""}};
+// GDN (Gated DeltaNet / Qwen3.5): temporal_block.{gate_proj,alpha,beta}.weight
+constexpr NamePair kNameTemporal[] = {{"gate_proj", "gdn_gate"},
+                                      {"alpha", "gdn_alpha"},
+                                      {"beta", "gdn_beta"}};
+// SSM (Mamba2 / Nemotron-H)
+constexpr NamePair kNameMambaW[] = {{"in_proj", "ssm_in"},
+                                    {"out_proj", "ssm_out"},
+                                    {"conv1d", "ssm_conv1d_w"},
+                                    {"norm", "ssm_norm_w"}};
+constexpr NamePair kNameMambaConvBias[] = {{"bias", "ssm_conv1d_b"}};
+constexpr NamePair kNameMambaParams[] = {{"dt_bias", "ssm_dt_b"}, {"A_log", "ssm_a"}, {"D", "ssm_d"}};
+
+constexpr NameCond kNone{};
+
+constexpr NameRule kNameRules[] = {
+    {6, {{{3, "self_attn"}, {5, "weight"}, kNone}}, 4, NameForm::Slot, kNameAttnW},
+    {5, {{{4, "weight"}, kNone, kNone}}, 3, NameForm::Slot, kNameLayerNorms},
+    {6, {{{3, "mlp"}, {5, "weight"}, kNone}}, 4, NameForm::Slot, kNameMlp},
+    // Mixtral MoE: block_sparse_moe.gate.weight
+    {6, {{{3, "block_sparse_moe"}, {5, "weight"}, kNone}}, 4, NameForm::Slot, kNameMoeGate},
+    {8, {{{3, "block_sparse_moe"}, {4, "experts"}, {7, "weight"}}}, 6, NameForm::Expert, kNameMixtralExperts},
+    {6, {{{3, "mlp"}, {4, "gate"}, kNone}}, 5, NameForm::Slot, kNameRouter},
+    // DeepSeek MoE experts: mlp.experts.{e}.{gate_proj,up_proj,down_proj}.weight
+    {8, {{{3, "mlp"}, {4, "experts"}, {7, "weight"}}}, 6, NameForm::Expert, kNameMlp},
+    // Shared expert: mlp.shared_expert[s].{gate,up,down}_proj.weight
+    // DeepSeek-V2/V3 uses plural "shared_experts"; Qwen3/Nemotron use
+    // singular "shared_expert" after Nemotron name-translation. Accept both.
+    {7, {{{3, "mlp"}, {4, "shared_expert"}, {6, "weight"}}}, 5, NameForm::Slot, kNameShared},
+    {7, {{{3, "mlp"}, {4, "shared_experts"}, {6, "weight"}}}, 5, NameForm::Slot, kNameShared},
+    {6, {{{3, "self_attn"}, {5, "bias"}, kNone}}, 4, NameForm::Slot, kNameAttnBias},
+    // gpt-oss attention sinks: self_attn.sinks [n_heads]
+    {5, {{{3, "self_attn"}, kNone, kNone}}, 4, NameForm::Slot, kNameSinks},
+    {6, {{{3, "mlp"}, {4, "router"}, kNone}}, 5, NameForm::Slot, kNameRouter},
+    // gpt-oss pre-packed MXFP4 experts:
+    //   mlp.experts.{gate_up,down}_proj_{blocks,scales,bias}
+    {6, {{{3, "mlp"}, {4, "experts"}, kNone}}, -1, NameForm::ExpertsRaw, {}},
+    // QK-Norm: self_attn.{q,k}_norm.weight
+    {6, {{{3, "self_attn"}, {5, "weight"}, kNone}}, 4, NameForm::Slot, kNameQkNorm},
+    {5, {{{4, "weight"}, kNone, kNone}}, 3, NameForm::Slot, kNamePostNorms},
+    // Mixtral MoE router bias: block_sparse_moe.gate.bias
+    {6, {{{3, "block_sparse_moe"}, {4, "gate"}, kNone}}, 5, NameForm::Slot, kNameRouterBias},
+    {6, {{{3, "self_attn"}, kNone, kNone}}, 5, NameForm::GptqField, kNameGptqFields},
+    {6, {{{3, "mlp"}, kNone, kNone}}, 5, NameForm::GptqField, kNameGptqFields},
+    {6, {{{3, "temporal_block"}, {5, "weight"}, kNone}}, 4, NameForm::Slot, kNameTemporal},
+    {6, {{{3, "mamba"}, {5, "weight"}, kNone}}, 4, NameForm::Slot, kNameMambaW},
+    {6, {{{3, "mamba"}, {4, "conv1d"}, kNone}}, 5, NameForm::Slot, kNameMambaConvBias},
+    {5, {{{3, "mamba"}, kNone, kNone}}, 4, NameForm::Slot, kNameMambaParams},
+};
+
+std::optional<std::string> apply_name_rule(const NameRule& r, const std::vector<std::string>& parts,
+                                           const std::string& prefix) {
+    if (parts.size() < r.min_parts)
+        return std::nullopt;
+    for (const NameCond& c : r.conds)
+        if (c.idx >= 0 && parts[static_cast<size_t>(c.idx)] != c.val)
+            return std::nullopt;
+    if (r.form == NameForm::ExpertsRaw)
+        return prefix + "experts." + parts[5];
+    const NamePair* hit = find_entry(r.table, parts[static_cast<size_t>(r.key)]);
+    if (!hit)
+        return std::nullopt;
+    if (r.form == NameForm::GptqField)
+        return prefix + parts[4] + "." + parts[5];
+    if (r.form == NameForm::Expert)
+        return parse_int(parts[5]) < 0
+                   ? std::nullopt
+                   : std::optional(prefix + "expert." + parts[5] + "." + std::string(hit->second));
+    return prefix + std::string(hit->second);
+}
+
+}  // namespace
+
 std::string WeightMap::map_name(const std::string& name) const {
     // Check static map first.
     auto it = name_map_.find(name);
@@ -116,1297 +225,321 @@ std::string WeightMap::map_name(const std::string& name) const {
     // Pattern-match layer weights to produce a human-readable internal name.
     auto parts = split(name, '.');
     // Expected: model . layers . {i} . <rest>
-    if (parts.size() >= 4 && parts[0] == "model" && parts[1] == "layers") {
-        int layer = parse_int(parts[2]);
-        if (layer < 0)
-            return name;
-
-        std::string prefix = "layer." + parts[2] + ".";
-
-        // Attention weights: self_attn.{q,k,v,o}_proj.weight
-        // Also MLA (DeepSeek-V2/V3): kv_a_proj_with_mqa, kv_a_layernorm, kv_b_proj
-        if (parts.size() >= 6 && parts[3] == "self_attn" && parts[5] == "weight") {
-            if (parts[4] == "q_proj")
-                return prefix + "wq";
-            if (parts[4] == "k_proj")
-                return prefix + "wk";
-            if (parts[4] == "v_proj")
-                return prefix + "wv";
-            if (parts[4] == "o_proj")
-                return prefix + "wo";
-            if (parts[4] == "kv_a_proj_with_mqa")
-                return prefix + "kv_a_proj";
-            if (parts[4] == "kv_a_layernorm")
-                return prefix + "kv_a_norm";
-            if (parts[4] == "kv_b_proj")
-                return prefix + "kv_b_proj";
-        }
-
-        // Attention norm
-        if (parts.size() >= 5 && parts[3] == "input_layernorm" && parts[4] == "weight") {
-            return prefix + "attn_norm";
-        }
-
-        // FFN norm
-        if (parts.size() >= 5 && parts[3] == "post_attention_layernorm" && parts[4] == "weight") {
-            return prefix + "ffn_norm";
-        }
-
-        // Dense MLP: mlp.{gate_proj,up_proj,down_proj}.weight
-        if (parts.size() >= 6 && parts[3] == "mlp" && parts[5] == "weight") {
-            if (parts[4] == "gate_proj")
-                return prefix + "w_gate";
-            if (parts[4] == "up_proj")
-                return prefix + "w_up";
-            if (parts[4] == "down_proj")
-                return prefix + "w_down";
-        }
-
-        // Mixtral MoE: block_sparse_moe.gate.weight
-        if (parts.size() >= 6 && parts[3] == "block_sparse_moe" && parts[4] == "gate" &&
-            parts[5] == "weight") {
-            return prefix + "moe_gate";
-        }
-
-        // Mixtral MoE experts: block_sparse_moe.experts.{e}.w{1,2,3}.weight
-        if (parts.size() >= 8 && parts[3] == "block_sparse_moe" && parts[4] == "experts" &&
-            parts[7] == "weight") {
-            int expert = parse_int(parts[5]);
-            if (expert >= 0) {
-                std::string ep = prefix + "expert." + parts[5] + ".";
-                if (parts[6] == "w1")
-                    return ep + "w_gate";
-                if (parts[6] == "w3")
-                    return ep + "w_up";
-                if (parts[6] == "w2")
-                    return ep + "w_down";
-            }
-        }
-
-        // DeepSeek MoE router: mlp.gate.weight / mlp.gate.bias
-        if (parts.size() >= 6 && parts[3] == "mlp" && parts[4] == "gate") {
-            if (parts[5] == "weight")
-                return prefix + "moe_gate";
-            if (parts[5] == "bias")
-                return prefix + "moe_router_bias";
-        }
-
-        // DeepSeek MoE experts: mlp.experts.{e}.{gate_proj,up_proj,down_proj}.weight
-        if (parts.size() >= 8 && parts[3] == "mlp" && parts[4] == "experts" && parts[7] == "weight") {
-            int expert = parse_int(parts[5]);
-            if (expert >= 0) {
-                std::string ep = prefix + "expert." + parts[5] + ".";
-                if (parts[6] == "gate_proj")
-                    return ep + "w_gate";
-                if (parts[6] == "up_proj")
-                    return ep + "w_up";
-                if (parts[6] == "down_proj")
-                    return ep + "w_down";
-            }
-        }
-
-        // Shared expert: mlp.shared_expert[s].{gate,up,down}_proj.weight
-        // DeepSeek-V2/V3 uses plural "shared_experts"; Qwen3/Nemotron use
-        // singular "shared_expert" after Nemotron name-translation. Accept both.
-        if (parts.size() >= 7 && parts[3] == "mlp" &&
-            (parts[4] == "shared_expert" || parts[4] == "shared_experts") &&
-            parts[6] == "weight") {
-            if (parts[5] == "gate_proj")
-                return prefix + "w_gate_shared";
-            if (parts[5] == "up_proj")
-                return prefix + "w_up_shared";
-            if (parts[5] == "down_proj")
-                return prefix + "w_down_shared";
-        }
-
-        // Attention biases: self_attn.{q,k,v,o}_proj.bias
-        if (parts.size() >= 6 && parts[3] == "self_attn" && parts[5] == "bias") {
-            if (parts[4] == "q_proj")
-                return prefix + "q_bias";
-            if (parts[4] == "k_proj")
-                return prefix + "k_bias";
-            if (parts[4] == "v_proj")
-                return prefix + "v_bias";
-            if (parts[4] == "o_proj")
-                return prefix + "o_bias";
-        }
-
-        // gpt-oss attention sinks: self_attn.sinks [n_heads]
-        if (parts.size() >= 5 && parts[3] == "self_attn" && parts[4] == "sinks") {
-            return prefix + "attn_sinks";
-        }
-
-        // gpt-oss MoE router: mlp.router.{weight,bias}
-        if (parts.size() >= 6 && parts[3] == "mlp" && parts[4] == "router") {
-            if (parts[5] == "weight")
-                return prefix + "moe_gate";
-            if (parts[5] == "bias")
-                return prefix + "moe_router_bias";
-        }
-
-        // gpt-oss pre-packed MXFP4 experts:
-        //   mlp.experts.{gate_up,down}_proj_{blocks,scales,bias}
-        if (parts.size() >= 6 && parts[3] == "mlp" && parts[4] == "experts") {
-            return prefix + "experts." + parts[5];
-        }
-
-        // QK-Norm: self_attn.{q,k}_norm.weight
-        if (parts.size() >= 6 && parts[3] == "self_attn" && parts[5] == "weight") {
-            if (parts[4] == "q_norm")
-                return prefix + "attn_q_norm";
-            if (parts[4] == "k_norm")
-                return prefix + "attn_k_norm";
-        }
-
-        // Post-layer norms (Gemma-3)
-        if (parts.size() >= 5 && parts[4] == "weight") {
-            if (parts[3] == "post_feedforward_layernorm")
-                return prefix + "post_ffn_norm";
-            if (parts[3] == "pre_feedforward_layernorm")
-                return prefix + "ffn_norm";
-        }
-
-        // Mixtral MoE router bias: block_sparse_moe.gate.bias
-        if (parts.size() >= 6 && parts[3] == "block_sparse_moe" && parts[4] == "gate" && parts[5] == "bias") {
-            return prefix + "moe_router_bias";
-        }
-
-        // GPTQ weights: self_attn.{q,k,v,o}_proj.{qweight,qzeros,scales,g_idx}
-        if (parts.size() >= 6 && parts[3] == "self_attn") {
-            const std::string& field = parts[5];
-            if (field == "qweight" || field == "qzeros" || field == "scales" || field == "g_idx") {
-                return prefix + parts[4] + "." + field;
-            }
-        }
-        // GPTQ weights: mlp.{gate,up,down}_proj.{qweight,qzeros,scales,g_idx}
-        if (parts.size() >= 6 && parts[3] == "mlp") {
-            const std::string& field = parts[5];
-            if (field == "qweight" || field == "qzeros" || field == "scales" || field == "g_idx") {
-                return prefix + parts[4] + "." + field;
-            }
-        }
-
-        // GDN (Gated DeltaNet / Qwen3.5): temporal_block.{gate_proj,alpha,beta}.weight
-        if (parts.size() >= 6 && parts[3] == "temporal_block" && parts[5] == "weight") {
-            if (parts[4] == "gate_proj")
-                return prefix + "gdn_gate";
-            if (parts[4] == "alpha")
-                return prefix + "gdn_alpha";
-            if (parts[4] == "beta")
-                return prefix + "gdn_beta";
-        }
-
-        // SSM (Mamba2 / Nemotron-H)
-        if (parts[3] == "mamba") {
-            if (parts.size() >= 6 && parts[5] == "weight") {
-                if (parts[4] == "in_proj")
-                    return prefix + "ssm_in";
-                if (parts[4] == "out_proj")
-                    return prefix + "ssm_out";
-                if (parts[4] == "conv1d")
-                    return prefix + "ssm_conv1d_w";
-                if (parts[4] == "norm")
-                    return prefix + "ssm_norm_w";
-            }
-            if (parts.size() >= 6 && parts[4] == "conv1d" && parts[5] == "bias")
-                return prefix + "ssm_conv1d_b";
-            if (parts.size() >= 5 && parts[4] == "dt_bias")
-                return prefix + "ssm_dt_b";
-            if (parts.size() >= 5 && parts[4] == "A_log")
-                return prefix + "ssm_a";
-            if (parts.size() >= 5 && parts[4] == "D")
-                return prefix + "ssm_d";
-        }
-    }
-
+    if (parts.size() < 4 || parts[0] != "model" || parts[1] != "layers" || parse_int(parts[2]) < 0)
+        return name;
+    const std::string prefix = "layer." + parts[2] + ".";
+    for (const NameRule& rule : kNameRules)
+        if (auto mapped = apply_name_rule(rule, parts, prefix))
+            return *mapped;
     return name;
 }
 
-// Assigns one GPTQ sub-tensor (qweight/qzeros/scales/g_idx) by field name; true iff `field`
-// named a known slot. Shared by the self_attn and mlp GPTQ branches (same field set, only
-// the proj->slot mapping differs).
-static bool assign_gptq_field(TransformerLayer::GPTQWeight* gptq, const std::string& field,
-                              const Tensor& t) {
-    if (!gptq)
-        return false;
-    if (field == "qweight")
-        gptq->qweight = t;
-    else if (field == "qzeros")
-        gptq->qzeros = t;
-    else if (field == "scales")
-        gptq->scales = t;
-    else if (field == "g_idx")
-        gptq->g_idx = t;
-    else
-        return false;
-    return true;
-}
+namespace {
 
-bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string, Tensor>& tensors) {
-    if (tensors.empty()) {
-        IMP_LOG_ERROR("WeightMap: no tensors to apply");
-        return false;
-    }
+// Per-name verdict of the pre-matching rewrite: kept, or dropped as one of the skip classes.
+enum class NameFate : uint8_t { Keep, Vision, Audio, Mtp };
 
+struct ApplyFlags {
+    ModelArch arch;
+    bool gemma4_layout;
+    bool gemma4_moe_layout;
+    bool needs_multimodal_strip;
+    bool is_nemotron_h;
+    int declared_layers;
+};
+
+struct ApplyTally {
     int assigned = 0;
     int skipped = 0;
     int mtp_sidecar = 0;  // read by the MTP loader, not a miss here
-
     // `skipped` stays the total, but a total is not a finding: dropping a whole modality and
     // dropping an unreadable layer name are different events, folded into one number they
     // aren't greppable (Gemma-4-12B lost 1 audio + 10 vision tensors as "skipped 11"). Counted
     // per class here, named in the summary.
-    SkipStats stats{};
+    WeightMap::SkipStats stats{};
 
-    const bool gemma4_layout = (arch_ == ModelArch::GEMMA4);
-    const bool gemma4_moe_layout = gemma4_layout && (model.config_.n_experts > 0);
-    const bool is_qwen36_moe = (arch_ == ModelArch::QWEN36_MOE);
-    const bool is_nemotron_h = (arch_ == ModelArch::NEMOTRON_H_MOE);
-    // Multimodal "ForConditionalGeneration" wrappers (Gemma-4-VL, Qwen3.5-VL, Qwen3.6-VL) share
-    // model.language_model.* / model.vision_tower.* (resp. model.visual.*) plus an mtp.* head.
-    // Text-only variants ship bare model.* keys, so the strip is prefix-guarded and a no-op there.
-    const bool needs_multimodal_strip = gemma4_layout || is_qwen36_moe || (arch_ == ModelArch::QWEN35) ||
-                                        (arch_ == ModelArch::QWEN4_EXP) || model.config_.multimodal_wrapper;
-
-    const int declared_layers = model.config_.n_layers;  // before MTP layers could extend it
-    for (auto& [orig_name, tensor] : tensors) {
-        std::string name = orig_name;
-        if (needs_multimodal_strip) {
-            if (is_wrapper_vision_name(name)) {
-                ++skipped;  // not an LM weight; routed by the vision mapper when there is a tower
-                ++stats.vision;
-                continue;
-            }
-            // Gemma-4 audio tower + embedder: read by load_gemma4_audio_from_checkpoint when the
-            // checkpoint carries the tower, otherwise a lost modality, counted apart.
-            if (is_wrapper_audio_name(name)) {
-                ++skipped;
-                ++stats.audio;
-                continue;
-            }
-            if (is_wrapper_mtp_name(name)) {
-                ++skipped;
-                ++stats.mtp;
-                continue;
-            }
-            name = strip_wrapper_lm_prefix(name);
-        }
-        base_model_canonical_name(name);
-
-        // Nemotron-H uses backbone.embeddings/norm_f top-level and backbone.layers.N.mixer.<sub>
-        // for ALL per-layer weights (Mamba2, Attention, MoE share the mixer namespace). Translated
-        // to model.layers.N.<self_attn|mamba|mlp>.<...> so the existing matchers pick them up;
-        // otherwise every tensor falls through to "unrecognised", stays null, and the first forward
-        // hits an IMA reading uninitialised memory.
-        if (!arch_canonical_name(arch_, declared_layers, name)) {
-            ++skipped;
+    void skip(NameFate fate) {
+        ++skipped;
+        if (fate == NameFate::Vision)
+            ++stats.vision;
+        else if (fate == NameFate::Audio)
+            ++stats.audio;
+        else
             ++stats.mtp;
-            continue;
-        }
-        if (is_nemotron_h) {
-            if (name == "backbone.embeddings.weight") {
-                name = "model.embed_tokens.weight";
-            } else if (name == "backbone.norm_f.weight") {
-                name = "model.norm.weight";
-            } else if (name.starts_with("backbone.layers.")) {
-                std::vector<std::string> bp = split(name, '.');
-                // bp = [backbone, layers, N, ...]
-                if (bp.size() >= 4) {
-                    const std::string& layer_idx = bp[2];
-                    // backbone.layers.N.norm.weight → input layernorm
-                    if (bp.size() == 5 && bp[3] == "norm" && bp[4] == "weight") {
-                        name = "model.layers." + layer_idx + ".input_layernorm.weight";
-                    }
-                    // backbone.layers.N.mixer.<sub>.<...> → translated by sub-kind
-                    else if (bp.size() >= 5 && bp[3] == "mixer") {
-                        const std::string& sub = bp[4];
-                        std::string suffix;
-                        for (size_t i = 5; i < bp.size(); ++i) {
-                            suffix += '.';
-                            suffix += bp[i];
-                        }
-                        // Attention layer (the 6 starred layers in hybrid_pattern)
-                        if (sub == "q_proj" || sub == "k_proj" || sub == "v_proj" ||
-                            sub == "o_proj") {
-                            name = "model.layers.";
-                            name += layer_idx;
-                            name += ".self_attn.";
-                            name += sub;
-                            name += suffix;
-                        }
-                        // Mamba2 layer (in_proj/out_proj/conv1d/norm/A_log/D/dt_bias)
-                        else if (sub == "in_proj" || sub == "out_proj" || sub == "conv1d" ||
-                                 sub == "norm" || sub == "A_log" || sub == "D" ||
-                                 sub == "dt_bias") {
-                            name = "model.layers.";
-                            name += layer_idx;
-                            name += ".mamba.";
-                            name += sub;
-                            name += suffix;
-                        }
-                        // MoE router: mixer.gate.{weight,e_score_correction_bias}. gate.weight ->
-                        // mlp.gate.weight
-                        // (matches the existing parser); e_score_correction_bias -> mlp.gate.bias, routing to
-                        // moe_router_bias (DeepSeek-V2-style score correction).
-                        else if (sub == "gate") {
-                            if (suffix == ".e_score_correction_bias") {
-                                name = "model.layers." + layer_idx + ".mlp.gate.bias";
-                            } else {
-                                name = "model.layers.";
-                                name += layer_idx;
-                                name += ".mlp.gate";
-                                name += suffix;
-                            }
-                        }
-                        // MoE experts: mixer.experts.E.<rest> → mlp.experts.E.<rest>
-                        else if (sub == "experts") {
-                            name = "model.layers.";
-                            name += layer_idx;
-                            name += ".mlp.experts";
-                            name += suffix;
-                        }
-                        // Shared expert: mixer.shared_experts.<rest> → mlp.shared_expert.<rest>
-                        // (Nemotron uses plural; imp's matcher expects singular.)
-                        else if (sub == "shared_experts") {
-                            name = "model.layers.";
-                            name += layer_idx;
-                            name += ".mlp.shared_expert";
-                            name += suffix;
-                        }
-                        // Unknown subkey: fall through; will warn below.
-                    }
-                }
-            }
-        }
+    }
+    void unrecognised() {
+        ++skipped;
+        ++stats.unrecognised;
+    }
+};
 
-        auto parts = split(name, '.');
+// Nemotron-H mixer sub-kind -> the model.layers.N.<...> namespace the matchers know.
+struct MixerRoute {
+    std::string_view sub;
+    std::string_view head;  // follows "model.layers.N"
+    bool append_sub;        // head + sub + suffix, else head + suffix
+};
+constexpr MixerRoute kMixerRoutes[] = {
+    // Attention layer (the 6 starred layers in hybrid_pattern)
+    {"q_proj", ".self_attn.", true},
+    {"k_proj", ".self_attn.", true},
+    {"v_proj", ".self_attn.", true},
+    {"o_proj", ".self_attn.", true},
+    // Mamba2 layer (in_proj/out_proj/conv1d/norm/A_log/D/dt_bias)
+    {"in_proj", ".mamba.", true},
+    {"out_proj", ".mamba.", true},
+    {"conv1d", ".mamba.", true},
+    {"norm", ".mamba.", true},
+    {"A_log", ".mamba.", true},
+    {"D", ".mamba.", true},
+    {"dt_bias", ".mamba.", true},
+    // MoE router: mixer.gate.{weight,e_score_correction_bias}. gate.weight -> mlp.gate.weight
+    // (matches the existing parser); e_score_correction_bias -> mlp.gate.bias, routing to
+    // moe_router_bias (DeepSeek-V2-style score correction; special-cased below).
+    {"gate", ".mlp.gate", false},
+    // MoE experts: mixer.experts.E.<rest> → mlp.experts.E.<rest>
+    {"experts", ".mlp.experts", false},
+    // Shared expert: mixer.shared_experts.<rest> → mlp.shared_expert.<rest>
+    // (Nemotron uses plural; imp's matcher expects singular.)
+    {"shared_experts", ".mlp.shared_expert", false},
+};
 
-        // Stamped copy of the tensor with its semantic kind filled in.
-        // All field assignments below use `t` so that kind is preserved.
-        Tensor t = tensor;
-        t.kind = match_tensor_kind(name);
+// backbone.layers.N.mixer.<sub>.<...> → translated by sub-kind. Unknown subkey: name unchanged;
+// it will warn as unrecognised.
+void nemotron_h_mixer_name(const std::vector<std::string>& bp, std::string& name) {
+    const std::string& layer_idx = bp[2];
+    const std::string& sub = bp[4];
+    std::string suffix;
+    for (size_t i = 5; i < bp.size(); ++i) {
+        suffix += '.';
+        suffix += bp[i];
+    }
+    const MixerRoute* route = find_entry(std::span<const MixerRoute>(kMixerRoutes), sub,
+                                         [](const MixerRoute& r) { return r.sub; });
+    if (!route)
+        return;
+    if (sub == "gate" && suffix == ".e_score_correction_bias") {
+        name = "model.layers." + layer_idx + ".mlp.gate.bias";
+        return;
+    }
+    name = "model.layers.";
+    name += layer_idx;
+    name += route->head;
+    if (route->append_sub)
+        name += sub;
+    name += suffix;
+}
 
-        // -----------------------------------------------------------------
-        // Top-level (non-layer) weights
-        // -----------------------------------------------------------------
-        if (name == "model.embed_tokens.weight") {
-            model.tok_emb_ = t;
-            IMP_LOG_DEBUG("  assigned: %s -> tok_emb", name.c_str());
-            ++assigned;
-            continue;
-        }
-        // Gemma-4 E-variant PLE tensors, and the unused k/v of KV-shared layers.
-        const Gemma4ETensor g4 = assign_gemma4_e_tensor(gemma4_layout, model, name, t);
-        assigned += static_cast<int>(g4 == Gemma4ETensor::Assigned);
-        skipped += static_cast<int>(g4 == Gemma4ETensor::Unused);
-        stats.kv_shared += static_cast<int>(g4 == Gemma4ETensor::Unused);
-        if (g4 != Gemma4ETensor::Other)
-            continue;
-        if (name == "model.norm.weight") {
-            model.out_norm_ = t;
-            IMP_LOG_DEBUG("  assigned: %s -> out_norm", name.c_str());
-            ++assigned;
-            continue;
-        }
-        if (name == "lm_head.weight") {
-            model.out_proj_ = t;
-            IMP_LOG_DEBUG("  assigned: %s -> out_proj", name.c_str());
-            ++assigned;
-            continue;
-        }
-        if (name == kLmHeadRowScaleTensor) {
-            model.out_proj_row_scales_ = t;
-            IMP_LOG_DEBUG("  assigned: %s -> out_proj row scales", name.c_str());
-            ++assigned;
-            continue;
-        }
-        // Qwen4Exp: the final hyper-connection mixer (use_combine=False: no inject weight).
-        if (name == "model.hyper_connection_mixer.hc_norm.weight" ||
-            name == "model.hyper_connection_mixer.input_mix_weight_down.weight" ||
-            name == "model.hyper_connection_mixer.input_mix_weight_up.weight") {
-            if (name.contains(".hc_norm."))
-                model.hc_mixer_norm_ = t;
-            else if (name.contains("_down."))
-                model.hc_mixer_down_ = t;
-            else
-                model.hc_mixer_up_ = t;
-            IMP_LOG_DEBUG("  assigned: %s -> hc_mixer", name.c_str());
-            ++assigned;
-            continue;
-        }
-        // NVFP4 prequant LM head scales (Model Optimizer/llm-compressor): routed into the load-time
-        // scratch map under key "out_proj"; Phase 0 promote() in executor_pre_dequant.cpp copies the
-        // device pointer onto model.out_proj_'s sidecars and clears the entry.
-        if (name == "lm_head.weight_scale" || name == "lm_head.weight_scale_2" ||
-            name == "lm_head.input_scale") {
-            const std::string kind = name.substr(8);  // strip "lm_head."
-            route_nvfp4_scale(model, "out_proj", kind, t);
-            IMP_LOG_DEBUG("  assigned: %s -> nvfp4_scratch_[out_proj].%s", name.c_str(), kind.c_str());
-            ++assigned;
-            continue;
-        }
+// Nemotron-H uses backbone.embeddings/norm_f top-level and backbone.layers.N.mixer.<sub>
+// for ALL per-layer weights (Mamba2, Attention, MoE share the mixer namespace). Translated
+// to model.layers.N.<self_attn|mamba|mlp>.<...> so the existing matchers pick them up;
+// otherwise every tensor falls through to "unrecognised", stays null, and the first forward
+// hits an IMA reading uninitialised memory.
+void nemotron_h_canonical_name(std::string& name) {
+    if (name == "backbone.embeddings.weight") {
+        name = "model.embed_tokens.weight";
+        return;
+    }
+    if (name == "backbone.norm_f.weight") {
+        name = "model.norm.weight";
+        return;
+    }
+    if (!name.starts_with("backbone.layers."))
+        return;
+    const std::vector<std::string> bp = split(name, '.');
+    // bp = [backbone, layers, N, ...]
+    if (bp.size() < 4)
+        return;
+    // backbone.layers.N.norm.weight → input layernorm
+    if (bp.size() == 5 && bp[3] == "norm" && bp[4] == "weight")
+        name = "model.layers." + bp[2] + ".input_layernorm.weight";
+    else if (bp.size() >= 5 && bp[3] == "mixer")
+        nemotron_h_mixer_name(bp, name);
+}
 
-        // The MTP head is a sidecar with its own loader/naming (mtp.layers.N.*), not a weight of
-        // the main model, so it is not a finding here: reporting it as unrecognised produced 270
-        // WARN lines on Nemotron-3.5-Lightning for a head that loaded correctly, which is worse
-        // than silence for the "unrecognised weight name" grep signal.
-        if (!parts.empty() && parts[0] == "mtp") {
-            IMP_LOG_DEBUG("  MTP head tensor, read by the MTP loader: %s", name.c_str());
-            ++mtp_sidecar;
-            continue;
-        }
-        if (parts.size() < 4 || parts[0] != "model" || parts[1] != "layers") {
-            weight_map_report::name("unrecognised weight name", name, stats.unrecognised);
-            ++skipped;
-            ++stats.unrecognised;
-            continue;
-        }
+// Rewrites `name` into the model.layers.* namespace the matchers read; anything other than Keep
+// is dropped by the caller as that skip class.
+NameFate canonical_name(const ApplyFlags& f, std::string& name) {
+    if (f.needs_multimodal_strip) {
+        if (is_wrapper_vision_name(name))
+            return NameFate::Vision;  // not an LM weight; routed by the vision mapper when there is a tower
+        // Gemma-4 audio tower + embedder: read by load_gemma4_audio_from_checkpoint when the
+        // checkpoint carries the tower, otherwise a lost modality, counted apart.
+        if (is_wrapper_audio_name(name))
+            return NameFate::Audio;
+        if (is_wrapper_mtp_name(name))
+            return NameFate::Mtp;
+        name = strip_wrapper_lm_prefix(name);
+    }
+    base_model_canonical_name(name);
+    if (!arch_canonical_name(f.arch, f.declared_layers, name))
+        return NameFate::Mtp;
+    if (f.is_nemotron_h)
+        nemotron_h_canonical_name(name);
+    return NameFate::Keep;
+}
 
-        int layer_idx = parse_int(parts[2]);
-        if (layer_idx < 0) {
-            IMP_LOG_WARN("WeightMap: bad layer index in: %s", name.c_str());
-            ++skipped;
-            ++stats.unrecognised;
-            continue;
-        }
-        if (!ensure_layer(model, layer_idx)) {
-            ++skipped;
-            ++stats.unrecognised;
-            continue;
-        }
-        TransformerLayer& layer = model.layers_[layer_idx];
+// Top-level (non-layer) weights: name -> Model slot, debug-log label.
+struct TopSlot {
+    std::string_view name;
+    Tensor Model::* slot;
+    const char* label;
+};
+constexpr TopSlot kTopSlots[] = {
+    {"model.embed_tokens.weight", &Model::tok_emb_, "tok_emb"},
+    {"model.norm.weight", &Model::out_norm_, "out_norm"},
+    {"lm_head.weight", &Model::out_proj_, "out_proj"},
+    {kLmHeadRowScaleTensor, &Model::out_proj_row_scales_, "out_proj row scales"},
+    // Qwen4Exp: the final hyper-connection mixer (use_combine=False: no inject weight).
+    {"model.hyper_connection_mixer.hc_norm.weight", &Model::hc_mixer_norm_, "hc_mixer"},
+    {"model.hyper_connection_mixer.input_mix_weight_down.weight", &Model::hc_mixer_down_, "hc_mixer"},
+    {"model.hyper_connection_mixer.input_mix_weight_up.weight", &Model::hc_mixer_up_, "hc_mixer"},
+};
 
-        bool matched = false;
+// Assigned / Unused (Gemma-4 KV-shared k/v) / Other (not a top-level name). No name in kTopSlots
+// starts with model.layers. or is a Gemma-4 PLE model name, so the lookup order is free.
+Gemma4ETensor assign_top_level(bool gemma4_layout, Model& model, const std::string& name, const Tensor& t) {
+    if (const TopSlot* top = find_entry(std::span<const TopSlot>(kTopSlots), name,
+                                        [](const TopSlot& s) { return s.name; })) {
+        model.*(top->slot) = t;
+        IMP_LOG_DEBUG("  assigned: %s -> %s", name.c_str(), top->label);
+        return Gemma4ETensor::Assigned;
+    }
+    // Gemma-4 E-variant PLE tensors, and the unused k/v of KV-shared layers.
+    const Gemma4ETensor g4 = assign_gemma4_e_tensor(gemma4_layout, model, name, t);
+    if (g4 != Gemma4ETensor::Other)
+        return g4;
+    // NVFP4 prequant LM head scales (Model Optimizer/llm-compressor): routed into the load-time
+    // scratch map under key "out_proj"; Phase 0 promote() in executor_pre_dequant.cpp copies the
+    // device pointer onto model.out_proj_'s sidecars and clears the entry.
+    if (name == "lm_head.weight_scale" || name == "lm_head.weight_scale_2" || name == "lm_head.input_scale") {
+        const std::string kind = name.substr(8);  // strip "lm_head."
+        route_nvfp4_scale(model, "out_proj", kind, t);
+        IMP_LOG_DEBUG("  assigned: %s -> nvfp4_scratch_[out_proj].%s", name.c_str(), kind.c_str());
+        return Gemma4ETensor::Assigned;
+    }
+    return Gemma4ETensor::Other;
+}
 
-        // -- Attention: self_attn.{q,k,v,o}_proj.weight --
-        // Also MLA (DeepSeek-V2/V3): kv_a_proj_with_mqa, kv_a_layernorm, kv_b_proj
-        if (parts.size() >= 6 && parts[3] == "self_attn" && parts[5] == "weight") {
-            const std::string& proj = parts[4];
-            if (proj == "q_proj") {
-                layer.wq = t;
-                matched = true;
-            } else if (proj == "k_proj") {
-                layer.wk = t;
-                matched = true;
-            } else if (proj == "v_proj") {
-                layer.wv = t;
-                matched = true;
-            } else if (proj == "o_proj") {
-                layer.wo = t;
-                matched = true;
-            } else if (assign_mla_tensor(layer, proj, t)) {
-                matched = true;
-            } else if (proj == "qkv_proj") {
-                // Fused QKV (Phi-4): [Q+K+V, K_packed] → split into wq, wk, wv.
-                const auto& mc = model.config_;
-                int hd = mc.head_dim > 0 ? mc.head_dim : (mc.d_model / mc.n_heads);
-                int q_rows = mc.n_heads * hd;
-                int kv_rows = mc.n_kv_heads * hd;
-                size_t row_bytes = t.nbytes() / static_cast<size_t>(t.shape[0]);
-                if (t.shape[0] == q_rows + (2 * kv_rows)) {
-                    layer.wq = t;
-                    layer.wq.shape[0] = q_rows;
-                    layer.wk = t;
-                    layer.wk.data = static_cast<char*>(t.data) + (static_cast<size_t>(q_rows) * row_bytes);
-                    layer.wk.shape[0] = kv_rows;
-                    layer.wv = t;
-                    layer.wv.data = static_cast<char*>(t.data) +
-                                    (static_cast<size_t>(q_rows + kv_rows) * row_bytes);
-                    layer.wv.shape[0] = kv_rows;
-                    if (t.scales) {
-                        int64_t scale_cols = t.shape[1] / 8;
-                        size_t scale_row_bytes = static_cast<size_t>(scale_cols);
-                        layer.wk.scales = static_cast<char*>(t.scales) +
-                                          (static_cast<size_t>(q_rows) * scale_row_bytes);
-                        layer.wv.scales = static_cast<char*>(t.scales) +
-                                          (static_cast<size_t>(q_rows + kv_rows) * scale_row_bytes);
-                    }
-                    // The only producer of a real q|k|v split. The loader's
-                    // scale fix-up requires this flag (model_config.h).
-                    layer.qkv_split_from_fused = true;
-                    matched = true;
-                    IMP_LOG_DEBUG("  qkv_proj split: Q[%d] K[%d] V[%d]", q_rows, kv_rows, kv_rows);
-                }
-            }
-        }
+// The layer-level part of one tensor: index, slot, verdict. false = refuse the checkpoint.
+bool assign_layer_weight(const ApplyFlags& f, Model& model, const std::string& name,
+                         const std::vector<std::string>& parts, const Tensor& t, ApplyTally& tally) {
+    int layer_idx = parse_int(parts[2]);
+    if (layer_idx < 0) {
+        IMP_LOG_WARN("WeightMap: bad layer index in: %s", name.c_str());
+        tally.unrecognised();
+        return true;
+    }
+    if (!ensure_layer(model, layer_idx)) {
+        tally.unrecognised();
+        return true;
+    }
+    TransformerLayer& layer = model.layers_[layer_idx];
+    // NVFP4 scale tensors (ModelOpt pre-quantized) route to nvfp4_scratch_ under "L<i>.<slot>".
+    const std::string layer_key_prefix = "L" + std::to_string(layer_idx) + ".";
+    const LayerCtx ctx{
+        model, layer, parts, t, layer_key_prefix, f.arch, f.gemma4_layout, f.gemma4_moe_layout};
+    const LayerMatch m = match_layer_tensor(ctx);
+    if (m == LayerMatch::Refuse)
+        return false;
 
-        // -- Attention norm: input_layernorm.weight --
-        if (!matched && parts.size() >= 5 && parts[3] == "input_layernorm" && parts[4] == "weight") {
-            layer.attn_norm = t;
-            matched = true;
-        }
+    // FP8 KV dequant scales (kv_cache.fp8_scale=checkpoint); a scalar never becomes a Tensor slot.
+    const bool matched = kv_scale_matched(m == LayerMatch::Yes, parts, t, name, layer.kv_ckpt_k_scale,
+                                          layer.kv_ckpt_v_scale);
+    if (matched) {
+        IMP_LOG_DEBUG("  assigned: %s -> layer %d", name.c_str(), layer_idx);
+        ++tally.assigned;
+    } else {
+        weight_map_report::name("unrecognised layer weight", name, tally.stats.unrecognised);
+        tally.unrecognised();
+    }
+    return true;
+}
 
-        // post_attention_layernorm.weight: Llama convention treats it as the pre-FFN norm; Gemma
-        // 3/4 treats it as the sandwich norm applied AFTER attention output (routed separately in
-        // the Gemma-4 block below).
-        if (!matched && !gemma4_layout && parts.size() >= 5 && parts[3] == "post_attention_layernorm" &&
-            parts[4] == "weight") {
-            // Olmo-3 has no pre-norms: this is the attention output norm.
-            (arch_ == ModelArch::OLMO3 ? layer.post_attn_norm : layer.ffn_norm) = t;
-            matched = true;
-        }
+// One checkpoint tensor through rewrite, top-level and layer matching. false = refuse the checkpoint.
+bool apply_one(const ApplyFlags& f, Model& model, const std::string& orig_name, const Tensor& tensor,
+               ApplyTally& tally) {
+    std::string name = orig_name;
+    if (const NameFate fate = canonical_name(f, name); fate != NameFate::Keep) {
+        tally.skip(fate);
+        return true;
+    }
+    auto parts = split(name, '.');
 
-        // Gemma-4 MoE: mlp.{gate,up,down}_proj.weight is the SHARED EXPERT, not dense MLP. Routes
-        // to w_*_shared; must come before the generic dense-MLP branch (dense Gemma-4/31B falls
-        // through to the standard w_gate/w_up/w_down path).
-        if (!matched && gemma4_moe_layout && parts.size() >= 6 && parts[3] == "mlp" && parts[5] == "weight") {
-            const std::string& proj = parts[4];
-            if (proj == "gate_proj") {
-                layer.w_gate_shared = t;
-                matched = true;
-            } else if (proj == "up_proj") {
-                layer.w_up_shared = t;
-                matched = true;
-            } else if (proj == "down_proj") {
-                layer.w_down_shared = t;
-                matched = true;
-            }
-        }
+    // Stamped copy of the tensor with its semantic kind filled in.
+    // All field assignments below use `t` so that kind is preserved.
+    Tensor t = tensor;
+    t.kind = match_tensor_kind(name);
 
-        // Gemma 4: router + packed MoE experts + per-layer extras:
-        //   experts.gate_up_proj  (3D [n_exp,2*moe_ff,d])  -> expert_gate_packed
-        //   experts.down_proj     (3D [n_exp,d,moe_ff])    -> expert_down_packed
-        //   router.proj.weight    [n_exp,d]                -> moe_gate
-        //   *_layernorm(_1|_2) variants                    -> ffn_{pre,post}_norm_{1,2}
-        //   post_attention_layernorm.weight                -> post_attn_norm
-        if (!matched && gemma4_layout) {
-            // experts.gate_up_proj / experts.down_proj
-            if (parts.size() >= 5 && parts[3] == "experts") {
-                if (parts[4] == "gate_up_proj") {
-                    layer.expert_gate_packed = t;
-                    // expert_up_packed left null → weight_upload splits the fused tensor
-                    matched = true;
-                } else if (parts[4] == "down_proj") {
-                    layer.expert_down_packed = t;
-                    matched = true;
-                }
-            }
-            // router.proj.weight (the gating matrix)
-            else if (parts.size() >= 6 && parts[3] == "router" && parts[4] == "proj" &&
-                     parts[5] == "weight") {
-                layer.moe_gate = t;
-                matched = true;
-            }
-            // router.scale  (per-channel router input scale == ffn_gate_inp.scale)
-            else if (parts.size() >= 5 && parts[3] == "router" && parts[4] == "scale") {
-                layer.ffn_gate_inp_scale = t;
-                matched = true;
-            }
-            // router.per_expert_scale  (per-expert down output scale)
-            else if (parts.size() >= 5 && parts[3] == "router" && parts[4] == "per_expert_scale") {
-                layer.expert_down_scale = t;
-                matched = true;
-            }
-            // layer_scalar  (per-layer output scalar)
-            else if (parts.size() >= 4 && parts[3] == "layer_scalar") {
-                layer.layer_out_scale = t;
-                matched = true;
-            }
-            // Gemma-4 FFN norm variants (parallel shared-MLP + MoE branches): pre_ffw_norm_2/
-            // post_ffw_norm_1/post_ffw_norm_2 are the parallel-branch norms (GGUF analogue);
-            // pre/post_feedforward_layernorm (base) are the standard FFN norms, routed to
-            // layer.ffn_norm/post_ffn_norm mirroring the GGUF loader.
-            else if (parts.size() >= 5 && parts[4] == "weight") {
-                if (parts[3] == "pre_feedforward_layernorm_2") {
-                    layer.ffn_pre_norm_2 = t;
-                    matched = true;
-                } else if (parts[3] == "post_feedforward_layernorm_1") {
-                    layer.ffn_post_norm_1 = t;
-                    matched = true;
-                } else if (parts[3] == "post_feedforward_layernorm_2") {
-                    layer.ffn_post_norm_2 = t;
-                    matched = true;
-                } else if (parts[3] == "pre_feedforward_layernorm") {
-                    layer.ffn_norm = t;
-                    matched = true;
-                } else if (parts[3] == "post_feedforward_layernorm") {
-                    layer.post_ffn_norm = t;
-                    matched = true;
-                } else if (parts[3] == "post_attention_layernorm") {
-                    // Gemma 3/4 sandwich norm — distinct from Llama's FFN norm.
-                    layer.post_attn_norm = t;
-                    matched = true;
-                }
-            }
-        }
-
-        // -- Dense MLP (Llama / Mistral / DeepSeek dense layers) --
-        if (!matched && parts.size() >= 6 && parts[3] == "mlp" && parts[5] == "weight") {
-            const std::string& proj = parts[4];
-            if (proj == "gate_proj") {
-                layer.w_gate = t;
-                matched = true;
-            } else if (proj == "up_proj") {
-                layer.w_up = t;
-                matched = true;
-            } else if (proj == "down_proj") {
-                layer.w_down = t;
-                matched = true;
-            } else if (proj == "gate_up_proj") {
-                // Fused gate+up (Phi-4): [2*d_ff, K_packed] → split into w_gate, w_up.
-                int64_t half_rows = t.shape[0] / 2;
-                int64_t cols = t.shape[1];
-                size_t row_bytes = t.nbytes() / static_cast<size_t>(t.shape[0]);
-                layer.w_gate = t;
-                layer.w_gate.shape[0] = half_rows;
-                layer.w_up = t;
-                layer.w_up.data = static_cast<char*>(t.data) + (static_cast<size_t>(half_rows) * row_bytes);
-                layer.w_up.shape[0] = half_rows;
-                if (t.scales) {
-                    int64_t scale_cols = cols / 8;
-                    size_t scale_row_bytes = static_cast<size_t>(scale_cols);
-                    layer.w_up.scales = static_cast<char*>(t.scales) +
-                                        (static_cast<size_t>(half_rows) * scale_row_bytes);
-                }
-                layer.gate_up_split_from_fused = true;  // see qkv_proj above
-                matched = true;
-                IMP_LOG_DEBUG("  gate_up_proj split: gate[%lld] up[%lld]", (long long)half_rows, (long long)half_rows);
-            }
-        }
-
-        // -- NVFP4 scale tensors (ModelOpt pre-quantized) --
-        // self_attn.{q,k,v,o,kv_a_proj_with_mqa,kv_b_proj}_proj.{weight_scale,...}
-        // Note: kv_a_layernorm is a norm weight (never quantized) — no scale routing.
-        const std::string layer_key_prefix = "L" + std::to_string(layer_idx) + ".";
-
-        // self_attn.{q,k,v,o,...}_proj.{weight_scale,weight_scale_2,input_scale}
-        if (!matched && parts.size() >= 6 && parts[3] == "self_attn" &&
-            (parts[5] == "weight_scale" || parts[5] == "weight_scale_2" || parts[5] == "input_scale")) {
-            const std::string& proj = parts[4];
-            const std::string& kind = parts[5];
-            const char* slot = nullptr;
-            if (proj == "q_proj")
-                slot = "wq";
-            else if (proj == "k_proj")
-                slot = "wk";
-            else if (proj == "v_proj")
-                slot = "wv";
-            else if (proj == "o_proj")
-                slot = "wo";
-            // MLA: kv_a_proj_with_mqa packs latent+rope; route to kv_a_proj slot.
-            else if (proj == "kv_a_proj_with_mqa")
-                slot = "kv_a_proj";
-            // MLA: kv_b_proj is the up-projection (quantizable).
-            else if (proj == "kv_b_proj")
-                slot = "kv_b_proj";
-            // kv_a_layernorm is a norm weight — never quantized, no scale routing.
-            else if (proj == "qkv_proj") {
-                // Scalars (weight_scale_2, input_scale) are per-tensor, routed to all three (wq/wk/wv).
-                // weight_scale is per-group [Q+K+V, K/16]; sliced by output-row range so wk/wv get their
-                // own per-group scale and get promoted to NVFP4 - previously the full fused scale went to
-                // wq only, leaving wk/wv without a weight_scale (Phase 0 skipped promoting them, garbage
-                // K/V projections).
-                if (kind == "weight_scale") {
-                    const auto& mc = model.config_;
-                    int hd = mc.head_dim > 0 ? mc.head_dim : (mc.d_model / mc.n_heads);
-                    int q_rows = mc.n_heads * hd;
-                    int kv_rows = mc.n_kv_heads * hd;
-                    size_t srow = static_cast<size_t>(t.shape[1]);  // UE4M3: 1 byte/group
-                    Tensor sq = t, sk = t, sv = t;
-                    sq.shape[0] = q_rows;
-                    sk.shape[0] = kv_rows;
-                    sk.data = static_cast<char*>(t.data) + (static_cast<size_t>(q_rows) * srow);
-                    sv.shape[0] = kv_rows;
-                    sv.data = static_cast<char*>(t.data) + (static_cast<size_t>(q_rows + kv_rows) * srow);
-                    route_nvfp4_scale(model, layer_key_prefix + "wq", kind, sq);
-                    route_nvfp4_scale(model, layer_key_prefix + "wk", kind, sk);
-                    route_nvfp4_scale(model, layer_key_prefix + "wv", kind, sv);
-                } else {
-                    route_nvfp4_scale(model, layer_key_prefix + "wq", kind, t);
-                    route_nvfp4_scale(model, layer_key_prefix + "wk", kind, t);
-                    route_nvfp4_scale(model, layer_key_prefix + "wv", kind, t);
-                }
-                matched = true;
-            }
-            if (slot) {
-                route_nvfp4_scale(model, layer_key_prefix + slot, kind, t);
-                matched = true;
-            }
-        }
-        // mlp.{gate,up,down}_proj.{weight_scale,weight_scale_2,input_scale}
-        if (!matched && parts.size() >= 6 && parts[3] == "mlp" &&
-            (parts[5] == "weight_scale" || parts[5] == "weight_scale_2" || parts[5] == "input_scale")) {
-            const std::string& proj = parts[4];
-            const std::string& kind = parts[5];
-            const char* slot = nullptr;
-            if (proj == "gate_proj")
-                slot = "w_gate";
-            else if (proj == "up_proj")
-                slot = "w_up";
-            else if (proj == "down_proj")
-                slot = "w_down";
-            else if (proj == "gate_up_proj") {
-                // weight_scale [2*ff, K/16] → slice into gate/up halves so w_up gets
-                // its own per-group scale and is promoted (was routed to w_gate only →
-                // w_up unpromoted → garbage up-projection). Scalars go to both.
-                if (kind == "weight_scale") {
-                    int64_t half = t.shape[0] / 2;
-                    size_t srow = static_cast<size_t>(t.shape[1]);
-                    Tensor sg = t, su = t;
-                    sg.shape[0] = half;
-                    su.shape[0] = half;
-                    su.data = static_cast<char*>(t.data) + (static_cast<size_t>(half) * srow);
-                    route_nvfp4_scale(model, layer_key_prefix + "w_gate", kind, sg);
-                    route_nvfp4_scale(model, layer_key_prefix + "w_up", kind, su);
-                } else {
-                    route_nvfp4_scale(model, layer_key_prefix + "w_gate", kind, t);
-                    route_nvfp4_scale(model, layer_key_prefix + "w_up", kind, t);
-                }
-                matched = true;
-            }
-            if (slot) {
-                route_nvfp4_scale(model, layer_key_prefix + slot, kind, t);
-                matched = true;
-            }
-        }
-
-        // MoE weights, Mixtral style:
-        //   block_sparse_moe.gate.weight               -> moe_gate
-        //   block_sparse_moe.experts.{e}.w1.weight      -> expert_w_gate[e]
-        //   block_sparse_moe.experts.{e}.w3.weight      -> expert_w_up[e]
-        //   block_sparse_moe.experts.{e}.w2.weight      -> expert_w_down[e]
-        if (!matched && parts[3] == "block_sparse_moe") {
-            if (parts.size() >= 6 && parts[4] == "gate" && parts[5] == "weight") {
-                layer.moe_gate = t;
-                matched = true;
-            } else if (parts.size() >= 8 && parts[4] == "experts" && parts[7] == "weight") {
-                int expert_idx = parse_int(parts[5]);
-                if (expert_idx >= 0 && ensure_expert(layer, expert_idx)) {
-                    const std::string& wname = parts[6];
-                    if (wname == "w1") {
-                        layer.expert_w_gate[expert_idx] = t;
-                        matched = true;
-                    } else if (wname == "w3") {
-                        layer.expert_w_up[expert_idx] = t;
-                        matched = true;
-                    } else if (wname == "w2") {
-                        layer.expert_w_down[expert_idx] = t;
-                        matched = true;
-                    }
-                }
-            }
-        }
-
-        // MoE weights, DeepSeek style:
-        //   mlp.gate.weight                              -> moe_gate
-        //   mlp.gate.bias                                -> moe_router_bias
-        //   mlp.experts.{e}.gate_proj.weight             -> expert_w_gate[e]
-        //   mlp.experts.{e}.up_proj.weight               -> expert_w_up[e]
-        //   mlp.experts.{e}.down_proj.weight             -> expert_w_down[e]
-        //   mlp.shared_expert.{gate,up,down}_proj.weight -> w_{gate,up,down}_shared
-        if (!matched && parts[3] == "mlp") {
-            // MoE router: mlp.gate.weight. parts[4]=="gate" && parts[5]=="weight" with exactly 6 parts
-            // distinguishes it from dense mlp.gate_proj.weight (parts[4]=="gate_proj").
-            if (parts.size() >= 6 && parts[4] == "gate" && parts[5] == "weight") {
-                layer.moe_gate = t;
-                matched = true;
-            }
-            // MoE router bias: mlp.gate.bias
-            else if (parts.size() >= 6 && parts[4] == "gate" && parts[5] == "bias") {
-                layer.moe_router_bias = t;
-                matched = true;
-            }
-            // MoE experts: mlp.experts.{e}.{gate_proj,up_proj,down_proj}.weight
-            else if (parts.size() >= 8 && parts[4] == "experts" && parts[7] == "weight") {
-                int expert_idx = parse_int(parts[5]);
-                if (expert_idx >= 0 && ensure_expert(layer, expert_idx)) {
-                    const std::string& proj = parts[6];
-                    if (proj == "gate_proj") {
-                        layer.expert_w_gate[expert_idx] = t;
-                        matched = true;
-                    } else if (proj == "up_proj") {
-                        layer.expert_w_up[expert_idx] = t;
-                        matched = true;
-                    } else if (proj == "down_proj") {
-                        layer.expert_w_down[expert_idx] = t;
-                        matched = true;
-                    }
-                }
-            }
-            // MoE expert NVFP4 scales: mlp.experts.{e}.{proj}.{weight_scale,weight_scale_2,input_scale}
-            else if (parts.size() >= 8 && parts[4] == "experts" &&
-                     (parts[7] == "weight_scale" || parts[7] == "weight_scale_2" ||
-                      parts[7] == "input_scale")) {
-                int expert_idx = parse_int(parts[5]);
-                if (expert_idx >= 0 && ensure_expert(layer, expert_idx)) {
-                    const std::string& proj = parts[6];
-                    const std::string& kind = parts[7];
-                    const char* slot = nullptr;
-                    if (proj == "gate_proj")
-                        slot = "expert_w_gate";
-                    else if (proj == "up_proj")
-                        slot = "expert_w_up";
-                    else if (proj == "down_proj")
-                        slot = "expert_w_down";
-                    if (slot) {
-                        route_nvfp4_scale(model, layer_key_prefix + slot + "." + std::to_string(expert_idx),
-                                          kind, t);
-                        matched = true;
-                    }
-                }
-            }
-            // Shared expert: mlp.shared_expert[s].{gate,up,down}_proj.weight
-            // DeepSeek-V2/V3 uses plural "shared_experts"; Qwen3/Nemotron use
-            // singular "shared_expert". Accept both.
-            else if (parts.size() >= 7 &&
-                     (parts[4] == "shared_expert" || parts[4] == "shared_experts") &&
-                     parts[6] == "weight") {
-                const std::string& proj = parts[5];
-                if (proj == "gate_proj") {
-                    layer.w_gate_shared = t;
-                    matched = true;
-                } else if (proj == "up_proj") {
-                    layer.w_up_shared = t;
-                    matched = true;
-                } else if (proj == "down_proj") {
-                    layer.w_down_shared = t;
-                    matched = true;
-                }
-            }
-            // Shared expert NVFP4 prequant scales (Qwen3.5/3.6 llm-compressor):
-            //   mlp.shared_expert[s].{proj}.{weight_scale,weight_scale_2,input_scale}
-            else if (parts.size() >= 7 &&
-                     (parts[4] == "shared_expert" || parts[4] == "shared_experts") &&
-                     (parts[6] == "weight_scale" || parts[6] == "weight_scale_2" ||
-                      parts[6] == "input_scale")) {
-                const std::string& proj = parts[5];
-                const std::string& kind = parts[6];
-                const char* slot = nullptr;
-                if (proj == "gate_proj")
-                    slot = "w_gate_shared";
-                else if (proj == "up_proj")
-                    slot = "w_up_shared";
-                else if (proj == "down_proj")
-                    slot = "w_down_shared";
-                if (slot) {
-                    route_nvfp4_scale(model, layer_key_prefix + slot, kind, t);
-                    matched = true;
-                }
-            }
-            // Shared-expert sigmoid gate (Qwen3-Next/3.5/3.6):
-            //   mlp.shared_expert_gate.weight   ->   shared_expert_gate_inp
-            else if (parts.size() >= 6 && parts[4] == "shared_expert_gate" && parts[5] == "weight") {
-                layer.shared_expert_gate_inp = t;
-                matched = true;
-            }
-        }
-
-        // MoE experts, llm-compressor format (Gemma-4 NVFP4):
-        //   experts.{e}.{gate_proj,up_proj,down_proj}.weight      -> expert_w_gate/up/down[e]
-        //   experts.{e}.{proj}.{weight_scale,weight_scale_2,...}  -> expert_nvfp4_*[e]
-        // Standard format has mlp.experts.{e}.*; llm-compressor omits the mlp. prefix.
-        if (!matched && parts[3] == "experts" && parts.size() >= 7) {
-            int expert_idx = parse_int(parts[4]);
-            if (expert_idx >= 0 && ensure_expert(layer, expert_idx)) {
-                const std::string& proj = parts[5];
-                const std::string& field = parts[6];
-                if (field == "weight") {
-                    if (proj == "gate_proj") {
-                        layer.expert_w_gate[expert_idx] = t;
-                        matched = true;
-                    } else if (proj == "up_proj") {
-                        layer.expert_w_up[expert_idx] = t;
-                        matched = true;
-                    } else if (proj == "down_proj") {
-                        layer.expert_w_down[expert_idx] = t;
-                        matched = true;
-                    }
-                } else if (field == "weight_scale" || field == "weight_scale_2" || field == "input_scale") {
-                    const char* slot = nullptr;
-                    if (proj == "gate_proj")
-                        slot = "expert_w_gate";
-                    else if (proj == "up_proj")
-                        slot = "expert_w_up";
-                    else if (proj == "down_proj")
-                        slot = "expert_w_down";
-                    if (slot) {
-                        const std::string layer_key_prefix2 = "L" + std::to_string(layer_idx) + ".";
-                        route_nvfp4_scale(model, layer_key_prefix2 + slot + "." + std::to_string(expert_idx),
-                                          field, t);
-                        matched = true;
-                    }
-                }
-            }
-        }
-
-        // -----------------------------------------------------------------
-        // MoE router bias -- Mixtral style: block_sparse_moe.gate.bias
-        // -----------------------------------------------------------------
-        if (!matched && parts[3] == "block_sparse_moe" && parts.size() >= 6 && parts[4] == "gate" &&
-            parts[5] == "bias") {
-            layer.moe_router_bias = t;
-            matched = true;
-        }
-
-        // -----------------------------------------------------------------
-        // Attention biases -- Qwen2-style: self_attn.{q,k,v}_proj.bias
-        // -----------------------------------------------------------------
-        if (!matched && parts.size() >= 6 && parts[3] == "self_attn" && parts[5] == "bias") {
-            const std::string& proj = parts[4];
-            if (proj == "q_proj") {
-                layer.q_bias = t;
-                matched = true;
-            } else if (proj == "k_proj") {
-                layer.k_bias = t;
-                matched = true;
-            } else if (proj == "v_proj") {
-                layer.v_bias = t;
-                matched = true;
-            } else if (proj == "o_proj") {
-                layer.o_bias = t;
-                matched = true;
-            }
-        }
-
-        // gpt-oss: attention sinks, router (weight+bias), pre-packed MXFP4 experts. Blocks/scales
-        // land in the *_packed slots verbatim; upload converts to the NVFP4 expert cache (e2m1
-        // nibbles are bit-identical, ue8m0 scales convert to e4m3 + tensor scale).
-        if (!matched && parts.size() >= 5 && parts[3] == "self_attn" && parts[4] == "sinks") {
-            layer.attn_sinks = t;
-            matched = true;
-        }
-        if (!matched && parts.size() >= 6 && parts[3] == "mlp" && parts[4] == "router") {
-            if (parts[5] == "weight") {
-                layer.moe_gate = t;
-                matched = true;
-            } else if (parts[5] == "bias") {
-                layer.router_bias = t;
-                matched = true;
-            }
-        }
-        if (!matched && parts.size() >= 6 && parts[3] == "mlp" && parts[4] == "experts") {
-            const std::string& field = parts[5];
-            if (field == "gate_up_proj_blocks") {
-                layer.expert_gate_up_packed_blocks = t;
-                matched = true;
-            } else if (field == "gate_up_proj_scales") {
-                layer.expert_gate_up_packed_scales = t;
-                matched = true;
-            } else if (field == "gate_up_proj_bias") {
-                layer.expert_gate_up_bias_fused = t;
-                matched = true;
-            } else if (field == "down_proj_blocks") {
-                layer.expert_down_packed_blocks = t;
-                matched = true;
-            } else if (field == "down_proj_scales") {
-                layer.expert_down_packed_scales = t;
-                matched = true;
-            } else if (field == "down_proj_bias") {
-                layer.expert_down_bias = t;
-                matched = true;
-            }
-        }
-
-        // -----------------------------------------------------------------
-        // QK-Norm -- Qwen3-style: self_attn.{q,k}_norm.weight
-        // -----------------------------------------------------------------
-        if (!matched && parts.size() >= 6 && parts[3] == "self_attn" && parts[5] == "weight") {
-            const std::string& proj = parts[4];
-            if (proj == "q_norm") {
-                layer.attn_q_norm = t;
-                matched = true;
-            } else if (proj == "k_norm") {
-                layer.attn_k_norm = t;
-                matched = true;
-            }
-        }
-
-        // Gated DeltaNet (linear-attention) layers, Qwen3.5/3.6 SafeTensors:
-        //   linear_attn.in_proj_qkv.weight -> ssm_in (fused Q,K,V)
-        //   linear_attn.in_proj_a.weight   -> gdn_alpha
-        //   linear_attn.in_proj_b.weight   -> gdn_beta
-        //   linear_attn.in_proj_z.weight   -> gdn_gate (output gate / z)
-        //   linear_attn.out_proj.weight    -> ssm_out
-        //   linear_attn.conv1d.weight      -> ssm_conv1d_w
-        //   linear_attn.conv1d.bias        -> ssm_conv1d_b (if present)
-        //   linear_attn.norm.weight        -> ssm_norm_w
-        //   linear_attn.A_log              -> ssm_a
-        //   linear_attn.dt_bias            -> ssm_dt_b
-        // Qwen4Exp gated residual: two hyper-connection blocks per layer (attn_ / mlp_), each with
-        // hc_norm [hc*d], input_mix_weight_down [lowrank, hc*d], input_mix_weight_up [hc*d, lowrank],
-        // block_inject_weight [hc, hc*d]. BF16, never quantized (modelopt exclude_modules).
-        if (!matched && parts.size() >= 6 && parts[5] == "weight" &&
-            (parts[3] == "attn_hyper_connection" || parts[3] == "mlp_hyper_connection")) {
-            const bool attn = (parts[3] == "attn_hyper_connection");
-            const std::string& sub = parts[4];
-            Tensor* dst = nullptr;
-            if (sub == "hc_norm")
-                dst = attn ? &layer.hc_attn_norm : &layer.hc_mlp_norm;
-            else if (sub == "input_mix_weight_down")
-                dst = attn ? &layer.hc_attn_down : &layer.hc_mlp_down;
-            else if (sub == "input_mix_weight_up")
-                dst = attn ? &layer.hc_attn_up : &layer.hc_mlp_up;
-            else if (sub == "block_inject_weight")
-                dst = attn ? &layer.hc_attn_inject : &layer.hc_mlp_inject;
-            if (dst) {
-                *dst = t;
-                matched = true;
-            }
-        }
-        // Qwen4Exp QSA indexer: self_attn.indexer.{index_qk_proj, q_layernorm, k_layernorm}.weight
-        if (!matched && parts.size() == 7 && parts[3] == "self_attn" && parts[4] == "indexer" &&
-            parts[6] == "weight") {
-            Tensor* dst = nullptr;
-            if (parts[5] == "index_qk_proj")
-                dst = &layer.qsa_index_qk;
-            else if (parts[5] == "q_layernorm")
-                dst = &layer.qsa_index_q_norm;
-            else if (parts[5] == "k_layernorm")
-                dst = &layer.qsa_index_k_norm;
-            if (dst) {
-                *dst = t;
-                matched = true;
-            }
-        }
-        // Qwen4Exp PLE (layer 1): projections, norms, conv. Everything under ple.ple_embedding.*
-        // (I64 hash buffers, F8 table shards, table scale) is NGramTable's, read host-side.
-        if (!matched && parts[3] == "ple" && parts.size() == 6 && parts[5] == "weight") {
-            const std::string& sub = parts[4];
-            Tensor* dst = nullptr;
-            {
-                if (sub == "key_proj")
-                    dst = &layer.ple_key_proj;
-                else if (sub == "value_proj")
-                    dst = &layer.ple_value_proj;
-                else if (sub == "conv1d")
-                    dst = &layer.ple_conv1d;
-                else if (sub == "norm_key")
-                    dst = &layer.ple_norm_key;
-                else if (sub == "norm_query")
-                    dst = &layer.ple_norm_query;
-                else if (sub == "norm_conv")
-                    dst = &layer.ple_norm_conv;
-            }
-            if (dst) {
-                *dst = t;
-                matched = true;
-            }
-        }
-        // The Qwen3.6 GGUF layout splits the same weights across mamba.* + temporal_block.*;
-        // SafeTensors routes to the same TransformerLayer slots so the GGUF forward path applies
-        // unchanged.
-        if (!matched && parts[3] == "linear_attn" && parts.size() >= 5) {
-            const std::string& proj = parts[4];
-            // 5-part forms: linear_attn.A_log / linear_attn.dt_bias
-            if (parts.size() == 5) {
-                if (proj == "A_log") {
-                    layer.ssm_a = t;
-                    matched = true;
-                } else if (proj == "dt_bias") {
-                    layer.ssm_dt_b = t;
-                    matched = true;
-                }
-            }
-            // 6-part forms: linear_attn.<proj>.weight | conv1d.bias
-            else if (parts.size() >= 6) {
-                const std::string& kind = parts[5];
-                if (kind == "weight") {
-                    if (proj == "in_proj_qkv") {
-                        layer.ssm_in = t;
-                        matched = true;
-                    } else if (proj == "in_proj_a") {
-                        layer.gdn_alpha = t;
-                        matched = true;
-                    } else if (proj == "in_proj_b") {
-                        layer.gdn_beta = t;
-                        matched = true;
-                    } else if (proj == "in_proj_z") {
-                        layer.gdn_gate = t;
-                        matched = true;
-                    } else if (Tensor* kimi = kimi_kda_slot(layer, proj)) {  // kimi_linear_tensors.cpp
-                        *kimi = t;
-                        matched = true;
-                    } else if (proj == "in_proj_qkvz" || proj == "in_proj_ba") {  // Qwen3-Next
-                        if (!assign_gdn_fused_input(proj, t, model.config_, model.host_owned_buffers_, layer))
-                            return false;
-                        matched = true;
-                    } else if (proj == "out_proj") {
-                        layer.ssm_out = t;
-                        matched = true;
-                    } else if (proj == "conv1d") {
-                        layer.ssm_conv1d_w = t;
-                        matched = true;
-                    } else if (proj == "norm") {
-                        layer.ssm_norm_w = t;
-                        matched = true;
-                    }
-                } else if (kind == "bias" && proj == "conv1d") {
-                    layer.ssm_conv1d_b = t;
-                    matched = true;
-                } else if (kind == "weight_scale" || kind == "weight_scale_2" ||
-                           kind == "input_scale") {
-                    // NVFP4-quantized GDN (linear_attn) projection scales route to nvfp4_scratch_ for Phase-0
-                    // promote(). in_proj_a/b (gdn_alpha/beta) are FP16_ONLY, dequanted to FP16 at load; the
-                    // rest (ssm_in/ssm_out/gdn_gate) run native NVFP4 like Nemotron-H Mamba2.
-                    const char* slot = nullptr;
-                    if (proj == "in_proj_qkv")
-                        slot = "ssm_in";
-                    else if (proj == "in_proj_a")
-                        slot = "gdn_alpha";
-                    else if (proj == "in_proj_b")
-                        slot = "gdn_beta";
-                    else if (proj == "in_proj_z")
-                        slot = "gdn_gate";
-                    else if (proj == "out_proj")
-                        slot = "ssm_out";
-                    else
-                        slot = kimi_kda_scale_slot(proj);
-                    if (slot) {
-                        route_nvfp4_scale(model, layer_key_prefix + slot, kind, t);
-                        matched = true;
-                    }
-                }
-            }
-        }
-
-        // Post-layer norms, Gemma-3 style:
-        //   post_feedforward_layernorm.weight  -> post_ffn_norm
-        //   pre_feedforward_layernorm.weight   -> ffn_norm (Gemma variant)
-        //   post_attention_layernorm.weight     (already handled as ffn_norm above)
-        if (!matched && parts.size() >= 5 && parts[4] == "weight") {
-            if (parts[3] == "post_feedforward_layernorm") {
-                layer.post_ffn_norm = t;
-                matched = true;
-            } else if (parts[3] == "pre_feedforward_layernorm") {
-                layer.ffn_norm = t;
-                matched = true;
-            }
-        }
-
-        // GPTQ weights: self_attn.{q,k,v,o}_proj.{qweight,qzeros,scales,g_idx},
-        // mlp.{gate,up,down}_proj.{qweight,qzeros,scales,g_idx}.
-        if (!matched && parts.size() >= 6 && parts[3] == "self_attn") {
-            const std::string& proj = parts[4];
-            TransformerLayer::GPTQWeight* gptq = nullptr;
-            if (proj == "q_proj")
-                gptq = &layer.gptq_q;
-            else if (proj == "k_proj")
-                gptq = &layer.gptq_k;
-            else if (proj == "v_proj")
-                gptq = &layer.gptq_v;
-            else if (proj == "o_proj")
-                gptq = &layer.gptq_o;
-            matched = assign_gptq_field(gptq, parts[5], t);
-        }
-
-        if (!matched && parts.size() >= 6 && parts[3] == "mlp") {
-            const std::string& proj = parts[4];
-            TransformerLayer::GPTQWeight* gptq = nullptr;
-            if (proj == "gate_proj")
-                gptq = &layer.gptq_gate;
-            else if (proj == "up_proj")
-                gptq = &layer.gptq_up;
-            else if (proj == "down_proj")
-                gptq = &layer.gptq_down;
-            matched = assign_gptq_field(gptq, parts[5], t);
-        }
-
-        // GDN (Gated DeltaNet/Qwen3.5): temporal_block.gate_proj.weight -> gdn_gate,
-        // temporal_block.alpha.weight -> gdn_alpha, temporal_block.beta.weight -> gdn_beta.
-        if (!matched && parts.size() >= 6 && parts[3] == "temporal_block" && parts[5] == "weight") {
-            const std::string& proj = parts[4];
-            if (proj == "gate_proj") {
-                layer.gdn_gate = t;
-                matched = true;
-            } else if (proj == "alpha") {
-                layer.gdn_alpha = t;
-                matched = true;
-            } else if (proj == "beta") {
-                layer.gdn_beta = t;
-                matched = true;
-            }
-        }
-
-        // SSM (Mamba2/Nemotron-H) weights:
-        //   mamba.{in_proj,out_proj,conv1d.weight,conv1d.bias,dt_bias,A_log,D,norm.weight}
-        //   -> ssm_{in,out,conv1d_w,conv1d_b,dt_b,a,d,norm_w}
-        if (!matched && parts[3] == "mamba") {
-            if (parts.size() >= 6 && parts[5] == "weight") {
-                const std::string& proj = parts[4];
-                if (proj == "in_proj") {
-                    layer.ssm_in = t;
-                    matched = true;
-                } else if (proj == "out_proj") {
-                    layer.ssm_out = t;
-                    matched = true;
-                } else if (proj == "conv1d") {
-                    layer.ssm_conv1d_w = t;
-                    matched = true;
-                } else if (proj == "norm") {
-                    layer.ssm_norm_w = t;
-                    matched = true;
-                }
-            } else if (parts.size() >= 6 && parts[4] == "conv1d" && parts[5] == "bias") {
-                layer.ssm_conv1d_b = t;
-                matched = true;
-            } else if (parts.size() >= 5 && parts[4] == "dt_bias") {
-                layer.ssm_dt_b = t;
-                matched = true;
-            } else if (parts.size() >= 5 && parts[4] == "A_log") {
-                layer.ssm_a = t;
-                matched = true;
-            } else if (parts.size() >= 5 && parts[4] == "D") {
-                layer.ssm_d = t;
-                matched = true;
-            }
-            // Mamba2 NVFP4 prequant scales: mamba.{in_proj,out_proj}.{weight_scale,weight_scale_2,
-            // input_scale} route to nvfp4_scratch_ under "L<i>.ssm_in/ssm_out" so promote() in
-            // executor_pre_dequant.cpp attaches them (SSM weights are excluded from the NVFP4 cache).
-            else if (!matched && parts.size() >= 6 &&
-                     (parts[5] == "weight_scale" || parts[5] == "weight_scale_2" ||
-                      parts[5] == "input_scale")) {
-                const std::string& proj = parts[4];
-                const std::string& kind = parts[5];
-                const char* slot = nullptr;
-                if (proj == "in_proj")
-                    slot = "ssm_in";
-                else if (proj == "out_proj")
-                    slot = "ssm_out";
-                if (slot) {
-                    route_nvfp4_scale(model, layer_key_prefix + slot, kind, t);
-                    matched = true;
-                }
-            }
-        }
-
-        // FP8 KV dequant scales (kv_cache.fp8_scale=checkpoint); a scalar never becomes a Tensor slot.
-        matched = kv_scale_matched(matched, parts, t, name, layer.kv_ckpt_k_scale, layer.kv_ckpt_v_scale);
-
-        if (matched) {
-            IMP_LOG_DEBUG("  assigned: %s -> layer %d", name.c_str(), layer_idx);
-            ++assigned;
-        } else {
-            weight_map_report::name("unrecognised layer weight", name, stats.unrecognised);
-            ++skipped;
-            ++stats.unrecognised;
-        }
+    const Gemma4ETensor top = assign_top_level(f.gemma4_layout, model, name, t);
+    if (top == Gemma4ETensor::Assigned) {
+        ++tally.assigned;
+        return true;
+    }
+    if (top == Gemma4ETensor::Unused) {
+        ++tally.skipped;
+        ++tally.stats.kv_shared;
+        return true;
     }
 
-    // Update n_layers in the config to reflect what we actually loaded.
-    model.config_.n_layers = static_cast<int>(model.layers_.size());
+    // The MTP head is a sidecar with its own loader/naming (mtp.layers.N.*), not a weight of
+    // the main model, so it is not a finding here: reporting it as unrecognised produced 270
+    // WARN lines on Nemotron-3.5-Lightning for a head that loaded correctly, which is worse
+    // than silence for the "unrecognised weight name" grep signal.
+    if (!parts.empty() && parts[0] == "mtp") {
+        IMP_LOG_DEBUG("  MTP head tensor, read by the MTP loader: %s", name.c_str());
+        ++tally.mtp_sidecar;
+        return true;
+    }
+    if (parts.size() < 4 || parts[0] != "model" || parts[1] != "layers") {
+        weight_map_report::name("unrecognised weight name", name, tally.stats.unrecognised);
+        tally.unrecognised();
+        return true;
+    }
+    return assign_layer_weight(f, model, name, parts, t, tally);
+}
 
-    // Update n_experts from the first layer that has experts.
-    for (auto& layer : model.layers_) {
-        int ne = static_cast<int>(layer.expert_w_gate.size());
-        if (ne > 0) {
-            model.config_.n_experts = std::max(model.config_.n_experts, ne);
+// A MoE model whose experts were all skipped loads, runs, and answers with garbage
+// (routing picks null-tensor experts; gpt-oss-20b BF16 logged "unrecognised layer weight"
+// on every layer and generated ":!!!!!!!!!!"). Deliberately narrow: fires only when the
+// config declares experts and NOT ONE layer carries any expert representation (per-expert
+// 2-D, Gemma-4 packed pair, or gpt-oss packed blocks); a partially mapped MoE stays a warning.
+bool any_expert_tensor(const Model& model) {
+    // Per-expert vectors are resized by ensure_expert as soon as any expert-shaped name is
+    // seen, so non-empty says nothing; only non-null `data` means a weight arrived. Checking
+    // only expert_w_gate fired on every up/down-only MoE (the whole Nemotron-H family has no
+    // gate projection); a guard that cries wolf on a working model and whose verdict nobody
+    // reads is worse than none, so ask about the projections that actually must be there.
+    auto any_data = [](const std::vector<Tensor>& v) {
+        for (const auto& w : v)
+            if (w.data)
+                return true;
+        return false;
+    };
+    for (const auto& layer : model.layers_) {
+        if (any_data(layer.expert_w_gate) || any_data(layer.expert_w_up) || any_data(layer.expert_w_down) ||
+            layer.expert_gate_packed.data || layer.expert_gate_up_packed_blocks.data ||
+            layer.expert_down_packed.data || layer.expert_down_packed_blocks.data) {
+            return true;
         }
     }
+    return false;
+}
 
-    stats.total = skipped;
-    skip_stats_ = stats;
-
-    if (mtp_sidecar > 0)
+void log_apply_summary(ModelArch arch, const Model& model, const ApplyTally& tally) {
+    const int skipped = tally.skipped;
+    const WeightMap::SkipStats& stats = tally.stats;
+    if (tally.mtp_sidecar > 0)
         IMP_LOG_INFO(
             "WeightMap (%s): assigned %d tensors, skipped %d, %d MTP sidecar (own loader), "
             "layers=%d, experts=%d",
-            model_arch_name(arch_), assigned, skipped, mtp_sidecar, model.config_.n_layers,
+            model_arch_name(arch), tally.assigned, skipped, tally.mtp_sidecar, model.config_.n_layers,
             model.config_.n_experts);
     else
         IMP_LOG_INFO(
             "WeightMap (%s): assigned %d tensors, skipped %d, "
             "layers=%d, experts=%d",
-            model_arch_name(arch_), assigned, skipped, model.config_.n_layers, model.config_.n_experts);
+            model_arch_name(arch), tally.assigned, skipped, model.config_.n_layers, model.config_.n_experts);
 
     // The breakdown of that "skipped" number, so the modality drops are
     // greppable instead of arithmetic. Printed only when something was
@@ -1423,54 +556,10 @@ bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string
             "WeightMap: %d audio tensor(s) dropped (model.embed_audio.* / model.audio_tower.*) with no "
             "usable audio tower; this checkpoint runs without audio input.",
             stats.audio);
+}
 
-    // Vision tower, when the config loader recognised one: same shard map as the LM, own mapper.
-    if (model.vision_tower)
-        load_vision_tower_weights(tensors, model);
-
-    // A MoE model whose experts were all skipped loads, runs, and answers with garbage
-    // (routing picks null-tensor experts; gpt-oss-20b BF16 logged "unrecognised layer weight"
-    // on every layer and generated ":!!!!!!!!!!"). Deliberately narrow: fires only when the
-    // config declares experts and NOT ONE layer carries any expert representation (per-expert
-    // 2-D, Gemma-4 packed pair, or gpt-oss packed blocks); a partially mapped MoE stays a warning.
-    if (model.config_.n_experts > 0) {
-        // Per-expert vectors are resized by ensure_expert as soon as any expert-shaped name is
-        // seen, so non-empty says nothing; only non-null `data` means a weight arrived. Checking
-        // only expert_w_gate fired on every up/down-only MoE (the whole Nemotron-H family has no
-        // gate projection); a guard that cries wolf on a working model and whose verdict nobody
-        // reads is worse than none, so ask about the projections that actually must be there.
-        bool any_experts = false;
-        auto any_data = [](const std::vector<Tensor>& v) {
-            for (const auto& w : v)
-                if (w.data)
-                    return true;
-            return false;
-        };
-        for (const auto& layer : model.layers_) {
-            if (any_data(layer.expert_w_gate) || any_data(layer.expert_w_up) ||
-                any_data(layer.expert_w_down) || layer.expert_gate_packed.data ||
-                layer.expert_gate_up_packed_blocks.data || layer.expert_down_packed.data ||
-                layer.expert_down_packed_blocks.data) {
-                any_experts = true;
-                break;
-            }
-        }
-        if (!any_experts) {
-            IMP_LOG_ERROR(
-                "WeightMap: the config declares %d experts per layer but not one expert tensor was "
-                "recognised (%d tensors skipped). This checkpoint stores its experts in a layout imp "
-                "does not read — loading it would route through null experts and generate garbage.",
-                model.config_.n_experts, skipped);
-            return false;
-        }
-    }
-
-    if (assigned == 0) {
-        weight_map_report::nothing_assigned(arch_, skipped);
-        return false;
-    }
-
-    // Validate that essential weights were populated.
+// Validate that essential weights were populated.
+void warn_missing_essentials(const Model& model) {
     if (!model.tok_emb_.data) {
         IMP_LOG_WARN("WeightMap: token embedding (tok_emb) was not found");
     }
@@ -1483,7 +572,70 @@ bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string
             "WeightMap: output projection (out_proj) was not found "
             "(may be tied to embed_tokens)");
     }
+}
 
+}  // namespace
+
+bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string, Tensor>& tensors) {
+    if (tensors.empty()) {
+        IMP_LOG_ERROR("WeightMap: no tensors to apply");
+        return false;
+    }
+
+    const bool gemma4_layout = (arch_ == ModelArch::GEMMA4);
+    const bool is_qwen36_moe = (arch_ == ModelArch::QWEN36_MOE);
+    // Multimodal "ForConditionalGeneration" wrappers (Gemma-4-VL, Qwen3.5-VL, Qwen3.6-VL) share
+    // model.language_model.* / model.vision_tower.* (resp. model.visual.*) plus an mtp.* head.
+    // Text-only variants ship bare model.* keys, so the strip is prefix-guarded and a no-op there.
+    const bool needs_multimodal_strip = gemma4_layout || is_qwen36_moe || (arch_ == ModelArch::QWEN35) ||
+                                        (arch_ == ModelArch::QWEN4_EXP) || model.config_.multimodal_wrapper;
+    // declared_layers: before MTP layers could extend it
+    const ApplyFlags flags{arch_,
+                           gemma4_layout,
+                           gemma4_layout && (model.config_.n_experts > 0),
+                           needs_multimodal_strip,
+                           arch_ == ModelArch::NEMOTRON_H_MOE,
+                           model.config_.n_layers};
+
+    ApplyTally tally;
+    for (auto& [orig_name, tensor] : tensors)
+        if (!apply_one(flags, model, orig_name, tensor, tally))
+            return false;
+
+    // Update n_layers in the config to reflect what we actually loaded.
+    model.config_.n_layers = static_cast<int>(model.layers_.size());
+
+    // Update n_experts from the first layer that has experts.
+    for (auto& layer : model.layers_) {
+        int ne = static_cast<int>(layer.expert_w_gate.size());
+        if (ne > 0) {
+            model.config_.n_experts = std::max(model.config_.n_experts, ne);
+        }
+    }
+
+    tally.stats.total = tally.skipped;
+    skip_stats_ = tally.stats;
+    log_apply_summary(arch_, model, tally);
+
+    // Vision tower, when the config loader recognised one: same shard map as the LM, own mapper.
+    if (model.vision_tower)
+        load_vision_tower_weights(tensors, model);
+
+    if (model.config_.n_experts > 0 && !any_expert_tensor(model)) {
+        IMP_LOG_ERROR(
+            "WeightMap: the config declares %d experts per layer but not one expert tensor was "
+            "recognised (%d tensors skipped). This checkpoint stores its experts in a layout imp "
+            "does not read — loading it would route through null experts and generate garbage.",
+            model.config_.n_experts, tally.skipped);
+        return false;
+    }
+
+    if (tally.assigned == 0) {
+        weight_map_report::nothing_assigned(arch_, tally.skipped);
+        return false;
+    }
+
+    warn_missing_essentials(model);
     return true;
 }
 

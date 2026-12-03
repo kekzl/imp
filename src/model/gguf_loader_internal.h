@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #include <span>
@@ -151,6 +152,15 @@ void finish_nextn_head(Model& model, GgufNextnHead& head, const std::string& pat
 
 // add_bos default for a gpt2 GGUF without tokenizer.ggml.add_bos_token: true for llama3/llama-bpe.
 [[nodiscard]] bool gguf_default_add_bos(const std::string& pre);
+
+// cfg from metadata (gguf_config.cpp): arch (throws for an arch GGUF cannot serve), dims, RoPE, SWA,
+// MoE, SSM, then apply_arch_defaults and the config log. False (logged) when block_count fails validation.
+[[nodiscard]] bool gguf_read_config(ModelConfig& cfg,
+                                    const std::unordered_map<std::string, GGUFValue>& metadata);
+
+// Tokenizer from tokenizer.ggml.* (gguf_tokenizer.cpp); null (logged) when BOS/EOS is outside the vocab.
+[[nodiscard]] std::unique_ptr<Tokenizer> gguf_load_tokenizer(
+    const std::unordered_map<std::string, GGUFValue>& metadata);
 
 // The reportable family of a tensor name: its first path segment with digit runs
 // collapsed to N, so a whole dropped subtree is one log line rather than one per
