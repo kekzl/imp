@@ -43,126 +43,8 @@ namespace imp {
 // GraphExecutor lifetime
 // ---------------------------------------------------------------------------
 
-// Writes the MoE expert-activation histogram and releases it, called from
-// the destructor so it captures the whole process. Total is logged even
-// when zero (a histogram that recorded nothing must not look like a flat
-// distribution). Reading dispatch_policy() and freeing via vram_alloc_ from
-// a destructor is safe by declaration order: Engine declares
-// dispatch_policy_ and vram_alloc_ before executor_ (engine.h), so the
-// executor is destroyed first and both are still alive; reordering those members would use-after-free.
-void GraphExecutor::dump_moe_expert_hist_() {
-    // Reads the imbalance counters (#1548) before releasing them, and releases
-    // them BEFORE the early return below: they are allocated whenever a MoE
-    // model runs a prefill, while the histogram needs a diagnostics key, so
-    // tying their release to the histogram's presence would leak them normally.
-    const auto imb = moe_runner_.moe_imbalance();
-    moe_.imb_acc.reset();
-    moe_.imb_layers = 0;
-    if (moe_.expert_hist.get() == nullptr)
-        return;
-    const std::string& path = diagnostics_section(dispatch_policy()).moe_expert_hist;
-    size_t n = static_cast<size_t>(moe_.hist_layers) * moe_.hist_experts;
-    std::vector<unsigned int> h(n, 0u);
-    cudaError_t rc = cudaMemcpy(h.data(), moe_.expert_hist.get(), n * sizeof(unsigned int),
-                                cudaMemcpyDeviceToHost);
-    if (rc != cudaSuccess) {
-        IMP_LOG_WARN("moe expert histogram: readback failed (%s) — not written", cudaGetErrorString(rc));
-    } else {
-        unsigned long long total = 0;
-        for (unsigned int c : h)
-            total += c;
-        FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "w");
-        if (!f) {
-            IMP_LOG_WARN("moe expert histogram: cannot open %s for writing", path.c_str());
-        } else {
-            fprintf(f, "{\n  \"n_layers\": %d,\n  \"n_experts\": %d,\n  \"top_k\": %d,\n", moe_.hist_layers,
-                    moe_.hist_experts, moe_.hist_top_k);
-            fprintf(f, "  \"total_activations\": %llu,\n  \"counts\": [\n", total);
-            for (int l = 0; l < moe_.hist_layers; l++) {
-                fprintf(f, "    [");
-                for (int e = 0; e < moe_.hist_experts; e++)
-                    fprintf(f, "%s%u", e ? "," : "", h[(static_cast<size_t>(l) * moe_.hist_experts) + e]);
-                fprintf(f, "]%s\n", l + 1 < moe_.hist_layers ? "," : "");
-            }
-            fprintf(f, "  ],\n");
-            // Per-launch imbalance (#1548): the counts above are a whole-process
-            // aggregate, which averages away the skew that decides cost. What sets the
-            // grouped GEMM's M tile is max(M_e) at ONE launch; a run-sum cannot be read back into that.
-            fprintf(f, "  \"per_layer_imbalance\": [\n");
-            for (size_t l = 0; l < imb.size(); l++) {
-                const double ratio = imb[l].mean_rows > 0.0 ? imb[l].mean_max / imb[l].mean_rows : 0.0;
-                fprintf(f,
-                        "    {\"layer\": %zu, \"launches\": %u, \"max_rows\": %u, "
-                        "\"mean_max_rows\": %.2f, \"mean_rows\": %.2f, \"ratio\": %.2f}%s\n",
-                        l, imb[l].launches, imb[l].peak_max, imb[l].mean_max, imb[l].mean_rows, ratio,
-                        l + 1 < imb.size() ? "," : "");
-            }
-            fprintf(f, "  ]\n}\n");
-            fclose(f);
-            IMP_LOG_INFO("moe expert histogram: %llu activations over %d layers x %d experts -> %s", total,
-                         moe_.hist_layers, moe_.hist_experts, path.c_str());
-        }
-    }
-    moe_.expert_hist.reset();
-}
-
-// Write the per-token expert trace (diagnostics.moe_expert_trace) and release
-// it. Same destructor-ordering argument as the histogram above.
-void GraphExecutor::dump_moe_expert_trace_() {
-    if (moe_.expert_trace.get() == nullptr)
-        return;
-    const std::string& path = diagnostics_section(dispatch_policy()).moe_expert_trace;
-    unsigned int used = 0;
-    cudaError_t rc = cudaMemcpy(&used, moe_.trace_cursor.get(), sizeof(unsigned int), cudaMemcpyDeviceToHost);
-    if (rc == cudaSuccess) {
-        bool truncated = used > moe_.trace_capacity;
-        size_t n = std::min(static_cast<size_t>(used), moe_.trace_capacity);
-        std::vector<int> t(n, 0);
-        if (n > 0)
-            rc = cudaMemcpy(t.data(), moe_.expert_trace.get(), n * sizeof(int), cudaMemcpyDeviceToHost);
-        const int rec = 1 + moe_.trace_top_k;
-        size_t records = (rc == cudaSuccess) ? n / rec : 0;
-        std::vector<float> w(records * moe_.trace_top_k, 0.0f);
-        if (!w.empty())
-            rc = cudaMemcpy(w.data(), moe_.trace_weights, w.size() * sizeof(float), cudaMemcpyDeviceToHost);
-        if (rc != cudaSuccess)
-            records = 0;
-        FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "w");
-        if (!f) {
-            IMP_LOG_WARN("moe expert trace: cannot open %s for writing", path.c_str());
-        } else {
-            fprintf(f, "{\n  \"top_k\": %d,\n  \"records\": %zu,\n  \"truncated\": %s,\n", moe_.trace_top_k,
-                    records, truncated ? "true" : "false");
-            fprintf(f, "  \"trace\": [\n");
-            for (size_t r = 0; r < records; r++) {
-                fprintf(f, "    [");
-                for (int j = 0; j < rec; j++)
-                    fprintf(f, "%s%d", j ? "," : "", t[(r * rec) + j]);
-                fprintf(f, "]%s\n", r + 1 < records ? "," : "");
-            }
-            fprintf(f, "  ],\n  \"weights\": [\n");
-            for (size_t r = 0; r < records; r++) {
-                fprintf(f, "    [");
-                for (int j = 0; j < moe_.trace_top_k; j++)
-                    fprintf(f, "%s%.6g", j ? "," : "", static_cast<double>(w[(r * moe_.trace_top_k) + j]));
-                fprintf(f, "]%s\n", r + 1 < records ? "," : "");
-            }
-            fprintf(f, "  ]\n}\n");
-            fclose(f);
-            IMP_LOG_INFO("moe expert trace: %zu records (top_k=%d)%s -> %s", records, moe_.trace_top_k,
-                         truncated ? " TRUNCATED" : "", path.c_str());
-        }
-    } else {
-        IMP_LOG_WARN("moe expert trace: cursor readback failed (%s)", cudaGetErrorString(rc));
-    }
-    moe_.expert_trace.reset();  // also frees trace_weights (same allocation)
-    moe_.trace_cursor.reset();
-    moe_.trace_weights = nullptr;
-}
-
 GraphExecutor::~GraphExecutor() {
-    dump_moe_expert_hist_();
-    dump_moe_expert_trace_();
+    moe_runner_.dump_moe_expert_diagnostics();  // histogram, then trace (moe_runner_diagnostics.cpp)
     free_buffers();
 }
 
@@ -191,41 +73,49 @@ bool alloc_v_norm_ones(const Model& model, void** buf) {
     return true;
 }
 
-}  // namespace
-
 // Widest packed expert FFN width (MoE except Gemma-4), moved verbatim out of init().
-void GraphExecutor::init_expert_dims_(const Model& model, const ModelConfig& cfg) {
-    max_expert_eff_ = cfg.expert_d_ff;
-    if (has_moe_ && cfg.arch != ModelArch::GEMMA4) {
+void init_expert_dims(const Model& model, const ModelConfig& cfg, LayerFacts& facts) {
+    int& max_expert_eff = facts.max_expert_eff;
+    max_expert_eff = cfg.expert_d_ff;
+    if (facts.has_moe && cfg.arch != ModelArch::GEMMA4) {
         for (int li = 0; li < cfg.n_layers; li++) {
             const auto& L = model.layer(li);
             // gate/up packed: shape [n_experts, expert_d_ff, d_model]
             for (const auto* p : {&L.expert_gate_packed, &L.expert_up_packed}) {
                 if (p->data && p->ndim >= 3)
-                    max_expert_eff_ = std::max(max_expert_eff_, static_cast<int>(p->shape[1]));
+                    max_expert_eff = std::max(max_expert_eff, static_cast<int>(p->shape[1]));
             }
             // down packed: shape [n_experts, d_model, expert_d_ff]
             if (L.expert_down_packed.data && L.expert_down_packed.ndim >= 3)
-                max_expert_eff_ = std::max(max_expert_eff_, static_cast<int>(L.expert_down_packed.shape[2]));
+                max_expert_eff = std::max(max_expert_eff, static_cast<int>(L.expert_down_packed.shape[2]));
         }
-        if (max_expert_eff_ != cfg.expert_d_ff) {
+        if (max_expert_eff != cfg.expert_d_ff) {
             IMP_LOG_WARN("expert_d_ff mismatch: config=%d, actual packed tensors=%d — using %d",
-                         cfg.expert_d_ff, max_expert_eff_, max_expert_eff_);
+                         cfg.expert_d_ff, max_expert_eff, max_expert_eff);
         }
     }
 }
 
+// The RoPE tables init() fills (GraphExecutor members, read by attention/ through ExecServices).
+struct RopeTables {
+    float (&yarn_corr_dims)[2];
+    DeviceOwned<float>& longrope_short_freqs;
+    DeviceOwned<float>& longrope_long_freqs;
+    int& longrope_orig_max_pos;
+    int& longrope_n_pairs;
+};
+
 // YaRN correction dims and LongRoPE inverse frequencies (Phi-4), moved verbatim out of init().
-bool GraphExecutor::init_rope_tables_(const ModelConfig& cfg) {
+bool init_rope_tables(const ModelConfig& cfg, const RopeTables& rt) {
     // Precompute YaRN correction dimensions if enabled
     if (cfg.yarn_ext_factor > 0.0f) {
         int hd = cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads);
         int n_dims = (cfg.rope_dim > 0) ? cfg.rope_dim : hd;
         int n_ctx_orig = cfg.rope_n_ctx_orig > 0 ? cfg.rope_n_ctx_orig : cfg.max_seq_len;
         rope_yarn_corr_dims(n_dims, n_ctx_orig, cfg.rope_theta, cfg.yarn_beta_fast, cfg.yarn_beta_slow,
-                            yarn_corr_dims_);
-        IMP_LOG_INFO("YaRN corr_dims: [%.1f, %.1f] (n_dims=%d, n_ctx_orig=%d)", yarn_corr_dims_[0],
-                     yarn_corr_dims_[1], n_dims, n_ctx_orig);
+                            rt.yarn_corr_dims);
+        IMP_LOG_INFO("YaRN corr_dims: [%.1f, %.1f] (n_dims=%d, n_ctx_orig=%d)", rt.yarn_corr_dims[0],
+                     rt.yarn_corr_dims[1], n_dims, n_ctx_orig);
     }
 
     // Pre-compute LongRoPE inverse frequencies if enabled (Phi-4)
@@ -233,8 +123,8 @@ bool GraphExecutor::init_rope_tables_(const ModelConfig& cfg) {
         int hd = cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads);
         int rd = (cfg.rope_dim > 0) ? cfg.rope_dim : hd;
         int pairs = rd / 2;
-        longrope_n_pairs_ = pairs;
-        longrope_orig_max_pos_ = cfg.rope_scaling_orig_max_pos;
+        rt.longrope_n_pairs = pairs;
+        rt.longrope_orig_max_pos = cfg.rope_scaling_orig_max_pos;
 
         // inv_freq[i] = 1.0 / (factor[i] * theta^(2i/rd))
         std::vector<float> short_freqs(pairs), long_freqs(pairs);
@@ -247,21 +137,24 @@ bool GraphExecutor::init_rope_tables_(const ModelConfig& cfg) {
         float *short_raw = nullptr, *long_raw = nullptr;
         const cudaError_t e = device_alloc_all(dev_req(short_raw, pairs * sizeof(float)),
                                                dev_req(long_raw, pairs * sizeof(float)));
-        longrope_short_freqs_.adopt(short_raw, pairs * sizeof(float), nullptr);  // all-or-none: both or null
-        longrope_long_freqs_.adopt(long_raw, pairs * sizeof(float), nullptr);
+        rt.longrope_short_freqs.adopt(short_raw, pairs * sizeof(float),
+                                      nullptr);  // all-or-none: both or null
+        rt.longrope_long_freqs.adopt(long_raw, pairs * sizeof(float), nullptr);
         if (e != cudaSuccess) {
             IMP_LOG_ERROR("Failed to allocate LongRoPE frequency buffers: %s", cudaGetErrorString(e));
             return false;
         }
-        IMP_CUDA_CHECK_LOG(cudaMemcpy(longrope_short_freqs_.get(), short_freqs.data(), pairs * sizeof(float),
-                                      cudaMemcpyHostToDevice));
-        IMP_CUDA_CHECK_LOG(cudaMemcpy(longrope_long_freqs_.get(), long_freqs.data(), pairs * sizeof(float),
+        IMP_CUDA_CHECK_LOG(cudaMemcpy(rt.longrope_short_freqs.get(), short_freqs.data(),
+                                      pairs * sizeof(float), cudaMemcpyHostToDevice));
+        IMP_CUDA_CHECK_LOG(cudaMemcpy(rt.longrope_long_freqs.get(), long_freqs.data(), pairs * sizeof(float),
                                       cudaMemcpyHostToDevice));
 
-        IMP_LOG_INFO("LongRoPE: %d freq pairs, orig_max_pos=%d", pairs, longrope_orig_max_pos_);
+        IMP_LOG_INFO("LongRoPE: %d freq pairs, orig_max_pos=%d", pairs, rt.longrope_orig_max_pos);
     }
     return true;
 }
+
+}  // namespace
 
 bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, int max_batch_size,
                          int max_seq_len, bool use_fp8_prefill, int use_nvfp4_decode) {
@@ -286,19 +179,19 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
     const auto& cfg = model.config();
 
     // Detect model features for workspace sizing
-    has_moe_ = (cfg.n_experts > 0 && cfg.n_experts_active > 0);
-    has_ssm_ = (cfg.ssm_inner_size > 0);
-    has_gdn_ = false;  // detected from tensor presence below
-    has_dense_ffn_ = (cfg.d_ff > 0);
+    facts_.has_moe = (cfg.n_experts > 0 && cfg.n_experts_active > 0);
+    facts_.has_ssm = (cfg.ssm_inner_size > 0);
+    facts_.has_gdn = false;  // detected from tensor presence below
+    facts_.has_dense_ffn = (cfg.d_ff > 0);
     // Scans all layers, so it is taken once here rather than per recurrent layer
     // in configure_ssm_workspace().
-    ssm_z_cols_ = exec_ssm_z_cols(model);
+    facts_.ssm_z_cols = exec_ssm_z_cols(model);
 
     // Computes max expert FFN hidden dim from actual packed tensor shapes:
     // cfg.expert_d_ff may not match the tensors (e.g. Nemotron-H). Gemma 4's
     // ffn_gate_up_exps is fused (shape[1]=2*expert_d_ff) but splits at
     // weight_upload time; trust cfg.expert_d_ff over the pre-split shape.
-    init_expert_dims_(model, cfg);
+    init_expert_dims(model, cfg, facts_);
 
     // Use engine-provided max_seq_len if given, otherwise fall back to model config.
     int effective_seq_len = (max_seq_len > 0) ? max_seq_len : cfg.max_seq_len;
@@ -314,7 +207,7 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
     // shapes across layers), but the cap keeps single-chunk prefills cheap;
     // longer prompts fall into the chunked path via effective_chunk. Default 2048; a larger
     // prefill chunk (8192 with host-resident experts) lifts it.
-    if (has_ssm_ && (has_moe_ || has_gdn_)) {
+    if (facts_.has_ssm && (facts_.has_moe || facts_.has_gdn)) {
         const int capped = hybrid_forward_rows_cap(prefill_chunk_);
         if (max_tokens_ > capped) {
             IMP_LOG_INFO("executor_workspace.cu:%d: Capping max_tokens %d → %d for SSM/GDN hybrid", __LINE__,
@@ -333,18 +226,18 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
     kv_ctx_batch_ = std::max(max_batch_size, 0);
 
     // Wires the scratch-arena component with the live context it sizes
-    // against (pointers to GraphExecutor members, e.g. has_gdn_ read live:
+    // against (pointers to GraphExecutor members, e.g. facts_.has_gdn read live:
     // still false here, set true below); activation/phase tensors stay GraphExecutor-owned.
     ws_.init({.model = &model,
               .alloc = vram_alloc_,
               .compute_dtype = compute_dtype_,
               .max_tokens = &max_tokens_,
               .moe = &moe_,
-              .has_moe = &has_moe_,
-              .has_ssm = &has_ssm_,
-              .has_gdn = &has_gdn_,
-              .has_dense_ffn = &has_dense_ffn_,
-              .max_expert_eff = &max_expert_eff_,
+              .has_moe = &facts_.has_moe,
+              .has_ssm = &facts_.has_ssm,
+              .has_gdn = &facts_.has_gdn,
+              .has_dense_ffn = &facts_.has_dense_ffn,
+              .max_expert_eff = &facts_.max_expert_eff,
               .max_logit_tokens = &max_logit_tokens_,
               .hidden = &hidden_,
               .residual = &residual_,
@@ -355,12 +248,12 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
 
     // Computes shared workspace sizes before allocation; GDN detection must
     // run BEFORE these sizes are computed, since compute_shared_sizes() charges
-    // 4 bytes/elem for GDN's FP32 input projection only if has_gdn_ is already
+    // 4 bytes/elem for GDN's FP32 input projection only if facts_.has_gdn is already
     // true. Reading it while still false under-reserved by 2x and corrupted
     // every token past the halfway point on a GDN+dense model (NaN from the
     // first recurrent layer that exceeded it, prefill-only, #1282); a GDN+MoE
     // model hid this because the MoE phase dominates the arena. Deliberately
-    // placed AFTER the max_tokens cap above (which reads has_gdn_ while still
+    // placed AFTER the max_tokens cap above (which reads facts_.has_gdn while still
     // false) - that is the AS-BUILT behavior the T2 reservation replicates on purpose (AUDIT B18).
     {
         int gdn_idx = 0;
@@ -370,7 +263,7 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
             }
         }
         if (gdn_idx > 0) {
-            has_gdn_ = true;
+            facts_.has_gdn = true;
             IMP_LOG_INFO("GDN layers: %d out of %d total", gdn_idx, cfg.n_layers);
         }
     }
@@ -379,7 +272,7 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
     ws_.compute_shared_sizes(max_tokens_);
 
     // Build SSM layer index mapping
-    if (has_ssm_) {
+    if (facts_.has_ssm) {
         ssm_layer_map_.resize(cfg.n_layers, -1);
         int ssm_idx = 0;
         for (int i = 0; i < cfg.n_layers; i++) {
@@ -389,7 +282,6 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
         }
         IMP_LOG_INFO("SSM layers: %d out of %d total", ssm_idx, cfg.n_layers);
     }
-
 
     // Registration promises the kernel calls pdl_wait() before its first global access
     // (core/pdl_device.cuh); a registered kernel may run while its producer still executes.
@@ -410,7 +302,8 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
     mxfp4_gemv_set_l1_carveout();
     gemv_dp4a_set_l1_carveout();
 
-    if (!init_rope_tables_(cfg))
+    if (!init_rope_tables(cfg, {yarn_corr_dims_, longrope_short_freqs_, longrope_long_freqs_,
+                                longrope_orig_max_pos_, longrope_n_pairs_}))
         return false;
 
     initialized_ = true;
@@ -735,7 +628,7 @@ void Workspace::free_buffers() {
 // executor_workspace_buffers.cpp
 
 // pre_dequant_weights() is in executor_pre_dequant.cpp
-// configure_*_workspace(), resize_workspace(), layer_has_*(), view_tokens(),
-// ensure_logits_pinned() are in executor_workspace_config.cu
+// configure_*_workspace() are in workspace/workspace_planner.cpp; resize_workspace() and
+// ExecServices::view_tokens() in executor_workspace_config.cpp
 
 }  // namespace imp

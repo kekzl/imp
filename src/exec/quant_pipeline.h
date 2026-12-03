@@ -4,6 +4,7 @@
 
 #include "core/tensor.h"               // Tensor, QType (used by Nvfp4DecodeContext + signatures)
 #include "core/config/lm_head_mode.h"  // LmHeadMode
+#include "exec/exec_services.h"
 #include "exec/storage_planner.h"   // StoragePlan, PlanHints, StorageTier
 #include "exec/weight_handle.h"      // WeightRegistry
 #include <cuda_runtime.h>
@@ -24,6 +25,7 @@ struct Fp8SidecarScope;  // exec/fp8_decode_sidecar.h
 struct WeightCaches;   // defined in exec/executor.h
 struct QuantScratch;
 struct MoEWorkspace;
+struct NvFP4QuantResult;  // quant/nvfp4_quant.h
 
 // Per-call state for QuantPipeline::pre_dequant_phase3_nvfp4_decode_().
 // Bundles the locals shared between sub-phase helpers — exclusion set,
@@ -62,7 +64,7 @@ struct Nvfp4DecodeContext {
 // unchanged (byte-identical).
 class QuantPipeline {
 public:
-    QuantPipeline() = default;
+    explicit QuantPipeline(ExecServices svc) : svc_(svc) {}
     // Takes back the cache-family totals build() noted (MemAccount), so the next engine in the
     // process starts from a ledger without them.
     ~QuantPipeline();
@@ -78,7 +80,29 @@ public:
                cudaStream_t stream, WeightCaches& wcache, QuantScratch& qscratch, WeightRegistry& registry,
                PlanHints& hints, MoEWorkspace& moe, int max_tokens);
 
+    // Pre-dequantize quantized weights to FP16 on GPU for fast prefill GEMM.
+    // Must be called AFTER model weights are uploaded to GPU.
+    // budget: VRAM budget with per-phase caps computed by Engine::plan_vram_budget().
+    void pre_dequant_weights(cudaStream_t stream, const VRAMBudget& budget);
+    // NVFP4 view of the LM head for the MTP draft chain's M=1 logits GEMV:
+    // fills `out` from the secondary decode cache or the native-NVFP4 registry
+    // tier (same sources the decode-path LM head uses). False when the LM head
+    // isn't NVFP4-served; callers then keep the FP16 GEMV. Returned pointers borrow executor storage, do not
+    // free.
+    [[nodiscard]] bool lm_head_nvfp4_view(NvFP4QuantResult& out) const;
+    // Expert LRU cache sizing; allocate_auxiliary_buffers calls these before build().
+    [[nodiscard]] size_t expert_cache_full_bytes_(size_t slot_raw) const;
+    [[nodiscard]] std::vector<bool> host_expert_layers_() const;
+    [[nodiscard]] size_t expert_cache_ctx_slack_bytes_() const;
+
 private:
+    ExecServices svc_;
+    size_t ssm_pool_bytes_ = 0;  // VRAMBudget::ssm_footprint_bytes: lazy state slots, committed while serving
+    size_t library_reserve_pending_ = 0;  // VRAMBudget::library_reserve_bytes: claimed on the first forward
+    void regrow_expert_cache_();
+    [[nodiscard]] size_t expert_cache_free_slack_bytes_() const;
+    [[nodiscard]] size_t kv_bytes_per_token_() const;
+
     // Build context (set at the top of build(); the phase methods read these
     // exactly as they read the same-named GraphExecutor members today).
     const Model* model_ = nullptr;

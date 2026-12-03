@@ -547,7 +547,8 @@ void MtpDrafter::accuracy_reset() noexcept {
     }
 }
 const imp::NvFP4QuantResult* MtpDrafter::draft_lm_head_nvfp4(imp::NvFP4QuantResult& view) const {
-    return svc_.rc.speculative->mtp_nvfp4_head && svc_.executor && svc_.executor->lm_head_nvfp4_view(view)
+    return svc_.rc.speculative->mtp_nvfp4_head && svc_.executor &&
+                   svc_.executor->quant_pipeline().lm_head_nvfp4_view(view)
                ? &view
                : nullptr;
 }

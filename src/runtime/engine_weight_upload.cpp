@@ -230,15 +230,15 @@ bool Engine::init_weights() {
     retain_async_pool_memory();
 
     // Compute VRAM reserve for expert weight upload
-    model_->upload_batch_fit_ = UploadBatchFit{upload_reserve_for(*model_,
-                                                                  resolved_engine_config(config_, rt_),
-                                                                  runtime_config_,
-                                                                  executor_->workspace_estimate()),
-                                               rt_.max_batch_size, rt_.max_batch_size};
+    model_->upload_batch_fit_ =
+        UploadBatchFit{upload_reserve_for(*model_, resolved_engine_config(config_, rt_), runtime_config_,
+                                          executor_->workspace().workspace_estimate()),
+                       rt_.max_batch_size, rt_.max_batch_size};
     const UploadReserve& upload_reserve = model_->upload_batch_fit_.reserve;
     const size_t expert_reserve = upload_reserve_bytes(upload_reserve, rt_.max_batch_size);
     IMP_LOG_INFO("Expert upload reserve: %.2f MiB (workspace=%.2f, kv=%.2f, ssm+safety=rest)",
-                 expert_reserve / (1024.0 * 1024.0), executor_->workspace_estimate() / (1024.0 * 1024.0),
+                 expert_reserve / (1024.0 * 1024.0),
+                 executor_->workspace().workspace_estimate() / (1024.0 * 1024.0),
                  upload_reserve_kv_bytes(upload_reserve, rt_.max_batch_size) / (1024.0 * 1024.0));
 
     // Upload weights

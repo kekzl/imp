@@ -11,6 +11,7 @@
 #include "exec/smallm_xq_tag.h"
 #include "memory/device_owned.h"
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -38,6 +39,8 @@ class DeviceExpertCache;
 struct Nvfp4DequantWorkspace;
 struct NvFP4NormFoldOut;
 struct NvFP4NormFoldIn;
+struct LayerFacts;
+struct PlanHints;
 template <class T>
 class StableSpan;
 
@@ -82,7 +85,7 @@ struct ExecServices {
     // attention/: sparse prefill scratch, the output gate and MLA head gate borrow of the SSM z buffer,
     // the Gemma-4 V-norm ones, the RoPE tables, the absorbed-MLA cache length
     const int& kv_block_size;
-    const Tensor& ssm_z_buf;
+    Tensor& ssm_z_buf;  // workspace/ carves it, with the ssm_* views below
     void* const& v_norm_ones;
     const float (&yarn_corr_dims)[2];
     const DeviceOwned<float>& longrope_short_freqs;
@@ -93,12 +96,12 @@ struct ExecServices {
     const int& cur_n_tokens;
     const int& cur_decode_step;
     std::vector<int>& ssm_layer_map;  // layer_extras/ looped_install rebuilds it
-    const Tensor& ssm_proj_buf;
-    const Tensor& ssm_xBC_buf;
-    const Tensor& ssm_y_buf;
-    const Tensor& ssm_out_buf;
-    const Tensor& ssm_dt_buf;
-    const Tensor& gdn_fused_proj_buf;
+    Tensor& ssm_proj_buf;
+    Tensor& ssm_xBC_buf;
+    Tensor& ssm_y_buf;
+    Tensor& ssm_out_buf;
+    Tensor& ssm_dt_buf;
+    Tensor& gdn_fused_proj_buf;
     GdnWorkspace& gdn_ws;
     // moe/: expert LRU + device caches, hc streams (prefetch), MoE flags, legacy prefill dequant scratch
     ExpertLRUCache& expert_cache;
@@ -112,6 +115,22 @@ struct ExecServices {
     const Tensor& hc_normed;
     const Tensor& hc_mixw;
     const Tensor& hc_mixed;
+    // workspace/: the layer facts init() builds (has_moe, max_expert_eff above are two of them), the FFN
+    // phase views
+    const LayerFacts& facts;
+    Tensor& gate_out;
+    Tensor& up_out;
+    Tensor& swiglu_out;
+    Tensor& ffn_out;
+    // QuantPipeline: build() plan hints; expert cache sizing allocate_auxiliary_buffers set, regrow raises
+    PlanHints& hints;
+    size_t& expert_cache_budget;
+    const size_t& expert_cache_slot_raw;
+    const bool& expert_cache_nvfp4_slots;
+    const std::vector<bool>& expert_cache_layers;
+    const QType& kv_plan_dtype;
+    const int& kv_ctx_tokens;
+    const int& kv_ctx_batch;
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

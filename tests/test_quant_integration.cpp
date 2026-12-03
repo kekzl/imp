@@ -658,7 +658,7 @@ TEST(QuantIntegrationTest, FP16ForwardPass) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -710,7 +710,7 @@ TEST(QuantIntegrationTest, Q4_0ForwardPass) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -783,7 +783,7 @@ TEST(QuantIntegrationTest, Q4_0Deterministic) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -828,7 +828,7 @@ TEST(QuantIntegrationTest, Q4_0LogitsShape) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -880,7 +880,7 @@ TEST(QuantIntegrationTest, Q4_0MultiLayer) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -925,7 +925,7 @@ TEST(QuantIntegrationTest, Q8_0ForwardPass) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -995,7 +995,7 @@ TEST(QuantIntegrationTest, Q8_0MultiLayer) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -1502,7 +1502,7 @@ TEST(QuantIntegrationTest, Q4_KForwardPass) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -1567,7 +1567,7 @@ TEST(QuantIntegrationTest, Q4_KDeterministic) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -1614,7 +1614,7 @@ TEST(QuantIntegrationTest, Q4_KMultiLayer) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -1688,7 +1688,7 @@ TEST(QuantIntegrationTest, Q5_KForwardPass) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 
@@ -1752,7 +1752,7 @@ TEST(QuantIntegrationTest, Q5_KMultiLayer) {
     {
         VRAMBudget b;
         b.strategy = VRAMBudget::FP16_ONLY;
-        executor.pre_dequant_weights(nullptr, b);
+        executor.quant_pipeline().pre_dequant_weights(nullptr, b);
         cudaDeviceSynchronize();
     }
 

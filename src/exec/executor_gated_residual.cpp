@@ -18,14 +18,14 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
     const auto& cfg = model_->config();
     const int hc = cfg.hc_count;
     const int d = cfg.d_model;
-    Tensor hw = view_tokens(hc_hidden_, n);
-    Tensor normed = view_tokens(hc_normed_, n);
-    Tensor mixw = view_tokens(hc_mixw_, n);
-    Tensor low = view_tokens(hc_low_, n);
-    Tensor h = view_tokens(hidden_, n);
-    Tensor mixed = view_tokens(hc_mixed_, n);
+    Tensor hw = svc_.view_tokens(hc_hidden_, n);
+    Tensor normed = svc_.view_tokens(hc_normed_, n);
+    Tensor mixw = svc_.view_tokens(hc_mixw_, n);
+    Tensor low = svc_.view_tokens(hc_low_, n);
+    Tensor h = svc_.view_tokens(hidden_, n);
+    Tensor mixed = svc_.view_tokens(hc_mixed_, n);
 
-    Tensor inj = view_tokens(hc_inj_, n);
+    Tensor inj = svc_.view_tokens(hc_inj_, n);
     // n = 1: norm + down + inject + activations in one kernel (8 -> 3 launches per hc_read).
     if (!hc_read_decode(hw, norm_w, down, inject, normed, low, inj, hc, d, cfg.rms_norm_eps, stream)) {
         hc_grouped_rmsnorm(hw, norm_w, normed, hc, d, cfg.rms_norm_eps, stream);
@@ -85,10 +85,10 @@ void GraphExecutor::hc_free_() {
 
 void GraphExecutor::hc_write_(int n, cudaStream_t stream) {
     const auto& cfg = model_->config();
-    Tensor h = view_tokens(hidden_, n);
-    Tensor mixed = view_tokens(hc_mixed_, n);
-    Tensor inj = view_tokens(hc_inj_, n);
-    Tensor hw = view_tokens(hc_hidden_, n);
+    Tensor h = svc_.view_tokens(hidden_, n);
+    Tensor mixed = svc_.view_tokens(hc_mixed_, n);
+    Tensor inj = svc_.view_tokens(hc_inj_, n);
+    Tensor hw = svc_.view_tokens(hc_hidden_, n);
     hc_write(hw, h, mixed, inj, cfg.hc_count, cfg.d_model, stream);
 }
 

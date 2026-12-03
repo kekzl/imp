@@ -421,6 +421,7 @@ struct LmHeadArgs {
     QuantScratch& qs;
     float norm_w_off;
     cudaStream_t stream;
+    const ExecServices& svc;  // block_norm_view: route Nvfp4's stamp-carrying view of norm_out
 };
 
 // Routes Mxfp4Gemv (Hadamard-rotated MXFP4 GEMV) and Fp8Cache (cuBLASLt on the FP8 cache) on one
@@ -462,7 +463,7 @@ bool lm_head_cached_row(const LmHeadArgs& a, LmHeadRoute route, const Tensor& h_
 void lm_head_nvfp4_row(GraphExecutor& ex, const LmHeadArgs& a, const NvFP4QuantResult& nvfp4_lm_r,
                        const Tensor& h_row, Tensor& lg, const GemmMode& mode) {
     const auto& cfg = a.model.config();
-    Tensor no_last = ex.block_norm_view_(1);
+    Tensor no_last = a.svc.block_norm_view(1);
     const NvFP4NormFoldIn lm_fold = ex.norm_fold().norm_fold_or_norm_(true, h_row, a.model.output_norm(),
                                                                       no_last, kInvalidTensorID, 1,
                                                                       cfg.rms_norm_eps, mode, a.stream);
@@ -700,23 +701,23 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     // All member tensors are [max_tokens_, cols]. view_tokens creates [n, cols]
     // views on the fly without modifying the members.
     forward_diag::debug_dump_inputs(state, n, decode_step);
-    Tensor h = view_tokens(hidden_, n);
+    Tensor h = svc_.view_tokens(hidden_, n);
     embed_tokens(*model_, registry_, state, n, h, stream);
 
     // Gemma-4 E-variant per-layer inputs: from the embedding after the vision rows (HF projects the
     // merged inputs_embeds).
     layer_extras_.pli_inputs_run_(state, n, stream);
     debug_tensor_stats("after_embedding", h, stream);
-    debug_tensor_stats_all("after_embedding_all", view_tokens(h, n), stream);
+    debug_tensor_stats_all("after_embedding_all", svc_.view_tokens(h, n), stream);
     if (model_->profile().gated_residual) {
         // Qwen4Exp: the residual stream is hc copies of the embedding (hidden.repeat(hc)); hidden_
         // is per-block scratch from here on, hc_hidden_ carries the state across layers.
-        Tensor hw = view_tokens(hc_hidden_, n);
+        Tensor hw = svc_.view_tokens(hc_hidden_, n);
         hc_repeat(h, hw, cfg.hc_count, cfg.d_model, stream);
     }
 
     const bool fp32_accum = fp32_accum_buf_.get() != nullptr;
-    auto fp32_view = [&] { return view_tokens(fp32_hidden_, n); };
+    auto fp32_view = [&] { return svc_.view_tokens(fp32_hidden_, n); };
     init_fp32_residual(fp32_accum, h, n, cfg.d_model, decode_step, fp32_view, stream);
     forward_diag::dump_embedding_bin(dispatch_policy(), h, n, cfg.d_model, decode_step, stream);
     prof.emb_done(stream);
@@ -734,7 +735,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         layer_extras_.looped_before_layer_(i, n, stream);  // Looped Qwen3.8 pass hooks, no-op otherwise
 
         // Layer-diff dump: Snapshot A — pre-attention layer input.
-        dump_tensor_npy("A_pre_attn", view_tokens(h, n), stream, i, decode_step);
+        dump_tensor_npy("A_pre_attn", svc_.view_tokens(h, n), stream, i, decode_step);
         if (model_->profile().gated_residual) {
             // Qwen4Exp: hidden_[n] becomes this block's mixed input; the block's own pre-norm is
             // the identity (attn_norm is null) and its residual add lands on top of that input.
@@ -748,19 +749,20 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         // Attention, GDN, or SSM (mutually exclusive per layer).
         // GDN check first: GDN layers have ssm_in (from attn_qkv) but use delta rule.
         // A recurrent layer carves the ssm_* views first (host only; was at the top of each run_*).
-        if (layer_has_gdn(i)) {
-            configure_ssm_workspace(ws_.shared_max_tokens());
+        if (layer_is_gdn(model_->layer(i))) {
+            planner_.configure_ssm_workspace(ws_.shared_max_tokens());
             recurrent_.run_recurrent_mixer_(i, state, stream);
-        } else if (layer_has_ssm(i)) {
-            configure_ssm_workspace(ws_.shared_max_tokens());
+        } else if (layer_is_ssm(model_->layer(i))) {
+            planner_.configure_ssm_workspace(ws_.shared_max_tokens());
             recurrent_.run_ssm_layer_(i, state, stream);
-        } else if (layer_has_attention(i)) {
+        } else if (layer_is_attention(model_->layer(i))) {
             attention_.run_attention(i, state, stream);
         }
         // Layer-diff dump: Snapshot B — post-attention residual-added state (input to FFN).
-        dump_tensor_npy("B_post_attn", view_tokens(h, n), stream, i, decode_step);
-        forward_diag::debug_after_mixer(*this, i, n, decode_step, layer_has_gdn(i), layer_has_ssm(i),
-                                        layer_has_attention(i), stream);
+        dump_tensor_npy("B_post_attn", svc_.view_tokens(h, n), stream, i, decode_step);
+        forward_diag::debug_after_mixer(*this, i, n, decode_step, layer_is_gdn(model_->layer(i)),
+                                        layer_is_ssm(model_->layer(i)), layer_is_attention(model_->layer(i)),
+                                        stream);
         prof.attn_done(i, stream);
 
         if (model_->profile().gated_residual) {
@@ -774,8 +776,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         attention_.parallel_block_step_(2, n, stream);
         if (model_->profile().gated_residual)
             hc_write_(n, stream);
-        forward_diag::debug_after_ffn(*this, i, n, decode_step, layer_has_moe(i), layer_has_dense_ffn(i),
-                                      cfg.d_model, stream);
+        forward_diag::debug_after_ffn(*this, i, n, decode_step, layer_is_moe(model_->layer(i)),
+                                      layer_is_dense_ffn(model_->layer(i)), cfg.d_model, stream);
 
         // Gemma-4 E-variant: per-layer input branch after the FFN residual, before layer_out_scale.
         layer_extras_.pli_layer_run_(i, n, stream);
@@ -831,20 +833,21 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
                         .lm_h = lm_h,
                         .qs = qscratch_,
                         .norm_w_off = norm_w_off_,
-                        .stream = stream};
-    auto norm_view = [&](int rows) { return view_tokens(norm_out_, rows); };
+                        .stream = stream,
+                        .svc = svc_};
+    auto norm_view = [&](int rows) { return svc_.view_tokens(norm_out_, rows); };
     auto nvfp4_w = [this] { return gemm_.lm_head_nvfp4_(); };
     if (state.skip_lm_head) {
         logits_out = Tensor{};  // verify: greedy_argmax_all projects every chunk row itself
     } else if (lm_head_last_row_only(state, ragged_lm)) {
-        Tensor h_last = view_tokens(hidden_, n).slice(n - 1, n);
-        Tensor lg = view_tokens(logits_, 1);
+        Tensor h_last = svc_.view_tokens(hidden_, n).slice(n - 1, n);
+        Tensor lg = svc_.view_tokens(logits_, 1);
 
         const LmHeadRoute route = lm_head_route(lm_facts, LmHeadUse::ServeRow);
         if (gemm_.lm_head_fp8_(h_last, lg, stream)) {
         } else if (lm_head_quant_last_row(*this, lm, route, h_last, lg, ctx.mode, norm_view, nvfp4_w)) {
         } else {
-            Tensor no_last = view_tokens(norm_out_, 1);
+            Tensor no_last = svc_.view_tokens(norm_out_, 1);
             debug_tensor_stats("before_final_rmsnorm", h_last, stream);
             debug_tensor_stats("W_output_norm", model_->output_norm(), stream);
             rmsnorm(h_last, model_->output_norm(), no_last, cfg.rms_norm_eps, stream, norm_w_off_);
@@ -854,8 +857,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         logits_out = lg;
         debug_top_logits(lg, stream);
     } else {
-        Tensor h_final = view_tokens(hidden_, n);
-        Tensor lg = view_tokens(logits_, n);
+        Tensor h_final = svc_.view_tokens(hidden_, n);
+        Tensor lg = svc_.view_tokens(logits_, n);
 
         const LmHeadRoute route = lm_head_route(lm_facts,
                                                 n == 1 ? LmHeadUse::ServeRow : LmHeadUse::ServeBatch);
@@ -863,7 +866,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         } else if (lm_head_quant_rows(*this, lm, route, h_final, lg, n, ctx.mode, gemm_.lm_head_sfatom_ready_,
                                       norm_view, nvfp4_w)) {
         } else {
-            Tensor no_final = view_tokens(norm_out_, n);
+            Tensor no_final = svc_.view_tokens(norm_out_, n);
             debug_tensor_stats("before_final_rmsnorm", h_final, stream);
             debug_tensor_stats("W_output_norm", model_->output_norm(), stream);
             rmsnorm(h_final, model_->output_norm(), no_final, cfg.rms_norm_eps, stream, norm_w_off_);

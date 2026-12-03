@@ -926,7 +926,7 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
     // Capture mode pins the workspace layout to the largest bucket so every
     // bucket's graph bakes the same activation-tensor carve.
     const int ws_rows = ch.capture_on ? std::max(ch.chunk_pad, ver.capture_bucket_max()) : ch.chunk_len;
-    if (!ex.try_resize_workspace(ws_rows, stream)) {
+    if (!ex.workspace().arena().try_resize_workspace(ws_rows, stream)) {
         spec_.count_miss();
         return false;
     }

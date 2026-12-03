@@ -82,7 +82,7 @@ bool DecodeGraphRunner::launch_constrained(const std::shared_ptr<Request>& req, 
     p.d_banned = const_cast<int32_t*>(stop_.banned_tokens_device(stream));
 
     // Decode workspace (mirrors step_decode_forward).
-    svc_.executor->resize_workspace(1, stream);
+    svc_.executor->workspace().arena().resize_workspace(1, stream);
 
     InferenceState& st = p.state;
     st = InferenceState{};

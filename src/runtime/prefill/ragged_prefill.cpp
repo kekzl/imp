@@ -87,7 +87,8 @@ bool RaggedPrefill::rider_ok(const Request& r) const {
     // The rider's row is a one-token continuation chunk at its context end;
     // the cuBLAS-only attention configs size their S-matrix from it.
     const int kv_bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
-    return !svc_.executor || svc_.executor->max_safe_prefill_chunk(r.context_len() - 1, 1, kv_bs) >= 1;
+    return !svc_.executor ||
+           svc_.executor->workspace().max_safe_prefill_chunk(r.context_len() - 1, 1, kv_bs) >= 1;
 }
 
 bool RaggedPrefill::riders_admitted(const std::vector<std::shared_ptr<Request>>& decode_batch,
@@ -156,7 +157,7 @@ bool RaggedPrefill::plan_chunk(Wave& w, Request& req, const SnapshotInputs& in, 
     if (const auto& ex = svc_.executor) {
         if (c.offset == 0 && c.total > kv_bs) {
             int last_off = ((c.total - 1) / kv_bs) * kv_bs;
-            if (ex->max_safe_prefill_chunk(last_off, kv_bs, kv_bs) < kv_bs) {
+            if (ex->workspace().max_safe_prefill_chunk(last_off, kv_bs, kv_bs) < kv_bs) {
                 IMP_LOG_ERROR(
                     "Prompt (%d tokens) exceeds the chunked-attention workspace for this model "
                     "(S-matrix cap %d) — cancelling request %d.",
@@ -165,7 +166,7 @@ bool RaggedPrefill::plan_chunk(Wave& w, Request& req, const SnapshotInputs& in, 
                 return false;
             }
         }
-        int max_chunk = ex->max_safe_prefill_chunk(c.offset, c.eff, kv_bs);
+        int max_chunk = ex->workspace().max_safe_prefill_chunk(c.offset, c.eff, kv_bs);
         if (max_chunk > 0 && c.eff > max_chunk)
             c.eff = max_chunk;
     }
@@ -380,7 +381,7 @@ bool RaggedPrefill::forward(Wave& w, Tensor& logits_out, cudaStream_t stream) {
         mrope_.bind_prefill_ragged(state, rr, ro, rl, w.total, stream);
     }
 
-    svc_.executor->resize_workspace(w.total, stream);
+    svc_.executor->workspace().arena().resize_workspace(w.total, stream);
 
     IMP_LOG_DEBUG("Ragged prefill: %d seqs, %d rows (chunk cap %d, %d riders)", n_seq, w.total,
                   w.effective_chunk, w.n_riders);

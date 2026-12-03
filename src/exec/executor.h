@@ -55,6 +55,7 @@
 #include "exec/recurrent/recurrent_mixer.h"
 #include "exec/moe/moe_runner.h"
 #include "exec/layer_extras/layer_extras.h"
+#include "exec/workspace/workspace_planner.h"
 #include "exec/layer_shape.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -85,7 +86,6 @@ struct LoopedDevice;
 // standard forward pass for efficiency. No graph walking at runtime.
 struct GemmContext;  // defined in gemm_context.h
 struct LmHeadFacts;  // defined in exec/lm_head_route.h
-struct VRAMBudget;   // defined in runtime/vram_budget.h; only pre_dequant_weights() names it
 class GraphExecutor {
 public:
     GraphExecutor() = default;
@@ -114,16 +114,7 @@ public:
     // Call AFTER weight upload to maximize VRAM available for expert layers.
     // experts_on_host: if true, skip MoE batch dequant buffer allocation.
     [[nodiscard]] bool allocate_workspaces(bool experts_on_host = false);
-
-    // Estimated GPU memory needed by allocate_workspaces(), used by Engine for
-    // the expert upload reserve. The S-matrix term is included only when the
-    // allocator would actually build one (#943): FA2-served configs skip it, so
-    // charging it here would hold phantom headroom out of the cache/KV planners.
-    size_t workspace_estimate() const {
-        return ws_.workspace_estimate(/*include_attn_scores=*/!fa2_serves_all_prefill());
-    }
-    // What allocate_workspaces() already holds of that estimate.
-    size_t workspace_allocated() const { return ws_.allocated_bytes(); }
+    // Its estimate before the call: workspace().workspace_estimate(); held after: workspace().arena().
 
     // Run the full forward pass and return the sampled token ID.
     int32_t forward(const InferenceState& state, cudaStream_t stream = nullptr);
@@ -159,35 +150,16 @@ public:
     // Must be called before allocate_workspaces() / pre_dequant_weights().
     void set_vram_allocator(class VRAMAllocator* alloc) { vram_alloc_ = alloc; }
 
-    // Pre-dequantize quantized weights to FP16 on GPU for fast prefill GEMM.
-    // Must be called AFTER model weights are uploaded to GPU.
-    // budget: VRAM budget with per-phase caps computed by Engine::plan_vram_budget().
-    void pre_dequant_weights(cudaStream_t stream, const VRAMBudget& budget);
-    void regrow_expert_cache_();
-
-    // Allocates the gemm_nvfp4 dequant workspace sized to the max NVFP4 weight.
-    // Must run AFTER pre_dequant_weights(). Skips if no NVFP4 weights exist or
-    // the largest exceeds the 512 MiB sanity cap; the fallback then lazy-cudaMallocs on non-captured streams.
-    [[nodiscard]] bool allocate_nvfp4_dequant_workspace();
-
     // What smallm_xq_ holds: a matching tag skips the re-quantize with an act-quant hint (gate/up,
     // q/k/v, GDN in/z) or while a producer stamp is live (view_tokens retires it). Never read by
     // the SfAtom prefill consumer.
     SmallMXqTag smallm_xq_tag_;
 
-    // A block's entry view of norm_out_: carries the prenorm and norm-fold stamps aimed at this block.
-    Tensor block_norm_view_(int n);
     // A producer (add_norm_for_smallm_, fp32_post_attn_fused_, fp32_tail_fused_) wrote no for (w, n).
     BufferStamp<PrenormPayload> prenorm_;
     // Not a BufferStamp: a retired tag would apply layer_out_scale twice, not re-run a launch.
     int fp32_tail_layer_ = -1;
     BufferStamp<unsigned long long*> norm_fold_;  // armed: out = no, key = gamma, payload = ssq slot
-    // NVFP4 view of the LM head for the MTP draft chain's M=1 logits GEMV:
-    // fills `out` from the secondary decode cache or the native-NVFP4 registry
-    // tier (same sources the decode-path LM head uses). False when the LM head
-    // isn't NVFP4-served; callers then keep the FP16 GEMV. Returned pointers borrow executor storage, do not
-    // free.
-    [[nodiscard]] bool lm_head_nvfp4_view(NvFP4QuantResult& out) const;
 
     // Set layer offload manager (optional, for weight offloading)
     void set_offload_manager(LayerOffloadManager* mgr) { offload_mgr_ = mgr; }
@@ -195,58 +167,25 @@ public:
     void set_ffn_graphs_enabled(bool cuda_graphs);
     [[nodiscard]] uint64_t ffn_graph_replays() const { return ffn_graphs_.replays(); }
 
-    // Carve the shared workspace for a token count. try_: false on a failed grow, old carve kept;
-    // resize_workspace throws there instead (a caller that cannot fall back, audit C-11).
-    [[nodiscard]] bool try_resize_workspace(int n, cudaStream_t s) { return ws_.try_resize_workspace(n, s); }
-    void resize_workspace(int rows, cudaStream_t s) { ws_.resize_workspace(rows, s); }
     int max_tokens() const { return max_tokens_; }
 
-    // Attention shapes are uniform when per-layer shape arrays are absent or
-    // carry one distinct nonzero value (GDN/Mamba2 hybrids zero non-attention
-    // layers). Uniform models are servable by the O(n) FA2/FMHA family; only
-    // truly heterogeneous shapes (Gemma-4 dual head_dim 256/512) need the rectangular cuBLAS path.
-    [[nodiscard]] bool attn_shapes_uniform() const;
-
-    // True when FP16-QK FA2 serves ALL prefill for this model (uniform shapes,
-    // no learned sinks, hd 64/128/256). Shared by the S-matrix allocator skip and
-    // workspace_estimate() so the two cannot drift
-    // (#943).
-    [[nodiscard]] bool fa2_serves_all_prefill() const;
-
-    // Largest prefill chunk at `offset` the chunked-attention dispatch can
-    // serve without overflowing the cuBLAS S-matrix: n*(offset+n) <= s_cap^2
-    // and n <= s_cap, floored to a kv_bs multiple. O(n) FA2/FMHA-served chunks
-    // need no S-matrix and return `desired` unchanged. 0 = even a kv_bs chunk
-    // cannot be served; caller must reject the request.
-    int max_safe_prefill_chunk(int offset, int desired, int kv_bs) const;
     // Inkling2-Loop sequence slots by request id (null for every other arch); the branch itself is
     // layer_extras/ (LayerExtras::run_inkling_).
     InklingRuntime* inkling_runtime() const { return inkling_.get(); }
     InklingSlotTable* inkling_slots() const { return inkling_ ? &inkling_->table : nullptr; }
 
-    // Graph-captured verify chunk (#847): the chunked continuation forward is
-    // replayable only when FP16-QK FA2 serves EVERY attention layer with
-    // device-read lengths: uniform hd=128, no learned sinks, no MLA, no
-    // LongRoPE.
-    [[nodiscard]] bool chunk_capture_supported() const;
-
-    // Bumped whenever the shared forward workspace is reallocated. A captured
-    // verify graph holds raw pointers into it — the engine invalidates its
-    // graphs when this changes.
-    uint64_t workspace_generation() const { return ws_.generation(); }
-
     // Get a view of the logits buffer for n tokens (for CUDA graph replay,
     // where forward_logits isn't called but the graph writes to this buffer).
-    Tensor get_logits_view(int n) const { return view_tokens(logits_, n); }
+    Tensor get_logits_view(int n) const { return svc_.view_tokens(logits_, n); }
 
     // QJL projection accessor removed (TurboQuant retired Phase 5, 2026-05-17).
 
     // Public view_tokens wrapper for external callers.
-    Tensor view_hidden(int n_tokens) const { return view_tokens(hidden_, n_tokens); }
+    Tensor view_hidden(int n_tokens) const { return svc_.view_tokens(hidden_, n_tokens); }
     // h_prev rows for an MTP head: the hc streams [n, hc*d] on a gated-residual model (Qwen4Exp
     // multi_hidden after the last combine, the final mixer leaves them untouched), else hidden_.
     Tensor view_mtp_hidden(int n_tokens) const {
-        return hc_hidden_.data != nullptr ? view_tokens(hc_hidden_, n_tokens) : view_hidden(n_tokens);
+        return hc_hidden_.data != nullptr ? svc_.view_tokens(hc_hidden_, n_tokens) : view_hidden(n_tokens);
     }
 
     // Executor reads dispatch decisions from a DispatchPolicy owned by Engine
@@ -298,12 +237,14 @@ public:
     MoeRunner& moe_runner() noexcept { return moe_runner_; }
     // PLE, Gemma-4 PLI + KV share, Looped hooks, Inkling2-Loop branch (exec/layer_extras/layer_extras.h).
     LayerExtras& layer_extras() noexcept { return layer_extras_; }
+    // Workspace planning (exec/workspace/workspace_planner.h): phase carvers, NVFP4 dequant workspace, the
+    // workspace estimate, prefill chunk clamp and verify-chunk capture; the arena itself via arena().
+    WorkspacePlanner& workspace() noexcept { return planner_; }
+    // Init-time weight quantization (exec/quant_pipeline.h): pre_dequant_weights, expert cache sizing,
+    // the MTP draft's NVFP4 LM-head view.
+    QuantPipeline& quant_pipeline() noexcept { return quant_pipeline_; }
 
 private:
-    // The init-time weight-quantization pipeline (23 pre_dequant_*/
-    // nvfp4_decode_* methods + the build-only StoragePlan) was extracted to
-    // QuantPipeline (exec/quant_pipeline.h); GraphExecutor owns one and
-    // delegates pre_dequant_weights() to it.
 
     class VRAMAllocator* vram_alloc_ = nullptr;
     const Model* model_ = nullptr;
@@ -379,7 +320,7 @@ private:
     Tensor fp32_hidden_;  // [max_tokens, d_model] FP32 — true hidden state
 
     // Shared/persistent workspace buffers + per-phase sizes live in ws_. The
-    // phase tensors below are views carved by GraphExecutor's
+    // phase tensors below are views carved by WorkspacePlanner's
     // configure_*_workspace methods (slicing ws_.shared()); the hot path reads them as members.
 
     // Dense FFN phase tensors (views into shared_workspace_, set by configure_ffn_workspace)
@@ -400,7 +341,7 @@ private:
     Tensor ssm_dt_buf_;    // [max_tokens, n_heads] for dt after split
     Tensor gdn_fused_proj_buf_;  // [max_tokens, conv_channels+inner+2*n_heads] FP16 — output
                                  // of the fused GDN input GEMV when ly.gdn_input_packed is
-                                 // built; sized only for has_gdn_ models.
+                                 // built; sized only for facts_.has_gdn models.
 
     GdnWorkspace gdn_ws_;  // GDN scan / alpha-beta workspaces and their log flags (gdn_workspace.h)
 
@@ -420,47 +361,16 @@ private:
     QType kv_plan_dtype_ = QType::F16;
     int kv_ctx_tokens_ = 0;  // engine max_seq_len as init() got it
     int kv_ctx_batch_ = 0;   // engine max_batch_size, 0 = unknown
-    size_t ssm_pool_bytes_ = 0;  // VRAMBudget::ssm_footprint_bytes: lazy state slots, committed while serving
-    size_t library_reserve_pending_ = 0;  // VRAMBudget::library_reserve_bytes: claimed on the first forward
-    [[nodiscard]] size_t expert_cache_full_bytes_(size_t slot_raw) const;
-    [[nodiscard]] std::vector<bool> host_expert_layers_() const;
-    [[nodiscard]] size_t expert_cache_ctx_slack_bytes_() const;
-    [[nodiscard]] size_t expert_cache_free_slack_bytes_() const;
-    [[nodiscard]] size_t kv_bytes_per_token_() const;
 
-    // Pre-allocated dequant scratch for the gemm_nvfp4 fallback (M>1 only): a view of the
-    // engine-persistent arena (freed wholesale) or a private allocation (arena closed or short).
-    // Set up by allocate_nvfp4_dequant_workspace(); nvfp4_dequant_ws_ hands it to gemm_nvfp4 per
-    // call (qscratch_.nvfp4_dequant, audit D-9). Lets the fallback run inside CUDA stream capture.
-    ViewOrOwned<void> nvfp4_dequant_ws_buf_;
-    size_t nvfp4_dequant_ws_size_ = 0;
-    // Lazy engine arena: the workspace is taken at the first fallback that needs it
-    // (nvfp4_dequant_ws_.provide); until then the buffer is null and the size is set.
-    bool nvfp4_dequant_ws_deferred_ = false;
+    // gemm_nvfp4 M>1 fallback workspace descriptor: qscratch_.nvfp4_dequant points here (audit D-9);
+    // workspace/ (WorkspacePlanner) owns the buffer behind it and fills or clears it.
     Nvfp4DequantWorkspace nvfp4_dequant_ws_;
-    static void* provide_nvfp4_dequant_ws_(void* self);
-    [[nodiscard]] bool acquire_nvfp4_dequant_ws_(size_t covered_bytes);
-    void release_nvfp4_dequant_ws_();
 
     int mla_absorb_max_seq_ = 0;  // rows of attention().mla_absorb_cache_ per layer
     // The MLA QKV quartet is the one T2 tenant with no null-tolerant consumer, so
     // an arena that cannot serve it fails the load instead of handing out a
     // pointer the KV projection will dereference (A7 step 4b.2, I6).
     bool mla_scratch_unservable_ = false;
-
-    // Set when allocate_nvfp4_dequant_workspace() could NOT pre-allocate the
-    // M>1 dequant scratch (weight exceeds the cap, or alloc failed). The
-    // fallback then lazy-cudaMallocs, illegal inside CUDA graph capture; the
-    // scheduler reads this to skip prefill-graph capture.
-    bool nvfp4_dequant_uncapturable_ = false;
-
-public:
-    [[nodiscard]] bool nvfp4_dequant_uncapturable() const { return nvfp4_dequant_uncapturable_; }
-
-private:
-    // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
-    // StoragePlan; fills the long-lived caches below by reference in build().
-    QuantPipeline quant_pipeline_;
 
     // Weight caches (FP16, FP8, NVFP4, SfAtom NVFP4/MXFP4, fused KV/gate+up)
     WeightCaches wcache_;
@@ -493,19 +403,9 @@ private:
     int longrope_orig_max_pos_ = 0;
     int longrope_n_pairs_ = 0;
 
-    // --- Model feature flags (set during init for workspace computation) ---
-    bool has_moe_ = false;
-    bool has_ssm_ = false;
-    bool has_gdn_ = false;
-    bool has_dense_ffn_ = false;
-
-    // Max expert FFN hidden dim from actual packed tensor shapes (may differ from cfg.expert_d_ff)
-    int max_expert_eff_ = 0;
-
-    // Columns of the SSM z buffer, which the attention output gate borrows
-    // (exec_ssm_z_cols). Cached at init: configure_ssm_workspace() runs on every
-    // recurrent layer of every forward, and computing it scans all layers.
-    int ssm_z_cols_ = 0;
+    // Model feature flags, widest expert FFN, SSM z columns: set during init for workspace computation
+    // (exec/layer_shape.h); Workspace and workspace/ read them.
+    LayerFacts facts_;
 
     // --- Layer offload manager (non-owning, set by engine) ---
     LayerOffloadManager* offload_mgr_ = nullptr;
@@ -517,18 +417,13 @@ private:
 
     // The shared/persistent scratch arena (allocate_*_workspace,
     // compute_shared_sizes, workspace_estimate, resize_workspace) moved into Workspace
-    // (exec/workspace.h); GraphExecutor owns ws_ and delegates. The three
-    // per-phase carvers stay here (attention: AttentionRunner): they write GraphExecutor's activation-tensor
-    // members by slicing the shared buffer, so they belong on GraphExecutor.
-    void configure_ffn_workspace(int max_tokens);
-    void configure_moe_workspace(int max_tokens);
-    void configure_ssm_workspace(int max_tokens);
+    // (exec/workspace.h); GraphExecutor owns ws_. The per-phase carvers are WorkspacePlanner's
+    // (workspace/): they write the activation-tensor members above through ExecServices.
 
+    // Lifecycle (init, allocate_workspaces, these two): they take and release every component's buffers.
     void allocate_auxiliary_buffers(
         bool skip_batch_dequant = false);  // dequant scratch, MoE staging, routing buffers
     void free_buffers();
-    [[nodiscard]] bool init_rope_tables_(const ModelConfig& cfg);        // YaRN dims, LongRoPE freqs
-    void init_expert_dims_(const Model& model, const ModelConfig& cfg);  // max_expert_eff_
 
     // Per-layer helpers
     void run_ffn(int layer, cudaStream_t stream);
@@ -540,10 +435,6 @@ public:
     [[nodiscard]] bool expert_cache_nvfp4_slots() const { return expert_cache_nvfp4_slots_; }
 
 private:
-    // Write + release the expert-activation histogram (diagnostics.moe_expert_hist).
-    // Destructor-time, so it covers the whole process rather than one request.
-    void dump_moe_expert_hist_();
-    void dump_moe_expert_trace_();
     // Inkling2-Loop slots (layer_extras/ runs them); GemmRouter and ExecSteering read it too.
     std::unique_ptr<InklingRuntime> inkling_;
     // Qwen4Exp gated residual (executor_gated_residual.cpp). hc_read_ turns the hc streams into the
@@ -573,17 +464,6 @@ public:
     }
 
 private:
-
-    // Layer type detection (based on tensor presence)
-    [[nodiscard]] bool layer_has_attention(int layer) const;
-    [[nodiscard]] bool layer_has_ssm(int layer) const;
-    [[nodiscard]] bool layer_has_gdn(int layer) const;
-    [[nodiscard]] bool layer_has_moe(int layer) const;
-    [[nodiscard]] bool layer_has_dense_ffn(int layer) const;
-
-    // Create a Tensor view of the first n_tokens rows of a max_tokens buffer.
-    Tensor view_tokens(const Tensor& buf, int n_tokens) const;
-
     // Last: svc_ binds members declared above (references only); components die before them.
     ExecServices svc_{model_,
                       vram_alloc_,
@@ -640,12 +520,25 @@ private:
                       expert_cache_,
                       dev_expert_cache_,
                       hc_hidden_,
-                      has_moe_,
-                      max_expert_eff_,
+                      facts_.has_moe,
+                      facts_.max_expert_eff,
                       nvfp4_dequant_ws_,
                       hc_normed_,
                       hc_mixw_,
-                      hc_mixed_};
+                      hc_mixed_,
+                      facts_,
+                      gate_out_,
+                      up_out_,
+                      swiglu_out_,
+                      ffn_out_,
+                      hints_,
+                      expert_cache_budget_,
+                      expert_cache_slot_raw_,
+                      expert_cache_nvfp4_slots_,
+                      expert_cache_layers_,
+                      kv_plan_dtype_,
+                      kv_ctx_tokens_,
+                      kv_ctx_batch_};
     GemmRouter gemm_{svc_};
     ExecSampler sampler_{svc_, gemm_};
     ExecSteering steering_{svc_, sampler_};
@@ -654,6 +547,10 @@ private:
     AttentionRunner attention_{svc_, gemm_, steering_, fold_, recurrent_};
     LayerExtras layer_extras_{svc_, gemm_};
     MoeRunner moe_runner_{svc_, gemm_};
+    WorkspacePlanner planner_{svc_, attention_, moe_runner_};
+    // Init-time weight-quantization pipeline (D2 extraction). Owns the build-only
+    // StoragePlan; fills the long-lived caches above by reference in build().
+    QuantPipeline quant_pipeline_{svc_};
 };
 
 }  // namespace imp

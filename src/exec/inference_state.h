@@ -267,7 +267,7 @@ struct InferenceState {
     // attention replayable across context growth: gather grids and KV scratch are sized for
     // ctx_capacity, kernels read real lengths from device (context_lens[0], d_past_len)
     // instead of baking max_context_len/prefill_offset. Requires n_sequences==1 and an
-    // FA2-served config (GraphExecutor::chunk_capture_supported).
+    // FA2-served config (WorkspacePlanner::chunk_capture_supported).
     int ctx_capacity = 0;
     const int* d_past_len = nullptr;  // device int == prefill_offset
     // Device int == real (unpadded) chunk length. Hybrid recurrent-state

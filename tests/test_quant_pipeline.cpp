@@ -69,7 +69,7 @@ protected:
             GTEST_SKIP() << "Model not found: " << path;
 
         // imp_model_load + imp_context_create run engine init, which calls
-        // QuantPipeline::build() (via GraphExecutor::pre_dequant_weights).
+        // QuantPipeline::build() (via QuantPipeline::pre_dequant_weights).
         ASSERT_EQ(imp_model_load(path.c_str(), IMP_FORMAT_GGUF, &model_), IMP_SUCCESS);
 
         ImpConfig config = imp_config_default();

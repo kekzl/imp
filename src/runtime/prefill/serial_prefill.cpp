@@ -169,7 +169,7 @@ SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effecti
     }
 
     c.ctx_len = offset + c.chunk_len;
-    svc_.executor->resize_workspace(c.chunk_len, stream);
+    svc_.executor->workspace().arena().resize_workspace(c.chunk_len, stream);
     return Outcome::Continue;
 }
 
@@ -206,7 +206,7 @@ bool SerialPrefill::servable_(Request& req, Chunk& c) const {
             // cannot fit the S-matrix, reject cleanly instead of letting the
             // kernel capacity guard abort the process mid-prefill.
             int last_off = ((total_input - 1) / kv_bs) * kv_bs;
-            if (ex->max_safe_prefill_chunk(last_off, kv_bs, kv_bs) < kv_bs) {
+            if (ex->workspace().max_safe_prefill_chunk(last_off, kv_bs, kv_bs) < kv_bs) {
                 IMP_LOG_ERROR(
                     "Prompt (%d tokens) exceeds the chunked-attention workspace for this model "
                     "(S-matrix cap %d; learned-sink/heterogeneous attention requires cuBLAS) — "
@@ -216,7 +216,7 @@ bool SerialPrefill::servable_(Request& req, Chunk& c) const {
                 return false;
             }
         }
-        int max_chunk = ex->max_safe_prefill_chunk(offset, c.eff, kv_bs);
+        int max_chunk = ex->workspace().max_safe_prefill_chunk(offset, c.eff, kv_bs);
         if (max_chunk > 0 && c.eff > max_chunk)
             c.eff = max_chunk;
     }
@@ -285,7 +285,8 @@ SerialPrefill::Outcome SerialPrefill::allocate_kv(Request& req, const SnapshotIn
                 // Re-apply the offset-aware S-matrix clamp: effective_chunk was
                 // computed for the pre-skip offset, but a cuBLAS-served chunk at
                 // the new offset may need to shrink (n × ctx_len ≤ s_cap²).
-                int max_chunk = svc_.executor->max_safe_prefill_chunk(offset, effective_chunk, kv_bs);
+                int max_chunk = svc_.executor->workspace().max_safe_prefill_chunk(offset, effective_chunk,
+                                                                                  kv_bs);
                 if (max_chunk > 0 && max_chunk < effective_chunk)
                     effective_chunk = max_chunk;
                 if (chunk_len > effective_chunk) {
@@ -293,7 +294,7 @@ SerialPrefill::Outcome SerialPrefill::allocate_kv(Request& req, const SnapshotIn
                     is_last_chunk = false;
                 }
                 ctx_len = offset + chunk_len;
-                svc_.executor->resize_workspace(chunk_len, pf_stream);
+                svc_.executor->workspace().arena().resize_workspace(chunk_len, pf_stream);
             }
         }
 

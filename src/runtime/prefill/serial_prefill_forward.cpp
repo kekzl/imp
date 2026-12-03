@@ -239,7 +239,7 @@ bool SerialPrefill::can_capture_(const Chunk& c, const InferenceState& state, bo
     // chunk 2+ silently truncated long-context prefill (#981). Capture only the offset-0 chunk; continuations
     // run eager.
     return prefill_graph_enabled && c.pool_used && rt.cuda_graphs && kv_append_capturable && c.offset == 0 &&
-           !ends_at_snapshot && !ex->nvfp4_dequant_uncapturable() &&
+           !ends_at_snapshot && !ex->workspace().nvfp4_dequant_uncapturable() &&
            !ex->moe_runner().moe_prefill_uncapturable() &&
            // PLE gathers its n-gram rows on the host per chunk (D2H + sync).
            svc_.model->ngram_table() == nullptr &&
@@ -260,7 +260,7 @@ void SerialPrefill::log_no_capture_(const Chunk& c, bool kv_append_capturable, b
         "pf_pool=%d cuda_graphs=%d kv_append_capturable=%d offset0=%d "
         "not_snapshot_end=%d nvfp4_dequant_capturable=%d moe_capturable=%d no_ple=%d",
         (int)c.pool_used, (int)svc_.rt.cuda_graphs, (int)kv_append_capturable, (int)(c.offset == 0),
-        (int)!ends_at_snapshot, (int)!ex->nvfp4_dequant_uncapturable(),
+        (int)!ends_at_snapshot, (int)!ex->workspace().nvfp4_dequant_uncapturable(),
         (int)!ex->moe_runner().moe_prefill_uncapturable(), (int)(svc_.model->ngram_table() == nullptr));
 }
 

@@ -596,7 +596,7 @@ MoeHostPlan plan_moe_host(const Model& model, const MoeStagingScan& scan) {
     return plan;
 }
 
-// Expert LRU cache budget. ctx_slack: GraphExecutor::expert_cache_ctx_slack_bytes_, called only on
+// Expert LRU cache budget. ctx_slack: QuantPipeline::expert_cache_ctx_slack_bytes_, called only on
 // the automatic share with host NVFP4 experts, as before.
 template <class CtxSlackFn>
 size_t expert_cache_budget(const DispatchPolicy& policy, bool nvfp4_host_experts, size_t stage_reserve,
@@ -1196,7 +1196,7 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
     // materialized cuBLAS prefill fallback uses it. Skip when FP16-QK FA2 serves all prefill
     // (uniform per-layer shapes, head_dim 64, 128 or 256, sinks included). cuBLAS remains the
     // reference for heterogeneous shapes.
-    if (fa2_serves_all_prefill()) {
+    if (planner_.fa2_serves_all_prefill()) {
         IMP_LOG_INFO(
             "cuBLAS attention S-matrix: skipped (FP16-QK FA2 serves all prefill — "
             "no S-matrix needed)");
@@ -1219,9 +1219,9 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
     }
 
     // MoE dequant and staging buffers
-    if (has_moe_) {
+    if (facts_.has_moe) {
         int d = cfg.d_model;
-        int eff = max_expert_eff_;
+        int eff = facts_.max_expert_eff;
 
         alloc_moe_dequant_slot(moe_, vram_alloc_, eff, d);
 
@@ -1236,12 +1236,12 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         if (scan.max_expert_raw > 0) {
             const MoeHostPlan plan = plan_moe_host(*model_, scan);
             if (plan.has_host_experts && !dispatch_policy().moe.no_expert_cache) {
-                size_t budget = expert_cache_budget(dispatch_policy(), scan.nvfp4_host_experts,
-                                                    plan.stage_reserve,
-                                                    [this] { return expert_cache_ctx_slack_bytes_(); });
+                size_t budget =
+                    expert_cache_budget(dispatch_policy(), scan.nvfp4_host_experts, plan.stage_reserve,
+                                        [this] { return quant_pipeline_.expert_cache_ctx_slack_bytes_(); });
                 const auto& mcfg = model_->config();
-                expert_cache_layers_ = host_expert_layers_();
-                budget = std::min(budget, expert_cache_full_bytes_(scan.max_expert_raw));
+                expert_cache_layers_ = quant_pipeline_.host_expert_layers_();
+                budget = std::min(budget, quant_pipeline_.expert_cache_full_bytes_(scan.max_expert_raw));
                 if (init_expert_cache(dispatch_policy(), expert_cache_, moe_, vram_alloc_, mcfg,
                                       scan.max_expert_raw, budget, scan.nvfp4_host_experts,
                                       expert_cache_layers_)) {
@@ -1265,8 +1265,8 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         }
     }
 
-    alloc_gdn_workspaces(dispatch_policy(), gdn_ws_, vram_alloc_, cfg, has_gdn_);
-    alloc_moe_router_ws(moe_, vram_alloc_, cfg, has_moe_, max_tokens_);
+    alloc_gdn_workspaces(dispatch_policy(), gdn_ws_, vram_alloc_, cfg, facts_.has_gdn);
+    alloc_moe_router_ws(moe_, vram_alloc_, cfg, facts_.has_moe, max_tokens_);
 
     if (fp8_act_scratch_needed(*model_, wcache_.use_fp8))
         alloc_fp8_act_scratch(qscratch_, vram_alloc_, cfg, max_tokens_);
@@ -1277,128 +1277,6 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         if (max_k > 0)
             alloc_nvfp4_tile_scratch(qscratch_, vram_alloc_, max_tokens_, max_k);
     }
-}
-
-bool GraphExecutor::allocate_nvfp4_dequant_workspace() {
-    // Largest single dequant target across NVFP4 weight caches: gemm_nvfp4 dequantizes one
-    // weight at a time to FP16, so the workspace only needs to fit the largest single weight
-    // (N x K x 2 bytes). Weights above kCap (512 MiB) get no workspace; track the covered
-    // maximum separately so one oversized tensor doesn't disable the workspace for every
-    // other weight (#855).
-    constexpr size_t kCap = 512ULL * 1024 * 1024;  // 512 MiB
-    size_t max_bytes = 0;         // largest ELIGIBLE dequant target
-    size_t covered_bytes = 0;     // largest target we will actually cover
-    size_t lm_head_bytes = 0;     // the excluded plane, for the log
-    // LM head is not a candidate for the fallback this cap guards: at M > 1 it is served by
-    // the smallm v2 kernel, the NVFP4 tile GEMM, or the batched K-par GEMV, none of which
-    // dequantizes the weight. Counting it would let one oversized plane disable prefill graph
-    // capture for every plane that can use it. See exec/dequant_cap.h.
-    const void* lm_head_ptr = model_ ? model_->output_proj().data : nullptr;
-    auto consider = [&](int64_t N, int64_t K) {
-        size_t bytes = static_cast<size_t>(N) * static_cast<size_t>(K) * sizeof(half);
-        max_bytes = std::max(max_bytes, bytes);
-        if (bytes <= kCap && bytes > covered_bytes)
-            covered_bytes = bytes;
-    };
-    auto consider_plane = [&](const void* ptr, int64_t N, int64_t K) {
-        const size_t bytes = static_cast<size_t>(N) * static_cast<size_t>(K) * sizeof(half);
-        if (ptr != nullptr && ptr == lm_head_ptr) {
-            lm_head_bytes = std::max(lm_head_bytes, bytes);
-            return;
-        }
-        consider(N, K);
-    };
-    for (const auto& [ptr, qr] : wcache_.nvfp4)
-        consider_plane(ptr, qr.N, qr.K);
-    for (const auto& [ptr, moe] : wcache_.nvfp4_moe)
-        consider_plane(ptr, moe.N, moe.K);  // single-expert dequant slice
-    for (const auto& [ptr, cw] : wcache_.nvfp4_sfatom)
-        consider_plane(ptr, cw.N, cw.K);
-    // SafeTensors NVFP4 prequant: per-tensor/per-expert NVFP4 storage lives on the Layer
-    // struct (qtype=NVFP4 with scales sidecar), not in wcache_. gemm_nvfp4 fallback
-    // constructs a synthetic NvFP4QuantResult with N=t.shape[0], K=t.shape[1]*2 (logical,
-    // since shape[1] is FP4-packed). Iterate every NVFP4 tensor on the layer for the largest.
-    if (model_ != nullptr) {
-        const int n_layers = model_->n_layers();
-        for (int li = 0; li < n_layers; ++li) {
-            const auto& L = model_->layer(li);
-            auto consider_t = [&](const Tensor& t) {
-                if (t.qtype != QType::NVFP4 || t.data == nullptr || t.ndim < 2)
-                    return;
-                // 2D dense weight [N, K_packed] → dequant target N × K_logical
-                // 3D MoE packed [n_experts, N, K_packed] → per-expert N × K_logical
-                int64_t N = (t.ndim == 2) ? t.shape[0] : t.shape[1];
-                int64_t K_packed = (t.ndim == 2) ? t.shape[1] : t.shape[2];
-                consider(N, K_packed * 2);
-            };
-            // Attention weights
-            consider_t(L.wq);
-            consider_t(L.wk);
-            consider_t(L.wv);
-            consider_t(L.wo);
-            // Dense MLP (used for shared experts in MoE models like Gemma-4)
-            consider_t(L.w_gate);
-            consider_t(L.w_up);
-            consider_t(L.w_down);
-            consider_t(L.w_gate_shared);
-            consider_t(L.w_up_shared);
-            consider_t(L.w_down_shared);
-            // MoE per-expert vectors
-            for (const auto& t : L.expert_w_gate) consider_t(t);
-            for (const auto& t : L.expert_w_up) consider_t(t);
-            for (const auto& t : L.expert_w_down) consider_t(t);
-            // MoE packed 3D
-            consider_t(L.expert_gate_packed);
-            consider_t(L.expert_up_packed);
-            consider_t(L.expert_down_packed);
-        }
-    }
-    if (max_bytes == 0 && lm_head_bytes == 0) {
-        // No NVFP4 weights — nothing to do. The fallback won't fire.
-        return true;
-    }
-
-    // Weights beyond the workspace stay on the lazy-cudaMalloc fallback on
-    // non-captured streams; hitting one of them under capture now throws
-    // (gemm_nvfp4) and the capture fails cleanly.
-    DequantCapInputs cap_in;
-    cap_in.max_eligible_bytes = max_bytes;
-    cap_in.max_excluded_bytes = lm_head_bytes;
-    cap_in.cap_bytes = kCap;
-    const DequantCapDecision cap = dequant_cap_decide(cap_in);
-    IMP_LOG_INFO("prefill dequant cap: %.0f MiB of eligible planes vs %.0f MiB cap -> graph %s "
-                 "(LM head %.0f MiB excluded, it never takes the M>1 dequant fallback; covered %.0f MiB)",
-                 max_bytes / (1024.0 * 1024.0), kCap / (1024.0 * 1024.0),
-                 cap.graph_capture_ok ? "capturable" : "disabled",
-                 lm_head_bytes / (1024.0 * 1024.0), covered_bytes / (1024.0 * 1024.0));
-    if (cap.over_cap) {
-        IMP_LOG_WARN(
-            "gemm_nvfp4 dequant workspace: largest eligible NVFP4 weight is %.2f MiB > %.0f MiB cap "
-            "(covered: %.2f MiB) — prefill graph capture disabled (a captured M>1 fallback "
-            "on the oversized weight fails loud).",
-            max_bytes / (1024.0 * 1024.0), kCap / (1024.0 * 1024.0), covered_bytes / (1024.0 * 1024.0));
-    }
-    if (!cap.graph_capture_ok)
-        nvfp4_dequant_uncapturable_ = true;  // scheduler will skip prefill-graph capture
-    if (covered_bytes == 0)
-        return !nvfp4_dequant_uncapturable_;
-
-    // T2 engine arena, deferred to first use when the arena is lazy (executor_lazy_scratch.cpp).
-    if (!acquire_nvfp4_dequant_ws_(covered_bytes)) {
-        IMP_LOG_WARN("gemm_nvfp4 dequant workspace: alloc failed (%zu bytes) — prefill graph "
-                     "capture disabled (M>1 fallback runs eager).",
-                     covered_bytes);
-        nvfp4_dequant_ws_size_ = 0;
-        nvfp4_dequant_uncapturable_ = true;
-        return false;
-    }
-    IMP_LOG_INFO(
-        "gemm_nvfp4 dequant workspace: %.2f MiB (graph-safe M>1 fallback; "
-        "covers dense=%zu, moe=%zu, sfatom=%zu cache entries + per-layer "
-        "SafeTensors NVFP4 expert tensors)",
-        covered_bytes / (1024.0 * 1024.0), wcache_.nvfp4.size(), wcache_.nvfp4_moe.size(),
-        wcache_.nvfp4_sfatom.size());
-    return !nvfp4_dequant_uncapturable_;
 }
 
 void GraphExecutor::free_buffers() {
@@ -1482,7 +1360,7 @@ void GraphExecutor::free_buffers() {
     expert_cache_.destroy();
 
     // Free gemm_nvfp4 dequant workspace.
-    release_nvfp4_dequant_ws_();
+    planner_.release_nvfp4_dequant_ws();
     gemm_.release_lm_head_sfatom();
     // MLA quartet and absorbed cache are arena-owned since A7 step 4b.2: no frees here;
     // ~Engine closes the arena after every executor teardown.
@@ -1522,183 +1400,5 @@ void GraphExecutor::free_buffers() {
     ssm_layer_map_.clear();
     initialized_ = false;
 }
-
-bool GraphExecutor::attn_shapes_uniform() const {
-    const auto& cfg = model_->config();
-    auto uniform = [](const std::vector<int>& v) {
-        int ref = 0;
-        for (int x : v) {
-            if (x <= 0)
-                continue;  // zeros mark non-attention layers (GDN/Mamba2 hybrids)
-            if (ref == 0)
-                ref = x;
-            else if (x != ref)
-                return false;
-        }
-        return true;
-    };
-    return uniform(cfg.head_dim_per_layer) && uniform(cfg.n_kv_heads_per_layer);
-}
-
-bool GraphExecutor::fa2_serves_all_prefill() const {
-    const auto& cfg = model_->config();
-    int hd_for_attn = cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads);
-    for (int x : cfg.head_dim_per_layer) {
-        if (x > 0) {
-            hd_for_attn = x;  // hybrids: first attention layer's head_dim
-            break;
-        }
-    }
-    // hd=64 and learned sinks ride FA2 too (try_fa2_fp16qk_prefill passes sinks): gpt-oss 378 MiB.
-    return fa2_serves_head_dim(hd_for_attn) && attn_shapes_uniform();
-}
-
-int GraphExecutor::max_safe_prefill_chunk(int offset, int desired, int kv_bs) const {
-    const int s_cap = attention_.attn_scores_cap();
-    // No S-matrix allocated: the chunked path is served by the O(n) FA2/FMHA
-    // family (fa2_serves_all_prefill) — no capacity constraint applies here.
-    if (s_cap <= 0 || desired <= 0)
-        return desired;
-    const auto& cfg = model_->config();
-    const bool sinks = model_->profile().learned_attn_sinks;
-    const bool uniform = attn_shapes_uniform();
-    const auto& att = dispatch_policy().attention;
-    // Uniform attention head_dim (first nonzero per-layer value, else global).
-    int hd_u = cfg.head_dim > 0 ? cfg.head_dim
-                                : (cfg.n_heads > 0 ? cfg.d_model / cfg.n_heads : 0);
-    for (int x : cfg.head_dim_per_layer) {
-        if (x > 0) {
-            hd_u = x;
-            break;
-        }
-    }
-    // #1675: a sink model routes straight to the FP16 WMMA FMHA tier
-    // (attention_dispatch.cpp:65-71) since #992, and that tier needs no
-    // S-matrix. All three no-clamp returns below excluded sinks, so gpt-oss
-    // took the quadratic clamp for a reason the dispatch stopped having - the
-    // chunk collapsing with offset, at no benefit. The condition mirrors the
-    // dispatch exactly: if the tier declines, the dispatch throws rather than
-    // falling back to something that would need the S-matrix.
-    if (sinks && uniform && fmha_serves_head_dim(hd_u))
-        return desired;
-    // Mirrors the chunked dispatch in executor_attention_prefill.cu:
-    // FP16-QK FA2 serves every hd=128 chunk with no S-matrix.
-    if (uniform && !sinks && hd_u == 128)
-        return desired;
-    // Tiled FMHA dispatch serves chunks whose ctx_len crosses the threshold (or that the
-    // S-matrix cannot hold) with no S-matrix, but only for head dims it covers. Without this
-    // check, an unclamped head_dim (e.g. MLA's 192) reaches the cuBLAS fallback and aborts on
-    // its own S-matrix bound. See attention_dispatch_rules.h.
-    if (uniform && !sinks && fmha_serves_head_dim(hd_u) && att.fmha_prefill_threshold > 0 &&
-        offset + desired >= att.fmha_prefill_threshold)
-        return desired;
-    // Heterogeneous per-layer shapes (e.g. Gemma-4 dual head_dim 256/512): every layer is
-    // served at any chunk x ctx (hd 128/256 via FA2 per-layer, hd=512 via cuBLAS in
-    // workspace-sized q-row slices, tiled FMHA covers the rest), so no global clamp is needed.
-    // A global clamp would shrink every layer's chunk to the smallest S-matrix capacity.
-    if (!uniform && !sinks) {
-        bool all_served = true;
-        for (int x : cfg.head_dim_per_layer) {
-            if (x <= 0)
-                continue;  // non-attention layers (GDN/Mamba2 hybrids)
-            const bool fa2 = fa2_serves_head_dim(x);
-            const bool fmha = fmha_serves_head_dim(x);
-            if (!fa2 && !fmha) {
-                all_served = false;
-                break;
-            }
-        }
-        if (all_served)
-            return desired;
-    }
-    // cuBLAS serves this chunk: n × (offset + n) ≤ s_cap² and n ≤ s_cap.
-    // Solve the quadratic for n; floor to a KV-block multiple.
-    const double cap2 = static_cast<double>(s_cap) * s_cap;
-    const double disc = (static_cast<double>(offset) * offset) + (4.0 * cap2);
-    int n_max = static_cast<int>((std::sqrt(disc) - offset) / 2.0);
-    n_max = std::min(n_max, s_cap);
-    if (kv_bs > 0)
-        n_max = (n_max / kv_bs) * kv_bs;
-    return std::min(desired, n_max);
-}
-
-bool GraphExecutor::chunk_capture_supported() const {
-    const auto& cfg = model_->config();
-    if (cfg.is_mla())
-        return false;  // absorbed-decode latent cache writes are host-parameterized
-    if (model_->profile().learned_attn_sinks)
-        return false;  // learned sinks — cuBLAS-only chunked attention
-    if (longrope_short_freqs_.get() != nullptr)
-        return false;  // host branch on max_context_len picks the freq table
-    if (!attn_shapes_uniform())
-        return false;
-    int hd_u = cfg.head_dim > 0 ? cfg.head_dim
-                                : (cfg.n_heads > 0 ? cfg.d_model / cfg.n_heads : 0);
-    for (int x : cfg.head_dim_per_layer) {
-        if (x > 0) {
-            hd_u = x;
-            break;
-        }
-    }
-    // FP16-QK FA2 is the only device-length chunked attention kernel. hd=256 rides the #930
-    // port (d_kv_len is a runtime kernel arg); GDN/Mamba2 recurrent kernels stop state
-    // updates at the device chunk length, so hd=256 hybrids are capture-eligible.
-    if (hd_u != 128 && hd_u != 256)
-        return false;
-    // MoE: only the grouped NVFP4 device-args path records into a graph without
-    // host-side routing reads; every other MoE prefill path does a D2H+sync per layer to size
-    // expert GEMMs (capture-illegal, guarded by moe_host_args_capture_guard). Require static
-    // device-args conditions for every MoE layer; models with experts outside the NVFP4_SFATOM
-    // tier fall out here until a device-args grouped GEMM exists for that layout (#847).
-    bool any_moe = false;
-    for (int i = 0; i < cfg.n_layers && !any_moe; ++i)
-        any_moe = layer_has_moe(i);
-    // moe.skip (debug) removes the MoE pass from eager and capture alike —
-    // the recorded graph stays consistent, so it does not block capture.
-    if (any_moe && !dispatch_policy().moe.skip) {
-        if (moe_runner_.moe_host_rows_capture_max() > 0)
-            return true;  // per-row device expert cache path; the engine caps the chunk rows
-        if (!gemm_grouped_nvfp4_moe_supports(cfg.n_experts, cfg.d_model, max_expert_eff_))
-            return false;
-        const int ne = cfg.n_experts;
-        if (!moe_.grouped_packed.get() || !moe_.grouped_sf.get() || !moe_.d_M_per ||
-            moe_.d_M_per_count < ne || !moe_.d_sfa_offsets || !moe_.d_B_ptrs_cache ||
-            !moe_.d_SFB_ptrs_cache || !moe_.d_alpha_full || !moe_.grouped_sfa_ptrs ||
-            moe_.grouped_sfa_ptrs_count < ne)
-            return false;
-        auto covers = [&](const std::vector<TensorID>& ids) {
-            if (static_cast<int>(ids.size()) < ne)
-                return false;
-            for (int e = 0; e < ne; ++e) {
-                if (ids[e] == kInvalidTensorID)
-                    return false;
-                if (registry_.handle(ids[e]).primary_tier != StorageTier::NVFP4_SFATOM)
-                    return false;
-            }
-            return true;
-        };
-        for (int i = 0; i < cfg.n_layers; ++i) {
-            if (!layer_has_moe(i))
-                continue;
-            const auto& ly = model_->layer(i);
-            const bool gated = !(ly.expert_gate_packed.data == nullptr &&
-                                 (ly.expert_w_gate.empty() || ly.expert_w_gate[0].data == nullptr));
-            // Require the per-layer da_cache: without it dispatch_device
-            // falls back to per-call H2D from stack vectors, which is not
-            // graph-capturable (#860; the fallback also guards itself).
-            if (i >= static_cast<int>(moe_.per_layer_da_cache.size()) ||
-                !moe_.per_layer_da_cache[i].ready)
-                return false;
-            if (!covers(ly.expert_up_ids) || !covers(ly.expert_down_ids) ||
-                (gated && !covers(ly.expert_gate_ids)))
-                return false;
-        }
-    }
-    return true;
-}
-
-// pre_dequant_weights() is in executor_pre_dequant.cpp
-// configure_*_workspace(), resize_workspace(), layer_has_*(), view_tokens(),
-// ensure_logits_pinned() are in executor_workspace_config.cu
 
 }  // namespace imp

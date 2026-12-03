@@ -1,5 +1,7 @@
 # GraphExecutor split: from 327 member functions to about 60, and `weight_upload.cpp` in four TUs
 
+**Status:** DONE 2026-12-03: 327 -> 52 member functions, pin deleted (#3486-#3489, #3490); B-174 DONE (#3485).
+
 **Goal:** `GraphExecutor` (`src/exec/executor.h`) declares 327 member functions and 215 fields,
 pinned in `tools/class_size_baseline.toml`. Owner rule 2026-12-02: a class over 200 functions gets
 its concerns moved into their own classes. `Engine` went 332 -> 87 this way (B-172, #3469-#3480).
@@ -71,8 +73,8 @@ Fields by clusters touching them: 116 one, 63 two, 12 three, 20 four or more, 4 
 | 5 | ~~recurrent -> `recurrent/RecurrentMixer`~~ DONE 2026-12-03: `recurrent/recurrent_mixer.h` (`recurrent_mixer_{ssm_gdn.cu,gdn_alpha_beta,kda,shortconv}.cpp`), 23 methods; `GdnLayerPass` a friend of the mixer only; `configure_ssm_workspace` runs at the two `forward_logits` call sites; `ssm_*` buffers and `gdn_ws_` stay with the workspace (step 9) | 26 | 156 measured (steps 4 + 5) | M |
 | 6 | ~~moe -> `moe/MoeRunner`~~ DONE 2026-12-03, one PR with two commits (a: decode, host experts, shared-expert overlap, device expert cache; b: routing, prefill, grouped, batch, legacy): `moe/moe_runner.h` (`moe_runner{,_batch,_nvfp4_host,_decode}.cu`, `_grouped`, `_legacy`, `_decode_overlap`, `moe_router_route`); `moe_ffn_phase1_setup_` deleted (its `configure_moe_workspace` runs at the one caller); `expert_cache_`, `dev_expert_cache_` stay (free_buffers, pre-dequant, PLE staging use them) | 57 | 102 measured (step 6 alone) | L |
 | 7 | ~~adapters -> `layer_extras/LayerExtras`~~ DONE 2026-12-03: `layer_extras/layer_extras.h` (`layer_extras_{ple,gemma_pli,looped}.cpp`, `_inkling.cu`); `gpli_`, `looped_`, `inkling_` stay (attention, GEMM, norm fold, steering read them, built before `LayerExtras`) | 23 | 86 measured (steps 6 + 7) | S |
-| 8 | quant -> `QuantPipeline` (exists): norm fold, expert-cache slack, KV bytes per token | 12 | ~81 | S |
-| 9 | workspace -> `Workspace` (exists): `configure_*`, `allocate_*`, chunk capture scratch, NVFP4 dequant workspace; `layer_has_*` as a `LayerFacts` value | 30 | ~55 | M |
+| 8 | ~~quant -> `QuantPipeline`~~ DONE 2026-12-03: `pre_dequant_weights`, `regrow_expert_cache_`, `lm_head_nvfp4_view`, expert-cache sizing (4), `kv_bytes_per_token_` (`QuantPipeline` 50; `MoeRunner` had no room: 57 + 5 > 60); the norm fold had left in step 4 | 8 | 79 measured (step 8 alone) | S |
+| 9 | ~~workspace~~ DONE 2026-12-03: new `workspace/WorkspacePlanner` (`configure_{ffn,moe,ssm}_workspace`, NVFP4 dequant workspace, prefill-chunk and capture facts; binds `AttentionRunner&`, `MoeRunner&`; `Workspace` is built before them), `LayerFacts facts_` (`exec/layer_shape.h`), `layer_has_*` deleted for `layer_is_*`; lifecycle `init`, `allocate_workspaces`, `allocate_auxiliary_buffers`, `free_buffers` stay | 27 | 52 measured (steps 8 + 9), pin deleted | M |
 
 What stays: `forward`, `forward_logits`, `forward_decode_async`, `run_ffn` + `FfnLayerPass`, FFN
 graphs, hidden-state capture (`hc_*`), init order, one accessor per component (8). Under the 60
