@@ -170,7 +170,24 @@ public:
     // there produced a silently UNCONSTRAINED reply instead of a refused one.
     bool has_device_allow_list() const { return dev_.has_token_allow(); }
 
+    // FSM state as a value (grammar + preamble gate), no device buffers or caches (sampled verify, row 125).
+    struct Snapshot {
+        JsonGrammar g;
+        PreambleGate preamble;
+    };
+    Snapshot snapshot() const { return {g_, preamble_}; }
+    void restore(const Snapshot& s) {
+        g_ = s.g;
+        preamble_ = s.preamble;
+    }
+    // The last apply_mask's verdict on `tok` (its uploaded allow list); true when that call masked nothing.
+    [[nodiscard]] bool last_mask_allows(int32_t tok) const {
+        return last_mask_n_ < 0 || (tok >= 0 && tok < last_mask_n_ && token_allow_[tok] != 0);
+    }
+
 private:
+    // Classified width the last apply_mask masked with; -1 = it masked nothing.
+    int last_mask_n_ = -1;
     bool initialized_ = false;
     int vocab_size_ = 0;
 

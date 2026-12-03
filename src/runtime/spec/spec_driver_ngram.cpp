@@ -16,8 +16,8 @@
 // hashing only covers prompt prefill blocks).
 //
 // Phase 1 scope (gated in SpecVerifyDriver::gates_ok): batch-1, greedy or sampled (spec/spec_sampled.cpp),
-// no penalties/logit_bias/DRY/mirostat, no logprobs, no json/schema
-// constraints, no think budget, chunked-prefill-capable archs only. The
+// no penalties/logit_bias/DRY/mirostat, no logprobs, constraints through
+// spec/spec_constrained.cpp, no think budget, chunked-prefill-capable archs only. The
 // verify loop runs eager; the async conditional graph loop stays off while
 // speculation is enabled (the host must see every token to draft the next
 // step).
@@ -46,6 +46,7 @@
 #include "model/model.h"
 #include "runtime/config.h"
 #include "runtime/spec/spec_decoder.h"
+#include "runtime/spec/spec_constrained_rows.h"
 #include "runtime/stop/stop_and_snapshot.h"
 #include "runtime/stop_mask.h"
 #include "runtime/token_recycle_draft.h"
@@ -64,6 +65,7 @@
 
 #include <cuda_runtime.h>
 
+#include <optional>
 #include <span>
 #include <utility>
 #include <algorithm>
@@ -499,10 +501,12 @@ int banned_count(const int32_t* d_ban, bool mask, const StopMask& stop_mask,
 }
 
 // Verify token for every chunk row, D2H, sync. One D2H covers [argmax | topm] (contiguous block, #1055);
-// without the harvest only the argmax prefix is copied. False = nothing emitted.
+// without the harvest only the argmax prefix is copied. False = nothing emitted. row_mask: sampled
+// constrained rows (spec/spec_constrained_rows.h).
 bool verify_argmax(GraphExecutor& ex, const Request& req, int chunk_len, int32_t* d_argmax,
                    const int32_t* d_hist, int n_hist, const int32_t* d_draft, int32_t* d_topm, int recycle_m,
-                   const int32_t* d_ban, int n_ban, int32_t* h_argmax, int chunk_cap, cudaStream_t stream) {
+                   const int32_t* d_ban, int n_ban, int32_t* h_argmax, int chunk_cap,
+                   const VerifyRowMask* row_mask, cudaStream_t stream) {
     ex.sampler().greedy_argmax_all({.n_rows = chunk_len,
                                     .d_out = d_argmax,
                                     .stream = stream,
@@ -515,7 +519,8 @@ bool verify_argmax(GraphExecutor& ex, const Request& req, int chunk_len, int32_t
                                     .d_topm = recycle_m > 0 ? d_topm : nullptr,
                                     .topm = recycle_m,
                                     .d_banned = d_ban,
-                                    .n_banned = n_ban});
+                                    .n_banned = n_ban,
+                                    .row_mask = row_mask});
     ex.sampler().set_verify_sampling(nullptr);
     const size_t d2h_ints = recycle_m > 0 ? static_cast<size_t>(chunk_cap) +
                                                 (static_cast<size_t>(chunk_len) * recycle_m)
@@ -1022,12 +1027,24 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
                                 : stop_.banned_tokens_device(stream);
     const int n_ban = banned_count(d_ban, mask, stop_.vocab().stop_mask, stop_.vocab().banned_ids);
     st.sampled = spec_.arm_verify_sampling(*req);  // rows draw instead of argmax (spec/spec_sampled.cpp)
+    // Sampled constrained: every row draws from its masked distribution (spec/spec_constrained.cpp).
+    std::optional<SpecConstrainedRows> rows;
+    if (st.sampled && !ch.mc_on && SpecDecoder::masks_rows(*req))
+        rows.emplace(*req->constraints, std::span<const int32_t>(st.nd.tokens.data(), ch.K), ch.chunk_len,
+                     svc_.model->config().vocab_size,
+                     req->max_tokens - static_cast<int>(req->output_tokens.size()), stream);
     if (!verify_argmax(*svc_.executor, *req, ch.chunk_len, vb.d_argmax.get(), d_hist, n_hist, vb.d_tokens + 1,
                        vb.d_topm, st.recycle_m, d_ban, n_ban, vb.h_argmax.as<int32_t>(), vb.chunk_cap,
-                       stream)) {
+                       rows ? rows->hook() : nullptr, stream)) {
         // no tokens emitted: leave the request exactly as before the step
         (void)spec_.verify_abandon(req->id, st.hybrid, st.rec_slot, ch.p0, /*count_miss=*/false, stream);
         return Verdict::kDeclined;
+    }
+    if (rows) {
+        rows->finish();  // FSM back at row 0: the emit loop advances it with the accepted tokens
+        st.mask_rows = rows->masked();
+        st.mask_ms = rows->mask_ms();
+        st.mask_max_ms = rows->mask_max_ms();
     }
 
     if (svc_.rc.diagnostics->spec_trace)
@@ -1040,8 +1057,8 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
     // over that candidate's rows.
     const auto [mc_row0, acc] = accept_target(ch, vb.h_argmax.as<int32_t>(), st.nd.tokens, st.mc);
     st.mc_row0 = mc_row0;
-    // Constrained: a row counts only if the mask allows its argmax; row 0 masked out = eager step.
-    if (!spec_.constraint_allows(*req, vb.h_argmax.as<int32_t>()[mc_row0], stream)) {
+    // Greedy constrained: a row counts only if the mask allows its argmax; row 0 masked out = eager step.
+    if (!rows && !spec_.constraint_allows(*req, vb.h_argmax.as<int32_t>()[mc_row0], stream)) {
         (void)spec_.verify_abandon(req->id, st.hybrid, st.rec_slot, ch.p0, /*count_miss=*/true, stream);
         return Verdict::kDeclined;
     }
@@ -1066,8 +1083,10 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
         }
         return hard_stop;
     };
-    // The next row's token masked out: row j's token is the bonus.
-    const auto extends = [&](int j) { return spec_.constraint_allows(*req, am[j + 1], stream); };
+    // The next row's token masked out (greedy) or row unmasked (sampled): row j's token is the bonus.
+    const auto extends = [&](int j) {
+        return rows ? rows->extends(j) : spec_.constraint_allows(*req, am[j + 1], stream);
+    };
     // A token crossing a budgeted think boundary ends the chunk as its bonus (either direction):
     // budget forcing and the post-</think> stop/grace window belong to the eager step.
     // matched = accepted draft tokens (their KV entries are valid).
@@ -1113,9 +1132,9 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
                                 st.state, ch, matched, *req, ver.capture_doomed(), vb.d_chunk_len,
                                 vb.d_context_len, *svc_.executor, captured_forward, stream);
 
-    spec_.record(st.draft_from_mtp, ch.K, matched, emitted,
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count(),
-                 st.sampled);
+    const double wall_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count();
+    spec_.record(st.draft_from_mtp, ch.K, matched, emitted, wall_ms, st.sampled);
     // (request-end stats logging lives in finish_request)
 
     account_verify(*req, ch.K, matched, emitted, st.draft_from_prediction);
@@ -1123,6 +1142,16 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
         mtp_verify_econ(
             spec_.mtp().active(), scfg, emitted, ch.K, matched, [&] { return spec_.mtp().request_k(*req); },
             [&] { return spec_.mtp().chain_k(); }, [&](const char* why) { spec_.mtp().unbind(why); });
+    // Host row masks priced against eager's one mask per token: slower = eager for the rest of the request.
+    if (st.draft_from_mtp && st.mask_rows > 0 &&
+        SpecDecoder::judge_masked_verify(*req, scfg,
+                                         {.drafted = ch.K,
+                                          .masked = st.mask_rows,
+                                          .emitted = emitted,
+                                          .wall_ms = wall_ms,
+                                          .mask_sum_ms = st.mask_ms,
+                                          .mask_max_ms = st.mask_max_ms}))
+        spec_.mtp().unbind("masked verify slower than eager");
     judge_spec_giveup(*req, scfg, svc_.offload_mgr != nullptr, spec_.dspark_on());
 }
 

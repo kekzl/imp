@@ -586,6 +586,37 @@ TEST(SchemaConstrainPropertyTest, PrefilteredMaskMatchesTokenLegal) {
     }
 }
 
+// A maxLength string without a pattern skips the per-token simulation for plain tokens (row 125):
+// the length-budget verdict must equal token_legal at every step, including at the budget edge.
+TEST(SchemaConstrainPropertyTest, LengthOnlyStringMaskMatchesTokenLegal) {
+    auto sc = make_fsm(R"({"type":"object","properties":{"r":{"type":"string","minLength":2,"maxLength":5}},
+                           "required":["r"]})");
+    ASSERT_NE(sc, nullptr);
+    const std::vector<std::string> texts = {"{\"r\":\"", "a",  "bc",  "def", "ghij", "klmno",
+                                            "pqrstu",    "\"", "\"}", "x\"", "}"};
+    const std::vector<int> walk = {0, 1, 2, 1, 1, 8};  // {"r":"abcaa"}
+    // Plain tokens 1..6 by step: allowed iff their length fits 5 - string_len.
+    const std::vector<std::vector<uint8_t>> want_plain = {{},
+                                                          {1, 1, 1, 1, 1, 0},
+                                                          {1, 1, 1, 1, 0, 0},
+                                                          {1, 1, 0, 0, 0, 0},
+                                                          {1, 0, 0, 0, 0, 0},
+                                                          {0, 0, 0, 0, 0, 0}};
+    for (size_t s = 0; s < walk.size(); s++) {
+        const auto mask = sc->mask_for_test(texts);
+        for (size_t i = 0; i < texts.size(); i++) {
+            if (mask[i]) {
+                EXPECT_TRUE(sc->token_legal(texts[i])) << "step " << s << " allowed '" << texts[i] << "'";
+            }
+        }
+        for (size_t i = 0; i < want_plain[s].size(); i++) {
+            EXPECT_EQ(mask[i + 1], want_plain[s][i]) << "step " << s << " token '" << texts[i + 1] << "'";
+            EXPECT_EQ(mask[i + 1] != 0, sc->token_legal(texts[i + 1])) << "step " << s;
+        }
+        sc->update(walk[s]);
+    }
+}
+
 // #2273: forced envelope, Phi-4 emitted 15 tabs per token until max_tokens. Leading whitespace
 // before the open literal is capped at 2 chars, then '<' is the only legal char.
 TEST(SchemaEnvelope, ForcedOpenBoundsLeadingWhitespace) {

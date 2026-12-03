@@ -345,6 +345,42 @@ void ConstraintManager::update(int32_t token) {
     }
 }
 
+ConstraintManager::Snapshot ConstraintManager::snapshot() const {
+    Snapshot s;
+    if (const GrammarConstrainer* g = grammar_constrainer())
+        s.grammar = g->snapshot();
+    if (const RegexConstrainer* r = regex_constrainer())
+        s.regex = r->snapshot();
+    if (const SchemaConstrainer* sc = schema_constrainer())
+        s.schema = sc->snapshot();
+    if (const JsonConstrainer* j = json_constrainer())
+        s.json = j->snapshot();
+    return s;
+}
+
+void ConstraintManager::restore(const Snapshot& s) {
+    if (GrammarConstrainer* g = grammar_constrainer())
+        g->restore(s.grammar);
+    if (RegexConstrainer* r = regex_constrainer())
+        r->restore(s.regex);
+    if (SchemaConstrainer* sc = schema_constrainer())
+        sc->restore(s.schema);
+    if (JsonConstrainer* j = json_constrainer())
+        j->restore(s.json);
+}
+
+bool ConstraintManager::last_mask_allows(int32_t tok) const {
+    if (const GrammarConstrainer* g = grammar_constrainer())
+        return g->last_mask_allows(tok);
+    if (const RegexConstrainer* r = regex_constrainer())
+        return r->last_mask_allows(tok);
+    if (const SchemaConstrainer* sc = schema_constrainer())
+        return sc->last_mask_allows(tok);
+    if (const JsonConstrainer* j = json_constrainer())
+        return j->last_mask_allows(tok);
+    return true;
+}
+
 void ConstraintManager::reset() {
     if (active_grammar_ && grammar_constrainer_) {
         grammar_constrainer_->rewind();

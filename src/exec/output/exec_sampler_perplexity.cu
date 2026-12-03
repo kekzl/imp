@@ -481,10 +481,28 @@ void ExecSampler::draw_verify_row_runs_(const Tensor& lg, int row0, int csz, int
     }
 }
 
+namespace {
+// Rows [row0, row0 + csz) of one LM-head batch: bans (the think-stop list on h_row_alt rows), then the
+// constraint row mask, the eager chain's order (apply_row_filters_), before the row pick.
+void ban_and_mask_rows(float* lg, int row0, int csz, int V, const GreedyArgmaxArgs& a, cudaStream_t stream) {
+    for (int r = 0; r < csz; ++r) {
+        const bool alt = a.h_row_alt != nullptr && a.h_row_alt[row0 + r] != 0;
+        const int32_t* ban = alt ? a.d_banned_alt : a.d_banned;
+        const int nb = alt ? a.n_banned_alt : a.n_banned;
+        if (ban != nullptr && nb > 0)
+            launch_ban_logits(lg + (static_cast<size_t>(r) * V), ban, nb, V, stream);
+    }
+    if (a.row_mask == nullptr || !*a.row_mask)
+        return;
+    for (int r = 0; r < csz; ++r)
+        (*a.row_mask)(lg + (static_cast<size_t>(r) * V), row0 + r);
+}
+}  // namespace
+
 void ExecSampler::greedy_argmax_all(const GreedyArgmaxArgs& a) {
     const auto& [n_rows, d_out, stream, d_hist, n_hist, d_draft, rep_pen, freq_pen, pres_pen, d_topm, topm,
                  d_banned, n_banned, allow_w4a4_head, d_banned_alt, n_banned_alt, h_row_alt, h_row_hist,
-                 h_row_hist_n, h_row_pens] = a;
+                 h_row_hist_n, h_row_pens, row_mask] = a;
     if (!svc_.initialized || n_rows <= 0 || d_out == nullptr) {
         return;
     }
@@ -528,14 +546,7 @@ void ExecSampler::greedy_argmax_all(const GreedyArgmaxArgs& a) {
                                     h_row_hist[row], h_row_hist_n[row], p[0], p[1], p[2], stream);
             }
         }
-        for (int r = 0; r < csz; ++r) {
-            const bool alt = h_row_alt != nullptr && h_row_alt[row0 + r] != 0;
-            const int32_t* ban = alt ? d_banned_alt : d_banned;
-            const int nb = alt ? n_banned_alt : n_banned;
-            if (ban != nullptr && nb > 0)
-                launch_ban_logits(static_cast<float*>(lg.data) + (static_cast<size_t>(r) * V), ban, nb, V,
-                                  stream);
-        }
+        ban_and_mask_rows(static_cast<float*>(lg.data), row0, csz, V, a, stream);
         pick_verify_rows_(lg, row0, csz, n_rows, d_out, stream);
         if (d_topm && topm > 0)
             rowwise_topm(static_cast<const float*>(lg.data), csz, V, topm,

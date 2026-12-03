@@ -287,6 +287,7 @@ uint16_t SchemaConstrainer::compute_category_mask() const {
 // ---------------------------------------------------------------------------
 
 void SchemaConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t stream) {
+    last_mask_n_ = -1;
     if (!initialized_)
         return;
 
@@ -314,6 +315,9 @@ void SchemaConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t
                                                          /*n_classified=*/vocab_size_,
                                                          /*use_token_allow=*/true);
         IMP_CUDA_CHECK_LAUNCH();
+        last_mask_n_ = vocab_size_;
+        last_cat_mask_ = all_cats;
+        last_use_allow_ = true;
         return;
     }
 
@@ -365,6 +369,9 @@ void SchemaConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t
                                                                 /*n_classified=*/vocab_size_,
                                                                 need_token_allow_);
     IMP_CUDA_CHECK_LAUNCH();
+    last_mask_n_ = vocab_size_;
+    last_cat_mask_ = cat_mask;
+    last_use_allow_ = need_token_allow_;
 }
 
 // ---------------------------------------------------------------------------

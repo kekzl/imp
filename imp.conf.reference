@@ -694,6 +694,12 @@ ngram                = true
 # draft token is kept while the draw equals it (exact for one token per row). Dense models only: MoE
 # and GDN-hybrid verify chunks shift the distribution (docs/LIMITATIONS.md). false = greedy only.
 sampled              = true
+# Sampled constrained requests (json_schema, json_object, regex, grammar, enforced tool calls)
+# speculate too: each verify row is masked in the FSM state after the drafts before it, then drawn as
+# above, the eager step's masked draw. false = they decode eager. Greedy constrained rows verify
+# either way (row argmax mask-checked). A request whose host row masks make its MTP verifies slower
+# than eager decodes eager from then on (log line [mask-econ]).
+sampled_constrained  = true
 # Speculation on MoE models with native-NVFP4 experts (Qwen3-Coder-30B-FP4:
 # code-edit +49-81%, draft-poor floor -3-7%). GGUF-MoE never engages (its
 # batched verify re-dequants every activated expert per step, measured -22%)

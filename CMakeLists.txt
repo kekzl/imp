@@ -1293,6 +1293,9 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_attn_guard.cpp
         tests/test_mtp_kv_slots.cpp
         tests/test_spec_gates.cpp
+        # Row 125: sampled constrained verify rows emit the eager tokens; constrainer snapshot / restore.
+        tests/test_spec_masked_rows.cpp
+        tests/test_constraint_snapshot.cpp
         # a cancel resets only a slot the id holds, never `id % cap` (cancel while queued).
         tests/test_recurrent_slot.cpp
         # One teardown list for finish and cancel: no id-keyed table keeps an entry (audit C-4).
@@ -1771,6 +1774,8 @@ if(IMP_BUILD_TESTS)
         tests/test_schema_constrain.cpp
         tests/test_tool_call_constrain.cpp
         tests/test_grammar_regex_mask.cpp
+        # Row 125: last_mask_allows = the kernel verdict, snapshot / restore = the same mask row.
+        tests/test_constraint_mask_verdict.cpp
     )
 
     imp_add_test_module(test-e2e WITH_STUB GPU SOURCES

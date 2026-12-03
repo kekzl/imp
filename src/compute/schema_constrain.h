@@ -259,7 +259,31 @@ public:
                                        std::move(close_suffix), thinking_open, strict_tool);
     }
 
+    // FSM state as a value (frame stack + preamble gate), no device buffers or caches (sampled
+    // verify, row 125). Frames point into schema_, which outlives every snapshot of one request.
+    struct Snapshot {
+        std::vector<SchemaFrame> stack;
+        PreambleGate preamble;
+    };
+    Snapshot snapshot() const { return {stack_, preamble_}; }
+    void restore(const Snapshot& s) {
+        stack_ = s.stack;
+        preamble_ = s.preamble;
+    }
+    // The last apply_mask's verdict on `tok`, the kernel's test on the host; true when it masked nothing.
+    [[nodiscard]] bool last_mask_allows(int32_t tok) const {
+        if (last_mask_n_ < 0)
+            return true;
+        return tok >= 0 && tok < last_mask_n_ && (token_categories_[tok] & last_cat_mask_) != 0 &&
+               (!last_use_allow_ || token_allow_[tok] != 0);
+    }
+
 private:
+    // The last apply_mask's kernel arguments: classified width (-1 = no mask), category mask, allow list on.
+    int last_mask_n_ = -1;
+    uint16_t last_cat_mask_ = 0;
+    bool last_use_allow_ = false;
+
     bool initialized_ = false;
     int vocab_size_ = 0;
 

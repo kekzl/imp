@@ -19,6 +19,12 @@ struct Speculative {
     // sampler's seed, a draft token is accepted while the draw equals it (exact, compute/sampling.h).
     // Off = greedy requests only.
     bool sampled = true;
+    // Sampled constrained requests (json_schema, json_object, regex, grammar, enforced tool calls) verify
+    // too: each chunk row is masked in the FSM state after the drafts before it, then drawn as above
+    // (runtime/spec_masked_rows.h). Off = they decode eager. Greedy constrained rows verify either way.
+    // A request whose host row masks make its MTP verifies slower than eager decodes eager from then on
+    // (runtime/spec_mask_econ.h, log [mask-econ]).
+    bool sampled_constrained = true;
     // Speculation on MoE models with NATIVE-NVFP4 experts (gate also requires
     // profile().moe_experts_nvfp4). GGUF-MoE verify re-dequants every activated
     // expert per step and never engages regardless of this flag. imp-cli
