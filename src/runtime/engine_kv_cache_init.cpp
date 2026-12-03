@@ -813,7 +813,7 @@ void init_recurrent_state(const KvInitCtx& c, KVCacheManager& kvm, int ssm_reser
             n_ssm++;
     if (n_ssm > 0)
         init_ssm_state_pool(c, n_ssm, ssm_reserved_slots, alloc, scheduler, std::move(gate), out);
-    // PLE conv rows live in the SSM slab tail (executor_ple.cpp): no slab, no PLE state.
+    // PLE conv rows live in the SSM slab tail (layer_extras_ple.cpp): no slab, no PLE state.
     if (const size_t ple = c.model.ple_state_bytes();
         ple > 0 && (!out.ssm_state || out.ssm_state->extra_bytes() < ple))
         throw std::runtime_error("PLE model without the per-slot conv rows in the SSM/GDN state slab");

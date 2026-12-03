@@ -69,7 +69,7 @@ selftest() {
             bad=$((bad + 1)); echo "selftest FAIL: $label: want $want, got '$got'"
         fi
     }
-    expect on  "executor"          - docs/README.md src/exec/executor_inkling.cu
+    expect on  "executor"          - docs/README.md src/exec/layer_extras/layer_extras_inkling.cu
     expect on  "inkling kernel"    - src/compute/inkling_attn.cu
     expect on  "engine"            - src/runtime/engine_inkling.cpp
     expect on  "hf config"         - src/model/hf_config/inkling2.cpp
@@ -89,7 +89,7 @@ selftest() {
     expect off "analysis tool"     - tools/analysis/inkling_kld_oracle.py
     expect off "empty diff"        -
     expect on  "forced"            IMP_VERIFY_INKLING=1 docs/ROADMAP.md
-    expect off "skipped"           IMP_VERIFY_SKIP_INKLING=1 src/exec/executor_inkling.cu
+    expect off "skipped"           IMP_VERIFY_SKIP_INKLING=1 src/exec/layer_extras/layer_extras_inkling.cu
     echo "selftest: $pass/$((pass + bad))"
     [ "$bad" -eq 0 ]
 }

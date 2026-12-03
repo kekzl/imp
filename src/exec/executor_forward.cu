@@ -705,7 +705,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
     // Gemma-4 E-variant per-layer inputs: from the embedding after the vision rows (HF projects the
     // merged inputs_embeds).
-    pli_inputs_run_(state, n, stream);
+    layer_extras_.pli_inputs_run_(state, n, stream);
     debug_tensor_stats("after_embedding", h, stream);
     debug_tensor_stats_all("after_embedding_all", view_tokens(h, n), stream);
     if (model_->profile().gated_residual) {
@@ -722,7 +722,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     prof.emb_done(stream);
 
     // ---- Step 2: Transformer/Hybrid layers ----
-    const int loop_layers = run_inkling_(state, h, n, stream);  // 0: the Inkling2 branch ran every layer
+    // 0: the Inkling2 branch ran every layer
+    const int loop_layers = layer_extras_.run_inkling_(state, h, n, stream);
     const int max_layer = layer_limit(state, loop_layers);
     for (int i = 0; i < max_layer; ++i) {
         if (layer_skipped(state, i))
@@ -730,7 +731,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         gemm_.offload_enter_(i, cfg.n_layers, stream);  // --gpu-layers: slot copy, prefetch next layer
 
         cur_layer_ = i;  // keys activation-calibration entries in gemm_via_handle_
-        looped_before_layer_(i, n, stream);  // Looped Qwen3.8 pass hooks, no-op otherwise
+        layer_extras_.looped_before_layer_(i, n, stream);  // Looped Qwen3.8 pass hooks, no-op otherwise
 
         // Layer-diff dump: Snapshot A — pre-attention layer input.
         dump_tensor_npy("A_pre_attn", view_tokens(h, n), stream, i, decode_step);
@@ -739,7 +740,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
             // the identity (attn_norm is null) and its residual add lands on top of that input.
             const auto& hly = model_->layer(i);
             if (hly.ple_key_proj.data != nullptr)
-                ple_run_(state, i, n, stream);
+                layer_extras_.ple_run_(state, i, n, stream);
             hc_read_(hly.hc_attn_norm, hly.hc_attn_down, hly.hc_attn_up, &hly.hc_attn_inject, n, stream);
         }
 
@@ -777,7 +778,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
                                       cfg.d_model, stream);
 
         // Gemma-4 E-variant: per-layer input branch after the FFN residual, before layer_out_scale.
-        pli_layer_run_(i, n, stream);
+        layer_extras_.pli_layer_run_(i, n, stream);
         apply_layer_out_scale(*this, *model_, i, n, h, decode_step, fp32_tail_layer_, fp32_accum, fp32_view,
                               stream);
 

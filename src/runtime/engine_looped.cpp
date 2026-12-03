@@ -100,7 +100,7 @@ bool looped_engine_expand(LoopedEngine* lep, Model& model, GraphExecutor& ex, cu
     if (!le.host)
         return true;
     std::string why;
-    if (!model.expand_loop(&why) || !ex.looped_install(*le.host, stream, &why)) {
+    if (!model.expand_loop(&why) || !ex.layer_extras().looped_install(*le.host, stream, &why)) {
         IMP_LOG_ERROR("looped: %s", why.c_str());
         return false;
     }

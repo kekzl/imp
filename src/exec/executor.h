@@ -54,6 +54,7 @@
 #include "exec/attention/attention_runner.h"
 #include "exec/recurrent/recurrent_mixer.h"
 #include "exec/moe/moe_runner.h"
+#include "exec/layer_extras/layer_extras.h"
 #include "exec/layer_shape.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -75,7 +76,6 @@ class LoraAdapter;
 struct LoraWeights;
 enum class LoraProj : uint8_t;
 struct LoopedDevice;
-struct LoopedFolded;
 
 // Nvfp4DecodeContext moved to exec/quant_pipeline.h (build-only; consumed by
 // the QuantPipeline phase-3 helpers).
@@ -219,15 +219,10 @@ public:
     // need no S-matrix and return `desired` unchanged. 0 = even a kv_bs chunk
     // cannot be served; caller must reject the request.
     int max_safe_prefill_chunk(int offset, int desired, int kv_bs) const;
-    // executor_inkling.cu: Inkling2-Loop sequence slots by request id (null for every other arch).
+    // Inkling2-Loop sequence slots by request id (null for every other arch); the branch itself is
+    // layer_extras/ (LayerExtras::run_inkling_).
     InklingRuntime* inkling_runtime() const { return inkling_.get(); }
     InklingSlotTable* inkling_slots() const { return inkling_ ? &inkling_->table : nullptr; }
-    void set_inkling_lookahead(bool on) { inkling_lookahead_ = on; }
-    // The engine's per-slot recurrent slab (Engine::inkling_slab_), set before allocate_workspaces().
-    void set_inkling_slab(InklingSlab* slab) { inkling_slab_ = slab; }
-    // Draft weights and contexts of the decode lookahead, once, at init: after Phase 4 built the FP8 LM
-    // head and the engine bound the KV pool (InklingServing::attach_pool). No-op for other arches.
-    void inkling_attach_draft(cudaStream_t stream);
 
     // Graph-captured verify chunk (#847): the chunked continuation forward is
     // replayable only when FP16-QK FA2 serves EVERY attention layer with
@@ -245,10 +240,6 @@ public:
     Tensor get_logits_view(int n) const { return view_tokens(logits_, n); }
 
     // QJL projection accessor removed (TurboQuant retired Phase 5, 2026-05-17).
-
-    // Looped Qwen3.8 (model/looped_adapter.h): uploads the folded entries / mixers and the pass buffers
-    // after the model's layer list expanded, and rebuilds the recurrent slot map for it. Init only.
-    [[nodiscard]] bool looped_install(const LoopedFolded& f, cudaStream_t stream, std::string* why);
 
     // Public view_tokens wrapper for external callers.
     Tensor view_hidden(int n_tokens) const { return view_tokens(hidden_, n_tokens); }
@@ -305,6 +296,8 @@ public:
     RecurrentMixer& recurrent() noexcept { return recurrent_; }
     // MoE (exec/moe/moe_runner.h): decode, host experts, shared-expert overlap, device expert cache.
     MoeRunner& moe_runner() noexcept { return moe_runner_; }
+    // PLE, Gemma-4 PLI + KV share, Looped hooks, Inkling2-Loop branch (exec/layer_extras/layer_extras.h).
+    LayerExtras& layer_extras() noexcept { return layer_extras_; }
 
 private:
     // The init-time weight-quantization pipeline (23 pre_dequant_*/
@@ -329,11 +322,9 @@ private:
     // LoRA (issue #522), control vector (row 114), SAE rows (row 116): set by steering_, read by 4+
     // clusters through ExecServices.
     const LoraAdapter* lora_ = nullptr;
-    // exec/looped_device.h; null = no loop. shared_ptr: deleter bound at creation, the type stays incomplete
-    // here.
+    // exec/layer_extras/looped_device.h; null = no loop. shared_ptr: deleter bound at creation, the type
+    // stays incomplete here. LayerExtras::looped_install sets it.
     std::shared_ptr<LoopedDevice> looped_;
-    // Looped hooks before executed layer `layer`: anchor save, pass entry, cross-pass mixer, LoopCD.
-    void looped_before_layer_(int layer, int n, cudaStream_t stream);
     const ControlVectorDevice* cvec_ = nullptr;
     std::vector<SaeRowSpec> sae_rows_;
     int max_logit_tokens_ = 0;     // max tokens needing LM head projection (= max(max_batch_size, 8))
@@ -376,16 +367,8 @@ private:
     Tensor hc_mixed_;   // [max_tokens, d] FP16, the block input kept for out = h - mixed
     // I5: the allocations behind the six hc_* tensors, in that order.
     std::array<DeviceOwned<void>, 6> hc_buf_;
-    // Qwen4Exp PLE (executor_ple.cpp): pinned staging for the gathered n-gram rows, the
-    // n-gram id scratch. Sequence state (conv rows) is the SSM slab tail per slot.
-    PinnedBuffer ple_host_;
-    PinnedBuffer ple_readback_;  // token ids + first position of the chunk, D2H per forward
-    Tensor ple_emb_dev_;         // [max_tokens, d] FP16, the gathered rows on the device
-    DeviceOwned<void> ple_emb_buf_;  // I5: the allocation behind ple_emb_dev_
-    std::vector<int64_t> ple_ids_;
-    std::vector<int32_t> ple_step_ctx_;
-    CudaEvent ple_h2d_done_;
-    GemmaPliState gpli_;  // Gemma-4 E-variant PLE scratch + KV-share rows (exec/gemma_pli_state.h)
+    // Gemma-4 E-variant PLE scratch + KV-share rows (exec/gemma_pli_state.h); LayerExtras allocates them.
+    GemmaPliState gpli_;
     Tensor logits_;    // [max_logit_tokens, vocab_size]
 
     // FP32 residual accumulator for post-norm architectures (Gemma-3):
@@ -561,14 +544,8 @@ private:
     // Destructor-time, so it covers the whole process rather than one request.
     void dump_moe_expert_hist_();
     void dump_moe_expert_trace_();
-    // executor_inkling.cu: Inkling2-Loop runs all its layers there and returns 0, else n_layers.
-    int run_inkling_(const InferenceState& state, Tensor& h, int n, cudaStream_t stream);
-    // Lookahead: one head pass for a stored call's rows; a decode step copies its row in
-    // GemmRouter::lm_head_fp8_ (gemm_router_lm_head.cpp).
-    void inkling_look_logits_(int slot, cudaStream_t stream);
+    // Inkling2-Loop slots (layer_extras/ runs them); GemmRouter and ExecSteering read it too.
     std::unique_ptr<InklingRuntime> inkling_;
-    bool inkling_lookahead_ = true;
-    InklingSlab* inkling_slab_ = nullptr;  // not owned: the engine's
     // Qwen4Exp gated residual (executor_gated_residual.cpp). hc_read_ turns the hc streams into the
     // block input in hidden_[n] (and the inject gates when `inject` is set); hc_write_ recovers the
     // block output from hidden_ (block convention: h = mixed + out) and injects it into the streams.
@@ -577,38 +554,23 @@ private:
     void hc_write_(int n, cudaStream_t stream);
     [[nodiscard]] bool hc_alloc_(int max_tokens);  // the seven hc_* buffers, no-op without gated_residual
     void hc_free_();
-    // Qwen4Exp PLE (executor_ple.cpp): adds the n-gram block's output to the hc streams before
-    // the layer's attention hyper-connection. No-op family without model_->ngram_table().
-    [[nodiscard]] bool ple_alloc_(int max_tokens);
-    void ple_free_();
-    // Gemma-4 E-variant (executor_gemma_pli.cpp), no-ops without PLE / KV sharing.
-    [[nodiscard]] bool gemma_pli_alloc_(int max_tokens);
-    void gemma_pli_free_();
-    void pli_inputs_run_(const InferenceState& state, int n, cudaStream_t stream);
-    void pli_layer_run_(int layer, int n, cudaStream_t stream);
-    void ple_run_(const InferenceState& state, int layer, int n, cudaStream_t stream);
-    // Host half of the PLE for one chunk: n-gram hash, table gather into pinned staging, H2D
-    // into ple_emb_dev_. n_seq sequences of n/n_seq rows, ctx [n_seq][ngram_size-1] their
-    // contexts. Stateless; outside any graph capture.
-    void ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx, cudaStream_t stream);
-
 public:
     // Host work a decode step needs BEFORE its forward, so the forward itself is
-    // capture-clean: PLE rows for the step's tokens (ple_prepare_host_) and the device
+    // capture-clean: PLE rows for the step's tokens (LayerExtras::ple_stage_decode_step) and the device
     // expert cache's take-over of the pool from the host LRU path. Called by the engine
     // per decode step with the host copies of the batch's token ids, n_seq sequences of
-    // n/n_seq rows and ple_ctx [n_seq][ple_context_len()]. True = PLE rows staged (set
+    // n/n_seq rows and ple_ctx [n_seq][layer_extras().ple_context_len()]. True = PLE rows staged (set
     // InferenceState::ple_host_ready); false without PLE or on a shape it does not serve.
     [[nodiscard]] bool prepare_decode_step_host(const int32_t* ids, int n, int n_seq, const int32_t* ple_ctx,
-                                  cudaStream_t stream);
-    // Tokens of n-gram context per PLE row (ngram_size - 1), 0 without PLE.
-    int ple_context_len() const;
+                                                cudaStream_t stream) {
+        dev_expert_cache_.take_over(stream);
+        return layer_extras_.ple_stage_decode_step(ids, n, n_seq, ple_ctx, stream);
+    }
     // Test hook: the state a failed T2 take of the q8_1/d8 scratch leaves (MoE decode -> FP16 arm).
     void drop_dp4a_scratch_for_test() {
         qscratch_.q8_1_buf = {};
         qscratch_.d8_buf = {};
     }
-    std::vector<int32_t>& ngram_step_scratch() { return ple_step_ctx_; }  // [n_seq][ctx], engine-filled
 
 private:
 
@@ -680,13 +642,17 @@ private:
                       hc_hidden_,
                       has_moe_,
                       max_expert_eff_,
-                      nvfp4_dequant_ws_};
+                      nvfp4_dequant_ws_,
+                      hc_normed_,
+                      hc_mixw_,
+                      hc_mixed_};
     GemmRouter gemm_{svc_};
     ExecSampler sampler_{svc_, gemm_};
     ExecSteering steering_{svc_, sampler_};
     NormFold fold_{svc_, gemm_};
     RecurrentMixer recurrent_{svc_, gemm_, steering_, fold_};
     AttentionRunner attention_{svc_, gemm_, steering_, fold_, recurrent_};
+    LayerExtras layer_extras_{svc_, gemm_};
     MoeRunner moe_runner_{svc_, gemm_};
 };
 

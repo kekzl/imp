@@ -76,8 +76,8 @@ namespace {
 // decode step: keeps the per-forward D2H + sync out, so the chunk captures. True = PLE rows staged.
 bool verify_prep(GraphExecutor& ex, const Model& model, const Request& req, const int32_t* tokens, int rows,
                  int p0, cudaStream_t stream) {
-    const int ple_ctx = ex.ple_context_len();
-    std::vector<int32_t>& ctx = ex.ngram_step_scratch();
+    const int ple_ctx = ex.layer_extras().ple_context_len();
+    std::vector<int32_t>& ctx = ex.layer_extras().ngram_step_scratch();
     ctx.assign(static_cast<size_t>(std::max(ple_ctx, 0)), 0);
     const bool ctx_ok = ple_ctx > 0 && ple_ctx <= 8 &&
                         ngram_context_at(req.input_tokens.data(), static_cast<int>(req.input_tokens.size()),

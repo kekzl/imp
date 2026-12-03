@@ -59,7 +59,7 @@ struct ExecServices {
     const LoraAdapter*& lora;
     const ControlVectorDevice*& cvec;
     std::vector<SaeRowSpec>& sae_rows;
-    const std::shared_ptr<LoopedDevice>& looped;
+    std::shared_ptr<LoopedDevice>& looped;  // layer_extras/ installs it (looped_install)
     LayerOffloadManager* const& offload_mgr;
     const DispatchPolicy* const& policy;
     const DeviceOwned<void>& fp32_accum_buf;
@@ -67,8 +67,8 @@ struct ExecServices {
     const Tensor& hidden;
     const Tensor& residual;
     const Tensor& norm_out;
-    MoEWorkspace& moe;  // moe/ writes the routing, staging and diagnostic buffers
-    const GemmaPliState& gpli;
+    MoEWorkspace& moe;    // moe/ writes the routing, staging and diagnostic buffers
+    GemmaPliState& gpli;  // layer_extras/ allocates and frees it
     BufferStamp<PrenormPayload>& prenorm;
     SmallMXqTag& smallm_xq_tag;
     BufferStamp<unsigned long long*>& norm_fold;
@@ -92,7 +92,7 @@ struct ExecServices {
     // recurrent/: row count, dump step, SSM slot map, ssm_* views, GDN workspaces
     const int& cur_n_tokens;
     const int& cur_decode_step;
-    const std::vector<int>& ssm_layer_map;
+    std::vector<int>& ssm_layer_map;  // layer_extras/ looped_install rebuilds it
     const Tensor& ssm_proj_buf;
     const Tensor& ssm_xBC_buf;
     const Tensor& ssm_y_buf;
@@ -107,6 +107,11 @@ struct ExecServices {
     const bool& has_moe;
     const int& max_expert_eff;
     Nvfp4DequantWorkspace& nvfp4_dequant_ws;
+    // layer_extras/: the Qwen4Exp hc_* scratch the PLE block borrows (hc_hidden above, normed, mix
+    // weights, mixed)
+    const Tensor& hc_normed;
+    const Tensor& hc_mixw;
+    const Tensor& hc_mixed;
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

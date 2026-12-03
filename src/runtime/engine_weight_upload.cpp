@@ -353,8 +353,8 @@ bool Engine::init_weights() {
 
     // Phase 2: allocate GPU workspace
     media_.load_inkling_vision();
-    executor_->set_inkling_lookahead(init_plan_.inkling_lookahead);
-    executor_->set_inkling_slab(&inkling_slab_);
+    executor_->layer_extras().set_inkling_lookahead(init_plan_.inkling_lookahead);
+    executor_->layer_extras().set_inkling_slab(&inkling_slab_);
     if (!executor_->allocate_workspaces(experts_on_host_)) {
         IMP_LOG_ERROR("executor workspace allocation failed, refusing to load (audit C-11)");
         return false;
