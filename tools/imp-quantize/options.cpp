@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
+#include <set>
 #include <vector>
 
 namespace imp::quantize {
@@ -64,11 +65,17 @@ std::optional<int> parse_args(int argc, char** argv, Options& opt) {
         } else if (a == "--fp8-keep")
             opt.fp8_keep = next();
         else if (a == "--fp8-budget") {
-            const std::string v = next();
-            char* end = nullptr;
-            opt.fp8_budget = std::strtod(v.c_str(), &end);
-            if (v.empty() || *end != '\0' || !(opt.fp8_budget >= 0.0)) {
-                fprintf(stderr, "imp-quantize: --fp8-budget '%s': expected a percent >= 0\n", v.c_str());
+            std::string err;
+            if (!parse_fp8_budget(next(), opt.fp8_budget, opt.fp8_budget_mib, err)) {
+                fprintf(stderr, "imp-quantize: --fp8-budget %s\n", err.c_str());
+                return imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);
+            }
+        } else if (a == "--fp8-units") {
+            opt.fp8_units = next();
+            std::set<std::string> classes;
+            std::string err;
+            if (!parse_fp8_unit_classes(opt.fp8_units, classes, err)) {
+                fprintf(stderr, "imp-quantize: --fp8-units %s\n", err.c_str());
                 return imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);
             }
         } else if (a == "--fp8-score")
