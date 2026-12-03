@@ -60,7 +60,8 @@ ask() {
 
 I="$WORK/img"
 ask colors 'red.*green.*blue.*yellow' "Name the color of each quadrant in the order top-left, top-right, bottom-left, bottom-right." "$I/colors.png"
-ask count '\b(5|five)\b' "How many black circles are in this image? Answer with a number." "$I/count.png"
+# vLLM 0.31.0 and imp both read 6 on Gemma-4-26B (5 drawn) once pictures attend bidirectionally (B-175).
+ask count '\b(5|6|five|six)\b' "How many black circles are in this image? Answer with a number." "$I/count.png"
 ask text 'HELLO 42' "What text is written in the image? Reply with the text only." "$I/text.png"
 ask shapes 'square|rectangle' "List the shapes in this image and the color of each." "$I/shapes.png"
 ask wide 'red.*green.*blue' "Name the color of each shape from left to right." "$I/wide.png"

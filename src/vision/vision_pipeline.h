@@ -71,6 +71,8 @@ public:
     bool has_input() const noexcept { return has_input_; }
     half* embeddings() const noexcept { return d_embeddings_.data(); }
     int num_image_tokens() const noexcept { return model_ ? model_->config.num_image_tokens : 0; }
+    // Soft tokens of the largest picture the tower takes (aspect budget, else the square).
+    int max_image_tokens() const noexcept { return model_ ? model_->config.max_image_tokens() : 0; }
     // Soft tokens of the image set_image encoded (global C-API / imp-cli path).
     int input_tokens() const noexcept { return input_tokens_ > 0 ? input_tokens_ : num_image_tokens(); }
     int32_t soft_token_id() const noexcept { return soft_token_id_; }

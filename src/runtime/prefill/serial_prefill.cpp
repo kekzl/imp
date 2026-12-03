@@ -3,6 +3,7 @@
 // the epilogue: serial_prefill_forward.cpp.
 
 #include "runtime/prefill/serial_prefill.h"
+#include "core/log_once.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/prompt_tail.h"
 #include "runtime/snapshot_boundary.h"
@@ -152,6 +153,21 @@ int SerialPrefill::chunk_size() const {
             explicit_val, std::to_underlying(svc_.model->config().arch),
             svc_.kv_cache ? std::to_underlying(svc_.kv_cache->qtype()) : -1);
         return 0;
+    }
+    // B-175: a bidirectional picture prefills in one chunk; a smaller cap would cancel every request
+    // carrying the largest picture (280 rows on Gemma-4), so the cap rises to it (vLLM refuses such a
+    // max_num_batched_tokens at start).
+    if (bidir_image_token() >= 0) {
+        const int need = media_.mmproj().max_image_tokens();
+        if (explicit_val < need) {
+            static LogOnce warned;
+            if (warned.first())
+                IMP_LOG_WARN(
+                    "prefill_chunk_size=%d raised to %d: a picture attends bidirectionally and "
+                    "prefills in one chunk",
+                    explicit_val, need);
+            return need;
+        }
     }
     return explicit_val;
 }
