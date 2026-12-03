@@ -239,21 +239,18 @@ std::string preprocess_audio_parts(const imp::AudioPipeline& audio, const ChatRe
     return {};
 }
 
-std::string add_audio_placeholders(const imp::AudioPipeline& audio, const imp::Tokenizer& tok,
-                                   std::vector<imp::ChatMessage>& msgs, size_t n) {
-    const std::string& pad = tok.token_text(audio.audio_token_id());
-    if (pad.empty() || tok.find_token(pad) != audio.audio_token_id())
+// One pad per clip: at the clip's part on the model's own Jinja template (HF parity), else ahead of the
+// first user turn's text (audio_mix.h place_audio_pads).
+std::string add_audio_placeholders(const imp::Engine& engine, ChatRequestParams& params,
+                                   const ChatStateSnapshot& snap) {
+    const imp::AudioPipeline& audio = engine.media().audio();
+    const std::string& pad = snap.tok->token_text(audio.audio_token_id());
+    if (pad.empty() || snap.tok->find_token(pad) != audio.audio_token_id())
         return "the tokenizer has no text for the audio token " + std::to_string(audio.audio_token_id());
-    for (auto& m : msgs) {
-        if (m.role != "user")
-            continue;
-        std::string blocks;
-        for (size_t i = 0; i < n; ++i)
-            blocks += pad;
-        m.content = blocks + m.content;
-        return {};
-    }
-    return "input_audio needs a user message to ride in";
+    const bool in_place = imp::server::audio_in_place(snap.have_template && snap.chat_tpl.has_jinja(),
+                                                      !params.images.empty(),
+                                                      engine.media().mmproj().checkpoint_gemma4v());
+    return imp::server::place_audio_pads(params.chat_msgs, pad, snap.audio_inputs.size(), in_place);
 }
 
 // "" or the 400 message; *code is set for the no-tower refusal.
@@ -274,8 +271,7 @@ std::string audio_parts_error(const imp::Engine* engine, ChatRequestParams& para
         return params.audio_error;
     if (std::string err = preprocess_audio_parts(engine->media().audio(), params, snap); !err.empty())
         return err;
-    return add_audio_placeholders(engine->media().audio(), *snap.tok, params.chat_msgs,
-                                  snap.audio_inputs.size());
+    return add_audio_placeholders(*engine, params, snap);
 }
 
 }  // namespace

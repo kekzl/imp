@@ -70,3 +70,31 @@ TEST(Gemma4vTemplatePrompt, MatchesHfProcessorText) {
         EXPECT_EQ(got, c["text"].get<std::string>()) << c["name"];
     }
 }
+
+// B-176: audio clips render at their part, as HF Gemma4Processor puts <|audio|> there (the fixture text
+// holds one <|audio|> per clip, the server's form before expand_media_parts). Fixture
+// tests/fixtures/gemma4_mixed_prompt.json: [text, image, audio, text], [audio, image], audio between text
+// in the 2nd user turn, [audio, text].
+TEST(Gemma4MixedTemplatePrompt, MatchesHfProcessorText) {
+    const nlohmann::json fx = gemma4v_fx::load("gemma4_mixed_prompt.json");
+    ASSERT_TRUE(fx.is_object()) << "tests/fixtures/gemma4_mixed_prompt.json missing";
+    const std::string tpl_src = fx["template"].get<std::string>();
+    const nlohmann::json& sp = fx["special"];
+    Tokenizer tok = toy_tokenizer(tpl_src, sp);
+    ChatTemplate tpl;
+    ASSERT_TRUE(tpl.init(imp::ChatTemplateFamily::GEMMA, tok, tpl_src));
+    ASSERT_EQ(fx["cases"].size(), 4u);
+    const std::string pad = sp["audio"].get<std::string>();
+    for (const auto& c : fx["cases"]) {
+        std::vector<imp::ChatMessage> msgs = gemma4v_fx::to_msgs(c["messages"]);
+        ASSERT_TRUE(gemma4v_fx::place_media(sp, pad, c["per_image"].get<int>(), msgs)) << c["name"];
+        EXPECT_EQ(tpl.render_jinja(tok, msgs, true, false, false, ""), c["text"].get<std::string>())
+            << c["name"];
+        if (c["name"] == "audio_second_turn") {
+            // The layout before: the clip ahead of the first user turn. The fixture must tell them apart.
+            std::vector<imp::ChatMessage> ahead = gemma4v_fx::to_msgs(c["messages"]);
+            ASSERT_EQ(imp::server::place_audio_pads(ahead, pad, 1, false), "");
+            EXPECT_NE(tpl.render_jinja(tok, ahead, true, false, false, ""), c["text"].get<std::string>());
+        }
+    }
+}

@@ -63,14 +63,15 @@ std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& p
 
 // Before rendering: refuses input_audio without a tower (400 audio_unavailable), mixed with video or
 // with images on a model that cannot take both (audio_mix.h), or undecodable; else WAV -> log-mel
-// into snap.audio_inputs (CPU), salts the prefix cache and prepends one audio placeholder per clip
-// to the first user turn. False = 400 sent.
+// into snap.audio_inputs (CPU), salts the prefix cache and puts one audio placeholder per clip at its
+// part under the model's Jinja template (HF Gemma4Processor), else ahead of the first user turn's text
+// (mmproj render, hard-coded --chat-template). False = 400 sent.
 [[nodiscard]] bool prepare_audio_parts(httplib::Response& res, const imp::Engine* engine,
                                        ChatRequestParams& params, ChatStateSnapshot& snap);
 
 // Pictures and clips in one request (B-176): appends every clip's hash to the picture salt and parts
-// vision_parts_hash wrote, the mmproj render's prompt order (pictures, then the clips ahead of the
-// text). No-op without clips.
+// vision_parts_hash wrote, in kind order: a mixed request takes the prefix-salt path
+// (Engine::bind_cache_key_tokens_), its tokens carry the part order. No-op without clips.
 void fold_audio_hashes(ChatStateSnapshot& snap);
 
 // After tokenizing: each audio placeholder -> <boa> + n_tokens x <audio> + <eoa>; on the kTemplate route

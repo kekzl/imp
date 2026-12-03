@@ -4,6 +4,7 @@
 // prompts with pictures on gemma-4-E4B-it, and the server's render of the same chats. Used by
 // test_gemma4v_template_prompt.cpp (toy vocabulary, text) and test_gemma4v_prompt_tokens.cpp (real ids).
 
+#include "imp-server/audio_mix.h"
 #include "imp-server/vision_inline.h"
 #include "model/chat_template.h"
 #include "model/tokenizer.h"
@@ -18,13 +19,14 @@
 
 namespace gemma4v_fx {
 
-inline nlohmann::json load() {
-    std::ifstream f(std::filesystem::path(IMP_TEST_FIXTURES_DIR) / "gemma4v_prompt.json");
+// gemma4_mixed_prompt.json (tests/refs/gen_gemma4_mixed_prompt.py, B-176): pictures and audio clips.
+inline nlohmann::json load(const char* name = "gemma4v_prompt.json") {
+    std::ifstream f(std::filesystem::path(IMP_TEST_FIXTURES_DIR) / name);
     return f.good() ? nlohmann::json::parse(f) : nlohmann::json();
 }
 
 // The request parser's messages (handlers_chat_params.cpp): two text parts join with "\n", an image
-// part leaves kVisionPartMark where it sat.
+// part leaves kVisionPartMark where it sat, an audio part kAudioPartMark.
 inline std::vector<imp::ChatMessage> to_msgs(const nlohmann::json& messages) {
     std::vector<imp::ChatMessage> out;
     for (const auto& m : messages) {
@@ -37,7 +39,9 @@ inline std::vector<imp::ChatMessage> to_msgs(const nlohmann::json& messages) {
                 const bool text = p["type"] == "text";
                 if (text && after_text)
                     content += "\n";
-                content += text ? p["text"].get<std::string>() : std::string(imp::server::kVisionPartMark);
+                content += text                   ? p["text"].get<std::string>()
+                           : p["type"] == "audio" ? std::string(imp::server::kAudioPartMark)
+                                                  : std::string(imp::server::kVisionPartMark);
                 after_text = text;
             }
         }
@@ -63,6 +67,16 @@ inline bool place_images(const std::string& boi, const std::string& soft, const 
     const std::vector<std::string> blocks(imp::server::count_vision_marks(msgs),
                                           imp::server::gemma4v_image_block(boi, soft, eoi, per_image));
     return imp::server::place_trimmed_vision_blocks(msgs, blocks);
+}
+
+// The server's order on the template route: prepare_audio_parts puts one audio pad per clip at its mark
+// (place_audio_pads, in place), then route_vision_prompt the pictures.
+inline bool place_media(const nlohmann::json& sp, const std::string& audio_pad, int per_image,
+                        std::vector<imp::ChatMessage>& msgs) {
+    const size_t n_clips = imp::server::count_vision_marks(msgs, imp::server::kAudioPartMark);
+    if (!imp::server::place_audio_pads(msgs, audio_pad, n_clips, true).empty())
+        return false;
+    return place_images(sp["boi"], sp["image"], sp["eoi"], per_image, msgs);
 }
 
 }  // namespace gemma4v_fx
