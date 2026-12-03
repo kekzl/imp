@@ -167,10 +167,7 @@ skip_dirs = ["apa"]
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gemma4(const std::string& text) const" = 42
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_gpt2(const std::string& text) const" = 36
 "src/model/tokenizer.cpp::std::vector<int32_t> Tokenizer::encode_spm(const std::string& text, bool no_prefix) const" = 37
-"src/model/weight_upload.cpp::bool Model::upload_weights_gpu(QType compute_dtype, cudaStream_t stream, size_t expert_reserve_bytes, bool warm_cache, const std::string& warm_cache_dir)" = 107
-"src/model/weight_upload.cpp::static bool upload_expert_weights(std::vector<TransformerLayer>& layers, int n_layers, size_t expert_reserve_bytes, const UploadCtx& ctx)" = 85
-"src/model/weight_upload.cpp::static bool upload_layer_attention_weights(TransformerLayer& L, int i, const UploadCtx& ctx)" = 37
-"src/model/weight_upload.cpp::static bool upload_layer_ssm_weights(TransformerLayer& L, int i, const UploadCtx& ctx)" = 71
+"src/model/weight_upload_layers.cpp::static bool upload_layer_attention_weights(TransformerLayer& L, int i, const UploadCtx& ctx)" = 37
 "src/quant/nvfp4_gemm_smallm_v2.cu::__device__ __forceinline__ void smallm_v2_cta_body(const uint8_t* __restrict__ w_packed, const uint8_t* __restrict__ w_scales, const uint8_t* __restrict__ xq_packed, const uint8_t* __restrict__ xq_scales, float* __restrict__ ws_partials, OutT* __restrict__ y, float ts, int acc_flag, int M, int N_out, int K, int stripes, int n_base, int stripe, uint8_t* smem, uint64_t* bar_full, uint64_t* bar_empty)" = 30
 "src/runtime/config.cpp::bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::string& raw, bool* value_ok = nullptr)" = 28
 "src/runtime/cuda_graph.cu::bool CudaGraphConditionalRunner::setup(GraphExecutor* executor, const InferenceState& state_template, int32_t first_token, Config config, cudaStream_t stream)" = 62

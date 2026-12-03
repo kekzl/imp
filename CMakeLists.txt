@@ -250,6 +250,9 @@ set(IMP_MODEL_SOURCES
     src/model/expert_pack.cpp
     src/model/host_expert_pin.cpp
     src/model/weight_upload.cpp
+    src/model/weight_upload_experts.cpp
+    src/model/weight_upload_layers.cpp
+    src/model/weight_upload_mtp.cpp
     src/model/host_embedding.cpp
     src/model/tokenizer.cpp
     src/model/tokenizer_json.cpp
