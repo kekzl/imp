@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <thread>
 
 namespace imp {
 
@@ -386,6 +387,50 @@ void NGramTable::gather(const int64_t* ids, int n, uint16_t* out) const {
         for (int j = 0; j < head_dim_; j++)
             o[j] = ngram_fp8_to_half(p[j], scale_);
     }
+}
+
+void NGramTable::gather_raw(const int64_t* ids, int n, uint8_t* out) const {
+    const size_t count = static_cast<size_t>(n) * n_heads_;
+    const size_t hd = static_cast<size_t>(head_dim_);
+    // Rows [b, e): returns the out-of-range count (zeroed rows).
+    auto run = [&](size_t b, size_t e) -> int64_t {
+        int64_t bad = 0;
+        for (size_t i = b; i < e; i++) {
+            uint8_t* o = out + (i * hd);
+            const int64_t id = ids[i];
+            if (id < 0 || id >= total_rows_) {
+                std::memset(o, 0, hd);
+                if (bad++ == 0 && n_out_of_range_ == 0)
+                    IMP_LOG_ERROR("ngram table: id %lld outside [0, %lld), row zeroed",
+                                  static_cast<long long>(id), static_cast<long long>(total_rows_));
+                continue;
+            }
+            auto it = std::upper_bound(shards_.begin(), shards_.end(), id,
+                                       [](int64_t v, const Shard& s) { return v < s.row_start; });
+            --it;
+            std::memcpy(o, it->data + (static_cast<size_t>(id - it->row_start) * hd), hd);
+        }
+        return bad;
+    };
+    constexpr size_t kParallelRows = 8192;
+    const int n_threads = count < kParallelRows
+                              ? 1
+                              : static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
+    if (n_threads == 1) {
+        n_out_of_range_ += run(0, count);
+        return;
+    }
+    std::vector<int64_t> bad(n_threads, 0);
+    std::vector<std::thread> pool;
+    pool.reserve(n_threads - 1);
+    const size_t per = (count + n_threads - 1) / n_threads;
+    for (int t = 1; t < n_threads; t++)
+        pool.emplace_back([&, t] { bad[t] = run(std::min(count, t * per), std::min(count, (t + 1) * per)); });
+    bad[0] = run(0, std::min(count, per));
+    for (auto& th : pool)
+        th.join();
+    for (int64_t b : bad)
+        n_out_of_range_ += b;
 }
 
 }  // namespace imp

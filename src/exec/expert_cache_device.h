@@ -156,6 +156,10 @@ public:
     // runs on the host; a graph replay does not, so the engine calls it before each replayed
     // decode step. No-op when nothing moved or no layer is ready.
     void take_over(cudaStream_t stream);
+    // Stages every key of each non-tiered layer whose pool holds all 3 * n_experts of them, on
+    // `stream`: prefill staging reads only resolved slots, so an unwarmed key crossed PCIe on every
+    // prefill (Qwen4-35B-A3B, fresh server: 4857 tok/s at 3789 tokens). Returns the layers warmed.
+    int warm_full_layers(int top_k, cudaStream_t stream);
 
     // Prefill staging on `stream`: copies every expert the routing touched
     // (expert_offsets[e + 1] > expert_offsets[e]) for all three projections from the mapped
@@ -167,8 +171,13 @@ public:
                        size_t pb, size_t mb, cudaStream_t stream);
     // Block form: experts [e0, e0 + n) of projection proj0 into slot 0 and proj1 (-1 = none) into
     // slot 1, block-local index (packed at slot + i * pb, micro-scales at slot + n * pb + i * mb).
-    [[nodiscard]] bool stage_touched_range(int layer, const int32_t* expert_offsets, char* stage_buf, size_t proj_bytes,
-                             size_t pb, size_t mb, int e0, int n, int proj0, int proj1, cudaStream_t stream);
+    // b_ptrs ([3 * ptr_stride] device B-pointer arrays) on a layer whose pool holds every key:
+    // every expert of the block gets its B pointer there, a slot-resident one pointing at its slot
+    // (packed bytes not copied); *b_ptrs_written tells whether that happened.
+    [[nodiscard]] bool stage_touched_range(int layer, const int32_t* expert_offsets, char* stage_buf,
+                                           size_t proj_bytes, size_t pb, size_t mb, int e0, int n, int proj0,
+                                           int proj1, cudaStream_t stream, const void** b_ptrs = nullptr,
+                                           int ptr_stride = 0, bool* b_ptrs_written = nullptr);
 
     // Next-layer prefetch (expert_cache_prefetch.cu). enable_prefetch allocates the
     // pending lists and the predict scratch; false = off. predict_topk: top_k ids of logits[ne] into
