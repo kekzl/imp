@@ -5,11 +5,14 @@
 
 #include "compute/inkling_ops.h"
 #include "core/cuda_raii.h"
+#include "exec/inkling_arena.h"
+#include "exec/inkling_checkpoints.h"
 #include "exec/inkling_kv_layout.h"
+#include "exec/inkling_kv_views.h"
+#include "exec/inkling_lookahead.h"
 #include "exec/inkling_registry.h"
 #include "exec/inkling_slab_layout.h"
 #include "exec/inkling_slot_table.h"
-#include "memory/host_pinned.h"
 #include "memory/snapshot_piece.h"
 #include "model/inkling_weights.h"
 
@@ -23,24 +26,6 @@
 #include <vector>
 
 namespace imp {
-
-// Draft model of the decode lookahead (exec/inkling_draft.h in the engine, a stub in tests).
-struct InklingSpecHooks {
-    // Feature rows of the positions [pos0, pos0 + n): fp32 planes [n_features][cap][hidden], the
-    // residual stream at the tapped applications and the normed final state. Rows of a lookahead
-    // call arrive before they are confirmed; a later call at the same position replaces them.
-    std::function<void(const float* feat, int cap, int n, int pos0, cudaStream_t s)> on_rows;
-    // Up to kGraphRows - 1 tokens expected after anchor (the token at pos, d_emb its embedding row,
-    // device fp16 [hidden]); returns their count, 0 = no lookahead for this step.
-    std::function<int(int32_t anchor, const half* d_emb, int pos, int32_t* out, cudaStream_t s)> propose;
-    // The sequence goes on from position keep (0 = a new one): rows from there on are void. May be empty.
-    std::function<void(int keep)> restart;
-    // Cross-slot snapshot (B-111 S4, InklingSnapLayout draft part at entry offset off): the draft's rows of
-    // the window before pos as pieces, and back from an entry as a sequence that goes on at pos. May be
-    // empty.
-    std::function<bool(int pos, size_t off, std::vector<SnapshotPiece>& out, cudaStream_t s)> save;
-    std::function<bool(int pos, const std::byte* entry, size_t off, cudaStream_t s)> load;
-};
 
 // The active LoRA adapter on q / k / v / o (B-111 S5): t = fp32 rank scratch [rows][max_rank] of the q, k
 // and v streams (o reuses t[0]). a == null: no delta kernel runs.
@@ -61,21 +46,14 @@ public:
     // scratch: a forward of the same sizes whose per-call buffers this one uses too (the slots of a
     // runtime run one after the other on one stream); it must outlive this one.
     // own_kv: the full-attention K/V live in max_ctx rows of this forward behind an identity block table
-    // (tests, tools); false = the engine's paged pool, bind_kv() and set_table() before run().
+    // (tests, tools); false = the engine's paged pool, kv().bind() and kv().set_table() before run().
     // state: this slot's region of the engine's slab (inkling_slab_layout(w.cfg, max_tokens)), holding the
     // conv state and the sliding rings; null = a one-slot slab of its own.
     [[nodiscard]] bool init(const InklingWeights& w, VRAMAllocator& va, int max_tokens, int max_ctx,
                             const InklingForward* scratch = nullptr, bool own_kv = true,
                             std::byte* state = nullptr);
-    // Pool K/V: k[l] / v[l] = base of pool layer l (inkling_kv_apps order, kKVBlockSize positions per
-    // block, [pos][n_kv][hd] within one). The regions must outlive this forward and never move.
-    [[nodiscard]] bool bind_kv(std::span<half* const> k, std::span<half* const> v);
-    // The sequence's block table for the next run(): n entries of d_table (device) copied on s. It must
-    // cover position() + T + kInklingKvAhead of that call.
-    void set_table(const int* d_table, int n, cudaStream_t s);
-    // The table the full-attention K/V are read through (device, table_cap() entries, never moves).
-    [[nodiscard]] const int* table() const { return blocks_; }
-    [[nodiscard]] int table_cap() const { return n_blocks_; }
+    // Where the attention K/V live: pool binding and the block table of the next run().
+    [[nodiscard]] InklingKvViews& kv() { return kv_; }
     [[nodiscard]] const InklingConfig& config() const { return w_->cfg; }
     // Forgets the sequence: position 0, zero conv state.
     void reset(cudaStream_t s);
@@ -85,12 +63,8 @@ public:
     // tokens shares with it, at most limit, and returns that position, 0 = from scratch. The next run()
     // starts there; the K/V of the positions before it must be in the table set for that run.
     [[nodiscard]] int rewind(std::span<const int32_t> tokens, cudaStream_t s, int limit = INT_MAX);
-    // True when a checkpoint exists: recycling the slot would lose a prefix another prompt could reuse.
-    [[nodiscard]] bool reusable() const { return ckpt_valid_ > 0; }
-    // Pinned host bytes planned at init for the conv-state checkpoints (inkling_checkpoint_slots of them),
-    // and the checkpoints a rewind can still reach.
-    [[nodiscard]] size_t checkpoint_bytes() const { return ckpt_host_.bytes(); }
-    [[nodiscard]] int checkpoints_held() const;
+    // The conv-state checkpoints of the sequence (planned at init, inkling_checkpoint_slots of them).
+    [[nodiscard]] const InklingCheckpoints& checkpoints() const { return ck_; }
 
     // Cross-slot prefix reuse (B-111 S4) through RecurrentSnapshotStore entries of snapshot_bytes()
     // (inkling_snap_layout): the highest checkpoint position whose state this slot can still give for tokens
@@ -101,14 +75,13 @@ public:
     void set_snapshot_draft(const InklingDraftConfig* d);
     [[nodiscard]] size_t snapshot_bytes() const { return snap_.bytes; }
     [[nodiscard]] bool snapshot_has_draft() const {
-        return snap_.draft_bytes > 0 && static_cast<bool>(spec_.save);
+        return snap_.draft_bytes > 0 && static_cast<bool>(look_.hooks().save);
     }
     [[nodiscard]] bool snapshot_plans_draft() const { return snap_.draft_bytes > 0; }
     [[nodiscard]] int snapshot_pos(std::span<const int32_t> tokens) const;
     [[nodiscard]] bool snapshot_pieces(int pos, std::vector<SnapshotPiece>& out, cudaStream_t s);
     [[nodiscard]] bool restore(std::span<const int32_t> tokens, const void* entry, int pos, cudaStream_t s,
                                bool with_draft = true);
-    [[nodiscard]] bool has_lookahead() const { return static_cast<bool>(spec_.propose); }
     // Banned-phrase rewind (B-111 S6). conv_snapshot: the conv state at position() into dst (device,
     // conv_state_bytes()), a stored lookahead call's last confirmed row, not its drafts. seek: the sequence
     // goes on at pos <= position() from conv, a state taken at pos (device or pinned host); false = the
@@ -119,12 +92,10 @@ public:
     void conv_snapshot(float* dst, cudaStream_t s);
     [[nodiscard]] bool reaches(int pos) const;
     [[nodiscard]] bool seek(int pos, const float* conv, cudaStream_t s);
-    // The own checkpoint at pos (on the grid, still held), pinned host; null = none.
-    [[nodiscard]] const float* checkpoint_state(int pos) const;
     // The position rewind(tokens) would return; changes nothing.
     [[nodiscard]] int match(std::span<const int32_t> tokens) const;
     static constexpr int kGraphRows = kInklingGraphRows;  // rows of the largest call = anchor + drafts
-    static constexpr int kGrid = 256;     // checkpoint distance
+    static constexpr int kGrid = InklingCheckpoints::kGrid;  // checkpoint distance
     // Rows per forward segment: a 3111-token prefill ran 2590 tok/s at 256 and 3688 at 1024.
     static constexpr int kSeg = kInklingSeg;
     static constexpr int kSlack = kInklingSlack;  // sliding K/V behind the window: how far rewind may go
@@ -153,28 +124,13 @@ public:
 
     // Decode lookahead: a one-row call drafts the next tokens, runs anchor + drafts as one call and
     // serves the following one-row calls from it while their tokens equal the drafts; the first other
-    // token puts the conv state back to the last confirmed row. taps: visit indices whose input
-    // stream is a feature plane (the last entry stands for the normed final state); embed: the token
-    // embedding table [vocab, hidden] the draft rows are read from. look: this slot's lookahead region of
-    // the engine's slab (planned for taps.size() taps and this segment), empty = allocated here.
+    // token puts the conv state back to the last confirmed row. taps, embed: InklingLookahead::bind.
+    // look: this slot's lookahead region of the engine's slab (planned for taps.size() taps and this
+    // segment), empty = allocated here.
     [[nodiscard]] bool enable_lookahead(InklingSpecHooks hooks, std::vector<int> taps, const half* embed,
                                         const InklingLookRegion& look = {});
-    // Lookahead steps, draft rows run, draft rows confirmed since init.
-    struct SpecStats {
-        long steps = 0, drafted = 0, accepted = 0;
-        long confirmed[kGraphRows] = {};  // steps that ended with this many draft rows confirmed
-        long paused = 0;                  // one-row steps taken while the draft was paused
-        long proposals = 0;               // draft calls
-        double propose_ms = 0.0;          // their wall time (each ends in a stream synchronize)
-    };
-    SpecStats spec_stats() const { return stats_; }
-    // The last run(): its row in the stored lookahead call (0 = the call itself ran), -1 = no stored call.
-    [[nodiscard]] int look_row() const { return look_row_; }
-    // That call's states [rows][hidden] (what the final norm reads) and its row count.
-    [[nodiscard]] const half* look_states(int& rows) const {
-        rows = look_n_;
-        return look_h_;
-    }
+    // The lookahead's state: whether it is on, its counters, the stored call.
+    [[nodiscard]] const InklingLookahead& lookahead() const { return look_; }
     // Tests: off = one-row calls launch every conv site on its own, as calls of more rows do.
     void set_fused_sites(bool on) { fuse_ = on; }
     // Calls of up to 8 rows read the dense projections as I8B32 from d (set before the first run();
@@ -213,42 +169,20 @@ private:
     // with rank scratch t[plane]; nothing without an adapter or a pair for (layer, p).
     void delta_(int layer, LoraProj p, int plane, const half* x, int ldx, half* y, int ldy, int T,
                 cudaStream_t s);
-    void* alloc_(size_t bytes);
-    // inkling_forward_attn.cu: the block table and, own_kv, the full-attention K/V behind it; the
-    // attention of application app over the q, rel, sink, gate rows in proj_h_ (q_stride halves apart).
-    [[nodiscard]] bool init_kv_(bool own);
+    // inkling_forward_attn.cu: the attention of application app over the q, rel, sink, gate rows in
+    // proj_h_ (q_stride halves apart).
     void attend_(const InklingLayer& ly, size_t app, bool global, int T, int q_stride, cudaStream_t s);
     cudaStream_t fork_(cudaStream_t s, int i);
     void join_(cudaStream_t side, cudaStream_t s, int i);
-    // Host copy of the conv state when the sequence stands on the grid.
-    void checkpoint_(cudaStream_t s, const float* state);
-    void checkpoint_at_(int grid, cudaStream_t s, const float* state);
-    // Checkpoint g's conv state in the planned host ring; held_: g is this sequence's and not overwritten.
-    [[nodiscard]] float* ckpt_at_(int g) const;
-    [[nodiscard]] bool held_(int g) const;
-    // Positions of tokens that agree with the history, up to lim.
-    [[nodiscard]] int agree_(std::span<const int32_t> tokens, size_t lim) const;
     // Grid rows inside the running many-row segment, for the conv site at off floats into app's state.
     [[nodiscard]] inkling::ConvMarks marks_(size_t app, size_t off) const;
-    // run() for one row with the lookahead on; settle_ makes the conv state the confirmed one.
+    // run() for one row with the lookahead on.
     [[nodiscard]] bool step_spec_(half* h, int32_t tok, cudaStream_t s);
-    void settle_(cudaStream_t s);
-    void conv_at_(int row, float* dst, cudaStream_t s);
-    [[nodiscard]] bool draft_due_();
-    // A request starts from the same draft policy state whatever the slot served before: the same prompt
-    // then drafts at the same steps (a resend at temperature 0 gave two texts otherwise).
-    void reset_draft_policy_() { mean_hits_ = mean_rows_ = 0.0f, tried_ = pause_ = 0, drafted_ = false; }
     [[nodiscard]] bool segment_(half* hs, int seg, cudaStream_t s, const int32_t* ids, int32_t image_token);
-    struct ConvLog {
-        float *k = nullptr, *v = nullptr, *attn = nullptr, *mlp = nullptr;
-    };
-    ConvLog conv_log_at_(size_t app, int T) const;
-    void tap_features_(int T, cudaStream_t s);
     // peers: the step of T rows of sequences (seq_ = d_seq_ while it is captured) into peer_exec_.
     void capture_decode_(int T, cudaStream_t s, bool peers = false);
     // run_peers: whether p can be row of a call on this forward, and its bookkeeping before and after.
     [[nodiscard]] bool peer_fits_(const InklingForward& p, int pos) const;
-    [[nodiscard]] bool kv_follows_(const InklingForward& p) const;
     [[nodiscard]] bool peers_fit_(std::span<half* const> rows, std::span<InklingForward* const> peers,
                                   const int* pos) const;
     void peer_rows_(std::span<half* const> rows, bool in, cudaStream_t s);
@@ -257,44 +191,23 @@ private:
     void peer_end_(const float* feat, int cap, cudaStream_t s);
     // I3: drops the captured steps of an older graph epoch; the caller captures again as on first use.
     void drop_stale_graphs_(cudaStream_t s);
-    float* F_(size_t n) { return static_cast<float*>(alloc_(n * sizeof(float))); }
-    half* Hf_(size_t n) { return static_cast<half*>(alloc_(n * sizeof(half))); }
 
     const InklingWeights* w_ = nullptr;
     const InklingDense8* dense8_ = nullptr;
     const InklingLora* lora_ = nullptr;
-    VRAMAllocator* va_ = nullptr;
     int max_tokens_ = 0, max_ctx_ = 0, seg_ = 0, ring_ = 0, pos_ = 0, nb_ = 0, app_seq_ = 0;
     bool ok_ = true;
-    std::vector<VramOwned<std::byte>> owned_;
-    // Block table of the full-attention K/V, kKVBlockSize rows per entry: the pool's (set_table) or, own
-    // K/V, the identity over their rows; table_rows_: the positions its last set_table covers (a call and
-    // its lookahead rows stay below). kv_bound_: k_ / v_ of those applications point at memory.
-    int* blocks_ = nullptr;
-    int n_blocks_ = 0, table_rows_ = 0;
-    bool kv_bound_ = false;
-    // Per-call buffers in allocation order: a forward given as scratch hands them out again.
-    std::vector<void*> scratch_;
-    const InklingForward* share_ = nullptr;
-    size_t scratch_i_ = 0;
-    bool scratch_on_ = false, attn_gemm_ = true;
+    InklingArena arena_;
+    InklingKvViews kv_;
+    bool attn_gemm_ = true;
     float* ckpt_stage_ = nullptr;  // conv states at up to 3 grid rows inside a segment
     int marks_n_ = 0, marks_row_[3] = {};
-    std::vector<half*> k_, v_;        // per application, views of the slot's rings (null: full attention)
     std::vector<float*> conv_state_;  // per application: k [3, KD], v [3, KD], attn [3, H], mlp [3, H]
     size_t conv_state_floats_ = 0;
     float* conv_all_ = nullptr;  // the n_apps conv states, contiguous at the slot's offset 0
     InklingSlabLayout layout_;   // of the slot conv_all_ starts
     InklingSnapLayout snap_;     // a snapshot entry (set_snapshot_draft adds the draft part)
-    // Conv state at position g * kGrid in slot (g - 1) % ckpt_n_ of a pinned ring planned at init (I2, I5).
-    PinnedBuffer ckpt_host_;
-    int ckpt_n_ = 0;
-    int ckpt_valid_ = 0;  // checkpoints ckpt_lo_..ckpt_valid_ belong to this sequence
-    int ckpt_free_ = 0;   // checkpoints 1..ckpt_free_ are dead: too far back to resume, or overwritten
-    int ckpt_lo_ = 1;     // a restore at checkpoint g: the ones before it are another sequence's
-    int hw_ = 0;                            // highest position written since the last start at 0
-    std::vector<int32_t> hist_;             // tokens of the sequence; rows [0, pos_) are computed
-    bool armed_ = false;                    // rewind() set hist_ for the run that follows
+    InklingCheckpoints ck_;
     // fp32 [max_tokens, hidden]
     float *h_ = nullptr, *bs_[4] = {}, *pre_h_ = nullptr, *msrc_[4] = {}, *mix_[3] = {};
     float *msg_[4] = {}, *g_[3] = {}, *gd_ = nullptr, *res2_ = nullptr,
@@ -333,22 +246,7 @@ private:
     uint64_t decode_epoch_ = 0;  // graph_epoch() every held decode_exec_ was captured under
     bool fuse_ = true;
     inkling::MixPre tail_;
-    // Lookahead (enable_lookahead): feature planes of the running call, the conv state before the
-    // stored call and that call's conv inputs, its final rows and tokens.
-    InklingSpecHooks spec_;
-    std::vector<int> taps_;
-    const half* embed_ = nullptr;
-    float *feat_ = nullptr, *conv_pre_ = nullptr, *conv_log_ = nullptr, *conv_tmp_ = nullptr;
-    half* look_h_ = nullptr;
-    int32_t* d_look_ids_ = nullptr;
-    int look_pos0_ = -1, look_n_ = 0, look_hits_ = 0, look_row_ = -1;
-    // Pay-off of the draft: running means of confirmed and drafted rows per drafting step, steps since
-    // the draft was (re)started, and the plain steps left while it is paused.
-    float mean_hits_ = 0.0f, mean_rows_ = 0.0f;
-    int tried_ = 0, pause_ = 0;
-    bool drafted_ = false;  // the last step asked the draft
-    int32_t look_tok_[kGraphRows] = {};
-    SpecStats stats_;
+    InklingLookahead look_;  // enable_lookahead
 };
 
 static_assert(kInklingKvAhead == InklingForward::kGraphRows - 1, "a lookahead call writes kGraphRows rows");

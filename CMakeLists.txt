@@ -646,6 +646,9 @@ set(IMP_EXEC_SOURCES
     src/exec/inkling_forward_snapshot.cpp
     src/exec/inkling_forward_moe.cpp
     src/exec/inkling_forward_attn.cu
+    src/exec/inkling_arena.cpp
+    src/exec/inkling_checkpoints.cpp
+    src/exec/inkling_lookahead.cpp
     src/exec/inkling_registry.cpp
     src/exec/executor_gated_residual.cpp
     src/exec/gemm/gemm_router_fp32_residual.cpp

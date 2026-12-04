@@ -11,5 +11,4 @@
 threshold = 60
 
 [baseline]
-"src/exec/inkling_forward.h::InklingForward" = 84
 "src/runtime/engine.h::Engine" = 87

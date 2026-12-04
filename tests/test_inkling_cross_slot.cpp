@@ -60,7 +60,7 @@ TEST(InklingCrossSlot, RestoredPrefixMatchesAFreshRun) {
         ASSERT_TRUE(B.init(fx.w, fx.va, 512, ctx, nullptr, /*own_kv=*/false));
         ASSERT_TRUE(fresh.init(fx.w, fx.va, 512, ctx));
         // One pool of 2 x nb blocks: a's sequence in [0, nb), B's other prompt in [nb, 2 nb).
-        const int nb = A.table_cap();
+        const int nb = A.kv().table_cap();
         std::vector<half*> k, v;
         for (int i = 0; i < 2 * l.n_global; ++i) {
             void* d = nullptr;
@@ -77,11 +77,11 @@ TEST(InklingCrossSlot, RestoredPrefixMatchesAFreshRun) {
         owned.push_back(d_tbl);
         ASSERT_EQ(cudaMemcpy(d_tbl, ids.data(), ids.size() * sizeof(int), cudaMemcpyHostToDevice),
                   cudaSuccess);
-        ASSERT_TRUE(A.bind_kv(k, v));
-        ASSERT_TRUE(B.bind_kv(k, v));
-        A.set_table(d_tbl, nb, nullptr);
+        ASSERT_TRUE(A.kv().bind(k, v));
+        ASSERT_TRUE(B.kv().bind(k, v));
+        A.kv().set_table(d_tbl, nb, nullptr);
         const auto foreign = [&] {  // B's rings and conv state hold another sequence
-            B.set_table(d_tbl + nb, nb, nullptr);
+            B.kv().set_table(d_tbl + nb, nb, nullptr);
             return !run_rows(B, fx.w, other, 0, {256}).empty();
         };
         ASSERT_TRUE(foreign());
@@ -104,7 +104,7 @@ TEST(InklingCrossSlot, RestoredPrefixMatchesAFreshRun) {
             const auto e = store.find(1);
             ASSERT_TRUE(e);
             EXPECT_EQ(e->on_host, tier == 1);
-            B.set_table(d_tbl, nb, nullptr);
+            B.kv().set_table(d_tbl, nb, nullptr);
             ASSERT_TRUE(B.restore(b, e->data, 256, nullptr));
             EXPECT_EQ(B.position(), 256);
             EXPECT_EQ(B.match(b), 256);  // its own checkpoint from here on
@@ -167,7 +167,7 @@ TEST(InklingCrossSlot, RestoredDraftDraftsAsTheSlotThatRanThePrefix) {
         InklingDraft dA, dB;
         ASSERT_TRUE(A.init(fx.w, fx.va, 512, ctx, nullptr, /*own_kv=*/false));
         ASSERT_TRUE(B.init(fx.w, fx.va, 512, ctx, nullptr, /*own_kv=*/false));
-        const int nb = A.table_cap();
+        const int nb = A.kv().table_cap();
         std::vector<half*> k, v;  // the target's 8 pool layers, then the draft's
         for (int i = 0; i < 2 * l.n_layers(); ++i) {
             void* d = nullptr;
@@ -186,18 +186,18 @@ TEST(InklingCrossSlot, RestoredDraftDraftsAsTheSlotThatRanThePrefix) {
                   cudaSuccess);
         const size_t dl = static_cast<size_t>(l.draft_layer);
         for (auto [f, d] : {std::pair{&A, &dA}, std::pair{&B, &dB}}) {
-            ASSERT_TRUE(f->bind_kv(k, v));
+            ASSERT_TRUE(f->kv().bind(k, v));
             ASSERT_TRUE(d->init(dw, fx.va, ctx, 512, InklingForward::kSeg + InklingForward::kSlack, false));
-            ASSERT_TRUE(d->bind_kv(k[dl], v[dl], f->table()));
+            ASSERT_TRUE(d->bind_kv(k[dl], v[dl], f->kv().table()));
             ASSERT_TRUE(f->enable_lookahead(d->hooks(), dw.cfg.taps, fx.w.embed));
             f->set_snapshot_draft(&dw.cfg);
         }
         // B's draft and rings hold another prompt and 40 steps of its decode, on the other pool blocks.
-        B.set_table(d_tbl + nb, nb, nullptr);
+        B.kv().set_table(d_tbl + nb, nb, nullptr);
         ASSERT_FALSE(run_rows(B, fx.w, other, 0, {256}).empty());
         for (int pos = 300; pos < 340; ++pos)
             ASSERT_FALSE(st.step(B, other[static_cast<size_t>(pos - 300)], pos).empty());
-        A.set_table(d_tbl, nb, nullptr);
+        A.kv().set_table(d_tbl, nb, nullptr);
         ASSERT_FALSE(run_rows(A, fx.w, a, 0, {256}).empty());
         ASSERT_TRUE(A.snapshot_has_draft());
         ASSERT_EQ(A.snapshot_bytes(),
@@ -210,7 +210,7 @@ TEST(InklingCrossSlot, RestoredDraftDraftsAsTheSlotThatRanThePrefix) {
         ASSERT_EQ(cudaStreamSynchronize(st.s), cudaSuccess);
         const auto e = store.find(1);
         ASSERT_TRUE(e);
-        B.set_table(d_tbl, nb, nullptr);
+        B.kv().set_table(d_tbl, nb, nullptr);
         EXPECT_FALSE(
             B.restore(b, e->data, 256, nullptr, /*with_draft=*/false));  // a draft slot needs its rows
         ASSERT_TRUE(B.restore(b, e->data, 256, nullptr));
@@ -218,7 +218,7 @@ TEST(InklingCrossSlot, RestoredDraftDraftsAsTheSlotThatRanThePrefix) {
         InklingForward* fw[2] = {&A, &B};
         for (int g = 0; g < 2; ++g) {
             InklingForward& f = *fw[g];
-            const InklingForward::SpecStats s0 = f.spec_stats();
+            const InklingSpecStats s0 = f.lookahead().stats();
             rows[g] = run_rows(f, fx.w, b, 256, {});
             ASSERT_FALSE(rows[g].empty());
             for (int pos = 310; pos < 310 + steps; ++pos) {
@@ -226,8 +226,8 @@ TEST(InklingCrossSlot, RestoredDraftDraftsAsTheSlotThatRanThePrefix) {
                 ASSERT_FALSE(r.empty());
                 dec[g].insert(dec[g].end(), r.begin(), r.end());
             }
-            accepted[g] = f.spec_stats().accepted - s0.accepted;
-            drafted[g] = f.spec_stats().drafted - s0.drafted;
+            accepted[g] = f.lookahead().stats().accepted - s0.accepted;
+            drafted[g] = f.lookahead().stats().drafted - s0.drafted;
         }
     }
     for (void* d : owned)
