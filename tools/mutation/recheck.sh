@@ -9,24 +9,27 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 MID=$1 BIN=$2 FILTER=$3 REPEATS=${4:-1}
-MODELS=${IMP_MODELS_DIR:-$HOME/models}
+MODELS=$(readlink -f "${IMP_MODELS_DIR:-$HOME/models}")
 CAT=tools/mutation/catalogue.json
 OUT=loop/evidence/recheck
 mkdir -p "$OUT"
 
+# python:3.13-slim, never host python3; repo, models dir and TMPDIR (holds the saved original) at host paths.
+T=${TMPDIR:-/tmp}
+py() {
+  docker run --rm -i -u "$(id -u):$(id -g)" -v "$PWD":"$PWD" -w "$PWD" -v "$T":"$T" -e TMPDIR="$T" \
+    -v "$MODELS":"$MODELS":ro -e IMP_MODELS_DIR="$MODELS" python:3.13-slim python3 "$@"
+}
+# Model env = run.py MODEL_ENV minus the paths missing here (a set-but-missing path fails the test).
+ENV_FILE="$T/imp_recheck_env"
+py tools/mutation/run.py --env-file "$ENV_FILE" || exit 2
+
 run() {
   docker run --rm --gpus all -v "$PWD":/src -v "$MODELS":/models \
-    -w /src/build-dev \
-    -e IMP_TEST_MODEL=/models/Qwen3-8B-Q8_0.gguf \
-    -e IMP_TEST_MOE_MODEL=/models/gpt-oss-20b-mxfp4.gguf \
-    -e IMP_TEST_MODEL_QWEN4B=/models/Qwen3-4B-Instruct-2507-Q8_0.gguf \
-    -e IMP_TEST_MODEL_LLAMA=/models/Llama-3.2-3B-Instruct-Q8_0.gguf \
+    -w /src/build-dev --env-file "$ENV_FILE" \
     imp:toolchain ./"$BIN" --gtest_filter="$FILTER" 2>&1
 }
 build() { docker run --rm -v "$PWD":/src -w /src imp:toolchain ninja -C /src/build-dev 2>&1; }
-# python:3.13-slim, never host python3; repo and TMPDIR (holds the saved original) at host paths.
-T=${TMPDIR:-/tmp}
-py() { docker run --rm -i -u "$(id -u):$(id -g)" -v "$PWD":"$PWD" -w "$PWD" -v "$T":"$T" -e TMPDIR="$T" python:3.13-slim python3 "$@"; }
 
 py - "$MID" <<'PY'
 import json, os, sys, pathlib
