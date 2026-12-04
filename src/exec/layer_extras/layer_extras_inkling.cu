@@ -43,7 +43,8 @@ int InklingRuntime::bind(int req, std::span<const int32_t> tokens) {
     // Smallest first: (longer kept prefix, holds a checkpoint, decodes without lookahead); the table
     // breaks a tie by bind tick.
     return table.bind(req, [&](size_t i) {
-        return std::tuple(-slots[i]->match(tokens), slots[i]->reusable(), !slots[i]->has_lookahead());
+        return std::tuple(-slots[i]->match(tokens), slots[i]->checkpoints().reusable(),
+                          !slots[i]->lookahead().on());
     });
 }
 
@@ -161,7 +162,7 @@ int LayerExtras::run_inkling_(const InferenceState& state, Tensor& h, int n, cud
             throw std::runtime_error("inkling2_loop: a prefill without a request id at position " +
                                      std::to_string(rt.pos[0]) + " (only position 0 of an unbound slot 0)");
         InklingForward& f = *rt.slots[static_cast<size_t>(s)];
-        f.set_table(state.block_tables, (rt.pos[0] + n + kKVBlockSize - 1) / kKVBlockSize, stream);
+        f.kv().set_table(state.block_tables, (rt.pos[0] + n + kKVBlockSize - 1) / kKVBlockSize, stream);
         ok = f.run(hd, n, rt.pos[0], stream, rt.ids.data(),
                    state.vision_embeddings ? state.vision_token_id : -1);
     }
@@ -185,23 +186,23 @@ void LayerExtras::inkling_look_logits_(int slot, cudaStream_t stream) {
     float* stash = static_cast<size_t>(slot) < rt.look_logits.size()
                        ? rt.look_logits[static_cast<size_t>(slot)]
                        : nullptr;
-    const int row = f.look_row();
+    const int row = f.lookahead().row();
     if (!stash || row < 0)
         return;
     const int64_t V = svc_.model->config().vocab_size;
     if (row == 0) {
         int rows = 0;
-        const half* hs = f.look_states(rows);
+        const half* hs = f.lookahead().states(rows);
         const int64_t hshape[2] = {rows, svc_.model->config().d_model}, lshape[2] = {rows, V};
         Tensor ht(const_cast<half*>(hs), QType::F16, 2, hshape, true);
         Tensor lt(stash, QType::F32, 2, lshape, true);
         rt.look_serial[static_cast<size_t>(slot)] = -1;
         if (!gemm_.lm_head_fp8_(ht, lt, stream))
             return;
-        rt.look_serial[static_cast<size_t>(slot)] = f.spec_stats().steps;
+        rt.look_serial[static_cast<size_t>(slot)] = f.lookahead().stats().steps;
     }
     // A call that ran while two sequences decoded has no logits here: its rows take the head themselves.
-    if (rt.look_serial[static_cast<size_t>(slot)] != f.spec_stats().steps)
+    if (rt.look_serial[static_cast<size_t>(slot)] != f.lookahead().stats().steps)
         return;
     rt.logit_src = stash + static_cast<size_t>(row) * static_cast<size_t>(V);
 }
@@ -223,7 +224,7 @@ bool InklingRuntime::decode(half* h, size_t ld, const int* tables, int stride, c
     };
     for (size_t i = 0; ok && i < N; ++i) {
         InklingForward& f = *slots[static_cast<size_t>(row_slot[i])];
-        f.set_table(tables + i * static_cast<size_t>(stride), stride, s);
+        f.kv().set_table(tables + i * static_cast<size_t>(stride), stride, s);
         half* row = h + i * ld;
         if (N == 1 || !batch_rows || f.serves(pos[i], ids[i])) {
             ok = f.run(row, 1, pos[i], s, &ids[i]);
@@ -286,7 +287,7 @@ bool InklingRuntime::bind_kv(KVCache& kv) {
     }
     draft_layer = l.draft_layer;
     for (auto& f : slots)
-        if (!f->bind_kv(kv_k, kv_v))
+        if (!f->kv().bind(kv_k, kv_v))
             return false;
     IMP_LOG_INFO("inkling2_loop: %d full-attention applications%s read their K/V from the paged KV pool",
                  l.n_global, l.draft_layer >= 0 ? " and the draft's context" : "");
@@ -329,7 +330,7 @@ void LayerExtras::inkling_attach_draft(cudaStream_t stream) {
         auto d = std::make_shared<InklingDraft>();
         if (!d->init(*w, *svc_.vram, rt.max_ctx, rt.cap, InklingForward::kSeg + InklingForward::kSlack,
                      /*own_kv=*/false, look) ||
-            !d->bind_kv(rt.kv_k[dl], rt.kv_v[dl], slot.table()) ||
+            !d->bind_kv(rt.kv_k[dl], rt.kv_v[dl], slot.kv().table()) ||
             !slot.enable_lookahead(d->hooks(), w->cfg.taps, static_cast<const half*>(emb.data), look))
             break;
         rt.drafts.push_back(std::move(d));

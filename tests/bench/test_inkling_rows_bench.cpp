@@ -117,7 +117,7 @@ TEST(InklingRows, DISABLED_SlotBatchCostBench) {
                                                        slab + sl.slot_bytes * static_cast<size_t>(i)));
             f[static_cast<size_t>(i)].set_dense8(&d8);
         }
-        const int nb = f[0].table_cap();
+        const int nb = f[0].kv().table_cap();
         const InklingKvLayout l = inkling_kv_apps(fx.w.cfg, false);
         const size_t KD = static_cast<size_t>(fx.w.cfg.n_kv_heads) * fx.w.cfg.head_dim;
         std::vector<half*> k, v;
@@ -138,8 +138,8 @@ TEST(InklingRows, DISABLED_SlotBatchCostBench) {
                        cudaMemcpyDeviceToDevice);
         for (int i = 0; i < kSlots; ++i) {
             InklingForward& g = f[static_cast<size_t>(i)];
-            ASSERT_TRUE(g.bind_kv(k, v));
-            g.set_table(d_tbl + static_cast<size_t>(i) * nb, nb, s);
+            ASSERT_TRUE(g.kv().bind(k, v));
+            g.kv().set_table(d_tbl + static_cast<size_t>(i) * nb, nb, s);
             std::vector<int32_t> ids(kPrompt);
             for (int j = 0; j < kPrompt; ++j)
                 ids[static_cast<size_t>(j)] = 1000 + 30000 * i + (j * 37) % 5000;

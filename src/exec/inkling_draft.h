@@ -85,7 +85,7 @@ public:
                             int back = InklingForward::kSeg + InklingForward::kSlack, bool own_kv = true,
                             const InklingLookRegion& look = {});
     // The full-context layer in the engine's pool: k / v its bases, table the slot's block table
-    // (InklingForward::table()). False: not exactly one such layer, the draft stays off.
+    // (InklingKvViews::table()). False: not exactly one such layer, the draft stays off.
     [[nodiscard]] bool bind_kv(half* k, half* v, const int* table);
     // The parts of InklingSpecHooks, see there.
     void on_rows(const float* feat, int cap, int n, int pos0, cudaStream_t s);

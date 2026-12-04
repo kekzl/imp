@@ -15,34 +15,20 @@ namespace imp {
 using namespace inkling;
 
 bool InklingForward::serves(int pos, int32_t tok) const {
-    const int j = look_pos0_ >= 0 ? pos - look_pos0_ : 0;
-    return static_cast<bool>(spec_.propose) && !tap && pos == pos_ && j >= 1 && j < look_n_ &&
-           tok == look_tok_[j];
+    return look_.on() && !tap && pos == pos_ && look_.stored(pos, tok) > 0;
 }
 
-// The full-attention K/V in the same pool, the sliding rings as far from this forward's as the conv state.
-bool InklingForward::kv_follows_(const InklingForward& p) const {
-    const InklingConfig& c = w_->cfg;
-    const auto at = [](const void* x) { return reinterpret_cast<intptr_t>(x); };
-    const intptr_t off = at(p.conv_all_) - at(conv_all_);
-    for (size_t a = 0; a < k_.size(); ++a) {
-        const intptr_t want = c.global[static_cast<size_t>(c.app_layer(static_cast<int>(a)))] ? 0 : off;
-        if (!k_[a] || !v_[a] || at(p.k_[a]) - at(k_[a]) != want || at(p.v_[a]) - at(v_[a]) != want)
-            return false;
-    }
-    return true;
-}
-
-// Same weights, slab layout, adapter and dense copies; the sequence at pos with room for one row.
+// Same weights, slab layout, adapter and dense copies; the sequence at pos with room for one row. The
+// full-attention K/V in the same pool, the sliding rings as far from this forward's as the conv state.
 bool InklingForward::peer_fits_(const InklingForward& p, int pos) const {
     const bool same = p.w_ == w_ && p.max_tokens_ == max_tokens_ && p.ring_ == ring_ && p.seg_ == seg_ &&
-                      p.conv_state_floats_ == conv_state_floats_ && p.lora_ == lora_ &&
-                      p.dense8_ == dense8_ && p.k_.size() == k_.size();
-    const bool ready = !p.tap && p.ok_ && p.kv_bound_ && p.conv_all_ && pos >= 1 && pos == p.pos_ &&
-                       pos + 1 <= p.max_ctx_ && pos + 1 <= p.table_rows_;
+                      p.conv_state_floats_ == conv_state_floats_ && p.lora_ == lora_ && p.dense8_ == dense8_;
+    const bool ready = !p.tap && p.ok_ && p.kv_.bound() && p.conv_all_ && pos >= 1 && pos == p.pos_ &&
+                       pos + 1 <= p.max_ctx_ && pos + 1 <= p.kv_.rows();
     // A peer's draft gets its rows from this forward's feature planes.
-    const bool draft = !p.spec_.on_rows || (feat_ && p.taps_ == taps_);
-    return same && ready && draft && kv_follows_(p);
+    const bool draft = !p.look_.hooks().on_rows || (look_.feat() && p.look_.taps() == look_.taps());
+    const intptr_t off = reinterpret_cast<intptr_t>(p.conv_all_) - reinterpret_cast<intptr_t>(conv_all_);
+    return same && ready && draft && kv_.follows(p.kv_, off);
 }
 
 bool InklingForward::peers_fit_(std::span<half* const> rows, std::span<InklingForward* const> peers,
@@ -78,25 +64,22 @@ void InklingForward::peer_rows_(std::span<half* const> rows, bool in, cudaStream
 // What run() does before a one-row call without drafts: the history, the stored lookahead call settled,
 // the step counted as a plain one by the draft policy.
 void InklingForward::peer_begin_(int32_t tok, cudaStream_t s) {
-    armed_ = false;
-    look_row_ = -1;
-    if (static_cast<size_t>(pos_) >= hist_.size())
-        hist_.push_back(tok);
-    if (spec_.propose) {
-        (void)draft_due_();
-        drafted_ = false;
-    }
-    settle_(s);
+    ck_.disarm();
+    look_.unserve();
+    ck_.record(pos_, &tok, 1);
+    if (look_.on())
+        (void)look_.due(pos_ + kGraphRows <= std::min(max_ctx_, kv_.rows()), /*ask=*/false);
+    look_.settle(pos_, conv_all_, s);
 }
 
 // What segment_ does after a one-row call: position, checkpoint on the grid, the draft's feature rows.
 void InklingForward::peer_end_(const float* feat, int cap, cudaStream_t s) {
     const int pos = pos_++;
-    hw_ = std::max(hw_, pos_);
+    ck_.wrote(pos_);
     if (pos_ % kGrid == 0)
-        checkpoint_(s, conv_all_);
-    if (spec_.on_rows)
-        spec_.on_rows(feat, cap, 1, pos, s);
+        ck_.store(pos_ / kGrid, s, conv_all_);
+    if (look_.hooks().on_rows)
+        look_.hooks().on_rows(feat, cap, 1, pos, s);
 }
 
 bool InklingForward::run_peers(std::span<half* const> rows, std::span<InklingForward* const> peers,
@@ -112,7 +95,7 @@ bool InklingForward::run_peers(std::span<half* const> rows, std::span<InklingFor
     for (int r = 0; r < n; ++r) {
         InklingForward& p = *peers[r];
         host[r].off = reinterpret_cast<intptr_t>(p.conv_all_) - reinterpret_cast<intptr_t>(conv_all_);
-        host[r].table = p.blocks_;
+        host[r].table = p.kv_.table();
         host[r].pos = pos[r];
         p.peer_begin_(ids[r], s);
     }
@@ -130,7 +113,7 @@ bool InklingForward::run_peers(std::span<half* const> rows, std::span<InklingFor
     peer_rows_(rows, /*in=*/false, s);
     const size_t H = static_cast<size_t>(w_->cfg.hidden);
     for (int r = 0; r < n; ++r)
-        peers[r]->peer_end_(feat_ ? feat_ + static_cast<size_t>(r) * H : nullptr, seg_, s);
+        peers[r]->peer_end_(look_.feat() ? look_.feat() + static_cast<size_t>(r) * H : nullptr, seg_, s);
     return ok_;
 }
 

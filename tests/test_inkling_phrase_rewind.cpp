@@ -89,20 +89,21 @@ TEST(InklingPhraseRewind, SeekReplaysTheRowsOfTheFirstRun) {
         for (int pos = P; pos < N; ++pos) {
             if (pos == kServed) {
                 ASSERT_EQ(f.position(), kServed);
-                ASSERT_EQ(f.look_row(), 3) << "the step before was the 3rd row served from the stored call";
+                ASSERT_EQ(f.lookahead().row(), 3)
+                    << "the step before was the 3rd row served from the stored call";
                 f.conv_snapshot(snap, st.s);
             }
             first[static_cast<size_t>(pos)] = st.step(f, t[static_cast<size_t>(pos)], pos);
             ASSERT_FALSE(first[static_cast<size_t>(pos)].empty());
         }
-        EXPECT_EQ(f.spec_stats().accepted, 6);
+        EXPECT_EQ(f.lookahead().stats().accepted, 6);
     }
-    EXPECT_EQ(f.checkpoint_state(kGridPos + 1), nullptr);  // off the grid
+    EXPECT_EQ(f.checkpoints().state(kGridPos + 1), nullptr);  // off the grid
     EXPECT_FALSE(f.seek(N + 1, snap, nullptr));            // ahead of the sequence
     EXPECT_EQ(f.position(), N);
     for (const int back : {kGridPos, kServed}) {
         Stepper st(fx.w);
-        const float* from = back == kGridPos ? f.checkpoint_state(kGridPos) : snap;
+        const float* from = back == kGridPos ? f.checkpoints().state(kGridPos) : snap;
         ASSERT_NE(from, nullptr);
         ASSERT_TRUE(f.seek(back, from, st.s));
         ASSERT_EQ(f.position(), back);

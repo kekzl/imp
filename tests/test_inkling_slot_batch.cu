@@ -72,7 +72,7 @@ struct Bench {
             EXPECT_TRUE(f[static_cast<size_t>(i)].init(w, fixture().va, 512, ctx, i ? &f[0] : nullptr,
                                                        /*own_kv=*/false,
                                                        slab + sl.slot_bytes * static_cast<size_t>(i)));
-        nb = f[0].table_cap();
+        nb = f[0].kv().table_cap();
         const InklingKvLayout l = inkling_kv_apps(w.cfg, false);
         const size_t KD = static_cast<size_t>(w.cfg.n_kv_heads) * w.cfg.head_dim;
         std::vector<half*> k, v;
@@ -89,8 +89,8 @@ struct Bench {
         d_tbl = static_cast<int*>(alloc(ids.size() * sizeof(int)));
         cudaMemcpy(d_tbl, ids.data(), ids.size() * sizeof(int), cudaMemcpyHostToDevice);
         for (int i = 0; i < slots; ++i) {
-            EXPECT_TRUE(f[static_cast<size_t>(i)].bind_kv(k, v));
-            f[static_cast<size_t>(i)].set_table(d_tbl + static_cast<size_t>(i) * nb, nb, s);
+            EXPECT_TRUE(f[static_cast<size_t>(i)].kv().bind(k, v));
+            f[static_cast<size_t>(i)].kv().set_table(d_tbl + static_cast<size_t>(i) * nb, nb, s);
         }
         d_f = static_cast<float*>(alloc(8 * static_cast<size_t>(H) * sizeof(float)));
         d_h = static_cast<half*>(alloc(8 * static_cast<size_t>(H) * sizeof(half)));
@@ -307,7 +307,7 @@ TEST(InklingSlotBatch, StoredLookaheadCallEndsBeforeRowsOfSequences) {
         ASSERT_FALSE(run_rows(b.f[i], fx.w, prompts[i], 0, {}, st.s).empty());
     Err e;
     int stored = 0, served_after = 0;
-    const long drafted0 = b.f[1].spec_stats().drafted;
+    const long drafted0 = b.f[1].lookahead().stats().drafted;
     for (int k = 0; k < kSteps; ++k) {
         const int32_t t0 = ref.tok[0][static_cast<size_t>(k)], t1 = ref.tok[1][static_cast<size_t>(k)];
         const int p0 = static_cast<int>(prompts[0].size()) + k, p1 = P1 + k;
@@ -326,7 +326,7 @@ TEST(InklingSlotBatch, StoredLookaheadCallEndsBeforeRowsOfSequences) {
         for (size_t i = 0; i < 2; ++i)
             e.add(out[i].data(), ref.state[i][static_cast<size_t>(k)].data(), out[i].size());
     }
-    const long drafted = b.f[1].spec_stats().drafted - drafted0;
+    const long drafted = b.f[1].lookahead().stats().drafted - drafted0;
     std::printf(
         "slot batch with lookahead: %ld draft rows, %d steps a stored call could serve ran as rows of "
         "sequences, %d served after, states rel. error %.4g\n",

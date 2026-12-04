@@ -56,7 +56,7 @@ TEST(InklingDraftModel, DraftsFollowTheReferenceContinuation) {
             ASSERT_FALSE(run_rows(f, fx.w, std::vector<int32_t>(t.begin(), t.begin() + P), 0, {}).empty());
             for (int pos = P; pos < static_cast<int>(t.size()); ++pos)
                 ASSERT_FALSE(st.step(f, t[static_cast<size_t>(pos)], pos).empty());
-            const InklingForward::SpecStats s = f.spec_stats();
+            const InklingSpecStats s = f.lookahead().stats();
             std::printf("draft %s: %ld steps for %zu tokens, %ld draft rows run, %ld confirmed\n", name,
                         s.steps, g.size(), s.drafted, s.accepted);
             steps += s.steps, drafted += s.drafted, accepted += s.accepted,
