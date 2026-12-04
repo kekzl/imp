@@ -4,6 +4,19 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-04
+
+### Added
+- qwen4: Qwen4-35B-A3B auto context 262144 -> 481520 on RTX 5090 32 GB (NIAH 3/3 at 480k), 1048576 on 48/96 GB; prefill K/V gather in 56 MiB windows (2 GiB -> 260 MiB at 1M, bit-exact) (#3534)
+
+### Changed
+- qwen4: Qwen4-35B-A3B prefill 4847 -> 16023 tok/s (expert cache staged at load, PLE gather on device), MTP head loads and verifies correctly (k=1 acceptance 51 -> 82.5 %) (#3530)
+- qwen4: Qwen4-35B-A3B server prefill 3789 tok 16362 -> 19513 tok/s, decode 222.8 -> 236.4 tok/s (prefill chunk follows real expert placement, hc gated residual fused into 3 kernels) (#3532)
+- qwen4: Qwen4-35B-A3B server prefill 3789 tok 19433 -> 20747 tok/s (attention q/k/v/o on MXFP8, MoE scale conversion 12.69 -> 5.77 ms); prefix snapshot inside the prefill pass opt-in (+11 %) (#3533)
+
+### Fixed
+- qwen4: message data never matches control tokens, chat ids = encoding_qwen4.py on 5/5 chats; 20 unread config keys now read and checked (#3531)
+
 ## [0.75.0] - 2026-12-04
 
 ### Added
