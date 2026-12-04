@@ -441,7 +441,7 @@ private:
     // block input in hidden_[n] (and the inject gates when `inject` is set); hc_write_ recovers the
     // block output from hidden_ (block convention: h = mixed + out) and injects it into the streams.
     void hc_read_(const Tensor& norm_w, const Tensor& down, const Tensor& up, const Tensor* inject, int n,
-                  cudaStream_t stream);
+                  cudaStream_t stream, bool write_first = false);
     void hc_write_(int n, cudaStream_t stream);
     [[nodiscard]] bool hc_alloc_(int max_tokens);  // the seven hc_* buffers, no-op without gated_residual
     void hc_free_();

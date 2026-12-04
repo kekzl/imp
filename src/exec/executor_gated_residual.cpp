@@ -14,7 +14,7 @@
 namespace imp {
 
 void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Tensor& up, const Tensor* inject,
-                             int n, cudaStream_t stream) {
+                             int n, cudaStream_t stream, bool write_first) {
     const auto& cfg = model_->config();
     const int hc = cfg.hc_count;
     const int d = cfg.d_model;
@@ -26,16 +26,31 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
     Tensor mixed = svc_.view_tokens(hc_mixed_, n);
 
     Tensor inj = svc_.view_tokens(hc_inj_, n);
-    // n = 1: norm + down + inject + activations in one kernel (8 -> 3 launches per hc_read).
-    if (!hc_read_decode(hw, norm_w, down, inject, normed, low, inj, hc, d, cfg.rms_norm_eps, stream)) {
-        hc_grouped_rmsnorm(hw, norm_w, normed, hc, d, cfg.rms_norm_eps, stream);
+    // write_first, n > 1: the previous block's hc_write runs inside the norm kernel (one pass over
+    // hc_hidden_ instead of two); still set below = done there.
+    if (write_first && !(n > 1 && hc_norm_inject(hw, norm_w, inject, normed, inj, hc, d, cfg.rms_norm_eps,
+                                                 stream, &h, &mixed))) {
+        hc_write_(n, stream);
+        write_first = false;
+    }
+    // n = 1: norm + down + inject + activations, then up + mix: 2 launches per hc_read.
+    // n > 1: norm + inject, down GEMM, silu, up GEMM + mix: 4 launches, mixw never in memory.
+    if (write_first ||
+        !hc_read_decode(hw, norm_w, down, inject, normed, low, inj, hc, d, cfg.rms_norm_eps, stream)) {
+        const bool fused = write_first || (n > 1 && hc_norm_inject(hw, norm_w, inject, normed, inj, hc, d,
+                                                                   cfg.rms_norm_eps, stream));
+        if (!fused)
+            hc_grouped_rmsnorm(hw, norm_w, normed, hc, d, cfg.rms_norm_eps, stream);
         gemm(normed, down, low, 1.0f, 0.0f, stream);  // [n, hc*d] x [lowrank, hc*d]^T
         hc_silu_div(low, hc, stream);
-        if (inject != nullptr) {
+        if (inject != nullptr && !fused) {
             gemm(normed, *inject, inj, 1.0f, 0.0f, stream);  // [n, hc*d] x [hc, hc*d]^T
             hc_inject_weights(inj, hc, stream);
         }
     }
+    if (hc_up_mix_decode(low, up, normed, h, hc, d, stream, &mixed) ||
+        (n > 1 && hc_up_mix(low, up, normed, h, hc, d, stream, &mixed)))
+        return;
     gemm(low, up, mixw, 1.0f, 0.0f, stream);  // [n, lowrank] x [hc*d, lowrank]^T
     hc_mix(mixw, normed, h, hc, d, stream, &mixed);
 }

@@ -9,9 +9,12 @@
 #include "compute/gemm.h"
 #include "core/tensor.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace imp;
@@ -134,4 +137,127 @@ TEST(GatedResidualDecode, WriteAndMixMatchUnfused) {
 
     EXPECT_EQ(download(hid, static_cast<size_t>(n) * K), download(hid_ref, static_cast<size_t>(n) * K));
     EXPECT_EQ(download(m2, static_cast<size_t>(n) * d), download(m1, static_cast<size_t>(n) * d));
+}
+
+namespace {
+
+float h2f(uint16_t b) {
+    __half_raw r;
+    r.x = b;
+    return __half2float(__half(r));
+}
+
+// Max |a - b| over max |ref|.
+float rel_max_diff(const std::vector<uint16_t>& a, const std::vector<uint16_t>& ref) {
+    float dmax = 0.0f, rmax = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) {
+        dmax = std::max(dmax, std::fabs(h2f(a[i]) - h2f(ref[i])));
+        rmax = std::max(rmax, std::fabs(h2f(ref[i])));
+    }
+    return rmax > 0.0f ? dmax / rmax : dmax;
+}
+
+void check_up_mix_decode(int d, int lowrank) {
+    const int hc = 4, K = hc * d;
+    DevBuf low(lowrank * 2), up(static_cast<size_t>(K) * lowrank * 2), normed(K * 2), mixw(K * 2);
+    DevBuf ref(d * 2), ref2(d * 2), out(d * 2), out2(d * 2);
+    upload(low, rand_half(lowrank, 1.0f, 11));
+    upload(up, rand_half(static_cast<size_t>(K) * lowrank, 0.1f, 12));
+    upload(normed, rand_half(K, 2.0f, 13));
+    Tensor tl = t2(low, 1, lowrank), tu = t2(up, K, lowrank), tn = t2(normed, 1, K), tmw = t2(mixw, 1, K);
+    Tensor tr = t2(ref, 1, d), tr2 = t2(ref2, 1, d), to = t2(out, 1, d), to2 = t2(out2, 1, d);
+    gemm(tl, tu, tmw, 1.0f, 0.0f, nullptr);
+    hc_mix(tmw, tn, tr, hc, d, nullptr, &tr2);
+    ASSERT_TRUE(hc_up_mix_decode(tl, tu, tn, to, hc, d, nullptr, &to2));
+    ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+    EXPECT_EQ(download(out, d), download(ref, d));
+    EXPECT_EQ(download(out2, d), download(ref, d));
+}
+
+}  // namespace
+
+TEST(GatedResidualDecode, UpMixBitIdenticalQwen4Shape) { check_up_mix_decode(2048, 256); }
+
+TEST(GatedResidualDecode, UpMixBitIdenticalFlashNextShape) { check_up_mix_decode(2560, 320); }
+
+// Prefill rows: normed bit-identical to hc_grouped_rmsnorm, inj within FP16 rounding of the GEMM path.
+TEST(GatedResidualPrefill, NormInjectMatchesUnfused) {
+    for (const auto& [d, n] :
+         {std::pair{2048, 37}, std::pair{2560, 37}, std::pair{2048, 600}}) {  // 1 and 4 rows per block
+        const int hc = 4, K = hc * d;
+        const float eps = 1e-6f;
+        DevBuf x(static_cast<size_t>(n) * K * 2), w(K * 2), inj_w(static_cast<size_t>(hc) * K * 2);
+        DevBuf nr(static_cast<size_t>(n) * K * 2), ir(n * hc * 2), no(static_cast<size_t>(n) * K * 2),
+            io(n * hc * 2);
+        upload(x, rand_half(static_cast<size_t>(n) * K, 2.0f, 21));
+        upload(w, rand_half(K, 0.5f, 22));
+        upload(inj_w, rand_half(static_cast<size_t>(hc) * K, 0.02f, 23));
+        const int64_t w_shape[1] = {K};
+        Tensor tx = t2(x, n, K), tw(w.p, QType::F16, 1, w_shape, true), tiw = t2(inj_w, hc, K);
+        Tensor tnr = t2(nr, n, K), tir = t2(ir, n, hc), tno = t2(no, n, K), tio = t2(io, n, hc);
+        hc_grouped_rmsnorm(tx, tw, tnr, hc, d, eps, nullptr);
+        gemm(tnr, tiw, tir, 1.0f, 0.0f, nullptr);
+        hc_inject_weights(tir, hc, nullptr);
+        ASSERT_TRUE(hc_norm_inject(tx, tw, &tiw, tno, tio, hc, d, eps, nullptr));
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        EXPECT_EQ(download(no, static_cast<size_t>(n) * K), download(nr, static_cast<size_t>(n) * K))
+            << d << " n=" << n;
+        EXPECT_LT(rel_max_diff(download(io, n * hc), download(ir, n * hc)), 2e-3f) << d;
+        // No inject: normed only.
+        ASSERT_TRUE(hc_norm_inject(tx, tw, nullptr, tno, tio, hc, d, eps, nullptr));
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        EXPECT_EQ(download(no, static_cast<size_t>(n) * K), download(nr, static_cast<size_t>(n) * K))
+            << d << " n=" << n;
+
+        // hc_write first: x and normed bit-identical to hc_write + hc_grouped_rmsnorm.
+        DevBuf x2(static_cast<size_t>(n) * K * 2), h(static_cast<size_t>(n) * d * 2),
+            mixed(static_cast<size_t>(n) * d * 2), g(n * hc * 2), g2(n * hc * 2);
+        const auto x0 = rand_half(static_cast<size_t>(n) * K, 2.0f, 24);
+        upload(x, x0);
+        upload(x2, x0);
+        upload(h, rand_half(static_cast<size_t>(n) * d, 1.0f, 25));
+        upload(mixed, rand_half(static_cast<size_t>(n) * d, 1.0f, 26));
+        const auto g0 = rand_half(static_cast<size_t>(n) * hc, 2.0f, 27);
+        upload(g, g0);
+        upload(g2, g0);
+        Tensor tx2 = t2(x2, n, K), th = t2(h, n, d), tm = t2(mixed, n, d), tg = t2(g, n, hc),
+               tg2 = t2(g2, n, hc);
+        hc_write(tx, th, tm, tg, hc, d, nullptr);
+        hc_grouped_rmsnorm(tx, tw, tnr, hc, d, eps, nullptr);
+        ASSERT_TRUE(hc_norm_inject(tx2, tw, &tiw, tno, tg2, hc, d, eps, nullptr, &th, &tm));
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        EXPECT_EQ(download(x2, static_cast<size_t>(n) * K), download(x, static_cast<size_t>(n) * K)) << d;
+        EXPECT_EQ(download(no, static_cast<size_t>(n) * K), download(nr, static_cast<size_t>(n) * K))
+            << d << " n=" << n;
+        EXPECT_FALSE(
+            hc_norm_inject(tx2, tw, nullptr, tno, tg2, hc, d, eps, nullptr, &th, &tm));  // needs inject
+    }
+}
+
+// Prefill rows: up GEMM + mix against gemm + hc_mix (FP32 accumulate), every row count class.
+TEST(GatedResidualPrefill, UpMixMatchesUnfused) {
+    const int hc = 4, d = 2048, lowrank = 256, K = hc * d;
+    for (const int n : {2, 64, 131}) {
+        DevBuf low(static_cast<size_t>(n) * lowrank * 2), up(static_cast<size_t>(K) * lowrank * 2),
+            normed(static_cast<size_t>(n) * K * 2), mixw(static_cast<size_t>(n) * K * 2);
+        DevBuf ref(static_cast<size_t>(n) * d * 2), out(static_cast<size_t>(n) * d * 2),
+            out2(static_cast<size_t>(n) * d * 2);
+        upload(low, rand_half(static_cast<size_t>(n) * lowrank, 1.0f, 31));
+        upload(up, rand_half(static_cast<size_t>(K) * lowrank, 0.1f, 32));
+        upload(normed, rand_half(static_cast<size_t>(n) * K, 2.0f, 33));
+        Tensor tl = t2(low, n, lowrank), tu = t2(up, K, lowrank), tn = t2(normed, n, K), tmw = t2(mixw, n, K);
+        Tensor tr = t2(ref, n, d), to = t2(out, n, d), to2 = t2(out2, n, d);
+        gemm(tl, tu, tmw, 1.0f, 0.0f, nullptr);
+        hc_mix(tmw, tn, tr, hc, d, nullptr);
+        ASSERT_TRUE(hc_up_mix(tl, tu, tn, to, hc, d, nullptr, &to2));
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        const auto o = download(out, static_cast<size_t>(n) * d);
+        EXPECT_LT(rel_max_diff(o, download(ref, static_cast<size_t>(n) * d)), 2e-3f) << n;
+        EXPECT_EQ(download(out2, static_cast<size_t>(n) * d), o) << n;
+    }
+    DevBuf b(64);
+    Tensor bad = t2(b, 2, 100);  // lowrank % 64
+    Tensor up_bad = t2(b, K, 100);
+    Tensor o = t2(b, 2, d);
+    EXPECT_FALSE(hc_up_mix(bad, up_bad, o, o, hc, d, nullptr));
 }

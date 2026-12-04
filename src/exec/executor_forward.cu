@@ -479,8 +479,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
         if (model_->profile().gated_residual) {
             const auto& hly = model_->layer(i);
-            hc_write_(n, stream);
-            hc_read_(hly.hc_mlp_norm, hly.hc_mlp_down, hly.hc_mlp_up, &hly.hc_mlp_inject, n, stream);
+            hc_read_(hly.hc_mlp_norm, hly.hc_mlp_down, hly.hc_mlp_up, &hly.hc_mlp_inject, n, stream,
+                     /*write_first=*/true);
         }
         // FFN: MoE, dense, or none (attention-only layers may have no FFN)
         attention_.parallel_block_step_(1, n, stream);
