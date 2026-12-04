@@ -72,6 +72,8 @@ struct ChatRequestParams : SamplingFields {
     // reasoning_effort: passed to the chat template verbatim (empty = template default). Legal
     // values are the template's business - Qwen3.8 takes xhigh/medium/low, OpenAI low/medium/high.
     std::string reasoning_effort;
+    // chat_template_kwargs as JSON object text, handed to the template (vLLM form); "" = none.
+    std::string chat_template_kwargs;
     std::string lora_name;                   // "lora" body field (empty = base model)
     std::string cvec_name;                   // "control_vector" name (empty = none)
     float cvec_scale = 1.0f;                 // "control_vector.scale"

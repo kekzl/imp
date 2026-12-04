@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -279,17 +280,30 @@ std::string HFConfigLoader::load_chat_template(const std::string& model_dir) {
     // Case 3: standalone chat_template.jinja beside tokenizer_config.json (e.g. Gemma-4
     // llm-compressor NVFP4 exports with no chat_template field in tokenizer_config.json).
     // Read raw; the Jinja2 engine consumes the string, no parsing needed here.
-    std::string jinja_path = model_dir + "/chat_template.jinja";
-    if (std::ifstream in(jinja_path); in.good()) {
-        std::stringstream buf;
-        buf << in.rdbuf();
-        chat_template = buf.str();
-        if (!chat_template.empty()) {
-            IMP_LOG_INFO("loaded chat_template from chat_template.jinja (%zu chars)", chat_template.size());
-            return chat_template;
+    // Case 4: tokenizer-compat/chat_template.jinja (Qwen4-35B-A3B: the HF-compatible tokenizer
+    // and template live there, the top level holds tiktoken.model + a Python encoder).
+    for (const char* rel : {"/chat_template.jinja", "/tokenizer-compat/chat_template.jinja"}) {
+        const std::string jinja_path = model_dir + rel;
+        if (std::ifstream in(jinja_path); in.good()) {
+            std::stringstream buf;
+            buf << in.rdbuf();
+            chat_template = buf.str();
+            if (!chat_template.empty()) {
+                IMP_LOG_INFO("loaded chat_template from %s (%zu chars)", rel + 1, chat_template.size());
+                return chat_template;
+            }
         }
     }
 
+    return "";
+}
+
+std::string HFConfigLoader::tokenizer_json_path(const std::string& model_dir) {
+    for (const char* rel : {"/tokenizer.json", "/tokenizer-compat/tokenizer.json"}) {
+        std::string p = model_dir + rel;
+        if (std::filesystem::exists(p))
+            return p;
+    }
     return "";
 }
 

@@ -110,6 +110,10 @@ public:
     // "" when the template can render the value: a name -> number map (Inkling2) takes its names and
     // numbers in its range, every other template takes anything.
     [[nodiscard]] std::string reasoning_effort_error(const std::string& value) const;
+    // Request chat_template_kwargs (JSON object text) rendered into the Jinja context as vLLM
+    // does (Qwen4 preserve_thinking). Keys imp stamps itself (messages, tools, enable_thinking,
+    // reasoning_effort, ...) are skipped. Set on the per-request snapshot copy.
+    void set_template_kwargs(std::string json_object) { template_kwargs_json_ = std::move(json_object); }
     // True when the Jinja template teaches the Qwen-Coder/Qwen3.6 XML tool-call body
     // (<function=NAME><parameter=KEY>, raw-text values) instead of the ChatML JSON body.
     [[nodiscard]] bool tool_xml_dialect() const { return tool_xml_dialect_; }
@@ -223,6 +227,11 @@ private:
     std::vector<double> reasoning_effort_levels_;  // numbers of a name -> number map, else empty
     void parse_effort_spec_(const std::string& jinja_src);
     [[nodiscard]] jinja::Value effort_value_(const std::string& effort) const;
+    // Effort stamped with thinking suppressed: the template's own "off" when it lists one
+    // (Qwen4 raises on enable_thinking=false with any other effort), else `effort`.
+    [[nodiscard]] std::string effort_for_(const std::string& effort, bool suppress_thinking) const;
+    std::string template_kwargs_json_;
+    void apply_template_kwargs_(jinja::Context& ctx) const;
 
     // Jinja2-based apply: render template, split on control tokens, encode
     [[nodiscard]] bool probe_render_mentions_think(const Tokenizer& tok) const;

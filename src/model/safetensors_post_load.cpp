@@ -76,12 +76,14 @@ void install_tokenizer(Model& model, std::unique_ptr<Tokenizer> tok) {
     model.set_tokenizer(std::move(tok));
 }
 
-// tiktoken.model when tokenizer.json is absent (Kimi), else tokenizer.json, else tokenizer.model.
+// tokenizer.json (top level, else tokenizer-compat/), else tiktoken.model (Kimi), else
+// tokenizer.model. Qwen4 ships tiktoken.model AND tokenizer-compat/tokenizer.json: the latter
+// wins, the tiktoken path is Kimi's (its regex and tool names); 248044/248044 ranks agree.
 void load_tokenizer_files(Model& model, const std::string& model_dir) {
-    const std::string tok_json_path = model_dir + "/tokenizer.json";
+    const std::string tok_json_path = HFConfigLoader::tokenizer_json_path(model_dir);
     const std::string tok_spm_path = model_dir + "/tokenizer.model";
     const std::string tok_tiktoken_path = model_dir + "/tiktoken.model";
-    const bool has_json = std::filesystem::exists(tok_json_path);
+    const bool has_json = !tok_json_path.empty();
     if (!has_json && std::filesystem::exists(tok_tiktoken_path)) {
         auto tok = std::make_unique<Tokenizer>();
         if (tok->load_tiktoken(tok_tiktoken_path, model_dir + "/tokenizer_config.json")) {

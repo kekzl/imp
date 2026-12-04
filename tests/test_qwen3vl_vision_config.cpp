@@ -140,6 +140,8 @@ TEST(Qwen3VLVisionConfig, TowerAllowlist) {
     EXPECT_TRUE(vision_tower_supported("qwen3_5_vision"));
     // Qwen3.8-Flash-Next names its copy of that tower qwen4_exp_vision.
     EXPECT_TRUE(vision_tower_supported("qwen4_exp_vision"));
+    // Qwen4-35B-A3B: qwen4_moe_vision, same fields.
+    EXPECT_TRUE(vision_tower_supported("qwen4_moe_vision"));
 
     // Everything else keeps hitting the loud text-only path. Recognising a
     // tower on a resemblance is what this list exists to prevent.

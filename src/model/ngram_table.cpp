@@ -70,6 +70,12 @@ struct StFile {
         data_offset = 8 + header_size;
         return true;
     }
+    // dtype of `name` as the header spells it, "" when absent.
+    std::string dtype_of(const std::string& name) const {
+        const JValue* meta = jobj_find(root, name);
+        const JValue* dt = meta && meta->type == JType::OBJECT ? jobj_find(*meta, "dtype") : nullptr;
+        return dt && dt->type == JType::STRING ? dt->str_val : std::string();
+    }
     // Locates `name`, checks dtype and byte span, returns the absolute file offset.
     bool locate(const std::string& name, const char* want_dtype, std::vector<int64_t>* shape,
                 uint64_t* abs_offset, uint64_t* nbytes) const {
@@ -97,6 +103,7 @@ struct StFile {
             numel *= static_cast<uint64_t>(d.as_int());
         }
         const size_t width = std::strcmp(want_dtype, "I64") == 0    ? 8
+                             : std::strcmp(want_dtype, "F32") == 0  ? 4
                              : std::strcmp(want_dtype, "BF16") == 0 ? 2
                                                                     : 1;
         const uint64_t start = static_cast<uint64_t>(off->arr[0].as_int());
@@ -122,6 +129,26 @@ struct StFile {
         }
         out.resize(static_cast<size_t>(shape[0]));
         return pread(fd, out.data(), nbytes, static_cast<off_t>(off)) == static_cast<ssize_t>(nbytes);
+    }
+    // Per-tensor scale: BF16 on Flash-Next, F32 on Qwen4-35B-A3B (modelopt 0.48); > 0 and finite.
+    bool read_scale(const std::string& name, float* out) const {
+        const bool f32 = dtype_of(name) == "F32";
+        const uint64_t want = f32 ? 4 : 2;
+        std::vector<int64_t> shape;
+        uint64_t off = 0, nbytes = 0;
+        if (!locate(name, f32 ? "F32" : "BF16", &shape, &off, &nbytes) || nbytes != want)
+            return false;
+        uint8_t raw[4] = {};
+        if (pread(fd, raw, want, static_cast<off_t>(off)) != static_cast<ssize_t>(want))
+            return false;
+        uint16_t b = 0;
+        std::memcpy(f32 ? static_cast<void*>(out) : static_cast<void*>(&b), raw, want);
+        if (!f32)
+            *out = bf16_to_float(b);
+        if (std::isfinite(*out) && *out > 0.0f)
+            return true;
+        IMP_LOG_ERROR("ngram table: scale %g is not a positive finite number", static_cast<double>(*out));
+        return false;
     }
 };
 
@@ -165,8 +192,8 @@ void ngram_hash(const NGramHashParams& p, const int32_t* ctx, const int32_t* tok
 }
 
 NGramTable::~NGramTable() {
-    if (map_ != nullptr)
-        munmap(map_, map_size_);
+    for (const Mapping& m : maps_)
+        munmap(m.base, m.size);
 }
 
 std::unique_ptr<NGramTable> NGramTable::open(const std::string& model_dir, int layer, int eos_token_id) {
@@ -246,20 +273,10 @@ std::unique_ptr<NGramTable> NGramTable::open(const std::string& model_dir, int l
         }
     }
 
-    // The scale and the shards share one file, mapped once without populate.
+    // The scale and the shards may sit in different files (Qwen4-35B-A3B: 00006 vs 00001-00005).
     f = file("ngram_embedding.weight_scale");
-    if (!f)
+    if (!f || !f->read_scale(prefix + "ngram_embedding.weight_scale", &t->scale_))
         return nullptr;
-    {
-        std::vector<int64_t> shape;
-        uint64_t off = 0, nbytes = 0;
-        if (!f->locate(prefix + "ngram_embedding.weight_scale", "BF16", &shape, &off, &nbytes) || nbytes != 2)
-            return nullptr;
-        uint16_t b = 0;
-        if (pread(f->fd, &b, 2, static_cast<off_t>(off)) != 2)
-            return nullptr;
-        t->scale_ = bf16_to_float(b);
-    }
     int n_shards = 0;
     for (const auto& [suffix, fname] : file_of) {
         if (suffix.starts_with("ngram_embedding.shard_"))
@@ -269,27 +286,28 @@ std::unique_ptr<NGramTable> NGramTable::open(const std::string& model_dir, int l
         IMP_LOG_ERROR("ngram table: %d shards (limit %d)", n_shards, kMaxTableShards);
         return nullptr;
     }
-    void* base = mmap(nullptr, f->file_size, PROT_READ, MAP_PRIVATE, f->fd, 0);
-    if (base == MAP_FAILED) {
-        IMP_LOG_ERROR("ngram table: mmap of %llu bytes failed",
-                      static_cast<unsigned long long>(f->file_size));
-        return nullptr;
-    }
-    madvise(base, f->file_size, MADV_RANDOM);
-    t->map_ = base;
-    t->map_size_ = f->file_size;
+    // Each file holding shards is mapped once, without populate.
+    std::map<const StFile*, const uint8_t*> base_of;
     for (int k = 0; k < n_shards; k++) {
         const std::string suffix = "ngram_embedding.shard_" + std::to_string(k) + ".weight";
         StFile* sf = file(suffix);
         if (sf == nullptr)
             return nullptr;
-        if (sf != f) {
-            IMP_LOG_ERROR("ngram table: shard_%d lives in another file than the scale; one file expected", k);
-            return nullptr;
+        auto [it, fresh] = base_of.try_emplace(sf, nullptr);
+        if (fresh) {
+            void* base = mmap(nullptr, sf->file_size, PROT_READ, MAP_PRIVATE, sf->fd, 0);
+            if (base == MAP_FAILED) {
+                IMP_LOG_ERROR("ngram table: mmap of %llu bytes failed",
+                              static_cast<unsigned long long>(sf->file_size));
+                return nullptr;
+            }
+            madvise(base, sf->file_size, MADV_RANDOM);
+            t->maps_.push_back({base, static_cast<size_t>(sf->file_size)});
+            it->second = static_cast<const uint8_t*>(base);
         }
         std::vector<int64_t> shape;
         uint64_t off = 0, nbytes = 0;
-        if (!f->locate(prefix + suffix, "F8_E4M3", &shape, &off, &nbytes))
+        if (!sf->locate(prefix + suffix, "F8_E4M3", &shape, &off, &nbytes))
             return nullptr;
         if (shape.size() != 2 || shape[0] <= 0 || shape[1] <= 0 || shape[1] > kMaxHeadDim) {
             IMP_LOG_ERROR("ngram table: shard_%d shape is not [rows, head_dim]", k);
@@ -302,7 +320,7 @@ std::unique_ptr<NGramTable> NGramTable::open(const std::string& model_dir, int l
                           t->head_dim_);
             return nullptr;
         }
-        t->shards_.push_back({t->total_rows_, shape[0], static_cast<const uint8_t*>(base) + off});
+        t->shards_.push_back({t->total_rows_, shape[0], it->second + off});
         t->total_rows_ += shape[0];
     }
     for (int h = 0; h < t->n_heads_; h++) {
@@ -323,10 +341,10 @@ std::unique_ptr<NGramTable> NGramTable::open(const std::string& model_dir, int l
         IMP_LOG_INFO("ngram table: hash constants%s", s.c_str());
     }
     IMP_LOG_INFO(
-        "ngram table: layer %d, %d shards, %lld rows x %d, %d heads x ngram %d, scale %.5g, eos %d, "
-        "%.1f GiB host-mapped (page cache, not resident)",
-        layer, n_shards, static_cast<long long>(t->total_rows_), t->head_dim_, t->n_heads_, t->ngram_size_,
-        t->scale_, eos_token_id,
+        "ngram table: layer %d, %d shards in %zu files, %lld rows x %d, %d heads x ngram %d, scale %.5g, "
+        "eos %d, %.1f GiB host-mapped (page cache, not resident)",
+        layer, n_shards, t->maps_.size(), static_cast<long long>(t->total_rows_), t->head_dim_, t->n_heads_,
+        t->ngram_size_, t->scale_, eos_token_id,
         static_cast<double>(t->total_rows_) * t->head_dim_ / (1024.0 * 1024.0 * 1024.0));
     return t;
 }

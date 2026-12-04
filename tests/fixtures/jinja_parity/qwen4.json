@@ -1,0 +1,949 @@
+{
+ "source": "Qwen/Qwen4-35B-A3B/tokenizer-compat",
+ "template": "{#- Qwen4 Jinja chat template for compatibility only. Deliberate omissions:\r\n    - tool-result ordering is limited to text-only runs with explicit tool_call_id.\r\n      Media runs keep input order: HF collects media before rendering this template.\r\n      Missing/null tool_call_id never falls back to id: newer HF versions strip null\r\n      fields before rendering, so these cases cannot be distinguished here.\r\n      For full Python ordering semantics, reorder messages before media collection.\r\n    - tool_calls[].function.arguments is only read as a dict; other types cause exceptions.\r\n    - no anti-injection: the encoder tokenizes data with allow_special=false, so message\r\n      text can never become a control token. A flat string cannot express that, and\r\n      re-tokenizing it does not reproduce the encoder's token ids -- use the Qwen4\r\n      tokenizer's apply_chat_template(tokenize=True) for exact ids.\r\n    - the generation blocks (return_assistant_tokens_mask) cover a whole assistant\r\n      body; the encoder additionally masks out media placeholders inside it.\r\n-#}\r\n{%- macro render_content(content) -%}\r\n    {%- if content is string -%}\r\n        {{- content -}}\r\n    {%- elif content is iterable and content is not mapping -%}\r\n        {%- for item in content -%}\r\n            {%- if item is string -%}\r\n                {{- item -}}\r\n            {%- elif item.get('type') == 'text' -%}\r\n                {{- item.get('text', '') | default('', true) -}}\r\n            {%- elif item.get('type') in ('image', 'image_url') -%}\r\n                {{- '<|vision_start|><|image_pad|><|vision_end|>' -}}\r\n            {%- elif item.get('type') in ('video', 'video_url') -%}\r\n                {{- '<|vision_start|><|video_pad|><|vision_end|>' -}}\r\n            {%- elif item.get('type') in ('audio', 'audio_url') -%}\r\n                {{- '<|audio_start|><|audio_pad|><|audio_end|>' -}}\r\n            {%- else -%}\r\n                {{- raise_exception('Unexpected content part type ' ~ item.get('type') ~ '. Supported types are text, image, image_url, video, video_url, audio and audio_url.') -}}\r\n            {%- endif -%}\r\n        {%- endfor -%}\r\n    {%- elif content is not none -%}\r\n        {{- content | tojson -}}\r\n    {%- endif -%}\r\n{%- endmacro -%}\r\n{%- macro render_reasoning(reasoning) -%}\r\n    {%- if reasoning is string -%}\r\n        {{- reasoning -}}\r\n    {%- elif reasoning is iterable and reasoning is not mapping -%}\r\n        {%- for item in reasoning -%}\r\n            {%- if item is string -%}\r\n                {{- item -}}\r\n            {%- elif item.get('type') in (none, 'text') -%}\r\n                {{- item.get('text', '') | default('', true) -}}\r\n            {%- else -%}\r\n                {{- item | tojson -}}\r\n            {%- endif -%}\r\n        {%- endfor -%}\r\n    {%- elif reasoning is not none -%}\r\n        {{- reasoning | tojson -}}\r\n    {%- endif -%}\r\n{%- endmacro -%}\r\n{%- macro render_tools(tools) -%}\r\n    {{- '# Tools\\n\\nYou may call one or more functions to assist with the user query.\\n\\nYou are provided with function signatures within <tools></tools> XML tags:\\n<tools>\\n' -}}\r\n    {%- for tool in tools -%}\r\n        {%- if tool is not mapping -%}\r\n            {{- raise_exception('Unexpected tool spec ' ~ tool ~ '. Expected a function schema dict.') -}}\r\n        {%- elif tool.get('type') == 'function' and 'function' in tool -%}\r\n            {{- tool | tojson -}}\r\n        {%- elif 'function' in tool -%}\r\n            {{- ({'type': 'function', 'function': tool['function']}) | tojson -}}\r\n        {%- else -%}\r\n            {{- ({'type': 'function', 'function': tool}) | tojson -}}\r\n        {%- endif -%}\r\n        {{- '\\n' -}}\r\n    {%- endfor -%}\r\n    {{- '</tools>\\n\\nIf you choose to call a function, use exactly this format:\\n' -}}\r\n    {{- '<tool_call>\\n<function={function-name}>\\n<parameter={parameter-name}>\\n{parameter-value}\\n</parameter>\\n</function>\\n</tool_call>' -}}\r\n{%- endmacro -%}\r\n{%- macro render_tool_calls(tool_calls) -%}\r\n    {%- for tool_call in tool_calls -%}\r\n        {%- if tool_call.function is mapping -%}\r\n            {%- set name = tool_call.function.get('name', '') -%}\r\n            {%- set arguments = tool_call.function.get('arguments') -%}\r\n        {%- else -%}\r\n            {%- set name = tool_call.get('name', '') -%}\r\n            {%- set arguments = tool_call.get('arguments') -%}\r\n        {%- endif -%}\r\n        {{- '<tool_call>\\n<function=' ~ name ~ '>\\n' -}}\r\n        {%- if arguments is mapping -%}\r\n            {%- for arg_name, arg_value in arguments | items -%}\r\n                {{- '<parameter=' ~ (arg_name if arg_name is string else arg_name | tojson) ~ '>\\n' -}}\r\n                {{- arg_value if arg_value is string else arg_value | tojson -}}\r\n                {{- '\\n</parameter>\\n' -}}\r\n            {%- endfor -%}\r\n        {%- elif arguments is not none and (arguments is not string or (arguments | trim) != '')  -%}\r\n            {{- raise_exception('Unexpected argument types. Expected dict.') -}}\r\n        {%- endif -%}\r\n        {{- '</function>\\n</tool_call>' -}}\r\n    {%- endfor -%}\r\n{%- endmacro -%}\r\n{%- set enable_thinking = enable_thinking | default(none) -%}\r\n{%- if enable_thinking is not none and enable_thinking is not boolean -%}\r\n    {{- raise_exception('Unexpected enable_thinking ' ~ enable_thinking ~ '. Expected true, false or none.') -}}\r\n{%- endif -%}\r\n{%- set reasoning_effort = reasoning_effort | default(none) -%}\r\n{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}\r\n    {{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported efforts are xhigh, high, low and off.') -}}\r\n{%- endif -%}\r\n{%- if enable_thinking is none -%}\r\n    {%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}\r\n{%- elif enable_thinking -%}\r\n    {%- if reasoning_effort == 'off' -%}\r\n        {{- raise_exception('Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.') -}}\r\n    {%- endif -%}\r\n    {%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}\r\n{%- else -%}\r\n    {%- if reasoning_effort is not none and reasoning_effort != 'off' -%}\r\n        {{- raise_exception('Conflicting thinking settings: enable_thinking=false with reasoning_effort=' ~ reasoning_effort ~ '.') -}}\r\n    {%- endif -%}\r\n    {%- set effort = 'off' -%}\r\n{%- endif -%}\r\n{%- set preserve_thinking = preserve_thinking | default(true) -%}\r\n{%- if preserve_thinking is not none and preserve_thinking is not boolean -%}\r\n    {{- raise_exception('Unexpected preserve_thinking ' ~ preserve_thinking ~ '. Expected true, false or none.') -}}\r\n{%- endif -%}\r\n{%- set preserve_thinking = true if preserve_thinking is none else preserve_thinking -%}\r\n{{- '<|im_start|>system\\n' + 'Reasoning effort is set to ' + effort + '.' -}}\r\n{%- if tools -%}\r\n    {{- '\\n\\n' -}}\r\n    {{- render_tools(tools) -}}\r\n{%- endif -%}\r\n{{- '<|im_end|>\\n' -}}\r\n{#- Sort text-only tool-result runs only when every explicit tool_call_id resolves. -#}\r\n{%- set order = namespace(messages=[], call_ids=[], pending=[], unresolved=false) -%}\r\n{%- for message in messages + [none] -%}\r\n    {%- if message is none or message.get('role') != 'tool' -%}\r\n        {%- if not order.unresolved -%}\r\n            {%- set order.pending = order.pending | sort(attribute='position') -%}\r\n        {%- endif -%}\r\n        {%- for item in order.pending -%}\r\n            {%- set order.messages = order.messages + [item.message] -%}\r\n        {%- endfor -%}\r\n        {%- set order.pending = [] -%}\r\n        {%- set order.unresolved = false -%}\r\n        {%- if message is not none -%}\r\n            {%- if message.get('role') == 'assistant' -%}\r\n                {%- set order.call_ids = [] -%}\r\n                {%- for call in message.get('tool_calls') or [] -%}\r\n                    {%- if call is mapping and call.get('id') is not none -%}\r\n                        {%- set order.call_ids = order.call_ids + [call.id | string] -%}\r\n                    {%- endif -%}\r\n                {%- endfor -%}\r\n            {%- endif -%}\r\n            {%- set order.messages = order.messages + [message] -%}\r\n        {%- endif -%}\r\n    {%- else -%}\r\n        {#- Do not reorder media independently of the processor's already-collected inputs. -#}\r\n        {%- set content = message.get('content') -%}\r\n        {%- if content is iterable and content is not string and content is not mapping -%}\r\n            {%- for part in content -%}\r\n                {%- if part is not string and (part is not mapping or part.get('type') != 'text') -%}\r\n                    {%- set order.unresolved = true -%}\r\n                {%- endif -%}\r\n            {%- endfor -%}\r\n        {%- elif content is not none and content is not string -%}\r\n            {%- set order.unresolved = true -%}\r\n        {%- endif -%}\r\n        {%- set cid = message.get('tool_call_id') -%}\r\n        {%- set match = namespace(position=none) -%}\r\n        {%- for call_id in order.call_ids -%}\r\n            {%- if cid is not none and call_id == (cid | string) and match.position is none -%}\r\n                {%- set match.position = loop.index0 -%}\r\n            {%- endif -%}\r\n        {%- endfor -%}\r\n        {%- if match.position is none -%}\r\n            {%- set order.unresolved = true -%}\r\n        {%- endif -%}\r\n        {%- set order.pending = order.pending + [{'position': match.position, 'message': message}] -%}\r\n    {%- endif -%}\r\n{%- endfor -%}\r\n{%- set messages = order.messages -%}\r\n{#- with preserve_thinking=false, reasoning survives only on and after the last user turn -#}\r\n{%- set ns = namespace(last_user=-1) -%}\r\n{%- if not preserve_thinking -%}\r\n    {%- for message in messages -%}\r\n        {%- if message.get('role') == 'user' -%}\r\n            {%- set ns.last_user = loop.index0 -%}\r\n        {%- endif -%}\r\n    {%- endfor -%}\r\n{%- endif -%}\r\n{%- for message in messages -%}\r\n    {%- set role = 'system' if message.get('role') == 'developer' else message.get('role') -%}\r\n    {%- if role in ('system', 'user') -%}\r\n        {{- '<|im_start|>' + role + '\\n' + render_content(message.get('content')) + '<|im_end|>\\n' -}}\r\n    {%- elif role == 'assistant' -%}\r\n        {%- if not preserve_thinking and loop.index0 < ns.last_user -%}\r\n            {%- set reasoning = '' -%}\r\n        {%- elif 'reasoning_content' in message -%}\r\n            {%- set reasoning = render_reasoning(message['reasoning_content']) | trim -%}\r\n        {%- elif 'reasoning' in message -%}\r\n            {%- set reasoning = render_reasoning(message['reasoning']) | trim -%}\r\n        {%- else -%}\r\n            {%- set reasoning = '' -%}\r\n        {%- endif -%}\r\n        {%- set content = render_content(message.get('content')) | trim -%}\r\n        {{- '<|im_start|>assistant\\n<think>' -}}\r\n        {#- Keep prefilled tags outside the assistant loss mask. -#}\r\n        {%- if effort == 'off' and not reasoning -%}\r\n            {{- '</think>' -}}\r\n            {%- set think_completion = '' -%}\r\n        {%- else -%}\r\n            {%- set think_completion = reasoning + '</think>' -%}\r\n        {%- endif -%}\r\n        \r\n        {{- think_completion + content -}}\r\n        {%- if message.get('tool_calls') -%}\r\n            {{- render_tool_calls(message['tool_calls']) -}}\r\n        {%- endif -%}\r\n        {{- '<|im_end|>' -}}\r\n        \r\n        {{- '\\n' -}}\r\n    {%- elif role == 'tool' -%}\r\n        {{- '<|im_start|>tool\\n' + render_content(message.get('content')) + '\\n<|im_end|>\\n' -}}\r\n    {%- else -%}\r\n        {{- raise_exception('Unexpected message role ' ~ message.get('role') ~ '. Supported roles are system, developer, user, assistant and tool.') -}}\r\n    {%- endif -%}\r\n{%- endfor -%}\r\n{%- if add_generation_prompt -%}\r\n    {{- '<|im_start|>assistant\\n' -}}\r\n    {{- '<think>' -}}\r\n    {%- if effort == 'off' -%}\r\n        {{- '</think>' -}}\r\n    {%- endif -%}\r\n{%- endif -%}\r\n",
+ "cases": [
+  {
+   "name": "basic",
+   "context": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "multi",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "Be terse."
+     },
+     {
+      "role": "user",
+      "content": "Hi"
+     },
+     {
+      "role": "assistant",
+      "content": "Hello."
+     },
+     {
+      "role": "user",
+      "content": "Bye"
+     }
+    ],
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nBe terse.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello.<|im_end|>\n<|im_start|>user\nBye<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "agent",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding agent."
+     },
+     {
+      "role": "user",
+      "content": "List the files and fix a.txt."
+     },
+     {
+      "role": "assistant",
+      "content": "Looking first.",
+      "reasoning_content": "Need the listing.",
+      "tool_calls": [
+       {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": {
+          "command": "ls -la",
+          "timeout": 30
+         }
+        }
+       },
+       {
+        "id": "call_2",
+        "type": "function",
+        "function": {
+         "name": "edit_file",
+         "arguments": {
+          "path": "a.txt",
+          "mode": "append",
+          "lines": [
+           1,
+           2
+          ],
+          "opts": {
+           "dry": true
+          }
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "name": "bash",
+      "content": "a.txt\nb.txt"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "name": "edit_file",
+      "content": "ok"
+     },
+     {
+      "role": "assistant",
+      "content": "Done: a.txt fixed.",
+      "reasoning_content": "Both calls ok."
+     },
+     {
+      "role": "user",
+      "content": "Thanks. Now count lines."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "bash",
+       "description": "Run a shell command.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "description": "The command."
+         },
+         "timeout": {
+          "type": "integer",
+          "description": "Seconds.",
+          "default": 60
+         }
+        },
+        "required": [
+         "command"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit_file",
+       "description": "Edit a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "mode": {
+          "type": "string",
+          "enum": [
+           "replace",
+           "append"
+          ]
+         },
+         "lines": {
+          "type": "array",
+          "items": {
+           "type": "integer"
+          }
+         },
+         "opts": {
+          "type": "object",
+          "properties": {
+           "dry": {
+            "type": "boolean"
+           }
+          }
+         }
+        },
+        "required": [
+         "path",
+         "mode"
+        ]
+       }
+      }
+     }
+    ],
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"bash\", \"description\": \"Run a shell command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The command.\"}, \"timeout\": {\"type\": \"integer\", \"description\": \"Seconds.\", \"default\": 60}}, \"required\": [\"command\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Edit a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"mode\": {\"type\": \"string\", \"enum\": [\"replace\", \"append\"]}, \"lines\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"opts\": {\"type\": \"object\", \"properties\": {\"dry\": {\"type\": \"boolean\"}}}}, \"required\": [\"path\", \"mode\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are a coding agent.<|im_end|>\n<|im_start|>user\nList the files and fix a.txt.<|im_end|>\n<|im_start|>assistant\n<think>Need the listing.</think>Looking first.<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=edit_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=mode>\nappend\n</parameter>\n<parameter=lines>\n[1, 2]\n</parameter>\n<parameter=opts>\n{\"dry\": true}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.txt\nb.txt\n<|im_end|>\n<|im_start|>tool\nok\n<|im_end|>\n<|im_start|>assistant\n<think>Both calls ok.</think>Done: a.txt fixed.<|im_end|>\n<|im_start|>user\nThanks. Now count lines.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "agent_nothink",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding agent."
+     },
+     {
+      "role": "user",
+      "content": "List the files and fix a.txt."
+     },
+     {
+      "role": "assistant",
+      "content": "Looking first.",
+      "reasoning_content": "Need the listing.",
+      "tool_calls": [
+       {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": {
+          "command": "ls -la",
+          "timeout": 30
+         }
+        }
+       },
+       {
+        "id": "call_2",
+        "type": "function",
+        "function": {
+         "name": "edit_file",
+         "arguments": {
+          "path": "a.txt",
+          "mode": "append",
+          "lines": [
+           1,
+           2
+          ],
+          "opts": {
+           "dry": true
+          }
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "name": "bash",
+      "content": "a.txt\nb.txt"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "name": "edit_file",
+      "content": "ok"
+     },
+     {
+      "role": "assistant",
+      "content": "Done: a.txt fixed.",
+      "reasoning_content": "Both calls ok."
+     },
+     {
+      "role": "user",
+      "content": "Thanks. Now count lines."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "bash",
+       "description": "Run a shell command.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "description": "The command."
+         },
+         "timeout": {
+          "type": "integer",
+          "description": "Seconds.",
+          "default": 60
+         }
+        },
+        "required": [
+         "command"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit_file",
+       "description": "Edit a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "mode": {
+          "type": "string",
+          "enum": [
+           "replace",
+           "append"
+          ]
+         },
+         "lines": {
+          "type": "array",
+          "items": {
+           "type": "integer"
+          }
+         },
+         "opts": {
+          "type": "object",
+          "properties": {
+           "dry": {
+            "type": "boolean"
+           }
+          }
+         }
+        },
+        "required": [
+         "path",
+         "mode"
+        ]
+       }
+      }
+     }
+    ],
+    "enable_thinking": false,
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"bash\", \"description\": \"Run a shell command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The command.\"}, \"timeout\": {\"type\": \"integer\", \"description\": \"Seconds.\", \"default\": 60}}, \"required\": [\"command\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Edit a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"mode\": {\"type\": \"string\", \"enum\": [\"replace\", \"append\"]}, \"lines\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"opts\": {\"type\": \"object\", \"properties\": {\"dry\": {\"type\": \"boolean\"}}}}, \"required\": [\"path\", \"mode\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are a coding agent.<|im_end|>\n<|im_start|>user\nList the files and fix a.txt.<|im_end|>\n<|im_start|>assistant\n<think>Need the listing.</think>Looking first.<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=edit_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=mode>\nappend\n</parameter>\n<parameter=lines>\n[1, 2]\n</parameter>\n<parameter=opts>\n{\"dry\": true}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.txt\nb.txt\n<|im_end|>\n<|im_start|>tool\nok\n<|im_end|>\n<|im_start|>assistant\n<think>Both calls ok.</think>Done: a.txt fixed.<|im_end|>\n<|im_start|>user\nThanks. Now count lines.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "effort_xhigh",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding agent."
+     },
+     {
+      "role": "user",
+      "content": "List the files and fix a.txt."
+     },
+     {
+      "role": "assistant",
+      "content": "Looking first.",
+      "reasoning_content": "Need the listing.",
+      "tool_calls": [
+       {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": {
+          "command": "ls -la",
+          "timeout": 30
+         }
+        }
+       },
+       {
+        "id": "call_2",
+        "type": "function",
+        "function": {
+         "name": "edit_file",
+         "arguments": {
+          "path": "a.txt",
+          "mode": "append",
+          "lines": [
+           1,
+           2
+          ],
+          "opts": {
+           "dry": true
+          }
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "name": "bash",
+      "content": "a.txt\nb.txt"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "name": "edit_file",
+      "content": "ok"
+     },
+     {
+      "role": "assistant",
+      "content": "Done: a.txt fixed.",
+      "reasoning_content": "Both calls ok."
+     },
+     {
+      "role": "user",
+      "content": "Thanks. Now count lines."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "bash",
+       "description": "Run a shell command.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "description": "The command."
+         },
+         "timeout": {
+          "type": "integer",
+          "description": "Seconds.",
+          "default": 60
+         }
+        },
+        "required": [
+         "command"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit_file",
+       "description": "Edit a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "mode": {
+          "type": "string",
+          "enum": [
+           "replace",
+           "append"
+          ]
+         },
+         "lines": {
+          "type": "array",
+          "items": {
+           "type": "integer"
+          }
+         },
+         "opts": {
+          "type": "object",
+          "properties": {
+           "dry": {
+            "type": "boolean"
+           }
+          }
+         }
+        },
+        "required": [
+         "path",
+         "mode"
+        ]
+       }
+      }
+     }
+    ],
+    "reasoning_effort": "xhigh",
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to xhigh.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"bash\", \"description\": \"Run a shell command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The command.\"}, \"timeout\": {\"type\": \"integer\", \"description\": \"Seconds.\", \"default\": 60}}, \"required\": [\"command\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Edit a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"mode\": {\"type\": \"string\", \"enum\": [\"replace\", \"append\"]}, \"lines\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"opts\": {\"type\": \"object\", \"properties\": {\"dry\": {\"type\": \"boolean\"}}}}, \"required\": [\"path\", \"mode\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are a coding agent.<|im_end|>\n<|im_start|>user\nList the files and fix a.txt.<|im_end|>\n<|im_start|>assistant\n<think>Need the listing.</think>Looking first.<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=edit_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=mode>\nappend\n</parameter>\n<parameter=lines>\n[1, 2]\n</parameter>\n<parameter=opts>\n{\"dry\": true}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.txt\nb.txt\n<|im_end|>\n<|im_start|>tool\nok\n<|im_end|>\n<|im_start|>assistant\n<think>Both calls ok.</think>Done: a.txt fixed.<|im_end|>\n<|im_start|>user\nThanks. Now count lines.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "effort_low",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "Be terse."
+     },
+     {
+      "role": "user",
+      "content": "Hi"
+     },
+     {
+      "role": "assistant",
+      "content": "Hello."
+     },
+     {
+      "role": "user",
+      "content": "Bye"
+     }
+    ],
+    "reasoning_effort": "low",
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>system\nBe terse.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello.<|im_end|>\n<|im_start|>user\nBye<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "effort_off",
+   "context": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "reasoning_effort": "off",
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "off_both",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding agent."
+     },
+     {
+      "role": "user",
+      "content": "List the files and fix a.txt."
+     },
+     {
+      "role": "assistant",
+      "content": "Looking first.",
+      "reasoning_content": "Need the listing.",
+      "tool_calls": [
+       {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": {
+          "command": "ls -la",
+          "timeout": 30
+         }
+        }
+       },
+       {
+        "id": "call_2",
+        "type": "function",
+        "function": {
+         "name": "edit_file",
+         "arguments": {
+          "path": "a.txt",
+          "mode": "append",
+          "lines": [
+           1,
+           2
+          ],
+          "opts": {
+           "dry": true
+          }
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "name": "bash",
+      "content": "a.txt\nb.txt"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "name": "edit_file",
+      "content": "ok"
+     },
+     {
+      "role": "assistant",
+      "content": "Done: a.txt fixed.",
+      "reasoning_content": "Both calls ok."
+     },
+     {
+      "role": "user",
+      "content": "Thanks. Now count lines."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "bash",
+       "description": "Run a shell command.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "description": "The command."
+         },
+         "timeout": {
+          "type": "integer",
+          "description": "Seconds.",
+          "default": 60
+         }
+        },
+        "required": [
+         "command"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit_file",
+       "description": "Edit a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "mode": {
+          "type": "string",
+          "enum": [
+           "replace",
+           "append"
+          ]
+         },
+         "lines": {
+          "type": "array",
+          "items": {
+           "type": "integer"
+          }
+         },
+         "opts": {
+          "type": "object",
+          "properties": {
+           "dry": {
+            "type": "boolean"
+           }
+          }
+         }
+        },
+        "required": [
+         "path",
+         "mode"
+        ]
+       }
+      }
+     }
+    ],
+    "enable_thinking": false,
+    "reasoning_effort": "off",
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"bash\", \"description\": \"Run a shell command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The command.\"}, \"timeout\": {\"type\": \"integer\", \"description\": \"Seconds.\", \"default\": 60}}, \"required\": [\"command\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Edit a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"mode\": {\"type\": \"string\", \"enum\": [\"replace\", \"append\"]}, \"lines\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"opts\": {\"type\": \"object\", \"properties\": {\"dry\": {\"type\": \"boolean\"}}}}, \"required\": [\"path\", \"mode\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are a coding agent.<|im_end|>\n<|im_start|>user\nList the files and fix a.txt.<|im_end|>\n<|im_start|>assistant\n<think>Need the listing.</think>Looking first.<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=edit_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=mode>\nappend\n</parameter>\n<parameter=lines>\n[1, 2]\n</parameter>\n<parameter=opts>\n{\"dry\": true}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.txt\nb.txt\n<|im_end|>\n<|im_start|>tool\nok\n<|im_end|>\n<|im_start|>assistant\n<think>Both calls ok.</think>Done: a.txt fixed.<|im_end|>\n<|im_start|>user\nThanks. Now count lines.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "no_preserve",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding agent."
+     },
+     {
+      "role": "user",
+      "content": "List the files and fix a.txt."
+     },
+     {
+      "role": "assistant",
+      "content": "Looking first.",
+      "reasoning_content": "Need the listing.",
+      "tool_calls": [
+       {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": {
+          "command": "ls -la",
+          "timeout": 30
+         }
+        }
+       },
+       {
+        "id": "call_2",
+        "type": "function",
+        "function": {
+         "name": "edit_file",
+         "arguments": {
+          "path": "a.txt",
+          "mode": "append",
+          "lines": [
+           1,
+           2
+          ],
+          "opts": {
+           "dry": true
+          }
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "name": "bash",
+      "content": "a.txt\nb.txt"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "name": "edit_file",
+      "content": "ok"
+     },
+     {
+      "role": "assistant",
+      "content": "Done: a.txt fixed.",
+      "reasoning_content": "Both calls ok."
+     },
+     {
+      "role": "user",
+      "content": "Thanks. Now count lines."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "bash",
+       "description": "Run a shell command.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "description": "The command."
+         },
+         "timeout": {
+          "type": "integer",
+          "description": "Seconds.",
+          "default": 60
+         }
+        },
+        "required": [
+         "command"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit_file",
+       "description": "Edit a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "mode": {
+          "type": "string",
+          "enum": [
+           "replace",
+           "append"
+          ]
+         },
+         "lines": {
+          "type": "array",
+          "items": {
+           "type": "integer"
+          }
+         },
+         "opts": {
+          "type": "object",
+          "properties": {
+           "dry": {
+            "type": "boolean"
+           }
+          }
+         }
+        },
+        "required": [
+         "path",
+         "mode"
+        ]
+       }
+      }
+     }
+    ],
+    "preserve_thinking": false,
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"bash\", \"description\": \"Run a shell command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The command.\"}, \"timeout\": {\"type\": \"integer\", \"description\": \"Seconds.\", \"default\": 60}}, \"required\": [\"command\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Edit a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"mode\": {\"type\": \"string\", \"enum\": [\"replace\", \"append\"]}, \"lines\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"opts\": {\"type\": \"object\", \"properties\": {\"dry\": {\"type\": \"boolean\"}}}}, \"required\": [\"path\", \"mode\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are a coding agent.<|im_end|>\n<|im_start|>user\nList the files and fix a.txt.<|im_end|>\n<|im_start|>assistant\n<think></think>Looking first.<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=edit_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=mode>\nappend\n</parameter>\n<parameter=lines>\n[1, 2]\n</parameter>\n<parameter=opts>\n{\"dry\": true}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.txt\nb.txt\n<|im_end|>\n<|im_start|>tool\nok\n<|im_end|>\n<|im_start|>assistant\n<think></think>Done: a.txt fixed.<|im_end|>\n<|im_start|>user\nThanks. Now count lines.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "tool_order",
+   "context": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding agent."
+     },
+     {
+      "role": "user",
+      "content": "List the files and fix a.txt."
+     },
+     {
+      "role": "assistant",
+      "content": "Looking first.",
+      "reasoning_content": "Need the listing.",
+      "tool_calls": [
+       {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": {
+          "command": "ls -la",
+          "timeout": 30
+         }
+        }
+       },
+       {
+        "id": "call_2",
+        "type": "function",
+        "function": {
+         "name": "edit_file",
+         "arguments": {
+          "path": "a.txt",
+          "mode": "append",
+          "lines": [
+           1,
+           2
+          ],
+          "opts": {
+           "dry": true
+          }
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "name": "edit_file",
+      "content": "ok"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "name": "bash",
+      "content": "a.txt\nb.txt"
+     },
+     {
+      "role": "assistant",
+      "content": "Done: a.txt fixed.",
+      "reasoning_content": "Both calls ok."
+     },
+     {
+      "role": "user",
+      "content": "Thanks. Now count lines."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "bash",
+       "description": "Run a shell command.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "command": {
+          "type": "string",
+          "description": "The command."
+         },
+         "timeout": {
+          "type": "integer",
+          "description": "Seconds.",
+          "default": 60
+         }
+        },
+        "required": [
+         "command"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "edit_file",
+       "description": "Edit a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "mode": {
+          "type": "string",
+          "enum": [
+           "replace",
+           "append"
+          ]
+         },
+         "lines": {
+          "type": "array",
+          "items": {
+           "type": "integer"
+          }
+         },
+         "opts": {
+          "type": "object",
+          "properties": {
+           "dry": {
+            "type": "boolean"
+           }
+          }
+         }
+        },
+        "required": [
+         "path",
+         "mode"
+        ]
+       }
+      }
+     }
+    ],
+    "add_generation_prompt": true,
+    "bos_token": "",
+    "eos_token": "<|im_end|>"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"bash\", \"description\": \"Run a shell command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The command.\"}, \"timeout\": {\"type\": \"integer\", \"description\": \"Seconds.\", \"default\": 60}}, \"required\": [\"command\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Edit a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"mode\": {\"type\": \"string\", \"enum\": [\"replace\", \"append\"]}, \"lines\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"opts\": {\"type\": \"object\", \"properties\": {\"dry\": {\"type\": \"boolean\"}}}}, \"required\": [\"path\", \"mode\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are a coding agent.<|im_end|>\n<|im_start|>user\nList the files and fix a.txt.<|im_end|>\n<|im_start|>assistant\n<think>Need the listing.</think>Looking first.<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=edit_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=mode>\nappend\n</parameter>\n<parameter=lines>\n[1, 2]\n</parameter>\n<parameter=opts>\n{\"dry\": true}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.txt\nb.txt\n<|im_end|>\n<|im_start|>tool\nok\n<|im_end|>\n<|im_start|>assistant\n<think>Both calls ok.</think>Done: a.txt fixed.<|im_end|>\n<|im_start|>user\nThanks. Now count lines.<|im_end|>\n<|im_start|>assistant\n<think>"
+  }
+ ]
+}

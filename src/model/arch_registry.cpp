@@ -97,6 +97,11 @@ constexpr ArchSpelling kSpellings[] = {
     {HF_CLASS, "Qwen4ExpForConditionalGeneration", ModelArch::QWEN4_EXP},
     {HF_MODEL_TYPE, "qwen4_exp", ModelArch::QWEN4_EXP},
     {HF_MODEL_TYPE, "qwen4_exp_text", ModelArch::QWEN4_EXP},
+    // Qwen4-35B-A3B: modeling_qwen4_moe.py == modeling_qwen4_exp.py, only the dims differ.
+    {HF_CLASS, "Qwen4MoeForCausalLM", ModelArch::QWEN4_EXP},
+    {HF_CLASS, "Qwen4MoeForConditionalGeneration", ModelArch::QWEN4_EXP},
+    {HF_MODEL_TYPE, "qwen4_moe", ModelArch::QWEN4_EXP},
+    {HF_MODEL_TYPE, "qwen4_moe_text", ModelArch::QWEN4_EXP},
 
     // GPT_OSS
     {GGUF, "gpt_oss", ModelArch::GPT_OSS},

@@ -681,6 +681,18 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
         ctx.params.reasoning_effort = body["reasoning_effort"].get<std::string>();
     else if (body.contains("reasoning_effort") && body["reasoning_effort"].is_number())
         ctx.params.reasoning_effort = body["reasoning_effort"].dump();
+    // chat_template_kwargs (vLLM/SGLang): its reasoning_effort when the top level has none, the whole
+    // object to the template (Qwen4 preserve_thinking); imp's own keys are skipped there.
+    if (body.contains("chat_template_kwargs") && body["chat_template_kwargs"].is_object()) {
+        const json& kw = body["chat_template_kwargs"];
+        if (ctx.params.reasoning_effort.empty() && kw.contains("reasoning_effort")) {
+            if (kw["reasoning_effort"].is_string())
+                ctx.params.reasoning_effort = kw["reasoning_effort"].get<std::string>();
+            else if (kw["reasoning_effort"].is_number())
+                ctx.params.reasoning_effort = kw["reasoning_effort"].dump();
+        }
+        ctx.params.chat_template_kwargs = dump_safe(kw);
+    }
 
     // Per-request LoRA adapter selection ("lora": "<name>"; absent/"" = base).
     ctx.params.lora_name = body.value("lora", std::string());

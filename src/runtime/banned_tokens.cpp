@@ -22,7 +22,9 @@ constexpr const char* kTrainedMarkers[] = {
     "<|content_invoke_tool_json|>", "<|content_model_end_sampling|>",
     // Gemma-4 call `<|tool_call>call:NAME{k:<|"|>v<|"|>}<tool_call|>`: banned, 0 of 20 auto calls
     // (B-143). <|tool>, <tool|>, <tool_response|> stay banned: only the template writes them.
-    "<|tool_call>", "<tool_call|>", "<|\"|>"};
+    "<|tool_call>", "<tool_call|>", "<|\"|>",
+    // Qwen4-35B-A3B tokenizer-compat/tokenizer.json marks <tool_call> special (Qwen3.x: not).
+    "<tool_call>", "</tool_call>"};
 
 // Legacy GGUF without token types: `<|..|>` markers and Gemma's angle-bracket specials.
 bool is_legacy_control_text(const std::string& t) {

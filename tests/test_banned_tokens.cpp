@@ -108,6 +108,24 @@ TEST(BannedTokens, OtherFamiliesUnchanged) {
     EXPECT_EQ(list, (std::vector<int32_t>{1, 9}));
 }
 
+// Qwen4-35B-A3B tokenizer-compat/tokenizer.json: <tool_call>, </tool_call>, <think>, </think> and
+// <tool_response> are all `special: true`. The model writes the first four; <tool_response> is
+// a legacy wrapper the encoder no longer renders ("no longer in use"), so it stays banned.
+TEST(BannedTokens, Qwen4SpecialToolCallMarkersAreSampleable) {
+    const Tokenizer tok = synthetic(20,
+                                    {{0, "<|endoftext|>", kControl},
+                                     {1, "<|im_start|>", kControl},
+                                     {2, "<|im_end|>", kControl},
+                                     {3, "<tool_call>", kControl},
+                                     {4, "</tool_call>", kControl},
+                                     {5, "<think>", kControl},
+                                     {6, "</think>", kControl},
+                                     {7, "<tool_response>", kControl}},
+                                    0);
+    const auto list = imp::build_banned_token_ids(&tok, {2}, {1, -1, -1});
+    EXPECT_EQ(list, (std::vector<int32_t>{1, 7}));
+}
+
 TEST(BannedTokens, NoTokenizerBansOnlyTheDelimiters) {
     EXPECT_EQ(imp::build_banned_token_ids(nullptr, {7}, {7, 3, -1, 3}), (std::vector<int32_t>{3}));
 }

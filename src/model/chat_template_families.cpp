@@ -19,8 +19,78 @@ std::string join_token_ids(const std::vector<int32_t>& t) {
 
 #include <algorithm>
 #include <functional>
+#include <string>
 
 namespace imp {
+
+ChatTemplateFamily ChatTemplate::default_family_for_arch(ModelArch arch) {
+    switch (arch) {
+        case ModelArch::LLAMA:
+            return ChatTemplateFamily::LLAMA3;
+        case ModelArch::MISTRAL:
+            return ChatTemplateFamily::LLAMA2;
+        case ModelArch::MIXTRAL:
+            return ChatTemplateFamily::LLAMA2;
+        case ModelArch::DEEPSEEK:
+            return ChatTemplateFamily::DEEPSEEK_R1;
+        case ModelArch::NEMOTRON_H_MOE:
+            return ChatTemplateFamily::NEMOTRON;
+        case ModelArch::QWEN3:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::QWEN3_MOE:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::QWEN35:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::QWEN35_MOE:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::QWEN36_MOE:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::QWEN4_EXP:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::QWEN3_NEXT:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::OLMO3:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::LFM2:
+            return ChatTemplateFamily::CHATML;
+        case ModelArch::GEMMA3:
+            return ChatTemplateFamily::GEMMA;
+        case ModelArch::GEMMA4:
+            return ChatTemplateFamily::GEMMA;
+        case ModelArch::LLAMA4:
+            return ChatTemplateFamily::LLAMA3;
+        case ModelArch::GPT_OSS:
+            return ChatTemplateFamily::HARMONY;
+        default:
+            return ChatTemplateFamily::RAW;
+    }
+}
+
+ChatTemplateFamily ChatTemplate::parse_family(const std::string& name) {
+    if (name == "auto")
+        return ChatTemplateFamily::RAW;  // caller handles auto
+    if (name == "none")
+        return ChatTemplateFamily::RAW;
+    if (name == "chatml")
+        return ChatTemplateFamily::CHATML;
+    if (name == "llama2")
+        return ChatTemplateFamily::LLAMA2;
+    if (name == "mistral_v3" || name == "mistral-v3" || name == "mistralv3")
+        return ChatTemplateFamily::MISTRAL_V3;
+    if (name == "llama3")
+        return ChatTemplateFamily::LLAMA3;
+    if (name == "nemotron")
+        return ChatTemplateFamily::NEMOTRON;
+    if (name == "gemma")
+        return ChatTemplateFamily::GEMMA;
+    if (name == "deepseek_r1" || name == "deepseek-r1")
+        return ChatTemplateFamily::DEEPSEEK_R1;
+    if (name == "phi")
+        return ChatTemplateFamily::PHI;
+    if (name == "harmony")
+        return ChatTemplateFamily::HARMONY;
+    return ChatTemplateFamily::RAW;
+}
 
 // ChatML: <|im_start|>role\ncontent<|im_end|>\n ... <|im_start|>assistant\n
 std::vector<int32_t> ChatTemplate::apply_chatml(const Tokenizer& tok, const std::vector<ChatMessage>& msgs,
@@ -484,6 +554,16 @@ std::vector<int32_t> ChatTemplate::apply_with_image(const Tokenizer& tok,
 void ChatTemplate::parse_effort_spec_(const std::string& jinja_src) {
     parse_reasoning_effort_spec(jinja_src, reasoning_effort_values_, reasoning_effort_default_,
                                 &reasoning_effort_levels_);
+    // An "off" effort (Qwen4) is the template's own thinking switch: no /no_think suffix.
+    if (std::ranges::contains(reasoning_effort_values_, std::string("off")))
+        own_think_switch_ = true;
+}
+
+// enable_thinking=false with an "off" effort renders "off": Qwen4 raises on false + any other.
+std::string ChatTemplate::effort_for_(const std::string& effort, bool suppress_thinking) const {
+    if (suppress_thinking && std::ranges::contains(reasoning_effort_values_, std::string("off")))
+        return "off";
+    return effort;
 }
 
 // A template with a name -> number map gets a number as a number, as the HF kwarg would be.

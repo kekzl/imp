@@ -8,6 +8,7 @@ the same agent turn with enable_thinking=false. probes.json pins one construct p
 Dict key order is part of the contract: Python dicts keep insertion order, so do the fixtures.
 
 Regenerate:  make jinja-parity      (docker, network for the HF fetch)
+One template: python3 tests/refs/gen_jinja_parity.py qwen4   (slugs as arguments, probes skipped)
 """
 import json
 import os
@@ -30,6 +31,8 @@ TEMPLATES = [
     ("flint", "kekzle/Flint-NVFP4"),                        # same, Flint tool-call replay
     ("kimi_linear", "moonshotai/Kimi-Linear-48B-A3B-Instruct"),  # tojson(separators=...)
     ("gpt_oss", "openai/gpt-oss-20b"),                      # schema walk in key order
+    # namespace lists, sort(attribute=), | items, is boolean, CRLF source; tokenizer-compat/ subfolder
+    ("qwen4", "Qwen/Qwen4-35B-A3B/tokenizer-compat"),
 ]
 
 TOOLS = [
@@ -69,6 +72,18 @@ CONTEXTS = {
                            {"role": "assistant", "content": "Hello."}, {"role": "user", "content": "Bye"}]},
     "agent": {"messages": AGENT, "tools": TOOLS},
     "agent_nothink": {"messages": AGENT, "tools": TOOLS, "enable_thinking": False},
+}
+# Per-template extra contexts: the chat_template_kwargs the template reads.
+EXTRA_CONTEXTS = {
+    "qwen4": {
+        "effort_xhigh": {"messages": AGENT, "tools": TOOLS, "reasoning_effort": "xhigh"},
+        "effort_low": {"messages": CONTEXTS["multi"]["messages"], "reasoning_effort": "low"},
+        "effort_off": {"messages": CONTEXTS["basic"]["messages"], "reasoning_effort": "off"},
+        "off_both": {"messages": AGENT, "tools": TOOLS, "enable_thinking": False, "reasoning_effort": "off"},
+        "no_preserve": {"messages": AGENT, "tools": TOOLS, "preserve_thinking": False},
+        # Tool results arrive in reverse call order: the template sorts them back by tool_call_id.
+        "tool_order": {"messages": AGENT[:3] + [AGENT[4], AGENT[3]] + AGENT[5:], "tools": TOOLS},
+    },
 }
 
 PROBE_CTX = {
@@ -121,7 +136,10 @@ def fetch(url):
 
 
 def load(repo):
-    base = "https://huggingface.co/%s/resolve/main/" % repo
+    # "org/name/sub/dir": files under sub/dir of org/name.
+    parts = repo.split("/")
+    sub = "".join(p + "/" for p in parts[2:])
+    base = "https://huggingface.co/%s/resolve/main/%s" % ("/".join(parts[:2]), sub)
     cfg = json.loads(fetch(base + "tokenizer_config.json"))
     try:
         tpl = fetch(base + "chat_template.jinja")
@@ -137,16 +155,21 @@ def load(repo):
 def main():
     env = make_env()
     os.makedirs(OUT, exist_ok=True)
+    only = set(sys.argv[1:])
     for slug, repo in TEMPLATES:
+        if only and slug not in only:
+            continue
         tpl, bos, eos = load(repo)
         cases = []
-        for name, c in CONTEXTS.items():
+        for name, c in list(CONTEXTS.items()) + list(EXTRA_CONTEXTS.get(slug, {}).items()):
             ctx = dict(c, add_generation_prompt=True, bos_token=bos, eos_token=eos)
             cases.append({"name": name, "context": ctx, "expected": env.from_string(tpl).render(**ctx)})
         with open(os.path.join(OUT, slug + ".json"), "w") as fh:
             json.dump({"source": repo, "template": tpl, "cases": cases}, fh, ensure_ascii=False, indent=1)
             fh.write("\n")
         sys.stderr.write("%-16s %-48s tpl=%d\n" % (slug, repo, len(tpl)))
+    if only:
+        return
     probes = [{"name": n, "template": t, "expected": env.from_string(t).render(**PROBE_CTX)} for n, t in PROBES]
     with open(os.path.join(OUT, "probes.json"), "w") as fh:
         json.dump({"context": PROBE_CTX, "probes": probes}, fh, ensure_ascii=False, indent=1)

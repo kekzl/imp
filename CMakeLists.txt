@@ -1579,6 +1579,8 @@ if(IMP_BUILD_TESTS)
         tests/test_banned_tokens.cpp
         tests/test_gpt_oss_harmony_golden.cpp
         tests/test_qwen38_chat_template.cpp
+        # Qwen4-35B-A3B on QWEN4_EXP: registration, config dims, tokenizer-compat/, effort + kwargs.
+        tests/test_qwen4_moe.cpp
         tests/test_ling3_chat_template.cpp
         tests/test_kimi_chat_template.cpp
         tests/test_inkling_chat_template.cpp
