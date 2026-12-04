@@ -1,8 +1,8 @@
 <!--
 layer: L2
 audience: kernel-devs
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-04
+commit: 44a624f2
 -->
 
 # KV-cache NIAH harness
@@ -17,6 +17,12 @@ Output: `$TMPDIR/niah_bench/niah_results.json` (raw) + `niah_summary.md`
 
 A run that exits non-zero or times out is counted as failed, not as a miss: no verdict over a
 cell with a failed run, exit 1. `niah_bench_test.py` checks this against a stub `docker`.
+
+Prompt size: each haystack is sized to its `--ctx` label by real token count, `[ctx - 16, ctx]`,
+counted by an imp-server `POST /tokenize` (`--tokenize-url`, default `http://127.0.0.1:8080/tokenize`,
+CPU only). The served model must share `--model`'s tokenizer. Unreachable: exit before any run.
+Each result records `prompt_tokens`; the summary lists the real min-max per label. The former
+4 chars/token put 14949-15078 Qwen3-8B tokens in the 16384 cell.
 
 ## Usage
 
