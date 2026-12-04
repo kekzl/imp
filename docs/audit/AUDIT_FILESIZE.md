@@ -537,3 +537,14 @@ The old reason ("mode-resolve + barrier insert") was stale: `get_capture_mode` r
 | `src/runtime/cuda_graph_capture.cpp` | new | 364 (hard 800) | - / 14 | none |
 
 Single-TU rebuild (`ninja -j1`, ccache off, `.ninja_log`, 2 runs): `cuda_graph.cu` 3444 / 3413 ms before, 3306 / 3311 ms after; `cuda_graph_capture.cpp` 372 / 369 ms. A capture or `CudaGraphRunner` edit recompiles the ~0.37 s host TU instead of the ~3.4 s nvcc TU, and an `exec/executor.h` edit no longer reaches it.
+
+## 2026-12-04: `attention_runner.cpp` attention half to its own TU, `[allow]` removed (S-32 re-measured)
+
+The reason's open item ("a split needs a host-C++ re-measurement before S-32 decides it") is measured: the one TU compiled in 1355 / 1340 ms as host C++, its includes alone in 743-748 ms (S-32 assumed a ~5 s nvcc floor), and the shared prologue state is already `AttnLayerPass` (`attention_runner_pass.h`). `finish_kv_inputs` .. `attend_decode` move verbatim to `src/exec/attention/attention_runner_attend.cpp` (host C++, in `cmake/from_nvcc_sources.cmake` for `-ffp-contract=off`), which now `#include`s the `_decode` and `_prefill` fragments and is the only includer of `attention_runner_internal.h`; `GemvQkvFusedArgs` / `dispatch_gemv_qkv_fused` move verbatim from that header into `attention_runner.cpp` (caller `dp4a_qkv_`). `attention_runner.cpp` keeps the prologue, `_qkv`, O projection and epilogue. Full verdict: SETTLED S-32 addendum.
+
+| TU | code LOC before | code LOC after | project headers before / after | `[allow]` |
+|---|---:|---:|---:|---|
+| `src/exec/attention/attention_runner.cpp` (+ `_qkv`) | 1362 (pin 1372) | 727 (TU warn 600, hard 800) | 119 / 100 | entry deleted |
+| `src/exec/attention/attention_runner_attend.cpp` (+ `_decode`, `_prefill`) | new | 721 (hard 800) | - / 100 | none |
+
+Single-TU rebuild (`ninja -j1`, ccache off, `.ninja_log`, 2 runs): `attention_runner.cpp` 1355 / 1340 ms before, 1087 / 1086 ms after; `attention_runner_attend.cpp` 974 / 987 ms. 11 project headers per TU are exclusive (attention kernels and `attention_runner_internal.h` vs quant GEMMs), 89 shared.

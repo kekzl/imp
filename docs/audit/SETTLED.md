@@ -294,7 +294,7 @@ Full write-up with every number: [`AUDIT_FILESIZE.md`](AUDIT_FILESIZE.md), secti
 |---|---|---|---|
 | S-30 | `check_filesize.py` reporting `violations=0` means no file is oversized | **REFUTED — it measured files, not translation units** | `tools/check_filesize.py` `scan()` now charges a `#include`d `.cu` to its includer, `--selftest` 4/4. `executor_attention.cpp` read 542 as a file and 1279 as the TU |
 | S-31 | A file's `[allow]` cohesion reason covers what is inside it | **REFUTED** | `tools/check_function_size.py` — `executor_workspace_buffers.cpp` is allowlisted "(c) one concern" at 1534 code LOC and 884 of them are one body. warn 200 / hard 500, 12 bodies listed with reasons |
-| S-32 | Splitting `GraphExecutor::run_attention` into three real TUs is worth doing | **REFUTED on measurement — do not re-chase** | The `src/exec/` per-TU floor is ~5 s and header-driven (227-LOC TU = 5.5 s), so a 1279-LOC body is ~1.5 s over it; 16 of 67 commits in six months touched exactly one fragment; the phases share ~40 prologue locals so the split needs a header all four TUs include. Ceiling ~24 s per six months, and full builds pay the 5 s floor three extra times |
+| S-32 | Splitting `GraphExecutor::run_attention` into three real TUs is worth doing | **REFUTED on measurement — do not re-chase** (2026-12-04: re-measured as host C++, 2-TU cut done, see below) | The `src/exec/` per-TU floor is ~5 s and header-driven (227-LOC TU = 5.5 s), so a 1279-LOC body is ~1.5 s over it; 16 of 67 commits in six months touched exactly one fragment; the phases share ~40 prologue locals so the split needs a header all four TUs include. Ceiling ~24 s per six months, and full builds pay the 5 s floor three extra times |
 | S-33 | `engine.h`'s remaining cost needs the pimpl F-24 priced at a 42 % ceiling | **Not yet — the cheap fan-in half was still on the table** | `tools/imp-server/batching_engine.h` included `runtime/engine.h` for one symbol (`imp::Request`, which is in `runtime/request.h`) and reached 15 TUs through `handlers.h`. Dropping it: **49 -> 39 rebuilt TUs, 48 -> 33 s** per `engine.h` edit, x146 commits/6mo. F-24's 42 % was measured on a 1229-line `engine.h`; it is **1502** today |
 | S-34 | Splitting `jinja.cpp` (2978 lines), `weight_upload.cpp` (2460), `engine_scheduler.cpp` (2079) by size | **REFUTED on measurement 2026-11-14** | Uncached compile 3.4 / 3.7 / 2.2 s each (`engine.cpp` 3.0 s), each a single domain; a split adds a per-TU floor |
 
@@ -306,6 +306,21 @@ commits/6mo. `EngineConfig` moved to `runtime/engine_config.h`, `apply_rope_over
 `clear_recurrent_snapshots()` out of line in `engine.cpp`, called only from `imp_context_reset`
 and tests). The 67 left (35 `src/runtime/engine*.cpp`, 18 tests, 8
 imp-server, 3 imp-cli, 3 C-API) each name an `Engine` member; the next cut is a code change.
+
+**S-32, 2026-12-04: re-measured as host C++, both premises gone, a 2-TU cut done.** The TU
+(`attention_runner.cpp` + the `_qkv`, `_decode`, `_prefill` fragments) compiles as host C++
+(`cmake/from_nvcc_sources.cmake`), not as the nvcc TU S-32 timed: uncached `ninja -j1`
+**1355 / 1340 ms** at 1362 code LOC and 119 project headers; a probe holding only its includes takes
+**743-748 ms**, not the ~5 s floor S-32 assumed. The ~40 shared prologue locals S-32 charged as a
+missing header are `AttnLayerPass` in `attention_runner_pass.h`. Cut: Q/K/V post-processing and
+attention dispatch (`finish_kv_inputs` .. `attend_decode`, verbatim) plus the `_decode` / `_prefill`
+fragments move to `attention_runner_attend.cpp`, now the only includer of
+`attention_runner_internal.h` (13 file-static prefill/decode helpers); `dispatch_gemv_qkv_fused`
+moves verbatim from that header to its one caller's TU, `attention_runner.cpp`. Code LOC
+**1362 -> 727 + 721** (TU hard 800), `[allow]` deleted; 11 project headers per side are exclusive
+(attention kernels vs quant GEMMs), 89 shared via `attention_runner_pass.h`. Rebuild **1087 / 1086 ms**
+(projections) and **974 / 987 ms** (attention); a full build pays ~0.7 s more CPU, an edit on one
+side saves 0.26-0.37 s. S-32's three-TU shape stays refuted: each extra TU pays the ~0.75 s floor.
 
 **2026-11-14, `Engine::init_kv_cache` split into phases in its own TU (S-32 rule):** CCN
 **187 -> 24**, body **687 -> 153** code LOC, 26 file-static helpers (largest `make_kv_cache`, CCN 17),

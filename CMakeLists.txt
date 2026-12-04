@@ -612,6 +612,7 @@ set(IMP_EXEC_SOURCES
     src/exec/pre_dequant_phase4c_q8_planes.cpp
     src/exec/executor_workspace_config.cpp
     src/exec/attention/attention_runner.cpp
+    src/exec/attention/attention_runner_attend.cpp
     src/exec/attention/attention_runner_helpers.cpp
     src/exec/attention/vision_bidir_rerun.cpp
     src/exec/executor_forward.cu

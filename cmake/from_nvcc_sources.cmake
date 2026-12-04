@@ -6,6 +6,7 @@ set(IMP_FROM_NVCC_SOURCES
     src/compute/moe_decode_select.cpp
     src/exec/activation_calibrator_hessian.cpp
     src/exec/attention/attention_runner.cpp
+    src/exec/attention/attention_runner_attend.cpp
     src/exec/attention/attention_runner_helpers.cpp
     src/exec/recurrent/recurrent_mixer_kda.cpp
     src/exec/steering/exec_steering_logit_lens.cpp
