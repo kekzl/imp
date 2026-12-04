@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 #include "imp/imp.h"
+#include "model/hf_hub.h"
 #include "test_models.h"
 
 #include <cctype>
@@ -70,7 +71,10 @@ protected:
 
         // imp_model_load + imp_context_create run engine init, which calls
         // QuantPipeline::build() (via QuantPipeline::pre_dequant_weights).
-        ASSERT_EQ(imp_model_load(path.c_str(), IMP_FORMAT_GGUF, &model_), IMP_SUCCESS);
+        // IMP_TEST_MODEL is a SafeTensors dir in every target that sets it: loading it as GGUF
+        // returned -5 (2026-12-04 mutation baseline).
+        const ImpModelFormat fmt = imp::is_safetensors_dir(path) ? IMP_FORMAT_SAFETENSORS : IMP_FORMAT_GGUF;
+        ASSERT_EQ(imp_model_load(path.c_str(), fmt, &model_), IMP_SUCCESS);
 
         ImpConfig config = imp_config_default();
         config.max_seq_len = 2048;
