@@ -12,7 +12,7 @@ void Engine::publish_metrics_snapshot() {
     EngineMetricsSnapshot s;
     constexpr auto rx = std::memory_order_relaxed;
     s.kv_pressure_rejections = kv_pressure_rejections_.load(rx);
-    s.kv_pool_growths = kv_cache_raw_ ? kv_cache_raw_->growths() : 0;
+    s.kv_pool_growths = kv_cache_raw_ ? kv_cache_raw_->growth().growths() : 0;
     s.streaming_kv_auto_enables = kv_pressure_.counters().auto_enables.load(rx);
     s.streaming_kv_evicted_blocks = kv_pressure_.counters().evicted_blocks.load(rx);
     s.graph_repromotions = graph_repromotions_.load(rx);

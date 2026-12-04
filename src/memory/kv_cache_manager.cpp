@@ -738,7 +738,7 @@ BlockRef KVCacheManager::acquire_block_with_eviction_() {
     // above the headroom.
     if (cache_->growable() && cache_->ceiling_blocks() > cache_->total_blocks()) {
         const int have = cache_->total_blocks();
-        if (cache_->try_grow_to(have + std::max(64, have / 4)) > have) {
+        if (cache_->growth().try_grow_to(have + std::max(64, have / 4)) > have) {
             ref = cache_->acquire_block_ref();
             if (ref)
                 return ref;

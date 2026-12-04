@@ -4,5 +4,5 @@
 #
 # remaining: 2 files, 2 readings
 
-src/memory/kv_cache_grow.cpp  # 1
+src/memory/kv_pool_growth.cpp  # 1
 src/runtime/engine_kv_cache_init.cpp  # 1

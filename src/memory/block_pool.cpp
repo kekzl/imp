@@ -42,7 +42,7 @@ void BlockPool::init_slots_(int num_blocks) {
     free_list_.reserve(static_cast<size_t>(num_blocks));
     // A min-heap on the id (ascending is one): acquire() hands out the LOWEST free id, so ids
     // are deterministic and the tail of a pool grown ahead stays unreferenced, which is what
-    // lets KVCache::release_idle_tail give it back.
+    // lets KVPoolGrowth::release_idle_tail give it back.
     for (int i = 0; i < num_blocks; ++i)
         free_list_.push_back(i);
 }

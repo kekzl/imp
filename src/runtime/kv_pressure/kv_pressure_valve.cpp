@@ -41,7 +41,7 @@ KvPressure::ValveAction KvPressure::valve_check(Scheduler& sched, bool auto_demo
         // once while filling and once more near its real end.
         if (kv_cache && kv_cache->ceiling_blocks() > pool_total &&
             kv_pressure_demotes_graphs(st.free_blocks, reclaimable, pool_total, unmet)) {
-            kv_cache->try_grow_to(pool_total + std::max(64, pool_total / 4));
+            kv_cache->growth().try_grow_to(pool_total + std::max(64, pool_total / 4));
             st = kv_manager->stats();
             reclaimable = kv_manager->num_reclaimable_cached_blocks();
             pool_total = kv_cache->total_blocks();
