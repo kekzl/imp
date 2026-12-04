@@ -17,6 +17,7 @@ struct Entry {
 // Qwen3.6 (qwen3_5_moe) and Qwen3.8 (qwen3_5) ship the Qwen3-VL tower under their text
 // model_type: 333 model.visual.* tensors, a subset of Qwen3-VL's names, same geometry fields.
 // Qwen3.8-Flash-Next (qwen4_exp_vision): the same 333 names and geometry as Qwen3.8, out 2560.
+// Qwen4-35B-A3B (qwen4_moe_vision): same config fields, out 2048.
 // qwen3_5_vision: nvidia/Qwen3.8-27B-NVFP4-QAD spells the Qwen3.8 tower's type that way.
 // clang-format off: one model_type per line
 constexpr Entry kRegistry[] = {
@@ -25,6 +26,7 @@ constexpr Entry kRegistry[] = {
     {"qwen3_5", VisionFamily::Qwen3VL},
     {"qwen3_5_vision", VisionFamily::Qwen3VL},
     {"qwen4_exp_vision", VisionFamily::Qwen3VL},
+    {"qwen4_moe_vision", VisionFamily::Qwen3VL},
     {"internvl_vision", VisionFamily::InternVL},
     {"inkling2_vision", VisionFamily::Inkling2},
     {"gemma4_vision", VisionFamily::Gemma4},

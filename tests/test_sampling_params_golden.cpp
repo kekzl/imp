@@ -516,4 +516,28 @@ TEST(BannedStringsParams, ParseRules) {
         EXPECT_EQ(parse(bad), 400) << bad.dump().substr(0, 40);
 }
 
+// vLLM form: chat_template_kwargs reaches the template whole; its reasoning_effort counts when the
+// top level sets none (Qwen4: reasoning_effort + preserve_thinking ride there).
+TEST(ChatTemplateKwargsParams, EffortFallbackAndPassthrough) {
+    auto parse = [](const json& extra) {
+        json body = {{"model", "m"}, {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})}};
+        body.update(extra);
+        httplib::Request req;
+        req.body = body.dump();
+        httplib::Response res;
+        ChatRequestContext ctx;
+        EXPECT_TRUE(parse_chat_request_params(req, res, test_state(), ctx));
+        return std::pair{ctx.params.reasoning_effort, ctx.params.chat_template_kwargs};
+    };
+    const json kw = {{"reasoning_effort", "low"}, {"preserve_thinking", false}};
+    auto [effort, kwargs] = parse({{"chat_template_kwargs", kw}});
+    EXPECT_EQ(effort, "low");
+    EXPECT_EQ(json::parse(kwargs), kw);
+    // The top-level field wins, as for enable_thinking.
+    EXPECT_EQ(parse({{"reasoning_effort", "xhigh"}, {"chat_template_kwargs", kw}}).first, "xhigh");
+    const auto none = parse(json::object());
+    EXPECT_EQ(none.first, "");
+    EXPECT_EQ(none.second, "");
+}
+
 }  // namespace

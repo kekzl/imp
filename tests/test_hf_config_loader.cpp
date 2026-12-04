@@ -803,6 +803,10 @@ TEST_F(RopeScalingConfigTest, NewlyMappedArchClassNames) {
               imp::ModelArch::QWEN4_EXP);
     EXPECT_EQ(HFConfigLoader::map_architecture("Qwen4ExpForCausalLM"),
               imp::ModelArch::QWEN4_EXP);
+    // Qwen4-35B-A3B: Qwen4Moe classes, same modeling code as Qwen4Exp.
+    EXPECT_EQ(HFConfigLoader::map_architecture("Qwen4MoeForConditionalGeneration"),
+              imp::ModelArch::QWEN4_EXP);
+    EXPECT_EQ(HFConfigLoader::map_architecture("Qwen4MoeForCausalLM"), imp::ModelArch::QWEN4_EXP);
 
     // Unknown arch still produces GENERIC (and emits a WARN).
     EXPECT_EQ(HFConfigLoader::map_architecture("BogusForCausalLM"),

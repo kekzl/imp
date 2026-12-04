@@ -1,6 +1,7 @@
 #pragma once
 // Qwen4Exp PLE n-gram table: the F8_E4M3 embedding shards stay host-mapped in their SafeTensors
-// file (51 GiB on this checkpoint, never resident), the I64 hash buffers come from the main shards.
+// files (Flash-Next 51 GiB in 1 file, Qwen4-35B-A3B 20.5 GB in 6, never resident), the I64 hash
+// buffers come from the main shards.
 // hash() reproduces Qwen4ExpTextNGramEmbedding.forward, gather() the embedding lookup.
 
 #include <cstddef>
@@ -77,8 +78,11 @@ private:
         int64_t rows;
         const uint8_t* data;
     };
-    void* map_ = nullptr;
-    size_t map_size_ = 0;
+    struct Mapping {
+        void* base;
+        size_t size;
+    };
+    std::vector<Mapping> maps_;  // one per file holding shards
     std::vector<Shard> shards_;
     int64_t total_rows_ = 0;
     std::vector<int64_t> multipliers_, offsets_, vocab_sizes_;

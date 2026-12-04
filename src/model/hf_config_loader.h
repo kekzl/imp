@@ -36,9 +36,13 @@ struct HFConfigLoader {
     // Only fields present in the JSON are populated; the rest stay at sentinel.
     [[nodiscard]] static bool load_generation_config(const std::string& model_dir, GenerationConfig& cfg);
 
-    // Load chat_template string from tokenizer_config.json.
-    // Returns empty string if not found.
+    // Load chat_template string from tokenizer_config.json, else chat_template.jinja, else
+    // tokenizer-compat/chat_template.jinja. Returns empty string if not found.
     static std::string load_chat_template(const std::string& model_dir);
+
+    // tokenizer.json to load: <dir>/tokenizer.json, else <dir>/tokenizer-compat/tokenizer.json
+    // (Qwen4 ships tiktoken.model at the top, the HF tokenizer there), else "".
+    static std::string tokenizer_json_path(const std::string& model_dir);
 
     // Authoritative special-token declarations from special_tokens_map.json. tokenizer.json's
     // special:true flag is normally a faithful copy but conversions can drop it; cross-checking

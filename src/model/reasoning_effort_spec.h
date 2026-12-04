@@ -1,6 +1,7 @@
 #pragma once
 // reasoning_effort choices as a chat template's Jinja source spells them: the literal list after
-// `in` (Qwen3.8: ('xhigh', 'medium', 'low')) and default('x') or `set reasoning_effort = "x"` (gpt-oss),
+// `in` (Qwen3.8: ('xhigh', 'medium', 'low')) and default('x') or `set reasoning_effort = "x"` (gpt-oss)
+// or `reasoning_effort if reasoning_effort is not none else 'x'` (Qwen4),
 // or a name -> number map (Inkling2: effort_map = {"none": 0.0, ..., "max": 0.99}, default `else 0.9`).
 // All outputs stay empty when the source names none; nothing is inferred from the model family.
 
@@ -60,8 +61,15 @@ inline void parse_reasoning_effort_spec(const std::string& jinja_src, std::vecto
     }
     static const std::regex default_re(
         R"(reasoning_effort\s*\|\s*default\(\s*['"]([^'"]+)['"]|set\s+reasoning_effort\s*=\s*['"]([^'"]+)['"])");
-    if (std::regex_search(jinja_src, m, default_re))
+    if (std::regex_search(jinja_src, m, default_re)) {
         default_value = m[1].matched ? m[1].str() : m[2].str();
+        return;
+    }
+    // Qwen4: `reasoning_effort if reasoning_effort is not none else 'high'`.
+    static const std::regex else_name_re(
+        R"(reasoning_effort\s+if\s+reasoning_effort\s+is\s+not\s+none\s+else\s+['"]([^'"]+)['"])");
+    if (std::regex_search(jinja_src, m, else_name_re))
+        default_value = m[1].str();
 }
 
 // A request value against a name -> number map: "" when it is a listed name or a number inside the

@@ -1,12 +1,21 @@
 // model/ngram_table.h: the Qwen4Exp n-gram hash against Qwen4ExpTextNGramEmbedding.forward.
 // Cases: EOS-filled context at a sequence start, shifts blocked by an EOS inside the window,
 // Python-style modulo on a negative wrapped product, bigram vs trigram head groups.
+// NGramTable::open on synthetic checkpoints: shards in one file + BF16 scale (Flash-Next),
+// shards across two files + F32 scale (Qwen4-35B-A3B: 128 shards in 6 files).
 
 #include "model/ngram_table.h"
 
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace imp {
@@ -108,6 +117,122 @@ TEST(NGramHash, NegativeWrappedProductUsesPythonModulo) {
     ASSERT_LT(static_cast<int64_t>(m2), 0);
     EXPECT_EQ(got[0], py_mod(static_cast<int64_t>(m2), 100));
     EXPECT_GE(got[0], 0);
+}
+
+// ── NGramTable::open on a synthetic sharded checkpoint ─────────────────────
+
+namespace fs = std::filesystem;
+
+struct StTensor {
+    std::string name, dtype;
+    std::vector<int64_t> shape;
+    std::vector<uint8_t> bytes;
+};
+
+template <typename T>
+std::vector<uint8_t> raw(const std::vector<T>& v) {
+    std::vector<uint8_t> b(v.size() * sizeof(T));
+    std::memcpy(b.data(), v.data(), b.size());
+    return b;
+}
+
+void write_safetensors(const fs::path& path, const std::vector<StTensor>& ts) {
+    std::string hdr = "{";
+    uint64_t off = 0;
+    for (size_t i = 0; i < ts.size(); i++) {
+        std::string shape;
+        for (size_t d = 0; d < ts[i].shape.size(); d++)
+            shape += (d ? "," : "") + std::to_string(ts[i].shape[d]);
+        hdr += (i ? "," : "") + std::string("\"") + ts[i].name + "\":{\"dtype\":\"" + ts[i].dtype +
+               "\",\"shape\":[" + shape + "],\"data_offsets\":[" + std::to_string(off) + "," +
+               std::to_string(off + ts[i].bytes.size()) + "]}";
+        off += ts[i].bytes.size();
+    }
+    hdr += "}";
+    while (hdr.size() % 8 != 0)
+        hdr += ' ';
+    std::ofstream f(path, std::ios::binary);
+    const uint64_t n = hdr.size();
+    f.write(reinterpret_cast<const char*>(&n), 8);
+    f.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+    for (const auto& t : ts)
+        f.write(reinterpret_cast<const char*>(t.bytes.data()), static_cast<std::streamsize>(t.bytes.size()));
+}
+
+constexpr const char* kPle = "model.language_model.layers.1.ple.ple_embedding.";
+
+// Two heads (ngram 3: one bigram + one trigram head), head_dim 4, two shards of 3 rows each.
+// Row r of the table holds the E4M3 byte 0x38 (1.0) in column 0 and 0x40 (2.0) elsewhere when r is
+// odd, 0x30 (0.5) when even. split: shards (and the scale) spread over two files.
+fs::path make_table(const std::string& tag, bool split, bool f32_scale) {
+    const fs::path dir = fs::temp_directory_path() /
+                         ("imp_test_ngram_" + tag + "_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string p = kPle;
+    std::vector<StTensor> a{{p + "layer_multipliers", "I64", {3}, raw(std::vector<int64_t>{7, 11, 13})},
+                            {p + "ngram_heads_offsets", "I64", {2}, raw(std::vector<int64_t>{0, 3})},
+                            {p + "ngram_heads_vocab_sizes", "I64", {2}, raw(std::vector<int64_t>{3, 3})}};
+    std::vector<StTensor> b;
+    std::vector<StTensor>& tail = split ? b : a;
+    for (int s = 0; s < 2; s++) {
+        std::vector<uint8_t> rows;
+        for (int r = s * 3; r < (s * 3) + 3; r++) {
+            rows.push_back(0x38);
+            for (int c = 1; c < 4; c++)
+                rows.push_back(r % 2 ? 0x40 : 0x30);
+        }
+        (s == 0 ? a : tail)
+            .push_back(
+                {p + "ngram_embedding.shard_" + std::to_string(s) + ".weight", "F8_E4M3", {3, 4}, rows});
+    }
+    if (f32_scale)
+        tail.push_back({p + "ngram_embedding.weight_scale", "F32", {1}, raw(std::vector<float>{0.5f})});
+    else  // BF16 0.5 = 0x3F00
+        tail.push_back({p + "ngram_embedding.weight_scale", "BF16", {1}, raw(std::vector<uint16_t>{0x3F00})});
+    write_safetensors(dir / "model-00001-of-00002.safetensors", a);
+    if (split)
+        write_safetensors(dir / "model-00002-of-00002.safetensors", b);
+    std::string map;
+    auto add = [&](const std::vector<StTensor>& ts, const char* file) {
+        for (const auto& t : ts)
+            map += (map.empty() ? "" : ",") + std::string("\"") + t.name + "\":\"" + file + "\"";
+    };
+    add(a, "model-00001-of-00002.safetensors");
+    add(b, "model-00002-of-00002.safetensors");
+    std::ofstream(dir / "model.safetensors.index.json") << "{\"weight_map\":{" << map << "}}";
+    return dir;
+}
+
+void expect_rows(const NGramTable& t) {
+    EXPECT_EQ(t.n_heads(), 2);
+    EXPECT_EQ(t.head_dim(), 4);
+    EXPECT_EQ(t.ngram_size(), 3);
+    EXPECT_EQ(t.total_rows(), 6);
+    EXPECT_FLOAT_EQ(t.scale(), 0.5f);
+    // Rows 1 (shard 0) and 4 (shard 1): 1.0 * 0.5 = 0x3800, 2.0 * 0.5 = 0x3C00, 0.5 * 0.5 = 0x3400.
+    const int64_t ids[2] = {1, 4};
+    std::vector<uint16_t> out(8);
+    t.gather(ids, 1, out.data());
+    EXPECT_EQ(out, (std::vector<uint16_t>{0x3800, 0x3C00, 0x3C00, 0x3C00, 0x3800, 0x3400, 0x3400, 0x3400}));
+}
+
+TEST(NGramTableOpen, OneFileBf16ScaleFlashNextLayout) {
+    const fs::path dir = make_table("one", /*split=*/false, /*f32_scale=*/false);
+    auto t = NGramTable::open(dir.string(), 1, kEos);
+    ASSERT_NE(t, nullptr);
+    expect_rows(*t);
+    t.reset();
+    fs::remove_all(dir);
+}
+
+TEST(NGramTableOpen, ShardsAcrossFilesF32ScaleQwen4Layout) {
+    const fs::path dir = make_table("split", /*split=*/true, /*f32_scale=*/true);
+    auto t = NGramTable::open(dir.string(), 1, kEos);
+    ASSERT_NE(t, nullptr);
+    expect_rows(*t);
+    t.reset();
+    fs::remove_all(dir);
 }
 
 }  // namespace

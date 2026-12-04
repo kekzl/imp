@@ -198,7 +198,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
             ctx.snap.cvec_id = it == state.control_vectors.end() ? -1 : it->second.engine_id;
         }
         ctx.snap.tok = state.tok;
-        ctx.snap.chat_tpl = state.chat_tpl;
+        (ctx.snap.chat_tpl = state.chat_tpl).set_template_kwargs(ctx.params.chat_template_kwargs);
         ctx.snap.have_template = state.have_template;
         ctx.snap.model_name = state.model_name;
         ctx.snap.is_think_model = state.is_think_model;

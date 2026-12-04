@@ -72,75 +72,6 @@ ChatTemplateFamily ChatTemplate::detect_family(const std::string& jinja2_str) {
     return ChatTemplateFamily::RAW;
 }
 
-ChatTemplateFamily ChatTemplate::default_family_for_arch(ModelArch arch) {
-    switch (arch) {
-        case ModelArch::LLAMA:
-            return ChatTemplateFamily::LLAMA3;
-        case ModelArch::MISTRAL:
-            return ChatTemplateFamily::LLAMA2;
-        case ModelArch::MIXTRAL:
-            return ChatTemplateFamily::LLAMA2;
-        case ModelArch::DEEPSEEK:
-            return ChatTemplateFamily::DEEPSEEK_R1;
-        case ModelArch::NEMOTRON_H_MOE:
-            return ChatTemplateFamily::NEMOTRON;
-        case ModelArch::QWEN3:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::QWEN3_MOE:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::QWEN35:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::QWEN35_MOE:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::QWEN36_MOE:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::QWEN4_EXP:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::QWEN3_NEXT:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::OLMO3:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::LFM2:
-            return ChatTemplateFamily::CHATML;
-        case ModelArch::GEMMA3:
-            return ChatTemplateFamily::GEMMA;
-        case ModelArch::GEMMA4:
-            return ChatTemplateFamily::GEMMA;
-        case ModelArch::LLAMA4:
-            return ChatTemplateFamily::LLAMA3;
-        case ModelArch::GPT_OSS:
-            return ChatTemplateFamily::HARMONY;
-        default:
-            return ChatTemplateFamily::RAW;
-    }
-}
-
-ChatTemplateFamily ChatTemplate::parse_family(const std::string& name) {
-    if (name == "auto")
-        return ChatTemplateFamily::RAW;  // caller handles auto
-    if (name == "none")
-        return ChatTemplateFamily::RAW;
-    if (name == "chatml")
-        return ChatTemplateFamily::CHATML;
-    if (name == "llama2")
-        return ChatTemplateFamily::LLAMA2;
-    if (name == "mistral_v3" || name == "mistral-v3" || name == "mistralv3")
-        return ChatTemplateFamily::MISTRAL_V3;
-    if (name == "llama3")
-        return ChatTemplateFamily::LLAMA3;
-    if (name == "nemotron")
-        return ChatTemplateFamily::NEMOTRON;
-    if (name == "gemma")
-        return ChatTemplateFamily::GEMMA;
-    if (name == "deepseek_r1" || name == "deepseek-r1")
-        return ChatTemplateFamily::DEEPSEEK_R1;
-    if (name == "phi")
-        return ChatTemplateFamily::PHI;
-    if (name == "harmony")
-        return ChatTemplateFamily::HARMONY;
-    return ChatTemplateFamily::RAW;
-}
-
 // imp's Jinja2 engine has no {% generation %}/{% endgeneration %} tags (HF loss-masking ext).
 // Phi-4-reasoning places them inside the assistant branch; the unknown tag derails nesting so
 // add_generation_prompt is dropped and the model emits role markers as text. Strip first.
@@ -708,6 +639,24 @@ static jinja::Value json_string_to_value(const std::string& json_str) {
     return parse_value();
 }
 
+void ChatTemplate::apply_template_kwargs_(jinja::Context& ctx) const {
+    if (template_kwargs_json_.empty())
+        return;
+    // imp derives these from the request itself; a kwarg must not override them.
+    static constexpr std::string_view kReserved[] = {
+        "messages",     "tools",           "tool_choice",      "add_generation_prompt",  "bos_token",
+        "eos_token",    "enable_thinking", "reasoning_effort", "continue_final_message", "documents",
+        "chat_template"};
+    jinja::Value kw = json_string_to_value(template_kwargs_json_);
+    if (!kw.is_object())
+        return;
+    for (const auto& [key, value] : *kw.as_object()) {
+        if (std::ranges::contains(kReserved, std::string_view(key)))
+            continue;
+        ctx[key] = value;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Auto-detect stop tokens from Jinja2 rendering
 // ---------------------------------------------------------------------------
@@ -755,9 +704,10 @@ std::string ChatTemplate::render_jinja(const Tokenizer& tok, const std::vector<C
     // authors pick their own default for the undefined case. Qwen3.8 defaults to 'xhigh' and
     // varies its system preamble by value.
     if (!reasoning_effort.empty())
-        ctx["reasoning_effort"] = effort_value_(reasoning_effort);
+        ctx["reasoning_effort"] = effort_value_(effort_for_(reasoning_effort, suppress_thinking));
     ctx["bos_token"] = (bos_id_ >= 0) ? jinja::Value(tok.token_text(bos_id_)) : jinja::Value(std::string(""));
     ctx["eos_token"] = jinja::Value(tok.token_text(tok.eos_id()));
+    apply_template_kwargs_(ctx);
 
     // Render
     std::string rendered = jinja_tpl_->render(ctx);
@@ -887,9 +837,10 @@ std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const st
     }
     // Same rule as the messages-only path: stamp only when the caller asked.
     if (!reasoning_effort.empty())
-        ctx["reasoning_effort"] = effort_value_(reasoning_effort);
+        ctx["reasoning_effort"] = effort_value_(effort_for_(reasoning_effort, suppress_thinking));
     ctx["bos_token"] = (bos_id_ >= 0) ? jinja::Value(tok.token_text(bos_id_)) : jinja::Value(std::string(""));
     ctx["eos_token"] = jinja::Value(tok.token_text(tok.eos_id()));
+    apply_template_kwargs_(ctx);
 
     // Render
     std::string rendered = jinja_tpl_->render(ctx);
