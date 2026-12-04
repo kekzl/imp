@@ -1,6 +1,6 @@
 // Batched penalty-history append: one launch appends row i's token into
 // hist[slots[i]*cap+offs[i]] (offs<0 skips, offs>=cap refused). Device half of the n>1 decode
-// loop's per-request penalty histories (engine_scheduler.cpp sample_per_request), replacing
+// loop's per-request penalty histories (decode_step/decode_step_sample.cpp), replacing
 // per-row pageable re-upload of the whole history.
 
 #include <gtest/gtest.h>

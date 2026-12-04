@@ -26,7 +26,7 @@ class RecurrentSnapshotStore;
 
 class InklingServing {
 public:
-    // The live request the engine holds under an id, else nullptr (Engine::held_request_).
+    // The live request the engine holds under an id, else nullptr (RequestTeardown::held).
     using HeldFn = std::function<std::shared_ptr<Request>(int)>;
 
     // snapshots: Engine's store, created here at attach_pool (svc.recurrent_snapshots is read-only).

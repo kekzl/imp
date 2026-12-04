@@ -417,7 +417,7 @@ bool DecodeGraphRunner::enter(std::vector<std::shared_ptr<Request>>& rows, const
     const int32_t* toks = ex.sampler().wait_gathered_tokens(0);
     if (!toks) {
         // No event support — should not happen past sample_pipeline_ready. Abandon the chain
-        // (Engine::abandon_decode_pipeline minus the release: entry runs with nothing in flight, so
+        // (DecodeStep::abandon_pipeline minus the release: entry runs with nothing in flight, so
         // deferred_release is empty; every chain end released it).
         stop_chain();
         clear_chain();

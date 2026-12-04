@@ -39,9 +39,9 @@ public:
     enum class Outcome {
         Continue,        // go on (after the last phase: Engine trims the SWA window)
         Cancelled,       // req.status = CANCELLED already, nothing to release
-        CancelSequence,  // Engine: cancel_sequence_, then CANCELLED
+        CancelSequence,  // Engine: RequestTeardown::cancel_sequence, then CANCELLED
         KvRefused,  // Engine: kv_pressure_rejections_ + 1, CancelReason::KvCapacity, then as CancelSequence
-        Finish,     // Engine: finish_request, then trims the SWA window
+        Finish,     // Engine: RequestTeardown::finish, then trims the SWA window
     };
 
     // Serial regions of the serving metadata pool (Engine::init_serving_metadata_pool_); unbound = each
@@ -131,6 +131,8 @@ public:
     [[nodiscard]] int chunk_size() const;
     // The mmproj image soft token on a ModelConfig::vision_bidir_sliding model with its tower, else -1.
     [[nodiscard]] int32_t bidir_image_token() const;
+    // What StopAndSnapshot's prefix-snapshot decisions read: chunking, the C-API picture, the prefill grid.
+    [[nodiscard]] SnapshotInputs snapshot_inputs() const;
 
     // ── Phases (Engine::step_prefill_one) ──
     // Scope and servability checks, chunk geometry, snapshot boundary, workspace resize.

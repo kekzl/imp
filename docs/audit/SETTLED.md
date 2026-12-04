@@ -583,7 +583,7 @@ report's status lines so the fourth occurrence fails CI instead of costing a day
   **So the honest reading is that `VRAMAllocator`'s residual job is the acquisition path for
   tiers sized after the upload, and F-12 should be judged on that, not on driving the count to
   zero.** Do not re-open it as "48 to go". Anchors: `src/memory/kv_cache.cu`,
-  `src/runtime/engine_sampling_stop.cpp`, `src/runtime/batch.cpp`.
+  `src/runtime/decode_step/decode_step_sample.cpp`, `src/runtime/batch.cpp`.
   **One prior in `AUDIT.md` B80 is out of date and cost me a wrong turn:** it says always-on pool
   bookkeeping is "what A7 step 6 is actually waiting on". That shipped — `MemAccount::note()`
   (`src/memory/mem_account.cpp:48`) is now deliberately NOT gated on `enabled_`, with the 35B KV
@@ -777,7 +777,7 @@ a P2 kill-list verdict; nothing is open in the queue.
 | J-12 one measurement, four copies | DOC-FIXED - README and `docs/internals/BENCHMARKING.md` link `PERF.md` (the PROV owner) instead of restating 287.63 / 276.92; the `_thresholds_note` copy in `tests/perf_baseline.json` stays (it explains the threshold to whoever re-pins) | `docs/PERF.md` | #1919 |
 | A2-6 `kernel_resource_baseline.txt` contradicts the FA2 lever record | DOC-FIXED - `attention.h` names the ptxas baseline as the owner (255 regs / 96 B frame on the shipped HD=256 instance, 246 / 0 at Bkv=32, 40 B on the dense 2-CTA instance) and dates the 232 / 226 / 24 B figures to the earlier build; the lever ledger carries the same re-pin; the verdict (two CTAs fit by registers) stands | `src/core/config/attention.h`; `tools/kernel_resource_baseline.txt`; `docs/archive/plans/2026-09-04-lever-ledger-detail.md` | #1919 |
 | A2-7 the smallM header names v2 and the wrong warp split | DOC-FIXED - the block says `smallM_kernel_v1`, 4 producer + 4 consumer warps, thread 0 issues the TMA loads, full / empty barriers per stage, and points at the unrelated dense `_v2` file | gemm_grouped_nvfp4_smallM.cu (deleted 2026-11-14 with moe.nvfp4_smallM) | #1919 |
-| C-7 the decode-pipeline diagnostic prints `ssm_ok=1` for the hybrids it refuses | FIXED - the log expression is `!ssm_state_`, the gate it reports | `src/runtime/engine_decode_pipeline.cpp` | #1919 |
+| C-7 the decode-pipeline diagnostic prints `ssm_ok=1` for the hybrids it refuses | FIXED - the log expression is `!ssm_state_`, the gate it reports | `src/runtime/decode_step/decode_step_forward.cpp` | #1919 |
 | D-4 LIMITATIONS names MoE atomics as the seed-divergence mechanism | DOC-FIXED - LIMITATIONS and `docs/DETERMINISM.md` name the live default-mode sources (cuBLASLt algo selection, the sampler's cross-block reductions, the FP32-compute scatter fallback) and say the default F16 fused scatter has no atomics | `docs/LIMITATIONS.md`; `docs/DETERMINISM.md` | #1919 |
 | E-9 roadmap "2026 bar" overstates two serving rows | ALREADY CLOSED on `main` before this dispatch - the rate-limit row reads "per-client-IP" and the adapter row states the one-adapter-at-a-time contract (#1914 + the ledger rewrite); no edit | `docs/ROADMAP.md` | - |
 | I-9 `TEST_INVENTORY.md` reads as current state | DOC-FIXED - a record header names the four superseded claims (macros 2 125 -> 2 710, hook installed, 61 -> 0 skips, `*Attention*`), the 6 `DISABLED_` tests and the regeneration command; `tests/CLAUDE.md` labels the link a record | `docs/archive/audit/TEST_INVENTORY.md`; `tests/CLAUDE.md` | #1919 |

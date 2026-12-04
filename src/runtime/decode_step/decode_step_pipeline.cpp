@@ -1,29 +1,26 @@
-// Decode graph glue (B-172 step 6): the pipelined batched decode's release half (finish_request_release_
-// runs here) and the init-time inputs of the graph launches. State, entry, chaining, collect and the
-// launches: decode_graph/decode_graph_runner.h.
+// Decode graph glue (B-172 step 6, was engine_decode_pipeline.cpp): the pipelined batched decode's
+// release half (RequestTeardown::release runs here) and the init-time inputs of the graph launches.
+// State, entry, chaining, collect and the launches: decode_graph/decode_graph_runner.h.
 
-#include "runtime/engine.h"
-#include "exec/executor.h"
-#include "runtime/request.h"
+#include "runtime/decode_step/decode_step.h"
+
 #include "core/logging.h"
+#include "runtime/request.h"
+#include "runtime/spec/spec_verify_driver.h"
+#include "runtime/teardown/request_teardown.h"
 
 #include <vector>
 
 namespace imp {
 
-DecodeGraphRunner::LaunchInputs Engine::launch_inputs_() const {
-    return {.swa_burst_cap = swa_burst_cap_tokens_,
-            .pool_bt_cap = pool_bt_cap_,
-            .agl_bt = d_agl_block_tables_,
-            .agl_bt_swa = d_agl_block_tables_swa_,
-            .cp_bt = d_cp_block_tables_,
-            .cp_token = d_cp_token_,
-            .cp_pos = d_cp_pos_,
-            .cp_ctx = d_cp_ctx_,
-            .experts_on_host = experts_on_host_};
+DecodeGraphRunner::LaunchInputs DecodeStep::launch_inputs_() const {
+    DecodeGraphRunner::LaunchInputs in = pool_views_;
+    in.swa_burst_cap = swa_burst_cap_;
+    in.experts_on_host = experts_on_host_;
+    return in;
 }
 
-void Engine::step_decode_pipeline_(cudaStream_t stream) {
+void DecodeStep::step_decode_pipeline_(cudaStream_t stream) {
     auto& bd = graph_.pipe();
     bool cont = graph_.chain_continues(sched_decode_batch_, sched_prefill_batch_.empty());
 
@@ -31,7 +28,7 @@ void Engine::step_decode_pipeline_(cudaStream_t stream) {
     // spec verify gets a turn (otherwise batch>1 speculation never fires).
     // Fields-only candidate check; draft-depth economics run in the RR
     // branch, and the chain re-engages next step via the plain-path entry.
-    // Widened like the RR branch itself (engine_scheduler.cpp): checks
+    // Widened like the RR branch itself (decode_step.cpp): checks
     // whether ANY drafter can feed the verify step, not just
     // `speculative.ngram` (dense model + mtp_k=2 + ngram=false is valid).
     // The decode pipeline is always on, so this gate, not the RR
@@ -54,7 +51,7 @@ void Engine::step_decode_pipeline_(cudaStream_t stream) {
         // would ever collect the chained step — drain it now (its tokens are
         // all for FINISHED rows and get discarded).
         if (!graph_.any_row_decoding())
-            drain_decode_pipeline();
+            drain_pipeline();
     } else {
         // Pipeline ends. If a chained enqueue was attempted and partially
         // enqueued (advance kernel / replay), that work may still reference
@@ -67,21 +64,21 @@ void Engine::step_decode_pipeline_(cudaStream_t stream) {
     }
 }
 
-void Engine::pipeline_run_deferred_releases_() {
+void DecodeStep::pipeline_run_deferred_releases_() {
     auto& bd = graph_.pipe();
     // The chained step forwarded each row's final token: KV row and recurrent
     // state cover it, so the finish-time hashes and the transcript snapshot
-    // must too (finish_request_release_ reads this flag).
+    // must too (RequestTeardown::release reads this flag).
     bd.draining_release = true;
     for (auto& req : bd.deferred_release) {
-        finish_request_release_(req);
+        teardown_.release(req);
         req->release_pending = false;  // the server delivers the finish from here
     }
     bd.draining_release = false;
     bd.deferred_release.clear();
 }
 
-void Engine::drain_decode_pipeline() {
+void DecodeStep::drain_pipeline() {
     if (graph_.pipe().in_flight) {
         graph_.collect_in_flight();
         graph_.stop_chain();
@@ -90,7 +87,7 @@ void Engine::drain_decode_pipeline() {
     graph_.clear_chain();
 }
 
-void Engine::abandon_decode_pipeline() {
+void DecodeStep::abandon_pipeline() {
     // Exception/teardown path: never wait on the device here.
     graph_.stop_chain();
     pipeline_run_deferred_releases_();

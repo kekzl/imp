@@ -64,6 +64,9 @@ public:
     [[nodiscard]] bool process_local_salts() const {
         return !lora_adapters_.empty() || !control_vectors_.empty() || sae_ != nullptr;
     }
+    // Seed of req's prefix-cache hash chain (Request::prefix_salt, set once at admission): its pictures'
+    // hash when they are not keyed by tokens, its adapter, the control vector, its SAE clamps. 0 = plain.
+    [[nodiscard]] size_t prefix_salt(const Request& req) const;
 
     // SAE: one Gemma Scope layout dir per engine; width, 0 = refused.
     int sae_load(const std::string& dir);

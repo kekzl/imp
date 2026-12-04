@@ -170,12 +170,12 @@ skip_dirs = ["apa"]
 "src/quant/nvfp4_gemm_smallm_v2.cu::__device__ __forceinline__ void smallm_v2_cta_body(const uint8_t* __restrict__ w_packed, const uint8_t* __restrict__ w_scales, const uint8_t* __restrict__ xq_packed, const uint8_t* __restrict__ xq_scales, float* __restrict__ ws_partials, OutT* __restrict__ y, float ts, int acc_flag, int M, int N_out, int K, int stripes, int n_base, int stripe, uint8_t* smem, uint64_t* bar_full, uint64_t* bar_empty)" = 30
 "src/runtime/config.cpp::bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::string& raw, bool* value_ok = nullptr)" = 28
 "src/runtime/cuda_graph.cu::bool CudaGraphConditionalRunner::setup(GraphExecutor* executor, const InferenceState& state_template, int32_t first_token, Config config, cudaStream_t stream)" = 62
+"src/runtime/decode_step/decode_step.cpp::void DecodeStep::step_decode(cudaStream_t dec_stream)" = 55
+"src/runtime/decode_step/decode_step_forward.cpp::void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode, cudaStream_t dec_stream)" = 43
+"src/runtime/decode_step/decode_step_sample.cpp::std::vector<int32_t> DecodeStep::sample_decode_rows_(InferenceState& state, std::vector<std::shared_ptr<Request>>& valid_decode, const Tensor& logits, cudaStream_t dec_stream)" = 40
+"src/runtime/decode_step/decode_step_sample.cpp::void DecodeStep::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& valid_decode, const std::vector<int32_t>& tokens, const Tensor& decode_logits_out, bool needs_logprobs, bool needs_constrained, cudaStream_t dec_stream, bool allow_loop)" = 53
 "src/runtime/engine.cpp::bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config)" = 32
 "src/runtime/engine_prefill.cpp::void Engine::step_prefill(cudaStream_t stream)" = 30
-"src/runtime/engine_scheduler.cpp::std::vector<int32_t> Engine::sample_decode_rows_(InferenceState& state, std::vector<std::shared_ptr<Request>>& valid_decode, const Tensor& logits, cudaStream_t dec_stream)" = 40
-"src/runtime/engine_scheduler.cpp::void Engine::step_decode(cudaStream_t dec_stream)" = 55
-"src/runtime/engine_scheduler.cpp::void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_decode, cudaStream_t dec_stream)" = 43
-"src/runtime/engine_scheduler.cpp::void Engine::step_decode_process_outputs(std::vector<std::shared_ptr<Request>>& valid_decode, const std::vector<int32_t>& tokens, const Tensor& decode_logits_out, bool needs_logprobs, bool needs_constrained, cudaStream_t dec_stream, bool allow_loop)" = 53
 "src/runtime/engine_weight_upload.cpp::bool Engine::init_weights()" = 30
 "src/runtime/engine_workspace_warmup.cpp::void Engine::warmup()" = 34
 "src/runtime/scheduler.cpp::void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch, std::vector<std::shared_ptr<Request>>& decode_batch)" = 52

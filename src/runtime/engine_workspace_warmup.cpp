@@ -71,7 +71,7 @@ bool Engine::init_features() {
     if (!serial_.sample_pinned()) {
         serial_.sample_pinned() = PinnedBuffer::acquire(cuda_host_pinned_allocator(), sizeof(int32_t));
         if (serial_.sample_pinned().empty())
-            demote_graphs_(GraphDemotionReason::PinnedSampleBufUnavailable);
+            graphs_.demote(GraphDemotionReason::PinnedSampleBufUnavailable);
     }
     if (!decode_done_)
         (void)decode_done_.create(cudaEventDisableTiming);
@@ -366,7 +366,7 @@ void Engine::warmup() {
             else
                 missing += " " + std::to_string(i + 1);
         }
-        drain_decode_pipeline();  // budget ran out mid-chain: no deferred release outlives the evict below
+        decode_.drain_pipeline();  // budget ran out mid-chain: no deferred release outlives the evict below
         for (const auto& r : reqs) {
             (void)cancel_request(r);
             r->status = RequestStatus::CANCELLED;

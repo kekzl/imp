@@ -17,7 +17,7 @@ void Engine::mixed_collect_riders_(std::vector<std::shared_ptr<Request>>& riders
         return;
     const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
     for (auto& r : sched_decode_batch_) {
-        if (!decode_prepare_kv_(r, kv_bs))
+        if (!decode_.prepare_kv(r, kv_bs))
             continue;  // cancelled, exactly as step_decode would have
         riders.push_back(r);
     }
@@ -28,7 +28,7 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
     const int kv_bs = kv_cache_raw_ ? kv_cache_raw_->block_size() : kKVBlockSize;
     RaggedPrefill::Wave w;
     ragged_.begin(w, reqs.size(), riders, effective_chunk, kv_bs);
-    const SnapshotInputs snap_in = snapshot_inputs_();
+    const SnapshotInputs snap_in = serial_.snapshot_inputs();
     for (auto& req : reqs) {
         RaggedPrefill::Chunk c;
         if (!ragged_.plan_chunk(w, *req, snap_in, c))
@@ -37,7 +37,7 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
                                                        c.chunk_len, c.is_last, c.ctx_len, stream)))
             continue;  // cancelled; req->status already set
         if (!ragged_.admit_chunk(w, req, c, stream)) {
-            cancel_sequence_(req);
+            teardown_.cancel_sequence(req);
             req->status = RequestStatus::CANCELLED;
         }
     }
@@ -58,28 +58,21 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
     Tensor logits_out;
     if (!ragged_.forward(w, logits_out, stream)) {
         for (auto& g : w.geoms) {
-            cancel_sequence_(g.req);
+            teardown_.cancel_sequence(g.req);
             g.req->status = RequestStatus::CANCELLED;
         }
         return;
     }
     for (int s = 0; s < w.n_pf; ++s)
         if (ragged_.finish_row(w, s, logits_out, stream))
-            finish_request(w.geoms[s].req);
+            teardown_.finish(w.geoms[s].req);
 
     // Riders: each one's single row is its sequence's last row, so logits
-    // rows [n_pf, n_seq) are theirs in order. Sampled and delivered by the
-    // decode path (per-request sampler, penalty histories, stop logic,
-    // streaming) so a mixed step is indistinguishable from prefill followed
-    // by decode.
+    // rows [n_pf, n_seq) are theirs in order; the decode path samples and delivers them.
     if (w.n_riders > 0) {
         InferenceState dstate = ragged_.rider_state(*riders);
         Tensor rider_logits = logits_out.slice(w.n_pf, w.n_pf + w.n_riders);
-        auto tokens = sample_decode_rows_(dstate, *riders, rider_logits, stream);
-        // No async-loop launch from here: the loop would hold the engine on
-        // one decoder for a burst while the prompts this step is for wait.
-        step_decode_process_outputs(*riders, tokens, Tensor(), /*needs_logprobs=*/false,
-                                    /*needs_constrained=*/false, stream, /*allow_loop=*/false);
+        decode_.deliver_riders(dstate, *riders, rider_logits, stream);
         mixed_served_this_step_ = true;
         ragged_.note_mixed_step();
     }

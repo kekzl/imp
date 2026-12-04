@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
     // Raises max_seq_len for long-context benchmarks, caps it for short ones.
     if (args.bench) {
         // Headroom: at least 256 tokens, at least 12.5% of the bench shape. The StreamingLLM valve
-        // (engine_scheduler.cpp) fires on an F16 KV cache under 10% free; a flat +256 let an F16 model
+        // (decode_step/decode_step.cpp) fires on an F16 KV cache under 10% free; a flat +256 let an F16 model
         // at pp>=~2.3k hit the valve, so the first decode step produced no token and the bench printed
         // 0 tok/s. pp512+tg128 stays at 896, so the perf-gate pool is unchanged.
         const int bench_shape = args.bench_pp + args.max_tokens;

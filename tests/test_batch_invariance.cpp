@@ -145,7 +145,7 @@ public:
     const std::vector<float>& step(const std::vector<int32_t>& tokens, const std::vector<int>& positions,
                                    const std::vector<int>& ctx_lens, const std::vector<int>& block_tables) {
         const int n = static_cast<int>(tokens.size());
-        // Mirrors engine_scheduler.cpp's step_decode_forward: the workspace is sized to the batch.
+        // Mirrors DecodeStep::step_decode_forward: the workspace is sized to the batch.
         ex_.workspace().arena().resize_workspace(n, nullptr);
         cudaMemcpy(d_tokens_, tokens.data(), n * sizeof(int32_t), cudaMemcpyHostToDevice);
         cudaMemcpy(d_pos_, positions.data(), n * sizeof(int), cudaMemcpyHostToDevice);

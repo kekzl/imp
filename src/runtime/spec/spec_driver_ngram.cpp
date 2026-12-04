@@ -1073,7 +1073,7 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
         stop_.track_think_state(*req, tokj);
         const bool hard_stop = stop_.should_stop(*req, tokj) ||
                                static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
-        // Per-request FSM; must advance before finish_request returns the
+        // Per-request FSM; must advance before RequestTeardown::finish returns the
         // manager to the pool, and before the next row's mask probe.
         if (req->constraints)
             req->constraints->update(tokj);
@@ -1135,7 +1135,7 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     const double wall_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count();
     spec_.record(st.draft_from_mtp, ch.K, matched, emitted, wall_ms, st.sampled);
-    // (request-end stats logging lives in finish_request)
+    // (request-end stats logging lives in RequestTeardown::finish)
 
     account_verify(*req, ch.K, matched, emitted, st.draft_from_prediction);
     if (st.draft_from_mtp)

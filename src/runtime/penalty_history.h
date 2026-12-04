@@ -23,8 +23,8 @@ struct PenaltyHistory {
     int cap = 0;    // tokens per slot (= max_seq_len)
     int slots = 0;  // = max_batch_size, <= PenaltyAppendArgs::kMaxRows
     std::vector<Slot> state;
-    // Find/assign the slot for req_id (engine_scheduler.cpp); evicts a slot whose owner is not in the
-    // current batch when full. Returns -1 only if the pool is absent.
+    // Find/assign the slot for req_id (decode_step/decode_step_sample.cpp); evicts a slot whose owner
+    // is not in the current batch when full. Returns -1 only if the pool is absent.
     int slot(int req_id, const std::vector<std::shared_ptr<Request>>& batch);
 };
 

@@ -7,13 +7,14 @@
 // are (two of the seven init-time ones do not exist at a common resolver
 // time: expert-offload is decided during weight upload, the pinned-buffer
 // demotion follows a warmup allocation failure). What is centralised is the
-// *answer*: every site calls Engine::demote_graphs_(reason), which records
+// *answer*: every site calls GraphGate::demote(reason) (Engine::graphs_), which records
 // the first reason, logs uniformly, and makes it readable afterwards.
 //
-// Header-only and dependency-free (no CUDA, no RuntimeConfig) so the CPU test
+// Dependency-free (no CUDA, no RuntimeConfig) so the CPU test
 // lane can cover the enum-name binding without a GPU.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 
 namespace imp {
@@ -36,7 +37,7 @@ enum class GraphDemotionReason {
     // ── mid-run ──────────────────────────────────────────────────────
     // A mid-run demotion, not an init property: kept distinct so it can't be
     // confused with a model that was never eligible, and because it is the
-    // one reason Engine::promote_graphs_ can reverse (kv_pressure_repromotes_graphs).
+    // one reason GraphGate::promote can reverse (kv_pressure_repromotes_graphs).
     StreamingKvKvPressure,  // KV cache >90% full → StreamingLLM auto-enabled
 };
 
@@ -47,7 +48,7 @@ const char* graph_demotion_reason_name(GraphDemotionReason r);
 // True for the reasons that are decided while requests are already running.
 [[nodiscard]] bool graph_demotion_is_mid_run(GraphDemotionReason r);
 
-// State step of Engine::demote_graphs_: the first reason sticks (it describes the model,
+// State step of GraphGate::demote: the first reason sticks (it describes the model,
 // a later one could not take effect). Returns false when graphs were already off.
 [[nodiscard]] inline bool demote_graphs_step(bool& graphs_on, GraphDemotionReason& recorded,
                                              GraphDemotionReason reason) {
@@ -57,6 +58,27 @@ const char* graph_demotion_reason_name(GraphDemotionReason r);
     recorded = reason;
     return true;
 }
+
+// The one answer site for "are CUDA graphs off, and why" (F-14): writes the engine's
+// rt_.cuda_graphs, keeps the first reason, lifts only the mid-run one (C-3). Engine thread only;
+// repromotions() is the /metrics counter.
+class GraphGate {
+public:
+    explicit GraphGate(bool& cuda_graphs) noexcept : on_(cuda_graphs) {}
+    // Turns graphs off if still on, records the reason, logs it once. Idempotent once off.
+    void demote(GraphDemotionReason reason);
+    // Lifts a mid-run demotion; an init-time reason stays.
+    void promote();
+    [[nodiscard]] GraphDemotionReason reason() const noexcept { return reason_; }
+    [[nodiscard]] uint64_t repromotions() const noexcept {
+        return repromotions_.load(std::memory_order_relaxed);
+    }
+
+private:
+    bool& on_;
+    GraphDemotionReason reason_ = GraphDemotionReason::None;
+    std::atomic<uint64_t> repromotions_{0};
+};
 
 // --gpu-layers N >= 0 creates the LayerOffloadManager, whose ensure_layer waits on transfer-stream
 // events and remaps pointers per forward: no capture may run (Reason LayerOffload).

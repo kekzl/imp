@@ -46,7 +46,7 @@ flowchart LR
     subgraph P["3. Prefill - Engine::step_prefill"]
         J["Per-chunk forward: RMSNorm to LM head"] --> K["Attention dispatcher"]
     end
-    subgraph De["4. Decode - Engine::step_decode_forward"]
+    subgraph De["4. Decode - DecodeStep::step_decode_forward"]
         M["Replay CUDA graph"] --> N["Paged attention decode"]
         N --> O["FFN + LM head GEMV"]
         O --> Q["Penalties + sampler"]
@@ -111,13 +111,15 @@ Inkling2-Loop (`ModelArch::INKLING2`) is a private runtime inside `GraphExecutor
 | WeightMap | `src/model/weight_map.cpp` | tensor name -> role |
 | Tokenizer + chat template | `src/model/tokenizer.cpp`, `chat_template.cpp`, `jinja.cpp`, `sentencepiece_loader.cpp` | tokenization, Jinja chat templating |
 | Model / ModelConfig | `src/model/model.cpp`, `src/model/model_arch.h` | parsed model object and per-arch config |
-| Engine init orchestrator | `src/runtime/engine.cpp` | `Engine::init()`, delegates to 6 per-subsystem TUs (resolver, weight upload, KV cache, workspaces, scheduler, sampling/stop) |
+| Engine init orchestrator | `src/runtime/engine.cpp` | `Engine::init()`, delegates to 5 per-subsystem TUs (resolver, weight upload, KV cache, workspaces, scheduler) |
+| Decode step | `src/runtime/decode_step/decode_step.h` (`DecodeStep`) | per-row KV and StreamingLLM valve, verify routing, graph-pool forward, sampling, delivery, pipelined release |
+| Request teardown | `src/runtime/teardown/request_teardown.h` (`RequestTeardown`) | finish, mid-step cancel, the one per-request table list (C-4), `held(id)` |
 | Runtime config | `src/runtime/config.cpp` | `imp.conf` + `--config` + `--set` |
 | VRAM budget (live pass) | `src/runtime/vram_budget.cpp` | current sizing pass; shadowed by `src/memory/plan.cpp` (see `MEMORY.md`) |
 | Weight upload | `src/model/weight_upload.cpp` + `weight_upload_layers.cpp`, `weight_upload_experts.cpp`, `weight_upload_mtp.cpp` | H2D upload, expert weights |
 | Pre-dequant cache pipeline | `src/exec/executor_pre_dequant.cpp` + `pre_dequant_phase0_nvfp4_loader.cpp`, `pre_dequant_phase1_fp16_cache.cpp`, `pre_dequant_phase2_fp8_cache.cpp`, `pre_dequant_phase3_nvfp4_decode.cpp`, `pre_dequant_phase3c_mxfp4.cpp`, `pre_dequant_phase4_tensor_registry.cpp` | FP16/FP8/NVFP4/MXFP4 weight caches; `pre_dequant_phase4_tensor_registry.cpp` also does drop-source reclaim (`phase4b`) and reclaimed-VRAM second-pass FP8 (`phase4c`) |
 | KV cache | `src/memory/kv_cache.cu`, `src/memory/kv_pool_growth.cpp`, `src/runtime/engine_init_resolver.cpp` | paged block pool; `kv_block_size` 16 for every model since 2026-09-07 (`kv_cache.block_size` overrides; the retired "32 when `n_kv_heads <= 4`" rule measured a 1.5-4.3 % decode loss; #1819 is the bug class of sizing off the constant instead of the resolved value) |
-| CUDA graph capture/replay | `src/runtime/cuda_graph.cu`, `src/runtime/graph_eligibility.h` | decode graph capture; demotion reasons (`GraphDemotionReason`: config `never`, `debug_raw`, calibration, streaming KV, host-resident experts, no pinned sample buffer, KV pressure) |
+| CUDA graph capture/replay | `src/runtime/cuda_graph.cu`, `src/runtime/graph_eligibility.h` | decode graph capture; `GraphGate` (first demotion reason wins, the mid-run one lifts); demotion reasons (`GraphDemotionReason`: config `never`, `debug_raw`, calibration, streaming KV, host-resident experts, no pinned sample buffer, KV pressure) |
 | Prefill forward (dense) | `src/exec/executor_forward.cu` | per-layer RMSNorm -> attention -> FFN loop |
 | Prefill forward (MoE) | `src/exec/executor_forward_moe.cu` | MoE top-k grouped-GEMM variant of the same loop |
 | Attention dispatcher | `src/exec/executor_attention_prefill.cpp`, `src/exec/executor_attention_decode.cpp`, `src/exec/executor_attention.cpp` | per-layer prefill/decode kernel choice; full table: [`ATTENTION_DISPATCH.md`](ATTENTION_DISPATCH.md) |

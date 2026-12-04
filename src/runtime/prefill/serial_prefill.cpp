@@ -176,6 +176,18 @@ int SerialPrefill::chunk_size() const {
     return explicit_val;
 }
 
+SnapshotInputs SerialPrefill::snapshot_inputs() const {
+    SnapshotInputs in;
+    in.chunked_prefill = chunked_supported();
+    in.vision_input = media_.has_vision_input();
+    // chunk_size() logs only when chunking is unsupported: computed only when it is.
+    if (in.chunked_prefill && svc_.executor) {
+        const int bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
+        in.prefill_grid = base_prefill_chunk(chunk_size(), svc_.executor->max_tokens(), bs);
+    }
+    return in;
+}
+
 SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effective_chunk,
                                            const SnapshotInputs& in, cudaStream_t stream, Chunk& c) {
     c.kv_bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;

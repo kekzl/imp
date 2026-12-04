@@ -130,7 +130,7 @@ public:
 
     // ── Single-stream verify (spec_driver_ngram.cpp) ──
     // Draft, chunk, forward, verify argmax, accept loop. min_draft > 0 (#1003 batch-RR): soft-decline a
-    // shallower draft. kAccepted / kFinish: call settle() (after finish_request on kFinish).
+    // shallower draft. kAccepted / kFinish: call settle() (after RequestTeardown::finish on kFinish).
     [[nodiscard]] Verdict verify(Step& st, std::shared_ptr<Request>& req, cudaStream_t stream, int min_draft);
     // mc winner KV, recycling feed, MTP / DSpark bookkeeping, rollback, hybrid restore, stats, economics.
     void settle(Step& st, std::shared_ptr<Request>& req, bool other_stream_may_reuse, cudaStream_t stream);

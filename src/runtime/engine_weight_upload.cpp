@@ -200,7 +200,7 @@ bool Engine::init_weights() {
             IMP_LOG_INFO("Activation calibration ON — collecting per-channel activation magnitudes.");
             // The collector allocates an accumulator the first time it sees a
             // weight, which a graph capture rejects outright.
-            demote_graphs_(GraphDemotionReason::CalibrationActive);
+            graphs_.demote(GraphDemotionReason::CalibrationActive);
         }
 
         if (rt_.streaming_kv) {
@@ -215,7 +215,7 @@ bool Engine::init_weights() {
                 // Block-table contents change every step once eviction begins;
                 // a captured graph would replay stale pointers, and re-capturing
                 // per step negates the graph's win, so disable graphs entirely.
-                demote_graphs_(GraphDemotionReason::StreamingKvConfigured);
+                graphs_.demote(GraphDemotionReason::StreamingKvConfigured);
             } else {
                 IMP_LOG_WARN(
                     "StreamingLLM enabled but no sliding window configured "
@@ -312,13 +312,13 @@ bool Engine::init_weights() {
     // runtime.cuda_graphs=="never" is checked HERE, unconditionally, not nested
     // in the MoE block below: SSM/GDN models have no experts, so nesting it there
     // silently ignored an explicit "never" for exactly those models.
-    // Runs first of the upload-time sites so its reason wins in demote_graphs_ (keeps the first
+    // Runs first of the upload-time sites so its reason wins in GraphGate::demote (keeps the first
     // reason); only Inkling's resolve_inkling_limits demotes earlier.
     // Unknown values now warn instead of silently resolving to "auto" (AUDIT.md G1).
     {
         const std::string& g = runtime_config_.runtime.cuda_graphs;
         if (g == "never") {
-            demote_graphs_(GraphDemotionReason::ConfigNever);
+            graphs_.demote(GraphDemotionReason::ConfigNever);
         } else if (g != "auto" && g != "always") {
             IMP_LOG_WARN(
                 "runtime.cuda_graphs: unknown value '%s' (expected auto|always|never) - keeping "
@@ -364,7 +364,7 @@ bool Engine::init_weights() {
     // Layer offloading: one forward at a time owns the two staging slots, none captured.
     if (layer_offload_blocks_graphs(config_.gpu_layers)) {
         offload_mgr_ = std::make_unique<LayerOffloadManager>();
-        demote_graphs_(GraphDemotionReason::LayerOffload);
+        graphs_.demote(GraphDemotionReason::LayerOffload);
         if (!offload_mgr_->init(model_.get(), config_.gpu_layers)) {
             IMP_LOG_ERROR("Layer offloading init failed for --gpu-layers %d: %s", config_.gpu_layers,
                           layer_streaming_failure(*model_));

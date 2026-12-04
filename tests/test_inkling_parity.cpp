@@ -632,7 +632,7 @@ TEST(InklingPagedKv, ShuffledPoolBlocksAreBitEqual) {
 // The serve path against the pre-S2b one: a slot built by InklingRuntime::init_slots (what
 // make_inkling_runtime runs: pool K/V, its own choice of the I8B32 projections) over a real KVCache whose
 // blocks a KVCacheManager hands out between another sequence's, its table copied before every call as
-// run_inkling_ does, 7 rows ahead as decode_prepare_kv_ holds them; against a forward with its own
+// run_inkling_ does, 7 rows ahead as DecodeStep::prepare_kv holds them; against a forward with its own
 // contiguous K/V and the I8B32 projections, as every slot ran before S2b. Same prompt, same lookahead
 // plan (anchors 13 mod 16, 3 confirmed, 4 rejected): bit-equal rows. The slot is the second of two in the
 // engine's slab (B-111 S3): its conv state and rings sit one slot stride in, its lookahead planes in the
@@ -675,7 +675,7 @@ TEST(InklingServePath, PoolRuntimeIsBitEqualToTheContiguousForward) {
     ASSERT_TRUE(rt.bind_kv(*kvm.kv_cache()));
     int* d_tbl = nullptr;
     ASSERT_EQ(cudaMalloc(&d_tbl, static_cast<size_t>(slot.kv().table_cap()) * sizeof(int)), cudaSuccess);
-    // decode_prepare_kv_: blocks for `rows` positions plus kInklingKvAhead, another sequence's in between.
+    // DecodeStep::prepare_kv: blocks for `rows` positions + kInklingKvAhead, another sequence's in between.
     const auto hold = [&](int rows, cudaStream_t s) {
         const size_t need = static_cast<size_t>((rows + kInklingKvAhead + kKVBlockSize - 1) / kKVBlockSize);
         while (kvm.block_table(kSeq).size() < need) {

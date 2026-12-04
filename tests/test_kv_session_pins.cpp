@@ -26,7 +26,7 @@ std::vector<int32_t> Tokens(int n_full_blocks, int token_base) {
 }
 
 // One agent turn: prompt of n_full_blocks blocks from token_base, finish = hash + session pin + free
-// (Engine::finish_request order). Returns the prefix-cache hit in blocks.
+// (RequestTeardown::finish order). Returns the prefix-cache hit in blocks.
 int SessionTurn(KVCacheManager* mgr, int seq_id, const char* session, int n_full_blocks, int token_base,
                 int64_t now_ms) {
     const auto tokens = Tokens(n_full_blocks, token_base);
