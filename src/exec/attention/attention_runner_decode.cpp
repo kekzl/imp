@@ -1,5 +1,5 @@
 // Decode attention dispatch of AttentionRunner::run_attention (AttnLayerPass, attention_runner_pass.h).
-// NOT a standalone TU: textually #include'd at the end of attention_runner.cpp (one TU, see
+// NOT a standalone TU: textually #include'd at the end of attention_runner_attend.cpp (one TU, see
 // filesize_thresholds.toml). Omitted from CMake; must not be compiled alone.
 // clang-format off: designated-initializer argument lists stay packed (file-size gate)
 #include <utility>
