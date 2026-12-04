@@ -21,7 +21,7 @@ namespace imp {
 using namespace inkling;
 
 InklingForward::~InklingForward() {
-    owned_.clear();  // I5: before the graphs go, front to back in libstdc++
+    arena_.release();  // I5: before the graphs go, front to back in libstdc++
 }
 
 // Side stream i, started behind everything queued on s so far; s itself for the default stream (tests).
@@ -40,33 +40,14 @@ void InklingForward::join_(cudaStream_t side, cudaStream_t s, int i) {
     IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(s, join_ev_[i].get(), 0));
 }
 
-void* InklingForward::alloc_(size_t bytes) {
-    if (scratch_on_ && share_) {
-        if (scratch_i_ < share_->scratch_.size())
-            return share_->scratch_[scratch_i_++];
-        ok_ = false;
-        return nullptr;
-    }
-    VramOwned<std::byte> buf(*va_, bytes, "inkling_state");
-    void* p = buf.get();
-    if (!p) {
-        IMP_LOG_ERROR("inkling: workspace allocation of %.1f MiB failed", bytes / 1048576.0);
-        ok_ = false;
-        return nullptr;
-    }
-    owned_.push_back(std::move(buf));
-    if (scratch_on_)
-        scratch_.push_back(p);
-    return p;
-}
-
 bool InklingForward::init(const InklingWeights& w, VRAMAllocator& va, int max_tokens, int max_ctx,
                           const InklingForward* scratch, bool own_kv, std::byte* state) {
     w_ = &w;
-    va_ = &va;
-    share_ = scratch && scratch->max_tokens_ == max_tokens && scratch->max_ctx_ == max_ctx ? scratch
-                                                                                           : nullptr;
-    scratch_on_ = true;
+    arena_.open(va,
+                scratch && scratch->max_tokens_ == max_tokens && scratch->max_ctx_ == max_ctx
+                    ? &scratch->arena_
+                    : nullptr,
+                &ok_);
     const InklingConfig& c = w.cfg;
     // Calls are cut into segments that end on the checkpoint grid: the workspace holds one segment.
     max_tokens_ = max_tokens;
@@ -81,87 +62,68 @@ bool InklingForward::init(const InklingWeights& w, VRAMAllocator& va, int max_to
     for (float** p : {&h_,       &bs_[0],   &bs_[1],  &bs_[2],  &bs_[3],  &pre_h_,  &msrc_[0], &msrc_[1],
                       &msrc_[2], &msrc_[3], &mix_[0], &mix_[1], &mix_[2], &msg_[0], &msg_[1],  &msg_[2],
                       &msg_[3],  &g_[0],    &g_[1],   &g_[2],   &res2_,   &mm_})
-        *p = F_(Tm * H);
-    wts_ = F_(slots);
-    rlog_ = F_(Tm * c.n_experts);
-    gd_ = F_(Tm * 3 * (2 * static_cast<size_t>(c.gate_rank) + 2));
-    mixp_ = F_(mix_partial_floats(max_tokens, c.hidden));
-    mixp2_ = F_(mix_partial_floats(max_tokens, c.hidden));
+        *p = arena_.f32(Tm * H);
+    wts_ = arena_.f32(slots);
+    rlog_ = arena_.f32(Tm * c.n_experts);
+    gd_ = arena_.f32(Tm * 3 * (2 * static_cast<size_t>(c.gate_rank) + 2));
+    mixp_ = arena_.f32(mix_partial_floats(max_tokens, c.hidden));
+    mixp2_ = arena_.f32(mix_partial_floats(max_tokens, c.hidden));
     for (int i = 0; i < 2 && ok_; ++i)
         ok_ = side_[i].create() && fork_ev_[i].create() && join_ev_[i].create();
-    part_ = F_(attention_part_floats(c.n_heads, c.head_dim, c.window, max_ctx));
+    part_ = arena_.f32(attention_part_floats(c.n_heads, c.head_dim, c.window, max_ctx));
     if (!attn_work_) {
         attn_work_bytes_ = attention_rows_bytes(c.n_heads, c.n_kv_heads, c.head_dim, c.d_rel, c.window,
                                                 max_ctx, seg_);
-        attn_work_ = alloc_(attn_work_bytes_);
+        attn_work_ = arena_.alloc(attn_work_bytes_);
     }
     for (half** p : {&xq_, &xk_, &xv_, &o_h_, &xm_})
-        *p = Hf_(Tm * H);
+        *p = arena_.f16(Tm * H);
     const size_t taps = static_cast<size_t>(c.n_kv_heads) * 4;
-    proj_h_ = Hf_(Tm * (2 * QD + static_cast<size_t>(c.n_heads) * c.d_rel + c.n_heads + 2 * (KD + taps)));
-    pk_ = Hf_(Tm * (KD + taps));
-    pv_ = Hf_(Tm * (KD + taps));
-    ao_h_ = Hf_(Tm * QD);
-    gu_ = Hf_(slots * 2 * c.inter);
-    act_ = Hf_(slots * c.inter);
-    ey_ = Hf_(slots * H);
-    logits_h_ = Hf_(static_cast<size_t>(c.vocab));
-    idx_ = static_cast<int32_t*>(alloc_(slots * sizeof(int32_t)));
-    xs_ = Hf_(slots * H);
-    gate_work_.x = Hf_(3 * Tm * 2 * H);
-    gate_work_.g = Hf_(3 * Tm * static_cast<size_t>(c.gate_rank));
-    gate_work_.forget = Hf_(3 * Tm * H);
-    gate_work_.gain = Hf_(3 * Tm * H);
-    perm_ = static_cast<int32_t*>(alloc_(slots * sizeof(int32_t)));
-    grp_ = static_cast<int32_t*>(alloc_(kMoeSmallGroupInts * sizeof(int32_t)));
-    off_ = static_cast<int32_t*>(alloc_((static_cast<size_t>(c.n_experts) + 1) * sizeof(int32_t)));
+    proj_h_ = arena_.f16(Tm *
+                         (2 * QD + static_cast<size_t>(c.n_heads) * c.d_rel + c.n_heads + 2 * (KD + taps)));
+    pk_ = arena_.f16(Tm * (KD + taps));
+    pv_ = arena_.f16(Tm * (KD + taps));
+    ao_h_ = arena_.f16(Tm * QD);
+    gu_ = arena_.f16(slots * 2 * c.inter);
+    act_ = arena_.f16(slots * c.inter);
+    ey_ = arena_.f16(slots * H);
+    logits_h_ = arena_.f16(static_cast<size_t>(c.vocab));
+    idx_ = static_cast<int32_t*>(arena_.alloc(slots * sizeof(int32_t)));
+    xs_ = arena_.f16(slots * H);
+    gate_work_.x = arena_.f16(3 * Tm * 2 * H);
+    gate_work_.g = arena_.f16(3 * Tm * static_cast<size_t>(c.gate_rank));
+    gate_work_.forget = arena_.f16(3 * Tm * H);
+    gate_work_.gain = arena_.f16(3 * Tm * H);
+    perm_ = static_cast<int32_t*>(arena_.alloc(slots * sizeof(int32_t)));
+    grp_ = static_cast<int32_t*>(arena_.alloc(kMoeSmallGroupInts * sizeof(int32_t)));
+    off_ = static_cast<int32_t*>(arena_.alloc((static_cast<size_t>(c.n_experts) + 1) * sizeof(int32_t)));
     conv_state_floats_ = sl.conv_app_floats;
-    ckpt_stage_ = F_(3 * conv_state_floats_ * static_cast<size_t>(c.n_apps()));
-    scratch_on_ = false;
+    ckpt_stage_ = arena_.f32(3 * conv_state_floats_ * static_cast<size_t>(c.n_apps()));
+    arena_.close();
     layout_ = sl;
     snap_ = inkling_snap_layout(sl, c.window);
-    // 30 checkpoints of 3.66 MiB at a 1024-row segment: 109.7 MiB pinned per slot, none taken later.
-    ckpt_n_ = inkling_checkpoint_slots(sl, c.window, seg_, kGrid);
-    const size_t ckpt_bytes = static_cast<size_t>(ckpt_n_) * sl.conv_app_floats *
-                              static_cast<size_t>(c.n_apps()) * sizeof(float);
-    ckpt_host_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), ckpt_bytes);
-    if (!ckpt_host_) {
-        IMP_LOG_WARN("inkling: %d conv-state checkpoints (%.1f MiB pinned) not allocated, no prefix reuse",
-                     ckpt_n_, static_cast<double>(ckpt_bytes) / 1048576.0);
-        ckpt_n_ = 0;
-    }
-    d_pos_ = static_cast<int*>(alloc_(sizeof(int)));
-    dec_h_ = Hf_(H * kGraphRows);
-    d_seq_ = static_cast<SeqRow*>(alloc_(kGraphRows * sizeof(SeqRow)));
+    ck_.plan(sl, c.window, seg_, c.n_apps());
+    d_pos_ = static_cast<int*>(arena_.alloc(sizeof(int)));
+    dec_h_ = arena_.f16(H * kGraphRows);
+    d_seq_ = static_cast<SeqRow*>(arena_.alloc(kGraphRows * sizeof(SeqRow)));
     // Conv state and sliding rings in the slot's slab region; the full-attention applications read the
-    // K/V init_kv_ binds.
-    std::byte* st = state ? state : static_cast<std::byte*>(alloc_(sl.slot_bytes));
+    // K/V kv_.init binds.
+    std::byte* st = state ? state : static_cast<std::byte*>(arena_.alloc(sl.slot_bytes));
     conv_all_ = reinterpret_cast<float*>(st);
-    const auto view = [st](size_t off) {
-        return st && off != InklingSlabLayout::kNone ? reinterpret_cast<half*>(st + off) : nullptr;
-    };
-    for (int a = 0; a < c.n_apps() && ok_ && st; ++a) {
-        const size_t i = static_cast<size_t>(a);
-        k_.push_back(view(sl.k_off[i]));
-        v_.push_back(view(sl.v_off[i]));
-        conv_state_.push_back(conv_all_ + conv_state_floats_ * i);
-    }
-    ok_ = ok_ && init_kv_(own_kv);
+    for (int a = 0; a < c.n_apps() && ok_ && st; ++a)
+        conv_state_.push_back(conv_all_ + conv_state_floats_ * static_cast<size_t>(a));
+    kv_.place(c, sl, ok_ ? st : nullptr);
+    ok_ = ok_ && kv_.init(max_ctx, own_kv, arena_);
     if (ok_)
         reset(nullptr);
     return ok_;
 }
 
 void InklingForward::reset(cudaStream_t s) {
-    pos_ = hw_ = ckpt_valid_ = ckpt_free_ = 0;  // no checkpoint is valid any more
-    ckpt_lo_ = 1;
-    look_pos0_ = -1;
-    reset_draft_policy_();
-    if (spec_.restart)
-        spec_.restart(0);
-    if (!armed_)
-        hist_.clear();
-    armed_ = false;
+    pos_ = 0;
+    ck_.clear();
+    look_.drop();
+    look_.restart(0);
     if (conv_all_)
         IMP_CUDA_CHECK_LOG(
             cudaMemsetAsync(conv_all_, 0, conv_state_floats_ * conv_state_.size() * sizeof(float), s));
@@ -319,18 +281,18 @@ void InklingForward::apply_(int layer, int pass, int T, cudaStream_t s) {
     float* cs = conv_state_[app];
     KvSiteArgs ka;
     ka.x = kx, ka.w = ly.k_conv.w, ka.static_w = ly.k_conv.static_w, ka.dyn = kx + KD;
-    ka.state = cs, ka.cache = k_[app], ka.d_pos = d_pos_, ka.seq = seq_;
+    ka.state = cs, ka.cache = kv_.k(app), ka.d_pos = d_pos_, ka.seq = seq_;
     ka.T = T, ka.stride = kv_stride, ka.n_heads = c.n_kv_heads, ka.hd = c.head_dim,
     ka.ring = global ? 0 : ring_;
-    ka.blocks = global ? blocks_ : nullptr, ka.kv_block = kKVBlockSize;
+    ka.blocks = global ? kv_.table() : nullptr, ka.kv_block = kKVBlockSize;
     ka.is_key = true, ka.thr = c.qk_clip, ka.eps = c.eps;
-    const ConvLog lg = conv_log_at_(app, T);
+    const InklingLookahead::ConvLog lg = look_.log_at(app, T, seq_.n > 0);
     ka.log = lg.k;
     ka.marks = marks_(app, 0);
     kv_site(ka, sk);
     KvSiteArgs va = ka;
     va.x = vx, va.w = ly.v_conv.w, va.static_w = ly.v_conv.static_w, va.dyn = vx + KD;
-    va.state = cs + static_cast<size_t>(3) * KD, va.cache = v_[app], va.is_key = false;
+    va.state = cs + static_cast<size_t>(3) * KD, va.cache = kv_.v(app), va.is_key = false;
     va.log = lg.v;
     va.marks = marks_(app, static_cast<size_t>(3) * KD);
     kv_site(va, sv);
@@ -401,7 +363,10 @@ void InklingForward::apply_(int layer, int pass, int T, cudaStream_t s) {
         tap(app_seq_, h_, T);
     }
     ++app_seq_;
-    tap_features_(T, s);
+    if (look_.taps_visit(app_seq_)) {  // the tail lands in h_ before a feature plane copies it
+        flush_tail_(s);
+        look_.tap(app_seq_, h_, T, s);
+    }
 }
 
 void InklingForward::layers_(int T, cudaStream_t s, const int32_t* ids, int32_t image_token) {
@@ -451,9 +416,8 @@ void InklingForward::layers_(int T, cudaStream_t s, const int32_t* ids, int32_t 
     fin.out_f[0] = mix_[0];
     fin.pre = take_tail_();
     mix(fin, T, H, s);
-    if (feat_)
-        rms_norm(mix_[0], w_->norm, feat_ + (taps_.size() - 1) * static_cast<size_t>(seg_) * H, nullptr, T, H,
-                 c.eps, s);
+    if (float* last = look_.final_plane())
+        rms_norm(mix_[0], w_->norm, last, nullptr, T, H, c.eps, s);
 }
 
 void InklingForward::drop_stale_graphs_(cudaStream_t s) {
@@ -507,26 +471,24 @@ void InklingForward::capture_decode_(int T, cudaStream_t s, bool peers) {
 bool InklingForward::run(half* h, int T, int pos0, cudaStream_t s, const int32_t* ids, int32_t image_token) {
     if (pos0 == 0)
         reset(s);
-    armed_ = false;
-    look_row_ = -1;
-    if (pos0 != pos_ || T < 1 || T > max_tokens_ || pos_ + T > max_ctx_ || !kv_bound_ ||
-        pos_ + T > table_rows_) {
+    ck_.disarm();
+    look_.unserve();
+    if (pos0 != pos_ || T < 1 || T > max_tokens_ || pos_ + T > max_ctx_ || !kv_.bound() ||
+        pos_ + T > kv_.rows()) {
         IMP_LOG_ERROR(
             "inkling: %d rows at position %d do not continue the sequence at %d (%d per call, %d context%s)",
             T, pos0, pos_, max_tokens_, max_ctx_,
-            !kv_bound_               ? ", no K/V bound"
-            : pos_ + T > table_rows_ ? ", past the block table"
-                                     : "");
+            !kv_.bound()            ? ", no K/V bound"
+            : pos_ + T > kv_.rows() ? ", past the block table"
+                                    : "");
         return false;
     }
     // Tokens past the prompt rewind() recorded (the decode steps) join the history.
-    for (int i = 0; i < T; ++i)
-        if (static_cast<size_t>(pos0) + static_cast<size_t>(i) >= hist_.size())
-            hist_.push_back(ids ? ids[i] : -1);
+    ck_.record(pos0, ids, T);
     const int Hd = w_->cfg.hidden;
-    if (T == 1 && spec_.propose && ids && s != nullptr && !tap)
+    if (T == 1 && look_.on() && ids && s != nullptr && !tap)
         return step_spec_(h, ids[0], s);
-    settle_(s);
+    look_.settle(pos_, conv_all_, s);
     for (int done = 0; done < T;) {
         // Calls of a few rows end on the checkpoint grid; larger ones run up to a segment end and mark
         // the grid rows inside (the few-row kernels keep no marks).
@@ -569,41 +531,20 @@ bool InklingForward::segment_(half* hs, int seg, cudaStream_t s, const int32_t* 
     }
     const size_t total = conv_state_floats_ * conv_state_.size();
     for (int i = 0; i < marks_n_; ++i)
-        checkpoint_at_(g0 + i, s, ckpt_stage_ + static_cast<size_t>(i) * total);
+        ck_.store(g0 + i, s, ckpt_stage_ + static_cast<size_t>(i) * total);
     marks_n_ = 0;
     pos_ += seg;
-    hw_ = std::max(hw_, pos_);
+    ck_.wrote(pos_);
     if (pos_ % kGrid == 0)
-        checkpoint_(s, conv_all_);
-    if (spec_.on_rows)
-        spec_.on_rows(feat_, seg_, seg, pos_ - seg, s);
+        ck_.store(pos_ / kGrid, s, conv_all_);
+    if (look_.hooks().on_rows)
+        look_.hooks().on_rows(look_.feat(), seg_, seg, pos_ - seg, s);
     return true;
-}
-
-InklingForward::ConvLog InklingForward::conv_log_at_(size_t app, int T) const {
-    // Calls of 2..kGraphRows rows log their conv inputs: a lookahead call may be cut short later.
-    if (!conv_log_ || T < 2 || T > kGraphRows || seq_.n > 0)
-        return {};
-    const InklingConfig& c = w_->cfg;
-    const size_t R = kGraphRows, KD = static_cast<size_t>(c.n_kv_heads) * c.head_dim,
-                 H = static_cast<size_t>(c.hidden);
-    float* base = conv_log_ + app * R * (2 * KD + 2 * H);
-    return {base, base + R * KD, base + 2 * R * KD, base + 2 * R * KD + R * H};
-}
-
-// Feature plane k: the stream the next visit starts from.
-void InklingForward::tap_features_(int T, cudaStream_t s) {
-    const size_t H = static_cast<size_t>(w_->cfg.hidden);
-    for (size_t k = 0; feat_ && k + 1 < taps_.size(); ++k)
-        if (taps_[k] == app_seq_) {
-            flush_tail_(s);
-            add_f32(h_, nullptr, feat_ + k * static_cast<size_t>(seg_) * H, static_cast<size_t>(T) * H, s);
-        }
 }
 
 bool InklingForward::forward(const int32_t* d_ids, int T, float* d_logits, cudaStream_t s) {
     const InklingConfig& c = w_->cfg;
-    if (T < 1 || T > seg_ || pos_ + T > max_ctx_ || !w_->embed || !kv_bound_ || pos_ + T > table_rows_) {
+    if (T < 1 || T > seg_ || pos_ + T > max_ctx_ || !w_->embed || !kv_.bound() || pos_ + T > kv_.rows()) {
         IMP_LOG_ERROR("inkling: %d tokens at position %d exceed the workspace (%d per call, %d context)", T,
                       pos_, seg_, max_ctx_);
         return false;
@@ -622,7 +563,7 @@ bool InklingForward::forward(const int32_t* d_ids, int T, float* d_logits, cudaS
         softcap_f32(logits_h_, d_logits, static_cast<size_t>(c.vocab), c.logit_cap, s);
     }
     pos_ += T;
-    hw_ = std::max(hw_, pos_);
+    ck_.wrote(pos_);
     return ok_;
 }
 

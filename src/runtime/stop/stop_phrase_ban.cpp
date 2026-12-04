@@ -47,7 +47,7 @@ InklingForward* inkling_slot_of(const GraphExecutor* ex, int req_id) {
 PhraseRestore inkling_restore_for(const PhraseBanState& s, const InklingForward& f, int n_in, size_t pos) {
     return phrase_pick_restore(
         s.snap_consumed, pos, n_in, InklingForward::kGrid, [&](int c) { return f.reaches(n_in + c); },
-        [&](int c) { return f.checkpoint_state(n_in + c) != nullptr; });
+        [&](int c) { return f.checkpoints().state(n_in + c) != nullptr; });
 }
 
 // The state a rewind to pos restores: output tokens folded in and where it lives (a slab, or Inkling's own
@@ -65,7 +65,7 @@ PhraseSource phrase_source(const PhraseBanState& s, const InklingForward* ink,
     if (consumed < 0)  // Inkling: phrase_after_append_ let the phrase through instead
         throw std::runtime_error("phrase ban: req " + std::to_string(req_id) + " has no state to rewind to");
     return {consumed, slot >= 0 ? static_cast<const void*>(slabs[static_cast<size_t>(slot)].get())
-                                : ink->checkpoint_state(n_in + consumed)};
+                                : ink->checkpoints().state(n_in + consumed)};
 }
 
 }  // namespace

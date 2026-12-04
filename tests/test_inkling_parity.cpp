@@ -419,7 +419,7 @@ TEST(InklingLookahead, RejectedRowsLeaveNoTrace) {
             ab.add(ra.data(), rb.data(), ra.size());
             ap.add(ra.data(), rp.data(), ra.size());
         }
-        const InklingForward::SpecStats sa = a.spec_stats(), sb = b.spec_stats();
+        const InklingSpecStats sa = a.lookahead().stats(), sb = b.lookahead().stats();
         std::printf(
             "lookahead: rejected-rows run vs right-rows run rel. error %.3g, vs one-row decode %.3g; "
             "A %ld steps %ld drafted %ld confirmed, B %ld / %ld / %ld\n",
@@ -475,7 +475,7 @@ TEST(InklingLookahead, CheckpointInsideACallIsTheRowsState) {
             got[k++] = run_rows(*f, fx.w, b, 256, {});
             ASSERT_FALSE(got[k - 1].empty());
         }
-        EXPECT_EQ(look.spec_stats().accepted, 7);
+        EXPECT_EQ(look.lookahead().stats().accepted, 7);
         Err e;
         e.add(got[0].data(), got[1].data(), got[0].size());
         std::printf(
@@ -483,7 +483,7 @@ TEST(InklingLookahead, CheckpointInsideACallIsTheRowsState) {
             "checkpoint at a call's end\n",
             e.rel());
         EXPECT_LT(e.rel(), 2e-3);
-        EXPECT_EQ(last.spec_stats().accepted, 6);
+        EXPECT_EQ(last.lookahead().stats().accepted, 6);
     }
 }
 
@@ -518,13 +518,13 @@ TEST(InklingRewind, CheckpointsBehindTheResumeWindowAreFreed) {
     // 35 taken; the last (8960) frees those below 8960 - 5632 - 512 = 2816 (checkpoint 11): 11..35 = 25 held,
     // 14..35 resumable at hw 9000, the 512 of margin a segment's checkpoints before hw_ moves. The pinned
     // ring planned at init holds 26 (inkling_checkpoint_slots, B-111 S4).
-    EXPECT_EQ(kept.checkpoints_held(), 25);
-    const size_t one = kept.checkpoint_bytes() / 26;
-    EXPECT_EQ(kept.checkpoint_bytes(), 26 * one);
+    EXPECT_EQ(kept.checkpoints().held(), 25);
+    const size_t one = kept.checkpoints().bytes() / 26;
+    EXPECT_EQ(kept.checkpoints().bytes(), 26 * one);
     EXPECT_GT(one, size_t{3} << 20);
     EXPECT_LT(one, size_t{5} << 20);
     std::printf("checkpoints after %d positions: %d held, %.1f MiB planned (35 taken)\n", N,
-                kept.checkpoints_held(), static_cast<double>(kept.checkpoint_bytes()) / 1048576.0);
+                kept.checkpoints().held(), static_cast<double>(kept.checkpoints().bytes()) / 1048576.0);
     // Diverges at 7000: resumes at checkpoint 27 (6912).
     std::vector<int32_t> b(a.begin(), a.begin() + 7000);
     for (int i = 0; i < 200; ++i)
@@ -584,7 +584,7 @@ TEST(InklingPagedKv, ShuffledPoolBlocksAreBitEqual) {
         if (g == 1) {
             // Pool of table_cap + 7 blocks per layer handed out shuffled (37 prime to the pool: a
             // permutation).
-            const int nb = f.table_cap(), pool = nb + 7;
+            const int nb = f.kv().table_cap(), pool = nb + 7;
             ASSERT_EQ(std::gcd(37, pool), 1);
             std::vector<int> tbl(static_cast<size_t>(nb));
             for (int i = 0; i < nb; ++i)
@@ -602,8 +602,8 @@ TEST(InklingPagedKv, ShuffledPoolBlocksAreBitEqual) {
             ASSERT_EQ(cudaMalloc(&d_tbl, tbl.size() * sizeof(int)), cudaSuccess);
             owned.push_back(d_tbl);
             cudaMemcpy(d_tbl, tbl.data(), tbl.size() * sizeof(int), cudaMemcpyHostToDevice);
-            ASSERT_TRUE(f.bind_kv(k, v));
-            f.set_table(d_tbl, nb, nullptr);
+            ASSERT_TRUE(f.kv().bind(k, v));
+            f.kv().set_table(d_tbl, nb, nullptr);
             ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
         }
         ASSERT_TRUE(f.enable_lookahead(planned(plan), taps, fx.w.embed));
@@ -615,7 +615,7 @@ TEST(InklingPagedKv, ShuffledPoolBlocksAreBitEqual) {
             ASSERT_FALSE(r.empty());
             steps[g].insert(steps[g].end(), r.begin(), r.end());
         }
-        accepted[g] = f.spec_stats().accepted;
+        accepted[g] = f.lookahead().stats().accepted;
     }
     for (void* d : owned)
         cudaFree(d);
@@ -666,11 +666,11 @@ TEST(InklingServePath, PoolRuntimeIsBitEqualToTheContiguousForward) {
     InklingForward& slot = *rt.slots[1];
     const InklingKvLayout l = inkling_kv_apps(fx.w.cfg, false);
     KVCacheManager kvm(std::make_unique<KVCache>(l.n_layers(), fx.w.cfg.n_kv_heads, fx.w.cfg.head_dim,
-                                                 QType::F16, 2 * slot.table_cap() + 16, kKVBlockSize,
+                                                 QType::F16, 2 * slot.kv().table_cap() + 16, kKVBlockSize,
                                                  &fx.va));
     ASSERT_TRUE(rt.bind_kv(*kvm.kv_cache()));
     int* d_tbl = nullptr;
-    ASSERT_EQ(cudaMalloc(&d_tbl, static_cast<size_t>(slot.table_cap()) * sizeof(int)), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&d_tbl, static_cast<size_t>(slot.kv().table_cap()) * sizeof(int)), cudaSuccess);
     // decode_prepare_kv_: blocks for `rows` positions plus kInklingKvAhead, another sequence's in between.
     const auto hold = [&](int rows, cudaStream_t s) {
         const size_t need = static_cast<size_t>((rows + kInklingKvAhead + kKVBlockSize - 1) / kKVBlockSize);
@@ -681,7 +681,7 @@ TEST(InklingServePath, PoolRuntimeIsBitEqualToTheContiguousForward) {
         const std::vector<int>& tbl = kvm.block_table(kSeq);
         ASSERT_EQ(cudaMemcpy(d_tbl, tbl.data(), tbl.size() * sizeof(int), cudaMemcpyHostToDevice),
                   cudaSuccess);
-        slot.set_table(d_tbl, static_cast<int>(tbl.size()), s);
+        slot.kv().set_table(d_tbl, static_cast<int>(tbl.size()), s);
     };
     ASSERT_TRUE(kvm.allocate_blocks(kOther, 1));
     ASSERT_TRUE(kvm.allocate_blocks(kSeq, 1));
@@ -709,7 +709,7 @@ TEST(InklingServePath, PoolRuntimeIsBitEqualToTheContiguousForward) {
             ASSERT_FALSE(r.empty());
             steps[g].insert(steps[g].end(), r.begin(), r.end());
         }
-        accepted[g] = f.spec_stats().accepted;
+        accepted[g] = f.lookahead().stats().accepted;
     }
     cudaFree(d_tbl);
     EXPECT_EQ(accepted[0], accepted[1]);
