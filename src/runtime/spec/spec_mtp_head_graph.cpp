@@ -248,8 +248,13 @@ int MtpDrafter::head_pass(const MtpPassTables& tab, const void* hidden, const Nv
         return n_out;
     // Pageable: a pinned destination priced no gain (nsys c2 host window 2561.8 -> 2687.2 us, n=1).
     int32_t* out = G.h_out.data();
+    // The top-2 rows ride the same sync (alt_record_pass reads G.h_top2).
+    G.h_top2.resize(d_alt_top2_ ? 2 * static_cast<size_t>(std::min(n_out, kAltTop2Rows)) : 0);
     if (cudaMemcpyAsync(out, mtp_ws_storage_->d_chain_tokens, static_cast<size_t>(n_out) * sizeof(int32_t),
                         cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+        (!G.h_top2.empty() &&
+         cudaMemcpyAsync(G.h_top2.data(), d_alt_top2_.get(), G.h_top2.size() * sizeof(int32_t),
+                         cudaMemcpyDeviceToHost, stream) != cudaSuccess) ||
         cudaStreamSynchronize(stream) != cudaSuccess)
         return -3;
     *drafts = out;

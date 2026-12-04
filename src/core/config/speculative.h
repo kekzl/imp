@@ -107,6 +107,12 @@ struct Speculative {
     // inside the 8-row GEMM tile): all N drafts accepted -> N + 2 next. 0 = off. Qwen3.8-27B-NVFP4 agent
     // replay, 1 chat, same text: +1.99 % tok/ms at 6, +2.84 % at 7, +2.12 % at 8 (9 rows).
     int mtp_batch_verify_k_streak = 7;
+    // Roadmap row 128: a lone greedy request's bound verify also forwards [last token, the head's rank-2
+    // token at draft 1] as a second row group; when draft 1 is rejected and the target's token is that rank-2
+    // token, the step emits 2 tokens instead of 1. diagnostics.mtp_alt_probe on Qwen3.8-27B-NVFP4: +0.132
+    // tokens per verify at 2.747; a second 5-row group costs +0.18 ms on a 13.59 ms forward. Needs 2+ drafts
+    // (factor rows), no penalties, 3+ spare slots (mtp_batch_verify). [mtp-sibling] log line. Default off.
+    bool mtp_sibling = false;
     // External MTP head: a .safetensors file with the Qwen mtp.* tensors of
     // the same base model (Qwen3.8-27B: the NVFP4 export's mtp.safetensors serves the ggml-org Q4_K_M).
     // Read when MTP is requested; replaces the checkpoint's own head (Looped-Qwen3.8's calibrated

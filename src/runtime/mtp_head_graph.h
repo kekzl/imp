@@ -62,6 +62,7 @@ struct MtpHeadGraphs {
     bool doomed = false;
     long long replays = 0;
     std::vector<int32_t> h_out;  // the drafts' D2H destination (kMtpChainSlots * kMtpMaxChainK ints)
+    std::vector<int32_t> h_top2;  // ranks 1-2 per draft row, copied with the drafts while d_top2 is on
 };
 
 }  // namespace imp

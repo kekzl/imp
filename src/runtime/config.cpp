@@ -358,6 +358,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     I("speculative.mtp_batch_verify_k", cfg.speculative->mtp_batch_verify_k);
     I("speculative.mtp_batch_verify_k_wide", cfg.speculative->mtp_batch_verify_k_wide);
     I("speculative.mtp_batch_verify_k_streak", cfg.speculative->mtp_batch_verify_k_streak);
+    B("speculative.mtp_sibling", cfg.speculative->mtp_sibling);
     B("speculative.mtp_nvfp4_head", cfg.speculative->mtp_nvfp4_head);
     I("speculative.mtp_draft_vocab", cfg.speculative->mtp_draft_vocab);
     F("speculative.mtp_econ_min_emit", cfg.speculative->mtp_econ_min_emit);

@@ -9,6 +9,7 @@
 #include "memory/vram_owned.h"
 #include "runtime/engine_services.h"
 #include "runtime/ngram_draft.h"
+#include "runtime/spec/mtp_sibling.h"
 #include "runtime/spec_accept.h"
 
 #include <cuda_runtime.h>
@@ -74,7 +75,8 @@ public:
         SpecAccept acc;
     };
 
-    // One batched verify step: N requests, T = D + 1 rows each.
+    // One batched verify step: N requests, T = D + 1 rows each; groups = N, or 2 with the sibling
+    // (speculative.mtp_sibling).
     struct Batch {
         std::chrono::steady_clock::time_point t0;
         std::vector<std::shared_ptr<Request>> reqs;
@@ -97,8 +99,11 @@ public:
         long long acc_total = 0, emit_total = 0, drafted_total = 0;
         bool any_mtp = false;
         int full_nd = 0;
-        std::vector<int> row0, emitted_of, fold_of, matched_of, id_of;
+        int groups = 0;
+        std::vector<int> row0, emitted_of, matched_of, id_of;
+        std::vector<int> fold_dst, fold_of;  // per group: the slot its factor rows fold into, rows (0 = none)
         SpecAccept acc;  // the group batch_accept just ran
+        MtpSiblingStep sib;
     };
 
     SpecVerifyDriver(EngineServices svc, StopAndSnapshot& stop, SpecDecoder& spec, DecodeGraphRunner& graph,
@@ -157,8 +162,15 @@ private:
     [[nodiscard]] bool batch_forward_(Batch& b, cudaStream_t stream);
     [[nodiscard]] bool batch_argmax_(Batch& b, cudaStream_t stream);
     [[nodiscard]] bool batch_decline_(Batch& b, const char* why);
-    // A verify left the state after 1 + matched rows in `slot` (role 0 = the live slot already).
-    void adopt_slot_(int req_id, int role, int live, int slot);
+    // The request's recurrent slots after a verify: live (old_live = the one the step read) and spare.
+    void adopt_slot_(int req_id, int old_live, int live, int spare);
+    // speculative.mtp_sibling (spec_sibling.cpp): decide after the drafts, borrow 2 free spares + seed the
+    // private tail block after the KV growth (false = a group of one), return them on a failed step, settle.
+    void sibling_decide_(Batch& b);
+    [[nodiscard]] bool sibling_borrow_(Batch& b, cudaStream_t stream);
+    void sibling_return_(Batch& b);
+    void sibling_settle_(Batch& b, bool done, cudaStream_t stream);
+    void sibling_count_(const Batch& b, double fwd_ms);
 
     EngineServices svc_;
     StopAndSnapshot& stop_;                 // stop, think state, recurrent slots, banned / stop masks

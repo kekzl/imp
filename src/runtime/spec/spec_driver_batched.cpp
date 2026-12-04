@@ -1,4 +1,5 @@
 // spec_driver_batched.cpp: the per-step verify gates and the batched speculative verify on the GDN hybrid.
+// speculative.mtp_sibling (spec_sibling.cpp, mtp_sibling.h): a lone greedy MTP request adds a second group.
 //
 // One forward per decode step for N requests, D + 1 rows each: the request's
 // last emitted token and up to D drafts (D = 1; the bound verify takes
@@ -149,6 +150,23 @@ void stage_group_tables(int32_t* tab, int table_cap, int T, int g, const std::ve
         std::copy(bt.begin(), bt.end(), tab + (((static_cast<size_t>(T) * g) + j) * table_cap));
 }
 
+// speculative.mtp_sibling: group 1 = [t0, alt, pads] on the live slot, committing and snapshotting into S1,
+// its rows' K/V into the private tail blocks; group 0 snapshots into S0. Nobody writes the live slot.
+void stage_sibling_group(int32_t* h, int32_t* h_tab, int cap_rows, int cap_seq, int table_cap, int T,
+                         const SpecVerifyDriver::Batch& b, const std::vector<int>& bt) {
+    int32_t* h_seq = h + (3ull * cap_rows);
+    int32_t* h_out = h_seq + cap_seq;
+    int32_t* h_snap = h_out + cap_seq;
+    stage_group_rows(h, h + cap_rows, h + (2ull * cap_rows), T, 1, b.reqs[0]->output_tokens.back(),
+                     &b.sib.alt, 1, b.p0[0]);
+    h_seq[1] = b.live[0];
+    h_out[1] = b.sib.s1;
+    h_snap[1] = b.sib.s1;
+    h_snap[0] = b.sib.s0;
+    stage_group_tables(h_tab, table_cap, T, 1, bt);
+    mtp_sibling_alias_tables(h_tab + (static_cast<size_t>(T) * table_cap), table_cap, T, b.sib.kv, bt.data());
+}
+
 bool batch_cuda_ok(cudaError_t err, const char* op) {
     if (err != cudaSuccess) {
         IMP_LOG_ERROR("spec-batch: %s failed: %s", op, cudaGetErrorString(err));
@@ -272,15 +290,14 @@ bool SpecVerifyDriver::gates_ok(const Request& req, bool ignore_think) const {
     return !stop_.think_closer_pending(req) && gate_refusal(req, ignore_think) == nullptr;
 }
 
-// A verify left the state after 1 + matched rows in `slot` (role from bound_verify_kept_slot, 0 = the live
-// slot already): that slot becomes the live one and the old live slot takes its place as the spare.
-void SpecVerifyDriver::adopt_slot_(int req_id, int role, int live, int slot) {
+// A verify left the state after 1 + matched rows in `live` (bound_verify_kept_slot: the spare on a full
+// accept; mtp_sibling_slot_plan): it becomes the request's live slot, `spare` its spare.
+void SpecVerifyDriver::adopt_slot_(int req_id, int old_live, int live, int spare) {
     BatchVerifyState& bv = spec_.verifier().bv();
-    if (role == 0)
-        return;
-    svc_.recurrent_slot_of[req_id] = slot;
-    bv.spare_of[req_id] = live;
-    if (graph_.loop().parked_req_id == req_id) {  // its parked graph loop baked the old live slot
+    svc_.recurrent_slot_of[req_id] = live;
+    bv.spare_of[req_id] = spare;
+    // A parked graph loop of the request baked the old live slot.
+    if (live != old_live && graph_.loop().parked_req_id == req_id) {
         graph_.loop().runner.cleanup();
         graph_.release_async_block_tables();
         graph_.loop().parked_req_id = -1;
@@ -388,8 +405,12 @@ bool SpecVerifyDriver::batch_begin(Batch& b, std::vector<std::shared_ptr<Request
     }
     if (const char* why = draft_refusal(bv, N, n_drafted, b.solo))
         return batch_decline_(b, why);
-    return batch_penalties_(b, stream) && batch_stage_(b, stream) && batch_forward_(b, stream) &&
-           batch_argmax_(b, stream);
+    sibling_decide_(b);
+    const bool ok = batch_penalties_(b, stream) && batch_stage_(b, stream) && batch_forward_(b, stream) &&
+                    batch_argmax_(b, stream);
+    if (!ok)
+        sibling_return_(b);
+    return ok;
 }
 
 bool SpecVerifyDriver::batch_rows_(Batch& b, std::vector<std::shared_ptr<Request>>& batch) {
@@ -489,7 +510,15 @@ bool SpecVerifyDriver::batch_stage_(Batch& b, cudaStream_t stream) {
             return false;
         }
         b.max_ctx = std::max(b.max_ctx, b.p0[g] + T);
+        if (b.sib.staged) {  // the sibling's private tail blocks, past the step's own (rollback frees them)
+            b.sib.kv = mtp_sibling_kv(b.p0[g], T, kv_bs, blocks_needed);
+            const int with_priv = blocks_needed + b.sib.kv.n_priv;
+            b.sib.staged = with_priv <= bv.table_cap &&
+                           grow_group_kv(kvm, svc_.kv_cache, b.reqs[g]->id, with_priv, bv.table_cap);
+        }
     }
+    b.sib.staged = b.sib.staged && sibling_borrow_(b, stream);
+    b.groups = b.sib.staged ? 2 : N;
 
     // Stage: [tokens | positions | row ctx lens | seq slots | out slots |
     // snap slots | chunk_len, snap_n], one H2D; row tables, one H2D.
@@ -511,14 +540,16 @@ bool SpecVerifyDriver::batch_stage_(Batch& b, cudaStream_t stream) {
         h_snap[g] = b.live[g];
         stage_group_tables(h_tab, table_cap, T, g, kvm.block_table(b.reqs[g]->id));
     }
+    if (b.sib.staged)
+        stage_sibling_group(h, h_tab, cap_rows, cap_seq, table_cap, T, b, kvm.block_table(b.reqs[0]->id));
     h_misc[0] = T;  // real rows per group
-    h_misc[1] = 1;  // snapshot row (live slot, in place)
+    h_misc[1] = 1;  // snapshot row (live slot in place; S0 with the sibling)
     const size_t stage_ints = batch_verify_stage_ints(cap_rows, cap_seq);
     if (!batch_cuda_ok(cudaMemcpyAsync(bv.d_stage.get(), h, stage_ints * sizeof(int32_t),
                                        cudaMemcpyHostToDevice, stream),
                        "stage H2D") ||
         !batch_cuda_ok(cudaMemcpyAsync(bv.d_row_tables.get(), h_tab,
-                                       static_cast<size_t>(T) * N * table_cap * sizeof(int32_t),
+                                       static_cast<size_t>(T) * b.groups * table_cap * sizeof(int32_t),
                                        cudaMemcpyHostToDevice, stream),
                        "row tables H2D")) {
         rollback_groups(kvm, b, N);
@@ -544,7 +575,7 @@ bool SpecVerifyDriver::batch_stage_(Batch& b, cudaStream_t stream) {
 bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
     SpecVerifier& ver = spec_.verifier();
     BatchVerifyState& bv = ver.bv();
-    const int N = b.n, D = b.depth, T = b.rows;
+    const int N = b.n, D = b.depth, T = b.rows, G = b.groups;
     // Workspace pinned to the largest batch: every N's graph then bakes the
     // same activation carve, and growing N never reallocates (which would
     // drop every cached graph).
@@ -555,7 +586,7 @@ bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
     // Graph replay (spec/spec_verify_capture.cpp): one graph per (rows, ctx tier).
     // Everything that varies per step is device data the H2D above refreshed;
     // the split-K grid bakes the tier ceiling.
-    const bool capture_on = ver.capture_ready(b.max_ctx, T * N, /*paged_attn=*/true);
+    const bool capture_on = ver.capture_ready(b.max_ctx, T * G, /*paged_attn=*/true);
 
     const int cap_rows = bv.cap_rows, cap_seq = bv.cap_seq;
     int32_t* d = bv.d_stage.get();
@@ -566,12 +597,12 @@ bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
     InferenceState state;
     state.token_ids = d;
     state.positions = d + cap_rows;
-    state.n_tokens = T * N;
+    state.n_tokens = T * G;
     state.kv_cache = svc_.kv_cache;
     state.block_tables = bv.d_row_tables.get();
     state.context_lens = d + (2ull * cap_rows);
     state.max_context_len = b.max_ctx;
-    state.n_sequences = T * N;
+    state.n_sequences = T * G;
     state.max_blocks_per_seq = bv.table_cap;
     state.is_prefill = true;
     state.prefill_offset = 0;
@@ -581,7 +612,7 @@ bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
     state.ssm_state = svc_.ssm_state.get();
     state.ssm_seq_id = b.live[0];
     state.ssm_seq_slots = d_seq;
-    state.ssm_n_seq = N;
+    state.ssm_n_seq = G;  // the sibling: 2 groups of one request, the same graph key as n = 2
     state.ssm_group_verify = true;
     state.ssm_seq_tokens = T;
     state.ssm_out_slots = d_out;
@@ -601,7 +632,10 @@ bool SpecVerifyDriver::batch_forward_(Batch& b, cudaStream_t stream) {
         state.max_context_len = state.ctx_capacity;
     }
 
-    lora_bind_groups(*svc_.executor, std::span(b.reqs.data(), static_cast<size_t>(N)), T, stream);  // row 129
+    if (b.sib.staged)  // row 129
+        lora_bind_uniform(*svc_.executor, *b.reqs[0], T * G, stream);
+    else
+        lora_bind_groups(*svc_.executor, std::span(b.reqs.data(), static_cast<size_t>(N)), T, stream);
     Tensor logits_out;
     bool replayed = false;
     if (capture_on && !ver.capture_doomed())
@@ -622,11 +656,11 @@ bool SpecVerifyDriver::batch_argmax_(Batch& b, cudaStream_t stream) {
     BatchVerifyState& bv = spec_.verifier().bv();
     GraphExecutor& ex = *svc_.executor;
     const int N = b.n, T = b.rows;
-    const int n_rows = T * N;
+    const int n_rows = T * b.groups;
     std::vector<uint8_t> row_alt(static_cast<size_t>(n_rows), 0);
     bool any_alt = false;
-    for (int g = 0; g < N; ++g) {
-        if (stop_mask_active(*b.reqs[g], stop_.vocab().think_end_id)) {
+    for (int g = 0; g < b.groups; ++g) {
+        if (stop_mask_active(*b.reqs[b.sib.staged ? 0 : g], stop_.vocab().think_end_id)) {
             std::fill_n(row_alt.begin() + (static_cast<ptrdiff_t>(T) * g), T, 1);
             any_alt = true;
         }
@@ -668,7 +702,9 @@ bool SpecVerifyDriver::batch_argmax_(Batch& b, cudaStream_t stream) {
     }
     b.row0.assign(N, 0);
     b.emitted_of.assign(N, 0);
-    b.fold_of.assign(N, 0);
+    b.fold_of.assign(b.groups, 0);
+    b.fold_dst = b.live;
+    b.fold_dst.resize(b.groups, b.live[0]);
     b.matched_of.assign(N, 0);
     b.id_of.assign(N, 0);
     return true;
@@ -691,9 +727,14 @@ bool SpecVerifyDriver::batch_accept(Batch& b, int g) {
         finish = hard_stop;
         return hard_stop;
     };
-    b.acc = spec_accept_rows(h_am + (static_cast<size_t>(b.rows) * g), dr, nd, nd + 1,
-                             req->think_budget > 0.0f, req->in_think_block, stop_.think_tokens_left(*req),
-                             emit, [](int) { return true; });
+    // speculative.mtp_sibling: group 1 takes the loop when the target at draft 1 is the head's rank-2 token.
+    const MtpSiblingAccept r = mtp_sibling_accept_rows(h_am + (static_cast<size_t>(b.rows) * g), b.rows, dr,
+                                                       nd, b.sib.staged ? b.sib.alt : -1,
+                                                       req->think_budget > 0.0f, req->in_think_block,
+                                                       stop_.think_tokens_left(*req), emit);
+    b.acc = r.acc;
+    b.sib.won = r.won;
+    b.sib.matched0 = r.matched0;
     return finish;
 }
 
@@ -705,7 +746,8 @@ void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
     const int D = b.depth, T = b.rows;
     const auto [matched, emitted] = b.acc;
     const int32_t* h_am = bv.h_argmax.as<int32_t>();
-    b.row0[g] = T * g;
+    // A sibling win emitted alt and group 1 row 1's token: its hidden rows feed the head.
+    b.row0[g] = b.sib.won ? T : T * g;
     b.emitted_of[g] = emitted;
     b.matched_of[g] = matched;
     b.id_of[g] = req->id;
@@ -716,9 +758,9 @@ void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
     // diagnostics.mtp_alt_probe, before batch_end's head pass replaces the verified chain.
     spec_.mtp().alt_probe_score(*req, b.from_mtp[g] != 0, engine_internal::greedy_request(*req),
                                 {b.draft.data() + (static_cast<size_t>(g) * D), static_cast<size_t>(nd)},
-                                h_am + (static_cast<size_t>(T) * g), matched);
+                                h_am + (static_cast<size_t>(T) * g), b.sib.matched0);
     // Device penalty history: the emitted tokens are rows T*g.. of the
-    // pinned argmax buffer, in order.
+    // pinned argmax buffer, in order (the sibling never stages with penalties).
     if (b.pen_slot[g] >= 0 && emitted > 0) {
         int32_t* base = pen_.d.get() + (static_cast<size_t>(b.pen_slot[g]) * pen_.cap);
         auto& hs = pen_.state[static_cast<size_t>(b.pen_slot[g])];
@@ -730,18 +772,23 @@ void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
             hs.synced = -1;
     }
     kvm.touch(req->id);
-    kvm.rollback(req->id, b.p0[g] + 1 + matched);
     // State after 1 + matched rows: the live slot holds row 1 (in-place snapshot), the spare all T rows;
     // taking the spare swaps it with the live slot.
     // Factor rows (D >= 2): 1 .. D - 1 accepted drafts fold their rows into the live slot.
+    // The sibling (mtp_sibling_slot_plan): row 1 sits in S0, a win folds group 1's alt row into it.
     const bool done = req->status == RequestStatus::FINISHED;
-    const int role = done ? 0 : bound_verify_kept_slot(matched, D);
-    b.fold_of[g] = bound_verify_factor_row_folds(bv.factor_row, done, matched, D);
-    if (mtp_bound_verify_full_accept(nd, matched, done))
+    if (b.sib.staged) {
+        sibling_settle_(b, done, stream);  // before the rollback frees group 1's private KV blocks
+    } else {
+        b.fold_of[g] = bound_verify_factor_row_folds(bv.factor_row, done, matched, D);
+        if (!done && bound_verify_kept_slot(matched, D) == 1)
+            adopt_slot_(req->id, b.live[g], b.spare[g], b.live[g]);
+    }
+    kvm.rollback(req->id, b.p0[g] + 1 + matched);
+    if (mtp_bound_verify_full_accept(nd, b.sib.matched0, done))
         b.full_nd = std::max(b.full_nd, nd);
     if (svc_.rc.diagnostics->spec_trace)
         bv.sfx_shadow.trace_step(req->id, b.n, T, nd, matched, emitted, req->output_tokens, done);
-    adopt_slot_(req->id, role, b.live[g], b.spare[g]);
     if (nd > 0) {
         req->spec_verifies++;
         req->spec_drafted += nd;
@@ -758,8 +805,8 @@ void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
 void SpecVerifyDriver::batch_end(Batch& b, cudaStream_t stream) {
     BatchVerifyState& bv = spec_.verifier().bv();
     const int N = b.n, D = b.depth, T = b.rows;
-    bound_verify_factor_row_fold(svc_.model->config(), *svc_.ssm_state, bv, D - 1, b.live.data(),
-                                 b.fold_of.data(), N, stream);
+    bound_verify_factor_row_fold(svc_.model->config(), *svc_.ssm_state, bv, D - 1, b.fold_dst.data(),
+                                 b.fold_of.data(), b.groups, stream);
 
     // MTP: feed every bound request's emitted pairs and draft its next token
     // in one head pass (the chunk's hidden rows are still in place).
@@ -771,6 +818,7 @@ void SpecVerifyDriver::batch_end(Batch& b, cudaStream_t stream) {
     const double head_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - feed_t0).count();
     log_step_price(N, T, fwd_ms, head_ms, b.emit_total);
+    sibling_count_(b, fwd_ms);
     spec_trace_emit_batch_step(svc_.rc.diagnostics->spec_trace, T, fwd_ms, head_ms, b.id_of, b.n_draft,
                                b.matched_of, b.emitted_of);
     spec_.record(b.any_mtp, b.drafted_total, b.acc_total, b.emit_total,

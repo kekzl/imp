@@ -7,6 +7,7 @@
 
 #include "runtime/engine_services.h"
 #include "runtime/spec/mtp_alt_probe.h"
+#include "runtime/spec/mtp_sibling.h"
 #include "runtime/spec_batch_verify_state.h"
 
 #include <cuda_runtime.h>
@@ -162,6 +163,10 @@ public:
     // matched = drafts accepted. No-op with the probe off, a non-MTP or a sampled verify.
     void alt_probe_score(const Request& req, bool from_mtp, bool greedy, std::span<const int32_t> draft,
                          const int32_t* target, int matched);
+    // speculative.mtp_sibling: the head's rank-2 token at draft 1 of exactly this chain (draft = the step's
+    // drafts of req), -1 = no record for it. Its counters, logged at each request end.
+    [[nodiscard]] int32_t sibling_alt(const Request& req, std::span<const int32_t> draft);
+    MtpSiblingStats& sibling_stats() noexcept { return sibling_; }
 
     // ── Batched feeds (spec_mtp_batched.cpp, spec_mtp_head_graph.cpp) ──
     // After a batched verify: one ragged head pass over every bound
@@ -218,9 +223,11 @@ private:
     // when forced.
     void alt_record(MtpBind& b, const int32_t* top2, int n);
     void alt_record_pass(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& bound_g,
-                         int levels, int n_out, cudaStream_t stream);
+                         int levels, int n_out);
+    // The bind whose alt record belongs to exactly this chain of req, or nullptr.
+    [[nodiscard]] const MtpBind* alt_chain(const Request& req, std::span<const int32_t> draft);
     void alt_probe_log(bool force);
-    void alloc_alt_probe();  // enable(): d_alt_top2_ with the probe on (spec_mtp_workspace.cpp)
+    void alloc_alt_probe();  // enable(): d_alt_top2_ with the probe or the sibling on (spec_mtp_workspace)
 
     EngineServices svc_;
 
@@ -252,9 +259,10 @@ private:
     MtpBindPool mtp_pool_;
     std::unique_ptr<MtpHeadGraphs, MtpHeadGraphsDeleter> mtp_head_graphs_;
     // diagnostics.mtp_alt_probe: ranks 1-2 per draft row of one pass (kMtpChainSlots x kMtpMaxChainK rows),
-    // allocated by enable() only with the probe on; its counters.
+    // allocated by enable() with the probe or speculative.mtp_sibling on; the probe counters.
     VramOwned<int32_t> d_alt_top2_;
     MtpAltProbe alt_probe_;
+    MtpSiblingStats sibling_;  // speculative.mtp_sibling
 };
 
 }  // namespace imp

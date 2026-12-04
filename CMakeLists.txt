@@ -529,6 +529,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/spec/spec_mtp_batched.cpp
     src/runtime/spec/spec_mtp_head_graph.cpp
     src/runtime/spec/spec_driver_batched.cpp
+    src/runtime/spec/spec_sibling.cpp
     src/runtime/spec/spec_batch_verify.cpp
     src/runtime/spec_verify_factor_rows.cpp
     src/runtime/engine_sampling_stop.cpp
@@ -1075,6 +1076,8 @@ if(IMP_BUILD_TESTS)
         tests/test_batch_verify_predicates.cpp
         # diagnostics.mtp_alt_probe scoring (roadmap row 128).
         tests/test_mtp_alt_probe.cpp
+        # speculative.mtp_sibling gate, accept loop, slot and KV plans (roadmap row 128).
+        tests/test_mtp_sibling.cpp
         # Batched MTP head pass graph cache: replay / capture / eager, scan smem rows.
         tests/test_mtp_head_graph.cpp
         tests/test_forward_profile.cpp

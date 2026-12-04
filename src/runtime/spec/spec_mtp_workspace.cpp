@@ -310,13 +310,16 @@ size_t MtpDrafter::plan_workspace() {
 }
 
 void MtpDrafter::alloc_alt_probe() {
-    if (!svc_.rc.diagnostics->mtp_alt_probe || d_alt_top2_)
+    const bool probe = svc_.rc.diagnostics->mtp_alt_probe;
+    if ((!probe && !svc_.rc.speculative->mtp_sibling) || d_alt_top2_)
         return;
     d_alt_top2_ = VramOwned<int32_t>(svc_.vram, 2 * static_cast<size_t>(kAltTop2Rows), "mtp_alt_probe");
     // Unwritten rows read as -1 (no rank-2 record), never as a token.
     if (d_alt_top2_ &&
         cudaMemsetAsync(d_alt_top2_.get(), 0xff, d_alt_top2_.bytes(), svc_.decode_stream) == cudaSuccess)
-        IMP_LOG_INFO("diagnostics.mtp_alt_probe: rank-2 drafts recorded, [mtp-alt-probe] every %d verifies",
+        IMP_LOG_INFO("rank-2 drafts recorded (%s%s), [mtp-alt-probe] every %d verifies with the probe",
+                     probe ? "diagnostics.mtp_alt_probe" : "",
+                     svc_.rc.speculative->mtp_sibling ? " speculative.mtp_sibling" : "",
                      kMtpAltProbeLogEvery);
     else
         d_alt_top2_.reset();

@@ -132,6 +132,10 @@ int MtpDrafter::acquire_slot(const Request& req, int offset) {
 
 void MtpDrafter::release(int req_id) {
     alt_probe_log(/*force=*/true);  // diagnostics.mtp_alt_probe: the counters at each request end
+    if (sibling_.solo != sibling_.logged_at) {  // speculative.mtp_sibling, same cadence
+        sibling_.logged_at = sibling_.solo;
+        IMP_LOG_INFO("%s", mtp_sibling_line(sibling_).c_str());
+    }
     if (req_id < 0 || mtp_ws_storage_ == nullptr)
         return;
     if (mtp_active_.req == req_id) {

@@ -6,11 +6,13 @@
 #include "runtime/spec/spec_decoder.h"
 
 #include "compute/mtp_forward.h"
+#include "core/config/diagnostics.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "model/model.h"
 #include "quant/nvfp4_quant.h"
 #include "runtime/engine_internal.h"
+#include "runtime/config.h"
 #include "runtime/mtp_head_graph.h"
 #include "runtime/request.h"
 
@@ -161,19 +163,17 @@ void MtpDrafter::batched_feed(const std::vector<std::shared_ptr<Request>>& reqs,
             drafts[lv] = h_out[(static_cast<size_t>(lv) * m) + i];
         batched_set_draft(*reqs[g], emitted[g], {drafts, static_cast<size_t>(levels)});
     }
-    alt_record_pass(reqs, bound_g, levels, n_out, stream);
+    alt_record_pass(reqs, bound_g, levels, n_out);
 }
 
 void MtpDrafter::alt_record_pass(const std::vector<std::shared_ptr<Request>>& reqs,
-                                 const std::vector<int>& bound_g, int levels, int n_out,
-                                 cudaStream_t stream) {
-    if (!d_alt_top2_)
+                                 const std::vector<int>& bound_g, int levels, int n_out) {
+    if (!d_alt_top2_ || !mtp_head_graphs_ ||
+        mtp_head_graphs_->h_top2.size() < 2 * static_cast<size_t>(std::min(n_out, kAltTop2Rows)))
         return;
-    // The pass's top-2 rows, laid out like the drafts (row lv * m + i).
-    std::vector<int32_t> top2(2 * static_cast<size_t>(std::min(n_out, kAltTop2Rows)));
-    if (engine_internal::copy_d2h_sync(top2.data(), d_alt_top2_.get(), top2.size() * sizeof(int32_t),
-                                       stream) != cudaSuccess)
-        return;
+    // The pass's top-2 rows (head_pass copied them with the drafts), laid out like the drafts (row lv * m +
+    // i).
+    const std::vector<int32_t>& top2 = mtp_head_graphs_->h_top2;
     const int m = static_cast<int>(bound_g.size());
     for (int i = 0; i < m; ++i) {
         MtpBind* b = mtp_find_bind(mtp_active_, mtp_pool_, reqs[bound_g[i]]->id);
@@ -200,14 +200,10 @@ void MtpDrafter::alt_record(MtpBind& b, const int32_t* top2, int n) {
 
 void MtpDrafter::alt_probe_score(const Request& req, bool from_mtp, bool greedy,
                                  std::span<const int32_t> draft, const int32_t* target, int matched) {
-    if (!d_alt_top2_ || !from_mtp || !greedy || draft.empty())
+    if (!d_alt_top2_ || !svc_.rc.diagnostics->mtp_alt_probe || !from_mtp || !greedy || draft.empty())
         return;
-    const MtpBind* b = mtp_find_bind(mtp_active_, mtp_pool_, req.id);
-    // The record must belong to exactly the chain this verify checked.
-    const bool same_chain = b != nullptr && b->alt_ctx >= 0 && b->alt_ctx == b->draft_ctx &&
-                            b->alt_draft.size() >= draft.size() &&
-                            std::equal(draft.begin(), draft.end(), b->alt_draft.begin());
-    if (!same_chain) {
+    const MtpBind* b = alt_chain(req, draft);
+    if (b == nullptr) {
         ++alt_probe_.unscored;
         return;
     }
@@ -215,8 +211,24 @@ void MtpDrafter::alt_probe_score(const Request& req, bool from_mtp, bool greedy,
     alt_probe_log(/*force=*/false);
 }
 
+// The record must belong to exactly the chain this verify checks.
+const MtpBind* MtpDrafter::alt_chain(const Request& req, std::span<const int32_t> draft) {
+    const MtpBind* b = mtp_find_bind(mtp_active_, mtp_pool_, req.id);
+    const bool same_chain = b != nullptr && b->alt_ctx >= 0 && b->alt_ctx == b->draft_ctx &&
+                            b->alt_draft.size() >= draft.size() &&
+                            std::equal(draft.begin(), draft.end(), b->alt_draft.begin());
+    return same_chain ? b : nullptr;
+}
+
+int32_t MtpDrafter::sibling_alt(const Request& req, std::span<const int32_t> draft) {
+    if (!d_alt_top2_ || draft.empty())
+        return -1;
+    const MtpBind* b = alt_chain(req, draft);
+    return b != nullptr && !b->alt.empty() ? b->alt[0] : -1;
+}
+
 void MtpDrafter::alt_probe_log(bool force) {
-    if (!d_alt_top2_ || alt_probe_.verifies == alt_probe_.logged_at ||
+    if (!d_alt_top2_ || !svc_.rc.diagnostics->mtp_alt_probe || alt_probe_.verifies == alt_probe_.logged_at ||
         (!force && alt_probe_.verifies - alt_probe_.logged_at < kMtpAltProbeLogEvery))
         return;
     alt_probe_.logged_at = alt_probe_.verifies;
