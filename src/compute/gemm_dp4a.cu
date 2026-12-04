@@ -278,8 +278,8 @@ void rmsnorm_quantize_q8_1(const half* x, const half* weight, block_q8_1* q8_out
                 d8_out, norm_out, d_model, eps, weight_offset);
     IMP_CUDA_CHECK_LAUNCH();
 }
-// dp4a GEMV template instantiations, consolidated from 33 hand-written kernels. See
-// gemv_dp4a_traits.cuh for DequantTraits<QType> and the 6 template kernels.
+// dp4a GEMV template instantiations. See gemv_dp4a_traits.cuh for DequantTraits<QType>
+// and its 11 template kernels.
 
 // ---------------------------------------------------------------------------
 // Basic + Residual wrappers (14 functions = 7 quant types × 2 variants)
