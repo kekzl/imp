@@ -161,6 +161,10 @@ struct AttnLayerPass {
     [[nodiscard]] ChunkPlan plan_chunk(int seq_n, int ctx_len) const;
     void chunk_kv_scratch(size_t full_bytes, bool cap_replay, half*& k_full, half*& v_full,
                           DeviceOwned<half>& kv_own, bool& used_eager_scratch);
+    [[nodiscard]] bool prefill_chunked_windowed(const ChunkPlan& plan, int seq_n, int att_off,
+                                                const int* past_bt, int kv_layer, const Tensor& seq_q,
+                                                const Tensor& seq_k, const Tensor& seq_v, Tensor& seq_ao);
+    [[nodiscard]] void* chunk_fa2_state(size_t bytes);
     void chunk_attention_kernel(const Fa2PrefillArgs& fa2, const ChunkPlan& plan, const Tensor& seq_q,
                                 Tensor& seq_ao, const Tensor& k_full_t, const Tensor& v_full_t, int seq_n,
                                 int att_ctx, int att_off);

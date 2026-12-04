@@ -134,6 +134,10 @@ void AttnLayerPass::prefill_chunked(int seq_n, int q_offset, int row_begin, Tens
         ex.write_kv_cache(layer, state, stream, row_begin, seq_n, bt_flat, bt_swa_flat, seq_positions);
         return;
     }
+    if (prefill_chunked_windowed(plan, seq_n, att_off, past_bt, kv_layer, seq_q, seq_k, seq_v, seq_ao)) {
+        ex.write_kv_cache(layer, state, stream, row_begin, seq_n, bt_flat, bt_swa_flat, seq_positions);
+        return;
+    }
     const int att_ctx = att_off + seq_n;
     const int gather_cap = cap_replay ? state.ctx_capacity : att_off;
     const int* d_past = cap_replay ? state.d_past_len : nullptr;
@@ -308,6 +312,67 @@ void AttnLayerPass::chunk_kv_scratch(size_t full_bytes, bool cap_replay, half*& 
         chunk_kv_split(kv_err, kv, full_bytes, &k_full, &v_full);
         kv_own.adopt_async(kv, chunk_kv_bytes(full_bytes), stream);  // null kv: stays empty
     }
+}
+
+// The chunks the HD=256 FA2 serves (no capture replay, no FP4 tier, no picture rerun): the past gathered
+// window by window (fa2_kv_window.h), FP16 scratch window + chunk rows, O bit-identical to the full gather.
+// false = not taken (or FA2 declined before running), the caller gathers the whole context.
+bool AttnLayerPass::prefill_chunked_windowed(const ChunkPlan& plan, int seq_n, int att_off, const int* past_bt,
+                                             int kv_layer, const Tensor& seq_q, const Tensor& seq_k,
+                                             const Tensor& seq_v, Tensor& seq_ao) {
+    if (plan.cap_replay || !plan.chunk_fa2_serves || (state.n_image_spans > 0 && layer_sliding_window > 0) ||
+        fmha_sm120_fa2_state_bytes(seq_n, 1, nh, hd) == 0 ||
+        fp4_prefill_may_serve(ex.svc_.dispatch_policy(), seq_n, att_off + seq_n, hd, layer_sliding_window,
+                              cfg.attn_logit_softcap, attn_sinks))
+        return false;
+    KVCache* cache = state.kv_cache;
+    const int kv_bs = cache->block_size();
+    const int window = kv_window_rows(nkv, hd, kv_bs);
+    const size_t plane = (size_t)kv_window_scratch_rows(att_off, seq_n, window) * nkv * hd * sizeof(half);
+    half* k_s = nullptr;
+    half* v_s = nullptr;
+    DeviceOwned<half> kv_own;
+    bool eager = false;
+    chunk_kv_scratch(plane, false, k_s, v_s, kv_own, eager);
+    require_chunk_kv(k_s, v_s);
+    void* st = att_off >= window ? chunk_fa2_state(fmha_sm120_fa2_state_bytes(seq_n, 1, nh, hd)) : nullptr;
+    const bool ok = fa2_prefill_kv_windowed(
+        {.q = &seq_q, .o = &seq_ao, .k_chunk = static_cast<const half*>(seq_k.data),
+         .v_chunk = static_cast<const half*>(seq_v.data), .n = seq_n, .att_off = att_off, .nh = nh, .nkv = nkv,
+         .hd = hd, .scale = scale, .sliding_window = layer_sliding_window, .softcap = cfg.attn_logit_softcap,
+         .sinks = static_cast<const half*>(attn_sinks), .window = window, .k_scratch = k_s, .v_scratch = v_s,
+         .state = st, .stream = stream},
+        [&](int row0, int rows, half* k, half* v) {
+            gather_past_kv_fp16(cache, kv_layer, k, v, past_bt + (row0 / kv_bs), rows, kv_bs, nkv, hd,
+                                ex.kv_scales_, stream, nullptr);
+        });
+    if (ok)
+        dispatch_record::set_attn_prefill_outer(AttnPrefillOuter::FA2_FP16QK);
+    static LogOnce logged_multi;  // evidence that a chunk crossed a window bound
+    if (ok && st != nullptr && logged_multi.first())
+        IMP_LOG_INFO("Chunked prefill: past K/V gathered in %d-row windows (%d windows at %d past rows, %zu MiB "
+                     "FP16 scratch per plane)",
+                     window, (att_off / window) + 1, att_off, plane >> 20);
+    if (!eager)
+        kv_own.reset();  // stream-ordered, behind the attention
+    return ok;
+}
+
+// Grow-only window state (AttentionRunner::chunk_fa2_state_); null when the grow fails.
+void* AttnLayerPass::chunk_fa2_state(size_t bytes) {
+    if (bytes == 0)
+        return nullptr;
+    if (ex.chunk_fa2_state_bytes_ < bytes) {
+        ex.chunk_fa2_state_.set_release_stream(stream);
+        // I3-not-bakeable: windowed chunks decline under capture replay (prefill_chunked_windowed)
+        ex.chunk_fa2_state_.reset();
+        ex.chunk_fa2_state_bytes_ = 0;
+        uint32_t* raw = nullptr;
+        if (device_alloc_all_async(stream, dev_req(raw, bytes)) == cudaSuccess)
+            ex.chunk_fa2_state_bytes_ = bytes;
+        ex.chunk_fa2_state_.adopt_async(raw, bytes, stream);
+    }
+    return ex.chunk_fa2_state_.get();
 }
 
 void AttnLayerPass::chunk_attention_kernel(const Fa2PrefillArgs& fa2, const ChunkPlan& plan,

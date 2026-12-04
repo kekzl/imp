@@ -3,6 +3,7 @@
 // Auto max_seq_len against the device expert cache, pure over byte counts: init_resolver.cpp sizes the
 // context with it, tests/test_config.cpp runs it for simulated 32 / 48 / 96 GB cards.
 
+#include "compute/fa2_kv_window_plan.h"
 #include "runtime/engine_config.h"
 
 #include <algorithm>
@@ -20,16 +21,32 @@ constexpr int expert_regrow_keep_tokens(bool max_seq_len_explicit) {
     return max_seq_len_explicit ? 0 : kExpertCacheContextFloor;
 }
 
-// Chunked prefill gathers a quantized KV cache of the whole context back to FP16 K and V for one layer
-// (attention_runner_prefill.cpp): 2 x n_kv_heads x head_dim x 2 B per token beside the pool, grown in
-// 64 MiB steps per plane. FP16 KV is read in place (APA): 0. Qwen4-35B-A3B: 2048 B/token next to 5760.
-constexpr size_t kv_gather_bytes_per_block(QType kv_dtype, int block_size, int n_kv_heads, int head_dim) {
+// What chunked prefill holds beside the pool to gather a quantized KV cache back to FP16 K and V for one
+// layer (attention_runner_prefill.cpp), in 64 MiB grow steps per plane. FP16 KV is read in place (APA): 0.
+struct KvGatherCharge {
+    size_t keep_bytes = 0;  // fixed
+    size_t per_block = 0;   // per KV block of context
+};
+inline constexpr size_t kKvGatherGrowStep = 64ULL << 20;
+
+// windowed (HD=256 FA2 on every attention layer, fa2_kv_window.h): window + chunk rows per plane plus the FA2
+// window state (rows rounded to 128, f32 PV bound: (hd + 8) x 4 B per row and head), whatever the context.
+// Else the whole context: 2 x n_kv_heads x head_dim x 2 B per token plus one grow step per plane.
+// Qwen4-35B-A3B: 2048 B/token next to 5760 unwindowed.
+constexpr KvGatherCharge kv_gather_charge(QType kv_dtype, int block_size, int n_kv_heads, int head_dim,
+                                          bool windowed, int chunk_rows, int n_heads) {
     if (kv_dtype == QType::F16 || block_size <= 0 || n_kv_heads <= 0 || head_dim <= 0)
-        return 0;
-    return 2ULL * static_cast<size_t>(block_size) * static_cast<size_t>(n_kv_heads) *
-           static_cast<size_t>(head_dim) * 2;
+        return {};
+    const size_t row = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim) * 2;
+    if (!windowed)
+        return {.keep_bytes = 2 * kKvGatherGrowStep, .per_block = 2 * static_cast<size_t>(block_size) * row};
+    const size_t chunk = static_cast<size_t>(std::max(chunk_rows, 0));
+    const size_t rows = static_cast<size_t>(kv_window_rows(n_kv_heads, head_dim, block_size)) + chunk;
+    const size_t plane = (rows * row + kKvGatherGrowStep - 1) / kKvGatherGrowStep * kKvGatherGrowStep;
+    const size_t state = (chunk + 127) / 128 * 128 * static_cast<size_t>(std::max(n_heads, 0)) *
+                         (static_cast<size_t>(head_dim) + 8) * 4;
+    return {.keep_bytes = (2 * plane) + state, .per_block = 0};
 }
-inline constexpr size_t kKvGatherStepSlack = 2 * (64ULL << 20);  // K and V each round up one 64 MiB step
 
 struct AutoContextInput {
     size_t free_for_kv = 0;         // install free VRAM minus the weights and the decode caches

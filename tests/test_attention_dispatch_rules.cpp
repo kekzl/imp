@@ -4,6 +4,7 @@
 
 #include "exec/attention_dispatch_rules.h"
 #include "compute/attention_paged.h"  // paged_attention_serves_head_dim
+#include "compute/fa2_kv_window_plan.h"
 
 #include <gtest/gtest.h>
 
@@ -69,4 +70,42 @@ TEST(AttentionDispatchRules, F16MultitokSplitCountIsOneWave) {
             EXPECT_TRUE(s == 1 || rows * 8 * s <= 340) << rows << " rows " << blocks << " blocks: " << s;
             EXPECT_LE(s, 64);
         }
+}
+
+// Windowed chunked-prefill K/V (fa2_kv_window_plan.h): 56 MiB of FP16 per plane, rows on lcm(64, block).
+TEST(KvWindowPlan, RowsPerWindow) {
+    EXPECT_EQ(kv_window_rows(2, 256, 16), 57344);  // Qwen4-35B-A3B
+    EXPECT_EQ(kv_window_rows(4, 256, 16), 28672);  // Qwen3.8-27B
+    EXPECT_EQ(kv_window_rows(8, 128, 48) % 192, 0);
+    EXPECT_EQ(kv_window_rows(64, 512, 16, 1024), 64);  // below one step: one step
+    EXPECT_EQ(kv_window_rows(0, 256, 16), 0);
+}
+
+// Windows tile [0, att_off + n) contiguously, every base on a 64-row KV tile, the last one holding the past
+// tail and the chunk; the scratch is the longest window.
+TEST(KvWindowPlan, WindowsCoverTheContextOnTileBounds) {
+    constexpr int kW = 4096;
+    for (int att_off : {0, 1, 63, 4095, 4096, 4097, 3 * kW, (3 * kW) + 100, 50000})
+        for (int n : {1, 16, 64, 2048, 8192}) {
+            const std::vector<KvWindow> w = plan_kv_windows(att_off, n, kW);
+            ASSERT_FALSE(w.empty());
+            int expect_base = 0, longest = 0;
+            for (size_t i = 0; i < w.size(); ++i) {
+                EXPECT_EQ(w[i].base, expect_base);
+                EXPECT_EQ(w[i].base % kFa2KvTileRows, 0);
+                EXPECT_GT(w[i].end, w[i].base);
+                if (i + 1 < w.size())
+                    EXPECT_EQ(w[i].end - w[i].base, kW);
+                longest = std::max(longest, w[i].end - w[i].base);
+                expect_base = w[i].end;
+            }
+            EXPECT_EQ(w.back().end, att_off + n);
+            EXPECT_LE(w.back().base, att_off);  // the chunk's rows all sit in the last window
+            EXPECT_EQ(w.size(), static_cast<size_t>(att_off / kW) + 1);
+            EXPECT_EQ(kv_window_scratch_rows(att_off, n, kW), longest) << att_off << " + " << n;
+            EXPECT_LT(longest, kW + n);
+        }
+    const std::vector<KvWindow> one = plan_kv_windows(70000, 512, 0);  // window <= 0: one window
+    ASSERT_EQ(one.size(), 1u);
+    EXPECT_EQ(one[0].end, 70512);
 }

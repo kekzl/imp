@@ -230,9 +230,16 @@ TEST(RuntimeConfigTest, AutoMaxSeqLenPerCard) {
 TEST(RuntimeConfigTest, AutoContextQwen4PerCard) {
     constexpr size_t kMiB = 1ULL << 20;
     constexpr size_t kExperts = 17280 * kMiB, kDense = 6738 * kMiB, kKvTok = 5120 + 640;
-    // Chunked prefill gathers the context to FP16 K and V beside the pool: 2048 B/token, 0 for FP16 KV.
-    EXPECT_EQ(kv_gather_bytes_per_block(QType::NVFP4, 16, 2, 256), 32768u);
-    EXPECT_EQ(kv_gather_bytes_per_block(QType::F16, 16, 2, 256), 0u);
+    // Chunked prefill gathers to FP16 K and V beside the pool. Whole context: 2048 B/token plus one 64 MiB
+    // step per plane, 0 for FP16 KV. Windowed (fa2_kv_window.h): 57344 window + 2048 chunk rows in one
+    // 64 MiB step per plane plus the f32-bound FA2 state, 2048 rows x 16 heads x 1056 B, at any context.
+    const KvGatherCharge whole = kv_gather_charge(QType::NVFP4, 16, 2, 256, false, 2048, 16);
+    EXPECT_EQ(whole.per_block, 32768u);
+    EXPECT_EQ(whole.keep_bytes, 128 * kMiB);
+    EXPECT_EQ(kv_gather_charge(QType::F16, 16, 2, 256, false, 2048, 16).per_block, 0u);
+    const KvGatherCharge windowed = kv_gather_charge(QType::NVFP4, 16, 2, 256, true, 2048, 16);
+    EXPECT_EQ(windowed.per_block, 0u);
+    EXPECT_EQ(windowed.keep_bytes, (128 * kMiB) + (size_t{2048} * 16 * 1056));
     // One 1048576-token sequence: 5760 MiB of pool + 2048 MiB of gather. On the 5090 the full-coverage
     // cache leaves 25114 x (92160 + 32768) B = 2992 MiB for both: 401824 tokens.
     EXPECT_EQ(size_t{1048576} * (kKvTok + 2048) / kMiB, 7808u);

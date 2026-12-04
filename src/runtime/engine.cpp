@@ -563,7 +563,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // capacity resolutions (A7 step 5.4), which otherwise land mid-serving.
     spec_.prewarm_scratch();
     MemAccount::instance().checkpoint("05_post_warmup");
-    clamp_auto_max_seq_len_to_reachable_kv(init_plan_, kv_cache_raw_, rt_);
+    clamp_auto_max_seq_len_to_reachable_kv(init_plan_, kv_cache_raw_, rt_, *model_, runtime_config_,
+                                           executor_->max_tokens());
     // Persistent prefix cache (row 126): after warmup (its synthetic prompts, the snapshot host-tier
     // release) and before the serving phase, so a growable pool still grows for the restored blocks.
     persist_.restore(stream_);
