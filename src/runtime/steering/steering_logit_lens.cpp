@@ -42,7 +42,8 @@ bool RequestSteering::arm_decode(const std::vector<std::shared_ptr<Request>>& ro
     if (lens)
         svc_.executor->steering().set_lens_rows(std::move(idx));
     const bool sae = sae_arm_decode_(rows);  // SAE features and clamps (row 116) ride the same eager step
-    return lens || sae || svc_.rc.diagnostics->profile;
+    const bool dola = dola_arm_decode_(rows);  // DoLa stash (core/dola.h), contrast before sampling
+    return lens || sae || dola || svc_.rc.diagnostics->profile;
 }
 
 void RequestSteering::arm_prefill_lens(const Request& req, int n_tokens) {

@@ -101,7 +101,7 @@ bool GemmRouter::inkling_take_logits_(Tensor& lg, cudaStream_t stream) {
 // LM-head dispatch for the per-row FP8 E4M3 head (gemm.nvfp4_lm_head=fp8, #2156). One kernel
 // family for n==1 decode, batched decode, ragged prefill and --perplexity: row bits never depend on n.
 // An Inkling2 lookahead row takes its stored logits first.
-bool GemmRouter::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream) {
+bool GemmRouter::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream, bool norm) {
     const FP8CacheEntry& e = svc_.wcache.lm_head_fp8;
     if (e.weight.data == nullptr)
         return false;
@@ -114,8 +114,10 @@ bool GemmRouter::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream) 
     const auto& cfg = svc_.model->config();
     const int n = static_cast<int>(h.shape[0]);
     Tensor no = svc_.view_tokens(svc_.norm_out, n);
-    rmsnorm(h, svc_.model->output_norm(), no, cfg.rms_norm_eps, stream, svc_.norm_w_off);
-    return gemv_fp8_rowscale_fp32(e.weight.data, e.d_row_scales, static_cast<const half*>(no.data),
+    if (norm)  // false: DoLa premature rows read the raw residual
+        rmsnorm(h, svc_.model->output_norm(), no, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+    return gemv_fp8_rowscale_fp32(e.weight.data, e.d_row_scales,
+                                  static_cast<const half*>((norm ? no : h).data),
                                   static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model, n, stream);
 }
 

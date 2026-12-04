@@ -716,6 +716,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     auto fp32_view = [&] { return svc_.view_tokens(fp32_hidden_, n); };
     init_fp32_residual(fp32_accum, h, n, cfg.d_model, decode_step, fp32_view, stream);
     forward_diag::dump_embedding_bin(dispatch_policy(), h, n, cfg.d_model, decode_step, stream);
+    steering_.pre_layer_tap_(n, stream);  // DoLa index 0: the embedding output
     prof.emb_done(stream);
 
     // ---- Step 2: Transformer/Hybrid layers ----

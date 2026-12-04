@@ -55,6 +55,7 @@ void ExecSteering::post_layer_taps_(int layer, int n, cudaStream_t stream) {
                               ft.ld, svc_.hidden.data, row_b, row_b,
                               static_cast<size_t>(std::min(n, ft.rows)), cudaMemcpyDeviceToDevice, stream));
     }
+    dola_tap_(layer + 1, n, stream);  // DoLa: HF hidden_states index of this layer's output
     if (lens_rows_.empty() || layer >= svc_.model->n_layers())
         return;
     cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;

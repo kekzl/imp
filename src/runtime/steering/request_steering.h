@@ -74,6 +74,13 @@ public:
     // armed row out after sampling (one entry per output token even on a failed readout) and disarms.
     [[nodiscard]] bool arm_decode(const std::vector<std::shared_ptr<Request>>& rows);
     void arm_prefill_lens(const Request& req, int n_tokens);
+    // DoLa (core/dola.h, steering_dola.cpp): arm the last prefill chunk; contrast the armed rows of logits
+    // before sampling, then disarm. Decode rows arm inside arm_decode.
+    void arm_prefill_dola(Request& req, int n_tokens);
+    // add_request: candidates against the load (empty = off when the residual stash cannot serve them).
+    void dola_admit(Request& req, bool stash_ok) const;
+    static void dola_log_finish(const Request& req);  // which premature layer, steps per layer
+    void dola_apply_rows(const Tensor& logits, cudaStream_t stream);
     void arm_prefill_sae(const Request& req, int n_tokens, bool last_chunk, cudaStream_t stream);
     void collect(const std::vector<std::shared_ptr<Request>>& rows, const std::vector<int32_t>& tokens,
                  cudaStream_t stream);
@@ -114,6 +121,8 @@ private:
 
     std::unique_ptr<SaeDevice> sae_;
     [[nodiscard]] bool sae_arm_decode_(const std::vector<std::shared_ptr<Request>>& rows);
+    [[nodiscard]] bool dola_arm_decode_(const std::vector<std::shared_ptr<Request>>& rows);
+    std::vector<Request*> dola_reqs_;  // armed rows of the current step, in arming order
     void sae_collect_(const std::vector<std::shared_ptr<Request>>& rows, cudaStream_t stream);
     void lens_collect_(const std::vector<std::shared_ptr<Request>>& rows, const std::vector<int32_t>& tokens,
                        cudaStream_t stream);

@@ -128,6 +128,8 @@ inline constexpr SamplingKey kSamplingKeys[] = {
     {"banned_regex", std::monostate{}, kViaAll},
     {"cfg_scale", std::monostate{}, kViaAll},
     {"cfg_negative_prompt", std::monostate{}, kViaAll},
+    {"dola_layers", std::monostate{}, kViaAll},
+    {"dola_layer_norm", std::monostate{}, kViaAll},
     {"sae_clamp", std::monostate{}, kViaAll},
     {"logit_bias", std::monostate{}, kViaAll},  // parse_logit_bias (handlers_chat_params.cpp)
 };

@@ -43,6 +43,21 @@ public:
     void post_layer_taps_(int layer, int n, cudaStream_t stream);  // logit lens rows + feature_tap
     FeatureTap feature_tap;  // exec/sae.h; feature_tap_configure() sets it
 
+    // ── DoLa (core/dola.h, exec_steering_dola.cpp) ─────────────────
+    // Rows of the following eager forwards whose residual is stashed at their candidate indices (HF
+    // hidden_states: 0 = embedding output, l = after layer l-1); empty = off. False = no scratch, DoLa off.
+    struct DolaRow {
+        int row = 0;        // hidden_ row stashed
+        int logit_row = 0;  // its row in the logits dola_apply edits
+        std::vector<int> layers;
+        bool layer_norm = false;
+    };
+    [[nodiscard]] bool set_dola_rows(std::vector<DolaRow> rows);
+    // Replaces each armed row of logits [n x V] (raw final logits) with its contrast before sampling.
+    // selected[r] = the chosen candidate layer per armed row, -1 when the readout failed.
+    void dola_apply(const Tensor& logits, std::vector<int>& selected, cudaStream_t stream);
+    void pre_layer_tap_(int n, cudaStream_t stream);  // DoLa index 0: the embedding output
+
     // ── SAE (row 116, exec/sae.h, exec_steering_sae.cu) ───────────────
     // set_sae at load; set_sae_rows arms the next eager forwards (empty = off); sae_readout = the readout
     // rows of the last forward, false = none.
@@ -85,6 +100,7 @@ public:
 
 private:
     void wire_inkling_lora_();  // InklingRuntime::lora = the active adapter + its scratch planes
+    void dola_tap_(int index, int n, cudaStream_t stream);  // stash rows whose candidates hold `index`
 
     ExecServices svc_;
     ExecSampler& sampler_;
@@ -97,6 +113,10 @@ private:
     int lens_layers_ = 0;         // layers stashed since set_lens_rows
     VramOwned<char> lens_scratch_;
     size_t lens_scratch_bytes_ = 0;
+    std::vector<DolaRow> dola_rows_;  // DoLa: stash slot of (row r, candidate k) = dola_base_[r] + k
+    std::vector<int> dola_base_;
+    VramOwned<char> dola_scratch_;  // stash FP16 | premature FP32 | final copies FP32 | head backup | work
+    size_t dola_scratch_bytes_ = 0;
     const SaeDevice* sae_ = nullptr;
     int sae_n_readout_ = 0;
     bool sae_ran_ = false;

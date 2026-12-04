@@ -178,7 +178,7 @@ public:
     [[nodiscard]] NvFP4QuantResult lm_head_nvfp4_() const;
     // FP8 per-row LM head (gemm.nvfp4_lm_head=fp8): final norm + gemv_fp8_rowscale_fp32 over h's rows
     // into lg (FP32). False = no FP8 head built; the caller keeps its own dispatch.
-    [[nodiscard]] bool lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream);
+    [[nodiscard]] bool lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream, bool norm = true);
     // Builds the SfAtom NVFP4 LM-head weight for batched decode (n>1): one
     // tensor-core GEMM (weight read once) instead of per-row/batched-M GEMV
     // (read ceil(M/4)x). Only the SfAtom scale buffer is allocated; FP4 data

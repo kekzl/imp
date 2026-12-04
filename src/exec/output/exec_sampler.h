@@ -178,6 +178,8 @@ public:
                                  const std::function<void(const Tensor&, int, int)>& consume);
     // The LM-head driver's input: lm_rows_ (logit lens, FP16 [n x d_model]) while set, else hidden_[0..n).
     const Tensor* lm_rows_ = nullptr;
+    // While set the driver skips the final norm and the logit softcap (DoLa premature rows, core/dola.h).
+    bool lm_raw_ = false;
 
     // allocate_auxiliary_buffers: slots, pinned gather, row-sampler args, gather events (T2 arena + pinned).
     void allocate_sample_buffers(int max_logit_tokens);

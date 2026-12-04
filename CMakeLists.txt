@@ -389,6 +389,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/sampling_topk_radix.cu
     src/compute/sampling_penalties.cu
     src/compute/cfg_combine.cu
+    src/compute/dola_contrast.cu
     src/compute/sampling_penalties_history.cu
     src/compute/sampling_filters.cu
     src/compute/sampling_verify_rows.cpp
@@ -479,6 +480,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/steering/steering_sae.cpp
     src/runtime/phrase_regex.cpp
     src/runtime/steering/steering_cfg.cpp
+    src/runtime/steering/steering_dola.cpp
     src/runtime/steering/steering_lora.cpp
     src/runtime/lora/lora_rows_bind.cpp
     src/runtime/init/init_resolver.cpp
@@ -619,6 +621,7 @@ set(IMP_EXEC_SOURCES
     src/exec/layer_extras/layer_extras_looped.cpp
     src/exec/steering/exec_steering_control_vector.cu
     src/exec/steering/exec_steering_logit_lens.cpp
+    src/exec/steering/exec_steering_dola.cpp
     src/exec/steering/exec_steering_sae.cu
     src/exec/sae_load.cpp
     src/lora/lora_adapter.cpp
@@ -1056,6 +1059,8 @@ if(IMP_BUILD_TESTS)
 
     imp_add_test_module(test-core WITH_STUB SOURCES
         tests/test_cuda_errors.cpp
+        # DoLa candidate layers (core/dola.h) = HF dola_layers rule.
+        tests/test_dola_layers.cpp
         # Cached SM count + sm_120 check: CPU lane takes the no-device fallback (170, false).
         tests/test_device_info.cpp
         # FFN prefill graph buckets (#2435).
@@ -1638,6 +1643,7 @@ if(IMP_BUILD_TESTS)
         tests/test_penalty_hist_append.cpp
         tests/test_rowwise_topm.cpp
         tests/test_prompt_logprobs_rows.cpp
+        tests/test_dola_contrast.cpp
         tests/test_executor_kernels.cu
         tests/test_hadamard.cpp
     )

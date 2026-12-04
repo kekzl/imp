@@ -137,33 +137,49 @@ void ExecSampler::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool 
     const NvFP4QuantResult nvfp4_lm_r = lm_is_nvfp4 ? gemm_.lm_head_nvfp4_() : NvFP4QuantResult{};
 
     Tensor hidden_all = lm_head_rows_(chunk_len);
+    // lm_raw_: rows enter the head as they are (DoLa premature rows, HF lm_head(hidden_states[l])).
+    auto norm_rows = [&](const Tensor& h, Tensor& no) {
+        if (lm_raw_)
+            IMP_CUDA_CHECK_LOG(
+                cudaMemcpyAsync(no.data, h.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
+        else
+            rmsnorm(h, svc_.model->output_norm(), no, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+    };
+    auto quant_row = [&](const Tensor& h_row, block_q8_1* q8, float* d8) {  // the dp4a arm's row input
+        if (lm_raw_)
+            quantize_fp16_to_q8_1(static_cast<const half*>(h_row.data), q8, d8, cfg.d_model, stream);
+        else
+            rmsnorm_quantize_q8_1(static_cast<const half*>(h_row.data),
+                                  static_cast<const half*>(svc_.model->output_norm().data), q8, d8, nullptr,
+                                  cfg.d_model, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+    };
     for (int c = 0; c < chunk_len; c += mb) {
         int csz = (chunk_len - c < mb) ? (chunk_len - c) : mb;
         Tensor hc = hidden_all.slice(c, c + csz);        // [csz, d]
         Tensor lg = svc_.view_tokens(svc_.logits, csz);  // [csz, V]
         bool lm_sfatom_done = false;
-        if (allow_w4a4_head && lm_is_nvfp4 && gemm_.lm_head_sfatom_ready_ &&
+        if (allow_w4a4_head && !lm_raw_ && lm_is_nvfp4 && gemm_.lm_head_sfatom_ready_ &&
             svc_.qscratch.tile_act_data.get() != nullptr && svc_.qscratch.tile_act_sf.get() != nullptr) {
             // Same NVFP4-activation tensor-core path as batched decode, letting the
             // perplexity harness measure its quality directly (the per-row GEMV below
             // keeps FP16 activations; toggling gemm.nvfp4_lm_head_cutlass gives the
             // PPL trade). NVFP4 act quant is per-row, so M (csz) affects only speed.
             Tensor noc = svc_.view_tokens(svc_.norm_out, csz);
-            rmsnorm(hc, svc_.model->output_norm(), noc, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+            norm_rows(hc, noc);
             quantize_fp16_to_nvfp4_sfatom(noc.data, svc_.qscratch.tile_act_data.get(),
                                           svc_.qscratch.tile_act_sf.get(), csz, cfg.d_model, stream);
             lm_sfatom_done = gemm_.lm_head_nvfp4_gemm_f32_(csz, static_cast<float*>(lg.data), stream);
         }
         if (lm_sfatom_done) {
             // logits already written
-        } else if (gemm_.lm_head_fp8_(hc, lg, stream)) {
+        } else if (gemm_.lm_head_fp8_(hc, lg, stream, /*norm=*/!lm_raw_)) {
         } else if (lm_is_nvfp4) {
             // Batched-M GEMV: one weight pass per MR=4 rows instead of a full
             // vocab*d_model weight read per row, cutting the dominant cost of a
             // multi-row verify chunk. Row math unchanged (FP16 activations, same
             // kernel family as production batched decode).
             Tensor noc = svc_.view_tokens(svc_.norm_out, csz);
-            rmsnorm(hc, svc_.model->output_norm(), noc, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+            norm_rows(hc, noc);
             gemv_nvfp4_kpar_batched_fp32(nvfp4_lm_r, static_cast<const half*>(noc.data),
                                          static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model, csz,
                                          stream);
@@ -179,11 +195,8 @@ void ExecSampler::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool 
                     const int rn = std::min(svc_.qscratch.q8_1_rows, csz - r0);
                     for (int r = 0; r < rn; ++r) {
                         Tensor h_row = hc.slice(r0 + r, r0 + r + 1);
-                        rmsnorm_quantize_q8_1(static_cast<const half*>(h_row.data),
-                                              static_cast<const half*>(svc_.model->output_norm().data),
-                                              q8 + ((size_t)r * stride),
-                                              svc_.qscratch.d8_buf.data() + ((size_t)r * stride), nullptr,
-                                              cfg.d_model, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+                        quant_row(h_row, q8 + ((size_t)r * stride),
+                                  svc_.qscratch.d8_buf.data() + ((size_t)r * stride));
                     }
                     gemv_dp4a_fp32_batched(out_qtype, svc_.model->output_proj().data, q8,
                                            svc_.qscratch.d8_buf.data(),
@@ -194,10 +207,7 @@ void ExecSampler::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool 
                 for (int r = 0; r < csz; ++r) {
                     Tensor h_row = hc.slice(r, r + 1);
                     Tensor lg_row = lg.slice(r, r + 1);
-                    rmsnorm_quantize_q8_1(static_cast<const half*>(h_row.data),
-                                          static_cast<const half*>(svc_.model->output_norm().data), q8,
-                                          svc_.qscratch.d8_buf.data(), nullptr, cfg.d_model, cfg.rms_norm_eps,
-                                          stream, svc_.norm_w_off);
+                    quant_row(h_row, q8, svc_.qscratch.d8_buf.data());
                     dispatch_gemv_fp32(out_qtype, svc_.model->output_proj().data, q8,
                                        svc_.qscratch.d8_buf.data(), static_cast<float*>(lg_row.data),
                                        cfg.vocab_size, cfg.d_model, stream);
@@ -205,13 +215,13 @@ void ExecSampler::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool 
             }
         } else {
             Tensor noc = svc_.view_tokens(svc_.norm_out, csz);  // [csz, d]
-            rmsnorm(hc, svc_.model->output_norm(), noc, cfg.rms_norm_eps, stream, svc_.norm_w_off);
+            norm_rows(hc, noc);
             gemm_.gemm_via_handle_(svc_.model->out_proj_id, noc, lg, ctx);
         }
         // Final logit softcap (Gemma-2/3/4): production forward_logits applies
         // it before sampling — without it the eval NLL measures a different
         // model than the one being served.
-        if (cfg.final_logit_softcap > 0.0f) {
+        if (cfg.final_logit_softcap > 0.0f && !lm_raw_) {
             int64_t total = static_cast<int64_t>(csz) * V;
             int threads = 256;
             int blocks = static_cast<int>((total + threads - 1) / threads);

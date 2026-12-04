@@ -270,6 +270,10 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
         send_json_error(res, 400, "invalid_request_error", err, sae_field);
         return false;
     }
+    if (const std::string err = parse_dola_fields(body, ctx.params); !err.empty()) {
+        send_json_error(res, 400, "invalid_request_error", err, "dola_layers");
+        return false;
+    }
     if (const std::string err = parse_cfg_fields(body, ctx.params); !err.empty()) {
         send_json_error(res, 400, "invalid_request_error", err, "cfg_scale");
         return false;

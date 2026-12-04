@@ -414,6 +414,7 @@ void Engine::finish_request(std::shared_ptr<Request>& req) {
     if (req->status == RequestStatus::CANCELLED)
         return;
     req->status = RequestStatus::FINISHED;
+    RequestSteering::dola_log_finish(*req);
     finish_request_release_(req);
 }
 
@@ -826,6 +827,7 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         // (eager decode, no ragged prefill, no speculation).
         if (req->logit_lens > 0 && !caps_.logit_lens)
             req->logit_lens = 0;
+        steering_.dola_admit(*req, caps_.logit_lens);  // DoLa reads the lens stash
         if ((req->sae_top > 0 || !req->sae_clamp.empty()) && !steering_.has_sae()) {
             req->sae_top = 0;
             req->sae_clamp.clear();

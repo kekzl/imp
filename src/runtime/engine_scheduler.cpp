@@ -1118,6 +1118,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         // force_token, constraints, logprobs, mirostat)
         steering_.cfg_combine_rows(valid_decode, logits_out,
                                    dec_stream);  // guidance pairs (row 117), before sampling
+        steering_.dola_apply_rows(logits_out, dec_stream);  // DoLa rows (core/dola.h), before sampling
         if (!piped)
             tokens = sample_decode_rows_(state, valid_decode, logits_out, dec_stream);
         if (s_timing)
@@ -1128,6 +1129,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         executor_->forward_logits(state, decode_logits_out, dec_stream);
         spec_.mtp().carry_rows(valid_decode, 0, dec_stream);
         steering_.cfg_combine_rows(valid_decode, decode_logits_out, dec_stream);
+        steering_.dola_apply_rows(decode_logits_out, dec_stream);
         if (s_timing)
             tp2 = std::chrono::steady_clock::now();
         tokens = sample_decode_rows_(state, valid_decode, decode_logits_out, dec_stream);

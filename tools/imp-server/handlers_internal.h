@@ -54,6 +54,7 @@ struct ChatRequestParams : SamplingFields {
     std::vector<std::shared_ptr<const imp::PhraseRegex>> banned_regex;  // same for a pattern match
     float cfg_scale = 1.0f;                   // row 117: classifier-free guidance weight (> 1 guides)
     std::string cfg_negative_prompt;          // row 117: system message of the shadow prompt ("" = none)
+    imp::DolaSpec dola;                       // "dola_layers", "dola_layer_norm" (core/dola.h)
     // cache_prefix_messages: leading chat-message count forming the cacheable prefix (-1 = whole
     // prompt). Set by anthropic_to_openai_body; shifted when a system message is injected in front
     // (tool-prompt fallback).
@@ -461,6 +462,9 @@ ExtensionError extension_error(const ChatRequestContext& ctx);
 const char* unsupported_feature_field(const ChatRequestParams& p, const imp::EngineCapabilities& c);
 // Classifier-free guidance (row 117): "cfg_scale" in [1, 10], "cfg_negative_prompt"; "" or the 400 message.
 std::string parse_cfg_fields(const nlohmann::ordered_json& body, ChatRequestParams& p);
+// DoLa: "dola_layers" "low" | "high" | [int...] (HF semantics), "dola_layer_norm" bool; "" or the 400
+// message.
+std::string parse_dola_fields(const nlohmann::ordered_json& body, ChatRequestParams& p);
 // SAE (row 116): "sae_features" 0..kSaeMaxTopN, "sae_clamp" {"id": value}; "" or the 400 message for *field.
 std::string parse_sae_fields(const nlohmann::ordered_json& body, ChatRequestParams& p, const char** field);
 // Copies the rewind (banned_strings, banned_regex) and SAE fields of p onto req.

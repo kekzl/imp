@@ -414,10 +414,12 @@ int32_t SerialPrefill::sample_first_(Request& req, Chunk& c, InferenceState& sta
         return sample_synced_(c, state, block_table, pf_stream);
     if (req.needs_prefill_logits()) {
         steering_.arm_prefill_lens(req, state.n_tokens);
+        steering_.arm_prefill_dola(req, state.n_tokens);
         ex->forward_logits(state, prefill_logits_out, pf_stream);
         stop_.phrase_save_logits(req, prefill_logits_out, pf_stream);  // before sampling shapes them
         steering_.cfg_prefill_logits(req, prefill_logits_out,
                                      pf_stream);  // guidance: save (shadow) or combine (owner)
+        steering_.dola_apply_rows(prefill_logits_out, pf_stream);  // DoLa (core/dola.h), before sampling
         auto sampled = ex->sampler().sample_from_logits(prefill_logits_out, state, pf_stream);
         const int32_t next_token = sampled[0];
 

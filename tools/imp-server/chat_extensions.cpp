@@ -25,6 +25,35 @@ std::string parse_cfg_fields(const nlohmann::ordered_json& body, ChatRequestPara
     return "";
 }
 
+std::string parse_dola_fields(const nlohmann::ordered_json& body, ChatRequestParams& p) {
+    const auto l = body.find("dola_layers");
+    if (l == body.end() || l->is_null())
+        return body.contains("dola_layer_norm") ? "\"dola_layer_norm\" needs \"dola_layers\"" : "";
+    std::string why;
+    if (l->is_string()) {
+        auto d = imp::dola_parse_mode(l->get<std::string>(), why);
+        if (!d)
+            return why;
+        p.dola = *d;
+    } else if (l->is_array() && !l->empty() && l->size() <= static_cast<size_t>(imp::kDolaMaxLayers)) {
+        p.dola.mode = imp::DolaSpec::Mode::List;
+        for (const auto& v : *l) {
+            if (!v.is_number_integer() || v.get<int64_t>() < 0 || v.get<int64_t>() > 4096)
+                return "\"dola_layers\" entries must be layer indices >= 0";
+            p.dola.list.push_back(static_cast<int>(v.get<int64_t>()));
+        }
+    } else {
+        return "\"dola_layers\" must be \"low\", \"high\" or a list of 1.." +
+               std::to_string(imp::kDolaMaxLayers) + " layer indices";
+    }
+    if (const auto n = body.find("dola_layer_norm"); n != body.end() && !n->is_null()) {
+        if (!n->is_boolean())
+            return "\"dola_layer_norm\" must be a boolean";
+        p.dola.layer_norm = n->get<bool>();
+    }
+    return "";
+}
+
 std::string parse_sae_fields(const nlohmann::ordered_json& body, ChatRequestParams& p, const char** field) {
     if (const auto f = body.find("sae_features"); f != body.end() && !f->is_null()) {
         *field = "sae_features";
@@ -58,6 +87,7 @@ void apply_rewind_and_sae(imp::Request& req, const ChatRequestParams& p) {
         req.phrase->regex = p.banned_regex;
     }
     req.sae_top = p.sae_features;
+    req.dola = p.dola;  // candidates resolved against the load in Engine::add_request
     req.sae_clamp = p.sae_clamp;
 }
 
@@ -93,6 +123,7 @@ const char* unsupported_feature_field(const ChatRequestParams& p, const imp::Eng
         {"control_vector", !p.cvec_name.empty() && !c.control_vector},
         {p.banned_strings.empty() ? "banned_regex" : "banned_strings", ban && !c.phrase_ban},
         {"cfg_scale", p.cfg_scale > 1.0f && !c.cfg},
+        {"dola_layers", p.dola.mode != imp::DolaSpec::Mode::Off && !c.logit_lens},  // same residual stash
     };
     for (const auto& [field, no] : refused)
         if (no)

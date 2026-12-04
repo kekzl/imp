@@ -11,6 +11,7 @@
 #include "runtime/tool_call_gate.h"
 #include "runtime/spec_request.h"
 #include "runtime/spec_mask_econ.h"
+#include "core/dola.h"
 #include "exec/sae_token.h"
 #include "model/vision_spans.h"
 #include "vision/video_evs.h"
@@ -296,6 +297,8 @@ struct Request {
     int sae_top = 0;
     std::vector<std::pair<int32_t, float>> sae_clamp;
     std::vector<SaeTokenInfo> output_sae;  // parallel to output_tokens while sae_top > 0
+    // DoLa (core/dola.h): contrast with a premature layer before sampling; layers resolved by add_request.
+    DolaSpec dola;
 
     // Prompt logprobs (#2207): -1 off, else top-N (0..kMaxPromptLogprobs) per prompt token.
     // Row p scores input_tokens[p+1]; filled per prefill chunk, rows == n_prompt-1 when complete.
@@ -371,8 +374,10 @@ struct Request {
     [[nodiscard]] bool host_logit_shaping() const {
         return !logit_bias.empty() || phrase != nullptr || cfg != nullptr;
     }
-    // Logit lens or SAE readout (zeroed by Engine::add_request when the load cannot serve it).
-    [[nodiscard]] bool wants_readout() const { return logit_lens > 0 || sae_top > 0 || !sae_clamp.empty(); }
+    // Logit lens, SAE readout or DoLa (zeroed by Engine::add_request when the load cannot serve it).
+    [[nodiscard]] bool wants_readout() const {
+        return logit_lens > 0 || sae_top > 0 || !sae_clamp.empty() || dola.active();
+    }
     // Admission bits of runtime/lane_needs.h, from the fields; stored in lane_needs by add_request.
     [[nodiscard]] LaneNeeds admission_lane_needs() const {
         using namespace lane_need;
