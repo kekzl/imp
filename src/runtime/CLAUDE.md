@@ -25,7 +25,7 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 - `engine_scheduler.cpp`, `scheduler.cpp`: admission, continuous batching
 - `engine_prefill.cpp`, `engine_prefill_ragged.cpp`: prefill; `engine_decode_pipeline.cpp`: pipelined batched decode release glue
 - `engine_kv_cache_init.cpp`: KV block geometry, pool sizing
-- `cuda_graph.cu`: capture and replay
+- `cuda_graph*`: capture and replay
 - `config.h` / `config.cpp`: every key with default and rationale
 - `steering/`: `RequestSteering` (CFG, SAE, lens, control vectors, LoRA, prompt logprobs); `qwen3vl/`: `MropeBinder`; `media/`: `MediaFrontend` (image, video, audio, Inkling2 tower); `spec/`: `SpecDecoder`, `MtpDrafter`, `SpecVerifier`, `SpecVerifyDriver`; `decode_graph/`: `DecodeGraphRunner` (pipeline, async loop, constrained); `stop/`: `StopAndSnapshot` (stop, think, sampling, recurrent slots, snapshots, phrase bans); `init/`: `EngineInitPlan`; `kv_pressure/`: `KvPressure` (StreamingLLM valve, KV swap); `output/`: `OutputCapture` (embeddings, scores, perplexity, encoder, constraint pool); `inkling/`: `InklingServing` (Inkling2 pool, slots, snapshots); `prefill/`: `RaggedPrefill` (ragged, mixed riders), `SerialPrefill`; shared state: `engine_services.h`
 

@@ -1,6 +1,6 @@
 // Invariant I3: one process graph epoch. A captured graph stores it and refuses to replay under
 // another one; after one recapture it replays again. No CUDA call: the runner here is a model of
-// the stored-epoch compare every capture site does (cuda_graph.cu, the MTP head, DSpark, Inkling).
+// the stored-epoch compare every capture site does (both cuda_graph TUs, the MTP head, DSpark, Inkling).
 
 #include <gtest/gtest.h>
 

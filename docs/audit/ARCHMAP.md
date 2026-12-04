@@ -53,7 +53,7 @@ its pin, or a stale pin.
 - **exec** — `GraphExecutor` (forward pass; intrinsically forward-pass-coupled —
   prior audit settled, do NOT split into runner classes), pre-dequant phases.
 - **runtime** — `Engine` + scheduler (`engine_scheduler.cpp`), CUDA-graph decode
-  (`cuda_graph.cu`, `engine_graph_decode.cpp`), spec-ngram, `RuntimeConfig`.
+  (`cuda_graph_capture.cpp`, `cuda_graph.cu`, `engine_graph_decode.cpp`), spec-ngram, `RuntimeConfig`.
 - **api** — `imp_api.cpp` C-ABI boundary (every `ImpError` entry point runs
   under `imp::api_guard()` or an inline try/catch; nothing throws across the
   ABI). Gated by `tools/check_api_guard.py` since AUDIT_ARCH_2026 G-10, when 4

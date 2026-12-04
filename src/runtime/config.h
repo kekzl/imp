@@ -75,7 +75,7 @@ struct RuntimeConfig {
         // 0 = off; a video part's "pruning_rate" overrides it. Outside [0, 1): rejected.
         float video_pruning_rate = 0.0f;
         // Capture prefill into a CUDA graph in addition to decode. Default
-        // ON: safe under relaxed capture mode (cuda_graph.cu,
+        // ON: safe under relaxed capture mode (cuda_graph_capture.cpp,
         // prefill_graph_blockers_2026_05_14.md, Blocker B). Opt out per
         // model via `--set runtime.prefill_graph=false` if one regresses. Serial prefill only
         // (not the ragged scheduler path): offset-0 chunks, F16 or calibrated FP8 KV, a shape

@@ -96,7 +96,7 @@ void emit_pool_lines(Emit& emit) {
     // Graph-owned memory: stream-ordered allocations captured INSIDE a graph land here, not
     // the default pool. A5.2 predicts this reaches zero once step 5 removes per-request
     // cudaMallocAsync from captured regions, at which point the cudaDeviceGraphMemTrim calls
-    // in cuda_graph.cu become provably dead.
+    // in cuda_graph_capture.cpp and cuda_graph.cu become provably dead.
     {
         int gdev = 0;
         unsigned long long g_used = 0, g_high = 0, g_rsv = 0;
