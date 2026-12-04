@@ -73,6 +73,10 @@
 //     mtp.layers.0.mlp.experts.{e}.{gate,up,down}_proj    512 experts, F8_E4M3
 //         .weight_scale_inv                 BF16 128x128 block scales
 //
+// Qwen4-35B-A3B (qwen4_moe, 31 tensors): the same head with hidden 2048, 256 experts as two packed BF16
+// stacks, mlp.experts.gate_up_proj [256, 1024, 2048] (gate rows first) and mlp.experts.down_proj
+// [256, 2048, 512]; the upload requantizes them to the E4M3 block-128 form above.
+//
 // Draft forward: compute/mtp_forward_qwen4exp.cu; experts run through gemv_fp8_block_moe.
 // =============================================================================
 
@@ -220,6 +224,7 @@ struct MtpHead {
     const uint8_t* const* fp8_down_tab = nullptr;
     const float* fp8_gate_up_scales = nullptr;
     const float* fp8_down_scales = nullptr;
+    int fp8_expert_d_ff = 0;  // d_ff_e of the device tables above, set by the upload
     int hc_count = 0;  // Qwen4Exp: width of the hc stream the head reads and writes (hc_count x hidden)
 
     MtpLayout layout = MtpLayout::None;
@@ -241,6 +246,24 @@ inline int mtp_auto_k_cap(const MtpHead& head) {
 // Qwen4Exp, else Qwen. `bytes` is the head's on-disk size, `src` is for logging.
 MtpHead dispatch_mtp_head(const std::unordered_map<std::string, Tensor>& tm, const std::string& src,
                           size_t bytes);
+
+// Qwen4Exp packed BF16 experts: gate_up [ne, 2 * eff, hidden], down [ne, hidden, eff], ne and hidden from
+// the router [ne, hidden], eff a multiple of 128 (gemv_fp8_block_moe). eff, or 0 on any mismatch.
+inline int64_t mtp_packed_expert_d_ff(const MtpHead& head) {
+    const Tensor& r = head.router;
+    const Tensor& gu = head.experts_gate_up_packed;
+    const Tensor& dn = head.experts_down_packed;
+    if (r.data == nullptr || gu.data == nullptr || dn.data == nullptr || r.ndim != 2 || gu.ndim != 3 ||
+        dn.ndim != 3 || gu.qtype != QType::BF16 || dn.qtype != QType::BF16)
+        return 0;
+    const int64_t ne = r.shape[0];
+    const int64_t hid = r.shape[1];
+    const int64_t eff = gu.shape[1] / 2;
+    const bool ok = ne > 0 && hid % 128 == 0 && eff > 0 && eff % 128 == 0 && gu.shape[0] == ne &&
+                    gu.shape[1] == 2 * eff && gu.shape[2] == hid && dn.shape[0] == ne && dn.shape[1] == hid &&
+                    dn.shape[2] == eff;
+    return ok ? eff : 0;
+}
 
 // Device VRAM the head's upload needs at its peak, in bytes.
 //
@@ -274,9 +297,20 @@ MtpHead dispatch_mtp_head(const std::unordered_map<std::string, Tensor>& tm, con
 //
 // This returns 1608 for the packed head, a slight over-estimate, and 6204 for
 // the per-expert one.
+//
+// A Qwen4Exp packed BF16 head goes up as E4M3 + one FP32 scale per 128x128 tile: its experts cost
+// 1 + 4 / 16384 bytes per weight, not 2 (Qwen4-35B-A3B: 1536 -> 768 MiB).
 inline size_t mtp_upload_peak_bytes(const MtpHead& head) {
     constexpr size_t kFp16Bytes = 2;  // device dtype, independent of CUDA headers
     size_t bytes = head.info.file_bytes;
+    if (head.layout == MtpLayout::Qwen4Exp && mtp_packed_expert_d_ff(head) > 0) {
+        size_t n = 0;
+        for (const Tensor* t : {&head.experts_gate_up_packed, &head.experts_down_packed})
+            n += static_cast<size_t>(t->shape[0]) * static_cast<size_t>(t->shape[1]) *
+                 static_cast<size_t>(t->shape[2]);
+        const size_t bf16 = n * 2;
+        bytes = (bytes > bf16 ? bytes - bf16 : 0) + n + ((n / (size_t{128} * 128)) * sizeof(float));
+    }
     size_t largest_slab = 0;
     for (const std::vector<Tensor>* parts : {&head.experts_up, &head.experts_down}) {
         if (parts->empty() || parts->front().data == nullptr)

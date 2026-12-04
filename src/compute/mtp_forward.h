@@ -242,6 +242,11 @@ inline int mtp_h_prev_cols(const MtpDraftWorkspace& ws) {
 inline const void* mtp_chain_hidden(const MtpDraftWorkspace& ws) {
     return ws.hc_count > 0 ? ws.d_hc_x : ws.d_h_final;
 }
+// Chain steps need no host round trip: dense heads, and Qwen4Exp heads (routed FP8 experts read their
+// ids on device, mtp_forward_qwen4exp.cu moe_row). The Qwen3.6 MoE head D2Hs its routing per step.
+[[nodiscard]] inline bool mtp_device_chain_ok(const MtpDraftWorkspace& ws) {
+    return ws.d_chain_tokens != nullptr && (ws.n_experts == 0 || ws.hc_count > 0);
+}
 
 // One MTP draft step; returns the draft token id via out_token_id.
 // d_h_prev: main-model final hidden [hidden_dim] FP16 GPU. mtp.loaded must be true.

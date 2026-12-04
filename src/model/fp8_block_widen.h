@@ -33,4 +33,10 @@ struct Fp8BlockCounts {
 [[nodiscard]] Fp8BlockCounts convert_fp8_block_pairs(std::unordered_map<std::string, Tensor>& map,
                                                      std::vector<void*>& owned);
 
+// BF16 [rows, cols] -> E4M3 `dst` + FP32 grid `scales` [rows / b, cols / b] (rows, cols multiples of b): tile
+// scale = amax / 448 (1 on an all-zero tile), dequant = e4m3 * scale, the `weight_scale_inv` form of
+// gemv_fp8_block_moe. Qwen4-35B-A3B MTP experts: 1.5 GiB BF16 -> 768 MiB E4M3.
+void quantize_bf16_fp8_blocks(const uint16_t* src, int64_t rows, int64_t cols, int b, uint8_t* dst,
+                              float* scales);
+
 }  // namespace imp

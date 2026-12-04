@@ -248,12 +248,10 @@ bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, in
     if (ws->max_seq_len <= 0)
         return false;
 
-    // Device-side chain: dense MTP heads have no host dependency between chain
-    // steps (MoE head's routing needs a per-step D2H); each step's argmax feeds
+    // Device-side chain (imp::mtp_device_chain_ok): each step's argmax feeds
     // the next step's embedding lookup on device. One D2H+sync drains the whole chain instead of K host
     // round-trips.
-    const bool device_chain = chain_after && ws->n_experts == 0 && ws->d_chain_tokens != nullptr &&
-                              K <= imp::kMtpMaxChainK;
+    const bool device_chain = chain_after && imp::mtp_device_chain_ok(*ws) && K <= imp::kMtpMaxChainK;
 
     if (!mtp_feed_post_norm(*ws, *svc_.model, d_hidden_rows, n_pairs, svc_.decode_stream))
         return false;
@@ -311,7 +309,7 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred) {
         cudaStream_t stream = svc_.decode_stream;
         int launched = 1;  // d_chain_tokens[0] came from the last feed pair
         for (int k = 1; k < K; ++k) {
-            if (!draft_one(-1, ws->d_h_final, hidden_dim, vocab_size, nullptr,
+            if (!draft_one(-1, imp::mtp_chain_hidden(*ws), hidden_dim, vocab_size, nullptr,
                            /*d_prev_token=*/ws->d_chain_tokens + k - 1,
                            /*d_out_token=*/ws->d_chain_tokens + k, alt_top2_row(d_alt_top2_.get(), k)))
                 break;

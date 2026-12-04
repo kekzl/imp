@@ -848,8 +848,9 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
         // Route (a) preconditions: per-row block tables exist only on the
         // decode-attn verify route; the grouped rows are incompatible with
         // the linear-draft penalty replication and the MTP row consumer.
+        // PLE (n-gram table): its block skips a grouped chunk (layer_extras_ple.cpp served).
         const bool mc_route_ok = decode_attn_route_ok(model, hybrid, svc_.swa_sizing_active) && !mc_refused &&
-                                 !spec_.mtp().enabled();
+                                 !spec_.mtp().enabled() && model.ngram_table() == nullptr;
         if (draft.empty())
             recycle_draft(spec_.recycle_table(), req, scfg, k, svc_.offload_mgr != nullptr, mc_route_ok,
                           hybrid, model, draft, st.mc, st.mc_depth);

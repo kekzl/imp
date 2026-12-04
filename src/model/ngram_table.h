@@ -72,6 +72,10 @@ public:
     void hash(const int32_t* ctx, const int32_t* tokens, int n, int64_t* ids_out) const;
     // out [n, embed_dim] FP16 bits = F8 row * scale. Prefetches every row (MADV_WILLNEED) first.
     void gather(const int64_t* ids, int n, uint16_t* out) const;
+    // out [n, embed_dim] raw E4M3 bytes (convert with ngram_fp8_to_half per byte, or its 256-entry
+    // table on the device); out-of-range rows zeroed. No per-row madvise (60624 rows: 12-15 ms warm);
+    // >= 8192 rows split over up to 16 threads so cold pages fault in parallel.
+    void gather_raw(const int64_t* ids, int n, uint8_t* out) const;
 
 private:
     NGramTable() = default;

@@ -248,5 +248,61 @@ TEST_F(PLEBatched, PrefillChunkMatchesTokenSteps) {
     EXPECT_EQ(st[0], st[1]);
 }
 
+TEST_F(PLEBatched, VerifySnapshotsEqualTheStateAfterOneAndTwoRows) {
+    // A 4-row verify chunk writes the state after row 1 (snap) and row 2 (snap2): each equals a
+    // commit of that many rows from the same start state (spec partial accept adopts it, no replay).
+    constexpr int kRows = 4;
+    const size_t row_elems = static_cast<size_t>(kRows) * kChannels;
+    const size_t st_elems = static_cast<size_t>(kStateLen) * kChannels;
+    const auto gv = rand_half(row_elems, 51);
+    const auto gvn = rand_half(row_elems, 52);
+    const auto w = rand_half(static_cast<size_t>(kChannels) * kKernel, 53);
+    const auto hidden0 = rand_half(row_elems, 54);
+    const auto st0 = rand_half(st_elems, 55);
+    // mode 0: chunk with both snapshots; mode r (1, 2): commit of the first r rows.
+    std::vector<uint16_t> snap[2], ref[3];
+    for (int mode = 0; mode < 3; mode++) {
+        Dev d_gv(row_elems * 2), d_gvn(row_elems * 2), d_w(w.size() * 2), d_hidden(row_elems * 2),
+            d_st(st_elems * 2), d_snap(st_elems * 2), d_snap2(st_elems * 2), d_n(2 * sizeof(int));
+        h2d(d_gv.p, gv);
+        h2d(d_gvn.p, gvn);
+        h2d(d_w.p, w);
+        h2d(d_hidden.p, hidden0);
+        h2d(d_st.p, st0);
+        h2d(d_n.p, std::vector<int>{1, mode == 0 ? kRows : mode});
+        const int* d_snap_n = static_cast<const int*>(d_n.p);
+        Tensor th = rows_tensor(d_hidden.p, kRows, kChannels);
+        const Tensor tgv = rows_tensor(d_gv.p, kRows, kChannels);
+        const Tensor tgvn = rows_tensor(d_gvn.p, kRows, kChannels);
+        const Tensor tw = rows_tensor(d_w.p, kChannels, kKernel);
+        ple_conv_add({.gv = &tgv,
+                      .gvn = &tgvn,
+                      .w = &tw,
+                      .conv_state = d_st.p,
+                      .slot_stride = 0,
+                      .slots = nullptr,
+                      .n_seq = 1,
+                      .hidden = &th,
+                      .channels = kChannels,
+                      .kernel = kKernel,
+                      .dilation = kDilation,
+                      .stream = nullptr,
+                      .snap_state = mode == 0 ? d_snap.p : nullptr,
+                      .d_snap_n = mode == 0 ? d_snap_n : nullptr,
+                      .d_real_n = d_snap_n + 1,
+                      .snap2_state = mode == 0 ? d_snap2.p : nullptr});
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        ref[mode] = d2h<uint16_t>(d_st.p, st_elems);
+        if (mode == 0) {
+            snap[0] = d2h<uint16_t>(d_snap.p, st_elems);
+            snap[1] = d2h<uint16_t>(d_snap2.p, st_elems);
+        }
+    }
+    EXPECT_EQ(snap[0], ref[1]) << "row-1 snapshot";
+    EXPECT_EQ(snap[1], ref[2]) << "row-2 snapshot";
+    EXPECT_NE(snap[1], snap[0]) << "control: the two snapshots differ";
+    EXPECT_NE(ref[0], ref[2]) << "control: the full commit moved past row 2";
+}
+
 }  // namespace
 }  // namespace imp

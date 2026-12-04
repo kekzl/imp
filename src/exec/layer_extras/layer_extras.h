@@ -14,6 +14,7 @@
 
 #include <cuda_runtime.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,6 +37,12 @@ public:
     [[nodiscard]] bool ple_alloc_(int max_tokens);
     void ple_free_();
     void ple_run_(const InferenceState& state, int layer, int n, cudaStream_t stream);
+    // Forward start, unstaged forward: queues the token-id readback ple_run_ needs, so layer 1 waits on
+    // an event instead of draining the stream behind layer 0. No-op without PLE or with staged rows.
+    void ple_readback_begin_(const InferenceState& state, int n, cudaStream_t stream);
+    // ids[0, n) then the first position: the queued readback, else a copy + stream sync.
+    const int32_t* ple_readback_wait_(const InferenceState& state, int n, cudaStream_t stream,
+                                      std::vector<int32_t>& fallback);
     // The PLE half of GraphExecutor::prepare_decode_step_host: false without PLE or on a shape it does not
     // serve, else the rows are staged (ple_prepare_host_).
     [[nodiscard]] bool ple_stage_decode_step(const int32_t* ids, int n, int n_seq, const int32_t* ple_ctx,
@@ -82,13 +89,19 @@ private:
     GemmRouter& gemm_;
     // Qwen4Exp PLE: pinned staging for the gathered n-gram rows, the n-gram id scratch. Sequence state
     // (conv rows) is the SSM slab tail per slot.
-    PinnedBuffer ple_host_;
+    PinnedBuffer ple_host_;          // [max_tokens, d] raw E4M3 bytes of the gathered rows
     PinnedBuffer ple_readback_;      // token ids + first position of the chunk, D2H per forward
     Tensor ple_emb_dev_;             // [max_tokens, d] FP16, the gathered rows on the device
-    DeviceOwned<void> ple_emb_buf_;  // I5: the allocation behind ple_emb_dev_
+    DeviceOwned<void> ple_emb_buf_;  // I5: the allocation behind ple_emb_dev_, ple_raw_dev_, ple_lut_dev_
+    uint8_t* ple_raw_dev_ = nullptr;   // [max_tokens, d] E4M3 bytes, H2D target
+    uint16_t* ple_lut_dev_ = nullptr;  // [256] ngram_fp8_to_half(b, scale)
+    std::array<uint16_t, 256> ple_lut_host_{};
+    bool ple_lut_uploaded_ = false;
     std::vector<int64_t> ple_ids_;
     std::vector<int32_t> ple_step_ctx_;
     CudaEvent ple_h2d_done_;
+    CudaEvent ple_rb_done_;     // the readback ple_readback_begin_ queued
+    int ple_rb_pending_n_ = 0;  // rows of that readback, 0 = none queued
     bool inkling_lookahead_ = true;
     InklingSlab* inkling_slab_ = nullptr;  // not owned: the engine's
 };

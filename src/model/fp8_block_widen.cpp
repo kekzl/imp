@@ -225,4 +225,24 @@ Fp8BlockCounts convert_fp8_block_pairs(std::unordered_map<std::string, Tensor>& 
     return c;
 }
 
+void quantize_bf16_fp8_blocks(const uint16_t* src, int64_t rows, int64_t cols, int b, uint8_t* dst,
+                              float* scales) {
+    const int64_t tiles = cols / b;
+    std::vector<float> inv(static_cast<size_t>(tiles));
+    for (int64_t r0 = 0; r0 < rows; r0 += b) {
+        float* srow = scales + ((r0 / b) * tiles);
+        std::fill(srow, srow + tiles, 0.0f);
+        for (int64_t r = r0; r < r0 + b; ++r)
+            for (int64_t c = 0; c < cols; ++c)
+                srow[c / b] = std::max(srow[c / b], std::fabs(bf16_to_float(src[(r * cols) + c])));
+        for (int64_t t = 0; t < tiles; ++t) {
+            srow[t] = fp8_rows::row_scale(srow[t]);
+            inv[static_cast<size_t>(t)] = 1.0f / srow[t];
+        }
+        for (int64_t r = r0; r < r0 + b; ++r)
+            for (int64_t c = 0; c < cols; ++c)
+                dst[(r * cols) + c] = fp8_rows::encode(bf16_to_float(src[(r * cols) + c]), inv[c / b]);
+    }
+}
+
 }  // namespace imp

@@ -28,15 +28,15 @@ static bool mtp_head_mlp_dims(const MtpHead& head, int n_experts_active, MtpWork
     const bool head_moe_packed = head.router.data != nullptr && head.experts_gate_up_packed.data != nullptr;
     const bool head_moe_per_expert = head.router.data != nullptr && !head.experts_up.empty() &&
                                      head.experts_up[0].data != nullptr;
-    // Qwen4Exp: per-expert FP8 gate/up/down, uploaded behind device pointer tables.
+    // Qwen4Exp: FP8 gate/up/down behind device pointer tables (per-expert FP8 or packed BF16 requantized).
     const bool head_moe_fp8 = head.router.data != nullptr && head.fp8_gate_up_tab != nullptr &&
-                              !head.experts_fp8.empty();
+                              head.fp8_expert_d_ff > 0;
     const bool head_moe = head_moe_packed || head_moe_per_expert || head_moe_fp8;
     s.n_experts = head_moe ? static_cast<int>(head.router.shape[0]) : 0;
     s.top_k = head_moe ? n_experts_active : 0;
-    s.expert_d_ff = head_moe_packed       ? static_cast<int>(head.experts_gate_up_packed.shape[1]) / 2
+    s.expert_d_ff = head_moe_fp8          ? head.fp8_expert_d_ff
+                    : head_moe_packed     ? static_cast<int>(head.experts_gate_up_packed.shape[1]) / 2
                     : head_moe_per_expert ? static_cast<int>(head.experts_up[0].shape[0])
-                    : head_moe_fp8        ? static_cast<int>(head.experts_fp8[0].gate_proj.shape[0])
                                           : 0;
     if (head.layout == MtpLayout::Qwen4Exp && (!head_moe_fp8 || head.hc_count <= 0))
         return false;

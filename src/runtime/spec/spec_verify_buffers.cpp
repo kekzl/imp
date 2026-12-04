@@ -145,16 +145,13 @@ bool SpecVerifier::ensure_state_scratch() {
     return true;
 }
 
-// GDN conv + fused scan write a second snapshot row; Mamba2, KDA and the PLE conv (n-gram table) do not.
+// GDN conv + fused scan and the PLE conv (n-gram table) write a second snapshot row; Mamba2 and KDA do not.
 int SpecVerifier::snap_rows() const {
     const Model* model = svc_.model.get();
     if (!model)
         return 1;
     const auto& mcfg = model->config();
-    return (model->profile().is_gdn && mcfg.ssm_state_size > 0 && !mcfg.gdn_kda &&
-            model->ngram_table() == nullptr)
-               ? 2
-               : 1;
+    return (model->profile().is_gdn && mcfg.ssm_state_size > 0 && !mcfg.gdn_kda) ? 2 : 1;
 }
 
 bool SpecVerifier::state_scratch_wanted() const {
