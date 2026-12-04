@@ -44,7 +44,7 @@ check() {
     fi
 }
 
-check src/runtime/engine_scheduler.cpp "SpecBatchRrState rr_state" "spec_rr_yield_interval_ =" \
+check src/runtime/decode_step/decode_step.cpp "SpecBatchRrState rr_state" "spec_rr_yield_interval_ =" \
       "the scheduler round-robin branch"
 check src/runtime/spec/spec_driver_batched.cpp "++graph_.pipe().steps_since_spec_yield" "bool SpecVerifyDriver::batch_decline_" \
       "the #1003 pipeline spec yield (SpecVerifyDriver::pipeline_yields)"

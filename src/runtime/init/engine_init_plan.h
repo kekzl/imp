@@ -37,7 +37,7 @@ struct EngineInitPlan {
     // Inkling2-Loop draft runs; an explicit speculative.mtp_k = 0 turns it off.
     bool inkling_lookahead = true;
     // Rows a decode step writes past its position (Inkling2-Loop lookahead: kInklingKvAhead), 0 elsewhere:
-    // decode_prepare_kv_ holds the blocks for them.
+    // DecodeStep::prepare_kv holds the blocks for them.
     int kv_ahead_tokens = 0;
     // compute_native_cache_demand(model), scanned on first use (auto batch/context, VRAM plan): a pure
     // function of the checkpoint's tensor shapes, stable pre- and post-upload by contract.

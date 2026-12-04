@@ -71,7 +71,7 @@ std::string render_mmproj_prompt(imp::Engine& engine, const ChatRequestParams& p
 
 // Pictures and clips in one request (B-176): appends every clip's hash to the picture salt and parts
 // vision_parts_hash wrote, in kind order: a mixed request takes the prefix-salt path
-// (Engine::bind_cache_key_tokens_), its tokens carry the part order. No-op without clips.
+// (MediaFrontend::bind_cache_key_tokens), its tokens carry the part order. No-op without clips.
 void fold_audio_hashes(ChatStateSnapshot& snap);
 
 // After tokenizing: each audio placeholder -> <boa> + n_tokens x <audio> + <eoa>; on the kTemplate route

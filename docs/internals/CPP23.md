@@ -59,7 +59,7 @@ The two absences are libstdc++ 15.2 gaps, not language ones.
 | printf-style, NOT `std::format` | logging | `IMP_LOG_*` is a variadic macro over `log_message(..., const char* fmt, ...)` with `__attribute__((format(printf)))`, at every call site (count: `rg -o 'IMP_LOG_[A-Z]+\s*\(' src tools include \| wc -l`); format-string checking is already compile-time, `std::format` would buy type safety at the cost of touching every site. Deliberately not converted |
 | `std::bit_cast` | bit patterns | constexpr, so a conversion can be checked by `static_assert` instead of a test run (`src/core/fp_bits.h` does exactly that) |
 | exceptions, unchanged | internal error propagation | out of scope here: internal code throws, `src/api/imp_api.cpp` translates to `ImpError` at the C ABI boundary; `expected` is for the layers below that boundary that returned a bool |
-| NOT `std::unreachable()` / `[[assume]]` | the two branches commented "statically unreachable" (`engine_decode_pipeline.cpp`, split out of `engine_scheduler.cpp` 2026-08-26) | both carry a safe fallback (log and abandon the half-enqueued step, or re-run the row through the legacy collect path); replacing a fallback with undefined behaviour is a bet that the comment is right |
+| NOT `std::unreachable()` / `[[assume]]` | the two branches commented "statically unreachable" (`engine_decode_pipeline.cpp`, split out of `engine_scheduler.cpp` 2026-08-26; the chain half is `decode_graph/decode_graph_pipeline.cpp` now) | both carry a safe fallback (log and abandon the half-enqueued step, or re-run the row through the legacy collect path); replacing a fallback with undefined behaviour is a bet that the comment is right |
 
 ## Failure style per layer
 

@@ -1,5 +1,5 @@
 // Graph-demotion reasons (audit F-14): eight sites across four TUs route through
-// Engine::demote_graphs_(), which records the reason so resolved-dispatch can print
+// GraphGate::demote(), which records the reason so resolved-dispatch can print
 // graphs=0(mamba2_ssm_layers) instead of a bare graphs=0. A new enumerator without a switch
 // arm prints "?" and turns that informative line back into noise - the failure this file
 // catches. CPU-only: runtime/graph_eligibility.h is deliberately free of CUDA/RuntimeConfig/Engine.
@@ -83,6 +83,26 @@ TEST(GraphEligibility, DemoteStepRecordsTheFirstReason) {
     EXPECT_STREQ(graph_demotion_reason_name(recorded), "inkling_own_forward");
     EXPECT_FALSE(demote_graphs_step(on, recorded, GraphDemotionReason::ConfigNever));
     EXPECT_EQ(recorded, GraphDemotionReason::InklingOwnForward);
+}
+
+// C-3: only the mid-run reason lifts; an init-time reason survives promote() and keeps graphs off.
+TEST(GraphEligibility, GateLiftsOnlyTheMidRunReason) {
+    bool on = true;
+    GraphGate gate(on);
+    gate.demote(GraphDemotionReason::StreamingKvKvPressure);
+    gate.demote(GraphDemotionReason::ConfigNever);  // already off: the first reason stays
+    EXPECT_FALSE(on);
+    EXPECT_EQ(gate.reason(), GraphDemotionReason::StreamingKvKvPressure);
+    gate.promote();
+    EXPECT_TRUE(on);
+    EXPECT_EQ(gate.reason(), GraphDemotionReason::None);
+    EXPECT_EQ(gate.repromotions(), 1u);
+
+    gate.demote(GraphDemotionReason::ExpertsOnHost);
+    gate.promote();
+    EXPECT_FALSE(on) << "an init-time reason describes the model and is never lifted";
+    EXPECT_EQ(gate.reason(), GraphDemotionReason::ExpertsOnHost);
+    EXPECT_EQ(gate.repromotions(), 1u);
 }
 
 // The decision itself, not only the enum (AUDIT_ARCH_2026 C-4). The #1879

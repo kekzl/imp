@@ -102,6 +102,9 @@ public:
     int32_t video_pad_id() const noexcept { return qwen_video_pad_id_; }
     bool has_pending_qwen() const noexcept { return !qwen_pending_patches_.empty(); }
     size_t pending_image_hash() const noexcept { return pending_image_hash_; }
+    // Request::cache_key_tokens at admission: the pictures' placeholder ids keyed by content (Qwen pad,
+    // mmproj soft token, audio token). Empty without a content hash or with pictures and clips mixed.
+    void bind_cache_key_tokens(Request& req) const;
 
     // Moves the CLI's single pending image onto the first request that reserves
     // placeholders for it. The server bypasses this and sets

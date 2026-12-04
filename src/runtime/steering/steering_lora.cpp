@@ -13,8 +13,22 @@
 #include "runtime/request.h"
 
 #include <algorithm>
+#include <bit>
 
 namespace imp {
+
+// Two prompts with the same tokens but a different image or LoRA adapter must never share KV
+// (AUDIT_ARCH_2026 E-1). Computed once at admission (Engine::add_request); five call sites read it.
+size_t RequestSteering::prefix_salt(const Request& req) const {
+    size_t salt = req.cache_key_tokens.empty() ? req.vision_content_hash : 0;
+    if (const int lora = lora_id_for(req); lora != 0)
+        salt ^= (static_cast<size_t>(lora) + 1) * 0x9E3779B97F4A7C15ULL;
+    salt ^= control_vector_salt();             // steered KV must not serve an unsteered prompt
+    for (const auto& [id, v] : req.sae_clamp)  // SAE clamps edit the prompt's residual too (row 116)
+        salt = (salt ^ (static_cast<size_t>(id) * 0x9E3779B97F4A7C15ULL) ^ std::bit_cast<uint32_t>(v)) *
+               0xBF58476D1CE4E5B9ULL;
+    return salt;
+}
 
 int RequestSteering::lora_load(const std::string& path) {
     if (looped_) {

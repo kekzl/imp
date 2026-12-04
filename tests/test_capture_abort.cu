@@ -69,7 +69,7 @@ TEST(CaptureAbort, ThrowDuringCaptureLeavesStreamUsable) {
 // A capture only records launches; the first replay after it IS that step's execution. If
 // that replay fails the step ran nothing, but execute() used to `return false` without
 // re-running decode_fn_. 4 of 5 call sites ignore the return value; the batched-decode one
-// (engine_scheduler.cpp) then falls back to the PREVIOUS step's logits, repeating a token.
+// (decode_step/decode_step_forward.cpp) then falls back to the PREVIOUS step's logits, repeating a token.
 TEST(CaptureAbort, FirstReplayFailureStillExecutesTheStep) {
     SKIP_IF_NO_CUDA();
     cudaStream_t stream;

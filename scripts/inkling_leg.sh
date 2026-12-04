@@ -6,7 +6,7 @@
 # IMP_VERIFY_MODELS / IMP_VERIFY_MODEL_STORE locate Inkling-2-Mini (else $HOME/models).
 set -uo pipefail
 
-RULE="src/*inkling*, tests/*inkling*, scripts/inkling_*; KV, BlockPool, scheduler, src/memory/"
+RULE="src/*inkling*, tests/*inkling*, scripts/inkling_*; KV, BlockPool, scheduler, decode step, teardown, src/memory/"
 
 # inkling_path <path>: 0 + a reason when the path is Inkling's or a shared path that broke it
 # (#3270: a KV/BlockPool change left Inkling serving 0 of 9 requests with every gate green).
@@ -15,7 +15,8 @@ inkling_path() {
         src/*inkling* | tests/*inkling* | scripts/inkling_*) echo "Inkling path $1" ;;
         src/memory/*) echo "allocation path $1" ;;
         src/*/kv_* | src/*/engine_kv_* | src/*/executor_kv_* | src/*/attention_runner_kv_*) echo "KV path $1" ;;
-        src/*block_pool* | src/*scheduler*) echo "BlockPool / scheduler path $1" ;;
+        src/*block_pool* | src/*scheduler* | src/runtime/decode_step/* | src/runtime/teardown/*)
+            echo "BlockPool / scheduler path $1" ;;
         *) return 1 ;;
     esac
 }
@@ -84,6 +85,8 @@ selftest() {
     expect on  "kv config"         - src/core/config/kv_cache.h
     expect on  "scheduler"         - src/runtime/scheduler.cpp
     expect on  "engine scheduler"  - src/runtime/engine_scheduler.cpp
+    expect on  "decode step"       - src/runtime/decode_step/decode_step.cpp
+    expect on  "request teardown"  - src/runtime/teardown/request_teardown.cpp
     expect off "docs only"         - docs/ROADMAP.md docs/internals/BENCHMARKING.md README.md
     expect off "other kernel"      - src/compute/gemm.cu src/runtime/engine.cpp
     expect off "analysis tool"     - tools/analysis/inkling_kld_oracle.py

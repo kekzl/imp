@@ -186,7 +186,7 @@ void Engine::cfg_tick_() {
         scheduler_->add_request(std::move(owner));
     for (auto& shadow : t.end) {  // their owner finished or was cancelled
         if (shadow->status == RequestStatus::DECODING)
-            finish_request(shadow);
+            teardown_.finish(shadow);
         else if (!cancel_request(shadow, CancelLanes::None))  // not decoding: no lane holds it
             shadow->status = RequestStatus::CANCELLED;        // the engine holds nothing for it
     }

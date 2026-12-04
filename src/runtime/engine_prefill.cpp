@@ -144,7 +144,7 @@ void Engine::step_prefill(cudaStream_t stream) {
     }
     // Riders need the ragged forward even behind a single prefill member;
     // without a prefill member they decode on the separate step as usual
-    // (decode_prepare_kv_ is idempotent, the block is already there).
+    // (DecodeStep::prepare_kv is idempotent, the block is already there).
     if (!riders.empty() && !ragged_batch.empty())
         step_prefill_ragged_(ragged_batch, effective_chunk, stream, &riders);
     else if (ragged_batch.size() == 1)
@@ -161,14 +161,14 @@ bool Engine::prefill_outcome_(std::shared_ptr<Request>& req, SerialPrefill::Outc
         case Outcome::Continue:
             return true;
         case Outcome::Finish:
-            finish_request(req);
+            teardown_.finish(req);
             return true;
         case Outcome::KvRefused:
             kv_pressure_rejections_.fetch_add(1, std::memory_order_relaxed);
             req->cancel_reason = CancelReason::KvCapacity;
             [[fallthrough]];
         case Outcome::CancelSequence:
-            cancel_sequence_(req);
+            teardown_.cancel_sequence(req);
             req->status = RequestStatus::CANCELLED;
             return false;
         case Outcome::Cancelled:
@@ -179,14 +179,14 @@ bool Engine::prefill_outcome_(std::shared_ptr<Request>& req, SerialPrefill::Outc
 
 void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk, cudaStream_t pf_stream) {
     const int offset = inkling_.resume(*req, req->prefill_offset, pf_stream,
-                                       [this](int id) { return held_request_(id); });
+                                       [this](int id) { return teardown_.held(id); });
     if (offset < 0) {  // Inkling: no sequence slot for it, or its pictures failed to encode
         req->status = RequestStatus::CANCELLED;
-        cancel_sequence_(req);
+        teardown_.cancel_sequence(req);
         return;
     }
     using Outcome = SerialPrefill::Outcome;
-    const SnapshotInputs snap_in = snapshot_inputs_();
+    const SnapshotInputs snap_in = serial_.snapshot_inputs();
     SerialPrefill::Chunk c;
     Outcome o = serial_.plan(*req, offset, effective_chunk, snap_in, pf_stream, c);
     if (o == Outcome::Continue)

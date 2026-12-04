@@ -16,12 +16,36 @@
 #include "model/mrope_positions.h"
 #include "model/tokenizer.h"
 #include "runtime/request.h"
+#include "runtime/vision_cache_keys.h"
 #include "vision/video_evs.h"
 #include "vision/video_evs_kernels.h"
 
 #include <algorithm>
 
 namespace imp {
+
+// Placeholder id of the request's pictures: Qwen pad (video folded into it), mmproj soft token,
+// audio token. Needs a content hash; otherwise the request stays out of the cache (salt path).
+void MediaFrontend::bind_cache_key_tokens(Request& req) const {
+    req.cache_key_tokens.clear();
+    if (req.vision_content_hash == 0)
+        return;
+    // Images and audio in one request (B-176): one pad id cannot key both kinds; the salt path
+    // (RequestSteering::prefix_salt = the hash over every picture and clip) keeps them apart.
+    if ((!req.images.empty() && !req.audios.empty()) || req.vision_token_id2 >= 0)
+        return;
+    int32_t pad = -1;
+    if (!req.qwen_patches.empty())
+        pad = image_pad_id();
+    else if (!req.images.empty())
+        pad = mmproj().soft_token_id();
+    else if (!req.audios.empty())
+        pad = audio().audio_token_id();
+    if (pad < 0)
+        return;
+    req.cache_key_tokens = vision_cache_key_tokens(req.input_tokens, pad, req.vision_part_hashes,
+                                                   req.vision_content_hash);
+}
 
 bool MediaFrontend::init(const std::string& mmproj_path, bool lazy) {
     Model& model = *svc_.model;

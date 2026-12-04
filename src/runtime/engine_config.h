@@ -123,7 +123,7 @@ struct EngineConfig {
 
 // What the engine resolves at init and flips while serving (audit C-9), seeded from EngineConfig at
 // init so config_ keeps what the operator set. Writers: the init resolvers, Inkling's limits, the KV
-// fit; demote_graphs_ / promote_graphs_, the KV-pressure valve.
+// fit; GraphGate::demote / promote, the KV-pressure valve.
 struct EngineRuntimeState {
     bool cuda_graphs = true;
     bool streaming_kv = false;

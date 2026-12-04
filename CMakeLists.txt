@@ -499,7 +499,11 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/output/output_perplexity.cpp
     src/runtime/output/output_constraints.cpp
     src/runtime/steering/steering_prompt_logprobs.cpp
-    src/runtime/engine_decode_pipeline.cpp
+    src/runtime/decode_step/decode_step.cpp
+    src/runtime/decode_step/decode_step_forward.cpp
+    src/runtime/decode_step/decode_step_sample.cpp
+    src/runtime/decode_step/decode_step_pipeline.cpp
+    src/runtime/teardown/request_teardown.cpp
     src/runtime/engine_prefill_ragged.cpp
     src/runtime/prefill/ragged_prefill.cpp
     src/runtime/prefill/serial_prefill.cpp
@@ -533,7 +537,6 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/spec/spec_driver_batched.cpp
     src/runtime/spec/spec_batch_verify.cpp
     src/runtime/spec_verify_factor_rows.cpp
-    src/runtime/engine_sampling_stop.cpp
     src/runtime/stop/stop_think.cpp
     src/runtime/stop/stop_vocab.cpp
     src/runtime/stop/stop_slots.cpp

@@ -220,7 +220,7 @@ void RaggedPrefill::add_riders(Wave& w, const std::vector<std::shared_ptr<Reques
     if (w.n_riders <= 0)
         return;
     // One-row continuation at the context end: the token to feed is the
-    // last sampled one, its KV block was prepared by decode_prepare_kv_.
+    // last sampled one, its KV block was prepared by DecodeStep::prepare_kv.
     for (const auto& r : *riders) {
         // A hybrid rider carries its live recurrent slot (state and conv window),
         // exactly like a later chunk of a chunked prefill; slot 0 belongs to someone else.

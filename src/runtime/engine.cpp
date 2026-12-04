@@ -36,7 +36,6 @@
 #include "model/gguf_loader.h"
 #include "model/chat_template.h"
 #include "model/image_placeholders.h"
-#include "runtime/vision_cache_keys.h"
 #include "compute/attention_apa.h"
 #include "compute/attention_ra2.h"
 #include "compute/gemm.h"
@@ -51,7 +50,6 @@
 #include "core/logging.h"
 #include "core/cuda_static_reset.h"
 
-#include <bit>
 #include <cstring>
 #include <cstdlib>
 #include <cmath>
@@ -147,7 +145,7 @@ Engine::~Engine() {
     penalty_hist_.d.reset();  // had no release before; the owner also frees at member teardown
     output_.free_embed_scratch();
     stop_.vocab().d_token_is_whitespace.reset();
-    abandon_decode_pipeline();
+    decode_.abandon_pipeline();
     graph_.free_pipeline_staging();
     spec_.log_stats();
     spec_.verifier().free_buffers();
@@ -161,83 +159,9 @@ Engine::~Engine() {
 
 // (mtp_prefill_prompt -> per-chunk MtpDrafter::prefill_feed_chunk in spec/spec_mtp.cpp.)
 
-
 cudaStream_t Engine::prefill_stream() const { return stream_; }
 
 cudaStream_t Engine::decode_stream() const { return stream_; }
-
-void Engine::release_request_tables_(Request& req, bool finished) {
-    // The 5 rows behind a device or a foreign owner; the 3 host containers go in by reference.
-    if (request_tables_.empty())
-        request_tables_ = make_request_table_list(EngineRequestTables<SuffixDraftIndex>{
-            .kv_sequence = {.name = "kv_sequence",
-                            .holds = [this](int id) { return !kv_manager_->block_table(id).empty(); },
-                            .release = [this](int id, const Request*) { kv_manager_->free_sequence(id); }},
-            .verify_spare_of = spec_.verifier().bv().spare_of,
-            .verify_spare_free = spec_.verifier().bv().free,
-            .phrase_ban_state = {.name = "phrase_ban_state",
-                                 .holds = [this](int id) { return stop_.phrase_holds(id); },
-                                 .release = [this](int id, const Request*) { stop_.phrase_release(id); }},
-            .snapshot_protection = {.name = "snapshot_protection",
-                                    .holds = {},
-                                    .release =
-                                        [this](int id, const Request*) {
-                                            if (recurrent_snapshots_)
-                                                recurrent_snapshots_->unprotect(id);
-                                        }},
-            .recurrent_slot_of = recurrent_slot_of_,
-            .recurrent_slot_free = stop_.free_slots(),
-            .mtp_bind = {
-                .name = "mtp_bind",
-                .holds = [this](int id) { return mtp_bound(spec_.mtp().active(), spec_.mtp().pool(), id); },
-                .release =
-                    [this](int id, const Request* fin) {
-                        // Finish only: the slot's history covers the whole answer for the next turn.
-                        if (fin != nullptr)
-                            spec_.mtp().carry_flush(*fin);
-                        spec_.mtp().release(id);
-                    }},
-            .spec_suffix_index = spec_.suffix_indexes(),
-            .inkling_slot = {.name = "inkling_slot",
-                             .holds =
-                                 [this](int id) {
-                                     const InklingSlotTable* t = executor_ ? executor_->inkling_slots()
-                                                                           : nullptr;
-                                     return t && t->find(id) >= 0;
-                                 },
-                             .release =
-                                 [this](int id, const Request*) {
-                                     if (InklingSlotTable* t = executor_ ? executor_->inkling_slots()
-                                                                         : nullptr)
-                                         t->release(id);
-                                 }},
-        });
-    request_tables_.release_all(req.id, finished ? &req : nullptr);
-    if (const char* left = request_tables_.first_holding(req.id))
-        IMP_LOG_ERROR("request %d: table %s still holds an entry after its teardown", req.id, left);
-    // State on the request itself: snapshot buffers, the swapped KV copy, the grammar.
-    req.recurrent_restore.reset();
-    req.swa_restore.reset();
-    req.kv_swap.reset();
-    if (req.constraints)
-        output_.constraints_return(std::move(req.constraints));
-}
-
-std::shared_ptr<Request> Engine::held_request_(int id) const {
-    const auto live = [id](const std::shared_ptr<Request>& r) {
-        return r && r->id == id && r->status != RequestStatus::FINISHED &&
-               r->status != RequestStatus::CANCELLED;
-    };
-    if (scheduler_)
-        if (auto r = scheduler_->find(id); live(r))
-            return r;
-    if (auto r = steering_.cfg_find(live))  // guidance: owners held, shadows
-        return r;
-    for (const auto* lane : {&graph_.loop().req, &graph_.constrained().req})
-        if (live(*lane))
-            return *lane;
-    return nullptr;
-}
 
 bool Engine::graph_burst_holds(int req_id) const {
     const auto& lp = graph_.loop();
@@ -246,12 +170,12 @@ bool Engine::graph_burst_holds(int req_id) const {
 
 bool Engine::cancel_request(const std::shared_ptr<Request>& req, CancelLanes lanes) {
     // Same object, not only the same id: a never-admitted Request carries the default id 0.
-    if (!req || held_request_(req->id) != req)
+    if (!req || teardown_.held(req->id) != req)
         return false;
     // 1. Lanes: nothing on the device may still read or write the KV blocks and the recurrent
     //    slot freed in step 4. Wait collects all 3 (pipelined step, graph burst, constrained forward).
     if (lanes == CancelLanes::Wait) {
-        drain_decode_pipeline();
+        decode_.drain_pipeline();
         if (req->status == RequestStatus::FINISHED)
             return true;  // its last token was in the collected step: finished and released there
         if (graph_.loop().req == req || graph_.loop().parked_req_id == req->id)
@@ -259,14 +183,14 @@ bool Engine::cancel_request(const std::shared_ptr<Request>& req, CancelLanes lan
         if (graph_.constrained().active && graph_.constrained().req == req)
             graph_.teardown_constrained(/*synchronize=*/true);
     }
-    // 2. Terminal status first: finish_request and every lane's harvest refuse a CANCELLED request.
+    // 2. Terminal status first: RequestTeardown::finish and every lane's harvest refuse a CANCELLED request.
     req->status = RequestStatus::CANCELLED;
     // 3. The slot it holds is zeroed, never `id % cap` (recurrent_slot.h): stream-ordered behind step 1.
     if (ssm_state_)
         if (const auto slot = recurrent_slot_for_reset(recurrent_slot_of_, req->id))
             ssm_state_->reset_sequence(*slot, stream_);
-    // 4. Every per-request table, through the list finish_request uses.
-    release_request_tables_(*req, /*finished=*/false);
+    // 4. Every per-request table, through the list RequestTeardown::finish uses.
+    teardown_.release_tables(*req, /*finished=*/false);
     return true;
 }
 
@@ -284,7 +208,7 @@ void Engine::invalidate_graphs() {
     // Exception/reset path: an in-flight pipelined decode step must not be
     // waited on (the context may be poisoned), drop it and release the
     // deferred KV so the sequences don't leak blocks.
-    abandon_decode_pipeline();
+    decode_.abandon_pipeline();
 
     // Preserve decode_graph_pool_ across context resets: decode-step topology
     // (forward_logits) doesn't change between requests, inputs upload fresh
@@ -361,44 +285,6 @@ bool Engine::lora_unload(int id) {
     return true;
 }
 
-// Seed of the prefix-cache hash chain: the image it carries and the adapter it
-// runs under. Two prompts with the same tokens but a different image or LoRA
-// adapter must never share KV (AUDIT_ARCH_2026 E-1). 0 for plain text/base model.
-// Computed once at admission; five call sites read it and must agree.
-size_t Engine::prefix_salt_(const Request& req) const {
-    size_t salt = req.cache_key_tokens.empty() ? req.vision_content_hash : 0;
-    if (const int lora = steering_.lora_id_for(req); lora != 0)
-        salt ^= (static_cast<size_t>(lora) + 1) * 0x9E3779B97F4A7C15ULL;
-    salt ^= steering_.control_vector_salt();   // steered KV must not serve an unsteered prompt
-    for (const auto& [id, v] : req.sae_clamp)  // SAE clamps edit the prompt's residual too (row 116)
-        salt = (salt ^ (static_cast<size_t>(id) * 0x9E3779B97F4A7C15ULL) ^ std::bit_cast<uint32_t>(v)) *
-               0xBF58476D1CE4E5B9ULL;
-    return salt;
-}
-
-// Placeholder id of the request's pictures: Qwen pad (video folded into it), mmproj soft token,
-// audio token. Needs a content hash; otherwise the request stays out of the cache (salt path).
-void Engine::bind_cache_key_tokens_(Request& req) const {
-    req.cache_key_tokens.clear();
-    if (req.vision_content_hash == 0)
-        return;
-    // Images and audio in one request (B-176): one pad id cannot key both kinds; the salt path
-    // (prefix_salt_ = the hash over every picture and clip) keeps them apart.
-    if ((!req.images.empty() && !req.audios.empty()) || req.vision_token_id2 >= 0)
-        return;
-    int32_t pad = -1;
-    if (!req.qwen_patches.empty())
-        pad = media_.image_pad_id();
-    else if (!req.images.empty())
-        pad = media_.mmproj().soft_token_id();
-    else if (!req.audios.empty())
-        pad = media_.audio().audio_token_id();
-    if (pad < 0)
-        return;
-    req.cache_key_tokens = vision_cache_key_tokens(req.input_tokens, pad, req.vision_part_hashes,
-                                                   req.vision_content_hash);
-}
-
 size_t Engine::effective_free_vram() const {
     // Budget-aware view (installed in init from config_.vram_budget_mb): uses
     // vram_query's process baseline delta, not global device usage, so a
@@ -408,90 +294,6 @@ size_t Engine::effective_free_vram() const {
     vram_i4_probe("plan_budget_input");
     return free_mem;
 }
-
-void Engine::finish_request(std::shared_ptr<Request>& req) {
-    // CANCELLED is terminal: its tables were released by the cancel, a late harvest finishes nothing.
-    if (req->status == RequestStatus::CANCELLED)
-        return;
-    req->status = RequestStatus::FINISHED;
-    finish_request_release_(req);
-}
-
-// KV/slot release half of finish_request, split out so pipelined batched
-// decode can mark a row FINISHED while deferring the KV free until the
-// in-flight chained step (which still writes this row's next slot) completes
-// (graph_.pipe().deferred_release).
-void Engine::finish_request_release_(std::shared_ptr<Request>& req) {
-    // Publish under the salt the prefill looked these blocks up with (image
-    // hash, adapter); an image request without a hash was refused the cache
-    // at prefill and must not enter it here either.
-    const bool had_image = req->n_vision_tokens > 0 || !req->images.empty() || req->vision_emb;
-    if (kv_manager_->prefix_caching_enabled() && (!had_image || req->vision_content_hash != 0)) {
-        // Register input AND generated tokens, minus the final sampled token
-        // (never forwarded, no KV entry; the spec-verify bonus token is the
-        // same). Hashing the live reply KV turns the next agent turn's resend
-        // into a prefix-cache hit instead of a full re-prefill. runtime.deterministic: prompt only, the
-        // reply's KV and state came from the decode kernels and a hit on them differs from a prefill.
-        if (req->output_tokens.size() > 1 && !runtime_config_.runtime.deterministic) {
-            // Pipelined rows (drain): the chained step forwarded the final token
-            // too, so its KV row and state are there and the span includes it.
-            const size_t keep = graph_.pipe().draining_release ? 0 : 1;
-            // Cache keys of the forwarded span (pictures keyed by content, Request::key_tokens).
-            const auto keys = req->key_tokens();
-            std::vector<int32_t> forwarded;
-            forwarded.reserve(keys.size() + req->output_tokens.size() - keep);
-            forwarded.insert(forwarded.end(), keys.begin(), keys.end());
-            forwarded.insert(forwarded.end(), req->output_tokens.begin(), req->output_tokens.end() - keep);
-            kv_manager_->register_block_hashes(req->id, forwarded, req->prefix_salt);
-            // SWA window snapshot over the SAME span: without it the hashed
-            // generated blocks are unusable under SWA sizing (reuse limit stops
-            // at the last snapshot boundary). Must run before free_sequence
-            // recycles the blocks; hard_sync because they're re-allocatable the moment it returns.
-            stop_.maybe_save_swa_snapshot_span(req->id, forwarded, stream_, /*hard_sync=*/true);
-            // Hybrid twin: the recurrent state over the same span, so the next
-            // turn restores at the end of this reply instead of at the prompt boundary.
-            stop_.maybe_save_transcript_snapshot(*req, forwarded, stream_, snapshot_inputs_());
-            inkling_.save_snapshot(*req, forwarded, stream_);
-        } else {
-            kv_manager_->register_block_hashes(req->id, req->key_tokens(), req->prefix_salt);
-            inkling_.save_snapshot(*req, req->key_tokens(), stream_);
-        }
-        // cache_control / cache_prompt: protect the prompt's full blocks from
-        // eviction (must run before free_sequence, pinning needs the live block
-        // table). A breakpoint boundary (#1046) caps the pin at the last cache_control marker.
-        if (req->pin_kv_prefix) {
-            int pin_tokens = static_cast<int>(req->input_tokens.size());
-            if (req->pin_kv_prefix_tokens >= 0 && req->pin_kv_prefix_tokens < pin_tokens)
-                pin_tokens = req->pin_kv_prefix_tokens;
-            int full_blocks = pin_tokens / kv_manager_->kv_cache()->block_size();
-            if (full_blocks > 0)
-                kv_manager_->pin_prefix(req->id, full_blocks);
-        }
-        // session_id (#2407): the prompt's full blocks become the session's pin. Pin budget 0 = off.
-        if (!req->session_id.empty() &&
-            config_.prefix_pin_budget_pct.value_or(kPrefixPinBudgetPctDefault) > 0) {
-            const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       std::chrono::steady_clock::now().time_since_epoch())
-                                       .count();
-            kv_manager_->pin_session(req->session_id, req->id,
-                                     static_cast<int>(req->input_tokens.size()) /
-                                         kv_manager_->kv_cache()->block_size(),
-                                     now_ms);
-        }
-    }
-    release_request_tables_(*req, /*finished=*/true);
-    // Server visibility: the engine outlives requests, so cumulative
-    // speculation telemetry is logged per request end (no-op when idle).
-    if (spec_.any_drafter_enabled(*req))
-        spec_.log_stats();
-}
-
-void Engine::cancel_sequence_(const std::shared_ptr<Request>& req) {
-    // Same list as finish_request (#1632). Finish-only steps stay there: block hashes, prefix
-    // pins, transcript snapshot, MTP carry flush, speculation telemetry.
-    release_request_tables_(*req, /*finished=*/false);
-}
-
 // Initialization: the resolve phase (RoPE override, KV/SSM dtype policies, quant flags, max_seq_len) runs as
 // free functions over InitResolveCtx in runtime/init/ (engine_init_plan.h); the allocating phases follow.
 
@@ -560,7 +362,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // loaded by now (the resolvers read layer().gdn_gate.data directly).
     model_->build_profile();
     const InitResolveCtx init_ctx{*model_, config_, runtime_config_, rt_, init_plan_};
-    resolve_inkling_limits(init_ctx, [this] { demote_graphs_(GraphDemotionReason::InklingOwnForward); });
+    resolve_inkling_limits(init_ctx, [this] { graphs_.demote(GraphDemotionReason::InklingOwnForward); });
     if (!looped_engine_init(*model_, runtime_config_.looped, &looped_))
         return false;
     {
@@ -879,8 +681,8 @@ void Engine::add_request(std::shared_ptr<Request> req) {
                                                     media_.video_pad_id());
         stop_.phrase_ban_init(
             *req);  // banned phrases: think seed and own logit_bias, after the seeding above
-        bind_cache_key_tokens_(*req);  // after the fold: keys see the GPU-path pad ids
-        req->prefix_salt = prefix_salt_(*req);
+        media_.bind_cache_key_tokens(*req);  // after the fold: keys see the GPU-path pad ids
+        req->prefix_salt = steering_.prefix_salt(*req);
         req->lane_needs = req->admission_lane_needs();  // the lanes' one table (runtime/lane_needs.h)
         // The scheduler, or held until its guidance shadow prefilled (row 117).
         if (auto shadow = steering_.cfg_admit(req); shadow != req) {

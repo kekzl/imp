@@ -6,9 +6,9 @@
 # Key: `path::Class` (nested: `path::Outer::Inner`). Lines below the baseline header are generated.
 # Counts match clang's AST (explicit CXXMethod/Constructor/Destructor/FunctionTemplate decls) for
 # Engine 332, GraphExecutor 327, KVCache 91, KVCacheManager 78, Tokenizer 55, ChatTemplate 47
-# (2026-12-02). 1099 classes; 5 over 60, 27 over 20.
+# (2026-12-02). 1099 classes; 5 over 60, 27 over 20. 2026-12-04: 1232 classes, 0 over 60 (Engine
+# 87 -> 58 deleted the last pin), 53 over 20.
 
 threshold = 60
 
 [baseline]
-"src/runtime/engine.h::Engine" = 87

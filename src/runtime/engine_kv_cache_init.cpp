@@ -999,7 +999,7 @@ bool Engine::init_kv_cache() {
     // init_weights(). Refusing here, not at weight-upload time, is the point.
     executor_->moe_runner().verify_host_expert_placement();
     if (!executor_->moe_runner().init_device_expert_cache() && experts_on_host_)
-        demote_graphs_(GraphDemotionReason::ExpertsOnHost);
+        graphs_.demote(GraphDemotionReason::ExpertsOnHost);
     warn_host_expert_batch(resolved_engine_config(config_, rt_), executor_->moe_runner(), experts_on_host_);
 
     const size_t per_block_total_bytes = cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
@@ -1059,7 +1059,7 @@ bool Engine::init_kv_cache() {
     }
     enable_sparse_key_minmax(ctx, *kv_cache_raw_);
     enable_prefix_caching(ctx, *kv_manager_);
-    inkling_.attach_pool(scheduler_.get(), kv_replan_.armed, [this](int id) { return held_request_(id); });
+    inkling_.attach_pool(scheduler_.get(), kv_replan_.armed, [this](int id) { return teardown_.held(id); });
 
     executor_->attention().set_kv_layer_map(kv.layer_map);
     apply_checkpoint_fp8_kv_scales(*executor_, *model_, kv.layer_map, rt_.kv_cache_dtype, runtime_config_);
@@ -1071,17 +1071,17 @@ bool Engine::init_kv_cache() {
     init_recurrent_state(
         ctx, *kv_manager_, ssm_reserved_slots, &vram_alloc_, scheduler_.get(),
         [this] { return stop_.recurrent_slot_admissible(*scheduler_); },
-        [this](Request& r) { return stop_.hybrid_prefix_reuse_limit(r, snapshot_inputs_()); },
+        [this](Request& r) { return stop_.hybrid_prefix_reuse_limit(r, serial_.snapshot_inputs()); },
         {ssm_state_, d_ssm_seq_slots_, h_ssm_seq_slots_, recurrent_snapshots_});
     init_swa_snapshots(
         ctx, swa_sizing_active_, *kv_manager_, scheduler_.get(),
-        [this](Request& r) { return stop_.swa_prefix_reuse_limit(r, snapshot_inputs_()); },
+        [this](Request& r) { return stop_.swa_prefix_reuse_limit(r, serial_.snapshot_inputs()); },
         stop_.swa_snapshots(), stop_.swa_snap_slab(), vram_alloc_);
 
     IMP_CUDA_CHECK_BOOL(cudaStreamSynchronize(stream_));
 
     graph_.check_moe_decode_cache_coverage(
-        [this] { demote_graphs_(GraphDemotionReason::MoeDecodeCacheIncomplete); });
+        [this] { graphs_.demote(GraphDemotionReason::MoeDecodeCacheIncomplete); });
 
     build_post_cache_gemm_buffers(resolved_engine_config(config_, rt_), *executor_, stream_);
 
@@ -1173,18 +1173,18 @@ void Engine::init_serving_metadata_pool_(int max_blocks, int kv_ceiling_effectiv
     auto ints = [base](size_t o) { return reinterpret_cast<int*>(base + o); };
     serial_.bind_pool({reinterpret_cast<int32_t*>(base + lay.pf_tok), ints(lay.pf_pos), ints(lay.pf_bt),
                        swa_sizing_active_ ? ints(lay.pf_bt_swa) : nullptr, ints(lay.pf_ctx)});
-    d_agl_block_tables_ = ints(lay.agl_bt);
-    d_cp_block_tables_ = ints(lay.cp_bt);
-    d_cp_token_ = reinterpret_cast<int32_t*>(base + lay.cp_token);
-    d_cp_pos_ = ints(lay.cp_pos);
-    d_cp_ctx_ = ints(lay.cp_ctx);
-    if (swa_sizing_active_)
-        d_agl_block_tables_swa_ = ints(lay.agl_bt_swa);
     // diagnostics.graph_slot_pool=false: capacity 0, so both graph runners take their per-burst fallback.
-    pool_bt_cap_ = runtime_config_.diagnostics->graph_slot_pool ? bt_cap : 0;
+    const int pool_bt_cap = runtime_config_.diagnostics->graph_slot_pool ? bt_cap : 0;
+    decode_.bind_pool({.pool_bt_cap = pool_bt_cap,
+                       .agl_bt = ints(lay.agl_bt),
+                       .agl_bt_swa = swa_sizing_active_ ? ints(lay.agl_bt_swa) : nullptr,
+                       .cp_bt = ints(lay.cp_bt),
+                       .cp_token = reinterpret_cast<int32_t*>(base + lay.cp_token),
+                       .cp_pos = ints(lay.cp_pos),
+                       .cp_ctx = ints(lay.cp_ctx)});
     ragged_.bind_pool({.rows_cap = rt_.max_seq_len,
                        .seq_cap = seq_cap,
-                       .bt_cap = pool_bt_cap_,
+                       .bt_cap = pool_bt_cap,
                        .tok = reinterpret_cast<int32_t*>(base + lay.rg_tok),
                        .pos = ints(lay.rg_pos),
                        .bt = ints(lay.rg_bt),
