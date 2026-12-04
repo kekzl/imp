@@ -516,6 +516,17 @@ The 14 LM-head helpers (ragged row compaction, Mxfp4Gemv / Fp8Cache / Nvfp4 / Dp
 
 Single-TU rebuild (`ninja -j1`, ccache off, `.ninja_log`, 2 runs): `executor_forward.cu` 3952 / 4082 ms before, 3765 / 3750 ms after; `lm_head_exec.cpp` 1011 / 1120 ms. An LM-head edit recompiles the ~1.1 s host TU instead of the ~4.0 s nvcc TU.
 
+## 2026-12-04: `moe_runner_batch.cu` per-qtype prefill paths to a host TU, `[allow]` removed
+
+The old reason ("one 30-line diagnostic kernel") was stale: the TU held 3 kernels (`moe_imbalance_kernel`, `moe_expert_hist_kernel`, `moe_expert_trace_kernel`) next to `compute_moe_routing`. The 5 batched prefill paths (`try_run_moe_nvfp4_dequant_batch_prefill_`, `try_run_moe_q6k_prefill`, `try_run_moe_q4k_prefill` with `fused_dp4a_for_qtype`, `try_run_moe_fp8_batch_prefill`, `try_run_moe_fp16_batch_prefill`; old `:122-204`, `:227-564`) had 0 `__device__` / `__global__` / `__shared__` / `<<<` / device intrinsics / thrust / cub: every launch goes through a compute/ or quant/ launcher. They moved byte-identical to `src/exec/moe/moe_runner_prefill.cpp` (host C++, `-ffp-contract=off` via `cmake/from_nvcc_sources.cmake`: the inline `debug_tensor_stats` it instantiates accumulates `vl2 += v * v`). Routing, `dump_router_logits_l0`, `read_moe_imbalance` and the 3 kernels stay nvcc in `moe_runner_batch.cu`; the name stays with the nvcc half although the host half is larger (364 vs 294 code), since only it can keep the `.cu`. Its include lines 60 -> 17: the 43 dropped are not used by the routing half.
+
+| file | code LOC before | code LOC after | project headers before / after | `[allow]` |
+|---|---:|---:|---:|---|
+| `src/exec/moe/moe_runner_batch.cu` | 676 (pin 676) | 294 (kernel warn 500, hard 600) | 110 / 56 | entry deleted |
+| `src/exec/moe/moe_runner_prefill.cpp` | new | 364 (TU warn 600, hard 800) | - / 60 | none |
+
+Single-TU rebuild (`ninja -j1`, ccache off, `.ninja_log`, 2 runs): `moe_runner_batch.cu` 3010 / 2979 ms before, 2447 / 2441 ms after; `moe_runner_prefill.cpp` 876 / 908 ms. A prefill-path edit recompiles the ~0.9 s host TU instead of the ~3.0 s nvcc TU.
+
 ## 2026-12-04: `cuda_graph.cu` capture half to a host TU, `[allow]` removed
 
 The old reason ("mode-resolve + barrier insert") was stale: `get_capture_mode` returns a constant, no barrier insert exists. Old `:1-491` (`apply_pdl_edges`, `CudaGraphCapture`, `abort_stream_capture`, `CudaGraphRunner`) had 0 `__device__` / `__global__` / `__constant__` / `<<<` and no floating-point arithmetic; it moved unchanged (one clang-format rewrap) to `src/runtime/cuda_graph_capture.cpp` (host C++, not in `cmake/from_nvcc_sources.cmake`: nothing to contract). `trim_graph_mem` lost its anonymous namespace and is declared in `cuda_graph.h` (both halves call it). `CudaGraphConditionalRunner`, `post_decode_step_kernel` and `pipeline_advance_kernel` stay nvcc in `cuda_graph.cu` (name kept: a renamed file is all-new lines to the changed-lines clang-format gate); only this half needs `exec/executor.h`.
