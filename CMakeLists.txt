@@ -661,6 +661,7 @@ set(IMP_EXEC_SOURCES
     src/exec/recurrent/recurrent_mixer_gdn_alpha_beta.cpp
     src/exec/moe/moe_runner.cu
     src/exec/moe/moe_runner_grouped.cpp
+    src/exec/moe/moe_runner_prefill.cpp
     src/exec/moe/moe_runner_batch.cu
     src/exec/moe/moe_router_route.cpp
     src/exec/moe/moe_runner_nvfp4_host.cu

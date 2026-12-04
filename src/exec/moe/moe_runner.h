@@ -139,7 +139,7 @@ private:
     [[nodiscard]] bool defer_topk_to_resolve_(int layer, const Tensor& logits, int top_k, bool sigmoid,
                                               const void* score_bias, MoeGroupLimit grp, bool decode_fast);
 
-    // ── Prefill paths (moe_runner_batch.cu, _grouped.cpp, _legacy.cpp) ──
+    // ── Prefill paths (moe_runner_prefill.cpp, _grouped.cpp, _legacy.cpp) ──
     // NVFP4→FP16 batch dequant fallback (when the grouped NVFP4
     // GEMM can't fire). Predicate is checked internally; returns true if the
     // path ran.
