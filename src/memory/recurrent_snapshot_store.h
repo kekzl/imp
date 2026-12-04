@@ -111,6 +111,12 @@ public:
     // conv checkpoint and 80 sliding K/V windows (B-111 S4). Same tiers and eviction as save().
     [[nodiscard]] bool save_gather(size_t key, int n_tokens, std::span<const SnapshotPiece> pieces,
                                    cudaStream_t stream, std::vector<KvChainLink> kv_chain = {});
+    // A device slab outside both maps for a forward to write a snapshot into (the in-pass prefix snapshot);
+    // evicts like save(). Null when every slab is held or the store keeps a sidecar. Dropping it
+    // recycles the slab; commit_staged() files it under `key`, after the writes completed.
+    [[nodiscard]] std::shared_ptr<RecurrentSnapshotEntry> stage(cudaStream_t stream);
+    [[nodiscard]] bool commit_staged(std::shared_ptr<RecurrentSnapshotEntry> staged, size_t key, int n_tokens,
+                                     std::vector<KvChainLink> kv_chain);
     // Drop one entry (both tiers); a request holding it keeps it until release.
     void erase(size_t key);
     // Saves that landed in the host tier because no device slab was free, and

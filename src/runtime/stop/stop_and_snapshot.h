@@ -26,6 +26,7 @@ struct Request;
 struct Tensor;
 struct InferenceState;
 class RecurrentSnapshotStore;
+struct RecurrentSnapshotEntry;
 class Scheduler;
 
 // Stop vocabulary, resolved once by init_vocabulary from the tokenizer and the chat template.
@@ -133,6 +134,15 @@ public:
     // prefix, in blocks) + save/position helpers.
     int hybrid_prefix_reuse_limit(Request& req, const SnapshotInputs& in);
     void maybe_save_recurrent_snapshot(const Request& req, int snap_end, cudaStream_t stream);
+    // In-pass prefix snapshot (runtime.prefill_snapshot_in_pass): a zeroed store slab the forward of the
+    // chunk holding snap_end writes the state at that row into, filed by the commit after the forward.
+    // Null (split the chunk at snap_end instead) when no device slab is free or the prefix is stored.
+    [[nodiscard]] std::shared_ptr<RecurrentSnapshotEntry> stage_recurrent_snapshot(const Request& req,
+                                                                                   int snap_end,
+                                                                                   cudaStream_t stream);
+    void commit_staged_recurrent_snapshot(const Request& req, int snap_end,
+                                          std::shared_ptr<RecurrentSnapshotEntry> staged,
+                                          cudaStream_t stream);
     // Transcript snapshot at request finish (hybrids, always on): the state after
     // every forwarded token, keyed by transcript_snapshot_key(); the partial tail block stays
     // cached with it and fill_recurrent_state clones it on the restore.

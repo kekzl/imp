@@ -1,7 +1,8 @@
 // Mamba2 prefill front end in one launch: causal conv1d + SiLU + x/B/C split.
 // Reads the xBC columns straight out of the ssm_in projection rows (any pitch) and writes
 // x, B and C as contiguous [n, inner] / [n, BC] planes, the layout the scan takes.
-// Bit-identical to ssm_conv1d_prefill + silu_inplace + the three cudaMemcpy2DAsync.
+// Bit-identical to ssm_conv1d_prefill + silu_inplace + the three cudaMemcpy2DAsync. Also the conv window
+// at a row for the in-pass prefix snapshot (ssm_conv1d_window_at).
 #include "compute/ssm.h"
 
 #include "core/logging.h"
@@ -154,6 +155,34 @@ void ssm_deinterleave_xbc(const Tensor& xBC_out, void* x_dst, void* bc_dst, int 
     IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(c_dst, static_cast<size_t>(bc) * es, src + ((inner + bc) * es),
                                          pitch, static_cast<size_t>(bc) * es, n, cudaMemcpyDeviceToDevice,
                                          stream));
+}
+
+namespace {
+// Same window formula as ssm_conv1d_commit_kernel (ssm.cu) at real_n = rows, written to dst, not in place.
+__global__ void ssm_conv1d_window_at_kernel(const float* __restrict__ conv_state,
+                                            const half* __restrict__ x_in, int rows, int channels,
+                                            int kernel_size, float* __restrict__ dst) {
+    const int ch = (blockIdx.x * blockDim.x) + threadIdx.x;
+    if (ch >= channels)
+        return;
+    const float* src = conv_state + (static_cast<int64_t>(ch) * kernel_size);
+    float* out = dst + (static_cast<int64_t>(ch) * kernel_size);
+    for (int k = 0; k < kernel_size; k++) {
+        const int src_t = rows - kernel_size + k;
+        out[k] = (src_t >= 0) ? __half2float(x_in[(static_cast<int64_t>(src_t) * channels) + ch])
+                              : src[src_t + kernel_size];
+    }
+}
+}  // namespace
+
+void ssm_conv1d_window_at(const void* conv_state, const half* x_in, int rows, int channels, int conv_kernel,
+                          void* dst, cudaStream_t stream) {
+    if (!conv_state || !dst || rows <= 0 || channels <= 0)
+        return;
+    constexpr int kWinThreads = 256;
+    ssm_conv1d_window_at_kernel<<<(channels + kWinThreads - 1) / kWinThreads, kWinThreads, 0, stream>>>(
+        static_cast<const float*>(conv_state), x_in, rows, channels, conv_kernel, static_cast<float*>(dst));
+    IMP_CUDA_CHECK_LAUNCH();
 }
 
 }  // namespace imp

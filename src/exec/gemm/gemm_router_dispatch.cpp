@@ -234,13 +234,14 @@ static void log_mxfp8_prefill_copy_route(const WeightHandle& h, int M, float bet
         (long long)h.shape[1], M, beta, static_cast<int>(h.primary_tier), static_cast<int>(h.source_qtype));
 }
 
-// The MXFP8 prefill copy serves this call: F16 in/out, overwrite, no verify, 16-bit source, scratch fits.
+// The MXFP8 prefill copy serves this call: F16 in/out, overwrite or residual (beta 1, the o_proj), no verify,
+// 16-bit source, scratch fits.
 static bool mxfp8_prefill_copy_ok(const WeightHandle& h, const Tensor& input, const Tensor& output,
                                   const GemmContext& ctx, const QuantScratch& qs) {
     const int Mp = static_cast<int>(input.shape[0]);
     const int Kp = static_cast<int>(input.shape[1]);
-    return ctx.beta == 0.0f && input.qtype == QType::F16 && output.qtype == QType::F16 &&
-           !ctx.mode.spec_verify && h.source_qtype == QType::F16 &&
+    return (ctx.beta == 0.0f || ctx.beta == 1.0f) && input.qtype == QType::F16 &&
+           output.qtype == QType::F16 && !ctx.mode.spec_verify && h.source_qtype == QType::F16 &&
            (h.primary_tier == StorageTier::FP16 || h.primary_tier == StorageTier::Undefined) &&
            qs.mxfp8_act_data.get() != nullptr && qs.mxfp8_act_sf.get() != nullptr &&
            static_cast<size_t>(Mp) * Kp <= qs.mxfp8_act_data_size &&
@@ -259,11 +260,12 @@ static bool launch_i8b32(const WeightHandle& h, const Tensor& input, Tensor& out
 // keeps the handle's previous route. Stream-K borrows the NVFP4 prefill workspace (same stream); none under
 // runtime.deterministic.
 static bool mxfp8_prefill_gemm(const QuantScratch& qs, const MxFP8SfAtomWeight& cw, void* out, int M, int K,
-                               cudaStream_t stream) {
+                               float beta, cudaStream_t stream) {
     const int N = static_cast<int>(cw.N);
     void* ws = process_diag_deterministic() ? nullptr : qs.tile_workspace.get();
     if (!gemm_mxfp8_tile(qs.mxfp8_act_data.get(), qs.mxfp8_act_sf.get(), cw.data, cw.scale_factors,
-                         cw.col_scale, out, M, N, K, stream, /*variant=*/-1, ws, qs.tile_workspace_size))
+                         cw.col_scale, out, M, N, K, stream, /*variant=*/-1, ws, qs.tile_workspace_size,
+                         beta))
         return false;
     static LogOnce logged;  // activity proof, once
     if (logged.first()) {
@@ -459,7 +461,7 @@ static bool launch_mxfp8_prefill_copy(const WeightHandle& h, const Tensor& input
     const int Kp = static_cast<int>(input.shape[1]);
     quantize_fp16_to_mxfp8_sfatom(input.data, qs.mxfp8_act_data.get(), qs.mxfp8_act_sf.get(), Mp, Kp,
                                   ctx.stream);
-    return mxfp8_prefill_gemm(qs, *h.entries.mxfp8_prefill, output.data, Mp, Kp, ctx.stream);
+    return mxfp8_prefill_gemm(qs, *h.entries.mxfp8_prefill, output.data, Mp, Kp, ctx.beta, ctx.stream);
 }
 
 // The source is the weight (Undefined tier, or an FP16 prefill tier without a cache entry): the uncached
