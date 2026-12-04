@@ -64,6 +64,7 @@ Generators:
 | `gen_gemma4v_prompt.py` | `tests/fixtures/gemma4v_prompt.json` | `tests/test_gemma4v_template_prompt.cpp` (text), `tests/test_gemma4v_prompt_tokens.cpp` (ids; HF `Gemma4Processor`, transformers 5.22.1, gemma-4-E4B-it) |
 | `gen_gemma4_mixed_prompt.py` | `tests/fixtures/gemma4_mixed_prompt.json` | `tests/test_gemma4v_template_prompt.cpp` (text), `tests/test_gemma4v_prompt_tokens.cpp` (ids; HF `Gemma4Processor` with pictures and audio clips in part order, transformers 5.22.1, gemma-4-E4B-it) |
 | `gen_tokenizer_golden.py` | `tokenizer_golden_qwen3.h` | `tests/test_tokenizer_compat.cpp` |
+| `gen_qwen4_chat_golden.py` | `qwen4_chat_golden.h` | `tests/test_qwen4_chat_parity.cpp` (checkpoint `encoding_qwen4.py` over tiktoken 0.12.0, 5 chats; `IMP_TEST_MODEL_QWEN4`) |
 | `gen_qwen3_embedding_ref.py` | `qwen3_embedding_ref.json` | `tools/analysis/embed_check.py` (`make test-embed`) |
 | `tests/test_vision_golden.cpp` (dump mode = its own generator) | `vision_encoder_golden.h` | `tests/test_vision_golden.cpp` |
 | `gen_reference.py` | — (none committed) | **dormant** (TEST_AUDIT (retired) §7) — HF layer-by-layer dump infra for future use; no test consumes it |

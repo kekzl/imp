@@ -2,6 +2,7 @@
 
 #include "model/jinja_builtins.h"
 #include "core/logging.h"
+#include "model/chat_data_marks.h"
 
 #include <algorithm>
 #include <charconv>
@@ -37,15 +38,33 @@ std::string upper_ascii(std::string s) {
 
 bool is_ws(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
 
-// str.strip family: chars empty = whitespace.
+// str.strip family: chars empty = whitespace. Data marks (model/chat_data_marks.h, 0xFF + one byte)
+// are transparent: the strip reaches whitespace inside a marked span and keeps the marks.
 std::string strip_chars(const std::string& s, const std::string& chars, bool left, bool right) {
     auto drop = [&](char c) { return chars.empty() ? is_ws(c) : chars.contains(c); };
+    std::string head, tail;
     size_t b = 0, e = s.size();
-    while (left && b < e && drop(s[b]))
-        b++;
-    while (right && e > b && drop(s[e - 1]))
-        e--;
-    return s.substr(b, e - b);
+    while (left && b < e) {
+        if (b + 1 < e && s[b] == kDataMark) {
+            head.append(s, b, 2);
+            b += 2;
+        } else if (drop(s[b])) {
+            b++;
+        } else {
+            break;
+        }
+    }
+    while (right && e > b) {
+        if (e >= b + 2 && s[e - 2] == kDataMark) {
+            tail.insert(0, s, e - 2, 2);
+            e -= 2;
+        } else if (drop(s[e - 1])) {
+            e--;
+        } else {
+            break;
+        }
+    }
+    return head + s.substr(b, e - b) + tail;
 }
 
 std::string replace_n(std::string s, const std::string& from, const std::string& to, int64_t count) {
@@ -274,6 +293,9 @@ Value f_tojson(const Value& v, const Args& a, const Kwargs& kw) {
     }
     o.sort_keys = param(a, kw, 2, "sort_keys", Value(false)).truthy();
     o.ensure_ascii = param(a, kw, 3, "ensure_ascii", Value(false)).truthy();
+    // Serialized request data (tool schemas, non-string content): one plain-data segment.
+    if (DataMarkScope::active())
+        return Value(mark_seg(strip_data_marks(to_json(v, o))));
     return Value(to_json(v, o));
 }
 

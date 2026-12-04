@@ -75,6 +75,23 @@ public:
     void set_use_default_system_prompt(bool v) { use_default_system_prompt_ = v; }
     bool use_default_system_prompt() const { return use_default_system_prompt_; }
 
+    // Chat message data never matches a special token: tokenizer_config.json tokenizer_class
+    // Qwen4Tokenizer, whose reference encoder tokenizes data with allow_special=false.
+    void set_plain_message_data(bool on) { plain_message_data_ = on; }
+    [[nodiscard]] bool plain_message_data() const { return plain_message_data_; }
+
+    // One BPE run over the pieces (tokenizer_special.cpp): plain pieces never match a special
+    // token, the others split on added tokens as encode() does. Byte-level BPE only; other
+    // types encode the concatenation with encode(text, true).
+    struct TextPiece {
+        std::string text;
+        bool plain = false;
+    };
+    std::vector<int32_t> encode_mixed(const std::vector<TextPiece>& pieces) const;
+    // tokenizer_config.json pretokenize_regex against the installed pre-tokenizer, compared on a
+    // probe string that exercises every alternative of the Qwen pattern. false: why says how.
+    [[nodiscard]] bool pretokenizer_agrees(const std::string& regex, std::string* why) const;
+
     // Encode text to token IDs
     // no_prefix=true skips SPM space prefix (for chat template pieces after special tokens)
     std::vector<int32_t> encode(const std::string& text, bool no_prefix = false) const;
@@ -206,6 +223,7 @@ private:
     bool add_bos_ = true;
     bool add_space_prefix_ = true;           // SentencePiece ▁ prefix (false for Gemma)
     bool use_default_system_prompt_ = true;  // false → skip template's hardcoded default system
+    bool plain_message_data_ = false;        // set_plain_message_data
     std::string chat_template_str_;          // Raw Jinja2 template from GGUF
     // encode() applies NFC. tokenizer.json sets it from `normalizer` (HF: null / Replace do not
     // compose, so gpt-oss / Nemotron / Phi-4 / Gemma-4 see NFD input as-is); GGUF: Qwen pre only.

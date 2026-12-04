@@ -9,6 +9,7 @@
 #include "model/hf_config_loader.h"
 #include "model/llm_compressor_loader.h"
 #include "model/ngram_table.h"
+#include "model/qwen4_declared.h"
 #include "model/nvfp4_module_policy.h"
 #include "model/tokenizer.h"
 #include "model/json_util.h"
@@ -1357,7 +1358,7 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
     if (!apply_weights_unless(inkling, wmap, *model, tensor_map))
         return nullptr;  // logged by apply_weights
     install_gemma4_rope_freqs(*model, cfg);
-    if (!open_ple_ngram_tables(*model, model_dir))
+    if (!open_ple_ngram_tables(*model, model_dir) || !check_qwen4_declared(*model))
         return nullptr;
 
     // 6b. GPTQ: validate projections, stamp bits/group_size/zero format for upload_gptq_weight.

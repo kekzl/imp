@@ -8,6 +8,11 @@
 namespace imp {
 
 class Model;
+class Tokenizer;
+
+// tokenizer_config.json flags onto a loaded tokenizer: add_bos/eos, prefix space, default system
+// prompt, BOS/EOS strings, Qwen4Tokenizer plain message data, pretokenize_regex cross-check.
+void apply_tokenizer_flags(Tokenizer& tok, const std::string& model_dir);
 
 // In order: LM head tie, chat template, tokenizer (tiktoken.model, tokenizer.json or tokenizer.model)
 // and its tokenizer_config.json flags, vocab_size fallback, generation_config.json,

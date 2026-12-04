@@ -1,6 +1,7 @@
 #include "model/chat_template.h"
 #include "core/logging.h"
 #include "core/process_diag.h"
+#include "model/chat_data_marks.h"
 
 #include <stdexcept>
 #include <algorithm>
@@ -424,11 +425,21 @@ void ChatTemplate::harmony_open_final_(const Tokenizer& tok, std::vector<int32_t
 
 static jinja::Value json_string_to_value(const std::string& json_str);
 
+// cut_after_final_content on the mark-free text; a marked render keeps its marks, open ones closed.
+static std::string cut_final(const std::string& rendered, const std::string& final_content) {
+    if (!DataMarkScope::active())
+        return ChatTemplate::cut_after_final_content(rendered, final_content);
+    const std::string cut = ChatTemplate::cut_after_final_content(strip_data_marks(rendered), final_content);
+    return cut.empty() ? cut : cut_marked(rendered, cut.size());
+}
+
+// Inside a DataMarkScope (apply_jinja on a plain-data tokenizer) message data carries data marks.
 static jinja::Value::Array build_jinja_messages(const std::vector<ChatMessage>& msgs,
                                                 bool suppress_thinking) {
+    const bool mark = DataMarkScope::active();
     jinja::Value::Array msg_arr;
     for (const auto& m : msgs) {
-        std::string content = m.content;
+        std::string content = mark ? mark_content(m.content) : m.content;
         if (suppress_thinking && m.role == "system") {
             content += " /no_think";
         }
@@ -436,9 +447,15 @@ static jinja::Value::Array build_jinja_messages(const std::vector<ChatMessage>& 
             {"role", jinja::Value(m.role)},
             {"content", jinja::Value(content)},
         });
-        if (!m.reasoning_content.empty()) obj.set("reasoning_content", jinja::Value(m.reasoning_content));
-        if (!m.tool_calls_json.empty())
-            obj.set("tool_calls", json_string_to_value(m.tool_calls_json));
+        if (!m.reasoning_content.empty())
+            obj.set("reasoning_content",
+                    jinja::Value(mark ? mark_seg(m.reasoning_content) : m.reasoning_content));
+        if (!m.tool_calls_json.empty()) {
+            jinja::Value calls = json_string_to_value(m.tool_calls_json);
+            if (mark)
+                mark_tool_calls(calls);
+            obj.set("tool_calls", std::move(calls));
+        }
         if (!m.tool_call_id.empty())
             obj.set("tool_call_id", jinja::Value(m.tool_call_id));
         msg_arr.push_back(std::move(obj));
@@ -716,7 +733,7 @@ std::string ChatTemplate::render_jinja(const Tokenizer& tok, const std::vector<C
         return {};
     }
     if (cont) {
-        rendered = cut_after_final_content(rendered, msgs.back().content);
+        rendered = cut_final(rendered, msgs.back().content);
         if (rendered.empty()) {
             IMP_LOG_WARN(
                 "Jinja2 render dropped the final assistant text; continuing after the generation prompt");
@@ -849,7 +866,7 @@ std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const st
         return {};
     }
     if (cont) {
-        rendered = cut_after_final_content(rendered, msgs.back().content);
+        rendered = cut_final(rendered, msgs.back().content);
         if (rendered.empty())
             return {};  // caller falls back to the text tool prompt, whose apply() continues
     }

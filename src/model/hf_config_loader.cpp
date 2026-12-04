@@ -378,6 +378,9 @@ bool HFConfigLoader::load_tokenizer_flags(const std::string& model_dir, Tokenize
     read_bool("add_eos_token", out.add_eos_token);
     read_bool("add_prefix_space", out.add_prefix_space);
     read_bool("use_default_system_prompt", out.use_default_system_prompt);
+    read_bool("split_special_tokens", out.split_special_tokens);
+    jobj_opt_string(root, "tokenizer_class", out.tokenizer_class);
+    jobj_opt_string(root, "pretokenize_regex", out.pretokenize_regex);
 
     // Read BOS/EOS token content strings — may be plain strings or AddedToken
     // objects ({"__type": "AddedToken", "content": "...", ...}).

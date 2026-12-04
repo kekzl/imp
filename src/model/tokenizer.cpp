@@ -2,6 +2,7 @@
 #include "core/logging.h"
 #include "model/json_util.h"  // shared JValue/JsonParser/jobj_find (was duplicated here)
 #include "model/special_match.h"
+#include "model/tokenizer_special.h"
 #include "model/tokenizer_regex.h"
 #include "model/unicode_class.h"
 #include <algorithm>
@@ -523,59 +524,6 @@ void Tokenizer::build_special_pieces() {
     IMP_LOG_INFO("Tokenizer: %zu special pieces cached for pre-split", special_pieces_.size());
 }
 
-namespace {
-// Split text on cached special pieces. Returns a flat vector where each entry
-// is either {.special_id=-1, .text=..} (BPE-this) or {.special_id=N, .text=""}
-// (emit token N directly). Empty text chunks are dropped.
-struct PieceChunk {
-    std::string text;
-    int32_t special_id = -1;
-};
-bool is_space_at(const std::string& s, size_t k, size_t* len) {
-    return (unicode::cp_class(unicode::decode_utf8_at(s, k, len)) & unicode::kSpace) != 0;
-}
-
-std::vector<PieceChunk> split_on_special(const std::string& text, const SpecialMatcher& matcher,
-                                         const std::vector<std::pair<std::string, int32_t>>& specials,
-                                         const std::vector<uint8_t>& strip) {
-    std::vector<PieceChunk> out;
-    if (specials.empty()) {
-        if (!text.empty())
-            out.push_back({text, -1});
-        return out;
-    }
-    size_t i = 0, cur = 0;
-    while (i < text.size()) {
-        const int s = matcher.match(text, i);  // longest piece at i
-        if (s < 0) {
-            i++;
-            continue;
-        }
-        const auto& [piece, id] = specials[s];
-        const uint8_t st = id >= 0 && static_cast<size_t>(id) < strip.size() ? strip[id] : 0;
-        size_t left = i, len;
-        if (st & 1) {  // lstrip: drop the whitespace run before the token
-            size_t k = cur;
-            for (size_t p = cur; p < i; p += len)
-                if (!is_space_at(text, p, &len))
-                    k = p + len;
-            left = k;
-        }
-        if (left > cur)
-            out.push_back({text.substr(cur, left - cur), -1});
-        out.push_back({"", id});
-        i += piece.size();
-        if (st & 2)  // rstrip: drop the whitespace run after it
-            while (i < text.size() && is_space_at(text, i, &len))
-                i += len;
-        cur = i;
-    }
-    if (text.size() > cur)
-        out.push_back({text.substr(cur), -1});
-    return out;
-}
-}  // namespace
-
 std::vector<int32_t> Tokenizer::encode_spm(const std::string& text, bool no_prefix) const {
     if (text.empty() || vocab_.empty())
         return {};
@@ -978,6 +926,7 @@ std::vector<int32_t> Tokenizer::encode_gpt2(const std::string& text) const {
     // Pre-splits on registered control tokens: models like Qwen3.6/Hermes rely on
     // multi-character markers (e.g. <|im_start|>, <|tool_call>) the pre-tokenizer regex doesn't
     // always isolate cleanly; an explicit longest-match pass guarantees the round-trip.
+    // Inside a PlainTextScope (encode_mixed) the split is a no-op: every byte goes through BPE.
     auto pieces = split_on_special(text, special_matcher_, special_pieces_, strip_flags_);
     std::vector<int32_t> out_ids;
     out_ids.reserve(text.size());

@@ -26,6 +26,8 @@ void parse_hf_tristate_flags(const JValue& root, const JValue& eff, ModelConfig&
 
 // Per-arch hooks, one file each in src/model/hf_config/.
 [[nodiscard]] bool parse_qwen_gdn_config(const JValue& root, const JValue& eff, ModelConfig& cfg);
+// Qwen4Exp keys restating the PLE table, QSA indexer, MTP layer, attention period (qwen4_declared.cpp).
+[[nodiscard]] bool parse_qwen4_declared(const JValue& eff, ModelConfig& cfg);
 [[nodiscard]] bool parse_nemotron_h_config(const JValue& root, const JValue& eff, ModelConfig& cfg);
 [[nodiscard]] bool parse_gpt_oss_config(const JValue& root, const JValue& eff, ModelConfig& cfg);
 [[nodiscard]] bool parse_gemma4_config(const JValue& root, const JValue& eff, ModelConfig& cfg);

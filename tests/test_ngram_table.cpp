@@ -5,6 +5,8 @@
 // shards across two files + F32 scale (Qwen4-35B-A3B: 128 shards in 6 files).
 
 #include "model/ngram_table.h"
+#include "model/model_config.h"
+#include "model/qwen4_declared.h"
 
 #include <gtest/gtest.h>
 
@@ -246,6 +248,44 @@ TEST(NGramTableOpen, ShardsAcrossFilesF32ScaleQwen4Layout) {
     auto t = NGramTable::open(dir.string(), 1, kEos);
     ASSERT_NE(t, nullptr);
     expect_rows(*t);
+    t.reset();
+    fs::remove_all(dir);
+}
+
+// config.json's declared PLE layout against the opened table: the synthetic one has ngram 3, two
+// shards, 6 rows, head vocab 3, PLE tensors at layer 1 (ple_layer_ids [2]).
+TEST(Qwen4Declared, PleDeclarationMatchesOrNamesTheKey) {
+    const fs::path dir = make_table("decl", /*split=*/true, /*f32_scale=*/true);
+    auto t = NGramTable::open(dir.string(), 1, kEos);
+    ASSERT_NE(t, nullptr);
+    ModelConfig cfg;
+    cfg.q4.ple_layer = 1;
+    cfg.q4.ngram_size = 3;
+    cfg.q4.split_ngram_parts = 2;
+    cfg.q4.ngram_rows_multiple = 3;
+    cfg.q4.ngram_vocab_base = 3;
+    EXPECT_TRUE(qwen4_ple_mismatches(cfg, 1, t.get(), 0).empty());
+    // Undeclared keys (0 / -1) check nothing.
+    EXPECT_TRUE(qwen4_ple_mismatches(ModelConfig{}, 7, t.get(), 9).empty());
+
+    auto one_bad = [&](const ModelConfig& c, int ple_layer, const char* key) {
+        const auto bad = qwen4_ple_mismatches(c, ple_layer, t.get(), 0);
+        ASSERT_EQ(bad.size(), 1u) << key;
+        EXPECT_EQ(bad[0].rfind(key, 0), 0u) << bad[0];
+    };
+    one_bad(cfg, 2, "ple_layer_ids");
+    ModelConfig c = cfg;
+    c.q4.ngram_size = 4;
+    one_bad(c, 1, "ngram_size");
+    c = cfg;
+    c.q4.split_ngram_parts = 128;
+    one_bad(c, 1, "split_ngram_parts");
+    c = cfg;
+    c.q4.ngram_rows_multiple = 4;
+    one_bad(c, 1, "make_ngram_vocab_size_divisible_by");
+    c = cfg;
+    c.q4.ngram_vocab_base = 4;
+    one_bad(c, 1, "ngram_vocab_size_base");
     t.reset();
     fs::remove_all(dir);
 }

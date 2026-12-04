@@ -60,6 +60,15 @@ std::expected<VisionConfig, std::string> parse_qwen3vl_vision_config(const JValu
     if (hidden % heads != 0)
         return std::unexpected("vision_config: hidden_size is not divisible by num_heads");
 
+    // The encoder runs tanh GELU (qwen3vl_encoder.cpp) on 3-channel patches (qwen3vl_vision_load.cpp).
+    std::string act = "gelu_pytorch_tanh";
+    jobj_opt_string(vision_cfg, "hidden_act", act);
+    if (act != "gelu_pytorch_tanh")
+        return std::unexpected("vision_config: hidden_act '" + act + "' (the encoder runs tanh GELU)");
+    if (const std::optional<int> ch = get_int(vision_cfg, "in_channels"); ch && *ch != 3)
+        return std::unexpected("vision_config: in_channels " + std::to_string(*ch) +
+                               " (the encoder takes 3)");
+
     // The learned position embedding is a SQUARE grid that gets resampled per
     // image. A non-square count means this parser has the wrong model.
     const int grid = static_cast<int>(std::lround(std::sqrt(static_cast<double>(num_pos))));
