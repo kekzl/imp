@@ -1,8 +1,8 @@
 #pragma once
 
-// File-local helpers shared across the attention_runner.cpp TU, split out
+// File-local helpers of the attention_runner_attend.cpp TU, split out
 // to keep each TU under the file-size gate. Included only by
-// attention_runner.cpp and its dispatch fragments; static helpers assume single-TU inclusion.
+// attention_runner_attend.cpp and its decode/prefill fragments; static helpers assume single-TU inclusion.
 
 #include "compute/attention_fa2_hd512.h"
 #include "exec/attention_dispatch_rules.h"
@@ -250,70 +250,6 @@ struct ApaPagedPrefillArgs {
 static void fa2_prefill_for_replay(const Fa2PrefillArgs& a) {
     if (!try_fa2_fp16qk_prefill(a))
         throw std::runtime_error("chunked_prefill: FA2 declined a capture-replay chunk");
-}
-
-// Fused QKV GEMV dispatch by quant type (all share identical signatures).
-// Arguments in the old parameter order (audit D-11).
-struct GemvQkvFusedArgs {
-    QType qtype{};
-    const void* W_q = nullptr;
-    const void* W_k = nullptr;
-    const void* W_v = nullptr;
-    const block_q8_1* q8_1 = nullptr;
-    const float* d8 = nullptr;
-    half* y_q = nullptr;
-    half* y_k = nullptr;
-    half* y_v = nullptr;
-    int q_rows = 0;
-    int k_rows = 0;
-    int v_rows = 0;
-    int K = 0;
-    cudaStream_t stream = nullptr;
-};
-static void dispatch_gemv_qkv_fused(const GemvQkvFusedArgs& a) {
-    const auto& [qtype, W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K, stream] = a;
-    switch (qtype) {
-        case QType::Q6_K:
-            gemv_qkv_fused_q6k_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                    stream);
-            break;
-        case QType::Q4_0:
-            gemv_qkv_fused_q4_0_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                     stream);
-            break;
-        case QType::Q4_K:
-            gemv_qkv_fused_q4_k_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                     stream);
-            break;
-        case QType::Q5_K:
-            gemv_qkv_fused_q5_k_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                     stream);
-            break;
-        case QType::Q2_K:
-            gemv_qkv_fused_q2_k_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                     stream);
-            break;
-        case QType::Q3_K:
-            gemv_qkv_fused_q3_k_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                     stream);
-            break;
-        case QType::IQ4_NL:
-            gemv_qkv_fused_iq4_nl_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                       stream);
-            break;
-        case QType::IQ4_XS:
-            gemv_qkv_fused_iq4_xs_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                       stream);
-            break;
-        case QType::IQ3_S:
-            gemv_qkv_fused_iq3_s_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                      stream);
-            break;
-        default:
-            gemv_qkv_fused_q8_0_q8_1(W_q, W_k, W_v, q8_1, d8, y_q, y_k, y_v, q_rows, k_rows, v_rows, K,
-                                     stream);
-            break;
-    }
 }
 
 // dispatch_gemv_residual: from executor_gemv_helpers.h

@@ -1,7 +1,8 @@
 #pragma once
 
-// Per-call state and phases of AttentionRunner::run_attention (attention_runner.cpp and its
-// #include'd fragments). The runner's only friend; holds the runner, never GraphExecutor.
+// Per-call state and phases of AttentionRunner::run_attention (attention_runner.cpp,
+// attention_runner_attend.cpp and their #include'd fragments). The runner's only friend; holds the
+// runner, never GraphExecutor.
 // Built on the stack once per layer call; no heap allocation, no virtual call.
 
 #include "compute/attention_paged.h"
@@ -111,7 +112,7 @@ struct AttnLayerPass {
     [[nodiscard]] GemmContext qkv_kv_ctx() const;
     void qkv_bias_and_lora();
 
-    // Q/K/V post-processing (attention_runner.cpp).
+    // Q/K/V post-processing (attention_runner_attend.cpp).
     void finish_kv_inputs();
     void resolve_rope_window();
     void resolve_tables_and_freqs();
@@ -124,7 +125,7 @@ struct AttnLayerPass {
     void kv_share_and_temperature();
     void prepare_attention();
 
-    // Attention dispatch (attention_runner.cpp).
+    // Attention dispatch (attention_runner_attend.cpp).
     void attend();
     void attend_ragged();
     void attend_prefill_single();
