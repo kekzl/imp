@@ -615,6 +615,7 @@ set(IMP_EXEC_SOURCES
     src/exec/attention/vision_bidir_rerun.cpp
     src/exec/executor_forward.cu
     src/exec/executor_forward_diag.cpp
+    src/exec/lm_head_exec.cpp
     src/exec/output/exec_sampler_perplexity.cu
     src/exec/output/exec_sampler_buffers.cpp
     src/exec/output/exec_sampler_prompt_logprobs.cu

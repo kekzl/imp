@@ -13,6 +13,7 @@ set(IMP_FROM_NVCC_SOURCES
     src/exec/steering/exec_steering_lora.cpp
     src/exec/attention/attention_runner_sparse_prefill.cpp
     src/exec/executor_workspace_buffers.cpp
+    src/exec/lm_head_exec.cpp
     src/exec/gdn_ragged.cpp
     src/exec/inkling_forward.cpp
     src/exec/inkling_forward_batch.cpp

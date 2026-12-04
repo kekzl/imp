@@ -91,7 +91,7 @@ void GemmRouter::allocate_smallm_scratch(cudaStream_t stream) {
     for (size_t id = 0; id < svc_.registry.size(); ++id) {
         const WeightHandle& h = svc_.registry.handle(static_cast<TensorID>(id));
         NvFP4QuantResult nv;
-        // The LM head has its own batched paths (executor_forward.cu) and
+        // The LM head has its own batched paths (lm_head_exec.cpp) and
         // would dominate the workspace (vocab x 32 floats).
         if (h.kind == TensorKind::LM_HEAD || !smallm_weight_(h, nv, /*decode_rows=*/true))
             continue;
