@@ -156,6 +156,10 @@ public:
     // runs on the host; a graph replay does not, so the engine calls it before each replayed
     // decode step. No-op when nothing moved or no layer is ready.
     void take_over(cudaStream_t stream);
+    // Stages every key of each non-tiered layer whose pool holds all 3 * n_experts of them, on
+    // `stream`: prefill staging reads only resolved slots, so an unwarmed key crossed PCIe on every
+    // prefill (Qwen4-35B-A3B, fresh server: 4857 tok/s at 3789 tokens). Returns the layers warmed.
+    int warm_full_layers(int top_k, cudaStream_t stream);
 
     // Prefill staging on `stream`: copies every expert the routing touched
     // (expert_offsets[e + 1] > expert_offsets[e]) for all three projections from the mapped

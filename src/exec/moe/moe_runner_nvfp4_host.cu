@@ -124,10 +124,13 @@ bool MoeRunner::init_device_expert_cache() {
     }
     const int top_k = std::max(1, svc_.model->config().n_experts_active);
     svc_.dev_expert_cache.set_host_pool_mib(moe_section(svc_.dispatch_policy()).host_expert_pool_mib);
-    if (!svc_.dev_expert_cache.init(*svc_.model, svc_.expert_cache, svc_.vram, top_k))
+    if (!svc_.dev_expert_cache.init(*svc_.model, svc_.expert_cache, svc_.vram, top_k)) {
         IMP_LOG_INFO(
             "Device expert cache: not built (no host-resident NVFP4 / GGUF layer in a mapped "
             "pinned slab, or the pool is too small); the host LRU path serves decode");
+    } else if (const int warmed = svc_.dev_expert_cache.warm_full_layers(top_k, nullptr); warmed > 0) {
+        IMP_LOG_INFO("Device expert cache: %d layer(s) hold every expert, all slots staged at load", warmed);
+    }
     init_shexp_overlap_();
     init_gather_overlap_();
     return device_expert_cache_covers_host_layers();
