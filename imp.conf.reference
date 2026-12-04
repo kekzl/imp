@@ -540,6 +540,10 @@ nvfp4_gdn_proj_prefill = "in"
 # take the same route, o_proj with its residual (Qwen4-35B-A3B 45k PPL
 # 4.4628 -> 4.4489).
 mxfp8_gdn_proj_prefill = "auto"
+# MXFP8 copies of the shared-expert gate/up/down for prompt rows (M > 32) on the
+# same MXFP8 tile GEMM; the F16 source stays for decode rows. Qwen4-35B-A3B: 120
+# copies of 1 MiB plus scales. auto|off = cuBLAS FP16; on = the copies.
+mxfp8_shared_ffn_prefill = "auto"
 # FP8 E4M3 decode sidecar for FULL-PRECISION attention projections, same
 # per-row-scale mechanism as the GDN/SSM FP8 decode sidecar, decode-only (#984).
 # "auto" = full q/k/v/o on gpt-oss and Qwen4Exp (Flash-Next: decode +4.4 %, decode-path

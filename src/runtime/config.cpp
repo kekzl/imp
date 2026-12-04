@@ -274,6 +274,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("gemm.nvfp4_prompt_a16_moe", cfg.gemm->nvfp4_prompt_a16_moe);
     S("gemm.nvfp4_gdn_proj_prefill", cfg.gemm->nvfp4_gdn_proj_prefill);
     S("gemm.mxfp8_gdn_proj_prefill", cfg.gemm->mxfp8_gdn_proj_prefill);
+    T("gemm.mxfp8_shared_ffn_prefill", cfg.gemm->mxfp8_shared_ffn_prefill);
     S("gemm.fp8_attn_proj", cfg.gemm->fp8_attn_proj);
     T("gemm.fp8_ffn_proj", cfg.gemm->fp8_ffn_proj);
     T("gemm.i8_attn_proj", cfg.gemm->i8_attn_proj);
