@@ -432,7 +432,7 @@ private:
     // ── SWA-aware KV sizing (kv_cache.swa_sizing) ────────────────────
     // Resolved once in init_kv_cache (gate + geometry). When active, every
     // forward's SWA layers go through the parallel SWA-group block tables;
-    // the engine calls kv_manager_->swa_prepare/swa_trim around each
+    // the engine calls kv_manager_->swa().prepare/trim around each
     // forwarded token range (prefill chunks, decode steps, on-device
     // bursts, spec verify chunks).
     bool swa_sizing_active_ = false;

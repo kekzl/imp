@@ -209,13 +209,13 @@ void BatchingEngine::apply_session_ops_(imp::KVCacheManager* kv, int ttl_s) {
         closes.swap(session_closes_);
     }
     for (const auto& id : closes)
-        (void)kv->close_session(id);
+        (void)kv->pins().close_session(id);
     const auto now = std::chrono::steady_clock::now();
     if (ttl_s <= 0 || now < next_session_sweep_)
         return;
     next_session_sweep_ = now + std::chrono::seconds(1);
     const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    (void)kv->expire_sessions(now_ms, static_cast<int64_t>(ttl_s) * 1000);
+    (void)kv->pins().expire_sessions(now_ms, static_cast<int64_t>(ttl_s) * 1000);
 }
 
 int BatchingEngine::queue_depth() const {

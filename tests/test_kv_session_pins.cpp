@@ -43,7 +43,7 @@ int SessionTurn(KVCacheManager* mgr, int seq_id, const char* session, int n_full
 int TurnTwoHitAfterFiller(bool pin) {
     auto mgr = MakeManager(8);
     mgr->set_prefix_caching_enabled(true);
-    mgr->set_pin_budget_blocks(4);
+    mgr->pins().set_pin_budget_blocks(4);
     EXPECT_EQ(SessionTurn(mgr.get(), 0, pin ? "A" : nullptr, 2, 100, 0), 0);
     EXPECT_EQ(SessionTurn(mgr.get(), 1, nullptr, 6, 1000, 1), 0);
     EXPECT_EQ(SessionTurn(mgr.get(), 2, nullptr, 6, 2000, 2), 0);
@@ -68,19 +68,19 @@ TEST(KVSessionPins, EvictionTakesUnpinnedLruFirst) {
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_FALSE(mgr->evict_cached_block());
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 }
 
 TEST(KVSessionPins, NextTurnReplacesThePin) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);
     EXPECT_EQ(SessionTurn(mgr.get(), 0, "A", 2, 100, 0), 0);
-    EXPECT_EQ(mgr->num_sessions(), 1);
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_sessions(), 1);
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), 2);
     EXPECT_EQ(SessionTurn(mgr.get(), 1, "A", 3, 100, 1), 2);  // turn 2 reuses turn 1's blocks
-    EXPECT_EQ(mgr->num_sessions(), 1);
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), 3);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 3);
+    EXPECT_EQ(mgr->pins().num_sessions(), 1);
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), 3);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 3);
 }
 
 TEST(KVSessionPins, CloseReleasesItsBlocks) {
@@ -88,12 +88,12 @@ TEST(KVSessionPins, CloseReleasesItsBlocks) {
     mgr->set_prefix_caching_enabled(true);
     SessionTurn(mgr.get(), 0, "A", 2, 100, 0);
     SessionTurn(mgr.get(), 1, "B", 1, 900, 0);
-    EXPECT_EQ(mgr->close_session("A"), 2);
-    EXPECT_EQ(mgr->close_session("A"), 0);  // idempotent
-    EXPECT_EQ(mgr->close_session("nope"), 0);
-    EXPECT_EQ(mgr->num_sessions(), 1);
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), 1);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 1);
+    EXPECT_EQ(mgr->pins().close_session("A"), 2);
+    EXPECT_EQ(mgr->pins().close_session("A"), 0);  // idempotent
+    EXPECT_EQ(mgr->pins().close_session("nope"), 0);
+    EXPECT_EQ(mgr->pins().num_sessions(), 1);
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), 1);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 1);
     EXPECT_EQ(mgr->num_reclaimable_cached_blocks(), 2);
 }
 
@@ -102,50 +102,50 @@ TEST(KVSessionPins, TtlExpiresIdleSessionsOnly) {
     mgr->set_prefix_caching_enabled(true);
     SessionTurn(mgr.get(), 0, "A", 2, 100, 0);
     SessionTurn(mgr.get(), 1, "B", 2, 900, 5000);
-    EXPECT_EQ(mgr->expire_sessions(7000, 0), 0);     // ttl 0: no TTL
-    EXPECT_EQ(mgr->expire_sessions(6000, 6000), 0);  // A idle exactly ttl: kept
-    EXPECT_EQ(mgr->expire_sessions(7000, 6000), 1);  // A idle 7000 > 6000
-    EXPECT_EQ(mgr->num_sessions(), 1);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().expire_sessions(7000, 0), 0);     // ttl 0: no TTL
+    EXPECT_EQ(mgr->pins().expire_sessions(6000, 6000), 0);  // A idle exactly ttl: kept
+    EXPECT_EQ(mgr->pins().expire_sessions(7000, 6000), 1);  // A idle 7000 > 6000
+    EXPECT_EQ(mgr->pins().num_sessions(), 1);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
     SessionTurn(mgr.get(), 2, "B", 2, 900, 10000);  // a new turn refreshes B
-    EXPECT_EQ(mgr->expire_sessions(15000, 6000), 0);
-    EXPECT_EQ(mgr->expire_sessions(16001, 6000), 1);
-    EXPECT_EQ(mgr->num_sessions(), 0);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 0);
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), 0);
+    EXPECT_EQ(mgr->pins().expire_sessions(15000, 6000), 0);
+    EXPECT_EQ(mgr->pins().expire_sessions(16001, 6000), 1);
+    EXPECT_EQ(mgr->pins().num_sessions(), 0);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 0);
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), 0);
 }
 
 TEST(KVSessionPins, BudgetUnpinsLeastRecentlyPinnedSession) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);
-    mgr->set_pin_budget_blocks(4);
+    mgr->pins().set_pin_budget_blocks(4);
     SessionTurn(mgr.get(), 0, "A", 2, 100, 0);
     SessionTurn(mgr.get(), 1, "B", 2, 900, 1);
     SessionTurn(mgr.get(), 2, "A", 2, 100, 2);  // A pinned again: B is now the oldest pin
     SessionTurn(mgr.get(), 3, "C", 2, 1700, 3);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 4);
-    EXPECT_EQ(mgr->num_sessions(), 2);
-    EXPECT_EQ(mgr->close_session("B"), 0);  // B was released by the budget
-    EXPECT_EQ(mgr->close_session("A"), 2);
-    EXPECT_EQ(mgr->close_session("C"), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 4);
+    EXPECT_EQ(mgr->pins().num_sessions(), 2);
+    EXPECT_EQ(mgr->pins().close_session("B"), 0);  // B was released by the budget
+    EXPECT_EQ(mgr->pins().close_session("A"), 2);
+    EXPECT_EQ(mgr->pins().close_session("C"), 2);
 }
 
 TEST(KVSessionPins, ShareTheCacheControlBudget) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);
-    mgr->set_pin_budget_blocks(3);
+    mgr->pins().set_pin_budget_blocks(3);
     const auto cc = Tokens(2, 100);  // cache_control pin (pin_prefix), oldest owner
     ASSERT_EQ(mgr->allocate_blocks_with_prefix(0, cc), 0);
     mgr->register_block_hashes(0, cc);
     mgr->pin_prefix(0, 2);
     mgr->free_sequence(0);
     SessionTurn(mgr.get(), 1, "A", 2, 900, 0);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);  // budget 3: the cache_control pin went first
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);  // budget 3: the cache_control pin went first
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), 2);
     SessionTurn(mgr.get(), 2, "B", 5, 1700, 1);  // larger than the budget: capped, A released
-    EXPECT_EQ(mgr->num_pinned_blocks(), 3);
-    EXPECT_EQ(mgr->num_sessions(), 1);
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), 3);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 3);
+    EXPECT_EQ(mgr->pins().num_sessions(), 1);
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), 3);
 }
 
 // #2503: budget 0 (server.prefix_pin_budget_pct = 0) = no cache_control pin and no session pin.
@@ -153,16 +153,16 @@ TEST(KVSessionPins, ShareTheCacheControlBudget) {
 int PinnedAfterCacheControlAndSession(int budget_blocks) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);
-    mgr->set_pin_budget_blocks(budget_blocks);
+    mgr->pins().set_pin_budget_blocks(budget_blocks);
     const auto cc = Tokens(2, 100);
     EXPECT_EQ(mgr->allocate_blocks_with_prefix(0, cc), 0);
     mgr->register_block_hashes(0, cc);
     mgr->pin_prefix(0, 2);
     mgr->free_sequence(0);
     SessionTurn(mgr.get(), 1, "A", 2, 900, 0);
-    EXPECT_EQ(mgr->num_sessions(), budget_blocks == 0 ? 0 : 1);
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), budget_blocks == 0 ? 0 : 2);
-    return mgr->num_pinned_blocks();
+    EXPECT_EQ(mgr->pins().num_sessions(), budget_blocks == 0 ? 0 : 1);
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), budget_blocks == 0 ? 0 : 2);
+    return mgr->pins().num_pinned_blocks();
 }
 
 TEST(KVSessionPins, BudgetZeroMeansNoPins) {
@@ -173,10 +173,10 @@ TEST(KVSessionPins, BudgetZeroMeansNoPins) {
 
 TEST(KVSessionPins, BudgetZeroKeepsStreamingSinkPins) {
     auto mgr = MakeManager(32);
-    mgr->set_pin_budget_blocks(0);
+    mgr->pins().set_pin_budget_blocks(0);
     ASSERT_TRUE(mgr->allocate_blocks(0, 20));
     EXPECT_EQ(mgr->evict_middle_blocks(0, /*n_sink_tokens=*/4, /*n_window_tokens=*/64), 14);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 1);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 1);
 }
 
 TEST(KVSessionPins, ReleaseIdlePinsKeepsLiveSequencePins) {
@@ -185,11 +185,11 @@ TEST(KVSessionPins, ReleaseIdlePinsKeepsLiveSequencePins) {
     SessionTurn(mgr.get(), 0, "A", 2, 100, 0);
     ASSERT_TRUE(mgr->allocate_blocks(5, 20));
     EXPECT_EQ(mgr->evict_middle_blocks(5, /*n_sink_tokens=*/4, /*n_window_tokens=*/64), 14);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 3);  // 2 session + 1 sink of live seq 5
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 3);  // 2 session + 1 sink of live seq 5
     EXPECT_EQ(mgr->release_idle_pins(), 2);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 1);
-    EXPECT_EQ(mgr->num_sessions(), 0);
-    EXPECT_EQ(mgr->num_session_pinned_blocks(), 0);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 1);
+    EXPECT_EQ(mgr->pins().num_sessions(), 0);
+    EXPECT_EQ(mgr->pins().num_session_pinned_blocks(), 0);
 }
 
 // 2026-11-30, Flash-Next 209k tokens: turn N's session pin kept turn N+1 (same prefix, near the pool
@@ -197,9 +197,9 @@ TEST(KVSessionPins, ReleaseIdlePinsKeepsLiveSequencePins) {
 TEST(KVSessionPins, PinNeverKeepsAFittingPromptOutOfAnIdlePool) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);
-    mgr->set_pin_budget_blocks(4);
+    mgr->pins().set_pin_budget_blocks(4);
     SessionTurn(mgr.get(), 0, "A", 12, 100, 0);
-    ASSERT_EQ(mgr->num_pinned_blocks(), 4);
+    ASSERT_EQ(mgr->pins().num_pinned_blocks(), 4);
     ASSERT_FALSE(mgr->can_allocate(14));
     Scheduler sched(4);
     sched.set_kv_manager(mgr.get());
@@ -212,7 +212,7 @@ TEST(KVSessionPins, PinNeverKeepsAFittingPromptOutOfAnIdlePool) {
     std::vector<std::shared_ptr<Request>> prefill, decode;
     sched.schedule(prefill, decode);
     ASSERT_EQ(prefill.size(), 1u);
-    EXPECT_EQ(mgr->num_sessions(), 0);
+    EXPECT_EQ(mgr->pins().num_sessions(), 0);
 }
 
 }  // namespace

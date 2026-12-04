@@ -175,12 +175,13 @@ PlanResult plan_memory(const PlanInput& in);   // pure, deterministic, never tou
 
 ### A5.1 Paged KV + prefix cache + pinning
 
-A KV block has **two** refcount holders, not three (COW-fork does not exist, archive A1.6): `seq_blocks_[seq_id]` (an active sequence's positional block table) and the cached LRU (`cached_blocks_lru_`, the content-addressed prefix cache; holds a `BlockRef` per entry). `pinned_blocks_`/`pin_refcount_` is an **eviction-policy overlay**, not a holder: a pinned block stays alive because the cached LRU already holds it at count 1, pinning only stops `reclaim_cached_block()` rotating past it.
+A KV block has **two** refcount holders, not three (COW-fork does not exist, archive A1.6): `seq_blocks_[seq_id]` (an active sequence's positional block table) and the cached LRU (`cached_blocks_lru_`, the content-addressed prefix cache; holds a `BlockRef` per entry). `KvPinSet` (`src/memory/kv_pin_set.h`, `pinned_blocks_`/`pin_refcount_`) is an **eviction-policy overlay**, not a holder: a pinned block stays alive because the cached LRU already holds it at count 1, pinning only stops `reclaim_cached_block()` rotating past it.
 
 **Rule: the `BlockPool` owns the memory; nobody else does.** A block returns to the free list when and only when its last `BlockRef` is destroyed.
 
 - `free_sequence()` moves its reference into the cache or lets it drop, no "skip the free" branches.
 - StreamingLLM eviction (`evict_middle_blocks()`) must keep the block-table *length* for kernel positional alignment, so `seq_blocks_` is `std::vector<std::optional<BlockRef>>`, `nullopt` the hole.
+- `KVCacheManager` keeps the tables and the cached LRU; hash bindings live in `KvBindingIndex` (`src/memory/kv_binding_index.h`), SWA-group tables in `KvSwaTables` (`src/memory/kv_swa_tables.h`), neither holds a `BlockRef`.
 
 **The KV-pressure valve counts reclaimable blocks (#1879).** Until 2026-09-03 the "pool over 90% full" check compared the free list against the blocks live sequences hold, so a pool one third full of reclaimable prefix-cache blocks read as full and every wave after the first ran eager (measured: 2387 -> 1458-1485 tok/s aggregate). Fixed by adding `num_reclaimable_cached_blocks()` to the comparison.
 

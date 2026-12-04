@@ -183,7 +183,7 @@ private:
     // SWA window snapshots (kv_cache.swa_snapshot_mb): packed windowed-layer
     // KV per prefix hash, makes prefix caching valid under SWA sizing.
     std::unique_ptr<RecurrentSnapshotStore> swa_snapshots_;
-    VramOwned<char> swa_snap_slab_;    // pack/save scratch, swa_snapshot_bytes()
+    VramOwned<char> swa_snap_slab_;    // pack/save scratch, swa().snapshot_bytes()
     VramOwned<float> phrase_scratch_;  // [vocab] token-0 logits for a resample
     std::unordered_map<int, std::unique_ptr<PhraseRecurrent, PhraseRecurrentFree>> phrase_rec_;
 };

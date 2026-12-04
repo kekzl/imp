@@ -1,5 +1,4 @@
 #include "memory/kv_cache_manager.h"
-#include "memory/device_alloc_all.h"
 #include "core/logging.h"
 
 #include <algorithm>
@@ -13,7 +12,7 @@ namespace imp {
 
 void KVCacheManager::drop_stale_hash_if_last(int block_id) {
     if (block_id >= 0 && cache_->ref_count(block_id) == 1)
-        unbind_block_(block_id);
+        bindings_.unbind(block_id);
 }
 
 void KVCacheManager::rollback_partial_allocation(int seq_id, SeqBlocks& blocks, std::vector<size_t>& hashes,
@@ -23,10 +22,10 @@ void KVCacheManager::rollback_partial_allocation(int seq_id, SeqBlocks& blocks, 
         const int id = blocks.id_at(j);
         // A block taken from the cache goes back bound: freeing it broke the chains naming it.
         if (id >= 0 && std::ranges::find(from_cache, id) != from_cache.end() && cache_->ref_count(id) == 1 &&
-            has_binding_(id) && !cached_blocks_map_.contains(id)) {
+            bindings_.has_binding(id) && !cached_blocks_map_.contains(id)) {
             cached_blocks_lru_.push_back(id);
             cached_blocks_map_.emplace(id, CachedEntry{std::prev(cached_blocks_lru_.end()), blocks.take(j)});
-            if (!pinned_blocks_.contains(id))
+            if (!pins_.contains(id))
                 reclaimable_cached_count_++;
             continue;
         }
@@ -40,20 +39,16 @@ void KVCacheManager::rollback_partial_allocation(int seq_id, SeqBlocks& blocks, 
     }
 }
 
-// ─── Construction / destruction ──────────────────────────────────────
+// ─── Construction ────────────────────────────────────────────────────
 
-KVCacheManager::KVCacheManager(std::unique_ptr<KVCache> cache) : cache_(std::move(cache)) {}
-
-KVCacheManager::~KVCacheManager() {
-    if (h_swa_descs_) {
-        IMP_CUDA_CHECK_LOG(cudaFreeHost(h_swa_descs_));
-        h_swa_descs_ = nullptr;
-    }
-    if (d_swa_descs_) {
-        device_free_all(d_swa_descs_);
-        d_swa_descs_ = nullptr;
-    }
-}
+// A pinned block is not reclaimable while the cache lists it (MEMORY.md A5.1).
+KVCacheManager::KVCacheManager(std::unique_ptr<KVCache> cache)
+    : cache_(std::move(cache)),
+      pins_([this](int block_id, bool pinned) {
+          if (cached_blocks_map_.contains(block_id))
+              reclaimable_cached_count_ += pinned ? -1 : 1;
+      }),
+      swa_(cache_.get(), &seq_blocks_) {}
 
 // ─── Hashing utility ─────────────────────────────────────────────────
 
@@ -136,12 +131,12 @@ void KVCacheManager::free_sequence(int seq_id) {
         // evict_middle_blocks (StreamingLLM). Nothing to hand over.
         if (block_id < 0)
             continue;
-        if (prefix_caching_enabled_ && !pinned_blocks_.contains(block_id)) {
+        if (prefix_caching_enabled_ && !pins_.contains(block_id)) {
             if (cached_blocks_map_.contains(block_id))
                 n_inmap++;  // already listed by the cache: a stale entry, this block was reused
             else if (cache_->ref_count(block_id) != 1)
                 n_shared++;
-            else if (!has_binding_(block_id))
+            else if (!bindings_.has_binding(block_id))
                 n_unhashed++;
             else
                 n_cached++;
@@ -149,7 +144,7 @@ void KVCacheManager::free_sequence(int seq_id) {
         // Pinned blocks survive free_sequence: keep ref_count=1, add to
         // cached LRU for reuse. They remain in pinned_blocks_ and cannot
         // be evicted until unpin_prefix() is called.
-        if (pinned_blocks_.contains(block_id)) {
+        if (pins_.contains(block_id)) {
             // Pinned blocks: keep alive with ref_count=1, add to cached LRU
             // so num_cached_blocks() reports them, but do NOT count as
             // reclaimable (pinned blocks cannot be evicted until unpinned).
@@ -170,7 +165,7 @@ void KVCacheManager::free_sequence(int seq_id) {
         if (prefix_caching_enabled_ && cache_->ref_count(block_id) == 1) {
             // This sequence is the last reference. Check if the block is
             // registered in the hash table (or as a shadow version) for potential reuse.
-            if (has_binding_(block_id)) {
+            if (bindings_.has_binding(block_id)) {
                 // Move this sequence's reference into the cache.
                 if (!cached_blocks_map_.contains(block_id)) {
                     cached_blocks_lru_.push_back(block_id);
@@ -193,13 +188,7 @@ void KVCacheManager::free_sequence(int seq_id) {
     seq_block_hashes_.erase(seq_id);
 
     // SWA table: free every live SWA-group block (never hashed/pinned/shared).
-    if (auto sit = seq_swa_blocks_.find(seq_id); sit != seq_swa_blocks_.end()) {
-        for (int bid : sit->second)
-            if (bid >= 0)
-                cache_->free_swa_block(bid);
-        seq_swa_blocks_.erase(sit);
-        swa_trim_cursor_.erase(seq_id);
-    }
+    swa_.release(seq_id);
 
     // Remove from LRU tracking.
     auto lru_it = lru_map_.find(seq_id);
@@ -245,7 +234,7 @@ int KVCacheManager::evict_lru() {
     // preempt-and-recompute path.
     for (auto it = lru_order_.begin(); it != lru_order_.end(); ++it) {
         int candidate = *it;
-        if (pinned_seq_blocks_.contains(candidate))
+        if (pins_.has_owner(candidate))
             continue;
         free_sequence(candidate);  // also removes from lru_order_ / lru_map_
         return candidate;
@@ -305,7 +294,7 @@ int KVCacheManager::longest_cached_prefix_blocks(std::span<const int32_t> tokens
             parent_hash);
         chain_hashes.push_back(h);
         parent_hash = h;
-        const bool dev = block_hash_to_id_.contains(h);
+        const bool dev = bindings_.contains(h);
         if (dev && on_device == b)
             on_device = b + 1;
         if (chain_intact && (dev || (host_spill_ && host_spill_->contains(h)))) {
@@ -329,22 +318,21 @@ int KVCacheManager::longest_cached_prefix_blocks(std::span<const int32_t> tokens
 
 int KVCacheManager::reusable_block_(size_t block_hash, const KvChainLink* link) {
     if (link != nullptr) {
-        const int cb = link->hash == block_hash ? device_block_of_(*link) : -1;
+        const int cb = link->hash == block_hash ? bindings_.device_block_of(*link) : -1;
         const bool alive = cb >= 0 && (cached_blocks_map_.contains(cb) || cache_->ref_count(cb) > 0);
         return alive ? cb : -1;
     }
-    auto hit = block_hash_to_id_.find(block_hash);
-    if (hit == block_hash_to_id_.end())
+    const int hit = bindings_.primary(block_hash);
+    if (hit < 0)
         return -1;
-    if (cache_->ref_count(hit->second) == 0 && !cached_blocks_map_.contains(hit->second)) {
+    if (cache_->ref_count(hit) == 0 && !cached_blocks_map_.contains(hit)) {
         // Stale entry: the mapped block is free-listed (ref 0, not cached). Reusing it would
         // double-own the block. Drop the entry loudly and treat as a miss.
-        IMP_LOG_WARN("prefix cache: stale hash entry for free block %d — dropping", hit->second);
-        block_id_to_hash_.erase(hit->second);
-        block_hash_to_id_.erase(hit);
+        IMP_LOG_WARN("prefix cache: stale hash entry for free block %d — dropping", hit);
+        bindings_.erase_primary(block_hash);
         return -1;
     }
-    return hit->second;
+    return hit;
 }
 
 bool KVCacheManager::take_block_(SeqBlocks& blocks, int block_id) {
@@ -358,7 +346,7 @@ bool KVCacheManager::take_block_(SeqBlocks& blocks, int block_id) {
     cached_blocks_lru_.erase(cached_it->second.lru_it);
     blocks.push(std::move(cached_it->second.ref));
     cached_blocks_map_.erase(cached_it);
-    if (!pinned_blocks_.contains(block_id))
+    if (!pins_.contains(block_id))
         reclaimable_cached_count_--;
     return true;
 }
@@ -508,8 +496,8 @@ void KVCacheManager::register_block_hashes(int seq_id, std::span<const int32_t> 
         int block_id = blocks.id_at(static_cast<size_t>(b));
         if (b < static_cast<int>(hashes.size()) && hashes[b] != 0) {
             size_t existing_hash = hashes[b];
-            if (!block_hash_to_id_.contains(existing_hash)) {
-                bind_(existing_hash, block_id);
+            if (!bindings_.contains(existing_hash)) {
+                bindings_.bind(existing_hash, block_id);
             }
             parent_hash = existing_hash;
             continue;
@@ -523,45 +511,15 @@ void KVCacheManager::register_block_hashes(int seq_id, std::span<const int32_t> 
             hashes.push_back(block_hash);
         }
 
-        if (!block_hash_to_id_.contains(block_hash)) {
-            bind_(block_hash, block_id);
-        } else if (block_hash_to_id_[block_hash] != block_id) {
+        if (!bindings_.contains(block_hash)) {
+            bindings_.bind(block_hash, block_id);
+        } else if (bindings_.primary(block_hash) != block_id) {
             IMP_LOG_DEBUG(
                 "prefix cache: seq %d block %d hash %zx already maps to block %d (this one stays unhashed)",
-                seq_id, b, block_hash, block_hash_to_id_[block_hash]);
+                seq_id, b, block_hash, bindings_.primary(block_hash));
         }
 
         parent_hash = block_hash;
-    }
-}
-
-void KVCacheManager::bind_(size_t hash, int block_id) {
-    block_hash_to_id_[hash] = block_id;
-    block_id_to_hash_[block_id] = hash;
-    // A shadow of the same hash promoted to primary keeps its serial: its chains stay intact.
-    if (auto s = shadow_id_to_hash_.find(block_id); s != shadow_id_to_hash_.end()) {
-        const bool same = s->second == hash;
-        shadow_id_to_hash_.erase(s);
-        if (same && block_bind_serial_.contains(block_id))
-            return;
-    }
-    block_bind_serial_[block_id] = next_bind_serial_++;
-}
-
-void KVCacheManager::unbind_block_(int block_id) {
-    shadow_id_to_hash_.erase(block_id);
-    if (auto it = block_id_to_hash_.find(block_id); it != block_id_to_hash_.end()) {
-        if (auto h = block_hash_to_id_.find(it->second);
-            h != block_hash_to_id_.end() && h->second == block_id)
-            block_hash_to_id_.erase(h);
-        block_id_to_hash_.erase(it);
-    }
-    block_bind_serial_.erase(block_id);
-    if (auto o = block_origin_.find(block_id); o != block_origin_.end()) {
-        if (auto r = restored_by_serial_.find(o->second.serial);
-            r != restored_by_serial_.end() && r->second == block_id)
-            restored_by_serial_.erase(r);
-        block_origin_.erase(o);
     }
 }
 
@@ -569,7 +527,7 @@ void KVCacheManager::unbind_block_(int block_id) {
 BlockRef KVCacheManager::allocate_block_ref_with_eviction() {
     BlockRef ref = acquire_block_with_eviction_();
     if (ref)
-        unbind_block_(ref.id());
+        bindings_.unbind(ref.id());
     return ref;
 }
 
@@ -593,24 +551,23 @@ std::vector<KvChainLink> KVCacheManager::adopt_chain(int seq_id, std::span<const
         const int own = it->second.id_at(static_cast<size_t>(b));
         if (own < 0)
             return {};
-        auto hit = block_hash_to_id_.find(hash);
-        if (hit == block_hash_to_id_.end()) {
-            // A shadow of this hash whose primary was reclaimed is promoted: bind_ keeps its
+        const int hit = bindings_.primary(hash);
+        if (hit < 0) {
+            // A shadow of this hash whose primary was reclaimed is promoted: bind keeps its
             // serial and origin, so the chains naming it stay intact.
-            if (auto s = shadow_id_to_hash_.find(own); s == shadow_id_to_hash_.end() || s->second != hash)
-                unbind_block_(own);
-            bind_(hash, own);
-        } else if (auto s = shadow_id_to_hash_.find(own);
-                   hit->second != own && (s == shadow_id_to_hash_.end() || s->second != hash)) {
+            if (!bindings_.is_shadow_of(own, hash))
+                bindings_.unbind(own);
+            bindings_.bind(hash, own);
+        } else if (hit != own && !bindings_.is_shadow_of(own, hash)) {
             // Another forward's block keeps the binding (and its snapshots); this KV becomes a shadow.
-            unbind_block_(own);
-            shadow_id_to_hash_[own] = hash;
-            block_bind_serial_[own] = next_bind_serial_++;
+            bindings_.unbind(own);
+            bindings_.bind_shadow(hash, own);
             IMP_LOG_DEBUG(
                 "prefix cache: snapshot chain of seq %d keeps block %d hash %zx as shadow %d (primary %d)",
-                seq_id, b, hash, own, hit->second);
+                seq_id, b, hash, own, hit);
         }
-        chain.push_back(identity_(hash, own));  // a restored block names the binding its KV came from
+        // A restored block names the binding its KV came from.
+        chain.push_back(bindings_.identity(hash, own));
     }
     return chain;
 }
@@ -627,23 +584,21 @@ void KVCacheManager::register_partial_block(int seq_id, std::span<const int32_t>
     if (it == seq_blocks_.end())
         return;
     const int block_id = it->second.id_at(static_cast<size_t>(n / bs));
-    if (block_id < 0 || block_id_to_hash_.contains(block_id))
+    if (block_id < 0 || bindings_.is_primary(block_id))
         return;
-    if (block_hash_to_id_.contains(key))
+    if (bindings_.contains(key))
         return;  // same transcript already cached
-    bind_(key, block_id);
+    bindings_.bind(key, block_id);
 }
 
 int KVCacheManager::hold_cached_block(size_t key, int seq_id) {
     release_held_block(seq_id);
-    auto hit = block_hash_to_id_.find(key);
-    if (hit == block_hash_to_id_.end())
+    const int block_id = bindings_.primary(key);
+    if (block_id < 0)
         return -1;
-    const int block_id = hit->second;
     if (cache_->ref_count(block_id) == 0) {
         // Stale entry on a free-listed block (allocate_blocks_with_prefix drops these too).
-        block_id_to_hash_.erase(block_id);
-        block_hash_to_id_.erase(hit);
+        bindings_.erase_primary(key);
         return -1;
     }
     held_blocks_.emplace(seq_id, cache_->share_block(block_id));
@@ -683,12 +638,12 @@ int KVCacheManager::reclaim_cached_block() {
     // Skip pinned blocks at the front of the LRU. Bounded by the list size
     // so a drifted reclaimable count can never spin on a pinned-only LRU.
     for (size_t n = cached_blocks_lru_.size(); n > 0; --n) {
-        if (!pinned_blocks_.contains(cached_blocks_lru_.front()))
+        if (!pins_.contains(cached_blocks_lru_.front()))
             break;
         // Move pinned block to the back so we don't re-scan it
         cached_blocks_lru_.splice(cached_blocks_lru_.end(), cached_blocks_lru_, cached_blocks_lru_.begin());
     }
-    if (cached_blocks_lru_.empty() || pinned_blocks_.contains(cached_blocks_lru_.front()))
+    if (cached_blocks_lru_.empty() || pins_.contains(cached_blocks_lru_.front()))
         return -1;
 
     int block_id = cached_blocks_lru_.front();
@@ -698,11 +653,9 @@ int KVCacheManager::reclaim_cached_block() {
 
     // Remove from hash tables (spilling the KV to the host tier first when it is on).
     // A shadow goes too: it is the KV a recurrent snapshot chain names (#2409).
-    if (auto h = block_id_to_hash_.find(block_id); h != block_id_to_hash_.end() && host_spill_)
-        spill_block_(block_id, h->second);
-    else if (auto s = shadow_id_to_hash_.find(block_id); s != shadow_id_to_hash_.end() && host_spill_)
-        spill_block_(block_id, s->second);
-    unbind_block_(block_id);  // primary or shadow binding and its serial
+    if (size_t hash = 0; host_spill_ && bindings_.bound_hash(block_id, &hash))
+        spill_block_(block_id, hash);
+    bindings_.unbind(block_id);  // primary or shadow binding and its serial
 
     // Dropping the cache's reference is what returns the block to the pool —
     // there is no separate free_block() call any more.
@@ -722,9 +675,9 @@ BlockRef KVCacheManager::acquire_block_with_eviction_() {
                 "prefix cache: free list handed out block %d that the cache still lists "
                 "(ref_count %d, %zu cached) — dropping the stale entry",
                 ref.id(), cache_->ref_count(ref.id()), cached_blocks_lru_.size());
-            unbind_block_(ref.id());
+            bindings_.unbind(ref.id());
             cached_blocks_lru_.erase(stale->second.lru_it);
-            if (!pinned_blocks_.contains(ref.id()))
+            if (!pins_.contains(ref.id()))
                 reclaimable_cached_count_--;
             cached_blocks_map_.erase(stale);
         }
@@ -756,367 +709,28 @@ BlockRef KVCacheManager::acquire_block_with_eviction_() {
     return BlockRef();  // Caller should try evict_lru() if needed.
 }
 
-// ─── Prefix block pinning ────────────────────────────────────────
+// ─── Prefix block pinning (KvPinSet holds the overlay) ───────────
 
-void KVCacheManager::pin_prefix(int seq_id, int num_blocks) { pin_blocks_as_(seq_id, seq_id, num_blocks); }
-
-void KVCacheManager::pin_blocks_as_(int owner, int seq_id, int num_blocks, bool sink) {
-    if (pin_budget_blocks_ == 0 && !sink)
-        return;  // server.prefix_pin_budget_pct = 0: no cache_control or session pins (#2503)
-    auto it = seq_blocks_.find(seq_id);
-    if (it == seq_blocks_.end())
-        return;
-
-    int to_pin = std::min(num_blocks, static_cast<int>(it->second.size()));
-    if (to_pin <= 0)
-        return;
-
-    // Re-pinning replaces the owner's previous pin set.
-    if (pinned_seq_blocks_.contains(owner))
-        unpin_prefix(owner);
-
-    // Budget: cap the request to the budget, then unpin the oldest owners
-    // (FIFO) until the new pin fits. Evicted pins degrade to normal cached
-    // blocks — still reusable, just no longer eviction-protected.
-    if (pin_budget_blocks_ > 0) {
-        to_pin = std::min(to_pin, pin_budget_blocks_);
-        while (static_cast<int>(pin_refcount_.size()) + to_pin > pin_budget_blocks_ &&
-               !pin_fifo_.empty()) {
-            const int victim = pin_fifo_.front();
-            unpin_prefix(victim);
-            if (victim < 0)
-                forget_session_owner_(victim);
-        }
-    }
-
-    const auto& blocks = it->second;
-    std::vector<int> owned;
-    owned.reserve(to_pin);
-    for (int i = 0; i < to_pin; ++i) {
-        int bid = blocks.id_at(static_cast<size_t>(i));
-        if (bid < 0)
-            continue;  // StreamingLLM sentinel — physical block already freed
-        bool already_pinned = pinned_blocks_.contains(bid);
-        if (++pin_refcount_[bid] == 1 && !already_pinned) {
-            pinned_blocks_.insert(bid);
-            // Pinned blocks stay in the cached LRU (if there) so reuse and
-            // reporting keep working, but they are excluded from the
-            // reclaimable count; reclaim_cached_block() rotates past them.
-            if (cached_blocks_map_.contains(bid))
-                reclaimable_cached_count_--;
-        }
-        owned.push_back(bid);
-    }
-    if (owned.empty())
-        return;
-
-    int n_owned = static_cast<int>(owned.size());
-    pinned_seq_blocks_[owner] = std::move(owned);
-    pin_fifo_.push_back(owner);
-    if (owner < 0)
-        session_pinned_blocks_.fetch_add(n_owned, std::memory_order_relaxed);
-
-    IMP_LOG_DEBUG("PinPrefix: owner %d pinned %d blocks (%zu unique pinned total)", owner, n_owned,
-                  pin_refcount_.size());
+void KVCacheManager::pin_prefix(int seq_id, int num_blocks) {
+    pins_.pin(seq_id, block_table(seq_id), num_blocks);
 }
 
-void KVCacheManager::unpin_prefix(int seq_id) {
-    auto it = pinned_seq_blocks_.find(seq_id);
-    if (it == pinned_seq_blocks_.end())
-        return;
-
-    for (int bid : it->second) {
-        auto rc = pin_refcount_.find(bid);
-        if (rc == pin_refcount_.end())
-            continue;
-        if (--rc->second > 0)
-            continue;  // still pinned by another owner
-        pin_refcount_.erase(rc);
-        pinned_blocks_.erase(bid);
-        // While pinned the block was excluded from the reclaimable count; if it sits in the
-        // cached LRU it is reclaimable again now. Blocks currently referenced by an active seq
-        // are not in the LRU; their free_sequence() takes the normal hashed-block path later.
-        if (cached_blocks_map_.contains(bid))
-            reclaimable_cached_count_++;
-    }
-
-    if (seq_id < 0)
-        session_pinned_blocks_.fetch_sub(static_cast<int>(it->second.size()), std::memory_order_relaxed);
-    pinned_seq_blocks_.erase(it);
-    pin_fifo_.remove(seq_id);
-    IMP_LOG_DEBUG("UnpinPrefix: seq %d unpinned (%zu unique pinned remain)", seq_id,
-                  pin_refcount_.size());
+void KVCacheManager::pin_session(const std::string& session_id, int seq_id, int num_blocks, int64_t now_ms) {
+    pins_.pin_session(session_id, block_table(seq_id), num_blocks, now_ms);
 }
 
-int KVCacheManager::num_pinned_blocks() const { return static_cast<int>(pinned_blocks_.size()); }
-
-// ─── SWA-aware sizing (kv_cache.swa_sizing) ──────────────────────────
-
-void KVCacheManager::enable_swa_sizing(int window_tokens, int slack_tokens) {
-    if (!cache_->swa_enabled() || window_tokens <= 0) {
-        IMP_LOG_WARN("KVCacheManager: enable_swa_sizing ignored (cache swa group %s, window=%d)",
-                     cache_->swa_enabled() ? "present" : "absent", window_tokens);
-        return;
-    }
-    swa_window_ = window_tokens;
-    // Slack floor of one block covers the partially-filled boundary block;
-    // the caller adds the spec-decode rollback depth on top.
-    swa_slack_ = std::max(slack_tokens, cache_->block_size());
-    IMP_LOG_INFO("KVCacheManager: SWA sizing enabled (window=%d, slack=%d, group=%d blocks)",
-                 swa_window_, swa_slack_, cache_->swa_total_blocks());
-}
-
-bool KVCacheManager::swa_prepare(int seq_id, int from_tokens, int upto_tokens) {
-    if (swa_window_ <= 0 || upto_tokens <= 0)
-        return true;
-    auto git = seq_blocks_.find(seq_id);
-    if (git == seq_blocks_.end())
-        return true;  // no global blocks yet — nothing to mirror
-    auto& swa = seq_swa_blocks_[seq_id];
-    const int bs = cache_->block_size();
-    // Pad to the global table's length: new slots start as holes; only the
-    // live tail below gets physical blocks.
-    if (swa.size() < git->second.size())
-        swa.resize(git->second.size(), -1);
-
-    const long long live_start_tok =
-        static_cast<long long>(std::min(from_tokens, upto_tokens)) - swa_window_ - swa_slack_;
-    const int first_live = live_start_tok > 0 ? static_cast<int>(live_start_tok / bs) : 0;
-    const int end_block = std::min(static_cast<int>((upto_tokens + bs - 1) / bs),
-                                   static_cast<int>(swa.size()));
-    for (int b = first_live; b < end_block; ++b) {
-        if (swa[b] >= 0)
-            continue;
-        int id = cache_->allocate_swa_block();
-        if (id < 0) {
-            IMP_LOG_ERROR(
-                "KVCacheManager: SWA block group exhausted (seq %d, block %d/%d, 0 free) — "
-                "group undersized for the live span",
-                seq_id, b, end_block);
-            return false;
-        }
-        swa[b] = id;
-    }
-    return true;
-}
-
-void KVCacheManager::swa_trim(int seq_id, int committed_tokens) {
-    if (swa_window_ <= 0)
-        return;
-    auto it = seq_swa_blocks_.find(seq_id);
-    if (it == seq_swa_blocks_.end())
-        return;
-    auto& swa = it->second;
-    const int bs = cache_->block_size();
-    const long long dead_end_tok =
-        static_cast<long long>(committed_tokens) - swa_window_ - swa_slack_;
-    if (dead_end_tok <= 0)
-        return;
-    // Block b is dead when it ends at or before dead_end_tok: (b+1)*bs <= dead_end.
-    const int dead_blocks = static_cast<int>(
-        std::min<long long>(dead_end_tok / bs, static_cast<long long>(swa.size())));
-    int& cursor = swa_trim_cursor_[seq_id];
-    for (int b = cursor; b < dead_blocks; ++b) {
-        if (swa[b] >= 0) {
-            cache_->free_swa_block(swa[b]);
-            swa[b] = -1;
-        }
-    }
-    cursor = std::max(cursor, dead_blocks);
-}
-
-const std::vector<int>& KVCacheManager::swa_block_table(int seq_id) const {
-    static const std::vector<int> empty;
-    auto it = seq_swa_blocks_.find(seq_id);
-    if (it == seq_swa_blocks_.end())
-        return empty;
-    return it->second;
-}
-
-// ─── SWA window snapshots (prefix caching for SWA-sized models) ──────
-
-bool KVCacheManager::enable_swa_snapshots() {
-    if (swa_window_ <= 0 || !cache_->swa_enabled())
-        return false;
-    if (swa_snap_bytes_ > 0)
-        return true;  // already enabled
-    const int bs = cache_->block_size();
-    swa_snap_layers_.clear();
-    for (int l = 0; l < cache_->n_layers(); ++l)
-        if (cache_->layer_is_swa(l))
-            swa_snap_layers_.push_back(l);
-    if (swa_snap_layers_.empty())
-        return false;
-    // Max live blocks per layer at any block-aligned position: the trailing
-    // window plus slack, ceil-aligned, plus the partial boundary block.
-    swa_snap_win_blocks_ = ((swa_window_ + swa_slack_ + bs - 1) / bs) + 1;
-    // Slab layout per dense layer j: [K slots][V slots][K scale][V scale],
-    // each region swa_snap_win_blocks_ entries of the layer's byte sizes.
-    swa_snap_layer_off_.clear();
-    size_t off = 0;
-    for (int l : swa_snap_layers_) {
-        swa_snap_layer_off_.push_back(off);
-        const size_t kvb = cache_->block_bytes(l);
-        const size_t scb = cache_->k_scale_ptr(l, 0) ? cache_->scale_block_bytes(l) : 0;
-        off += static_cast<size_t>(swa_snap_win_blocks_) * 2 * (kvb + scb);
-    }
-    swa_snap_bytes_ = off;
-    const int cap =
-        static_cast<int>(swa_snap_layers_.size()) * swa_snap_win_blocks_ * 4;
-    if (cudaMallocHost(reinterpret_cast<void**>(&h_swa_descs_),
-                       static_cast<size_t>(cap) * sizeof(KVCache::CopyDesc)) != cudaSuccess ||
-        device_alloc_all(dev_req(d_swa_descs_, static_cast<size_t>(cap) * sizeof(KVCache::CopyDesc))) !=
-            cudaSuccess) {
-        IMP_LOG_WARN("KVCacheManager: SWA snapshot desc alloc failed — snapshots disabled");
-        if (h_swa_descs_) {
-            IMP_CUDA_CHECK_LOG(cudaFreeHost(h_swa_descs_));
-            h_swa_descs_ = nullptr;
-        }
-        swa_snap_bytes_ = 0;
-        return false;
-    }
-    swa_desc_cap_ = cap;
-    IMP_LOG_INFO("KVCacheManager: SWA snapshots enabled (%zu KiB/snapshot, %d layers x %d blocks)",
-                 swa_snap_bytes_ >> 10, static_cast<int>(swa_snap_layers_.size()),
-                 swa_snap_win_blocks_);
-    return true;
-}
-
-int KVCacheManager::swa_first_live_block(int upto_tokens) const {
-    const int bs = cache_->block_size();
-    const long long dead = static_cast<long long>(upto_tokens) - swa_window_ - swa_slack_;
-    return dead > 0 ? static_cast<int>(dead / bs) : 0;
-}
-
-bool KVCacheManager::swa_snapshot_copy_(int seq_id, int upto_tokens, void* slab, bool to_slab,
-                                        cudaStream_t stream) {
-    const int bs = cache_->block_size();
-    if (upto_tokens <= 0 || upto_tokens % bs != 0)
-        return false;
-    const int end_b = upto_tokens / bs;
-    const int first = swa_first_live_block(upto_tokens);
-    const int count = end_b - first;
-    if (count <= 0 || count > swa_snap_win_blocks_)
-        return false;
-    auto it = seq_swa_blocks_.find(seq_id);
-    if (it == seq_swa_blocks_.end() || static_cast<int>(it->second.size()) < end_b)
-        return false;
-    const auto& swa = it->second;
-    // Generation-end saves pack at the block-FLOOR of the live context, so the lowest slack
-    // blocks may already be trimmed. Restore-time queries at positions >= upto never read
-    // below floor((upto - window)/bs); keep one extra boundary block (#963) and zero-fill
-    // tolerated holes below that, since a masked position contributes exactly 0 and zeros
-    // can never produce NaN scores.
-    const int needed_start = std::max(first, ((upto_tokens - swa_window_) / bs) - 1);
-    bool zero_filled = false;
-    if (to_slab) {
-        for (int b = first; b < needed_start; ++b) {
-            if (swa[b] < 0) {
-                IMP_CUDA_CHECK_LOG(cudaMemsetAsync(slab, 0, swa_snap_bytes_, stream));
-                zero_filled = true;
-                break;
-            }
-        }
-    }
-    int n = 0;
-    char* slab_c = static_cast<char*>(slab);
-    for (size_t j = 0; j < swa_snap_layers_.size(); ++j) {
-        const int l = swa_snap_layers_[j];
-        const size_t kvb = cache_->block_bytes(l);
-        const size_t scb = cache_->k_scale_ptr(l, 0) ? cache_->scale_block_bytes(l) : 0;
-        char* base = slab_c + swa_snap_layer_off_[j];
-        char* k_area = base;
-        char* v_area = base + (static_cast<size_t>(swa_snap_win_blocks_) * kvb);
-        char* ks_area = v_area + (static_cast<size_t>(swa_snap_win_blocks_) * kvb);
-        char* vs_area = ks_area + (static_cast<size_t>(swa_snap_win_blocks_) * scb);
-        for (int i = 0; i < count; ++i) {
-            const int id = swa[first + i];
-            if (id < 0) {
-                if (to_slab && zero_filled && first + i < needed_start)
-                    continue;  // tolerated trimmed slack block — stays zero
-                return false;  // hole inside the read-relevant window
-            }
-            auto put = [&](void* cache_ptr, char* area, size_t bytes) {
-                if (!bytes)
-                    return;
-                KVCache::CopyDesc& d = h_swa_descs_[n++];
-                char* slab_ptr = area + (static_cast<size_t>(i) * bytes);
-                d.src = to_slab ? cache_ptr : static_cast<void*>(slab_ptr);
-                d.dst = to_slab ? static_cast<void*>(slab_ptr) : cache_ptr;
-                d.bytes = bytes;
-            };
-            put(cache_->k_ptr(l, id), k_area, kvb);
-            put(cache_->v_ptr(l, id), v_area, kvb);
-            if (scb) {
-                put(cache_->k_scale_ptr(l, id), ks_area, scb);
-                put(cache_->v_scale_ptr(l, id), vs_area, scb);
-            }
-        }
-    }
-    if (n == 0 || n > swa_desc_cap_)
-        return false;
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_swa_descs_, h_swa_descs_,
-                                       static_cast<size_t>(n) * sizeof(KVCache::CopyDesc),
-                                       cudaMemcpyHostToDevice, stream));
-    KVCache::batched_copy_device(d_swa_descs_, n, stream);
-    return true;
-}
-
-bool KVCacheManager::swa_snapshot_pack(int seq_id, int upto_tokens, void* slab,
-                                       cudaStream_t stream) {
-    if (swa_snap_bytes_ == 0 || !slab)
-        return false;
-    return swa_snapshot_copy_(seq_id, upto_tokens, slab, /*to_slab=*/true, stream);
-}
-
-bool KVCacheManager::swa_snapshot_restore(int seq_id, int upto_tokens, const void* slab,
-                                          cudaStream_t stream) {
-    if (swa_snap_bytes_ == 0 || !slab)
-        return false;
-    const int bs = cache_->block_size();
-    if (upto_tokens <= 0 || upto_tokens % bs != 0)
-        return false;
-    const int end_b = upto_tokens / bs;
-    auto git = seq_blocks_.find(seq_id);
-    if (git == seq_blocks_.end() || static_cast<int>(git->second.size()) < end_b)
-        return false;
-    auto& swa = seq_swa_blocks_[seq_id];
-    if (swa.size() < git->second.size())
-        swa.resize(git->second.size(), -1);
-    const int first = swa_first_live_block(upto_tokens);
-    std::vector<int> fresh;
-    fresh.reserve(static_cast<size_t>(end_b - first));
-    for (int b = first; b < end_b; ++b) {
-        if (swa[b] >= 0)
-            continue;  // already prepared (shouldn't happen on a fresh seq)
-        int id = cache_->allocate_swa_block();
-        if (id < 0) {
-            for (int f : fresh)
-                cache_->free_swa_block(f);
-            for (int b2 = first; b2 < end_b; ++b2)
-                if (std::find(fresh.begin(), fresh.end(), swa[b2]) != fresh.end())
-                    swa[b2] = -1;
-            IMP_LOG_WARN("KVCacheManager: SWA snapshot restore failed (group exhausted) — "
-                         "seq %d falls back to full prefill",
-                         seq_id);
-            return false;
-        }
-        swa[b] = id;
-        fresh.push_back(id);
-    }
-    int& cursor = swa_trim_cursor_[seq_id];
-    cursor = std::max(cursor, first);
-    if (!swa_snapshot_copy_(seq_id, upto_tokens, const_cast<void*>(slab), /*to_slab=*/false,
-                            stream)) {
-        for (int b = first; b < end_b; ++b) {
-            if (swa[b] >= 0 && std::find(fresh.begin(), fresh.end(), swa[b]) != fresh.end()) {
-                cache_->free_swa_block(swa[b]);
-                swa[b] = -1;
-            }
-        }
-        return false;
-    }
-    return true;
+int KVCacheManager::release_idle_pins() {
+    const int before = reclaimable_cached_count_;
+    std::vector<int> idle;
+    for (const int owner : pins_.owners())
+        if (!seq_blocks_.contains(owner))
+            idle.push_back(owner);
+    for (const int owner : idle)
+        pins_.release_owner(owner);
+    if (!idle.empty())
+        IMP_LOG_INFO("KV admission: %zu idle pin owner(s) released, %d blocks reclaimable again", idle.size(),
+                     reclaimable_cached_count_ - before);
+    return reclaimable_cached_count_ - before;
 }
 
 // ─── Speculative decoding rollback ───────────────────────────────────
@@ -1152,10 +766,9 @@ int KVCacheManager::evict_middle_blocks(int seq_id, int n_sink_tokens, int n_win
     // Pin sink blocks so LRU/cached-block eviction never touches them while the sequence is
     // alive. Same owner bookkeeping as cache_control pins; pin_prefix replaces the owner's
     // pin set, so only re-pin when the sink range grew.
-    auto pit = pinned_seq_blocks_.find(seq_id);
-    int already = (pit != pinned_seq_blocks_.end()) ? static_cast<int>(pit->second.size()) : 0;
+    int already = pins_.owned_blocks(seq_id);
     if (sink_end_block > already)
-        pin_blocks_as_(seq_id, seq_id, sink_end_block, /*sink=*/true);
+        pins_.pin(seq_id, blocks.ids(), sink_end_block, /*sink=*/true);
 
     // Free middle blocks and replace with sentinel.
     int freed = 0;
@@ -1164,11 +777,7 @@ int KVCacheManager::evict_middle_blocks(int seq_id, int n_sink_tokens, int n_win
         if (bid < 0)
             continue;  // already evicted
         // Drop from prefix-hash table — chain is broken anyway.
-        auto hit = block_id_to_hash_.find(bid);
-        if (hit != block_id_to_hash_.end()) {
-            block_hash_to_id_.erase(hit->second);
-            block_id_to_hash_.erase(hit);
-        }
+        bindings_.erase_primary_of(bid);
         // Dropping the reference frees the block; the SLOT stays, as a hole,
         // so the table length (and the kernels' positional alignment) is
         // unchanged.
@@ -1185,13 +794,8 @@ int KVCacheManager::evict_middle_blocks(int seq_id, int n_sink_tokens, int n_win
             // Clear hash entry for window blocks too: their original hash
             // chained through the now-freed middle.
             int bid = blocks.id_at(static_cast<size_t>(i));
-            if (bid >= 0) {
-                auto hit = block_id_to_hash_.find(bid);
-                if (hit != block_id_to_hash_.end()) {
-                    block_hash_to_id_.erase(hit->second);
-                    block_id_to_hash_.erase(hit);
-                }
-            }
+            if (bid >= 0)
+                bindings_.erase_primary_of(bid);
             hashes[i] = 0;
         }
     }
@@ -1231,16 +835,7 @@ void KVCacheManager::rollback(int seq_id, int new_seq_len) {
 
     // SWA table: drop the tail in lockstep (trimmed holes stay holes — the
     // slack guarantees anything a post-rollback forward reads is still live).
-    if (auto sit = seq_swa_blocks_.find(seq_id); sit != seq_swa_blocks_.end()) {
-        auto& swa = sit->second;
-        while (static_cast<int>(swa.size()) > blocks_needed) {
-            if (swa.back() >= 0)
-                cache_->free_swa_block(swa.back());
-            swa.pop_back();
-        }
-        if (auto cit = swa_trim_cursor_.find(seq_id); cit != swa_trim_cursor_.end())
-            cit->second = std::min(cit->second, blocks_needed);
-    }
+    swa_.truncate(seq_id, blocks_needed);
 }
 
 // ─── Stats ───────────────────────────────────────────────────────────
@@ -1253,7 +848,7 @@ KVCacheStats KVCacheManager::stats() const {
     }
     s.free_blocks = cache_->num_free_blocks();
     s.cached_blocks = static_cast<int>(cached_blocks_lru_.size());
-    s.pinned_blocks = static_cast<int>(pinned_blocks_.size());
+    s.pinned_blocks = pins_.num_pinned_blocks();
     return s;
 }
 

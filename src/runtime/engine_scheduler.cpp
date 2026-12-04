@@ -305,8 +305,8 @@ bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs) {
     // SWA-aware sizing: keep the trailing window live for this step's
     // write + reads; retire blocks that fell out of the window.
     if (swa_sizing_active_) {
-        kv_manager_->swa_trim(req->id, ctx_len);
-        if (!kv_manager_->swa_prepare(req->id, ctx_len)) {
+        kv_manager_->swa().trim(req->id, ctx_len);
+        if (!kv_manager_->swa().prepare(req->id, ctx_len)) {
             IMP_LOG_ERROR(
                 "SWA KV sizing failed at decode: seq %d could not prepare its window at "
                 "ctx_len=%d — cancelling this sequence (see kv_cache.swa_sizing).",
@@ -963,7 +963,7 @@ void Engine::step_decode_forward(std::vector<std::shared_ptr<Request>>& valid_de
         int position = ctx_len - 1;
 
         const auto& bt = kv_manager_->block_table(req->id);
-        const auto& sbt = kv_manager_->swa_block_table(req->id);
+        const auto& sbt = kv_manager_->swa().table(req->id);
         decode_builder_.add_decode_sequence(last_token, position, bt, ctx_len,
                                             swa_sizing_active_ ? std::span<const int>(sbt)
                                                                : std::span<const int>{});

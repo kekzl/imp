@@ -301,7 +301,7 @@ void StopAndSnapshot::maybe_save_swa_snapshot_span(int seq_id, std::span<const i
     if (swa_snapshots_->contains(key))
         return;  // identical prefix already snapshotted (e.g. it was just restored)
     const auto t0 = std::chrono::steady_clock::now();
-    if (!svc_.kv_manager->swa_snapshot_pack(seq_id, snap_end, swa_snap_slab_.get(), stream))
+    if (!svc_.kv_manager->swa().snapshot_pack(seq_id, snap_end, swa_snap_slab_.get(), stream))
         return;  // read-relevant window not fully resident
     if (swa_snapshots_->save(key, snap_end, swa_snap_slab_.get(), stream)) {
         const auto t1 = std::chrono::steady_clock::now();
