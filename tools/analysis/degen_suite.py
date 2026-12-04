@@ -376,10 +376,11 @@ def schema_valid(text, schema):
 # Check registry
 
 class Suite:
-    def __init__(self, srv, quick, skip_deterministic):
+    def __init__(self, srv, quick, skip_deterministic, resend_byte_equal=False):
         self.srv = srv
         self.quick = quick
         self.skip_det = skip_deterministic
+        self.resend_byte_equal = resend_byte_equal
         self.results = []  # (category, name, status, detail)
         self.is_reasoning = False
 
@@ -693,10 +694,17 @@ class Suite:
         msgs = [{"role": "system", "content": sys_msg},
                 {"role": "user", "content": "Describe the water cycle in about 150 words."}]
         a1 = self.srv.chat(msgs, max_tokens=250, **kw)["content"]
+        # Default server (runtime.prefill_snapshot_in_pass on, as vLLM): the resend runs the rows after
+        # the snapshot as a short chunk, rounding-level apart, so an open answer may drift after a few
+        # tokens; a one-word factual answer must not. --resend-byte-equal (server with the key false):
+        # the open answer, byte for byte.
+        strict = self.resend_byte_equal
+        q2 = ("Now explain which step is most affected by climate change and why." if strict else
+              "Which gas do plants take from the air for photosynthesis? Answer in at most three words.")
         msgs += [{"role": "assistant", "content": a1 or "Water evaporates and falls as rain."},
-                 {"role": "user", "content": "Now explain which step is most affected by climate change and why."}]
-        first = self.srv.chat(msgs, max_tokens=120, **kw)
-        again = self.srv.chat(msgs, max_tokens=120, **kw)
+                 {"role": "user", "content": q2}]
+        first = self.srv.chat(msgs, max_tokens=120 if strict else 24, **kw)
+        again = self.srv.chat(msgs, max_tokens=120 if strict else 24, **kw)
         cached = [(r["raw"].get("usage") or {}).get("prompt_tokens_details", {}).get("cached_tokens", 0)
                   for r in (first, again)]
         # The resend must restore; the first send may prefill fresh. Row-invariant (bit-equal) in
@@ -708,8 +716,17 @@ class Suite:
         if not cached[1]:
             self.skip("multi-turn", name, f"resend did not restore (cached={cached})")
             return
-        same = first["content"] == again["content"] and bool(first["content"].strip())
-        detail = (f"cached={cached} first={first['content'][:60]!r} again={again['content'][:60]!r}"
+        def norm(text):
+            return " ".join(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
+
+        if strict:
+            same = first["content"] == again["content"] and bool(first["content"].strip())
+        else:
+            same = (bool(norm(first["content"])) and norm(first["content"]) == norm(again["content"])
+                    and all(not ngram_loop(r["content"]) and max_token_run(r["content"]) <= 6
+                            and not find_markers(r["content"]) for r in (first, again)))
+        detail = (f"strict={strict} cached={cached} first={first['content'][:60]!r} "
+                  f"again={again['content'][:60]!r}"
                   "; mixed NVFP4 + FP8 export: with"
                   " runtime.deterministic=true, before calling it a bug")
         # Hard check also when the first send found no snapshot: a restored snapshot pairs only
@@ -1119,6 +1136,9 @@ def main():
     ap.add_argument("--skip-deterministic", action="store_true",
                     help="skip temp=0 stream/non-stream equality "
                          "(e.g. Qwen3.6 is non-deterministic at temp=0)")
+    ap.add_argument("--resend-byte-equal", action="store_true",
+                    help="multi-turn resend check byte for byte on an open answer: the server runs "
+                         "runtime.prefill_snapshot_in_pass=false (default on: a factual answer, normalized)")
     args = ap.parse_args()
 
     # Resolve model from the server (strict semantics: it serves exactly one).
@@ -1146,7 +1166,7 @@ def main():
     print(f"degen_suite: url={args.url} model={model} "
           f"categories={','.join(selected)} quick={args.quick}")
     srv = Server(args.url, model, args.timeout)
-    suite = Suite(srv, args.quick, args.skip_deterministic)
+    suite = Suite(srv, args.quick, args.skip_deterministic, args.resend_byte_equal)
 
     t0 = time.time()
     try:

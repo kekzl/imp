@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -265,6 +266,9 @@ TEST_F(PrefixCacheE2ETest, HybridSnapshotRestoreMatchesFresh) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    // Byte-equal restore vs fresh holds on the split prefill; the in-pass default is
+    // HybridInPassRestoreWithinNumerics.
+    engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass = false;
     const int kv_bs = engine->kv_cache()->block_size();
     const int min_snap = imp::kSnapshotMinPromptTokens;
 
@@ -597,6 +601,95 @@ std::vector<int32_t> run_greedy(imp::Engine* engine, const std::vector<int32_t>&
     for (const auto& t : req->output_logprobs)
         lp->push_back(t.logprob);
     return req->output_tokens;
+}
+
+// First generated step of a greedy request: token and the top-20 logprobs by token id.
+struct FirstStep {
+    int32_t token = -1;
+    int cached = -1;
+    std::map<int32_t, float> top;
+};
+
+FirstStep run_first_step(imp::Engine* engine, const std::vector<int32_t>& tokens) {
+    auto req = std::make_shared<imp::Request>();
+    req->input_tokens = tokens;
+    req->max_tokens = 1;
+    req->temperature = 0.0f;
+    req->top_p = 1.0f;
+    req->top_k = 0;
+    req->ignore_eos = true;
+    req->logprobs = true;
+    req->top_logprobs = 20;
+    req->status = imp::RequestStatus::PENDING;
+    engine->add_request(req);
+    for (int i = 0; i < 4096 && req->status != imp::RequestStatus::FINISHED &&
+                    req->status != imp::RequestStatus::CANCELLED;
+         ++i)
+        (void)engine->step();
+    EXPECT_EQ(req->status, imp::RequestStatus::FINISHED);
+    FirstStep s;
+    s.cached = req->cached_tokens;
+    if (!req->output_tokens.empty())
+        s.token = req->output_tokens[0];
+    if (!req->output_logprobs.empty())
+        for (const auto& t : req->output_logprobs[0].top)
+            s.top[t.token] = t.logprob;
+    return s;
+}
+
+// runtime.prefill_snapshot_in_pass (default on, as vLLM): the first send runs the rows after the
+// snapshot boundary inside the long pass, the resend restores the snapshot and runs them as a short
+// chunk. Not byte-equal (kernels pick tiles by M); the resend must agree on the first token and its
+// top-20 logprobs within kMaxLogprobDiff (0.5 nats, not yet pinned to a measured max on either model).
+TEST_F(PrefixCacheE2ETest, HybridInPassRestoreWithinNumerics) {
+    if (!(model_ && model_->model && model_->model->config().ssm_inner_size > 0))
+        GTEST_SKIP() << "SKIPPED ON A DENSE CHECKPOINT: the in-pass snapshot is a hybrid path; run this "
+                        "against IMP_TEST_MODEL_GDN (make test-hybrid-restore does).";
+    constexpr float kMaxLogprobDiff = 0.5f;
+
+    ImpConfig cfg = imp_config_default();
+    cfg.max_seq_len = 2048;
+    cfg.max_batch_size = 1;
+    cfg.enable_cuda_graphs = 1;
+    cfg.use_prefix_caching = 1;
+    ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    imp::Engine* engine = ctx_->engine.get();
+    ASSERT_NE(engine, nullptr);
+    ASSERT_NE(engine->kv_cache(), nullptr);
+    ASSERT_TRUE(engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass) << "default is on";
+    const int kv_bs = engine->kv_cache()->block_size();
+
+    std::vector<int32_t> full(4096);
+    int n_full = 0;
+    ASSERT_EQ(imp_tokenize(model_, kLongPrompt, full.data(), &n_full, static_cast<int>(full.size())),
+              IMP_SUCCESS);
+    // Inside the prefix-cache pin budget (32 blocks), unaligned: rows after the boundary in both sends.
+    const int len = std::min(n_full, 32 * kv_bs) - (kv_bs / 2) - 1;
+    const std::vector<int32_t> prompt(full.begin(), full.begin() + len);
+    const int snap_end = imp::snapshot_boundary(len, kv_bs, imp::kSnapshotMinPromptTokens,
+                                                imp::kMinPromptChunkRows);
+    ASSERT_GT(snap_end, 0);
+
+    ASSERT_EQ(imp_context_reset(ctx_), IMP_SUCCESS);
+    while (engine->kv_manager()->evict_cached_block()) {}
+    engine->clear_recurrent_snapshots();
+    const FirstStep cold = run_first_step(engine, prompt);
+    const FirstStep warm = run_first_step(engine, prompt);
+    EXPECT_EQ(cold.cached, 0) << "the first send cannot hit a cache it is populating";
+    ASSERT_EQ(warm.cached, snap_end) << "the resend must restore the in-pass snapshot";
+    EXPECT_EQ(warm.token, cold.token) << "resend from the in-pass snapshot changed the first token";
+    ASSERT_FALSE(cold.top.empty());
+    float max_diff = 0.0f;
+    int shared = 0;
+    for (const auto& [tok, lp] : cold.top)
+        if (auto it = warm.top.find(tok); it != warm.top.end()) {
+            max_diff = std::max(max_diff, std::fabs(it->second - lp));
+            ++shared;
+        }
+    std::printf("[in-pass resend] prompt %d, boundary %d: top-20 shared %d, max |logprob diff| %.5f\n", len,
+                snap_end, shared, static_cast<double>(max_diff));
+    EXPECT_GE(shared, 15) << "top-20 sets of first send and resend barely overlap";
+    EXPECT_LE(max_diff, kMaxLogprobDiff) << "resend first-step logprobs drifted beyond rounding";
 }
 
 // `prompt` sent twice after `head` cached its blocks: the first send re-prefills everything past the

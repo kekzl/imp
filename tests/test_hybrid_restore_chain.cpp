@@ -175,6 +175,7 @@ TEST_P(HybridRestoreChainTest, HybridRestoreChainStateStaysClose) {
     rc.gdn->state_bf16 = arm.state_bf16;
     rc.gdn->chunkpar_scan = arm.chunkpar;
     rc.runtime.deterministic = true;
+    rc.runtime.prefill_snapshot_in_pass = false;  // byte-equal restore vs fresh: the split prefill
     set_pending_runtime_config(rc);
 
     ImpConfig cfg = imp_config_default();
@@ -439,6 +440,7 @@ TEST_P(HybridRestoreChainTest, TranscriptRestoreStateStaysClose) {
     rc.gdn->state_bf16 = arm.state_bf16;
     rc.gdn->chunkpar_scan = arm.chunkpar;
     rc.runtime.deterministic = true;
+    rc.runtime.prefill_snapshot_in_pass = false;  // byte-equal restore vs fresh: the split prefill
     set_pending_runtime_config(rc);
 
     ImpConfig cfg = imp_config_default();
