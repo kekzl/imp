@@ -12,8 +12,12 @@ question are fixed.
 A run that exits non-zero or times out is FAILED, not a miss: it scores nothing, the summary
 counts it per cell, no verdict is drawn over a cell with failures, and the script exits 1.
 
+Prompt size: the haystack is sized by the real token count from an imp-server `/tokenize`
+(`--tokenize-url`, a model with --model's tokenizer loaded; CPU only), to within
+SIZE_TOLERANCE_TOKENS below the --ctx label. Each result records `prompt_tokens`.
+
 Usage:
-  tools/eval/niah/niah_bench.py [--model PATH] [--out DIR] [--smoke] \\
+  tools/eval/niah/niah_bench.py [--model PATH] [--out DIR] [--smoke] [--tokenize-url URL] \\
       [--config NAME ...] [--ctx N ...] [--depth PCT ...] [--seed N ...]
 
 Note: TurboQuant (tq_qjl_on / tq_qjl_off) configs were removed in Phase 5
@@ -32,6 +36,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 NEEDLE = (
@@ -70,7 +77,10 @@ DEFAULT_MODEL   = "/m/Qwen3-8B-FP8"  # path inside container; SafeTensors (test 
 DEFAULT_OUT     = str(Path(tempfile.gettempdir()) / "niah_bench")  # sample_results/ is a committed reference
 DEFAULT_HOST_MODELS_DIR = str(Path.home() / "models")
 DOCKER_IMAGE    = "imp:test"
-CHARS_PER_TOKEN = 4  # Qwen3 BPE rough approximation; safe upper bound for English prose
+DEFAULT_TOKENIZE_URL = "http://127.0.0.1:8080/tokenize"
+# First sizing guess only. 4 chars/token put 14949-15078 Qwen3-8B tokens in the 16384 cell (E-3).
+CHARS_PER_TOKEN_GUESS = 4
+SIZE_TOLERANCE_TOKENS = 16  # a sized prompt holds [ctx - 16, ctx] real tokens
 # Qwen3-8B is a reasoning model — it emits <think>...</think> before the
 # final answer, typically 100-200 tokens of "thinking" preamble. 384 gives
 # enough headroom for the reasoning preamble plus a complete answer.
@@ -85,6 +95,7 @@ class Prompt:
     depth_pct: float
     seed: int
     text: str
+    prompt_tokens: int  # real count from the tokenizer, <= ctx_tokens
 
 
 @dataclasses.dataclass
@@ -93,6 +104,7 @@ class Result:
     ctx_tokens: int
     depth_pct: float
     seed: int
+    prompt_tokens: int
     generated: str
     score: int | None          # 0 or 1; None = the run failed (non-zero exit or timeout)
     wall_s: float
@@ -107,25 +119,74 @@ def build_filler_corpus(path: Path, target_chars: int) -> str:
     return (raw * ((target_chars // len(raw)) + 2))[:target_chars]
 
 
-def build_prompt(filler: str, ctx_tokens: int, depth_pct: float, seed: int) -> str:
-    """Construct the NIAH prompt.
+def build_prompt(filler: str, ctx_tokens: int, depth_pct: float, seed: int, body_chars: int) -> str:
+    """NIAH prompt with body_chars of filler: needle at depth_pct of the body, question appended.
 
-    - Total prompt length aims at ctx_tokens × CHARS_PER_TOKEN chars.
-    - Needle is inserted at depth_pct of the filler portion.
-    - Question is appended at the end.
-    - `seed` parameter shifts the filler-cycle starting offset for run variation.
+    `seed` rotates the filler start (offset from ctx_tokens, so a longer body extends a shorter one).
     """
-    needle = NEEDLE
-    question = QUESTION
-    budget = ctx_tokens * CHARS_PER_TOKEN - len(needle) - len(question)
-    if budget <= 0:
+    if body_chars <= 0:
         raise ValueError(f"ctx_tokens={ctx_tokens} too small for needle+question")
-    offset = (seed * (budget // 7)) % len(filler) if filler else 0
-    body = (filler[offset:] + filler[:offset])[:budget]
-    depth_chars = int(budget * depth_pct)
-    pre = body[:depth_chars]
-    post = body[depth_chars:]
-    return pre + "\n\n" + needle + "\n\n" + post + question
+    nominal = ctx_tokens * CHARS_PER_TOKEN_GUESS - len(NEEDLE) - len(QUESTION)
+    offset = (seed * (max(nominal, 0) // 7)) % len(filler) if filler else 0
+    body = (filler[offset:] + filler[:offset])[:body_chars]
+    depth_chars = int(body_chars * depth_pct)
+    return body[:depth_chars] + "\n\n" + NEEDLE + "\n\n" + body[depth_chars:] + QUESTION
+
+
+def size_prompt(filler: str, ctx_tokens: int, depth_pct: float, seed: int,
+                count_tokens: Callable[[str], int],
+                tolerance: int = SIZE_TOLERANCE_TOKENS) -> tuple[str, int]:
+    """Largest prompt with <= ctx_tokens real tokens, searched on the body length in chars.
+
+    Returns (text, real token count). Stops once the count is within `tolerance` of ctx_tokens.
+    """
+    def measure(chars: int) -> tuple[str, int]:
+        text = build_prompt(filler, ctx_tokens, depth_pct, seed, chars)
+        return text, count_tokens(text)
+
+    fixed = len(NEEDLE) + len(QUESTION) + 4
+    guess = ctx_tokens * CHARS_PER_TOKEN_GUESS - fixed
+    best: tuple[str, int] | None = None
+    lo, hi = 0, None  # lo: longest body that fits (0 = none yet), hi: shortest body over budget
+    for _ in range(64):
+        guess = max(guess, 1)
+        text, n = measure(guess)
+        if n <= ctx_tokens:
+            lo, best = guess, (text, n)
+            if ctx_tokens - n <= tolerance:
+                break
+        else:
+            hi = guess
+        if hi is not None and hi - lo <= 1:
+            break
+        # Proportional step on the measured chars/token, kept inside (lo, hi); bisect when stuck.
+        nxt = max(int(guess * ctx_tokens / max(n, 1)), 1)
+        if hi is not None and not lo < nxt < hi:
+            nxt = (lo + hi) // 2
+        if nxt == guess:
+            nxt = guess + 1 if n <= ctx_tokens else guess - 1
+        guess = nxt
+    if best is None:
+        raise ValueError(f"ctx_tokens={ctx_tokens} too small for needle+question")
+    return best
+
+
+def server_token_counter(url: str, timeout_s: float = 60.0) -> Callable[[str], int]:
+    """Token counter backed by imp-server POST /tokenize ({"content": text} -> {"tokens": [...]})."""
+    def count(text: str) -> int:
+        req = urllib.request.Request(
+            url, data=json.dumps({"content": text}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                return len(json.loads(resp.read())["tokens"])
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            raise SystemExit(
+                f"niah_bench: cannot count prompt tokens via {url} ({e}). The haystack is sized by "
+                "the real token count: start an imp-server whose model shares --model's tokenizer "
+                "(e.g. `myos imp start <model>`; /tokenize runs on the CPU) or pass --tokenize-url."
+            ) from e
+    return count
 
 
 def run_prompt(prompt: Prompt, model_path: str, host_models_dir: str) -> Result:
@@ -179,14 +240,14 @@ def run_prompt(prompt: Prompt, model_path: str, host_models_dir: str) -> Result:
         gen = (proc.stdout if score is not None else proc.stderr)[-2048:].strip()
         return Result(
             config=prompt.config, ctx_tokens=prompt.ctx_tokens,
-            depth_pct=prompt.depth_pct, seed=prompt.seed,
+            depth_pct=prompt.depth_pct, seed=prompt.seed, prompt_tokens=prompt.prompt_tokens,
             generated=gen, score=score, wall_s=wall,
             returncode=proc.returncode,
         )
     except subprocess.TimeoutExpired:
         return Result(
             config=prompt.config, ctx_tokens=prompt.ctx_tokens,
-            depth_pct=prompt.depth_pct, seed=prompt.seed,
+            depth_pct=prompt.depth_pct, seed=prompt.seed, prompt_tokens=prompt.prompt_tokens,
             generated="<TIMEOUT>", score=None, wall_s=time.time() - t0,
             returncode=-1,
         )
@@ -202,6 +263,9 @@ def write_summary(results: list[Result], out_path: Path) -> None:
     n_failed = sum(r.score is None for r in results)
     lines = ["# NIAH Phase 2 results", "",
              "Cells = pass-rate over the depth × seed runs that completed; failed runs counted apart.", ""]
+    real = {c: [r.prompt_tokens for r in results if r.ctx_tokens == c] for c in ctxs}
+    lines += ["Prompt tokens (real, min-max per label): "
+              + ", ".join(f"{c}: {min(real[c])}-{max(real[c])}" for c in ctxs), ""]
     head = "| Config | " + " | ".join(f"{c} tokens" for c in ctxs) + " |"
     sep  = "|---|" + "|".join("---:" for _ in ctxs) + "|"
     lines += [head, sep]
@@ -264,6 +328,9 @@ def main() -> int:
     ap.add_argument("--host-models-dir", default=DEFAULT_HOST_MODELS_DIR)
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--filler", default="tools/eval/niah/data/filler.txt")
+    ap.add_argument("--tokenize-url", default=DEFAULT_TOKENIZE_URL,
+                    help="imp-server /tokenize that sizes each prompt to --ctx real tokens; its "
+                         "model must share --model's tokenizer (default %(default)s)")
     ap.add_argument("--config", action="append", default=None,
                     help=f"Config(s) to run (default: all of {list(CONFIGS)})")
     ap.add_argument("--ctx", type=int, action="append", default=None)
@@ -282,22 +349,23 @@ def main() -> int:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     filler = build_filler_corpus(Path(args.filler), target_chars=200_000)
+    count_tokens = server_token_counter(args.tokenize_url)
+    sized: dict[tuple[int, float, int], tuple[str, int]] = {}  # the text does not depend on config
+
+    def make(c: str, ct: int, d: float, s: int) -> Prompt:
+        if (ct, d, s) not in sized:
+            sized[(ct, d, s)] = size_prompt(filler, ct, d, s, count_tokens)
+        text, n = sized[(ct, d, s)]
+        return Prompt(config=c, ctx_tokens=ct, depth_pct=d, seed=s, text=text, prompt_tokens=n)
 
     if args.smoke:
-        prompts = [
-            Prompt(config="mxfp4_kv", ctx_tokens=4096, depth_pct=0.5, seed=0,
-                   text=build_prompt(filler, 4096, 0.5, 0))
-        ]
+        prompts = [make("mxfp4_kv", 4096, 0.5, 0)]
     else:
         configs = args.config or list(CONFIGS)
         ctxs    = args.ctx    or DEFAULT_CTX
         depths  = args.depth  or DEFAULT_DEPTHS
         seeds   = args.seed   or DEFAULT_SEEDS
-        prompts = [
-            Prompt(config=c, ctx_tokens=ct, depth_pct=d, seed=s,
-                   text=build_prompt(filler, ct, d, s))
-            for c, ct, d, s in itertools.product(configs, ctxs, depths, seeds)
-        ]
+        prompts = [make(c, ct, d, s) for c, ct, d, s in itertools.product(configs, ctxs, depths, seeds)]
 
     print(f"NIAH bench: {len(prompts)} prompts; output → {out_dir}", file=sys.stderr)
     results: list[Result] = []
@@ -305,6 +373,7 @@ def main() -> int:
         r = run_prompt(p, args.model, args.host_models_dir)
         results.append(r)
         print(f"[{i:3d}/{len(prompts)}] {p.config:12s} ctx={p.ctx_tokens:>5d} "
+              f"real={p.prompt_tokens:>5d} "
               f"depth={p.depth_pct:.2f} seed={p.seed} → "
               f"{'RUN FAILED' if r.score is None else 'PASS' if r.score else 'FAIL'} "
               f"({r.wall_s:.1f}s rc={r.returncode})", file=sys.stderr)

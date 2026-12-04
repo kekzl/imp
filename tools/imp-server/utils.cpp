@@ -561,41 +561,9 @@ std::vector<uint8_t> base64_decode(const std::string& encoded) {
     return out;
 }
 
-// split_last_think: splits `text` at the LAST "</think>" (reasoning = text before, leading
-// "<think>" stripped and trimmed; content = text after, trimmed). Returns false, out-params
-// untouched, when there is no "</think>". Shared by both non-streaming demuxers so the split
-// point cannot drift between them.
-static bool split_last_think(const std::string& text, std::string& reasoning, std::string& content) {
-    auto last_end = text.rfind("</think>");
-    if (last_end == std::string::npos)
-        return false;
-
-    reasoning = text.substr(0, last_end);
-    auto think_start = reasoning.find("<think>");
-    if (think_start != std::string::npos)
-        reasoning = reasoning.substr(think_start + 7);
-    // Markers left inside (a budget-forced </think> the model closed again
-    // after, a re-opened block) are structure, not prose: drop them, as the
-    // streaming splitter does.
-    for (const char* marker : {"</think>", "<think>"}) {
-        const size_t len = std::char_traits<char>::length(marker);
-        for (size_t p; (p = reasoning.find(marker)) != std::string::npos;)
-            reasoning.erase(p, len);
-    }
-    auto rs = reasoning.find_first_not_of("\n\r\t ");
-    auto re = reasoning.find_last_not_of("\n\r\t ");
-    reasoning =
-        (rs != std::string::npos && re != std::string::npos) ? reasoning.substr(rs, re - rs + 1) : std::string();
-
-    content = text.substr(last_end + 8);
-    auto cs = content.find_first_not_of("\n\r\t ");
-    content = (cs != std::string::npos) ? content.substr(cs) : std::string();
-    return true;
-}
-
 void strip_think_block(std::string& text) {
     std::string reasoning, content;
-    if (split_last_think(text, reasoning, content)) {
+    if (imp::split_last_think(text, reasoning, content)) {
         // Content after the last </think>. If it re-opens an (unclosed) <think>,
         // the model never finished that block — discard it.
         text = (content.starts_with("<think>")) ? std::string() : content;
@@ -860,26 +828,6 @@ void strip_channel_headers(std::string& text) {
         size_t s = text.find_first_not_of("\n\r");
         text = (s == std::string::npos) ? std::string() : text.substr(s);
     }
-}
-
-std::pair<std::string, std::string> extract_reasoning(const std::string& text) {
-    std::string reasoning, content;
-    if (split_last_think(text, reasoning, content))
-        return {reasoning, content};
-
-    // No </think> — an unclosed <think> makes everything after it reasoning.
-    auto think_start = text.find("<think>");
-    if (think_start != std::string::npos) {
-        std::string reasoning_only = text.substr(think_start + 7);
-        auto rs = reasoning_only.find_first_not_of("\n\r\t ");
-        auto re = reasoning_only.find_last_not_of("\n\r\t ");
-        reasoning_only = (rs != std::string::npos && re != std::string::npos)
-                             ? reasoning_only.substr(rs, re - rs + 1)
-                             : std::string();
-        return {reasoning_only, ""};
-    }
-
-    return {"", text};
 }
 
 std::string sse_chunk(const std::string& id, int64_t created, const std::string& model, const json& delta,

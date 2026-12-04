@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "model/think_split.h"
 #include "runtime/request.h"
 
 #include <functional>
@@ -290,7 +291,7 @@ std::vector<uint8_t> base64_decode(const std::string& encoded);
 std::string base64_encode(const uint8_t* data, size_t len);
 
 void strip_think_block(std::string& text);
-std::pair<std::string, std::string> extract_reasoning(const std::string& text);
+using imp::extract_reasoning;  // src/model/think_split.h, shared with imp-cli (C-7)
 
 // strip_channel_headers: removes Gemma-4 "<|channel>NAME\n..." and "<channel|>\n..." structural
 // headers (up to and including the newline), preserving body text. Handles both single-header
