@@ -1,16 +1,19 @@
-// MTP head upload: the GGUF block-quant projections, the Qwen4Exp FP8 experts, the per-expert
-// restack, and the VRAM-checked Model entry (weight_upload.cpp calls upload_mtp_head_checked).
+// MTP head upload: the GGUF block-quant projections, the Qwen4Exp FP8 experts (packed BF16 ones
+// requantized), the per-expert restack, and the VRAM-checked Model entry (weight_upload.cpp calls
+// upload_mtp_head_checked).
 
 #include "model/weight_upload_internal.h"
 #include "core/fp_bits.h"
 #include "core/logging.h"
 #include "memory/mem_account.h"
 #include "memory/vram_query.h"
+#include "model/fp8_block_widen.h"
 #include "model/mtp_head.h"
 #include "quant/dequant_gpu.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
+#include <thread>
 #include <vector>
 
 namespace imp::wupload::detail {
@@ -40,6 +43,43 @@ static bool upload_dequant_fp16(Tensor& t, cudaStream_t stream, WeightSet& alloc
     t.data = d_out;
     t.qtype = QType::F16;
     t.on_device = true;
+    return true;
+}
+
+// Pointer tables + FP32 scales of the FP8 experts: four small uploads, synchronous so the host vectors
+// may die after the call.
+static bool upload_fp8_expert_tables(MtpHead& head, const UploadCtx& ctx,
+                                     const std::vector<const uint8_t*>& gu_tab,
+                                     const std::vector<const uint8_t*>& dn_tab,
+                                     const std::vector<float>& gu_s, const std::vector<float>& dn_s,
+                                     int64_t eff, int64_t hid) {
+    const size_t ne = dn_tab.size();
+    const size_t mat = static_cast<size_t>(eff) * hid;
+    auto put = [&](const void* src, size_t bytes, const void** out) -> bool {
+        void* d = nullptr;
+        checked_cuda_malloc(&d, bytes, ctx.stream);
+        if (d == nullptr)
+            return false;
+        ctx.gpu_allocs.adopt(d, bytes);
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d, src, bytes, cudaMemcpyHostToDevice, ctx.stream));
+        *out = d;
+        return true;
+    };
+    const void *gt = nullptr, *dt = nullptr, *gs = nullptr, *ds = nullptr;
+    const bool ok = put(static_cast<const void*>(gu_tab.data()), gu_tab.size() * sizeof(void*), &gt) &&
+                    put(static_cast<const void*>(dn_tab.data()), dn_tab.size() * sizeof(void*), &dt) &&
+                    put(gu_s.data(), gu_s.size() * sizeof(float), &gs) &&
+                    put(dn_s.data(), dn_s.size() * sizeof(float), &ds);
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(ctx.stream));
+    if (!ok)
+        return false;
+    head.fp8_gate_up_tab = static_cast<const uint8_t* const*>(gt);
+    head.fp8_down_tab = static_cast<const uint8_t* const*>(dt);
+    head.fp8_gate_up_scales = static_cast<const float*>(gs);
+    head.fp8_down_scales = static_cast<const float*>(ds);
+    head.fp8_expert_d_ff = static_cast<int>(eff);
+    IMP_LOG_INFO("MTP FP8 experts: %zu x (gate, up, down) [%lld x %lld] E4M3 on device, %.1f MiB", ne,
+                 (long long)eff, (long long)hid, 3.0 * static_cast<double>(mat * ne) / (1024.0 * 1024.0));
     return true;
 }
 
@@ -99,32 +139,76 @@ static bool upload_mtp_fp8_experts(MtpHead& head, const UploadCtx& ctx) {
         widen(x.up_scale_inv, &gu_s[((2 * static_cast<size_t>(e)) + 1) * gu_sc], gu_sc);
         widen(x.down_scale_inv, &dn_s[static_cast<size_t>(e) * gu_sc], gu_sc);
     }
-    // Tables and scales: four small uploads, synchronous so the host vectors may die here.
-    auto put = [&](const void* src, size_t bytes, const void** out) -> bool {
-        void* d = nullptr;
-        checked_cuda_malloc(&d, bytes, ctx.stream);
-        if (d == nullptr)
-            return false;
-        ctx.gpu_allocs.adopt(d, bytes);
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d, src, bytes, cudaMemcpyHostToDevice, ctx.stream));
-        *out = d;
-        return true;
-    };
-    const void *gt = nullptr, *dt = nullptr, *gs = nullptr, *ds = nullptr;
-    const bool ok = put(static_cast<const void*>(gu_tab.data()), gu_tab.size() * sizeof(void*), &gt) &&
-                    put(static_cast<const void*>(dn_tab.data()), dn_tab.size() * sizeof(void*), &dt) &&
-                    put(gu_s.data(), gu_s.size() * sizeof(float), &gs) &&
-                    put(dn_s.data(), dn_s.size() * sizeof(float), &ds);
-    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(ctx.stream));
-    if (!ok)
+    return upload_fp8_expert_tables(head, ctx, gu_tab, dn_tab, gu_s, dn_s, eff, hid);
+}
+
+// Qwen4Exp packed BF16 experts (Qwen4-35B-A3B): gate_up [ne, 2 * eff, hid] (gate rows first), down
+// [ne, hid, eff], requantized on the host to E4M3 + FP32 128x128 tile scales (quantize_bf16_fp8_blocks),
+// then the per-expert allocations and tables of the FP8 path. Batches of `threads` experts bound the
+// host staging to threads x 3 MiB; the stream sync per batch lets the staging be reused.
+static bool upload_mtp_packed_bf16_experts(MtpHead& head, const UploadCtx& ctx) {
+    const int64_t eff = mtp_packed_expert_d_ff(head);
+    if (eff <= 0) {
+        IMP_LOG_ERROR(
+            "MTP packed experts: dtype or shape not [ne, 2 * eff, hidden] / [ne, hidden, eff] BF16");
         return false;
-    head.fp8_gate_up_tab = static_cast<const uint8_t* const*>(gt);
-    head.fp8_down_tab = static_cast<const uint8_t* const*>(dt);
-    head.fp8_gate_up_scales = static_cast<const float*>(gs);
-    head.fp8_down_scales = static_cast<const float*>(ds);
-    IMP_LOG_INFO("MTP FP8 experts: %d x (gate, up, down) [%lld x %lld] E4M3 on device, %.1f MiB", ne,
-                 (long long)eff, (long long)hid, 3.0 * mat * ne / (1024.0 * 1024.0));
-    return true;
+    }
+    const int ne = static_cast<int>(head.router.shape[0]);
+    const int64_t hid = head.router.shape[1];
+    const size_t mat = static_cast<size_t>(eff) * hid;
+    const size_t sc = mat / (size_t{128} * 128);  // scales per [eff, hid] matrix
+    const auto* gu_src = static_cast<const uint16_t*>(head.experts_gate_up_packed.data);
+    const auto* dn_src = static_cast<const uint16_t*>(head.experts_down_packed.data);
+    std::vector<const uint8_t*> gu_tab(static_cast<size_t>(ne) * 2), dn_tab(static_cast<size_t>(ne));
+    std::vector<float> gu_s(static_cast<size_t>(ne) * 2 * sc), dn_s(static_cast<size_t>(ne) * sc);
+    const int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 32u));
+    std::vector<uint8_t> stage(static_cast<size_t>(threads) * 3 * mat);
+    for (int e0 = 0; e0 < ne; e0 += threads) {
+        const int n = std::min(threads, ne - e0);
+        std::vector<std::thread> pool;
+        for (int i = 0; i < n; ++i) {
+            const size_t e = static_cast<size_t>(e0) + static_cast<size_t>(i);
+            uint8_t* q = stage.data() + (static_cast<size_t>(i) * 3 * mat);
+            pool.emplace_back([=, &gu_s, &dn_s] {
+                quantize_bf16_fp8_blocks(gu_src + (e * 2 * mat), 2 * eff, hid, 128, q, &gu_s[e * 2 * sc]);
+                quantize_bf16_fp8_blocks(dn_src + (e * mat), hid, eff, 128, q + (2 * mat), &dn_s[e * sc]);
+            });
+        }
+        for (auto& t : pool)
+            t.join();
+        for (int i = 0; i < n; ++i) {
+            const int e = e0 + i;
+            void* d = nullptr;
+            checked_cuda_malloc(&d, 3 * mat, ctx.stream);
+            if (d == nullptr) {
+                IMP_LOG_ERROR("MTP packed expert %d: device allocation failed (%zu MiB)", e, 3 * mat >> 20);
+                return false;
+            }
+            ctx.gpu_allocs.adopt(d, 3 * mat);
+            auto* b = static_cast<uint8_t*>(d);
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(b, stage.data() + (static_cast<size_t>(i) * 3 * mat), 3 * mat,
+                                               cudaMemcpyHostToDevice, ctx.stream));
+            gu_tab[size_t{2} * e] = b;
+            gu_tab[(size_t{2} * e) + 1] = b + mat;
+            dn_tab[e] = b + (2 * mat);
+        }
+        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(ctx.stream));
+    }
+    return upload_fp8_expert_tables(head, ctx, gu_tab, dn_tab, gu_s, dn_s, eff, hid);
+}
+
+// Qwen4Exp routed experts (no-op on the other layouts), after the uploads so far succeeded (`ok`). Clears
+// the packed BF16 host views either way: the FP16 packed-pair upload and the Qwen packed forward must not
+// see them (1.5 GiB FP16 on Qwen4-35B-A3B).
+static bool upload_mtp_qwen4exp_experts(MtpHead& head, const UploadCtx& ctx, bool ok) {
+    if (head.layout != MtpLayout::Qwen4Exp)
+        return ok;
+    const bool packed = head.experts_gate_up_packed.data != nullptr;
+    if (ok)
+        ok = packed ? upload_mtp_packed_bf16_experts(head, ctx) : upload_mtp_fp8_experts(head, ctx);
+    head.experts_gate_up_packed = Tensor{};
+    head.experts_down_packed = Tensor{};
+    return ok;
 }
 
 // One MTP projection to FP16: a GGUF block quant (UD nextn block) dequantized, else the BF16 / F16 path.
@@ -183,6 +267,7 @@ static bool upload_mtp_weights(MtpHead& head, const UploadCtx& ctx) {
     ok &= up(head.v_proj, "v_proj");
     ok &= up(head.o_proj, "o_proj");
     ok &= up(head.router, "router");
+    ok = upload_mtp_qwen4exp_experts(head, ctx, ok);  // consumes Qwen4Exp packed stacks before the FP16 pair
     ok &= up(head.experts_gate_up_packed, "experts_gate_up_packed");
     ok &= up(head.experts_down_packed, "experts_down_packed");
     ok &= up(head.shared_expert_gate_proj, "shared_expert_gate_proj");
@@ -190,7 +275,7 @@ static bool upload_mtp_weights(MtpHead& head, const UploadCtx& ctx) {
     ok &= up(head.shared_expert_down_proj, "shared_expert_down_proj");
     ok &= up(head.shared_expert_gate, "shared_expert_gate");
     // Qwen4Exp layout: split fc, hyper-connection modules (norm WITHOUT offset: hc_grouped_rmsnorm
-    // applies 1 + W itself), FP8 experts. The QSA indexer stays on the host (dense draft attention).
+    // applies 1 + W itself). The QSA indexer stays on the host (dense draft attention).
     ok &= up(head.fc_embedding, "fc_embedding");
     ok &= up(head.fc_hidden, "fc_hidden");
     for (MtpHyperConnection* hc : {&head.attn_hc, &head.mlp_hc, &head.final_mixer}) {
@@ -199,8 +284,6 @@ static bool upload_mtp_weights(MtpHead& head, const UploadCtx& ctx) {
         ok &= up(hc->mix_up, "hc_mix_up");
         ok &= up(hc->block_inject, "hc_block_inject");
     }
-    if (ok && head.layout == MtpLayout::Qwen4Exp)
-        ok &= upload_mtp_fp8_experts(head, ctx);
     // Nemotron layout: per-expert 2-D weights instead of the packed pair above.
     // Left on the host these would be read as device pointers by the draft
     // forward, so they upload here with everything else.

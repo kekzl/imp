@@ -1,11 +1,14 @@
 // Block-scaled FP8 weights (Qwen3 FP8 releases, `weight_scale_inv`) at load: dense weights requantized to
-// per-tensor FP8, MoE experts widened to BF16.
+// per-tensor FP8, MoE experts widened to BF16; BF16 -> block-128 FP8 for the Qwen4 MTP experts.
 #include "model/fp8_block_widen.h"
 #include "core/fp_bits.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <stdexcept>
 #include <vector>
@@ -111,6 +114,51 @@ TEST(Fp8BlockWiden, F32GridAndMtpStays) {
     EXPECT_EQ(map.at("mtp.layers.0.mlp.experts.0.up_proj.weight").qtype, imp::QType::FP8_E4M3);
     EXPECT_EQ(map.count("mtp.layers.0.mlp.experts.0.up_proj.weight_scale_inv"), 1U);
     free_all(owned);
+}
+
+// [512, 256] BF16 = a packed gate|up [2 x 256, 256] stack, B = 128: grid [4, 2]. Tile (t, u) holds values
+// up to 2^(t - u) with its amax at the tile's first element; tile (3, 1) is all zero.
+TEST(Fp8BlockWiden, Bf16ToBlockFp8ScalesPerTileAndSplitsPackedRows) {
+    constexpr int kRows = 512, kCols = 256, kB = 128;
+    std::vector<uint16_t> src(static_cast<size_t>(kRows) * kCols);
+    for (int r = 0; r < kRows; ++r)
+        for (int c = 0; c < kCols; ++c) {
+            const int t = r / kB, u = c / kB;
+            const float mag = static_cast<float>(1 << t) / static_cast<float>(1 << u);
+            const bool first = r % kB == 0 && c % kB == 0;
+            const float v = first ? mag : mag * (static_cast<float>(((r * 7) + (c * 3)) % 97) / 97.0f - 0.5f);
+            src[(static_cast<size_t>(r) * kCols) + c] = t == 3 && u == 1 ? 0 : imp::float_to_bf16(v);
+        }
+    std::vector<uint8_t> q(src.size());
+    std::vector<float> s(8);
+    imp::quantize_bf16_fp8_blocks(src.data(), kRows, kCols, kB, q.data(), s.data());
+    for (int t = 0; t < 4; ++t)
+        for (int u = 0; u < 2; ++u) {
+            const float amax = static_cast<float>(1 << t) / static_cast<float>(1 << u);
+            EXPECT_FLOAT_EQ(s[(t * 2) + u], t == 3 && u == 1 ? 1.0f : amax / 448.0f) << t << "," << u;
+            if (t != 3 || u != 1) {  // amax encodes to the top code
+                EXPECT_EQ(q[(static_cast<size_t>(t) * kB * kCols) + (u * kB)], 0x7E) << t << "," << u;
+            }
+        }
+    // Dequant within half an E4M3 step: 2^-4 relative on normals, 2^-10 x scale absolute on subnormals.
+    for (int r = 0; r < kRows; ++r)
+        for (int c = 0; c < kCols; ++c) {
+            const size_t i = (static_cast<size_t>(r) * kCols) + c;
+            const float sc = s[((r / kB) * 2) + (c / kB)];
+            const float want = imp::bf16_to_float(src[i]);
+            const float got = imp::e4m3_to_float(q[i]) * sc;
+            EXPECT_LE(std::fabs(got - want), (std::fabs(want) * 0.0625f) + (sc * 0x1p-10f)) << r << "," << c;
+        }
+    // The packed [2 x 256, 256] stack quantized whole = gate and up quantized apart: the upload's gate|up
+    // pointer pair and scale halves are slices of the one call.
+    std::vector<uint8_t> qg(src.size() / 2), qu(src.size() / 2);
+    std::vector<float> sg(4), su(4);
+    imp::quantize_bf16_fp8_blocks(src.data(), kRows / 2, kCols, kB, qg.data(), sg.data());
+    imp::quantize_bf16_fp8_blocks(src.data() + (src.size() / 2), kRows / 2, kCols, kB, qu.data(), su.data());
+    EXPECT_TRUE(std::equal(qg.begin(), qg.end(), q.begin()));
+    EXPECT_TRUE(std::equal(qu.begin(), qu.end(), q.begin() + static_cast<std::ptrdiff_t>(qg.size())));
+    EXPECT_TRUE(std::equal(sg.begin(), sg.end(), s.begin()));
+    EXPECT_TRUE(std::equal(su.begin(), su.end(), s.begin() + 4));
 }
 
 TEST(Fp8BlockWiden, OrphanUnexplainedAndDoubleScaledGridsAreRefused) {

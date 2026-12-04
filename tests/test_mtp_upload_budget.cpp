@@ -69,5 +69,23 @@ TEST(MtpUploadBudgetTest, UnuploadedExpertsAreNotCounted) {
     EXPECT_EQ(mtp_upload_peak_bytes(head), 1000u);
 }
 
+TEST(MtpUploadBudgetTest, Qwen4PackedBf16ExpertsCostFp8) {
+    // Qwen4-35B-A3B: 256 experts, gate_up [256, 1024, 2048] + down [256, 2048, 512] BF16 in a 31-tensor head.
+    static uint8_t placeholder = 0;
+    const int64_t r[2] = {256, 2048}, gu[3] = {256, 1024, 2048}, dn[3] = {256, 2048, 512};
+    MtpHead head;
+    head.layout = MtpLayout::Qwen4Exp;
+    head.router = Tensor(&placeholder, QType::BF16, 2, r, /*on_device=*/false);
+    head.experts_gate_up_packed = Tensor(&placeholder, QType::BF16, 3, gu, /*on_device=*/false);
+    head.experts_down_packed = Tensor(&placeholder, QType::BF16, 3, dn, /*on_device=*/false);
+    constexpr size_t kWeights = 805306368;  // 256 x 3 x 512 x 2048
+    constexpr size_t kRest = 115ull << 20;  // the 29 non-expert tensors
+    head.info.file_bytes = kRest + (2 * kWeights);
+    // E4M3 bytes + one FP32 scale per 128 x 128 tile (196608 B), the BF16 stacks not counted.
+    EXPECT_EQ(mtp_upload_peak_bytes(head), kRest + kWeights + 196608);
+    head.layout = MtpLayout::Qwen;  // the Qwen3.6 packed head uploads FP16: the file size stands
+    EXPECT_EQ(mtp_upload_peak_bytes(head), head.info.file_bytes);
+}
+
 }  // namespace
 }  // namespace imp

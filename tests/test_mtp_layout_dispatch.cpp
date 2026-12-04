@@ -1,5 +1,6 @@
 // dispatch_mtp_head() layout detection and name mapping on synthetic name lists, no weights.
-// Qwen4Exp list = the 3101 mtp.* names of Qwen3.8-Flash-Next-NVFP4's index (29 + 512 x 6).
+// Qwen4Exp list = the 3101 mtp.* names of Qwen3.8-Flash-Next-NVFP4's index (29 + 512 x 6); the packed
+// list = the 31 of Qwen4-35B-A3B-NVFP4's (29 + 2 BF16 stacks).
 #include "model/mtp_head.h"
 
 #include <gtest/gtest.h>
@@ -96,6 +97,47 @@ TEST(MtpLayoutDispatch, Qwen4ExpMissingExpertScaleIsIncomplete) {
     const MtpHead h = dispatch_mtp_head(m, "synthetic", 0);
     EXPECT_EQ(h.layout, MtpLayout::Qwen4Exp);
     EXPECT_FALSE(h.loaded);
+}
+
+// Qwen4-35B-A3B-NVFP4 index: the 29 non-expert names above at hidden 2048 + two packed BF16 stacks = 31.
+TensorMap qwen4_packed_names() {
+    TensorMap m = qwen4exp_names(0);
+    m["mtp.fc_hidden.weight"] = fake({2048, 2048});
+    m["mtp.pre_fc_norm_hidden.weight"] = fake({8192});
+    m["mtp.layers.0.mlp.gate.weight"] = fake({256, 2048});
+    m.emplace("mtp.layers.0.mlp.experts.gate_up_proj", fake({256, 1024, 2048}));
+    m.emplace("mtp.layers.0.mlp.experts.down_proj", fake({256, 2048, 512}));
+    return m;
+}
+
+TEST(MtpLayoutDispatch, Qwen4PackedBf16MapsAll31Names) {
+    const TensorMap m = qwen4_packed_names();
+    ASSERT_EQ(m.size(), 31u);
+    const MtpHead h = dispatch_mtp_head(m, "synthetic", 0);
+    EXPECT_EQ(h.layout, MtpLayout::Qwen4Exp);
+    EXPECT_TRUE(h.loaded);
+    EXPECT_EQ(h.info.n_mapped, 31);
+    EXPECT_TRUE(h.experts_fp8.empty()) << "packed stacks must not leave 256 empty per-expert slots";
+    EXPECT_EQ(h.experts_gate_up_packed.shape[1], 1024);
+    EXPECT_EQ(h.experts_down_packed.shape[2], 512);
+    EXPECT_EQ(mtp_packed_expert_d_ff(h), 512);
+    EXPECT_EQ(h.hc_count, 4);
+    EXPECT_TRUE(h.experts_up.empty());
+}
+
+TEST(MtpLayoutDispatch, Qwen4PackedBadShapeOrDtypeIsIncomplete) {
+    TensorMap m = qwen4_packed_names();
+    m["mtp.layers.0.mlp.experts.down_proj"] = fake({256, 512, 2048});  // transposed
+    EXPECT_FALSE(dispatch_mtp_head(m, "synthetic", 0).loaded);
+    m = qwen4_packed_names();
+    m["mtp.layers.0.mlp.experts.gate_up_proj"] = fake({255, 1024, 2048});  // router says 256
+    EXPECT_FALSE(dispatch_mtp_head(m, "synthetic", 0).loaded);
+    m = qwen4_packed_names();
+    m["mtp.layers.0.mlp.experts.gate_up_proj"].qtype = QType::F16;
+    EXPECT_FALSE(dispatch_mtp_head(m, "synthetic", 0).loaded);
+    m = qwen4_packed_names();
+    m.erase("mtp.layers.0.mlp.experts.down_proj");
+    EXPECT_FALSE(dispatch_mtp_head(m, "synthetic", 0).loaded);
 }
 
 TEST(MtpLayoutDispatch, FcLayoutStaysQwen) {
