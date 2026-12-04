@@ -28,10 +28,19 @@
 namespace imp {
 
 namespace {
+// Qwen4Exp PLE layer: layer_extras_ple.cpp skips the block on a grouped chunk (Qwen4-35B-A3B mtp_k=3: every
+// bound verify row wrong, degen_suite 2 FAIL vs 0 at mtp_k=0). The single verify chunk stages its rows.
+bool has_ple_layer(const Model& model) {
+    for (int i = 0; i < model.n_layers(); ++i)
+        if (model.layer(i).ple_key_proj.data != nullptr)
+            return true;
+    return false;
+}
+
 // Mamba2 layers have no grouped verify scan (run_ssm decodes the slot table one token per row).
 bool grouped_verify_model(const RuntimeConfig& cfg, const Model* model) {
     return cfg.speculative->hybrid && model != nullptr && model->config().ssm_inner_size > 0 &&
-           !model->profile().has_pure_ssm;
+           !model->profile().has_pure_ssm && !has_ple_layer(*model);
 }
 }  // namespace
 
