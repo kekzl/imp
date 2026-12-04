@@ -50,6 +50,9 @@ struct GEMM {
     // moves with its chunk (prefix-cache resend). "auto" = off on every model (Gemma-4-26B resend 0.179
     // nats -> 0; Qwen3-8B-NVFP4 pp512 -2.7 %, Qwen3.8-27B +0.8 %); "on" restores it. Decode rows keep it.
     std::string nvfp4_prompt_streamk = "auto";
+    // FP16 x FP16 cuBLASLt prompt rows (M > 32) keep the algo picked at 128 rows for every M, so a row does
+    // not move with its chunk (#2152 class). "auto" = on; "off" = the heuristic pick per M bucket.
+    std::string f16_row_pin = "auto";
     // Own small-M FP8 x FP8 GEMM (src/quant/fp8_gemm_smallm.cu) instead of cuBLASLt for decode rows
     // (n > 1, never a prompt row) up to this M (0 off, max 32). Qwen3-8B-FP8 conc 16 +46 %, conc 4 +61 %.
     int fp8_smallm_max_m = 32;

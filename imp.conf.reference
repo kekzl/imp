@@ -495,6 +495,11 @@ nvfp4_lm_head_gdn    = true
 # then changes with its chunk, so a prefix-cache resend can answer differently. auto = off on every
 # model (Qwen3-8B-NVFP4 pp512 -2.7 %, Qwen3.8-27B +0.8 %); on = stream-K back. Decode rows keep it.
 nvfp4_prompt_streamk = "auto"
+# FP16 x FP16 cuBLASLt prompt GEMMs (M > 32) run the algo picked at 128 rows for every M, so a prompt
+# row does not move with its chunk (prefix-cache resend, Gemma-4-26B Modelopt FP16 attention). The
+# 128-row pick at 3744 rows: split-K 16 on [256 x 8192], 8 on [512 x 2048]. auto|on = pinned;
+# off = the heuristic pick per M bucket.
+f16_row_pin          = "auto"
 # Own small-M FP8 x FP8 GEMM for batched-decode rows (n > 1, never prompt rows) up to this M (0 = off,
 # max 32), instead of cuBLASLt. A row's bits do not depend on M or its batch position.
 fp8_smallm_max_m = 32

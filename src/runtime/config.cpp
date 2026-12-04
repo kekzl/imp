@@ -265,6 +265,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("gemm.nvfp4_lm_head_cutlass", cfg.gemm->nvfp4_lm_head_cutlass);
     B("gemm.nvfp4_lm_head_smallm", cfg.gemm->nvfp4_lm_head_smallm);
     T("gemm.nvfp4_prompt_streamk", cfg.gemm->nvfp4_prompt_streamk);
+    T("gemm.f16_row_pin", cfg.gemm->f16_row_pin);
     I("gemm.fp8_smallm_max_m", cfg.gemm->fp8_smallm_max_m);
     B("gemm.fp8_smallm_m1", cfg.gemm->fp8_smallm_m1);
     B("gemm.fp8_static_act_scale", cfg.gemm->fp8_static_act_scale);
