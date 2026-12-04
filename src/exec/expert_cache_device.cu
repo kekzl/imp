@@ -232,25 +232,39 @@ __global__ void expert_stage_touched_kernel(const DevExpertSrc* __restrict__ src
 
 // Expert block [e0, e0 + gridDim.y) of up to two projections: grid (blocks_per_expert, n, slots),
 // slot z holds projection proj_of_slot[z] at block-local index y (chunked prefill staging).
+// b_ptrs set: an expert resident in a pool slot is not copied, b_ptrs[p * ptr_stride + e] = its
+// packed bytes in the slot (the grouped GEMM reads them in place); a missed one is copied and
+// points at the stage buffer. The micro-scales are always copied (the SfAtom conversion reads them).
 __global__ void expert_stage_touched_range_kernel(const DevExpertSrc* __restrict__ src,
                                                   const int32_t* __restrict__ expert_offsets,
                                                   char* __restrict__ stage_buf, size_t proj_bytes, size_t pb,
                                                   size_t mb, int n_experts, int e0, int2 proj_of_slot,
-                                                  StageSlots slots) {
+                                                  StageSlots slots, const void** __restrict__ b_ptrs,
+                                                  int ptr_stride) {
     const int i = blockIdx.y, e = e0 + i, z = blockIdx.z;
     const int p = z == 0 ? proj_of_slot.x : proj_of_slot.y;
-    if (e >= n_experts || expert_offsets[e + 1] == expert_offsets[e])
-        return;
-    const DevExpertSrc s = stage_src(src, slots, (p * n_experts) + e);
-    if (!s.packed || !s.ms)
+    if (e >= n_experts)
         return;
     char* base = stage_buf + (static_cast<size_t>(z) * proj_bytes);
     const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
     const size_t t0 = (static_cast<size_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
-    const int4* sp = reinterpret_cast<const int4*>(s.packed);
     int4* dp = reinterpret_cast<int4*>(base + (static_cast<size_t>(i) * pb));
-    for (size_t j = t0; j < pb / 16; j += stride)
-        dp[j] = sp[j];
+    const int key = (p * n_experts) + e;
+    const DevExpertSrc s = stage_src(src, slots, key);
+    if (expert_offsets[e + 1] == expert_offsets[e] || !s.packed || !s.ms) {
+        if (b_ptrs != nullptr && t0 == 0)  // no rows: any valid address
+            b_ptrs[(static_cast<size_t>(p) * ptr_stride) + e] = dp;
+        return;
+    }
+    const bool in_place = b_ptrs != nullptr && slots.slot_of != nullptr && slots.slot_of[key] >= 0;
+    if (b_ptrs != nullptr && t0 == 0)
+        b_ptrs[(static_cast<size_t>(p) * ptr_stride) + e] = in_place ? static_cast<const void*>(s.packed)
+                                                                     : static_cast<const void*>(dp);
+    if (!in_place) {
+        const int4* sp = reinterpret_cast<const int4*>(s.packed);
+        for (size_t j = t0; j < pb / 16; j += stride)
+            dp[j] = sp[j];
+    }
     const int4* sm = reinterpret_cast<const int4*>(s.ms);
     int4* dm = reinterpret_cast<int4*>(base + (static_cast<size_t>(gridDim.y) * pb) +
                                        (static_cast<size_t>(i) * mb));
@@ -491,10 +505,17 @@ bool DeviceExpertCache::stage_touched(int layer, const int32_t* expert_offsets, 
 
 bool DeviceExpertCache::stage_touched_range(int layer, const int32_t* expert_offsets, char* stage_buf,
                                             size_t proj_bytes, size_t pb, size_t mb, int e0, int n, int proj0,
-                                            int proj1, cudaStream_t stream) {
+                                            int proj1, cudaStream_t stream, const void** b_ptrs,
+                                            int ptr_stride, bool* b_ptrs_written) {
+    if (b_ptrs_written)
+        *b_ptrs_written = false;
     if (!layer_ready(layer) || !expert_offsets || !stage_buf || pb % 16 != 0 || mb % 16 != 0 || n <= 0)
         return false;
     const DevExpertLayer& L = layers_[layer];
+    // In place only where no slot is ever evicted (every key has one): a read-in-place slot then
+    // cannot change under the GEMM.
+    if (L.slots < 3 * L.n_experts || layer_tiered(layer) || !b_ptrs_written)
+        b_ptrs = nullptr;
     for (int p : {proj0, proj1}) {
         if (p < 0)
             continue;
@@ -512,8 +533,11 @@ bool DeviceExpertCache::stage_touched_range(int layer, const int32_t* expert_off
     const dim3 grid(16, n, proj1 < 0 ? 1 : 2);
     expert_stage_touched_range_kernel<<<grid, 256, 0, stream>>>(src, expert_offsets, stage_buf, proj_bytes,
                                                                 pb, mb, L.n_experts, e0,
-                                                                make_int2(proj0, proj1), stage_slots_(layer));
+                                                                make_int2(proj0, proj1), stage_slots_(layer),
+                                                                b_ptrs, ptr_stride);
     IMP_CUDA_CHECK_LAUNCH();
+    if (b_ptrs_written)
+        *b_ptrs_written = b_ptrs != nullptr;
     return true;
 }
 

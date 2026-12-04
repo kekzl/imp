@@ -363,9 +363,12 @@ INKLING_KLD ?=
 test-spec-fidelity: build
 	$(GPU_DOCKER) -v $(HOME)/models:/models \
 		-e IMP_TEST_MODEL_SPEC_FIDELITY=$(SPEC_FIDELITY_MODEL) \
+		-e IMP_TEST_SPEC_FIDELITY_SET=$(SPEC_FIDELITY_SET) \
 		$(DOCKER_IMG) test-e2e --gtest_filter="SpecCaptureFidelityTest.CachedGraphMatchesEagerForward"
 
 SPEC_FIDELITY_MODEL ?= /models/Qwen3.8-27B-NVFP4-vllm
+# Comma-separated runtime overrides, e.g. moe.force_host_experts=40 (Qwen4-35B-A3B: experts fill the card).
+SPEC_FIDELITY_SET ?=
 
 # imp-quantize round trip (AUDIT_ARCH_2026 I-6): BF16 SafeTensors -> NVFP4
 # with the shipped tool, loaded back through imp-cli, one greedy answer.

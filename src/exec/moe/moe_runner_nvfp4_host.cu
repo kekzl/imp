@@ -124,10 +124,13 @@ bool MoeRunner::init_device_expert_cache() {
     }
     const int top_k = std::max(1, svc_.model->config().n_experts_active);
     svc_.dev_expert_cache.set_host_pool_mib(moe_section(svc_.dispatch_policy()).host_expert_pool_mib);
-    if (!svc_.dev_expert_cache.init(*svc_.model, svc_.expert_cache, svc_.vram, top_k))
+    if (!svc_.dev_expert_cache.init(*svc_.model, svc_.expert_cache, svc_.vram, top_k)) {
         IMP_LOG_INFO(
             "Device expert cache: not built (no host-resident NVFP4 / GGUF layer in a mapped "
             "pinned slab, or the pool is too small); the host LRU path serves decode");
+    } else if (const int warmed = svc_.dev_expert_cache.warm_full_layers(top_k, nullptr); warmed > 0) {
+        IMP_LOG_INFO("Device expert cache: %d layer(s) hold every expert, all slots staged at load", warmed);
+    }
     init_shexp_overlap_();
     init_gather_overlap_();
     return device_expert_cache_covers_host_layers();
@@ -268,11 +271,15 @@ bool MoeRunner::stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1, con
     const int slot_proj[2] = {p0, p1};
     const auto& up0 = ly.expert_w_up[0];
     const auto layout = nvfp4_slot_layout(up0.shape[0], up0.shape[1] * 2);
+    // A layer whose cache holds every key: B pointers are written on the device, slot-resident
+    // experts are read in place (Qwen4-35B-A3B: 432 MiB of copies per layer and chunk saved).
+    bool b_on_device = false;
     const bool gathered = expert_offsets &&
                           svc_.dev_expert_cache.stage_touched_range(
                               layer, expert_offsets, static_cast<char*>(svc_.moe.layer_stage_buf.get()),
                               svc_.moe.layer_stage_proj_bytes, layout.packed_bytes, layout.ms_bytes, e0, n,
-                              p0, p1, stream);
+                              p0, p1, stream, svc_.moe.layer_stage_b_ptrs.get(),
+                              svc_.moe.layer_stage_ptr_stride, &b_on_device);
     for (int z = 0; z < 2; ++z) {
         const int p = slot_proj[z];
         if (p < 0)
@@ -305,13 +312,14 @@ bool MoeRunner::stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1, con
                         (static_cast<size_t>(z) * svc_.moe.layer_stage_sf_proj_bytes);
         convert_nvfp4_moe_scales_to_sfatom(ms_dst, sf_base, n, static_cast<int>(N), static_cast<int>(K),
                                            stream, expert_offsets ? expert_offsets + e0 : nullptr);
-        stage_ptrs_(p, e0, n, packed_dst, pb, sf_base, sf_expert, stream);
+        stage_ptrs_(p, e0, n, b_on_device ? nullptr : packed_dst, pb, sf_base, sf_expert, stream);
     }
     return true;
 }
 
 // B / SFB pointers of experts [e0, e0 + n) of projection p, staged at packed / sf: a pure function of
 // the staging layout, so uploaded only when it differs from the last upload for that span.
+// packed == nullptr: the staging kernel wrote the B pointers on the device, only SFB is uploaded.
 void MoeRunner::stage_ptrs_(int p, int e0, int n, const char* packed, size_t pb, const char* sf, size_t sfe,
                             cudaStream_t stream) {
     const size_t off = (static_cast<size_t>(p) * svc_.moe.layer_stage_ptr_stride) + e0;
@@ -320,12 +328,13 @@ void MoeRunner::stage_ptrs_(int p, int e0, int n, const char* packed, size_t pb,
         return;
     std::vector<const void*> hb(n), hsfb(n);
     for (int i = 0; i < n; ++i) {
-        hb[i] = packed + (static_cast<size_t>(i) * pb);
+        hb[i] = packed != nullptr ? packed + (static_cast<size_t>(i) * pb) : nullptr;
         hsfb[i] = sf + (static_cast<size_t>(i) * sfe);
     }
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(static_cast<void*>(svc_.moe.layer_stage_b_ptrs.get() + off),
-                                       static_cast<const void*>(hb.data()), n * sizeof(const void*),
-                                       cudaMemcpyHostToDevice, stream));
+    if (packed != nullptr)
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(static_cast<void*>(svc_.moe.layer_stage_b_ptrs.get() + off),
+                                           static_cast<const void*>(hb.data()), n * sizeof(const void*),
+                                           cudaMemcpyHostToDevice, stream));
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(static_cast<void*>(svc_.moe.layer_stage_sfb_ptrs.get() + off),
                                        static_cast<const void*>(hsfb.data()), n * sizeof(const void*),
                                        cudaMemcpyHostToDevice, stream));

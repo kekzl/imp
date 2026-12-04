@@ -4,6 +4,8 @@
 
 #include <cuda_fp16.h>
 
+#include <algorithm>
+
 #include "core/logging.h"
 
 namespace imp {
@@ -89,16 +91,18 @@ __global__ void ple_conv_add_kernel(const half* __restrict__ gv, const half* __r
 
 // Grid (channels / kThreads, n_seq). One thread per (channel, sequence) reads its state_len
 // new values before writing: no cross-thread hazard. d_rows (device, nullable): rows committed
-// per sequence (verify chunk: real rows, or 1 for the row-0 snapshot), capped at rows_per_seq.
+// per sequence (verify chunk: real rows, or 1 for the row-0 snapshot), plus rows_add (1 = the
+// second-row snapshot), capped at rows_per_seq.
 __global__ void ple_conv_shift_kernel(const half* __restrict__ gvn, const half* src_state, half* dst_state,
                                       int64_t slot_stride, const int* __restrict__ slots, int rows_per_seq,
-                                      const int* __restrict__ d_rows, int channels, int state_len) {
+                                      const int* __restrict__ d_rows, int rows_add, int channels,
+                                      int state_len) {
     const int c = (blockIdx.x * blockDim.x) + threadIdx.x;
     if (c >= channels)
         return;
     const int s = blockIdx.y;
     const int row0 = s * rows_per_seq;
-    const int rows = d_rows ? min(rows_per_seq, max(0, __ldg(d_rows))) : rows_per_seq;
+    const int rows = d_rows ? min(rows_per_seq, max(0, __ldg(d_rows) + rows_add)) : rows_per_seq;
     const size_t off = seq_state_off_(slot_stride, slots, s);
     const half* st = src_state + off;
     half* out = dst_state + off;
@@ -112,7 +116,37 @@ __global__ void ple_conv_shift_kernel(const half* __restrict__ gvn, const half* 
         out[(static_cast<size_t>(r) * channels) + c] = nv[r];
 }
 
+// 4 bytes per thread: one 32-bit load, two 32-bit stores; the 256-entry table lives in smem.
+__global__ void ple_fp8_lut_expand_kernel(const uint32_t* __restrict__ raw, const uint16_t* __restrict__ lut,
+                                          uint2* __restrict__ out, int64_t n4) {
+    __shared__ uint16_t s_lut[256];
+    for (int i = threadIdx.x; i < 256; i += blockDim.x)
+        s_lut[i] = lut[i];
+    __syncthreads();
+    const int64_t stride = static_cast<int64_t>(gridDim.x) * blockDim.x;
+    for (int64_t i = (static_cast<int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x; i < n4; i += stride) {
+        const uint32_t b = raw[i];
+        const uint32_t lo = s_lut[b & 0xFFu] | (static_cast<uint32_t>(s_lut[(b >> 8) & 0xFFu]) << 16);
+        const uint32_t hi = s_lut[(b >> 16) & 0xFFu] | (static_cast<uint32_t>(s_lut[b >> 24]) << 16);
+        out[i] = make_uint2(lo, hi);
+    }
+}
+
 }  // namespace
+
+void ple_fp8_lut_expand(const uint8_t* raw, const uint16_t* lut, uint16_t* out, int64_t count,
+                        cudaStream_t stream) {
+    if (count <= 0)
+        return;
+    IMP_CHECK(count % 4 == 0, "ple_fp8_lut_expand: %lld bytes, need a multiple of 4",
+              static_cast<long long>(count));
+    const int64_t n4 = count / 4;
+    constexpr int64_t kMaxBlocks = 1360;  // 170 SMs x 8
+    const int blocks = static_cast<int>(std::min<int64_t>((n4 + kThreads - 1) / kThreads, kMaxBlocks));
+    ple_fp8_lut_expand_kernel<<<blocks, kThreads, 0, stream>>>(reinterpret_cast<const uint32_t*>(raw), lut,
+                                                               reinterpret_cast<uint2*>(out), n4);
+    IMP_CUDA_CHECK_LAUNCH();
+}
 
 void ple_gate_value(const Tensor& key, Tensor& q_gv, const Tensor& value, int hc, int d,
                     cudaStream_t stream) {
@@ -128,7 +162,7 @@ void ple_gate_value(const Tensor& key, Tensor& q_gv, const Tensor& value, int hc
 
 void ple_conv_add(const PleConvAddArgs& a) {
     const auto& [gv_p, gvn_p, w_p, conv_state, slot_stride, slots, n_seq, hidden_p, channels, kernel,
-                 dilation, stream, snap_state, d_snap_n, d_real_n] = a;
+                 dilation, stream, snap_state, d_snap_n, d_real_n, snap2_state] = a;
     const Tensor& gv = *gv_p;
     const Tensor& gvn = *gvn_p;
     const Tensor& w = *w_p;
@@ -154,12 +188,18 @@ void ple_conv_add(const PleConvAddArgs& a) {
     half* st = static_cast<half*>(conv_state);
     if (snap_state != nullptr && d_snap_n != nullptr && n_seq == 1) {  // before the commit overwrites st
         ple_conv_shift_kernel<<<sgrid, kThreads, 0, stream>>>(gvn_h, st, static_cast<half*>(snap_state), 0,
-                                                              nullptr, rows_per_seq, d_snap_n, channels,
+                                                              nullptr, rows_per_seq, d_snap_n, 0, channels,
                                                               state_len);
         IMP_CUDA_CHECK_LAUNCH();
+        if (snap2_state != nullptr) {  // state after d_snap_n + 1 rows (one draft accepted)
+            ple_conv_shift_kernel<<<sgrid, kThreads, 0, stream>>>(gvn_h, st, static_cast<half*>(snap2_state),
+                                                                  0, nullptr, rows_per_seq, d_snap_n, 1,
+                                                                  channels, state_len);
+            IMP_CUDA_CHECK_LAUNCH();
+        }
     }
     ple_conv_shift_kernel<<<sgrid, kThreads, 0, stream>>>(gvn_h, st, st, slot_stride, slots, rows_per_seq,
-                                                          n_seq == 1 ? d_real_n : nullptr, channels,
+                                                          n_seq == 1 ? d_real_n : nullptr, 0, channels,
                                                           state_len);
     IMP_CUDA_CHECK_LAUNCH();
 }

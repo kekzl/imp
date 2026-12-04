@@ -40,6 +40,32 @@ static std::string qwen_mtp_missing(const std::unordered_map<std::string, Tensor
     return out.empty() ? "mtp.layers.0.mlp.* (dense or MoE)" : out;
 }
 
+// Qwen4Exp routed experts: per-expert FP8 + 128x128 scales (Qwen3.8-Flash-Next, 512 x 6 names) or two
+// packed BF16 stacks (Qwen4-35B-A3B). False on a numbering gap or a stack of the wrong dtype / shape.
+template <class Take>
+static bool take_qwen4exp_experts(MtpHead& head, int n_exp, bool packed, Take& take) {
+    if (n_exp <= 0)
+        return false;
+    if (packed) {
+        bool ok = take("mtp.layers.0.mlp.experts.gate_up_proj", head.experts_gate_up_packed);
+        ok &= take("mtp.layers.0.mlp.experts.down_proj", head.experts_down_packed);
+        return ok && mtp_packed_expert_d_ff(head) > 0;
+    }
+    head.experts_fp8.resize(static_cast<size_t>(n_exp));
+    bool ok = true;
+    for (int e = 0; e < n_exp && ok; ++e) {
+        const std::string p = "mtp.layers.0.mlp.experts." + std::to_string(e) + ".";
+        MtpFp8Expert& x = head.experts_fp8[static_cast<size_t>(e)];
+        ok &= take(p + "gate_proj.weight", x.gate_proj);
+        ok &= take(p + "up_proj.weight", x.up_proj);
+        ok &= take(p + "down_proj.weight", x.down_proj);
+        ok &= take(p + "gate_proj.weight_scale_inv", x.gate_scale_inv);
+        ok &= take(p + "up_proj.weight_scale_inv", x.up_scale_inv);
+        ok &= take(p + "down_proj.weight_scale_inv", x.down_scale_inv);
+    }
+    return ok;
+}
+
 MtpHead dispatch_mtp_head(const std::unordered_map<std::string, Tensor>& tm, const std::string& src,
                           size_t bytes) {
     MtpHead head;
@@ -101,30 +127,25 @@ MtpHead dispatch_mtp_head(const std::unordered_map<std::string, Tensor>& tm, con
         // Expert count from the router rows; a numbering gap is a hard failure.
         const int n_exp =
             head.router.data != nullptr && head.router.ndim >= 1 ? static_cast<int>(head.router.shape[0]) : 0;
-        if (n_exp <= 0)
-            ok = false;
-        head.experts_fp8.resize(static_cast<size_t>(n_exp > 0 ? n_exp : 0));
-        for (int e = 0; e < n_exp && ok; ++e) {
-            const std::string p = "mtp.layers.0.mlp.experts." + std::to_string(e) + ".";
-            MtpFp8Expert& x = head.experts_fp8[static_cast<size_t>(e)];
-            ok &= take(p + "gate_proj.weight", x.gate_proj);
-            ok &= take(p + "up_proj.weight", x.up_proj);
-            ok &= take(p + "down_proj.weight", x.down_proj);
-            ok &= take(p + "gate_proj.weight_scale_inv", x.gate_scale_inv);
-            ok &= take(p + "up_proj.weight_scale_inv", x.up_scale_inv);
-            ok &= take(p + "down_proj.weight_scale_inv", x.down_scale_inv);
-        }
+        // Qwen4-35B-A3B: two packed BF16 stacks over all experts instead of per-expert FP8 (31 tensors).
+        const bool packed = !tm.contains("mtp.layers.0.mlp.experts.0.gate_proj.weight") &&
+                            tm.contains("mtp.layers.0.mlp.experts.gate_up_proj");
+        ok &= take_qwen4exp_experts(head, n_exp, packed, take);
 
         head.loaded = ok;
         if (ok) {
-            IMP_LOG_INFO("MTP head loaded: %s (%d of %d tensors mapped, qwen4_exp layout, %d FP8 experts, "
-                         "%.2f GiB, hc_count %d)",
-                         src.c_str(), head.info.n_mapped, head.info.n_tensors, n_exp,
-                         static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), head.hc_count);
+            IMP_LOG_INFO(
+                "MTP head loaded: %s (%d of %d tensors mapped, qwen4_exp layout, %d %s experts, "
+                "%.2f GiB, hc_count %d)",
+                src.c_str(), head.info.n_mapped, head.info.n_tensors, n_exp,
+                packed ? "packed BF16 (FP8 at upload)" : "FP8",
+                static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), head.hc_count);
         } else {
-            IMP_LOG_WARN("MTP head at %s uses the qwen4_exp layout but is incomplete (%d of %d tensors mapped, "
-                         "experts=%d); spec-decode disabled",
-                         src.c_str(), head.info.n_mapped, head.info.n_tensors, n_exp);
+            IMP_LOG_WARN(
+                "MTP head at %s uses the qwen4_exp layout but is incomplete (%d of %d tensors mapped, "
+                "experts=%d%s); spec-decode disabled",
+                src.c_str(), head.info.n_mapped, head.info.n_tensors, n_exp,
+                packed ? ", packed BF16 stacks of unexpected dtype or shape" : "");
         }
         return head;
     }

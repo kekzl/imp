@@ -38,7 +38,14 @@ struct PleConvAddArgs {
     void* snap_state = nullptr;
     const int* d_snap_n = nullptr;
     const int* d_real_n = nullptr;
+    // With snap_state: the state after d_snap_n + 1 rows (verify second-row snapshot), nullable.
+    void* snap2_state = nullptr;
 };
 void ple_conv_add(const PleConvAddArgs& a);
+
+// out[i] = lut[raw[i]] for i < count: the n-gram rows' E4M3 bytes to FP16 through the 256-entry
+// table of ngram_fp8_to_half(b, scale) (bit-equal to the host gather by construction).
+void ple_fp8_lut_expand(const uint8_t* raw, const uint16_t* lut, uint16_t* out, int64_t count,
+                        cudaStream_t stream);
 
 }  // namespace imp

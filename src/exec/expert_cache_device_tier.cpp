@@ -339,4 +339,36 @@ const DevExpertSrc* DeviceExpertCache::tier_stage_src_(int layer, const int32_t*
     return tier_stage_src_d_;
 }
 
+int DeviceExpertCache::warm_full_layers(int top_k, cudaStream_t stream) {
+    if (layers_ready_ == 0 || top_k <= 0 || top_k > kDevExpertMaxTopK ||
+        n_experts_ < kDevExpertMaxRows * top_k)
+        return 0;
+    const int rows = kDevExpertMaxRows;
+    const int per_call = rows * top_k;
+    const size_t idx_bytes = static_cast<size_t>(per_call) * sizeof(int32_t);
+    DeviceOwned<void> scratch = DeviceOwned<void>::allocate(alloc_, idx_bytes * 4, "expert_cache_warm");
+    if (!scratch)
+        return 0;
+    auto* d_idx = static_cast<int32_t*>(scratch.get());
+    int32_t* d_slots = d_idx + per_call;  // 3 * per_call entries
+    std::vector<int32_t> h_idx(per_call);
+    int warmed = 0;
+    for (int l = 0; l < static_cast<int>(layers_.size()); ++l) {
+        const DevExpertLayer& L = layers_[l];
+        if (!L.src || layer_tiered(l) || L.slots < 3 * L.n_experts)
+            continue;
+        for (int e0 = 0; e0 < L.n_experts; e0 += per_call) {
+            for (int i = 0; i < per_call; ++i)
+                h_idx[i] = (e0 + i) % L.n_experts;  // distinct per call; a wrapped id is already resident
+            IMP_CUDA_CHECK_LOG(
+                cudaMemcpyAsync(d_idx, h_idx.data(), idx_bytes, cudaMemcpyHostToDevice, stream));
+            resolve(l, d_idx, top_k, rows, d_slots, nullptr, stream);
+            gather(l, top_k, rows, stream);
+            IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));  // h_idx is rewritten next iteration
+        }
+        ++warmed;
+    }
+    return warmed;
+}
+
 }  // namespace imp

@@ -231,6 +231,22 @@ TEST(BatchVerifyPredicates, BoundVerifyKeepsTheHistorySlotsAndOneSparePerRow) {
     EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 0);
 }
 
+// Qwen4Exp PLE (n-gram block, layer 1) has no grouped-chunk path: a bound verify skipped it on every row
+// (Qwen4-35B-A3B mtp_k=3: degen_suite 2 FAIL, 0 at mtp_k=0). A PLE model verifies on the single chunk.
+TEST(BatchVerifyPredicates, PleModelVerifiesOnTheSingleChunk) {
+    Model m;
+    m.config_.ssm_inner_size = 4096;
+    m.mtp_ = std::make_unique<MtpHead>();
+    m.mtp_->loaded = true;
+    m.layers_.resize(3);
+    RuntimeConfig cfg;
+    EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 4) << "no PLE layer: the bound verify";
+    static uint16_t fake_weight = 0;
+    m.layers_[1].ple_key_proj.data = &fake_weight;
+    EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 32), 0) << "PLE layer: no grouped verify";
+    EXPECT_EQ(batch_verify_spare_slots(cfg, &m, 32), 0) << "no spares priced";
+}
+
 // Engine::init applies it too: an embedder's mtp_k=2 does not forward a pad row per request.
 TEST(BatchVerifyPredicates, UnsetVerifyDepthFollowsASmallerDraftDepth) {
     const auto depth = [](std::vector<std::string> sets) {

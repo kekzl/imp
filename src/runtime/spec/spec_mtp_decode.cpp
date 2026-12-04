@@ -160,14 +160,14 @@ void MtpDrafter::decode_chain(int32_t next_token, void* h_data, int cur_pos, int
     // embedding lookup on device, so ONE drain replaces K host
     // round-trips (each drafted token would otherwise end in a
     // cudaStreamSynchronize while the GPU idles).
-    const bool device_chain = ws->d_chain_tokens != nullptr && ws->n_experts == 0 && K <= imp::kMtpMaxChainK;
+    const bool device_chain = imp::mtp_device_chain_ok(*ws) && K <= imp::kMtpMaxChainK;
     if (device_chain) {
         int launched = 0;
         for (int k = 0; k < K; ++k) {
             const bool first = (k == 0);
-            if (!draft_one(first ? chain_prev_tok : -1, first ? chain_h_prev : ws->d_h_final, hidden_dim,
-                           vocab_size, nullptr, first ? nullptr : ws->d_chain_tokens + k - 1,
-                           ws->d_chain_tokens + k)) {
+            const void* h_prev = first ? chain_h_prev : imp::mtp_chain_hidden(*ws);
+            if (!draft_one(first ? chain_prev_tok : -1, h_prev, hidden_dim, vocab_size, nullptr,
+                           first ? nullptr : ws->d_chain_tokens + k - 1, ws->d_chain_tokens + k)) {
                 break;
             }
             launched++;

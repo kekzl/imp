@@ -22,6 +22,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -53,6 +54,15 @@ imp::RuntimeConfig mtp_config(bool fidelity) {
     rc.speculative->mtp_econ_min_emit = 0.0f;
     rc.speculative->give_up_after = 0;
     rc.diagnostics->spec_capture_fidelity = fidelity;
+    // IMP_TEST_SPEC_FIDELITY_SET: comma-separated "section.key=value" on top (make SPEC_FIDELITY_SET=...),
+    // e.g. the serving placement moe.force_host_experts=40 for a checkpoint whose experts fill the card.
+    std::vector<std::string> sets;
+    std::stringstream in(model_or("IMP_TEST_SPEC_FIDELITY_SET", ""));
+    for (std::string kv; std::getline(in, kv, ',');)
+        if (!kv.empty())
+            sets.push_back(kv);
+    const auto bad = rc.apply_overrides(sets);
+    EXPECT_TRUE(bad.empty()) << "IMP_TEST_SPEC_FIDELITY_SET: " << bad.size() << " key(s) refused";
     return rc;
 }
 
@@ -75,8 +85,13 @@ std::string generate(ImpContext ctx, const std::string& prompt, int max_tokens) 
     p.top_k = 1;
     static char out[65536];
     size_t len = 0;
-    if (imp_generate(ctx, prompt.c_str(), &p, out, sizeof(out), &len) != IMP_SUCCESS)
+    // A refused request is the failure, not an empty answer: Qwen4-35B-A3B at max_seq_len 4096 loaded every
+    // expert onto the card, the KV pool fell to 16 blocks and all 6 prompts were refused at admission.
+    const ImpError err = imp_generate(ctx, prompt.c_str(), &p, out, sizeof(out), &len);
+    if (err != IMP_SUCCESS) {
+        ADD_FAILURE() << "imp_generate: " << imp_error_string(err) << " (KV pool and admission in the log)";
         return {};
+    }
     return std::string(out, len);
 }
 
