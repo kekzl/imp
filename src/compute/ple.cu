@@ -4,6 +4,8 @@
 
 #include <cuda_fp16.h>
 
+#include <algorithm>
+
 #include "core/logging.h"
 
 namespace imp {
@@ -112,7 +114,37 @@ __global__ void ple_conv_shift_kernel(const half* __restrict__ gvn, const half* 
         out[(static_cast<size_t>(r) * channels) + c] = nv[r];
 }
 
+// 4 bytes per thread: one 32-bit load, two 32-bit stores; the 256-entry table lives in smem.
+__global__ void ple_fp8_lut_expand_kernel(const uint32_t* __restrict__ raw, const uint16_t* __restrict__ lut,
+                                          uint2* __restrict__ out, int64_t n4) {
+    __shared__ uint16_t s_lut[256];
+    for (int i = threadIdx.x; i < 256; i += blockDim.x)
+        s_lut[i] = lut[i];
+    __syncthreads();
+    const int64_t stride = static_cast<int64_t>(gridDim.x) * blockDim.x;
+    for (int64_t i = (static_cast<int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x; i < n4; i += stride) {
+        const uint32_t b = raw[i];
+        const uint32_t lo = s_lut[b & 0xFFu] | (static_cast<uint32_t>(s_lut[(b >> 8) & 0xFFu]) << 16);
+        const uint32_t hi = s_lut[(b >> 16) & 0xFFu] | (static_cast<uint32_t>(s_lut[b >> 24]) << 16);
+        out[i] = make_uint2(lo, hi);
+    }
+}
+
 }  // namespace
+
+void ple_fp8_lut_expand(const uint8_t* raw, const uint16_t* lut, uint16_t* out, int64_t count,
+                        cudaStream_t stream) {
+    if (count <= 0)
+        return;
+    IMP_CHECK(count % 4 == 0, "ple_fp8_lut_expand: %lld bytes, need a multiple of 4",
+              static_cast<long long>(count));
+    const int64_t n4 = count / 4;
+    constexpr int64_t kMaxBlocks = 1360;  // 170 SMs x 8
+    const int blocks = static_cast<int>(std::min<int64_t>((n4 + kThreads - 1) / kThreads, kMaxBlocks));
+    ple_fp8_lut_expand_kernel<<<blocks, kThreads, 0, stream>>>(reinterpret_cast<const uint32_t*>(raw), lut,
+                                                               reinterpret_cast<uint2*>(out), n4);
+    IMP_CUDA_CHECK_LAUNCH();
+}
 
 void ple_gate_value(const Tensor& key, Tensor& q_gv, const Tensor& value, int hc, int d,
                     cudaStream_t stream) {

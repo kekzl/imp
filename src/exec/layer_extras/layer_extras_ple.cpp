@@ -43,25 +43,35 @@ bool LayerExtras::ple_alloc_(int max_tokens) {
     const int channels = hc * d;
     const int kernel = static_cast<int>(conv.numel() / channels);
     const int state_len = (kernel - 1) * tab->ngram_size();
-    ple_host_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), static_cast<size_t>(max_tokens) * d * 2);
+    // Raw E4M3 rows cross PCIe (half the FP16 bytes) and are expanded on the device.
+    const size_t raw_bytes = static_cast<size_t>(max_tokens) * d;
+    ple_host_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), raw_bytes);
     if (!ple_host_) {
         IMP_LOG_ERROR("PLE: pinned staging for %d tokens failed", max_tokens);
         return false;
     }
-    const size_t emb_bytes = align256(static_cast<size_t>(max_tokens) * d * 2);
-    ple_emb_buf_ = DeviceOwned<void>::allocate(svc_.vram, emb_bytes, "ple_emb");
-    void* pe = ple_emb_buf_.get();
+    const size_t emb_bytes = align256(raw_bytes * 2);
+    const size_t lut_bytes = 256 * sizeof(uint16_t);
+    ple_emb_buf_ = DeviceOwned<void>::allocate(svc_.vram, emb_bytes + align256(raw_bytes) + lut_bytes,
+                                               "ple_emb");
+    char* pe = static_cast<char*>(ple_emb_buf_.get());
     if (pe == nullptr)
         return false;
     const int64_t emb_shape[2] = {max_tokens, d};
     ple_emb_dev_ = Tensor(pe, QType::F16, 2, emb_shape, true);
+    ple_raw_dev_ = reinterpret_cast<uint8_t*>(pe + emb_bytes);
+    ple_lut_dev_ = reinterpret_cast<uint16_t*>(pe + emb_bytes + align256(raw_bytes));
+    for (int b = 0; b < 256; b++)
+        ple_lut_host_[b] = ngram_fp8_to_half(static_cast<uint8_t>(b), tab->scale());
+    ple_lut_uploaded_ = false;  // first ple_prepare_host_ copies it on its stream
     IMP_CUDA_CHECK_LOG(ple_h2d_done_.try_create(cudaEventDisableTiming));
+    IMP_CUDA_CHECK_LOG(ple_rb_done_.try_create(cudaEventDisableTiming));
     ple_ids_.resize(static_cast<size_t>(max_tokens) * tab->n_heads());
     IMP_LOG_INFO(
         "PLE: layer %d, conv kernel %d dilation %d (state %d rows x %d per SSM slot), "
         "%.1f MiB pinned staging",
         layer, kernel, tab->ngram_size(), state_len, channels,
-        static_cast<double>(max_tokens) * d * 2 / (1024.0 * 1024.0));
+        static_cast<double>(raw_bytes) / (1024.0 * 1024.0));
     return true;
 }
 
@@ -69,7 +79,54 @@ void LayerExtras::ple_free_() {
     ple_host_.reset();
     ple_emb_buf_.reset();
     ple_emb_dev_.data = nullptr;
+    ple_raw_dev_ = nullptr;
+    ple_lut_dev_ = nullptr;
     ple_h2d_done_.reset();
+    ple_rb_done_.reset();
+    ple_rb_pending_n_ = 0;
+}
+
+void LayerExtras::ple_readback_begin_(const InferenceState& state, int n, cudaStream_t stream) {
+    ple_rb_pending_n_ = 0;
+    if (svc_.model->ngram_table() == nullptr || state.ple_host_ready || n <= 0 || !ple_rb_done_)
+        return;
+    cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(stream, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone)
+        return;
+    const size_t rb_bytes = static_cast<size_t>(n + 1) * sizeof(int32_t);
+    if (ple_readback_.bytes() < rb_bytes)
+        ple_readback_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), rb_bytes);
+    int32_t* rb = ple_readback_.as<int32_t>();
+    if (!rb)
+        return;
+    IMP_CUDA_CHECK_LOG(
+        cudaMemcpyAsync(rb, state.token_ids, n * sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(rb + n, state.positions, sizeof(int), cudaMemcpyDeviceToHost, stream));
+    IMP_CUDA_CHECK_LOG(cudaEventRecord(ple_rb_done_, stream));
+    ple_rb_pending_n_ = n;
+}
+
+const int32_t* LayerExtras::ple_readback_wait_(const InferenceState& state, int n, cudaStream_t stream,
+                                               std::vector<int32_t>& fallback) {
+    const bool queued = ple_rb_pending_n_ == n;
+    ple_rb_pending_n_ = 0;
+    if (queued) {  // queued at forward start: only that copy is waited for, layer 0 keeps the GPU busy
+        IMP_CUDA_CHECK_LOG(cudaEventSynchronize(ple_rb_done_));
+        return ple_readback_.as<int32_t>();
+    }
+    const size_t rb_bytes = static_cast<size_t>(n + 1) * sizeof(int32_t);
+    if (ple_readback_.bytes() < rb_bytes)
+        ple_readback_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), rb_bytes);
+    int32_t* rb = ple_readback_.as<int32_t>();
+    if (!rb) {
+        fallback.resize(static_cast<size_t>(n) + 1);
+        rb = fallback.data();
+    }
+    IMP_CUDA_CHECK_LOG(
+        cudaMemcpyAsync(rb, state.token_ids, n * sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(rb + n, state.positions, sizeof(int), cudaMemcpyDeviceToHost, stream));
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+    return rb;
 }
 
 int LayerExtras::ple_context_len() const {
@@ -95,6 +152,7 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
                         (batched ? (n == n_seq && state.ple_host_ready)
                                  : (state.is_prefill || state.n_sequences == 1));
     if (!served) {
+        ple_rb_pending_n_ = 0;
         static LogOnce warned;
         if (warned.first()) {
             IMP_LOG_ERROR(
@@ -110,20 +168,8 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
         // Eager path (prefill, or a decode step the engine did not stage): read the ids and
         // the chunk's first position back, take the context from the token history. Pinned
         // landing zone: a D2H into pageable memory is a staged copy (245 us on WSL2).
-        const size_t rb_bytes = static_cast<size_t>(n + 1) * sizeof(int32_t);
-        if (ple_readback_.bytes() < rb_bytes)
-            ple_readback_ = PinnedBuffer::acquire(cuda_host_pinned_allocator(), rb_bytes);
         std::vector<int32_t> rb_fallback;
-        int32_t* rb = ple_readback_.as<int32_t>();
-        if (!rb) {
-            rb_fallback.resize(static_cast<size_t>(n) + 1);
-            rb = rb_fallback.data();
-        }
-        IMP_CUDA_CHECK_LOG(
-            cudaMemcpyAsync(rb, state.token_ids, n * sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
-        IMP_CUDA_CHECK_LOG(
-            cudaMemcpyAsync(rb + n, state.positions, sizeof(int), cudaMemcpyDeviceToHost, stream));
-        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+        const int32_t* rb = ple_readback_wait_(state, n, stream, rb_fallback);
         const int pos0 = rb[n];
         int32_t ctx[8];
         const bool known = ctx_len <= 8 &&
@@ -193,10 +239,18 @@ void LayerExtras::ple_prepare_host_(const int32_t* ids, int n, int n_seq, const 
                   ple_ids_.data() + (static_cast<size_t>(s) * rows * tab->n_heads()));
     // The previous chunk's H2D must have drained before the staging rows are rewritten.
     IMP_CUDA_CHECK_LOG(cudaEventSynchronize(ple_h2d_done_));
-    tab->gather(ple_ids_.data(), n, ple_host_.as<uint16_t>());
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ple_emb_dev_.data, ple_host_.data(), static_cast<size_t>(n) * d * 2,
-                                       cudaMemcpyHostToDevice, stream));
+    const size_t raw_bytes = static_cast<size_t>(n) * d;
+    tab->gather_raw(ple_ids_.data(), n, ple_host_.as<uint8_t>());
+    if (!ple_lut_uploaded_) {
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ple_lut_dev_, ple_lut_host_.data(), sizeof(ple_lut_host_),
+                                           cudaMemcpyHostToDevice, stream));
+        ple_lut_uploaded_ = true;
+    }
+    IMP_CUDA_CHECK_LOG(
+        cudaMemcpyAsync(ple_raw_dev_, ple_host_.data(), raw_bytes, cudaMemcpyHostToDevice, stream));
     IMP_CUDA_CHECK_LOG(cudaEventRecord(ple_h2d_done_, stream));
+    ple_fp8_lut_expand(ple_raw_dev_, ple_lut_dev_, static_cast<uint16_t*>(ple_emb_dev_.data),
+                       static_cast<int64_t>(raw_bytes), stream);
 }
 
 bool LayerExtras::ple_stage_decode_step(const int32_t* ids, int n, int n_seq, const int32_t* ple_ctx,

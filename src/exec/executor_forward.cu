@@ -413,6 +413,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     // views on the fly without modifying the members.
     forward_diag::debug_dump_inputs(state, n, decode_step);
     Tensor h = svc_.view_tokens(hidden_, n);
+    layer_extras_.ple_readback_begin_(state, n, stream);  // Qwen4Exp n-gram ids, waited for at layer 1
     embed_tokens(*model_, registry_, state, n, h, stream);
 
     // Gemma-4 E-variant per-layer inputs: from the embedding after the vision rows (HF projects the

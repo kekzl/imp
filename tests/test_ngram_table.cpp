@@ -215,6 +215,21 @@ void expect_rows(const NGramTable& t) {
     std::vector<uint16_t> out(8);
     t.gather(ids, 1, out.data());
     EXPECT_EQ(out, (std::vector<uint16_t>{0x3800, 0x3C00, 0x3C00, 0x3C00, 0x3800, 0x3400, 0x3400, 0x3400}));
+
+    // gather_raw + the 256-entry table == gather, on the threaded path (>= 8192 rows) with
+    // out-of-range ids (-1, 6) zeroed in both.
+    const int n = 4500;
+    std::vector<int64_t> many(static_cast<size_t>(n) * t.n_heads());
+    for (size_t i = 0; i < many.size(); i++)
+        many[i] = static_cast<int64_t>(i % 8) - 1;
+    std::vector<uint16_t> ref(many.size() * t.head_dim());
+    t.gather(many.data(), n, ref.data());
+    std::vector<uint8_t> raw(ref.size(), 0xAB);
+    t.gather_raw(many.data(), n, raw.data());
+    std::vector<uint16_t> got(ref.size());
+    for (size_t i = 0; i < raw.size(); i++)
+        got[i] = ngram_fp8_to_half(raw[i], t.scale());
+    EXPECT_EQ(got, ref);
 }
 
 TEST(NGramTableOpen, OneFileBf16ScaleFlashNextLayout) {
