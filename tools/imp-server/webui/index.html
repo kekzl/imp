@@ -1300,16 +1300,52 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const str = (v, max = 2e6) => (typeof v === "string" ? v.slice(0, max) : "");
 const CONTINUE_TEXT = "Continue exactly where your previous answer stopped. Do not repeat anything and do not add a preamble.";
 const IMPORT_MAX_BYTES = 64 * 1024 * 1024;
+// Per-token tops this page requests (requestBody) and so the most an import may carry.
+const TOP_LOGPROBS = 5, LENS_TOP = 5, SAE_TOP = 8;
+// Rows per answer: one context, 262144 = kLongContextAutoCap; layers: deepest model in use 64.
+const IMPORT_MAX_ROWS = 262144, IMPORT_MAX_LAYERS = 256;
+// An export holds 1 chat; a chat's turns have no request bound (old ones are evicted).
+const IMPORT_MAX_CONVS = 1000, IMPORT_MAX_MESSAGES = 10000;
+
+// Why an import is refused ("" = within the caps above); checked before sanitizeConv, which
+// would otherwise cut the excess silently.
+function importLimitError(raw) {
+  if (raw.length > IMPORT_MAX_CONVS) return `${raw.length} chats, the limit is ${IMPORT_MAX_CONVS}.`;
+  const over = (a, max) => Array.isArray(a) && a.length > max;
+  for (const c of raw) {
+    const ms = c?.messages;
+    if (over(ms, IMPORT_MAX_MESSAGES)) return `a chat has ${ms.length} messages, the limit is ${IMPORT_MAX_MESSAGES}.`;
+    if (!Array.isArray(ms)) continue;
+    for (const m of ms) {
+      for (const k of ["logprobs", "lens", "sae"])
+        if (over(m?.[k], IMPORT_MAX_ROWS)) return `an answer has ${m[k].length} ${k} rows, the limit is ${IMPORT_MAX_ROWS}.`;
+      for (const x of Array.isArray(m?.logprobs) ? m.logprobs : [])
+        if (over(x?.[2], TOP_LOGPROBS)) return `a token has ${x[2].length} top logprobs, the limit is ${TOP_LOGPROBS}.`;
+      for (const x of Array.isArray(m?.lens) ? m.lens : []) {
+        if (over(x, IMPORT_MAX_LAYERS)) return `a token has ${x.length} lens layers, the limit is ${IMPORT_MAX_LAYERS}.`;
+        for (const l of Array.isArray(x) ? x : []) {
+          const top = Array.isArray(l) ? l[3] : l?.top;
+          if (over(top, LENS_TOP)) return `a lens layer has ${top.length} top tokens, the limit is ${LENS_TOP}.`;
+        }
+      }
+      for (const x of Array.isArray(m?.sae) ? m.sae : []) {
+        const f = Array.isArray(x) ? x[2] : x?.features;
+        if (over(f, SAE_TOP)) return `a token has ${f.length} SAE features, the limit is ${SAE_TOP}.`;
+      }
+    }
+  }
+  return "";
+}
 
 // One token's logit lens, from the wire ({rank, logprob, entropy, top}) or from storage
 // ([rank, logprob, entropy, [[token, logprob]]]); null when absent or malformed.
 function lensOf(x) {
   if (!Array.isArray(x) || !x.length) return null;
   const out = [];
-  for (const l of x.slice(0, 256)) {
+  for (const l of x.slice(0, IMPORT_MAX_LAYERS)) {
     const a = Array.isArray(l) ? l : [l?.rank, l?.logprob, l?.entropy, (Array.isArray(l?.top) ? l.top : []).map((t) => [t?.token, t?.logprob])];
     if (typeof a[0] !== "number" || typeof a[1] !== "number" || typeof a[2] !== "number" || !Array.isArray(a[3])) return null;
-    out.push([a[0], a[1], a[2], a[3].filter((t) => Array.isArray(t) && typeof t[0] === "string" && typeof t[1] === "number").slice(0, 20)]);
+    out.push([a[0], a[1], a[2], a[3].filter((t) => Array.isArray(t) && typeof t[0] === "string" && typeof t[1] === "number").slice(0, LENS_TOP)]);
   }
   return out;
 }
@@ -1319,7 +1355,7 @@ function lensOf(x) {
 function saeOf(x) {
   const a = Array.isArray(x) ? x : [x?.l0, x?.err, (Array.isArray(x?.features) ? x.features : []).map((f) => [f?.id, f?.act])];
   if (typeof a[0] !== "number" || typeof a[1] !== "number" || !Array.isArray(a[2])) return null;
-  return [a[0], a[1], a[2].filter((f) => Array.isArray(f) && Number.isInteger(f[0]) && typeof f[1] === "number").slice(0, 32)];
+  return [a[0], a[1], a[2].filter((f) => Array.isArray(f) && Number.isInteger(f[0]) && typeof f[1] === "number").slice(0, SAE_TOP)];
 }
 
 // Everything that comes from storage or an imported file passes through here: only known
@@ -1359,10 +1395,10 @@ function sanitizeConv(c) {
       }
       if (Array.isArray(m.logprobs)) {
         o.logprobs = m.logprobs.filter((x) => Array.isArray(x) && typeof x[0] === "string" && typeof x[1] === "number")
-          .slice(0, 50000).map((x) => [x[0], x[1], Array.isArray(x[2]) ? x[2].filter((t) => Array.isArray(t) && typeof t[0] === "string" && typeof t[1] === "number").slice(0, 20) : []]);
+          .slice(0, IMPORT_MAX_ROWS).map((x) => [x[0], x[1], Array.isArray(x[2]) ? x[2].filter((t) => Array.isArray(t) && typeof t[0] === "string" && typeof t[1] === "number").slice(0, TOP_LOGPROBS) : []]);
       }
-      if (Array.isArray(m.lens)) o.lens = m.lens.slice(0, 50000).map(lensOf);
-      if (Array.isArray(m.sae)) o.sae = m.sae.slice(0, 50000).map(saeOf);
+      if (Array.isArray(m.lens)) o.lens = m.lens.slice(0, IMPORT_MAX_ROWS).map(lensOf);
+      if (Array.isArray(m.sae)) o.sae = m.sae.slice(0, IMPORT_MAX_ROWS).map(saeOf);
     }
     messages.push(o);
   }
@@ -1602,7 +1638,9 @@ el("import-file").addEventListener("change", async (e) => {
   else if (Array.isArray(data) && data.length && data[0]?.messages) raw = data;
   else if (Array.isArray(data)) raw = [{ messages: data }];
   else if (data && Array.isArray(data.messages)) raw = [data];
-  const got = raw.map(sanitizeConv).filter((c) => c && c.messages.length);
+  const why = importLimitError(raw);
+  if (why) return toast(`${f.name} not imported: ${why}`);
+  const got =raw.map(sanitizeConv).filter((c) => c && c.messages.length);
   if (!got.length) return toast("No conversation found in " + f.name + ".");
   for (const c of got) {
     if (convs.some((x) => x.id === c.id)) c.id = uid();
@@ -2550,9 +2588,9 @@ function requestBody() {
     if (Number.isFinite(n)) body[field] = n;
   }
   if (effort) body.reasoning_effort = effort;
-  if (el("logprobs").checked || el("lens").checked || el("sae").checked) { body.logprobs = true; body.top_logprobs = 5; }
-  if (el("lens").checked) body.logit_lens = 5;
-  if (el("sae").checked) body.sae_features = 8;
+  if (el("logprobs").checked || el("lens").checked || el("sae").checked) { body.logprobs = true; body.top_logprobs = TOP_LOGPROBS; }
+  if (el("lens").checked) body.logit_lens = LENS_TOP;
+  if (el("sae").checked) body.sae_features = SAE_TOP;
   const steer = {};
   for (const part of el("steer").value.split(",")) {
     const m = part.trim().match(/^(\d+)\s*=\s*(-?[\d.]+(?:e-?\d+)?)$/i);

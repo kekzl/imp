@@ -37,7 +37,7 @@ make test-agents-external # real aider / Claude Code / OpenAI Agents SDK
 ```
 
 - CI job `Real API contract`: API tests against the built binary, no GPU.
-- Web UI without GPU: `webui/dev/mock_server.py` + `webui/dev/drive.py` (image `mcr.microsoft.com/playwright/python:v1.55.0-noble`, `markup_test.py` for the renderer); commands in file headers.
+- Web UI without GPU: `webui/dev/mock_server.py` + `webui/dev/drive.py` (image `mcr.microsoft.com/playwright/python:v1.55.0-noble`, `markup_test.py` for the renderer, `import_test.py` for the chat import caps); commands in file headers.
 - Docs screenshots `docs/webui*.png`: `webui/dev/live_shots.py` against a running server.
 - `tests/api/mock_server.py` sends SSE in one write: no streaming coverage.
 
