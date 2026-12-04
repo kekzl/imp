@@ -124,7 +124,16 @@ def crashed(rc, output):
     """
     if rc in (0, 124):
         return False
-    return not failing_tests(output)
+    # No gtest summary line = the binary died, even after naming pre-existing failures.
+    return not failing_tests(output) or ' ran. (' not in output
+
+
+def new_failures(tag, fails, baseline):
+    """Failures not already red on the clean tree. A pre-existing red is not a kill, and
+    counting one stopped every mutant at the CI lane before any GPU lane ran (2026-12-04:
+    4 MLAConfig reds in test-core turned M12, M13, M17 into 13 s SURVIVED)."""
+    pre = set((baseline or {}).get(tag, {}).get('failed', []))
+    return [f for f in fails if f not in pre]
 
 
 def failing_tests(output):
@@ -178,7 +187,7 @@ def save_patch(m):
     out.write_text(header + rc.stdout)
 
 
-def run_one(m, log_dir, full_timeout, ci_only=False):
+def run_one(m, log_dir, full_timeout, ci_only=False, baseline=None):
     """Returns a result dict. Guarantees the file is restored."""
     res = {'id': m['id'], 'category': m['category'], 'file': m['file'],
            'desc': m['desc'], 'status': 'ERROR', 'killed_by': None,
@@ -208,8 +217,9 @@ def run_one(m, log_dir, full_timeout, ci_only=False):
             crash = crashed(rc, out)
             res['lanes'].append({'binary': tag, 'rc': rc, 'failed': fails,
                                  'crashed': crash, 'ci': True})
-            if (fails or crash) and res['ci_killed_by'] is None:
-                res['ci_killed_by'] = (f"{tag}: " + ', '.join(fails[:5])) if fails \
+            new = new_failures(tag, fails, baseline)
+            if (new or crash) and res['ci_killed_by'] is None:
+                res['ci_killed_by'] = (f"{tag}: " + ', '.join(new[:5])) if new \
                     else f"{tag}: crashed (rc={rc})"
 
         if res['ci_killed_by']:
@@ -238,9 +248,10 @@ def run_one(m, log_dir, full_timeout, ci_only=False):
             if rc == 124:
                 res['status'] = 'TIMEOUT'
                 return res
-            if fails or crash:
+            new = new_failures(b, fails, baseline)
+            if new or crash:
                 res['status'] = 'KILLED'
-                res['killed_by'] = (f"{b}: " + ', '.join(fails[:5])) if fails \
+                res['killed_by'] = (f"{b}: " + ', '.join(new[:5])) if new \
                     else f"{b}: crashed (rc={rc})"
                 return res
         res['status'] = 'SURVIVED'
@@ -340,18 +351,9 @@ def main():
     for i, m in enumerate(catalogue, 1):
         print(f"[{i}/{len(catalogue)}] {m['id']} {m['category']}: {m['desc']}",
               flush=True)
-        r = run_one(m, log_dir, args.timeout, ci_only=args.ci_only)
-        # Discount tests that were already red on the clean tree.
-        if r['status'] == 'KILLED':
-            for lane in r['lanes']:
-                if lane.get('crashed'):
-                    continue  # a crash is never "pre-existing" — the baseline ran clean
-                pre = set(baseline.get(lane['binary'], {}).get('failed', []))
-                new = [f for f in lane['failed'] if f not in pre]
-                if lane['failed'] and not new:
-                    r['status'] = 'SURVIVED'
-                    r['killed_by'] = None
-                    r['note'] = 'only pre-existing failures — not a kill'
+        # run_one discounts baseline reds per lane. The old per-result pass here reverted a kill
+        # whenever ANY lane held only pre-existing reds: M12 (70 new reds in test-attention) -> SURVIVED.
+        r = run_one(m, log_dir, args.timeout, ci_only=args.ci_only, baseline=baseline)
         print(f"    -> {r['status']} ({r['seconds']}s) {r['killed_by'] or ''}",
               flush=True)
         if not r.get('tree_clean_after', True):
