@@ -98,6 +98,20 @@ struct ModelConfig {
     std::vector<uint8_t> kda_layers;    // Kimi-Linear: 1 = KDA layer (linear_attn_config.kda_layers, 0-based)
     int rope_dim = 0;                   // 0 = full head_dim, 84 = partial
     int qsa_budget = 0, qsa_ratio = 0;  // Qwen4Exp indexer_budget / indexer_compress_ratio (0 = no indexer)
+    // Qwen4Exp indexer_n_heads / indexer_head_dim / indexer_kv_heads, checked against index_qk_proj
+    // and the kernel (attention_runner_qsa.cpp). 0 = undeclared.
+    int qsa_n_heads = 0, qsa_head_dim = 0, qsa_kv_heads = 0;
+    // Qwen4Exp PLE / MTP layout as config.json declares it; checked against the tensors at load
+    // (model/qwen4_declared.h). 0 / -1 = undeclared.
+    struct Qwen4Declared {
+        int ngram_size = 0, heads_per_ngram = 0, split_ngram_parts = 0;
+        int ple_layer = -1;  // 0-based: ple_layer_ids holds layer_idx + 1
+        int ple_conv_kernel = 0, ple_embed_dim = 0;
+        int64_t ngram_vocab_base = 0;
+        int ngram_rows_multiple = 0;  // make_ngram_vocab_size_divisible_by
+        float mtp_rope_theta = 0.0f;  // mtp.rope_theta; 0 = the target's
+        std::string mtp_refusal;      // non-empty: the declared MTP layer is not the one imp runs
+    } q4;
     bool rope_neox = true;  // true = NeoX/split (i, i+d/2), false = interleaved (2i, 2i+1)
 
     // M-RoPE (Qwen-VL): rotary pairs split across 3 position axes (text/time, image height,

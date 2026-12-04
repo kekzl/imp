@@ -135,7 +135,8 @@ static void mtp_configure_rope(MtpDraftWorkspace& ws, const ModelConfig& c, int 
     // Configure RoPE for the MTP attention (Phase 2.2.Attn+RoPE).
     // Qwen3.5/3.6 uses partial rope (factor 0.25 -> rope_dim=64 of head_dim=256),
     // theta from config (10M for long-context), NeoX-style.
-    ws.rope_theta = c.rope_theta;
+    ws.rope_theta = c.q4.mtp_rope_theta > 0.0f ? c.q4.mtp_rope_theta
+                                               : c.rope_theta;  // Qwen4Exp mtp.rope_theta
     ws.rope_neox = c.rope_neox;
     ws.rms_norm_eps = c.rms_norm_eps;
     ws.rope_dim = (c.rope_dim > 0) ? c.rope_dim : mtp_head_dim;

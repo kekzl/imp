@@ -71,6 +71,11 @@ struct HFConfigLoader {
         // hardcoded detection list.
         std::string bos_token;
         std::string eos_token;
+        // tokenizer_class (Qwen4Tokenizer: plain message data), split_special_tokens (-1 unset),
+        // pretokenize_regex (Qwen4: the reference encoder's tiktoken pattern).
+        std::string tokenizer_class;
+        int split_special_tokens = -1;
+        std::string pretokenize_regex;
     };
     [[nodiscard]] static bool load_tokenizer_flags(const std::string& model_dir, TokenizerFlags& out);
 

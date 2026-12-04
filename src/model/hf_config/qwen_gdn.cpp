@@ -98,7 +98,7 @@ bool parse_qwen_gdn_config(const JValue& /*root*/, const JValue& eff, ModelConfi
         jobj_opt_int(eff, "moe_shared_expert_intermediate_size", qwen_shared_d_ff);
     if (qwen_shared_d_ff > 0)
         cfg.expert_shared_d_ff = qwen_shared_d_ff;
-    return true;
+    return parse_qwen4_declared(eff, cfg);
 }
 
 }  // namespace imp

@@ -16,6 +16,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -111,6 +112,69 @@ TEST(Qwen4Moe, ConfigParsesTheNewDims) {
         attn += cfg.n_kv_heads_per_layer[i] > 0;
     }
     EXPECT_EQ(attn, 10);  // 12
+}
+
+// ── declared layout keys (hf_config/qwen4_declared.cpp) ────────────────────
+
+std::string syn_config() {
+    return read_file(fs::path(IMP_TEST_FIXTURES_DIR) / "hf_config_golden" / "syn_qwen4_moe.json");
+}
+
+// Loads `json` with `from` replaced by `to` (must occur); nullopt when the loader refuses.
+std::optional<ModelConfig> load_edited(const std::string& from, const std::string& to) {
+    std::string json = syn_config();
+    const size_t at = json.find(from);
+    EXPECT_NE(at, std::string::npos) << from;
+    if (at != std::string::npos)
+        json.replace(at, from.size(), to);
+    TmpDir d("edit");
+    d.write("config.json", json);
+    ModelConfig cfg;
+    if (!HFConfigLoader::load_config(d.path().string(), cfg))
+        return std::nullopt;
+    return cfg;
+}
+
+TEST(Qwen4Moe, ConfigReadsTheDeclaredLayoutKeys) {
+    const auto cfg = load_edited("\"model_type\": \"qwen4_moe_text\"", "\"model_type\": \"qwen4_moe_text\"");
+    ASSERT_TRUE(cfg);
+    EXPECT_EQ(cfg->qsa_n_heads, 4);
+    EXPECT_EQ(cfg->qsa_head_dim, 128);
+    EXPECT_EQ(cfg->qsa_kv_heads, 1);
+    EXPECT_EQ(cfg->q4.ngram_size, 3);
+    EXPECT_EQ(cfg->q4.heads_per_ngram, 8);
+    EXPECT_EQ(cfg->q4.split_ngram_parts, 128);
+    EXPECT_EQ(cfg->q4.ple_layer, 1);  // ple_layer_ids [2]
+    EXPECT_EQ(cfg->q4.ple_conv_kernel, 4);
+    EXPECT_EQ(cfg->q4.ple_embed_dim, 2048);
+    EXPECT_EQ(cfg->q4.ngram_vocab_base, 10000000);
+    EXPECT_EQ(cfg->q4.ngram_rows_multiple, 512);
+    EXPECT_FLOAT_EQ(cfg->q4.mtp_rope_theta, 1e7f);
+    EXPECT_EQ(cfg->q4.mtp_refusal, "");
+}
+
+TEST(Qwen4Moe, ConfigRefusesALayoutTheKernelsDoNotRun) {
+    // full_attention_interval 3 contradicts layer_types (every 4th layer).
+    EXPECT_FALSE(load_edited("\"full_attention_interval\": 4", "\"full_attention_interval\": 3"));
+    // Two PLE layers: the forward pass injects at one.
+    EXPECT_FALSE(load_edited("\"ple_layer_ids\": [\n      2\n    ]", "\"ple_layer_ids\": [2, 3]"));
+    EXPECT_FALSE(load_edited("\"ple_layer_ids\": [\n      2\n    ]", "\"ple_layer_ids\": [0]"));
+}
+
+TEST(Qwen4Moe, ConfigMarksAnMtpLayoutImpDoesNotRun) {
+    auto refusal = [](const std::string& from, const std::string& to) {
+        const auto cfg = load_edited(from, to);
+        return cfg ? cfg->q4.mtp_refusal : std::string("load failed");
+    };
+    EXPECT_NE(refusal("\"mtp_num_hidden_layers\": 1", "\"mtp_num_hidden_layers\": 2"), "");
+    EXPECT_NE(refusal("\"hybrid\": true", "\"hybrid\": false"), "");
+    EXPECT_NE(refusal("\"mtp_use_dedicated_embeddings\": false", "\"mtp_use_dedicated_embeddings\": true"),
+              "");
+    EXPECT_NE(refusal("\"mtp_use_hidden_state_from_layer\": null", "\"mtp_use_hidden_state_from_layer\": 20"),
+              "");
+    EXPECT_NE(refusal("\"full_attention\"\n      ],\n      \"mtp_use",
+                      "\"linear_attention\"\n      ],\n      \"mtp_use"),
+              "");
 }
 
 // ── tokenizer-compat/: tiktoken.model at the top, the HF tokenizer + template below ──

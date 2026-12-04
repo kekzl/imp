@@ -202,6 +202,10 @@ test-gpu-suite:
 	docker run --rm -v $(HOME)/models:/models \
 		-e IMP_TEST_MODEL_KIMI=/models/Kimi-Linear-48B-A3B-Instruct-nvfp4 \
 		$(DOCKER_IMG) test-e2e --gtest_filter="KimiTiktokenParityTest.*"
+	@# Qwen4 chat ids vs encoding_qwen4.py (tokenizer-compat/ + tokenizer_config.json only).
+	docker run --rm -v $(HOME)/models:/models \
+		-e IMP_TEST_MODEL_QWEN4=/models/Qwen4-35B-A3B-NVFP4 \
+		$(DOCKER_IMG) test-e2e --gtest_filter="Qwen4ChatParity.*"
 	@# Everything else that reads IMP_TEST_MODEL* skips here by design: this
 	@# target carries no model env (DOCKER_RUN has none), so "full suite" means
 	@# every macro, not every checkpoint. The model battery is `make test-e2e`

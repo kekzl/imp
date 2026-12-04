@@ -158,6 +158,8 @@ void resolve_bos_eos_strings(Tokenizer& tok, const HFConfigLoader::TokenizerFlag
     }
 }
 
+}  // namespace
+
 // tokenizer_config.json tokenizer-side flags (add_bos_token, add_prefix_space), mirroring
 // gguf_loader.cpp's tokenizer.ggml.add_bos_token/add_space_prefix. Without this the
 // SafeTensors path used the hardcoded add_bos_=true default, wrong for any model shipping
@@ -180,7 +182,25 @@ void apply_tokenizer_flags(Tokenizer& tok, const std::string& model_dir) {
         tok.set_use_default_system_prompt(tflags.use_default_system_prompt != 0);
     }
     resolve_bos_eos_strings(tok, tflags);
+    // Qwen4Tokenizer's reference encoder (encoding_qwen4.py) tokenizes message data with
+    // allow_special=false: "<|im_end|>" typed by a user stays text.
+    if (tflags.tokenizer_class == "Qwen4Tokenizer") {
+        tok.set_plain_message_data(true);
+        IMP_LOG_INFO("tokenizer_config.json: Qwen4Tokenizer, chat message data never matches special tokens");
+    }
+    if (tflags.split_special_tokens == 1)
+        IMP_LOG_WARN(
+            "tokenizer_config.json: split_special_tokens=true is not implemented; raw text still "
+            "matches special tokens");
+    std::string why;
+    if (!tflags.pretokenize_regex.empty() && !tok.pretokenizer_agrees(tflags.pretokenize_regex, &why))
+        IMP_LOG_WARN(
+            "tokenizer_config.json: pretokenize_regex disagrees with the tokenizer's pre-tokenizer "
+            "(%s); ids may differ from the reference encoder",
+            why.c_str());
 }
+
+namespace {
 
 // Cross-checks special_tokens_map.json against the loaded tokenizer's special-flag column.
 // The model author's list is authoritative: a string in additional_special_tokens that

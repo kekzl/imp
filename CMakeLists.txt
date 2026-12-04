@@ -217,6 +217,7 @@ set(IMP_MODEL_SOURCES
     src/model/model.cpp
     src/model/model_profile.cpp
     src/model/ngram_table.cpp
+    src/model/qwen4_declared.cpp
     src/model/gguf_loader.cpp
     src/model/gguf_config.cpp
     src/model/gguf_tokenizer.cpp
@@ -262,6 +263,7 @@ set(IMP_MODEL_SOURCES
     src/model/weight_upload_mtp.cpp
     src/model/host_embedding.cpp
     src/model/tokenizer.cpp
+    src/model/tokenizer_special.cpp
     src/model/tokenizer_json.cpp
     src/model/special_match.cpp
     src/model/fim.cpp
@@ -276,6 +278,7 @@ set(IMP_MODEL_SOURCES
     src/model/chat_template.cpp
     src/model/chat_template_continue.cpp
     src/model/chat_template_tokenize.cpp
+    src/model/chat_data_marks.cpp
     src/model/transcript_ids.cpp
     src/model/chat_template_families.cpp
     src/model/jinja.cpp
@@ -1576,6 +1579,7 @@ if(IMP_BUILD_TESTS)
         tests/test_tokenizer_adversarial.cpp
         tests/test_chat_template.cpp
         tests/test_chat_template_continue.cpp
+        tests/test_chat_data_marks.cpp
         tests/test_transcript_ids.cpp
         tests/test_banned_tokens.cpp
         tests/test_gpt_oss_harmony_golden.cpp
@@ -1884,10 +1888,12 @@ if(IMP_BUILD_TESTS)
     target_link_libraries(test-e2e PRIVATE imp_server_engine)
     # Qwen4Exp MTP draft step vs the numpy reference of the vLLM math (tests/fixtures). Reads
     # safetensors headers with nlohmann, which only the server build fetches. The B-177 Gemma-4 prompt
-    # ids vs HF on the real tokenizer read their fixture with it too.
+    # ids vs HF on the real tokenizer read their fixture with it too, as do the Qwen4 chat ids vs
+    # encoding_qwen4.py (IMP_TEST_MODEL_QWEN4).
     if(TARGET nlohmann_json::nlohmann_json)
         target_sources(test-e2e PRIVATE tests/test_mtp_qwen4exp_reference.cpp
-                                        tests/test_gemma4v_prompt_tokens.cpp)
+                                        tests/test_gemma4v_prompt_tokens.cpp
+                                        tests/test_qwen4_chat_parity.cpp)
         target_link_libraries(test-e2e PRIVATE nlohmann_json::nlohmann_json)
     endif()
 

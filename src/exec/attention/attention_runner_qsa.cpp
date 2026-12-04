@@ -62,6 +62,16 @@ bool AttentionRunner::qsa_alloc_(int max_tokens) {
         return true;
     const int cols = static_cast<int>(svc_.model->layer(layer).qsa_index_qk.shape[0]);
     const int n_heads = (cols / kQsaDim) - 1;
+    // config.json indexer_head_dim / indexer_kv_heads / indexer_n_heads: the kernel reads 128-dim
+    // heads and one key head after the query heads; a declaration it cannot run refuses the load.
+    if ((cfg.qsa_head_dim != 0 && cfg.qsa_head_dim != kQsaDim) || cfg.qsa_kv_heads > 1 ||
+        (cfg.qsa_n_heads != 0 && cfg.qsa_n_heads != n_heads)) {
+        IMP_LOG_ERROR(
+            "QSA indexer: config.json declares head_dim %d, %d key heads, %d query heads; the kernel "
+            "runs head_dim %d, 1 key head, and index_qk_proj holds %d query heads",
+            cfg.qsa_head_dim, cfg.qsa_kv_heads, cfg.qsa_n_heads, kQsaDim, n_heads);
+        return false;
+    }
     if (cols % kQsaDim != 0 || n_heads < 1 || n_heads > 4 || cfg.qsa_ratio <= 0 || cfg.qsa_budget <= 0 ||
         svc_.compute_dtype != QType::F16) {
         IMP_LOG_ERROR(
