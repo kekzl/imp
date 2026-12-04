@@ -207,7 +207,8 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
     // shapes across layers), but the cap keeps single-chunk prefills cheap;
     // longer prompts fall into the chunked path via effective_chunk. Default 2048; a larger
     // prefill chunk (8192 with host-resident experts) lifts it.
-    if (facts_.has_ssm && (facts_.has_moe || facts_.has_gdn)) {
+    hybrid_rows_cap_ = facts_.has_ssm && (facts_.has_moe || facts_.has_gdn);
+    if (hybrid_rows_cap_) {
         const int capped = hybrid_forward_rows_cap(prefill_chunk_);
         if (max_tokens_ > capped) {
             IMP_LOG_INFO("executor_workspace.cu:%d: Capping max_tokens %d → %d for SSM/GDN hybrid", __LINE__,
@@ -313,6 +314,21 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
         "n_layers=%d, dtype=%s, pdl=%s",
         max_tokens_, cfg.d_model, cfg.n_layers, dtype_name(compute_dtype_), use_pdl_ ? "on" : "off");
     return true;
+}
+
+void GraphExecutor::raise_prefill_chunk(int n) {
+    if (!initialized_ || n <= prefill_chunk_)
+        return;
+    prefill_chunk_ = n;
+    int rows = forward_rows(kv_ctx_tokens_, prefill_chunk_);
+    if (hybrid_rows_cap_)
+        rows = std::min(rows, hybrid_forward_rows_cap(prefill_chunk_));
+    if (rows <= max_tokens_)
+        return;
+    IMP_LOG_INFO("GraphExecutor: prefill chunk %d, max_tokens %d -> %d (workspaces not allocated yet)", n,
+                 max_tokens_, rows);
+    max_tokens_ = rows;
+    ws_.compute_shared_sizes(max_tokens_);
 }
 
 // ---------------------------------------------------------------------------
