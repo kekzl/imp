@@ -1,0 +1,87 @@
+#pragma once
+
+// Auto max_seq_len against the device expert cache, pure over byte counts: init_resolver.cpp sizes the
+// context with it, tests/test_config.cpp runs it for simulated 32 / 48 / 96 GB cards.
+
+#include "runtime/engine_config.h"
+
+#include <algorithm>
+#include <climits>
+#include <cstddef>
+
+namespace imp {
+
+// Context the expert cache yields to: below it the cache shrinks toward its auto share, above it the KV pool
+// takes what a full-coverage cache leaves. 262144 = the auto context before QWEN4_EXP's model window.
+inline constexpr int kExpertCacheContextFloor = 262144;
+
+// KV tokens the expert cache regrow keeps free: an auto context its floor, an operator context all (0).
+constexpr int expert_regrow_keep_tokens(bool max_seq_len_explicit) {
+    return max_seq_len_explicit ? 0 : kExpertCacheContextFloor;
+}
+
+// Chunked prefill gathers a quantized KV cache of the whole context back to FP16 K and V for one layer
+// (attention_runner_prefill.cpp): 2 x n_kv_heads x head_dim x 2 B per token beside the pool, grown in
+// 64 MiB steps per plane. FP16 KV is read in place (APA): 0. Qwen4-35B-A3B: 2048 B/token next to 5760.
+constexpr size_t kv_gather_bytes_per_block(QType kv_dtype, int block_size, int n_kv_heads, int head_dim) {
+    if (kv_dtype == QType::F16 || block_size <= 0 || n_kv_heads <= 0 || head_dim <= 0)
+        return 0;
+    return 2ULL * static_cast<size_t>(block_size) * static_cast<size_t>(n_kv_heads) *
+           static_cast<size_t>(head_dim) * 2;
+}
+inline constexpr size_t kKvGatherStepSlack = 2 * (64ULL << 20);  // K and V each round up one 64 MiB step
+
+struct AutoContextInput {
+    size_t free_for_kv = 0;         // install free VRAM minus the weights and the decode caches
+    size_t expert_full_bytes = 0;   // device expert cache with a slot for every host expert, 0 = none
+    int expert_share_pct = 0;       // share of free_for_kv the cache keeps at least
+    size_t kv_bytes_per_token = 0;  // K+V data and scales over the attention layers
+    double kv_use = 0.75;           // share of the KV room the context is sized to (0.75 x vram.kv_fraction)
+    int model_ctx = 0;              // the checkpoint's declared context
+    int arch_cap = 0;               // auto_max_seq_len_cap, 0 = kAutoMaxSeqLenCap
+};
+
+struct AutoContextPlan {
+    int max_seq_len = 0;
+    int max_by_vram = 0;  // context the KV room holds
+    size_t kv_room_bytes = 0;
+    size_t expert_cache_bytes = 0;
+    bool expert_cache_full = false;
+};
+
+// Full-coverage expert cache first while kExpertCacheContextFloor (or the model window, if smaller) fits
+// beside it; else the cache gives way down to its share. Families capped at <= the floor resolve as before.
+constexpr AutoContextPlan plan_auto_context(const AutoContextInput& in) {
+    AutoContextPlan p;
+    const size_t room = in.free_for_kv;
+    p.kv_room_bytes = room;
+    p.expert_cache_full = in.expert_full_bytes == 0;
+    if (in.expert_full_bytes > 0) {
+        // room / 100 * (100 - pct) stays the KV side, byte for byte as before the full-coverage plan.
+        const size_t pct = static_cast<size_t>(std::clamp(in.expert_share_pct, 0, 100));
+        const size_t share = std::min(room - room / 100 * (100 - pct), in.expert_full_bytes);
+        const int floor_tokens = std::min(in.model_ctx, kExpertCacheContextFloor);
+        // + one token of KV: the round trip through kv_use must not land a token below the floor.
+        const size_t floor_kv = static_cast<size_t>(static_cast<double>(floor_tokens) *
+                                                    static_cast<double>(in.kv_bytes_per_token) / in.kv_use) +
+                                in.kv_bytes_per_token;
+        size_t cache = room >= in.expert_full_bytes + floor_kv
+                           ? in.expert_full_bytes
+                           : std::max(share, room > floor_kv ? room - floor_kv : 0);
+        cache = std::min(cache, room);
+        p.expert_cache_bytes = cache;
+        p.expert_cache_full = cache >= in.expert_full_bytes;
+        p.kv_room_bytes = room - cache;
+    }
+    if (in.kv_bytes_per_token == 0) {
+        p.max_by_vram = 131072;
+    } else {
+        const double tokens = static_cast<double>(p.kv_room_bytes) * in.kv_use /
+                              static_cast<double>(in.kv_bytes_per_token);
+        p.max_by_vram = tokens >= static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(tokens);
+    }
+    p.max_seq_len = resolve_auto_max_seq_len(in.model_ctx, p.max_by_vram, in.arch_cap);
+    return p;
+}
+
+}  // namespace imp

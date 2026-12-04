@@ -243,7 +243,7 @@ int KVPoolGrowth::cap_by_free_vram_(int target, int base) {
     return target;
 }
 
-int KVPoolGrowth::reachable_blocks() const {
+int KVPoolGrowth::reachable_blocks(size_t keep_bytes, size_t scratch_per_block) const {
     const int have = usable_blocks();
     if (!view_.growable)
         return have;
@@ -256,8 +256,11 @@ int KVPoolGrowth::reachable_blocks() const {
     size_t free_now = 0, headroom = 0, spare = 0;
     if (per_block == 0 || !spare_vram_now_(spare, free_now, headroom))
         return view_.ceiling;
+    spare = spare > keep_bytes ? spare - keep_bytes : 0;
+    // One sequence of R blocks: (R - have) x per_block grown plus R x scratch_per_block beside the pool.
+    const size_t reach = (spare + static_cast<size_t>(have) * per_block) / (per_block + scratch_per_block);
     return static_cast<int>(
-        std::min(static_cast<size_t>(view_.ceiling), static_cast<size_t>(have) + spare / per_block));
+        std::min(static_cast<size_t>(view_.ceiling), std::max(reach, static_cast<size_t>(have))));
 }
 
 // The growth path's one device reading. It already excludes what the lazy pools were charged for and

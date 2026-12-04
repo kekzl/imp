@@ -4,6 +4,7 @@
 // host-offload guards.
 
 #include "runtime/engine.h"
+#include "runtime/auto_context_plan.h"
 #include "runtime/model_source_bytes.h"
 #include "exec/executor.h"
 #include "runtime/config.h"
@@ -197,6 +198,8 @@ bool Engine::init_weights() {
     // BLOCKS, and the conversion from a token count needs the real block size.
     executor_->set_kv_block_size(rt_.kv_block_size);
     executor_->set_kv_cache_dtype(rt_.kv_cache_dtype);
+    // Auto context: the expert cache regrow keeps KV for the floor only (plan_auto_context's priority).
+    executor_->set_kv_regrow_keep_tokens(expert_regrow_keep_tokens(init_plan_.max_seq_len_explicit));
     executor_->set_prefill_chunk(serial_.chunk_size());
     {
         int eff_batch = rt_.max_batch_size;

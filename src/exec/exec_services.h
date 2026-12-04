@@ -131,6 +131,7 @@ struct ExecServices {
     const QType& kv_plan_dtype;
     const int& kv_ctx_tokens;
     const int& kv_ctx_batch;
+    const int& kv_keep_tokens;  // regrow: KV tokens kept free, 0 = kv_ctx_tokens
 
     [[nodiscard]] const DispatchPolicy& dispatch_policy() const noexcept {
         return dispatch_policy_or_default(policy);

@@ -3,6 +3,7 @@
 // template and the model fingerprint. Free functions over explicit inputs (init/engine_init_plan.h).
 
 #include "runtime/init/engine_init_plan.h"
+#include "runtime/auto_context_plan.h"
 
 #include "core/config/attention.h"
 #include "core/config/kv_cache.h"
@@ -305,12 +306,18 @@ void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KV
                                             EngineRuntimeState& rt) {
     if (plan.max_seq_len_explicit || kv == nullptr)
         return;
-    const int reach_blocks = kv->growth().reachable_blocks();
+    // A full-length prompt also needs its chunked-prefill K/V gather beside the pool: Qwen4-35B-A3B
+    // advertised 522656 from 32666 reachable blocks, growth stopped at 29045 under a 522068-token prompt.
+    const size_t gather = kv_gather_bytes_per_block(kv->qtype(), kv->block_size(), kv->n_kv_heads(),
+                                                    kv->head_dim());
+    const int reach_blocks = kv->growth().reachable_blocks(gather > 0 ? kKvGatherStepSlack : 0, gather);
     const int reach = reach_blocks * kv->block_size();
     if (reach <= 0 || reach >= rt.max_seq_len)
         return;
-    IMP_LOG_INFO("max_seq_len: auto %d -> %d (the KV pool reaches %d of its %d-block ceiling after init)",
-                 rt.max_seq_len, reach, reach_blocks, kv->ceiling_blocks());
+    IMP_LOG_INFO(
+        "max_seq_len: auto %d -> %d (the KV pool reaches %d of its %d-block ceiling after init, %zu B/block "
+        "of prefill K/V gather beside it)",
+        rt.max_seq_len, reach, reach_blocks, kv->ceiling_blocks(), gather);
     rt.max_seq_len = reach;
 }
 

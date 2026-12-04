@@ -370,9 +370,12 @@ int kv_pin_context_cost_factor(ModelArch arch, QType pinned) {
 // TTFT 46.9 / 95.2 s), expert cache unchanged at 408 slots/layer. NIAH 3/3 past 131072 on RTX 5090:
 // Qwen3.8-27B 235502 tok, Nemotron-3-Nano 248544, Qwen3-VL-4B and Qwen3-Coder-30B 235458 (NVFP4 KV).
 // Out: FLINT 0/3 at 235447 tok (NVFP4 KV); GEMMA4 untested past 131072 (33584-token context on 32 GB).
+// QWEN4_EXP: the model window (Qwen4-35B-A3B declares 1048576), the card bounds it: 401824 on 32 GB, NIAH 9/9
+// at 131120-401240 tokens.
 int auto_max_seq_len_cap(ModelArch arch) {
     switch (arch) {
         case ModelArch::QWEN4_EXP:
+            return kModelWindowAutoCap;
         case ModelArch::QWEN35:
         case ModelArch::QWEN3_MOE:
         case ModelArch::NEMOTRON_H_MOE:

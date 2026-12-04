@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "runtime/auto_context_plan.h"
 #include "runtime/config.h"
 #include "core/dispatch_policy.h"
 #include "core/dispatch_policy_fwd.h"
@@ -194,9 +195,12 @@ TEST(RuntimeConfigTest, KvNvfp4DefaultSafeAllowlist) {
     EXPECT_FALSE(kv_nvfp4_default_safe(ModelArch::GENERIC));
 }
 
-// Flash-Next serves its declared 262144 context by default; every other family keeps 131072.
+// QWEN4_EXP serves its model window (Qwen4-35B-A3B: 1048576); the NIAH-gated families 262144, the rest
+// 131072.
 TEST(RuntimeConfigTest, AutoMaxSeqLenCapPerFamily) {
-    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN4_EXP), 262144);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN4_EXP), kModelWindowAutoCap);
+    EXPECT_EQ(resolve_auto_max_seq_len(1048576, 2000000, kModelWindowAutoCap), 1048576);
+    EXPECT_EQ(resolve_auto_max_seq_len(262144, 2000000, kModelWindowAutoCap), 262144) << "Flash-Next window";
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN35), kLongContextAutoCap);
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN3_MOE), kLongContextAutoCap);
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::NEMOTRON_H_MOE), kLongContextAutoCap);
@@ -216,6 +220,80 @@ TEST(RuntimeConfigTest, AutoMaxSeqLenPerCard) {
     EXPECT_EQ(resolve_auto_max_seq_len(262144, 0, qwen38), 4096);         // floor
     EXPECT_EQ(resolve_auto_max_seq_len(40960, 441261, qwen38), 40960);    // declared context binds
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::GENERIC), 0);
+}
+
+// Qwen4-35B-A3B-NVFP4 (1048576 declared), planned for three cards. RTX 5090 inputs from its log of
+// 2026-12-04: 29926 MiB free at install, 6738 MiB weights + decode caches, 17280 MiB host experts (40 layers
+// x 768 slots x 0.5625 MiB), NVFP4 KV 5120 + 640 B/token. 48 / 96 GB: 46000 / 94000 MiB free, experts
+// resident. The init clamp then cuts to what one sequence reaches: 401824 tokens measured on the 5090 (NIAH
+// 3/3).
+TEST(RuntimeConfigTest, AutoContextQwen4PerCard) {
+    constexpr size_t kMiB = 1ULL << 20;
+    constexpr size_t kExperts = 17280 * kMiB, kDense = 6738 * kMiB, kKvTok = 5120 + 640;
+    // Chunked prefill gathers the context to FP16 K and V beside the pool: 2048 B/token, 0 for FP16 KV.
+    EXPECT_EQ(kv_gather_bytes_per_block(QType::NVFP4, 16, 2, 256), 32768u);
+    EXPECT_EQ(kv_gather_bytes_per_block(QType::F16, 16, 2, 256), 0u);
+    // One 1048576-token sequence: 5760 MiB of pool + 2048 MiB of gather. On the 5090 the full-coverage
+    // cache leaves 25114 x (92160 + 32768) B = 2992 MiB for both: 401824 tokens.
+    EXPECT_EQ(size_t{1048576} * (kKvTok + 2048) / kMiB, 7808u);
+    EXPECT_EQ(size_t{25114} * (92160 + 32768) / kMiB, 2992u);
+    const auto card = [&](size_t free_mib, bool host_experts) {
+        const size_t reserved = kDense + (host_experts ? 0 : kExperts);
+        return plan_auto_context({.free_for_kv = free_mib * kMiB - reserved,
+                                  .expert_full_bytes = host_experts ? kExperts : 0,
+                                  .expert_share_pct = 55,  // kExpertCacheAutoPctHostResident
+                                  .kv_bytes_per_token = kKvTok,
+                                  .kv_use = 0.75,
+                                  .model_ctx = 1048576,
+                                  .arch_cap = auto_max_seq_len_cap(ModelArch::QWEN4_EXP)});
+    };
+    // 32 GB: the full-coverage cache first (768 slots/layer), the KV room left plans 806638 tokens.
+    const AutoContextPlan rtx5090 = card(29926, true);
+    EXPECT_TRUE(rtx5090.expert_cache_full);
+    EXPECT_EQ(rtx5090.expert_cache_bytes * 2 / (45 * kMiB), 768u);  // slots/layer: 40 x 0.5625 MiB each
+    EXPECT_EQ(rtx5090.max_seq_len, 806638);
+    EXPECT_EQ(rtx5090.kv_room_bytes, 5908 * kMiB);
+    // Before: 55 % share, 5120 B/token and the 262144 family ceiling.
+    EXPECT_EQ(resolve_auto_max_seq_len(1048576, 1602758, kLongContextAutoCap), 262144);
+    // 48 / 96 GB: experts resident, the model window binds (KV room 3001275 / 9554545 tokens).
+    const AutoContextPlan pro48 = card(46000, false);
+    EXPECT_EQ(pro48.max_seq_len, 1048576);
+    EXPECT_EQ(pro48.max_by_vram, 3001275);
+    EXPECT_EQ(pro48.expert_cache_bytes, 0u);
+    const AutoContextPlan pro96 = card(94000, false);
+    EXPECT_EQ(pro96.max_seq_len, 1048576);
+    // Both hold one 1048576-token sequence with its gather: 21982 / 69982 MiB of room for 7808.
+    EXPECT_GT(pro48.kv_room_bytes, 7808 * kMiB);
+    EXPECT_GT(pro96.kv_room_bytes, 7808 * kMiB);
+    // 32 GB with the experts on the host and less room: the cache yields down to the 262144 floor, not below.
+    const AutoContextPlan tight = card(25000, true);
+    EXPECT_FALSE(tight.expert_cache_full);
+    EXPECT_EQ(tight.max_seq_len, kExpertCacheContextFloor);
+    EXPECT_LT(tight.expert_cache_bytes, kExperts);
+}
+
+// Families capped at <= kExpertCacheContextFloor resolve exactly as under the 55 % expert share (sweep over
+// room, model window and full-coverage cache bytes; a cache under its share differs and is not swept).
+TEST(RuntimeConfigTest, AutoContextCappedFamiliesUnchanged) {
+    constexpr size_t kMiB = 1ULL << 20, kKvTok = 5760;
+    for (const int cap : {0, kLongContextAutoCap})
+        for (const int model : {40960, 262144, 1048576})
+            for (const size_t full_mib : {size_t{0}, size_t{9000}, size_t{17280}, size_t{56000}})
+                for (size_t room_mib = 0; room_mib <= 90000; room_mib += 250) {
+                    const size_t room = room_mib * kMiB;
+                    const size_t old_room = full_mib > 0 ? room / 100 * 45 : room;
+                    const int old = resolve_auto_max_seq_len(
+                        model, static_cast<int>(static_cast<double>(old_room) * 0.75 / kKvTok), cap);
+                    const AutoContextPlan p = plan_auto_context({.free_for_kv = room,
+                                                                 .expert_full_bytes = full_mib * kMiB,
+                                                                 .expert_share_pct = 55,
+                                                                 .kv_bytes_per_token = kKvTok,
+                                                                 .kv_use = 0.75,
+                                                                 .model_ctx = model,
+                                                                 .arch_cap = cap});
+                    ASSERT_EQ(p.max_seq_len, old) << "cap " << cap << " model " << model << " full "
+                                                  << full_mib << " MiB room " << room_mib << " MiB";
+                }
 }
 
 // Cost of an EXPLICIT dtype pin vs the auto default: IMP_KV_FP8=1 was correct when auto meant

@@ -68,6 +68,8 @@ const char* model_arch_name(ModelArch arch);
 // kLongContextAutoCap for families with NIAH past 131072 tokens (model.cpp); the model's declared
 // context and the card's VRAM still bound it, so a 96 GB card reaches it where a 32 GB one may not.
 inline constexpr int kLongContextAutoCap = 262144;
+// No family ceiling: the model's declared context and the card's KV room decide (QWEN4_EXP).
+inline constexpr int kModelWindowAutoCap = 0x7fffffff;
 [[nodiscard]] int auto_max_seq_len_cap(ModelArch arch);
 
 // attention.sparse_topk_tokens / sparse_prefill_topk_tokens = -1 (auto): budget in tokens

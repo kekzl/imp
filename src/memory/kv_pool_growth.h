@@ -139,9 +139,10 @@ public:
     // Joins the worker; before any region goes (the worker maps into them).
     void stop_grow_ahead();
 
-    // Blocks a growth could reach now: committed plus what free VRAM above the allocator headroom
-    // holds, at most the ceiling (the cap try_grow_to applies). A fixed pool: its blocks.
-    [[nodiscard]] int reachable_blocks() const;
+    // Blocks one sequence could reach now: committed plus what free VRAM above the allocator headroom and
+    // keep_bytes holds, each block also costing scratch_per_block outside the pool (the chunked-prefill
+    // K/V gather), at most the ceiling (the cap try_grow_to applies). A fixed pool: its blocks.
+    [[nodiscard]] int reachable_blocks(size_t keep_bytes = 0, size_t scratch_per_block = 0) const;
 
 private:
     KvGrowthView view_;
