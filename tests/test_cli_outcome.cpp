@@ -5,14 +5,19 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tools/imp-cli/args.h"
 #include "../tools/imp-cli/outcome.h"
 
+using imp_cli::assistant_history;
 using imp_cli::bench_average;
 using imp_cli::decode_stopped_normally;
+using imp_cli::run_chat_turn;
 using imp_cli::StopFilter;
 
 namespace {
@@ -83,6 +88,74 @@ TEST(CliStopFilter, NothingAfterTheStop) {
     EXPECT_EQ(f.feed("x"), "");
     EXPECT_EQ(f.feed("more"), "");
     EXPECT_EQ(f.flush(), "");
+}
+
+// C-7: an interactive turn scripted as the engine's token stream; nullopt = the engine ended it.
+struct ScriptedTurn {
+    explicit ScriptedTurn(std::vector<int32_t> s) : stream(std::move(s)) {}
+    std::vector<int32_t> stream;
+    size_t pos = 0;
+    std::vector<int32_t> shown;
+    std::optional<int32_t> next() {
+        if (pos == stream.size())
+            return std::nullopt;
+        return stream[pos++];
+    }
+    std::vector<int32_t> run(std::optional<int32_t> prefill, int max_steps = 64, int32_t stop_at = -1) {
+        constexpr int32_t kEos = 2;
+        const std::vector<int32_t> stops = {7};
+        return run_chat_turn(
+            prefill, max_steps, kEos, stops, [&] { return next(); },
+            [&](int32_t t) {
+                shown.push_back(t);
+                return t != stop_at;
+            });
+    }
+};
+
+// Qwen3.6 empty thought: <|im_end|> (7) and eos (2) inside the turn are hidden, the answer after them
+// is kept. Breaking on the first one kept {10, 11}.
+TEST(CliChatTurn, StopTokenIsHiddenAndTheEngineEndsTheTurn) {
+    ScriptedTurn s({11, 7, 12, 2, 13});
+    EXPECT_EQ(s.run(10), (std::vector<int32_t>{10, 11, 12, 13}));
+    EXPECT_EQ(s.shown, (std::vector<int32_t>{10, 11, 12, 13}));
+    EXPECT_EQ(s.pos, 5u);
+}
+
+// An eos prefill token was printed and resent as literal text.
+TEST(CliChatTurn, PrefillStopTokenIsHidden) {
+    ScriptedTurn eos({14});
+    EXPECT_EQ(eos.run(2), (std::vector<int32_t>{14}));
+    ScriptedTurn im_end({});
+    EXPECT_TRUE(im_end.run(7).empty());
+    EXPECT_TRUE(im_end.shown.empty());
+}
+
+TEST(CliChatTurn, TextStopAndMaxStepsEndTheTurn) {
+    ScriptedTurn text_stop({11, 12, 13});
+    EXPECT_EQ(text_stop.run(10, 64, 12), (std::vector<int32_t>{10, 11, 12}));
+    EXPECT_EQ(text_stop.pos, 2u);
+    ScriptedTurn prefill_stop({11});
+    EXPECT_EQ(prefill_stop.run(10, 64, 10), (std::vector<int32_t>{10}));
+    EXPECT_EQ(prefill_stop.pos, 0u);
+    ScriptedTurn capped({11, 12, 13});
+    EXPECT_EQ(capped.run(std::nullopt, 2), (std::vector<int32_t>{11, 12}));
+}
+
+// The resent turn carries the answer as content; the reasoning rides in reasoning_content, where
+// the built-in families drop it (the imp-server split, imp::extract_reasoning).
+TEST(CliChatTurn, HistoryKeepsReasoningOutOfContent) {
+    const auto closed = assistant_history("<think>\nplan the sum\n</think>\n\n4");
+    EXPECT_EQ(closed.role, "assistant");
+    EXPECT_EQ(closed.content, "4");
+    EXPECT_EQ(closed.reasoning_content, "plan the sum");
+    // Template opened <think> in the prompt (Qwen3.8 default): only the close is generated.
+    const auto open_prompt = assistant_history("plan\n</think>\n\nanswer");
+    EXPECT_EQ(open_prompt.content, "answer");
+    EXPECT_EQ(open_prompt.reasoning_content, "plan");
+    const auto plain = assistant_history("hello");
+    EXPECT_EQ(plain.content, "hello");
+    EXPECT_TRUE(plain.reasoning_content.empty());
 }
 
 CliArgs prompt_run() {

@@ -2,6 +2,7 @@
 
 #include "common/exit_codes.h"
 #include "json_report.h"
+#include "outcome.h"
 #include "model/chat_template.h"
 #include "model/image_placeholders.h"
 #include "model/tokenizer.h"
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -138,26 +140,16 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
                 continue;
             }
 
-            // Capture the first token produced during prefill
-            // (engine->step() generates it as part of the prefill pass)
-            std::vector<int32_t> output_ids;
-            std::string response;
             std::string interactive_text;
             // Think-block styling: buffer output to suppress <think></think>
             // tags and render thinking content in dim grey.
             std::string print_buf;  // pending text not yet flushed
 
-            // Capture the first token produced during prefill
-            // (engine->step() generates it as part of the prefill pass)
-            if (ctx->active_request && !ctx->active_request->output_tokens.empty()) {
-                int32_t first_tok = ctx->active_request->output_tokens.back();
-                output_ids.push_back(first_tok);
-                std::string piece = tok->decode_token(first_tok);
-                interactive_text += piece;
-                print_buf += piece;
-            }
+            // The first token is produced during prefill (engine->step() generates it in that pass).
+            std::optional<int32_t> prefill_token;
+            if (ctx->active_request && !ctx->active_request->output_tokens.empty())
+                prefill_token = ctx->active_request->output_tokens.back();
 
-            // Decode token by token
             bool in_think = false;
             static const char* kThinkOn = "\033[2;90m";  // dim + bright black
             static const char* kThinkOff = "\033[0m";
@@ -177,26 +169,14 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
                 print_buf.erase(0, safe);
             };
 
-            for (int step = 0; step < turn.max_tokens; step++) {
+            const auto next = [&]() -> std::optional<int32_t> {
                 int32_t token = 0;
                 err = imp_decode_step(ctx, &turn, &token);
                 if (err != IMP_SUCCESS)
-                    break;
-
-                // Check stop tokens
-                if (token == tok->eos_id())
-                    break;
-                bool is_stop = false;
-                for (int32_t stop_id : chat_tpl.stop_token_ids()) {
-                    if (token == stop_id) {
-                        is_stop = true;
-                        break;
-                    }
-                }
-                if (is_stop)
-                    break;
-
-                output_ids.push_back(token);
+                    return std::nullopt;
+                return token;
+            };
+            const auto show = [&](int32_t token) -> bool {
                 std::string piece = tok->decode_token(token);
                 interactive_text += piece;
                 print_buf += piece;
@@ -239,18 +219,14 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
                 flush_buf();
 
                 // Check text-level stop sequences
-                if (!args.stop_sequences.empty()) {
-                    bool text_stop = false;
-                    for (const auto& stop : args.stop_sequences) {
-                        if (interactive_text.contains(stop)) {
-                            text_stop = true;
-                            break;
-                        }
-                    }
-                    if (text_stop)
-                        break;
-                }
-            }
+                return std::ranges::none_of(args.stop_sequences, [&](const std::string& stop) {
+                    return interactive_text.contains(stop);
+                });
+            };
+            const std::vector<int32_t> output_ids = imp_cli::run_chat_turn(prefill_token, turn.max_tokens,
+                                                                           tok->eos_id(),
+                                                                           chat_tpl.stop_token_ids(), next,
+                                                                           show);
             // Flush remaining buffer
             if (!print_buf.empty()) {
                 printf("%s", print_buf.c_str());
@@ -259,8 +235,10 @@ int run_interactive(ImpContext ctx, ImpModel model, const CliArgs& args, ImpGene
                 printf("%s", kThinkOff);
             printf("\n");
 
-            response = tok->decode(output_ids);
-            history.push_back({"assistant", response});
+            if (err != IMP_SUCCESS && !imp_cli::decode_stopped_normally(err, ctx->active_request == nullptr))
+                fprintf(stderr, "Decode error: %s\n", imp_error_string(err));
+
+            history.push_back(imp_cli::assistant_history(tok->decode(output_ids)));
         } else {
             // Raw mode: no history, just generate
             if (const ImpError reset_err = imp_context_reset(ctx); reset_err != IMP_SUCCESS) {
