@@ -33,8 +33,8 @@ RUN { sed -i 's|archive.ubuntu.com|de.archive.ubuntu.com|g; s|security.ubuntu.co
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         g++ git ninja-build ca-certificates python3 wget ccache libcurl4-openssl-dev libjpeg-turbo8-dev \
-    && wget -qO /tmp/cmake.sh https://github.com/Kitware/CMake/releases/download/v4.3.5/cmake-4.3.5-linux-x86_64.sh \
-    && echo 'b48d919cf4dec27e594f9e0c227e48274e20238bcda8b4b471a94f9099cccd83  /tmp/cmake.sh' | sha256sum -c - \
+    && wget -qO /tmp/cmake.sh https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.sh \
+    && echo 'dfda9187d1ee3e95f77742365d9387aa7310c3da6ebdcaa793572cd5383cb043  /tmp/cmake.sh' | sha256sum -c - \
     && sh /tmp/cmake.sh --skip-license --prefix=/usr/local \
     && rm /tmp/cmake.sh \
     && rm -rf /var/lib/apt/lists/*
@@ -53,11 +53,11 @@ ENV CUDA_HOME=/usr/local/cuda
 # GitHub serves a depth-1 fetch of any reachable SHA, so the pin costs nothing.
 # The tag is carried only as the human label and lands in /deps/PINS.
 ARG IMP_DEP_GOOGLETEST_TAG=v1.18.0
-ARG IMP_DEP_HTTPLIB_TAG=v0.67.0
+ARG IMP_DEP_HTTPLIB_TAG=v0.69.0
 ARG IMP_DEP_NLOHMANN_JSON_TAG=v3.12.0
 ARG IMP_DEP_PCRE2_TAG=pcre2-10.49
 ARG IMP_DEP_GOOGLETEST_SHA=063de7e9578f82b369302001269680b4b1553359
-ARG IMP_DEP_HTTPLIB_SHA=7800c3dc5b33285cbb18baa5998de4ff7ef63515
+ARG IMP_DEP_HTTPLIB_SHA=22a57ffeba9f319d529ae8a1380773eaee591678
 ARG IMP_DEP_NLOHMANN_JSON_SHA=55f93686c01528224f448c19128836e7df245f72
 ARG IMP_DEP_PCRE2_SHA=6f9d7c1373262c541324a16a358785b33ef116cf
 RUN set -eu; \
