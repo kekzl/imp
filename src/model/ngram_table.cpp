@@ -5,6 +5,7 @@
 #include "model/json_util.h"
 #include "model/model_limits.h"
 #include "model/safetensors_loader.h"
+#include "memory/weight_snapshot.h"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -12,6 +13,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -193,6 +196,10 @@ void ngram_hash(const NGramHashParams& p, const int32_t* ctx, const int32_t* tok
 }
 
 NGramTable::~NGramTable() {
+    if (populate_.joinable()) {
+        populate_.request_stop();
+        populate_.join();
+    }
     for (const Mapping& m : maps_)
         munmap(m.base, m.size);
 }
@@ -347,7 +354,47 @@ std::unique_ptr<NGramTable> NGramTable::open(const std::string& model_dir, int l
         layer, n_shards, t->maps_.size(), static_cast<long long>(t->total_rows_), t->head_dim_, t->n_heads_,
         t->ngram_size_, t->scale_, eos_token_id,
         static_cast<double>(t->total_rows_) * t->head_dim_ / (1024.0 * 1024.0 * 1024.0));
+    t->start_populate_();
     return t;
+}
+
+// The gather of a 3744-token prefill (59904 random rows) faults its pages in one by one: 10.56 ms on a
+// fresh mapping, 4.39 ms by the sixth request, 0.52 ms once every page is mapped (CPU bench, 16
+// threads, Qwen4-35B-A3B) - the GPU idles behind it after layer 0. A background thread maps every
+// shard page (4.0 s from a warm page cache, 47 s cold) when the table fits half the free host RAM.
+void NGramTable::start_populate_() {
+#ifdef MADV_POPULATE_READ
+    size_t bytes = 0;
+    for (const Shard& s : shards_)
+        bytes += static_cast<size_t>(s.rows) * static_cast<size_t>(head_dim_);
+    const size_t avail = host_mem_available_bytes();
+    if (!populate_fits(bytes, avail)) {
+        IMP_LOG_INFO(
+            "ngram table: %.1f GiB not pre-mapped (%.1f GiB host RAM free): pages fault in per gather",
+            static_cast<double>(bytes) / (1 << 30), static_cast<double>(avail) / (1 << 30));
+        return;
+    }
+    populate_ = std::jthread([this, bytes](const std::stop_token& stop) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+        constexpr uintptr_t kStep = uintptr_t{64} << 20;  // stop checked every 64 MiB
+        for (const Shard& s : shards_) {
+            const auto beg = reinterpret_cast<uintptr_t>(s.data) & ~(page - 1);
+            const uintptr_t end = reinterpret_cast<uintptr_t>(s.data) +
+                                  (static_cast<uintptr_t>(s.rows) * static_cast<uintptr_t>(head_dim_));
+            for (uintptr_t a = beg; a < end; a += kStep) {
+                if (stop.stop_requested())
+                    return;
+                if (madvise(reinterpret_cast<void*>(a), std::min(kStep, end - a), MADV_POPULATE_READ) != 0) {
+                    IMP_LOG_WARN("ngram table: page populate stopped: errno %d", errno);
+                    return;
+                }
+            }
+        }
+        IMP_LOG_INFO("ngram table: %.1f GiB pre-mapped in %.1f s", static_cast<double>(bytes) / (1 << 30),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    });
+#endif
 }
 
 void NGramTable::hash(const int32_t* ctx, const int32_t* tokens, int n, int64_t* ids_out) const {
