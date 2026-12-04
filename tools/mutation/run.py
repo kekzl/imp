@@ -115,17 +115,17 @@ def docker(cmd, workdir='/src', gpus=False, timeout=None, env=None):
     for k, v in (env or {}).items():
         argv += ['-e', f'{k}={v}']
     argv += [DEV_IMG] + cmd
+    # One interleaved stream: stdout + stderr appended put the gtest summary mid-log, and the
+    # 200 kB tail the lane logs keep held only engine stderr (2026-12-04 test-e2e baseline).
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-        return p.returncode, p.stdout + p.stderr
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, timeout=timeout)
+        return p.returncode, p.stdout
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b'')
-        err = (e.stderr or b'')
         if isinstance(out, bytes):
             out = out.decode(errors='replace')
-        if isinstance(err, bytes):
-            err = err.decode(errors='replace')
-        return 124, out + err
+        return 124, out
 
 
 def build(timeout=1800):
@@ -135,8 +135,10 @@ def build(timeout=1800):
 
 
 def run_binary(name, timeout=1800, extra_args=None):
-    rc, out = docker(['./' + name] + (extra_args or []),
-                     workdir=f'/src/{DEV_DIR}', gpus=True,
+    # cwd = repo root, as `make test-vision` runs it: Qwen3VLPipelineTest.* open
+    # tests/fixtures/... relatively and failed 5/5 from the build dir.
+    rc, out = docker([f'/src/{DEV_DIR}/{name}'] + (extra_args or []),
+                     workdir='/src', gpus=True,
                      timeout=timeout, env=LANE_ENV)
     return rc, out
 

@@ -220,6 +220,31 @@ including the baseline lanes).
   worktree mounted at its host path, so its inner `docker run -v` paths resolve; no host python. Mount
   the models dir the same way and pass `IMP_MODELS_DIR`: `run.py` refuses to start when it cannot see it.
 
+## 2026-12-04: baseline on the #3520 model env, green after 2 fixes
+
+`run.py --baseline-only` on `574af933` (#3520), RTX 5090, native Linux, same container setup as above.
+test-e2e stays ONE process with IMP_TEST_MODEL, _GDN, _GEMMA4, _GEMMA4_NVFP4, MOE_MODEL, _QWEN3VL set:
+0 OOM lines, 0 VRAM skips (all 39 skips name an unset env var or an absent file), so no per-model split.
+
+| Lane | Tests ran | Red before | Red after |
+|---|---:|---:|---:|
+| test-core | 2861 | 0 | 0 |
+| test-text | 325 | 0 | 0 |
+| test-kv | 141 | 0 | 0 |
+| test-quant | 305 | 0 | 0 |
+| test-moe-gdn | 190 | 0 | 0 |
+| test-compute | 378 | 0 | 0 |
+| test-attention | 219 | 0 | 0 |
+| test-e2e | 316 | 6 | 0 |
+| test-e2e-ci | 64 | 0 | 0 |
+
+- `QuantPipelineTest.BuildPopulatesDecodeCachesForCoherentDecode`: loaded IMP_TEST_MODEL (a SafeTensors
+  dir) as `IMP_FORMAT_GGUF`, `imp_model_load` returned -5. The test now picks the format from the path.
+- `Qwen3VLPipelineTest.*` (5): open `tests/fixtures/...` relatively, `run.py` ran every binary from
+  `build-dev/`. Binaries now run from the repo root, as `make test-vision` runs them; `recheck.sh` too.
+- `run.py` lane logs keep the last 200 kB of output; stdout and stderr were appended, so the gtest
+  summary sat before 200 kB of engine stderr and was cut. Both streams are now one interleaved pipe.
+
 ## Method notes that changed a result
 
 * **Cheap-first, full-before-survival.** A mutant is KILLED as soon as any lane
