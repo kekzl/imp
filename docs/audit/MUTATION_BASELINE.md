@@ -186,6 +186,37 @@ a test that needs a GPU or a model file lives in a GPU-lane binary (`test-kv`,
 or `test-e2e` outside the unit filter). Measured on the tree that made the rule:
 **`unit-skips: 0 skipped of 1611`**.
 
+## 2026-12-04: the 9 GPU-only mutants re-pointed in #3517
+
+Commit `1f89a2ee` (#3517), RTX 5090, native Linux host. All 9 killed, full local suite (`--only`, 884 s
+including the baseline lanes).
+
+| Mutant | Category | Killed by (binary: first new reds) |
+|---|---|---|
+| M12 | indexing | test-attention: `PagedAttentionTest.MultiBlock`, `PagedAttentionTest.BatchDifferentLengths`, `PagedOracle/0.HD{64,128,256}_Sweep` |
+| M13 | indexing | test-attention: `GptOssSinkRef.PagedDecodeHd64SinkMatchesReference`, `PagedOracle/0.SinksAndWindowAcrossEvictedBlocks`, `PagedF16Multitok.MatchesReferenceBothRoutes`, `QsaIndexer.*` (2) |
+| M17 | rope | test-compute: `RoPETest.PartialRoPE`, `RoPETest.MtpMropeMatchesMainYarn`, `MRope.*` (3) |
+| M18 | rope | test-compute: `RoPETest.RopeBasicFP32`, `RoPETest.RopeBasicFP16`, `RoPETest.*DoubleReference` (2), `RoPETest.RopeThetaScaling` |
+| M20 | sampling | test-compute: `TopkRadixSampler.SingleRowMatchesLegacyBytesAndTokens`, `TopkRadixSampler.RowsMatchLegacyBytesAndTokens` |
+| M21 | sampling | test-compute: `SamplingTest.TopPTruncatesCubPath`, `SamplingTest.TopPRenormalizesTopKCubPath`, `SamplingTest.TopPTruncatesCubPathShifted` |
+| M26 | quantization | test-quant: `GgufDequantKQuants.TailCtaAndUnalignedDst` |
+| M27 | quantization | test-quant: `GgufDequantKQuants.TailCtaAndUnalignedDst` |
+| M28 | quantization | test-quant: `GgufDequantKQuants.TailCtaAndUnalignedDst` |
+
+- M20 mutates `launch_topk_topp_multiblock_legacy`, which serves only shapes past `topk_radix_supported()`
+  (`sampling_topk_radix.cu`). `SamplingTest.TopP*MultiblockPath` now run the radix kernel and stay green;
+  the kill comes from the radix-vs-legacy parity tests that call the legacy launcher directly.
+- M26-M28 each have exactly one killing test.
+- Baseline reds (clean tree): test-core 4 (`MLAConfig.*`: `run.py` sets `IMP_TEST_MODEL_DEEPSEEK`, the
+  checkpoint is absent, `require_readable_if_set` fails), test-e2e 61 (9 of the 11 `MODEL_ENV` model
+  paths are absent from the models dir). Those tests cannot kill a mutant on this host.
+- Two harness bugs turned kills into survivals and are fixed in `run.py`: the CI lanes counted a
+  baseline red as a kill and returned before any GPU lane ran (M12, M13, M17 SURVIVED in 12.7-13.3 s), and the
+  per-result discount in `main()` reverted a kill when any lane held only baseline reds (M12 SURVIVED
+  with 70 new reds in test-attention). Kill detection now compares each lane with its own baseline.
+- `run.py` ran inside `imp:toolchain` (python3, git) with the host docker CLI and socket mounted and the
+  worktree mounted at its host path, so its inner `docker run -v` paths resolve; no host python.
+
 ## Method notes that changed a result
 
 * **Cheap-first, full-before-survival.** A mutant is KILLED as soon as any lane
