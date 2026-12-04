@@ -171,8 +171,13 @@ public:
                        size_t pb, size_t mb, cudaStream_t stream);
     // Block form: experts [e0, e0 + n) of projection proj0 into slot 0 and proj1 (-1 = none) into
     // slot 1, block-local index (packed at slot + i * pb, micro-scales at slot + n * pb + i * mb).
-    [[nodiscard]] bool stage_touched_range(int layer, const int32_t* expert_offsets, char* stage_buf, size_t proj_bytes,
-                             size_t pb, size_t mb, int e0, int n, int proj0, int proj1, cudaStream_t stream);
+    // b_ptrs ([3 * ptr_stride] device B-pointer arrays) on a layer whose pool holds every key:
+    // every expert of the block gets its B pointer there, a slot-resident one pointing at its slot
+    // (packed bytes not copied); *b_ptrs_written tells whether that happened.
+    [[nodiscard]] bool stage_touched_range(int layer, const int32_t* expert_offsets, char* stage_buf,
+                                           size_t proj_bytes, size_t pb, size_t mb, int e0, int n, int proj0,
+                                           int proj1, cudaStream_t stream, const void** b_ptrs = nullptr,
+                                           int ptr_stride = 0, bool* b_ptrs_written = nullptr);
 
     // Next-layer prefetch (expert_cache_prefetch.cu). enable_prefetch allocates the
     // pending lists and the predict scratch; false = off. predict_topk: top_k ids of logits[ne] into
