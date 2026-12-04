@@ -146,18 +146,32 @@ void apply_upload_batch_fit(int fitted, int& engine_batch, int& runtime_batch, S
         sched->clamp_max_batch_size(fitted);
 }
 
-// True when a layer's experts stay host-resident: the packed tensor (most MoE archs) or the
+// MoE layers whose experts stay host-resident: the packed tensor (most MoE archs) or the
 // per-expert 2D views (DeepSeek-V2 SafeTensors: only expert_w_up[e]). The decode MoE then takes
 // the D2H-sync host path, which is not graph-capturable.
-bool any_experts_on_host(const Model& model) {
+int host_expert_layer_count(const Model& model) {
+    int n = 0;
     for (int i = 0; i < model.config().n_layers; i++) {
         const auto& L = model.layer(i);
         const bool packed_host = L.expert_up_packed.data && !L.expert_up_packed.on_device;
         const bool view_host = !L.expert_w_up.empty() && L.expert_w_up[0].data && !L.expert_w_up[0].on_device;
         if (packed_host || view_host)
-            return true;
+            n++;
     }
-    return false;
+    return n;
+}
+
+// Resolver estimated resident experts, the upload put them on the host (Qwen4-35B-A3B server: KV +
+// 32 SSM slots took the budget): the default chunk follows the placement, pp3789 TTFT 204 -> 183 ms.
+// Returns the host-resident MoE layer count.
+int follow_host_expert_placement(const Model& model, EngineRuntimeState& rt, GraphExecutor& executor,
+                                 const SerialPrefill& serial) {
+    const int host_layers = host_expert_layer_count(model);
+    if (host_layers > 0 && rt.host_expert_layers_est == 0) {
+        rt.host_expert_layers_est = host_layers;
+        executor.raise_prefill_chunk(serial.chunk_size());
+    }
+    return host_layers;
 }
 }  // namespace
 
@@ -333,7 +347,7 @@ bool Engine::init_weights() {
     // not host-offloaded at decode; treating them as on-host would read post-convert device pointers as host
     // MXFP4 (garbage) and wrongly disable CUDA graphs.
     if (mcfg.n_experts > 0 && !model_->profile().experts_convert_at_predequant) {
-        if (any_experts_on_host(*model_))
+        if (follow_host_expert_placement(*model_, rt_, *executor_, serial_) > 0)
             experts_on_host_ = true;
         // Device expert cache (NVFP4 prequant or GGUF packed experts): routing, residency and the
         // miss copies resolve on the device, so the captured decode replays correctly.

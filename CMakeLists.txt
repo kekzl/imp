@@ -447,6 +447,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/ssm_scan_ssd.cu
     src/compute/ssm_conv_split.cu
     src/compute/gated_residual.cu
+    src/compute/gated_residual_prefill.cu
     src/compute/ple.cu
     src/compute/gemma_pli.cu
     src/compute/gdn_factor.cu
