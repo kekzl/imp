@@ -307,7 +307,7 @@ QuantPipeline::~QuantPipeline() {
 }
 
 // NVFP4 view of the LM head for the MTP draft chain: the draft-only copy of an FP8-served head first,
-// then the decode-path order (executor_forward.cu): secondary wcache_.nvfp4 entry, native-NVFP4 tier.
+// then the decode-path order (GemmRouter::lm_head_nvfp4_): secondary wcache_.nvfp4 entry, native-NVFP4 tier.
 bool QuantPipeline::lm_head_nvfp4_view(NvFP4QuantResult& out) const {
     if (!svc_.model)
         return false;

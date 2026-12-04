@@ -503,3 +503,15 @@ Re-derived each `[allow]` reason against the tree; 9 stated a false count or pat
 | `tests/test_paged_attention.cpp` | 1281 (800) | 26 tests | 25 tests: 24 + 1 INT4 |
 
 Pins of the 7 kept entries unchanged: shrinking inside the ceiling is a NOTE, not a failure (`classify_drift`).
+
+## 2026-12-04: `executor_forward.cu` LM-head execution to a host TU, `[allow]` removed
+
+The 14 LM-head helpers (ragged row compaction, Mxfp4Gemv / Fp8Cache / Nvfp4 / Dp4a route bodies) had 0 kernel launches and no device code; they moved to `src/exec/lm_head_exec.cpp` (host C++, `-ffp-contract=off` via `cmake/from_nvcc_sources.cmake`). The two template callables became `ExecServices::view_tokens(norm_out, rows)` and `GemmRouter::lm_head_nvfp4_()`, the same calls at the same points.
+
+| file | code LOC before | code LOC after | `[allow]` |
+|---|---:|---:|---|
+| `src/exec/executor_forward.cu` | 706 (pin 742) | 475 (hard 600, warn 500) | entry deleted |
+| `src/exec/lm_head_exec.cpp` | new | 251 (hard 800) | none |
+| `src/exec/lm_head_exec.h` | new | 36 | none |
+
+Single-TU rebuild (`ninja -j1`, ccache off, `.ninja_log`, 2 runs): `executor_forward.cu` 3952 / 4082 ms before, 3765 / 3750 ms after; `lm_head_exec.cpp` 1011 / 1120 ms. An LM-head edit recompiles the ~1.1 s host TU instead of the ~4.0 s nvcc TU.
