@@ -145,7 +145,7 @@ struct EngineRuntimeState {
     int swa_shared_tokens = 0;
     int kv_ceiling_seqs = 0;
     // MoE layers the resolver expects to stay host-resident (estimated_host_expert_layers); > 0 sets the
-    // default prefill chunk to kHostExpertPrefillChunk before the upload decides it for real.
+    // default prefill chunk to kHostExpertPrefillChunk; a 0 the upload contradicts is raised (init_weights).
     int host_expert_layers_est = 0;
     bool nvfp4_decode_all = false, fp8_lm_head = false, lm_head_source_only = false;
     bool q8_drop_source = false, q4k_in_place = false;

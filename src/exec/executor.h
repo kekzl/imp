@@ -202,6 +202,9 @@ public:
     // Resolved prefill chunk (0 = unchunked): init() sizes per-forward workspaces for
     // max(chunk, 2048) rows instead of 4096 (Qwen3-14B-Q6_K: -363 MiB).
     void set_prefill_chunk(int n) noexcept { prefill_chunk_ = n; }
+    // Between init() and allocate_workspaces(): a larger chunk (experts placed on the host after
+    // init) re-sizes the per-forward rows as init() would have. Smaller or equal: no-op.
+    void raise_prefill_chunk(int n);
 
     // Activation calibration ([calibration] enabled): collects per-input-
     // channel activation magnitudes off gemm_via_handle_ for an offline
@@ -254,6 +257,8 @@ private:
     bool initialized_ = false;
     int max_tokens_ = 0;
     int prefill_chunk_ = 0;  // set_prefill_chunk
+    // init() capped max_tokens_ at hybrid_forward_rows_cap (SSM/GDN hybrid).
+    bool hybrid_rows_cap_ = false;
 
     void finalize_logits_(Tensor& logits_out, int n, cudaStream_t stream);  // soft-cap + final-logit dump
 
