@@ -210,7 +210,7 @@ void InklingServing::attach_pool(Scheduler* sched, bool& replan_armed, HeldFn he
         return;
     if (!rt->bind_kv(*svc_.kv_cache))
         throw std::runtime_error("inkling2_loop: the KV pool does not hold the forward's layers");
-    svc_.kv_cache->set_grow_step_blocks(kInklingKvGrowTokens / svc_.kv_cache->block_size());
+    svc_.kv_cache->growth().set_grow_step_blocks(kInklingKvGrowTokens / svc_.kv_cache->block_size());
     // A re-plan would move the pool under the slots' bound pointers.
     replan_armed = false;
     // Draft weights and contexts now, not at the first forward (B-111): Phase 4 built the FP8 LM head they

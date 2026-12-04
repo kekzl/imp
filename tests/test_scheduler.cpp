@@ -291,7 +291,7 @@ TEST(SchedulerGpuTest, GrowsPoolUnderAggregatePressure) {
     EXPECT_EQ(prefill.size(), 4u);
     EXPECT_TRUE(sched.has_pending());
     EXPECT_EQ(kvc->total_blocks(), 16);
-    EXPECT_GE(kvc->growths(), 1u);
+    EXPECT_GE(kvc->growth().growths(), 1u);
 }
 
 // 10c. A pool too small to ever hold prompt + max_tokens degrades to

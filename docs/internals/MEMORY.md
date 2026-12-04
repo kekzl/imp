@@ -50,7 +50,7 @@ All in `src/memory/`; nothing above L1 calls the driver.
 
 ### A3.1 L1 Backend: VMM or `cudaMalloc`
 
-`cudaMalloc` backend for every tier; VMM backend for the KV block pool only (`kv_cache.growable`, `src/core/config/kv_cache.h`, default **on**; `growable_initial_pct` default **25** - commits a fraction at startup, grows at admission, capped so it cannot overshoot into a WDDM spill).
+`cudaMalloc` backend for every tier; VMM backend for the KV block pool only (`kv_cache.growable`, `src/core/config/kv_cache.h`, default **on**; `growable_initial_pct` default **25** - commits a fraction at startup, grows at admission, capped so it cannot overshoot into a WDDM spill). `KVCache` owns layout, regions and block ids; `KVPoolGrowth` (`src/memory/kv_pool_growth.h`) owns commit, the grow-ahead worker and idle release.
 
 | Decision | Reason |
 |---|---|

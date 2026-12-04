@@ -426,7 +426,7 @@ TEST(ServingSignalsTest, AdmissionDoesNotWaitForKvGrowth) {
     be.stop();
     EXPECT_GE(settled(m.ctx->engine.get()).kv_pool_growths - growths0, 2u)
         << "the pool never grew: nothing exercised";
-    EXPECT_GE(m.ctx->engine->kv_cache()->growths_ahead(), 2u) << "growth ran on the admission path";
+    EXPECT_GE(m.ctx->engine->kv_cache()->growth().growths_ahead(), 2u) << "growth ran on the admission path";
     for (size_t r = 1; r < queue.size(); r++)
         EXPECT_LT(queue[r], 15.0) << "request " << r << " waited in the queue for the KV pool to grow";
 }

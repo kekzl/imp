@@ -488,7 +488,7 @@ TEST(KVCacheManagerTest, GrowsBeforeReclaimingCachedBlocks) {
     // instead of reclaiming 2 cached blocks.
     ASSERT_TRUE(mgr.allocate_blocks(1, 4));
     EXPECT_EQ(mgr.num_cached_blocks(), 6) << "the prefix cache must survive while the pool can grow";
-    EXPECT_GE(kvc->growths(), 1u);
+    EXPECT_GE(kvc->growth().growths(), 1u);
     EXPECT_GT(kvc->total_blocks(), 8);
     mgr.free_sequence(1);
 }
@@ -504,9 +504,9 @@ TEST(KVCacheGrowTest, GrowthStopsAtTheAllocatorHeadroom) {
                   /*block_size=*/16, /*alloc=*/nullptr, /*ceiling_blocks=*/512);
     if (!cache.growable())
         GTEST_SKIP() << "no VMM backend on this device";
-    ASSERT_EQ(cache.bytes_per_block(), 32u * 1024);
+    ASSERT_EQ(cache.growth().bytes_per_block(), 32u * 1024);
     vram_budget_install(4);
-    const int got = cache.try_grow_to(512);
+    const int got = cache.growth().try_grow_to(512);
     vram_budget_install(0);
     const size_t card = 4ull << 20;
     const int affordable = static_cast<int>((card - vram_allocator_headroom(card)) / (32u * 1024));
@@ -524,11 +524,11 @@ TEST(KVCacheGrowTest, KeyMinmaxGrowsWithThePool) {
                   /*block_size=*/16, /*alloc=*/nullptr, /*ceiling_blocks=*/512);
     if (!cache.growable())
         GTEST_SKIP() << "no VMM backend on this device";
-    const size_t kv_only = cache.bytes_per_block();
+    const size_t kv_only = cache.growth().bytes_per_block();
     ASSERT_TRUE(cache.enable_key_minmax()) << "a growable pool must take the metadata pool";
-    EXPECT_EQ(cache.bytes_per_block(), kv_only + 2 * KVCache::minmax_block_bytes(4, 64));
+    EXPECT_EQ(cache.growth().bytes_per_block(), kv_only + 2 * KVCache::minmax_block_bytes(4, 64));
 
-    const int got = cache.try_grow_to(64);
+    const int got = cache.growth().try_grow_to(64);
     ASSERT_GE(got, 64);
     const size_t mbb = KVCache::minmax_block_bytes(4, 64);
     for (int l = 0; l < 2; l++) {
@@ -569,7 +569,7 @@ TEST(KVCacheGrowTest, RaiseCeilingKeepsTheCommitAndGrowsPastTheOldCeiling) {
     const ptrdiff_t stride = static_cast<char*>(cache.k_ptr(1, 0)) - static_cast<char*>(cache.k_ptr(0, 0));
     EXPECT_EQ(stride, static_cast<ptrdiff_t>(2 * 64 * cache.block_bytes()));
 
-    ASSERT_GE(cache.try_grow_to(48), 48) << "growth must pass the old 32-block ceiling";
+    ASSERT_GE(cache.growth().try_grow_to(48), 48) << "growth must pass the old 32-block ceiling";
     const size_t bb = cache.block_bytes();
     std::vector<uint8_t> host(bb, 0xAB);
     ASSERT_EQ(cudaMemcpy(host.data(), cache.v_ptr(1, 47), bb, cudaMemcpyDeviceToHost), cudaSuccess);
@@ -592,7 +592,7 @@ TEST(KVCacheGrowTest, RaiseCeilingKeepsTheCommitAndGrowsPastTheOldCeiling) {
     const ptrdiff_t mm_block = static_cast<char*>(mm.key_minmax_ptr(0, 1)) -
                                static_cast<char*>(mm.key_minmax_ptr(0, 0));
     EXPECT_EQ(mm_stride, 64 * mm_block) << "layer stride follows the new ceiling";
-    ASSERT_GE(mm.try_grow_to(48), 48);
+    ASSERT_GE(mm.growth().try_grow_to(48), 48);
     std::vector<uint8_t> meta(static_cast<size_t>(mm_block), 0xAB);
     ASSERT_EQ(cudaMemcpy(meta.data(), mm.key_minmax_ptr(1, 47), meta.size(), cudaMemcpyDeviceToHost),
               cudaSuccess)
@@ -609,28 +609,28 @@ TEST(KVCacheGrowTest, GrowAheadCommitsOffThePathAndAdoptionPublishes) {
                   /*block_size=*/16, /*alloc=*/nullptr, /*ceiling_blocks=*/512);
     if (!cache.growable())
         GTEST_SKIP() << "no VMM backend on this device";
-    cache.grow_ahead_tick();  // not started: a no-op
-    EXPECT_EQ(cache.growths_ahead(), 0u);
-    cache.start_grow_ahead();
-    ASSERT_TRUE(cache.grow_ahead_running());
+    cache.growth().grow_ahead_tick();  // not started: a no-op
+    EXPECT_EQ(cache.growth().growths_ahead(), 0u);
+    cache.growth().start_grow_ahead();
+    ASSERT_TRUE(cache.growth().grow_ahead_running());
     EXPECT_FALSE(cache.raise_ceiling(1024)) << "the worker maps into the reservation";
 
-    cache.grow_ahead_tick();  // 64 free, not below the 64-block step
+    cache.growth().grow_ahead_tick();  // 64 free, not below the 64-block step
     const int held = cache.allocate_block();
     ASSERT_GE(held, 0);
-    cache.grow_ahead_tick();  // 63 free: wakes the worker for 64 + 64
-    for (int i = 0; i < 400 && cache.growths_ahead() == 0; i++)
+    cache.growth().grow_ahead_tick();  // 63 free: wakes the worker for 64 + 64
+    for (int i = 0; i < 400 && cache.growth().growths_ahead() == 0; i++)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    ASSERT_EQ(cache.growths_ahead(), 1u) << "the worker never committed the step";
+    ASSERT_EQ(cache.growth().growths_ahead(), 1u) << "the worker never committed the step";
     EXPECT_EQ(cache.total_blocks(), 64) << "staged blocks are invisible until adopted";
 
-    const uint64_t growths_before = cache.growths();
-    EXPECT_EQ(cache.adopt_grown(), 128);
+    const uint64_t growths_before = cache.growth().growths();
+    EXPECT_EQ(cache.growth().adopt_grown(), 128);
     EXPECT_EQ(cache.total_blocks(), 128);
     EXPECT_EQ(cache.num_free_blocks(), 127);
-    EXPECT_EQ(cache.growths(), growths_before + 1);
-    EXPECT_EQ(cache.try_grow_to(128), 128);
-    EXPECT_EQ(cache.growths_ahead(), 1u);
+    EXPECT_EQ(cache.growth().growths(), growths_before + 1);
+    EXPECT_EQ(cache.growth().try_grow_to(128), 128);
+    EXPECT_EQ(cache.growth().growths_ahead(), 1u);
 
     const size_t bb = cache.block_bytes();
     std::vector<uint8_t> host(bb, 0xAB);
@@ -655,7 +655,7 @@ TEST(KVCacheGrowTest, RaiseCeilingRelaysPerLayerGeometry) {
     ASSERT_TRUE(cache.raise_ceiling(64));
     const ptrdiff_t l1 = static_cast<char*>(cache.k_ptr(1, 0)) - static_cast<char*>(cache.k_ptr(0, 0));
     EXPECT_EQ(l1, static_cast<ptrdiff_t>(2 * 64 * cache.block_bytes(0)));
-    ASSERT_GE(cache.try_grow_to(40), 40);
+    ASSERT_GE(cache.growth().try_grow_to(40), 40);
     std::vector<uint8_t> host(cache.block_bytes(1), 0xAB);
     ASSERT_EQ(cudaMemcpy(host.data(), cache.k_ptr(1, 39), host.size(), cudaMemcpyDeviceToHost), cudaSuccess);
     EXPECT_TRUE(std::all_of(host.begin(), host.end(), [](uint8_t b) { return b == 0; }));
@@ -685,11 +685,11 @@ TEST(KVCacheGrowTest, ScalePlaneCommitsWithThePool) {
             EXPECT_GT(at_init, 0);
             EXPECT_LE(at_init, int64_t{8} << 20) << "committed for 8 blocks, not the ceiling";
             EXPECT_LT(at_init, ceiling_bytes);
-            EXPECT_EQ(cache.bytes_per_block(), 2 * 2 * (cache.block_bytes() + sbb));
+            EXPECT_EQ(cache.growth().bytes_per_block(), 2 * 2 * (cache.block_bytes() + sbb));
 
             const uint8_t mark = 0x5A;
             ASSERT_EQ(cudaMemcpy(cache.k_scale_ptr(0, 3), &mark, 1, cudaMemcpyHostToDevice), cudaSuccess);
-            const int got = cache.try_grow_to(16384);
+            const int got = cache.growth().try_grow_to(16384);
             ASSERT_GE(got, 16384);
             EXPECT_GT(acct.pool_current("kv_cache_scales") - base, at_init);
             for (void* p : {cache.k_scale_ptr(1, got - 1), cache.v_scale_ptr(1, got - 1)}) {
@@ -716,10 +716,10 @@ TEST(KVCacheGrowTest, GrowthLeavesChargedButUncommittedBytesAlone) {
     ASSERT_TRUE(vram_budget_mem_get_info(&free_b, &total_b));
     // Charge everything that is free: no growth may happen.
     vram_reserved_uncommitted_add(static_cast<std::ptrdiff_t>(free_b));
-    const int got = cache.try_grow_to(512);
+    const int got = cache.growth().try_grow_to(512);
     vram_reserved_uncommitted_add(-static_cast<std::ptrdiff_t>(free_b));
     EXPECT_EQ(got, 8) << "the ledger must cap growth exactly like the headroom does";
-    EXPECT_GT(cache.try_grow_to(16), 8) << "and growth resumes once the charge is gone";
+    EXPECT_GT(cache.growth().try_grow_to(16), 8) << "and growth resumes once the charge is gone";
 }
 
 // A lazily committed SSM slot is real device memory at a 2 MiB-padded

@@ -165,7 +165,7 @@ bool grow_group_kv(KVCacheManager& kvm, KVCache* kv, int seq, int blocks_needed,
         if (nb < 0 && kv != nullptr) {
             const int have = kv->total_blocks();
             if (kv->ceiling_blocks() > have) {
-                kv->try_grow_to_now(have + std::max(64, have / 4));
+                kv->growth().try_grow_to_now(have + std::max(64, have / 4));
                 nb = kvm.append_block(seq);
             }
         }

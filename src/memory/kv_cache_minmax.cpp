@@ -25,7 +25,7 @@ bool KVCache::enable_key_minmax() {
     size_t total = static_cast<size_t>(n_layers_) * max_blocks_ * minmax_block_bytes_;
     if (growable_) {
         // Grows with the pool (#2360): reserve the ceiling, commit what the KV pool has
-        // committed; commit_blocks_ extends both. A fixed metadata pool here capped sparse
+        // committed; KVPoolGrowth::commit_blocks extends both. A fixed metadata pool here capped sparse
         // decode at the start size or cost the whole ceiling up front.
         Backend* be = vmm_backend();
         auto res = be ? be->acquire_growable(total, 0, 256, RegionTag::KvBlockPool)
@@ -40,7 +40,8 @@ bool KVCache::enable_key_minmax() {
         }
         minmax_region_ = std::move(res.region);
         minmax_pool_ = minmax_region_.base();
-        if (!commit_minmax_(0, committed_blocks_)) {
+        sync_growth_view_();
+        if (!growth_.commit_minmax(0, growth_.committed_blocks())) {
             MemAccount::instance().note("kv_cache_minmax",
                                         -static_cast<std::ptrdiff_t>(minmax_region_.committed()));
             minmax_region_.reset();
@@ -49,13 +50,13 @@ bool KVCache::enable_key_minmax() {
             IMP_LOG_WARN(
                 "KVCache: key min/max commit for %d blocks refused - sparse decode "
                 "attention disabled",
-                committed_blocks_);
+                growth_.committed_blocks());
             return false;
         }
         IMP_LOG_INFO(
             "KV cache key min/max metadata: %.1f MiB committed (%d layers x %d blocks), "
             "grows with the pool to %.1f MiB",
-            minmax_region_.committed() / (1024.0 * 1024.0), n_layers_, committed_blocks_,
+            minmax_region_.committed() / (1024.0 * 1024.0), n_layers_, growth_.committed_blocks(),
             static_cast<double>(total) / (1024.0 * 1024.0));
         return true;
     }
@@ -79,34 +80,6 @@ bool KVCache::enable_key_minmax() {
     IMP_CUDA_CHECK_LOG(cudaMemset(minmax_pool_, 0, total));
     IMP_LOG_INFO("KV cache key min/max metadata: %.1f MiB (%d layers x %d blocks)",
                  static_cast<double>(total) / (1024.0 * 1024.0), n_layers_, max_blocks_);
-    return true;
-}
-
-// Back metadata blocks [0, to) in every layer and zero [from, to). Layer stride is the
-// ceiling (max_blocks_), as in key_minmax_ptr; commit_range rounds out into the next
-// layer's range, which belongs to the same reservation. Zeroing runs on the legacy stream:
-// the caller synchronizes before publishing the blocks (commit_blocks_, #1652).
-bool KVCache::commit_minmax_(int from, int to) {
-    if (!minmax_region_ || to <= 0)
-        return true;
-    Backend* be = vmm_backend();
-    const size_t before = minmax_region_.committed();
-    const size_t stride = static_cast<size_t>(max_blocks_) * minmax_block_bytes_;
-    bool ok = be != nullptr;
-    for (int l = 0; ok && l < n_layers_; l++)
-        ok = be->commit_range(minmax_region_, l * stride, static_cast<size_t>(to) * minmax_block_bytes_) ==
-             MemError::Ok;
-    const size_t added = minmax_region_.committed() - before;
-    if (added > 0)
-        MemAccount::instance().note("kv_cache_minmax", static_cast<std::ptrdiff_t>(added));
-    if (!ok)
-        return false;
-    for (int l = 0; l < n_layers_ && to > from; l++) {
-        char* dst = static_cast<char*>(minmax_pool_) + (l * stride) + (from * minmax_block_bytes_);
-        zero_(dst, static_cast<size_t>(to - from) * minmax_block_bytes_);
-    }
-    if (to > from)
-        zero_fence_();
     return true;
 }
 

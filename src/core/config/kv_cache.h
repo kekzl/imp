@@ -30,7 +30,7 @@ struct KVCache {
     // physical memory for what's free now, grows into more as it frees up.
     // Fixes pools sized once at the least-trustworthy free-VRAM moment. Needs
     // CUDA VMM; falls back to a fixed pool where absent. Growth is capped by
-    // KVCache::try_grow_to so it cannot overshoot into a WDDM spill. Default on.
+    // KVPoolGrowth::try_grow_to so it cannot overshoot into a WDDM spill. Default on.
     bool growable = true;
     // Percent of the planned pool to commit at startup when growable. 100
     // commits whatever the residual clamp allowed, growing only if short; a

@@ -160,7 +160,7 @@ TEST_F(VmmBackendTest, PoolStartsSmallAndGrowsIntoItsCeiling) {
     write_all(kStart - 1, 0x5A);
     ASSERT_FALSE(::testing::Test::HasFatalFailure()) << "the last committed block must be backed";
 
-    const int grown = kv.try_grow_to(300);
+    const int grown = kv.growth().try_grow_to(300);
     EXPECT_GE(grown, 300);
     EXPECT_EQ(kv.total_blocks(), grown);
     write_all(299, 0x3C);
@@ -172,7 +172,7 @@ TEST_F(VmmBackendTest, PoolStartsSmallAndGrowsIntoItsCeiling) {
         EXPECT_EQ(count_mismatches(kv.k_ptr(l, kStart - 1), kv.block_bytes(), 0x5A), 0u) << "layer " << l;
 
     // The ceiling is a ceiling.
-    EXPECT_EQ(kv.try_grow_to(kCeiling * 4), kCeiling);
+    EXPECT_EQ(kv.growth().try_grow_to(kCeiling * 4), kCeiling);
     EXPECT_EQ(kv.total_blocks(), kCeiling);
 }
 
@@ -184,12 +184,12 @@ TEST_F(VmmBackendTest, GrownBlocksArriveZeroed) {
                /*block_size=*/16, /*alloc=*/nullptr, /*ceiling=*/256);
     // Dirty the ceiling's worth of address space through the pool's own view,
     // so a later commit that reused these pages would be visible.
-    ASSERT_EQ(kv.try_grow_to(128), 128);
+    ASSERT_EQ(kv.growth().try_grow_to(128), 128);
     for (int l = 0; l < 2; l++)
         write_pattern(kv.k_ptr(l, 100), kv.block_bytes(), 0xEE);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
 
-    ASSERT_EQ(kv.try_grow_to(200), 200);
+    ASSERT_EQ(kv.growth().try_grow_to(200), 200);
     for (int l = 0; l < 2; l++) {
         EXPECT_EQ(count_mismatches(kv.k_ptr(l, 199), kv.block_bytes(), 0x00), 0u)
             << "a grown block must start clean, layer " << l;
@@ -207,7 +207,7 @@ TEST_F(VmmBackendTest, PoolWithoutACeilingIsFixed) {
                /*block_size=*/16);
     EXPECT_EQ(kv.total_blocks(), 32);
     EXPECT_EQ(kv.ceiling_blocks(), 32);
-    EXPECT_EQ(kv.try_grow_to(64), 32) << "a fixed pool must refuse rather than pretend";
+    EXPECT_EQ(kv.growth().try_grow_to(64), 32) << "a fixed pool must refuse rather than pretend";
 }
 
 }  // namespace
@@ -231,7 +231,7 @@ TEST_F(VmmBackendTest, PerLayerPoolAlsoStartsAtWhatIsCommitted) {
             ASSERT_FALSE(::testing::Test::HasFatalFailure()) << "block " << b << " layer " << l;
         }
 
-    EXPECT_GE(kv.try_grow_to(200), 200);
+    EXPECT_GE(kv.growth().try_grow_to(200), 200);
     for (int l = 0; l < 4; l++) {
         write_pattern(kv.k_ptr(l, 199), kv.block_bytes(), 0x88);
         ASSERT_FALSE(::testing::Test::HasFatalFailure()) << "grown block, layer " << l;
@@ -250,8 +250,8 @@ TEST_F(VmmBackendTest, WindowedLayersMakeAGrownPoolCheaper) {
     auto grown_bytes = [&](const std::vector<char>& is_swa, int swa_blocks) {
         KVCache kv(/*n_layers=*/4, nkv, hd, QType::F16, /*max_blocks=*/32, /*block_size=*/16,
                    /*alloc=*/nullptr, is_swa, swa_blocks, /*ceiling=*/256);
-        EXPECT_EQ(kv.try_grow_to(200), 200);
-        return kv.committed_bytes();
+        EXPECT_EQ(kv.growth().try_grow_to(200), 200);
+        return kv.growth().committed_bytes();
     };
     const size_t all_full = grown_bytes({}, 0);
     const size_t half_windowed = grown_bytes({1, 0, 1, 0}, 24);
@@ -262,7 +262,7 @@ TEST_F(VmmBackendTest, WindowedLayersMakeAGrownPoolCheaper) {
     const std::vector<char> is_swa = {1, 0, 1, 0};
     KVCache kv(/*n_layers=*/4, nkv, hd, QType::F16, /*max_blocks=*/32, /*block_size=*/16,
                /*alloc=*/nullptr, is_swa, /*swa_max_blocks=*/24, /*ceiling=*/256);
-    ASSERT_EQ(kv.try_grow_to(200), 200);
+    ASSERT_EQ(kv.growth().try_grow_to(200), 200);
     write_pattern(kv.k_ptr(1, 199), kv.block_bytes(), 0x5E);
     write_pattern(kv.k_ptr(0, 23), kv.block_bytes(), 0x2D);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
