@@ -88,6 +88,7 @@ struct GEMM {
     // "fp8rows": no copy, in/gate/out run this GEMM on the FP8 decode sidecar's own rows (SFB = row
     // power of two, residual per column), Phase 4b frees the F16 sources. "auto" = fp8rows
     // (Flash-Next 386 -> 422 slots/layer; Qwen3.6-35B-A3B 26496 -> 23804 MiB, PPL -1.0 %, pp2048 -4.7 %).
+    // Host-resident experts: the fp8_attn_proj rows of q/k/v/o take it too (Qwen4 PPL 4.4628 -> 4.4489).
     std::string mxfp8_gdn_proj_prefill = "auto";
     // FP8 decode sidecar for full-precision attention projections (wq/wk/wv/wo),
     // same per-row-scale mechanism as the GDN/SSM FP8 decode sidecar, decode-only (M=1).

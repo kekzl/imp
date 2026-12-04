@@ -49,11 +49,12 @@ struct GemmNvfp4TileSwigluQuantArgs {
 
 // Same kernel on MXFP8 operands (quant/mxfp8_sfatom.h bytes): A [M,K] / W [N,K] E4M3, UE8M0 per 32 K
 // in SfAtom layout (mxfp8_sfatom_size). K % 64 == 0, N % 8 == 0. col_scale (may be null): D column n
-// times col_scale[n], the FP8 row-scale view. Variants and workspace as above.
+// times col_scale[n], the FP8 row-scale view. Variants and workspace as above. beta != 0: D = A W^T + beta D
+// in fp32 with one rounding (the o_proj residual).
 [[nodiscard]] bool gemm_mxfp8_tile(const void* a_data, const void* a_sf, const void* w_data, const void* w_sf,
                                    const float* col_scale, void* d_fp16, int M, int N, int K,
                                    cudaStream_t stream, int variant = -1, void* workspace = nullptr,
-                                   size_t workspace_bytes = 0);
+                                   size_t workspace_bytes = 0, float beta = 0.0f);
 
 // Same kernel on MXFP4 operands (mxfp4_sfatom_weight.h bytes): A [M,K/2] / W [N,K/2] packed E2M1,
 // UE8M0 per 32 K in SfAtom layout (mxfp4_sfatom_size). K % 128 == 0, N % 8 == 0. Variants and workspace

@@ -107,6 +107,35 @@ TEST_P(Mxfp8GemmTileTest, MatchesHostReference) {
     free_operands(o);
 }
 
+// beta = 1 (the o_proj residual): D = A W^T + D in fp32, one rounding, every variant incl. stream-K.
+TEST_P(Mxfp8GemmTileTest, ResidualBetaOne) {
+    const auto [M, N, K, rows] = GetParam();
+    Operands o;
+    make_operands(o, M, N, K, rows, s_);
+    const std::vector<double> ref = host_reference(o);
+    std::vector<half> own(size_t(M) * N), res(size_t(M) * N);
+    for (int v = 0; v < kVariants; ++v) {
+        if (K % kVariantBk[v] != 0)
+            continue;
+        fill_kernel<<<1024, 256, 0, s_>>>(o.y_own, ref.size(), 0x5151u + v, 1.0f);
+        ASSERT_EQ(cudaStreamSynchronize(s_), cudaSuccess);
+        cudaMemcpy(res.data(), o.y_own, res.size() * sizeof(half), cudaMemcpyDeviceToHost);
+        ASSERT_TRUE(gemm_mxfp8_tile(o.act, o.act_sf, o.cw.data, o.cw.scale_factors, o.cw.col_scale, o.y_own,
+                                    M, N, K, s_, v < 4 ? v : -1, o.ws, o.ws_bytes, 1.0f));
+        ASSERT_EQ(cudaStreamSynchronize(s_), cudaSuccess);
+        cudaMemcpy(own.data(), o.y_own, own.size() * sizeof(half), cudaMemcpyDeviceToHost);
+        double max_ref = 0.0, max_diff = 0.0;
+        for (size_t i = 0; i < ref.size(); ++i) {
+            const double r = ref[i] + __half2float(res[i]);
+            max_ref = std::max(max_ref, std::fabs(r));
+            max_diff = std::max(max_diff, std::fabs(r - __half2float(own[i])));
+        }
+        EXPECT_GT(max_ref, 0.0);
+        EXPECT_LE(max_diff, 2e-3 * max_ref + 1e-3) << "variant " << v << " M=" << M << " N=" << N;
+    }
+    free_operands(o);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Shapes, Mxfp8GemmTileTest,
     ::testing::Values(std::make_tuple(128, 128, 128, false), std::make_tuple(200, 384, 576, false),

@@ -100,6 +100,47 @@ __global__ void convert_scales_sfatom_moe_kernel(const uint8_t* __restrict__ src
     }
 }
 
+// Four scale bytes through the byte kernel's conversion (sign dropped, UE4M3 re-encode).
+__device__ __forceinline__ uint32_t ue4m3_x4(uint32_t w) {
+    uint32_t r = 0;
+#pragma unroll
+    for (int b = 0; b < 4; ++b) {
+        const float s = fabsf(fp8_e4m3_to_float_fast(static_cast<uint8_t>(w >> (8 * b))));
+        r |= static_cast<uint32_t>(float_to_fp8_e4m3(s)) << (8 * b);
+    }
+    return r;
+}
+
+// Same bytes as convert_scales_sfatom_moe_kernel when K_groups % 4 == 0, one 16 B atom line per thread: rows
+// n0 + 32 j (j = 0..3) x 4 k-groups, written whole (padding rows 0). The byte kernel stored one byte per
+// thread at a 512 B stride (Qwen4-35B-A3B prefill: 960 launches, 12.7 ms per 3789-token request).
+__global__ void convert_scales_sfatom_moe_x16_kernel(const uint8_t* __restrict__ src_ms,
+                                                     uint8_t* __restrict__ dst_sf, int N, int K_groups,
+                                                     int n_k_tiles, size_t native_stride_per_expert,
+                                                     size_t sfatom_stride_per_expert,
+                                                     const int32_t* __restrict__ expert_offsets) {
+    const int e = blockIdx.y;
+    if (expert_offsets && expert_offsets[e + 1] == expert_offsets[e])
+        return;
+    const uint8_t* src_e = src_ms + (static_cast<size_t>(e) * native_stride_per_expert);
+    uint4* dst_e = reinterpret_cast<uint4*>(dst_sf + (static_cast<size_t>(e) * sfatom_stride_per_expert));
+    const int lines = static_cast<int>(sfatom_stride_per_expert / 16);
+    for (int c = (blockIdx.x * blockDim.x) + threadIdx.x; c < lines; c += gridDim.x * blockDim.x) {
+        const int tile = c / 32, n0 = c % 32;
+        const int row0 = ((tile / n_k_tiles) * 128) + n0;
+        const int kg = (tile % n_k_tiles) * 4;
+        uint32_t v[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int row = row0 + (32 * j);
+            v[j] = row < N ? ue4m3_x4(__ldg(reinterpret_cast<const uint32_t*>(
+                                 src_e + (static_cast<size_t>(row) * K_groups) + kg)))
+                           : 0u;
+        }
+        dst_e[c] = make_uint4(v[0], v[1], v[2], v[3]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Activation quantization: FP16 [M, K] → NVFP4 packed + SfAtom UE4M3 scales
 // ---------------------------------------------------------------------------
@@ -311,10 +352,21 @@ void convert_nvfp4_moe_scales_to_sfatom(const void* src_native_ms, void* dst_sfa
 
     int total = N * K_groups;
     int threads = 256;
+    const bool x16 = K_groups % kAtomKGroups == 0 && reinterpret_cast<uintptr_t>(src_native_ms) % 4 == 0 &&
+                     reinterpret_cast<uintptr_t>(dst_sfatom_sf) % 16 == 0;
+    if (x16)
+        total = static_cast<int>(sfatom_stride / 16);
     int blocks_x = (total + threads - 1) / threads;
     if (expert_offsets)  // most experts exit at once (prefill staging): few blocks each, grid-stride
         blocks_x = std::min(blocks_x, 16);
     dim3 grid(blocks_x, ne);
+    if (x16) {
+        convert_scales_sfatom_moe_x16_kernel<<<grid, threads, 0, stream>>>(
+            reinterpret_cast<const uint8_t*>(src_native_ms), reinterpret_cast<uint8_t*>(dst_sfatom_sf), N,
+            K_groups, n_k_tiles, native_stride, sfatom_stride, expert_offsets);
+        IMP_CUDA_CHECK_LAUNCH();
+        return;
+    }
     convert_scales_sfatom_moe_kernel<<<grid, threads, 0, stream>>>(
         reinterpret_cast<const uint8_t*>(src_native_ms), reinterpret_cast<uint8_t*>(dst_sfatom_sf), N, K,
         n_k_tiles, native_stride, sfatom_stride, expert_offsets);

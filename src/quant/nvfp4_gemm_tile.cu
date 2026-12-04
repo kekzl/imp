@@ -466,7 +466,7 @@ bool gemm_nvfp4_tile_f32(const void* a_data, const void* a_sf, const void* w_dat
 
 bool gemm_mxfp8_tile(const void* a_data, const void* a_sf, const void* w_data, const void* w_sf,
                      const float* col_scale, void* d_fp16, int M, int N, int K, cudaStream_t stream,
-                     int variant, void* workspace, size_t workspace_bytes) {
+                     int variant, void* workspace, size_t workspace_bytes, float beta) {
     const TileArgs p{static_cast<const uint8_t*>(a_data),
                      static_cast<const uint8_t*>(a_sf),
                      static_cast<const uint8_t*>(w_data),
@@ -481,7 +481,7 @@ bool gemm_mxfp8_tile(const void* a_data, const void* a_sf, const void* w_data, c
                      col_scale,
                      nullptr,
                      nullptr,
-                     0.0f};
+                     beta};
     return run_tile<Fmt::kMx8>(p, stream, variant, workspace, workspace_bytes);
 }
 

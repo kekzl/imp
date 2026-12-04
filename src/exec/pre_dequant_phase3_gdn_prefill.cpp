@@ -113,6 +113,27 @@ RowViews borrow_gdn_fp8_rows(const Model& model, int n_layers, WeightCaches& wc,
     return v;
 }
 
+// F16 q/k/v/o with a gemm.fp8_attn_proj row-scale sidecar under host-resident experts: Phase 4b frees
+// their sources (release_f16_attn_sources_) and prefill rebuilt F16 from the same rows for cuBLAS FP16
+// (Qwen4-35B-A3B pp3789: 9.7 of 178 ms). The view serves M > 32 on the MXFP8 tile GEMM instead.
+RowViews borrow_attn_fp8_rows(const Model& model, int n_layers, WeightCaches& wc, VRAMAllocator* alloc,
+                              cudaStream_t stream) {
+    RowViews v;
+    if (!pre_dequant_internal::has_host_resident_experts(model))
+        return v;
+    for (int i = 0; i < n_layers; i++) {
+        const auto& L = model.layer(i);
+        for (const Tensor* t : {&L.wq, &L.wk, &L.wv, &L.wo}) {
+            const auto e = t->data ? wc.fp8.find(t->data) : wc.fp8.end();
+            if (e != wc.fp8.end() && !e->second.native_source)
+                borrow_fp8_rows(wc, alloc, *t, e->second, 0, stream, v);
+        }
+    }
+    if (v.n > 0)
+        IMP_LOG_INFO("MXFP8 prefill: %d F16 attention projections -> views of their FP8 sidecar rows", v.n);
+    return v;
+}
+
 // Activation scratch for the MXFP8 route: E4M3 [max_tokens, max_K] plus SfAtom scales, sized once at the
 // largest projection. A refusal leaves every field zero.
 void alloc_mxfp8_act_scratch(QuantScratch& qs, VRAMAllocator* alloc, int max_tokens, int64_t max_k) {
@@ -219,6 +240,10 @@ void QuantPipeline::nvfp4_prefill_cache_gdn_projections_(const ModelConfig& cfg,
         n_mx += v.n;
         mx_bytes += v.bytes;
         mx_max_k = std::max(mx_max_k, v.max_k);
+        const RowViews a = borrow_attn_fp8_rows(*model_, cfg.n_layers, *wcache_, vram_alloc_, stream);
+        n_mx += a.n;
+        mx_bytes += a.bytes;
+        mx_max_k = std::max(mx_max_k, a.max_k);
     }
     for (int i = 0; i < cfg.n_layers; i++) {
         const auto& L = model_->layer(i);

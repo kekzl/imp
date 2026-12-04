@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 #include <vector>
 #include <cstdint>
+#include <utility>
 
 namespace imp {
 namespace {
@@ -334,6 +335,47 @@ TEST(QuantizeMoeNative, CompactAlphaActiveEmpty) {
 
     cudaFree(d_na);
     cudaStreamDestroy(stream);
+}
+
+// The 16 B line kernel (aligned source, K % 64 == 0) writes the byte kernel's bytes (source moved off a
+// 4 B boundary): every byte value, padded rows (N = 200), an untouched expert under expert_offsets.
+TEST(QuantizeMoeNative, SfatomScaleLinesMatchByteKernel) {
+    const int ne = 3;
+    const int32_t h_off[ne + 1] = {0, 5, 5, 9};
+    int32_t* d_off = nullptr;
+    cudaMalloc(&d_off, sizeof(h_off));
+    cudaMemcpy(d_off, h_off, sizeof(h_off), cudaMemcpyHostToDevice);
+    for (const auto& [N, K] : {std::pair{512, 2048}, std::pair{200, 256}}) {
+        const size_t src_bytes = static_cast<size_t>(ne) * N * (K / 16);
+        const size_t dst_bytes = static_cast<size_t>(ne) * imp::nvfp4_sfatom_size(N, K);
+        std::vector<uint8_t> h_src(src_bytes);
+        for (size_t i = 0; i < src_bytes; ++i)
+            h_src[i] = static_cast<uint8_t>((i * 2654435761u) >> 13);
+        uint8_t* d_src = nullptr;  // [0, src_bytes): aligned copy, [src_bytes + 1, ...): offset by one byte
+        uint8_t* d_dst = nullptr;
+        cudaMalloc(&d_src, (2 * src_bytes) + 1);
+        cudaMalloc(&d_dst, 2 * dst_bytes);
+        cudaMemcpy(d_src, h_src.data(), src_bytes, cudaMemcpyHostToDevice);
+        cudaMemcpy(d_src + src_bytes + 1, h_src.data(), src_bytes, cudaMemcpyHostToDevice);
+        for (const int32_t* off :
+             {static_cast<const int32_t*>(nullptr), static_cast<const int32_t*>(d_off)}) {
+            cudaMemset(d_dst, 0xAB, 2 * dst_bytes);
+            imp::convert_nvfp4_moe_scales_to_sfatom(d_src, d_dst, ne, N, K, nullptr, off);
+            imp::convert_nvfp4_moe_scales_to_sfatom(d_src + src_bytes + 1, d_dst + dst_bytes, ne, N, K,
+                                                    nullptr, off);
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            std::vector<uint8_t> lines(dst_bytes), bytes(dst_bytes);
+            cudaMemcpy(lines.data(), d_dst, dst_bytes, cudaMemcpyDeviceToHost);
+            cudaMemcpy(bytes.data(), d_dst + dst_bytes, dst_bytes, cudaMemcpyDeviceToHost);
+            size_t diff = 0;
+            for (size_t i = 0; i < dst_bytes; ++i)
+                diff += lines[i] != bytes[i];
+            EXPECT_EQ(diff, 0u) << "N=" << N << " K=" << K << " offsets=" << (off != nullptr);
+        }
+        cudaFree(d_src);
+        cudaFree(d_dst);
+    }
+    cudaFree(d_off);
 }
 
 }  // namespace

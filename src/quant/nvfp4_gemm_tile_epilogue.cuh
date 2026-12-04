@@ -25,10 +25,10 @@ struct TileArgs {
     float* sk_parts;
     int sk_per;
     const float* col_scale;  // MXFP8 only: D column n *= col_scale[n] (FP8 row-scale view), may be null
-    // FP8 only: alpha *= *a_scale * *w_scale (device scalars, graph-capturable); D = alpha AW^T + beta D.
+    // FP8 only: alpha *= *a_scale * *w_scale (device scalars, graph-capturable).
     const float* a_scale;
     const float* w_scale;
-    float beta;
+    float beta;  // FP8 / MXFP8: D = alpha AW^T + beta D (one fp32 rounding); 4-bit formats ignore it
     int ldd;  // D row stride in elements (0: N); a column block of a wider D
     // Stream-K hybrid plan (sk_split > 0): CTA b runs whole tiles b, b + grid, ... below sk_dp, then piece
     // b % sk_split of tail tile sk_dp + b / sk_split (piece 0 finishes it). sk_split 0: sk_per units each.
@@ -171,7 +171,7 @@ __device__ __forceinline__ void store_direct(const float (&acc)[4][C::kNF][4], c
                     continue;
                 }
                 __half2* dst = reinterpret_cast<__half2*>(p.d + (static_cast<size_t>(row) * p.ldd) + col);
-                if constexpr (C::kF8)
+                if constexpr (C::kB8)
                     if (p.beta != 0.0f) {
                         const float2 old = __half22float2(*dst);
                         v = make_float2(fmaf(p.beta, old.x, v.x), fmaf(p.beta, old.y, v.y));
@@ -181,7 +181,7 @@ __device__ __forceinline__ void store_direct(const float (&acc)[4][C::kNF][4], c
         }
 }
 
-// alpha, fp16, staged in so (stride kOS) for 16 B row-contiguous stores (256 MMA threads). FP8 beta != 0
+// alpha, fp16, staged in so (stride kOS) for 16 B row-contiguous stores (256 MMA threads). 8-bit beta != 0
 // stores per fragment: alpha AW^T + beta D in fp32, one rounding.
 template <class C>
 __device__ __forceinline__ void store_tile(const float (&acc)[4][C::kNF][4], half* so, int m0, int n0, int wm,
@@ -190,7 +190,7 @@ __device__ __forceinline__ void store_tile(const float (&acc)[4][C::kNF][4], hal
         store_direct<C>(acc, p, m0, n0, wm, wn, lane);
         return;
     }
-    if constexpr (C::kF8)
+    if constexpr (C::kB8)
         if (p.beta != 0.0f) {
             store_direct<C>(acc, p, m0, n0, wm, wn, lane);
             return;
@@ -296,7 +296,7 @@ __device__ __forceinline__ void store_beta(const float (&acc)[4][C::kNF][4], con
 }
 
 // TMA epilogue: alpha, fp16, stmatrix into kBN / 64 boxes of 128 rows x 128 B (128B swizzle) in the ring,
-// one TMA store per box; rows / columns past M / N clip in the TMA unit. FP8 beta != 0: store_beta_staged.
+// one TMA store per box; rows / columns past M / N clip in the TMA unit. 8-bit beta != 0: store_beta_staged.
 template <class C>
 __device__ __forceinline__ void store_tma(const float (&acc)[4][C::kNF][4], const Ring& g, const TileArgs& p,
                                           const CUtensorMap* md) {
@@ -305,7 +305,7 @@ __device__ __forceinline__ void store_tma(const float (&acc)[4][C::kNF][4], cons
         store_direct<C>(acc, p, g.m0, g.n0, g.wm, g.wn, g.lane);
         return;
     }
-    if constexpr (C::kF8)
+    if constexpr (C::kB8)
         if (p.beta != 0.0f) {
             store_beta<C>(acc, g, p);
             return;
