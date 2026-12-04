@@ -557,6 +557,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/vram_budget.cpp
     src/runtime/plan_shadow.cpp
     src/runtime/kv_replan.cpp
+    src/runtime/cuda_graph_capture.cpp
     src/runtime/cuda_graph.cu
     src/runtime/presets.cpp
     src/compute/mtp_forward.cu

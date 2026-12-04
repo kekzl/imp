@@ -64,7 +64,7 @@ namespace imp {
 // per-subsystem engine_*.cpp translation units.
 
 namespace {
-// After warmup's raise_ceiling (it refuses once the worker runs). Needs relaxed capture (cuda_graph.cu):
+// After warmup's raise_ceiling (it refuses once the worker runs). Needs relaxed capture (get_capture_mode):
 // a global capture would forbid the worker's driver calls while the engine captures. The retry window
 // starts with serving: init growth (replan) always reads free VRAM.
 void start_kv_grow_ahead(KVCache* kv, int idle_release_s) {

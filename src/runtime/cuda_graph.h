@@ -25,6 +25,8 @@ void abort_stream_capture(cudaStream_t stream);
 // deadlocked the CUTLASS grouped GEMM, removed #2929), and the kernel→kernel PDL edge rewrite.
 cudaStreamCaptureMode get_capture_mode();
 int apply_pdl_edges(cudaGraph_t graph);
+// Teardown trim of the current device's graph memory pool: best effort, logged (cuda_graph_capture.cpp).
+void trim_graph_mem();
 
 class CudaGraphCapture {
 public:
@@ -135,7 +137,7 @@ public:
 
     // Test-only: make the next post-capture replay report failure, so the first-replay-failure
     // path can be exercised. A genuine cudaGraphLaunch failure right after a successful
-    // cudaGraphInstantiate cannot be provoked from outside without UB (see cuda_graph.cu).
+    // cudaGraphInstantiate cannot be provoked from outside without UB (see cuda_graph_capture.cpp).
     // Never set in production code.
     void set_fail_next_replay_for_test() { fail_next_replay_for_test_ = true; }
 
