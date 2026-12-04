@@ -485,3 +485,21 @@ Sixteen launchers take one args struct; clang-format breaks a wrapped designated
 | `src/exec/executor_gemm_dispatch.cpp` | 1030 | 1042 | new, 806 (794 before) |
 | `tests/test_mla.cu` | 1071 | 1082 | new, 811 (800 before) |
 | `tests/test_mtp_feed_batch.cu` | 893 | 1022 | new, 922 (793 before) |
+
+## 2026-12-04: 9 stale `[allow]` reasons
+
+Re-derived each `[allow]` reason against the tree; 9 stated a false count or path. Code LOC from `tools/check_filesize.py --warn-only`; counts per row.
+
+| file | code LOC (hard) | stale fact | now |
+|---|---:|---|---|
+| `src/exec/executor.h` | 333 (700) | pinned 778 | entry deleted (#3519 moved DecodeStep, RequestTeardown, GraphGate out) |
+| `src/memory/kv_cache_manager.cpp` | 634 (800) | re-pinned 1277 -> 634 in #3515 | entry deleted |
+| `src/compute/gemv_dp4a_traits.cuh` | 1345 (700) | 6 kernels | 11 `__global__`, 8 `DequantTraits<>`, 3 including TUs |
+| `src/compute/attention_paged.cu` | 866 (600) | gqa-prefill, reduce, cluster | 4 F16 decode kernels + `paged_attention_decode`; reduce in `attention_paged_reduce.cu`, 0 cluster hits |
+| `src/exec/attention/attention_runner.cpp` | 1362 (800) | `.cu` fragments, `executor_attention_*.h` | `.cpp` fragments, `attention_runner_pass.h` / `_internal.h`; host C++ TU, S-32 timed nvcc |
+| `src/runtime/engine_kv_cache_init.cpp` | 911 (800) | 26 helpers, CCN 24 | 28 anonymous-namespace helpers, CCN 25 |
+| `tests/test_attention_paged_oracle.cpp` | 1269 (800) | 3 microbenches here | in `tests/bench/test_attention_paged_oracle_bench.cpp` (#3354); 13 tests |
+| `tests/test_kv_cache.cpp` | 995 (800) | 54 tests, allocator suite | 57 tests: 49 `KVCacheManagerTest` + 8 `KVCacheTest` |
+| `tests/test_paged_attention.cpp` | 1281 (800) | 26 tests | 25 tests: 24 + 1 INT4 |
+
+Pins of the 7 kept entries unchanged: shrinking inside the ceiling is a NOTE, not a failure (`classify_drift`).
