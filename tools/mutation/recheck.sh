@@ -26,8 +26,8 @@ py tools/mutation/run.py --env-file "$ENV_FILE" || exit 2
 
 run() {
   docker run --rm --gpus all -v "$PWD":/src -v "$MODELS":/models \
-    -w /src/build-dev --env-file "$ENV_FILE" \
-    imp:toolchain ./"$BIN" --gtest_filter="$FILTER" 2>&1
+    -w /src --env-file "$ENV_FILE" \
+    imp:toolchain /src/build-dev/"$BIN" --gtest_filter="$FILTER" 2>&1
 }
 build() { docker run --rm -v "$PWD":/src -w /src imp:toolchain ninja -C /src/build-dev 2>&1; }
 
