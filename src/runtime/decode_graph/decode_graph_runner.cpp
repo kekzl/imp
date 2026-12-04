@@ -71,8 +71,8 @@ int DecodeGraphRunner::prepare_graph_loop(const Request& req, int swa_burst_cap,
         steps = std::min(steps, swa_burst_cap);
         if (steps <= 0)
             return 0;
-        kv_manager.swa_trim(req.id, ctx_len);
-        if (!kv_manager.swa_prepare(req.id, ctx_len, ctx_len + steps))
+        kv_manager.swa().trim(req.id, ctx_len);
+        if (!kv_manager.swa().prepare(req.id, ctx_len, ctx_len + steps))
             return 0;
     }
     return steps;
@@ -80,9 +80,9 @@ int DecodeGraphRunner::prepare_graph_loop(const Request& req, int swa_burst_cap,
 
 bool DecodeGraphRunner::refresh_parked_tables(const Request& req, cudaStream_t stream) {
     const auto& bt = svc_.kv_manager->block_table(req.id);
-    // SWA table must exist at matching length for a rearm (swa_prepare in
+    // SWA table must exist at matching length for a rearm (swa().prepare in
     // prepare_graph_loop already covered the new burst range).
-    const auto& swa_bt = svc_.kv_manager->swa_block_table(req.id);
+    const auto& swa_bt = svc_.kv_manager->swa().table(req.id);
     const bool swa_ok = !svc_.swa_sizing_active || (async_.d_bt_swa != nullptr && swa_bt.size() == bt.size());
     if (async_.d_bt == nullptr || !swa_ok || static_cast<int>(bt.size()) > async_.capacity)
         return false;
@@ -134,7 +134,7 @@ bool DecodeGraphRunner::stage_async_tables(const Request& req, int* pool_bt, int
                                        cudaMemcpyHostToDevice, stream));
     int* d_bt_swa = nullptr;
     if (svc_.swa_sizing_active) {
-        const auto& swa_bt = svc_.kv_manager->swa_block_table(req.id);
+        const auto& swa_bt = svc_.kv_manager->swa().table(req.id);
         bool swa_ok = static_cast<int>(swa_bt.size()) == max_blocks_per_seq;
         if (swa_ok && pooled)
             d_bt_swa = pool_bt_swa;

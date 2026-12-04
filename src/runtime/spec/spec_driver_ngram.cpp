@@ -261,8 +261,8 @@ bool grow_chunk_kv(KVCacheManager& kv, int seq, const VerifyChunk& ch, bool swa_
     // chunk's write+read span [p0, ctx_len). Runs after the global append
     // loop above so the SWA table can pad to the grown global length.
     if (swa_sizing) {
-        kv.swa_trim(seq, ch.p0);
-        if (!kv.swa_prepare(seq, ch.p0, ch.ctx_len)) {
+        kv.swa().trim(seq, ch.p0);
+        if (!kv.swa().prepare(seq, ch.p0, ch.ctx_len)) {
             kv.rollback(seq, ch.p0);
             return false;
         }
@@ -895,7 +895,7 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     }
 
     const auto& block_table = kvm.block_table(req.id);
-    const auto& swa_block_table = kvm.swa_block_table(req.id);
+    const auto& swa_block_table = kvm.swa().table(req.id);
 
     const auto [chunk_cap, table_cap] = staging_caps(ch, static_cast<int>(block_table.size()),
                                                      ch.capture_on ? ver.capture_bucket_max() : 0,

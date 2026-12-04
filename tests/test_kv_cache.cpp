@@ -554,7 +554,7 @@ TEST(KVCacheManagerTest, PinnedBlocksSurviveEviction) {
 
     // Pin seq 0's first 2 blocks.
     mgr->pin_prefix(0, 2);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 
     // Evict LRU — seq 0 is at the front of LRU but it's pinned.
     // So seq 1 should be evicted instead.
@@ -574,7 +574,7 @@ TEST(KVCacheManagerTest, PinnedBlocksSurviveEviction) {
     victim = mgr->evict_lru();
     EXPECT_EQ(victim, -1);
 
-    mgr->unpin_prefix(0);
+    mgr->pins().unpin_prefix(0);
     mgr->free_sequence(0);
 }
 
@@ -588,7 +588,7 @@ TEST(KVCacheManagerTest, PinnedBlocksSurviveFreeSequence) {
 
     // Pin first 2 blocks.
     mgr->pin_prefix(0, 2);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 
     int free_before = mgr->num_free_blocks();
     mgr->free_sequence(0);
@@ -602,11 +602,11 @@ TEST(KVCacheManagerTest, PinnedBlocksSurviveFreeSequence) {
     EXPECT_EQ(mgr->num_free_blocks(), free_before + 2);
 
     // Pinned blocks should still be counted.
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 
     // Unpin — now the cached blocks can be reclaimed.
-    mgr->unpin_prefix(0);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 0);
+    mgr->pins().unpin_prefix(0);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 0);
 }
 
 // 29. UnpinAllowsEviction
@@ -635,8 +635,8 @@ TEST(KVCacheManagerTest, UnpinAllowsEviction) {
     EXPECT_EQ(mgr->num_cached_blocks(), 2);   // 2 pinned remain in LRU
 
     // Unpin — now the remaining 2 can be evicted.
-    mgr->unpin_prefix(0);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 0);
+    mgr->pins().unpin_prefix(0);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 0);
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_EQ(mgr->num_cached_blocks(), 0);
@@ -658,7 +658,7 @@ TEST(KVCacheManagerTest, PinPrefixCanAllocateAccuracy) {
     EXPECT_FALSE(mgr->can_allocate(1));
     EXPECT_FALSE(mgr->can_allocate(4));
 
-    mgr->unpin_prefix(0);
+    mgr->pins().unpin_prefix(0);
     EXPECT_FALSE(mgr->can_allocate(1));
 
     // A pin does survive free_sequence, so seq 0's blocks stay held while
@@ -1066,7 +1066,7 @@ TEST(KVCacheManagerTest, EvictMiddleBlocksKeepsSinksAndWindow) {
 
     // 14 freed back into the pool.
     EXPECT_EQ(mgr->num_free_blocks(), 12 + 14);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 1);  // sink block was pinned
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 1);  // sink block was pinned
 
     // Idempotent: calling again must not crash and not free more.
     int freed2 = mgr->evict_middle_blocks(0, 4, 64);
@@ -1075,8 +1075,8 @@ TEST(KVCacheManagerTest, EvictMiddleBlocksKeepsSinksAndWindow) {
 
     // free_sequence keeps the pinned sink block alive (pin_prefix semantics).
     mgr->free_sequence(0);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 1);
-    mgr->unpin_prefix(0);  // explicitly drop the pin
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 1);
+    mgr->pins().unpin_prefix(0);  // explicitly drop the pin
 }
 
 // 45. EvictMiddleBlocksNoOpWhenSinksExceedSequence — short sequences untouched.
@@ -1090,7 +1090,7 @@ TEST(KVCacheManagerTest, EvictMiddleBlocksNoOpWhenShort) {
                                          /*n_window_tokens=*/48);
     EXPECT_EQ(freed, 0);
     EXPECT_EQ(mgr->num_free_blocks(), free_before);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 0);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 0);
 
     mgr->free_sequence(0);
 }
@@ -1136,17 +1136,17 @@ TEST(KVCacheManagerTest, UnpinFreedSeqKeepsOtherFreedSeqPins) {
 
     MakePinnedFreedSeq(mgr.get(), 0, 2, 100);
     MakePinnedFreedSeq(mgr.get(), 1, 2, 900);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 4);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 4);
 
-    mgr->unpin_prefix(0);
+    mgr->pins().unpin_prefix(0);
 
     // Seq 1's pins must survive.
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
     // Exactly seq 0's two blocks became reclaimable; seq 1's stay protected.
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_FALSE(mgr->evict_cached_block());
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 }
 
 // 48. PinBudgetEvictsOldestPinFifo — pinning beyond the budget unpins the
@@ -1155,21 +1155,21 @@ TEST(KVCacheManagerTest, UnpinFreedSeqKeepsOtherFreedSeqPins) {
 TEST(KVCacheManagerTest, PinBudgetEvictsOldestPinFifo) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);
-    mgr->set_pin_budget_blocks(4);
+    mgr->pins().set_pin_budget_blocks(4);
 
     MakePinnedFreedSeq(mgr.get(), 0, 2, 100);
     MakePinnedFreedSeq(mgr.get(), 1, 2, 900);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 4);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 4);
 
     // Third pin exceeds the budget — seq 0 (oldest) must be unpinned.
     MakePinnedFreedSeq(mgr.get(), 2, 2, 1700);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 4);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 4);
 
     // Seq 0's two blocks are reclaimable now; seq 1+2 remain pinned.
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_TRUE(mgr->evict_cached_block());
     EXPECT_FALSE(mgr->evict_cached_block());
-    EXPECT_EQ(mgr->num_pinned_blocks(), 4);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 4);
 }
 
 // 49. PinLargerThanBudgetIsCappedAndEvictsAll — a single pin larger than the
@@ -1177,14 +1177,14 @@ TEST(KVCacheManagerTest, PinBudgetEvictsOldestPinFifo) {
 TEST(KVCacheManagerTest, PinLargerThanBudgetIsCapped) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);
-    mgr->set_pin_budget_blocks(3);
+    mgr->pins().set_pin_budget_blocks(3);
 
     MakePinnedFreedSeq(mgr.get(), 0, 2, 100);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 
     // 5-block pin: budget 3 → old pin evicted, new pin capped to 3.
     MakePinnedFreedSeq(mgr.get(), 1, 5, 900);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 3);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 3);
 }
 
 // 50. RePinSameSeqReplaces — re-pinning the same owner replaces its pin set
@@ -1199,12 +1199,12 @@ TEST(KVCacheManagerTest, RePinSameSeqReplaces) {
     mgr->register_block_hashes(0, tokens);
 
     mgr->pin_prefix(0, 1);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 1);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 1);
     mgr->pin_prefix(0, 3);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 3);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 3);
 
-    mgr->unpin_prefix(0);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 0);
+    mgr->pins().unpin_prefix(0);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 0);
     mgr->free_sequence(0);
 }
 
@@ -1225,15 +1225,15 @@ TEST(KVCacheManagerTest, SharedPinnedBlockSurvivesUnpinOfOneOwner) {
     mgr->register_block_hashes(1, tokens);
     mgr->pin_prefix(1, 2);
     mgr->free_sequence(1);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 
-    mgr->unpin_prefix(0);
+    mgr->pins().unpin_prefix(0);
     // Still pinned by owner 1 — nothing reclaimable.
-    EXPECT_EQ(mgr->num_pinned_blocks(), 2);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
     EXPECT_FALSE(mgr->evict_cached_block());
 
-    mgr->unpin_prefix(1);
-    EXPECT_EQ(mgr->num_pinned_blocks(), 0);
+    mgr->pins().unpin_prefix(1);
+    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 0);
     EXPECT_TRUE(mgr->evict_cached_block());
 }
 
@@ -1285,8 +1285,8 @@ TEST(KVCacheTest, SwaGroupCapacityAndIdSpace) {
     EXPECT_EQ(no_group->allocate_swa_block(), -1);
 }
 
-// Manager trailing-free: swa_prepare allocates only the live window tail;
-// earlier positions are -1 holes; swa_trim frees blocks that fell out.
+// Manager trailing-free: swa().prepare allocates only the live window tail;
+// earlier positions are -1 holes; swa().trim frees blocks that fell out.
 // Table bookkeeping only: accounting cache, CI lane.
 TEST(KVCacheManagerTest, SwaTrailingFreeTable) {
     const int bs = 16;
@@ -1298,14 +1298,14 @@ TEST(KVCacheManagerTest, SwaTrailingFreeTable) {
     KVCacheManager mgr(std::move(cache));
     const int window = 2 * bs;   // 32 tokens
     const int slack = bs;        // 16
-    mgr.enable_swa_sizing(window, slack);
-    ASSERT_TRUE(mgr.swa_sizing_enabled());
+    mgr.swa().enable_sizing(window, slack);
+    ASSERT_TRUE(mgr.swa().sizing_enabled());
 
     // Grow the global table to 10 blocks (160 tokens), as prefill would.
     ASSERT_TRUE(mgr.allocate_blocks(0, 10));
     // Prepare the live window for a forward up to token 160.
-    ASSERT_TRUE(mgr.swa_prepare(0, /*upto*/ 160));
-    const auto& swa = mgr.swa_block_table(0);
+    ASSERT_TRUE(mgr.swa().prepare(0, /*upto*/ 160));
+    const auto& swa = mgr.swa().table(0);
     ASSERT_EQ(static_cast<int>(swa.size()), 10);
     // Live span = [160 - 32 - 16, 160) → tokens 112.., i.e. blocks 7,8,9.
     for (int b = 0; b < 7; ++b)
@@ -1319,9 +1319,9 @@ TEST(KVCacheManagerTest, SwaTrailingFreeTable) {
     // At committed=160, dead end = 160-32-16 = 112 → block 6 (ends at 112) dead;
     // already a hole, so no change. Grow to 240 tokens (15 blocks) then trim.
     ASSERT_TRUE(mgr.allocate_blocks(0, 5));  // 15 blocks total
-    ASSERT_TRUE(mgr.swa_prepare(0, 240));
-    mgr.swa_trim(0, 240);
-    const auto& swa2 = mgr.swa_block_table(0);
+    ASSERT_TRUE(mgr.swa().prepare(0, 240));
+    mgr.swa().trim(0, 240);
+    const auto& swa2 = mgr.swa().table(0);
     // Live span for 240 = [192, 240) → blocks 12,13,14; earlier live blocks freed.
     for (int b = 0; b < 12; ++b)
         EXPECT_EQ(swa2[b], -1) << "block " << b << " must be trimmed to a hole";

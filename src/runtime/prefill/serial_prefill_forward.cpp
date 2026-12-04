@@ -58,7 +58,7 @@ SerialPrefill::Outcome SerialPrefill::run(std::shared_ptr<Request>& req, Chunk& 
         return o;
 
     const auto& block_table = svc_.kv_manager->block_table(req->id);
-    const auto& swa_block_table = svc_.kv_manager->swa_block_table(req->id);
+    const auto& swa_block_table = svc_.kv_manager->swa().table(req->id);
     if (!upload_(*req, c, block_table, swa_block_table, pf_stream))
         return Outcome::CancelSequence;
     // Fallback buffers (sizes as allocated in select_meta_): released on pf_stream

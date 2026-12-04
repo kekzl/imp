@@ -93,7 +93,7 @@ struct KvShape {
     int kv_bs = 0;
     int n_swa_layers = 0;
     int swa_live_tokens = 0;
-    bool swa_active = false;            // the gate's verdict; enable_swa_sizing may still drop it
+    bool swa_active = false;            // the gate's verdict; swa().enable_sizing may still drop it
     size_t layer_block_bytes = 0;       // kv_block_bytes_layer_mean() of one layer
     size_t minmax_bytes_per_layer = 0;  // sparse decode key min/max metadata per block
 };
@@ -704,7 +704,7 @@ void enable_prefix_caching(const KvInitCtx& c, KVCacheManager& kvm) {
     // floor of 1 block when enabled at all.
     int pin_pct = std::clamp(c.ec.prefix_pin_budget_pct.value_or(kPrefixPinBudgetPctDefault), 0, 100);
     int pin_budget = pin_pct > 0 ? std::max(1, kvm.kv_cache()->total_blocks() * pin_pct / 100) : 0;
-    kvm.set_pin_budget_blocks(pin_budget);
+    kvm.pins().set_pin_budget_blocks(pin_budget);
     IMP_LOG_INFO("Prefix caching enabled (pin budget %d blocks)", pin_budget);
 }
 
@@ -819,8 +819,8 @@ void init_swa_snapshots(const KvInitCtx& c, bool swa_active, KVCacheManager& kvm
     if (!swa_active || !kvm.prefix_caching_enabled())
         return;
     const int budget_mb = c.rc.kv_cache->swa_snapshot_mb;
-    if (budget_mb > 0 && kvm.enable_swa_snapshots()) {
-        const size_t slab_bytes = kvm.swa_snapshot_bytes();
+    if (budget_mb > 0 && kvm.swa().enable_snapshots()) {
+        const size_t slab_bytes = kvm.swa().snapshot_bytes();
         slab = VramOwned<char>(va, slab_bytes, "swa_snapshot_slab");
         if (slab) {
             store = std::make_unique<RecurrentSnapshotStore>();
@@ -841,7 +841,7 @@ void init_swa_snapshots(const KvInitCtx& c, bool swa_active, KVCacheManager& kvm
     // A budget below one snapshot silently costs prefix caching, worse
     // than swa_snapshot_mb=0 (which keeps caching, drops SWA savings).
     // Name the required size or the two cases are indistinguishable in the log.
-    const size_t need_mb = (kvm.swa_snapshot_bytes() + (1u << 20) - 1) >> 20;
+    const size_t need_mb = (kvm.swa().snapshot_bytes() + (1u << 20) - 1) >> 20;
     if (budget_mb > 0 && static_cast<size_t>(budget_mb) < need_mb) {
         IMP_LOG_WARN(
             "Prefix caching DISABLED: kv_cache.swa_snapshot_mb=%d is below one "
@@ -1054,8 +1054,8 @@ bool Engine::init_kv_cache() {
     }
     log_kv_pool_residency(*kv_cache_raw_);
     if (swa_sizing_active_) {
-        kv_manager_->enable_swa_sizing(swa_window_max_, swa_slack_tokens_);
-        swa_sizing_active_ = kv_manager_->swa_sizing_enabled();
+        kv_manager_->swa().enable_sizing(swa_window_max_, swa_slack_tokens_);
+        swa_sizing_active_ = kv_manager_->swa().sizing_enabled();
     }
     enable_sparse_key_minmax(ctx, *kv_cache_raw_);
     enable_prefix_caching(ctx, *kv_manager_);

@@ -292,17 +292,17 @@ TEST(KVCacheManagerTest, SwaRollback) {
     std::vector<char> is_swa = {1, 0};
     auto cache = std::make_unique<KVCache>(2, nkv, hd, QType::F16, 256, bs, nullptr, is_swa, 16);
     KVCacheManager mgr(std::move(cache));
-    mgr.enable_swa_sizing(bs, bs);  // window=16, slack=16
+    mgr.swa().enable_sizing(bs, bs);  // window=16, slack=16
 
     ASSERT_TRUE(mgr.allocate_blocks(0, 10));
-    ASSERT_TRUE(mgr.swa_prepare(0, 160));
+    ASSERT_TRUE(mgr.swa().prepare(0, 160));
     int live_before = 16 - mgr.kv_cache()->num_free_swa_blocks();
     EXPECT_GT(live_before, 0);
 
     // Roll back to 5 blocks (80 tokens) — the SWA table shrinks to match and
     // frees the dropped tail.
     mgr.rollback(0, 80);
-    EXPECT_EQ(static_cast<int>(mgr.swa_block_table(0).size()), 5);
+    EXPECT_EQ(static_cast<int>(mgr.swa().table(0).size()), 5);
     EXPECT_EQ(static_cast<int>(mgr.block_table(0).size()), 5);
 }
 
@@ -320,16 +320,16 @@ TEST(KVCacheManagerTest, SwaSnapshotPackRestoreRoundtrip) {
                                            /*swa_max*/ 16);
     KVCache* raw = cache.get();
     KVCacheManager mgr(std::move(cache));
-    mgr.enable_swa_sizing(/*window*/ 2 * bs, /*slack*/ bs);
-    ASSERT_TRUE(mgr.enable_swa_snapshots());
-    ASSERT_GT(mgr.swa_snapshot_bytes(), 0u);
+    mgr.swa().enable_sizing(/*window*/ 2 * bs, /*slack*/ bs);
+    ASSERT_TRUE(mgr.swa().enable_snapshots());
+    ASSERT_GT(mgr.swa().snapshot_bytes(), 0u);
     // first live block at 160 tokens: (160 - 32 - 16) / 16 = 7.
-    EXPECT_EQ(mgr.swa_first_live_block(160), 7);
+    EXPECT_EQ(mgr.swa().first_live_block(160), 7);
 
     // Sequence 0: 10 global blocks (160 tokens), live window blocks 7..9.
     ASSERT_TRUE(mgr.allocate_blocks(0, 10));
-    ASSERT_TRUE(mgr.swa_prepare(0, 160));
-    std::vector<int> swa0 = mgr.swa_block_table(0);
+    ASSERT_TRUE(mgr.swa().prepare(0, 160));
+    std::vector<int> swa0 = mgr.swa().table(0);
     const size_t kvb = raw->block_bytes(0);
     std::vector<char> pat(kvb);
     for (int b = 7; b < 10; ++b) {
@@ -341,15 +341,15 @@ TEST(KVCacheManagerTest, SwaSnapshotPackRestoreRoundtrip) {
                   cudaSuccess);
     }
     void* slab = nullptr;
-    ASSERT_EQ(cudaMalloc(&slab, mgr.swa_snapshot_bytes()), cudaSuccess);
-    ASSERT_TRUE(mgr.swa_snapshot_pack(0, 160, slab, nullptr));
+    ASSERT_EQ(cudaMalloc(&slab, mgr.swa().snapshot_bytes()), cudaSuccess);
+    ASSERT_TRUE(mgr.swa().snapshot_pack(0, 160, slab, nullptr));
     ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
 
     // Fresh sequence 1 whose global prefix [0, 160) was reused: restore.
     ASSERT_TRUE(mgr.allocate_blocks(1, 10));
-    ASSERT_TRUE(mgr.swa_snapshot_restore(1, 160, slab, nullptr));
+    ASSERT_TRUE(mgr.swa().snapshot_restore(1, 160, slab, nullptr));
     ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
-    const auto& swa1 = mgr.swa_block_table(1);
+    const auto& swa1 = mgr.swa().table(1);
     ASSERT_EQ(static_cast<int>(swa1.size()), 10);
     for (int b = 0; b < 7; ++b)
         EXPECT_EQ(swa1[b], -1) << "pre-window block " << b << " must stay a hole";
@@ -366,7 +366,7 @@ TEST(KVCacheManagerTest, SwaSnapshotPackRestoreRoundtrip) {
         EXPECT_EQ(got.front(), static_cast<char>(0x60 + b));
     }
     // Continuation prepare extends the restored table without touching it.
-    ASSERT_TRUE(mgr.swa_prepare(1, 160, 176));
+    ASSERT_TRUE(mgr.swa().prepare(1, 160, 176));
     cudaFree(slab);
     mgr.free_sequence(0);
     mgr.free_sequence(1);
@@ -386,15 +386,15 @@ TEST(KVCacheManagerTest, SwaSnapshotFinishPackToleratesTrimmedSlack) {
                                            /*swa_max*/ 16);
     KVCache* raw = cache.get();
     KVCacheManager mgr(std::move(cache));
-    mgr.enable_swa_sizing(/*window*/ 2 * bs, /*slack*/ 17);  // slack NOT block-aligned
-    ASSERT_TRUE(mgr.enable_swa_snapshots());
+    mgr.swa().enable_sizing(/*window*/ 2 * bs, /*slack*/ 17);  // slack NOT block-aligned
+    ASSERT_TRUE(mgr.swa().enable_snapshots());
 
     // Live context 170 tokens (11-block table): live span starts at block (170-49)/16=7. Finish
     // save packs at floor(170/16)*16=160, where first_live(160)=(160-49)/16=6 - slot 6 is a
     // trimmed hole below the read boundary (160-32)/16-1=7.
     ASSERT_TRUE(mgr.allocate_blocks(0, 11));
-    ASSERT_TRUE(mgr.swa_prepare(0, 170));
-    std::vector<int> swa0 = mgr.swa_block_table(0);
+    ASSERT_TRUE(mgr.swa().prepare(0, 170));
+    std::vector<int> swa0 = mgr.swa().table(0);
     EXPECT_EQ(swa0[6], -1) << "slot 6 must be a hole for this scenario";
     const size_t kvb = raw->block_bytes(0);
     std::vector<char> pat(kvb);
@@ -405,14 +405,14 @@ TEST(KVCacheManagerTest, SwaSnapshotFinishPackToleratesTrimmedSlack) {
                   cudaSuccess);
     }
     void* slab = nullptr;
-    ASSERT_EQ(cudaMalloc(&slab, mgr.swa_snapshot_bytes()), cudaSuccess);
-    ASSERT_TRUE(mgr.swa_snapshot_pack(0, 160, slab, nullptr));
+    ASSERT_EQ(cudaMalloc(&slab, mgr.swa().snapshot_bytes()), cudaSuccess);
+    ASSERT_TRUE(mgr.swa().snapshot_pack(0, 160, slab, nullptr));
     ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
 
     ASSERT_TRUE(mgr.allocate_blocks(1, 10));
-    ASSERT_TRUE(mgr.swa_snapshot_restore(1, 160, slab, nullptr));
+    ASSERT_TRUE(mgr.swa().snapshot_restore(1, 160, slab, nullptr));
     ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
-    const auto& swa1 = mgr.swa_block_table(1);
+    const auto& swa1 = mgr.swa().table(1);
     std::vector<char> got(kvb);
     // Tolerated slot restores as zeros (never read: below the window of any
     // continuation query at >= 160).
@@ -445,20 +445,20 @@ TEST(KVCacheManagerTest, SwaSnapshotRestoreExhaustionRollsBack) {
     auto cache = std::make_unique<KVCache>(2, nkv, hd, QType::F16, 256, bs, nullptr, is_swa,
                                            /*swa_max*/ 4);
     KVCacheManager mgr(std::move(cache));
-    mgr.enable_swa_sizing(2 * bs, bs);
-    ASSERT_TRUE(mgr.enable_swa_snapshots());
+    mgr.swa().enable_sizing(2 * bs, bs);
+    ASSERT_TRUE(mgr.swa().enable_snapshots());
 
     ASSERT_TRUE(mgr.allocate_blocks(0, 10));
-    ASSERT_TRUE(mgr.swa_prepare(0, 160));
+    ASSERT_TRUE(mgr.swa().prepare(0, 160));
     void* slab = nullptr;
-    ASSERT_EQ(cudaMalloc(&slab, mgr.swa_snapshot_bytes()), cudaSuccess);
-    ASSERT_TRUE(mgr.swa_snapshot_pack(0, 160, slab, nullptr));
+    ASSERT_EQ(cudaMalloc(&slab, mgr.swa().snapshot_bytes()), cudaSuccess);
+    ASSERT_TRUE(mgr.swa().snapshot_pack(0, 160, slab, nullptr));
     ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
 
     const int free_before = mgr.kv_cache()->num_free_swa_blocks();
     ASSERT_EQ(free_before, 1);
     ASSERT_TRUE(mgr.allocate_blocks(1, 10));
-    EXPECT_FALSE(mgr.swa_snapshot_restore(1, 160, slab, nullptr));
+    EXPECT_FALSE(mgr.swa().snapshot_restore(1, 160, slab, nullptr));
     EXPECT_EQ(mgr.kv_cache()->num_free_swa_blocks(), free_before)
         << "failed restore must release its partial allocations";
     cudaFree(slab);

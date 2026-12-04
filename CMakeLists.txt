@@ -194,8 +194,10 @@ set(IMP_MEMORY_SOURCES
     src/memory/kv_cache_scales.cpp
     src/memory/kv_cache_manager.cpp
     src/memory/kv_cache_manager_spill.cpp
-    src/memory/kv_cache_manager_session.cpp
     src/memory/kv_cache_manager_persist.cpp
+    src/memory/kv_binding_index.cpp
+    src/memory/kv_pin_set.cpp
+    src/memory/kv_swa_tables.cpp
     src/memory/prefix_persist_file.cpp
     src/memory/kv_host_spill.cpp
     src/memory/recurrent_snapshot_store.cpp

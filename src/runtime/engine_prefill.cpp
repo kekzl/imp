@@ -201,7 +201,7 @@ void Engine::step_prefill_one(std::shared_ptr<Request>& req, int effective_chunk
     // SWA group charges the chunk once per pool. Safe on enqueue: SWA sizing is off under green
     // contexts and ragged prefill, so every reuse is ordered behind this chunk on one stream.
     if (swa_sizing_active_)
-        kv_manager_->swa_trim(req->id, c.ctx_len);
+        kv_manager_->swa().trim(req->id, c.ctx_len);
 }
 
 }  // namespace imp

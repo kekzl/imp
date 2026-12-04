@@ -385,13 +385,13 @@ SerialPrefill::Outcome SerialPrefill::prepare_window_(Request& req, const Chunk&
     const int offset = c.offset;
     // SWA snapshot restore (prefix-cache hit): fill the window blocks at
     // the reused-prefix boundary BEFORE the continuation chunk's gathers
-    // read them - a failed restore is treated like a swa_prepare failure below.
+    // read them - a failed restore is treated like a swa().prepare failure below.
     if (req.swa_restore && offset > 0 && offset == req.cached_tokens) {
         const auto rt0 = std::chrono::steady_clock::now();
         const auto& entry = *req.swa_restore;
         const bool ok = entry.data && entry.n_tokens == offset && stop_.swa_snapshots() &&
-                        stop_.swa_snapshots()->entry_bytes() == kv.swa_snapshot_bytes() &&
-                        kv.swa_snapshot_restore(req.id, offset, entry.data, pf_stream);
+                        stop_.swa_snapshots()->entry_bytes() == kv.swa().snapshot_bytes() &&
+                        kv.swa().snapshot_restore(req.id, offset, entry.data, pf_stream);
         req.swa_restore.reset();
         if (!ok) {
             IMP_LOG_WARN("SwaSnapshot: restore failed for req %d at %d tokens — cancelling", req.id, offset);
@@ -403,8 +403,8 @@ SerialPrefill::Outcome SerialPrefill::prepare_window_(Request& req, const Chunk&
             "SwaSnapshot: restored %d-token window for req %d (enqueue %.2f ms)", offset, req.id,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt0).count());
     }
-    kv.swa_trim(req.id, offset);
-    if (!kv.swa_prepare(req.id, offset, c.ctx_len))
+    kv.swa().trim(req.id, offset);
+    if (!kv.swa().prepare(req.id, offset, c.ctx_len))
         return Outcome::KvRefused;
     return Outcome::Continue;
 }

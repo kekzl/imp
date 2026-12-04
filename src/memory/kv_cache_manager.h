@@ -1,9 +1,13 @@
 #pragma once
 
 #include "core/cuda_raii.h"
+#include "memory/kv_binding_index.h"
 #include "memory/kv_cache.h"
 #include "memory/kv_chain_link.h"
 #include "memory/kv_host_spill.h"
+#include "memory/kv_pin_set.h"
+#include "memory/kv_seq_blocks.h"
+#include "memory/kv_swa_tables.h"
 #include <cuda_runtime_api.h>
 #include <atomic>
 #include <cstddef>
@@ -12,7 +16,6 @@
 #include <span>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 #include <memory>
 #include <utility>
@@ -30,7 +33,6 @@ struct KVCacheStats {
 class KVCacheManager {
 public:
     explicit KVCacheManager(std::unique_ptr<KVCache> cache);
-    ~KVCacheManager();
 
     // ── Sequence management ──────────────────────────────────────────
 
@@ -153,42 +155,17 @@ public:
     // was evicted, false if no cached blocks remain.
     [[nodiscard]] bool evict_cached_block();
 
-    // ── Prefix block pinning (agentic workloads) ────────────────────
+    // ── Prefix block pinning (agentic workloads, KvPinSet) ──────────
 
-    // Pin the first num_blocks blocks of seq_id: never freed by evict_lru(),
-    // reclaim_cached_block(), or free_sequence(). After free_sequence(), pinned blocks stay
-    // in the cache pool with ref_count=1 for reuse. Re-pinning the same seq_id replaces its
-    // previous pin set; when a pin budget is set, the oldest pin owners are unpinned (FIFO)
-    // until the new pin fits, degrading their blocks to normal cached blocks.
+    // Pin the first num_blocks blocks of seq_id's table as owner seq_id (KvPinSet::pin).
     void pin_prefix(int seq_id, int num_blocks);
-
-    // Remove pinning for all blocks pinned via pin_prefix() for the given sequence. Does NOT
-    // free the blocks; they remain allocated as normal (or cached if the sequence was
-    // already freed). Blocks shared with other pin owners stay pinned.
-    void unpin_prefix(int seq_id);
-
-    // Number of blocks currently pinned across all sequences.
-    int num_pinned_blocks() const;
-
-    // Cap on unique pinned blocks (cache_control + session pins). 0 = no pins (#2503);
-    // kPinBudgetUnlimited (default, no engine config) = no cap. StreamingLLM sink pins ignore 0.
-    static constexpr int kPinBudgetUnlimited = -1;
-    void set_pin_budget_blocks(int blocks) { pin_budget_blocks_ = blocks; }
-
-    // ── Session pins (#2407, kv_cache_manager_session.cpp) ───────────
-    // One pin owner per session_id, same budget + FIFO as pin_prefix; each turn replaces the pin
-    // and moves the session to the FIFO back. Released by close_session, expire_sessions or budget.
+    // Pin seq_id's table under session_id's owner (KvPinSet::pin_session, #2407).
     void pin_session(const std::string& session_id, int seq_id, int num_blocks, int64_t now_ms);
-    // Returns blocks released; 0 for an unknown id.
-    int close_session(const std::string& session_id);
-    // Closes every session idle (no pin) for more than ttl_ms. ttl_ms <= 0: no-op. Returns count.
-    int expire_sessions(int64_t now_ms, int64_t ttl_ms);
     // Unpins every owner without a live sequence (sessions, finished cache_control prompts); sink pins
     // of live sequences stay. Returns blocks made reclaimable. Admission's last resort on an idle pool.
     int release_idle_pins();
-    // Sessions holding a pin, and the per-session sum of their pinned blocks. Safe from any thread.
-    int num_sessions() const { return num_sessions_.load(std::memory_order_relaxed); }
-    int num_session_pinned_blocks() const { return session_pinned_blocks_.load(std::memory_order_relaxed); }
+    // Unpin, budget, sessions and pin counts.
+    KvPinSet& pins() { return pins_; }
 
     // Cached (unreferenced) blocks that are actually reclaimable, i.e.
     // excluding pinned blocks. O(1).
@@ -207,46 +184,9 @@ public:
     [[nodiscard]] bool enable_host_spill(size_t budget_bytes, bool auto_sized = false);
     const KVHostSpill* host_spill() const { return host_spill_.get(); }
 
-    // SWA-aware sizing (kv_cache.swa_sizing): sliding-window layers read/write a small
-    // dedicated block group; the manager keeps a second positional table per sequence, same
-    // length/indexing as the global table, with -1 holes outside the trailing window.
-    // Engine contract:
-    //   - swa_prepare(seq, from, upto) BEFORE forwarding [from, upto): pads the SWA table to
-    //     the global table's length, allocates live entries for blocks intersecting
-    //     [from - window - slack, upto). Earlier slots stay/become -1.
-    //   - swa_trim(seq, committed_tokens) after the step commits: frees entries fully below
-    //     committed - window - slack. slack must cover the deepest spec-decode rollback.
-    //   - rollback()/free_sequence() handle the SWA table automatically.
-    // SWA blocks are never hashed, pinned, persisted, or shared.
-    void enable_swa_sizing(int window_tokens, int slack_tokens);
-    [[nodiscard]] bool swa_sizing_enabled() const { return swa_window_ > 0; }
-    [[nodiscard]] bool swa_prepare(int seq_id, int from_tokens, int upto_tokens);
-    [[nodiscard]] bool swa_prepare(int seq_id, int upto_tokens) {
-        return swa_prepare(seq_id, upto_tokens, upto_tokens);
-    }
-    void swa_trim(int seq_id, int committed_tokens);
-    // Positional SWA block table (parallel to block_table; -1 = hole).
-    // Empty vector if unknown seq or SWA sizing disabled.
-    const std::vector<int>& swa_block_table(int seq_id) const;
-
-    // SWA window snapshots (prefix caching for SWA-sized models): a snapshot is the packed
-    // KV content of the live SWA window blocks at a block-aligned position P (for each SWA
-    // layer, blocks [swa_first_live_block(P), P/bs)). Restoring it into a fresh sequence
-    // makes a prefix-cache hit at P valid for windowed layers (their earlier blocks were
-    // trailing-freed and cannot back reuse). enable_swa_snapshots() must be called after
-    // enable_swa_sizing.
-    [[nodiscard]] bool enable_swa_snapshots();
-    // Fixed slab size (bytes) of one snapshot; 0 until enabled.
-    size_t swa_snapshot_bytes() const { return swa_snap_bytes_; }
-    int swa_first_live_block(int upto_tokens) const;
-    // Pack seq's live window blocks at exactly upto_tokens into slab
-    // (device, >= swa_snapshot_bytes()). False if a needed block is a hole.
-    [[nodiscard]] bool swa_snapshot_pack(int seq_id, int upto_tokens, void* slab, cudaStream_t stream);
-    // Allocate window blocks for a sequence whose global prefix [0, upto) was reused from
-    // the prefix cache and fill them from slab. Table slots before the window stay -1
-    // holes. False on SWA-group exhaustion (allocated blocks released; caller falls back to
-    // full prefill).
-    [[nodiscard]] bool swa_snapshot_restore(int seq_id, int upto_tokens, const void* slab, cudaStream_t stream);
+    // SWA-aware sizing and SWA window snapshots (kv_cache.swa_sizing): the second positional
+    // table per sequence. rollback()/free_sequence() keep it in lockstep.
+    KvSwaTables& swa() { return swa_; }
 
     // ── Speculative decoding rollback ────────────────────────────────
 
@@ -297,59 +237,7 @@ public:
     static size_t compute_block_hash(std::span<const int32_t> tokens, size_t parent_hash);
 
 private:
-    // A sequence's positional block table. refs_[i] is the OWNING reference; an empty ref is
-    // a hole, which StreamingLLM's evict_middle_blocks() creates deliberately (the table
-    // LENGTH must not change, since attention kernels derive positional alignment from it).
-    // block_table() still returns a plain vector<int> so the ~10 runtime/ consumers are
-    // untouched; it's derived from refs_ and rebuilt lazily, so the two cannot drift.
-    class SeqBlocks {
-    public:
-        size_t size() const { return refs_.size(); }
-        bool empty() const { return refs_.empty(); }
-        int id_at(size_t i) const { return i < refs_.size() && refs_[i] ? refs_[i].id() : -1; }
-        int back_id() const { return refs_.empty() ? -1 : id_at(refs_.size() - 1); }
-
-        void push(BlockRef r) {
-            refs_.push_back(std::move(r));
-            dirty_ = true;
-        }
-        void pop_back() {
-            refs_.pop_back();
-            dirty_ = true;
-        }
-        // Shrinking drops the references, which is what frees the blocks.
-        void resize(size_t n) {
-            refs_.resize(n);
-            dirty_ = true;
-        }
-        // Move the reference out, leaving a hole. Used when ownership passes
-        // to the prefix cache.
-        BlockRef take(size_t i) {
-            dirty_ = true;
-            return i < refs_.size() ? std::move(refs_[i]) : BlockRef();
-        }
-        // Drop the reference, leaving a hole (StreamingLLM eviction).
-        void make_hole(size_t i) {
-            if (i < refs_.size())
-                refs_[i].reset();
-            dirty_ = true;
-        }
-
-        const std::vector<int>& ids() const {
-            if (dirty_) {
-                ids_.resize(refs_.size());
-                for (size_t i = 0; i < refs_.size(); ++i)
-                    ids_[i] = refs_[i] ? refs_[i].id() : -1;
-                dirty_ = false;
-            }
-            return ids_;
-        }
-
-    private:
-        std::vector<BlockRef> refs_;
-        mutable std::vector<int> ids_;
-        mutable bool dirty_ = true;
-    };
+    using SeqBlocks = KvSeqBlocks;
 
     // Erase a block's prefix-hash entries when this is its last reference.
     // A stale hash->id entry on a block that is about to be free-listed lets
@@ -391,30 +279,6 @@ private:
     // (hold_cached_block); dropped by release_held_block / free_sequence.
     std::unordered_map<int, BlockRef> held_blocks_;
 
-    // SWA-aware sizing state: seq_id -> positional SWA-group block table (parallel to
-    // seq_blocks_, -1 holes outside the trailing window). Only populated when
-    // enable_swa_sizing() armed the feature.
-    std::unordered_map<int, std::vector<int>> seq_swa_blocks_;
-    // seq_id -> first not-yet-trimmed SWA table index (amortizes swa_trim
-    // to O(new dead blocks) per call instead of O(table)).
-    std::unordered_map<int, int> swa_trim_cursor_;
-    int swa_window_ = 0;  // 0 = SWA sizing disabled
-    int swa_slack_ = 0;
-
-    // ── SWA snapshot state (enable_swa_snapshots) ────────────────────
-    std::vector<int> swa_snap_layers_;      // SWA layer indices, ascending
-    std::vector<size_t> swa_snap_layer_off_;  // slab byte offset per dense idx
-    int swa_snap_win_blocks_ = 0;           // max live blocks per layer
-    size_t swa_snap_bytes_ = 0;             // total slab bytes
-    KVCache::CopyDesc* h_swa_descs_ = nullptr;  // pinned staging
-    KVCache::CopyDesc* d_swa_descs_ = nullptr;
-    int swa_desc_cap_ = 0;
-    // Build pack (to_slab=true) or restore (to_slab=false) descs for the
-    // seq's SWA table slots [swa_first_live_block(upto), upto/bs) across
-    // all SWA layers and run them in one launch.
-    [[nodiscard]] bool swa_snapshot_copy_(int seq_id, int upto_tokens, void* slab, bool to_slab,
-                            cudaStream_t stream);
-
     // ── LRU tracking ─────────────────────────────────────────────────
     // Doubly-linked list of seq_ids; most recently used at the *tail*.
     std::list<int> lru_order_;
@@ -424,34 +288,8 @@ private:
     // ── Content-addressed prefix caching ─────────────────────────────
     bool prefix_caching_enabled_ = false;
 
-    // block_hash -> block_id. A block is in this map as long as its KV
-    // data is valid (either actively referenced or cached for reuse).
-    std::unordered_map<size_t, int> block_hash_to_id_;
-
-    // Reverse map: block_id -> block_hash. Used to remove entries from
-    // block_hash_to_id_ when a cached block is evicted.
-    std::unordered_map<int, size_t> block_id_to_hash_;
-
-    // Serial of each block's current hash binding (bind_ bumps it); KvChainLink compares it.
-    std::unordered_map<int, uint64_t> block_bind_serial_;
-    uint64_t next_bind_serial_ = 1;
-    // Shadow versions (#2409): block_id -> hash for KV of a hash whose primary binding is another
-    // forward's block. Only snapshot chains reach them; cached and reclaimed like primaries.
-    std::unordered_map<int, size_t> shadow_id_to_hash_;
-    void bind_(size_t hash, int block_id);
-    // Removes block_id's primary or shadow binding and its serial (no-op when unbound).
-    void unbind_block_(int block_id);
-    [[nodiscard]] bool has_binding_(int block_id) const {
-        return block_id_to_hash_.contains(block_id) || shadow_id_to_hash_.contains(block_id);
-    }
-    // A block restored from the host tier keeps the binding its KV was computed under, so a
-    // snapshot chain naming that binding (#2174) still pairs with it. Cleared by unbind_block_.
-    std::unordered_map<int, KvChainLink> block_origin_;
-    std::unordered_map<uint64_t, int> restored_by_serial_;  // origin serial -> restored block
-    // The binding a block's KV belongs to: its origin when restored, else its own (hash, id, serial).
-    [[nodiscard]] KvChainLink identity_(size_t hash, int block_id) const;
-    // The device block bound under link's binding, -1 when none (reclaimed or rebound).
-    [[nodiscard]] int device_block_of_(const KvChainLink& link) const;
+    // hash -> block bindings, shadows, serials and host-restore origins.
+    KvBindingIndex bindings_;
     // The host tier holds the KV of link's binding (its own slot, #2203).
     [[nodiscard]] bool host_holds_(const KvChainLink& link) const;
 
@@ -472,35 +310,11 @@ private:
     // Used to maintain hash chain state for append_block operations.
     std::unordered_map<int, std::vector<size_t>> seq_block_hashes_;
 
-    // Prefix pinning state: block IDs that are pinned and must never be evicted or freed.
-    // Two writers: pin_prefix() (refcounted below) and evict_middle_blocks() (StreamingLLM
-    // sinks, registered through pin_blocks_as_ as well).
-    std::unordered_set<int> pinned_blocks_;
-    // Pin owner -> exact block IDs it pinned. Survives free_sequence()
-    // (seq_blocks_ is erased there; pins usually belong to finished seqs).
-    std::unordered_map<int, std::vector<int>> pinned_seq_blocks_;
-    // block_id -> number of pin owners. A block leaves pinned_blocks_
-    // only when its last owner unpins.
-    std::unordered_map<int, int> pin_refcount_;
-    // Pin owners in pin order; budget eviction unpins from the front.
-    std::list<int> pin_fifo_;
-    // Cap on unique pinned blocks: 0 = no pins, kPinBudgetUnlimited = no cap.
-    int pin_budget_blocks_ = kPinBudgetUnlimited;
-    // Session pins: owner ids are negative (request ids are >= 0), one per session_id.
-    struct SessionPin {
-        int owner;
-        int64_t last_pin_ms;
-    };
-    std::unordered_map<std::string, SessionPin> sessions_;
-    std::unordered_map<int, std::string> session_of_owner_;
-    int next_session_owner_ = -1;
-    std::atomic<int> num_sessions_{0};
-    std::atomic<int> session_pinned_blocks_{0};
-    // pin_prefix with a pin owner distinct from the sequence whose blocks are pinned.
-    // sink = StreamingLLM sink pin: still pins at budget 0.
-    void pin_blocks_as_(int owner, int seq_id, int num_blocks, bool sink = false);
-    // Drops session bookkeeping for owner (after its pins are gone).
-    void forget_session_owner_(int owner);
+    // Prefix pinning overlay. Two writers: pin_prefix()/pin_session() and evict_middle_blocks()
+    // (StreamingLLM sinks). A block entering or leaving it moves the reclaimable count when cached.
+    KvPinSet pins_;
+    // SWA-group tables, parallel to seq_blocks_ (length read through a pointer to it).
+    KvSwaTables swa_;
 
     // seq_id -> total blocks promised at admission (prompt + max_tokens).
     // Only the part not yet held counts against can_allocate().

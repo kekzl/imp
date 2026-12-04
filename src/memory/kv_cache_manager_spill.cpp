@@ -47,7 +47,7 @@ bool KVCacheManager::enable_host_spill(size_t budget_bytes, bool auto_sized) {
 // The block's KV was written by a forward that finished before its sequence was freed (tokens are
 // read back to the host first), so the copy needs no wait on the compute stream.
 void KVCacheManager::spill_block_(int block_id, size_t hash) {
-    const KvChainLink origin = identity_(hash, block_id);
+    const KvChainLink origin = bindings_.identity(hash, block_id);
     const size_t key = KVHostSpill::slot_key(origin);
     void* dst = host_spill_->reserve(key);
     if (!dst)
@@ -77,46 +77,13 @@ bool KVCacheManager::restore_spilled_(size_t hash, const KvChainLink* link, int 
     host_spill_->count_restore();
     // Beside another forward's primary the restored KV is a shadow (#2409); either way it keeps
     // the binding it came from, so the chains naming that binding find it.
-    if (block_hash_to_id_.contains(hash)) {
-        shadow_id_to_hash_[block_id] = hash;
-        block_bind_serial_[block_id] = next_bind_serial_++;
-    } else {
-        bind_(hash, block_id);
-    }
-    if (const KvChainLink o = host_spill_->origin_of_key(key); o.block_id >= 0) {
-        block_origin_[block_id] = o;
-        restored_by_serial_[o.serial] = block_id;
-    }
+    if (bindings_.contains(hash))
+        bindings_.bind_shadow(hash, block_id);
+    else
+        bindings_.bind(hash, block_id);
+    if (const KvChainLink o = host_spill_->origin_of_key(key); o.block_id >= 0)
+        bindings_.set_origin(block_id, o);
     return true;
-}
-
-KvChainLink KVCacheManager::identity_(size_t hash, int block_id) const {
-    if (auto o = block_origin_.find(block_id); o != block_origin_.end())
-        return o->second;
-    auto s = block_bind_serial_.find(block_id);
-    return {hash, block_id, s != block_bind_serial_.end() ? s->second : 0};
-}
-
-int KVCacheManager::device_block_of_(const KvChainLink& l) const {
-    const auto same = [&](int id) {
-        const KvChainLink k = identity_(l.hash, id);
-        return k.block_id == l.block_id && k.serial == l.serial;
-    };
-    if (auto hit = block_hash_to_id_.find(l.hash); hit != block_hash_to_id_.end() && same(hit->second))
-        return hit->second;
-    if (auto sh = shadow_id_to_hash_.find(l.block_id);
-        sh != shadow_id_to_hash_.end() && sh->second == l.hash && same(l.block_id))
-        return l.block_id;
-    // Restored from the host tier into another block id, as primary or shadow.
-    if (auto r = restored_by_serial_.find(l.serial); r != restored_by_serial_.end() && same(r->second)) {
-        const int id = r->second;
-        auto p = block_id_to_hash_.find(id);
-        auto sh = shadow_id_to_hash_.find(id);
-        if ((p != block_id_to_hash_.end() && p->second == l.hash) ||
-            (sh != shadow_id_to_hash_.end() && sh->second == l.hash))
-            return id;
-    }
-    return -1;
 }
 
 bool KVCacheManager::host_holds_(const KvChainLink& l) const { return host_spill_ && host_spill_->holds(l); }
@@ -126,7 +93,7 @@ bool KVCacheManager::chain_intact(std::span<const KvChainLink> chain) const {
     if (chain.empty())
         return false;
     for (const auto& l : chain)
-        if (device_block_of_(l) < 0 && !host_holds_(l))
+        if (bindings_.device_block_of(l) < 0 && !host_holds_(l))
             return false;
     return true;
 }

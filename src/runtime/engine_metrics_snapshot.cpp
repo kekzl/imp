@@ -36,9 +36,9 @@ void Engine::publish_metrics_snapshot() {
         s.has_kv_manager = true;
         s.kv_cached_blocks = kv_manager_->num_cached_blocks();
         s.kv_reclaimable_blocks = kv_manager_->num_reclaimable_cached_blocks();
-        s.kv_pinned_blocks = kv_manager_->num_pinned_blocks();
-        s.kv_session_pinned_blocks = kv_manager_->num_session_pinned_blocks();
-        s.kv_sessions = kv_manager_->num_sessions();
+        s.kv_pinned_blocks = kv_manager_->pins().num_pinned_blocks();
+        s.kv_session_pinned_blocks = kv_manager_->pins().num_session_pinned_blocks();
+        s.kv_sessions = kv_manager_->pins().num_sessions();
         s.kv_reserved_blocks = kv_manager_->outstanding_reserved_blocks();
         if (const KVHostSpill* spill = kv_manager_->host_spill()) {
             s.has_host_spill = true;
