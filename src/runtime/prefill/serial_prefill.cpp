@@ -219,10 +219,13 @@ SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effecti
 
     // Snapshot boundary (hybrid recurrent state / SWA window): end a chunk at a block-aligned
     // prompt position so state there can be captured; both sides keep >= kMinPromptChunkRows rows
-    // (snapshot_boundary.h, #2560, #2562).
+    // (snapshot_boundary.h, #2560, #2562). A boundary inside the chunk is written there by the
+    // forward instead (snapshot_in_pass_ok_); run() splits after all when no store slab is free.
     c.snap_end = stop_.snapshot_end(req, offset, in);
     const int snap_chunk = snapshot_chunk_len(offset, c.chunk_len, c.is_last, c.snap_end);
-    if (snap_chunk != c.chunk_len) {
+    if (snap_chunk == c.snap_end - offset && snap_chunk < c.chunk_len && snapshot_in_pass_ok_()) {
+        c.snap_row = snap_chunk;
+    } else if (snap_chunk != c.chunk_len) {
         c.chunk_len = snap_chunk;
         c.is_last = false;
     }
@@ -233,6 +236,36 @@ SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effecti
     c.ctx_len = offset + c.chunk_len;
     svc_.executor->workspace().arena().resize_workspace(c.chunk_len, stream);
     return Outcome::Continue;
+}
+
+// The forward writes the whole store entry: each GDN layer its conv + h state, the PLE conv the slab tail.
+bool SerialPrefill::snapshot_in_pass_ok_() const {
+    const RecurrentSnapshotStore* snaps = svc_.recurrent_snapshots.get();
+    const SSMState* ss = svc_.ssm_state.get();
+    if (!svc_.rc.runtime.prefill_snapshot_in_pass || snaps == nullptr || !snaps->enabled() || ss == nullptr)
+        return false;
+    if (snaps->entry_bytes() != ss->per_seq_bytes() || snaps->sidecar_bytes() != 0 ||
+        (ss->extra_bytes() != 0 && svc_.model->ngram_table() == nullptr))
+        return false;
+    return svc_.executor->recurrent().prefill_snapshot_in_pass_ok();
+}
+
+// A prefix hit in allocate_kv moved the chunk start: no boundary inside it, as without the in-pass
+// snapshot. No free device slab (or the prefix is stored): the split plan() would have made.
+void SerialPrefill::stage_snapshot_(const Request& req, Chunk& c, cudaStream_t pf_stream) {
+    if (c.snap_row <= 0)
+        return;
+    if (c.offset + c.snap_row != c.snap_end) {
+        c.snap_row = 0;
+        return;
+    }
+    c.snap_stage = stop_.stage_recurrent_snapshot(req, c.snap_end, pf_stream);
+    if (c.snap_stage)
+        return;
+    c.chunk_len = c.snap_row;
+    c.is_last = false;
+    c.ctx_len = c.offset + c.chunk_len;
+    c.snap_row = 0;
 }
 
 // false = cancelled (req.status set). Clamps c.eff to the S-matrix capacity at c.offset.

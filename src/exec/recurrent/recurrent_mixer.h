@@ -49,6 +49,9 @@ public:
     // launched.
     [[nodiscard]] bool dp4a_multi_m1_(const TensorID* ids, Tensor* const* outs, int n, const Tensor& input,
                                       const GemmContext& ctx, cudaStream_t stream);
+    // InferenceState::prefill_snap_slab is served: every recurrent layer is GDN on a non-reference scan (no
+    // Mamba2, LFM2 or KDA layer), no looped pass.
+    [[nodiscard]] bool prefill_snapshot_in_pass_ok() const;
 
 private:
     // Per-call phases of run_gdn: a friend, not members (recurrent_mixer_gdn_pass.h).

@@ -59,6 +59,7 @@ void apa::apa_kernel<128, true, false, false, __half, apa::PagedF16KV>	sm_120a	1
 void apa::apa_kernel<128, true, false, true, __half, apa::PagedF16KV>	sm_120a	168	72	0
 void apa::apa_kernel<128, true, true, false, __half, apa::PagedF16KV>	sm_120a	168	72	0
 void apa::apa_kernel<128, true, true, true, __half, apa::PagedF16KV>	sm_120a	168	48	0
+void imp::(anonymous namespace)::gemm_nvfp4_tile_kernel<imp::nvfp4_tile::Cfg<128, 64, 3, true, true, true, (imp::nvfp4_tile::Fmt)2, false> >	sm_120a	168	32	0
 void imp::(anonymous namespace)::gemm_fp16_kernel<64, 2>	sm_120a	156	32	0
 imp::gemm_q6k_fused_moe_prefill_tc_kernel	sm_120a	128	40	0
 void imp::fmha_sm120_fa2_kernel_2cta<128, 128, true, 64, true, true>	sm_120a	128	40	0

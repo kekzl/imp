@@ -352,6 +352,29 @@ bool RecurrentSnapshotStore::save(size_t key, int n_tokens, const void* src, cud
     return true;
 }
 
+std::shared_ptr<RecurrentSnapshotEntry> RecurrentSnapshotStore::stage(cudaStream_t stream) {
+    if (!enabled() || sidecar_bytes_ > 0)
+        return nullptr;
+    void* buf = acquire_buffer_(stream);
+    return buf != nullptr ? make_entry_(0, 0, buf, /*on_host=*/false, {}) : nullptr;
+}
+
+bool RecurrentSnapshotStore::commit_staged(std::shared_ptr<RecurrentSnapshotEntry> staged, size_t key,
+                                           int n_tokens, std::vector<KvChainLink> kv_chain) {
+    if (!staged || staged->on_host || n_tokens <= 0)
+        return false;
+    if (contains(key))
+        return true;  // identical prefix already snapshotted (either tier); the staged slab recycles
+    staged->key = key;
+    staged->n_tokens = n_tokens;
+    staged->kv_chain = std::move(kv_chain);
+    entries_[key] = std::move(staged);
+    lru_.push_back(key);
+    lru_map_[key] = std::prev(lru_.end());
+    ++saves_;
+    return true;
+}
+
 // Every device slab can be held by an in-flight restore (the steady state of concurrent
 // multi-turn sessions); dropping the save in that case cost every session its next-turn
 // prefix, since the host tier had free slots the whole time. Save straight into the host

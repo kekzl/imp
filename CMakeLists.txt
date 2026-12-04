@@ -666,6 +666,7 @@ set(IMP_EXEC_SOURCES
     src/exec/layer_extras/layer_extras_ple.cpp
     src/exec/layer_extras/layer_extras_gemma_pli.cpp
     src/exec/recurrent/recurrent_mixer_gdn_alpha_beta.cpp
+    src/exec/recurrent/recurrent_mixer_gdn_scan.cpp
     src/exec/moe/moe_runner.cu
     src/exec/moe/moe_runner_grouped.cpp
     src/exec/moe/moe_runner_prefill.cpp

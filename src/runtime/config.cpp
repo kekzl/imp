@@ -161,6 +161,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     F("runtime.video_pruning_rate", cfg.runtime.video_pruning_rate);  // range: apply_one_checked
     B("runtime.prefill_graph", cfg.runtime.prefill_graph);
     I("runtime.prefill_graph_prewarm", cfg.runtime.prefill_graph_prewarm);
+    B("runtime.prefill_snapshot_in_pass", cfg.runtime.prefill_snapshot_in_pass);
     I("runtime.max_batch_size", cfg.runtime.max_batch_size);
     I("runtime.prefill_chunk_size", cfg.runtime.prefill_chunk_size);
     I("runtime.prefill_chunk_decode_cap", cfg.runtime.prefill_chunk_decode_cap);

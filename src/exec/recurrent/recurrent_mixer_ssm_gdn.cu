@@ -367,6 +367,11 @@ void RecurrentMixer::run_gdn(int layer, const InferenceState& state, cudaStream_
 // Phases in the historical statement order: input projection -> conv1d -> gate -> alpha/beta + scan -> out.
 void GdnLayerPass::run() {
     resolve();
+    if (state.prefill_snap_slab != nullptr &&
+        (!state.is_prefill || state.ragged_prefill() || state.ssm_grouped_chunk() ||
+         state.d_chunk_len != nullptr || state.ssm_n_seq > 1))
+        throw std::runtime_error(
+            "run_gdn: the in-pass prefix snapshot needs a single-sequence eager prefill chunk");
     input_projection();
     conv1d();
 
@@ -573,6 +578,12 @@ void GdnLayerPass::conv1d_prefill() {
     const void* conv_prev = (conv_snap && state.spec_prev_slab)
                                 ? state.ssm_state->conv_state_in(state.spec_prev_slab, ssm_idx)
                                 : nullptr;
+    // In-pass prefix snapshot: the window at the boundary row, read before the commit below overwrites
+    // conv_st.
+    if (state.prefill_snap_slab != nullptr)
+        ssm_conv1d_window_at(conv_st, static_cast<const half*>(xBC_out.data), state.prefill_snap_row,
+                             conv_channels, conv_kernel,
+                             state.ssm_state->conv_state_in(state.prefill_snap_slab, ssm_idx), stream);
     ssm_conv1d_prefill_f32_silu(conv_st, xBC_out, ly.ssm_conv1d_w, ly.ssm_conv1d_b, conv_f32, conv_kernel,
                                 stream, state.d_chunk_len, conv_prev ? conv_snap : nullptr,
                                 conv_prev ? state.d_snap_n : nullptr, conv_prev, state.spec_snap2_off);
@@ -848,77 +859,6 @@ void GdnLayerPass::scan_batched_launch(bool state_bf16, int gl, int scan_n_token
         gdn_scan_fused_bf16_batched(args(static_cast<__nv_bfloat16*>(nullptr)));
     else
         gdn_scan_fused_f32_batched(args(static_cast<float*>(nullptr)));
-}
-
-void GdnLayerPass::scan_single(bool state_bf16, bool use_ref, bool use_chunkwise) {
-    const int gl = cfg.gdn_grouped_head_layout ? 1 : 0;
-    // Chunk-parallel prefill scan (gdn.chunkpar_scan): per-chunk WY factors on
-    // grid (chunks x heads) plus a cheap sequential state pass, instead of 32
-    // CTAs walking every token. Single-sequence prefill only (n>=128); padded
-    // verify chunks and short inputs stay on the routes below. Works for both state dtypes.
-    const bool use_chunkpar = gdn_section(mx.svc_.dispatch_policy()).chunkpar_scan && !use_ref && n >= 128 &&
-                              state.d_chunk_len == nullptr && mx.svc_.gdn_ws.chunkpar.get() != nullptr &&
-                              head_dim_ssm == 128 && ssize == 128 && h_snap == nullptr;
-    // The fields every route below passes; StateT follows the state pointer (FP32 or BF16 state).
-    auto scan_args = [&](auto* h_state, auto* snap) {
-        return GdnScanArgs<std::remove_pointer_t<decltype(h_state)>>{
-            .conv_f32 = conv_f32,
-            .conv_channels = conv_channels,
-            .alpha = static_cast<const half*>(alpha_proj_out.data),
-            .beta = static_cast<const half*>(beta_proj_out.data),
-            .A_log = static_cast<const float*>(ly.ssm_a.data),
-            .dt_bias = static_cast<const float*>(ly.ssm_dt_b.data),
-            .h_state = h_state,
-            .y = static_cast<half*>(y_buf.data),
-            .n_tokens = n,
-            .n_heads = n_heads,
-            .head_dim_ssm = head_dim_ssm,
-            .state_size = ssize,
-            .n_groups = n_groups,
-            .stream = stream,
-            .grouped_layout = gl,
-            .d_real_n = state.d_chunk_len,
-            .h_snap = snap,
-            .d_snap_n = h_snap ? state.d_snap_n : nullptr,
-            .snap2_off = state.spec_snap2_off};
-    };
-    auto chunkpar_args = [&](auto* h_state) {
-        return GdnChunkparArgs<std::remove_pointer_t<decltype(h_state)>>{
-            .conv_f32 = conv_f32,
-            .conv_channels = conv_channels,
-            .alpha = static_cast<const half*>(alpha_proj_out.data),
-            .beta = static_cast<const half*>(beta_proj_out.data),
-            .A_log = static_cast<const float*>(ly.ssm_a.data),
-            .dt_bias = static_cast<const float*>(ly.ssm_dt_b.data),
-            .h_state = h_state,
-            .y = static_cast<half*>(y_buf.data),
-            .n_tokens = n,
-            .n_heads = n_heads,
-            .head_dim_ssm = head_dim_ssm,
-            .state_size = ssize,
-            .n_groups = n_groups,
-            .stream = stream,
-            .grouped_layout = gl,
-            .ws = static_cast<float*>(mx.svc_.gdn_ws.chunkpar.get()),
-            .ws_bytes = mx.svc_.gdn_ws.chunkpar_bytes,
-            .strip_chunks = imp::cfg::kGdnChunkparStrip};
-    };
-    if (use_chunkpar) {
-        if (state_bf16)
-            gdn_scan_chunkpar_bf16(chunkpar_args(static_cast<__nv_bfloat16*>(h_st)));
-        else
-            gdn_scan_chunkpar_f32(chunkpar_args(static_cast<float*>(h_st)));
-    } else if (use_chunkwise) {
-        gdn_scan_chunkwise_f32(scan_args(static_cast<float*>(h_st), static_cast<float*>(h_snap)),
-                               /*chunk_size=*/64);
-    } else if (state_bf16) {
-        gdn_scan_fused_bf16(
-            scan_args(static_cast<__nv_bfloat16*>(h_st), static_cast<__nv_bfloat16*>(h_snap)));
-    } else {
-        // The verify snapshot (h_snap) goes to every default-path scan: without it a
-        // matched==0 verify adopted an unwritten slab.
-        gdn_scan_fused_f32(scan_args(static_cast<float*>(h_st), static_cast<float*>(h_snap)));
-    }
 }
 
 void GdnLayerPass::out_projection() {

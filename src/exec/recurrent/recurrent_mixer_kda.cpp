@@ -11,6 +11,8 @@
 #include "compute/kda.h"
 #include "compute/layernorm.h"
 #include "compute/ssm.h"
+#include "core/config/gdn.h"
+#include "core/dispatch_policy_fwd.h"
 #include "core/cuda_errors.h"
 #include "core/logging.h"
 #include "exec/activation_calibrator.h"
@@ -22,6 +24,7 @@
 #include "exec/executor_kernels.h"
 #include "exec/gemm_context.h"
 #include "exec/workspace_sizes.h"
+#include "exec/layer_shape.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -35,6 +38,21 @@ void RecurrentMixer::run_recurrent_mixer_(int layer, const InferenceState& state
         run_kda(layer, state, stream);
     else
         run_gdn(layer, state, stream);
+}
+
+bool RecurrentMixer::prefill_snapshot_in_pass_ok() const {
+    const Model& model = *svc_.model;
+    const ModelConfig& cfg = model.config();
+    if (cfg.gdn_kda || svc_.looped || gdn_section(svc_.dispatch_policy()).ref_kernel)
+        return false;
+    int gdn = 0;
+    for (int i = 0; i < cfg.n_layers; ++i) {
+        if (layer_is_gdn(model.layer(i)))
+            ++gdn;
+        else if (layer_is_ssm(model.layer(i)))
+            return false;  // Mamba2 / LFM2 write no in-pass snapshot
+    }
+    return gdn > 0;
 }
 
 // conv1d + SiLU of the q|k|v projection into conv_f32 (FP32), committing the conv window.
