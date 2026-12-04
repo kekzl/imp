@@ -64,6 +64,11 @@ void ssm_deinterleave_xbc(const Tensor& xBC_out, void* x_dst, void* bc_dst, int 
 void ssm_conv1d_commit(void* conv_state, const half* x_in, int64_t pitch, int n_tokens, int channels,
                        int conv_kernel, const int* d_real_n, cudaStream_t stream);
 
+// Conv window as of `rows` inputs of x_in [n, channels] into dst (the in-pass prefix snapshot); positions
+// before the chunk come from conv_state. Launch before the chunk's commit, which overwrites conv_state.
+void ssm_conv1d_window_at(const void* conv_state, const half* x_in, int rows, int channels, int conv_kernel,
+                          void* dst, cudaStream_t stream);
+
 // Fused conv1d + SiLU + FP32 output for prefill (GDN layers).
 // Replaces 3 separate kernels (conv → SiLU → FP16→FP32) with one launch.
 // d_real_n: see ssm_conv1d_prefill.

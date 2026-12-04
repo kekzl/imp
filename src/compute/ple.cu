@@ -162,7 +162,7 @@ void ple_gate_value(const Tensor& key, Tensor& q_gv, const Tensor& value, int hc
 
 void ple_conv_add(const PleConvAddArgs& a) {
     const auto& [gv_p, gvn_p, w_p, conv_state, slot_stride, slots, n_seq, hidden_p, channels, kernel,
-                 dilation, stream, snap_state, d_snap_n, d_real_n, snap2_state] = a;
+                 dilation, stream, snap_state, d_snap_n, d_real_n, snap2_state, snap_rows] = a;
     const Tensor& gv = *gv_p;
     const Tensor& gvn = *gvn_p;
     const Tensor& w = *w_p;
@@ -197,6 +197,12 @@ void ple_conv_add(const PleConvAddArgs& a) {
                                                                   channels, state_len);
             IMP_CUDA_CHECK_LAUNCH();
         }
+    } else if (snap_state != nullptr && snap_rows > 0 && snap_rows < n && n_seq == 1) {
+        // In-pass prefix snapshot: the commit below over snap_rows rows, into snap_state.
+        ple_conv_shift_kernel<<<sgrid, kThreads, 0, stream>>>(gvn_h, st, static_cast<half*>(snap_state), 0,
+                                                              nullptr, snap_rows, nullptr, 0, channels,
+                                                              state_len);
+        IMP_CUDA_CHECK_LAUNCH();
     }
     ple_conv_shift_kernel<<<sgrid, kThreads, 0, stream>>>(gvn_h, st, st, slot_stride, slots, rows_per_seq,
                                                           n_seq == 1 ? d_real_n : nullptr, 0, channels,

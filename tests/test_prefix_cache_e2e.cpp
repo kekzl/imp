@@ -9,6 +9,8 @@
 #include "api/imp_internal.h"
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
+#include "memory/recurrent_snapshot_store.h"
+#include "memory/ssm_state.h"
 #include "model/model.h"
 #include "runtime/engine.h"
 #include "runtime/config.h"
@@ -381,6 +383,88 @@ TEST_F(PrefixCacheE2ETest, HybridSnapshotRestoreMatchesFresh) {
     EXPECT_EQ(warm_c, cold_c)
         << "warm prompt + 100 new tokens: the continuation after a snapshot restore must equal a "
            "cold prefill that forwards the same tokens through the same chunk boundaries";
+}
+
+// runtime.prefill_snapshot_in_pass: the prompt-boundary snapshot the one-pass prefill writes from inside
+// the forward is byte-equal to the one a prefill split at the boundary saves, with the boundary in the
+// first chunk and in a later one (prefill_chunk_size 256).
+TEST_F(PrefixCacheE2ETest, HybridInPassSnapshotMatchesSplit) {
+    if (!(model_ && model_->model && model_->model->config().ssm_inner_size > 0))
+        GTEST_SKIP() << "SKIPPED ON A DENSE CHECKPOINT: the in-pass snapshot is a hybrid path; run this "
+                        "against IMP_TEST_MODEL_GDN (make test-hybrid-restore does).";
+
+    ImpConfig cfg = imp_config_default();
+    cfg.max_seq_len = 2048;
+    cfg.max_batch_size = 1;
+    cfg.enable_cuda_graphs = 1;
+    cfg.use_prefix_caching = 1;
+    ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    imp::Engine* engine = ctx_->engine.get();
+    ASSERT_NE(engine, nullptr);
+    ASSERT_NE(engine->kv_cache(), nullptr);
+    ASSERT_NE(engine->ssm_state(), nullptr);
+    const int kv_bs = engine->kv_cache()->block_size();
+    const size_t per_layer = engine->ssm_state()->per_seq_bytes() / engine->ssm_state()->n_ssm_layers();
+
+    std::vector<int32_t> full(4096);
+    int n_full = 0;
+    ASSERT_EQ(imp_tokenize(model_, kLongPrompt, full.data(), &n_full, static_cast<int>(full.size())),
+              IMP_SUCCESS);
+    // Inside the prefix-cache pin budget (32 blocks), as HybridSnapshotRestoreMatchesFresh.
+    const int len = std::min((n_full / kv_bs) * kv_bs, 32 * kv_bs);
+    const std::vector<int32_t> prompt(full.begin(), full.begin() + len);
+    const int snap_end = imp::snapshot_boundary(len, kv_bs, imp::kSnapshotMinPromptTokens,
+                                                imp::kMinPromptChunkRows);
+    ASSERT_GT(snap_end, 0);
+
+    // One greedy request from a cold cache; returns its tokens, `slab` gets the snapshot at snap_end.
+    auto run = [&](bool in_pass, int chunk, std::vector<uint8_t>& slab) {
+        ASSERT_EQ(imp_context_reset(ctx_), IMP_SUCCESS);
+        while (engine->kv_manager()->evict_cached_block()) {}
+        engine->clear_recurrent_snapshots();
+        engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass = in_pass;
+        engine->mutable_runtime_config().runtime.prefill_chunk_size = chunk;
+        auto req = std::make_shared<imp::Request>();
+        req->input_tokens = prompt;
+        req->max_tokens = 1;
+        req->temperature = 0.0f;
+        req->ignore_eos = true;
+        req->status = imp::RequestStatus::PENDING;
+        engine->add_request(req);
+        for (int i = 0; i < 4096 && req->status != imp::RequestStatus::FINISHED &&
+                        req->status != imp::RequestStatus::CANCELLED;
+             ++i)
+            (void)engine->step();
+        ASSERT_EQ(req->status, imp::RequestStatus::FINISHED);
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        const imp::RecurrentSnapshotStore* snaps = engine->recurrent_snapshots();
+        ASSERT_NE(snaps, nullptr);
+        for (const auto& e : snaps->entries_by_age())
+            if (e->n_tokens == snap_end) {
+                slab.resize(snaps->entry_bytes());
+                ASSERT_EQ(cudaMemcpy(slab.data(), e->data, slab.size(), cudaMemcpyDefault), cudaSuccess);
+            }
+        ASSERT_FALSE(slab.empty()) << "no snapshot at " << snap_end << " (in_pass " << in_pass << ")";
+    };
+
+    const int saved_chunk = engine->mutable_runtime_config().runtime.prefill_chunk_size;
+    for (int chunk : {saved_chunk, 256}) {
+        std::vector<uint8_t> split_slab, in_pass_slab;
+        run(false, chunk, split_slab);
+        run(true, chunk, in_pass_slab);
+        ASSERT_EQ(split_slab.size(), in_pass_slab.size());
+        size_t first = split_slab.size(), n_diff = 0;
+        for (size_t i = 0; i < split_slab.size(); ++i)
+            if (split_slab[i] != in_pass_slab[i]) {
+                first = std::min(first, i);
+                ++n_diff;
+            }
+        EXPECT_EQ(n_diff, 0u) << "chunk " << chunk << ": " << n_diff << " of " << split_slab.size()
+                              << " snapshot bytes differ, first at byte " << first << " (layer "
+                              << first / per_layer << ")";
+    }
+    engine->mutable_runtime_config().runtime.prefill_chunk_size = saved_chunk;
+    engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass = true;
 }
 
 // Transcript snapshot: at finish the recurrent state covers

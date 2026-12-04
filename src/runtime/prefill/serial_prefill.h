@@ -32,6 +32,7 @@ class MropeBinder;
 class MediaFrontend;
 class OutputCapture;
 class RequestSteering;
+struct RecurrentSnapshotEntry;
 
 class SerialPrefill {
 public:
@@ -92,6 +93,8 @@ public:
         int chunk_len = 0;
         int ctx_len = 0;
         int snap_end = 0;
+        int snap_row = 0;  // in-pass prefix snapshot: snap_end - offset inside this chunk, 0 = none
+        std::shared_ptr<RecurrentSnapshotEntry> snap_stage;  // its store slab, staged by run()
         bool is_last = true;
         MetaPool dev;
         bool pool_used = false;
@@ -148,6 +151,10 @@ public:
 
 private:
     [[nodiscard]] bool servable_(Request& req, Chunk& c) const;
+    // The chunk holding the snapshot boundary runs as one pass (runtime.prefill_snapshot_in_pass).
+    [[nodiscard]] bool snapshot_in_pass_ok_() const;
+    // Stages c.snap_row's store slab, or splits the chunk at snap_end when none is free.
+    void stage_snapshot_(const Request& req, Chunk& c, cudaStream_t pf_stream);
     [[nodiscard]] Outcome prepare_window_(Request& req, const Chunk& c, cudaStream_t stream);
     [[nodiscard]] bool select_meta_(Request& req, Chunk& c, bool want_swa, size_t bt_ints, size_t bt_swa_ints,
                                     cudaStream_t stream);

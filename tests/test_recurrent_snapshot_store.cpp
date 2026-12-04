@@ -167,6 +167,35 @@ TEST(RecurrentSnapshotStoreTest, SaveFindRoundTrip) {
         << "duplicate save must not overwrite the stored snapshot";
 }
 
+// In-pass prefix snapshot: a staged slab sits in no map; written, then committed, find() serves it
+// byte-exact; a dropped stage recycles its slab; with every slab held stage() hands out none.
+TEST(RecurrentSnapshotStoreTest, StagedSlabCommitsOrRecycles) {
+    SKIP_IF_NO_CUDA();
+    RecurrentSnapshotStore store;
+    store.set_host_spare(0);
+    store.init(kEntryBytes, kEntryBytes);  // capacity 1
+    ASSERT_EQ(store.capacity(), 1);
+
+    auto staged = store.stage(nullptr);
+    ASSERT_NE(staged, nullptr);
+    EXPECT_EQ(store.stage(nullptr), nullptr) << "the only slab is staged";
+    staged.reset();  // dropped: the slab recycles
+    staged = store.stage(nullptr);
+    ASSERT_NE(staged, nullptr);
+    EXPECT_EQ(store.size(), 0) << "a staged slab is in no map";
+
+    DeviceSrc src(0x5A);
+    ASSERT_EQ(cudaMemcpy(staged->data, src.d, kEntryBytes, cudaMemcpyDeviceToDevice), cudaSuccess);
+    ASSERT_TRUE(store.commit_staged(std::move(staged), /*key=*/7, /*n_tokens=*/48, {}));
+    auto e = store.find(7);
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->n_tokens, 48);
+    EXPECT_EQ(ReadEntry(*e), std::vector<uint8_t>(kEntryBytes, 0x5A));
+    EXPECT_EQ(store.stage(nullptr), nullptr) << "the committed entry is held by `e`";
+    e.reset();
+    EXPECT_NE(store.stage(nullptr), nullptr) << "an unheld entry evicts for the stage, as for save()";
+}
+
 TEST(RecurrentSnapshotStoreTest, LRUEvictionAtCapacity) {
     SKIP_IF_NO_CUDA();
     RecurrentSnapshotStore store;

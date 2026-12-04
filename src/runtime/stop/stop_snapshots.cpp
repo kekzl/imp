@@ -183,17 +183,66 @@ void StopAndSnapshot::maybe_save_transcript_snapshot(const Request& req, std::sp
                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
+// Key of the prompt-boundary snapshot: the chained hash of the prompt's first snap_end / bs blocks.
+static size_t prompt_snapshot_key(const Request& req, int snap_end, int bs) {
+    size_t key = 0;
+    for (int b = 0; b < snap_end / bs; ++b) {
+        key = KVCacheManager::compute_block_hash(req.key_tokens().subspan(static_cast<size_t>(b) * bs, bs),
+                                                 key);
+    }
+    return key;
+}
+
+std::shared_ptr<RecurrentSnapshotEntry> StopAndSnapshot::stage_recurrent_snapshot(const Request& req,
+                                                                                  int snap_end,
+                                                                                  cudaStream_t stream) {
+    RecurrentSnapshotStore* snaps = svc_.recurrent_snapshots.get();
+    if (snap_end <= 0 || !snaps || !snaps->enabled() || req.embedding_request || !req.score_token_ids.empty())
+        return nullptr;
+    const int bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
+    if (snapshot_still_paired(*snaps, *svc_.kv_manager, prompt_snapshot_key(req, snap_end, bs), snap_end))
+        return nullptr;  // the split path protects it, as before
+    auto staged = snaps->stage(stream);
+    // Zero first: alignment padding no kernel writes reads 0, as in a reset slot (34-80 MiB, ~50 us).
+    if (staged && cudaMemsetAsync(staged->data, 0, snaps->entry_bytes(), stream) != cudaSuccess)
+        return nullptr;
+    return staged;
+}
+
+void StopAndSnapshot::commit_staged_recurrent_snapshot(const Request& req, int snap_end,
+                                                       std::shared_ptr<RecurrentSnapshotEntry> staged,
+                                                       cudaStream_t stream) {
+    RecurrentSnapshotStore* snaps = svc_.recurrent_snapshots.get();
+    if (!staged || !snaps)
+        return;
+    KVCacheManager& kv = *svc_.kv_manager;
+    const int bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
+    const size_t key = prompt_snapshot_key(req, snap_end, bs);
+    if (snapshot_still_paired(*snaps, kv, key, snap_end)) {
+        snaps->protect(req.id, key);
+        return;
+    }
+    // Same binding as maybe_save_recurrent_snapshot (#2174).
+    auto chain = kv.adopt_chain(req.id, req.key_tokens(), snap_end / bs, req.prefix_salt, 0);
+    if (chain.empty())
+        return;
+    snaps->erase(key);
+    // The forward wrote the slab on `stream`; a restore on another stream may read it next.
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+    if (snaps->commit_staged(std::move(staged), key, snap_end, std::move(chain))) {
+        snaps->protect(req.id, key);
+        IMP_LOG_DEBUG("RecurrentSnapshot: saved %d-token state for req %d in the prefill pass (%d/%d slots)",
+                      snap_end, req.id, snaps->size(), snaps->capacity());
+    }
+}
+
 void StopAndSnapshot::maybe_save_recurrent_snapshot(const Request& req, int snap_end, cudaStream_t stream) {
     RecurrentSnapshotStore* snaps = svc_.recurrent_snapshots.get();
     if (!snaps || !snaps->enabled() || !svc_.ssm_state || snap_end <= 0)
         return;
     KVCacheManager& kv = *svc_.kv_manager;
     const int bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
-    size_t key = 0;
-    for (int b = 0; b < snap_end / bs; ++b) {
-        key = KVCacheManager::compute_block_hash(req.key_tokens().subspan(static_cast<size_t>(b) * bs, bs),
-                                                 key);
-    }
+    const size_t key = prompt_snapshot_key(req, snap_end, bs);
     if (snapshot_still_paired(*snaps, kv, key, snap_end)) {
         snaps->protect(req.id, key);
         return;  // identical prefix already snapshotted (e.g. it was just restored)

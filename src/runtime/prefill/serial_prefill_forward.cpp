@@ -18,6 +18,7 @@
 #include "memory/buffer.h"
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
+#include "memory/recurrent_snapshot_store.h"
 #include "compute/gemm.h"
 #include "compute/sampling.h"
 #include "core/cuda_errors.h"
@@ -54,6 +55,7 @@ bool prefill_vision_ready(const Request& req, int offset, const VisionPipeline& 
 }  // namespace
 
 SerialPrefill::Outcome SerialPrefill::run(std::shared_ptr<Request>& req, Chunk& c, cudaStream_t pf_stream) {
+    stage_snapshot_(*req, c, pf_stream);
     if (const Outcome o = prepare_window_(*req, c, pf_stream); o != Outcome::Continue)
         return o;
 
@@ -196,6 +198,10 @@ SerialPrefill::Outcome SerialPrefill::build_state_(std::shared_ptr<Request>& req
         // Not KV pressure: the transcript snapshot's tail block is gone (#1641 class).
         return Outcome::CancelSequence;
     }
+    if (c.snap_stage) {
+        state.prefill_snap_slab = c.snap_stage->data;
+        state.prefill_snap_row = c.snap_row;
+    }
     bind_prompt_vision_(*req, offset, state);
     return Outcome::Continue;
 }
@@ -233,7 +239,7 @@ bool SerialPrefill::can_capture_(const Chunk& c, const InferenceState& state, bo
     // The recurrent-snapshot boundary chunk has a request-dependent odd
     // shape: capturing it churns the graph every request, and the odd-M
     // cuBLASLt call can lazily allocate workspace, illegal under capture. Run eager.
-    ends_at_snapshot = (c.snap_end > 0 && c.offset + c.chunk_len == c.snap_end);
+    ends_at_snapshot = (c.snap_end > 0 && c.offset + c.chunk_len == c.snap_end) || c.snap_row > 0;
     // moe_prefill_uncapturable: legacy host-args MoE prefill (GGUF Q*_K
     // MoE) reads routing on the host - its capture guard throws, wasting a forward per chunk. Run eager
     // (#874). FP8 KV calibrates its scale (a D2H absmax) on the first prefill after warmup only; once
@@ -350,6 +356,8 @@ void SerialPrefill::mid_chunk_(Request& req, Chunk& c, InferenceState& state,
         stop_.maybe_save_swa_snapshot_span(req.id, req.key_tokens(), pf_stream, /*hard_sync=*/false,
                                            kMinPromptChunkRows);
     }
+    if (c.snap_stage)
+        stop_.commit_staged_recurrent_snapshot(req, c.snap_end, std::move(c.snap_stage), pf_stream);
 }
 
 // Greedy on the last row with an event sync: the forward may replay a graph.
@@ -450,6 +458,8 @@ SerialPrefill::Outcome SerialPrefill::last_chunk_(std::shared_ptr<Request>& req,
                                                   cudaStream_t pf_stream) {
     Tensor prefill_logits_out;
     int32_t next_token = sample_first_(*req, c, state, block_table, prefill_logits_out, pf_stream);
+    if (c.snap_stage)  // the forward completed: sampling read the token back
+        stop_.commit_staged_recurrent_snapshot(*req, c.snap_end, std::move(c.snap_stage), pf_stream);
 
     if (req->mirostat == 2)
         req->mirostat_mu = state.mirostat_mu;

@@ -40,6 +40,8 @@ struct PleConvAddArgs {
     const int* d_real_n = nullptr;
     // With snap_state: the state after d_snap_n + 1 rows (verify second-row snapshot), nullable.
     void* snap2_state = nullptr;
+    // With snap_state and no d_snap_n: the state after snap_rows (host) rows, the in-pass prefix snapshot.
+    int snap_rows = 0;
 };
 void ple_conv_add(const PleConvAddArgs& a);
 

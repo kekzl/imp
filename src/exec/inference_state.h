@@ -294,6 +294,11 @@ struct InferenceState {
     // come from there; reading them from the live buffer races the commit that
     // another block writes into it.
     void* spec_prev_slab = nullptr;
+    // Prefix snapshot inside one prefill pass (runtime.prefill_snapshot_in_pass): the GDN conv, the GDN
+    // scan and the PLE conv also write their state as of chunk row prefill_snap_row into this
+    // SSMState-layout slab (a RecurrentSnapshotStore slab). nullptr = off.
+    void* prefill_snap_slab = nullptr;
+    int prefill_snap_row = 0;
 };
 
 }  // namespace imp

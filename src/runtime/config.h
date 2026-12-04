@@ -85,6 +85,12 @@ struct RuntimeConfig {
         // per length, F16 KV): a first request of that length replays instead of running eager
         // (Gemma-4 12.4 -> 6.6 ms TTFT; +150 MiB, +0.9 s at 32). Longer prompts share one runner.
         int prefill_graph_prewarm = 32;
+        // Hybrid GDN prefix snapshot inside the prefill forward: the chunk holding the snapshot boundary
+        // runs as one pass, the GDN / PLE kernels write the (byte-equal) state at the boundary row. Qwen4
+        // 3789-token prefill +12 %, Qwen3.8-27B +5 %; a resend of the prompt then runs the rows after the
+        // boundary in a short chunk, rounding-level apart from the first send. false = split there, resend
+        // == first send token for token (degen_suite multi-turn resend check).
+        bool prefill_snapshot_in_pass = false;
         // 0 = auto: engine sizes the decode batch from post-load headroom
         // (NVFP4 weights from disk, sliding-window layers at their window),
         // then lowers it until the KV pool holds one max_seq_len sequence.

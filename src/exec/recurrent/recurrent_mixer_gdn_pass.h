@@ -1,6 +1,7 @@
 #pragma once
 
-// Per-call state and phases of RecurrentMixer::run_gdn (recurrent_mixer_ssm_gdn.cu). A friend, not
+// Per-call state and phases of RecurrentMixer::run_gdn (recurrent_mixer_ssm_gdn.cu, the single-sequence
+// scan in recurrent_mixer_gdn_scan.cpp). A friend, not
 // members: keeps the per-call state off the component. Built on the stack once per layer
 // call; no heap allocation, no virtual call.
 
@@ -76,6 +77,8 @@ struct GdnLayerPass {
                              const int* rows_n, void* snap_p, const int* snap_p_n, const int* outs,
                              const int* snaps);
     void scan_single(bool state_bf16, bool use_ref, bool use_chunkwise);
+    // Rows [row0, row0 + rows) of the chunk on the single-sequence route a pass of `rows` rows takes.
+    void scan_rows(bool state_bf16, bool use_chunkwise, int row0, int rows);
     void out_projection();
 };
 

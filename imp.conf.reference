@@ -38,6 +38,13 @@ prefill_graph        = true
 # dummy prefills per length): the first request of a short length replays
 # instead of running eager. Longer prompts share one re-captured runner.
 prefill_graph_prewarm = 32
+# Hybrid GDN models: take the prefix-cache snapshot inside the prefill forward
+# (the GDN and PLE kernels write the same state at the boundary row) instead of
+# splitting the prompt there into two forwards: Qwen4-35B-A3B 3789-token
+# prefill +12 %, Qwen3.8-27B +5 %. The price: a resend restored from the
+# snapshot runs the rows after it in a short chunk, rounding-level apart from
+# the first send (greedy answers can differ). false = resend == first send.
+prefill_snapshot_in_pass = false
 # Max concurrent sequences in a decode batch (server continuous batching).
 # 0 = auto: the engine sizes it from the model's weight footprint (a >20 GiB
 # MoE auto-picks 1). Set a positive value to force it (e.g. 4). The --max-batch

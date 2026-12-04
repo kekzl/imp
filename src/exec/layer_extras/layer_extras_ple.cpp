@@ -20,20 +20,29 @@
 #include "model/ngram_table.h"
 #include "memory/ssm_state.h"
 
-#include <utility>
 
 namespace imp {
 
 namespace {
-// Verify chunk snapshots of the conv rows beside the GDN state: row 0 (spec_snap_slab) and row 1
-// (spec_snap2_off, one accepted draft adopts it instead of replaying the chunk). Null when absent.
-std::pair<void*, void*> ple_verify_snaps(const InferenceState& state, SSMState* ss) {
-    if (ss == nullptr || state.spec_snap_slab == nullptr)
+// Snapshots of the conv rows beside the GDN state. Verify chunk: row 0 (spec_snap_slab) and row 1
+// (spec_snap2_off, one accepted draft adopts it instead of replaying the chunk). Prompt chunk: the rows
+// as of prefill_snap_row (in-pass prefix snapshot). Null when absent.
+struct PleSnaps {
+    void* snap = nullptr;
+    void* snap2 = nullptr;
+    int rows = 0;  // host row count of the in-pass snapshot, 0 = d_snap_n
+};
+PleSnaps ple_snaps(const InferenceState& state, SSMState* ss, bool batched) {
+    if (ss == nullptr || batched)
         return {};
+    if (state.spec_snap_slab == nullptr)
+        return state.prefill_snap_slab == nullptr
+                   ? PleSnaps{}
+                   : PleSnaps{ss->extra_state_in(state.prefill_snap_slab), nullptr, state.prefill_snap_row};
     void* snap2 = state.spec_snap2_off == 0
                       ? nullptr
                       : ss->extra_state_in(static_cast<char*>(state.spec_snap_slab) + state.spec_snap2_off);
-    return {ss->extra_state_in(state.spec_snap_slab), snap2};
+    return {ss->extra_state_in(state.spec_snap_slab), snap2, 0};
 }
 }  // namespace
 
@@ -224,7 +233,7 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
     const int kernel = static_cast<int>(L.ple_conv1d.numel() / channels);
     const int64_t slot_stride = batched ? static_cast<int64_t>(ss->slot_stride_bytes() / sizeof(uint16_t))
                                         : 0;
-    const auto [snap, snap2] = batched ? std::pair<void*, void*>{} : ple_verify_snaps(state, ss);
+    const PleSnaps snaps = ple_snaps(state, ss, batched);
     ple_conv_add({.gv = &key,
                   .gvn = &keyn,
                   .w = &L.ple_conv1d,
@@ -237,10 +246,11 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
                   .kernel = kernel,
                   .dilation = tab->ngram_size(),
                   .stream = stream,
-                  .snap_state = snap,
+                  .snap_state = snaps.snap,
                   .d_snap_n = state.d_snap_n,
                   .d_real_n = batched ? nullptr : state.d_chunk_len,
-                  .snap2_state = snap2});
+                  .snap2_state = snaps.snap2,
+                  .snap_rows = snaps.rows});
 }
 
 void LayerExtras::ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx,
