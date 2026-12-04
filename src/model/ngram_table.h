@@ -66,6 +66,8 @@ public:
     int context_len() const { return ngram_size_ - 1; }
     int64_t total_rows() const { return total_rows_; }
     float scale() const { return scale_; }
+    int n_shards() const { return static_cast<int>(shards_.size()); }
+    int64_t head_vocab(int h) const { return vocab_sizes_[static_cast<size_t>(h)]; }
 
     void hash(const int32_t* ctx, const int32_t* tokens, int n, int64_t* ids_out) const;
     // out [n, embed_dim] FP16 bits = F8 row * scale. Prefetches every row (MADV_WILLNEED) first.
