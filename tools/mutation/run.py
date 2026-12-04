@@ -25,6 +25,7 @@ Usage:
   tools/mutation/run.py --list
   tools/mutation/run.py --catalogue tools/mutation/catalogue.json [--only M01,M02]
   tools/mutation/run.py --baseline-only    # verify the clean tree is green first
+  tools/mutation/run.py --print-env        # model env per GPU lane, no build, no GPU
 """
 import argparse
 import json
@@ -44,26 +45,53 @@ MODELS = os.environ.get('IMP_MODELS_DIR',
 BACKUP = Path(os.environ.get('IMP_MUT_BACKUP',
                              os.path.join(tempfile.gettempdir(), 'imp-mutation-backup')))
 
-# Model env for the GPU lanes — without these ~63 tests skip silently and the
-# run looks green for the wrong reason (see loop/run_gpu_suite.sh).
+# Model env for the GPU lanes: var -> (path, what leaving it unset costs). Paths mirror the
+# Makefile: `test-e2e` model battery (IMP_TEST_MODEL, _GDN, _GEMMA4, _GEMMA4_NVFP4, MOE_MODEL)
+# and `test-vision` (_QWEN3VL); change them there first. A set var naming a missing path FAILS
+# (tests/test_models.h require_readable), so lane_env() sets a var only when its path exists.
+_SKIP = 'the tests reading it skip'
+_FALLBACK = '0 tests skip ({} use /models/Qwen3-8B-NVFP4-cortecs, their in-code default)'
 MODEL_ENV = {
-    'IMP_TEST_MODEL': '/models/Qwen3-8B-Q8_0.gguf',
-    'IMP_TEST_GGUF': '/models/Qwen3-4B-Instruct-2507-Q8_0.gguf',
-    'IMP_TEST_MODEL_QWEN4B': '/models/Qwen3-4B-Instruct-2507-Q8_0.gguf',
-    'IMP_TEST_MODEL_LLAMA': '/models/Llama-3.2-3B-Instruct-Q8_0.gguf',
-    'IMP_TEST_MODEL_GDN': '/models/Qwen3.5-4B-mxfp4.gguf',
-    'IMP_TEST_MODEL_GEMMA4': '/models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf',
-    'IMP_TEST_MODEL_GEMMA4_NVFP4': '/models/Gemma-4-26B-A4B-it-NVFP4',
-    'IMP_TEST_MOE_MODEL': '/models/gpt-oss-20b-mxfp4.gguf',
-    'IMP_TEST_MODEL_DEEPSEEK': '/models/DeepSeek-V2-Lite',
-    # Qwen3VLPipelineTest calls load_safetensors() on a DIRECTORY — pointing it
-    # at the GGUF made it fail rather than run.
-    'IMP_TEST_MODEL_QWEN3VL': '/models/Qwen3-VL-4B-Instruct',
-    'IMP_TEST_MMPROJ': '/models/gemma-3-4b-vl/mmproj-F16.gguf',
-    'IMP_TEST_MMPROJ_GEMMA4': '/models/gemma-3-4b-vl/mmproj-gemma4-26b-bf16.gguf',
-    'IMP_VISION_TEST_IMAGE': '/src/tests/fixtures/vision_test_64.png',
-    'IMP_TEST_IMAGE_ALT': '/src/tests/fixtures/vision_test_green_bar.png',
+    'IMP_TEST_MODEL': ('/models/Qwen3-8B-NVFP4-cortecs', _SKIP),
+    'IMP_TEST_MODEL_GDN': ('/models/Qwen3.8-27B-NVFP4-vllm', _SKIP),
+    'IMP_TEST_MODEL_GEMMA4': ('/models/Gemma-4-26B-A4B-it-NVFP4', _SKIP),
+    'IMP_TEST_MODEL_GEMMA4_NVFP4': ('/models/Gemma-4-26B-A4B-it-NVFP4', _SKIP),
+    'IMP_TEST_MOE_MODEL': ('/models/Gemma-4-26B-A4B-it-NVFP4', _SKIP),
+    'IMP_TEST_MODEL_QWEN3VL': ('/models/Qwen3-VL-4B-Instruct', _SKIP),
+    # Set by no Makefile target: GGUF/mmproj checkpoints that left the store (2026-10-30).
+    'IMP_TEST_MODEL_QWEN4B': ('/models/Qwen3-4B-Instruct-2507-Q8_0.gguf',
+                              _FALLBACK.format('ChunkedPrefillTest.*')),
+    'IMP_TEST_MODEL_LLAMA': ('/models/Llama-3.2-3B-Instruct-Q8_0.gguf',
+                             _FALLBACK.format('ChunkedPrefillTest.*, LoraHotSwap.*')),
+    'IMP_TEST_MODEL_DEEPSEEK': ('/models/DeepSeek-V2-Lite',
+                                '0 tests skip (MLAConfig.* read tests/fixtures/deepseek_v2_lite)'),
+    'IMP_TEST_MMPROJ': ('/models/gemma-3-4b-vl/mmproj-F16.gguf',
+                        '1 tests skip (VisionGolden.Gemma3SigLIP)'),
+    'IMP_TEST_MMPROJ_GEMMA4': ('/models/gemma-3-4b-vl/mmproj-gemma4-26b-bf16.gguf',
+                               '1 tests skip (VisionGolden.Gemma4v)'),
+    'IMP_VISION_TEST_IMAGE': ('/src/tests/fixtures/vision_test_64.png', _SKIP),
+    'IMP_TEST_IMAGE_ALT': ('/src/tests/fixtures/vision_test_green_bar.png', _SKIP),
 }
+LANE_ENV = {}  # main() fills it from lane_env()
+
+
+def local_path(path):
+    """Where a container path (/models/..., /src/...) sits on this side of the docker mount."""
+    for prefix, root in (('/models/', MODELS), ('/src/', str(REPO))):
+        if path.startswith(prefix):
+            return Path(root) / path[len(prefix):]
+    return Path(path)
+
+
+def lane_env(say=print):
+    """MODEL_ENV entries whose path exists; one `say` line per var left unset."""
+    env = {}
+    for var, (path, cost) in MODEL_ENV.items():
+        if local_path(path).exists():
+            env[var] = path
+        else:
+            say(f'run.py: {var} unset, {path} missing, {cost}')
+    return env
 
 # Test binaries, cheapest first. `focus` in a mutant entry promotes one of these.
 BINARIES = ['test-core', 'test-text', 'test-kv', 'test-quant', 'test-moe-gdn',
@@ -109,7 +137,7 @@ def build(timeout=1800):
 def run_binary(name, timeout=1800, extra_args=None):
     rc, out = docker(['./' + name] + (extra_args or []),
                      workdir=f'/src/{DEV_DIR}', gpus=True,
-                     timeout=timeout, env=MODEL_ENV)
+                     timeout=timeout, env=LANE_ENV)
     return rc, out
 
 
@@ -287,6 +315,12 @@ def main():
                          "contention, and the verdict CI actually delivers. "
                          "A mutant surviving here is recorded SURVIVED_CI, "
                          "which is NOT the same as surviving the repo's tests.")
+    ap.add_argument('--print-env', action='store_true',
+                    help='print the model env each GPU lane gets (paths checked under '
+                         'IMP_MODELS_DIR) and exit; no build, no GPU.')
+    ap.add_argument('--env-file', default='',
+                    help='write that env as docker --env-file lines to this path and exit '
+                         '(recheck.sh reads it).')
     ap.add_argument('--timeout', type=int, default=2400)
     ap.add_argument('--out', default=str(REPO / 'loop' / 'evidence' / 'mutation-results.json'))
     args = ap.parse_args()
@@ -316,6 +350,26 @@ def main():
         print(f"anchors: {len(catalogue) - bad}/{len(catalogue)} match exactly once")
         return 1 if bad else 0
 
+    lanes = list(CI_LANES) if args.ci_only else \
+        ([(b, None) for b in BINARIES] + [(b, e) for b, e in CI_LANES if e is not None])
+    # A models dir invisible here reads as "every checkpoint missing": mount it at its host path.
+    if not Path(MODELS).is_dir():
+        print(f'run.py: models dir {MODELS} not visible here (IMP_MODELS_DIR); '
+              'mount it at its host path', file=sys.stderr)
+        if not args.print_env:
+            return 2
+    LANE_ENV.update(lane_env(say=lambda s: print(s, file=sys.stderr)))
+    if args.env_file:
+        Path(args.env_file).write_text(''.join(f'{k}={v}\n' for k, v in LANE_ENV.items()))
+        return 0
+    if args.print_env:
+        print(f'models dir: {MODELS}')
+        for b, extra in lanes:
+            tag = b + ('-ci' if extra else '')
+            print(f'lane {tag}: ' + ' '.join(f'{k}={v}' for k, v in LANE_ENV.items()))
+        print(f'set: {len(LANE_ENV)}, unset: {len(MODEL_ENV) - len(LANE_ENV)}')
+        return 0
+
     ok, dirty = tree_clean()
     if not ok:
         print('REFUSING TO START: production tree is dirty:', file=sys.stderr)
@@ -333,8 +387,6 @@ def main():
         (log_dir / 'baseline-build.log').write_text(out[-40000:])
         return 2
     baseline = {}
-    lanes = list(CI_LANES) if args.ci_only else \
-        ([(b, None) for b in BINARIES] + [(b, e) for b, e in CI_LANES if e is not None])
     for b, extra in lanes:
         rc, out = run_binary(b, timeout=args.timeout, extra_args=extra)
         tag = b + ('-ci' if extra else '')

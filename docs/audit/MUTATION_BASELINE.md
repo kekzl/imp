@@ -209,13 +209,16 @@ including the baseline lanes).
 - M26-M28 each have exactly one killing test.
 - Baseline reds (clean tree): test-core 4 (`MLAConfig.*`: `run.py` sets `IMP_TEST_MODEL_DEEPSEEK`, the
   checkpoint is absent, `require_readable_if_set` fails), test-e2e 61 (9 of the 11 `MODEL_ENV` model
-  paths are absent from the models dir). Those tests cannot kill a mutant on this host.
+  paths are absent from the models dir). Those tests cannot kill a mutant on this host. Fixed after
+  this run: `MODEL_ENV` mirrors the Makefile `test-e2e`/`test-vision` paths and `run.py` sets a var
+  only when its path exists (10 of 12 model vars named a missing path, now 0; `--print-env` shows it).
 - Two harness bugs turned kills into survivals and are fixed in `run.py`: the CI lanes counted a
   baseline red as a kill and returned before any GPU lane ran (M12, M13, M17 SURVIVED in 12.7-13.3 s), and the
   per-result discount in `main()` reverted a kill when any lane held only baseline reds (M12 SURVIVED
   with 70 new reds in test-attention). Kill detection now compares each lane with its own baseline.
 - `run.py` ran inside `imp:toolchain` (python3, git) with the host docker CLI and socket mounted and the
-  worktree mounted at its host path, so its inner `docker run -v` paths resolve; no host python.
+  worktree mounted at its host path, so its inner `docker run -v` paths resolve; no host python. Mount
+  the models dir the same way and pass `IMP_MODELS_DIR`: `run.py` refuses to start when it cannot see it.
 
 ## Method notes that changed a result
 
@@ -239,6 +242,7 @@ including the baseline lanes).
 
 ```
 tools/mutation/run.py --list
+tools/mutation/run.py --print-env                         # model env per GPU lane, no GPU
 tools/mutation/run.py --catalogue tools/mutation/catalogue.json
 tools/mutation/run.py --only M20,M21                      # one or a few
 tools/mutation/run.py --verify-anchors                    # do all 56 still match their source
