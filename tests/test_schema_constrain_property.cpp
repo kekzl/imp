@@ -452,6 +452,22 @@ TEST(SchemaDepthCap, DeeplyNestedSchemaIsRefusedInsteadOfOverflowing) {
     EXPECT_EQ(parse_json_schema(deep), nullptr);
 }
 
+// M56: a recursive $ref nests without end; the simulator refuses an object past
+// kMaxSchemaStackDepth frames (192), so the frame stack stays bounded while generating.
+TEST(SchemaDepthCap, RecursiveObjectNestingIsCappedWhileGenerating) {
+    auto sc = make_fsm(R"({"$ref":"#/$defs/N","$defs":{"N":{"type":"object",)"
+                       R"("properties":{"c":{"$ref":"#/$defs/N"}}}}})");
+    ASSERT_NE(sc, nullptr);
+    auto nested = [](size_t levels) {
+        std::string s;
+        for (size_t i = 0; i < levels; i++)
+            s += R"({"c":)";
+        return s;
+    };
+    EXPECT_TRUE(sc->token_legal(nested(8))) << "negative control: shallow recursion stays legal";
+    EXPECT_FALSE(sc->token_legal(nested(kMaxSchemaStackDepth + 1)));
+}
+
 TEST(SchemaDepthCap, ModeratelyNestedSchemaStillParses) {
     // Negative control: 8 levels is deeper than anything a real generator
     // emits and must keep working.
