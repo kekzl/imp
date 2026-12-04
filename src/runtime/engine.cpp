@@ -72,9 +72,9 @@ namespace {
 void start_kv_grow_ahead(KVCache* kv, int idle_release_s) {
     if (kv == nullptr)
         return;
-    kv->set_grow_retry_ms(cfg::kKvGrowRetryMs);
-    kv->set_idle_release_ms(idle_release_s * 1000);
-    kv->start_grow_ahead();
+    kv->growth().set_grow_retry_ms(cfg::kKvGrowRetryMs);
+    kv->growth().set_idle_release_ms(idle_release_s * 1000);
+    kv->growth().start_grow_ahead();
 }
 }  // namespace
 

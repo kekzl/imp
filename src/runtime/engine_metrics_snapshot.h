@@ -36,7 +36,7 @@ struct SpecStats {
 struct EngineMetricsSnapshot {
     uint64_t publishes = 0;  // set by the cell, 1 after the first publish
     uint64_t kv_pressure_rejections = 0;  // KV-pressure admission refusals (#1641)
-    uint64_t kv_pool_growths = 0;         // KVCache::growths(), counted by the pool
+    uint64_t kv_pool_growths = 0;         // KVPoolGrowth::growths(), counted by the pool
     // StreamingLLM auto-enables (pool > 90 % full); each also demotes CUDA graphs until the pressure clears.
     uint64_t streaming_kv_auto_enables = 0;
     uint64_t streaming_kv_evicted_blocks = 0;  // blocks StreamingLLM evicted, process total

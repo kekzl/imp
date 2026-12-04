@@ -287,7 +287,8 @@ bool Engine::decode_prepare_kv_(std::shared_ptr<Request>& req, int kv_bs) {
             // not per byte.
             const int have = kv_cache_raw_->total_blocks();
             if (kv_cache_raw_->ceiling_blocks() > have) {
-                kv_cache_raw_->try_grow_to_now(have + kv_cache_raw_->decode_grow_step(have));
+                KVPoolGrowth& growth = kv_cache_raw_->growth();
+                growth.try_grow_to_now(have + growth.decode_grow_step(have));
                 new_block = kv_manager_->append_block(req->id);
             }
         }

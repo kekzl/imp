@@ -1380,8 +1380,8 @@ TEST(KVCacheTest, BytesPerBlockIsKPlusVOverAllLayers) {
     auto cache = KVCache::for_accounting(/*n_layers=*/3, /*n_kv_heads=*/4, /*head_dim=*/64, QType::F16,
                                          /*max_blocks=*/8);
     // 3 layers x 2 (K, V) x 16 tokens x 4 heads x 64 dims x 2 bytes.
-    EXPECT_EQ(cache->bytes_per_block(), 3u * 2 * 16 * 4 * 64 * 2);
-    EXPECT_EQ(cache->bytes_per_block(), 3u * 2 * cache->block_bytes());
+    EXPECT_EQ(cache->growth().bytes_per_block(), 3u * 2 * 16 * 4 * 64 * 2);
+    EXPECT_EQ(cache->growth().bytes_per_block(), 3u * 2 * cache->block_bytes());
 }
 
 // #2174: a recurrent snapshot restores only with the KV blocks its forward wrote. Turn 1 caches

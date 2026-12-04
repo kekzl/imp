@@ -305,7 +305,7 @@ void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KV
                                             EngineRuntimeState& rt) {
     if (plan.max_seq_len_explicit || kv == nullptr)
         return;
-    const int reach_blocks = kv->reachable_blocks();
+    const int reach_blocks = kv->growth().reachable_blocks();
     const int reach = reach_blocks * kv->block_size();
     if (reach <= 0 || reach >= rt.max_seq_len)
         return;

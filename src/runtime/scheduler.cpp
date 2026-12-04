@@ -16,13 +16,13 @@ namespace {
 // Grow-ahead: a step the worker committed counts for this round's admission.
 void kv_adopt_grown(KVCacheManager* m) {
     if (m)
-        (void)m->kv_cache()->adopt_grown();
+        (void)m->kv_cache()->growth().adopt_grown();
 }
 // After the round's reservations, before its forward: the next growth step commits while the GPU
 // runs, not in the next request's queue time.
 void kv_grow_ahead_tick(KVCacheManager* m) {
     if (m)
-        m->kv_cache()->grow_ahead_tick();
+        m->kv_cache()->growth().grow_ahead_tick();
 }
 }  // namespace
 
@@ -134,7 +134,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                     auto* kvc = kv_manager_->kv_cache();
                     const int total_now = kvc->total_blocks();
                     if (kvc->ceiling_blocks() > total_now)
-                        kvc->try_grow_to(total_now + std::max(admit_blocks, total_now / 4));
+                        kvc->growth().try_grow_to(total_now + std::max(admit_blocks, total_now / 4));
                 }
                 release_idle_pins_if_blocked_(blocks_needed);
                 // The clamp above still asks for the WHOLE pool; with nothing running no block comes back,
@@ -155,7 +155,8 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                         // Grow for the whole request, not just its prompt: context_len()
                         // is NOW, so growing to exactly that leaves zero decode headroom
                         // and cancels anyway, one block short, after paying for the growth.
-                        cap = kv_manager_->kv_cache()->try_grow_to_now(blocks_needed + decode_blocks);
+                        cap = kv_manager_->kv_cache()->growth().try_grow_to_now(blocks_needed +
+                                                                                decode_blocks);
                     }
                     if (kv_cancel_now_(*req, blocks_needed, cap)) {
                         IMP_LOG_ERROR(
@@ -254,7 +255,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                     }
                 }
                 // The next grow-ahead step covers a request this size.
-                kv_manager_->kv_cache()->note_admitted(admit_blocks);
+                kv_manager_->kv_cache()->growth().note_admitted(admit_blocks);
             }
 
             hold_decode_reservation_(*req);

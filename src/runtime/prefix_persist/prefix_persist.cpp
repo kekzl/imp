@@ -225,7 +225,7 @@ int PrefixPersist::restore_blocks_(const pp::Loaded& file, cudaStream_t stream,
     // Room through the pool's own allocator: a growable pool grows (capped at free VRAM above its
     // headroom), never sized here. The oldest records that still do not fit are dropped.
     if (kv.num_free_blocks() < n && kv.growable())
-        (void)kv.try_grow_to(kv.total_blocks() + (n - kv.num_free_blocks()));
+        (void)kv.growth().try_grow_to(kv.total_blocks() + (n - kv.num_free_blocks()));
     const int first = n - std::min(n, kv.num_free_blocks());
     std::vector<BlockRef> refs(static_cast<size_t>(n));
     for (int i = first; i < n; ++i) {

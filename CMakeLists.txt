@@ -189,7 +189,7 @@ set(IMP_MEMORY_SOURCES
     src/memory/grow_rows.cpp
     src/memory/mem_account.cpp
     src/memory/kv_cache.cu
-    src/memory/kv_cache_grow.cpp
+    src/memory/kv_pool_growth.cpp
     src/memory/kv_cache_minmax.cpp
     src/memory/kv_cache_scales.cpp
     src/memory/kv_cache_manager.cpp

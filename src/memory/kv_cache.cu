@@ -48,7 +48,11 @@ KVCache::KVCache(int n_layers, int n_kv_heads, int head_dim, QType dtype, int ma
     // Growable: every offset below is computed from max_blocks_, so the CEILING
     // has to be the stride. What is initially usable is the block count the
     // caller could afford, tracked by the id space rather than by the layout.
-    const int usable = plan_growth_(max_blocks, ceiling_blocks);
+    const int usable = max_blocks;
+    if (KVPoolGrowth::can_grow(max_blocks, ceiling_blocks)) {
+        max_blocks_ = ceiling_blocks;  // the stride, and the ceiling
+        growable_ = true;
+    }
     size_t total = static_cast<size_t>(n_layers_) * max_blocks_ * 2 * block_bytes_;
     if (!reserve_pool_(total, usable)) {
         // max_blocks_ is back to the fixed size, so the pool below is the one
@@ -69,8 +73,10 @@ KVCache::KVCache(int n_layers, int n_kv_heads, int head_dim, QType dtype, int ma
         }
         // Zero-initialize the pool so fresh blocks start clean
         IMP_CUDA_CHECK_LOG(cudaMemset(pool_, 0, total));
-    } else if (commit_blocks_(usable) != usable) {
-        throw std::runtime_error("KVCache: growable pool could not commit its initial blocks");
+    } else {
+        sync_growth_view_();
+        if (growth_.commit_blocks(usable) != usable)
+            throw std::runtime_error("KVCache: growable pool could not commit its initial blocks");
     }
     // Attribution comes from VRAMAllocator::allocate() now, under the "kv_cache"
     // tag — noting it here as well double-counted the pool.
@@ -85,7 +91,8 @@ KVCache::KVCache(int n_layers, int n_kv_heads, int head_dim, QType dtype, int ma
     // layout is layer-major and cannot be expressed as a uniform stride).
     if (blocks_.open_slots(usable) != MemError::Ok)
         throw std::runtime_error("KVCache: block id space init failed");
-    usable_blocks_.store(usable, std::memory_order_relaxed);
+    growth_.open(usable);
+    sync_growth_view_();
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +118,8 @@ KVCache::KVCache(AccountingOnly, int n_layers, int n_kv_heads, int head_dim, QTy
     // so the id space and refcounts are already independent of the pool.
     if (blocks_.open_slots(max_blocks) != MemError::Ok)
         throw std::runtime_error("KVCache: block id space init failed");
-    usable_blocks_.store(max_blocks, std::memory_order_relaxed);
+    growth_.open(max_blocks);
+    sync_growth_view_();
 }
 
 std::unique_ptr<KVCache> KVCache::for_accounting(int n_layers, int n_kv_heads, int head_dim, QType dtype,
@@ -140,7 +148,11 @@ KVCache::KVCache(int n_layers, const std::vector<int>& n_kv_heads_per_layer,
     // layer, and the stride must be the ceiling or growth would move every layer's data. If
     // the reservation is then declined, the stride reverts to the affordable size and
     // layout_layers_ runs again, or the offsets would describe a pool never allocated.
-    const int usable = plan_growth_(max_blocks, ceiling_blocks);
+    const int usable = max_blocks;
+    if (KVPoolGrowth::can_grow(max_blocks, ceiling_blocks)) {
+        max_blocks_ = ceiling_blocks;  // the stride, and the ceiling
+        growable_ = true;
+    }
     size_t total = layout_layers_(n_kv_heads_per_layer, head_dim_per_layer);
 
     // Allocate single contiguous pool
@@ -161,8 +173,10 @@ KVCache::KVCache(int n_layers, const std::vector<int>& n_kv_heads_per_layer,
             throw std::runtime_error(msg);
         }
         IMP_CUDA_CHECK_LOG(cudaMemset(pool_, 0, total));
-    } else if (commit_blocks_(usable) != usable) {
-        throw std::runtime_error("KVCache(per-layer): growable pool could not commit its initial blocks");
+    } else {
+        sync_growth_view_();
+        if (growth_.commit_blocks(usable) != usable)
+            throw std::runtime_error("KVCache(per-layer): growable pool could not commit its initial blocks");
     }
 
     // Per-layer mode lays out PerGroup scale planes only (INT8/INT4 PerHead: not yet).
@@ -178,8 +192,9 @@ KVCache::KVCache(int n_layers, const std::vector<int>& n_kv_heads_per_layer,
     // on the first write into that block.
     if (blocks_.open_slots(usable) != MemError::Ok)
         throw std::runtime_error("KVCache(per-layer): block id space init failed");
-    usable_blocks_.store(usable, std::memory_order_relaxed);
+    growth_.open(usable);
     open_swa_group_();
+    sync_growth_view_();
 
     IMP_LOG_INFO("KVCache (per-layer): %zu layers, pool %.2f MiB, max nkv=%d, max hd=%d", (size_t)n_layers_,
                  total / (1024.0 * 1024.0), n_kv_heads_, head_dim_);
@@ -205,8 +220,9 @@ KVCache::KVCache(AccountingOnly, int n_layers, const std::vector<int>& n_kv_head
         layout_layer_scales_(n_kv_heads_per_layer, head_dim_per_layer);
     if (blocks_.open_slots(max_blocks) != MemError::Ok)
         throw std::runtime_error("KVCache(per-layer): block id space init failed");
-    usable_blocks_.store(max_blocks, std::memory_order_relaxed);
+    growth_.open(max_blocks);
     open_swa_group_();
+    sync_growth_view_();
 }
 
 std::unique_ptr<KVCache> KVCache::for_accounting(int n_layers, const std::vector<int>& n_kv_heads_per_layer,
@@ -307,7 +323,7 @@ void KVCache::open_swa_group_() {
 }
 
 KVCache::~KVCache() {
-    stop_grow_ahead_();  // before any region goes: the worker maps into them
+    growth_.stop_grow_ahead();  // before any region goes: the worker maps into them
     // The manager's referents still hold UNTRACKED references at this point
     // (they store ints). abandon() skips the outstanding-ref check; it goes
     // away with the last int-based caller in A7 step 3's final commit.
@@ -358,18 +374,6 @@ KVCache::~KVCache() {
 // Growable pool
 // ---------------------------------------------------------------------------
 
-// Decide the layout stride; returns how many blocks are usable to begin with. Growth is
-// refused rather than faked when the device has no virtual memory management: a pool
-// reporting a ceiling it can never reach would make admission wait for memory that is
-// not coming.
-int KVCache::plan_growth_(int max_blocks, int ceiling_blocks) {
-    if (ceiling_blocks <= max_blocks || vmm_backend() == nullptr)
-        return max_blocks;
-    max_blocks_ = ceiling_blocks;  // the stride, and the ceiling
-    growable_ = true;
-    return max_blocks;
-}
-
 // Reserve address space for the ceiling. False means "not growable"; the caller falls
 // back to the fixed allocation it would have made anyway. A reservation failure must not
 // turn into a load failure, since the fixed path can still serve.
@@ -397,106 +401,12 @@ bool KVCache::reserve_pool_(size_t total_bytes, int fixed_blocks) {
     return true;
 }
 
-// Commit the memory that blocks [0, blocks) occupy, in every layer's region. Returns the
-// number of blocks actually backed, which the caller must believe: a growth that got
-// halfway is half a pool, not a failure. One call per layer region, because the pool is
-// laid out per layer and growth affects every layer at once.
-int KVCache::commit_blocks_(int blocks) {
-    if (!region_ || blocks <= 0)
-        return 0;
-    Backend* be = vmm_backend();
-    const char* base = static_cast<const char*>(pool_);
-    const size_t before = region_.committed();
-    const int first_new = committed_blocks_;  // what to zero, and only that
-    for (int l = 0; l < n_layers_; l++) {
-        const size_t bb = layer_block_bytes_.empty() ? block_bytes_ : layer_block_bytes_[l];
-        if (bb == 0)
-            continue;  // a non-attention layer in a hybrid holds no KV
-        // A sliding-window layer's region is smaller than `blocks` implies, so this commits past
-        // it into the next layer's range: deliberate, since that range belongs to the same
-        // reservation and is wanted anyway; the tail is clamped to the reservation.
-        const size_t want = static_cast<size_t>(blocks) * bb;
-        const size_t k_off = static_cast<const char*>(k_ptr(l, 0)) - base;
-        const size_t v_off = static_cast<const char*>(v_ptr(l, 0)) - base;
-        if (be->commit_range(region_, k_off, want) != MemError::Ok ||
-            be->commit_range(region_, v_off, want) != MemError::Ok) {
-            // Stop at the first layer that cannot be backed. Blocks are only
-            // usable when EVERY layer has memory for them, so the honest
-            // capacity is the one that was fully committed before this.
-            const size_t added = region_.committed() - before;
-            MemAccount::instance().note("kv_cache", static_cast<std::ptrdiff_t>(added));
-            // Once per model load: a refused commit is why a growable pool stays at its
-            // start size and the prefix cache gets reclaimed under load.
-            static LogOnce warned;
-            if (warned.first()) {
-                IMP_LOG_WARN(
-                    "KV cache: growth to %d blocks refused, the driver would not back layer %d "
-                    "(%.0f MiB committed); the pool stays at %d blocks and cached prefixes are "
-                    "reclaimed under load",
-                    blocks, l, region_.committed() / (1024.0 * 1024.0), committed_blocks_);
-            }
-            return committed_blocks_;
-        }
-    }
-    const size_t added = region_.committed() - before;
-    if (added > 0)
-        MemAccount::instance().note("kv_cache", static_cast<std::ptrdiff_t>(added));
-    const auto zero_t0 = std::chrono::steady_clock::now();
-    // Fresh blocks start clean, as the fixed pool's one big memset guarantees; driver-
-    // committed pages carry no such promise, so a block handed out with stale bytes in its
-    // unused tail shows up as rare, unreproducible output rather than an error. Only the new
-    // range is zeroed; the invariant is "a block is clean the first time it is handed out",
-    // tracked by committed_blocks_. Reuse of an already-committed block does NOT re-zero
-    // (matches the fixed pool: attention reads only the slots the sequence wrote).
-    for (int l = 0; l < n_layers_ && blocks > first_new; l++) {
-        const size_t bb = layer_block_bytes_.empty() ? block_bytes_ : layer_block_bytes_[l];
-        if (bb == 0)
-            continue;
-        // Clamp to THIS layer's region: the commit loop above deliberately over-commits past a
-        // sliding-window layer (same reservation, wanted anyway), but this loop had the same
-        // arithmetic with no clamp, so on a pool with windowed layers it wrote past the end of
-        // the reservation (illegal memory access, sticky, took the whole test binary down). For
-        // a windowed layer that is NOT last, the same overrun also zeroes the next layer's live KV.
-        const size_t cap = layer_block_bytes_.empty() ? static_cast<size_t>(max_blocks_)
-                                                      : layer_capacity_(l);
-        const size_t hi = std::min(static_cast<size_t>(blocks), cap);
-        if (hi <= static_cast<size_t>(first_new))
-            continue;  // this layer's region is already fully zeroed
-        const size_t bytes = (hi - static_cast<size_t>(first_new)) * bb;
-        zero_(k_ptr(l, first_new), bytes);
-        zero_(v_ptr(l, first_new), bytes);
-    }
-    // The memsets above run on the LEGACY DEFAULT STREAM (the worker's own stream under
-    // grow-ahead); the engine decodes on a cudaStreamNonBlocking stream with no ordering
-    // relationship to either. Publishing capacity without waiting let a memset retire AFTER the
-    // first KV write into the same blocks, erasing live KV (#1652). Synchronize that stream (not
-    // the device): the only work waited on is these memsets.
-    if (blocks > first_new)
-        zero_fence_();
-    last_zero_ms_ =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - zero_t0).count();
-    // A block is usable only with its scales and metadata backed too (#2483, #2360).
-    if (!commit_scales_(first_new, blocks) || !commit_minmax_(first_new, blocks))
-        return committed_blocks_;
-    committed_blocks_ = blocks;
-    return blocks;
-}
-
-// Fenced by zero_fence_() before commit_blocks_ publishes the blocks.
-void KVCache::zero_(void* dst, size_t bytes) {
-    IMP_CUDA_CHECK_LOG(cudaMemsetAsync(dst, 0, bytes, zero_stream_));
-}
-
-void KVCache::zero_fence_() { IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(zero_stream_)); }
-
-size_t KVCache::committed_bytes() const { return region_ ? region_.committed() : 0; }
-
 double KVCache::probe_residency() {
     if (accounting_only_ || pool_ == nullptr)
         return 0.0;
     // A fixed pool is backed end to end; a growable one only in the committed
     // prefix of every layer region, and that is the only part it may touch.
-    const int backed = growable_ ? committed_blocks_ : max_blocks_;
+    const int backed = growable_ ? growth_.committed_blocks() : max_blocks_;
     constexpr size_t kMinHalf = 1u << 20;   // below this a copy is launch latency
     constexpr size_t kMaxHalf = 64u << 20;  // per region; spread over layers instead
     constexpr size_t kBudget = 512u << 20;  // copied bytes: 1 GiB of traffic, past the 96 MB L2
@@ -525,26 +435,12 @@ double KVCache::probe_residency() {
     return residency_gbps_;
 }
 
-size_t KVCache::bytes_per_block() const {
-    size_t total = 0;
-    for (int l = 0; l < n_layers_; l++) {
-        const size_t bb = layer_block_bytes_.empty() ? block_bytes_
-                                                     : layer_block_bytes_[static_cast<size_t>(l)];
-        total += 2 * bb;  // K and V
-        if (scale_region_ && !layer_is_swa(l))
-            total += 2 * scale_block_bytes(l);  // a windowed layer's plane commits whole at init
-    }
-    if (minmax_region_)
-        total += static_cast<size_t>(n_layers_) * minmax_block_bytes_;  // grows with the block
-    return total;
-}
-
 // The new pool is built whole before the old one is released, so a failure leaves the
 // serving pool untouched; peak is old + new committed blocks and scale planes.
 bool KVCache::raise_ceiling(int ceiling_blocks) {
-    const int usable = usable_blocks_.load(std::memory_order_acquire);
+    const int usable = growth_.usable_blocks();
     // A growable key min/max pool is rebuilt at the new ceiling (no live blocks, nothing to keep).
-    if (accounting_only_ || !growable_ || !region_ || grow_thread_.joinable() ||
+    if (accounting_only_ || !growable_ || !region_ || growth_.grow_ahead_running() ||
         ceiling_blocks <= max_blocks_ || (minmax_pool_ && !minmax_region_))
         return false;
     if (blocks_.live_blocks() != 0 || swa_blocks_.live_blocks() != 0)
@@ -574,13 +470,48 @@ bool KVCache::raise_ceiling(int ceiling_blocks) {
     std::swap(scale_pool_, fresh->scale_pool_);
     std::swap(scale_region_, fresh->scale_region_);
     std::swap(max_blocks_, fresh->max_blocks_);
-    std::swap(committed_blocks_, fresh->committed_blocks_);
+    growth_.swap_committed(fresh->growth_);
     std::swap(layer_k_offset_, fresh->layer_k_offset_);
     std::swap(layer_v_offset_, fresh->layer_v_offset_);
     std::swap(layer_k_scale_offset_, fresh->layer_k_scale_offset_);
     std::swap(layer_v_scale_offset_, fresh->layer_v_scale_offset_);
     std::swap(d_copy_meta_, fresh->d_copy_meta_);  // offsets moved with the stride
+    sync_growth_view_();
     return true;
+}
+
+// The spans growth_ commits and releases, from the arithmetic k_ptr / k_scale_ptr use. Offsets only
+// for a reserved region: nothing else is committed through the view.
+void KVCache::sync_growth_view_() {
+    KvGrowthView v;
+    v.blocks = &blocks_;
+    v.kv = &region_;
+    v.scales = &scale_region_;
+    v.minmax = &minmax_region_;
+    v.minmax_block_bytes = minmax_block_bytes_;
+    v.ceiling = max_blocks_;
+    v.block_size = block_size_;
+    v.growable = growable_;
+    v.accounting_only = accounting_only_;
+    v.layers.resize(static_cast<size_t>(n_layers_));
+    for (int l = 0; l < n_layers_; l++) {
+        KvGrowthView::Layer& ly = v.layers[static_cast<size_t>(l)];
+        ly.block_bytes = block_bytes(l);
+        ly.capacity = layer_capacity_(l);
+        ly.swa = layer_is_swa(l);
+        ly.scale_block_bytes = scale_block_bytes(l);
+        if (region_) {
+            ly.k_off = static_cast<size_t>(static_cast<char*>(k_ptr(l, 0)) - static_cast<char*>(pool_));
+            ly.v_off = static_cast<size_t>(static_cast<char*>(v_ptr(l, 0)) - static_cast<char*>(pool_));
+        }
+        if (scale_region_) {
+            ly.k_scale_off = static_cast<size_t>(static_cast<char*>(k_scale_ptr(l, 0)) -
+                                                 static_cast<char*>(scale_pool_));
+            ly.v_scale_off = static_cast<size_t>(static_cast<char*>(v_scale_ptr(l, 0)) -
+                                                 static_cast<char*>(scale_pool_));
+        }
+    }
+    growth_.set_view(std::move(v));
 }
 
 // ---------------------------------------------------------------------------
@@ -696,7 +627,7 @@ int KVCache::num_free_blocks() const { return blocks_.free_count(); }
 // What may be handed out, which is the whole pool unless it is growable and
 // has not reached its ceiling yet. Admission reads this, so it must never
 // report memory that is reserved but not committed.
-int KVCache::total_blocks() const { return usable_blocks_.load(std::memory_order_relaxed); }
+int KVCache::total_blocks() const { return growth_.usable_blocks(); }
 
 // ---------------------------------------------------------------------------
 // Accessors
