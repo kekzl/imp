@@ -20,7 +20,22 @@
 #include "model/ngram_table.h"
 #include "memory/ssm_state.h"
 
+#include <utility>
+
 namespace imp {
+
+namespace {
+// Verify chunk snapshots of the conv rows beside the GDN state: row 0 (spec_snap_slab) and row 1
+// (spec_snap2_off, one accepted draft adopts it instead of replaying the chunk). Null when absent.
+std::pair<void*, void*> ple_verify_snaps(const InferenceState& state, SSMState* ss) {
+    if (ss == nullptr || state.spec_snap_slab == nullptr)
+        return {};
+    void* snap2 = state.spec_snap2_off == 0
+                      ? nullptr
+                      : ss->extra_state_in(static_cast<char*>(state.spec_snap_slab) + state.spec_snap2_off);
+    return {ss->extra_state_in(state.spec_snap_slab), snap2};
+}
+}  // namespace
 
 bool LayerExtras::ple_alloc_(int max_tokens) {
     const NGramTable* tab = svc_.model->ngram_table();
@@ -163,8 +178,7 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
     const int kernel = static_cast<int>(L.ple_conv1d.numel() / channels);
     const int64_t slot_stride = batched ? static_cast<int64_t>(ss->slot_stride_bytes() / sizeof(uint16_t))
                                         : 0;
-    // Verify chunk: row-0 snapshot with the GDN state (spec_snap_slab), commit only the real rows.
-    void* snap = (!batched && state.spec_snap_slab) ? ss->extra_state_in(state.spec_snap_slab) : nullptr;
+    const auto [snap, snap2] = batched ? std::pair<void*, void*>{} : ple_verify_snaps(state, ss);
     ple_conv_add({.gv = &key,
                   .gvn = &keyn,
                   .w = &L.ple_conv1d,
@@ -179,7 +193,8 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
                   .stream = stream,
                   .snap_state = snap,
                   .d_snap_n = state.d_snap_n,
-                  .d_real_n = batched ? nullptr : state.d_chunk_len});
+                  .d_real_n = batched ? nullptr : state.d_chunk_len,
+                  .snap2_state = snap2});
 }
 
 void LayerExtras::ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx,
