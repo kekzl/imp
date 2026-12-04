@@ -11,7 +11,7 @@ namespace pdl {
 // ProgrammaticStreamSerialization; falls back to plain <<<>>> when PDL is
 // off/unavailable. Registration is the promise that a kernel calls
 // pdl_wait() before its first access to mutable global memory (contract:
-// core/pdl_device.cuh; cuda_graph.cu only converts an edge when the CONSUMER
+// core/pdl_device.cuh; cuda_graph_capture.cpp only converts an edge when the CONSUMER
 // is registered); a kernel without pdl_wait() must never be registered.
 // Usage: pdl::launch(my_kernel, grid, block, smem, stream, arg1, arg2, ...);
 template <typename KernelFunc, typename... Args>

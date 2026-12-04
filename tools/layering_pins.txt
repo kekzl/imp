@@ -26,4 +26,4 @@ model   vision/qwen3vl_vision_load.h            1   multimodal_wrapper.cpp route
 model   vision/vision_model.h                   2   model.cpp / hf_config_loader.cpp own the VisionModel
 model   vision/vision_family.h                  1   multimodal_wrapper.cpp asks the vision family registry which tower to parse
 quant   compute/gemm.h                          1   the one dispatch edge SETTLED G records: nvfp4_gemm.cu registers into the GEMM dispatch
-vision  runtime/cuda_graph.h                    1   CudaGraphRunner member for the encode graph; P0-2 priced in SETTLED H, not split out of cuda_graph.cu
+vision  runtime/cuda_graph.h                    1   CudaGraphRunner member for the encode graph; P0-2 priced in SETTLED H, header shared by cuda_graph_capture.cpp and cuda_graph.cu

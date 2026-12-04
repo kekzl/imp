@@ -515,3 +515,14 @@ The 14 LM-head helpers (ragged row compaction, Mxfp4Gemv / Fp8Cache / Nvfp4 / Dp
 | `src/exec/lm_head_exec.h` | new | 36 | none |
 
 Single-TU rebuild (`ninja -j1`, ccache off, `.ninja_log`, 2 runs): `executor_forward.cu` 3952 / 4082 ms before, 3765 / 3750 ms after; `lm_head_exec.cpp` 1011 / 1120 ms. An LM-head edit recompiles the ~1.1 s host TU instead of the ~4.0 s nvcc TU.
+
+## 2026-12-04: `cuda_graph.cu` capture half to a host TU, `[allow]` removed
+
+The old reason ("mode-resolve + barrier insert") was stale: `get_capture_mode` returns a constant, no barrier insert exists. Old `:1-491` (`apply_pdl_edges`, `CudaGraphCapture`, `abort_stream_capture`, `CudaGraphRunner`) had 0 `__device__` / `__global__` / `__constant__` / `<<<` and no floating-point arithmetic; it moved unchanged (one clang-format rewrap) to `src/runtime/cuda_graph_capture.cpp` (host C++, not in `cmake/from_nvcc_sources.cmake`: nothing to contract). `trim_graph_mem` lost its anonymous namespace and is declared in `cuda_graph.h` (both halves call it). `CudaGraphConditionalRunner`, `post_decode_step_kernel` and `pipeline_advance_kernel` stay nvcc in `cuda_graph.cu` (name kept: a renamed file is all-new lines to the changed-lines clang-format gate); only this half needs `exec/executor.h`.
+
+| file | code LOC before | code LOC after | project headers before / after | `[allow]` |
+|---|---:|---:|---:|---|
+| `src/runtime/cuda_graph.cu` | 1083 (pin 1118) | 727 (TU warn 600, hard 800) | 113 / 113 | entry deleted |
+| `src/runtime/cuda_graph_capture.cpp` | new | 364 (hard 800) | - / 14 | none |
+
+Single-TU rebuild (`ninja -j1`, ccache off, `.ninja_log`, 2 runs): `cuda_graph.cu` 3444 / 3413 ms before, 3306 / 3311 ms after; `cuda_graph_capture.cpp` 372 / 369 ms. A capture or `CudaGraphRunner` edit recompiles the ~0.37 s host TU instead of the ~3.4 s nvcc TU, and an `exec/executor.h` edit no longer reaches it.
