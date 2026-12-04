@@ -8,6 +8,8 @@
 #include "compute/attention_fmha_sm120.h"
 #include "compute/attention_paged_common.cuh"
 #include "compute/fmha_sm120_tile_select.h"
+#include "compute/fa2_tile_ops.cuh"
+#include "compute/fa2_window_state.cuh"
 #include "core/cuda_static_reset.h"
 #include "core/device_info.h"
 #include "core/log_once.h"
@@ -555,135 +557,24 @@ bool fmha_sm120_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, Tenso
 // cp.async double-buffers K/V for tile j+1 while tile j computes; K converts f16->fp8 inline
 // at QK operand-fetch (spare ALU on this barrier-bound kernel).
 
-__device__ __forceinline__ uint32_t pack2_f2h(float a, float b) {
-    const __half2 h = __floats2half2_rn(a, b);
-    return static_cast<uint32_t>(__half_as_ushort(__low2half(h))) |
-           (static_cast<uint32_t>(__half_as_ushort(__high2half(h))) << 16);
-}
-// ldsm_x4: one warp instruction loads four 8x8 b16 tiles from smem, replacing several scalar
-// LDS per MMA operand fetch. Non-trans form delivers fragments in MMA A/B register order;
-// .trans transposes each 8x8 during delivery - the V[kv][hd]->B[k][n] turn PV needs, killing
-// strided 2-byte V loads and pack2 PRMTs.
-__device__ __forceinline__ void ldsm_x4(uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3,
-                                        const half* smem_row) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
-    uint32_t a = static_cast<uint32_t>(__cvta_generic_to_shared(smem_row));
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
-                 : "r"(a));
-#else
-    r0 = r1 = r2 = r3 = 0;
-    (void)smem_row;
-#endif
-}
-__device__ __forceinline__ void ldsm_x4_trans(uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3,
-                                              const half* smem_row) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
-    uint32_t a = static_cast<uint32_t>(__cvta_generic_to_shared(smem_row));
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
-                 : "r"(a));
-#else
-    r0 = r1 = r2 = r3 = 0;
-    (void)smem_row;
-#endif
-}
-__device__ __forceinline__ float quad_max(float v) {
-    v = fmaxf(v, __shfl_xor_sync(0xFFFFFFFF, v, 1));
-    v = fmaxf(v, __shfl_xor_sync(0xFFFFFFFF, v, 2));
-    return v;
-}
-__device__ __forceinline__ float quad_sum(float v) {
-    v += __shfl_xor_sync(0xFFFFFFFF, v, 1);
-    v += __shfl_xor_sync(0xFFFFFFFF, v, 2);
-    return v;
-}
-
-// cp.async primitives (cp_async_cg_16 / cp_async_commit / cp_async_wait_group)
-// come from compute/attention_paged_common.cuh (included above).
-
-// Prefetch Bkv x HD KV tile (raw f16) via cp.async into double-buffer slots. Bank-conflict
-// padding: head_dim=128 row stride is exactly 32 banks, aliasing every row onto the same banks.
-//   K/V (halfs): +8B -> stride 136B (preserves 16B cp.async alignment), cuts wide reads to ~2-way.
-constexpr int FA2_KV_PAD = 8;  // extra halfs per K/V row (16 B, cp.async-aligned)
-
-// Out-of-range rows: K left stale (masked out in the score step), V zero-filled
-// (P=0 for those cols, but 0*NaN=NaN would poison O, so V must be finite).
-template <int HD, int BKV = 64>
-__device__ __forceinline__ void prefetch_kv_tile(half* K_dst, half* V_dst, const half* K_ptr,
-                                                 const half* V_ptr, int kv_start, int seq_kv,
-                                                 int64_t kv_row_stride, int tid, int nthreads) {
-    constexpr int Bkv = BKV;
-    constexpr int VEC = 8;                  // 8 halfs = 16 B per cp.async
-    constexpr int vecs_per_row = HD / VEC;  // 16
-    constexpr int total_vecs = Bkv * vecs_per_row;
-    constexpr int KVS = HD + FA2_KV_PAD;  // padded smem row stride (halfs)
-    for (int vi = tid; vi < total_vecs; vi += nthreads) {
-        int r = vi / vecs_per_row;
-        int c = (vi % vecs_per_row) * VEC;
-        if (kv_start + r < seq_kv) {
-            const half* ks = K_ptr + ((int64_t)(kv_start + r) * kv_row_stride) + c;
-            const half* vs = V_ptr + ((int64_t)(kv_start + r) * kv_row_stride) + c;
-            cp_async_cg_16(&K_dst[(r * KVS) + c], ks);
-            cp_async_cg_16(&V_dst[(r * KVS) + c], vs);
-        } else {
-            *reinterpret_cast<uint4*>(&V_dst[(r * KVS) + c]) = make_uint4(0, 0, 0, 0);
-        }
-    }
-}
-
-// Split K/V loaders for the TWOSLOT pipeline: K and V of a tile load in
-// different phases (V under QK compute, next K under PV compute), so each
-// needs its own issue point. Same OOR policy as the combined loader.
-template <int HD, int BKV = 64>
-__device__ __forceinline__ void prefetch_k_tile(half* K_dst, const half* K_ptr, int kv_start, int seq_kv,
-                                                int64_t kv_row_stride, int tid, int nthreads) {
-    constexpr int VEC = 8;
-    constexpr int vecs_per_row = HD / VEC;
-    constexpr int total_vecs = BKV * vecs_per_row;
-    constexpr int KVS = HD + FA2_KV_PAD;
-    for (int vi = tid; vi < total_vecs; vi += nthreads) {
-        int r = vi / vecs_per_row;
-        int c = (vi % vecs_per_row) * VEC;
-        if (kv_start + r < seq_kv)
-            cp_async_cg_16(&K_dst[(r * KVS) + c], K_ptr + ((int64_t)(kv_start + r) * kv_row_stride) + c);
-    }
-}
-
-template <int HD, int BKV = 64>
-__device__ __forceinline__ void prefetch_v_tile(half* V_dst, const half* V_ptr, int kv_start, int seq_kv,
-                                                int64_t kv_row_stride, int tid, int nthreads) {
-    constexpr int VEC = 8;
-    constexpr int vecs_per_row = HD / VEC;
-    constexpr int total_vecs = BKV * vecs_per_row;
-    constexpr int KVS = HD + FA2_KV_PAD;
-    for (int vi = tid; vi < total_vecs; vi += nthreads) {
-        int r = vi / vecs_per_row;
-        int c = (vi % vecs_per_row) * VEC;
-        if (kv_start + r < seq_kv) {
-            cp_async_cg_16(&V_dst[(r * KVS) + c], V_ptr + ((int64_t)(kv_start + r) * kv_row_stride) + c);
-        } else {
-            *reinterpret_cast<uint4*>(&V_dst[(r * KVS) + c]) = make_uint4(0, 0, 0, 0);
-        }
-    }
-}
-
 // QK via mma.m16n8k16.f16, full accuracy: the short-sequence path replacing materialized
 // cuBLAS+softmax below fmha_prefill_threshold (the e4m3 QK variant compounded noise, #511/#512).
 // TWOSLOT (#597): one K slot + one V slot (not a double-buffer) keeps the full Bkv=64 tile at
 // ~35KB smem, seating 2 CTAs/SM with half BKV=32's per-tile barrier overhead.
 // PVF16 (#667): f16-accumulate PV, O as packed half2 - safe since online-softmax O is a convex
 // combination of V rows (weights in [0,1]); halves PV MMA cost and O register footprint.
-template <int Bq, int HD, bool F16ACC = false, int BKV = 64, bool TWOSLOT = false, bool PVF16 = false>
+template <int Bq, int HD, bool F16ACC = false, int BKV = 64, bool TWOSLOT = false, bool PVF16 = false,
+          bool WIN = false>
 __device__ __forceinline__ void fmha_sm120_fa2_body(const half* __restrict__ Q, const half* __restrict__ K,
                                                     const half* __restrict__ V, half* __restrict__ O,
                                                     int batch_size, int seq_q, int seq_kv, int n_heads,
                                                     int n_kv_heads, float scale, bool causal,
                                                     int sliding_window, float softcap, int q_offset,
                                                     const int* __restrict__ d_kv_len, bool heavy_first,
-                                                    const half* __restrict__ sinks) {
+                                                    const half* __restrict__ sinks, const Fa2Window win) {
     constexpr int Bkv = BKV;
-    static_assert(BKV % 16 == 0 && (BKV / 8) % 2 == 0, "QK n-pair loop and PV K-groups need BKV % 16 == 0");
+    static_assert(BKV % 16 == 0, "QK n-pair loop and PV K-groups need BKV % 16 == 0");
+    static_assert((BKV / 8) % 2 == 0, "QK n-pair loop needs an even count of 8-col groups");
     constexpr int head_dim = HD;
     // Each warp owns one 16-row tile (mma m16) → warps = Bq/16, threads = warps*32.
     // Bq=128 → 8 warps/256 thr (large seq, max latency-hiding); Bq=64 → 4 warps/128 thr
@@ -723,6 +614,7 @@ __device__ __forceinline__ void fmha_sm120_fa2_body(const half* __restrict__ Q, 
     const int64_t kv_row_stride = (int64_t)n_kv_heads * head_dim;
     const half* Q_ptr = Q + ((int64_t)batch_idx * seq_q * q_row_stride) + ((int64_t)q_start * q_row_stride) +
                         ((int64_t)head_idx * head_dim);
+    // Windowed (Fa2Window): fa2_launch passes K/V shifted back by kv_base rows, so tiles keep absolute rows.
     const half* K_ptr = K + ((int64_t)batch_idx * seq_kv * kv_row_stride) + ((int64_t)kv_head * head_dim);
     const half* V_ptr = V + ((int64_t)batch_idx * seq_kv * kv_row_stride) + ((int64_t)kv_head * head_dim);
     half* O_ptr = O + ((int64_t)batch_idx * seq_q * q_row_stride) + ((int64_t)q_start * q_row_stride) +
@@ -735,7 +627,7 @@ __device__ __forceinline__ void fmha_sm120_fa2_body(const half* __restrict__ Q, 
     extern __shared__ char smem[];
     // Double-buffer mode: K_buf/V_buf are [2][Bkv*KVSTRIDE]. TWOSLOT mode:
     // one slot each — half the footprint, rotation handled by load phases.
-    constexpr int KV_SLOTS = TWOSLOT ? 1 : 2;
+    constexpr int KV_SLOTS = 2 - static_cast<int>(TWOSLOT);  // TWOSLOT: 1 K + 1 V slot, else double buffer
     half* K_buf = reinterpret_cast<half*>(smem);                              // [KV_SLOTS][Bkv*KVSTRIDE] f16
     half* V_buf = K_buf + static_cast<ptrdiff_t>(KV_SLOTS * Bkv * KVSTRIDE);  // [KV_SLOTS][Bkv*KVSTRIDE] f16
 
@@ -758,6 +650,11 @@ __device__ __forceinline__ void fmha_sm120_fa2_body(const half* __restrict__ Q, 
     int num_kv_tiles, first_kv_tile;
     compute_kv_tile_bounds(q_start, Bq, Bkv, seq_q, seq_kv, causal, sliding_window, first_kv_tile,
                            num_kv_tiles, q_offset);
+    // Windowed scan (Fa2Window, WIN = fmha_sm120_fa2_kernel_win): this window's tiles, the resumed state.
+    // if constexpr at the call: even an empty hook call moved the hd 128 2-CTA instance from stack 40 to 48.
+    if constexpr (WIN)
+        fa2_window_begin<WIN, NTHREADS, N_O, PVF16>(win, Bkv, first_kv_tile, num_kv_tiles, mA, mB, lA, lB,
+                                                    O_frag, O_h2);
     // prologue: kick off the first KV tile's load into buffer slot 0.
     // TWOSLOT: K only — V_0 issues at the top of the first loop iteration so
     // its load overlaps QK_0's MMAs.
@@ -1138,6 +1035,9 @@ __device__ __forceinline__ void fmha_sm120_fa2_body(const half* __restrict__ Q, 
         __syncthreads();
     }
 
+    // A non-final window also writes its partial O below; the final window overwrites every row.
+    if constexpr (WIN)
+        fa2_window_end<WIN, NTHREADS, N_O, PVF16>(win, mA, mB, lA, lB, O_frag, O_h2);
     // ---- normalize by row sum and write O ----
     float invA = (lA > 0.f) ? (1.0f / lA) : 0.f;
     float invB = (lB > 0.f) ? (1.0f / lB) : 0.f;
@@ -1174,7 +1074,8 @@ __global__ void fmha_sm120_fa2_kernel(const half* __restrict__ Q, const half* __
                                       const half* __restrict__ sinks = nullptr) {
     fmha_sm120_fa2_body<Bq, HD, F16ACC, BKV, TWOSLOT, PVF16>(Q, K, V, O, batch_size, seq_q, seq_kv, n_heads,
                                                              n_kv_heads, scale, causal, sliding_window,
-                                                             softcap, q_offset, d_kv_len, heavy_first, sinks);
+                                                             softcap, q_offset, d_kv_len, heavy_first, sinks,
+                                                             Fa2Window{});
 }
 
 // Dense FA2 (process_diag_fa2_dense_2cta): the Bq=128 TWOSLOT instance at two CTAs per SM.
@@ -1186,7 +1087,23 @@ __global__ void __launch_bounds__(Bq / 16 * 32, 2) fmha_sm120_fa2_kernel_2cta(
     bool heavy_first = true, const half* __restrict__ sinks = nullptr) {
     fmha_sm120_fa2_body<Bq, HD, F16ACC, BKV, TWOSLOT, PVF16>(Q, K, V, O, batch_size, seq_q, seq_kv, n_heads,
                                                              n_kv_heads, scale, causal, sliding_window,
-                                                             softcap, q_offset, d_kv_len, heavy_first, sinks);
+                                                             softcap, q_offset, d_kv_len, heavy_first, sinks,
+                                                             Fa2Window{});
+}
+
+// Windowed FA2 (Fa2Window, HD=256 instances only): its own entry point, so the plain kernels keep their
+// parameter list and SASS (kernel-resources pins unchanged).
+template <int Bq, int HD, bool F16ACC, int BKV, bool TWOSLOT, bool PVF16>
+__global__ void fmha_sm120_fa2_kernel_win(const half* __restrict__ Q, const half* __restrict__ K,
+                                          const half* __restrict__ V, half* __restrict__ O, int batch_size,
+                                          int seq_q, int seq_kv, int n_heads, int n_kv_heads, float scale,
+                                          bool causal, int sliding_window, float softcap, int q_offset,
+                                          bool heavy_first, const half* __restrict__ sinks,
+                                          const Fa2Window win) {
+    fmha_sm120_fa2_body<Bq, HD, F16ACC, BKV, TWOSLOT, PVF16, true>(Q, K, V, O, batch_size, seq_q, seq_kv,
+                                                                   n_heads, n_kv_heads, scale, causal,
+                                                                   sliding_window, softcap, q_offset, nullptr,
+                                                                   heavy_first, sinks, win);
 }
 
 // Q stays in registers (loop-invariant A-fragments loaded once from global): no smem tile, which
@@ -1212,28 +1129,29 @@ static decltype(&fmha_sm120_fa2_kernel<128, 128>) fa2_hd64_kernel(long blocks_12
                    : fmha_sm120_fa2_kernel<64, 64, false, 64>;
 }
 
-bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, float scale,
-                            bool causal, int sliding_window, float softcap, cudaStream_t stream, int q_offset,
-                            const int* d_kv_len, const half* sinks) {
-    if (Q.qtype != QType::F16)
-        return false;
-    const int batch_size = static_cast<int>(Q.shape[0]);
-    const int seq_q = static_cast<int>(Q.shape[1]);
-    const int n_heads = static_cast<int>(Q.shape[2]);
-    const int head_dim = static_cast<int>(Q.shape[3]);
-    const int seq_kv = static_cast<int>(K.shape[1]);
-    const int n_kv_heads = static_cast<int>(K.shape[2]);
+using Fa2KernelFn = decltype(&fmha_sm120_fa2_kernel<128, 128>);
+using Fa2WinKernelFn = decltype(&fmha_sm120_fa2_kernel_win<64, 256, true, 64, true, true>);
 
-    if (n_kv_heads == 0 || n_heads % n_kv_heads != 0)
-        return false;
-    if (seq_q == 0 || seq_kv == 0)
-        return false;
+// The FA2 instance for one Q shape; kern == nullptr: declined.
+struct Fa2Choice {
+    Fa2KernelFn kern = nullptr;
+    Fa2WinKernelFn win_kern = nullptr;  // HD=256 only
+    int Bq = 0;
+    int Bkv = 0;
+    bool twoslot = false;
+    bool f16acc = false;
+    bool pv_f16 = false;
+    size_t smem = 0;
+};
+
+static Fa2Choice fa2_choose(int seq_q, int batch_size, int n_heads, int head_dim) {
+    Fa2Choice c;
     // HD=128 is the tuned mainline. HD=256 (Qwen3.6 hybrids, gemma-class) is a stage-1 port, default
     // on since #932: fixed Bq=64/Bkv=64/TWOSLOT (a double buffer at HD=256 needs 135KB smem > the 99KB
     // opt-in; TWOSLOT fits at 67.6KB). HD=64 (gpt-oss): f32 accumulators for QK and PV. gpt-oss has no
     // QK norm: f16-accumulated raw logits moved its PPL 308.48 (cuBLAS) -> 267.28.
     if (head_dim != 128 && head_dim != 64 && !(head_dim == 256 && imp::process_diag_fa2_hd256()))
-        return false;
+        return c;
 
     const int max_smem = device_attr_or_0(cudaDevAttrMaxSharedMemoryPerBlockOptin);  // 0: declines below
     const int sm_count = device_sm_count_or_0();                                     // 0: tile bands only
@@ -1253,7 +1171,7 @@ bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, T
     bool pv_f16 = f16acc && imp::process_diag_fa2_pv_f16acc();
     int Bq, Bkv;
     bool twoslot = false;
-    decltype(&fmha_sm120_fa2_kernel<128, 128>) kern;
+    Fa2KernelFn kern;
     if (head_dim == 256) {
         // Stage-1 HD=256 port: Bq=64 (4 warps), TWOSLOT keeps the full Bkv=64 tile at 67.6KB
         // (double-buffer needs 135KB). Registers ~2x the HD=128 profile, so pv_f16 is preferred;
@@ -1262,6 +1180,9 @@ bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, T
         kern = pv_f16   ? fmha_sm120_fa2_kernel<64, 256, true, 64, true, true>
                : f16acc ? fmha_sm120_fa2_kernel<64, 256, true, 64, true>
                         : fmha_sm120_fa2_kernel<64, 256, false, 64, true>;
+        c.win_kern = pv_f16   ? fmha_sm120_fa2_kernel_win<64, 256, true, 64, true, true>
+                     : f16acc ? fmha_sm120_fa2_kernel_win<64, 256, true, 64, true, false>
+                              : fmha_sm120_fa2_kernel_win<64, 256, false, 64, true, false>;
     } else if (head_dim == 64) {
         f16acc = pv_f16 = false;
         Bkv = 64;
@@ -1293,13 +1214,38 @@ bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, T
 
     const size_t smem = compute_smem_fa2(head_dim, Bkv, twoslot);
     if (smem > (size_t)max_smem)
+        return c;
+    return {kern, c.win_kern, Bq, Bkv, twoslot, f16acc, pv_f16, smem};
+}
+
+// fmha_sm120_fa2_prefill and its windowed form; seq_kv = the context length (K.shape[1] unwindowed).
+static bool fa2_launch(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, float scale, bool causal,
+                       int sliding_window, float softcap, cudaStream_t stream, int q_offset, int seq_kv,
+                       const int* d_kv_len, const half* sinks, const Fa2Window& win) {
+    if (Q.qtype != QType::F16)
+        return false;
+    const int batch_size = static_cast<int>(Q.shape[0]);
+    const int seq_q = static_cast<int>(Q.shape[1]);
+    const int n_heads = static_cast<int>(Q.shape[2]);
+    const int head_dim = static_cast<int>(Q.shape[3]);
+    const int n_kv_heads = static_cast<int>(K.shape[2]);
+
+    if (n_kv_heads == 0 || n_heads % n_kv_heads != 0)
+        return false;
+    if (seq_q == 0 || seq_kv == 0)
+        return false;
+    const Fa2Choice ch = fa2_choose(seq_q, batch_size, n_heads, head_dim);
+    const bool windowed = win.state != nullptr;  // else win is empty or one window at kv_base 0
+    if (ch.kern == nullptr || (windowed && ch.win_kern == nullptr))
         return false;
 
-    const int num_q_tiles = (seq_q + Bq - 1) / Bq;
+    const int num_q_tiles = (seq_q + ch.Bq - 1) / ch.Bq;
     dim3 grid(num_q_tiles, batch_size * n_heads);
-    dim3 block(SM120_WARP_SIZE, Bq / 16);  // warps = Bq/16
-    cudaError_t aerr = cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                            static_cast<int>(smem));
+    dim3 block(SM120_WARP_SIZE, ch.Bq / 16);  // warps = Bq/16
+    const void* fn = windowed ? reinterpret_cast<const void*>(ch.win_kern)
+                              : reinterpret_cast<const void*>(ch.kern);
+    cudaError_t aerr = cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                            static_cast<int>(ch.smem));
     if (aerr != cudaSuccess)
         return false;
 
@@ -1308,17 +1254,58 @@ bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, T
         IMP_LOG_INFO(
             "FMHA FA2 register-resident kernel ACTIVE (hd=%d, Bq=%d, Bkv=%d, qk=f16, qk_acc=%s, "
             "pv_acc=%s, kv_buf=%s, smem=%zu B, seq_q=%d seq_kv=%d)",
-            head_dim, Bq, Bkv, f16acc ? "f16" : "f32", pv_f16 ? "f16" : "f32", twoslot ? "twoslot" : "dbuf",
-            smem, seq_q, seq_kv);
+            head_dim, ch.Bq, ch.Bkv, ch.f16acc ? "f16" : "f32", ch.pv_f16 ? "f16" : "f32",
+            ch.twoslot ? "twoslot" : "dbuf", ch.smem, seq_q, seq_kv);
     }
-    kern<<<grid, block, smem, stream>>>(reinterpret_cast<const half*>(Q.data),
-                                        reinterpret_cast<const half*>(K.data),
-                                        reinterpret_cast<const half*>(V.data),
-                                        reinterpret_cast<half*>(O.data), batch_size, seq_q, seq_kv, n_heads,
-                                        n_kv_heads, scale, causal, sliding_window, softcap, q_offset,
-                                        d_kv_len, imp::process_diag_fa2_heavy_first(), sinks);
-    IMP_CUDA_CHECK_LAUNCH();
+    const auto* q = reinterpret_cast<const half*>(Q.data);
+    const auto* k = reinterpret_cast<const half*>(K.data);
+    const auto* v = reinterpret_cast<const half*>(V.data);
+    auto* o = reinterpret_cast<half*>(O.data);
+    const bool heavy_first = imp::process_diag_fa2_heavy_first();
+    if (windowed) {
+        // K/V row 0 is absolute row kv_base; the kernel indexes absolute rows (batch 1).
+        const uintptr_t shift = (uintptr_t)win.kv_base * n_kv_heads * head_dim * sizeof(half);
+        ch.win_kern<<<grid, block, ch.smem, stream>>>(q, reinterpret_cast<const half*>((uintptr_t)k - shift),
+                                                      reinterpret_cast<const half*>((uintptr_t)v - shift), o,
+                                                      batch_size, seq_q, seq_kv, n_heads, n_kv_heads, scale,
+                                                      causal, sliding_window, softcap, q_offset, heavy_first,
+                                                      sinks, win);
+        IMP_CUDA_CHECK_LAUNCH();
+    } else {
+        ch.kern<<<grid, block, ch.smem, stream>>>(q, k, v, o, batch_size, seq_q, seq_kv, n_heads, n_kv_heads,
+                                                  scale, causal, sliding_window, softcap, q_offset, d_kv_len,
+                                                  heavy_first, sinks);
+        IMP_CUDA_CHECK_LAUNCH();
+    }
     return true;
+}
+
+bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, float scale,
+                            bool causal, int sliding_window, float softcap, cudaStream_t stream, int q_offset,
+                            const int* d_kv_len, const half* sinks) {
+    return fa2_launch(Q, K, V, O, scale, causal, sliding_window, softcap, stream, q_offset,
+                      static_cast<int>(K.shape[1]), d_kv_len, sinks, Fa2Window{});
+}
+
+bool fmha_sm120_fa2_prefill_window(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, float scale,
+                                   int sliding_window, float softcap, cudaStream_t stream, int q_offset,
+                                   int seq_kv, const Fa2Window& win, const half* sinks) {
+    // fmha_sm120_fa2_kernel_win: HD=256 only. Without state: one window from row 0 (the plain kernel).
+    if (Q.shape[0] != 1 || Q.shape[3] != 256 || win.kv_base % 64 != 0 ||
+        (win.state == nullptr && (win.load || win.store || win.kv_base != 0)))
+        return false;
+    // The sink seed rides in the resumed state: a loading window must not seed again (fa2_window_begin).
+    return fa2_launch(Q, K, V, O, scale, /*causal=*/true, sliding_window, softcap, stream, q_offset, seq_kv,
+                      nullptr, win.load ? nullptr : sinks, win);
+}
+
+size_t fmha_sm120_fa2_state_bytes(int seq_q, int batch, int n_heads, int head_dim) {
+    const Fa2Choice ch = head_dim == 256 ? fa2_choose(seq_q, batch, n_heads, head_dim) : Fa2Choice{};
+    if (ch.kern == nullptr || seq_q <= 0)
+        return 0;
+    const size_t words = fa2_state_words(head_dim / 8, ch.pv_f16);
+    const size_t ctas = (size_t)((seq_q + ch.Bq - 1) / ch.Bq) * batch * n_heads;
+    return ctas * (size_t)(ch.Bq / 16 * SM120_WARP_SIZE) * words * sizeof(uint32_t);
 }
 
 }  // namespace imp

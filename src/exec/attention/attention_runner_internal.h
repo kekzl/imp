@@ -16,8 +16,11 @@
 #include "compute/attention_apa.h"
 #include "compute/attention_ra2.h"
 #include "compute/dispatch_paths.h"  // AttnPrefillOuter
+#include "compute/fa2_kv_window.h"
+#include "compute/fa2_kv_window_plan.h"
 #include "compute/kv_gather.h"
 #include "core/fallback_site.h"
+#include "core/log_once.h"
 #include "core/logging.h"
 #include "exec/inference_state.h"
 #include "memory/kv_cache.h"
@@ -211,6 +214,17 @@ struct ApaPagedPrefillArgs {
     if (a.ra2_prefill && attention_ra2_prefill(q, k, v, o, n, kv_len, nh, nkv, hd, scale, q_offset, stream))
         return AttnPrefillOuter::RA2;
     return AttnPrefillOuter::UNSET;
+}
+
+// Whether try_fp4_prefill may take this chunk (APA serves hd 128 only): those tiers read whole K/V
+// tensors, so such a chunk keeps the full-context gather instead of the windowed FA2.
+[[nodiscard]] static bool fp4_prefill_may_serve(const DispatchPolicy& rcfg, int n, int kv_len, int hd,
+                                                int sliding_window, float softcap, const void* sinks) {
+    const auto& a = attention_section(rcfg);
+    if ((!a.ra2_prefill && a.apa_eps <= 0.0f) || sliding_window > 0 || softcap != 0.0f || sinks != nullptr ||
+        process_diag_deterministic())
+        return false;
+    return a.ra2_prefill || (hd == 128 && apa_serves(a, n, kv_len));
 }
 
 // hd=512 prefill whose rows do not depend on n or q_offset (#2167), single-shot and chunk alike: split-D

@@ -356,6 +356,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/gemm_q4k.cu
     src/compute/gemm_q8_0_dense.cu
     src/compute/kv_gather.cu
+    src/compute/fa2_kv_window.cpp
     src/compute/attention_paged.cu
     src/compute/attention_paged_reduce.cu
     src/compute/attention_paged_fp8.cu
@@ -1675,6 +1676,7 @@ if(IMP_BUILD_TESTS)
         tests/test_qsa_indexer.cpp
         tests/test_attention_paged_reduce.cpp
         tests/test_attention_chunked.cu
+        tests/test_fa2_kv_window.cpp
         tests/test_sparse_attn_select.cpp
         tests/test_sparse_prefill.cpp
     )

@@ -199,6 +199,8 @@ public:
     void set_kv_block_size(int n) noexcept { kv_block_size_ = n > 0 ? n : kKVBlockSize; }
     // KV dtype the engine will build the pool with; sizes the expert cache's share of unused KV room.
     void set_kv_cache_dtype(QType q) noexcept { kv_plan_dtype_ = q; }
+    // KV tokens the expert cache regrow leaves free, 0 = max_seq_len (an auto context keeps only its floor).
+    void set_kv_regrow_keep_tokens(int n) noexcept { kv_keep_tokens_ = n; }
     // Resolved prefill chunk (0 = unchunked): init() sizes per-forward workspaces for
     // max(chunk, 2048) rows instead of 4096 (Qwen3-14B-Q6_K: -363 MiB).
     void set_prefill_chunk(int n) noexcept { prefill_chunk_ = n; }
@@ -366,6 +368,7 @@ private:
     QType kv_plan_dtype_ = QType::F16;
     int kv_ctx_tokens_ = 0;  // engine max_seq_len as init() got it
     int kv_ctx_batch_ = 0;   // engine max_batch_size, 0 = unknown
+    int kv_keep_tokens_ = 0;  // set_kv_regrow_keep_tokens
 
     // gemm_nvfp4 M>1 fallback workspace descriptor: qscratch_.nvfp4_dequant points here (audit D-9);
     // workspace/ (WorkspacePlanner) owns the buffer behind it and fills or clears it.
@@ -543,7 +546,8 @@ private:
                       expert_cache_layers_,
                       kv_plan_dtype_,
                       kv_ctx_tokens_,
-                      kv_ctx_batch_};
+                      kv_ctx_batch_,
+                      kv_keep_tokens_};
     GemmRouter gemm_{svc_};
     ExecSampler sampler_{svc_, gemm_};
     ExecSteering steering_{svc_, sampler_};

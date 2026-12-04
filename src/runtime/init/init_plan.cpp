@@ -3,11 +3,13 @@
 // template and the model fingerprint. Free functions over explicit inputs (init/engine_init_plan.h).
 
 #include "runtime/init/engine_init_plan.h"
+#include "runtime/auto_context_plan.h"
 
 #include "core/config/attention.h"
 #include "core/config/kv_cache.h"
 #include "core/config/moe.h"
 #include "core/kv_dtype.h"
+#include "core/process_diag.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/expert_batch_policy.h"
@@ -298,19 +300,37 @@ bool init_dspark(SpecDecoder& spec, bool offloaded, EngineRuntimeState& rt, Runt
     return true;
 }
 
+// Chunked prefill gathers window by window (attention_runner_prefill.cpp prefill_chunked_windowed) where the
+// HD=256 FA2 serves every attention layer (Qwen4, Qwen3.8, Flash-Next) and RA2 is off.
+static bool kv_gather_windowed(const Model& model, const RuntimeConfig& rc, int kv_head_dim) {
+    const auto fa2 = [](int hd) { return hd == 256 && process_diag_fa2_hd256(); };
+    const std::vector<int>& per_layer = model.config().head_dim_per_layer;
+    return !rc.attention->ra2_prefill &&
+           (per_layer.empty() ? fa2(kv_head_dim) : std::ranges::all_of(per_layer, fa2));
+}
+
 // The init clamp reads the pool ceiling, planned before warmup, snapshots and graphs took their VRAM:
 // Flint-NVFP4 advertised 131072 from 8231 blocks, growth stopped at 5347 and a 98215-token prompt
 // waited 10 s for VRAM, then 503. Clamped here, the server answers 400 context_length_exceeded.
 void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KVCache* kv,
-                                            EngineRuntimeState& rt) {
+                                            EngineRuntimeState& rt, const Model& model,
+                                            const RuntimeConfig& rc, int chunk_rows) {
     if (plan.max_seq_len_explicit || kv == nullptr)
         return;
-    const int reach_blocks = kv->growth().reachable_blocks();
+    // A full-length prompt also needs its chunked-prefill K/V gather beside the pool: Qwen4-35B-A3B
+    // advertised 522656 from 32666 reachable blocks, growth stopped at 29045 under a 522068-token prompt.
+    const bool windowed = kv_gather_windowed(model, rc, kv->head_dim());
+    const KvGatherCharge g = kv_gather_charge(kv->qtype(), kv->block_size(), kv->n_kv_heads(), kv->head_dim(),
+                                              windowed, chunk_rows, model.config().n_heads);
+    const int reach_blocks = kv->growth().reachable_blocks(g.keep_bytes, g.per_block);
     const int reach = reach_blocks * kv->block_size();
     if (reach <= 0 || reach >= rt.max_seq_len)
         return;
-    IMP_LOG_INFO("max_seq_len: auto %d -> %d (the KV pool reaches %d of its %d-block ceiling after init)",
-                 rt.max_seq_len, reach, reach_blocks, kv->ceiling_blocks());
+    IMP_LOG_INFO(
+        "max_seq_len: auto %d -> %d (the KV pool reaches %d of its %d-block ceiling after init; prefill K/V "
+        "gather beside it: %s, %zu MiB + %zu B/block)",
+        rt.max_seq_len, reach, reach_blocks, kv->ceiling_blocks(), windowed ? "windowed" : "whole context",
+        g.keep_bytes >> 20, g.per_block);
     rt.max_seq_len = reach;
 }
 

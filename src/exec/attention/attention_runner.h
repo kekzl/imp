@@ -144,6 +144,10 @@ public:
     DeviceOwned<half> chunk_eager_k_;
     DeviceOwned<half> chunk_eager_v_;
     size_t chunk_eager_bytes_ = 0;
+    // FA2 online-softmax state between the KV windows of a windowed chunk (fa2_kv_window.h): chunk rows x
+    // heads x 544 B (hd 256, f16 PV). Grow-only like the gather scratch.
+    DeviceOwned<uint32_t> chunk_fa2_state_;
+    size_t chunk_fa2_state_bytes_ = 0;
 
 private:
     friend struct AttnLayerPass;  // per-call phases of run_attention (attention_runner_pass.h)

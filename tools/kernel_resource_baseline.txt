@@ -14,6 +14,7 @@
 void apa::apa_kernel<256, true, false, true, __half, apa::PagedF16KV>	sm_120a	255	128	0
 void apa::apa_kernel<256, true, true, true, __half, apa::FlatKV<__half> >	sm_120a	255	128	0
 void imp::fmha_sm120_fa2_kernel<64, 256, false, 64, true, false>	sm_120a	255	112	0
+void imp::fmha_sm120_fa2_kernel_win<64, 256, false, 64, true, false>	sm_120a	255	112	0
 void apa::apa_kernel<256, true, true, true, __half, apa::PagedF16KV>	sm_120a	255	96	0
 void apa::apa_kernel<256, false, false, true, __half, apa::FlatKV<__half> >	sm_120a	255	88	0
 void apa::apa_kernel<256, false, false, true, __half, apa::PagedF16KV>	sm_120a	255	88	0
@@ -21,6 +22,7 @@ void apa::apa_kernel<256, true, false, true, __half, apa::FlatKV<__half> >	sm_12
 void apa::apa_kernel<256, true, true, false, __half, apa::PagedF16KV>	sm_120a	255	88	0
 void imp::fmha_sm120_fa2_kernel<64, 256, true, 64, true, false>	sm_120a	255	88	0
 void apa::apa_kernel<256, true, true, false, __half, apa::FlatKV<__half> >	sm_120a	255	72	0
+void imp::fmha_sm120_fa2_kernel_win<64, 256, true, 64, true, false>	sm_120a	255	72	0
 void apa::apa_kernel<256, false, false, false, __half, apa::PagedF16KV>	sm_120a	255	64	0
 void imp::(anonymous namespace)::kda_chunk_kernel<__nv_bfloat16>	sm_120a	255	64	0
 void imp::(anonymous namespace)::kda_chunk_kernel<float>	sm_120a	255	64	0

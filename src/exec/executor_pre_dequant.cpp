@@ -122,7 +122,10 @@ size_t QuantPipeline::expert_cache_free_slack_bytes_() const {
     const size_t free_mem = vram_planned_free_bytes();  // imp's own books, not the device (I4)
     vram_i4_probe("expert_cache_regrow_slack");
     constexpr size_t kTail = 1536ULL << 20;
-    const size_t kv = static_cast<size_t>(svc_.kv_ctx_tokens) * kv_ceiling_seqs(svc_.kv_ctx_batch, true) *
+    // An auto context keeps only its floor: the full-coverage cache first, KV takes the rest (Qwen4-35B-A3B).
+    const int keep_tokens = svc_.kv_keep_tokens > 0 ? std::min(svc_.kv_ctx_tokens, svc_.kv_keep_tokens)
+                                                    : svc_.kv_ctx_tokens;
+    const size_t kv = static_cast<size_t>(keep_tokens) * kv_ceiling_seqs(svc_.kv_ctx_batch, true) *
                       kv_bytes_per_token_();
     const size_t state = ssm_pool_bytes_ / static_cast<size_t>(svc_.kv_ctx_batch) * (svc_.kv_ctx_batch - 1);
     const size_t tail = std::max(kTail, library_reserve_pending_);

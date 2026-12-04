@@ -29,4 +29,27 @@ namespace imp {
                                           cudaStream_t stream, int q_offset = 0,
                                           const int* d_kv_len = nullptr, const half* sinks = nullptr);
 
+// One KV window of a windowed FA2 scan (fa2_kv_window.h): K/V rows are absolute rows [kv_base, ...), the call
+// scans KV tiles [kv_base / 64, tile_hi) and hands its online-softmax state (m, l, unnormalized O as raw
+// register bits) to the next window through `state`. A row sees the same tiles in the same order with the
+// same arithmetic as in one call over the whole K/V: bit-identical O.
+struct Fa2Window {
+    int kv_base = 0;        // absolute row of K/V row 0, a multiple of 64
+    int tile_hi = 0;        // first 64-row KV tile past this window
+    void* state = nullptr;  // fmha_sm120_fa2_state_bytes(seq_q, batch, n_heads, head_dim)
+    bool load = false;      // continue from state (every window but the first)
+    bool store = false;     // write state instead of O (every window but the last)
+};
+
+// Windowed FA2, causal: fmha_sm120_fa2_prefill with K/V holding rows [win.kv_base, ...) of a seq_kv-row
+// context. Batch 1, head_dim 256 (the other instances compile without the window code). false = declined,
+// nothing launched.
+[[nodiscard]] bool fmha_sm120_fa2_prefill_window(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O,
+                                                 float scale, int sliding_window, float softcap,
+                                                 cudaStream_t stream, int q_offset, int seq_kv,
+                                                 const Fa2Window& win, const half* sinks = nullptr);
+
+// Window state bytes for this Q shape (the instance fmha_sm120_fa2_prefill picks), 0 = not windowable.
+[[nodiscard]] size_t fmha_sm120_fa2_state_bytes(int seq_q, int batch, int n_heads, int head_dim);
+
 }  // namespace imp

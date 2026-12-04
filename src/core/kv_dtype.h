@@ -72,6 +72,16 @@ inline constexpr int kKvFp4Group = 16;
     return d.has_scales() ? kv_block_scale_bytes(q, block_size, n_kv_heads, head_dim) / d.scale_bytes : 0;
 }
 
+// Scale bytes of `elems` KV elements in rows head_dim wide; 0 without a scale plane (NVFP4: 1 per 16).
+[[nodiscard]] constexpr size_t kv_scale_bytes(QType q, size_t elems, int head_dim) {
+    const KvDtypeInfo d = kv_dtype_info(q);
+    if (d.scale == KvScale::PerGroup)
+        return elems / d.scale_group * d.scale_bytes;
+    if (d.scale == KvScale::PerHead && head_dim > 0)
+        return elems / static_cast<size_t>(head_dim) * d.scale_bytes;
+    return 0;
+}
+
 [[nodiscard]] constexpr bool kv_scale_head_dim_ok(QType q, int head_dim) {
     const KvDtypeInfo d = kv_dtype_info(q);
     return d.scale != KvScale::PerGroup || head_dim % d.scale_group == 0;

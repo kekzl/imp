@@ -1386,11 +1386,14 @@ void GraphExecutor::free_buffers() {
     // matching ~Model.
     attention_.chunk_eager_k_.set_release_stream(nullptr);
     attention_.chunk_eager_v_.set_release_stream(nullptr);
+    attention_.chunk_fa2_state_.set_release_stream(nullptr);
     attention_.chunk_eager_k_.reset();
     attention_.chunk_eager_v_.reset();
-    if (attention_.chunk_eager_bytes_ > 0)
+    attention_.chunk_fa2_state_.reset();
+    if (attention_.chunk_eager_bytes_ > 0 || attention_.chunk_fa2_state_bytes_ > 0)
         IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(nullptr));  // retire the frees for the pool
     attention_.chunk_eager_bytes_ = 0;
+    attention_.chunk_fa2_state_bytes_ = 0;
     hc_free_();          // Qwen4Exp gated-residual streams (executor-owned)
     layer_extras_.ple_free_();        // Qwen4Exp PLE staging + conv state
     layer_extras_.gemma_pli_free_();  // Gemma-4 E-variant per-layer inputs + KV-share rows

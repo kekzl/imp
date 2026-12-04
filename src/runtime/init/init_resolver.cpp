@@ -21,6 +21,7 @@
 #include "model/host_expert_fit.h"
 #include "model/model.h"
 #include "model/model_arch.h"
+#include "runtime/auto_context_plan.h"
 #include "runtime/config.h"
 #include "runtime/model_source_bytes.h"
 #include "runtime/offload_spec_defaults.h"
@@ -822,12 +823,15 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
                                                                   swa_excluded);
             per_layer > 0)
             per_tok_elems = per_layer;
-        size_t kv_bytes_per_token = kv_data_bytes(c.rt.kv_cache_dtype, per_tok_elems);
+        // Scales too: the pool spends them per block (NVFP4 5120 + 640 B/token on Qwen4-35B-A3B).
+        const size_t kv_bytes_per_token = kv_data_bytes(c.rt.kv_cache_dtype, per_tok_elems) +
+                                          kv_scale_bytes(c.rt.kv_cache_dtype, per_tok_elems, head_dim);
         // The budget planner downstream targets kv_fraction (default 1.0) of
         // free VRAM for KV. Cap the auto-detect at 0.75x that so it doesn't
         // undershoot what the planner can afford and stays tracking a tuned
         // vram.kv_fraction.
         float kv_fraction = std::clamp(c.config.kv_fraction.value_or(1.0f), 0.05f, 1.0f);
+        size_t expert_full = 0;  // device expert cache with every host expert a slot
         // Native-NVFP4 models: weights plus the mandatory decode caches
         // (SfAtom slab + nvfp4_moe, reserved right after upload) will
         // consume most of the card; subtract them so the auto context
@@ -844,18 +848,16 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
                                                          model_source_bytes(c.model.source_path())) +
                               native_cache_demand(c).total();
             free_for_kv = (free_vram > reserved) ? (free_vram - reserved) : 0;
-            // The expert LRU cache is sized from free VRAM at its own init, which runs
-            // before the KV plan, and takes moe.expert_cache_budget_pct of it. KV only
-            // ever sees the remainder.
+            // The expert LRU cache is sized before the KV plan. An explicit moe.expert_cache_budget_pct
+            // takes its share; auto plans the cache the Phase-4b regrow reaches (plan_auto_context).
             if (host_layers > 0) {
-                const int pct = c.rc.moe->expert_cache_budget_pct;
-                const int taken = (pct > 0) ? std::clamp(pct, 1, 90) : kExpertCacheAutoPctHostResident;
-                free_for_kv = free_for_kv / 100 * (100 - taken);
+                if (const int pct = c.rc.moe->expert_cache_budget_pct; pct > 0)
+                    free_for_kv = free_for_kv / 100 * (100 - std::clamp(pct, 1, 90));
+                else
+                    expert_full = expert_bytes / static_cast<size_t>(mcfg.n_layers) *
+                                  static_cast<size_t>(host_layers);
             }
         }
-        int max_by_vram = (kv_bytes_per_token > 0)
-                              ? static_cast<int>(free_for_kv * (0.75 * kv_fraction) / kv_bytes_per_token)
-                              : 131072;
         // Agentic workloads (tool loops, accumulating history, large file
         // context) routinely exceed 16K in a single long sequence, so a high
         // per-request ceiling is the right default (#1004: coding-agent
@@ -863,12 +865,23 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
         // bound it, so this only raises the ceiling for models that declare
         // (and can hold) more than 64K.
         const int arch_cap = auto_max_seq_len_cap(mcfg.arch);
-        const int auto_cap = arch_cap > 0 ? arch_cap : kAutoMaxSeqLenCap;
-        c.rt.max_seq_len = resolve_auto_max_seq_len(model_ctx, max_by_vram, arch_cap);
+        const AutoContextPlan ctx = plan_auto_context({.free_for_kv = free_for_kv,
+                                                       .expert_full_bytes = expert_full,
+                                                       .expert_share_pct = kExpertCacheAutoPctHostResident,
+                                                       .kv_bytes_per_token = kv_bytes_per_token,
+                                                       .kv_use = 0.75 * kv_fraction,
+                                                       .model_ctx = model_ctx,
+                                                       .arch_cap = arch_cap});
+        c.rt.max_seq_len = ctx.max_seq_len;
+        const std::string auto_cap = arch_cap == kModelWindowAutoCap
+                                         ? std::string("model")
+                                         : std::to_string(arch_cap > 0 ? arch_cap : kAutoMaxSeqLenCap);
         IMP_LOG_INFO(
-            "max_seq_len: auto → %d (model=%d, vram_cap=%d, auto_cap=%d, kv=%zu B/tok, attn_layers=%d/%d)",
-            c.rt.max_seq_len, model_ctx, max_by_vram, auto_cap, kv_bytes_per_token, kv_layer_count,
-            mcfg.n_layers);
+            "max_seq_len: auto → %d (model=%d, vram_cap=%d, auto_cap=%s, kv=%zu B/tok, attn_layers=%d/%d, "
+            "expert cache planned %.0f of %.0f MiB)",
+            c.rt.max_seq_len, model_ctx, ctx.max_by_vram, auto_cap.c_str(), kv_bytes_per_token,
+            kv_layer_count, mcfg.n_layers, ctx.expert_cache_bytes / (1024.0 * 1024.0),
+            expert_full / (1024.0 * 1024.0));
     }
 }
 
