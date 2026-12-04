@@ -1,6 +1,7 @@
 // Inkling2-Loop text forward against the transformers reference: residual stream after each of the 48
 // layer applications and the last-token logits. Needs IMP_TEST_MODEL_INKLING (checkpoint directory) and
-// IMP_TEST_INKLING_ORACLE (directory with <name>_prompt.json, <name>_hidden.npy, <name>_logits_last.npy).
+// IMP_TEST_INKLING_ORACLE (directory with <name>_prompt.json, <name>_hidden.npy, <name>_logits_last.npy;
+// vis_{a,b}_rgb.npy, vis_{a,b}_features.npy for the vision tower; tools/analysis/inkling_parity_oracle.py).
 
 #include <gtest/gtest.h>
 #include <cuda_runtime.h>
@@ -329,6 +330,7 @@ TEST(InklingVisionParity, MergedFeaturesMatchTheReference) {
             const std::vector<float> rgbf = read_npy(base + "_rgb.npy", rs);
             const std::vector<float> want = read_npy(base + "_features.npy", fs);
             ASSERT_EQ(rs.size(), 3u);
+            ASSERT_EQ(rs[2], 3);
             ASSERT_EQ(fs.size(), 2u);
             const int h = static_cast<int>(rs[0]), w = static_cast<int>(rs[1]);
             int rows = 0, cols = 0;
@@ -345,12 +347,14 @@ TEST(InklingVisionParity, MergedFeaturesMatchTheReference) {
             ASSERT_TRUE(vis.encode(rgb.data(), h, w, d_out, nullptr));
             inkling::f16_to_f32(d_out, d_f, want.size(), nullptr);
             std::vector<float> got(want.size());
-            cudaMemcpy(got.data(), d_f, got.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            ASSERT_EQ(cudaMemcpy(got.data(), d_f, got.size() * sizeof(float), cudaMemcpyDeviceToHost),
+                      cudaSuccess);
             Err e;
             e.add(got.data(), want.data(), want.size());
             std::printf("vision %s: %d x %d px, %d x %d tokens, features rel. error %.4f\n", name, w, h, cols,
                         rows, e.rel());
-            EXPECT_LT(e.rel(), 0.01);
+            // 2026-12-04 oracle: 0.0020 (a) / 0.0026 (b); 0.005 keeps ~2x headroom, 0.01 hid a 4x drift.
+            EXPECT_LT(e.rel(), 0.005);
             cudaFree(d_out);
             cudaFree(d_f);
         }

@@ -215,4 +215,4 @@ tools/mutation/run.py --ci-only --only M23,M35            # what `ctest -L unit`
 tools/mutation/recheck.sh M25 test-e2e 'PrefixCacheE2ETest.*' 3   # isolated oracle, N runs
 ```
 
-`run.py` refuses to start if the production tree is dirty.
+`run.py` refuses to start if the production tree is dirty. The anchor check is gated: `tools/check_mutation_catalogue.py` (`scripts/ci_static_gates.sh lanes`) fails a PR that leaves a `find` matching != 1 times; on 2026-12-04 18 of 66 had drifted.

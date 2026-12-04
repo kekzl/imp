@@ -89,6 +89,9 @@ if want lanes; then
     # X-1: a model variable read under tests/ is set by a target or listed with a reason (SETTLED I-1).
     run "X-1 test model env wired or listed"    python3 tools/check_test_model_env.py
     run "that gate still classifies its cases"  python3 tools/check_test_model_env.py --selftest
+    # A mutant whose `find` matches != 1 times is refused by tools/mutation/run.py: it tests nothing.
+    run "mutation catalogue anchors apply once" python3 tools/check_mutation_catalogue.py
+    run "that gate still catches its cases"     python3 tools/check_mutation_catalogue.py --selftest
 fi
 
 # The container env -> argv translation. Belongs here on this file's own terms:
