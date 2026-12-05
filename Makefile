@@ -253,7 +253,7 @@ MOE_MODEL ?= /models/Gemma-4-26B-A4B-it-NVFP4
 HYBRID_RESTORE_RUN = $(GPU_DOCKER) -v $(HOME)/models:/models \
 		-e IMP_TEST_MODEL=/models/Qwen3.8-27B-NVFP4-vllm \
 		-e IMP_TEST_MODEL_GDN=/models/Qwen3.8-27B-NVFP4-vllm \
-		$(DOCKER_IMG) test-e2e --gtest_filter="PrefixCacheE2ETest.HybridSnapshotRestoreMatchesFresh:PrefixCacheE2ETest.HybridInPassSnapshotMatchesSplit:PrefixCacheE2ETest.HybridTranscriptRestoreContinuesAtReplyEnd:PrefixCacheE2ETest.HybridInPassRestoreWithinNumerics:GdnGraphBucketTest.*:*HybridRestoreChainTest*:HybridBatchedDecodeTest.*:CancelLifecycleHybridTest.*:HybridSharedScoreTest.*"
+		$(DOCKER_IMG) test-e2e --gtest_filter="PrefixCacheE2ETest.HybridSnapshotRestoreMatchesFresh:PrefixCacheE2ETest.HybridInPassSnapshotMatchesSplit:PrefixCacheE2ETest.HybridTranscriptRestoreContinuesAtReplyEnd:PrefixCacheE2ETest.HybridInPassRestoreWithinNumerics:PrefixCacheE2ETest.HybridSplitRestoreFirstStepExact:GdnGraphBucketTest.*:*HybridRestoreChainTest*:HybridBatchedDecodeTest.*:CancelLifecycleHybridTest.*:HybridSharedScoreTest.*"
 # The hybrid group of test-e2e alone: scripts/check-release.sh runs it (red 2026-10-04 to #2820 unblocked).
 test-hybrid-restore: build
 	$(HYBRID_RESTORE_RUN)
