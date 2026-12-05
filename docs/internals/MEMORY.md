@@ -1,8 +1,8 @@
 <!--
 layer: L2
 audience: kernel-devs
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # imp Memory Architecture
@@ -34,7 +34,7 @@ Corrections the site census (archive A1.7) forced:
 | T1 and T2 need separate arenas | `server.model_swap` unloads/loads without a process restart: T1 releases wholesale at swap, T2 survives it |
 | T3 is a group of pools, not one | KV runs two block groups (global + SWA); SSM state and recurrent snapshots are separate fixed-stride slabs. One `BlockPool` class, four instances (stride is a runtime constructor argument, not a template parameter) |
 
-No tier holds the library reservation: not imp's memory, a **charge** the planner subtracts before distributing anything (A4). Per-request `cudaMallocAsync` traffic (`engine_graph_decode.cpp`/`engine_scheduler.cpp`) is logically T4; since 2026-09-07 it is one T2 pool carved at init (`Engine::init_serving_metadata_pool_()`, `runtime/serving_metadata_layout.h`), the driver calls remaining only as the fallback for a pool that failed to allocate.
+No tier holds the library reservation: not imp's memory, a **charge** the planner subtracts before distributing anything (A4). Per-request `cudaMallocAsync` traffic (`runtime/decode_graph/`, `runtime/prefill/`) is logically T4; since 2026-09-07 it is one T2 pool carved at init (`Engine::init_serving_metadata_pool_()`, `runtime/serving_metadata_layout.h`), the driver calls remaining only as the fallback for a pool that failed to allocate.
 
 ---
 
@@ -100,13 +100,13 @@ One deliberate exception: `Serving` is temporarily re-entered as `Planning` duri
 |---|---|
 | `DeviceSpan<T>` | non-owning view, may point at anything, cheap and copyable |
 | `StableSpan<T>` | non-owning view whose address is stable for the region's lifetime; constructible only by a tier allocator (`detail::StableKey` passkey, friended to `ArenaAllocator`/`BlockPool`); widens to `DeviceSpan` implicitly, never narrows back, no raw-pointer constructor |
-| `ViewOrOwned<T>` | move-only, a `StableSpan` view of a tier slice or a `DeviceOwned` private allocation, never both (`src/memory/view_or_owned.h`); replacing or `reset()` releases a private allocation exactly once and never frees a view; the setters return true when a held address moved, the caller bumps the graph epoch; 4 users: 3 in `GraphExecutor` (NVFP4 dequant workspace, small-M workspace and activation scratch) and the static `s_h_normed` (`src/runtime/engine_scheduler.cpp`) |
+| `ViewOrOwned<T>` | move-only, a `StableSpan` view of a tier slice or a `DeviceOwned` private allocation, never both (`src/memory/view_or_owned.h`); replacing or `reset()` releases a private allocation exactly once and never frees a view; the setters return true when a held address moved, the caller bumps the graph epoch; 4 users: 3 in `GraphExecutor` (NVFP4 dequant workspace, small-M workspace and activation scratch) and the static `s_h_normed` (`src/runtime/spec/spec_mtp_decode.cpp`) |
 | `BlockRef` | move-only, request-scoped KV reference; `~BlockRef()` decrements exactly once; `share()` is the only way to alias (explicit inc_ref) |
 | `GraphSlotLease` | move-only lease over the T2 conditional-graph-loop slot pool; releases on destruction |
 
 No kernel launch wrapper takes a `StableSpan` today: every arena take outside `src/memory/` is kept as a `StableSpan` member or local and unwrapped with `.data()` at the launch or call site (G3 = 0 since 2026-11-25), so the type carries the stability proof up to the launch, not into the kernel; what protects a captured graph against a moved buffer is one process graph epoch (`graph_epoch()`, `src/core/graph_epoch.h`): the owner of a moved buffer bumps it, every graph runner stores it at capture and compares it before replay (one integer compare per launch), and `tools/check_graph_stability.py` counts the sites that have neither (row I3 below). Ownership tagging is runtime, not compile-time: the arena carries a `RegionTag` and a `generation()` counter, so a stale pointer surviving an engine teardown (`server.model_swap`) is caught by an assert on the generation, not by the type system.
 
-"A block cannot outlive its request" is not compile-time enforceable in C++: `BlockRef` makes an accidental copy a compile error, and each request's `SequenceSlot` destructor asserts (debug) / counts (release) that its net refcount contribution is zero.
+"A block cannot outlive its request" is not compile-time enforceable in C++: `BlockRef` makes an accidental copy a compile error; a request-scoped leak shows in `BlockPool::total_refs()` (`src/memory/block_pool.h`), a double release logs in `dec_ref`.
 
 **Platform fact behind I4's other half:** within a process, free VRAM only ever decreases.
 
@@ -168,7 +168,7 @@ PlanResult plan_memory(const PlanInput& in);   // pure, deterministic, never tou
 | `exec/` | T2 workspace handles | workspaces from the T2 arena | driver calls; `cudaMallocAsync` |
 | `model/` | T1 weight handles | the T1 arena | KV, workspaces, driver calls |
 | `quant/` | T1 cache handles | the T1 arena, budgeted by the plan | live free-VRAM queries |
-| `runtime/cuda_graph.*`, `engine_graph_decode.cpp` | graph + exec objects | `StableSpan` for everything captured | allocation inside a capture region |
+| `runtime/cuda_graph.*`, `runtime/decode_graph/` | graph + exec objects | `StableSpan` for everything captured | allocation inside a capture region |
 | `runtime/` | the plan, the allocators, the phase | - | per-request driver allocation |
 | `vision/` | T1 tower + T2 staging | T1 + T2 | KV, executor workspaces |
 | `api/` | nothing device-side | - | everything |
@@ -180,7 +180,7 @@ A KV block has **two** refcount holders, not three (COW-fork does not exist, arc
 **Rule: the `BlockPool` owns the memory; nobody else does.** A block returns to the free list when and only when its last `BlockRef` is destroyed.
 
 - `free_sequence()` moves its reference into the cache or lets it drop, no "skip the free" branches.
-- StreamingLLM eviction (`evict_middle_blocks()`) must keep the block-table *length* for kernel positional alignment, so `seq_blocks_` is `std::vector<std::optional<BlockRef>>`, `nullopt` the hole.
+- StreamingLLM eviction (`evict_middle_blocks()`) must keep the block-table *length* for kernel positional alignment, so `seq_blocks_` holds a `KvSeqBlocks` per sequence (`src/memory/kv_seq_blocks.h`, a `std::vector<BlockRef>`), an empty `BlockRef` the hole.
 - `KVCacheManager` keeps the tables and the cached LRU; hash bindings live in `KvBindingIndex` (`src/memory/kv_binding_index.h`), SWA-group tables in `KvSwaTables` (`src/memory/kv_swa_tables.h`), neither holds a `BlockRef`.
 
 **The KV-pressure valve counts reclaimable blocks (#1879).** Until 2026-09-03 the "pool over 90% full" check compared the free list against the blocks live sequences hold, so a pool one third full of reclaimable prefix-cache blocks read as full and every wave after the first ran eager (measured: 2387 -> 1458-1485 tok/s aggregate). Fixed by adding `num_reclaimable_cached_blocks()` to the comparison.
@@ -194,10 +194,10 @@ A KV block has **two** refcount holders, not three (COW-fork does not exist, arc
 | Pool | Keyed by | Bound |
 |---|---|---|
 | `decode_graph_pool_[64]` | `n_sequences - 1` | `kMaxGraphPoolSize = 64`, fixed array |
-| `prefill_graphs_` (`PrefillGraphCache`) | (chunk_len, blocks, KV calibration generation, recurrent slot) | one per prompt length up to `runtime.prefill_graph_prewarm` (32) plus one shared; Gemma-4 ~4.7 MiB each |
-| `async_graph_runner_` | - | 1 (conditional-node loop) |
-| `SpecVerifier::graphs_` | `(n_tokens, ctx_capacity, rec_slot)` | uncounted, ~1950 execs at `--max-batch 64`; cleared wholesale by `SpecVerifier::free_graphs()` |
-| `mtp_head_graphs_` (`runtime/mtp_head_graph.h`) | (fed rows, requests, chain, draft draw `top_k`) | `kMtpHeadGraphMax = 96` (19-24 held on Qwen3.8-27B-NVFP4 A/B servers, own peak +20 MiB); kernel and memcpy nodes only, no graph-pool allocation |
+| `SerialPrefill::graphs_` (`PrefillGraphCache`) | (chunk_len, blocks, KV calibration generation, recurrent slot) | one per prompt length up to `runtime.prefill_graph_prewarm` (32) plus one shared; Gemma-4 ~4.7 MiB each |
+| `DecodeGraphRunner::loop().runner` | - | 1 (conditional-node loop) |
+| `SpecVerifier::graphs_` | `(n_tokens, ctx_capacity, rec_slot, group rows)` | uncounted, ~1950 execs at `--max-batch 64`; cleared wholesale by `SpecVerifier::free_graphs()` |
+| `mtp_head_graphs_` (`runtime/mtp_head_graph.h`) | (fed rows, requests, chain, draft draw `top_k`) | `kMtpHeadGraphMax = 384` (19-24 held on Qwen3.8-27B-NVFP4 A/B servers, own peak +20 MiB); kernel and memcpy nodes only, no graph-pool allocation |
 
 `cudaDeviceGraphMemTrim`: measured 2026-07-29, `used=reserved=high_since_serving=0 MiB` after 12 serving requests - no captured region allocates today, so the trim calls in `cuda_graph_capture.cpp` and `cuda_graph.cu` are dead code and graph memory is not part of the residual.
 
@@ -221,12 +221,12 @@ Resident: loaded during `init_features()`/warmup whenever `--mmproj` is given, o
 
 ### A5.5 Speculative decoding
 
-Draft/verify staging and `spec_graphs_` are T2, sized by the plan from `kSpecDraftK`/`kSpecSuffixKMax`/MTP depth, invalidated together. Per-request spec toggling must not resize anything: buffers are planned for the config's maximum `k` and stay unused when a request does not qualify.
+Draft/verify staging and `SpecVerifier::graphs_` are T2, sized by the plan from `kSpecDraftK`/`kSpecSuffixKMax`/MTP depth, invalidated together. Per-request spec toggling must not resize anything: buffers are planned for the config's maximum `k` and stay unused when a request does not qualify.
 
 MTP draft workspace (head KV slots, batched-feed scratch, carry, post-norm feed rows; on the bound verify lane the NVFP4 copy of a dense head body and its small-M scratch, Qwen3.8-27B 236.0 MiB):
 
 - Plan row `MTP draft workspace`, priced by `mtp_workspace_bytes()` (`src/compute/mtp_workspace_bytes.h`, CPU) when `speculative.mtp_k > 0` and the head is uploaded.
-- Taken inside `Engine::init` before the Serving phase (`take_planned_mtp_workspace_`); audit pool `mtp_workspace`, and `MtpDraftWorkspace::device_bytes` must equal the row or enable logs a WARN.
+- Taken inside `Engine::init` before the Serving phase (`MtpDrafter::take_planned_workspace`, `src/runtime/spec/spec_mtp_workspace.cpp`); audit pool `mtp_workspace`, and `MtpDraftWorkspace::device_bytes` must equal the row or enable logs a WARN.
 - Before this row it was allocated after the plan (Qwen3.8-27B-NVFP4: +360 MiB past `init_complete`, [`docs/audit/qwen38_c32_serving_vram_2026_11_04/breakdown.txt`](https://github.com/kekzl/imp/blob/d53d594b/docs/audit/qwen38_c32_serving_vram_2026_11_04/breakdown.txt)).
 
 ### A5.6 Weight forms: one resident copy
@@ -279,7 +279,7 @@ V8 is the migration safety net: record a journal from a real GPU run once per mo
 Nothing in the set was dropped.
 
 - I3 is type-enforced at the mint (only a tier allocator makes a `StableSpan`) and runtime-enforced at replay (the graph epoch every runner compares); the gate's G1, G2 and G3 count where neither holds yet.
-- I5's "a request-scoped block cannot outlive its request" is type-enforced against aliasing (`BlockRef` move-only) and assert-plus-soak-enforced against outliving (A3.4), not compile-time enforced end to end.
+- I5's "a request-scoped block cannot outlive its request" is type-enforced against aliasing (`BlockRef` move-only) and refcount-sum-checked against outliving (`BlockPool::total_refs()`, A3.4), not compile-time enforced end to end.
 - Dated measurements behind every "partial" and the full divergence log (D1-D16, B1-B8): [`docs/archive/MEMORY_CENSUS_2026.md`](../archive/MEMORY_CENSUS_2026.md).
 
 ---

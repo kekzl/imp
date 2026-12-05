@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-11-30
-commit: 299a885a
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # tools/imp-server - the HTTP surface
@@ -11,7 +11,7 @@ OpenAI, Anthropic, OpenAI-Responses: thin wire-format adapters over one engine (
 
 ## Invariants
 
-- One shared per-token streaming driver (`handlers_chat_stream.cpp`), no second token loop (#892, #941).
+- One shared per-token streaming driver (`stream_driver.cpp`), no second token loop (#892, #941).
 - Every error is a JSON envelope; `/v1/messages*` uses the Anthropic shape.
 - Unservable request = 4xx: uncompilable constraint, unreadable image, `tool_choice` naming an absent function = 400.
 - Remote hosts only with `--allow-remote-images` (`image_url`): classify before connect, no redirects, destination-independent errors (#1610, `image_fetch.h`).
@@ -20,7 +20,7 @@ OpenAI, Anthropic, OpenAI-Responses: thin wire-format adapters over one engine (
 ## Entry points
 
 - `main.cpp`: routes, CORS, auth
-- `handlers_chat.cpp` / `handlers_chat_stream.cpp`: OpenAI + shared driver
+- `handlers_chat.cpp` / `handlers_chat_stream.cpp`: OpenAI; `stream_driver.cpp`: shared driver
 - `handlers_completions.cpp` / `fim_request.cpp`: `/v1/completions`, `POST /infill` (prompt assembly `src/model/fim.h`)
 - `handlers_messages.cpp`: Anthropic
 - `handlers_responses.cpp`: `/v1/responses`
