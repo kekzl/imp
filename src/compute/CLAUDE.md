@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # src/compute - CUDA kernels

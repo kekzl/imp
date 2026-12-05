@@ -1,8 +1,8 @@
 <!--
 layer: L2
 audience: kernel-devs
-verified: 2026-12-01
-commit: c4c3a607
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # Gemma-4 vision (gemma4v) encoder — implementation spec

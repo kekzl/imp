@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-12-02
-commit: cbb96863
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # src/runtime - engine, scheduler, config, KV
@@ -21,9 +21,9 @@ Admission, continuous batching, KV allocation, CUDA-graph capture, config surfac
 
 ## Entry points
 
-- `engine.cpp`: lifecycle, suspend/resume, top-level step
+- `engine.cpp`: lifecycle, top-level step
 - `engine_scheduler.cpp`, `scheduler.cpp`: admission, continuous batching
-- `engine_prefill.cpp`, `engine_prefill_ragged.cpp`: prefill; `engine_decode_pipeline.cpp`: pipelined batched decode release glue
+- `engine_prefill.cpp`, `engine_prefill_ragged.cpp`: prefill; `decode_step/decode_step_pipeline.cpp`: pipelined batched decode release glue
 - `engine_kv_cache_init.cpp`: KV block geometry, pool sizing
 - `cuda_graph*`: capture and replay
 - `config.h` / `config.cpp`: every key with default and rationale
