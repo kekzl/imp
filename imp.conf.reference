@@ -41,10 +41,12 @@ prefill_graph_prewarm = 32
 # Hybrid GDN models: take the prefix-cache snapshot inside the prefill forward
 # (the GDN and PLE kernels write the same state at the boundary row) instead of
 # splitting the prompt there into two forwards: Qwen4-35B-A3B 3789-token
-# prefill +12 %, Qwen3.8-27B +5 %. The price: a resend restored from the
-# snapshot runs the rows after it in a short chunk, rounding-level apart from
-# the first send (greedy answers can differ). false = resend == first send.
-prefill_snapshot_in_pass = false
+# prefill +12 %, Qwen3.8-27B +5 %. On where eligible (all-GDN hybrids; Mamba2,
+# LFM2, KDA and looped models keep the split). The price, as on vLLM: a resend
+# restored from the snapshot runs the rows after it in a short chunk,
+# rounding-level apart from the first send, so greedy output may diverge after
+# a few tokens. false = split; with gemm.f16_row_pin=on the resend == first send token for token.
+prefill_snapshot_in_pass = true
 # Max concurrent sequences in a decode batch (server continuous batching).
 # 0 = auto: the engine sizes it from the model's weight footprint (a >20 GiB
 # MoE auto-picks 1). Set a positive value to force it (e.g. 4). The --max-batch
@@ -493,6 +495,12 @@ nvfp4_lm_head_gdn    = true
 # then changes with its chunk, so a prefix-cache resend can answer differently. auto = off on every
 # model (Qwen3-8B-NVFP4 pp512 -2.7 %, Qwen3.8-27B +0.8 %); on = stream-K back. Decode rows keep it.
 nvfp4_prompt_streamk = "auto"
+# FP16 x FP16 cuBLASLt prompt GEMMs (M > 32) on the algo picked at 128 rows for every M: a prompt row
+# then does not move with its chunk (byte-equal prefix-cache resend, Gemma-4-26B Modelopt FP16
+# attention). That pick runs split-K 16 on [256 x 8192] at 3744 rows too. auto = pinned only under
+# runtime.deterministic; on = pinned; off = never. Qwen4-35B-A3B 3789-token server prefill unpinned
+# 23494 -> 25207 tok/s (+7.3 %, 9 runs each), 45k PPL 4.4550 -> 4.4404.
+f16_row_pin          = "auto"
 # Own small-M FP8 x FP8 GEMM for batched-decode rows (n > 1, never prompt rows) up to this M (0 = off,
 # max 32), instead of cuBLASLt. A row's bits do not depend on M or its batch position.
 fp8_smallm_max_m = 32
@@ -533,6 +541,10 @@ nvfp4_gdn_proj_prefill = "in"
 # take the same route, o_proj with its residual (Qwen4-35B-A3B 45k PPL
 # 4.4628 -> 4.4489).
 mxfp8_gdn_proj_prefill = "auto"
+# MXFP8 copies of the shared-expert gate/up/down for prompt rows (M > 32) on the
+# same MXFP8 tile GEMM; the F16 source stays for decode rows. Qwen4-35B-A3B: 120
+# copies of 1 MiB plus scales. auto|off = cuBLAS FP16; on = the copies.
+mxfp8_shared_ffn_prefill = "auto"
 # FP8 E4M3 decode sidecar for FULL-PRECISION attention projections, same
 # per-row-scale mechanism as the GDN/SSM FP8 decode sidecar, decode-only (#984).
 # "auto" = full q/k/v/o on gpt-oss and Qwen4Exp (Flash-Next: decode +4.4 %, decode-path

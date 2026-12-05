@@ -722,8 +722,8 @@ static bool fp16_acc_route(const Tensor& A, const Tensor& B, const Tensor& C) {
 // class, Gemma-4-26B Modelopt). Ref 128 vs 512: pp64 6647 vs 4662 tok/s, pp512 22337 vs 25100.
 static constexpr int64_t kF16RowPinRefM = 128;
 static int64_t generic_key_m(const Tensor& A, const Tensor& B, const Tensor& C) {
-    const bool pin = A.shape[0] > 32 && A.qtype == QType::F16 && B.qtype == QType::F16 &&
-                     C.qtype == QType::F16;
+    const bool pin = process_diag_f16_row_pin() && A.shape[0] > 32 && A.qtype == QType::F16 &&
+                     B.qtype == QType::F16 && C.qtype == QType::F16;
     return pin ? kFp8RowPinKeyM : bucket_m(A.shape[0]);
 }
 static bool first_row_pin_build(const GemmCacheKey& key) {

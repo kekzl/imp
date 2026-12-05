@@ -1,6 +1,7 @@
 #pragma once
 // Qwen4Exp PLE n-gram table: the F8_E4M3 embedding shards stay host-mapped in their SafeTensors
-// files (Flash-Next 51 GiB in 1 file, Qwen4-35B-A3B 20.5 GB in 6, never resident), the I64 hash
+// files (Flash-Next 51 GiB in 1 file, Qwen4-35B-A3B 20.5 GB in 6; page tables pre-mapped when the
+// table fits half the free host RAM, start_populate_), the I64 hash
 // buffers come from the main shards.
 // hash() reproduces Qwen4ExpTextNGramEmbedding.forward, gather() the embedding lookup.
 
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace imp {
@@ -76,6 +78,10 @@ public:
     // table on the device); out-of-range rows zeroed. No per-row madvise (60624 rows: 12-15 ms warm);
     // >= 8192 rows split over up to 16 threads so cold pages fault in parallel.
     void gather_raw(const int64_t* ids, int n, uint8_t* out) const;
+    // True when the background page-table populate is wanted: the table fits half the free host RAM.
+    [[nodiscard]] static bool populate_fits(size_t table_bytes, size_t mem_available_bytes) {
+        return mem_available_bytes > 0 && table_bytes <= mem_available_bytes / 2;
+    }
 
 private:
     NGramTable() = default;
@@ -98,6 +104,9 @@ private:
     int ngram_size_ = 0;
     int eos_ = -1;
     mutable int64_t n_out_of_range_ = 0;
+    // Maps every shard page (MADV_POPULATE_READ) after open; the destructor joins it before munmap.
+    std::jthread populate_;
+    void start_populate_();
 };
 
 }  // namespace imp

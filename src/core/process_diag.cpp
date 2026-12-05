@@ -60,6 +60,8 @@ void process_diag_set_fa2_heavy_first(bool v) { slot().attention_fa2_heavy_first
 int process_diag_nvfp4_cublaslt_min_m() { return slot().nvfp4_cublaslt_min_m; }
 bool process_diag_nvfp4_prompt_streamk() { return slot().nvfp4_prompt_streamk; }
 void process_diag_set_nvfp4_prompt_streamk(bool v) { slot().nvfp4_prompt_streamk = v; }
+bool process_diag_f16_row_pin() { return slot().f16_row_pin; }
+void process_diag_set_f16_row_pin(bool v) { slot().f16_row_pin = v; }
 bool process_diag_force_splitk_fallback() { return slot().force_splitk_fallback; }
 void process_diag_set_force_splitk_fallback(bool v) { slot().force_splitk_fallback = v; }
 int process_diag_moe_force_host_experts() { return slot().moe_force_host_experts; }

@@ -50,6 +50,7 @@ struct ProcessDiag {
     bool attention_fa2_heavy_first = true;
     int nvfp4_cublaslt_min_m = 2048;     // imp::cfg::kNvfp4CublasltMinM, 0 under runtime.deterministic
     bool nvfp4_prompt_streamk = false;   // gemm.nvfp4_prompt_streamk == "on"
+    bool f16_row_pin = false;            // gemm.f16_row_pin: on, or auto under runtime.deterministic
     bool force_splitk_fallback = false;  // test hook
 
     // MoE
@@ -122,6 +123,8 @@ void process_diag_set_fa2_heavy_first(bool v);
 int process_diag_nvfp4_cublaslt_min_m();  // imp::cfg::kNvfp4CublasltMinM, 0 off (runtime.deterministic)
 [[nodiscard]] bool process_diag_nvfp4_prompt_streamk();  // gemm.nvfp4_prompt_streamk (resolved)
 void process_diag_set_nvfp4_prompt_streamk(bool v);
+[[nodiscard]] bool process_diag_f16_row_pin();  // gemm.f16_row_pin (resolved)
+void process_diag_set_f16_row_pin(bool v);      // test hook: byte-equal resend tests pin it
 // test hook: force the paged-decode split-K path onto its single-split GQA/MHA
 // fallback even on a clean launch, so the fallback can be verified against the
 // split-K result without provoking a real cudaErrorInvalidValue. Default off.

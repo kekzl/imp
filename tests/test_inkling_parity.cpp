@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "compute/inkling_ops.h"
+#include "core/process_diag.h"
 #include "exec/inkling_draft.h"
 #include "exec/inkling_forward.h"
 #include "exec/inkling_slab.h"
@@ -215,6 +216,13 @@ TEST(InklingRewind, ResumedPrefixMatchesAFreshRun) {
         GTEST_SKIP() << "IMP_TEST_MODEL_INKLING / IMP_TEST_INKLING_ORACLE not set";
     Fixture& fx = fixture();
     ASSERT_TRUE(fx.loaded || fx.load(model));
+    // The 310-row call vs its 54-row resume: FP16 GEMMs on the 128-row pick (gemm.f16_row_pin=on), else
+    // the two shapes take different cuBLASLt picks and a router near-tie moves the rows (rel. 0.144).
+    struct RowPin {
+        bool saved = imp::process_diag_f16_row_pin();
+        RowPin() { imp::process_diag_set_f16_row_pin(true); }
+        ~RowPin() { imp::process_diag_set_f16_row_pin(saved); }
+    } const pin;
     const std::vector<int32_t> sky = read_ids(std::string(oracle) + "/sky_prompt.json");
     const std::vector<int32_t> paris = read_ids(std::string(oracle) + "/paris_prompt.json");
     ASSERT_FALSE(sky.empty());

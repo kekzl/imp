@@ -252,6 +252,17 @@ TEST(NGramTableOpen, ShardsAcrossFilesF32ScaleQwen4Layout) {
     fs::remove_all(dir);
 }
 
+// Background page populate: Qwen4-35B-A3B's 20.5 GB table on a host with 49 GiB free maps; Flash-Next's
+// 51 GiB does not; unknown free RAM (0) never maps.
+TEST(NGramTablePopulate, OnlyWhenTheTableFitsHalfTheFreeRam) {
+    constexpr size_t kGiB = size_t{1} << 30;
+    EXPECT_TRUE(NGramTable::populate_fits(20500000000ULL, 49 * kGiB));
+    EXPECT_FALSE(NGramTable::populate_fits(51 * kGiB, 49 * kGiB));
+    EXPECT_FALSE(NGramTable::populate_fits(1, 0));
+    EXPECT_TRUE(NGramTable::populate_fits(4 * kGiB, 8 * kGiB));
+    EXPECT_FALSE(NGramTable::populate_fits(4 * kGiB + 1, 8 * kGiB));
+}
+
 // config.json's declared PLE layout against the opened table: the synthetic one has ngram 3, two
 // shards, 6 rows, head vocab 3, PLE tensors at layer 1 (ple_layer_ids [2]).
 TEST(Qwen4Declared, PleDeclarationMatchesOrNamesTheKey) {

@@ -265,6 +265,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("gemm.nvfp4_lm_head_cutlass", cfg.gemm->nvfp4_lm_head_cutlass);
     B("gemm.nvfp4_lm_head_smallm", cfg.gemm->nvfp4_lm_head_smallm);
     T("gemm.nvfp4_prompt_streamk", cfg.gemm->nvfp4_prompt_streamk);
+    T("gemm.f16_row_pin", cfg.gemm->f16_row_pin);
     I("gemm.fp8_smallm_max_m", cfg.gemm->fp8_smallm_max_m);
     B("gemm.fp8_smallm_m1", cfg.gemm->fp8_smallm_m1);
     B("gemm.fp8_static_act_scale", cfg.gemm->fp8_static_act_scale);
@@ -273,6 +274,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("gemm.nvfp4_prompt_a16_moe", cfg.gemm->nvfp4_prompt_a16_moe);
     S("gemm.nvfp4_gdn_proj_prefill", cfg.gemm->nvfp4_gdn_proj_prefill);
     S("gemm.mxfp8_gdn_proj_prefill", cfg.gemm->mxfp8_gdn_proj_prefill);
+    T("gemm.mxfp8_shared_ffn_prefill", cfg.gemm->mxfp8_shared_ffn_prefill);
     S("gemm.fp8_attn_proj", cfg.gemm->fp8_attn_proj);
     T("gemm.fp8_ffn_proj", cfg.gemm->fp8_ffn_proj);
     T("gemm.i8_attn_proj", cfg.gemm->i8_attn_proj);

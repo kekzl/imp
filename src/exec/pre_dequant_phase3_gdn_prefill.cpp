@@ -134,6 +134,22 @@ RowViews borrow_attn_fp8_rows(const Model& model, int n_layers, WeightCaches& wc
     return v;
 }
 
+// gemm.mxfp8_shared_ffn_prefill: the shared-expert gate/up/down to `copy` (bumps n_copies); the F16 source
+// stays the decode route (M <= 32).
+template <class Copy>
+void place_shared_ffn(const Model& model, int n_layers, bool on, int& n_copies, const Copy& copy) {
+    if (!on)
+        return;
+    const int before = n_copies;
+    for (int i = 0; i < n_layers; i++) {
+        const auto& L = model.layer(i);
+        for (const Tensor* t : {&L.w_gate_shared, &L.w_up_shared, &L.w_down_shared})
+            if (eligible_f16_projection(*t))
+                copy(*t);
+    }
+    IMP_LOG_INFO("MXFP8 prefill: %d F16 shared-expert projections -> MXFP8 copies", n_copies - before);
+}
+
 // Activation scratch for the MXFP8 route: E4M3 [max_tokens, max_K] plus SfAtom scales, sized once at the
 // largest projection. A refusal leaves every field zero.
 void alloc_mxfp8_act_scratch(QuantScratch& qs, VRAMAllocator* alloc, int max_tokens, int64_t max_k) {
@@ -164,7 +180,8 @@ void QuantPipeline::nvfp4_prefill_cache_gdn_projections_(const ModelConfig& cfg,
         mx_spec = "fp8rows";
     const bool fp8rows = mx_spec == "fp8rows";
     ProjSelection mx = parse_projection_selection(fp8rows ? "all" : mx_spec, "gemm.mxfp8_gdn_proj_prefill");
-    if (!nv.any() && !mx.any())
+    const bool shared_mx = gemm_cfg.mxfp8_shared_ffn_prefill == "on";
+    if (!nv.any() && !mx.any() && !shared_mx)
         return;
 
     int n_nv = 0, n_mx = 0;
@@ -206,7 +223,7 @@ void QuantPipeline::nvfp4_prefill_cache_gdn_projections_(const ModelConfig& cfg,
         auto sf = data ? DeviceOwned<void>::allocate(vram_alloc_, cw.sf_bytes, "mxfp8_prefill_sf")
                        : DeviceOwned<void>{};
         if (!data || !sf) {
-            IMP_LOG_WARN("gemm.mxfp8_gdn_proj_prefill: copy of [%lld x %lld] refused (VRAM), kept FP16",
+            IMP_LOG_WARN("MXFP8 prefill: copy of [%lld x %lld] refused (VRAM), kept FP16",
                          (long long)w.shape[0], (long long)w.shape[1]);
             data.reset();  // nothing enqueued yet
             return;
@@ -253,6 +270,7 @@ void QuantPipeline::nvfp4_prefill_cache_gdn_projections_(const ModelConfig& cfg,
         place(L.gdn_gate, mx.gate, nv.gate);
         place(L.ssm_out, mx.out, nv.out);
     }
+    place_shared_ffn(*model_, cfg.n_layers, shared_mx, n_mx, quantize_mxfp8);
 
     wcache_->nvfp4_sfatom_prefill_bytes = nv_bytes;
     wcache_->mxfp8_sfatom_prefill_bytes = mx_bytes;
@@ -269,7 +287,7 @@ void QuantPipeline::nvfp4_prefill_cache_gdn_projections_(const ModelConfig& cfg,
         auto& qs = *qscratch_;
         alloc_mxfp8_act_scratch(qs, vram_alloc_, max_tokens_, mx_max_k);
         IMP_LOG_INFO(
-            "GDN MXFP8 prefill: %d F16 in/gate/out projections -> %s (%.1f MiB), M>32 rows on the "
+            "GDN MXFP8 prefill: %d F16 projections -> %s (%.1f MiB), M>32 rows on the "
             "own MXFP8 tile GEMM; activation scratch %.1f MiB",
             n_mx, fp8rows ? "views of the FP8 sidecar rows, scales only" : "MXFP8 copies",
             mx_bytes / (1024.0 * 1024.0),

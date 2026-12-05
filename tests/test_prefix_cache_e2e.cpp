@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include "imp/imp.h"
 #include "api/imp_internal.h"
+#include "core/process_diag.h"
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
 #include "memory/recurrent_snapshot_store.h"
@@ -25,13 +26,26 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 const char* model_path() { return std::getenv(imp_test::kEnvModel); }
+
+// Byte-equal resend tests: FP16 prompt GEMMs on the 128-row algo for every M (gemm.f16_row_pin=on), else
+// the tail pass and the fresh prefill take different cuBLASLt picks. Set after imp_context_create.
+struct F16RowPin {
+    bool saved = imp::process_diag_f16_row_pin();
+    F16RowPin() { imp::process_diag_set_f16_row_pin(true); }
+    ~F16RowPin() { imp::process_diag_set_f16_row_pin(saved); }
+    F16RowPin(const F16RowPin&) = delete;
+    F16RowPin& operator=(const F16RowPin&) = delete;
+};
 
 bool is_safetensors_dir(const std::string& p) {
     return p.size() < 5 || p.substr(p.size() - 5) != ".gguf";
@@ -265,6 +279,10 @@ TEST_F(PrefixCacheE2ETest, HybridSnapshotRestoreMatchesFresh) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
+    // Byte-equal restore vs fresh holds on the split prefill; the in-pass default is
+    // HybridInPassRestoreWithinNumerics.
+    engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass = false;
     const int kv_bs = engine->kv_cache()->block_size();
     const int min_snap = imp::kSnapshotMinPromptTokens;
 
@@ -402,6 +420,7 @@ TEST_F(PrefixCacheE2ETest, HybridInPassSnapshotMatchesSplit) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
     ASSERT_NE(engine->ssm_state(), nullptr);
     const int kv_bs = engine->kv_cache()->block_size();
     const size_t per_layer = engine->ssm_state()->per_seq_bytes() / engine->ssm_state()->n_ssm_layers();
@@ -599,6 +618,169 @@ std::vector<int32_t> run_greedy(imp::Engine* engine, const std::vector<int32_t>&
     return req->output_tokens;
 }
 
+// First generated step of a greedy request: token and the top-20 logprobs by token id.
+struct FirstStep {
+    int32_t token = -1;
+    int cached = -1;
+    std::map<int32_t, float> top;
+};
+
+FirstStep run_first_step(imp::Engine* engine, const std::vector<int32_t>& tokens) {
+    auto req = std::make_shared<imp::Request>();
+    req->input_tokens = tokens;
+    req->max_tokens = 1;
+    req->temperature = 0.0f;
+    req->top_p = 1.0f;
+    req->top_k = 0;
+    req->ignore_eos = true;
+    req->logprobs = true;
+    req->top_logprobs = 20;
+    req->status = imp::RequestStatus::PENDING;
+    engine->add_request(req);
+    for (int i = 0; i < 4096 && req->status != imp::RequestStatus::FINISHED &&
+                    req->status != imp::RequestStatus::CANCELLED;
+         ++i)
+        (void)engine->step();
+    EXPECT_EQ(req->status, imp::RequestStatus::FINISHED);
+    FirstStep s;
+    s.cached = req->cached_tokens;
+    if (!req->output_tokens.empty())
+        s.token = req->output_tokens[0];
+    if (!req->output_logprobs.empty())
+        for (const auto& t : req->output_logprobs[0].top)
+            s.top[t.token] = t.logprob;
+    return s;
+}
+
+// First-step logprobs of a resend against its first send, ranked by the first send's logprob.
+struct ResendDiff {
+    int shared = 0;     // top-20 tokens both sends list
+    float top1 = 0.0f;  // |diff| of the first send's rank-0 token
+    float top5 = 0.0f;  // max |diff| over its ranks 0-4
+    float all = 0.0f;   // max |diff| over every shared token
+    int all_rank = -1;  // first-send rank of that token
+    int32_t all_token = -1;
+    float all_cold_lp = 0.0f;  // its first-send logprob
+};
+
+ResendDiff resend_diff(const FirstStep& cold, const FirstStep& warm) {
+    std::vector<std::pair<float, int32_t>> ranked;
+    ranked.reserve(cold.top.size());
+    for (const auto& [tok, lp] : cold.top)
+        ranked.emplace_back(lp, tok);
+    std::ranges::sort(ranked, std::greater<>{});
+    ResendDiff r;
+    for (int rank = 0; rank < static_cast<int>(ranked.size()); ++rank) {
+        const auto [lp, tok] = ranked[static_cast<size_t>(rank)];
+        const auto it = warm.top.find(tok);
+        if (it == warm.top.end())
+            continue;
+        const float d = std::fabs(it->second - lp);
+        ++r.shared;
+        if (rank == 0)
+            r.top1 = d;
+        if (rank < 5)
+            r.top5 = std::max(r.top5, d);
+        if (d > r.all || r.all_rank < 0) {
+            r.all = std::max(r.all, d);
+            r.all_rank = rank;
+            r.all_token = tok;
+            r.all_cold_lp = lp;
+        }
+    }
+    return r;
+}
+
+// One unaligned prompt inside the prefix-cache pin budget (32 blocks), sent twice from an empty cache with
+// runtime.prefill_snapshot_in_pass = in_pass; the resend restores the snapshot at the block boundary.
+void first_send_and_resend(ImpModel model, ImpContext ctx, bool in_pass, FirstStep& cold, FirstStep& warm,
+                           int& len, int& snap_end) {
+    imp::Engine* engine = ctx->engine.get();
+    ASSERT_NE(engine, nullptr);
+    ASSERT_NE(engine->kv_cache(), nullptr);
+    engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass = in_pass;
+    const int kv_bs = engine->kv_cache()->block_size();
+    std::vector<int32_t> full(4096);
+    int n_full = 0;
+    ASSERT_EQ(imp_tokenize(model, kLongPrompt, full.data(), &n_full, static_cast<int>(full.size())),
+              IMP_SUCCESS);
+    len = std::min(n_full, 32 * kv_bs) - (kv_bs / 2) - 1;
+    const std::vector<int32_t> prompt(full.begin(), full.begin() + len);
+    snap_end = imp::snapshot_boundary(len, kv_bs, imp::kSnapshotMinPromptTokens, imp::kMinPromptChunkRows);
+    ASSERT_GT(snap_end, 0);
+    ASSERT_EQ(imp_context_reset(ctx), IMP_SUCCESS);
+    while (engine->kv_manager()->evict_cached_block()) {}
+    engine->clear_recurrent_snapshots();
+    cold = run_first_step(engine, prompt);
+    warm = run_first_step(engine, prompt);
+    EXPECT_EQ(cold.cached, 0) << "the first send cannot hit a cache it is populating";
+    ASSERT_EQ(warm.cached, snap_end) << "the resend must restore the snapshot";
+    ASSERT_FALSE(cold.top.empty());
+}
+
+void print_resend_diff(const char* tag, int len, int snap_end, const ResendDiff& d) {
+    std::printf(
+        "[%s] prompt %d, boundary %d: top-20 shared %d, |diff| rank 0 %.5f, ranks 0-4 %.5f, max %.5f "
+        "at rank %d (token %d, first-send logprob %.3f)\n",
+        tag, len, snap_end, d.shared, static_cast<double>(d.top1), static_cast<double>(d.top5),
+        static_cast<double>(d.all), d.all_rank, d.all_token, static_cast<double>(d.all_cold_lp));
+}
+
+ImpConfig resend_config() {
+    ImpConfig cfg = imp_config_default();
+    cfg.max_seq_len = 2048;
+    cfg.max_batch_size = 1;
+    cfg.enable_cuda_graphs = 1;
+    cfg.use_prefix_caching = 1;
+    return cfg;
+}
+
+// runtime.prefill_snapshot_in_pass (default on, as vLLM): the first send runs the rows after the
+// snapshot boundary inside the long pass, the resend restores the snapshot and runs them as a short
+// chunk. Not byte-equal: first token equal, top-20 overlap >= 15, rank 0 <= 0.25, ranks 0-4 <= 1.0 nats
+// (measured 0.013 / 0.564 on Qwen4-35B-A3B, 0.161 / 0.598 on Qwen3.8-27B; tail max 1.834 at rank 8 is
+// unbounded). The split control reads 0.
+TEST_F(PrefixCacheE2ETest, HybridInPassRestoreWithinNumerics) {
+    if (!(model_ && model_->model && model_->model->config().ssm_inner_size > 0))
+        GTEST_SKIP() << "SKIPPED ON A DENSE CHECKPOINT: the in-pass snapshot is a hybrid path; run this "
+                        "against IMP_TEST_MODEL_GDN (make test-hybrid-restore does).";
+    const ImpConfig cfg = resend_config();
+    ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    ASSERT_TRUE(ctx_->engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass) << "default is on";
+    FirstStep cold, warm;
+    int len = 0, snap_end = 0;
+    first_send_and_resend(model_, ctx_, /*in_pass=*/true, cold, warm, len, snap_end);
+    if (HasFatalFailure())
+        return;
+    const ResendDiff d = resend_diff(cold, warm);
+    print_resend_diff("in-pass resend", len, snap_end, d);
+    EXPECT_EQ(warm.token, cold.token) << "resend from the in-pass snapshot changed the first token";
+    EXPECT_GE(d.shared, 15) << "top-20 sets of first send and resend barely overlap";
+    EXPECT_LE(d.top1, 0.25f) << "resend moved the chosen token's logprob past the measured 0.161";
+    EXPECT_LE(d.top5, 1.0f) << "resend moved a top-5 logprob past the measured 0.598";
+}
+
+// Control for the test above: the split prefill (in-pass off, FP16 row pin on) resends byte-equal, so the
+// same measurement reads 0 on every shared token.
+TEST_F(PrefixCacheE2ETest, HybridSplitRestoreFirstStepExact) {
+    if (!(model_ && model_->model && model_->model->config().ssm_inner_size > 0))
+        GTEST_SKIP() << "SKIPPED ON A DENSE CHECKPOINT: the recurrent snapshot is a hybrid path; run this "
+                        "against IMP_TEST_MODEL_GDN (make test-hybrid-restore does).";
+    const ImpConfig cfg = resend_config();
+    ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    const F16RowPin pin;  // byte-equal resend
+    FirstStep cold, warm;
+    int len = 0, snap_end = 0;
+    first_send_and_resend(model_, ctx_, /*in_pass=*/false, cold, warm, len, snap_end);
+    if (HasFatalFailure())
+        return;
+    const ResendDiff d = resend_diff(cold, warm);
+    print_resend_diff("split resend", len, snap_end, d);
+    EXPECT_EQ(warm.token, cold.token);
+    EXPECT_EQ(d.shared, static_cast<int>(cold.top.size()));
+    EXPECT_EQ(d.all, 0.0f) << "the split prefill resend is not byte-equal";
+}
+
 // `prompt` sent twice after `head` cached its blocks: the first send re-prefills everything past the
 // head, the resend >= 33 rows. Every row must be bit-equal across the two, so a kernel picked by M
 // shows up as a moved logprob.
@@ -634,6 +816,7 @@ TEST_F(PrefixCacheE2ETest, DenseFp8KvHitsAtTwoOffsetsBitEqual) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
     ASSERT_EQ(engine->kv_cache()->qtype(), imp::QType::FP8_E4M3) << "FP8 KV was not applied: proves nothing";
     const int kv_bs = engine->kv_cache()->block_size();
     std::vector<int32_t> full(4096);
@@ -658,6 +841,7 @@ TEST_F(PrefixCacheE2ETest, DenseFp8KvCalibratedScaleHitsAtTwoOffsetsBitEqual) {
     cfg.use_prefix_caching = 1;
     cfg.kv_cache_dtype = IMP_DTYPE_FP8_E4M3;
     ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    const F16RowPin pin;  // byte-equal resend
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_EQ(engine->kv_cache()->qtype(), imp::QType::FP8_E4M3) << "FP8 KV was not applied: proves nothing";
@@ -716,6 +900,7 @@ TEST_P(MoePrefixHitE2ETest, HitsAtTwoOffsetsBitEqual) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
     ASSERT_GT(model_->model->config().n_experts, 0) << "not an MoE checkpoint: proves nothing here";
     const int kv_bs = engine->kv_cache()->block_size();
     std::vector<int32_t> full(4096);

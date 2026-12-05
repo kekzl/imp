@@ -50,6 +50,11 @@ struct GEMM {
     // moves with its chunk (prefix-cache resend). "auto" = off on every model (Gemma-4-26B resend 0.179
     // nats -> 0; Qwen3-8B-NVFP4 pp512 -2.7 %, Qwen3.8-27B +0.8 %); "on" restores it. Decode rows keep it.
     std::string nvfp4_prompt_streamk = "auto";
+    // FP16 x FP16 cuBLASLt prompt rows (M > 32) on the algo picked at 128 rows for every M (a row does not
+    // move with its chunk, #2152 class). "auto" = pinned only under runtime.deterministic; "on" = pinned;
+    // "off" = the heuristic pick per M bucket. Qwen4-35B-A3B 3789-token prefill unpinned: +7.3 %, 45k
+    // PPL 4.4550 -> 4.4404.
+    std::string f16_row_pin = "auto";
     // Own small-M FP8 x FP8 GEMM (src/quant/fp8_gemm_smallm.cu) instead of cuBLASLt for decode rows
     // (n > 1, never a prompt row) up to this M (0 off, max 32). Qwen3-8B-FP8 conc 16 +46 %, conc 4 +61 %.
     int fp8_smallm_max_m = 32;
@@ -90,6 +95,9 @@ struct GEMM {
     // (Flash-Next 386 -> 422 slots/layer; Qwen3.6-35B-A3B 26496 -> 23804 MiB, PPL -1.0 %, pp2048 -4.7 %).
     // Host-resident experts: the fp8_attn_proj rows of q/k/v/o take it too (Qwen4 PPL 4.4628 -> 4.4489).
     std::string mxfp8_gdn_proj_prefill = "auto";
+    // MXFP8 copies of the shared-expert gate/up/down for prompt rows (M > 32) on the same tile GEMM; the F16
+    // source stays for decode. "auto" = off; "on" = copies (Qwen4-35B-A3B: 120 x 1 MiB + scales).
+    std::string mxfp8_shared_ffn_prefill = "auto";
     // FP8 decode sidecar for full-precision attention projections (wq/wk/wv/wo),
     // same per-row-scale mechanism as the GDN/SSM FP8 decode sidecar, decode-only (M=1).
     // "auto" = on for gpt-oss and Qwen4Exp (dense BF16 weights get no NVFP4 decode
