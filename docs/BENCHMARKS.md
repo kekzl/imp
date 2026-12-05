@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 0ab75e2b
 -->
 
 # Benchmarks
@@ -108,6 +108,22 @@ rows, ratios carry that cross-day caveat).
 
 imp also wins TTFT/pp512 outright (2.1-3.4x, vLLM has a flat-cost small-M regime). Decode
 (tg256 @ctx2048): 14B 159, 30B-A3B ~317.
+
+## Qwen4-35B-A3B, imp vs vLLM
+
+- Fresh server per start, 3 starts per arm, speculation off on both, quiet host.
+- Prefill = 3789 prompt tokens / time to the first streamed token (median of 3 warm requests, unique salt); decode = 256 tokens `ignore_eos` (median of 3).
+- Cell = median of the 3 start medians (range).
+
+[PROV: commit=0ab75e2b date=2026-12-05 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.0 path=server-api cmd=`docs/audit/qwen4_vllm_2026_12_05/srv_arm.sh`, `vllm_arm.sh`
+       n=3 server starts x 3 requests note=RadixArk/Qwen4-35B-A3B-NVFP4 on both; imp ghcr :latest = 0.77.0, v0.76.0 ghcr :0.76.0 (2 starts), vllm/vllm-openai:qwen4 0.1.dev26393+gf247de72b;
+       harness_md5=e7cd28de; raw logs docs/audit/qwen4_vllm_2026_12_05]
+
+| engine | prefill tok/s | decode tok/s |
+|---|---:|---:|
+| imp v0.77.0 | **27602.0** (27573.1-27615.2) | **248.23** (248.17-248.28) |
+| imp v0.76.0 | 23025.3 (23006.7-23043.8) | 248.20 (248.15-248.24) |
+| vLLM qwen4 image | 23405.1 (23384.7-23426.1) | 174.35 (174.33-174.37) |
 
 ## Qwen3.8-27B, imp vs vLLM
 

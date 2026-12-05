@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-12-01
-commit: c4c3a607
+verified: 2026-12-05
+commit: 0ab75e2b
 -->
 
 # imp - Goal Definition
@@ -48,16 +48,19 @@ Leading on 5090, no exceptions (realigned 2026-06-06, #549/#550; gpt-oss-20b clo
 
 | Model | Quant | Why |
 |---|---|---|
+| Qwen4-35B-A3B | NVFP4 experts, FP8 PLE (RadixArk Modelopt) | lead hero and README default since v0.77.0: GDN+attention+MoE, experts in host RAM, all cached on the card; prefill 27602 vs vLLM 23405 tok/s, decode 248 vs 174 ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)); vLLM arm needs the `vllm/vllm-openai:qwen4` image, not yet in `bench_competitive.sh` |
 | Qwen3-8B | NVFP4, FP8 | daily driver dense |
 | Qwen3-14B | NVFP4 | sweet spot, the north-star model |
 | Qwen3-Coder-30B-A3B | NVFP4 | hero MoE |
 | Qwen3.8-Flash-Next | NVFP4 | 123.6 GiB GDN+MoE on one 32 GB card, experts in host RAM; no vLLM arm |
 | Gemma-4 26B-A4B (text+vision) | NVFP4 | multimodal + MoE hero; tower from the SafeTensors checkpoint, 256 tokens per image ([MODELS](MODELS.md#vision)) |
 | Nemotron-H | NVFP4 | hybrid Mamba2+Attn+MoE flagship |
-| Qwen3.8-27B | NVFP4 | dense-GDN flagship, text + images, README default |
+| Qwen3.8-27B | NVFP4 | dense-GDN flagship, text + images, README pick for 24 GB cards and images |
 | gpt-oss-20b | MXFP4 (official SafeTensors; only the GGUF is staged on this host) | experts converted to NVFP4 at load, Harmony channels, tg ~315-345, pp512 ~16-19k |
 
 The GGUF forms formerly in this set (Qwen3-4B/8B Q8_0, Qwen3-14B Q6_K, Qwen3.8-27B Q4_K_M, the UD-Q4_K_M MoE files, gpt-oss MXFP4 GGUF) are legacy since 2026-10-30. Since 2026-10-31 the set is Qwen3.8 plus Qwen3 (3.0), no older Qwen generation: Qwen3.6-35B-A3B left it.
+
+Qwen4-35B-A3B joined the set 2026-12-05 (v0.77.0).
 
 `check-release.sh` stage `make bench-competitive (release bar 2)` runs it with `RELEASE_BAR=1`: imp and vLLM serve each SafeTensors hero from a fresh container, one stream, 300-token greedy answers, speculation off on both (imp's default column is reported, not gated); it fails any hero imp leads by < 5 %.
 

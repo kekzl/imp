@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 0ab75e2b
 -->
 
 # Quickstart
@@ -13,16 +13,18 @@ Three commands, all in Docker. The host needs an NVIDIA driver and the [NVIDIA C
 
 ```bash
 git clone https://github.com/kekzl/imp && cd imp
-scripts/stage-model.sh kekzle/Qwen3.8-27B-NVFP4-vllm ~/models/Qwen3.8-27B-NVFP4-vllm
+scripts/stage-model.sh RadixArk/Qwen4-35B-A3B-NVFP4 ~/models/Qwen4-35B-A3B-NVFP4
 ```
 
-19.2 GiB, for a 24 or 32 GB card. Smaller card: [which card](#which-card).
+- 43.7 GiB, for a 32 GB card and ~18 GiB free RAM: the 17.8 GiB of experts and embeddings stay in host memory, the expert cache stages them onto the card at load.
+- A 24 GB card: `kekzle/Qwen3.8-27B-NVFP4-vllm` (19.2 GiB). Smaller card: [which card](#which-card).
+[PROV: commit=0ab75e2b date=2026-12-05 hw=RTX5090 model=Qwen4-35B-A3B-NVFP4 quant=NVFP4 cuda=13.5.0 path=server-api cmd=`docs/audit/qwen4_vllm_2026_12_05/srv_arm.sh ghcr.io/kekzl/imp:latest v77q-r1` n=1 note=log: 17280 MiB experts host-resident, 970.0 MiB token embedding in mapped pinned host memory, 19.1 GiB n-gram table host-mapped (page cache, not resident), expert cache 768 slots/layer holds every expert]
 
 ## 2. Start the server
 
 ```bash
 docker run --gpus all -v ~/models:/models -v imp-cache:/home/imp/.cache/imp \
-  -p 127.0.0.1:8080:8080 ghcr.io/kekzl/imp:latest --model /models/Qwen3.8-27B-NVFP4-vllm
+  -p 127.0.0.1:8080:8080 ghcr.io/kekzl/imp:latest --model /models/Qwen4-35B-A3B-NVFP4
 ```
 
 Ready when the log prints `Server listening`. Keep the `imp-cache` volume: the next start skips the weight conversion ([`DEPLOYMENT.md`](DEPLOYMENT.md#compose)).
@@ -33,7 +35,7 @@ Open <http://localhost:8080> for the built-in chat ([`WEB_UI.md`](WEB_UI.md)), o
 
 ```bash
 curl -s http://localhost:8080/v1/chat/completions -H "Content-Type: application/json" \
-  -d '{"model": "Qwen3.8-27B-NVFP4-vllm", "messages": [{"role": "user", "content": "Why is the sky blue?"}]}' \
+  -d '{"model": "Qwen4-35B-A3B-NVFP4", "messages": [{"role": "user", "content": "Why is the sky blue?"}]}' \
   | jq -r '.choices[0].message.content'
 ```
 
@@ -47,7 +49,7 @@ Every compute capability 12.0 card runs the same `sm_120a` kernels ([NVIDIA list
 | --- | --- | --- |
 | 96 GB | RTX PRO 6000 Blackwell (Workstation, Max-Q, Server) | every 32 GB pick with a far longer context |
 | 48 GB | RTX PRO 5000 Blackwell | every 32 GB pick with a longer context |
-| 32 GB | **RTX 5090** (tested), RTX 5090 D, RTX PRO 4500 Blackwell | Qwen3.8-27B NVFP4 (17 GB), Qwen3-Coder-30B-A3B NVFP4 (17 GB), Nemotron-3-Nano-30B-A3B NVFP4 (18 GB); Qwen3.8-Flash-Next with ~67 GiB host RAM |
+| 32 GB | **RTX 5090** (tested), RTX 5090 D, RTX PRO 4500 Blackwell | Qwen4-35B-A3B NVFP4 (experts in ~18 GiB host RAM, cached on the card), Qwen3.8-27B NVFP4 (17 GB), Qwen3-Coder-30B-A3B NVFP4 (17 GB), Nemotron-3-Nano-30B-A3B NVFP4 (18 GB); Qwen3.8-Flash-Next with ~67 GiB host RAM |
 | 24 GB | RTX 5090 D V2, RTX PRO 4000 Blackwell | Qwen3.8-27B NVFP4 (17 GB), Qwen3-30B-A3B NVFP4 (16 GB), short context |
 | 16 GB | RTX 5080, RTX 5070 Ti, RTX 5060 Ti 16 GB, RTX PRO 2000 Blackwell | Qwen3-14B NVFP4 (10 GB), Qwen3-8B Q8_0 (8.2 GB) |
 | 12 GB | RTX 5070 | Qwen3-8B Q8_0 (8.2 GB), Qwen3-8B NVFP4 (5.0 GB) |
