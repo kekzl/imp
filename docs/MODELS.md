@@ -2,7 +2,7 @@
 layer: L1
 audience: operators
 verified: 2026-12-05
-commit: 0ab75e2b
+commit: 83cc897b
 -->
 
 # Supported models
