@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # imp test suite
@@ -28,7 +28,7 @@ loaded no model at all.
 ## Running
 
 The host has no CUDA toolkit by design — everything builds inside Docker
-(`make build` → image `imp:test`, CUDA 13.3). See the `building-and-testing`
+(`make build` → image `imp:test`, CUDA 13.5, `Dockerfile`). See the `building-and-testing`
 notes and the root `Makefile`.
 
 ```

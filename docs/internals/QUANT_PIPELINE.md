@@ -1,8 +1,8 @@
 <!--
 layer: L2
 audience: kernel-devs
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # Quant / dequant pipeline
@@ -34,14 +34,17 @@ Both layers ultimately call kernels from `src/quant/` and `src/compute/` (`dequa
 ### `src/exec/pre_dequant_*.cpp` - init-time pipeline (Phase 3 of refactor)
 Pure orchestration; calls `src/quant/` kernels for the actual format work.
 
-- `executor_pre_dequant.cpp` - 76 LOC orchestrator that calls each phase in order
+- `executor_pre_dequant.cpp` - `QuantPipeline::pre_dequant_weights()` (`quant_pipeline.h`) calls each phase in order (`QuantPipeline::build`); the same TU re-sizes the expert cache after Phase 4b
 - `pre_dequant_internal.h` - shared helpers (`borrow_payload_from_entries`, `for_each_dense_weight`, etc.)
 - `pre_dequant_phase0_nvfp4_loader.cpp` - Phase 0 + 0b: NVFP4 sidecar promotion + `StorageTier::NVFP4_LINEAR` decode-cache registration (Phase 3b adds the `StorageTier::NVFP4_SFATOM` entry the own tile GEMM reads; both tiers serve SafeTensors and GGUF-requantized weights, they differ in the scale layout). The fused-projection scale split is gated on provenance recorded by `weight_map.cpp` and asserted afterwards (`nvfp4_merged_scale_guard.h`, pure); the checkpoint's `quantization_config.ignore` partition is reconstructed and enforced in `safetensors_loader.cpp` via `model/nvfp4_module_policy.h` (also the role list `imp-quantize` writes against). A compressed-tensors W4A16 checkpoint (`input_activations: null`, never read) is served A16 at `n == 1` and W4A4 from M >= 2: the small-M kernel up to M = 32, the own NVFP4 x NVFP4 tile GEMM (`src/quant/nvfp4_gemm_tile.cu`) above.
 - `pre_dequant_phase1_fp16_cache.cpp` - Phase 1: GGUF Q*_K -> FP16 device cache (used by Q4_K_M, Q5_K_M, Q6_K, Q8_0, ...)
 - `pre_dequant_phase2_fp8_cache.cpp` - Phase 2: FP16 -> FP8 device tensors for the `fp8_prefill` path
 - `pre_dequant_phase3_nvfp4_decode.cpp` - Phase 3: NVFP4 decode-cache quantization (the bulk, 10 helpers), split further into `pre_dequant_phase3_fp8.cpp`, `pre_dequant_phase3_sfatom.cpp` and `pre_dequant_phase3_moe.cpp` (the MoE expert stacks, where #1106 gave the `nvfp4_moe_sfatom` scale-factor slabs an owner)
 - `pre_dequant_phase3c_mxfp4.cpp` - Phase 3c: standalone MXFP4 (separate from NVFP4 pipeline)
-- `pre_dequant_phase4_tensor_registry.cpp` - Phase 4: WeightMap -> role/tier registration
+- `pre_dequant_phase3_gdn_prefill.cpp` - Phase 3d: tensor-core prefill copies of full-precision GDN projections (`gemm.nvfp4_gdn_proj_prefill`, `gemm.mxfp8_gdn_proj_prefill`)
+- `pre_dequant_phase4_tensor_registry.cpp` - Phase 4: WeightMap -> role/tier registration; Phase 4b drops redundant sources
+- `pre_dequant_phase4c_q8_planes.cpp` - Phase 4c: IMMA planes of dense Q8_0 weights, source freed
+- `pre_dequant_fp8_lm_head.cpp` - FP8 E4M3 per-row LM head (`gemm.nvfp4_lm_head=fp8`)
 
 ## Loader enforcement (NVFP4 checkpoints)
 
@@ -165,16 +168,16 @@ SafeTensors per-expert weights
      buffer per layer per projection (D2D-memcpy from per-expert tensors)
   -> per-expert tensors freed inline (32 GiB VRAM ceiling on 35B-A3B)
   -> CUDA Graphs capture cleanly via the decode fast-path
-  -> prefill: own grouped NVFP4 GEMM (gemm_grouped_nvfp4_tile.cu, executor_forward_moe_grouped.cpp)
+  -> prefill: own grouped NVFP4 GEMM (gemm_grouped_nvfp4_tile.cu, moe/moe_runner_grouped.cpp)
 ```
 
-Without `cache_moe_native_nvfp4` the legacy FP16 dequant + dense `gemm()` fallback (`executor_forward_moe_legacy.cpp`) fires per
+Without `cache_moe_native_nvfp4` the legacy FP16 dequant + dense `gemm()` fallback (`src/exec/moe/moe_runner_legacy.cpp`) fires per
 layer per token, killing CUDA Graphs and dropping decode 5-17x.
 
 NVFP4 KV cache (`--kv-nvfp4`) supports chunked prefill since PR #149, MXFP4 KV (`--kv-mxfp4`)
 since PR #249: past chunks' K/V are gathered from the paged cache via
 `paged_kv_gather_nvfp4_to_fp16` (PTX `cvt.rn.f16x2.e2m1x2` inner loop + UE4M3 scale fold) and
-concatenated with the current chunk before the prefill attention chain (FA2 first, `executor_attention_prefill.cpp`). Hybrid GDN+MoE /
+concatenated with the current chunk before the prefill attention chain (FA2 first, `src/exec/attention/attention_runner_prefill.cpp`). Hybrid GDN+MoE /
 Mamba2+MoE archs (Qwen3.5/3.6, Nemotron-H) in scope since PR #156.
 
 TurboQuant's deprecated `--kv-turboquant{,-lite}` alias flags were removed 2026-07-07 (PR #251).

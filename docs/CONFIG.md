@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # Configuration reference
@@ -49,7 +49,7 @@ Keys most often touched, with defaults (`src/runtime/config.h`, `src/core/config
 | `kv_cache.persist_dir` | `""` (off) | directory for the persistent prefix cache (roadmap row 126): engine teardown (shutdown, model swap, idle unload) writes the cached prefix blocks plus, on GDN/SSM hybrids, their recurrent snapshots to `<dir>/<model>-<path-hash>.impkv` (temp, fsync, rename, 0600); the next load of the same checkpoint restores them before `/health` is ready. Ignored (one INFO) on another checkpoint, KV layout, KV-changing key or imp binary; corrupt or truncated = WARN. Off for Inkling, MLA, SWA layers, FP8 KV unless `fp8_scale=checkpoint`; no save after a LoRA, control vector or SAE load |
 | `kv_cache.persist_max_gb` | `8.0` (`0`=no cap) | cap on that file: newest snapshots with their KV chains first, then newest blocks; the restore reads the whole file at load |
 | `vram.kv_fraction` (imp.conf `[vram]` section) | `0.8` | KV share of post-reserve VRAM |
-| `vram.reserve_floor_pct` | `10` | free-VRAM headroom floor as % of total |
+| `vram.reserve_floor_pct` | `0` | free-VRAM headroom floor as % of total, clamped to [0, 50], never below the 4 % allocator headroom (`0` = that headroom alone) |
 | `vram.library_reserve_cache` | `""` | file for the measured first-forward charge (empty = `$XDG_CACHE_HOME/imp/library_reserve`, else `~/.cache/imp/library_reserve`; `off` = disabled). A later start of the same model plans with it instead of the constant. In a container mount the path (the image runs as `imp`: `/home/imp/.cache/imp`) or point this key at a mounted file |
 | `vram.library_reserve_mb` | `-1` (auto) | what the libraries (cuBLASLt, CUDA context growth) claim by the end of the first forward, charged before the KV pool is sized; -1 = the measurement cache, else the host default: 896 MiB on native Linux, 1536 MiB under WSL2/WDDM (`device_under_wddm`, `/proc/version`). Cold starts 2026-12-01, native: 23-87 MiB on 6 models without an MTP head, 248-404 MiB Qwen3.8-Flash-Next / Qwen3.8-27B / Inkling-2-Mini, 676-727 MiB Looped-Qwen3.8-27B (batch 19 / 20); WSL2 up to 1251 MiB (Inkling-2-Mini, 2026-11-24). A default above the measurement logs INFO and warmup re-sizes the KV pool to it (#2436); a pin above it, or any charge under it by more than max(charge / 5, 256 MiB), WARNs. Since #1109 the planner's reserve is floored at it |
 | `rope.scaling` (imp.conf `[rope]` section) | `""` (off) | `yarn` \| `linear`, runtime RoPE-scaling override, mirrors the model's declared `rope_scaling` metadata |
@@ -125,7 +125,7 @@ Format auto-detection: a directory with `model.safetensors`/`model.safetensors.i
 | `--perplexity <file>` / `--calibrate <out>` | - | teacher-forced perplexity over a text file (deterministic eval harness, PR #481); `--calibrate` also writes activation-calibration stats (input for `imp-quantize --calib`) |
 | `--perplexity-decode <n>` | off | with `--perplexity`: prefill the first n tokens, score every later token on the per-step decode route (`imp_set_forced_decode` + `imp_forced_decode_nll`); same rows as `--perplexity --set diagnostics.ppl_first=<n>` on the prefill route; the run fails unless every step was forced and scored |
 
-KV-cache VRAM reservation: `--max-seq-len`/`--min-kv-tokens` control it; auto targets ~60% of free VRAM for KV, sized for the actual KV dtype after model-specific overrides (Gemma-4 keeps FP8 KV: `src/runtime/init/init_resolver.cpp:615 FP8 KV is safe on Gemma-4`). `--min-kv-tokens` overrides the defensive 80% cap, trading FP16 weight-cache capacity for more context - e.g. for a long-context prompt: `--min-kv-tokens 14000 --prompt "$(cat long.txt)"`.
+KV-cache VRAM reservation: `--max-seq-len`/`--min-kv-tokens` control it; auto targets ~60% of free VRAM for KV, sized for the actual KV dtype after model-specific overrides (Gemma-4 keeps FP8 KV: `src/runtime/init/init_resolver.cpp:616 FP8 KV is safe on Gemma-4`). `--min-kv-tokens` overrides the defensive 80% cap, trading FP16 weight-cache capacity for more context - e.g. for a long-context prompt: `--min-kv-tokens 14000 --prompt "$(cat long.txt)"`.
 
 `--vram-budget <mb>` (also `[runtime] vram_budget_mb`) hard-caps this process's VRAM: every sizing decision (weight caches, KV clamp, expert offload, workspaces, upload gates) sees a virtual GPU of that size, so multiple `imp-server` processes can share one card.
 

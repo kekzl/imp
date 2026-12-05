@@ -4,6 +4,7 @@
 
 #include "checkpoint_out.h"
 #include "fp8_head.h"
+#include "fp8_keep.h"
 
 #include <optional>
 #include <string>
@@ -40,10 +41,13 @@ struct Options {
     // Kept GDN projections written as MXFP8 (E4M3 + E8M0 per 32, #2475) instead of the source dtype.
     bool gdn_proj_mxfp8 = false;
     // Mixed NVFP4 + FP8 (fp8_keep.h): --fp8-keep unit list, --fp8-budget percent over the pure NVFP4
-    // export (< 0 = off), ranked by --fp8-score (IMPHES01 file = output-loss proxy, else a rank file).
+    // export or absolute MiB (both < 0 = off), ranked by --fp8-score (IMPHES01 = output loss through H,
+    // IMPCAL02+ = diagonal proxy through mean_sq, else a rank file) among the --fp8-units classes.
     std::string fp8_keep;
     double fp8_budget = -1.0;
+    double fp8_budget_mib = -1.0;
     std::string fp8_score;
+    std::string fp8_units = kFp8UnitsDefault;
     bool dry_run = false;
     bool force = false;  // --force: write into a non-empty --out, removing an earlier export first
     OutputFormat format = OutputFormat::Modelopt;

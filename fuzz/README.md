@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # fuzz — targets for the parsers that take untrusted bytes
@@ -39,11 +39,11 @@ docker run --rm -v $PWD:/src -w /src ubuntu:26.04 bash -c '
   /tmp/build-fuzz/fuzz_json_schema -max_total_time=600'
 ```
 
-`IMP_FUZZERS=ON` on a full CUDA build adds `fuzz_safetensors`,
+`IMP_FUZZERS=ON` on a full CUDA build adds `fuzz_safetensors`, `fuzz_image_decode`,
 `fuzz_tokenizer_json` and (with the server sources) `fuzz_tool_stream`. The
-first two need the loader. `fuzz_tool_stream` needs `tool_call.cpp`, and that
-chain is longer than it looks: `utils.h` pulls httplib, `utils.cpp` pulls
-`imp/imp.h`, so moving it into the CPU set means splitting a header 17
+`fuzz_safetensors` and `fuzz_tokenizer_json` need the loader. `fuzz_tool_stream` needs `tool_call.cpp`, and that
+chain is longer than it looks: `tool_call.cpp` includes `utils.h`, `utils.cpp` pulls httplib and
+`imp/imp.h`, so moving it into the CPU set means splitting a header 31
 translation units include, not adding a link line. The libstdc++ has to be new enough for the tree's
 C++23: `silkeh/clang:18` ships libstdc++ 12 and cannot compile `src/core/logging.cpp`.
 
