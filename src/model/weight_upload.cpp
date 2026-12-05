@@ -634,8 +634,8 @@ static void audit_scale_stats_(Nvfp4ScaleAudit& a, const std::string& name, cons
         if (a.is_samples.size() < 8) {
             Nvfp4ScaleAudit::InputScaleSample s;
             s.name = name;
-            s.ndim = sc.input_scale.ndim;
-            for (int d = 0; d < s.ndim && d < 4; ++d)
+            s.ndim = std::clamp(sc.input_scale.ndim, 0, 4);
+            for (int d = 0; d < s.ndim; ++d)
                 s.shape[d] = sc.input_scale.shape[d];
             s.numel = n;
             s.first_val = p[0];
@@ -662,16 +662,16 @@ static void log_nvfp4_audit_(const Nvfp4ScaleAudit& a, size_t n_scratch) {
             a.is_present, n_scratch, a.is_scalar_count, a.is_per_channel_count, a.is_count, a.is_zero,
             a.is_min, a.is_max, a.is_sum / a.is_count);
         for (const auto& s : a.is_samples) {
-            char shape_str[64];
-            int off = 0;
-            off += snprintf(shape_str + off, sizeof(shape_str) - off, "[");
+            // Checkpoint shapes are untrusted: 4 dims x 20 digits outgrow a fixed buffer (code-scanning #44).
+            std::string shape_str = "[";
             for (int d = 0; d < s.ndim; ++d) {
-                off += snprintf(shape_str + off, sizeof(shape_str) - off, "%s%lld", d > 0 ? "," : "",
-                                (long long)s.shape[d]);
+                if (d > 0)
+                    shape_str += ',';
+                shape_str += std::to_string(s.shape[d]);
             }
-            snprintf(shape_str + off, sizeof(shape_str) - off, "]");
+            shape_str += ']';
             IMP_LOG_INFO("  sample: %s.input_scale ndim=%d shape=%s numel=%zu first=%.6g", s.name.c_str(),
-                         s.ndim, shape_str, s.numel, s.first_val);
+                         s.ndim, shape_str.c_str(), s.numel, s.first_val);
         }
     } else {
         IMP_LOG_INFO(
