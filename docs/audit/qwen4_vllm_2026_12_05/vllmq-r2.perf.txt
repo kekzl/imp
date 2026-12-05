@@ -1,0 +1,8 @@
+prefill cold prompt_tokens 3788 ttft_ms 164.8 tok/s 22989.9
+prefill run0 prompt_tokens 3789 ttft_ms 161.0 tok/s 23535.8
+prefill run1 prompt_tokens 3789 ttft_ms 161.7 tok/s 23426.1
+prefill run2 prompt_tokens 3789 ttft_ms 162.2 tok/s 23357.0
+decode run0 tokens 256 tok/s 174.35
+decode run1 tokens 256 tok/s 174.31
+decode run2 tokens 256 tok/s 174.37
+MEDIAN prefill 23426.1 decode 174.35

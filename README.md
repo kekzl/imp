@@ -1,8 +1,8 @@
 <!--
 layer: L0
 audience: newcomers
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 0ab75e2b
 -->
 
 <p align="center">
@@ -14,7 +14,7 @@ RTX 5050 to 5090 · RTX PRO 2000 to 6000 · one <code>docker run</code> · OpenA
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/kekzl/imp?style=flat&color=blue" alt="License"></a>
-  <img src="https://img.shields.io/badge/CUDA-13.4-76b900?style=flat&logo=nvidia" alt="CUDA 13.4">
+  <img src="https://img.shields.io/badge/CUDA-13.5-76b900?style=flat&logo=nvidia" alt="CUDA 13.5">
   <img src="https://img.shields.io/badge/C++-23-00599C?style=flat&logo=cplusplus" alt="C++23">
 </p>
 
@@ -24,15 +24,19 @@ RTX 5050 to 5090 · RTX PRO 2000 to 6000 · one <code>docker run</code> · OpenA
 
 ## How fast
 
-| Qwen3.8-27B on one RTX 5090, tokens/s | **imp** | vLLM 0.31.0 |
+| Qwen4-35B-A3B on one RTX 5090, tokens/s | **imp** 0.77.0 | vLLM |
 | --- | ---: | ---: |
-| one user | **95.5** | 70.4 |
-| 32 users at once (total) | **1974.8** | 1380.1 |
+| reading a 3789-token prompt | **27602** | 23405 |
+| writing the answer, one user | **248** | 174 |
 
+<!-- [PROV: commit=0ab75e2b date=2026-12-05 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 (RadixArk/Qwen4-35B-A3B-NVFP4 on both) cuda=13.5.0 path=server-api
+       cmd=`docs/audit/qwen4_vllm_2026_12_05/srv_arm.sh` + `vllm_arm.sh` n=3 server starts x 3 requests note=median of the 3 start medians, quiet host; speculation off on both; vLLM image vllm/vllm-openai:qwen4 0.1.dev26393+gf247de72b; harness_md5=e7cd28de; docs/audit/qwen4_vllm_2026_12_05/README.md] -->
+
+Both engines read the same model file. A token is about ¾ of a word, so 248 tokens/s is roughly 185 words per second; the prompt speed decides how long the first word takes. Every model, method and raw log: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+**Many users at once:** Qwen3.8-27B serves 32 users at **1974.8** tokens/s in total, vLLM 0.31.0 at 1380.1.
 <!-- [PROV: commit=ed4422b7 date=2026-10-31 hw=RTX5090 model=Qwen3.8-27B quant=NVFP4 (Qwen3.8-27B-NVFP4-vllm on both) cuda=13.4.3 path=server-api
-       cmd=`tools/analysis/engine3_conc.sh` n=3 trials x 3 waves note=imp v0.60.0 tree 0937bac4; one-user imp row speculative.mtp_k=0 ngram=false; harness_md5=5525cd20; https://github.com/kekzl/imp/tree/d53d594b/docs/audit/launch_2026_10_31] -->
-
-Both engines read the same model file. A token is about ¾ of a word, so 95 tokens/s is roughly 70 words per second. Every model, method and raw log: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+       cmd=`tools/analysis/engine3_conc.sh` n=3 trials x 3 waves note=imp v0.60.0 tree 0937bac4; harness_md5=5525cd20; https://github.com/kekzl/imp/tree/d53d594b/docs/audit/launch_2026_10_31] -->
 
 **Bigger than the card:** the 123.6 GiB Qwen3.8-Flash-Next answers at **91.8 tokens/s** on a 32 GB card, its experts in host RAM ([how](docs/BIG_MODELS.md)).
 <!-- [PROV: commit=ed4422b7 date=2026-10-31 hw=RTX5090 model=Qwen3.8-Flash-Next-NVFP4 quant=NVFP4 cuda=13.4.3 path=host-resident-experts cmd=`CACHE_VOL=imp-launch-cache tools/analysis/launch_server_bench.sh` n=3 server starts x 6 prompts note=harness_md5=7ade1eb1; https://github.com/kekzl/imp/blob/d53d594b/docs/audit/launch_2026_10_31/fn.txt] -->
@@ -41,28 +45,28 @@ Both engines read the same model file. A token is about ¾ of a word, so 95 toke
 
 **You need:** an RTX 50 or RTX PRO Blackwell card, Linux or Windows with WSL2, Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). No CUDA toolkit, no Python.
 
-**Qwen3.8-27B**, the default: text and images, fits a 24-32 GB card.
+**Qwen4-35B-A3B**, the default: a 32 GB card, ~18 GiB free RAM (its experts live in host memory and are staged onto the card), 44 GiB of disk.
 
 ```bash
 git clone https://github.com/kekzl/imp && cd imp
-scripts/stage-model.sh kekzle/Qwen3.8-27B-NVFP4-vllm ~/models/Qwen3.8-27B-NVFP4-vllm   # 1. download the model, 19.2 GiB
+scripts/stage-model.sh RadixArk/Qwen4-35B-A3B-NVFP4 ~/models/Qwen4-35B-A3B-NVFP4   # 1. download the model, 43.7 GiB
 docker run --gpus all -v ~/models:/models -v imp-cache:/home/imp/.cache/imp \
-  -p 127.0.0.1:8080:8080 ghcr.io/kekzl/imp:latest --model /models/Qwen3.8-27B-NVFP4-vllm   # 2. start
+  -p 127.0.0.1:8080:8080 ghcr.io/kekzl/imp:latest --model /models/Qwen4-35B-A3B-NVFP4   # 2. start
 ```
 
-When the log says `Server listening`, open <http://localhost:8080> and chat. On an RTX 5090 this setup answers at **96.3 tokens/s** and uses 19.7 GiB of the card.
-<!-- [PROV: commit=ed4422b7 date=2026-10-31 hw=RTX5090 model=Qwen3.8-27B-NVFP4-vllm quant=NVFP4 cuda=13.4.3 path=server-api cmd=`CACHE_VOL=imp-launch-cache tools/analysis/launch_server_bench.sh` n=5 server starts x 6 prompts note=max_batch_size auto 32, no speculation; VRAM = card peak minus idle (21359 - 1233 MiB); https://github.com/kekzl/imp/blob/d53d594b/docs/audit/launch_2026_10_31/q27.txt] -->
+When the log says `Server listening`, open <http://localhost:8080> and chat.
+<!-- [PROV: commit=0ab75e2b date=2026-12-05 hw=RTX5090 model=Qwen4-35B-A3B-NVFP4 quant=NVFP4 cuda=13.5.0 path=server-api cmd=`docs/audit/qwen4_vllm_2026_12_05/srv_arm.sh ghcr.io/kekzl/imp:latest v77q-r1` n=1 server start note=host RAM: 17280 MiB experts + 970 MiB token embedding pinned, 19.1 GiB n-gram table via page cache; 43.7 GiB = du -sb of the checkpoint] -->
 
-**Qwen3.8-Flash-Next**, the biggest: 123.6 GiB on a 32 GB card, needs ~67 GiB free RAM and 124 GiB of disk.
+**Qwen3.8-27B** for a 24 GB card, reads images too:
 
 ```bash
-STAGE_DIR=~/models/Qwen3.8-Flash-Next-NVFP4 scripts/stage-model.sh nvidia/Qwen3.8-Flash-Next-NVFP4 ~/models/Qwen3.8-Flash-Next-NVFP4
+scripts/stage-model.sh kekzle/Qwen3.8-27B-NVFP4-vllm ~/models/Qwen3.8-27B-NVFP4-vllm   # 19.2 GiB
 docker run --gpus all -v ~/models:/models -v imp-cache:/home/imp/.cache/imp \
-  -p 127.0.0.1:8080:8080 ghcr.io/kekzl/imp:latest --model /models/Qwen3.8-Flash-Next-NVFP4
+  -p 127.0.0.1:8080:8080 ghcr.io/kekzl/imp:latest --model /models/Qwen3.8-27B-NVFP4-vllm
 ```
 
-Ready after about 50 s. How a model bigger than the card runs: [`docs/BIG_MODELS.md`](docs/BIG_MODELS.md).
-<!-- [PROV: commit=ed4422b7 date=2026-10-31 hw=RTX5090 model=Qwen3.8-Flash-Next-NVFP4 quant=NVFP4 cuda=13.4.3 path=host-resident-experts cmd=`CACHE_VOL=imp-launch-cache tools/analysis/launch_server_bench.sh` n=3 server starts x 6 prompts note=load 45-50 s with the imp-cache volume, 76 s on the first start; host MemAvailable 74.7-75.9 -> 8.4-8.7 GiB; https://github.com/kekzl/imp/blob/d53d594b/docs/audit/launch_2026_10_31/fn.txt] -->
+On an RTX 5090 it answers at **96.3 tokens/s** and uses 19.7 GiB of the card.
+<!-- [PROV: commit=ed4422b7 date=2026-10-31 hw=RTX5090 model=Qwen3.8-27B-NVFP4-vllm quant=NVFP4 cuda=13.4.3 path=server-api cmd=`CACHE_VOL=imp-launch-cache tools/analysis/launch_server_bench.sh` n=5 server starts x 6 prompts note=max_batch_size auto 32, no speculation; VRAM = card peak minus idle (21359 - 1233 MiB); https://github.com/kekzl/imp/blob/d53d594b/docs/audit/launch_2026_10_31/q27.txt] -->
 
 Step by step, what the log should say, other models: [`docs/QUICKSTART.md`](docs/QUICKSTART.md). Build the image yourself or run without Docker: [`docs/BUILD.md`](docs/BUILD.md).
 
@@ -70,10 +74,11 @@ Step by step, what the log should say, other models: [`docs/QUICKSTART.md`](docs
 
 | You want | Take |
 | --- | --- |
-| **not sure** | **Qwen3.8-27B** (the first example above): reads text and images, fits a 24-32 GB card |
+| **not sure**, or coding agents, on a 32 GB card | **Qwen4-35B-A3B** (the first example above) |
+| images, or a 24 GB card | **Qwen3.8-27B** |
 | fast answers on a 12-16 GB card | **Qwen3-8B** |
-| code and agents, fast | **Qwen3-Coder-30B-A3B** |
-| the biggest, with ~67 GiB free RAM | **Qwen3.8-Flash-Next** ([how](docs/BIG_MODELS.md)) |
+| code and agents on a 24 GB card | **Qwen3-Coder-30B-A3B** |
+| the biggest, with ~67 GiB free RAM | **Qwen3.8-Flash-Next**, 123.6 GiB ([how](docs/BIG_MODELS.md)) |
 
 imp is built for models in **SafeTensors** format (NVFP4 or FP8). Which models work and how big they are: [`docs/MODELS.md`](docs/MODELS.md). Which card holds what: [`docs/QUICKSTART.md`](docs/QUICKSTART.md#which-card).
 
