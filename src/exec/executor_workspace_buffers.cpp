@@ -413,7 +413,7 @@ void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscr
 }
 
 // cuBLAS attention S-matrix [n_heads, attn_seq, attn_seq] FP16, attn_seq capped by
-// attention.attn_scores_mib (256 MiB default).
+// attention.attn_scores_mib (384 MiB default).
 void alloc_attn_scores(const DispatchPolicy& policy, VRAMAllocator* vram_alloc, int nh, int max_tokens,
                        DeviceOwned<void>& attn_scores_buf, size_t& attn_scores_buf_size,
                        Tensor& attn_scores) {
