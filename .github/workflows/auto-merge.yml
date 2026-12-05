@@ -5,7 +5,8 @@ name: Auto-merge own PRs
 # is mergeable. Saves the manual "Enable auto-merge" click on every PR.
 #
 # Scope:
-# - Only PRs authored by the repo owner; community PRs still need manual review.
+# - PRs authored by the repo owner; community PRs still need manual review.
+# - Dependabot PRs: patch and minor only, majors stay for manual review.
 # - Skips drafts; transitions to ready_for_review re-fire and enable auto-merge.
 # - Squash mode (matches the repo default visible in `viewerDefaultMergeMethod`).
 
@@ -32,6 +33,29 @@ jobs:
           # branches stayed). AUTO_MERGE_TOKEN (fine-grained PAT, this repo only:
           # Contents + Pull requests read/write) fixes both; GITHUB_TOKEN is the
           # fallback while the secret is unset.
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash --delete-branch "$PR_URL"
+
+  dependabot:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      contents: write
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+
+      - name: Enable squash auto-merge (patch/minor only)
+        if: >-
+          steps.meta.outputs.update-type == 'version-update:semver-patch' ||
+          steps.meta.outputs.update-type == 'version-update:semver-minor'
+        env:
+          # Dependabot runs read Dependabot secrets only: AUTO_MERGE_TOKEN applies
+          # once stored there too, else GITHUB_TOKEN (no push CI run on main).
           GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: gh pr merge --auto --squash --delete-branch "$PR_URL"
