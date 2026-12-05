@@ -21,6 +21,8 @@ if [ "${IMP_BENCH_FROZEN:-0}" != "1" ]; then
 fi
 
 VLLM_IMAGE="${VLLM_IMAGE:-vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3}"  # v0.31.0
+# qwen4_moe is not in v0.31.0: the qwen4 tag (0.1.dev26393+gf247de72b), recipe flags, NVFP4 KV.
+VLLM_QWEN4_IMAGE="${VLLM_QWEN4_IMAGE:-vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286}"
 IMP_IMAGE="${IMP_IMAGE:-imp:test}"
 CLIENT_IMAGE="${CLIENT_IMAGE:-imp:toolchain}"
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
@@ -29,7 +31,7 @@ PORT="${PORT:-8096}"
 WAVES="${WAVES:-3}"
 TOOLS="${IMP_BENCH_REPO:-$(cd "$(dirname "$0")/.." && pwd)}/tools/analysis"
 
-# name <TAB> SafeTensors dir relative to MODELS_DIR <TAB> hero|nonhero
+# name <TAB> SafeTensors dir relative to MODELS_DIR <TAB> hero|nonhero [<TAB> vLLM flavour, default base]
 # "hero" marks rows GOAL.md's release blocker is defined over; RELEASE_BAR=1 fails on any hero
 # under HERO_LEAD_PCT.
 read -r -d '' MATRIX <<'TSV' || true
@@ -40,6 +42,7 @@ Qwen3-Coder-30B-A3B NVFP4	Qwen3-Coder-30B-A3B-Instruct-FP4	hero
 Gemma-4-26B-A4B NVFP4	Gemma-4-26B-A4B-it-NVFP4	hero
 Nemotron-3-Nano-30B-A3B NVFP4	Nemotron-3-Nano-30B-A3B-NVFP4	hero
 Qwen3.8-27B NVFP4	Qwen3.8-27B-NVFP4-vllm	hero
+Qwen4-35B-A3B NVFP4	Qwen4-35B-A3B-NVFP4	hero	qwen4
 TSV
 
 # Heroes this sweep cannot contest, with the reason. They are PRINTED, never silently omitted:
@@ -85,8 +88,15 @@ wait_healthy() {  # $1 = seconds
     return 1
 }
 
-# $1 = arm (imp|imp_spec_off|vllm), $2 = model dir name. Prints the median tok/s or nothing.
+# $1 = arm (imp|imp_spec_off|vllm), $2 = model dir name, $3 = vLLM flavour (base|qwen4).
+# Prints the median tok/s or nothing.
 serve_tg() {
+    local vimg="$VLLM_IMAGE" venv=() vargs=()
+    if [ "${3:-base}" = qwen4 ]; then
+        vimg="$VLLM_QWEN4_IMAGE"
+        venv=(-e VLLM_USE_RUST_FRONTEND=1)
+        vargs=(--trust-remote-code --kv-cache-dtype nvfp4 --gpu-memory-utilization 0.92)
+    fi
     docker rm -f bench_competitive >/dev/null 2>&1 || true
     local common=(-d --name bench_competitive --gpus all -v "$MODELS_DIR":/models:ro -p "$PORT:$PORT")
     case "$1" in
@@ -95,9 +105,9 @@ serve_tg() {
         imp_spec_off) docker run "${common[@]}" "$IMP_IMAGE" imp-server --model "/models/$2" \
                  --host 0.0.0.0 --port "$PORT" --set speculative.mtp_k=0 \
                  --set speculative.ngram=false >/dev/null ;;
-        vllm) docker run "${common[@]}" --ipc=host -e VLLM_WSL2_ENABLE_PIN_MEMORY=1 "$VLLM_IMAGE" \
+        vllm) docker run "${common[@]}" --ipc=host -e VLLM_WSL2_ENABLE_PIN_MEMORY=1 "${venv[@]}" "$vimg" \
                  --model "/models/$2" --served-model-name "$2" --host 0.0.0.0 --port "$PORT" \
-                 --max-model-len 16384 --max-num-seqs 1 >/dev/null ;;
+                 --max-model-len 16384 --max-num-seqs 1 "${vargs[@]}" >/dev/null ;;
     esac
     if wait_healthy 1200; then
         docker run --rm --network host -e IGNORE_EOS=1 -e MODEL_NAME="$2" -v "$TOOLS":/t:ro \
@@ -115,7 +125,7 @@ check_gpu
 : > "$OUT"
 printf 'model\timp_default\timp_spec_off\tvllm\thero\n' >> "$OUT"
 MISSING=""
-while IFS=$'\t' read -r name rel tier; do
+while IFS=$'\t' read -r name rel tier flavour; do
     [ -n "$name" ] || continue
     # A model that is set but not on disk is named, not skipped past. Under
     # RELEASE_BAR it is a failure; outside it, it is still reported.
@@ -125,7 +135,7 @@ while IFS=$'\t' read -r name rel tier; do
         continue
     fi
     echo ">>> $name" >&2
-    v=$(serve_tg vllm "$rel"); sleep 20
+    v=$(serve_tg vllm "$rel" "${flavour:-base}"); sleep 20
     i=$(serve_tg imp "$rel"); sleep 20
     o=$(serve_tg imp_spec_off "$rel"); sleep 20
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "${i:-FAILED}" "${o:-FAILED}" "${v:-FAILED}" "$tier" >> "$OUT"

@@ -48,7 +48,7 @@ Leading on 5090, no exceptions (realigned 2026-06-06, #549/#550; gpt-oss-20b clo
 
 | Model | Quant | Why |
 |---|---|---|
-| Qwen4-35B-A3B | NVFP4 experts, FP8 PLE (RadixArk Modelopt) | lead hero and README default since v0.77.0: GDN+attention+MoE, experts in host RAM, all cached on the card; prefill 27602 vs vLLM 23405 tok/s, decode 248 vs 174 ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)); vLLM arm needs the `vllm/vllm-openai:qwen4` image, not yet in `bench_competitive.sh` |
+| Qwen4-35B-A3B | NVFP4 experts, FP8 PLE (RadixArk Modelopt) | lead hero and README default since v0.77.0: GDN+attention+MoE, experts in host RAM, all cached on the card; prefill 27602 vs vLLM 23405 tok/s, decode 248 vs 174 ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)); release bar 2 contests it against the `vllm/vllm-openai:qwen4` image (`VLLM_QWEN4_IMAGE`) |
 | Qwen3-8B | NVFP4, FP8 | daily driver dense |
 | Qwen3-14B | NVFP4 | sweet spot, the north-star model |
 | Qwen3-Coder-30B-A3B | NVFP4 | hero MoE |
@@ -64,7 +64,7 @@ Qwen4-35B-A3B joined the set 2026-12-05 (v0.77.0).
 
 `check-release.sh` stage `make bench-competitive (release bar 2)` runs it with `RELEASE_BAR=1`: imp and vLLM serve each SafeTensors hero from a fresh container, one stream, 300-token greedy answers, speculation off on both (imp's default column is reported, not gated); it fails any hero imp leads by < 5 %.
 
-- A hero vLLM cannot serve on this card, or one not staged (gpt-oss-20b SafeTensors), is printed as not contested, never dropped; the gate prints `N/9 heroes contested`.
+- A hero vLLM cannot serve on this card, or one not staged (gpt-oss-20b SafeTensors), is printed as not contested, never dropped; the gate prints `N/10 heroes contested`.
 - Before 2026-08-21 enforced over 2 only (`perf_baseline.json`, `perf_baseline_north_star.json`); `docs/audit/DEBT_LEDGER_2026_08_21.md` (h).
 
 **Extended** - validated opportunistically, not release-blocking (2026-06-06): DeepSeek-R1-Distill-7B/14B (never benched, Qwen2/LLaMA arch); DeepSeek-V2-Lite MLA (supported, #802/#803, bf16 28 GB experts host-offloaded, PPL ~3 % of HF: imp 6.43 vs 6.25, 534-tok, post 2026-07-07 YaRN fix; teacher-forced, unaffected by the EOS id fix #2378); Gemma-3 27B (12B Q4_K_M + 4B-VL staged, 27B not); Phi-4 14B (NVFP4 staged, GGUF Q6_K not); Mixtral 8x7B (chat-template test only, never staged).
