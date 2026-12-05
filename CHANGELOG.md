@@ -4,6 +4,11 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-05
+
+### Changed
+- qwen4: Qwen4-35B-A3B server prefill 3789 tok 20877 -> 25207 tok/s, 45k PPL 4.4550 -> 4.4404 (prefix snapshot inside the prefill pass by default as on vLLM, FP16 row pin only under runtime.deterministic, PLE pages pre-mapped) (#3536)
+
 ## [0.76.0] - 2026-12-04
 
 ### Added
