@@ -45,7 +45,7 @@ prefill_graph_prewarm = 32
 # LFM2, KDA and looped models keep the split). The price, as on vLLM: a resend
 # restored from the snapshot runs the rows after it in a short chunk,
 # rounding-level apart from the first send, so greedy output may diverge after
-# a few tokens. false = split, resend == first send token for token.
+# a few tokens. false = split; with gemm.f16_row_pin=on the resend == first send token for token.
 prefill_snapshot_in_pass = true
 # Max concurrent sequences in a decode batch (server continuous batching).
 # 0 = auto: the engine sizes it from the model's weight footprint (a >20 GiB
@@ -500,8 +500,6 @@ nvfp4_prompt_streamk = "auto"
 # attention). That pick runs split-K 16 on [256 x 8192] at 3744 rows too. auto = pinned only under
 # runtime.deterministic; on = pinned; off = never. Qwen4-35B-A3B 3789-token server prefill unpinned
 # 23494 -> 25207 tok/s (+7.3 %, 9 runs each), 45k PPL 4.4550 -> 4.4404.
-|on = pinned;
-# off = the heuristic pick per M bucket.
 f16_row_pin          = "auto"
 # Own small-M FP8 x FP8 GEMM for batched-decode rows (n > 1, never prompt rows) up to this M (0 = off,
 # max 32), instead of cuBLASLt. A row's bits do not depend on M or its batch position.

@@ -90,7 +90,7 @@ struct RuntimeConfig {
         // default where eligible (all-GDN hybrids; Mamba2/LFM2, KDA, looped keep the split). A resend
         // restored from the snapshot runs the rows after the boundary in a short chunk, rounding-level apart
         // from the first send: greedy output may diverge after a few tokens, as on vLLM. false = split
-        // there, resend == first send token for token.
+        // there; with gemm.f16_row_pin=on the resend == first send token for token.
         bool prefill_snapshot_in_pass = true;
         // 0 = auto: engine sizes the decode batch from post-load headroom
         // (NVFP4 weights from disk, sliding-window layers at their window),

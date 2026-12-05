@@ -737,9 +737,9 @@ ImpConfig resend_config() {
 
 // runtime.prefill_snapshot_in_pass (default on, as vLLM): the first send runs the rows after the
 // snapshot boundary inside the long pass, the resend restores the snapshot and runs them as a short
-// chunk. Not byte-equal: first token equal, top-20 overlap >= 15. No logprob bound yet: rank 0 / ranks 0-4 /
-// max moved 0.013 / 0.564 / 1.834 (rank 8) on Qwen4-35B-A3B, 0.161 / 0.598 / 0.675 (rank 12) on Qwen3.8-27B;
-// the split control reads 0. Printed for the open verdict.
+// chunk. Not byte-equal: first token equal, top-20 overlap >= 15, rank 0 <= 0.25, ranks 0-4 <= 1.0 nats
+// (measured 0.013 / 0.564 on Qwen4-35B-A3B, 0.161 / 0.598 on Qwen3.8-27B; tail max 1.834 at rank 8 is
+// unbounded). The split control reads 0.
 TEST_F(PrefixCacheE2ETest, HybridInPassRestoreWithinNumerics) {
     if (!(model_ && model_->model && model_->model->config().ssm_inner_size > 0))
         GTEST_SKIP() << "SKIPPED ON A DENSE CHECKPOINT: the in-pass snapshot is a hybrid path; run this "
@@ -756,6 +756,8 @@ TEST_F(PrefixCacheE2ETest, HybridInPassRestoreWithinNumerics) {
     print_resend_diff("in-pass resend", len, snap_end, d);
     EXPECT_EQ(warm.token, cold.token) << "resend from the in-pass snapshot changed the first token";
     EXPECT_GE(d.shared, 15) << "top-20 sets of first send and resend barely overlap";
+    EXPECT_LE(d.top1, 0.25f) << "resend moved the chosen token's logprob past the measured 0.161";
+    EXPECT_LE(d.top5, 1.0f) << "resend moved a top-5 logprob past the measured 0.598";
 }
 
 // Control for the test above: the split prefill (in-pass off, FP16 row pin on) resends byte-equal, so the
