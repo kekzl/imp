@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include "imp/imp.h"
 #include "api/imp_internal.h"
+#include "core/process_diag.h"
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
 #include "memory/recurrent_snapshot_store.h"
@@ -33,6 +34,16 @@
 namespace {
 
 const char* model_path() { return std::getenv(imp_test::kEnvModel); }
+
+// Byte-equal resend tests: FP16 prompt GEMMs on the 128-row algo for every M (gemm.f16_row_pin=on), else
+// the tail pass and the fresh prefill take different cuBLASLt picks. Set after imp_context_create.
+struct F16RowPin {
+    bool saved = imp::process_diag_f16_row_pin();
+    F16RowPin() { imp::process_diag_set_f16_row_pin(true); }
+    ~F16RowPin() { imp::process_diag_set_f16_row_pin(saved); }
+    F16RowPin(const F16RowPin&) = delete;
+    F16RowPin& operator=(const F16RowPin&) = delete;
+};
 
 bool is_safetensors_dir(const std::string& p) {
     return p.size() < 5 || p.substr(p.size() - 5) != ".gguf";
@@ -266,6 +277,7 @@ TEST_F(PrefixCacheE2ETest, HybridSnapshotRestoreMatchesFresh) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
     // Byte-equal restore vs fresh holds on the split prefill; the in-pass default is
     // HybridInPassRestoreWithinNumerics.
     engine->mutable_runtime_config().runtime.prefill_snapshot_in_pass = false;
@@ -406,6 +418,7 @@ TEST_F(PrefixCacheE2ETest, HybridInPassSnapshotMatchesSplit) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
     ASSERT_NE(engine->ssm_state(), nullptr);
     const int kv_bs = engine->kv_cache()->block_size();
     const size_t per_layer = engine->ssm_state()->per_seq_bytes() / engine->ssm_state()->n_ssm_layers();
@@ -727,6 +740,7 @@ TEST_F(PrefixCacheE2ETest, DenseFp8KvHitsAtTwoOffsetsBitEqual) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
     ASSERT_EQ(engine->kv_cache()->qtype(), imp::QType::FP8_E4M3) << "FP8 KV was not applied: proves nothing";
     const int kv_bs = engine->kv_cache()->block_size();
     std::vector<int32_t> full(4096);
@@ -751,6 +765,7 @@ TEST_F(PrefixCacheE2ETest, DenseFp8KvCalibratedScaleHitsAtTwoOffsetsBitEqual) {
     cfg.use_prefix_caching = 1;
     cfg.kv_cache_dtype = IMP_DTYPE_FP8_E4M3;
     ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    const F16RowPin pin;  // byte-equal resend
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_EQ(engine->kv_cache()->qtype(), imp::QType::FP8_E4M3) << "FP8 KV was not applied: proves nothing";
@@ -809,6 +824,7 @@ TEST_P(MoePrefixHitE2ETest, HitsAtTwoOffsetsBitEqual) {
     imp::Engine* engine = ctx_->engine.get();
     ASSERT_NE(engine, nullptr);
     ASSERT_NE(engine->kv_cache(), nullptr);
+    const F16RowPin pin;  // byte-equal resend
     ASSERT_GT(model_->model->config().n_experts, 0) << "not an MoE checkpoint: proves nothing here";
     const int kv_bs = engine->kv_cache()->block_size();
     std::vector<int32_t> full(4096);

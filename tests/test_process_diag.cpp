@@ -41,7 +41,7 @@ RuntimeConfig make_non_default() {
 
     c.gemm->cublas_fp16_acc = "on";
     c.gemm->nvfp4_prompt_streamk = "on";
-    c.gemm->f16_row_pin = "off";
+    c.gemm->f16_row_pin = "on";
 
     c.moe->force_host_experts = 7;
     c.moe->host_expert_pool_mib = 12345;
@@ -88,7 +88,7 @@ TEST(ProcessDiag, InstallTransfersEveryMirroredField) {
     EXPECT_TRUE(process_diag_deterministic_gemm());
     EXPECT_TRUE(process_diag_cublas_fp16_acc());
     EXPECT_TRUE(process_diag_nvfp4_prompt_streamk());
-    EXPECT_FALSE(process_diag_f16_row_pin());
+    EXPECT_TRUE(process_diag_f16_row_pin());
 
     EXPECT_EQ(process_diag_nvfp4_cublaslt_min_m(), imp::cfg::kNvfp4CublasltMinM);
 
@@ -124,9 +124,21 @@ TEST(ProcessDiag, DefaultConfigMatchesBuiltInDefaults) {
     // NVFP4 prompt stream-K: "auto" is off on every model, a prefix-cache resend must not move.
     EXPECT_EQ(d.gemm->nvfp4_prompt_streamk, "auto");
     EXPECT_FALSE(process_diag_nvfp4_prompt_streamk());
-    // FP16 prompt-row algo pin: "auto" = on.
+    // FP16 prompt-row algo pin: "auto" pins only under runtime.deterministic.
     EXPECT_EQ(d.gemm->f16_row_pin, "auto");
+    EXPECT_FALSE(process_diag_f16_row_pin());
+}
+
+// gemm.f16_row_pin=auto pins FP16 prompt rows under runtime.deterministic only; off wins over it.
+TEST(ProcessDiag, F16RowPinAutoFollowsDeterministic) {
+    ProcessDiagGuard restore;
+    RuntimeConfig c;
+    c.runtime.deterministic = true;
+    process_diag_install(c);
     EXPECT_TRUE(process_diag_f16_row_pin());
+    c.gemm->f16_row_pin = "off";
+    process_diag_install(c);
+    EXPECT_FALSE(process_diag_f16_row_pin());
 }
 
 // dump_hidden_dir carries a documented shorthand: "1"/"all" resolve to /tmp.

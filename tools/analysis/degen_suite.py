@@ -1138,7 +1138,8 @@ def main():
                          "(e.g. Qwen3.6 is non-deterministic at temp=0)")
     ap.add_argument("--resend-byte-equal", action="store_true",
                     help="multi-turn resend check byte for byte on an open answer: the server runs "
-                         "runtime.prefill_snapshot_in_pass=false (default on: a factual answer, normalized)")
+                         "runtime.prefill_snapshot_in_pass=false and gemm.f16_row_pin=on "
+                         "(default: a factual answer, normalized)")
     args = ap.parse_args()
 
     # Resolve model from the server (strict semantics: it serves exactly one).
