@@ -47,7 +47,7 @@ Proposals of 2026-11-21; row 125 measured 2026-12-02, the rest unmeasured. Rows 
 
 | # | outcome | now -> target | size | ref |
 |---|---|---|---|---|
-| 132 | `--fp8-budget` also ranks GDN projections and MoE experts | OPEN, proposed 2026-11-21, unmeasured: the mixed NVFP4 + FP8 export of row 101 picks among dense q/k/v, o, gate/up, down only; nvidia/Qwen3.8-27B-NVFP4-QAD keeps 30 GDN projections in FP8 (PPL 4.5326 vs 4.6018 all-NVFP4, decode 93.11 vs 97.65 tok/s). Acceptance: a Qwen3.8-27B export at QAD's byte budget within 0.5 % of its PPL | M | `tools/imp-quantize/fp8_keep.h:22 fp8_unit_of`, row 101, no issue |
+| 132 | `--fp8-budget` also ranks GDN projections and MoE experts | OPEN, tooling landed 2026-12-05 (`--fp8-units dense,gdn,experts`, `--fp8-budget <x>MiB`, `--fp8-score` IMPCAL diagonal), export unmeasured: before it the mixed NVFP4 + FP8 export of row 101 picked among dense q/k/v, o, gate/up, down only; nvidia/Qwen3.8-27B-NVFP4-QAD keeps 30 GDN projections in FP8 (PPL 4.5326 vs 4.6018 all-NVFP4, decode 93.11 vs 97.65 tok/s). Acceptance: a Qwen3.8-27B export at QAD's byte budget within 0.5 % of its PPL | M | `tools/imp-quantize/fp8_keep.h:28 fp8_unit_of`, row 101, no issue |
 
 ## Later
 

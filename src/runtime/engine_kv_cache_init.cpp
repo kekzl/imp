@@ -930,7 +930,7 @@ bool Engine::init_kv_cache() {
     rt_.kv_ceiling_seqs =
         kv_ceiling_seqs(admitted_batch(rt_.max_batch_size, runtime_config_.runtime.max_batch_size),
                         experts_on_host_ && executor_ && executor_->expert_cache_nvfp4_slots());
-    // MTP draft workspace: allocated at the end of init (SpecDecoder::take_planned_mtp_workspace), so both
+    // MTP draft workspace: allocated at the end of init (MtpDrafter::take_planned_workspace), so both
     // passes size KV without it; the live pass sees it as already spent.
     const size_t mtp_workspace_planned_bytes = spec_.mtp().plan_workspace();
     const size_t live_free = effective_free_vram();
