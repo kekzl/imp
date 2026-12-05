@@ -137,6 +137,9 @@ private:
     void build_tables_(Wave& w) const;
     [[nodiscard]] bool upload_(Wave& w, cudaStream_t stream, int32_t*& d_tok, int*& d_pos, int*& d_bt,
                                int*& d_ctx, int*& d_soff, int*& d_slots);
+    // PLE models: each member's n-gram context from its request history, its rows staged before the
+    // forward. true without PLE; false = staging refused (the forward would skip the PLE block).
+    [[nodiscard]] bool stage_ple_(Wave& w, cudaStream_t stream) const;
     [[nodiscard]] bool last_row_(Request& req, const Tensor& row, cudaStream_t stream);
 
     EngineServices svc_;

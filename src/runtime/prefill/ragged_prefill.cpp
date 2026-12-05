@@ -44,9 +44,6 @@ bool RaggedPrefill::enabled(bool perplexity_active, bool vision_input) {
     if (vision_input)
         return false;
     const Model& model = *svc_.model;
-    // PLE: the n-gram context and conv rows are staged for one sequence per prefill.
-    if (model.ngram_table() != nullptr)
-        return false;
     if (model_ok_ < 0) {
         bool ok = !model.config_.is_mla();
         bool has_gdn = false;
@@ -384,6 +381,10 @@ bool RaggedPrefill::forward(Wave& w, Tensor& logits_out, cudaStream_t stream) {
     }
 
     svc_.executor->workspace().arena().resize_workspace(w.total, stream);
+    if (!stage_ple_(w, stream)) {
+        IMP_LOG_ERROR("prefill_batch: PLE staging refused %d rows: cancelling %d requests", w.total, n_seq);
+        return false;
+    }
 
     IMP_LOG_DEBUG("Ragged prefill: %d seqs, %d rows (chunk cap %d, %d riders)", n_seq, w.total,
                   w.effective_chunk, w.n_riders);
@@ -392,6 +393,27 @@ bool RaggedPrefill::forward(Wave& w, Tensor& logits_out, cudaStream_t stream) {
                              std::memory_order_relaxed);
     svc_.executor->forward_logits(state, logits_out, stream);
     return true;
+}
+
+bool RaggedPrefill::stage_ple_(Wave& w, cudaStream_t stream) const {
+    if (svc_.model->ngram_table() == nullptr)
+        return true;
+    LayerExtras& lx = svc_.executor->layer_extras();
+    const int ctx_len = lx.ple_context_len();
+    const int n_seq = static_cast<int>(w.geoms.size());
+    const int32_t eos = svc_.model->config().ple_eos_token_id;
+    std::vector<int32_t>& ctx = lx.ngram_step_scratch();
+    ctx.assign(static_cast<size_t>(n_seq) * ctx_len, 0);
+    for (int s = 0; s < n_seq; ++s) {
+        const Request& r = *w.geoms[static_cast<size_t>(s)].req;
+        // A rider's row is at context_len - 1, a member's at its chunk offset: both inside the history.
+        (void)ngram_context_at(r.input_tokens.data(), static_cast<int>(r.input_tokens.size()),
+                               r.output_tokens.data(), static_cast<int>(r.output_tokens.size()),
+                               w.h_qoff[static_cast<size_t>(s)], ctx_len, eos,
+                               ctx.data() + (static_cast<size_t>(s) * ctx_len));
+    }
+    w.state.ple_host_ready = lx.ple_stage_ragged(w.h_tok.data(), w.h_soff.data(), n_seq, ctx.data(), stream);
+    return w.state.ple_host_ready;
 }
 
 // Per-request epilogue. Logits row s belongs to sequence s (forward_logits
