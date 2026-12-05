@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # Performance
@@ -203,7 +203,7 @@ What the table settles:
   W4A4 in both arms, same gap (0.261 vs 0.242, 7 flips either way), about 11 %
   less aggregate throughput at 32 streams for no numerical closeness.
 - **FP16 activations at 2..32 rows are `gemm.nvfp4_smallm_a4=false`**
-  (`src/exec/gemm/dense_gemm_decision.h:149 !f.smallm_a4`), plus
+  (`src/exec/gemm/dense_gemm_decision.h:150 !f.smallm_a4`), plus
   `gemm.nvfp4_lm_head_smallm=false gemm.nvfp4_lm_head_cutlass=false` for an
   NVFP4 LM head: on Qwen3.8-27B-NVFP4 the first-decode-step logit delta vs solo
   fell from 0.36-1.09 to 0.015-0.039 nats at -38 % at 32 streams
@@ -251,8 +251,8 @@ over.
 Only relevant when a MoE model's experts do not fit in VRAM; both GGUF and
 NVFP4 experts have a working host path. NVFP4 was refused at load in #1403;
 the refusal was replaced by an implementation
-(`src/exec/executor_forward_moe_nvfp4_host.cu`, doc corrected in #1670;
-`LIMITATIONS.md:67 23.3 tok/s against 384.0 resident` carries the measurement, 23.3 tok/s against 384.0
+(`src/exec/moe/moe_runner_nvfp4_host.cu`, doc corrected in #1670;
+`LIMITATIONS.md:68 23.3 tok/s against 384.0 resident` carries the measurement, 23.3 tok/s against 384.0
 resident); a placement the expert cache cannot hold at all is still refused,
 that part of #1403 stands.
 

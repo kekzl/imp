@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-11-30
-commit: 299a885a
+verified: 2026-12-05
+commit: 83cc897b
 -->
 
 # Deployment
