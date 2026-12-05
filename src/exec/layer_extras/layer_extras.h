@@ -47,6 +47,10 @@ public:
     // serve, else the rows are staged (ple_prepare_host_).
     [[nodiscard]] bool ple_stage_decode_step(const int32_t* ids, int n, int n_seq, const int32_t* ple_ctx,
                                              cudaStream_t stream);
+    // Ragged prefill: member s owns rows [h_offsets[s], h_offsets[s+1]) of ids, ple_ctx [n_seq][ctx] its
+    // context at its first row. False without PLE or past the staging rows.
+    [[nodiscard]] bool ple_stage_ragged(const int32_t* ids, const int* h_offsets, int n_seq,
+                                        const int32_t* ple_ctx, cudaStream_t stream);
     // Tokens of n-gram context per PLE row (ngram_size - 1), 0 without PLE.
     int ple_context_len() const;
     std::vector<int32_t>& ngram_step_scratch() { return ple_step_ctx_; }  // [n_seq][ctx], engine-filled
@@ -78,9 +82,16 @@ public:
 
 private:
     // Host half of the PLE for one chunk: n-gram hash, table gather into pinned staging, H2D
-    // into ple_emb_dev_. n_seq sequences of n/n_seq rows, ctx [n_seq][ngram_size-1] their
-    // contexts. Stateless; outside any graph capture.
-    void ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx, cudaStream_t stream);
+    // into ple_emb_dev_. n_seq sequences of n/n_seq rows (h_offsets null) or of the rows
+    // [h_offsets[s], h_offsets[s+1]), ctx [n_seq][ngram_size-1] their contexts. Stateless; outside any
+    // graph capture.
+    void ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx, cudaStream_t stream,
+                           const int* h_offsets = nullptr);
+    // Unstaged single-sequence chunk: readback, n-gram context from the history, conv reset at position 0.
+    void ple_stage_eager_(const InferenceState& state, int n, void* conv_state, cudaStream_t stream);
+    // Ragged prefill: the dilated conv per member over [h_seq_offsets[s], h_seq_offsets[s+1]) and its slot.
+    void ple_conv_ragged_(const InferenceState& state, const Tensor& gv, const Tensor& gvn, Tensor& hw,
+                          const Tensor& w, int channels, int kernel, cudaStream_t stream);
     // Lookahead: one head pass for a stored call's rows; a decode step copies its row in
     // GemmRouter::lm_head_fp8_ (gemm_router_lm_head.cpp).
     void inkling_look_logits_(int slot, cudaStream_t stream);
