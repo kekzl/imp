@@ -544,15 +544,15 @@ TEST(Utf8Stitch, DoesNotStallOrLoseBytesOnInvalidInput) {
 }
 
 TEST(HoldbackDecision, FlushCutLandsOnCharacterBoundary) {
-    // Even well-formed input can have its byte-offset cut fall inside a character; the flushed
-    // prefix must still decode on its own. "grosser" (8 bytes, o and s each 2) with
-    // max_stop_len 4 cuts at byte 5, the first half of a multi-byte char.
-    const std::string pending = "größer";
-    auto d = imp::stream::holdback_decision(pending, 4, {"</tool>"});
+    // The flushed prefix must decode on its own. A stop prefix tail starts on a codepoint, and a
+    // piece ending mid-character ("gr" + first byte of "ö") is pulled back to "gr".
+    const std::string pending = "größer</";
+    auto d = imp::stream::holdback_decision(pending, 7, {"</tool>"});
     EXPECT_FALSE(d.complete_match);
-    const std::string flushed = pending.substr(0, d.flush_len);
-    EXPECT_EQ(imp::stream::utf8_complete_len(flushed), flushed.size());
-    EXPECT_EQ(flushed, "grö");
+    EXPECT_EQ(pending.substr(0, d.flush_len), "größer");  // holds "</"
+    const std::string cut = std::string("gr") + "\xC3";
+    auto d2 = imp::stream::holdback_decision(cut, 7, {"</tool>"});
+    EXPECT_EQ(cut.substr(0, d2.flush_len), "gr");
 }
 
 TEST(HoldbackDecision, StopMatchStillCutsExactlyAtTheMatch) {

@@ -107,13 +107,51 @@ TEST(Holdback, EmptyStopSequenceIsSkippedNotMatched) {
 }
 
 TEST(Holdback, HoldsBackPotentialPartialPrefix) {
-    // stop="STOP" (len 4) -> max_stop_len 4. Buffer "helloST" could still grow
-    // into "...STOP", so keep the last (4-1)=3 bytes ("lST"... actually the
-    // last 3: "oST") and flush the rest. flush_len = 7 - 4 + 1 = 4 -> "hell".
+    // stop="STOP": "helloST" can still grow into "...STOP" only through the tail "ST".
     std::vector<std::string> stops = {"STOP"};
     auto d = holdback_decision("helloST", /*max_stop_len=*/4, stops);
     EXPECT_FALSE(d.complete_match);
-    EXPECT_EQ(d.flush_len, 4u);  // emits "hell", holds "oST"
+    EXPECT_EQ(d.flush_len, 5u);  // emits "hello", holds "ST"
+}
+
+// The implicit "\nHuman" stop of think models held the last 5 bytes of every reply, so the
+// first content delta ("Based") waited one decode step for the next token (Qwen4: +5-16 ms).
+TEST(Holdback, TailThatCannotStartAStopFlushesWhole) {
+    auto d = holdback_decision("Based", 6, {"\nHuman"});
+    EXPECT_FALSE(d.complete_match);
+    EXPECT_EQ(d.flush_len, 5u);
+}
+
+TEST(Holdback, HoldsOnlyTheLongestStopPrefixTail) {
+    auto d = holdback_decision("Done.\nHu", 6, {"\nHuman"});
+    EXPECT_EQ(d.flush_len, 5u);  // holds "\nHu"
+    auto d2 = holdback_decision("a\nb", 6, {"\nHuman"});
+    EXPECT_EQ(d2.flush_len, 3u);  // "\nb" is no prefix: nothing held
+    auto d3 = holdback_decision("xSTOPS", 5, {"STOP", "STOPS!"});
+    EXPECT_TRUE(d3.complete_match);  // a complete stop wins over a longer pending one
+    EXPECT_EQ(d3.flush_len, 1u);
+}
+
+TEST(Holdback, StopSplitAcrossPiecesStillStops) {
+    StreamSim sim;
+    const std::vector<std::string> stops = {"\nHuman"};
+    for (const char* p : {"Hi", " there", "\n", "Hu", "man", ": more"})
+        sim.feed(p, 6, stops);
+    sim.finish();
+    EXPECT_TRUE(sim.stopped);
+    EXPECT_EQ(sim.emitted, "Hi there");
+}
+
+TEST(Holdback, FalseStopPrefixIsReleasedOnTheNextPiece) {
+    StreamSim sim;
+    const std::vector<std::string> stops = {"\nHuman"};
+    sim.feed("Line one", 6, stops);
+    EXPECT_EQ(sim.emitted, "Line one");
+    sim.feed("\nHu", 6, stops);
+    EXPECT_EQ(sim.emitted, "Line one");
+    sim.feed("go", 6, stops);
+    EXPECT_EQ(sim.emitted, "Line one\nHugo");
+    EXPECT_FALSE(sim.stopped);
 }
 
 TEST(Holdback, ShortBufferUnderMaxStopLenHeldEntirely) {
