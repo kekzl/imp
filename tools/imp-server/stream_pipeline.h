@@ -49,10 +49,9 @@ struct HoldbackDecision {
 };
 
 // holdback_decision contract: (1) any stop sequence present in `pending` -> flush up to the
-// FIRST occurrence, drop the stop and everything after. (2) Otherwise hold back the last
-// (max_stop_len-1) bytes as a possible partial prefix, flushing only when the buffer exceeds
-// max_stop_len; flush_len = size-max_stop_len+1, clamped to buffer size (the NUL-terminator bug,
-// see id 657) so max_stop_len==0 safely collapses to "flush everything".
+// FIRST occurrence, drop the stop and everything after. (2) Otherwise hold back only the longest
+// tail (at most max_stop_len-1 bytes) that is a proper prefix of a stop: a stop can start nowhere
+// else. A blind max_stop_len-1 hold delayed every think-model reply's first delta ("\nHuman", 5 B).
 inline HoldbackDecision holdback_decision(const std::string& pending, size_t max_stop_len,
                                           const std::vector<std::string>& stop_sequences) {
     HoldbackDecision d;
@@ -75,14 +74,20 @@ inline HoldbackDecision holdback_decision(const std::string& pending, size_t max
         d.flush_len = best;  // best <= size, no clamp needed
         return d;
     }
-    if (pending.size() > max_stop_len) {
-        size_t safe = pending.size() - max_stop_len + 1;
-        if (safe > pending.size())
-            safe = pending.size();  // max_stop_len == 0 -> never escape the buffer
-        // The stop-match cut is a byte offset and can land mid-character even in well-formed input; pull
-        // it back to the last codepoint boundary or the delta ships half a character (dump_safe -> U+FFFD).
-        d.flush_len = utf8_complete_len(pending.substr(0, safe));
+    size_t hold = 0;
+    const size_t lim = std::min(pending.size(), max_stop_len > 0 ? max_stop_len - 1 : size_t{0});
+    for (size_t k = lim; k > 0 && hold == 0; k--) {
+        const char* tail = pending.data() + (pending.size() - k);
+        for (const std::string& stop : stop_sequences) {
+            if (stop.size() > k && stop.compare(0, k, tail, k) == 0) {
+                hold = k;
+                break;
+            }
+        }
     }
+    // The cut is a byte offset; pull it back to a codepoint boundary or the delta ships half a
+    // character (dump_safe -> U+FFFD).
+    d.flush_len = utf8_complete_len(pending.substr(0, pending.size() - hold));
     return d;
 }
 
