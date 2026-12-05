@@ -53,6 +53,28 @@ TEST(QuantizeOptions, GptqDampRefusesNonNumbersAndNonPositive) {
     EXPECT_FLOAT_EQ(opt.gptq_damp, 0.5f);
 }
 
+// Row 132: --fp8-budget takes a size (another checkpoint's FP8 bytes), --fp8-units the ranked classes.
+TEST(QuantizeOptions, Fp8BudgetSizeAndUnitClasses) {
+    const int invalid = imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);
+    Options opt;
+    EXPECT_EQ(opt.fp8_units, "dense,gdn");
+    ASSERT_EQ(parse({"--model", "m", "--out", "o", "--fp8-budget", "1181.25MiB", "--fp8-units", "gdn"}, opt),
+              std::nullopt);
+    EXPECT_DOUBLE_EQ(opt.fp8_budget_mib, 1181.25);
+    EXPECT_LT(opt.fp8_budget, 0.0);
+    EXPECT_EQ(opt.fp8_units, "gdn");
+    Options pct;
+    ASSERT_EQ(parse({"--model", "m", "--out", "o", "--fp8-budget", "15"}, pct), std::nullopt);
+    EXPECT_DOUBLE_EQ(pct.fp8_budget, 15.0);
+    EXPECT_LT(pct.fp8_budget_mib, 0.0);
+    for (const char* bad : {"-1", "12MB", ""}) {
+        Options o;
+        EXPECT_EQ(parse({"--model", "m", "--out", "o", "--fp8-budget", bad}, o), invalid) << bad;
+    }
+    Options o;
+    EXPECT_EQ(parse({"--model", "m", "--out", "o", "--fp8-units", "dense,moe"}, o), invalid);
+}
+
 // Q-3: --out == --model overwrote the source shards in place, then failed copying config.json onto itself.
 TEST(QuantizeOptions, RefusesOutEqualToModel) {
     const fs::path in = scratch_dir("same");

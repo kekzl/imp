@@ -9,8 +9,6 @@
 
 #include "core/fp_bits.h"
 #include "core/logging.h"
-#include "core/tensor_kind.h"
-#include "model/tensor_kind_matcher.h"
 #include "quant/calibration_hessian.h"
 #include "quant/fp8_quant.h"
 
@@ -21,6 +19,9 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <set>
 #include <sstream>
 
 namespace imp::quantize {
@@ -100,7 +101,9 @@ std::string Fp8Keep::score_units(const Options& opt,
     if (!probe)
         return "--fp8-score " + opt.fp8_score + ": cannot open";
     probe.read(magic, sizeof(magic));
-    if (std::memcmp(magic, "IMPHES01", 8) != 0) {
+    const bool hessian = std::memcmp(magic, "IMPHES01", 8) == 0;
+    const bool diag = std::memcmp(magic, "IMPCAL", 6) == 0;
+    if (!hessian && !diag) {
         std::string text, err;
         if (!read_text(opt.fp8_score, text) || !parse_fp8_rank_text(text, scores, err))
             return "--fp8-score " + opt.fp8_score + ": " + err;
@@ -108,28 +111,66 @@ std::string Fp8Keep::score_units(const Options& opt,
         return "";
     }
     if (opt.dry_run)
-        return "--fp8-score with a Hessian file needs the weights: not with --dry-run";
+        return "--fp8-score with a Hessian or calibration file needs the weights: not with --dry-run";
     std::vector<HessianIndexEntry> index;
-    if (std::string err = read_hessian_index(opt.fp8_score, index); !err.empty())
+    CalibrationStats stats;
+    if (std::string err = hessian ? read_hessian_index(opt.fp8_score, index)
+                                  : read_calibration_stats(opt.fp8_score, stats);
+        !err.empty())
         return err;
-    // Proxy: per tensor tr(dW H dW^T) of the NVFP4 codes the writer would emit minus that of FP8,
-    // in the AWQ-scaled space (H / (s_i s_j)), summed over the unit.
+    static const std::vector<float> kNoScale;
+    // Loss of one error matrix: tr(dW H dW^T) with H / (s_i s_j), or the diagonal proxy
+    // sum dW^2 E[x^2] / s^2 (fp8_keep.h), both in the AWQ-scaled space. Empty + `why` = no statistic.
+    auto loss_fn = [&](const RawTensor& t,
+                       std::string& why) -> std::function<double(const std::vector<float>&)> {
+        const int64_t N = t.shape[0], K = t.shape[1];
+        const auto cs_it = col_scale.find(t.name);
+        const std::vector<float>& cs = cs_it != col_scale.end() && cs_it->second.size() == size_t(K)
+                                           ? cs_it->second
+                                           : kNoScale;
+        if (diag) {
+            auto w = fp8_diag_weights(stats, t.name, K);
+            if (w.empty()) {
+                why = "no IMPCAL02+ mean_sq of width " + std::to_string(K) + " for " + t.name;
+                return {};
+            }
+            return [w = std::move(w), &cs, N, K](const std::vector<float>& e) {
+                return diag_output_loss(e, w, cs, N, K);
+            };
+        }
+        const HessianIndexEntry* he = nullptr;
+        for (const std::string& k : fp8_calib_kinds(t.name))
+            if (const HessianIndexEntry* c = find_hessian(index, gptq::layer_of(t.name), k); c && c->K == K) {
+                he = c;
+                break;
+            }
+        if (!he) {
+            why = "no Hessian of width " + std::to_string(K) + " for " + t.name +
+                  " (experts have none: score them with an IMPCAL02+ file)";
+            return {};
+        }
+        auto H = std::make_shared<std::vector<float>>();
+        if (std::string err = read_hessian(opt.fp8_score, *he, *H); !err.empty()) {
+            why = err;
+            return {};
+        }
+        if (!cs.empty())
+            for (int64_t i = 0; i < K; i++)
+                for (int64_t j = 0; j < K; j++)
+                    (*H)[(static_cast<size_t>(i) * K) + j] /= cs[i] * cs[j];
+        return [H, N, K](const std::vector<float>& e) {
+            const auto l = gptq::output_loss(e, *H, N, K);
+            return l ? *l : -1.0;
+        };
+    };
     for (const auto& [unit, ts] : members) {
         double gain = 0.0;
         for (const RawTensor* t : ts) {
             const int64_t N = t->shape[0], K = t->shape[1];
-            const HessianIndexEntry* he = find_hessian(index, gptq::layer_of(t->name),
-                                                       tensor_kind_name(match_tensor_kind(t->name)));
-            if (!he || he->K != K)
-                return t->name + ": no Hessian of width " + std::to_string(K) + " in " + opt.fp8_score;
-            std::vector<float> H;
-            if (std::string err = read_hessian(opt.fp8_score, *he, H); !err.empty())
-                return err;
-            if (const auto cs = col_scale.find(t->name);
-                cs != col_scale.end() && cs->second.size() == size_t(K))
-                for (int64_t i = 0; i < K; i++)
-                    for (int64_t j = 0; j < K; j++)
-                        H[(static_cast<size_t>(i) * K) + j] /= cs->second[i] * cs->second[j];
+            std::string why;
+            const auto loss = loss_fn(*t, why);
+            if (!loss)
+                return why + " in " + opt.fp8_score;
             const auto h = fp16_of_(*t);
             if (!h)
                 return t->name + ": " + h.error();
@@ -137,12 +178,12 @@ std::string Fp8Keep::score_units(const Options& opt,
             const auto f = quantize_fp8_tensor(*h, N, K);
             if (!q || !f)
                 return t->name + ": " + (q ? f.error() : q.error());
-            const auto l_nv = gptq::output_loss(nvfp4_error(*h, *q, N, K), H, N, K);
-            const auto l_f8 = gptq::output_loss(fp8_error(*h, *f), H, N, K);
-            if (!l_nv || !l_f8)
-                return t->name + ": " + (l_nv ? l_f8.error() : l_nv.error());
-            printf("  fp8-score %-48s nvfp4 %.6g fp8 %.6g\n", t->name.c_str(), *l_nv, *l_f8);
-            gain += *l_nv - *l_f8;
+            const double l_nv = loss(nvfp4_error(*h, *q, N, K));
+            const double l_f8 = loss(fp8_error(*h, *f));
+            if (l_nv < 0.0 || l_f8 < 0.0)
+                return t->name + ": output loss failed (size mismatch)";
+            printf("  fp8-score %-48s nvfp4 %.6g fp8 %.6g\n", t->name.c_str(), l_nv, l_f8);
+            gain += l_nv - l_f8;
         }
         scores[unit] = gain;
     }
@@ -152,12 +193,16 @@ std::string Fp8Keep::score_units(const Options& opt,
 std::string Fp8Keep::plan(const Options& opt, const std::vector<std::unique_ptr<RawSafeTensors>>& opened,
                           const Pred& nvfp4_target, Fp16Of fp16_of, const ForcedOf& forced_of,
                           const std::map<std::string, std::vector<float>>& col_scale) {
-    if (opt.fp8_keep.empty() && opt.fp8_budget < 0.0)
+    const bool budgeted = opt.fp8_budget >= 0.0 || opt.fp8_budget_mib >= 0.0;
+    if (opt.fp8_keep.empty() && !budgeted)
         return opt.fp8_score.empty() ? "" : "--fp8-score needs --fp8-budget";
     if (opt.format != OutputFormat::Modelopt)
         return "--fp8-keep / --fp8-budget declare Modelopt MIXED_PRECISION: not with --format vllm";
-    if (opt.fp8_budget >= 0.0 && opt.fp8_score.empty())
-        return "--fp8-budget needs --fp8-score (F.hess or a rank file)";
+    if (budgeted && opt.fp8_score.empty())
+        return "--fp8-budget needs --fp8-score (F.hess, an IMPCAL02+ calibration file or a rank file)";
+    std::set<std::string> classes;
+    if (std::string err; !parse_fp8_unit_classes(opt.fp8_units, classes, err))
+        return "--fp8-units " + err;
     fp16_of_ = std::move(fp16_of);
     col_scale_ = &col_scale;
     if (!opt.dry_run && !opt.calib_file.empty())
@@ -183,7 +228,7 @@ std::string Fp8Keep::plan(const Options& opt, const std::vector<std::unique_ptr<
             extra[u] += fp8_extra_bytes(t.shape[0], t.shape[1]);
         }
     if (members.empty())
-        return "--fp8-keep / --fp8-budget: no dense q/k/v/o/gate/up/down projection would be NVFP4 here";
+        return "--fp8-keep / --fp8-budget: no projection with an FP8 unit (fp8_keep.h) would be NVFP4 here";
 
     if (!opt.fp8_keep.empty()) {
         std::vector<std::string> list;
@@ -194,12 +239,17 @@ std::string Fp8Keep::plan(const Options& opt, const std::vector<std::unique_ptr<
             if (fp8_keep_list_matches(list, u))
                 units_.insert(u);
     }
-    if (opt.fp8_budget >= 0.0) {
+    if (budgeted) {
+        // Only the --fp8-units classes are scored and ranked; --fp8-keep above names units directly.
+        std::map<std::string, std::vector<const RawTensor*>> ranked_members;
+        for (const auto& [u, ts] : members)
+            if (classes.contains(fp8_unit_class(u)))
+                ranked_members.emplace(u, ts);
         std::map<std::string, double> scores;
-        if (std::string err = score_units(opt, members, forced_of, col_scale, scores); !err.empty())
+        if (std::string err = score_units(opt, ranked_members, forced_of, col_scale, scores); !err.empty())
             return err;
         std::vector<Fp8Unit> ranked;
-        for (const auto& [u, ts] : members) {
+        for (const auto& [u, ts] : ranked_members) {
             const auto s = scores.find(u);
             ranked.push_back({u, s == scores.end() ? 0.0 : s->second, extra[u]});
         }
@@ -209,10 +259,16 @@ std::string Fp8Keep::plan(const Options& opt, const std::vector<std::unique_ptr<
         for (size_t i = 0; i < ranked.size(); i++)
             printf("  fp8-rank %3zu %-12s score %.6g extra %.2f MiB\n", i + 1, ranked[i].unit.c_str(),
                    ranked[i].score, ranked[i].extra_bytes / 1048576.0);
-        const auto budget = static_cast<size_t>(static_cast<double>(pure) * opt.fp8_budget / 100.0);
+        const size_t budget = fp8_budget_bytes(pure, opt.fp8_budget, opt.fp8_budget_mib);
+        printf("FP8 keep: budget %.2f MiB over %zu ranked unit(s) of class %s\n", budget / 1048576.0,
+               ranked.size(), opt.fp8_units.c_str());
         for (const auto& u : select_fp8_units(ranked, budget))
             units_.insert(u);
     }
+    if (std::ranges::any_of(units_, [](const std::string& u) { return fp8_unit_class(u) == "experts"; }))
+        printf(
+            "  note: FP8 expert units: the runtime's native NVFP4 MoE cache takes NVFP4 experts only\n"
+            "        (cache_moe_native_nvfp4_), such a layer leaves the cached fast path; unmeasured\n");
     size_t added = 0, n_tensors = 0;
     std::string list;
     for (const auto& u : units_) {
@@ -266,15 +322,9 @@ bool Fp8Keep::emit(const RawTensor& t, bool dry_run, std::vector<SafeTensorsOut>
 }
 
 float Fp8Keep::static_input_scale(const std::string& weight_name, int64_t K) const {
-    // The calibrator keys the shared input under each consumer's kind; max over the unit's kinds.
-    const std::string unit = fp8_unit_of(weight_name);
-    const std::string group = unit.substr(unit.find('.') + 1);
-    const std::vector<const char*> kinds = group == "qkv"       ? std::vector<const char*>{"WQ", "WK", "WV"}
-                                           : group == "gate_up" ? std::vector<const char*>{"W_GATE", "W_UP"}
-                                           : group == "o"       ? std::vector<const char*>{"WO"}
-                                                                : std::vector<const char*>{"W_DOWN"};
+    // The calibrator keys the shared input under each consumer's kind; max over the weight's kinds.
     std::vector<float> amax;
-    for (const char* k : kinds) {
+    for (const std::string& k : fp8_calib_kinds(weight_name)) {
         const CalibrationEntry* e = calib_.find(gptq::layer_of(weight_name), k);
         if (!e || e->max_abs.size() != static_cast<size_t>(K))
             continue;
