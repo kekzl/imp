@@ -2,7 +2,7 @@
 layer: L1
 audience: operators
 verified: 2026-12-05
-commit: 0ab75e2b
+commit: 83cc897b
 -->
 
 # Supported models
@@ -120,7 +120,7 @@ Several images per request are supported on this tower (repeat `--image`, or sev
 
 Gemma-4 SafeTensors prompt (both towers above):
 
-- Each image part renders through the model's own chat template where it sits, as HF Gemma4Processor expands it (`<|image>` + 256 x `<|image|>` + `<image|>`, the whitespace beside it trimmed): any user turn, with `tools` and `enable_thinking`.
+- Each image part renders through the model's own chat template where it sits, as HF Gemma4Processor expands it (`<|image>` + one `<|image|>` per soft token + `<image|>`, the whitespace beside it trimmed): any user turn, with `tools` and `enable_thinking`.
 - Prompt ids equal HF's on gemma-4-E4B-it for a picture in the second user turn with tools and thinking (358 tokens) and for two pictures between text (531 tokens): `Gemma4vPromptTokens`, fixture `tests/fixtures/gemma4v_prompt.json`.
 - The GGUF mmproj towers keep the first-user-turn layout ([API_FEATURES](API_FEATURES.md#images)).
 
