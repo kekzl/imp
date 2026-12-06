@@ -294,6 +294,14 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
                     } else if (think_confirmed) {
                         continue;
                     } else if (think_tokens < kThinkScanLimit &&
+                               think_buf.find_first_not_of("\n\r\t ") == std::string::npos) {
+                        // Whitespace streams now, the scan for a <think> opener goes on: holding it cost the
+                        // first token one decode step (Qwen4-35B-A3B "\n\n": TTFT 19.8-20.6 -> 16.0-16.6 ms).
+                        piece = think_buf;
+                        think_buf.clear();
+                        carried_spans = think_spans.flush(piece.size());
+                        think_spans.clear();
+                    } else if (think_tokens < kThinkScanLimit &&
                                imp::server::StreamReasoningSplitter::could_open_marker(think_buf)) {
                         // Hold only while the text could still be the
                         // start of a marker; a first word releases it
