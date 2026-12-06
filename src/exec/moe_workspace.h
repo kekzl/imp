@@ -190,6 +190,9 @@ struct MoEWorkspace {
     size_t layer_stage_sf_size = 0;
     DeviceOwned<const void*> layer_stage_b_ptrs;    // [kExpertProjCount * n_experts]
     DeviceOwned<const void*> layer_stage_sfb_ptrs;  // [kExpertProjCount * n_experts]
+    // The last staged block wrote plain [N][K/16] SFB pointers on the device (cache slot or staged copy):
+    // the grouped GEMM reads them raw (sfb_raw_row_bytes), no SfAtom conversion.
+    bool layer_stage_sf_raw = false;
     DeviceOwned<float> layer_stage_alpha;           // [n_layers][kExpertProjCount * n_experts]
     // Pointer arrays and alpha rows depend only on the staging layout and the load-time tensor
     // scales: uploaded once (pageable H2D per block cost ~1800 copies per Flash-Next prefill).
