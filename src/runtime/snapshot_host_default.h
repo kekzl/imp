@@ -49,6 +49,16 @@ inline void apply_snapshot_host_spill_default(RuntimeConfig& rc) {
                  rc.kv_cache->host_spill_mb);
 }
 
+// Pinned host slabs the refill worker keeps ready: one per batch slot, at most 2 GiB. With 4, the 32
+// requests of a Qwen4-35B-A3B c=32 wave finishing in one step pinned 7 slabs inline at 22 ms each.
+inline constexpr int kSnapshotHostSpareMin = 4;
+inline constexpr size_t kSnapshotHostSpareMaxBytes = size_t{2} << 30;
+[[nodiscard]] constexpr int snapshot_host_spare(int max_batch, size_t slab_bytes) {
+    const size_t cap = slab_bytes > 0 ? kSnapshotHostSpareMaxBytes / slab_bytes : 0;
+    const int want = static_cast<int>(std::min(static_cast<size_t>(std::max(max_batch, 0)), cap));
+    return std::max(kSnapshotHostSpareMin, want);
+}
+
 // Host tier bytes for RecurrentSnapshotStore::init, the default above applied first.
 inline size_t snapshot_host_budget_bytes(RuntimeConfig& rc) {
     apply_snapshot_host_spill_default(rc);

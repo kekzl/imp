@@ -772,6 +772,8 @@ void init_recurrent_snapshots(const KvInitCtx& c, KVCacheManager& kvm, Scheduler
     int budget_mb = c.rc.server.recurrent_snapshot_mb;
     if (out.ssm_state && budget_mb > 0) {
         out.snapshots = std::make_unique<RecurrentSnapshotStore>();
+        out.snapshots->set_host_spare(
+            snapshot_host_spare(c.rt.max_batch_size, out.ssm_state->per_seq_bytes()));
         out.snapshots->init(out.ssm_state->per_seq_bytes(), static_cast<size_t>(budget_mb) << 20,
                             snapshot_host_budget_bytes(c.rc));
         if (out.snapshots->enabled()) {
