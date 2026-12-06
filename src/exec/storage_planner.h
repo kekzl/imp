@@ -17,8 +17,6 @@ struct ModelConfig;
 struct PlanHints {
     bool prefer_nvfp4_decode = false;
     bool dual_path_attn_fp8_ffn_nvfp4 = false;
-    // When true, prefer FP8 over FP16 for weight cache (mirrors WeightCaches::use_fp8).
-    bool prefer_fp8 = false;
     // Q4_K in place with IMMA prefill: on a non-MoE model a Q4_K projection the plan
     // would copy to FP16/FP8 stays Undefined (GGUF blocks read in place, 0 bytes).
     bool q4k_in_place = false;

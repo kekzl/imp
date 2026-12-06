@@ -106,7 +106,6 @@ private:
 
     struct Slot {
         void* gpu_buf = nullptr;
-        size_t buf_size = 0;
         int loaded_layer = -1;
         CudaEvent ready_event;
         CudaEvent free_event;  // compute stream done reading the slot's previous layer

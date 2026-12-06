@@ -11,7 +11,6 @@
 namespace imp::inkling {
 
 void bf16_to_f16(const uint16_t* in, half* out, size_t n, cudaStream_t s);
-void bf16_to_f32(const uint16_t* in, float* out, size_t n, cudaStream_t s);
 void f32_to_f16(const float* in, half* out, size_t n, cudaStream_t s);
 void f16_to_f32(const half* in, float* out, size_t n, cudaStream_t s);
 // out = a + b (b may be null: copy).

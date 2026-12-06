@@ -80,7 +80,6 @@ MemError GraphSlotPool::open(Backend& backend, HostPinnedAllocator& host, const 
     caps_ = caps;
     num_slots_ = num_slots;
     device_bytes_ = dev_total;
-    host_bytes_ = host_total;
     in_use_.assign(static_cast<size_t>(num_slots), false);
     declines_exhausted_ = 0;
     declines_too_small_ = 0;
@@ -114,7 +113,6 @@ void GraphSlotPool::close() {
     in_use_.clear();
     num_slots_ = 0;
     device_bytes_ = 0;
-    host_bytes_ = 0;
     open_ = false;
 }
 

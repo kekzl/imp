@@ -173,7 +173,6 @@ private:
     size_t slot_device_stride_ = 0;
     size_t slot_host_stride_ = 0;
     size_t device_bytes_ = 0;
-    size_t host_bytes_ = 0;
     std::vector<bool> in_use_;
     uint64_t declines_exhausted_ = 0;
     uint64_t declines_too_small_ = 0;

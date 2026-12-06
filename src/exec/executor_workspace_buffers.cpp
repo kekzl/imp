@@ -683,7 +683,6 @@ void alloc_moe_layer_stage(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const M
     if (!moe.layer_stage_buf.get())
         return;
     moe.layer_stage_proj_bytes = proj_bytes;
-    moe.layer_stage_size = total;
     moe.layer_stage_experts = stage_experts;
     moe.layer_stage_slots = stage_slots;
     moe.layer_stage_ptr_stride = stage_cfg.n_experts;
@@ -711,7 +710,6 @@ void alloc_moe_layer_stage(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const M
     if (moe.layer_stage_sf.get() && moe.layer_stage_b_ptrs.get() && moe.layer_stage_sfb_ptrs.get() &&
         moe.layer_stage_alpha.get()) {
         moe.layer_stage_sf_proj_bytes = sf_proj;
-        moe.layer_stage_sf_size = sf_total;
         IMP_LOG_INFO(
             "MoE layer staging: grouped NVFP4 device-args view enabled "
             "(+%.2f MiB SfAtom)",
@@ -845,11 +843,9 @@ void take_moe_ptr_arrays(MoEWorkspace& moe, int n_experts) {
     size_t ptr_bytes = 3 * static_cast<size_t>(n_experts) * sizeof(void*);
     if (StableSpan<std::byte> sl = engine_arena().take_bytes(ptr_bytes); !sl.empty()) {
         moe.d_work_ptrs = sl.as<void*>();
-        moe.d_work_ptrs_count = n_experts;
     } else {
         IMP_LOG_DEBUG("Optional MoE work ptrs unavailable from the T2 arena");
         moe.d_work_ptrs = {};
-        moe.d_work_ptrs_count = 0;
     }
 
     // Per-expert FP8 scale buffer (trivial: 128 experts × 4 bytes = 512 bytes).
@@ -1345,7 +1341,6 @@ void GraphExecutor::free_buffers() {
         wcache_.fp8_ssm_sidecar_data.reset();
         wcache_.fp8_ssm_sidecar_row_scales.reset();
         wcache_.i8b32.clear();  // views of the slab below
-        wcache_.i8b32_bytes = 0;
         wcache_.i8b32_sidecar.reset();
         wcache_.lm_head_fp8 = FP8CacheEntry{};
         wcache_.lm_head_fp8_bulk.reset();

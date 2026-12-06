@@ -32,11 +32,6 @@ __global__ void bf16_to_f16_k(const uint16_t* in, half* out, size_t n) {
     if (i < n)
         out[i] = __float2half(bf16_bits(in[i]));
 }
-__global__ void bf16_to_f32_k(const uint16_t* in, float* out, size_t n) {
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n)
-        out[i] = bf16_bits(in[i]);
-}
 __global__ void f32_to_f16_k(const float* in, half* out, size_t n) {
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n)
@@ -202,10 +197,6 @@ __global__ void softcap_f32_k(const half* x, float* out, size_t n, float cap) {
 
 void bf16_to_f16(const uint16_t* in, half* out, size_t n, cudaStream_t s) {
     bf16_to_f16_k<<<grid_for(n), kThreads, 0, s>>>(in, out, n);
-    IMP_CUDA_CHECK_LAUNCH();
-}
-void bf16_to_f32(const uint16_t* in, float* out, size_t n, cudaStream_t s) {
-    bf16_to_f32_k<<<grid_for(n), kThreads, 0, s>>>(in, out, n);
     IMP_CUDA_CHECK_LAUNCH();
 }
 void f32_to_f16(const float* in, half* out, size_t n, cudaStream_t s) {

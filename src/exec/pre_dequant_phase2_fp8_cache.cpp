@@ -276,7 +276,6 @@ void QuantPipeline::pre_dequant_phase2b_i8b32_attn_(const ModelConfig& cfg, cons
         scales += e.n_elems / 32;
     }
     IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
-    wcache_->i8b32_bytes = total;
     wcache_->i8b32_sidecar = std::move(slab);
     IMP_LOG_INFO(
         "i8b32 decode sidecar: %zu projections (%.1f MiB, int8 + fp16 per 32; "

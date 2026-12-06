@@ -33,8 +33,6 @@ enum class TokenType {
 struct Token {
     TokenType type{};
     std::string value;
-    bool trim_left = false;   // whitespace control: strip left
-    bool trim_right = false;  // whitespace control: strip right
     // TEXT-only: true when this token began at the start of a source line. Needed for
     // lstrip_blocks since trim_blocks usually already ate the newline, so pure indentation
     // can't tell line-indent from line-tail on its own.

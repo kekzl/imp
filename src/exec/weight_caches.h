@@ -93,7 +93,6 @@ struct WeightCaches {
     // I8B32 decode copies (gemm.i8_attn_proj), keyed by the F16 source: one slab, codes then scales.
     std::unordered_map<const void*, I8B32CacheEntry> i8b32;
     DeviceOwned<uint8_t> i8b32_sidecar;  // VRAMAllocator tag "i8b32_decode_sidecar"
-    size_t i8b32_bytes = 0;
     // FP8 E4M3 per-row LM head (gemm.nvfp4_lm_head=fp8): weight.data null = absent. Kept out of
     // `fp8` so the registry never tiers the head on it. One bulk: [vocab*d_model] codes, then scales.
     FP8CacheEntry lm_head_fp8;

@@ -222,8 +222,7 @@ void AttnLayerPass::qkv_gemm() {
     bool fp8_qkv_available = (fp8_tier(fp8_hwq) && fp8_tier(fp8_hwk) && fp8_tier(fp8_hwv));
     // The FP8 x FP8 rows quantize `no` themselves and know no fold: with a pending one (NVFP4
     // producer, n == 1) they read an unnormalised row. Declined here, the norm runs instead.
-    const bool fp8_qkv_rows = fp8_qkv_rows_take(n, ex.svc_.fp8x8_min_rows, state.force_fp16_gemm,
-                                                fp8_qkv_available);
+    const bool fp8_qkv_rows = fp8_qkv_rows_take(n, ex.svc_.fp8x8_min_rows, fp8_qkv_available);
     // Norm fold: only try_attn_qkv_fused_m1_ below reads a folded `no` (n == 1).
     NvFP4NormFoldIn m1_fold{};
     if (using_fp32_accum && prof.fp32_residual_norms) {

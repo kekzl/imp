@@ -63,7 +63,7 @@ void stream_lm_head_through_l2(const Model& model, cudaStream_t stream) {
 // runs the batched decode-style LM head with n=K. Logits row s belongs to sequence s.
 bool compact_ragged_lm_rows(const InferenceState& state, const Tensor& hidden, int d_model, int& n,
                             cudaStream_t stream) {
-    const bool ragged_lm = state.ragged_prefill() && !state.all_logits;
+    const bool ragged_lm = state.ragged_prefill();
     if (ragged_lm) {
         const size_t row_bytes = static_cast<size_t>(d_model) * dtype_size(hidden.qtype);
         char* hbase = static_cast<char*>(hidden.data);
@@ -80,9 +80,9 @@ bool compact_ragged_lm_rows(const InferenceState& state, const Tensor& hidden, i
     return ragged_lm;
 }
 
-// Prefill without all_logits: only the last row goes through the LM head.
+// A non-ragged prefill: only the last row goes through the LM head.
 bool lm_head_last_row_only(const InferenceState& state, bool ragged_lm) {
-    return state.is_prefill && !state.all_logits && !ragged_lm;
+    return state.is_prefill && !ragged_lm;
 }
 
 namespace {

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/tensor.h"
-#include "quant/quant_types.h"
 #include <cuda_runtime.h>
 
 namespace imp {

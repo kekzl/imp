@@ -393,7 +393,6 @@ struct TransformerLayer {
     Tensor ffn_gate_inp_scale;  // router input scale [d_model]
     Tensor layer_out_scale;     // per-layer output scalar (optional)
     Tensor rope_freqs;          // per-layer RoPE frequency factors (full-attn layers only)
-    bool kv_equals_k = false;   // Gemma 4: V=K (wv absent for this layer)
     // Provenance for the fused-projection scale split (src/exec/nvfp4_merged_scale_guard.h).
     // Set only by weight_map.cpp when splitting a fused qkv_proj/gate_up_proj tensor. Required
     // by the loader's scale fix-up: on a separate-tensor checkpoint this arm is

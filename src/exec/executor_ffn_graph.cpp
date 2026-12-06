@@ -18,8 +18,7 @@ void GraphExecutor::set_ffn_graphs_enabled(bool cuda_graphs) {
 }
 
 int GraphExecutor::ffn_graph_begin_(const InferenceState& state, int n, cudaStream_t stream) {
-    if (!ffn_graphs_enabled_ || ffn_graphs_.disabled() || !state.is_prefill || state.spec_verify_chunk ||
-        state.force_fp16_gemm)
+    if (!ffn_graphs_enabled_ || ffn_graphs_.disabled() || !state.is_prefill || state.spec_verify_chunk)
         return 0;
     const int rows = FfnGraphCache::bucket_rows(n);
     if (rows <= 0 || rows > max_tokens_)

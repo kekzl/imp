@@ -296,7 +296,7 @@ void FfnLayerPass::gate_up_gemm(const WeightHandle* hwg, const WeightHandle* hwu
     ex.gemm_.rmsnorm_for_smallm_(h, *ffn_norm_w, no, ly.w_gate_id, n, eps, ctx.mode, stream, ex.norm_w_off_);
 
     // FP8 prefill path: quantize norm_out→FP8 once, 2 separate FP8 GEMMs
-    const bool fp8_ffn = (n >= ex.fp8x8_min_rows_ && !ctx.mode.force_fp16 && fp8_tier(hwg) && fp8_tier(hwu));
+    const bool fp8_ffn = (n >= ex.fp8x8_min_rows_ && fp8_tier(hwg) && fp8_tier(hwu));
     const Fp8ActScale fp8_a_scale = fp8_ffn ? ex.gemm_.quantize_act_fp8_(*hwg, no, stream) : Fp8ActScale{};
     if (fp8_a_scale) {
         // Reconstruct FP8 weight tensors from handle payloads.
@@ -526,8 +526,7 @@ void FfnLayerPass::down_gemm() {
             down_prequant = ex.gemm_.swiglu_for_smallm_(go, uo, so, ly.w_down_id, n, ctx.mode, stream);
             break;
     }
-    const Fp8ActScale down_a_scale = (will_fuse_down_beta1 && !ctx.mode.force_fp16 &&
-                                      wd_tier == StorageTier::FP8)
+    const Fp8ActScale down_a_scale = (will_fuse_down_beta1 && wd_tier == StorageTier::FP8)
                                          ? ex.gemm_.quantize_act_fp8_(*hwd, so, stream)
                                          : Fp8ActScale{};
     if (down_a_scale) {

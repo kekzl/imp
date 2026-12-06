@@ -100,7 +100,6 @@ public:
     // Disable FP8 weight cache (must be called before pre_dequant_weights).
     void disable_fp8_prefill() {
         wcache_.use_fp8 = false;
-        hints_.prefer_fp8 = false;
     }
 
     // Enable dual-path quantization: attention weights stay FP8, FFN weights get NVFP4.
@@ -290,7 +289,6 @@ private:
     GemmMode cur_mode_;
     // Fewest rows on the FP8 x FP8 route: 1 on a one-row decode step under gemm.fp8_smallm_m1, else 2.
     int fp8x8_min_rows_ = 2;
-    bool cur_per_row_lm_ = false;  // set by forward_logits, per-row Q8_1 LM head
 
     // Programmatic Dependent Launch: when true, custom kernels have the PDL
     // attribute set so the GPU can overlap tail of one kernel with head of next.
