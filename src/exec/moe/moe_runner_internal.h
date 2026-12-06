@@ -136,4 +136,11 @@ inline size_t expert_stride(const Tensor& packed, QType qtype) {
            (non_gated || nvfp4_host_experts_servable(ly.expert_w_gate));
 }
 
+struct ExecServices;
+// Phase 7 of Qwen4Exp decode rows (n <= kMoeNvfp4DecodeRows) whose shared expert ran on the side stream:
+// waits on join, then one moe_post_fused launch does the scatter, both phase-8 adds and hc_write when
+// hc_read_ left the block input in residual. False: nothing launched, the old sequence runs.
+[[nodiscard]] bool run_moe_post_fused(ExecServices& svc, MoeFfnContext& ctx, int layer, const void* shared,
+                                      cudaEvent_t join, cudaStream_t stream);
+
 }  // namespace imp

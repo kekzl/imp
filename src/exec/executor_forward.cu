@@ -487,7 +487,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         attention_.parallel_block_step_(1, n, stream);
         run_ffn_phase_(i, stream);  // graph-replayed on eligible prefills (executor_ffn_graph.cpp)
         attention_.parallel_block_step_(2, n, stream);
-        if (model_->profile().gated_residual)
+        // Cleared: the MoE decode tail already ran hc_write (moe_post_fused.h).
+        if (model_->profile().gated_residual && residual_holds_input_)
             hc_write_(n, stream);
         forward_diag::debug_after_ffn(*this, i, n, decode_step, layer_is_moe(model_->layer(i)),
                                       layer_is_dense_ffn(model_->layer(i)), cfg.d_model, stream);

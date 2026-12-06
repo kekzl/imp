@@ -14,6 +14,7 @@
 #include "compute/gemm.h"
 #include "compute/gated_residual.h"
 #include "compute/moe_routing.h"
+#include "compute/moe_post_fused.h"
 #include "exec/executor_debug.h"
 #include "exec/moe/moe_runner_internal.h"
 
@@ -192,9 +193,72 @@ bool MoeRunner::join_shared_expert_(cudaStream_t stream, int n, int d, Tensor& h
     o.pending = false;
     IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(stream, o.join, 0));
     const int64_t shape[2] = {n, d};
-    Tensor sh_down(o.buf.get() + (3 * static_cast<size_t>(o.rows) * o.eff * sizeof(half)), svc_.compute_dtype,
-                   2, shape, true);
+    Tensor sh_down(o.down(), svc_.compute_dtype, 2, shape, true);
     elementwise_add(h, sh_down, stream);
+    return true;
+}
+
+namespace {
+
+// The phase-8 tail moe_post_fused reproduces: shared add, then residual add, nothing in between.
+bool moe_post_fusable(const ExecServices& svc, const MoeFfnContext& ctx, int layer) {
+    const auto& prof = svc.model->profile();
+    const auto& ly = svc.model->layer(layer);
+    if (!prof.gated_residual || svc.compute_dtype != QType::F16 || ctx.n < 1 ||
+        ctx.n > imp::cfg::kMoeNvfp4DecodeRows)
+        return false;
+    // Scatter bias, FP32 residual, branch norms, debug dumps of the intermediate h: old sequence.
+    if (ctx.routing.token_to_expanded == nullptr || ctx.scatter_down_bias != nullptr || ctx.residual_fused ||
+        ctx.moe_use_fp32_residual || svc.fp32_accum_buf.get() != nullptr || debug_forward_enabled())
+        return false;
+    return ly.w_up_shared.data != nullptr && ly.post_ffn_norm.data == nullptr &&
+           ly.ffn_post_norm_2.data == nullptr && !prof.sandwich_norms && !prof.sanitize_ffn_fp16 &&
+           ctx.h.qtype == QType::F16 && ctx.r.qtype == QType::F16;
+}
+
+// hc_write_ folded in: the forward runs it right after the FFN (no parallel block) iff hc_read_ left the
+// block input in residual. Same views as hc_write_ (each retires the stamps on its buffer).
+void plan_hc_write(ExecServices& svc, int n, MoePostFusedArgs& a) {
+    const auto& cfg = svc.model->config();
+    if (cfg.parallel_block || !svc.residual_holds_input || svc.hc_hidden.data == nullptr ||
+        svc.hc_mixed.data == nullptr || svc.hc_inj.data == nullptr)
+        return;
+    (void)svc.view_tokens(svc.hidden, n);
+    a.hc_hidden = static_cast<half*>(svc.view_tokens(svc.hc_hidden, n).data);
+    a.hc_mixed = static_cast<const half*>(svc.view_tokens(svc.hc_mixed, n).data);
+    a.hc_inj = static_cast<const half*>(svc.view_tokens(svc.hc_inj, n).data);
+    a.hc = cfg.hc_count;
+}
+
+}  // namespace
+
+bool run_moe_post_fused(ExecServices& svc, MoeFfnContext& ctx, int layer, const void* shared,
+                        cudaEvent_t join, cudaStream_t stream) {
+    if (!moe_post_fusable(svc, ctx, layer))
+        return false;
+    MoePostFusedArgs a;
+    a.expert_output = static_cast<const half*>(svc.moe.expert_down.data);
+    a.token_to_expanded = ctx.routing.token_to_expanded;
+    a.expert_weights = static_cast<const float*>(ctx.routing.expert_weights.data);
+    a.shared = static_cast<const half*>(shared);
+    a.residual = static_cast<const half*>(ctx.r.data);
+    a.out = static_cast<half*>(ctx.h.data);
+    a.n = ctx.n;
+    a.d = ctx.d;
+    a.top_k = ctx.top_k;
+    plan_hc_write(svc, ctx.n, a);
+    if (!moe_post_fused_supported(a)) {
+        a.hc_hidden = nullptr;  // retry without the hc_write fold
+        a.hc_mixed = a.hc_inj = nullptr;
+        a.hc = 0;
+        if (!moe_post_fused_supported(a))
+            return false;
+    }
+    IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(stream, join, 0));
+    moe_post_fused(a, stream);
+    ctx.residual_fused = ctx.post_fused = true;
+    if (a.hc_hidden != nullptr)
+        svc.residual_holds_input = false;  // hc_write ran: the forward skips hc_write_
     return true;
 }
 

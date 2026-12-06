@@ -73,8 +73,9 @@ struct ExecServices {
     const Tensor& residual;
     const Tensor& norm_out;
     // Qwen4Exp gated residual: hc_read_ wrote the block input into residual (hc_mixed aliases it) and
-    // norm_out too, so the block skips its r = h save and its identity pre-norm copy. hc_write_ and the
-    // final mixer read clear it.
+    // norm_out too, so the block skips its r = h save and its identity pre-norm copy. hc_write_, the MoE
+    // tail that ran hc_write (moe_post_fused.h; the forward then skips hc_write_) and the final mixer read
+    // clear it.
     bool& residual_holds_input;
     MoEWorkspace& moe;    // moe/ writes the routing, staging and diagnostic buffers
     GemmaPliState& gpli;  // layer_extras/ allocates and frees it
@@ -121,6 +122,7 @@ struct ExecServices {
     const Tensor& hc_normed;
     const Tensor& hc_mixw;
     const Tensor& hc_mixed;
+    const Tensor& hc_inj;  // moe/: the MoE decode tail runs hc_write (moe_post_fused.h)
     // workspace/: the layer facts init() builds (has_moe, max_expert_eff above are two of them), the FFN
     // phase views
     const LayerFacts& facts;
