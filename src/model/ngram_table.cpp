@@ -1,6 +1,8 @@
 #include "model/ngram_table.h"
 
+#include "compute/ple.h"
 #include "core/fp_bits.h"
+#include "memory/host_pinned.h"
 #include "core/logging.h"
 #include "model/json_util.h"
 #include "model/model_limits.h"
@@ -196,6 +198,10 @@ void ngram_hash(const NGramHashParams& p, const int32_t* ctx, const int32_t* tok
 }
 
 NGramTable::~NGramTable() {
+    if (dev_copy_.joinable()) {
+        dev_copy_.request_stop();
+        dev_copy_.join();
+    }
     if (populate_.joinable()) {
         populate_.request_stop();
         populate_.join();
@@ -397,6 +403,81 @@ void NGramTable::start_populate_() {
 #endif
 }
 
+bool NGramTable::start_device_copy() {
+    if (dev_copy_.joinable() || dev_ready_.load(std::memory_order_acquire))
+        return false;
+    if (head_dim_ % 16 != 0 || n_heads_ > kPleMaxHeads || ngram_size_ > kPleMaxNGram ||
+        n_heads_ % (ngram_size_ - 1) != 0) {
+        IMP_LOG_INFO("ngram table: no device copy (heads %d, head_dim %d, ngram %d unsupported)", n_heads_,
+                     head_dim_, ngram_size_);
+        return false;
+    }
+    const size_t bytes = static_cast<size_t>(total_rows_) * static_cast<size_t>(head_dim_);
+    const size_t avail = host_mem_available_bytes();
+    if (!populate_fits(bytes, avail)) {
+        IMP_LOG_INFO(
+            "ngram table: no device copy, %.1f GiB vs %.1f GiB host RAM free: batched decode stays on the "
+            "host gather (no decode pipeline)",
+            static_cast<double>(bytes) / (1 << 30), static_cast<double>(avail) / (1 << 30));
+        return false;
+    }
+    dev_copy_ = std::jthread([this, bytes](const std::stop_token& stop) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const size_t hd = static_cast<size_t>(head_dim_);
+        PinnedBuffer buf = PinnedBuffer::acquire_filled(bytes, HostPinnedKind::Mapped, [&](void* host) {
+            auto* dst = static_cast<uint8_t*>(host);
+            const int n_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+            auto run = [&](int t) {
+                for (size_t k = t; k < shards_.size() && !stop.stop_requested(); k += n_threads) {
+                    const Shard& s = shards_[k];
+                    std::memcpy(dst + (static_cast<size_t>(s.row_start) * hd), s.data,
+                                static_cast<size_t>(s.rows) * hd);
+                }
+            };
+            std::vector<std::thread> pool;
+            pool.reserve(n_threads - 1);
+            for (int t = 1; t < n_threads; t++)
+                pool.emplace_back(run, t);
+            run(0);
+            for (auto& th : pool)
+                th.join();
+        });
+        if (stop.stop_requested())
+            return;
+        if (!buf || buf.device() == nullptr) {
+            IMP_LOG_WARN(
+                "ngram table: %.1f GiB mapped pinned copy failed: batched decode stays on the host gather",
+                static_cast<double>(bytes) / (1 << 30));
+            return;
+        }
+        auto d = std::make_unique<PleNGramDevice>();
+        d->rows = static_cast<const uint8_t*>(buf.device());
+        d->total_rows = total_rows_;
+        for (int g = 0; g < ngram_size_; g++)
+            d->multipliers[g] = multipliers_[static_cast<size_t>(g)];
+        for (int h = 0; h < n_heads_; h++) {
+            d->offsets[h] = offsets_[static_cast<size_t>(h)];
+            d->vocab_sizes[h] = vocab_sizes_[static_cast<size_t>(h)];
+        }
+        d->head_dim = head_dim_;
+        d->n_heads = n_heads_;
+        d->ngram_size = ngram_size_;
+        d->eos = eos_;
+        dev_pin_ = std::make_unique<PinnedBuffer>(std::move(buf));
+        dev_ = std::move(d);
+        host_rows_.store(static_cast<const uint8_t*>(dev_pin_->data()), std::memory_order_release);
+        dev_ready_.store(true, std::memory_order_release);
+        IMP_LOG_INFO("ngram table: %.1f GiB mapped pinned copy for device gathers in %.1f s",
+                     static_cast<double>(bytes) / (1 << 30),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    });
+    return true;
+}
+
+const PleNGramDevice* NGramTable::device_table() const {
+    return dev_ready_.load(std::memory_order_acquire) ? dev_.get() : nullptr;
+}
+
 void NGramTable::hash(const int32_t* ctx, const int32_t* tokens, int n, int64_t* ids_out) const {
     NGramHashParams p{multipliers_.data(), offsets_.data(), vocab_sizes_.data(), ngram_size_, n_heads_, eos_};
     ngram_hash(p, ctx, tokens, n, ids_out);
@@ -439,6 +520,7 @@ void NGramTable::gather(const int64_t* ids, int n, uint16_t* out) const {
 void NGramTable::gather_raw(const int64_t* ids, int n, uint8_t* out) const {
     const size_t count = static_cast<size_t>(n) * n_heads_;
     const size_t hd = static_cast<size_t>(head_dim_);
+    const uint8_t* copy = host_rows_.load(std::memory_order_acquire);  // resident pinned rows, no faults
     // Rows [b, e): returns the out-of-range count (zeroed rows).
     auto run = [&](size_t b, size_t e) -> int64_t {
         int64_t bad = 0;
@@ -450,6 +532,10 @@ void NGramTable::gather_raw(const int64_t* ids, int n, uint8_t* out) const {
                 if (bad++ == 0 && n_out_of_range_ == 0)
                     IMP_LOG_ERROR("ngram table: id %lld outside [0, %lld), row zeroed",
                                   static_cast<long long>(id), static_cast<long long>(total_rows_));
+                continue;
+            }
+            if (copy != nullptr) {
+                std::memcpy(o, copy + (static_cast<size_t>(id) * hd), hd);
                 continue;
             }
             auto it = std::upper_bound(shards_.begin(), shards_.end(), id,

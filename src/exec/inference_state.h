@@ -69,6 +69,10 @@ struct InferenceState {
     // prepare_decode_step_host() staged this step's PLE rows. Per state, not per executor:
     // a graph replay skips host code, so an executor flag outlived the step (#2150).
     bool ple_host_ready = false;
+    // Batched decode on the device n-gram table (LayerExtras::ple_device_live): the forward gathers its
+    // rows from token_ids and the per-row context buffer, which it advances. Set by the per-step path
+    // after ple_stage_decode_ctx; a chained pipeline step replays the same graph.
+    bool ple_device_ctx = false;
     [[nodiscard]] bool ssm_grouped_chunk() const {
         return is_prefill && ssm_seq_slots != nullptr && (ssm_n_seq > 1 || ssm_group_verify) &&
                ssm_seq_tokens > 0;

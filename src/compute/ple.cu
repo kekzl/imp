@@ -132,7 +132,67 @@ __global__ void ple_fp8_lut_expand_kernel(const uint32_t* __restrict__ raw, cons
     }
 }
 
+// One block per row: thread 0 hashes (ngram_hash with t = 0) and shifts the context, then every
+// thread copies 16-byte pieces of the row's n_heads table rows over PCIe.
+__global__ void ple_ngram_gather_kernel(PleNGramDevice t, const int32_t* __restrict__ tokens,
+                                        int32_t* __restrict__ ctx, uint8_t* __restrict__ out) {
+    __shared__ int64_t s_id[kPleMaxHeads];
+    const int s = static_cast<int>(blockIdx.x);
+    const int c = t.ngram_size - 1;
+    if (threadIdx.x == 0) {
+        int32_t* row_ctx = ctx + (static_cast<ptrdiff_t>(s) * c);
+        int64_t hist[kPleMaxNGram];
+        for (int i = 0; i < c; i++)
+            hist[i] = row_ctx[i];
+        hist[c] = tokens[s];
+        int64_t shifted[kPleMaxNGram];
+        bool blocked = false;  // an EOS at any position in [pos-s, pos-1] ends the segment
+        for (int k = 0; k < t.ngram_size; k++) {
+            if (k > 0 && hist[c - k] == t.eos)
+                blocked = true;
+            shifted[k] = blocked ? t.eos : hist[c - k];
+        }
+        const int heads_per_ngram = t.n_heads / max(c, 1);  // launcher: ngram_size >= 2
+        uint64_t mixed = static_cast<uint64_t>(shifted[0]) * static_cast<uint64_t>(t.multipliers[0]);
+        for (int g = 2; g <= t.ngram_size; g++) {
+            mixed ^= static_cast<uint64_t>(shifted[g - 1]) * static_cast<uint64_t>(t.multipliers[g - 1]);
+            const auto m = static_cast<int64_t>(mixed);
+            for (int h = (g - 2) * heads_per_ngram; h < (g - 1) * heads_per_ngram; h++) {
+                int64_t r = m % t.vocab_sizes[h];
+                if (r < 0)
+                    r += t.vocab_sizes[h];
+                s_id[h] = r + t.offsets[h];
+            }
+        }
+        for (int i = 0; i + 1 < c; i++)
+            row_ctx[i] = static_cast<int32_t>(hist[i + 1]);
+        row_ctx[c - 1] = static_cast<int32_t>(hist[c]);
+    }
+    __syncthreads();
+    const int row_bytes = t.n_heads * t.head_dim;
+    uint8_t* dst = out + (static_cast<ptrdiff_t>(s) * row_bytes);
+    for (int b = static_cast<int>(threadIdx.x) * 16; b < row_bytes; b += static_cast<int>(blockDim.x) * 16) {
+        const int64_t id = s_id[b / t.head_dim];
+        uint4 v = make_uint4(0, 0, 0, 0);
+        if (id >= 0 && id < t.total_rows)
+            v = *reinterpret_cast<const uint4*>(t.rows + (id * t.head_dim) + (b % t.head_dim));
+        *reinterpret_cast<uint4*>(dst + b) = v;
+    }
+}
+
 }  // namespace
+
+void ple_ngram_gather_device(const PleNGramDevice& t, const int32_t* tokens, int32_t* ctx, int n,
+                             uint8_t* out_raw, cudaStream_t stream) {
+    if (n <= 0)
+        return;
+    IMP_CHECK(t.rows != nullptr && t.ngram_size >= 2 && t.ngram_size <= kPleMaxNGram && t.n_heads > 0 &&
+                  t.n_heads <= kPleMaxHeads && t.n_heads % (t.ngram_size - 1) == 0 && t.head_dim % 16 == 0,
+              "ple_ngram_gather_device: unsupported table (ngram %d, heads %d, head_dim %d)", t.ngram_size,
+              t.n_heads, t.head_dim);
+    ple_ngram_gather_kernel<<<n, kThreads, 0, stream>>>(t, tokens, ctx, out_raw);
+    IMP_CUDA_CHECK_LAUNCH();
+}
 
 void ple_fp8_lut_expand(const uint8_t* raw, const uint16_t* lut, uint16_t* out, int64_t count,
                         cudaStream_t stream) {

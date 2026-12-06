@@ -180,6 +180,9 @@ public:
     RuntimeConfig& mutable_runtime_config() noexcept { return runtime_config_; }
 
 private:
+    // Before a decode step: the PLE device n-gram table landed, re-capture the forward graphs once.
+    void ple_device_flip_();
+
     // ── Core components ──────────────────────────────────────────────
     VRAMAllocator vram_alloc_;
     std::unique_ptr<TouchAudit> touch_audit_;  // diagnostics.vram_touch_audit

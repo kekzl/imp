@@ -125,6 +125,7 @@ bool Engine::step_impl_() {
     // forward (mixed step); a second decode forward would
     // feed every row its own token twice.
     if (!sched_decode_batch_.empty() && !mixed_served_this_step_) {
+        ple_device_flip_();
         decode_.step_decode(decode_stream());
     }
 

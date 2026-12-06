@@ -231,8 +231,7 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
                                   needs_constrained);
     // Host work the forward must not contain (PLE rows, device expert cache take-over):
     // done here, so the graph pool can capture and replay the forward.
-    state.ple_host_ready = engine_internal::prepare_decode_step_host(*svc_.executor, *svc_.model,
-                                                                     valid_decode, batch, dec_stream);
+    engine_internal::prepare_decode_step(*svc_.executor, *svc_.model, valid_decode, batch, dec_stream, state);
 
     // Per-request sampling lambda
 

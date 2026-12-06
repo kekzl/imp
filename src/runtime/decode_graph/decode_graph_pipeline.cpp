@@ -66,8 +66,9 @@ bool DecodeGraphRunner::batch_eligible(const std::vector<std::shared_ptr<Request
     // Recurrent hybrids pipeline too: on the batched GDN path (per-step slot table, deferred finish
     // release, transcript snapshot keyed with the final token) six alternating pairs at 32 streams
     // measured +1.4 % median, reversing the #975/#1750 verdict of the older per-step hybrid step.
-    // PLE: step N+1 needs step N's token on the host for its n-gram rows.
-    if (svc_.model->ngram_table() != nullptr)
+    // PLE: step N+1 needs step N's token for its n-gram rows; only the device gather (rows and the
+    // advancing context inside the forward graph) has it without a host round trip.
+    if (svc_.model->ngram_table() != nullptr && !svc_.executor->layer_extras().ple_device_live())
         return false;
     if (svc_.swa_sizing_active || svc_.rt.streaming_kv)
         return false;
@@ -98,7 +99,8 @@ void DecodeGraphRunner::log_gate_once(const std::vector<std::shared_ptr<Request>
         "ple=%d swa=%d streaming_kv=%d sampler_ready=%d rows_ok=%d",
         (int)rows.size(), (int)svc_.rt.cuda_graphs, (int)svc_.rc.diagnostics->profile,
         (int)svc_.decode_batch_pool.is_allocated(), (int)(svc_.offload_mgr != nullptr),
-        (int)(svc_.model->ngram_table() != nullptr), (int)svc_.swa_sizing_active, (int)svc_.rt.streaming_kv,
+        (int)(svc_.model->ngram_table() != nullptr && !svc_.executor->layer_extras().ple_device_live()),
+        (int)svc_.swa_sizing_active, (int)svc_.rt.streaming_kv,
         (int)svc_.executor->sampler().sample_pipeline_ready(), (int)rows_ok);
 }
 

@@ -51,6 +51,14 @@ public:
     // context at its first row. False without PLE or past the staging rows.
     [[nodiscard]] bool ple_stage_ragged(const int32_t* ids, const int* h_offsets, int n_seq,
                                         const int32_t* ple_ctx, cudaStream_t stream);
+    // Batched decode on the device table (NGramTable::device_table): flips once, at the first call after
+    // the copy completed; true = it flipped now and the caller re-captures the forward graphs (their PLE
+    // block changes). Engine thread only.
+    [[nodiscard]] bool ple_device_poll(cudaStream_t stream);
+    [[nodiscard]] bool ple_device_live() const { return ple_device_live_; }
+    // Per-step batched decode on the device table: uploads each row's context [n_seq][ctx] for the
+    // forward's gather. False without the device table or past the context rows.
+    [[nodiscard]] bool ple_stage_decode_ctx(const int32_t* ple_ctx, int n_seq, cudaStream_t stream);
     // Tokens of n-gram context per PLE row (ngram_size - 1), 0 without PLE.
     int ple_context_len() const;
     std::vector<int32_t>& ngram_step_scratch() { return ple_step_ctx_; }  // [n_seq][ctx], engine-filled
@@ -106,6 +114,9 @@ private:
     DeviceOwned<void> ple_emb_buf_;  // I5: the allocation behind ple_emb_dev_, ple_raw_dev_, ple_lut_dev_
     uint8_t* ple_raw_dev_ = nullptr;   // [max_tokens, d] E4M3 bytes, H2D target
     uint16_t* ple_lut_dev_ = nullptr;  // [256] ngram_fp8_to_half(b, scale)
+    int32_t* ple_ctx_dev_ = nullptr;   // [max_tokens, ctx] device-gather contexts, advanced by the gather
+    int ple_ctx_rows_ = 0;
+    bool ple_device_live_ = false;
     std::array<uint16_t, 256> ple_lut_host_{};
     bool ple_lut_uploaded_ = false;
     std::vector<int64_t> ple_ids_;

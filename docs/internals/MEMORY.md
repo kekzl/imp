@@ -31,6 +31,7 @@ Corrections the site census (archive A1.7) forced:
 | Correction | Why |
 |---|---|
 | T5 splits a/b | 26 pinned-host sites are reused every decode step, so T5a's "load only" discipline could not hold them; moved to T5b |
+| T5b holds the largest host buffer | Qwen4-35B-A3B: `NGramTable::start_device_copy` copies the 19.1 GiB PLE n-gram table into one mapped `PinnedBuffer` when `runtime.max_batch_size > 1` and host RAM fits it (`populate_fits`); else batched decode gathers on the host and the decode pipeline stays off |
 | T1 and T2 need separate arenas | `server.model_swap` unloads/loads without a process restart: T1 releases wholesale at swap, T2 survives it |
 | T3 is a group of pools, not one | KV runs two block groups (global + SWA); SSM state and recurrent snapshots are separate fixed-stride slabs. One `BlockPool` class, four instances (stride is a runtime constructor argument, not a template parameter) |
 

@@ -50,4 +50,27 @@ void ple_conv_add(const PleConvAddArgs& a);
 void ple_fp8_lut_expand(const uint8_t* raw, const uint16_t* lut, uint16_t* out, int64_t count,
                         cudaStream_t stream);
 
+// The n-gram table as a kernel argument (NGramTable::device_table): rows [total_rows, head_dim] E4M3 in
+// mapped pinned host memory, the hash constants by value.
+inline constexpr int kPleMaxHeads = 32;
+inline constexpr int kPleMaxNGram = 8;
+struct PleNGramDevice {
+    const uint8_t* rows = nullptr;  // device address of the mapped pinned table
+    int64_t total_rows = 0;
+    int64_t multipliers[kPleMaxNGram] = {};
+    int64_t offsets[kPleMaxHeads] = {};
+    int64_t vocab_sizes[kPleMaxHeads] = {};
+    int head_dim = 0;
+    int n_heads = 0;
+    int ngram_size = 0;
+    int eos = -1;
+};
+
+// Batched decode, one row per sequence: row s hashes tokens[s] with ctx[s, 0..c) (c = ngram_size - 1, the
+// tokens before it), gathers its n_heads rows into out_raw[s, n_heads * head_dim] (an id outside the table
+// gives a zero row), then shifts ctx[s] <- (ctx[s, 1..c), tokens[s]) for the next step. Bit-equal to
+// ngram_hash + NGramTable::gather_raw. All pointers device; capture-safe.
+void ple_ngram_gather_device(const PleNGramDevice& t, const int32_t* tokens, int32_t* ctx, int n,
+                             uint8_t* out_raw, cudaStream_t stream);
+
 }  // namespace imp

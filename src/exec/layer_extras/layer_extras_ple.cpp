@@ -75,8 +75,10 @@ bool LayerExtras::ple_alloc_(int max_tokens) {
         return false;
     }
     const size_t emb_bytes = align256(raw_bytes * 2);
-    const size_t lut_bytes = 256 * sizeof(uint16_t);
-    ple_emb_buf_ = DeviceOwned<void>::allocate(svc_.vram, emb_bytes + align256(raw_bytes) + lut_bytes,
+    const size_t lut_bytes = align256(256 * sizeof(uint16_t));
+    const size_t ctx_bytes = static_cast<size_t>(max_tokens) * tab->context_len() * sizeof(int32_t);
+    ple_emb_buf_ = DeviceOwned<void>::allocate(svc_.vram,
+                                               emb_bytes + align256(raw_bytes) + lut_bytes + ctx_bytes,
                                                "ple_emb");
     char* pe = static_cast<char*>(ple_emb_buf_.get());
     if (pe == nullptr)
@@ -85,6 +87,8 @@ bool LayerExtras::ple_alloc_(int max_tokens) {
     ple_emb_dev_ = Tensor(pe, QType::F16, 2, emb_shape, true);
     ple_raw_dev_ = reinterpret_cast<uint8_t*>(pe + emb_bytes);
     ple_lut_dev_ = reinterpret_cast<uint16_t*>(pe + emb_bytes + align256(raw_bytes));
+    ple_ctx_dev_ = reinterpret_cast<int32_t*>(pe + emb_bytes + align256(raw_bytes) + lut_bytes);
+    ple_ctx_rows_ = max_tokens;
     for (int b = 0; b < 256; b++)
         ple_lut_host_[b] = ngram_fp8_to_half(static_cast<uint8_t>(b), tab->scale());
     ple_lut_uploaded_ = false;  // first ple_prepare_host_ copies it on its stream
@@ -105,14 +109,41 @@ void LayerExtras::ple_free_() {
     ple_emb_dev_.data = nullptr;
     ple_raw_dev_ = nullptr;
     ple_lut_dev_ = nullptr;
+    ple_ctx_dev_ = nullptr;
+    ple_ctx_rows_ = 0;
+    ple_device_live_ = false;
     ple_h2d_done_.reset();
     ple_rb_done_.reset();
     ple_rb_pending_n_ = 0;
 }
 
+bool LayerExtras::ple_device_poll(cudaStream_t stream) {
+    const NGramTable* tab = svc_.model->ngram_table();
+    if (ple_device_live_ || tab == nullptr || ple_ctx_dev_ == nullptr || tab->device_table() == nullptr)
+        return false;
+    if (!ple_lut_uploaded_) {  // the device gather expands through the table without a host stage first
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ple_lut_dev_, ple_lut_host_.data(), sizeof(ple_lut_host_),
+                                           cudaMemcpyHostToDevice, stream));
+        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+        ple_lut_uploaded_ = true;
+    }
+    ple_device_live_ = true;
+    IMP_LOG_INFO("PLE: batched decode gathers its n-gram rows on the device (decode pipeline eligible)");
+    return true;
+}
+
+bool LayerExtras::ple_stage_decode_ctx(const int32_t* ple_ctx, int n_seq, cudaStream_t stream) {
+    if (!ple_device_live_ || ple_ctx == nullptr || n_seq <= 0 || n_seq > ple_ctx_rows_)
+        return false;
+    const size_t bytes = static_cast<size_t>(n_seq) * ple_context_len() * sizeof(int32_t);
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ple_ctx_dev_, ple_ctx, bytes, cudaMemcpyHostToDevice, stream));
+    return true;
+}
+
 void LayerExtras::ple_readback_begin_(const InferenceState& state, int n, cudaStream_t stream) {
     ple_rb_pending_n_ = 0;
-    if (svc_.model->ngram_table() == nullptr || state.ple_host_ready || n <= 0 || !ple_rb_done_)
+    if (svc_.model->ngram_table() == nullptr || state.ple_host_ready || state.ple_device_ctx || n <= 0 ||
+        !ple_rb_done_)
         return;
     cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(stream, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone)
@@ -240,9 +271,11 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
     void* conv_state = ss ? ss->extra_state(batched ? 0 : state.ssm_seq_id) : nullptr;
     // A prefill-mode chunk is one sequence even when attention splits its rows (#964).
     const bool ragged = state.ragged_prefill();
+    // Device gather: one row per sequence, rows hashed from token_ids and ple_ctx_dev_ inside the forward.
+    const bool device = batched && state.ple_device_ctx && ple_device_live_ && n == n_seq;
     const bool served = conv_state != nullptr && !state.ssm_grouped_chunk() &&
                         (ragged    ? ple_ragged_served(state, n)
-                         : batched ? (n == n_seq && state.ple_host_ready)
+                         : batched ? (n == n_seq && (state.ple_host_ready || device))
                                    : (state.is_prefill || state.n_sequences == 1));
     if (!served) {
         ple_rb_pending_n_ = 0;
@@ -257,8 +290,13 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
         return;
     }
 
-    if (!state.ple_host_ready)
+    if (device) {
+        ple_ngram_gather_device(*tab->device_table(), state.token_ids, ple_ctx_dev_, n, ple_raw_dev_, stream);
+        ple_fp8_lut_expand(ple_raw_dev_, ple_lut_dev_, static_cast<uint16_t*>(ple_emb_dev_.data),
+                           static_cast<int64_t>(n) * d, stream);
+    } else if (!state.ple_host_ready) {
         ple_stage_eager_(state, n, conv_state, stream);
+    }
 
     Tensor emb = svc_.view_tokens(ple_emb_dev_, n);     // [n, d] the gathered n-gram embedding
     Tensor key = svc_.view_tokens(svc_.hc_mixw, n);     // [n, hc*d]: key_proj, then q, then gv (in place)
