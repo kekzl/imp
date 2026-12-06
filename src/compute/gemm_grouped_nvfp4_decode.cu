@@ -42,8 +42,8 @@ constexpr int kMaxExperts = 512;
 constexpr int kScanBytes = 3 * (kMaxExperts + 1) * 4;
 constexpr int smem_bytes(bool gated) { return (kStages * stage_bytes(gated)) + 128 + kScanBytes + 1024; }
 constexpr int kMaxCtas = 256;
-// B tensormap slots per CTA and source: a slot is rewritten after (kSlots - 1) tiles of KT stages each,
-// so its last load was consumed once (kSlots - 1) * KT >= kStages (checked in supports).
+// B tensormap slots per CTA and source: tile i + 1 binds after tile i's first stage, rewriting tile i - 3's
+// slot; its last load was consumed once (kSlots - 2) * KT + 1 >= kStages (checked in supports).
 constexpr int kSlots = 4;
 constexpr size_t kMapBytes = 128;
 __device__ __align__(128) uint8_t g_dec_maps[static_cast<size_t>(kMaxCtas) * 2 * kSlots * kMapBytes];
@@ -119,10 +119,23 @@ __device__ __forceinline__ const CUtensorMap* rebind(uint8_t* slot, const CUtens
 __device__ __forceinline__ void scan(const DArgs& g, const Smem& x, int lane) {
     const int at_a = g.K / 64;
     const int at_o = (g.N + 63) / 64;
+    // Every M_e load in flight before the scan: one dependent round per 32 experts cost a memory latency each
+    // before the first copy (256 experts: 8 rounds).
+    constexpr int kRounds = kMaxExperts / 32;
+    int mv[kRounds];
+#pragma unroll
+    for (int r = 0; r < kRounds; ++r) {
+        const int e = (r * 32) + lane;
+        mv[r] = e < g.ne ? g.a.d_M_per[e] : 0;
+    }
     int c0 = 0, c1 = 0, c2 = 0;
-    for (int base = 0; base < g.ne; base += 32) {
+#pragma unroll
+    for (int r = 0; r < kRounds; ++r) {
+        const int base = r * 32;
+        if (base >= g.ne)
+            break;
         const int e = base + lane;
-        const int m = e < g.ne ? g.a.d_M_per[e] : 0;
+        const int m = mv[r];
         const int mt = (m + kBM - 1) / kBM;
         const int v0 = mt * g.n_tiles;
         const int v1 = mt * at_a * kM16Atom;
@@ -227,8 +240,56 @@ __device__ __forceinline__ void issue_stage(const Smem& x, const CUtensorMap& ma
     bulk_1d(sb + kOffSfA, q.sfa + (static_cast<size_t>(kt) * q.sfa_stage), sfa_bytes, full);
 }
 
+// A tile's global sources, loaded one tile ahead: under full DRAM load each dependent read at a tile start
+// costs ~1 us with no copy in flight (a down tile streams ~3 us).
+struct TileSrc {
+    Tile tl;
+    const void* b;
+    const void* gt;  // gate weights (gated)
+    const uint8_t* sfb;
+    const uint8_t* sfg;
+    const uint8_t* sfa;
+    int row0;
+};
+
+template <MoeDecodeEpi EPI>
+__device__ __forceinline__ TileSrc tile_src(const DArgs& g, const Smem& x, int t, size_t slab, int rb) {
+    constexpr bool kG = gated(EPI);
+    TileSrc s{};
+    s.tl = tile_at<EPI>(g, x.sp, t);
+    const int e = s.tl.e;
+    s.b = g.a.d_B_ptrs[e];
+    if constexpr (kG)
+        s.gt = g.a.d_G_ptrs[e];
+    const bool compact = g.a.d_sfa_offsets == nullptr;  // M16 layout of an act epilogue's output
+    s.sfa = static_cast<const uint8_t*>(g.a.base_A_sf) +
+            (compact ? x.sfa[e] + (static_cast<size_t>(s.tl.m0 / kBM) * (g.K / 64) * kM16Atom)
+                     : g.a.d_sfa_offsets[e] + (static_cast<size_t>(s.tl.m0 / 128) * slab));
+    const size_t b_off = rb > 0 ? static_cast<size_t>(s.tl.n0) * rb
+                                : static_cast<size_t>(s.tl.n0 / 128) * slab;
+    s.sfb = static_cast<const uint8_t*>(g.a.d_SFB_ptrs[e]) + b_off;
+    s.sfg = kG ? static_cast<const uint8_t*>(g.a.d_SFG_ptrs[e]) + b_off : nullptr;
+    s.row0 = g.a.d_expert_offsets[e] + s.tl.m0;
+    return s;
+}
+
+// Lane 0: B (and gate) tensormaps of s's expert into the next slot; the maps of `bound` when s keeps it.
+template <MoeDecodeEpi EPI>
+__device__ __forceinline__ void bind_maps(uint8_t* maps, const CUtensorMap& map_b, const TileSrc& s,
+                                          int& bound, int& slot, const CUtensorMap*& mb,
+                                          const CUtensorMap*& mg) {
+    if (s.tl.e == bound)
+        return;
+    slot = (slot + 1) % kSlots;
+    mb = rebind(maps + (slot * kMapBytes), map_b, s.b);
+    if constexpr (gated(EPI))
+        mg = rebind(maps + ((kSlots + slot) * kMapBytes), map_b, s.gt);
+    bound = s.tl.e;
+}
+
 // Producer warp: lane 0 issues the TMA and bulk copies; with plain SFB (g.a.sfb_raw_row_bytes) every lane
-// copies its share of the B (and gate) scales and arrives on the stage barrier.
+// copies its share of the B (and gate) scales and arrives on the stage barrier. Tile i + 1's sources load at
+// tile i's start and its maps bind after tile i's first stage (test-bench, Qwen4 shape, 82 experts).
 template <MoeDecodeEpi EPI>
 __device__ __forceinline__ void produce(const DArgs& g, const Smem& x, const CUtensorMap& map_a,
                                         const CUtensorMap& map_b, int lane) {
@@ -238,42 +299,47 @@ __device__ __forceinline__ void produce(const DArgs& g, const Smem& x, const CUt
     const size_t slab = static_cast<size_t>(g.K / 64) * 512;  // SF bytes per 128-row slab (A and B share K)
     const int rb = g.a.sfb_raw_row_bytes;
     const int total = x.sp[g.ne];
-    int ring = 0, cur = -1, slot = 0;
+    const int step = static_cast<int>(gridDim.x);
+    int ring = 0, bound = -1, slot = 0;
     StageSrc q{};
     q.raw = rb > 0;
     uint8_t* maps = g_dec_maps + (static_cast<size_t>(blockIdx.x) * 2 * kSlots * kMapBytes);
-    for (int t = static_cast<int>(blockIdx.x); t < total; t += static_cast<int>(gridDim.x)) {
-        const Tile tl = tile_at<EPI>(g, x.sp, t);
-        if (tl.e != cur && lane == 0) {
-            slot = (slot + 1) % kSlots;
-            q.mb = rebind(maps + (slot * kMapBytes), map_b, g.a.d_B_ptrs[tl.e]);
-            if constexpr (kG)
-                q.mg = rebind(maps + ((kSlots + slot) * kMapBytes), map_b, g.a.d_G_ptrs[tl.e]);
-        }
-        cur = tl.e;
-        const bool compact = g.a.d_sfa_offsets == nullptr;  // M16 layout of an act epilogue's output
-        q.sfa = static_cast<const uint8_t*>(g.a.base_A_sf) +
-                (compact ? x.sfa[tl.e] + (static_cast<size_t>(tl.m0 / kBM) * (g.K / 64) * kM16Atom)
-                         : g.a.d_sfa_offsets[tl.e] + (static_cast<size_t>(tl.m0 / 128) * slab));
-        q.sfa_stage = compact ? 2 * kM16Atom : kSfStage;
-        const size_t b_off = q.raw ? static_cast<size_t>(tl.n0) * rb
-                                   : static_cast<size_t>(tl.n0 / 128) * slab;
-        q.sfb = static_cast<const uint8_t*>(g.a.d_SFB_ptrs[tl.e]) + b_off;
-        q.sfg = kG ? static_cast<const uint8_t*>(g.a.d_SFG_ptrs[tl.e]) + b_off : nullptr;
-        q.row0 = g.a.d_expert_offsets[tl.e] + tl.m0;
-        q.n0 = tl.n0;
+    int t = static_cast<int>(blockIdx.x);
+    if (t >= total)
+        return;
+    TileSrc cs = tile_src<EPI>(g, x, t, slab, rb);
+    const CUtensorMap* nmb = nullptr;
+    const CUtensorMap* nmg = nullptr;
+    if (lane == 0)
+        bind_maps<EPI>(maps, map_b, cs, bound, slot, nmb, nmg);
+    for (; t < total; t += step) {
+        const bool more = t + step < total;
+        TileSrc ns{};
+        if (more)
+            ns = tile_src<EPI>(g, x, t + step, slab, rb);
+        q.mb = nmb;
+        q.mg = nmg;
+        q.sfa = cs.sfa;
+        q.sfa_stage = g.a.d_sfa_offsets == nullptr ? 2 * kM16Atom : kSfStage;
+        q.sfb = cs.sfb;
+        q.sfg = cs.sfg;
+        q.row0 = cs.row0;
+        q.n0 = cs.tl.n0;
         for (int kt = 0; kt < KT; ++kt, ++ring) {
             const int s = ring % kStages;
             if (ring >= kStages)
                 mbar_wait(x.bars + ((kStages + s) * 8), ((ring / kStages) - 1) & 1);
             const bool half_k = kt == KT - 1 && (g.K % kBK) != 0;
             if (q.raw)
-                produce_raw_stage<EPI>(x.s0 + (s * kSB), q, rb, g.N - tl.n0, kt, half_k ? 1 : 2, lane);
+                produce_raw_stage<EPI>(x.s0 + (s * kSB), q, rb, g.N - cs.tl.n0, kt, half_k ? 1 : 2, lane);
             if (lane == 0)
                 issue_stage<EPI>(x, map_a, q, s, kt, half_k);
             if (q.raw)
                 cp_async_arrive_noinc(x.bars + (s * 8));
+            if (kt == 0 && more && lane == 0)
+                bind_maps<EPI>(maps, map_b, ns, bound, slot, nmb, nmg);
         }
+        cs = ns;
     }
 }
 
@@ -516,7 +582,7 @@ bool gemm_grouped_nvfp4_decode_supports(int n_experts, int N, int K, MoeDecodeEp
     const int KT = (K + kBK - 1) / kBK;
     const int n_mod = gated(epi) ? 64 : epi == MoeDecodeEpi::kRelu2 ? 16 : 8;
     return sms > 0 && sms <= kMaxCtas && n_experts > 0 && n_experts <= kMaxExperts && N > 0 &&
-           N % n_mod == 0 && K > 0 && K % 64 == 0 && (kSlots - 1) * KT >= kStages && smem_ready(epi);
+           N % n_mod == 0 && K > 0 && K % 64 == 0 && ((kSlots - 2) * KT) + 1 >= kStages && smem_ready(epi);
 }
 
 size_t gemm_grouped_nvfp4_decode_act_sf_offset(int expanded, int N) {
