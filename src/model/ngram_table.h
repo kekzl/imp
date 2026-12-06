@@ -92,6 +92,8 @@ public:
     [[nodiscard]] bool start_device_copy();
     // The copy as a kernel argument, null until it is complete. Host gathers read the copy then too.
     [[nodiscard]] const PleNGramDevice* device_table() const;
+    // The copy thread ended: device_table() is the copy, or null for good (failed or not started).
+    [[nodiscard]] bool device_copy_settled() const { return dev_settled_.load(std::memory_order_acquire); }
 
 private:
     NGramTable() = default;
@@ -123,6 +125,7 @@ private:
     std::unique_ptr<PleNGramDevice> dev_;
     std::atomic<const uint8_t*> host_rows_{nullptr};
     std::atomic<bool> dev_ready_{false};
+    std::atomic<bool> dev_settled_{false};  // set after dev_ready_ on every exit but a stop
     std::jthread dev_copy_;
 };
 

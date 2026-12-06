@@ -423,6 +423,15 @@ bool NGramTable::start_device_copy() {
     }
     dev_copy_ = std::jthread([this, bytes](const std::stop_token& stop) {
         const auto t0 = std::chrono::steady_clock::now();
+        auto t_filled = t0;
+        struct Settle {
+            std::atomic<bool>& f;
+            const std::stop_token& s;
+            ~Settle() {
+                if (!s.stop_requested())
+                    f.store(true, std::memory_order_release);
+            }
+        } settle{dev_settled_, stop};
         const size_t hd = static_cast<size_t>(head_dim_);
         PinnedBuffer buf = PinnedBuffer::acquire_filled(bytes, HostPinnedKind::Mapped, [&](void* host) {
             auto* dst = static_cast<uint8_t*>(host);
@@ -441,6 +450,7 @@ bool NGramTable::start_device_copy() {
             run(0);
             for (auto& th : pool)
                 th.join();
+            t_filled = std::chrono::steady_clock::now();
         });
         if (stop.stop_requested())
             return;
@@ -467,9 +477,12 @@ bool NGramTable::start_device_copy() {
         dev_ = std::move(d);
         host_rows_.store(static_cast<const uint8_t*>(dev_pin_->data()), std::memory_order_release);
         dev_ready_.store(true, std::memory_order_release);
-        IMP_LOG_INFO("ngram table: %.1f GiB mapped pinned copy for device gathers in %.1f s",
-                     static_cast<double>(bytes) / (1 << 30),
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        // register: cudaHostRegister of the whole copy, the suspect of the decode stall at the flip.
+        const auto t_end = std::chrono::steady_clock::now();
+        IMP_LOG_INFO(
+            "ngram table: %.1f GiB mapped pinned copy for device gathers in %.1f s (register %.2f s)",
+            static_cast<double>(bytes) / (1 << 30), std::chrono::duration<double>(t_end - t0).count(),
+            std::chrono::duration<double>(t_end - t_filled).count());
     });
     return true;
 }

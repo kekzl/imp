@@ -36,6 +36,42 @@
 
 namespace imp {
 
+namespace {
+// One staggered dummy batch over n decode rows (Engine::prewarm_graphs_). The anchor goes FIRST so its
+// long prefill completes before the short ones start decoding; queued last, the shortest-budget request
+// would finish during the anchor's prefill and the batch would never peak at full size.
+std::vector<std::shared_ptr<Request>> graph_ladder_requests(int n, int max_seq_len, int32_t token,
+                                                            int& next_id, bool bypass_prefix_cache) {
+    const int anchor_budget = (3 * n) + 8;
+    const int anchor_len = std::min(1000, std::max(16, max_seq_len - std::max(64, anchor_budget)));
+    std::vector<std::shared_ptr<Request>> reqs;
+    reqs.reserve(n);
+    for (int i = 0; i < n; i++) {
+        auto req = std::make_shared<Request>();
+        req->id = next_id++;
+        const bool is_anchor = (i == 0);
+        req->input_tokens.resize(is_anchor ? anchor_len : 16, token);
+        // Staggered budgets: the batch passes through every size n..1, anchor lives longest.
+        // The +4 base keeps the shortest request alive across the chunked-prefill window
+        // where late requests still prefill while early ones already decode; a base of 2 let
+        // the first request finish before the batch assembled fully, so size n never captured.
+        // Budgets step by 3: one decode step per size did not capture (Qwen3.8-27B: 16/28); a cold
+        // runner spends one step eager (#2396), so each size needs two plus one of slack.
+        req->max_tokens = is_anchor ? anchor_budget : (3 * i) + 4;
+        req->temperature = 0.0f;
+        req->ignore_eos = true;
+        req->bypass_prefix_cache = bypass_prefix_cache;
+        reqs.push_back(std::move(req));
+    }
+    return reqs;
+}
+
+bool any_unfinished(const std::vector<std::shared_ptr<Request>>& reqs) {
+    return std::any_of(reqs.begin(), reqs.end(),
+                       [](const auto& r) { return r->status != RequestStatus::FINISHED; });
+}
+}  // namespace
+
 bool Engine::init_features() {
     const auto& mcfg = model_->config();
 
@@ -311,50 +347,40 @@ void Engine::warmup() {
     cudaGetLastError();
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());  // ensure all weight upload/dequant kernels are done
 
-    // Graph prewarm: capture the per-batch-size decode graph pool BEFORE the engine goes ready.
-    // Continuous batching visits every batch size on the way up and down, and each never-seen
-    // size otherwise pays its capture cost in the first wave of real traffic. One staggered dummy
-    // batch walks max_batch_size -> 1 so each pool slot captures now; the last request carries a
-    // ~1000-token prompt so max_ctx sits in the 1024 pow2 bucket, keeping the growth-only
-    // re-capture trigger (engine_scheduler.cpp) quiet for real requests up to that context. Runs
-    // before reset_kv_calibration below so synthetic tokens leave no calibration trace.
-    const int prewarm_n = graph_prewarm_sizes(rt_, ssm_state_.get(), executor_->moe_runner());
-    if (prewarm_n > 0) {
+    prewarm_token_ = warmup_id;  // poll_background re-runs the prewarm after an idle PLE flip
+    prewarm_graphs_(warmup_id, /*at_init=*/true);
+    const ModelConfig& mc = model_->config();
+    attention_apa_warmup(mc.n_heads, mc.n_kv_heads, mc.head_dim, mc.d_model,
+                         engine_internal::apa_eps_for(*model_, runtime_config_.attention->apa_eps), stream_);
+    // The prewarm above ran a slot per batch row; the lazy slab hands the pages back so
+    // serving starts at zero committed slots.
+    IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
+    stop_.trim_recurrent_slots_after_warmup();
+    IMP_LOG_INFO("Warmup complete");
+}
+
+void Engine::prewarm_graphs_(int32_t token_id, bool at_init) {
+    // A calibrated FP8 KV scale wrote cached blocks: an idle re-run keeps it (synthetic prompts do not
+    // recalibrate a calibrated layer). Init and an uncalibrated pool drop warmup's trace below.
+    const bool keep_kv_scale = !at_init && executor_->attention().kv_scales_calibrated();
+    // Decode graph pool: capture every batch size BEFORE serving. Continuous batching visits every
+    // batch size on the way up and down, and each never-seen size otherwise pays its capture cost in
+    // the first wave of real traffic. One staggered dummy batch walks max_batch_size -> 1 so each pool
+    // slot captures now; the anchor carries a ~1000-token prompt so max_ctx sits in the 1024 pow2
+    // bucket, keeping the growth-only re-capture trigger (engine_scheduler.cpp) quiet for real requests
+    // up to that context. Runs before reset_kv_calibration below so synthetic tokens leave no trace.
+    const int n = graph_prewarm_sizes(rt_, ssm_state_.get(), executor_->moe_runner());
+    if (n > 0) {
         const auto t0 = std::chrono::steady_clock::now();
-        const int n = prewarm_n;
-        const int anchor_budget = (3 * n) + 8;
-        const int anchor_len = std::min(1000, std::max(16, rt_.max_seq_len - std::max(64, anchor_budget)));
-        std::vector<std::shared_ptr<Request>> reqs;
-        reqs.reserve(n);
-        for (int i = 0; i < n; i++) {
-            auto req = std::make_shared<Request>();
-            req->id = next_request_id_++;
-            // The anchor goes FIRST so its long prefill completes before the short ones start
-            // decoding; queued last, the shortest-budget request would finish during the
-            // anchor's prefill and the batch would never peak at full size.
-            const bool is_anchor = (i == 0);
-            req->input_tokens.resize(is_anchor ? anchor_len : 16, warmup_id);
-            // Staggered budgets: the batch passes through every size n..1, anchor lives longest.
-            // The +4 base keeps the shortest request alive across the chunked-prefill window
-            // where late requests still prefill while early ones already decode; a base of 2 let
-            // the first request finish before the batch assembled fully, so size n never captured.
-            // Budgets step by 3: one decode step per size did not capture (Qwen3.8-27B: 16/28); a cold
-            // runner spends one step eager (#2396), so each size needs two plus one of slack.
-            req->max_tokens = is_anchor ? anchor_budget : (3 * i) + 4;
-            req->temperature = 0.0f;
-            req->ignore_eos = true;
-            scheduler_->add_request(req);
-            reqs.push_back(std::move(req));
-        }
+        decode_batch_pool_.reset_upload_cache();
+        // Idle re-run: no reuse between the dummies, and the real prefix cache (persisted, pinned) stays.
+        auto reqs = graph_ladder_requests(n, rt_.max_seq_len, token_id, next_request_id_, !at_init);
+        for (const auto& r : reqs)
+            scheduler_->add_request(r);
         // 3n+8 decode steps finish the whole ladder; prefill takes a few more.
         const int step_budget = (9 * n) + 32;
         int steps = 0;
-        auto unfinished = [&]() {
-            for (const auto& r : reqs)
-                if (r->status != RequestStatus::FINISHED) return true;
-            return false;
-        };
-        while (unfinished() && steps < step_budget) {
+        while (any_unfinished(reqs) && steps < step_budget) {
             (void)step();
             steps++;
         }
@@ -371,13 +397,13 @@ void Engine::warmup() {
             (void)cancel_request(r);
             r->status = RequestStatus::CANCELLED;
         }
-        while (kv_manager_->evict_cached_block()) {}
+        while (at_init && kv_manager_->evict_cached_block()) {}
         decode_batch_pool_.reset_upload_cache();
         IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
         const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        IMP_LOG_INFO("graph prewarm: %d/%d decode graphs captured (%d steps, %.1f s)%s%s",
-                     captured, n, steps, dt, missing.empty() ? "" : ", missing sizes:",
-                     missing.c_str());
+        IMP_LOG_INFO("graph prewarm%s: %d/%d decode graphs captured (%d steps, %.1f s)%s%s",
+                     at_init ? "" : " (PLE flip)", captured, n, steps, dt,
+                     missing.empty() ? "" : ", missing sizes:", missing.c_str());
     }
     // The eager pre-capture step exists for per-process lazy init (cuBLASLt probe, workspaces), done
     // by now for the sizes above. Skipping it lets the first REAL request run the captured-graph
@@ -389,22 +415,11 @@ void Engine::warmup() {
     // K/V absmax. executor_kv_write.cu's high-water-mark logic (FP8 path) keeps the scale
     // monotonically non-decreasing, so warmup's contribution survives if already wider than real
     // prefill, and real prefill widens it further when needed.
-    if (executor_)
+    if (!keep_kv_scale)
         executor_->attention().reset_kv_calibration();
-    prewarm_prefill_graphs_(warmup_id);  // after the reset: the key carries the calibration generation
-    const ModelConfig& mc = model_->config();
-    attention_apa_warmup(mc.n_heads, mc.n_kv_heads, mc.head_dim, mc.d_model,
-                         engine_internal::apa_eps_for(*model_, runtime_config_.attention->apa_eps), stream_);
-    // The prewarm above ran a slot per batch row; the lazy slab hands the pages back so
-    // serving starts at zero committed slots.
-    IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
-    stop_.trim_recurrent_slots_after_warmup();
-    IMP_LOG_INFO("Warmup complete");
-}
-
-// Each length runs twice: eager (cuBLASLt probes that M outside any capture), then captured. The
-// two prompts differ in their token so the second cannot reuse the first's prefix-cache blocks.
-void Engine::prewarm_prefill_graphs_(int32_t token_id) {
+    // Short serial prefill lengths, after the reset: the key carries the calibration generation.
+    // Each length runs twice: eager (cuBLASLt probes that M outside any capture), then captured. The
+    // two prompts differ in their token so the second cannot reuse the first's prefix-cache blocks.
     const int n_max = std::min(
         {runtime_config_.runtime.prefill_graph_prewarm, serial_.graphs().short_max(), rt_.max_seq_len - 2});
     // F16 KV only: an FP8 pool captures once calibrated, and these synthetic prompts must not calibrate it.
@@ -414,20 +429,21 @@ void Engine::prewarm_prefill_graphs_(int32_t token_id) {
     const auto t0 = std::chrono::steady_clock::now();
     const int captures0 = serial_.graphs().captures();
     const int vocab = std::max(2, model_->config().vocab_size);
-    for (int n = 1; n <= n_max; n++) {
+    for (int len = 1; len <= n_max; len++) {
         for (int pass = 0; pass < 2; pass++) {
             auto req = std::make_shared<Request>();
             req->id = next_request_id_++;
-            req->input_tokens.assign(static_cast<size_t>(n), (token_id + pass) % vocab);
+            req->input_tokens.assign(static_cast<size_t>(len), (token_id + pass) % vocab);
             req->max_tokens = 1;
             req->temperature = 0.0f;
             req->ignore_eos = true;
+            req->bypass_prefix_cache = !at_init;
             scheduler_->add_request(req);
             for (int i = 0; i < 4 && req->status != RequestStatus::FINISHED; i++)
                 (void)step();
             (void)cancel_request(req);
             req->status = RequestStatus::CANCELLED;
-            while (kv_manager_->evict_cached_block()) {}
+            while (at_init && kv_manager_->evict_cached_block()) {}
         }
     }
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());

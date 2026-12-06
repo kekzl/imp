@@ -231,6 +231,8 @@ public:
     // unhealthy so an orchestrator can restart the process, instead of answering "ok" while every
     // request fails with internal_error.
     bool faulted() const { return faulted_.load(std::memory_order_relaxed); }
+    // Engine::warming(): a PLE device n-gram copy or its flip/prewarm is pending; /ready answers 503.
+    bool warming() const { return warming_.load(std::memory_order_relaxed); }
 
 private:
     void worker_loop();
@@ -264,6 +266,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> faulted_{false};
+    std::atomic<bool> warming_{false};  // Engine::warming(), stored by start() and each worker loop
 
     // Graceful pause handshake (see pause()/resume()). pause_requested_ tells
     // the worker to drain in-flight work and park; paused_ reports that it has.

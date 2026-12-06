@@ -49,6 +49,7 @@
 #include "exec/inference_state.h"
 #include "memory/device_owned.h"
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <vector>
 #include <map>
@@ -179,9 +180,19 @@ public:
 
     RuntimeConfig& mutable_runtime_config() noexcept { return runtime_config_; }
 
+    // Engine thread (server idle tick, decode step): once the PLE device n-gram copy settles, flip to
+    // the device gather and re-capture; idle = graph prewarm now, busy = lazy captures. Ends warming().
+    // idle: the caller holds no request (the server idle tick); the step lists can still name the last
+    // cancelled warmup request until the next step clears them.
+    void poll_background(bool idle);
+    // Any thread: a PLE device n-gram copy or its flip/prewarm is pending (/ready answers "warming").
+    [[nodiscard]] bool warming() const noexcept { return warming_.load(std::memory_order_acquire); }
+
 private:
-    // Before a decode step: the PLE device n-gram table landed, re-capture the forward graphs once.
-    void ple_device_flip_();
+    std::atomic<bool> warming_{false};
+    std::chrono::steady_clock::time_point ready_at_{};  // end of init; poll_background waits for it
+    int32_t prewarm_token_ = -1;  // token of init's graph prewarm, -1 = it did not run (no re-run either)
+    bool polling_ = false;        // poll_background is on the stack (its prewarm steps the engine)
 
     // ── Core components ──────────────────────────────────────────────
     VRAMAllocator vram_alloc_;
@@ -245,8 +256,9 @@ private:
 
     // Serial offset-0 prefill graphs and the pinned greedy-sample staging: serial_.graphs(),
     // serial_.sample_pinned() (prefill/serial_prefill.h).
-    // runtime.prefill_graph_prewarm: capture the short prompt lengths before the engine goes ready.
-    void prewarm_prefill_graphs_(int32_t token_id);
+    // Decode graph pool per batch size, then the short prompt lengths (runtime.prefill_graph_prewarm).
+    // at_init = false (idle PLE flip): keeps the prefix cache and a calibrated FP8 KV scale.
+    void prewarm_graphs_(int32_t token_id, bool at_init);
     // Async conditional graph loop: graph_.loop() (DecodeGraphRunner::AsyncLoop).
     // Teacher-forced perplexity capture: output_ (output/output_perplexity.cpp).
 

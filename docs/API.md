@@ -253,8 +253,9 @@ request would be taken right now; otherwise 503 with a stable `code`:
 | `suspended` | `/admin/suspend` parked the weights; `POST /admin/resume`. An idle suspend (`--idle-unload-seconds`) stays 200 with `idle_suspended: true`: the next request resumes it |
 | `swapping` | a model load or swap is in progress |
 | `draining` | the process received SIGTERM and is finishing in-flight work |
+| `warming` | a model with a PLE n-gram table still fills its pinned device copy, or flips to it and re-runs the graph prewarm. Requests are taken meanwhile, at host-gather speed and with graph captures on their path; `/health` shows `warming: true` |
 
-`/health` stays liveness and answers 200 in all four (an orchestrator must not
+`/health` stays liveness and answers 200 in all of them (an orchestrator must not
 restart a server that is swapping or draining). Both routes need no API key.
 
 ### `GET /health`, and which 503 is worth retrying

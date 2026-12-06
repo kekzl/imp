@@ -65,10 +65,10 @@ namespace imp {
 
 namespace {
 // Qwen4Exp PLE: batched decode gathers on the device (and pipelines) once this background copy lands
-// (Engine::ple_device_flip_ flips it, NGramTable::start_device_copy gates it on host RAM).
-void start_ple_device_copy(Model& model, int max_batch_size) {
-    if (max_batch_size > 1 && model.ngram_table_mut() != nullptr)
-        (void)model.ngram_table_mut()->start_device_copy();
+// (Engine::poll_background flips it, NGramTable::start_device_copy gates it on host RAM). True = started.
+bool start_ple_device_copy(Model& model, int max_batch_size) {
+    return max_batch_size > 1 && model.ngram_table_mut() != nullptr &&
+           model.ngram_table_mut()->start_device_copy();
 }
 
 // After warmup's raise_ceiling (it refuses once the worker runs). Needs relaxed capture (get_capture_mode):
@@ -269,11 +269,37 @@ void Engine::invalidate_forward_graphs(const char* reason) {
                  static_cast<unsigned long long>(epoch));
 }
 
-void Engine::ple_device_flip_() {
+void Engine::poll_background(bool idle) {
+    // Before ready_at_ (init warmup steps): a flip there would drop the captures of init's prewarm.
+    // polling_: the prewarm below steps the engine, whose decode step calls back in here.
+    if (polling_ || !warming_.load(std::memory_order_relaxed) ||
+        ready_at_ == std::chrono::steady_clock::time_point{})
+        return;
+    const NGramTable* tab = model_->ngram_table();
+    if (tab != nullptr && !tab->device_copy_settled())
+        return;
     // The PLE block of a batched decode forward switches to the device gather: re-capture. No pipeline
     // is in flight before the switch (DecodeGraphRunner::batch_eligible refuses PLE without it).
-    if (executor_->layer_extras().ple_device_poll(decode_stream()))
+    // One attempt: a throw below still ends warming (the server reports the fault, not "warming").
+    struct Settle {
+        Engine& e;
+        ~Settle() {
+            e.polling_ = false;
+            e.warming_.store(false, std::memory_order_release);
+        }
+    } settle{*this};
+    polling_ = true;
+    const bool flipped = executor_->layer_extras().ple_device_poll(decode_stream());
+    if (flipped) {
         invalidate_forward_graphs("PLE device n-gram table ready");
+        if (idle && prewarm_token_ >= 0)
+            prewarm_graphs_(prewarm_token_, /*at_init=*/false);
+    }
+    IMP_LOG_INFO("engine warm: PLE device n-gram table %s, %.1f s after engine ready",
+                 !flipped                      ? "unavailable (host gather)"
+                 : idle && prewarm_token_ >= 0 ? "live, graphs prewarmed while idle"
+                                               : "live, graphs re-capture on the next requests",
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - ready_at_).count());
 }
 
 bool Engine::lora_set(int id) {
@@ -564,7 +590,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     if (!init_features())
         return false;
     MemAccount::instance().checkpoint("04_features");
-    start_ple_device_copy(*model_, rt_.max_batch_size);
+    warming_.store(start_ple_device_copy(*model_, rt_.max_batch_size), std::memory_order_release);
     if (!runtime_config_.runtime.warmup) {
         IMP_LOG_INFO("Warmup SKIPPED (runtime.warmup=false)");
         // kv_cache.fp8_scale=calibrate still needs its static scale.
@@ -625,6 +651,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                          runtime_config_.speculative->min_match, runtime_config_.speculative->max_match,
                          spec_.suffix_indexes());
 
+    ready_at_ = std::chrono::steady_clock::now();
     publish_metrics_snapshot();  // /metrics reads only published state (C-13)
     return true;
 }

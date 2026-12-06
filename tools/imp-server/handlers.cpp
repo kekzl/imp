@@ -86,6 +86,7 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
     int queue = -1;
     bool faulted = false;
     bool kv_floored = false;
+    bool warming = false;
     int kv_blocks = -1;
     int kv_block_size = -1;
     int kv_ceiling = -1;
@@ -97,6 +98,7 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
         if (state.batching) {
             queue = state.batching->queue_depth();
             faulted = state.batching->faulted();
+            warming = state.batching->warming();
         }
         // Reports KV capacity, not occupancy (invariant I7): callers need it before sending a long
         // prompt; harnesses need it to refuse measuring a clamped server.
@@ -127,7 +129,9 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
                  {"suspended", state.suspended.load()},
                  // idle_suspended: the next request resumes it (#2199). 0 = idle unload off.
                  {"idle_suspended", state.idle_suspended.load()},
-                 {"idle_unload_seconds", state.idle_unload_seconds.load()}};
+                 {"idle_unload_seconds", state.idle_unload_seconds.load()},
+                 // Liveness stays 200; /ready answers 503 "warming" meanwhile (requests are served).
+                 {"warming", warming}};
     if (kv_blocks >= 0) {
         body["kv_blocks_total"] = kv_blocks;
         body["kv_block_size"] = kv_block_size;
@@ -188,6 +192,8 @@ void handle_ready(const httplib::Request& /*req*/, httplib::Response& res, Serve
             code = "suspended";
     } else if (!state.model_status_snapshot().loaded)
         code = "no_model";
+    else if (state.batching && state.batching->warming())
+        code = "warming";  // PLE device n-gram copy, then its flip and graph prewarm (Engine::warming)
     json body = {{"ready", code == nullptr},
                  {"model_loaded", state.model_status_snapshot().loaded},
                  {"suspended", state.suspended.load()},
