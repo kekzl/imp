@@ -108,6 +108,50 @@ TEST_F(GroupedNvfp4DecodeTest, F16BitEqualToTileAndFp64) {
         }
 }
 
+// Plain [N][K/16] SFB/SFG (sfb_raw_row_bytes, an expert-cache slot read in place) against the SfAtom slabs of
+// the same weights: kF16 and SwiGLU outputs bit-equal; K 320 ends on a half stage.
+TEST_F(GroupedNvfp4DecodeTest, RawSfbBitEqualToSfAtom) {
+    const std::vector<int> m = decode_routing(128, 32, 8, 11);
+    for (const Shape sh : {Shape{384, 320}, Shape{512, 2048}, Shape{2048, 512}})
+        for (const MoeDecodeEpi epi : {MoeDecodeEpi::kF16, MoeDecodeEpi::kSwiglu}) {
+            Acts x;
+            x.build(m, sh.K, s_);
+            Weights up, gate;
+            up.build(x.ne, sh.N, sh.K, 0x200u, 0.05f, s_);
+            gate.build(x.ne, sh.N, sh.K, 0x300u, 0.05f, s_);
+            const bool gated = epi != MoeDecodeEpi::kF16;
+            const size_t bytes = gated ? gemm_grouped_nvfp4_decode_act_bytes(x.ne, x.M_total, sh.N)
+                                       : size_t(x.M_total) * sh.N * sizeof(half);
+            std::vector<uint8_t> out[2];
+            for (int raw = 0; raw < 2; ++raw) {
+                char* d = nullptr;
+                cudaMalloc(&d, bytes);
+                cudaMemset(d, 0xa5, bytes);
+                void* d_sf = gated ? d + gemm_grouped_nvfp4_decode_act_sf_offset(x.M_total, sh.N) : nullptr;
+                GroupedNvfp4DecodeArgs g = dec_args(x, up, gated ? &gate : nullptr, d, d_sf, false);
+                if (raw != 0) {
+                    g.d_SFB_ptrs = up.d_raw;
+                    g.d_SFG_ptrs = gated ? gate.d_raw : nullptr;
+                    g.sfb_raw_row_bytes = sh.K / 16;
+                }
+                ASSERT_TRUE(gemm_grouped_nvfp4_decode(x.ne, sh.N, sh.K, x.M_total, epi, g, s_));
+                ASSERT_EQ(cudaStreamSynchronize(s_), cudaSuccess);
+                out[raw].resize(bytes);
+                cudaMemcpy(out[raw].data(), d, bytes, cudaMemcpyDeviceToHost);
+                cudaFree(d);
+            }
+            size_t mism = 0;
+            for (size_t i = 0; i < bytes; ++i)
+                mism += out[0][i] != out[1][i] ? 1 : 0;
+            EXPECT_EQ(mism, 0u) << "N=" << sh.N << " K=" << sh.K << " gated " << gated;
+            std::fprintf(stderr, "[decode raw sfb] N=%d K=%d gated %d rows %d: %zu of %zu bytes differ\n",
+                         sh.N, sh.K, gated ? 1 : 0, x.M_total, mism, bytes);
+            up.release();
+            gate.release();
+            x.release();
+        }
+}
+
 // Gated (SwiGLU, GeGLU) and ReLU^2 epilogues against the 4-launch path they replace: tile(gate), tile(up),
 // fused_act_quantize. Every valid row's packed bytes and UE4M3 scales must match bit for bit. up_amp 4e-5
 // puts most down-input blocks under the unit-scale UE4M3 floor (scale < 2^-9: both clamp to 2^-9, never write

@@ -79,6 +79,22 @@ __device__ __forceinline__ int find_expert(const int* prefix, int ne, int t) {
 // Byte of row r's 4 K-group scales inside one 512 B SfAtom (r < 128).
 __device__ __forceinline__ int sf_row(int r) { return ((r & 31) * 16) + (((r >> 5) & 3) * 4); }
 
+// Plain SFB rows [0, kRows) of `rows` (row stride rb) for K stage kt into an SfAtom slot at slot rows sr0..:
+// word (r, c) = UE4M3 groups 8kt + 4c .. + 3. c = 1 of a half last stage and rows >= live are zero-filled.
+template <int kRows>
+__device__ __forceinline__ void produce_raw_rows(uint32_t slot, const uint8_t* rows, int rb, int sr0,
+                                                 int live, int kt, int atoms, int lane) {
+#pragma unroll
+    for (int i = 0; i < kRows * 2 / 32; ++i) {
+        const int w = lane + (i * 32);
+        const int r = w >> 1, c = w & 1;
+        const bool ok = c < atoms && r < live;
+        const uint8_t* src = rows + (static_cast<size_t>(ok ? r : 0) * rb) +
+                             static_cast<size_t>((kt * 8) + (ok ? c * 4 : 0));
+        cp_async_4(slot + (c * 512) + sf_row(sr0 + r), src, ok ? 4u : 0u);
+    }
+}
+
 // Compact M16 SF layout of the act epilogues' output (the down input, d_sfa_offsets == nullptr): per expert,
 // per 16-row M tile, per 64-K atom 16 rows x 4 UE4M3 = 64 B, row i at i * 4. Bytes <= 1.5 x rows x N of the
 // FP16 buffer it lives in; SfAtom would pad every expert to 128 rows.
@@ -148,69 +164,115 @@ __device__ __forceinline__ Tile tile_at(const DArgs& g, const int* sp, int t) {
     return {e, (local / g.n_tiles) * kBM, (local % g.n_tiles) * kOC, g.a.d_M_per[e]};
 }
 
+// One tile's stage sources: B (and gate) tensormaps, SF bases at the tile, first A row.
+struct StageSrc {
+    const CUtensorMap* mb;
+    const CUtensorMap* mg;
+    const uint8_t* sfa;
+    const uint8_t* sfb;
+    const uint8_t* sfg;
+    uint32_t sfa_stage;
+    int row0, n0;
+    bool raw;  // plain SFB: the producer lanes copy the B scales (produce_raw_stage), no bulk copy
+};
+
+// Plain SFB of K stage kt, every producer lane: gate and up atoms, or the one projection's.
+template <MoeDecodeEpi EPI>
+__device__ __forceinline__ void produce_raw_stage(uint32_t sb, const StageSrc& q, int rb, int live, int kt,
+                                                  int atoms, int lane) {
+    if constexpr (gated(EPI)) {
+        produce_raw_rows<kBR / 2>(sb + kOffSfB, q.sfg, rb, q.n0 & 127, live, kt, atoms, lane);
+        produce_raw_rows<kBR / 2>(sb + kOffSfB + kSfStage, q.sfb, rb, q.n0 & 127, live, kt, atoms, lane);
+    } else {
+        produce_raw_rows<kBR>(sb + kOffSfB, q.sfb, rb, 0, live, kt, atoms, lane);
+    }
+}
+
+// Lane 0, K stage kt into ring stage s: zero a half last stage's second atoms, expect the bytes, issue TMA
+// and bulk copies. K % 128 == 64: the last stage holds one SfAtom per operand; TMA zero-fills the data past
+// K, the second atom is zeroed here (a stale slot could hold a NaN scale).
+template <MoeDecodeEpi EPI>
+__device__ __forceinline__ void issue_stage(const Smem& x, const CUtensorMap& map_a, const StageSrc& q, int s,
+                                            int kt, bool half_k) {
+    constexpr bool kG = gated(EPI);
+    constexpr int kSB = stage_bytes(kG);
+    const uint32_t full = x.bars + (s * 8);
+    const uint32_t sb = x.s0 + (s * kSB);
+    const uint32_t sf_bytes = half_k ? kSfStage / 2 : kSfStage;
+    const uint32_t sfa_bytes = half_k ? q.sfa_stage / 2 : q.sfa_stage;
+    if (half_k) {
+        uint8_t* st = x.ring + (static_cast<size_t>(s) * kSB);
+        // SFA, SFB (and the up atoms when gated); plain SFB: the zero-filling cp.async covers B.
+        for (int o = kOffSfA; o < (q.raw ? kOffSfB : kSB); o += kSfStage) {
+            const uint32_t b = o == kOffSfA ? sfa_bytes : sf_bytes;
+            uint4* z = reinterpret_cast<uint4*>(st + o + b);
+            for (uint32_t i = 0; i < b / 16; ++i)
+                z[i] = make_uint4(0, 0, 0, 0);
+        }
+    }
+    const uint32_t sfb_tx = q.raw ? 0u : (kG ? 2 : 1) * sf_bytes;  // plain SFB: the lanes' arrivals cover it
+    mbar_expect_tx(full, kATile + kBTile + sfb_tx + sfa_bytes);
+    tma_2d(sb, &map_a, kt * kRB, q.row0, full);
+    if constexpr (kG) {
+        tma_2d(sb + kATile, q.mg, kt * kRB, q.n0, full);
+        tma_2d(sb + kATile + (kBTile / 2), q.mb, kt * kRB, q.n0, full);
+    } else {
+        tma_2d(sb + kATile, q.mb, kt * kRB, q.n0, full);
+    }
+    if (!q.raw) {
+        bulk_1d(sb + kOffSfB, (kG ? q.sfg : q.sfb) + (static_cast<size_t>(kt) * kSfStage), sf_bytes, full);
+        if constexpr (kG)
+            bulk_1d(sb + kOffSfB + kSfStage, q.sfb + (static_cast<size_t>(kt) * kSfStage), sf_bytes, full);
+    }
+    bulk_1d(sb + kOffSfA, q.sfa + (static_cast<size_t>(kt) * q.sfa_stage), sfa_bytes, full);
+}
+
+// Producer warp: lane 0 issues the TMA and bulk copies; with plain SFB (g.a.sfb_raw_row_bytes) every lane
+// copies its share of the B (and gate) scales and arrives on the stage barrier.
 template <MoeDecodeEpi EPI>
 __device__ __forceinline__ void produce(const DArgs& g, const Smem& x, const CUtensorMap& map_a,
-                                        const CUtensorMap& map_b) {
+                                        const CUtensorMap& map_b, int lane) {
     constexpr bool kG = gated(EPI);
     constexpr int kSB = stage_bytes(kG);
     const int KT = (g.K + kBK - 1) / kBK;
     const size_t slab = static_cast<size_t>(g.K / 64) * 512;  // SF bytes per 128-row slab (A and B share K)
+    const int rb = g.a.sfb_raw_row_bytes;
     const int total = x.sp[g.ne];
     int ring = 0, cur = -1, slot = 0;
-    const CUtensorMap* mb = nullptr;
-    const CUtensorMap* mg = nullptr;
+    StageSrc q{};
+    q.raw = rb > 0;
     uint8_t* maps = g_dec_maps + (static_cast<size_t>(blockIdx.x) * 2 * kSlots * kMapBytes);
     for (int t = static_cast<int>(blockIdx.x); t < total; t += static_cast<int>(gridDim.x)) {
         const Tile tl = tile_at<EPI>(g, x.sp, t);
-        if (tl.e != cur) {
+        if (tl.e != cur && lane == 0) {
             slot = (slot + 1) % kSlots;
-            mb = rebind(maps + (slot * kMapBytes), map_b, g.a.d_B_ptrs[tl.e]);
+            q.mb = rebind(maps + (slot * kMapBytes), map_b, g.a.d_B_ptrs[tl.e]);
             if constexpr (kG)
-                mg = rebind(maps + ((kSlots + slot) * kMapBytes), map_b, g.a.d_G_ptrs[tl.e]);
-            cur = tl.e;
+                q.mg = rebind(maps + ((kSlots + slot) * kMapBytes), map_b, g.a.d_G_ptrs[tl.e]);
         }
+        cur = tl.e;
         const bool compact = g.a.d_sfa_offsets == nullptr;  // M16 layout of an act epilogue's output
-        const uint8_t* sfa = static_cast<const uint8_t*>(g.a.base_A_sf) +
-                             (compact
-                                  ? x.sfa[tl.e] + (static_cast<size_t>(tl.m0 / kBM) * (g.K / 64) * kM16Atom)
-                                  : g.a.d_sfa_offsets[tl.e] + (static_cast<size_t>(tl.m0 / 128) * slab));
-        const uint32_t sfa_stage = compact ? 2 * kM16Atom : kSfStage;
-        const size_t b_slab = static_cast<size_t>(tl.n0 / 128) * slab;
-        const uint8_t* sfb = static_cast<const uint8_t*>(g.a.d_SFB_ptrs[tl.e]) + b_slab;
-        const uint8_t* sfg = kG ? static_cast<const uint8_t*>(g.a.d_SFG_ptrs[tl.e]) + b_slab : nullptr;
-        const int row0 = g.a.d_expert_offsets[tl.e] + tl.m0;
+        q.sfa = static_cast<const uint8_t*>(g.a.base_A_sf) +
+                (compact ? x.sfa[tl.e] + (static_cast<size_t>(tl.m0 / kBM) * (g.K / 64) * kM16Atom)
+                         : g.a.d_sfa_offsets[tl.e] + (static_cast<size_t>(tl.m0 / 128) * slab));
+        q.sfa_stage = compact ? 2 * kM16Atom : kSfStage;
+        const size_t b_off = q.raw ? static_cast<size_t>(tl.n0) * rb
+                                   : static_cast<size_t>(tl.n0 / 128) * slab;
+        q.sfb = static_cast<const uint8_t*>(g.a.d_SFB_ptrs[tl.e]) + b_off;
+        q.sfg = kG ? static_cast<const uint8_t*>(g.a.d_SFG_ptrs[tl.e]) + b_off : nullptr;
+        q.row0 = g.a.d_expert_offsets[tl.e] + tl.m0;
+        q.n0 = tl.n0;
         for (int kt = 0; kt < KT; ++kt, ++ring) {
             const int s = ring % kStages;
-            const uint32_t full = x.bars + (s * 8);
-            const uint32_t sb = x.s0 + (s * kSB);
             if (ring >= kStages)
                 mbar_wait(x.bars + ((kStages + s) * 8), ((ring / kStages) - 1) & 1);
-            // K % 128 == 64: the last stage holds one SfAtom per operand; TMA zero-fills the data past K,
-            // the second atom is zeroed here (a stale slot could hold a NaN scale).
             const bool half_k = kt == KT - 1 && (g.K % kBK) != 0;
-            const uint32_t sf_bytes = half_k ? kSfStage / 2 : kSfStage;
-            const uint32_t sfa_bytes = half_k ? sfa_stage / 2 : sfa_stage;
-            if (half_k) {
-                uint8_t* st = x.ring + (static_cast<size_t>(s) * kSB);
-                for (int o = kOffSfA; o < kSB; o += kSfStage) {  // SFA, SFB (and the up atoms when gated)
-                    const uint32_t b = o == kOffSfA ? sfa_bytes : sf_bytes;
-                    uint4* z = reinterpret_cast<uint4*>(st + o + b);
-                    for (uint32_t i = 0; i < b / 16; ++i)
-                        z[i] = make_uint4(0, 0, 0, 0);
-                }
-            }
-            mbar_expect_tx(full, kATile + kBTile + ((kG ? 2 : 1) * sf_bytes) + sfa_bytes);
-            tma_2d(sb, &map_a, kt * kRB, row0, full);
-            if constexpr (kG) {
-                tma_2d(sb + kATile, mg, kt * kRB, tl.n0, full);
-                tma_2d(sb + kATile + (kBTile / 2), mb, kt * kRB, tl.n0, full);
-                bulk_1d(sb + kOffSfB, sfg + (static_cast<size_t>(kt) * kSfStage), sf_bytes, full);
-                bulk_1d(sb + kOffSfB + kSfStage, sfb + (static_cast<size_t>(kt) * kSfStage), sf_bytes, full);
-            } else {
-                tma_2d(sb + kATile, mb, kt * kRB, tl.n0, full);
-                bulk_1d(sb + kOffSfB, sfb + (static_cast<size_t>(kt) * kSfStage), sf_bytes, full);
-            }
-            bulk_1d(sb + kOffSfA, sfa + (static_cast<size_t>(kt) * sfa_stage), sfa_bytes, full);
+            if (q.raw)
+                produce_raw_stage<EPI>(x.s0 + (s * kSB), q, rb, g.N - tl.n0, kt, half_k ? 1 : 2, lane);
+            if (lane == 0)
+                issue_stage<EPI>(x, map_a, q, s, kt, half_k);
+            if (q.raw)
+                cp_async_arrive_noinc(x.bars + (s * 8));
         }
     }
 }
@@ -404,7 +466,8 @@ __global__ void __launch_bounds__(kThreads, 1) gemm_grouped_nvfp4_decode_kernel(
     const int lane = static_cast<int>(threadIdx.x) & 31;
     if (threadIdx.x == 0) {
         for (int s = 0; s < kStages; ++s) {
-            mbar_init(x.bars + (s * 8), 1);
+            mbar_init(x.bars + (s * 8),
+                      g.a.sfb_raw_row_bytes > 0 ? 1 + 32 : 1);  // + 32 lanes: produce_raw_rows
             mbar_init(x.bars + ((kStages + s) * 8), kWarps);
         }
         asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
@@ -413,8 +476,8 @@ __global__ void __launch_bounds__(kThreads, 1) gemm_grouped_nvfp4_decode_kernel(
         scan(g, x, lane);
     __syncthreads();
     if (warp == kWarps) {
-        if (lane == 0)
-            produce<EPI>(g, x, map_a, map_b);
+        if (lane == 0 || g.a.sfb_raw_row_bytes > 0)
+            produce<EPI>(g, x, map_a, map_b, lane);
         return;
     }
     consume<EPI>(g, x, warp, lane);
@@ -466,15 +529,27 @@ size_t gemm_grouped_nvfp4_decode_act_bytes(int n_experts, int expanded, int N) {
     return gemm_grouped_nvfp4_decode_act_sf_offset(expanded, N) + (tiles * ((N + 63) / 64) * kM16Atom);
 }
 
-bool gemm_grouped_nvfp4_decode(int n_experts, int N, int K, int expanded, MoeDecodeEpi epi,
-                               const GroupedNvfp4DecodeArgs& args, cudaStream_t stream) {
-    if (!gemm_grouped_nvfp4_decode_supports(n_experts, N, K, epi) || expanded <= 0 ||
-        args.base_A_packed == nullptr || args.base_A_sf == nullptr || args.base_D == nullptr ||
+namespace {
+
+// Every operand the epilogue reads is set; plain SFB rows hold whole K/16 groups in 4 B words.
+bool decode_args_ok(const GroupedNvfp4DecodeArgs& args, MoeDecodeEpi epi, int K) {
+    if (args.base_A_packed == nullptr || args.base_A_sf == nullptr || args.base_D == nullptr ||
         args.d_B_ptrs == nullptr || args.d_SFB_ptrs == nullptr || args.d_alpha == nullptr)
         return false;
     if (gated(epi) && (args.d_G_ptrs == nullptr || args.d_SFG_ptrs == nullptr || args.d_galpha == nullptr))
         return false;
     if (epi != MoeDecodeEpi::kF16 && args.base_D_sf == nullptr)
+        return false;
+    return args.sfb_raw_row_bytes == 0 ||
+           (args.sfb_raw_row_bytes >= K / 16 && args.sfb_raw_row_bytes % 4 == 0);
+}
+
+}  // namespace
+
+bool gemm_grouped_nvfp4_decode(int n_experts, int N, int K, int expanded, MoeDecodeEpi epi,
+                               const GroupedNvfp4DecodeArgs& args, cudaStream_t stream) {
+    if (!gemm_grouped_nvfp4_decode_supports(n_experts, N, K, epi) || expanded <= 0 ||
+        !decode_args_ok(args, epi, K))
         return false;
     CUtensorMap map_a{};
     CUtensorMap map_b{};  // template: rows N, the base is replaced per expert in the kernel

@@ -243,10 +243,12 @@ private:
     [[nodiscard]] bool stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1,
                                           const int32_t* expert_offsets, cudaStream_t stream);
     // The chunked grouped NVFP4 prefill of a staged-in-blocks host layer: gemm(proj, e0, n) per block,
-    // act_quantize between the gate+up and the down pass. False on any stage or GEMM failure.
+    // act_quantize between the gate+up and the down pass. False on any stage or GEMM failure. decode_rows
+    // (decode rows of a layer read in place, plain scales staged for all three projections): true = done.
     [[nodiscard]] bool run_staged_blocks_(int layer, cudaStream_t stream, const MoeFfnContext& ctx,
                                           const std::function<bool(ExpertProj, int, int)>& gemm,
-                                          const std::function<void()>& act_quantize);
+                                          const std::function<void()>& act_quantize,
+                                          const std::function<bool()>& decode_rows = {});
     // Staging tables uploaded once: B / SFB pointers per layout span, the alpha row per layer.
     void stage_ptrs_(int p, int e0, int n, const char* packed, size_t pb, const char* sf, size_t sfe,
                      cudaStream_t stream);

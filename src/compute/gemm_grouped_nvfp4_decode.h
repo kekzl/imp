@@ -35,6 +35,9 @@ struct GroupedNvfp4DecodeArgs {
     void* base_D = nullptr;     // kF16: FP16 [expanded, N]; else packed FP4 [expanded, N/2]
     void* base_D_sf = nullptr;  // act epilogues: M16 scales
     float act_scale = 1.0f;     // act epilogues: static NVFP4 act tensor scale of the down input
+    // > 0: SFB and SFG are the plain [N][K/16] UE4M3 layout with this row stride, not SfAtom (an expert-cache
+    // slot read in place); the producer warp writes them into the SfAtom smem slots.
+    int sfb_raw_row_bytes = 0;
 };
 
 // True when the kernel serves the shape: 0 < n_experts <= 512, K % 64 == 0, K >= 320 (map slot reuse),
