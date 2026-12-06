@@ -120,6 +120,8 @@ constexpr int kSfAtomSize   = 512;
 }  // anonymous
 
 __global__ void compute_sfa_offsets_kernel(const int32_t* __restrict__ d_M_per,
+                                           const int32_t* __restrict__ d_expert_offsets,
+                                           int32_t* __restrict__ d_M_per_out,
                                            int64_t* __restrict__ d_sfa_offsets_out,
                                            uint8_t** __restrict__ d_sfa_bases_out,
                                            uint8_t* __restrict__ base_sf, int n_experts, int K) {
@@ -132,8 +134,12 @@ __global__ void compute_sfa_offsets_kernel(const int32_t* __restrict__ d_M_per,
     const int n_k_tiles = (K + kSfAtomKElems - 1) / kSfAtomKElems;
     const int chunk = (n_experts + NT - 1) / NT;
     const int e0 = t * chunk;
+    // d_expert_offsets: M_per[e] from the routing offsets, written to d_M_per_out (no separate launch).
+    auto m_of = [&](int e) -> int {
+        return d_expert_offsets ? d_expert_offsets[e + 1] - d_expert_offsets[e] : d_M_per[e];
+    };
     auto bytes_of = [&](int e) -> int64_t {
-        const int n_row_tiles = (d_M_per[e] + kSfAtomRows - 1) / kSfAtomRows;
+        const int n_row_tiles = (m_of(e) + kSfAtomRows - 1) / kSfAtomRows;
         return static_cast<int64_t>(n_row_tiles) * n_k_tiles * kSfAtomSize;
     };
     int64_t local = 0;
@@ -159,6 +165,8 @@ __global__ void compute_sfa_offsets_kernel(const int32_t* __restrict__ d_M_per,
         const int e = e0 + i;
         if (e < n_experts) {
             d_sfa_offsets_out[e] = excl;
+            if (d_M_per_out)
+                d_M_per_out[e] = m_of(e);
             if (d_sfa_bases_out)
                 d_sfa_bases_out[e] = base_sf + excl;
             excl += bytes_of(e);
@@ -168,8 +176,9 @@ __global__ void compute_sfa_offsets_kernel(const int32_t* __restrict__ d_M_per,
         d_sfa_offsets_out[n_experts] = s_scan[NT - 1];
 }
 
-void compute_sfa_offsets_device(const int32_t* d_M_per, int64_t* d_sfa_offsets_out, int n_experts, int K,
-                                cudaStream_t stream, uint8_t** d_sfa_bases_out, void* base_sf) {
+static void launch_sfa_offsets(const int32_t* d_M_per, const int32_t* d_expert_offsets, int32_t* d_M_per_out,
+                               int64_t* d_sfa_offsets_out, int n_experts, int K, cudaStream_t stream,
+                               uint8_t** d_sfa_bases_out, void* base_sf) {
     if (n_experts <= 0) {
         if (d_sfa_offsets_out)
             IMP_CUDA_CHECK_LOG(cudaMemsetAsync(d_sfa_offsets_out, 0, sizeof(int64_t), stream));
@@ -178,9 +187,23 @@ void compute_sfa_offsets_device(const int32_t* d_M_per, int64_t* d_sfa_offsets_o
     IMP_CHECK(n_experts <= 256 * kScanMaxChunk,
               "compute_sfa_offsets: n_experts=%d exceeds the single-block scan limit %d", n_experts,
               256 * kScanMaxChunk);
-    compute_sfa_offsets_kernel<<<1, 256, 0, stream>>>(d_M_per, d_sfa_offsets_out, d_sfa_bases_out,
+    compute_sfa_offsets_kernel<<<1, 256, 0, stream>>>(d_M_per, d_expert_offsets, d_M_per_out,
+                                                      d_sfa_offsets_out, d_sfa_bases_out,
                                                       static_cast<uint8_t*>(base_sf), n_experts, K);
     IMP_CUDA_CHECK_LAUNCH();
+}
+
+void compute_sfa_offsets_device(const int32_t* d_M_per, int64_t* d_sfa_offsets_out, int n_experts, int K,
+                                cudaStream_t stream, uint8_t** d_sfa_bases_out, void* base_sf) {
+    launch_sfa_offsets(d_M_per, nullptr, nullptr, d_sfa_offsets_out, n_experts, K, stream, d_sfa_bases_out,
+                       base_sf);
+}
+
+void compute_M_per_and_sfa_offsets_device(const int32_t* d_expert_offsets, int32_t* d_M_per_out,
+                                          int64_t* d_sfa_offsets_out, int n_experts, int K,
+                                          cudaStream_t stream, uint8_t** d_sfa_bases_out, void* base_sf) {
+    launch_sfa_offsets(nullptr, d_expert_offsets, d_M_per_out, d_sfa_offsets_out, n_experts, K, stream,
+                       d_sfa_bases_out, base_sf);
 }
 
 // Bounded-prefix wipe of the SfAtom staging buffer, using the device-resident exclusive

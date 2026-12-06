@@ -38,6 +38,12 @@ void compact_alpha_active(
 void compute_sfa_offsets_device(const int32_t* d_M_per, int64_t* d_sfa_offsets_out, int n_experts, int K,
                                 cudaStream_t stream, uint8_t** d_sfa_bases_out = nullptr,
                                 void* base_sf = nullptr);
+// Same scan with M_per[e] = d_expert_offsets[e + 1] - d_expert_offsets[e], also written to d_M_per_out:
+// compute_M_per_from_offsets_device + compute_sfa_offsets_device in one launch.
+void compute_M_per_and_sfa_offsets_device(const int32_t* d_expert_offsets, int32_t* d_M_per_out,
+                                          int64_t* d_sfa_offsets_out, int n_experts, int K,
+                                          cudaStream_t stream, uint8_t** d_sfa_bases_out = nullptr,
+                                          void* base_sf = nullptr);
 
 // Zeros the active prefix of an SFA staging buffer, reading the true byte count from
 // d_sfa_offsets[n_experts] instead of a worst-case cudaMemsetAsync(buf,0,max_bytes).

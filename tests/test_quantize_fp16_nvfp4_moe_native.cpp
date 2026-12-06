@@ -297,6 +297,45 @@ TEST(QuantizeMoeNative, ComputeSfaOffsetsDeviceWritesBases) {
     cudaStreamDestroy(stream);
 }
 
+// compute_M_per_and_sfa_offsets_device: M_per from the routing offsets, SFA offsets as from that M_per.
+// 300 experts: the chunked scan (2 experts per thread) past one per thread.
+TEST(QuantizeMoeNative, MPerAndSfaOffsetsFromRoutingOffsets) {
+    const int ne = 300;
+    const int K = 2048;
+    std::vector<int32_t> h_route(ne + 1, 0);
+    for (int e = 0; e < ne; ++e)
+        h_route[e + 1] = h_route[e] + ((e * 37) % 131);  // 0..130 rows, crosses one 128-row SfAtom slab
+    int32_t* d_route = nullptr;
+    int32_t* d_M = nullptr;
+    int64_t* d_offsets = nullptr;
+    cudaMalloc(&d_route, (ne + 1) * sizeof(int32_t));
+    cudaMalloc(&d_M, ne * sizeof(int32_t));
+    cudaMalloc(&d_offsets, (ne + 1) * sizeof(int64_t));
+    cudaMemcpy(d_route, h_route.data(), (ne + 1) * sizeof(int32_t), cudaMemcpyHostToDevice);
+
+    cudaStream_t stream;
+    cudaStreamCreate(&stream);
+    imp::compute_M_per_and_sfa_offsets_device(d_route, d_M, d_offsets, ne, K, stream);
+    EXPECT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+
+    std::vector<int32_t> m(ne);
+    std::vector<int64_t> off(ne + 1);
+    cudaMemcpy(m.data(), d_M, ne * sizeof(int32_t), cudaMemcpyDeviceToHost);
+    cudaMemcpy(off.data(), d_offsets, (ne + 1) * sizeof(int64_t), cudaMemcpyDeviceToHost);
+    int64_t expected = 0;
+    for (int e = 0; e < ne; ++e) {
+        ASSERT_EQ(m[e], h_route[e + 1] - h_route[e]) << "M_per[" << e << "]";
+        ASSERT_EQ(off[e], expected) << "offset[" << e << "]";
+        expected += static_cast<int64_t>(imp::nvfp4_sfatom_size(m[e], K));
+    }
+    EXPECT_EQ(off[ne], expected);
+
+    cudaFree(d_route);
+    cudaFree(d_M);
+    cudaFree(d_offsets);
+    cudaStreamDestroy(stream);
+}
+
 // n_experts == 0: trailing slot 0 must be 0, no kernel work.
 TEST(QuantizeMoeNative, ComputeSfaOffsetsDeviceEmpty) {
     int64_t* d_offsets = nullptr;

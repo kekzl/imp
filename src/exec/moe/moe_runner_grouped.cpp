@@ -93,6 +93,39 @@ static bool resolve_expert_tables(const WeightRegistry& registry, const std::vec
 // Decode rows: gate + up + activation + NVFP4 quantize in one grouped launch, down in a second
 // (gemm_grouped_nvfp4_decode.h), per-row bits equal to the 4-launch tile path. The down input lives in the
 // FP16 up buffer, which this path never writes. False = not taken; the caller runs the tile path.
+// SFA offsets (+ base pointers) of a grouped GEMM input with K = K_in. d_route_offs: the gate/up input, whose
+// scan also writes d_M_per from the routing offsets (one launch). zero: wipe the active prefix, padded SfAtom
+// rows must be 0 for the tile GEMMs (QW5, #604: bounded by d_sfa_offsets[ne], capped at grouped_sf_size).
+static void prep_moe_sfa(MoEWorkspace& moe, const int32_t* d_route_offs, int ne, int K_in, bool zero,
+                         cudaStream_t stream) {
+    if (d_route_offs)
+        compute_M_per_and_sfa_offsets_device(d_route_offs, moe.d_M_per.data(), moe.d_sfa_offsets.data(), ne,
+                                             K_in, stream, moe.grouped_sfa_ptrs.data(), moe.grouped_sf.get());
+    else
+        compute_sfa_offsets_device(moe.d_M_per.data(), moe.d_sfa_offsets.data(), ne, K_in, stream,
+                                   moe.grouped_sfa_ptrs.data(), moe.grouped_sf.get());
+    if (zero)
+        bzero_sfa_active(moe.grouped_sf.get(), moe.d_sfa_offsets.data(), ne, moe.grouped_sf_size, stream);
+}
+
+// The gate/up input of one MoE call. Decode rows quantize it without the zero pass: the decode GEMM drops
+// rows past M_e in its epilogue (MMA rows are independent), so padded SfAtom rows reach no output. A tile
+// GEMM on it first re-quantizes it zeroed. Qwen4-35B-A3B, 32 streams: bzero_sfa_active 2.2 us x 40 layers per
+// step.
+template <class Quantize>
+struct GateUpInput {
+    Quantize quantize;
+    bool zeroed = true;
+    void run(bool zero) {
+        quantize(zero);
+        zeroed = zero;
+    }
+    void for_tiles(ExpertProj p) {
+        if (p != ExpertProj::Down && !zeroed)
+            run(true);
+    }
+};
+
 static bool launch_moe_decode_grouped(const MoEWorkspace::PerLayerNvfp4DeviceArgsCache& da,
                                       const MoEWorkspace& moe, const int32_t* d_offsets, int ne, int d,
                                       int eff, int expanded, MoeDecodeEpi epi, void* down_out,
@@ -391,10 +424,8 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
                 IMP_LOG_INFO(
                     "MoE prefill: grouped NVFP4 device-args full path "
                     "(default)");
-            // Populate device-resident d_M_per (no D2H).
-            imp::compute_M_per_from_offsets_device(static_cast<const int32_t*>(routing.expert_offsets.data),
-                                                   svc_.moe.d_M_per.data(), ne, stream);
-
+            // d_M_per (no D2H) comes from the gate/up input's SFA scan (prep_sfa(d, ...)); the W4A16 prompt
+            // path reads the routing offsets only.
             // gathered_base intentionally not bound: gate/up input quantize reads
             // ctx.no via sorted_token_ids directly (skip-the-read half of the
             // gather+quant fusion). Down projection input comes from
@@ -405,16 +436,9 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
 
             // SFA buffer prep — shared by both gate/up quant
             // (K_in = d) and the fused down-input quant (K_in = eff).
-            auto prep_sfa = [&](int K_in) {
-                imp::compute_sfa_offsets_device(svc_.moe.d_M_per.data(), svc_.moe.d_sfa_offsets.data(), ne,
-                                                K_in, stream, svc_.moe.grouped_sfa_ptrs.data(),
-                                                svc_.moe.grouped_sf.get());
-                // Zeroes only the ACTIVE prefix of the SFA staging buffer: padded rows of
-                // the SfAtom layout must be 0 for clean grouped-GEMM reads. QW5 (#604) replaces
-                // the full cudaMemsetAsync with a bounded device kernel that reads
-                // d_sfa_offsets[ne] as the byte count, capped at grouped_sf_size.
-                imp::bzero_sfa_active(svc_.moe.grouped_sf.get(), svc_.moe.d_sfa_offsets.data(), ne,
-                                      svc_.moe.grouped_sf_size, stream);
+            const auto* d_route_offs = static_cast<const int32_t*>(routing.expert_offsets.data);
+            auto prep_sfa = [&](int K_in, const int32_t* gate_up_offs, bool zero) {
+                prep_moe_sfa(svc_.moe, gate_up_offs, ne, K_in, zero, stream);
             };
             // (Former quantize_device lambda removed — the gate/up call site
             // below uses quantize_fp16_to_nvfp4_sfatom_moe_gather inline.
@@ -427,7 +451,7 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
             auto fused_act_quantize_device = [&](const char* gate_base, const char* up_base, int K_in,
                                                  FFNActivation act_type, const void* gate_bias = nullptr,
                                                  const void* up_bias = nullptr) {
-                prep_sfa(K_in);
+                prep_sfa(K_in, nullptr, true);
                 imp::fused_act_quantize_fp16_to_nvfp4_sfatom_moe(
                     gate_base, up_base, svc_.moe.grouped_packed.get(), svc_.moe.grouped_sfa_ptrs.data(),
                     static_cast<const int*>(routing.expert_offsets.data), expanded, K_in, ne, act_type,
@@ -480,13 +504,14 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
             // Gate/Up share input quantization (K_in=d): fused gather+quantize reads
             // ctx.no in token order via sorted_token_ids and writes packed FP4+SFA in
             // expert-sorted layout in one kernel pass, saving the gathered_base HBM read.
-            auto quantize_gate_up_input = [&] {
-                prep_sfa(d);
+            // Decode rows skip the zero pass (GateUpInput).
+            GateUpInput gate_up_input{[&](bool zero) {
+                prep_sfa(d, d_route_offs, zero);
                 imp::quantize_fp16_to_nvfp4_sfatom_moe_gather(
                     ctx.no.data, static_cast<const int32_t*>(routing.sorted_token_ids.data),
                     svc_.moe.grouped_packed.get(), svc_.moe.grouped_sfa_ptrs.data(),
                     static_cast<const int*>(routing.expert_offsets.data), expanded, d, ne, stream, las.gu);
-            };
+            }};
             // gemm.nvfp4_prompt_a16_moe takes prompt rows past the decode-rows launch, so it runs first; it
             // reads FP16, the NVFP4 gather-quantize feeds only the paths below.
             const bool a16_done = try_moe_prompt_a16(
@@ -497,7 +522,7 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
                  expanded},
                 ctx.moe_gather_done, stream);
             if (!a16_done)
-                quantize_gate_up_input();
+                gate_up_input.run(n > imp::cfg::kMoeNvfp4DecodeRows);
             // Decode rows (gemm_grouped_nvfp4_decode.h); raw_sfb: a staged layer read in place.
             const auto decode_rows = [&](bool raw_sfb) {
                 return run_moe_decode_grouped(
@@ -515,6 +540,7 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
                 ok = run_staged_blocks_(
                     layer, stream, ctx,
                     [&](ExpertProj p, int e0, int n_ex) {
+                        gate_up_input.for_tiles(p);
                         if (p == ExpertProj::Gate)
                             return dispatch_device(ly.expert_gate_ids, da.d_gate_B_ptrs, da.d_gate_SFB_ptrs,
                                                    da.d_gate_alpha, expert_gate_base, d, eff, e0, n_ex);
@@ -534,6 +560,7 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
             } else if (decode_rows(false)) {
                 // Decode rows done: gate + up + act + quantize, down (gemm_grouped_nvfp4_decode.h).
             } else {
+                gate_up_input.for_tiles(ExpertProj::Gate);
                 if (!non_gated_experts)
                     ok = ok &&
                          dispatch_device(ly.expert_gate_ids, da_cache.d_gate_B_ptrs, da_cache.d_gate_SFB_ptrs,
