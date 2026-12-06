@@ -19,6 +19,14 @@
 
 namespace imp {
 
+struct ExecServices;
+struct MoeRouteQuantOut;  // compute/moe_route_quant.h
+
+// Decode rows bound for the grouped NVFP4 path: the gate/up quantize the routing permute launch also writes
+// (moe_runner_batch.cu); x == nullptr = none.
+[[nodiscard]] MoeRouteQuantOut gate_up_route_quant(const ExecServices& svc, int layer,
+                                                   const MoeFfnContext& ctx, bool grouped_rows);
+
 // Several MoE prefill paths read routing metadata on the host (D2H+sync)
 // to size per-expert GEMMs. Under an active stream capture that sync fails
 // SILENTLY, the host reads uninitialized offsets, and the recorded graph

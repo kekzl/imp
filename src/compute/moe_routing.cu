@@ -37,13 +37,14 @@ __device__ void apply_group_limit(float* sel, int n_experts, MoeGroupLimit grp) 
     __syncthreads();
 }
 
-__global__ void topk_gating_kernel(const float* __restrict__ gate_logits, int n_experts, int top_k,
+template <class LogitT>
+__global__ void topk_gating_kernel(const LogitT* __restrict__ gate_logits, int n_experts, int top_k,
                                    int32_t* __restrict__ expert_indices, float* __restrict__ expert_weights,
                                    bool use_sigmoid, bool normalize_weights,
                                    const half* __restrict__ score_bias, MoeGroupLimit grp) {
     const int token = blockIdx.x;
     const int tid = threadIdx.x;
-    const float* logits = gate_logits + (static_cast<int64_t>(token) * n_experts);
+    const LogitT* logits = gate_logits + (static_cast<int64_t>(token) * n_experts);
     pdl_wait();  // gate_logits is the router GEMV's output
 
     constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
@@ -61,7 +62,7 @@ __global__ void topk_gating_kernel(const float* __restrict__ gate_logits, int n_
     if (use_sigmoid) {
         // --- Sigmoid gating (Nemotron-H): prob_i = sigmoid(logit_i) ---
         for (int i = tid; i < n_experts; i += blockDim.x) {
-            float p = 1.0f / (1.0f + expf(-logits[i]));
+            float p = 1.0f / (1.0f + expf(-gating_logit(logits[i])));
             s_probs[i] = p;
             if (score_bias) {
                 // Bias is added to sigmoid outputs for selection only
@@ -362,8 +363,8 @@ void moe_topk_gating(const Tensor& gate_logits, int top_k, MoeRoutingOwned& resu
                          (static_cast<size_t>(top_k) * sizeof(float)) +
                          (static_cast<size_t>(top_k) * sizeof(int32_t));
 
-    pdl::enable_kernel(topk_gating_kernel);
-    pdl::launch(topk_gating_kernel, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
+    pdl::enable_kernel(topk_gating_kernel<float>);
+    pdl::launch(topk_gating_kernel<float>, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
                 static_cast<const float*>(d_logits), n_experts, top_k, d_expert_indices, d_expert_weights,
                 use_sigmoid, normalize_weights, static_cast<const half*>(score_bias), grp);
     IMP_CUDA_CHECK_LAUNCH();
@@ -479,7 +480,6 @@ void moe_topk_gating(const Tensor& gate_logits, int top_k, MoeRoutingBuffers& bu
     const int n_tokens = static_cast<int>(gate_logits.shape[0]);
     const int n_experts = static_cast<int>(gate_logits.shape[1]);
     check_group_limit(n_experts, grp);
-    const float* d_logits = static_cast<const float*>(gate_logits.data);
     int32_t* d_expert_indices = buffers.expert_indices;
     float* d_expert_weights = buffers.expert_weights;
 
@@ -489,10 +489,20 @@ void moe_topk_gating(const Tensor& gate_logits, int top_k, MoeRoutingBuffers& bu
                          (static_cast<size_t>(top_k) * sizeof(float)) +
                          (static_cast<size_t>(top_k) * sizeof(int32_t));
 
-    pdl::enable_kernel(topk_gating_kernel);
-    pdl::launch(topk_gating_kernel, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
-                static_cast<const float*>(d_logits), n_experts, top_k, d_expert_indices, d_expert_weights,
-                use_sigmoid, normalize_weights, static_cast<const half*>(score_bias), grp);
+    // F16 logits: the cuBLAS router output read directly, one fp16_to_fp32 launch less (gating_logit).
+    if (gate_logits.qtype == QType::F16) {
+        pdl::enable_kernel(topk_gating_kernel<half>);
+        pdl::launch(topk_gating_kernel<half>, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
+                    static_cast<const half*>(gate_logits.data), n_experts, top_k, d_expert_indices,
+                    d_expert_weights, use_sigmoid, normalize_weights, static_cast<const half*>(score_bias),
+                    grp);
+    } else {
+        pdl::enable_kernel(topk_gating_kernel<float>);
+        pdl::launch(topk_gating_kernel<float>, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
+                    static_cast<const float*>(gate_logits.data), n_experts, top_k, d_expert_indices,
+                    d_expert_weights, use_sigmoid, normalize_weights, static_cast<const half*>(score_bias),
+                    grp);
+    }
     IMP_CUDA_CHECK_LAUNCH();
     moe_topk_finish(n_tokens, n_experts, top_k, buffers, result, stream, skip_sorting);
 }

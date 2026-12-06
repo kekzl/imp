@@ -31,6 +31,7 @@
 #include <cstring>
 #include <vector>
 #include <algorithm>
+#include <utility>
 
 namespace imp {
 
@@ -116,7 +117,12 @@ template <class Quantize>
 struct GateUpInput {
     Quantize quantize;
     bool zeroed = true;
+    bool routed = false;  // ctx.gate_up_quantized: the routing permute launch wrote the unzeroed bytes
     void run(bool zero) {
+        if (std::exchange(routed, false) && !zero) {
+            zeroed = false;
+            return;
+        }
         quantize(zero);
         zeroed = zero;
     }
@@ -512,6 +518,7 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
                     svc_.moe.grouped_packed.get(), svc_.moe.grouped_sfa_ptrs.data(),
                     static_cast<const int*>(routing.expert_offsets.data), expanded, d, ne, stream, las.gu);
             }};
+            gate_up_input.routed = ctx.gate_up_quantized;
             // gemm.nvfp4_prompt_a16_moe takes prompt rows past the decode-rows launch, so it runs first; it
             // reads FP16, the NVFP4 gather-quantize feeds only the paths below.
             const bool a16_done = try_moe_prompt_a16(

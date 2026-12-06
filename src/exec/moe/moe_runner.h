@@ -32,6 +32,7 @@ namespace imp {
 
 class GemmRouter;  // exec/gemm/gemm_router.h
 struct TransformerLayer;
+struct MoeRouteQuantOut;  // compute/moe_route_quant.h
 
 class MoeRunner {
 public:
@@ -131,7 +132,8 @@ private:
     // Computes MoE routing: gate logits (FP32 router fast-path for Gemma-4
     // already done by caller, signaled via fp32_gate_logits_ready) + topk
     // gating + per-expert weight scaling (Nemotron, Gemma-4). Caller passes
-    // pre-normalized router_in if !fp32_gate_logits_ready.
+    // pre-normalized router_in if !fp32_gate_logits_ready. Decode rows of the grouped NVFP4 path: the permute
+    // launch also writes route_quant_'s gate/up quantize (moe_route_quant.h) and sets route_quantized_.
     void compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
                              const Tensor& router_in, bool fp32_gate_logits_ready, bool will_decode_fast,
                              const void* router_bias_ptr, bool use_sigmoid, bool norm_weights,
@@ -290,6 +292,10 @@ private:
         VramOwned<char> pf_x;  // [d_model] FP16, hc-norm router input (Qwen4Exp)
     } gather_overlap_;
     DevRouteTopk pending_route_{};
+    // Phase 3 -> compute_moe_routing: the gate/up quantize of the grouped NVFP4 decode rows (null = none);
+    // route_quantized_ = the permute launch wrote it (phase 3 copies it into MoeFfnContext).
+    const MoeRouteQuantOut* route_quant_ = nullptr;
+    bool route_quantized_ = false;
 };
 
 }  // namespace imp

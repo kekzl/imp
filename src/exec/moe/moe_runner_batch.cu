@@ -6,17 +6,22 @@
 #include "exec/moe/moe_runner.h"
 #include "model/model.h"
 #include "exec/moe/moe_imbalance.h"
+#include "exec/moe/moe_runner_internal.h"
 #include "exec/moe/moe_runner_kernels.cuh"
 #include "exec/executor_kernels.h"
 #include "exec/executor_debug.h"
 #include "compute/gemm.h"
 #include "compute/gemm_f16_tile.h"
+#include "compute/gemm_grouped_nvfp4_tile.h"
+#include "compute/moe_route_quant.h"
 #include "compute/moe_routing.h"
+#include "core/config/moe.h"
 #include "exec/moe/moe_router_route.h"
 #include "core/logging.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 namespace imp {
@@ -172,6 +177,112 @@ static void router_logits_gemm(const Tensor& in, const Tensor& gate, void* scrat
     }
 }
 
+// The per-launch imbalance accumulator (#1548), allocated on first use; null = this layer is not recorded.
+static unsigned int* moe_imbalance_acc(const ExecServices& svc, int layer, int ne, cudaStream_t stream) {
+    MoEWorkspace& moe = svc.moe;
+    const int n_layers = svc.model->config().n_layers;
+    if (moe.imb_acc.get() == nullptr && n_layers > 0) {
+        const size_t bytes = static_cast<size_t>(n_layers) * 4 * sizeof(unsigned int);
+        moe.imb_acc = DeviceOwned<unsigned int>::allocate(svc.vram, bytes, "moe_imbalance");
+        if (moe.imb_acc.get() != nullptr) {
+            IMP_CUDA_CHECK_LOG(cudaMemsetAsync(moe.imb_acc.get(), 0, bytes, stream));
+            moe.imb_layers = n_layers;
+            moe.imb_experts = ne;
+        }
+    }
+    if (moe.imb_acc.get() == nullptr || layer >= moe.imb_layers || ne != moe.imb_experts)
+        return nullptr;
+    return moe.imb_acc.get();
+}
+
+namespace {
+
+// Decode rows bound for the grouped NVFP4 path (q->x set by phase 3), routed by route_rows_fused.
+struct RouteRowsIn {
+    const Tensor* in;
+    int n, ne, top_k;
+    bool use_sigmoid, norm_weights, decode_fast;
+    const void* score_bias;
+    MoeGroupLimit grp;
+    const MoeRouteQuantOut* q;
+};
+
+bool route_rows_fused_ok(const ExecServices& svc, const TransformerLayer& ly, const RouteRowsIn& r) {
+    const auto& buf = svc.moe.routing_buffers;
+    const Tensor& in = *r.in;
+    const bool logit_bias = svc.model->profile().moe_router_logit_bias && ly.router_bias.data != nullptr;
+    const bool rows = r.n >= 2 && r.n <= imp::cfg::kMoeNvfp4DecodeRows && !r.decode_fast;
+    const bool f16 = svc.compute_dtype == QType::F16 && ly.moe_gate.qtype == QType::F16 &&
+                     !row_invariant_router(svc.compute_dtype, ly.moe_gate, in, static_cast<int>(in.shape[1]));
+    const bool bufs = buf.pool != nullptr && buf.token_to_expanded != nullptr && r.n <= buf.max_tokens &&
+                      r.ne <= buf.max_experts;
+    return r.q != nullptr && r.q->x != nullptr && rows && f16 && bufs && !logit_bias &&
+           !debug_forward_enabled() && moe_route_permute_quant_supported(r.n, r.top_k, r.ne, r.q->K);
+}
+
+// cuBLAS router GEMM, top-k on its fp16 logits (no fp16_to_fp32), moe_route_permute_quant: replaces the
+// widening, both moe_permute kernels, moe_imbalance_kernel and the grouped path's SFA scan + gate/up
+// quantize. false = not taken, nothing launched. quantized: gate/up input and imbalance counters written.
+bool route_rows_fused(const ExecServices& svc, int layer, const RouteRowsIn& r, MoeRoutingOwned& routing,
+                      bool& quantized, cudaStream_t stream) {
+    const auto& ly = svc.model->layer(layer);
+    if (!route_rows_fused_ok(svc, ly, r))
+        return false;
+    auto& buf = svc.moe.routing_buffers;
+    int64_t shape[2] = {static_cast<int64_t>(r.n), static_cast<int64_t>(r.ne)};
+    Tensor logits(svc.moe.gathered.data, QType::F16, 2, shape, true);
+    gemm(*r.in, ly.moe_gate, logits, 1.0f, 0.0f, stream);
+    moe_topk_gating(logits, r.top_k, buf, routing, stream, r.use_sigmoid, r.norm_weights, r.score_bias,
+                    /*skip_sorting=*/true, r.grp);
+    MoeRoutePermuteArgs a;
+    a.expert_indices = buf.expert_indices;
+    a.n_tokens = r.n;
+    a.top_k = r.top_k;
+    a.n_experts = r.ne;
+    a.sorted_token_ids = buf.sorted_token_ids;
+    a.sorted_flat_idx = buf.sorted_token_ids + (static_cast<ptrdiff_t>(r.n) * r.top_k);
+    a.expert_offsets = buf.expert_offsets;
+    a.token_to_expanded = buf.token_to_expanded;
+    unsigned int* acc = moe_imbalance_acc(svc, layer, r.ne, stream);
+    a.imb_slot = acc != nullptr ? acc + (static_cast<size_t>(layer) * 4) : nullptr;
+    a.q = *r.q;
+    quantized = moe_route_permute_quant(a, stream);
+    if (!quantized)
+        moe_topk_finish(r.n, r.ne, r.top_k, buf, routing, stream, /*skip_sorting=*/false);
+    return true;
+}
+
+}  // namespace
+
+// The gate/up quantize the grouped NVFP4 decode rows run first (GateUpInput, no zero pass), for the routing
+// permute launch (moe_route_quant.h); x == nullptr = none. grouped_rows: the layer reaches that path. A wrong
+// guess costs one wasted quantize, never output: the grouped path reads it only via ctx.gate_up_quantized.
+MoeRouteQuantOut gate_up_route_quant(const ExecServices& svc, int layer, const MoeFfnContext& ctx,
+                                     bool grouped_rows) {
+    MoEWorkspace& moe = svc.moe;
+    const bool rows = grouped_rows && ctx.n > 1 && ctx.n <= imp::cfg::kMoeNvfp4DecodeRows &&
+                      !ctx.will_decode_fast;
+    const bool path = svc.calib == nullptr && !svc.model->profile().moe_expert_bias_glu &&
+                      svc.compute_dtype == QType::F16 && ctx.no.qtype == QType::F16 &&
+                      ctx.no.stride[0] == ctx.d && gemm_grouped_nvfp4_moe_supports(ctx.ne, ctx.d, ctx.eff);
+    const bool bufs = moe.grouped_packed.get() && moe.grouped_sf.get() && moe.d_M_per.data() &&
+                      moe.d_M_per_count >= ctx.ne && moe.d_sfa_offsets.data() &&
+                      moe.grouped_sfa_ptrs.data() && moe.grouped_sfa_ptrs_count >= ctx.ne &&
+                      moe.d_B_ptrs_cache.data() && moe.d_SFB_ptrs_cache.data() && moe.d_alpha_full.data();
+    if (!rows || !path || !bufs)
+        return {};
+    MoeRouteQuantOut q;
+    q.x = static_cast<const half*>(ctx.no.data);
+    q.packed = static_cast<uint8_t*>(moe.grouped_packed.get());
+    q.sf_base = static_cast<uint8_t*>(moe.grouped_sf.get());
+    q.sfa_bases = moe.grouped_sfa_ptrs.data();
+    q.M_per = moe.d_M_per.data();
+    q.sfa_offsets = moe.d_sfa_offsets.data();
+    q.K = ctx.d;
+    q.act_scale = moe.act_scales(layer).gu;
+    return q;
+}
+
 void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
                                     const Tensor& router_in, bool fp32_gate_logits_ready,
                                     bool will_decode_fast, const void* router_bias_ptr, bool use_sigmoid,
@@ -200,6 +311,9 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
     // hide DRAM latency across warps. A real speedup needs K split across
     // several warps per row, an algorithm change.
     constexpr int kMaxFusedExperts = 8;
+    const MoeRouteQuantOut* gate_up_q = std::exchange(route_quant_, nullptr);  // phase 3, this call only
+    bool& quantized = route_quantized_;  // route_rows_fused wrote the gate/up input (gate_up_q)
+    quantized = false;
 
     if (fp32_gate_logits_ready) {
         Tensor gate_logits_f32 = slice_rows(svc_.moe.gate_logits, n);
@@ -229,6 +343,11 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
         moe_gate_topk_fused(static_cast<const half*>(ly.moe_gate.data),
                             static_cast<const half*>(router_in.data), ne, d, top_k, svc_.moe.routing_buffers,
                             routing, stream, use_sigmoid, norm_weights, router_bias_ptr);
+    } else if (route_rows_fused(svc_, layer,
+                                {&router_in, n, ne, top_k, use_sigmoid, norm_weights, will_decode_fast,
+                                 router_bias_ptr, grp, gate_up_q},
+                                routing, quantized, stream)) {
+        // Decode rows: router GEMM, fp16 top-k, permute + imbalance (+ gate/up quantize when quantized).
     } else {
         Tensor gate_logits_f32 = slice_rows(svc_.moe.gate_logits, n);
         if (n == 1 && svc_.compute_dtype == QType::F16 && ly.moe_gate.qtype == QType::F16) {
@@ -254,23 +373,13 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
     // answers "is this layer padding-bound" for a running server, unlike the
     // histogram which is written only at shutdown. n>1 only: a decode step
     // routes one token and a kernel launch per MoE layer would decide nothing (~48 launches/decode step).
-    if (n > 1 && ne > 0) {
-        const int n_layers_imb = svc_.model->config().n_layers;
-        if (svc_.moe.imb_acc.get() == nullptr && n_layers_imb > 0) {
-            const size_t bytes = static_cast<size_t>(n_layers_imb) * 4 * sizeof(unsigned int);
-            svc_.moe.imb_acc = DeviceOwned<unsigned int>::allocate(svc_.vram, bytes, "moe_imbalance");
-            if (svc_.moe.imb_acc.get() != nullptr) {
-                IMP_CUDA_CHECK_LOG(cudaMemsetAsync(svc_.moe.imb_acc.get(), 0, bytes, stream));
-                svc_.moe.imb_layers = n_layers_imb;
-                svc_.moe.imb_experts = ne;
-            }
-        }
-        if (svc_.moe.imb_acc.get() != nullptr && layer < svc_.moe.imb_layers && ne == svc_.moe.imb_experts) {
-            moe_imbalance_kernel<<<1, 256, 0, stream>>>(static_cast<const int32_t*>(
-                                                            routing.expert_offsets.data),
-                                                        svc_.moe.imb_acc.get(), ne, layer);
-            IMP_CUDA_CHECK_LAUNCH();
-        }
+    // route_rows_fused records it in its permute launch (quantized).
+    unsigned int* imb_acc = n > 1 && ne > 0 && !quantized ? moe_imbalance_acc(svc_, layer, ne, stream)
+                                                          : nullptr;
+    if (imb_acc != nullptr) {
+        moe_imbalance_kernel<<<1, 256, 0, stream>>>(static_cast<const int32_t*>(routing.expert_offsets.data),
+                                                    imb_acc, ne, layer);
+        IMP_CUDA_CHECK_LAUNCH();
     }
 
     // Expert-activation histogram hooked HERE, at the end of the routing

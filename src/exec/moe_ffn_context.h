@@ -55,6 +55,8 @@ struct MoeFfnContext {
     // gathered intermediate needed); if that path falls back to legacy, moe_gather runs
     // lazily and flips this back to true. Default true so unchecked paths see it populated.
     bool moe_gather_done = true;
+    // moe_route_permute_quant (phase 3) wrote the grouped NVFP4 gate/up input, no zero pass (GateUpInput).
+    bool gate_up_quantized = false;
     // The prefill path left gathered input and gate/up outputs expert-sorted in moe_ (FP16 batch,
     // grouped NVFP4, NVFP4 dequant): the per-expert calibration statistics read them.
     bool experts_sorted_fp16 = false;

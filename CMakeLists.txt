@@ -432,6 +432,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/schema_constrain_sim.cpp
     src/compute/moe_routing.cu
     src/compute/moe_token_permute.cu
+    src/compute/moe_route_quant.cu
     src/compute/ssm.cu
     src/compute/shortconv.cu
     src/compute/inkling_ops.cu
@@ -1780,6 +1781,7 @@ if(IMP_BUILD_TESTS)
 
     imp_add_test_module(test-moe-gdn GPU SOURCES
         tests/test_moe.cu
+        tests/test_moe_route_quant.cu
         tests/test_gpt_oss_moe_fused_bias.cpp
         tests/test_moe_executor.cpp
         tests/test_expert_cache.cpp

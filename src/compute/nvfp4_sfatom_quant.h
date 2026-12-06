@@ -54,6 +54,8 @@ void convert_nvfp4_moe_scales_to_sfatom(const void* src_native_ms, void* dst_sfa
 // decode act-quantize flag (gemm_grouped_nvfp4_decode_scale_clipped, gemm_grouped_nvfp4_decode.h).
 void nvfp4_report_scale_clipping();
 [[nodiscard]] bool gemm_grouped_nvfp4_decode_scale_clipped();
+// The decode-rows route+quantize launch (moe_route_quant.h): quantize_fp16_to_nvfp4_sfatom_moe bytes.
+[[nodiscard]] bool moe_route_quant_scale_clipped();
 
 // act_scale (all SfAtom quantizers): static activation tensor scale, dequant form; the GEMM alpha must
 // carry the same factor. 1.0 = block scale amax / 6 (bytes unchanged).
