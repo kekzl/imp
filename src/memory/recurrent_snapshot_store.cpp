@@ -7,7 +7,36 @@
 #include "memory/mem_account.h"
 #include "memory/weight_snapshot.h"
 
+#include <cstdlib>
+#include <cstring>
+
 namespace imp {
+
+namespace {
+// Host-tier slab: pages written here, then cudaHostRegister'd. cudaHostAlloc of a 33.9 MiB slab on the
+// refill worker stalled the server's other threads 3-4 ms per demotion (Qwen4-35B-A3B, back-to-back
+// 1-stream requests: TTFT 13-14 -> 17 ms from the 9th request on).
+void* alloc_host_slab(size_t bytes) {
+    constexpr size_t kPage = 4096;
+    const size_t n = (bytes + kPage - 1) / kPage * kPage;
+    void* p = std::aligned_alloc(kPage, n);
+    if (!p)
+        return nullptr;
+    std::memset(p, 0, n);
+    if (cudaHostRegister(p, n, cudaHostRegisterDefault) != cudaSuccess) {
+        (void)cudaGetLastError();
+        std::free(p);
+        return nullptr;
+    }
+    return p;
+}
+
+void free_host_slab(void* p) {
+    host_pinned_forget(p);
+    IMP_CUDA_CHECK_LOG(cudaHostUnregister(p));
+    std::free(p);
+}
+}  // namespace
 
 RecurrentSnapshotStore::~RecurrentSnapshotStore() {
     if (!pool_)
@@ -25,10 +54,8 @@ RecurrentSnapshotStore::~RecurrentSnapshotStore() {
     }
     for (void* p : to_free)
         device_free_all(p);
-    for (void* p : to_free_host) {
-        host_pinned_forget(p);
-        IMP_CUDA_CHECK_LOG(cudaFreeHost(p));
-    }
+    for (void* p : to_free_host)
+        free_host_slab(p);
     // Entries still held by requests free their buffers via the deleter.
 }
 
@@ -111,8 +138,8 @@ int RecurrentSnapshotStore::host_slabs_ready() const {
 void* RecurrentSnapshotStore::pin_host_slab_() {
     if (host_allocated_.load() >= host_capacity_.load())
         return nullptr;
-    void* p = nullptr;
-    if (host_ram_spares(buf_bytes_) && cudaHostAlloc(&p, buf_bytes_, cudaHostAllocDefault) == cudaSuccess) {
+    void* p = host_ram_spares(buf_bytes_) ? alloc_host_slab(buf_bytes_) : nullptr;
+    if (p != nullptr) {
         ++host_allocated_;
         host_pinned_note(p, buf_bytes_, "recurrent_snapshots");
         return p;
@@ -218,10 +245,9 @@ std::shared_ptr<RecurrentSnapshotEntry> RecurrentSnapshotStore::make_entry_(
                     return;
                 }
             }
-            if (e->on_host) {
-                host_pinned_forget(e->data);
-                IMP_CUDA_CHECK_LOG(cudaFreeHost(e->data));
-            } else
+            if (e->on_host)
+                free_host_slab(e->data);
+            else
                 device_free_all(e->data);
             delete e;
         });
@@ -488,10 +514,8 @@ int RecurrentSnapshotStore::release_host_tier() {
         std::lock_guard<std::mutex> lk(pool_->mu);
         slabs.swap(pool_->free_host_bufs);
     }
-    for (void* p : slabs) {
-        host_pinned_forget(p);
-        IMP_CUDA_CHECK_LOG(cudaFreeHost(p));
-    }
+    for (void* p : slabs)
+        free_host_slab(p);
     // A slab a request still holds stays counted and returns to the pool with its entry.
     host_allocated_ -= static_cast<int>(slabs.size());
     pool_->cv.notify_one();  // the worker pins its spare again, beside the requests
