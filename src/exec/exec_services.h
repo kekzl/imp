@@ -70,6 +70,9 @@ struct ExecServices {
     const Tensor& hidden;
     const Tensor& residual;
     const Tensor& norm_out;
+    // Qwen4Exp gated residual: hc_read_ wrote the block input into residual too (hc_mixed aliases it),
+    // so the block skips its r = h save. hc_write_ and the final mixer read clear it.
+    bool& residual_holds_input;
     MoEWorkspace& moe;    // moe/ writes the routing, staging and diagnostic buffers
     GemmaPliState& gpli;  // layer_extras/ allocates and frees it
     BufferStamp<PrenormPayload>& prenorm;

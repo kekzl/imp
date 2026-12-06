@@ -438,6 +438,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     // 0: the Inkling2 branch ran every layer
     const int loop_layers = layer_extras_.run_inkling_(state, h, n, stream);
     const int max_layer = layer_limit(state, loop_layers);
+    residual_holds_input_ = false;  // set per block by hc_read_ (gated residual only)
     for (int i = 0; i < max_layer; ++i) {
         if (layer_skipped(state, i))
             continue;
@@ -522,6 +523,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         // Qwen4Exp: fold the hc streams back to d_model for the final norm + LM head (mixer has no
         // inject weight; hidden_[n] is the mixed stream afterwards).
         hc_read_(model_->hc_mixer_norm(), model_->hc_mixer_down(), model_->hc_mixer_up(), nullptr, n, stream);
+        residual_holds_input_ = false;  // no block follows: the LM head and MTP save their own residual
     }
     final_fp32_to_fp16(*this, fp32_accum, h, n, cfg.d_model, fp32_view, stream);
 

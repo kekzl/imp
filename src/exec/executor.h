@@ -312,9 +312,10 @@ private:
     Tensor hc_mixw_;    // [max_tokens, hc*d] FP16, sigmoid(up(silu(down(normed)/hc))) mix weights
     Tensor hc_low_;     // [max_tokens, hc_lowrank] FP16
     Tensor hc_inj_;     // [max_tokens, hc] FP16, 2*sigmoid(inject(normed)/hc)
-    Tensor hc_mixed_;   // [max_tokens, d] FP16, the block input kept for out = h - mixed
-    // I5: the allocations behind the six hc_* tensors, in that order.
-    std::array<DeviceOwned<void>, 6> hc_buf_;
+    Tensor hc_mixed_;   // [max_tokens, d] FP16, the block input kept for out = h - mixed; aliases residual_
+    bool residual_holds_input_ = false;  // hc_read_ left the block input in residual_ (exec_services.h)
+    // I5: the allocations behind the five owned hc_* tensors, in that order (hc_mixed_ aliases residual_).
+    std::array<DeviceOwned<void>, 5> hc_buf_;
     // Gemma-4 E-variant PLE scratch + KV-share rows (exec/gemma_pli_state.h); LayerExtras allocates them.
     GemmaPliState gpli_;
     Tensor logits_;    // [max_logit_tokens, vocab_size]
@@ -506,6 +507,7 @@ private:
                       hidden_,
                       residual_,
                       norm_out_,
+                      residual_holds_input_,
                       moe_,
                       gpli_,
                       prenorm_,
