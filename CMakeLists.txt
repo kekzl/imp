@@ -417,6 +417,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/mmq_q8_imma_q51.cu
     src/compute/mmq_q8_imma_k128.cu
     src/compute/moe_routing_permute.cu
+    src/compute/moe_post_fused.cu
     src/compute/softmax.cu
     src/compute/regex_constrain.cu
     src/compute/grammar_constrain.cu
@@ -1781,6 +1782,7 @@ if(IMP_BUILD_TESTS)
     imp_add_test_module(test-moe-gdn GPU SOURCES
         tests/test_moe.cu
         tests/test_gpt_oss_moe_fused_bias.cpp
+        tests/test_moe_post_fused.cpp
         tests/test_moe_executor.cpp
         tests/test_expert_cache.cpp
         tests/test_activation_calibrator_experts.cpp

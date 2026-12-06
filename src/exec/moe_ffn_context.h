@@ -47,6 +47,7 @@ struct MoeFfnContext {
     // Routing result + transient buffers carried across phases
     MoeRoutingOwned routing;      // owners filled only by the allocating moe_topk_gating (no routing pool)
     bool residual_fused = false;  // true when decode-fast / fused scatter already added residual
+    bool post_fused = false;      // moe_post_fused added the shared expert and the residual: phase 8 is done
     // gpt-oss down bias [ne,d] the expert path left for the fused scatter to add (#2466); null = none.
     const void* scatter_down_bias = nullptr;
 

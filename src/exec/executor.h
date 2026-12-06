@@ -545,6 +545,7 @@ private:
                       hc_normed_,
                       hc_mixw_,
                       hc_mixed_,
+                      hc_inj_,
                       facts_,
                       gate_out_,
                       up_out_,
