@@ -315,6 +315,7 @@ void MoeRunner::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnCont
         (void)fork_shared_expert_(layer, stream, ctx.d, ctx.no);
     compute_moe_routing(layer, stream, ctx.n, ctx.d, ctx.ne, ctx.top_k, router_in, ctx.fp32_gate_logits_ready,
                         ctx.will_decode_fast, router_bias_ptr, use_sigmoid, norm_weights, ctx.routing);
+    (void)fork_staged_shared_expert_(layer, stream, ctx.n, ctx.d, ctx.no);
 
     // Per-expert tensor views for grouped GEMM, two paths: pre-dequanted
     // (expert_w_gate[e] etc. FP16 on GPU, legacy/unquantized packed) or

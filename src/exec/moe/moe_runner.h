@@ -211,6 +211,13 @@ private:
     void init_shexp_overlap_();
     [[nodiscard]] bool fork_shared_expert_(int layer, cudaStream_t stream, int d, const Tensor& no);
     [[nodiscard]] bool join_shared_expert_(cudaStream_t stream, int n, int d, Tensor& h);
+    // Decode rows (1 < n <= kMoeNvfp4DecodeRows) of a host-expert layer read in place, F16 shared expert:
+    // forks after the router GEMM (the last cuBLAS call before phase 8). False = not forked.
+    [[nodiscard]] bool fork_staged_shared_expert_(int layer, cudaStream_t stream, int n, int d,
+                                                  const Tensor& no);
+    // A cuBLAS GEMM on the main stream after a fork waits for the side stream: both use the one cuBLASLt
+    // workspace (compute/gemm.cpp s_workspace), split-K partials included.
+    void wait_shared_expert_(cudaStream_t stream) const;
 
     // ── Device expert cache gather overlap and prefetch (moe_runner_decode_overlap.cpp) ──
     void init_gather_overlap_();  // expert gather overlap, expert prefetch
@@ -263,6 +270,7 @@ private:
         DeviceOwned<char> buf;  // gate | up | act ([eff] each) | down ([d]), compute dtype
         int eff = 0;
         int d = 0;
+        int rows = 0;          // row capacity of each buf block
         bool pending = false;  // forked, phase 8 has not joined yet
     } shexp_overlap_;
     // Expert gather overlap: the miss gather on its own stream, the hit GEMVs beside it.
