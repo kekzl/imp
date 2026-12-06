@@ -88,29 +88,35 @@ void mtp_concurrent_pool_defaults(RuntimeConfig& cfg, MtpAutoServing serving) {
 }
 }  // namespace
 
-void mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, int head_auto_k_cap,
-                       MtpAutoServing serving) {
+const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, int head_auto_k_cap,
+                              MtpAutoServing serving) {
     if (cfg.speculative->mtp_k >= 0) {
         mtp_concurrent_pool_defaults(cfg, serving);
         mtp_verify_depth_follows_k(cfg);
-        return;  // explicit depth, nothing else to resolve
+        return nullptr;  // explicit depth, nothing else to resolve
     }
 
     if (requested_k > 0 && head_loaded && serving == MtpAutoServing::ConcurrentOther) {
         // Not a GDN hybrid: batch > 1 round-robin verifies with the n-gram matcher, which the pair
         // would turn off. Keep the documented concurrent default.
         cfg.speculative->mtp_k = 0;
+        static constexpr const char* kWhy =
+            "this server takes concurrent requests and the model is not a GDN hybrid "
+            "(MTP drafts for one request at a time)";
         IMP_LOG_INFO(
-            "speculative.mtp_k: auto -> off (concurrent server on a model that is not a GDN hybrid). "
-            "Set speculative.mtp_k=2 with speculative.ngram=false to force it.");
-        return;
+            "speculative.mtp_k: auto -> off (%s). Set speculative.mtp_k=2 with speculative.ngram=false "
+            "to force it.",
+            kWhy);
+        return kWhy;
     }
     if (requested_k > 0 && head_loaded && head_auto_k_cap < 0) {
         cfg.speculative->mtp_k = 0;
-        IMP_LOG_INFO(
-            "speculative.mtp_k: auto -> off (Qwen3.8-Flash-Next k=1 decodes 53.15 vs 65.31 tok/s spec off, "
-            "-18.6 %%, #2272; head holds 2400 MiB). Set speculative.mtp_k=1 to force it.");
-        return;
+        static constexpr const char* kWhy =
+            "a qwen4_exp head does not pay: Qwen3.8-Flash-Next k=1 53.15 vs 65.31 tok/s (#2272); "
+            "Qwen4-35B-A3B greedy k=2 accepts 68 % of drafts at 230-244 vs 233-239 tok/s, "
+            "sampled chats draft nothing (sampling_verify_numerics)";
+        IMP_LOG_INFO("speculative.mtp_k: auto -> off (%s). Set speculative.mtp_k=1 to force it.", kWhy);
+        return kWhy;
     }
     if (requested_k > 0 && head_loaded) {
         // A concurrent GDN hybrid drafts what its bound verify stages per request (up to 7 with factor rows).
@@ -135,7 +141,7 @@ void mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, in
                 : "single-stream run");
         mtp_concurrent_pool_defaults(cfg, serving);
         mtp_verify_depth_follows_k(cfg);
-        return;
+        return nullptr;
     }
 
     cfg.speculative->mtp_k = 0;
@@ -144,6 +150,7 @@ void mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, in
         // load): say so, and leave the n-gram matcher alone.
         IMP_LOG_INFO("speculative.mtp_k: auto -> off (this checkpoint ships no loadable MTP head)");
     }
+    return nullptr;
 }
 
 void mtp_attach_external_head(Model& model, const RuntimeConfig& cfg, int requested_k) {
