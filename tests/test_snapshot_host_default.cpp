@@ -73,4 +73,13 @@ TEST(HostSpillAuto, ResolvesOnlyAnUnsetKeyAndFeedsTheSnapshotTier) {
     EXPECT_EQ(no_cache.kv_cache->host_spill_mb, 0);
 }
 
+TEST(SnapshotHostSpare, OneReadySlabPerBatchSlotUpToTwoGib) {
+    constexpr size_t mib = size_t{1} << 20;
+    EXPECT_EQ(snapshot_host_spare(32, 34 * mib), 32);  // Qwen4-35B-A3B: a full c=32 wave
+    EXPECT_EQ(snapshot_host_spare(64, 80 * mib), 25);  // Qwen3.8-27B: 2 GiB / 80 MiB
+    EXPECT_EQ(snapshot_host_spare(1, 34 * mib), kSnapshotHostSpareMin);
+    EXPECT_EQ(snapshot_host_spare(32, 4096 * mib), kSnapshotHostSpareMin);
+    EXPECT_EQ(snapshot_host_spare(32, 0), kSnapshotHostSpareMin);
+}
+
 }  // namespace imp
