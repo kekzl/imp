@@ -31,9 +31,10 @@ void hc_grouped_rmsnorm(const Tensor& x, const Tensor& w, Tensor& out, int hc, i
 // x = silu(x / hc), in place. [n, lowrank] FP16.
 void hc_silu_div(Tensor& x, int hc, cudaStream_t stream);
 
-// out[t, j] = mean over s of sigmoid(mixw[t, s*d + j]) * normed[t, s*d + j]; out2 (optional) gets a copy.
+// out[t, j] = mean over s of sigmoid(mixw[t, s*d + j]) * normed[t, s*d + j]; out2, out3 (optional) get
+// copies.
 void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d, cudaStream_t stream,
-            Tensor* out2 = nullptr);
+            Tensor* out2 = nullptr, Tensor* out3 = nullptr);
 
 // n = 1: grouped_rmsnorm + low = silu(normed @ down^T / hc) + inj = 2*sigmoid(normed @ inject^T / hc) in
 // one kernel, bit-identical to the separate kernels. False (nothing launched): n != 1, hc > 8, d % 8,
@@ -45,7 +46,8 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
 // n = 1: gemm(low, up) + hc_mix in one kernel, bit-identical to the pair. False (nothing launched):
 // hc != 4, n != 1, lowrank % 16, a shape mismatch, low/up not 16-byte aligned or a non-FP16 operand.
 [[nodiscard]] bool hc_up_mix_decode(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out,
-                                    int hc, int d, cudaStream_t stream, Tensor* out2 = nullptr);
+                                    int hc, int d, cudaStream_t stream, Tensor* out2 = nullptr,
+                                    Tensor* out3 = nullptr);
 
 // n > 1, hc = 4, (hc*d) % 2048 == 0: grouped_rmsnorm + inj = 2*sigmoid(normed @ inject^T / hc) per row
 // in one kernel. normed is bit-identical to hc_grouped_rmsnorm; the inject dot is FP32 (the GEMM it
@@ -59,7 +61,7 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
 // n > 1, hc = 4: mixw = low @ up^T (FP16 MMA, FP16 within 64-wide K steps, FP32 across) and hc_mix in
 // one kernel; mixw never reaches memory. d % 32, lowrank % 64. False: nothing launched.
 [[nodiscard]] bool hc_up_mix(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc,
-                             int d, cudaStream_t stream, Tensor* out2 = nullptr);
+                             int d, cudaStream_t stream, Tensor* out2 = nullptr, Tensor* out3 = nullptr);
 
 // hidden[t, s*d + j] += (h - mixed)[t, j] * inj[t, s]: hc_sub + hc_inject_add in one kernel.
 void hc_write(Tensor& hidden, const Tensor& h, const Tensor& mixed, const Tensor& inj, int hc, int d,

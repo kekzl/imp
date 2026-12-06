@@ -217,7 +217,8 @@ __global__ void hc_read_decode_kernel(const half* __restrict__ x, const half* __
 template <int HC>
 __global__ void hc_up_mix_decode_kernel(const half* __restrict__ low, const half* __restrict__ up,
                                         const half* __restrict__ normed, half* __restrict__ out,
-                                        half* __restrict__ out2, int d, int lowrank, int hc) {
+                                        half* __restrict__ out2, half* __restrict__ out3, int d, int lowrank,
+                                        int hc) {
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int j = (blockIdx.x * (kThreads / 32)) + warp;
     if (j >= d)
@@ -268,6 +269,8 @@ __global__ void hc_up_mix_decode_kernel(const half* __restrict__ low, const half
     out[j] = r;
     if (out2)
         out2[j] = r;
+    if (out3)
+        out3[j] = r;
 }
 
 // hc_sub + hc_inject_add in one pass: hidden[t, s*d + j] += half(h - mixed)[t, j] * inj[t, s].
@@ -298,7 +301,8 @@ __global__ void hc_silu_div_kernel(half* __restrict__ x, float inv_hc, int64_t n
 
 // Grid over n*d; loop over the hc streams.
 __global__ void hc_mix_kernel(const half* __restrict__ mixw, const half* __restrict__ normed,
-                              half* __restrict__ out, half* __restrict__ out2, int hc, int d, int64_t nd) {
+                              half* __restrict__ out, half* __restrict__ out2, half* __restrict__ out3,
+                              int hc, int d, int64_t nd) {
     const int64_t i = (static_cast<int64_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
     if (i >= nd)
         return;
@@ -314,6 +318,8 @@ __global__ void hc_mix_kernel(const half* __restrict__ mixw, const half* __restr
     out[i] = r;
     if (out2)
         out2[i] = r;
+    if (out3)
+        out3[i] = r;
 }
 
 __global__ void hc_inject_weights_kernel(half* __restrict__ inj, float inv_hc, int64_t n) {
@@ -387,7 +393,7 @@ void hc_silu_div(Tensor& x, int hc, cudaStream_t stream) {
 }
 
 void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d, cudaStream_t stream,
-            Tensor* out2) {
+            Tensor* out2, Tensor* out3) {
     const int64_t nd = out.numel();
     if (nd == 0)
         return;
@@ -395,6 +401,7 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
                                                            static_cast<const half*>(normed.data),
                                                            static_cast<half*>(out.data),
                                                            out2 ? static_cast<half*>(out2->data) : nullptr,
+                                                           out3 ? static_cast<half*>(out3->data) : nullptr,
                                                            hc, d, nd);
     IMP_CUDA_CHECK_LAUNCH();
 }
@@ -427,7 +434,7 @@ bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const 
 }
 
 bool hc_up_mix_decode(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc, int d,
-                      cudaStream_t stream, Tensor* out2) {
+                      cudaStream_t stream, Tensor* out2, Tensor* out3) {
     const int lowrank = static_cast<int>(up.shape[1]);
     const auto a16 = [](const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0; };
     if (hc != 4 || low.shape[0] != 1 || out.shape[0] != 1 || lowrank % 16 != 0 || low.shape[1] != lowrank ||
@@ -437,7 +444,8 @@ bool hc_up_mix_decode(const Tensor& low, const Tensor& up, const Tensor& normed,
     hc_up_mix_decode_kernel<4><<<(d + (kThreads / 32) - 1) / (kThreads / 32), kThreads, 0, stream>>>(
         static_cast<const half*>(low.data), static_cast<const half*>(up.data),
         static_cast<const half*>(normed.data), static_cast<half*>(out.data),
-        out2 ? static_cast<half*>(out2->data) : nullptr, d, lowrank, hc);
+        out2 ? static_cast<half*>(out2->data) : nullptr, out3 ? static_cast<half*>(out3->data) : nullptr, d,
+        lowrank, hc);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }

@@ -11,6 +11,8 @@
 #include "exec/smallm_xq_tag.h"
 #include "memory/device_owned.h"
 
+#include <cuda_runtime.h>
+
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -70,8 +72,9 @@ struct ExecServices {
     const Tensor& hidden;
     const Tensor& residual;
     const Tensor& norm_out;
-    // Qwen4Exp gated residual: hc_read_ wrote the block input into residual too (hc_mixed aliases it),
-    // so the block skips its r = h save. hc_write_ and the final mixer read clear it.
+    // Qwen4Exp gated residual: hc_read_ wrote the block input into residual (hc_mixed aliases it) and
+    // norm_out too, so the block skips its r = h save and its identity pre-norm copy. hc_write_ and the
+    // final mixer read clear it.
     bool& residual_holds_input;
     MoEWorkspace& moe;    // moe/ writes the routing, staging and diagnostic buffers
     GemmaPliState& gpli;  // layer_extras/ allocates and frees it
@@ -144,6 +147,8 @@ struct ExecServices {
     [[nodiscard]] Tensor view_tokens(const Tensor& buf, int n_tokens) const;
     // The entry view of norm_out at a block: carries the prenorm and norm-fold stamps aimed at it.
     [[nodiscard]] Tensor block_norm_view(int n) const;
+    // A null pre-norm weight (Qwen4Exp blocks): no = h, skipped when hc_read_ already wrote norm_out.
+    void identity_prenorm(const Tensor& h, const Tensor& no, cudaStream_t stream) const;
 };
 
 }  // namespace imp
