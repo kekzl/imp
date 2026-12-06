@@ -310,10 +310,11 @@ class MockHandler(BaseHTTPRequestHandler):
                 "suspended": False,
                 "idle_suspended": False,
                 "idle_unload_seconds": self.config.idle_unload_seconds,
+                "warming": False,  # real binary: PLE device n-gram copy pending, /ready 503 "warming"
             })
         elif path == "/ready":
             # The mock always has its model: readiness is 200. The 503 branch
-            # (no_model / suspended / swapping / draining) is the real
+            # (no_model / suspended / swapping / draining / warming) is the real
             # binary's, exercised by the model-less Real API lane.
             self._send_json(200, {"ready": True, "model_loaded": True, "suspended": False})
         elif path == "/v1/models":

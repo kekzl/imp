@@ -28,6 +28,7 @@ void BatchingEngine::start(ImpContext ctx) {
     ctx_ = ctx;
     stop_requested_.store(false);
     faulted_.store(false);
+    warming_.store(ctx != nullptr && ctx->engine && ctx->engine->warming(), std::memory_order_relaxed);
     pause_requested_.store(false);
     paused_.store(false);
     running_.store(true);
@@ -268,6 +269,18 @@ struct WorkerTiming {
     bool init_done = false;
 };
 WorkerTiming g_wt;
+
+// Idle tick: a landed PLE device copy flips and prewarms here, off any request. Empty = no throw.
+std::string poll_engine_background(imp::Engine& engine) {
+    try {
+        engine.poll_background(/*idle=*/true);
+    } catch (const std::exception& e) {
+        return std::string("engine->poll_background() threw ") + e.what();
+    } catch (...) {
+        return "engine->poll_background() threw a non-std exception";
+    }
+    return {};
+}
 }  // namespace
 
 void BatchingEngine::fail_active_requests_(const std::string& why, cudaError_t observed) {
@@ -330,6 +343,7 @@ void BatchingEngine::worker_loop() {
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         auto wt0 = std::chrono::steady_clock::now();
+        warming_.store(engine->warming(), std::memory_order_relaxed);  // mirrored for /ready, /health
         // Graceful pause handshake: when a caller wants exclusive engine access (embeddings/blocking
         // vision) via pause(), in-flight generations are NOT cancelled - stepping continues until
         // active work drains, then parks here until resume(). New pending requests stay queued
@@ -442,6 +456,10 @@ void BatchingEngine::worker_loop() {
         if (active_requests_.empty()) {
             // Idle tick (every 10 ms wait): session ops, cancels and resets since the last step
             // reach /metrics without a step (C-13).
+            if (const std::string why = poll_engine_background(*engine); !why.empty()) {
+                fail_active_requests_(why, cudaSuccess);
+                continue;
+            }
             engine->publish_metrics_snapshot();
             decode_batch_last.store(0, std::memory_order_relaxed);
             // The split below runs only while something is active: idle, imp_queue_running kept the

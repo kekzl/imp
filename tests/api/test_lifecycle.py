@@ -43,6 +43,19 @@ class TestReadiness:
             assert body["code"] == "no_model"
             assert client.get("/health").status_code == 200
 
+    def test_health_warming_matches_ready(self, client):
+        # PLE device n-gram copy pending: /health stays 200 with warming true, /ready is 503 "warming".
+        health = client.get("/health")
+        assert health.status_code == 200, health.text
+        warming = health.json()["warming"]
+        assert isinstance(warming, bool)
+        ready = client.get("/ready")
+        if warming:
+            assert ready.status_code == 503, ready.text
+            assert ready.json()["code"] == "warming"
+        elif ready.status_code == 503:
+            assert ready.json()["code"] != "warming"
+
 
 class TestOOMHandling:
     """Test server behavior under simulated OOM pressure.
