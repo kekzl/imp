@@ -260,6 +260,32 @@ __device__ __forceinline__ void mma16_(uint32_t (&d)[2], const uint32_t a[4], ui
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
+// kSilu: x = silu(x / hc) over one A stage in smem, then a barrier: hc_silu_div_kernel's math and fp16
+// rounding. Every thread of the CTA calls it.
+template <bool kSilu>
+__device__ __forceinline__ void silu_stage_(uint8_t* stage, int tid, int hc) {
+    if constexpr (!kSilu)
+        return;
+    const float inv_hc = 1.0f / static_cast<float>(hc);
+    using namespace upmix;
+    auto* a = reinterpret_cast<uint4*>(stage);
+#pragma unroll
+    for (int i = tid; i < kABytes / 16; i += kCtaThreads) {
+        uint4 v = a[i];
+        auto* p = reinterpret_cast<__half2*>(&v);
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            const float x0 = __low2float(p[e]) * inv_hc, x1 = __high2float(p[e]) * inv_hc;
+            p[e] = __halves2half2(__float2half(x0 * sigmoid_(x0)), __float2half(x1 * sigmoid_(x1)));
+        }
+        a[i] = v;
+    }
+    __syncthreads();
+}
+
+// kSilu: low holds the down GEMM output; each A stage gets x = silu(x / hc) in smem first, the math and
+// fp16 rounding of hc_silu_div_kernel, so the result is bit-identical to hc_silu_div + hc_up_mix.
+template <bool kSilu>
 __global__ void __launch_bounds__(upmix::kCtaThreads) hc_up_mix_kernel(
     const half* __restrict__ low, const half* __restrict__ up, const half* __restrict__ normed,
     half* __restrict__ out, half* __restrict__ out2, half* __restrict__ out3, int n, int d, int R, int hc) {
@@ -326,6 +352,7 @@ __global__ void __launch_bounds__(upmix::kCtaThreads) hc_up_mix_kernel(
             cp_async_wait<0>();
         }
         __syncthreads();
+        silu_stage_<kSilu>(smem + static_cast<ptrdiff_t>((kt & 1) * kStageBytes), tid, hc);
         const uint32_t sa = sbase + ((kt & 1) * kStageBytes);
         uint32_t t[2][2 * kHc][2] = {};
 #pragma unroll
@@ -465,7 +492,7 @@ bool hc_norm_inject(const Tensor& x, const Tensor& w, const Tensor* inject, Tens
 }
 
 bool hc_up_mix(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc, int d,
-               cudaStream_t stream, Tensor* out2, Tensor* out3) {
+               cudaStream_t stream, Tensor* out2, Tensor* out3, bool silu_low) {
     const int n = static_cast<int>(low.shape[0]);
     const int R = static_cast<int>(low.shape[1]);
     if (hc != kHc || n < 1 || d % upmix::kBJ != 0 || R % upmix::kBK != 0 || up.shape[1] != R ||
@@ -473,12 +500,16 @@ bool hc_up_mix(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor
         normed.qtype != QType::F16 || !a16(low.data) || !a16(up.data) || !a16(normed.data) ||
         !a16(out.data) || (out2 && !a16(out2->data)) || (out3 && !a16(out3->data)))
         return false;
-    static const bool carve_ok = cudaFuncSetAttribute(hc_up_mix_kernel,
+    auto* const kernel = silu_low ? hc_up_mix_kernel<true> : hc_up_mix_kernel<false>;
+    static const bool carve_ok = cudaFuncSetAttribute(hc_up_mix_kernel<false>,
+                                                      cudaFuncAttributePreferredSharedMemoryCarveout,
+                                                      cudaSharedmemCarveoutMaxShared) == cudaSuccess &&
+                                 cudaFuncSetAttribute(hc_up_mix_kernel<true>,
                                                       cudaFuncAttributePreferredSharedMemoryCarveout,
                                                       cudaSharedmemCarveoutMaxShared) == cudaSuccess;
     (void)carve_ok;
     const dim3 grid(d / upmix::kBJ, (n + upmix::kBM - 1) / upmix::kBM);
-    hc_up_mix_kernel<<<grid, upmix::kCtaThreads, upmix::kSmem, stream>>>(
+    kernel<<<grid, upmix::kCtaThreads, upmix::kSmem, stream>>>(
         static_cast<const half*>(low.data), static_cast<const half*>(up.data),
         static_cast<const half*>(normed.data), static_cast<half*>(out.data),
         out2 ? static_cast<half*>(out2->data) : nullptr, out3 ? static_cast<half*>(out3->data) : nullptr, n,
