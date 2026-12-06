@@ -335,7 +335,7 @@ void AttnLayerPass::plan_o_fusion_beta1() {
     will_fuse_o_beta1 = (!has_post_attn_norm && !will_fuse_o_residual && !will_fuse_o_nvfp4 &&
                          fp8_beta1_rows(n, ex.svc_.fp8x8_min_rows, wo_tier) && !wo_released_small &&
                          (wo_tier == StorageTier::FP16 || wo_tier == StorageTier::FP8));
-    // Dequant beta=1 path: when force_fp16_gemm bypasses FP8, dequant weights on-the-fly
+    // Dequant beta=1 path: a wo with no FP16/FP8 beta=1 route dequantizes on the fly
     will_fuse_o_dequant_beta1 = (!has_post_attn_norm && !will_fuse_o_residual && !will_fuse_o_nvfp4 &&
                                  !will_fuse_o_beta1 && n > 1 && ex.svc_.qscratch.dequant.get() != nullptr &&
                                  dequant_gpu_supported(ly.wo.qtype));
@@ -410,7 +410,7 @@ void AttnLayerPass::output_projection() {
         wo_nvfp4_residual();
     } else if (will_fuse_o_residual) {
         wo_dp4a_residual();
-    } else if (will_fuse_o_beta1 && !ctx.mode.force_fp16 && wo_tier == StorageTier::FP8 &&
+    } else if (will_fuse_o_beta1 && wo_tier == StorageTier::FP8 &&
                ex.svc_.qscratch.fp8_act.get() != nullptr && ex.svc_.qscratch.d_act_scale.data() != nullptr) {
         wo_fp8_beta1();
     } else if (will_fuse_o_beta1 && wo_tier == StorageTier::FP16) {

@@ -250,18 +250,6 @@ void init_fp32_residual(bool fp32_accum, const Tensor& h, int n, int d_model, in
     }
 }
 
-// Layers the loop runs: state.exit_layer caps loop_layers when set.
-int layer_limit(const InferenceState& state, int loop_layers) {
-    return (state.exit_layer > 0) ? std::min(state.exit_layer, loop_layers) : loop_layers;
-}
-
-// Layer skipping: skip layers in [skip_start, skip_end)
-bool layer_skipped(const InferenceState& state, int i) {
-    const int skip_start = state.skip_layer_start;
-    const int skip_end = state.skip_layer_end;
-    return skip_start >= 0 && skip_end > skip_start && i >= skip_start && i < skip_end;
-}
-
 // Gemma 4: per-layer output scale (a scalar weight). llama.cpp's
 // gemma4-iswa.cpp:215-218 multiplies the layer output by this BEFORE the
 // next layer reads it. Without it, the residual stream grows unbounded.
@@ -396,12 +384,10 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     fold_.norm_fold_begin_(n, stream);
     const int decode_step = next_decode_step(n);
     cur_decode_step_ = decode_step;
-    cur_mode_ = GemmMode{.force_fp16 = state.force_fp16_gemm,
-                         .spec_verify = state.spec_verify_chunk,
+    cur_mode_ = GemmMode{.spec_verify = state.spec_verify_chunk,
                          .verify_smallm = state.spec_verify_smallm,
                          .decode_rows = gemm_decode_rows(n, state.is_prefill, state.spec_verify_chunk)};
     fp8x8_min_rows_ = fp8x8_min_rows_for(dispatch_policy(), n, state.is_prefill);
-    cur_per_row_lm_ = state.per_row_lm_head;
     ffn_graph_rows_ = ffn_graph_begin_(state, n, stream);
 
     clear_stale_cuda_error();
@@ -437,11 +423,9 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     // ---- Step 2: Transformer/Hybrid layers ----
     // 0: the Inkling2 branch ran every layer
     const int loop_layers = layer_extras_.run_inkling_(state, h, n, stream);
-    const int max_layer = layer_limit(state, loop_layers);
+    const int max_layer = loop_layers;
     residual_holds_input_ = false;  // set per block by hc_read_ (gated residual only)
     for (int i = 0; i < max_layer; ++i) {
-        if (layer_skipped(state, i))
-            continue;
         gemm_.offload_enter_(i, cfg.n_layers, stream);  // --gpu-layers: slot copy, prefetch next layer
 
         cur_layer_ = i;  // keys activation-calibration entries in gemm_via_handle_
@@ -641,7 +625,7 @@ void GraphExecutor::finalize_logits_(Tensor& logits_out, int n, cudaStream_t str
             return;  // pass not written, dump_pass not advanced
         char fname[512];
         // The INPUT token count goes in the filename, not just the output row
-        // count: with all_logits off, a prefill and every engine warm-up pass both
+        // count: a prefill and every engine warm-up pass both
         // emit one row, so `rows` alone can't tell them apart; warm-up passes carry dummy input and come
         // first.
         snprintf(fname, sizeof(fname), "%s/imp_logits_pass%03d_in%d_n%d.npy", dir.c_str(), dump_pass, n,

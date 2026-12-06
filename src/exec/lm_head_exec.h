@@ -41,7 +41,7 @@ void stream_lm_head_through_l2(const Model& model, cudaStream_t stream);
 // Ragged prefill: each sequence's last row to [0, n_sequences) of hidden, n = n_sequences. true = ragged.
 [[nodiscard]] bool compact_ragged_lm_rows(const InferenceState& state, const Tensor& hidden, int d_model,
                                           int& n, cudaStream_t stream);
-// Prefill without all_logits: only the last row goes through the LM head.
+// A non-ragged prefill: only the last row goes through the LM head.
 [[nodiscard]] bool lm_head_last_row_only(const InferenceState& state, bool ragged_lm);
 
 // Prefill last row after the FP8 head declined: cached, Nvfp4 or Dp4a route; false = generic head.

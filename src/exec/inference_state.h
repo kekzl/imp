@@ -252,28 +252,6 @@ struct InferenceState {
     // the wrong rotation into a CUDA-graph replay. Null for non-M-RoPE models.
     MRopeParams mrope;
 
-    // Early exit: run only the first exit_layer layers (-1 = all layers).
-    // Used by self-speculative decoding to generate cheap draft tokens.
-    int exit_layer = -1;
-
-    // Layer skip: skip layers in [skip_layer_start, skip_layer_end) during forward.
-    // Used by self-speculative decoding for better acceptance than pure early exit.
-    // Runs layers {0..skip_start-1, skip_end..n_layers-1}. -1 = disabled.
-    int skip_layer_start = -1;
-    int skip_layer_end = -1;
-
-    // When true, project ALL tokens through the LM head during prefill
-    // (normally only the last token is projected). Used by speculative verify.
-    bool all_logits = false;
-
-    // When true, bypass FP8 GEMM paths and use dequant→FP16 GEMM instead.
-    // Avoids compound FP8 quantization error over many layers (self-spec verify).
-    bool force_fp16_gemm = false;
-
-    // When true, use per-row Q8_1 GEMV for LM head instead of batched FP8 GEMM.
-    // Avoids FP8 per-tensor quantization artifacts in batched verification.
-    bool per_row_lm_head = false;
-
     // Graph-captured verify chunk (#847). ctx_capacity > 0 makes chunked continuation
     // attention replayable across context growth: gather grids and KV scratch are sized for
     // ctx_capacity, kernels read real lengths from device (context_lens[0], d_past_len)

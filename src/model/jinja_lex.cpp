@@ -79,7 +79,6 @@ public:
 
                 Token open;
                 open.type = is_expr ? TokenType::EXPR_OPEN : TokenType::STMT_OPEN;
-                open.trim_left = trim_l;
                 tokens.push_back(open);
 
                 // Tokenize contents until closing tag
@@ -176,15 +175,12 @@ private:
             }
             // Check for trim marker + close tag
             if (pos + close_tag.size() <= src_.size()) {
-                bool trim_r = false;
                 size_t check = pos;
                 if (src_[check] == '-' && check + 1 + close_tag.size() <= src_.size()) {
                     if (src_.substr(check + 1, close_tag.size()) == close_tag) {
-                        trim_r = true;
                         pos = check + 1 + close_tag.size();
                         Token close;
                         close.type = (close_tag == "}}") ? TokenType::EXPR_CLOSE : TokenType::STMT_CLOSE;
-                        close.trim_right = trim_r;
                         tokens.push_back(close);
                         // Strip leading whitespace from next text
                         skip_ws_text(pos);

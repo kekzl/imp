@@ -38,20 +38,14 @@ __device__ __forceinline__ float rms_weight(__half w) { return __half2float(w); 
 __device__ __forceinline__ void rms_store(float* p, float v) { *p = v; }
 __device__ __forceinline__ void rms_store(__half* p, float v) { *p = __float2half(v); }
 
-// One FP32-input RMSNorm row. TX = float (kResidual: x_row += r_row in place first) or const float.
-template <bool kResidual, typename TX, typename TW, typename TO>
-__device__ __forceinline__ void rmsnorm_fp32_row(TX* __restrict__ x_row, const float* __restrict__ r_row,
+// One FP32-input RMSNorm row.
+template <typename TW, typename TO>
+__device__ __forceinline__ void rmsnorm_fp32_row(const float* __restrict__ x_row,
                                                  const TW* __restrict__ weight, TO* __restrict__ out_row,
                                                  int d_model, float eps, float weight_offset) {
     float sum_sq = 0.0f;
     for (int i = threadIdx.x; i < d_model; i += blockDim.x) {
-        float v;
-        if constexpr (kResidual) {
-            v = x_row[i] + r_row[i];
-            x_row[i] = v;
-        } else {
-            v = x_row[i];
-        }
+        const float v = x_row[i];
         sum_sq += v * v;
     }
     sum_sq = block_reduce_sum(sum_sq);
@@ -76,17 +70,7 @@ __global__ void rmsnorm_fp32_in_kernel(const float* __restrict__ x, const TW* __
                                        TO* __restrict__ out, int d_model, float eps, float weight_offset) {
     const int row = blockIdx.x;
     const int64_t off = static_cast<int64_t>(row) * d_model;
-    rmsnorm_fp32_row<false>(x + off, nullptr, weight, out + off, d_model, eps, weight_offset);
-}
-
-// Fused RMSNorm + residual (FP32): out = rmsnorm(x + residual) * weight.
-// x is updated in-place to (x + residual).
-__global__ void rmsnorm_residual_fp32_kernel(float* __restrict__ x, const float* __restrict__ residual,
-                                             const float* __restrict__ weight, float* __restrict__ out,
-                                             int d_model, float eps, float weight_offset) {
-    const int row = blockIdx.x;
-    const int64_t off = static_cast<int64_t>(row) * d_model;
-    rmsnorm_fp32_row<true>(x + off, residual + off, weight, out + off, d_model, eps, weight_offset);
+    rmsnorm_fp32_row(x + off, weight, out + off, d_model, eps, weight_offset);
 }
 
 // FP16 RMSNorm via vectorized float4 loads (8 halfs/load). Requires d_model % 8 == 0.
@@ -229,100 +213,6 @@ __global__ void rmsnorm_fp16_warp_kernel(const __half* __restrict__ x,
 // Row-block batched-decode kernels (plain + NVFP4 producer fusion) live in
 // layernorm_rowblock.cu: see rmsnorm_fp16_rowblock() / rmsnorm_nvfp4().
 
-// Fused RMSNorm + residual (FP16): vectorized float4 loads, same semantics as the FP32 kernel above.
-__global__ void rmsnorm_residual_fp16_kernel(__half* __restrict__ x, const __half* __restrict__ residual,
-                                             const __half* __restrict__ weight, __half* __restrict__ out,
-                                             int d_model, float eps, float weight_offset) {
-    const int row = blockIdx.x;
-    const int d_vec = d_model >> 3;
-    float4* x_vec = reinterpret_cast<float4*>(x + (static_cast<int64_t>(row) * d_model));
-    const float4* r_vec = reinterpret_cast<const float4*>(residual + (static_cast<int64_t>(row) * d_model));
-    const float4* w_vec = reinterpret_cast<const float4*>(weight);
-    float4* out_vec = reinterpret_cast<float4*>(out + (static_cast<int64_t>(row) * d_model));
-
-    float sum_sq = 0.0f;
-    pdl_wait();
-    for (int i = threadIdx.x; i < d_vec; i += blockDim.x) {
-        float4 xv = x_vec[i];
-        float4 rv = r_vec[i];
-
-        half2 xh0 = *reinterpret_cast<half2*>(&xv.x);
-        half2 xh1 = *reinterpret_cast<half2*>(&xv.y);
-        half2 xh2 = *reinterpret_cast<half2*>(&xv.z);
-        half2 xh3 = *reinterpret_cast<half2*>(&xv.w);
-
-        half2 rh0 = *reinterpret_cast<half2*>(&rv.x);
-        half2 rh1 = *reinterpret_cast<half2*>(&rv.y);
-        half2 rh2 = *reinterpret_cast<half2*>(&rv.z);
-        half2 rh3 = *reinterpret_cast<half2*>(&rv.w);
-
-        float2 xf0 = __half22float2(xh0), rf0 = __half22float2(rh0);
-        float2 xf1 = __half22float2(xh1), rf1 = __half22float2(rh1);
-        float2 xf2 = __half22float2(xh2), rf2 = __half22float2(rh2);
-        float2 xf3 = __half22float2(xh3), rf3 = __half22float2(rh3);
-
-        float2 s0 = make_float2(xf0.x + rf0.x, xf0.y + rf0.y);
-        float2 s1 = make_float2(xf1.x + rf1.x, xf1.y + rf1.y);
-        float2 s2 = make_float2(xf2.x + rf2.x, xf2.y + rf2.y);
-        float2 s3 = make_float2(xf3.x + rf3.x, xf3.y + rf3.y);
-
-        float4 sv;
-        *reinterpret_cast<half2*>(&sv.x) = __float22half2_rn(s0);
-        *reinterpret_cast<half2*>(&sv.y) = __float22half2_rn(s1);
-        *reinterpret_cast<half2*>(&sv.z) = __float22half2_rn(s2);
-        *reinterpret_cast<half2*>(&sv.w) = __float22half2_rn(s3);
-        x_vec[i] = sv;
-
-        sum_sq += (s0.x * s0.x) + (s0.y * s0.y) + (s1.x * s1.x) + (s1.y * s1.y) + (s2.x * s2.x) +
-                  (s2.y * s2.y) + (s3.x * s3.x) + (s3.y * s3.y);
-    }
-    sum_sq = block_reduce_sum(sum_sq);
-
-    __shared__ float s_inv_rms;
-    if (threadIdx.x == 0) {
-        s_inv_rms = rsqrtf((sum_sq / static_cast<float>(d_model)) + eps);
-    }
-    __syncthreads();
-    pdl_trigger();
-    const float inv_rms = s_inv_rms;
-
-    for (int i = threadIdx.x; i < d_vec; i += blockDim.x) {
-        float4 xv = x_vec[i];  // re-read x+residual from L1
-        float4 wv = w_vec[i];
-
-        half2 xh0 = *reinterpret_cast<half2*>(&xv.x);
-        half2 xh1 = *reinterpret_cast<half2*>(&xv.y);
-        half2 xh2 = *reinterpret_cast<half2*>(&xv.z);
-        half2 xh3 = *reinterpret_cast<half2*>(&xv.w);
-
-        half2 wh0 = *reinterpret_cast<half2*>(&wv.x);
-        half2 wh1 = *reinterpret_cast<half2*>(&wv.y);
-        half2 wh2 = *reinterpret_cast<half2*>(&wv.z);
-        half2 wh3 = *reinterpret_cast<half2*>(&wv.w);
-
-        float2 xf0 = __half22float2(xh0), wf0 = __half22float2(wh0);
-        float2 xf1 = __half22float2(xh1), wf1 = __half22float2(wh1);
-        float2 xf2 = __half22float2(xh2), wf2 = __half22float2(wh2);
-        float2 xf3 = __half22float2(xh3), wf3 = __half22float2(wh3);
-
-        float4 result;
-        *reinterpret_cast<half2*>(&result.x) = __float22half2_rn(
-            make_float2(xf0.x * inv_rms * (wf0.x + weight_offset),
-                        xf0.y * inv_rms * (wf0.y + weight_offset)));
-        *reinterpret_cast<half2*>(&result.y) = __float22half2_rn(
-            make_float2(xf1.x * inv_rms * (wf1.x + weight_offset),
-                        xf1.y * inv_rms * (wf1.y + weight_offset)));
-        *reinterpret_cast<half2*>(&result.z) = __float22half2_rn(
-            make_float2(xf2.x * inv_rms * (wf2.x + weight_offset),
-                        xf2.y * inv_rms * (wf2.y + weight_offset)));
-        *reinterpret_cast<half2*>(&result.w) = __float22half2_rn(
-            make_float2(xf3.x * inv_rms * (wf3.x + weight_offset),
-                        xf3.y * inv_rms * (wf3.y + weight_offset)));
-
-        out_vec[i] = result;
-    }
-}
-
 void rmsnorm(const Tensor& x, const Tensor& weight, Tensor& out, float eps, cudaStream_t stream,
              float weight_offset) {
     const int rows = static_cast<int>(x.shape[0]);
@@ -400,38 +290,10 @@ void rmsnorm_fp32_to_fp32(const Tensor& x_fp32, const Tensor& weight, float* out
                 d_model, eps, weight_offset);
 }
 
-void rmsnorm_residual(const Tensor& x, const Tensor& residual, const Tensor& weight, Tensor& out, float eps,
-                      cudaStream_t stream, float weight_offset) {
-    const int rows = static_cast<int>(x.shape[0]);
-    const int d_model = static_cast<int>(x.shape[1]);
-    const int block = 512;
-
-    if (rows == 0 || d_model == 0)
-        return;
-
-    switch (x.qtype) {
-        case QType::F32:
-            pdl::launch(rmsnorm_residual_fp32_kernel, dim3(rows), dim3(block), 0, stream,
-                        static_cast<float*>(x.data), static_cast<const float*>(residual.data),
-                        static_cast<const float*>(weight.data), static_cast<float*>(out.data), d_model, eps,
-                        weight_offset);
-            break;
-        case QType::F16:
-            pdl::launch(rmsnorm_residual_fp16_kernel, dim3(rows), dim3(block), 0, stream,
-                        static_cast<__half*>(x.data), static_cast<const __half*>(residual.data),
-                        static_cast<const __half*>(weight.data), static_cast<__half*>(out.data), d_model, eps,
-                        weight_offset);
-            break;
-        default:
-            break;
-    }
-}
-
 void layernorm_pdl_register() {
     // Only kernels that call pdl_wait() may be registered (core/pdl_device.cuh).
     pdl::enable(reinterpret_cast<const void*>(&rmsnorm_fp16_kernel));
     pdl::enable(reinterpret_cast<const void*>(&rmsnorm_fp16_warp_kernel));
-    pdl::enable(reinterpret_cast<const void*>(&rmsnorm_residual_fp16_kernel));
 }
 
 // LayerNorm with bias + optional residual (#836, encoder post-LN).
