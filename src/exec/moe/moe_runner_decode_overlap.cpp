@@ -42,7 +42,10 @@ void MoeRunner::init_shexp_overlap_() {
     if (eff == 0)
         return;
     auto& o = shexp_overlap_;
-    const size_t bytes = kDevExpertMaxRows * ((3 * static_cast<size_t>(eff)) + cfg.d_model) * sizeof(half);
+    // Host-expert decode rows fork up to kMoeNvfp4DecodeRows (moe_ffn_phase3_route_), resident ones up to 8.
+    const int rows = std::max(kDevExpertMaxRows, imp::cfg::kMoeNvfp4DecodeRows);
+    const size_t bytes = static_cast<size_t>(rows) * ((3 * static_cast<size_t>(eff)) + cfg.d_model) *
+                         sizeof(half);
     o.buf = DeviceOwned<char>::allocate(svc_.vram, bytes, "shexp_overlap");
     if (!o.buf || !o.stream.create() || !o.fork.create() || !o.join.create()) {
         IMP_LOG_WARN("shared_expert_overlap: side stream setup failed, shared expert stays serial");
@@ -51,6 +54,7 @@ void MoeRunner::init_shexp_overlap_() {
     }
     o.eff = eff;
     o.d = cfg.d_model;
+    o.rows = rows;
     IMP_LOG_INFO(
         "shared_expert_overlap: decode shared expert (eff %d) runs on a side stream beside routing and the "
         "routed experts",
@@ -63,7 +67,7 @@ void MoeRunner::free_shexp_overlap_() {
     o.fork.reset();
     o.join.reset();
     o.buf.reset();
-    o.eff = o.d = 0;
+    o.eff = o.d = o.rows = 0;
     o.pending = false;
 }
 
@@ -156,11 +160,11 @@ void MoeRunner::join_expert_prefetch_(cudaStream_t stream) {
 bool MoeRunner::fork_shared_expert_(int layer, cudaStream_t stream, int d, const Tensor& no) {
     auto& o = shexp_overlap_;
     const auto& ly = svc_.model->layer(layer);
-    if (!o.stream || o.pending || ly.w_up_shared.data == nullptr || no.shape[0] > kDevExpertMaxRows ||
-        d != o.d || ly.w_up_shared.shape[0] > o.eff)
+    if (!o.stream || o.pending || ly.w_up_shared.data == nullptr || no.shape[0] > o.rows || d != o.d ||
+        ly.w_up_shared.shape[0] > o.eff)
         return false;
     const int n = static_cast<int>(no.shape[0]);
-    const size_t e = static_cast<size_t>(kDevExpertMaxRows) * o.eff * sizeof(half);  // one [rows, eff] block
+    const size_t e = static_cast<size_t>(o.rows) * o.eff * sizeof(half);  // one [rows, eff] block
     IMP_CUDA_CHECK_LOG(cudaEventRecord(o.fork, stream));
     IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(o.stream, o.fork, 0));
     char* const b = o.buf.get();
@@ -171,6 +175,16 @@ bool MoeRunner::fork_shared_expert_(int layer, cudaStream_t stream, int d, const
     return true;
 }
 
+// Runs beside the routing tail and the grouped decode GEMM (own kernels); the cuBLAS fallbacks call
+// wait_shared_expert_ first. Phase 8 adds in the serial order.
+bool MoeRunner::fork_staged_shared_expert_(int layer, cudaStream_t stream, int n, int d, const Tensor& no) {
+    const auto& ly = svc_.model->layer(layer);
+    const bool f16 = ly.w_up_shared.qtype == QType::F16 && ly.w_down_shared.qtype == QType::F16 &&
+                     (ly.w_gate_shared.data == nullptr || ly.w_gate_shared.qtype == QType::F16);
+    return n > 1 && n <= imp::cfg::kMoeNvfp4DecodeRows && f16 &&
+           svc_.dev_expert_cache.stages_in_place(layer) && fork_shared_expert_(layer, stream, d, no);
+}
+
 bool MoeRunner::join_shared_expert_(cudaStream_t stream, int n, int d, Tensor& h) {
     auto& o = shexp_overlap_;
     if (!o.pending)
@@ -178,10 +192,15 @@ bool MoeRunner::join_shared_expert_(cudaStream_t stream, int n, int d, Tensor& h
     o.pending = false;
     IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(stream, o.join, 0));
     const int64_t shape[2] = {n, d};
-    Tensor sh_down(o.buf.get() + (3 * static_cast<size_t>(kDevExpertMaxRows) * o.eff * sizeof(half)),
-                   svc_.compute_dtype, 2, shape, true);
+    Tensor sh_down(o.buf.get() + (3 * static_cast<size_t>(o.rows) * o.eff * sizeof(half)), svc_.compute_dtype,
+                   2, shape, true);
     elementwise_add(h, sh_down, stream);
     return true;
+}
+
+void MoeRunner::wait_shared_expert_(cudaStream_t stream) const {
+    if (shexp_overlap_.pending)
+        IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(stream, shexp_overlap_.join, 0));
 }
 
 // Exactly the decode rows run_moe_decode_fast sends to run_moe_decode_nvfp4_host's device cache branch, and

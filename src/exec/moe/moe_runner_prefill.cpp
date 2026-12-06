@@ -29,6 +29,7 @@
 namespace imp {
 
 bool MoeRunner::try_run_moe_nvfp4_dequant_batch_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
+    wait_shared_expert_(stream);  // cuBLAS below
     const auto& cfg = svc_.model->config();
     const auto& ly = svc_.model->layer(layer);
 

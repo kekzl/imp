@@ -63,6 +63,7 @@ const void* staged_or_null(cudaError_t st, const void* staging, int eidx) {
 }  // namespace
 
 void MoeRunner::run_moe_legacy_fallback_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
+    wait_shared_expert_(stream);  // cuBLAS below
     const auto& cfg = svc_.model->config();
     const auto& ly = svc_.model->layer(layer);
     int& n = ctx.n;
