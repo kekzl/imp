@@ -34,7 +34,8 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
         write_first = false;
     }
     // n = 1: norm + down + inject + activations, then up + mix: 2 launches per hc_read.
-    // n > 1: norm + inject, down GEMM, silu, up GEMM + mix: 4 launches, mixw never in memory.
+    // n > 1: norm + inject, down GEMM, up GEMM + silu + mix: 3 launches, mixw never in memory.
+    bool low_raw = false;  // the down GEMM ran: silu(low / hc) still to apply (hc_up_mix folds it in)
     if (write_first ||
         !hc_read_decode(hw, norm_w, down, inject, normed, low, inj, hc, d, cfg.rms_norm_eps, stream)) {
         const bool fused = write_first || (n > 1 && hc_norm_inject(hw, norm_w, inject, normed, inj, hc, d,
@@ -42,7 +43,7 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
         if (!fused)
             hc_grouped_rmsnorm(hw, norm_w, normed, hc, d, cfg.rms_norm_eps, stream);
         gemm(normed, down, low, 1.0f, 0.0f, stream);  // [n, hc*d] x [lowrank, hc*d]^T
-        hc_silu_div(low, hc, stream);
+        low_raw = true;
         if (inject != nullptr && !fused) {
             gemm(normed, *inject, inj, 1.0f, 0.0f, stream);  // [n, hc*d] x [hc, hc*d]^T
             hc_inject_weights(inj, hc, stream);
@@ -52,8 +53,11 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
     // is the identity, so it neither saves r = h nor copies no = h (exec_services.h).
     residual_holds_input_ = true;
     Tensor no = svc_.view_tokens(norm_out_, n);
-    if (hc_up_mix_decode(low, up, normed, h, hc, d, stream, &mixed, &no) ||
-        (n > 1 && hc_up_mix(low, up, normed, h, hc, d, stream, &mixed, &no)))
+    if (n > 1 && hc_up_mix(low, up, normed, h, hc, d, stream, &mixed, &no, low_raw))
+        return;
+    if (low_raw)
+        hc_silu_div(low, hc, stream);
+    if (hc_up_mix_decode(low, up, normed, h, hc, d, stream, &mixed, &no))
         return;
     gemm(low, up, mixw, 1.0f, 0.0f, stream);  // [n, lowrank] x [hc*d, lowrank]^T
     hc_mix(mixw, normed, h, hc, d, stream, &mixed, &no);

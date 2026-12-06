@@ -1,4 +1,4 @@
-// GemmMode (audit D-7): the 4 per-forward GEMM flags travel in every GemmContext instead of
+// GemmMode (audit D-7): the 3 per-forward GEMM flags travel in every GemmContext instead of
 // executor members. CPU lane: the structure, the decode-row rule and the copies, no kernel launch.
 
 #include <gtest/gtest.h>
@@ -13,10 +13,9 @@ namespace {
 using imp::GemmContext;
 using imp::GemmMode;
 
-TEST(GemmMode, HoldsTheFourForwardFlagsAllOffByDefault) {
+TEST(GemmMode, HoldsTheThreeForwardFlagsAllOffByDefault) {
     const GemmMode m{};
-    const auto& [force_fp16, spec_verify, verify_smallm, decode_rows] = m;  // a 5th field fails to compile
-    EXPECT_FALSE(force_fp16);
+    const auto& [spec_verify, verify_smallm, decode_rows] = m;  // a 4th field fails to compile
     EXPECT_FALSE(spec_verify);
     EXPECT_FALSE(verify_smallm);
     EXPECT_FALSE(decode_rows);
@@ -39,10 +38,9 @@ TEST(GemmMode, DecodeRowsAreGeneratedRowsOnly) {
 TEST(GemmMode, MakeCarriesTheModeAndGatesVerifySmallMPerSite) {
     imp::WeightCaches wc;
     imp::QuantScratch qs;
-    const GemmMode m{.force_fp16 = true, .spec_verify = true, .verify_smallm = true, .decode_rows = true};
+    const GemmMode m{.spec_verify = true, .verify_smallm = true, .decode_rows = true};
 
     const GemmContext site = GemmContext::make(nullptr, wc, qs, m, /*force_mmvq=*/true);
-    EXPECT_TRUE(site.mode.force_fp16);
     EXPECT_TRUE(site.mode.spec_verify);
     EXPECT_TRUE(site.mode.verify_smallm);
     EXPECT_TRUE(site.mode.decode_rows);
@@ -95,7 +93,6 @@ TEST(GemmMode, DerivedContextsKeepTheMode) {
     for (const GemmContext& c : {ctx.with_beta(1.0f), ctx.with_act_quant_hint(&tag, 4, 64)}) {
         EXPECT_TRUE(c.mode.spec_verify);
         EXPECT_TRUE(c.mode.decode_rows);
-        EXPECT_FALSE(c.mode.force_fp16);
         EXPECT_TRUE(c.spec_verify_small_m);
     }
 }

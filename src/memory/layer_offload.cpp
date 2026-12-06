@@ -148,7 +148,6 @@ bool LayerOffloadManager::init(Model* model, int gpu_layers) {
                           cudaGetErrorString(err));
             return false;
         }
-        slots_[s].buf_size = max_layer_bytes;
         slots_[s].loaded_layer = -1;
 
         err = slots_[s].ready_event.try_create(cudaEventDisableTiming);

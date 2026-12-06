@@ -93,7 +93,6 @@ struct MoEWorkspace {
     // Pre-allocated device pointer array for batched MoE GEMM.
     // Layout: [A_ptrs..., B_ptrs..., C_ptrs...] = 3 * n_experts void pointers.
     StableSpan<void*> d_work_ptrs;
-    int d_work_ptrs_count = 0;
 
     // Per-expert FP8 scale buffer: [n_experts] floats on device.
     StableSpan<float> d_fp8_scales;
@@ -176,7 +175,6 @@ struct MoEWorkspace {
     // are device-resident, model is not NVFP4-prequant, or one layer doesn't fit the budget.
     DeviceOwned<void> layer_stage_buf;    // [layer_stage_slots][layer_stage_experts * expert_bytes]
     size_t layer_stage_proj_bytes = 0;    // per-projection span within the buffer
-    size_t layer_stage_size = 0;          // total allocation
     int layer_stage_experts = 0;          // experts per projection slot (a block when chunked)
     int layer_stage_slots = 0;            // projection slots: 3 whole-layer, 2 chunked (gate+up, then down)
     int layer_stage_ptr_stride = 0;       // n_experts: per-projection span of the pointer arrays
@@ -187,7 +185,6 @@ struct MoEWorkspace {
     // arrays. Lets a host-resident layer take the same prefill path as a resident one.
     DeviceOwned<void> layer_stage_sf;      // [layer_stage_slots][layer_stage_experts * sf_size]
     size_t layer_stage_sf_proj_bytes = 0;  // per-projection span
-    size_t layer_stage_sf_size = 0;
     DeviceOwned<const void*> layer_stage_b_ptrs;    // [kExpertProjCount * n_experts]
     DeviceOwned<const void*> layer_stage_sfb_ptrs;  // [kExpertProjCount * n_experts]
     // The last staged block wrote plain [N][K/16] SFB pointers on the device (cache slot or staged copy):

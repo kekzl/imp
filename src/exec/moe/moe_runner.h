@@ -279,6 +279,10 @@ private:
         int d = 0;
         int rows = 0;          // row capacity of each buf block
         bool pending = false;  // forked, phase 8 has not joined yet
+        // The [rows, d] down block (FP16) behind gate | up | act.
+        [[nodiscard]] char* down() const {
+            return buf.get() + (3 * static_cast<size_t>(rows) * eff * sizeof(uint16_t));
+        }
     } shexp_overlap_;
     // Expert gather overlap: the miss gather on its own stream, the hit GEMVs beside it.
     struct GatherOverlap {

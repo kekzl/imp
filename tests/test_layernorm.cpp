@@ -98,24 +98,6 @@ void cpu_rmsnorm(const float* x, const float* weight, float* out, int rows, int 
     }
 }
 
-// CPU reference RMSNorm with residual: tmp = x + residual, out = (tmp/rms)*weight,
-// rms = sqrt(mean(tmp^2) + eps).
-void cpu_rmsnorm_residual(const float* x, const float* residual, const float* weight, float* out, int rows,
-                          int cols, float eps) {
-    for (int r = 0; r < rows; r++) {
-        float ss = 0.0f;
-        for (int c = 0; c < cols; c++) {
-            float v = x[r * cols + c] + residual[r * cols + c];
-            ss += v * v;
-        }
-        float rms = std::sqrt(ss / static_cast<float>(cols) + eps);
-        for (int c = 0; c < cols; c++) {
-            float v = x[r * cols + c] + residual[r * cols + c];
-            out[r * cols + c] = (v / rms) * weight[c];
-        }
-    }
-}
-
 // ===========================================================================
 // Test 1: RMSNormBasic -- small FP32 tensor (2 rows x 4 cols)
 // ===========================================================================
@@ -151,53 +133,6 @@ TEST(LayerNormTest, RMSNormBasic) {
     }
 
     free_gpu_tensor(d_x);
-    free_gpu_tensor(d_w);
-    free_gpu_tensor(d_out);
-}
-
-// ===========================================================================
-// Test 2: RMSNormResidual -- fused residual add + RMSNorm
-// ===========================================================================
-TEST(LayerNormTest, RMSNormResidual) {
-    constexpr int rows = 2;
-    constexpr int cols = 4;
-    constexpr float eps = 1e-5f;
-
-    std::vector<float> h_x = {1.0f, 2.0f, 3.0f, 4.0f, 0.5f, -1.0f, 1.5f, -2.0f};
-    std::vector<float> h_residual = {0.1f, -0.2f, 0.3f, -0.4f, 1.0f, 2.0f, 0.0f, 0.5f};
-    std::vector<float> h_w = {1.0f, 0.5f, 2.0f, 0.1f};
-
-    // CPU reference
-    std::vector<float> h_ref(rows * cols);
-    cpu_rmsnorm_residual(h_x.data(), h_residual.data(), h_w.data(), h_ref.data(), rows, cols, eps);
-
-    // GPU computation
-    // Note: the kernel modifies x in-place (x <- x + residual), so we use
-    // a separate copy for x.
-    Tensor d_x = make_gpu_tensor(h_x.data(), QType::F32, {rows, cols});
-    Tensor d_res = make_gpu_tensor(h_residual.data(), QType::F32, {rows, cols});
-    Tensor d_w = make_gpu_tensor(h_w.data(), QType::F32, {cols});
-    Tensor d_out = alloc_gpu_tensor(QType::F32, {rows, cols});
-
-    rmsnorm_residual(d_x, d_res, d_w, d_out, eps, nullptr);
-    cudaDeviceSynchronize();
-
-    // Check output
-    auto h_out = read_gpu_tensor(d_out);
-    for (int i = 0; i < rows * cols; i++) {
-        EXPECT_NEAR(h_out[i], h_ref[i], 1e-4f)
-            << "Mismatch at index " << i << ": got " << h_out[i] << ", expected " << h_ref[i];
-    }
-
-    // Also verify that x was updated to x + residual
-    auto h_x_after = read_gpu_tensor(d_x);
-    for (int i = 0; i < rows * cols; i++) {
-        float expected_sum = h_x[i] + h_residual[i];
-        EXPECT_NEAR(h_x_after[i], expected_sum, 1e-5f) << "x not updated in-place at index " << i;
-    }
-
-    free_gpu_tensor(d_x);
-    free_gpu_tensor(d_res);
     free_gpu_tensor(d_w);
     free_gpu_tensor(d_out);
 }

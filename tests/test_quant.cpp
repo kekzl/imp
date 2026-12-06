@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
-#include "quant/quant_types.h"
 #include "quant/quant_gemm.h"
 #include "core/tensor.h"
 
@@ -89,17 +88,6 @@ void cpu_matmul(const float* A, const float* B_T, float* C, int M, int N, int K)
             C[m * N + n] = sum;
         }
     }
-}
-
-// ===========================================================================
-// Test 1: QuantConfigDefaults -- verify QuantConfig default values
-// ===========================================================================
-TEST(QuantTest, QuantConfigDefaults) {
-    QuantConfig config;
-    EXPECT_EQ(config.quant_dtype, QType::F16);
-    EXPECT_EQ(config.compute_dtype, QType::F16);
-    EXPECT_EQ(config.group_size, 128);
-    EXPECT_FALSE(config.has_zero_point);
 }
 
 // Fused INT4 dequant+GEMM: C[M,N]=A[M,K]@dequant(B_quant[N,K/2],scales[N,K/group_size]).

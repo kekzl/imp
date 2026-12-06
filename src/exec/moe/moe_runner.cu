@@ -658,8 +658,13 @@ void MoeRunner::calibrate_moe_experts_(int layer, cudaStream_t stream, const Moe
 // token-centric scatter + FP16 convert (+ residual if no shared expert).
 // Fallback: atomicAdd scatter into FP32 buffer + FP32->FP16 convert.
 void MoeRunner::moe_ffn_phase7_scatter_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
-    (void)layer;
     const auto& ly = svc_.model->layer(layer);
+    // Decode rows, shared expert on the side stream: scatter + both phase-8 adds (+ hc_write) in one launch.
+    auto& o = shexp_overlap_;
+    if (o.pending && run_moe_post_fused(svc_, ctx, layer, o.down(), o.join, stream)) {
+        o.pending = false;
+        return;
+    }
 
     bool has_shared_expert = (ly.w_up_shared.data != nullptr);
     if (ctx.routing.token_to_expanded && svc_.compute_dtype == QType::F16) {
@@ -706,6 +711,8 @@ void MoeRunner::moe_ffn_phase7_scatter_(int layer, cudaStream_t stream, MoeFfnCo
 // post_ffw_norm_2 / shared expert FFN / post_ffn_norm (FP32-accum or
 // plain) / residual add / debug stats / free routing buffers if owned.
 void MoeRunner::moe_ffn_phase8_post_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
+    if (ctx.post_fused)  // moe_post_fused added the shared expert and the residual
+        return;
     const auto& ly = svc_.model->layer(layer);
     // Gemma-4 decode: the shared MLP input norm + its quantize, then one tail launch for both branch
     // post-norms, the add, post_ffn_norm, layer_out_scale and the next attn_norm

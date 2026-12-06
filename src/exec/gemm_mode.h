@@ -5,7 +5,6 @@ namespace imp {
 // Per-forward GEMM mode (audit D-7): forward_logits fills it once, every GemmContext carries a copy,
 // GEMM dispatch reads it from the context instead of executor members. All false = prompt prefill.
 struct GemmMode {
-    bool force_fp16 = false;     // InferenceState::force_fp16_gemm: bypasses the FP8 GEMM paths
     bool spec_verify = false;    // InferenceState::spec_verify_chunk (#998)
     bool verify_smallm = false;  // InferenceState::spec_verify_smallm: captured verify on the small-M block
     bool decode_rows = false;    // rows are generated tokens, not prompt rows (#1897)

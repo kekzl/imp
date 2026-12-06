@@ -28,7 +28,7 @@ Both layers ultimately call kernels from `src/quant/` and `src/compute/` (`dequa
 - `fp8_quant.cu`, `fp8_utils.cuh` - FP8 (E4M3) quant/dequant + calibration
 - `nvfp4_quant.cu`, `nvfp4_gemm.cu` - NVFP4 quant + GEMM
 - `mxfp4_gemm.cu` - MXFP4 dense GEMV/GEMM
-- `quant_gemm.cu`, `quant_gemm.h`, `quant_types.h` - shared types + dispatch shims
+- `quant_gemm.cu`, `quant_gemm.h` - dispatch shims
 - `turboquant_fp4.cuh` - UE8M0/FP4 helpers, kept for MXFP4-KV after TurboQuant was retired (PR #251)
 
 ### `src/exec/pre_dequant_*.cpp` - init-time pipeline (Phase 3 of refactor)
