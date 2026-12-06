@@ -19,8 +19,46 @@ namespace {
 // Hybrid riders wait on the whole chunk forward: min(cap, 512). Qwen3.8-27B-NVFP4, 31 riders + a
 // 4151-token ingest: their ITL max 105-107 -> 68-69 ms, ingest TTFT 458-475 -> 532-539 ms.
 constexpr int kPrefillChunkDecodeCapHybrid = 512;
-int step_decode_cap(int cap, bool hybrid, size_t n_riders) {
-    return (hybrid && n_riders > 0 && cap > 0) ? std::min(cap, kPrefillChunkDecodeCapHybrid) : cap;
+// MoE hybrids prefill a row several times cheaper: Qwen4-35B-A3B-NVFP4, 8 streams x 3.8k prompts, 3 trials:
+// cap 512 vs 1024 TTFT p50 285-570 vs 377-445 ms, output 644-649 vs 667-669 tok/s, ITL p99 50 vs 60 ms.
+constexpr int kPrefillChunkDecodeCapHybridMoe = 1024;
+// A resumed prompt with at most this many rows left runs alone (plus riders): its first token.
+constexpr int kResumeTailRows = 128;
+int step_decode_cap(int cap, bool hybrid, bool moe, size_t n_riders) {
+    const int hybrid_cap = moe ? kPrefillChunkDecodeCapHybridMoe : kPrefillChunkDecodeCapHybrid;
+    return (hybrid && n_riders > 0 && cap > 0) ? std::min(cap, hybrid_cap) : cap;
+}
+
+// Rotor start: the prompt the last step left partly prefilled (batch order is admission-then-continuing,
+// not by id, so it is found by exact id), else the first id past the last served one.
+size_t prefill_rotor_start(const std::vector<std::shared_ptr<Request>>& batch, int resume_id, int last_id) {
+    for (size_t i = 0; resume_id >= 0 && i < batch.size(); i++)
+        if (batch[i]->id == resume_id)
+            return i;
+    for (size_t i = 0; i < batch.size(); i++)
+        if (batch[i]->id > last_id)
+            return i;
+    return 0;
+}
+
+// Rows of this step's ragged forward: a resumed prompt down to its tail (the rows after a recurrent
+// snapshot) runs in a short forward of its own (plus riders); packed into a full chunk its first token
+// waited that whole forward.
+int ragged_row_budget(int rows, const std::vector<std::shared_ptr<Request>>& batch, size_t start,
+                      int resume_id) {
+    if (start >= batch.size() || batch[start]->id != resume_id)
+        return rows;
+    const int left = static_cast<int>(batch[start]->input_tokens.size()) - batch[start]->prefill_offset;
+    return left <= kResumeTailRows ? std::min(rows, left) : rows;
+}
+
+// First request of `served` (service order) still prefilling, -1 if none.
+int first_partial_prefill(const std::vector<Request*>& served) {
+    for (const Request* r : served)
+        if (r->status == RequestStatus::PREFILLING &&
+            r->prefill_offset < static_cast<int>(r->input_tokens.size()))
+            return r->id;
+    return -1;
 }
 }  // namespace
 
@@ -47,7 +85,8 @@ void Engine::step_prefill(cudaStream_t stream) {
     if (ragged_mode)
         mixed_collect_riders_(riders);
     const int configured_cap = step_decode_cap(runtime_config_.runtime.prefill_chunk_decode_cap,
-                                               ssm_state_ != nullptr, riders.size());
+                                               ssm_state_ != nullptr, model_->profile().is_moe,
+                                               riders.size());
     const int decode_cap = paced_prefill_cap(configured_cap, effective_chunk,
                                              static_cast<int>(sched_prefill_batch_.size()),
                                              static_cast<int>(sched_decode_batch_.size()),
@@ -81,13 +120,8 @@ void Engine::step_prefill(cudaStream_t stream) {
     // their prefill completes, so an index-based rotor drifts over the
     // shrunken list and systematically starves a moving cohort. The rotor
     // remembers the last-served id and starts just past it (ids are admission-ordered).
-    size_t start = 0;
-    for (size_t i = 0; i < n_prefill; i++) {
-        if (sched_prefill_batch_[i]->id > sched_prefill_last_id_) {
-            start = i;
-            break;
-        }
-    }
+    const size_t start = prefill_rotor_start(sched_prefill_batch_, sched_prefill_resume_id_,
+                                             sched_prefill_last_id_);
     size_t ran = 0;
     // Cross-sequence ragged prefill (runtime.prefill_batch): eligible requests
     // run as ONE ragged forward after the loop; ineligible ones keep the serial
@@ -99,8 +133,11 @@ void Engine::step_prefill(cudaStream_t stream) {
     // Rows the ragged forward can still take this step. step_prefill_ragged_
     // packs members up to effective_chunk rows total, clamping each to what is
     // left, so a member is charged the rows it will get, not its full chunk.
-    int ragged_rows_left = std::min(effective_chunk, executor_->max_tokens());
-    ragged_rows_left -= static_cast<int>(riders.size());
+    std::vector<Request*> served;  // in service order, for the resume pick after the forwards
+    const int ragged_rows = std::min(effective_chunk, executor_->max_tokens()) -
+                            static_cast<int>(riders.size());
+    int ragged_rows_left = ragged_row_budget(ragged_rows, sched_prefill_batch_, start,
+                                             sched_prefill_resume_id_);
     for (size_t i = 0; i < n_prefill; i++) {
         auto& req = sched_prefill_batch_[(start + i) % n_prefill];
         // Charge from the PRE-call remaining: step_prefill_one advances
@@ -139,6 +176,7 @@ void Engine::step_prefill(cudaStream_t stream) {
         kv_manager_->touch(req->id);
         ran++;
         sched_prefill_last_id_ = req->id;
+        served.push_back(req.get());
         if (budgeted)
             token_budget -= charge;
     }
@@ -153,6 +191,10 @@ void Engine::step_prefill(cudaStream_t stream) {
         step_prefill_ragged_(ragged_batch, effective_chunk, stream);
     if (ran >= n_prefill)
         sched_prefill_last_id_ = -1;
+    // The first prompt this step left partly prefilled (row cap, or the recurrent-snapshot split that
+    // defers a prompt's last rows) is resumed first next step (vLLM FCFS): rotating past it sent every
+    // tail to one last forward (Qwen4-35B-A3B, 8 x 5.7k prompts: all first tokens at 1.78 s).
+    sched_prefill_resume_id_ = first_partial_prefill(served);
 }
 
 bool Engine::prefill_outcome_(std::shared_ptr<Request>& req, SerialPrefill::Outcome o) {

@@ -229,6 +229,7 @@ private:
     // fixed prefix of the batch would starve every later ingest, which is the
     // failure #1634/#1637 came from.
     int sched_prefill_last_id_ = -1;
+    int sched_prefill_resume_id_ = -1;  // partly prefilled prompt the next step resumes first
     std::vector<std::shared_ptr<Request>> sched_decode_batch_;
 
     // ── CUDA Graphs ──────────────────────────────────────────────────

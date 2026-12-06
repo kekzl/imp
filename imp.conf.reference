@@ -69,7 +69,7 @@ prefill_chunk_size   = -1
 # (+8.6% on dense Qwen3-14B), but while a 4.7k-token prompt is ingested next
 # to 31 decoding streams their inter-token p95 goes 109 -> 186 ms; that stall
 # is what this knob bounds, so 1024 stays the default. GDN hybrids with riders
-# take min(this, 512); the cap scales by 4 x waiting / decoding once that exceeds 1.
+# take min(this, 512), MoE GDN hybrids min(this, 1024); the cap scales by 4 x waiting / decoding once that exceeds 1.
 prefill_chunk_decode_cap = 1024
 # Tokens of max_tokens the think budget keeps for the ANSWER on a reasoning
 # model. The engine injects </think> once reasoning reaches
