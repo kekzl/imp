@@ -60,8 +60,10 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
 
 // n > 1, hc = 4: mixw = low @ up^T (FP16 MMA, FP16 within 64-wide K steps, FP32 across) and hc_mix in
 // one kernel; mixw never reaches memory. d % 32, lowrank % 64. False: nothing launched.
+// silu_low: low is the raw down output; the kernel applies hc_silu_div (same bits) and leaves low as is.
 [[nodiscard]] bool hc_up_mix(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc,
-                             int d, cudaStream_t stream, Tensor* out2 = nullptr, Tensor* out3 = nullptr);
+                             int d, cudaStream_t stream, Tensor* out2 = nullptr, Tensor* out3 = nullptr,
+                             bool silu_low = false);
 
 // hidden[t, s*d + j] += (h - mixed)[t, j] * inj[t, s]: hc_sub + hc_inject_add in one kernel.
 void hc_write(Tensor& hidden, const Tensor& h, const Tensor& mixed, const Tensor& inj, int hc, int d,
