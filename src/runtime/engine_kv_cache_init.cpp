@@ -420,9 +420,9 @@ void apply_gdn_precision_gates(const KvInitCtx& c, GraphExecutor* executor) {
 }
 
 void warn_host_expert_batch(const EngineConfig& ec, const MoeRunner& moe, bool experts_on_host) {
-    if (const std::string w = host_expert_batch_warning(ec.max_batch_size, experts_on_host,
-                                                        moe.device_expert_cache_tiered(),
-                                                        moe.expert_cache_bytes(),
+    const MoeRunner::ExpertCacheLayout layout = moe.device_expert_cache_layout();
+    if (const std::string w = host_expert_batch_warning(ec.max_batch_size, experts_on_host, layout.tiered,
+                                                        layout.in_place, moe.expert_cache_bytes(),
                                                         moe.expert_cache_slots_per_layer());
         !w.empty())
         IMP_LOG_WARN("%s", w.c_str());

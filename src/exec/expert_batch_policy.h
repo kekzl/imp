@@ -45,9 +45,10 @@ inline int kv_ceiling_seqs(int max_batch, bool host_nvfp4_experts) {
 
 // WARN for a batch the device expert cache cannot run as one set of rows: above
 // kHostExpertAutoBatch, or with layers on the host expert tier. Empty when it does not apply.
-inline std::string host_expert_batch_warning(int max_batch, bool experts_on_host, bool tiered,
+inline std::string host_expert_batch_warning(int max_batch, bool experts_on_host, bool tiered, bool in_place,
                                              size_t cache_bytes, int slots_per_layer) {
-    if (!experts_on_host || max_batch <= 1 || (max_batch <= kHostExpertAutoBatch && !tiered))
+    // in_place: the cache holds every expert of every layer; decode rows past 8 run as one grouped launch.
+    if (!experts_on_host || max_batch <= 1 || in_place || (max_batch <= kHostExpertAutoBatch && !tiered))
         return {};
     return std::format(
         "max_batch_size {} with host-resident experts: decode rows {} run one at a time (expert cache "
