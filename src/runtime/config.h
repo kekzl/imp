@@ -110,7 +110,7 @@ struct RuntimeConfig {
         // bounding a concurrent STREAMER's inter-token gap during another
         // session's large ingest (#1643). Raise (e.g. 4096) for burst-shaped
         // rather than mixed workloads; 0 = off. GDN hybrids with riders cap
-        // at min(this, 512), MoE GDN hybrids min(this, 1024); the cap scales with waiters per decoder
+        // at min(this, 512), MoE GDN hybrids min(1.25 x this, 1280); the cap scales with waiters per decoder
         // (prefill_pacing.h, kPrefillCapFairness).
         int prefill_chunk_decode_cap = 1024;
         // Tokens of `max_tokens` reserved for the ANSWER on a reasoning

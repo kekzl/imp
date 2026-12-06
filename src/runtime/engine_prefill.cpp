@@ -21,12 +21,16 @@ namespace {
 constexpr int kPrefillChunkDecodeCapHybrid = 512;
 // MoE hybrids prefill a row several times cheaper: Qwen4-35B-A3B-NVFP4, 8 streams x 3.8k prompts, 3 trials:
 // cap 512 vs 1024 TTFT p50 285-570 vs 377-445 ms, output 644-649 vs 667-669 tok/s, ITL p99 50 vs 60 ms.
-constexpr int kPrefillChunkDecodeCapHybridMoe = 1024;
+// MoE hybrids take 1.25 x the cap, at most 1280: same model, 8 x 4k prompts, 2 runs each: 1024 / 1280 / 2048
+// TTFT p50 381 / 343 / 321 ms, ITL p99 64.8 / 66.2-66.5 / 90.4 ms (vLLM 375 / 76.9).
+constexpr int kPrefillChunkDecodeCapHybridMoe = 1280;
 // A resumed prompt with at most this many rows left runs alone (plus riders): its first token.
 constexpr int kResumeTailRows = 128;
 int step_decode_cap(int cap, bool hybrid, bool moe, size_t n_riders) {
-    const int hybrid_cap = moe ? kPrefillChunkDecodeCapHybridMoe : kPrefillChunkDecodeCapHybrid;
-    return (hybrid && n_riders > 0 && cap > 0) ? std::min(cap, hybrid_cap) : cap;
+    if (!hybrid || n_riders == 0 || cap <= 0)
+        return cap;
+    return moe ? std::min(cap + (cap / 4), kPrefillChunkDecodeCapHybridMoe)
+               : std::min(cap, kPrefillChunkDecodeCapHybrid);
 }
 
 // This step's service order over the batch (prefill_service_order: resumed prompt, then FCFS by id).
