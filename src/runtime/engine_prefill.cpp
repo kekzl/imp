@@ -29,23 +29,22 @@ int step_decode_cap(int cap, bool hybrid, bool moe, size_t n_riders) {
     return (hybrid && n_riders > 0 && cap > 0) ? std::min(cap, hybrid_cap) : cap;
 }
 
-// Rotor start: the prompt the last step left partly prefilled (batch order is admission-then-continuing,
-// not by id, so it is found by exact id), else the first id past the last served one.
-size_t prefill_rotor_start(const std::vector<std::shared_ptr<Request>>& batch, int resume_id, int last_id) {
-    for (size_t i = 0; resume_id >= 0 && i < batch.size(); i++)
-        if (batch[i]->id == resume_id)
-            return i;
-    for (size_t i = 0; i < batch.size(); i++)
-        if (batch[i]->id > last_id)
-            return i;
-    return 0;
+// This step's service order over the batch (prefill_service_order: resumed prompt, then FCFS by id).
+std::vector<size_t> service_order_of(const std::vector<std::shared_ptr<Request>>& batch, int resume_id,
+                                     int last_id) {
+    std::vector<int> ids;
+    ids.reserve(batch.size());
+    for (const auto& r : batch)
+        ids.push_back(r->id);
+    return prefill_service_order(ids, resume_id, last_id);
 }
 
 // Rows of this step's ragged forward: a resumed prompt down to its tail (the rows after a recurrent
 // snapshot) runs in a short forward of its own (plus riders); packed into a full chunk its first token
 // waited that whole forward.
-int ragged_row_budget(int rows, const std::vector<std::shared_ptr<Request>>& batch, size_t start,
-                      int resume_id) {
+int ragged_row_budget(int rows, const std::vector<std::shared_ptr<Request>>& batch,
+                      const std::vector<size_t>& order, int resume_id) {
+    const size_t start = order.empty() ? batch.size() : order[0];
     if (start >= batch.size() || batch[start]->id != resume_id)
         return rows;
     const int left = static_cast<int>(batch[start]->input_tokens.size()) - batch[start]->prefill_offset;
@@ -119,9 +118,9 @@ void Engine::step_prefill(cudaStream_t stream) {
     // Rotation is by request ID, not by index: requests LEAVE the batch as
     // their prefill completes, so an index-based rotor drifts over the
     // shrunken list and systematically starves a moving cohort. The rotor
-    // remembers the last-served id and starts just past it (ids are admission-ordered).
-    const size_t start = prefill_rotor_start(sched_prefill_batch_, sched_prefill_resume_id_,
-                                             sched_prefill_last_id_);
+    // remembers the last-served id and serves ids ascending from just past it (ids are admission-ordered).
+    const std::vector<size_t> order = service_order_of(sched_prefill_batch_, sched_prefill_resume_id_,
+                                                       sched_prefill_last_id_);
     size_t ran = 0;
     // Cross-sequence ragged prefill (runtime.prefill_batch): eligible requests
     // run as ONE ragged forward after the loop; ineligible ones keep the serial
@@ -136,10 +135,11 @@ void Engine::step_prefill(cudaStream_t stream) {
     std::vector<Request*> served;  // in service order, for the resume pick after the forwards
     const int ragged_rows = std::min(effective_chunk, executor_->max_tokens()) -
                             static_cast<int>(riders.size());
-    int ragged_rows_left = ragged_row_budget(ragged_rows, sched_prefill_batch_, start,
+    int ragged_rows_left = ragged_row_budget(ragged_rows, sched_prefill_batch_, order,
                                              sched_prefill_resume_id_);
+    bool ragged_first_token = false;  // a member finishes its prompt in this forward
     for (size_t i = 0; i < n_prefill; i++) {
-        auto& req = sched_prefill_batch_[(start + i) % n_prefill];
+        auto& req = sched_prefill_batch_[order[i]];
         // Charge from the PRE-call remaining: step_prefill_one advances
         // prefill_offset, so reading it afterwards undercharges any chunk
         // that does not finish the prompt.
@@ -153,6 +153,8 @@ void Engine::step_prefill(cudaStream_t stream) {
             rows = std::min(chunk_tokens, ragged_rows_left);
             if (ran > 0 && rows <= 0)
                 break;  // the ragged forward is full
+            if (first_token_forward_full(ragged_rows - ragged_rows_left, ragged_first_token))
+                break;
             charge = (ragged_floor_charged || rows >= kPrefillForwardFloorTokens)
                          ? rows
                          : kPrefillForwardFloorTokens;
@@ -170,6 +172,7 @@ void Engine::step_prefill(cudaStream_t stream) {
             ragged_batch.push_back(req);
             ragged_floor_charged = true;
             ragged_rows_left -= rows;
+            ragged_first_token |= rows >= remaining;
         } else {
             step_prefill_one(req, effective_chunk, stream);
         }

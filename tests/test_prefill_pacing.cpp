@@ -71,3 +71,29 @@ TEST(ForwardRows, HostExpertChunkLiftsTheRowsUpToTheMax) {
     EXPECT_EQ(forward_rows(262144, 65536), kMaxForwardRows);
     EXPECT_EQ(forward_rows(6000, kHostExpertPrefillChunk), 6000);
 }
+
+// The 8 x 4k wave of #135: batch order [61 59 60] (new admission first), last served 58. FCFS serves 59
+// before the later arrival 61; the old walk from the first id past 58 took 61.
+TEST(PrefillServiceOrder, OlderWaitersGoBeforeANewAdmission) {
+    const std::vector<size_t> order = prefill_service_order({61, 59, 60}, -1, 58);
+    ASSERT_EQ(order.size(), 3u);
+    EXPECT_EQ(order[0], 1u);  // id 59
+    EXPECT_EQ(order[1], 2u);  // id 60
+    EXPECT_EQ(order[2], 0u);  // id 61
+}
+
+TEST(PrefillServiceOrder, ResumedPromptFirstThenWrapPastLastServed) {
+    const std::vector<size_t> order = prefill_service_order({70, 64, 66, 68}, 68, 66);
+    ASSERT_EQ(order.size(), 4u);
+    EXPECT_EQ(order[0], 3u);  // resume 68
+    EXPECT_EQ(order[1], 0u);  // 70: first id past 66
+    EXPECT_EQ(order[2], 1u);  // 64: wrapped
+    EXPECT_EQ(order[3], 2u);  // 66: the last served, last
+}
+
+TEST(PrefillServiceOrder, FirstTokenForwardStopsPackingAtTheRowFloor) {
+    EXPECT_FALSE(first_token_forward_full(3818, false));
+    EXPECT_FALSE(first_token_forward_full(kFirstTokenForwardRows - 1, true));
+    EXPECT_TRUE(first_token_forward_full(kFirstTokenForwardRows, true));
+    EXPECT_TRUE(first_token_forward_full(3818, true));
+}
