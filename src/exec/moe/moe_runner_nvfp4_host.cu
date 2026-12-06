@@ -380,36 +380,6 @@ float* MoeRunner::stage_alpha_row_(int layer, cudaStream_t stream) {
     return row;
 }
 
-bool MoeRunner::run_staged_blocks_(int layer, cudaStream_t stream, const MoeFfnContext& ctx,
-                                   const std::function<bool(ExpertProj, int, int)>& gemm,
-                                   const std::function<void()>& act_quantize) {
-    // Stage gate+up of one expert block, run both GEMMs on it, next block; then down per block.
-    // Each projection still crosses PCIe once; the buffer holds 2 projections of one block.
-    const auto* offs = static_cast<const int32_t*>(ctx.routing.expert_offsets.data);
-    // A layer staged in place runs all experts as one block (Qwen4-35B-A3B, 32 streams: 4 -> 1 grouped GEMM
-    // per projection, ITL p50 15.7 -> 14.0 ms).
-    const bool one_block = svc_.dev_expert_cache.stages_in_place(layer) &&
-                           svc_.moe.layer_stage_sfb_ptrs.get();
-    const int ne = ctx.ne, blk = one_block ? ne : svc_.moe.layer_stage_experts;
-    const int gate_p = std::to_underlying(ExpertProj::Gate), up_p = std::to_underlying(ExpertProj::Up);
-    bool ok = blk > 0;
-    for (int e0 = 0; ok && e0 < ne; e0 += blk) {
-        const int n = std::min(blk, ne - e0);
-        ok = ctx.non_gated_experts ? stage_nvfp4_block_(layer, e0, n, up_p, -1, offs, stream)
-                                   : stage_nvfp4_block_(layer, e0, n, gate_p, up_p, offs, stream);
-        ok = ok && (ctx.non_gated_experts || gemm(ExpertProj::Gate, e0, n)) && gemm(ExpertProj::Up, e0, n);
-    }
-    if (!ok)
-        return false;
-    act_quantize();
-    for (int e0 = 0; ok && e0 < ne; e0 += blk) {
-        const int n = std::min(blk, ne - e0);
-        ok = stage_nvfp4_block_(layer, e0, n, std::to_underlying(ExpertProj::Down), -1, offs, stream) &&
-             gemm(ExpertProj::Down, e0, n);
-    }
-    return ok;
-}
-
 // Stages a host-resident layer for prefill and reports whether it can
 // carry the grouped NVFP4 path. Staged once per MoE call, carried on ctx, so a
 // legacy fallback doesn't re-transfer the same bytes. The staged weights

@@ -96,7 +96,7 @@ static bool resolve_expert_tables(const WeightRegistry& registry, const std::vec
 static bool launch_moe_decode_grouped(const MoEWorkspace::PerLayerNvfp4DeviceArgsCache& da,
                                       const MoEWorkspace& moe, const int32_t* d_offsets, int ne, int d,
                                       int eff, int expanded, MoeDecodeEpi epi, void* down_out,
-                                      float down_act_scale, cudaStream_t stream) {
+                                      float down_act_scale, bool raw_sfb, cudaStream_t stream) {
     const bool gated = epi != MoeDecodeEpi::kRelu2;
     if (!da.d_up_B_ptrs || !da.d_up_SFB_ptrs || !da.d_up_alpha || !da.d_down_B_ptrs || !da.d_down_SFB_ptrs ||
         !da.d_down_alpha || (gated && (!da.d_gate_B_ptrs || !da.d_gate_SFB_ptrs || !da.d_gate_alpha)))
@@ -124,6 +124,7 @@ static bool launch_moe_decode_grouped(const MoEWorkspace::PerLayerNvfp4DeviceArg
     a.base_D = mid;
     a.base_D_sf = mid_sf;
     a.act_scale = down_act_scale;  // the down alpha table carries the same factor
+    a.sfb_raw_row_bytes = raw_sfb ? d / 16 : 0;
     if (!gemm_grouped_nvfp4_decode(ne, eff, d, expanded, epi, a, stream))
         return false;
     GroupedNvfp4DecodeArgs b{};
@@ -135,6 +136,7 @@ static bool launch_moe_decode_grouped(const MoEWorkspace::PerLayerNvfp4DeviceArg
     b.d_SFB_ptrs = da.d_down_SFB_ptrs;
     b.d_alpha = da.d_down_alpha;
     b.base_D = down_out;
+    b.sfb_raw_row_bytes = raw_sfb ? eff / 16 : 0;
     return gemm_grouped_nvfp4_decode(ne, d, eff, expanded, MoeDecodeEpi::kF16, b, stream);
 }
 
@@ -149,6 +151,7 @@ struct MoeDecodeGroupedIn {
     FFNActivation act;
     void* down_out;
     float down_act_scale;  // MoEWorkspace::ActScales::dn
+    bool raw_sfb;  // staged in place: plain [N][K/16] scales (GroupedNvfp4DecodeArgs::sfb_raw_row_bytes)
 };
 
 // Staged expert blocks whose SFB pointers the stage kernel wrote raw (MoEWorkspace::layer_stage_sf_raw):
@@ -165,7 +168,7 @@ static bool run_moe_decode_grouped(const MoeDecodeGroupedIn& in, cudaStream_t st
                              : in.act == FFNActivation::GEGLU ? MoeDecodeEpi::kGeglu
                                                               : MoeDecodeEpi::kSwiglu;
     if (!launch_moe_decode_grouped(in.da, in.moe, in.d_offsets, in.ne, in.d, in.eff, in.expanded, epi,
-                                   in.down_out, in.down_act_scale, stream)) {
+                                   in.down_out, in.down_act_scale, in.raw_sfb, stream)) {
         static LogOnce s_refused;
         if (s_refused.first())
             IMP_LOG_WARN(
@@ -280,6 +283,45 @@ static void add_expert_down_bias(bool run, MoeFfnContext& ctx, QType compute_dty
         ctx.scatter_down_bias = bias;
     else
         moe_add_expert_bias_sorted(down, bias, offs, ne, expanded, d, s);
+}
+
+bool MoeRunner::run_staged_blocks_(int layer, cudaStream_t stream, const MoeFfnContext& ctx,
+                                   const std::function<bool(ExpertProj, int, int)>& gemm,
+                                   const std::function<void()>& act_quantize,
+                                   const std::function<bool()>& decode_rows) {
+    // Stage gate+up of one expert block, run both GEMMs on it, next block; then down per block.
+    // Each projection still crosses PCIe once; the buffer holds 2 projections of one block.
+    const auto* offs = static_cast<const int32_t*>(ctx.routing.expert_offsets.data);
+    // A layer staged in place runs all experts as one block (Qwen4-35B-A3B, 32 streams: 4 -> 1 grouped GEMM
+    // per projection, ITL p50 15.7 -> 14.0 ms).
+    const bool one_block = svc_.dev_expert_cache.stages_in_place(layer) &&
+                           svc_.moe.layer_stage_sfb_ptrs.get();
+    const int ne = ctx.ne, blk = one_block ? ne : svc_.moe.layer_stage_experts;
+    const int gate_p = std::to_underlying(ExpertProj::Gate), up_p = std::to_underlying(ExpertProj::Up);
+    const int down_p = std::to_underlying(ExpertProj::Down);
+    // Decode rows read in place: pointers of all three projections, then the decode GEMM on the plain scales.
+    const auto staged_raw = [&](int p0, int p1) {
+        return stage_nvfp4_block_(layer, 0, ne, p0, p1, offs, stream) && svc_.moe.layer_stage_sf_raw;
+    };
+    if (one_block && decode_rows && ctx.n <= imp::cfg::kMoeNvfp4DecodeRows &&
+        (ctx.non_gated_experts ? staged_raw(up_p, -1) : staged_raw(gate_p, up_p)) && staged_raw(down_p, -1) &&
+        decode_rows())
+        return true;
+    bool ok = blk > 0;
+    for (int e0 = 0; ok && e0 < ne; e0 += blk) {
+        const int n = std::min(blk, ne - e0);
+        ok = ctx.non_gated_experts ? stage_nvfp4_block_(layer, e0, n, up_p, -1, offs, stream)
+                                   : stage_nvfp4_block_(layer, e0, n, gate_p, up_p, offs, stream);
+        ok = ok && (ctx.non_gated_experts || gemm(ExpertProj::Gate, e0, n)) && gemm(ExpertProj::Up, e0, n);
+    }
+    if (!ok)
+        return false;
+    act_quantize();
+    for (int e0 = 0; ok && e0 < ne; e0 += blk) {
+        const int n = std::min(blk, ne - e0);
+        ok = stage_nvfp4_block_(layer, e0, n, down_p, -1, offs, stream) && gemm(ExpertProj::Down, e0, n);
+    }
+    return ok;
 }
 
 bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
@@ -456,6 +498,15 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
                 ctx.moe_gather_done, stream);
             if (!a16_done)
                 quantize_gate_up_input();
+            // Decode rows (gemm_grouped_nvfp4_decode.h); raw_sfb: a staged layer read in place.
+            const auto decode_rows = [&](bool raw_sfb) {
+                return run_moe_decode_grouped(
+                    {da_cache, svc_.moe, static_cast<const int32_t*>(routing.expert_offsets.data), n, ne, d,
+                     eff, expanded, imp::cfg::kMoeNvfp4DecodeRows,
+                     svc_.calib == nullptr && !svc_.model->profile().moe_expert_bias_glu, non_gated_experts,
+                     cfg.ffn_activation, expert_down_base, las.dn, raw_sfb},
+                    stream);
+            };
             bool ok = true;
             if (a16_done) {
                 // Routed experts done on FP16 activations (gemm_grouped_nvfp4_f16_tile.h).
@@ -478,13 +529,9 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
                                                   expert_up_base, eff,
                                                   non_gated_experts ? FFNActivation::RELU_SQR
                                                                     : cfg.ffn_activation);
-                    });
-            } else if (run_moe_decode_grouped(
-                           {da_cache, svc_.moe, static_cast<const int32_t*>(routing.expert_offsets.data), n,
-                            ne, d, eff, expanded, imp::cfg::kMoeNvfp4DecodeRows,
-                            svc_.calib == nullptr && !svc_.model->profile().moe_expert_bias_glu,
-                            non_gated_experts, cfg.ffn_activation, expert_down_base, las.dn},
-                           stream)) {
+                    },
+                    [&] { return decode_rows(true); });
+            } else if (decode_rows(false)) {
                 // Decode rows done: gate + up + act + quantize, down (gemm_grouped_nvfp4_decode.h).
             } else {
                 if (!non_gated_experts)

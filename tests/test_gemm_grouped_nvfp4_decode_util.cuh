@@ -42,6 +42,8 @@ struct Weights {
     void *b = nullptr, *sf = nullptr;
     const void** d_b = nullptr;
     const void** d_sf = nullptr;
+    void* raw = nullptr;           // plain [N][K/16] scales per expert (sfb_raw_row_bytes)
+    const void** d_raw = nullptr;  // [ne] pointers into raw
     float* d_alpha = nullptr;
     std::vector<float> alpha;
 
@@ -53,6 +55,7 @@ struct Weights {
         sf_stride = nvfp4_sfatom_size(N, K);
         cudaMalloc(&b, stride * ne);
         cudaMalloc(&sf, sf_stride * ne);
+        cudaMalloc(&raw, size_t(N) * (K / 16) * ne);
         half* w = nullptr;
         cudaMalloc(&w, size_t(N) * K * sizeof(half));
         alpha.resize(ne);
@@ -68,11 +71,18 @@ struct Weights {
             cudaMemcpyAsync(static_cast<char*>(b) + e * stride, cw.data, stride, cudaMemcpyDeviceToDevice, s);
             cudaMemcpyAsync(static_cast<char*>(sf) + e * sf_stride, cw.scale_factors, sf_stride,
                             cudaMemcpyDeviceToDevice, s);
+            cudaMemcpyAsync(static_cast<char*>(raw) + (e * size_t(N) * (K / 16)), q.micro_scales,
+                            size_t(N) * (K / 16), cudaMemcpyDeviceToDevice, s);
             alpha[e] = cw.tensor_scale;
             cudaStreamSynchronize(s);
         }
         cudaFree(w);
         set_ptrs(b, sf);
+        std::vector<const void*> hr(ne);
+        for (int e = 0; e < ne; ++e)
+            hr[e] = static_cast<const char*>(raw) + (e * size_t(N) * (K / 16));
+        cudaMalloc(&d_raw, ne * sizeof(void*));
+        cudaMemcpy(d_raw, hr.data(), ne * sizeof(void*), cudaMemcpyHostToDevice);
     }
     // Pointer arrays into (base, sf_base), e.g. a copy of the slabs at another address.
     void set_ptrs(const void* base, const void* sf_base) {
@@ -91,8 +101,8 @@ struct Weights {
         cudaMemcpy(d_alpha, alpha.data(), ne * sizeof(float), cudaMemcpyHostToDevice);
     }
     void release() {
-        for (void* p :
-             {b, sf, static_cast<void*>(d_b), static_cast<void*>(d_sf), static_cast<void*>(d_alpha)})
+        for (void* p : {b, sf, raw, static_cast<void*>(d_b), static_cast<void*>(d_sf),
+                        static_cast<void*>(d_raw), static_cast<void*>(d_alpha)})
             cudaFree(p);
     }
 };

@@ -123,16 +123,6 @@ __device__ __forceinline__ void tile_prefix_scan(const GArgs& g, int* sp, int n_
         sp[g.ne] = carry;
 }
 
-// 4 B of src (or zeros, src_bytes 0) into smem dst; the lane's full-barrier arrival waits on it (noinc: the
-// barrier count already holds the producer warp's 32 lanes, see the kernel's mbar_init).
-__device__ __forceinline__ void cp_async_4(uint32_t dst, const void* src, uint32_t src_bytes) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;" ::"r"(dst), "l"(src), "r"(src_bytes)
-                 : "memory");
-}
-__device__ __forceinline__ void cp_async_arrive_noinc(uint32_t bar) {
-    asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(bar) : "memory");
-}
-
 // Plain SFB rows [n0, n0 + 128) of K stage kt into the stage's SfAtom slot (sf_word's layout): word (r, c) =
 // UE4M3 groups 8kt + 4c .. + 3 of row r. c = 1 of a half last stage and rows past N are zero-filled.
 __device__ __forceinline__ void produce_raw_sfb(const GArgs& g, uint32_t slot, const uint8_t* rows, int n0,
