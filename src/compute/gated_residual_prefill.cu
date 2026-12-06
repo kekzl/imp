@@ -262,7 +262,7 @@ __device__ __forceinline__ void mma16_(uint32_t (&d)[2], const uint32_t a[4], ui
 
 __global__ void __launch_bounds__(upmix::kCtaThreads) hc_up_mix_kernel(
     const half* __restrict__ low, const half* __restrict__ up, const half* __restrict__ normed,
-    half* __restrict__ out, half* __restrict__ out2, int n, int d, int R, int hc) {
+    half* __restrict__ out, half* __restrict__ out2, half* __restrict__ out3, int n, int d, int R, int hc) {
     using namespace upmix;
     extern __shared__ __align__(128) uint8_t smem[];
     const uint32_t sbase = smem_u32(smem);
@@ -389,6 +389,8 @@ __global__ void __launch_bounds__(upmix::kCtaThreads) hc_up_mix_kernel(
                 *reinterpret_cast<__half2*>(out + o) = r;
                 if (out2)
                     *reinterpret_cast<__half2*>(out2 + o) = r;
+                if (out3)
+                    *reinterpret_cast<__half2*>(out3 + o) = r;
             }
 }
 
@@ -463,13 +465,13 @@ bool hc_norm_inject(const Tensor& x, const Tensor& w, const Tensor* inject, Tens
 }
 
 bool hc_up_mix(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc, int d,
-               cudaStream_t stream, Tensor* out2) {
+               cudaStream_t stream, Tensor* out2, Tensor* out3) {
     const int n = static_cast<int>(low.shape[0]);
     const int R = static_cast<int>(low.shape[1]);
     if (hc != kHc || n < 1 || d % upmix::kBJ != 0 || R % upmix::kBK != 0 || up.shape[1] != R ||
         up.shape[0] != static_cast<int64_t>(hc) * d || up.qtype != QType::F16 || low.qtype != QType::F16 ||
         normed.qtype != QType::F16 || !a16(low.data) || !a16(up.data) || !a16(normed.data) ||
-        !a16(out.data) || (out2 && !a16(out2->data)))
+        !a16(out.data) || (out2 && !a16(out2->data)) || (out3 && !a16(out3->data)))
         return false;
     static const bool carve_ok = cudaFuncSetAttribute(hc_up_mix_kernel,
                                                       cudaFuncAttributePreferredSharedMemoryCarveout,
@@ -479,7 +481,8 @@ bool hc_up_mix(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor
     hc_up_mix_kernel<<<grid, upmix::kCtaThreads, upmix::kSmem, stream>>>(
         static_cast<const half*>(low.data), static_cast<const half*>(up.data),
         static_cast<const half*>(normed.data), static_cast<half*>(out.data),
-        out2 ? static_cast<half*>(out2->data) : nullptr, n, d, R, hc);
+        out2 ? static_cast<half*>(out2->data) : nullptr, out3 ? static_cast<half*>(out3->data) : nullptr, n,
+        d, R, hc);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }

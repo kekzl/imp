@@ -186,8 +186,7 @@ void GemmRouter::rmsnorm_for_smallm_(const Tensor& h, const Tensor& w, Tensor& n
     // residual hands the block a mixed, hc_norm'ed stream), so the norm is the identity.
     // Without this a null weight reaches the kernel and the process dies on an illegal access.
     if (w.data == nullptr) {
-        device_copy_async(no.data, h.data, h.nbytes(),
-                          stream);  // a kernel keeps the PDL chain, a memcpy node cut it
+        svc_.identity_prenorm(h, no, stream);
         return;
     }
     const int K = static_cast<int>(h.shape[1]);

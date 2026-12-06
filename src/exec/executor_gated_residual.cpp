@@ -48,12 +48,15 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
             hc_inject_weights(inj, hc, stream);
         }
     }
-    residual_holds_input_ = true;  // every route below writes mixed (= residual_) as well as h
-    if (hc_up_mix_decode(low, up, normed, h, hc, d, stream, &mixed) ||
-        (n > 1 && hc_up_mix(low, up, normed, h, hc, d, stream, &mixed)))
+    // Every route below writes the block input to h, mixed (= residual_) and norm_out: the block's pre-norm
+    // is the identity, so it neither saves r = h nor copies no = h (exec_services.h).
+    residual_holds_input_ = true;
+    Tensor no = svc_.view_tokens(norm_out_, n);
+    if (hc_up_mix_decode(low, up, normed, h, hc, d, stream, &mixed, &no) ||
+        (n > 1 && hc_up_mix(low, up, normed, h, hc, d, stream, &mixed, &no)))
         return;
     gemm(low, up, mixw, 1.0f, 0.0f, stream);  // [n, lowrank] x [hc*d, lowrank]^T
-    hc_mix(mixw, normed, h, hc, d, stream, &mixed);
+    hc_mix(mixw, normed, h, hc, d, stream, &mixed, &no);
 }
 
 bool GraphExecutor::hc_alloc_(int max_tokens) {
