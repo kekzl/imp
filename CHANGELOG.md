@@ -4,6 +4,9 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed
+- perf(moe): topk reads the fp16 router logits, one kernel permutes, counts and NVFP4-quantizes the decode rows: Qwen4-35B-A3B 32 streams ITL p50 11.34 -> 11.07 ms (#3568)
+
 ## [0.77.0] - 2026-12-05
 
 ### Changed
