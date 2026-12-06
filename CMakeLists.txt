@@ -681,6 +681,7 @@ set(IMP_EXEC_SOURCES
     src/exec/expert_cache_device.cu
     src/exec/expert_cache_prefetch.cu
     src/exec/expert_cache_device_tier.cpp
+    src/exec/expert_cache_device_stage.cu
     src/exec/attention/attention_runner_qsa.cpp
     src/compute/qsa_indexer.cu
     src/exec/weight_handle.cpp
