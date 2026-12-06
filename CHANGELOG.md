@@ -4,8 +4,49 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-06
+
+### Added
+- quantize: --fp8-budget ranks GDN projections and MoE experts, takes a MiB budget (QAD's FP8 set = 1181.25 MiB) and an IMPCAL diagonal score (#3542)
+- qwen4: Qwen4-35B-A3B prompts batch into one ragged prefill (PLE n-gram rows staged per member, dilated conv per member slot) (#3543)
+
 ### Changed
 - perf(moe): topk reads the fp16 router logits, one kernel permutes, counts and NVFP4-quantizes the decode rows: Qwen4-35B-A3B 32 streams ITL p50 11.34 -> 11.07 ms (#3568)
+- deps: cpp-httplib v0.69.0 -> v0.70.0 (client response headers up to 32768 bytes, bounded streaming decompression) (#3540)
+- release bar 2 contests Qwen4-35B-A3B against vLLM's qwen4 image (10 heroes) (#3544)
+- qwen4: batched decode gathers the PLE n-gram rows on the device and pipelines: Qwen4-35B-A3B 32 streams 1698-1732 -> 1823-1824 tok/s (vLLM 1543-1559) (#3548)
+- moe: the grouped NVFP4 GEMM reads expert-cache micro-scales raw, no per-call SfAtom conversion: Qwen4-35B-A3B 32 streams 1799-1814 -> 2031-2060 tok/s (#3550)
+- scheduler: prefill resumes a partly prefilled prompt first (vLLM FCFS), its snapshot tail runs alone: Qwen4-35B-A3B 8 streams x 3.8k prompts TTFT p50 761-929 -> 377-445 ms (#3551)
+- memory: recurrent-snapshot host slabs are written then cudaHostRegister'd, not cudaHostAlloc'd: Qwen4-35B-A3B back-to-back 1-stream TTFT p50 17 -> 14 ms (#3552)
+- moe: a host-expert layer whose cache holds every key runs all experts as one grouped-GEMM block: Qwen4-35B-A3B 32 streams ITL p50 15.7 -> 14.0 ms, 1965-1977 -> 2198-2215 tok/s (#3553)
+- moe: a one-block in-place expert stage writes only B/SFB pointers, one thread per expert: Qwen4-35B-A3B 32 streams ITL p50 14.0 -> 13.5 ms, 2210-2217 -> 2284-2291 tok/s (#3554)
+- moe: host-expert decode rows read in place take the fused grouped decode GEMM on the plain scales: Qwen4-35B-A3B 32 streams ITL p50 13.5 -> 12.6 ms, 2273-2295 -> 2450-2456 tok/s (#3555)
+- moe: the F16 shared expert of host-expert decode rows runs on the side stream after the router GEMM: Qwen4-35B-A3B 32 streams ITL p50 12.6 -> 12.2 ms, 2431-2452 -> 2531-2544 tok/s (#3556)
+- moe: a host-expert layer read in place skips the unread moe_gather: Qwen4-35B-A3B 32 streams 2533-2545 -> 2544-2562 tok/s, ITL p50 12.2 -> 12.1 ms (#3557)
+- moe: decode-row MoE input skips the SfAtom zero pass and folds M_per into the SFA scan: Qwen4-35B-A3B 32 streams 2545-2554 -> 2561-2579 tok/s (#3558)
+- moe: the grouped NVFP4 decode GEMM loads each tile's sources one tile ahead and every M_e at once: Qwen4-35B-A3B 32 streams MoE GEMM 5421 -> 5231 us per step, ITL p50 12.1 -> 11.9 ms (#3559)
+- gemm: FP8 projections at 32 decode rows run 2 CTAs per SM or a 4-CTA cluster: Qwen4-35B-A3B 32 streams 2578-2582 -> 2633-2665 tok/s, ITL p50 11.9 -> 11.7 ms (#3560)
+- sched: prefill serves waiting prompts FCFS by id and ends a ragged forward at its first finished prompt: Qwen4-35B-A3B 8 x 4k prompts goodput 1.52-1.61 -> 2.19 req/s, ITL max 263 -> 121 ms (#3561)
+- snapshot: the recurrent snapshot host tier keeps one pinned slab ready per batch slot: Qwen4-35B-A3B 32 streams TPOT p50 12.0 -> 11.4 ms, ITL max 199 -> 56 ms (#3562)
+- exec: the gated residual keeps the block input in residual and GDN adds into h in one launch: Qwen4-35B-A3B ITL p50 c=1 4.03 -> 3.97 ms, c=8 8.31 -> 8.21 ms, c=32 11.41-11.49 -> 11.34-11.41 ms (#3563)
+- exec: hc_up_mix writes the Qwen4 block input into norm_out and the identity pre-norms skip their copy: Qwen4-35B-A3B ITL p50 c=1 3.97 -> 3.92 ms, c=8 8.20-8.22 -> 8.14-8.15 ms, c=32 11.44-11.45 -> 11.20-11.35 ms (#3564)
+- exec: hc_up_mix applies the hc down activation in its A stages and hc_silu_div leaves the batched path: Qwen4-35B-A3B 32 streams ITL p50 11.25-11.37 -> 11.20-11.30 ms, TPOT p50 11.27-11.35 -> 11.22-11.25 ms (#3566)
+- moe: one kernel adds the routed experts, the shared expert and the residual and runs hc_write at decode rows: Qwen4-35B-A3B 32 streams ITL p50 11.44-11.46 -> 11.15-11.24 ms, TPOT p50 11.39-11.42 -> 11.19 ms (#3565)
+- remove code with zero callers or zero writers: rmsnorm_residual and its kernels, QuantConfig, 6 unwritten InferenceState fields and their branches, 10 write-only fields (-352 lines) (#3567)
+- sched: MoE GDN hybrids with riders prefill up to 1.25 x runtime.prefill_chunk_decode_cap (1280) per step: Qwen4-35B-A3B 8 x 4k prompts TTFT p50 381 -> 343 ms, ITL p99 64.8 -> 66.2-66.5 ms (#3570)
+
+### Fixed
+- model: NVFP4 input_scale audit log overflowed its 64-byte shape buffer on a 4-dim shape with large extents (code-scanning #44, cpp/overflowing-snprintf) (#3539)
+- server: the stop holdback keeps only a tail that can start a stop: thinking-off first content delta on Qwen4-35B-A3B 5-16 ms -> 0.04 ms after the role chunk (#3545)
+- server: /v1/completions streams a whitespace-only first token at once on think models: Qwen4-35B-A3B 1-stream TTFT 19.8-20.6 -> 16.0-16.6 ms (vLLM 14.1-14.7) (#3549)
+- server: /ready answers 503 "warming" until the PLE n-gram device copy is flipped and the graphs are prewarmed while idle: Qwen4-35B-A3B no 0.8 s decode stall and no recapture on the first requests after start (#3571)
+
+### Internal
+- Qwen4-35B-A3B is the README default and lead hero (prefill 27602 vs vLLM 23405 tok/s, decode 248 vs 174 on RTX 5090 32 GB) (#3538)
+- 29 stale docs re-verified against 83cc897b, 14 wrong claims fixed (reserve_floor_pct default 0, kMtpHeadGraphMax 384, Gemma-4 image tokens per soft token), docs_lint 30 -> 0 warnings (#3541)
+- auto-merge Dependabot patch/minor PRs (#3546)
+- roadmap: row 132 done: Qwen3.8-27B --fp8-budget export at QAD's 1181.25 MiB reads prefill PPL 4.5297 vs QAD 4.5326, decode route 4.4725 vs 4.4525 (#3547)
+- changelog: entry for #3568, whose squash subject landed as "wip-route" (#3569)
 
 ## [0.77.0] - 2026-12-05
 
