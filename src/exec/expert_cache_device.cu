@@ -257,12 +257,15 @@ __global__ void expert_stage_touched_range_kernel(const DevExpertSrc* __restrict
                                        (static_cast<size_t>(i) * mb));
     if (expert_offsets[e + 1] == expert_offsets[e] || !s.packed || !s.ms) {
         if (b_ptrs != nullptr && t0 == 0)  // no rows: any valid address
-            b_ptrs[pi] = dp;
+            b_ptrs[pi] = base;
         if (sfb_ptrs != nullptr && t0 == 0)
-            sfb_ptrs[pi] = dm;
+            sfb_ptrs[pi] = base;
         return;
     }
-    const bool in_place = b_ptrs != nullptr && slots.slot_of != nullptr && slots.slot_of[key] >= 0;
+    // A block wider than the stage buffer copies nothing: a key without a slot is read from its source.
+    const bool wide = static_cast<size_t>(gridDim.y) * (pb + mb) > proj_bytes;
+    const bool in_place = b_ptrs != nullptr &&
+                          (wide || (slots.slot_of != nullptr && slots.slot_of[key] >= 0));
     if (b_ptrs != nullptr && t0 == 0)
         b_ptrs[pi] = in_place ? static_cast<const void*>(s.packed) : static_cast<const void*>(dp);
     if (sfb_ptrs != nullptr && t0 == 0)
@@ -521,10 +524,13 @@ bool DeviceExpertCache::stage_touched_range(int layer, const int32_t* expert_off
     const DevExpertLayer& L = layers_[layer];
     // In place only where no slot is ever evicted (every key has one): a read-in-place slot then
     // cannot change under the GEMM.
-    if (L.slots < 3 * L.n_experts || layer_tiered(layer) || !b_ptrs_written)
+    if (!stages_in_place(layer) || !b_ptrs_written)
         b_ptrs = nullptr;
     if (b_ptrs == nullptr)
         sfb_ptrs = nullptr;
+    const bool wide = static_cast<size_t>(n) * (pb + mb) > proj_bytes;
+    if (wide && sfb_ptrs == nullptr)
+        return false;
     for (int p : {proj0, proj1}) {
         if (p < 0)
             continue;
@@ -532,7 +538,7 @@ bool DeviceExpertCache::stage_touched_range(int layer, const int32_t* expert_off
         if (packed_bytes_[i] != pb || ms_bytes_[i] != mb)
             return false;
     }
-    if (static_cast<size_t>(n) * (pb + mb) > proj_bytes || e0 < 0 || e0 >= L.n_experts)
+    if (e0 < 0 || e0 >= L.n_experts)
         return false;
     const DevExpertSrc* src = layer_tiered(layer)
                                   ? tier_stage_src_(layer, expert_offsets, e0, n, proj0, proj1, stream)

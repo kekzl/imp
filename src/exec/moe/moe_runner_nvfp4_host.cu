@@ -262,8 +262,7 @@ bool MoeRunner::stage_nvfp4_layer_(int layer, cudaStream_t stream, const int32_t
 
 bool MoeRunner::stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1, const int32_t* expert_offsets,
                                    cudaStream_t stream) {
-    if (!svc_.moe.layer_stage_buf.get() || !svc_.moe.layer_stage_sf.get() || n <= 0 ||
-        n > svc_.moe.layer_stage_experts)
+    if (!svc_.moe.layer_stage_buf.get() || !svc_.moe.layer_stage_sf.get() || n <= 0)
         return false;
     const auto& ly = svc_.model->layer(layer);
     const std::vector<Tensor>* projs[kExpertProjCount] = {&ly.expert_w_gate, &ly.expert_w_up,
@@ -293,7 +292,8 @@ bool MoeRunner::stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1, con
             return false;
         const auto lay = nvfp4_slot_layout(experts[0].shape[0], experts[0].shape[1] * 2);
         const size_t pb = lay.packed_bytes, mb = lay.ms_bytes;
-        if (static_cast<size_t>(n) * (pb + mb) > svc_.moe.layer_stage_proj_bytes)
+        if (!svc_.moe.layer_stage_sf_raw &&
+            static_cast<size_t>(n) * (pb + mb) > svc_.moe.layer_stage_proj_bytes)
             return false;
         char* packed_dst = static_cast<char*>(svc_.moe.layer_stage_buf.get()) +
                            (static_cast<size_t>(z) * svc_.moe.layer_stage_proj_bytes);
@@ -310,7 +310,8 @@ bool MoeRunner::stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1, con
         const int64_t N = experts[0].shape[0];
         const int64_t K = experts[0].shape[1] * 2;
         const size_t sf_expert = nvfp4_sfatom_size(static_cast<int>(N), static_cast<int>(K));
-        if (static_cast<size_t>(n) * sf_expert > svc_.moe.layer_stage_sf_proj_bytes)
+        if (!svc_.moe.layer_stage_sf_raw &&
+            static_cast<size_t>(n) * sf_expert > svc_.moe.layer_stage_sf_proj_bytes)
             return false;
         if (svc_.moe.layer_stage_sf_raw) {
             // The device wrote this span's pointers: a later SfAtom upload of the same span must not skip.
@@ -385,7 +386,11 @@ bool MoeRunner::run_staged_blocks_(int layer, cudaStream_t stream, const MoeFfnC
     // Stage gate+up of one expert block, run both GEMMs on it, next block; then down per block.
     // Each projection still crosses PCIe once; the buffer holds 2 projections of one block.
     const auto* offs = static_cast<const int32_t*>(ctx.routing.expert_offsets.data);
-    const int blk = svc_.moe.layer_stage_experts, ne = ctx.ne;
+    // A layer staged in place runs all experts as one block (Qwen4-35B-A3B, 32 streams: 4 -> 1 grouped GEMM
+    // per projection, ITL p50 15.7 -> 14.0 ms).
+    const bool one_block = svc_.dev_expert_cache.stages_in_place(layer) &&
+                           svc_.moe.layer_stage_sfb_ptrs.get();
+    const int ne = ctx.ne, blk = one_block ? ne : svc_.moe.layer_stage_experts;
     const int gate_p = std::to_underlying(ExpertProj::Gate), up_p = std::to_underlying(ExpertProj::Up);
     bool ok = blk > 0;
     for (int e0 = 0; ok && e0 < ne; e0 += blk) {
