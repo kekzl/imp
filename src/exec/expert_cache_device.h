@@ -137,6 +137,12 @@ public:
     [[nodiscard]] bool layer_ready(int layer) const {
         return layer >= 0 && layer < static_cast<int>(layers_.size()) && layers_[layer].src;
     }
+    // Every key of `layer` has a slot no eviction takes (pool >= 3 * n_experts, not tiered): staging
+    // reads in place, so stage_touched_range takes a block wider than its stage buffer.
+    [[nodiscard]] bool stages_in_place(int layer) const {
+        return layer_ready(layer) && !layer_tiered(layer) &&
+               layers_[layer].slots >= 3 * layers_[layer].n_experts;
+    }
     // Resolves the layer's routed experts of n_rows decode rows to slots (staging each missed
     // expert once), on `stream`: writes 3 * top_k * n_rows slot indices to `slot_idx_out` (gate, up,
     // down blocks, row-major inside) and the per-slot scales, then copies the misses into the pool.
@@ -175,7 +181,8 @@ public:
     // every expert of the block gets its B pointer there, a slot-resident one pointing at its slot
     // (packed bytes not copied); *b_ptrs_written tells whether that happened.
     // sfb_ptrs (with b_ptrs): the plain micro-scale pointers the same way (slot or staged copy), for a
-    // grouped GEMM that reads them raw (GroupedNvfp4DeviceArgs::sfb_raw_row_bytes).
+    // grouped GEMM that reads them raw (GroupedNvfp4DeviceArgs::sfb_raw_row_bytes). A block wider than
+    // proj_bytes needs both arrays: a key without a slot then points at its mapped source.
     [[nodiscard]] bool stage_touched_range(int layer, const int32_t* expert_offsets, char* stage_buf,
                                            size_t proj_bytes, size_t pb, size_t mb, int e0, int n, int proj0,
                                            int proj1, cudaStream_t stream, const void** b_ptrs = nullptr,
