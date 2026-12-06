@@ -44,6 +44,8 @@ struct Grouped {
     float* d_alpha = nullptr;
     const void** d_bptr = nullptr;
     const void** d_sfbptr = nullptr;
+    void* b_sf_raw = nullptr;  // plain [N][K/16] scales per expert (sfb_raw_row_bytes)
+    const void** d_sfbrawptr = nullptr;
     std::vector<int> off;
     std::vector<int64_t> sfa_off;
 
@@ -63,6 +65,7 @@ struct Grouped {
         sfb_stride = nvfp4_sfatom_size(N, K);
         cudaMalloc(&b, b_stride * ne);
         cudaMalloc(&b_sf, sfb_stride * ne);
+        cudaMalloc(&b_sf_raw, size_t(N) * (K / 16) * ne);
         half* w = nullptr;
         cudaMalloc(&w, size_t(N) * K * sizeof(half));
         alpha.resize(ne);
@@ -80,6 +83,8 @@ struct Grouped {
                             s);
             cudaMemcpyAsync(static_cast<char*>(b_sf) + e * sfb_stride, cw.scale_factors, sfb_stride,
                             cudaMemcpyDeviceToDevice, s);
+            cudaMemcpyAsync(static_cast<char*>(b_sf_raw) + (e * size_t(N) * (K / 16)), q.micro_scales,
+                            size_t(N) * (K / 16), cudaMemcpyDeviceToDevice, s);
             alpha[e] = cw.tensor_scale;
             cudaStreamSynchronize(s);
         }
@@ -102,20 +107,24 @@ struct Grouped {
         cudaMemcpy(d_off, off.data(), (ne + 1) * sizeof(int32_t), cudaMemcpyHostToDevice);
         cudaMemcpy(d_sfa_off, sfa_off.data(), (ne + 1) * sizeof(int64_t), cudaMemcpyHostToDevice);
         cudaMemcpy(d_alpha, alpha.data(), ne * sizeof(float), cudaMemcpyHostToDevice);
-        std::vector<const void*> hb(ne), hsfb(ne);
+        std::vector<const void*> hb(ne), hsfb(ne), hraw(ne);
         for (int e = 0; e < ne; ++e) {
             hb[e] = static_cast<const char*>(b) + e * b_stride;
             hsfb[e] = static_cast<const char*>(b_sf) + e * sfb_stride;
+            hraw[e] = static_cast<const char*>(b_sf_raw) + (e * size_t(N) * (K / 16));
         }
         cudaMalloc(&d_bptr, ne * sizeof(void*));
         cudaMalloc(&d_sfbptr, ne * sizeof(void*));
         cudaMemcpy(d_bptr, hb.data(), ne * sizeof(void*), cudaMemcpyHostToDevice);
         cudaMemcpy(d_sfbptr, hsfb.data(), ne * sizeof(void*), cudaMemcpyHostToDevice);
+        cudaMalloc(&d_sfbrawptr, ne * sizeof(void*));
+        cudaMemcpy(d_sfbrawptr, hraw.data(), ne * sizeof(void*), cudaMemcpyHostToDevice);
         cudaStreamSynchronize(s);
         cudaFree(w);
         cudaFree(x);
     }
-    GroupedNvfp4DeviceArgs args(void* d, bool ptr_mode) const {
+    // raw_sfb: mode (b) with SFB pointers into the plain scale slab.
+    GroupedNvfp4DeviceArgs args(void* d, bool ptr_mode, bool raw_sfb = false) const {
         GroupedNvfp4DeviceArgs g{};
         g.d_M_per = d_M;
         g.d_expert_offsets = d_off;
@@ -130,6 +139,10 @@ struct Grouped {
         g.d_B_ptrs = ptr_mode ? d_bptr : nullptr;
         g.d_SFB_ptrs = ptr_mode ? d_sfbptr : nullptr;
         g.base_D = d;
+        if (raw_sfb) {
+            g.d_SFB_ptrs = d_sfbrawptr;
+            g.sfb_raw_row_bytes = K / 16;
+        }
         return g;
     }
     // Host copy of every bit the kernel reads, for the fp64 reference.
@@ -158,9 +171,10 @@ struct Grouped {
         return h;
     }
     void release() {
-        for (void* p : {a, a_sf, b, b_sf, static_cast<void*>(d_M), static_cast<void*>(d_off),
-                        static_cast<void*>(d_sfa_off), static_cast<void*>(d_alpha),
-                        static_cast<void*>(d_bptr), static_cast<void*>(d_sfbptr)})
+        for (void* p :
+             {a, a_sf, b, b_sf, static_cast<void*>(d_M), static_cast<void*>(d_off),
+              static_cast<void*>(d_sfa_off), static_cast<void*>(d_alpha), static_cast<void*>(d_bptr),
+              static_cast<void*>(d_sfbptr), b_sf_raw, static_cast<void*>(d_sfbrawptr)})
             cudaFree(p);
     }
 };

@@ -30,6 +30,9 @@ struct GroupedNvfp4DeviceArgs {
     const void* const* d_SFB_ptrs;  // mode (b): [n_experts] device array, or nullptr
 
     void* base_D;  // FP16 output base
+    // > 0: SFB is the plain [N][K/16] UE4M3 layout with this row stride (K/16), not SfAtom; the producer warp
+    // writes it into the SfAtom smem slots (an expert-cache slot is read in place, no per-call conversion).
+    int sfb_raw_row_bytes = 0;
 };
 
 // Same operands with the per-expert arrays on the HOST (legacy host-args MoE prefill). Copied into the

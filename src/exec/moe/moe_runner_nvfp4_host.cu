@@ -279,7 +279,11 @@ bool MoeRunner::stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1, con
                               layer, expert_offsets, static_cast<char*>(svc_.moe.layer_stage_buf.get()),
                               svc_.moe.layer_stage_proj_bytes, layout.packed_bytes, layout.ms_bytes, e0, n,
                               p0, p1, stream, svc_.moe.layer_stage_b_ptrs.get(),
-                              svc_.moe.layer_stage_ptr_stride, &b_on_device);
+                              svc_.moe.layer_stage_ptr_stride, &b_on_device,
+                              svc_.moe.layer_stage_sfb_ptrs.get());
+    // SFB pointers written with the B pointers: the GEMM reads the plain scales, no SfAtom conversion
+    // (Qwen4-35B-A3B, 32 rows: convert 2.19 ms of a 17.2 ms decode step).
+    svc_.moe.layer_stage_sf_raw = gathered && b_on_device;
     for (int z = 0; z < 2; ++z) {
         const int p = slot_proj[z];
         if (p < 0)
@@ -308,6 +312,13 @@ bool MoeRunner::stage_nvfp4_block_(int layer, int e0, int n, int p0, int p1, con
         const size_t sf_expert = nvfp4_sfatom_size(static_cast<int>(N), static_cast<int>(K));
         if (static_cast<size_t>(n) * sf_expert > svc_.moe.layer_stage_sf_proj_bytes)
             return false;
+        if (svc_.moe.layer_stage_sf_raw) {
+            // The device wrote this span's pointers: a later SfAtom upload of the same span must not skip.
+            const size_t off = (static_cast<size_t>(p) * svc_.moe.layer_stage_ptr_stride) + e0;
+            if (off < svc_.moe.layer_stage_ptr_sig.size())
+                svc_.moe.layer_stage_ptr_sig[off] = {};
+            continue;
+        }
         char* sf_base = static_cast<char*>(svc_.moe.layer_stage_sf.get()) +
                         (static_cast<size_t>(z) * svc_.moe.layer_stage_sf_proj_bytes);
         convert_nvfp4_moe_scales_to_sfatom(ms_dst, sf_base, n, static_cast<int>(N), static_cast<int>(K),

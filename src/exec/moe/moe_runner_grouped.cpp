@@ -151,6 +151,12 @@ struct MoeDecodeGroupedIn {
     float down_act_scale;  // MoEWorkspace::ActScales::dn
 };
 
+// Staged expert blocks whose SFB pointers the stage kernel wrote raw (MoEWorkspace::layer_stage_sf_raw):
+// the row stride of the plain [N][K/16] scales, else 0 (SfAtom).
+static int staged_sfb_raw_row_bytes(bool staged_blocks, bool raw, int K) {
+    return staged_blocks && raw ? K / 16 : 0;
+}
+
 static bool run_moe_decode_grouped(const MoeDecodeGroupedIn& in, cudaStream_t stream) {
     if (in.n > in.max_rows || !in.eligible ||
         (!in.non_gated && in.act != FFNActivation::GEGLU && in.act != FFNActivation::SWIGLU))
@@ -424,6 +430,8 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
                 dargs.d_B_ptrs = d_B + e0;
                 dargs.d_SFB_ptrs = d_SFB + e0;
                 dargs.base_D = c_base;
+                dargs.sfb_raw_row_bytes = staged_sfb_raw_row_bytes(ctx.staged_blocks,
+                                                                   svc_.moe.layer_stage_sf_raw, K_in);
                 return imp::gemm_grouped_nvfp4_dispatch(n_grp, N_out, K_in, expanded, dargs, stream);
             };
 

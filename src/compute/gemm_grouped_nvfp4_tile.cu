@@ -123,22 +123,54 @@ __device__ __forceinline__ void tile_prefix_scan(const GArgs& g, int* sp, int n_
         sp[g.ne] = carry;
 }
 
-// Producer lane: every tile of this CTA, the B map re-pointed on an expert change.
+// 4 B of src (or zeros, src_bytes 0) into smem dst; the lane's full-barrier arrival waits on it (noinc: the
+// barrier count already holds the producer warp's 32 lanes, see the kernel's mbar_init).
+__device__ __forceinline__ void cp_async_4(uint32_t dst, const void* src, uint32_t src_bytes) {
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;" ::"r"(dst), "l"(src), "r"(src_bytes)
+                 : "memory");
+}
+__device__ __forceinline__ void cp_async_arrive_noinc(uint32_t bar) {
+    asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(bar) : "memory");
+}
+
+// Plain SFB rows [n0, n0 + 128) of K stage kt into the stage's SfAtom slot (sf_word's layout): word (r, c) =
+// UE4M3 groups 8kt + 4c .. + 3 of row r. c = 1 of a half last stage and rows past N are zero-filled.
+__device__ __forceinline__ void produce_raw_sfb(const GArgs& g, uint32_t slot, const uint8_t* rows, int n0,
+                                                int kt, int atoms, int lane) {
+    const int rb = g.a.sfb_raw_row_bytes;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const int w = lane + (i * 32);  // 128 rows x 2 atoms
+        const int r = w >> 1, c = w & 1;
+        const uint32_t dst = slot + (c * 512) + ((r & 31) * 16) + (((r >> 5) & 3) * 4);
+        const bool live = c < atoms && n0 + r < g.N;
+        const uint8_t* src = rows + (static_cast<size_t>(live ? r : 0) * rb) +
+                             static_cast<size_t>((kt * 8) + (live ? c * 4 : 0));
+        cp_async_4(dst, src, live ? 4u : 0u);
+    }
+}
+
+// Producer warp: every tile of this CTA, the B map re-pointed on an expert change. Lane 0 issues the TMA;
+// with plain SFB (g.a.sfb_raw_row_bytes) every lane copies its share of the W scales (produce_raw_sfb).
 __device__ __forceinline__ void produce(const GArgs& g, const Ctx& x, const CUtensorMap& map_a,
-                                        const CUtensorMap& map_b) {
+                                        const CUtensorMap& map_b, int lane) {
+    const bool raw = g.a.sfb_raw_row_bytes > 0;
+    if (!raw && lane != 0)
+        return;
     int ring = 0, cur = -1, slot = 0;
     const CUtensorMap* mb = nullptr;
     for (int t = static_cast<int>(blockIdx.x); t < x.total; t += static_cast<int>(gridDim.x)) {
         const Tile tl = tile_at(g, x.sp, t, x.n_tiles);
-        if (tl.e != cur) {
+        if (tl.e != cur && lane == 0) {
             slot = (slot + 1) % kMapSlots;
             mb = rebind_b(g_maps + ((static_cast<size_t>(blockIdx.x) * kMapSlots + slot) * kMapBytes), map_b,
                           b_ptr(g.a, tl.e));
-            cur = tl.e;
         }
+        cur = tl.e;
         const uint8_t* sfa = static_cast<const uint8_t*>(g.a.base_A_sf) + g.a.d_sfa_offsets[tl.e] +
                              (static_cast<size_t>(tl.m0 / kBM) * x.sf_slab);
-        const uint8_t* sfb = sfb_ptr(g.a, tl.e) + (static_cast<size_t>(tl.n0 / 128) * x.sf_slab);
+        const uint8_t* sfb = sfb_ptr(g.a, tl.e) + (raw ? static_cast<size_t>(tl.n0) * g.a.sfb_raw_row_bytes
+                                                       : static_cast<size_t>(tl.n0 / 128) * x.sf_slab);
         const int row0 = g.a.d_expert_offsets[tl.e] + tl.m0;
         for (int kt = 0; kt < x.KT; ++kt, ++ring) {
             const int s = ring % C::kStages;
@@ -150,21 +182,31 @@ __device__ __forceinline__ void produce(const GArgs& g, const Ctx& x, const CUte
             // K, the second SF atom is zeroed here (a never-written slot could read as a NaN scale).
             const bool half_k = kt == x.KT - 1 && (g.K % C::kBK) != 0;
             const uint32_t sf_bytes = half_k ? C::kSfBytes / 2 : C::kSfBytes;
-            if (half_k) {
-                uint4* z0 = reinterpret_cast<uint4*>(x.smem + (static_cast<size_t>(s) * C::kStageBytes) +
-                                                     C::kSfA + sf_bytes);
-                uint4* z1 = reinterpret_cast<uint4*>(x.smem + (static_cast<size_t>(s) * C::kStageBytes) +
-                                                     C::kSfW + sf_bytes);
-                for (uint32_t i = 0; i < sf_bytes / 16; ++i) {
-                    z0[i] = make_uint4(0, 0, 0, 0);
-                    z1[i] = make_uint4(0, 0, 0, 0);
+            if (raw)
+                produce_raw_sfb(g, sb + C::kSfW, sfb, tl.n0, kt, half_k ? 1 : 2, lane);
+            if (lane == 0) {
+                if (half_k) {
+                    uint4* z0 = reinterpret_cast<uint4*>(x.smem + (static_cast<size_t>(s) * C::kStageBytes) +
+                                                         C::kSfA + sf_bytes);
+                    uint4* z1 = reinterpret_cast<uint4*>(x.smem + (static_cast<size_t>(s) * C::kStageBytes) +
+                                                         C::kSfW + sf_bytes);
+                    for (uint32_t i = 0; i < sf_bytes / 16; ++i) {
+                        z0[i] = make_uint4(0, 0, 0, 0);
+                        if (!raw)
+                            z1[i] = make_uint4(0, 0, 0, 0);
+                    }
                 }
+                // Plain SFB: the W scales are not TMA bytes, the lanes' cp.async arrivals cover them.
+                const uint32_t sfw_tx = raw ? 0u : sf_bytes;
+                mbar_expect_tx(full, C::kTxBytes - (2 * C::kSfBytes) + sf_bytes + sfw_tx);
+                tma_2d(sb, &map_a, kt * (C::kBK / 2), row0, full);
+                tma_2d(sb + C::kATile, mb, kt * (C::kBK / 2), tl.n0, full);
+                bulk_1d(sb + C::kSfA, sfa + (static_cast<size_t>(kt) * C::kSfBytes), sf_bytes, full);
+                if (!raw)
+                    bulk_1d(sb + C::kSfW, sfb + (static_cast<size_t>(kt) * C::kSfBytes), sf_bytes, full);
             }
-            mbar_expect_tx(full, C::kTxBytes - (2 * (C::kSfBytes - sf_bytes)));
-            tma_2d(sb, &map_a, kt * (C::kBK / 2), row0, full);
-            tma_2d(sb + C::kATile, mb, kt * (C::kBK / 2), tl.n0, full);
-            bulk_1d(sb + C::kSfA, sfa + (static_cast<size_t>(kt) * C::kSfBytes), sf_bytes, full);
-            bulk_1d(sb + C::kSfW, sfb + (static_cast<size_t>(kt) * C::kSfBytes), sf_bytes, full);
+            if (raw)
+                cp_async_arrive_noinc(full);
         }
     }
 }
@@ -237,7 +279,7 @@ __global__ void __launch_bounds__(C::kThreads, 1) gemm_grouped_nvfp4_tile_kernel
     const int lane = static_cast<int>(threadIdx.x) & 31;
     if (threadIdx.x == 0) {
         for (int s = 0; s < C::kStages; ++s) {
-            mbar_init(x.bars + s * 8, 1);
+            mbar_init(x.bars + s * 8, g.a.sfb_raw_row_bytes > 0 ? 33 : 1);  // + 32 lanes: produce_raw_sfb
             mbar_init(x.bars + (C::kStages + s) * 8, kMmaThreads / 32);
         }
         asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
@@ -247,8 +289,7 @@ __global__ void __launch_bounds__(C::kThreads, 1) gemm_grouped_nvfp4_tile_kernel
     __syncthreads();
     x.total = x.sp[g.ne];
     if (warp == kMmaThreads / 32) {
-        if (lane == 0)
-            produce(g, x, map_a, map_b);
+        produce(g, x, map_a, map_b, lane);
         return;
     }
     consume(g, x, warp, lane);
@@ -296,6 +337,9 @@ bool gemm_grouped_nvfp4_tile(int n_experts, int N, int K, int expanded, const Gr
                              cudaStream_t stream) {
     if (!gemm_grouped_nvfp4_supports(n_experts, N, K) || expanded <= 0 || args.base_A_packed == nullptr ||
         args.base_A_sf == nullptr || args.base_D == nullptr)
+        return false;
+    // Plain SFB: whole rows of K/16 groups, 4 B words (produce_raw_sfb).
+    if (args.sfb_raw_row_bytes != 0 && (args.sfb_raw_row_bytes < K / 16 || args.sfb_raw_row_bytes % 4 != 0))
         return false;
     CUtensorMap map_a{};
     CUtensorMap map_b{};  // template: rows N, the base is replaced per expert in the kernel
