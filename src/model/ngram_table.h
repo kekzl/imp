@@ -5,6 +5,7 @@
 // buffers come from the main shards.
 // hash() reproduces Qwen4ExpTextNGramEmbedding.forward, gather() the embedding lookup.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -13,6 +14,9 @@
 #include <vector>
 
 namespace imp {
+
+class PinnedBuffer;
+struct PleNGramDevice;
 
 // Pure hash, testable without a checkpoint. `ctx` holds ngram_size-1 tokens before tokens[0]
 // (EOS-filled at a sequence start); a shift never crosses an EOS. ids_out is [n, n_heads].
@@ -82,6 +86,12 @@ public:
     [[nodiscard]] static bool populate_fits(size_t table_bytes, size_t mem_available_bytes) {
         return mem_available_bytes > 0 && table_bytes <= mem_available_bytes / 2;
     }
+    // Batched decode gathers on the device (ple_ngram_gather_device), which lets the decode pipeline
+    // chain steps: a background thread fills a mapped pinned copy of every row when it fits half the
+    // free host RAM (populate_fits). False = not started (no room, unsupported shape, already started).
+    [[nodiscard]] bool start_device_copy();
+    // The copy as a kernel argument, null until it is complete. Host gathers read the copy then too.
+    [[nodiscard]] const PleNGramDevice* device_table() const;
 
 private:
     NGramTable() = default;
@@ -107,6 +117,13 @@ private:
     // Maps every shard page (MADV_POPULATE_READ) after open; the destructor joins it before munmap.
     std::jthread populate_;
     void start_populate_();
+    // start_device_copy: the pinned copy, its kernel argument, the host view of the copy. Written by
+    // dev_copy_ before dev_ready_ is released; the destructor joins dev_copy_ first.
+    std::unique_ptr<PinnedBuffer> dev_pin_;
+    std::unique_ptr<PleNGramDevice> dev_;
+    std::atomic<const uint8_t*> host_rows_{nullptr};
+    std::atomic<bool> dev_ready_{false};
+    std::jthread dev_copy_;
 };
 
 }  // namespace imp

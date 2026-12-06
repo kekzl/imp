@@ -69,6 +69,7 @@ public:
     const Tensor& pli_model_proj() const { return pli_model_proj_; }
     const Tensor& pli_proj_norm() const { return pli_proj_norm_; }
     const NGramTable* ngram_table() const { return ngram_table_.get(); }  // Qwen4Exp PLE, else null
+    NGramTable* ngram_table_mut() { return ngram_table_.get(); }          // Engine::init: device copy
     // Qwen4Exp PLE conv rows of one sequence: (kernel-1)*ngram_size rows x hc*d FP16. 0 without PLE.
     size_t ple_state_bytes() const;
     int n_layers() const { return static_cast<int>(layers_.size()); }

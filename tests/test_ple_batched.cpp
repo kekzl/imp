@@ -8,6 +8,7 @@
 #include <cuda_runtime.h>
 
 #include "compute/ple.h"
+#include "model/ngram_table.h"
 
 #include <cstdint>
 #include <cstring>
@@ -302,6 +303,78 @@ TEST_F(PLEBatched, VerifySnapshotsEqualTheStateAfterOneAndTwoRows) {
     EXPECT_EQ(snap[1], ref[2]) << "row-2 snapshot";
     EXPECT_NE(snap[1], snap[0]) << "control: the two snapshots differ";
     EXPECT_NE(ref[0], ref[2]) << "control: the full commit moved past row 2";
+}
+
+// ple_ngram_gather_device vs ngram_hash + a host gather, three chained steps: the kernel advances each
+// row's context, so step k must hash with the tokens of steps k-2, k-1. Multipliers past 2^63 make the
+// products wrap negative (Python modulo); an EOS inside the window blocks the shift; the table is cut
+// short so some ids fall outside it (zero rows).
+TEST_F(PLEBatched, DeviceGatherMatchesHostHashAndGather) {
+    constexpr int kHeads = 4, kNGram = 3, kHeadDim = 32, kRows = 5, kEos = 7, kSteps = 3;
+    const int64_t mult[kNGram] = {static_cast<int64_t>(0x9E3779B97F4A7C15ull), 1000003,
+                                  static_cast<int64_t>(0xC2B2AE3D27D4EB4Full)};
+    const int64_t vocab[kHeads] = {1009, 1013, 997, 1021};
+    int64_t off[kHeads] = {};
+    for (int h = 1; h < kHeads; h++)
+        off[h] = off[h - 1] + vocab[h - 1];
+    const int64_t total = off[kHeads - 1] + vocab[kHeads - 1] - 400;  // cut: the top ids are out of range
+    std::mt19937 rng(3);
+    std::vector<uint8_t> table(static_cast<size_t>(total) * kHeadDim);
+    for (auto& b : table)
+        b = static_cast<uint8_t>(rng());
+
+    PleNGramDevice t;
+    t.total_rows = total;
+    for (int g = 0; g < kNGram; g++)
+        t.multipliers[g] = mult[g];
+    for (int h = 0; h < kHeads; h++) {
+        t.offsets[h] = off[h];
+        t.vocab_sizes[h] = vocab[h];
+    }
+    t.head_dim = kHeadDim;
+    t.n_heads = kHeads;
+    t.ngram_size = kNGram;
+    t.eos = kEos;
+    Dev d_table(table.size());
+    h2d(d_table.p, table);
+    t.rows = static_cast<const uint8_t*>(d_table.p);
+
+    // Row 1 starts at a sequence start (EOS-filled), row 3 carries an EOS that reaches step 1's window.
+    std::vector<int32_t> ctx = {11, 12, kEos, kEos, 31, 32, 41, kEos, 51, 52};
+    const int32_t steps[kSteps][kRows] = {{100, 200, 300, 400, 500},
+                                          {101, kEos, 301, 401, 501},
+                                          {102, 202, 302, 402, 502}};
+    Dev d_ctx(ctx.size() * sizeof(int32_t));
+    Dev d_tok(kRows * sizeof(int32_t));
+    Dev d_out(static_cast<size_t>(kRows) * kHeads * kHeadDim);
+    h2d(d_ctx.p, ctx);
+    const NGramHashParams p{mult, off, vocab, kNGram, kHeads, kEos};
+    int zero_rows = 0;
+    for (int k = 0; k < kSteps; k++) {
+        h2d(d_tok.p, std::vector<int32_t>(steps[k], steps[k] + kRows));
+        ple_ngram_gather_device(t, static_cast<const int32_t*>(d_tok.p), static_cast<int32_t*>(d_ctx.p),
+                                kRows, static_cast<uint8_t*>(d_out.p), nullptr);
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        const auto got = d2h<uint8_t>(d_out.p, static_cast<size_t>(kRows) * kHeads * kHeadDim);
+        for (int s = 0; s < kRows; s++) {
+            int64_t ids[kHeads];
+            ngram_hash(p, &ctx[static_cast<size_t>(s) * (kNGram - 1)], &steps[k][s], 1, ids);
+            for (int h = 0; h < kHeads; h++) {
+                const uint8_t* g = &got[((static_cast<size_t>(s) * kHeads) + h) * kHeadDim];
+                std::vector<uint8_t> want(kHeadDim, 0);
+                if (ids[h] < total)
+                    std::memcpy(want.data(), &table[static_cast<size_t>(ids[h]) * kHeadDim], kHeadDim);
+                else
+                    zero_rows++;
+                ASSERT_EQ(std::memcmp(g, want.data(), kHeadDim), 0)
+                    << "step " << k << " row " << s << " head " << h;
+            }
+            ctx[static_cast<size_t>(s) * 2] = ctx[(static_cast<size_t>(s) * 2) + 1];
+            ctx[(static_cast<size_t>(s) * 2) + 1] = steps[k][s];
+        }
+        EXPECT_EQ(d2h<int32_t>(d_ctx.p, ctx.size()), ctx) << "context advance, step " << k;
+    }
+    EXPECT_GT(zero_rows, 0) << "control: no id fell outside the cut table";
 }
 
 }  // namespace

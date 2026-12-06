@@ -465,6 +465,15 @@ public:
         dev_expert_cache_.take_over(stream);
         return layer_extras_.ple_stage_decode_step(ids, n, n_seq, ple_ctx, stream);
     }
+    // The same host work for a batched decode step (n == n_seq > 1) on the device n-gram table: only the
+    // rows' contexts cross. True = InferenceState::ple_device_ctx; false = take prepare_decode_step_host.
+    [[nodiscard]] bool prepare_decode_step_device(int n, int n_seq, const int32_t* ple_ctx,
+                                                  cudaStream_t stream) {
+        if (n != n_seq || n_seq < 2 || !layer_extras_.ple_device_live())
+            return false;
+        dev_expert_cache_.take_over(stream);
+        return layer_extras_.ple_stage_decode_ctx(ple_ctx, n_seq, stream);
+    }
     // Test hook: the state a failed T2 take of the q8_1/d8 scratch leaves (MoE decode -> FP16 arm).
     void drop_dp4a_scratch_for_test() {
         qscratch_.q8_1_buf = {};

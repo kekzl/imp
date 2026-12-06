@@ -39,11 +39,11 @@ Method: both engines on one client (`tools/analysis/vllm_conc_ab.sh`), 3 alterna
 
 ## Now
 
-No open row. A new row takes the next free number (135), ranked by what an agent workload notices first.
+No open row. A new row takes the next free number (136), ranked by what an agent workload notices first.
 
 ## Next
 
-No open row. Closed rows, 125-134 included, are in the [archive ledger](archive/ROADMAP_LEDGER_2026_12_02.md).
+No open row. Closed rows, 125-135 included, are in the [archive ledger](archive/ROADMAP_LEDGER_2026_12_02.md).
 
 ## Later
 

@@ -125,6 +125,19 @@ imp also wins TTFT/pp512 outright (2.1-3.4x, vLLM has a flat-cost small-M regime
 | imp v0.76.0 | 23025.3 (23006.7-23043.8) | 248.20 (248.15-248.24) |
 | vLLM qwen4 image | 23405.1 (23384.7-23426.1) | 174.35 (174.33-174.37) |
 
+Concurrent streams: fresh server per arm, `max_batch_size` = streams, aggregate completion tok/s, median over waves, two trials (both listed).
+
+[PROV: commit=e6d42c0e date=2026-12-06 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.0 path=server-api cmd=`docs/audit/qwen4_conc_2026_12_06/run.sh`
+       n=2 trials x 2-3 waves note=imp = e6d42c0e + PLE device n-gram gather (row 135), vllm/vllm-openai:qwen4 sha256 63a160da; harness_md5=ecbd3107;
+       raw logs docs/audit/qwen4_conc_2026_12_06]
+
+| streams x prompt | imp | vLLM qwen4 image |
+|---|---:|---:|
+| 8 x 37 tok | **940.5 / 938.4** | 920.2 / 920.3 |
+| 8 x 16000 tok | **301.2 / 299.4** | 295.5 / 295.3 |
+| 32 x 37 tok | **1824.0 / 1823.4** | 1543.4 / 1559.1 |
+| 32 x 16000 tok | **305.0 / 304.3** | 301.6 / 301.0 |
+
 ## Qwen3.8-27B, imp vs vLLM
 
 Fresh server per arm, engine defaults (imp `--max-concurrent N --set runtime.max_batch_size=N`, vLLM `--max-num-seqs N --max-model-len 16384`), 300-token greedy answers, `ignore_eos`, completion tokens / wall, median of 3 trials (range).

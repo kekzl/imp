@@ -249,16 +249,21 @@ inline const int32_t* ple_step_context(int ctx_len, int32_t eos,
     return out.data();
 }
 
-// The decode step's host work (GraphExecutor::prepare_decode_step_host) with each row's PLE
-// context. True = PLE rows staged for this step (InferenceState::ple_host_ready).
-[[nodiscard]] inline bool prepare_decode_step_host(GraphExecutor& ex, const Model& model,
-                                     const std::vector<std::shared_ptr<Request>>& rows, const Batch& batch,
-                                     cudaStream_t stream) {
+// The decode step's host work with each row's PLE context: on the device n-gram table the rows' contexts
+// are uploaded and the forward gathers (InferenceState::ple_device_ctx), else
+// GraphExecutor::prepare_decode_step_host stages the rows (InferenceState::ple_host_ready).
+inline void prepare_decode_step(GraphExecutor& ex, const Model& model,
+                                const std::vector<std::shared_ptr<Request>>& rows, const Batch& batch,
+                                cudaStream_t stream, InferenceState& state) {
     const int32_t* ctx = ple_step_context(ex.layer_extras().ple_context_len(),
                                           model.config().ple_eos_token_id, rows, batch.positions,
                                           batch.total_tokens, ex.layer_extras().ngram_step_scratch());
-    return ex.prepare_decode_step_host(batch.token_ids.data(), batch.total_tokens,
-                                       static_cast<int>(rows.size()), ctx, stream);
+    const int n_seq = static_cast<int>(rows.size());
+    state.ple_device_ctx = ctx != nullptr && ex.layer_extras().ple_device_live() &&
+                           ex.prepare_decode_step_device(batch.total_tokens, n_seq, ctx, stream);
+    if (!state.ple_device_ctx)
+        state.ple_host_ready = ex.prepare_decode_step_host(batch.token_ids.data(), batch.total_tokens, n_seq,
+                                                           ctx, stream);
 }
 
 // D2H copy, then stream sync; the first failure is returned.

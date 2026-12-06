@@ -64,6 +64,13 @@ namespace imp {
 // per-subsystem engine_*.cpp translation units.
 
 namespace {
+// Qwen4Exp PLE: batched decode gathers on the device (and pipelines) once this background copy lands
+// (Engine::ple_device_flip_ flips it, NGramTable::start_device_copy gates it on host RAM).
+void start_ple_device_copy(Model& model, int max_batch_size) {
+    if (max_batch_size > 1 && model.ngram_table_mut() != nullptr)
+        (void)model.ngram_table_mut()->start_device_copy();
+}
+
 // After warmup's raise_ceiling (it refuses once the worker runs). Needs relaxed capture (get_capture_mode):
 // a global capture would forbid the worker's driver calls while the engine captures. The retry window
 // starts with serving: init growth (replan) always reads free VRAM.
@@ -260,6 +267,13 @@ void Engine::invalidate_forward_graphs(const char* reason) {
         g.invalidate();
     IMP_LOG_INFO("forward graphs invalidated (%s): graph epoch -> %llu", reason,
                  static_cast<unsigned long long>(epoch));
+}
+
+void Engine::ple_device_flip_() {
+    // The PLE block of a batched decode forward switches to the device gather: re-capture. No pipeline
+    // is in flight before the switch (DecodeGraphRunner::batch_eligible refuses PLE without it).
+    if (executor_->layer_extras().ple_device_poll(decode_stream()))
+        invalidate_forward_graphs("PLE device n-gram table ready");
 }
 
 bool Engine::lora_set(int id) {
@@ -550,6 +564,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     if (!init_features())
         return false;
     MemAccount::instance().checkpoint("04_features");
+    start_ple_device_copy(*model_, rt_.max_batch_size);
     if (!runtime_config_.runtime.warmup) {
         IMP_LOG_INFO("Warmup SKIPPED (runtime.warmup=false)");
         // kv_cache.fp8_scale=calibrate still needs its static scale.
