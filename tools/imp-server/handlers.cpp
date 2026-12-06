@@ -150,13 +150,12 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
     // per-server regime decision) - a container operator never sees the startup log.
     if (state.model && state.model->model && state.model->model->mtp_head_available_unloaded_) {
         body["mtp_head_available"] = true;
+        const char* declined = state.mtp_auto_declined.load(std::memory_order_relaxed);
         body["mtp_head_hint"] =
-            state.runtime_config.speculative->mtp_k == 0 && state.resolved_max_batch_size != 1
-                ? "this checkpoint ships an MTP head; speculative.mtp_k=auto left it unloaded "
-                  "because this server takes concurrent requests and is not a GDN hybrid "
-                  "(MTP drafts for one request at a time). "
-                  "--set speculative.mtp_k=2 --set speculative.ngram=false forces it: measured "
-                  "+27-30% single-stream decode on Qwen3.8-27B-NVFP4 thinking chats (2026-08-27)."
+            declined != nullptr
+                ? std::string(
+                      "this checkpoint ships an MTP head; speculative.mtp_k=auto left it unloaded: ") +
+                      declined + ". --set speculative.mtp_k=2 --set speculative.ngram=false forces it."
                 : "this checkpoint ships an MTP head that is not loaded "
                   "(speculative.mtp_k=0). --set speculative.mtp_k=2 --set "
                   "speculative.ngram=false measured +27-30% single-stream decode on "
@@ -770,8 +769,10 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
     const int engine_batch = imp::tools::mtp_auto_engine_batch(state.runtime_config,
                                                                state.resolved_max_batch_size, gdn_hybrid,
                                                                mtp_k, head_loaded, head_k_cap);
-    imp::tools::mtp_auto_finalize(state.runtime_config, mtp_k, head_loaded, head_k_cap,
-                                  imp::tools::mtp_auto_serving(engine_batch, gdn_hybrid));
+    state.mtp_auto_declined.store(
+        imp::tools::mtp_auto_finalize(state.runtime_config, mtp_k, head_loaded, head_k_cap,
+                                      imp::tools::mtp_auto_serving(engine_batch, gdn_hybrid)),
+        std::memory_order_relaxed);
     // The enable call below takes the RESOLVED depth, not the requested one.
     mtp_k = state.runtime_config.speculative->mtp_k;
     if (mtp_k <= 0)

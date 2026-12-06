@@ -273,9 +273,30 @@ TEST(MtpAuto, BoundVerifyBatchIsForAOneChatAutoHybridOnly) {
 TEST(MtpAuto, ConcurrentHybridKeepsTheHeadDecline) {
     RuntimeConfig cfg;
     const int k = tools::mtp_auto_request_k(cfg);
-    tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/-1,
-                             tools::MtpAutoServing::ConcurrentHybrid);
+    const char* why = tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/-1,
+                                               tools::MtpAutoServing::ConcurrentHybrid);
     EXPECT_EQ(cfg.speculative->mtp_k, 0);
+    // /health names this reason, not "not a GDN hybrid" (Qwen4-35B-A3B is one).
+    ASSERT_NE(why, nullptr);
+    EXPECT_NE(std::string(why).find("qwen4_exp"), std::string::npos) << why;
+    EXPECT_EQ(std::string(why).find("not a GDN hybrid"), std::string::npos) << why;
+}
+
+// The decline reason is the one /health serves: set exactly when auto turns a loaded head off.
+TEST(MtpAuto, DeclineReasonOnlyWhenAutoDeclines) {
+    RuntimeConfig on;
+    EXPECT_EQ(tools::mtp_auto_finalize(on, tools::mtp_auto_request_k(on), /*head_loaded=*/true, 0,
+                                       tools::MtpAutoServing::ConcurrentHybrid),
+              nullptr)
+        << "auto took the head";
+    RuntimeConfig other;
+    const char* why = tools::mtp_auto_finalize(other, tools::mtp_auto_request_k(other), /*head_loaded=*/true,
+                                               0, tools::MtpAutoServing::ConcurrentOther);
+    ASSERT_NE(why, nullptr);
+    EXPECT_NE(std::string(why).find("not a GDN hybrid"), std::string::npos) << why;
+    RuntimeConfig none;
+    EXPECT_EQ(tools::mtp_auto_finalize(none, tools::mtp_auto_request_k(none), /*head_loaded=*/false), nullptr)
+        << "no head: /health has nothing to explain";
 }
 
 TEST(MtpAuto, DeterminismOutranksTheSpeedup) {

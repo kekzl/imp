@@ -45,8 +45,9 @@ int mtp_auto_request_k(const RuntimeConfig& cfg);
 // to the documented default rather than leave ngram off with nothing drafting.
 // head_auto_k_cap > 0 (mtp_auto_k_cap of the loaded head) caps the auto depth only, < 0 turns
 // auto off for that head; explicit settings pass through. ConcurrentOther declines.
-void mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, int head_auto_k_cap = 0,
-                       MtpAutoServing serving = MtpAutoServing::SingleStream);
+// Returns why auto declined a loaded head (/health names it), nullptr otherwise.
+const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, int head_auto_k_cap = 0,
+                              MtpAutoServing serving = MtpAutoServing::SingleStream);
 
 // Phase 2 for a caller that stashes the pending runtime config BEFORE the load (imp-cli):
 // finalize, re-publish the resolved config so Engine::init takes it, return the depth to

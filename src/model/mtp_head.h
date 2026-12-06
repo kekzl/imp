@@ -234,8 +234,8 @@ struct MtpHead {
 };
 
 // speculative.mtp_k=auto depth for this head: 0 = kMtpAutoK, < 0 = auto declines the head.
-// Qwen4Exp declines: k=1 decodes 53.15 vs 65.31 tok/s k=0 (-18.6 %, 4 prompts x 3, #2272),
-// head holds 2400 MiB VRAM.
+// Qwen4Exp declines: Flash-Next k=1 53.15 vs 65.31 tok/s k=0 (-18.6 %, #2272); Qwen4-35B-A3B
+// greedy k=2 230-244 vs 233-239 tok/s at 68 % accepted, sampled chats draft 0 (2026-12-06).
 inline constexpr int kMtpAutoDeclines = -1;
 inline int mtp_auto_k_cap(const MtpHead& head) {
     return head.layout == MtpLayout::Qwen4Exp ? kMtpAutoDeclines : 0;
