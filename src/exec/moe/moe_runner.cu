@@ -37,6 +37,7 @@
 #include "compute/attention.h"
 #include "compute/attention_cublas.h"
 #include "compute/attention_paged.h"
+#include "compute/moe_route_quant.h"
 #include "compute/moe_routing.h"
 #include "compute/sampling.h"
 #include "compute/ssm.h"
@@ -313,8 +314,22 @@ void MoeRunner::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnCont
     // routing and the routed GEMVs; phase 8 joins and adds in the serial order (bit-identical output).
     if (ctx.will_decode_fast && ly.nvfp4_moe_up_ptr != nullptr && ly.nvfp4_moe_down_ptr != nullptr)
         (void)fork_shared_expert_(layer, stream, ctx.d, ctx.no);
+
+    // Non-gated expert FFN detection: no gate weights (Nemotron uses SiLU(up(x)) instead of SwiGLU)
+    // Note: can't use expert_w_gate.empty() because loader pre-allocates the vector for all layers.
+    // Instead check if gate data is actually present (packed or first unpacked entry).
+    ctx.non_gated_experts = (ly.expert_gate_packed.data == nullptr &&
+                             (ly.expert_w_gate.empty() || ly.expert_w_gate[0].data == nullptr));
+
+    // Decode rows bound for the grouped NVFP4 path: the routing permute launch also writes its gate/up input.
+    const MoeRouteQuantOut gate_up_q = gate_up_route_quant(
+        svc_, layer, ctx,
+        !host_decode_rows_ok_(layer, ctx.n, ctx.top_k) &&
+            (svc_.dev_expert_cache.stages_in_place(layer) || moe_grouped_will_use_device_args_(layer, ctx)));
+    route_quant_ = gate_up_q.x != nullptr ? &gate_up_q : nullptr;
     compute_moe_routing(layer, stream, ctx.n, ctx.d, ctx.ne, ctx.top_k, router_in, ctx.fp32_gate_logits_ready,
                         ctx.will_decode_fast, router_bias_ptr, use_sigmoid, norm_weights, ctx.routing);
+    ctx.gate_up_quantized = route_quantized_;
     (void)fork_staged_shared_expert_(layer, stream, ctx.n, ctx.d, ctx.no);
 
     // Per-expert tensor views for grouped GEMM, two paths: pre-dequanted
@@ -323,12 +338,6 @@ void MoeRunner::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnCont
     // Packed F16 experts need no dequant: the per-expert views into the pack are the FP16 weights.
     ctx.use_packed_dequant = (ly.expert_up_packed.data != nullptr && svc_.moe.dequant_buf.get() != nullptr &&
                               ly.expert_up_packed.qtype != QType::F16);
-
-    // Non-gated expert FFN detection: no gate weights (Nemotron uses SiLU(up(x)) instead of SwiGLU)
-    // Note: can't use expert_w_gate.empty() because loader pre-allocates the vector for all layers.
-    // Instead check if gate data is actually present (packed or first unpacked entry).
-    ctx.non_gated_experts = (ly.expert_gate_packed.data == nullptr &&
-                             (ly.expert_w_gate.empty() || ly.expert_w_gate[0].data == nullptr));
 
     // Validate expert_d_ff matches packed tensor shapes (critical for buffer offsets)
     if (ctx.use_packed_dequant) {

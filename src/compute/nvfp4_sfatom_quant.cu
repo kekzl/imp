@@ -180,18 +180,9 @@ __device__ __forceinline__ void quantize_micro_block_nvfp4(const half* input_row
                                                            uint8_t* packed_out_row, uint8_t* sfa_target,
                                                            float act_scale) {
     float vals[kSFVecSize];
-    float local_absmax = 0.0f;
-    const half2* src_h2 = reinterpret_cast<const half2*>(input_row_base +
-                                                         (static_cast<int64_t>(k_group) * kSFVecSize));
-    // #2218 bounded: i * 2 <= 14 (loop i < kSFVecSize / 2, kSFVecSize = 16 at :174)
-#pragma unroll
-    for (int i = 0; i < kSFVecSize / 2; i++) {
-        half2 h2 = src_h2[i];
-        vals[static_cast<ptrdiff_t>(i * 2)] = __half2float(h2.x);
-        vals[(i * 2) + 1] = __half2float(h2.y);
-        local_absmax = fmaxf(local_absmax,
-                             fmaxf(fabsf(vals[static_cast<ptrdiff_t>(i * 2)]), fabsf(vals[(i * 2) + 1])));
-    }
+    const float local_absmax = nvfp4_load_block16_fp16(input_row_base +
+                                                           (static_cast<int64_t>(k_group) * kSFVecSize),
+                                                       vals);
     quantize_micro_block_nvfp4_from_vals(vals, local_absmax, packed_out_row, k_group, sfa_target, act_scale);
 }
 
@@ -603,7 +594,9 @@ void nvfp4_report_scale_clipping() {
         IMP_LOG_WARN(
             "[NVFP4] prompt SwiGLU-quant epilogue clipped a micro-block scale (absmax > 2688, #1544)");
     unsigned int clipped = 0;
-    if (cudaMemcpyFromSymbol(&clipped, g_nvfp4_scale_clipped, sizeof(clipped)) != cudaSuccess || clipped == 0)
+    const bool own = cudaMemcpyFromSymbol(&clipped, g_nvfp4_scale_clipped, sizeof(clipped)) == cudaSuccess &&
+                     clipped != 0;
+    if (!own && !moe_route_quant_scale_clipped())
         return;
     IMP_LOG_WARN(
         "[NVFP4] at least one activation micro-block had absmax above the UE4M3 scale ceiling "

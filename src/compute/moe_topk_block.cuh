@@ -8,13 +8,19 @@
 #include "compute/warp_reduce.cuh"
 
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 #include <cfloat>
 #include <cstdint>
 
 namespace imp {
 
+// Router logit as fp32: an fp16 logit widens exactly, so fp16 and fp16_to_fp32'd input give the same bits.
+__device__ __forceinline__ float gating_logit(float v) { return v; }
+__device__ __forceinline__ float gating_logit(half v) { return __half2float(v); }
+
 // Softmax gating (Mixtral, DeepSeek, etc.) into s_probs; s_warp holds BLOCK_SIZE / WARP_SIZE floats.
-__device__ __forceinline__ void gating_softmax_probs(const float* __restrict__ logits, int n_experts,
+template <class LogitT>
+__device__ __forceinline__ void gating_softmax_probs(const LogitT* __restrict__ logits, int n_experts,
                                                      float* s_probs, float* s_warp) {
     constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
     const int tid = threadIdx.x;
@@ -23,7 +29,7 @@ __device__ __forceinline__ void gating_softmax_probs(const float* __restrict__ l
     // Step 1: Find max for numerical stability
     float local_max = -FLT_MAX;
     for (int i = tid; i < n_experts; i += blockDim.x) {
-        local_max = fmaxf(local_max, logits[i]);
+        local_max = fmaxf(local_max, gating_logit(logits[i]));
     }
     local_max = warp_reduce_max(local_max);
 
@@ -45,7 +51,7 @@ __device__ __forceinline__ void gating_softmax_probs(const float* __restrict__ l
     // Step 2: Compute exp and sum for softmax
     float local_sum = 0.0f;
     for (int i = tid; i < n_experts; i += blockDim.x) {
-        local_sum += expf(logits[i] - gmax);
+        local_sum += expf(gating_logit(logits[i]) - gmax);
     }
     local_sum = warp_reduce_sum(local_sum);
 
@@ -63,7 +69,7 @@ __device__ __forceinline__ void gating_softmax_probs(const float* __restrict__ l
 
     // Step 3: Compute softmax probabilities
     for (int i = tid; i < n_experts; i += blockDim.x) {
-        s_probs[i] = expf(logits[i] - gmax) * inv_sum;
+        s_probs[i] = expf(gating_logit(logits[i]) - gmax) * inv_sum;
     }
 }
 

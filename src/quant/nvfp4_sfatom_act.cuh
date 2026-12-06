@@ -7,6 +7,7 @@
 #include "quant/nvfp4_pack.cuh"
 
 #include <cuda_fp16.h>
+#include <cstddef>
 #include <cstdint>
 
 namespace imp {
@@ -25,6 +26,23 @@ __device__ __host__ __forceinline__ int sfatom_offset(int row, int k_group, int 
     int atom_offset = (n0 * 16) + (n1 * 4) + k_local;
     int tile_base = ((tile_row * n_k_tiles) + tile_k) * 512;
     return tile_base + atom_offset;
+}
+
+// 16 fp16 values of one block as fp32 into vals, returns their absmax: the load of the FP16 SfAtom quantizers
+// (nvfp4_sfatom_quant.cu, moe_route_quant.cu). Moved verbatim from nvfp4_sfatom_quant.cu.
+__device__ __forceinline__ float nvfp4_load_block16_fp16(const half* src, float (&vals)[16]) {
+    float local_absmax = 0.0f;
+    const half2* src_h2 = reinterpret_cast<const half2*>(src);
+    // #2218 bounded: i * 2 <= 14 (loop i < 8)
+#pragma unroll
+    for (int i = 0; i < 8; i++) {
+        half2 h2 = src_h2[i];
+        vals[static_cast<ptrdiff_t>(i * 2)] = __half2float(h2.x);
+        vals[(i * 2) + 1] = __half2float(h2.y);
+        local_absmax = fmaxf(local_absmax,
+                             fmaxf(fabsf(vals[static_cast<ptrdiff_t>(i * 2)]), fabsf(vals[(i * 2) + 1])));
+    }
+    return local_absmax;
 }
 
 // One 16-value block: UE4M3 scale into *ue (nvfp4_encode_micro_scale: clamp [2^-9, 448]), FP4 byte i = values
