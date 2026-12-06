@@ -342,6 +342,8 @@ void AttnLayerPass::plan_o_fusion_beta1() {
 }
 
 void AttnLayerPass::save_residual_if_unfused() {
+    if (ex.svc_.residual_holds_input)
+        return;  // gated residual: hc_read_ already left h in r
     if (!will_fuse_o_residual && !will_fuse_o_beta1 && !will_fuse_o_dequant_beta1 && !will_fuse_o_nvfp4 &&
         !using_fp32_accum) {
         // Kernel copy, not cudaMemcpyAsync: a memcpy node has no programmatic

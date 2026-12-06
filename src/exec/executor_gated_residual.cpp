@@ -48,6 +48,7 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
             hc_inject_weights(inj, hc, stream);
         }
     }
+    residual_holds_input_ = true;  // every route below writes mixed (= residual_) as well as h
     if (hc_up_mix_decode(low, up, normed, h, hc, d, stream, &mixed) ||
         (n > 1 && hc_up_mix(low, up, normed, h, hc, d, stream, &mixed)))
         return;
@@ -81,11 +82,13 @@ bool GraphExecutor::hc_alloc_(int max_tokens) {
     };
     const bool ok = mk(hc_hidden_, hc * d, "hc_hidden") && mk(hc_normed_, hc * d, "hc_normed") &&
                     mk(hc_mixw_, hc * d, "hc_mixw") && mk(hc_low_, cfg.hc_lowrank, "hc_low") &&
-                    mk(hc_inj_, hc, "hc_inj") && mk(hc_mixed_, d, "hc_mixed");
+                    mk(hc_inj_, hc, "hc_inj");
+    // mixed lives in residual_: the block input then needs no r = h save (residual_holds_input_).
+    hc_mixed_ = svc_.view_tokens(residual_, max_tokens);
     if (ok)
         IMP_LOG_INFO("gated residual: hc=%d lowrank=%d, %d streams x %d wide, %.1f MiB for %d tokens", hc,
                      cfg.hc_lowrank, hc, d,
-                     ((3.0 * hc * d) + cfg.hc_lowrank + hc + (1.0 * d)) * max_tokens * es / (1024.0 * 1024.0),
+                     ((3.0 * hc * d) + cfg.hc_lowrank + hc) * max_tokens * es / (1024.0 * 1024.0),
                      max_tokens);
     return ok;
 }
@@ -99,6 +102,7 @@ void GraphExecutor::hc_free_() {
 }
 
 void GraphExecutor::hc_write_(int n, cudaStream_t stream) {
+    residual_holds_input_ = false;
     const auto& cfg = model_->config();
     Tensor h = svc_.view_tokens(hidden_, n);
     Tensor mixed = svc_.view_tokens(hc_mixed_, n);

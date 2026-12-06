@@ -186,7 +186,8 @@ void GemmRouter::rmsnorm_for_smallm_(const Tensor& h, const Tensor& w, Tensor& n
     // residual hands the block a mixed, hc_norm'ed stream), so the norm is the identity.
     // Without this a null weight reaches the kernel and the process dies on an illegal access.
     if (w.data == nullptr) {
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(no.data, h.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
+        device_copy_async(no.data, h.data, h.nbytes(),
+                          stream);  // a kernel keeps the PDL chain, a memcpy node cut it
         return;
     }
     const int K = static_cast<int>(h.shape[1]);

@@ -415,7 +415,9 @@ void GdnLayerPass::input_projection() {
     // Save residual + RMSNorm; the M=1 out-projection with the residual in its epilogue
     // (gdn_out_residual_m1_ok_) never reads r, so skip the save there. Kernel copy, not
     // cudaMemcpyAsync: a memcpy node has no programmatic edge, cutting the PDL chain once per layer.
-    const bool skip_residual_save = !dump_hidden_dir() && mx.gdn_out_residual_m1_ok_(ly, n, h, ctx.mode);
+    // Gated residual: hc_read_ already left h in r.
+    const bool skip_residual_save = mx.svc_.residual_holds_input ||
+                                    (!dump_hidden_dir() && mx.gdn_out_residual_m1_ok_(ly, n, h, ctx.mode));
     if (!skip_residual_save)
         device_copy_async(r.data, h.data, h.nbytes(), stream);
     // Producer fusion: quantizes into the small-M scratch inside the norm
@@ -892,8 +894,12 @@ void GdnLayerPass::out_projection() {
         // Per-element dump: linear_attn_out post-ssm_out GEMM, pre-residual.
         // Compare to llama's `linear_attn_out-{layer}` from eval-callback.
         dump_tensor_npy("gdn_linear_attn_out", out_buf, stream, layer, mx.svc_.cur_decode_step);
-        elementwise_add(out_buf, r, stream);
-        device_copy_async(h.data, out_buf.data, h.nbytes(), stream);
+        if (out_buf.qtype == QType::F16) {
+            elementwise_add_store(out_buf, r, h, stream);  // h = out + r: the add and the copy in one launch
+        } else {
+            elementwise_add(out_buf, r, stream);
+            device_copy_async(h.data, out_buf.data, h.nbytes(), stream);
+        }
     }
 }
 
