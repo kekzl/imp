@@ -377,9 +377,13 @@ bool MoeRunner::moe_batch_decode_uncapturable() const {
     return svc_.has_moe && pre_dequant_internal::has_f16_experts(*svc_.model);
 }
 
-// [calibration] keeps the gather: the per-expert statistics read moe_.gathered.
+// [calibration] keeps the gather: the per-expert statistics read moe_.gathered. A host-expert layer read in
+// place runs the grouped device-args path on its staged copy, whose gate/up quantize gathers ctx.no itself
+// (quantize_fp16_to_nvfp4_sfatom_moe_gather); the cuBLAS fallbacks gather lazily (moe_gather_if_skipped).
 bool MoeRunner::moe_skip_gather_(int layer, const MoeFfnContext& ctx) const {
-    return !svc_.calib && moe_grouped_will_use_device_args_(layer, ctx);
+    const bool staged = svc_.dev_expert_cache.stages_in_place(layer) &&
+                        !svc_.model->profile().moe_expert_bias_glu;
+    return !svc_.calib && (staged || moe_grouped_will_use_device_args_(layer, ctx));
 }
 
 bool MoeRunner::moe_grouped_will_use_device_args_(int layer, const MoeFfnContext& ctx) const {

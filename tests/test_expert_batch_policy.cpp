@@ -53,7 +53,7 @@ TEST(ExpertBatchPolicy, AdmittedBatchIsTheSmallerOfEngineBatchAndDecodeCap) {
 TEST(ExpertBatchPolicy, WarnsPastDeviceRowsWithBudgetAndSlots) {
     // 422 slots/layer x 48 layers x 0.88 MiB (Flash-Next): 17.39 GiB.
     const size_t bytes = 422ull * 48 * 922746;
-    const std::string w = host_expert_batch_warning(16, true, false, bytes, 422);
+    const std::string w = host_expert_batch_warning(16, true, false, false, bytes, 422);
     EXPECT_NE(w.find("max_batch_size 16"), std::string::npos) << w;
     EXPECT_NE(w.find("past 8"), std::string::npos) << w;
     EXPECT_NE(w.find("expert cache 17.41 GiB"), std::string::npos) << w;
@@ -61,15 +61,17 @@ TEST(ExpertBatchPolicy, WarnsPastDeviceRowsWithBudgetAndSlots) {
 }
 
 TEST(ExpertBatchPolicy, WarnsOnTieredLayersAtAnyBatch) {
-    const std::string w = host_expert_batch_warning(2, true, true, 1ull << 30, 100);
+    const std::string w = host_expert_batch_warning(2, true, true, false, 1ull << 30, 100);
     EXPECT_NE(w.find("on host expert tier layers"), std::string::npos) << w;
 }
 
 TEST(ExpertBatchPolicy, NoWarningWhenTheDeviceCacheRunsTheRows) {
-    EXPECT_TRUE(host_expert_batch_warning(8, true, false, 1ull << 30, 100).empty());
-    EXPECT_TRUE(host_expert_batch_warning(1, true, true, 1ull << 30, 100).empty());
-    EXPECT_TRUE(host_expert_batch_warning(16, false, false, 1ull << 30, 100).empty());
-    EXPECT_TRUE(host_expert_batch_warning(0, true, false, 0, 0).empty());
+    EXPECT_TRUE(host_expert_batch_warning(8, true, false, false, 1ull << 30, 100).empty());
+    EXPECT_TRUE(host_expert_batch_warning(1, true, true, false, 1ull << 30, 100).empty());
+    EXPECT_TRUE(host_expert_batch_warning(16, false, false, false, 1ull << 30, 100).empty());
+    EXPECT_TRUE(host_expert_batch_warning(0, true, false, false, 0, 0).empty());
+    // Qwen4-35B-A3B: 768 slots for 256 experts, every layer read in place: 32 decode rows run as one launch.
+    EXPECT_TRUE(host_expert_batch_warning(32, true, false, true, 17ull << 30, 768).empty());
 }
 
 }  // namespace

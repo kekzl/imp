@@ -26,7 +26,7 @@
 
 namespace imp {
 
-// Decode routing (tokens x top-8 over 128 experts), weights rotated over 4 copies per projection (L2 holds
+// Decode routing (tokens x top-8 over mm.ne experts), weights rotated over 4 copies per projection (L2 holds
 // one layer, not four). Unfused: tile gate + tile up + sfa prep + act-quantize + tile down; fused: decode
 // gate_up + decode down. Per-layer us, informational.
 TEST_F(GroupedNvfp4DecodeTest, Bench) {
@@ -35,16 +35,18 @@ TEST_F(GroupedNvfp4DecodeTest, Bench) {
         int d, eff;
         MoeDecodeEpi epi;
         FFNActivation act;
+        int ne;
     };
     constexpr int kCopies = 4;
     std::fprintf(stderr, "%-8s %4s %5s | %7s %7s %7s %7s %7s | %7s %7s %7s\n", "model", "tok", "rows", "gate",
                  "up", "actq", "down", "sum", "gate_up", "down", "sum");
-    for (const M mm : {M{"gemma4", 2816, 704, MoeDecodeEpi::kGeglu, FFNActivation::GEGLU},
-                       M{"qwen3moe", 2048, 768, MoeDecodeEpi::kSwiglu, FFNActivation::SWIGLU}}) {
+    for (const M mm : {M{"gemma4", 2816, 704, MoeDecodeEpi::kGeglu, FFNActivation::GEGLU, 128},
+                       M{"qwen3moe", 2048, 768, MoeDecodeEpi::kSwiglu, FFNActivation::SWIGLU, 128},
+                       M{"qwen4", 2048, 512, MoeDecodeEpi::kSwiglu, FFNActivation::SWIGLU, 256}}) {
         Weights g, u, dn;
-        g.build(128, mm.eff, mm.d, 0x10u, 0.05f, s_);
-        u.build(128, mm.eff, mm.d, 0x20u, 0.05f, s_);
-        dn.build(128, mm.d, mm.eff, 0x30u, 0.05f, s_);
+        g.build(mm.ne, mm.eff, mm.d, 0x10u, 0.05f, s_);
+        u.build(mm.ne, mm.eff, mm.d, 0x20u, 0.05f, s_);
+        dn.build(mm.ne, mm.d, mm.eff, 0x30u, 0.05f, s_);
         // kCopies slabs per projection; copy c of every projection lives at its own address.
         std::vector<void*> slabs;
         auto copies = [&](Weights& w) {
@@ -62,15 +64,31 @@ TEST_F(GroupedNvfp4DecodeTest, Bench) {
             return v;
         };
         const auto cg = copies(g), cu = copies(u), cd = copies(dn);
+        // Plain [N][K/16] scales at a fresh address, its [ne] pointer array; both freed with the slabs.
+        auto raw_copy = [&](const Weights& w) {
+            const size_t per = size_t(w.N) * (w.K / 16);
+            void* r = nullptr;
+            cudaMalloc(&r, per * w.ne);
+            cudaMemcpy(r, w.raw, per * w.ne, cudaMemcpyDeviceToDevice);
+            std::vector<const void*> hr(w.ne);
+            for (int e = 0; e < w.ne; ++e)
+                hr[e] = static_cast<const char*>(r) + (e * per);
+            const void** d = nullptr;
+            cudaMalloc(&d, w.ne * sizeof(void*));
+            cudaMemcpy(d, hr.data(), w.ne * sizeof(void*), cudaMemcpyHostToDevice);
+            slabs.push_back(r);
+            slabs.push_back(static_cast<void*>(d));
+            return d;
+        };
         for (int tokens : {4, 16, 32, 64}) {
             Acts x;
-            x.build(decode_routing(128, tokens, 8, 100 + tokens), mm.d, s_);
+            x.build(decode_routing(mm.ne, tokens, 8, 100 + tokens), mm.d, s_);
             const int rows = x.M_total;
             void *g16 = nullptr, *u16 = nullptr, *dpk = nullptr, *dsf = nullptr, *out = nullptr,
                  *dec = nullptr;
             int64_t* d_off2 = nullptr;
             uint8_t** d_bases = nullptr;
-            const size_t act_bytes = gemm_grouped_nvfp4_decode_act_bytes(128, rows, mm.eff);
+            const size_t act_bytes = gemm_grouped_nvfp4_decode_act_bytes(mm.ne, rows, mm.eff);
             // Unfused down input is SfAtom (128-row slabs per active expert), not the decode M16 layout:
             // sized by act_bytes the act quantize overran it and the down tile faulted, misaligned address
             // (Gemma-4, 4 tokens: 163344 B needed, 35200 held).
@@ -83,8 +101,8 @@ TEST_F(GroupedNvfp4DecodeTest, Bench) {
             cudaMalloc(&dsf, sfa_bytes);
             cudaMalloc(&dec, act_bytes);
             cudaMalloc(&out, size_t(rows) * mm.d * 2);
-            cudaMalloc(&d_off2, 129 * sizeof(int64_t));
-            cudaMalloc(&d_bases, 128 * sizeof(void*));
+            cudaMalloc(&d_off2, (mm.ne + 1) * sizeof(int64_t));
+            cudaMalloc(&d_bases, mm.ne * sizeof(void*));
             Acts down_in;  // the unfused down GEMM's A view: dpk / dsf at the prep offsets
             down_in = x;
             down_in.a = dpk;
@@ -132,42 +150,67 @@ TEST_F(GroupedNvfp4DecodeTest, Bench) {
                 at(wg[c], cg[c]);
                 at(wu[c], cu[c]);
                 at(wd[c], cd[c]);
+                for (Weights* w : {&wg[c], &wu[c], &wd[c]})
+                    w->d_raw = raw_copy(*w);  // plain-scale copy c (an expert-cache slot read in place)
             }
             const double t_g = timed([&](int c) {
-                (void)gemm_grouped_nvfp4_tile(128, mm.eff, mm.d, rows, tile_args(x, wg[c], g16), s_);
+                (void)gemm_grouped_nvfp4_tile(mm.ne, mm.eff, mm.d, rows, tile_args(x, wg[c], g16), s_);
             });
             const double t_u = timed([&](int c) {
-                (void)gemm_grouped_nvfp4_tile(128, mm.eff, mm.d, rows, tile_args(x, wu[c], u16), s_);
+                (void)gemm_grouped_nvfp4_tile(mm.ne, mm.eff, mm.d, rows, tile_args(x, wu[c], u16), s_);
             });
             const double t_a = timed([&](int) {
-                compute_sfa_offsets_device(x.d_M, d_off2, 128, mm.eff, s_, d_bases, dsf);
-                bzero_sfa_active(dsf, d_off2, 128, sfa_bytes, s_);
+                compute_sfa_offsets_device(x.d_M, d_off2, mm.ne, mm.eff, s_, d_bases, dsf);
+                bzero_sfa_active(dsf, d_off2, mm.ne, sfa_bytes, s_);
                 fused_act_quantize_fp16_to_nvfp4_sfatom_moe(g16, u16, dpk, d_bases, x.d_off, rows, mm.eff,
-                                                            128, mm.act, s_);
+                                                            mm.ne, mm.act, s_);
             });
             const double t_d = timed([&](int c) {
-                (void)gemm_grouped_nvfp4_tile(128, mm.d, mm.eff, rows, tile_args(down_in, wd[c], out), s_);
+                (void)gemm_grouped_nvfp4_tile(mm.ne, mm.d, mm.eff, rows, tile_args(down_in, wd[c], out), s_);
             });
             const double t_gu = timed([&](int c) {
                 (void)gemm_grouped_nvfp4_decode(
-                    128, mm.eff, mm.d, rows, mm.epi,
+                    mm.ne, mm.eff, mm.d, rows, mm.epi,
                     dec_args(x, wu[c], &wg[c], dec,
                              static_cast<char*>(dec) + gemm_grouped_nvfp4_decode_act_sf_offset(rows, mm.eff),
                              false),
                     s_);
             });
             const double t_fd = timed([&](int c) {
-                (void)gemm_grouped_nvfp4_decode(128, mm.d, mm.eff, rows, MoeDecodeEpi::kF16,
+                (void)gemm_grouped_nvfp4_decode(mm.ne, mm.d, mm.eff, rows, MoeDecodeEpi::kF16,
                                                 dec_args(fused_in, wd[c], nullptr, out, nullptr, true), s_);
+            });
+            // The same two launches on plain scales (sfb_raw_row_bytes), as a host-expert layer read in
+            // place.
+            const double t_gu_raw = timed([&](int c) {
+                GroupedNvfp4DecodeArgs a = dec_args(x, wu[c], &wg[c], dec,
+                                                    static_cast<char*>(dec) +
+                                                        gemm_grouped_nvfp4_decode_act_sf_offset(rows, mm.eff),
+                                                    false);
+                a.d_SFB_ptrs = wu[c].d_raw;
+                a.d_SFG_ptrs = wg[c].d_raw;
+                a.sfb_raw_row_bytes = mm.d / 16;
+                (void)gemm_grouped_nvfp4_decode(mm.ne, mm.eff, mm.d, rows, mm.epi, a, s_);
+            });
+            const double t_fd_raw = timed([&](int c) {
+                GroupedNvfp4DecodeArgs a = dec_args(fused_in, wd[c], nullptr, out, nullptr, true);
+                a.d_SFB_ptrs = wd[c].d_raw;
+                a.sfb_raw_row_bytes = mm.eff / 16;
+                (void)gemm_grouped_nvfp4_decode(mm.ne, mm.d, mm.eff, rows, MoeDecodeEpi::kF16, a, s_);
             });
             ASSERT_EQ(cudaStreamSynchronize(s_), cudaSuccess);
             int active = 0;
             for (int v : x.M_per)
                 active += v > 0 ? 1 : 0;
-            std::fprintf(stderr,
-                         "%-8s %4d %5d | %7.1f %7.1f %7.1f %7.1f %7.1f | %7.1f %7.1f %7.1f  (experts %d)\n",
-                         mm.name, tokens, rows, t_g, t_u, t_a, t_d, t_g + t_u + t_a + t_d, t_gu, t_fd,
-                         t_gu + t_fd, active);
+            // Weight bytes the fused kernels stream (packed FP4 + one UE4M3 per 16), active experts only.
+            const double proj_b = static_cast<double>(mm.eff) * mm.d * (0.5 + (1.0 / 16));
+            std::fprintf(
+                stderr,
+                "%-8s %4d %5d | %7.1f %7.1f %7.1f %7.1f %7.1f | %7.1f %7.1f %7.1f  (experts %d, %.0f / %.0f "
+                "GB/s; plain scales %.1f / %.1f us, %.0f / %.0f GB/s)\n",
+                mm.name, tokens, rows, t_g, t_u, t_a, t_d, t_g + t_u + t_a + t_d, t_gu, t_fd, t_gu + t_fd,
+                active, 2 * active * proj_b / (t_gu * 1e3), active * proj_b / (t_fd * 1e3), t_gu_raw,
+                t_fd_raw, 2 * active * proj_b / (t_gu_raw * 1e3), active * proj_b / (t_fd_raw * 1e3));
             for (int c = 0; c < kCopies; ++c)
                 for (Weights* w : {&wg[c], &wu[c], &wd[c]}) {
                     cudaFree(static_cast<void*>(w->d_b));

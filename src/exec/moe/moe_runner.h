@@ -50,8 +50,13 @@ public:
     // captured decode step then replays correctly); the engine demotes graphs otherwise.
     [[nodiscard]] bool init_device_expert_cache();
     [[nodiscard]] bool device_expert_cache_covers_host_layers() const;
-    // Any MoE layer served from the host expert tier (decode rows run one at a time there).
-    [[nodiscard]] bool device_expert_cache_tiered() const;
+    // tiered: a MoE layer served from the host expert tier (decode rows run one at a time there). in_place:
+    // every cached layer holds all its experts (DeviceExpertCache::stages_in_place), false without one.
+    struct ExpertCacheLayout {
+        bool tiered = false;
+        bool in_place = false;
+    };
+    [[nodiscard]] ExpertCacheLayout device_expert_cache_layout() const;
     // Rows a captured verify chunk may carry when every MoE layer is host-resident NVFP4 served
     // per row by the device expert cache (the captured decode path); 0 = not that layout.
     int moe_host_rows_capture_max() const;

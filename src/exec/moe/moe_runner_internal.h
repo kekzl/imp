@@ -7,6 +7,8 @@
 #include "quant/dequant_gpu.h"
 #include "exec/expert_cache.h"
 #include "exec/moe_workspace.h"
+#include "exec/moe_ffn_context.h"
+#include "compute/moe_routing.h"
 #include "exec/nvfp4_expert_offload.h"
 #include "model/model_config.h"
 #include <cuda_fp16.h>
@@ -23,6 +25,17 @@ namespace imp {
 // launches expert GEMMs with garbage geometry -> misaligned address at
 // launch (#855 class, root-caused on Nemotron-H NVFP4 in #847). Only the
 // grouped NVFP4 device-args path records cleanly; every host-args path must fail the capture loudly (#858).
+// moe_gather into ws.gathered unless ctx.moe_gather_done: a path that reads it after moe_skip_gather_ skipped
+// it.
+inline void moe_gather_if_skipped(MoEWorkspace& ws, QType dt, MoeFfnContext& ctx, cudaStream_t stream) {
+    if (ctx.moe_gather_done)
+        return;
+    int64_t gath_shape[2] = {static_cast<int64_t>(ctx.expanded), static_cast<int64_t>(ctx.d)};
+    Tensor gathered(ws.gathered.data, dt, 2, gath_shape, true);
+    moe_gather(ctx.no, ctx.routing, gathered, stream);
+    ctx.moe_gather_done = true;
+}
+
 inline void moe_host_args_capture_guard(cudaStream_t stream) {
     cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(stream, &st) == cudaSuccess && st != cudaStreamCaptureStatusNone)

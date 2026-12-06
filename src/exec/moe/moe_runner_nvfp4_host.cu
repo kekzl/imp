@@ -148,11 +148,18 @@ bool MoeRunner::device_expert_cache_covers_host_layers() const {
     return true;
 }
 
-bool MoeRunner::device_expert_cache_tiered() const {
-    for (int i = 0; i < svc_.model->config().n_layers; ++i)
-        if (svc_.dev_expert_cache.layer_tiered(i))
-            return true;
-    return false;
+MoeRunner::ExpertCacheLayout MoeRunner::device_expert_cache_layout() const {
+    ExpertCacheLayout l;
+    bool all = true;
+    for (int i = 0; i < svc_.model->config().n_layers; ++i) {
+        l.tiered = l.tiered || svc_.dev_expert_cache.layer_tiered(i);
+        if (svc_.dev_expert_cache.layer_ready(i)) {
+            all = all && svc_.dev_expert_cache.stages_in_place(i);
+            l.in_place = true;
+        }
+    }
+    l.in_place = l.in_place && all;
+    return l;
 }
 
 bool MoeRunner::stage_nvfp4_layer_(int layer, cudaStream_t stream, const int32_t* expert_offsets,
