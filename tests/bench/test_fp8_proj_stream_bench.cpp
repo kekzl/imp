@@ -23,9 +23,11 @@ TEST_F(FP8ProjStreamTest, Sweep) {
     if (getenv("IMP_FP8_PROJ_SWEEP") == nullptr)
         GTEST_SKIP() << "set IMP_FP8_PROJ_SWEEP=1 to run the projection sweep";
     const int variants[] = {1, 0};
-    // Flash-Next GDN in / gate / out, attention q / o, DSpark drafter (Qwen3-8B) q / gate-up / down / lm_head
+    // Flash-Next GDN in / gate / out, attention q / o, DSpark drafter (Qwen3-8B) q / gate-up / down /
+    // lm_head, Qwen4-35B-A3B GDN qkv / z / out + attention k
     const std::pair<int, int> shapes[] = {{10240, 2560}, {6144, 2560},  {2560, 6144},  {12288, 2560},
-                                          {4096, 4096},  {24576, 4096}, {4096, 12288}, {151936, 4096}};
+                                          {4096, 4096},  {24576, 4096}, {4096, 12288}, {151936, 4096},
+                                          {8192, 2048},  {4096, 2048},  {2048, 4096},  {512, 2048}};
     constexpr size_t kPoolBytes = size_t{320} << 20;  // > 96 MB L2 by 3.3x
     constexpr int kMaxRows = 32;
     cudaEvent_t t0, t1;
