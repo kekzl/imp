@@ -66,6 +66,7 @@ F-10) — always a finding that got fixed while the ledger kept calling it open.
 Named in the 07-29 audit §15.12 as D6 — the delta is per-dtype control flow in the hottest
 loop, and the shared part is already factored out.
 
+- **Top-k gating block form beside the warp form** (`src/compute/moe_topk_gating.cu`): the warp form serves `n_experts <= 256` without group limits, the block form group-limited routers (Ling, DeepSeek `moe_n_group`) and more than 256 experts; `expert_cache_route.cuh` reuses `moe_topk_block.cuh`. A tier, not a leftover (`AUDIT_DEBT_2026_12_07.md` F-3).
 - **Paged-decode kernels per KV dtype** — `src/compute/attention_paged.cu`,
   `attention_paged_fp8.cu`, `attention_paged_fp8_tile.cu`, `attention_paged_int4.cu`,
   `attention_paged_int8.cu`, `attention_paged_nvfp4.cu`, `attention_paged_nvfp4_tc.cu`.
