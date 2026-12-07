@@ -292,6 +292,12 @@ bool validate_tool_choice(const json& body, httplib::Response& res) {
         return true;
     }
 
+    // A typed object this server cannot honour ({"type":"allowed_tools","allowed_tools":{"mode":
+    // "required"}}, "custom") ran as "auto": a caller demanding a call got prose with 200 (Qwen4,
+    // 0/3 calls). 400, as /v1/responses answers the same shape.
+    if (tc.is_object() && tc.contains("type") && tc["type"].is_string() && tc["type"] != "function")
+        return reject("unsupported \"tool_choice\" type \"" + tc["type"].get<std::string>() +
+                      "\" (a string, or {\"type\":\"function\",\"function\":{\"name\":...}})");
     if (!tc.is_object() || !tc.contains("function") || !tc["function"].is_object())
         return true;  // shapes this server does not interpret are left alone
     const std::string want = tc["function"].value("name", "");
