@@ -591,15 +591,18 @@ void MoeRunner::run_moe_decode_nvfp4_host(const MoeDecodeNvfp4HostArgs& a) {
                                                         ms_off[std::to_underlying(ExpertProj::Gate)],
                                                         slot_scales, slots_per_layer, eff, d);
         // gate and up sit in DIFFERENT slots, so the one-index fused gate+up
-        // kernel cannot express both. Two decodes still collapse 2*top_k
-        // weight launches into 2 - the same trade the GGUF slot path makes.
+        // kernel cannot express both: one pair launch, two index sets.
         // flags != null: only entries with flags[j] == want (0 = all three projections hit).
         // The activation covers all nk entries in both passes: it writes act_buf, never its inputs.
         auto gated = [&](const int32_t* flags, int want) {
-            gemv_nvfp4_moe_decode(gate_view, gate_idx, norm_ptr, gate_buf, eff, d, /*x_stride=*/d, nk, stream,
-                                  /*x_group=*/top_k, flags, want);
-            gemv_nvfp4_moe_decode(up_view, up_idx, norm_ptr, up_buf, eff, d, /*x_stride=*/d, nk, stream,
-                                  /*x_group=*/top_k, flags, want);
+            if (!gemv_nvfp4_moe_decode_pair(gate_view, gate_idx, gate_buf, up_view, up_idx, up_buf, norm_ptr,
+                                            eff, d, /*x_stride=*/d, nk, stream, /*x_group=*/top_k, flags,
+                                            want)) {
+                gemv_nvfp4_moe_decode(gate_view, gate_idx, norm_ptr, gate_buf, eff, d, /*x_stride=*/d, nk,
+                                      stream, /*x_group=*/top_k, flags, want);
+                gemv_nvfp4_moe_decode(up_view, up_idx, norm_ptr, up_buf, eff, d, /*x_stride=*/d, nk, stream,
+                                      /*x_group=*/top_k, flags, want);
+            }
             apply_expert_activation(gate_buf, up_buf, act_buf, /*non_gated=*/false, nk, eff,
                                     svc_.compute_dtype, cfg.ffn_activation, stream);
             const int x_group = 1;  // down reads its own entry's activation row

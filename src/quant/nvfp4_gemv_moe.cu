@@ -130,16 +130,15 @@ __global__ void gemv_nvfp4_moe_gate_up_mr_kernel(
         out[((size_t)expert_slot * rows) + row] = __float2half(acc);
 }
 
-// Multi-row MoE NVFP4 decode (single weight matrix, e.g., non-gated up or down).
+// Multi-row MoE NVFP4 decode rows of one block (single weight matrix, e.g., non-gated up or down):
+// the code both MR decode kernels below run.
 template <int NR>
-__global__ void gemv_nvfp4_moe_decode_mr_kernel(const uint8_t* __restrict__ packed_data,
-                                                const uint8_t* __restrict__ micro_scales,
-                                                const float* __restrict__ tensor_scales,
-                                                const int32_t* __restrict__ expert_indices,
-                                                const half* __restrict__ x, half* __restrict__ y, int rows,
-                                                int K, size_t expert_stride_packed, size_t expert_stride_ms,
-                                                int x_stride, int blocks_per_expert, int x_group,
-                                                const int32_t* __restrict__ entry_flags, int want) {
+__device__ __forceinline__ void moe_decode_mr_rows(
+    const uint8_t* __restrict__ packed_data, const uint8_t* __restrict__ micro_scales,
+    const float* __restrict__ tensor_scales, const int32_t* __restrict__ expert_indices,
+    const half* __restrict__ x, half* __restrict__ y, int rows, int K, size_t expert_stride_packed,
+    size_t expert_stride_ms, int x_stride, int blocks_per_expert, int x_group,
+    const int32_t* __restrict__ entry_flags, int want) {
     const int expert_slot = blockIdx.x / blocks_per_expert;
     if (entry_flags && entry_flags[expert_slot] != want)
         return;
@@ -166,6 +165,42 @@ __global__ void gemv_nvfp4_moe_decode_mr_kernel(const uint8_t* __restrict__ pack
     acc = warp_reduce(acc);
     if (lane == 0)
         y[((size_t)expert_slot * rows) + row] = __float2half(acc);
+}
+
+template <int NR>
+__global__ void gemv_nvfp4_moe_decode_mr_kernel(const uint8_t* __restrict__ packed_data,
+                                                const uint8_t* __restrict__ micro_scales,
+                                                const float* __restrict__ tensor_scales,
+                                                const int32_t* __restrict__ expert_indices,
+                                                const half* __restrict__ x, half* __restrict__ y, int rows,
+                                                int K, size_t expert_stride_packed, size_t expert_stride_ms,
+                                                int x_stride, int blocks_per_expert, int x_group,
+                                                const int32_t* __restrict__ entry_flags, int want) {
+    moe_decode_mr_rows<NR>(packed_data, micro_scales, tensor_scales, expert_indices, x, y, rows, K,
+                           expert_stride_packed, expert_stride_ms, x_stride, blocks_per_expert, x_group,
+                           entry_flags, want);
+}
+
+// One matrix of a decode pair: its own weights, slot indices and output.
+struct MoeDecodeMat {
+    const uint8_t* packed;
+    const uint8_t* ms;
+    const float* ts;
+    const int32_t* idx;
+    half* y;
+};
+
+// Two MR decodes of one shape in one launch, blockIdx.y picks the matrix: gate and up of a host-expert
+// layer sit in different slots, which the one-index gate+up kernel cannot express. Same rows code.
+template <int NR>
+__global__ void gemv_nvfp4_moe_decode_pair_mr_kernel(MoeDecodeMat m0, MoeDecodeMat m1,
+                                                     const half* __restrict__ x, int rows, int K,
+                                                     size_t expert_stride_packed, size_t expert_stride_ms,
+                                                     int x_stride, int blocks_per_expert, int x_group,
+                                                     const int32_t* __restrict__ entry_flags, int want) {
+    const MoeDecodeMat m = blockIdx.y == 0 ? m0 : m1;
+    moe_decode_mr_rows<NR>(m.packed, m.ms, m.ts, m.idx, x, m.y, rows, K, expert_stride_packed,
+                           expert_stride_ms, x_stride, blocks_per_expert, x_group, entry_flags, want);
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +263,25 @@ void gemv_nvfp4_moe_decode(const NvFP4MoEQuantResult& w, const int32_t* expert_i
                     rows, K, w.expert_stride_packed, w.expert_stride_ms, x_stride, rows, x_group, entry_flags,
                     want);
     }
+}
+
+bool gemv_nvfp4_moe_decode_pair(const NvFP4MoEQuantResult& w0, const int32_t* idx0, half* y0,
+                                const NvFP4MoEQuantResult& w1, const int32_t* idx1, half* y1, const half* x,
+                                int rows, int K, int x_stride, int top_k, cudaStream_t stream, int x_group,
+                                const int32_t* entry_flags, int want) {
+    if (!use_moe_multirow(K) || w0.expert_stride_packed != w1.expert_stride_packed ||
+        w0.expert_stride_ms != w1.expert_stride_ms)
+        return false;
+    constexpr int NR = kMoeMrNr;
+    const int blocks_per_expert = (rows + NR - 1) / NR;
+    auto mat = [](const NvFP4MoEQuantResult& w, const int32_t* idx, half* y) {
+        return MoeDecodeMat{reinterpret_cast<const uint8_t*>(w.packed_data),
+                            reinterpret_cast<const uint8_t*>(w.micro_scales), w.tensor_scales, idx, y};
+    };
+    pdl::launch(gemv_nvfp4_moe_decode_pair_mr_kernel<NR>, dim3(top_k * blocks_per_expert, 2), dim3(NR * 32),
+                size_t(0), stream, mat(w0, idx0, y0), mat(w1, idx1, y1), x, rows, K, w0.expert_stride_packed,
+                w0.expert_stride_ms, x_stride, blocks_per_expert, x_group, entry_flags, want);
+    return true;
 }
 
 template <int NR>
