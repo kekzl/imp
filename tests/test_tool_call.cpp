@@ -286,6 +286,12 @@ TEST(ToolChoiceEnforcement, AZeroArgToolStaysEnforced) {
             const auto env = collect_forced_bare_args_tool(f, tools, named_choice(name));
             EXPECT_EQ(env.name, name) << imp::chat_template_family_name(f);
             EXPECT_EQ(json::parse(env.params).value("additionalProperties", true), false) << name;
+            // The forced text comes back out of the family's parser as one call with `{}`.
+            std::atomic<int> id{0};
+            auto [content, calls] = parse_tool_calls(f, env.open + "{}" + env.close, id, {});
+            ASSERT_EQ(calls.size(), 1u) << env.open;
+            EXPECT_EQ(calls[0].name, name);
+            EXPECT_EQ(json::parse(calls[0].arguments), json::object());
         }
     }
 }
