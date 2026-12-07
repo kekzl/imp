@@ -383,6 +383,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/looped_kernels.cu
     src/compute/layernorm.cu
     src/compute/layernorm_rowblock.cu
+    src/compute/ssm_group_rmsnorm.cu
     src/compute/fp32_residual_norm.cu
     src/compute/mla_kv_assemble.cu
     src/compute/mla_absorb.cu
@@ -1813,6 +1814,7 @@ if(IMP_BUILD_TESTS)
         tests/test_ssm_conv_split.cpp
         tests/test_ssm_conv_tile.cpp
         tests/test_ssm_batched_decode.cpp
+        tests/test_ssm_group_rmsnorm.cpp
         tests/test_json_constrain.cu
         tests/test_schema_constrain.cpp
         tests/test_tool_call_constrain.cpp
