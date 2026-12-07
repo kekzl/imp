@@ -515,6 +515,11 @@ TEST(ToolChoice, MalformedShapesAreRejected) {
     EXPECT_FALSE(
         tc_ok(json{{"tool_choice", {{"type", "function"}, {"function", {{"name", ""}}}}}, {"tools", tools}}))
         << "empty name";
+    // B-179 T-5: any other string ran as "auto".
+    EXPECT_FALSE(tc_ok(json{{"tool_choice", "any"}, {"tools", tools}}));
+    EXPECT_FALSE(tc_ok(json{{"tool_choice", "bogus"}, {"tools", tools}}));
+    for (const char* s : {"auto", "none", "required"})
+        EXPECT_TRUE(tc_ok(json{{"tool_choice", s}, {"tools", tools}})) << s;
 }
 
 // B-179: a forced name listed twice made the collector drop the constraint (prompt hint, 200).

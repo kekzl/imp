@@ -168,17 +168,17 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
     active_regex_ = false;
     active_grammar_ = false;
 
-    // Strict OPTIONAL mode needs a tool-tag dialect the gate can watch for — the
-    // model emits the envelope freely. Only the ChatML `<tool_call>` dialect is
-    // supported for now; other families fall back to the prompt hint.
+    // Strict OPTIONAL mode: the model emits the envelope freely, the gate watches for its opener. The
+    // server picks the dialect (collect_strict_tool_constraint, JSON-envelope dialects only); here the
+    // gate must open the envelope the server chose (B-179 T-4: both sides used to test for ChatML).
     ToolDialect dialect;
     if (optional) {
         dialect = resolve_tool_dialect(tokenizer, tool_gate);
-        if (dialect.open_prefix != "<tool_call>") {
-            IMP_LOG_INFO(
-                "ConstraintManager: strict optional tool call only on the ChatML "
-                "dialect (gate %s), keeping prompt-hint tool choice",
-                tool_gate.open.c_str());
+        if (dialect.open_prefix.empty() || !envelope_open.starts_with(dialect.open_prefix)) {
+            IMP_LOG_WARN(
+                "ConstraintManager: strict optional envelope \"%s\" is not opened by the tool gate \"%s\": "
+                "server and engine disagree, keeping prompt-hint tool choice",
+                envelope_open.c_str(), dialect.open_prefix.c_str());
             return false;
         }
     }

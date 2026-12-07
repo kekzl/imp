@@ -289,6 +289,10 @@ bool validate_tool_choice(const json& body, httplib::Response& res) {
         const std::string s = tc.get<std::string>();
         if (s == "required" && !has_tools)
             return reject("\"tool_choice\": \"required\" needs a non-empty \"tools\" array");
+        // Any other string ran as "auto" (B-179 T-5); OpenAI and vLLM accept these three only.
+        if (s != "auto" && s != "none" && s != "required")
+            return reject("unsupported \"tool_choice\" \"" + s +
+                          "\" (auto, none, required, or a named function)");
         return true;
     }
 

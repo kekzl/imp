@@ -308,318 +308,228 @@ stream|raw|s27|seed3|h=76502f432063d16c
 scan|raw|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|raw|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|raw|t0|c0|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c0|native=0|1
-forced|raw|t0|c0|native=0|name= params= open= close=
-enforceable|raw|t0|c0|native=1|1
-forced|raw|t0|c0|native=1|name= params= open= close=
+enforceable|raw|t0|c0|1
+forced|raw|t0|c0|name= params= open= close=
 constraint|raw|t0|c0|[]
 strict|raw|t0|c0|[]
 prompt|raw|t0|c1|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c1|native=0|1
-forced|raw|t0|c1|native=0|name= params= open= close=
-enforceable|raw|t0|c1|native=1|1
-forced|raw|t0|c1|native=1|name= params= open= close=
+enforceable|raw|t0|c1|1
+forced|raw|t0|c1|name= params= open= close=
 constraint|raw|t0|c1|[]
 strict|raw|t0|c1|[]
 prompt|raw|t0|c2|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c2|native=0|1
-forced|raw|t0|c2|native=0|name= params= open= close=
-enforceable|raw|t0|c2|native=1|1
-forced|raw|t0|c2|native=1|name= params= open= close=
+enforceable|raw|t0|c2|1
+forced|raw|t0|c2|name= params= open= close=
 constraint|raw|t0|c2|[]
 strict|raw|t0|c2|[]
 prompt|raw|t0|c3|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c3|native=0|0
-forced|raw|t0|c3|native=0|name= params= open= close=
-enforceable|raw|t0|c3|native=1|0
-forced|raw|t0|c3|native=1|name= params= open= close=
+enforceable|raw|t0|c3|0
+forced|raw|t0|c3|name= params= open= close=
 constraint|raw|t0|c3|[]
 strict|raw|t0|c3|[]
 prompt|raw|t0|c4|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c4|native=0|1
-forced|raw|t0|c4|native=0|name= params= open= close=
-enforceable|raw|t0|c4|native=1|1
-forced|raw|t0|c4|native=1|name= params= open= close=
+enforceable|raw|t0|c4|1
+forced|raw|t0|c4|name= params= open= close=
 constraint|raw|t0|c4|[]
 strict|raw|t0|c4|[]
 prompt|raw|t0|c5|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c5|native=0|0
-forced|raw|t0|c5|native=0|name= params= open= close=
-enforceable|raw|t0|c5|native=1|0
-forced|raw|t0|c5|native=1|name= params= open= close=
+enforceable|raw|t0|c5|0
+forced|raw|t0|c5|name= params= open= close=
 constraint|raw|t0|c5|[]
 strict|raw|t0|c5|[]
 prompt|raw|t0|c6|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c6|native=0|0
-forced|raw|t0|c6|native=0|name= params= open= close=
-enforceable|raw|t0|c6|native=1|0
-forced|raw|t0|c6|native=1|name= params= open= close=
+enforceable|raw|t0|c6|0
+forced|raw|t0|c6|name= params= open= close=
 constraint|raw|t0|c6|[]
 strict|raw|t0|c6|[]
 prompt|raw|t0|c7|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c7|native=0|0
-forced|raw|t0|c7|native=0|name= params= open= close=
-enforceable|raw|t0|c7|native=1|0
-forced|raw|t0|c7|native=1|name= params= open= close=
+enforceable|raw|t0|c7|0
+forced|raw|t0|c7|name= params= open= close=
 constraint|raw|t0|c7|[]
 strict|raw|t0|c7|[]
 prompt|raw|t0|c8|len=0 h=14650fb0739d0383
-enforceable|raw|t0|c8|native=0|1
-forced|raw|t0|c8|native=0|name= params= open= close=
-enforceable|raw|t0|c8|native=1|1
-forced|raw|t0|c8|native=1|name= params= open= close=
+enforceable|raw|t0|c8|1
+forced|raw|t0|c8|name= params= open= close=
 constraint|raw|t0|c8|[]
 strict|raw|t0|c8|[]
 prompt|raw|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|raw|t1|c0|native=0|1
-forced|raw|t1|c0|native=0|name= params= open= close=
-enforceable|raw|t1|c0|native=1|1
-forced|raw|t1|c0|native=1|name= params= open= close=
+enforceable|raw|t1|c0|1
+forced|raw|t1|c0|name= params= open= close=
 constraint|raw|t1|c0|[]
 strict|raw|t1|c0|[]
 prompt|raw|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|raw|t1|c1|native=0|1
-forced|raw|t1|c1|native=0|name= params= open= close=
-enforceable|raw|t1|c1|native=1|1
-forced|raw|t1|c1|native=1|name= params= open= close=
+enforceable|raw|t1|c1|1
+forced|raw|t1|c1|name= params= open= close=
 constraint|raw|t1|c1|[]
 strict|raw|t1|c1|[]
 prompt|raw|t1|c2|len=0 h=14650fb0739d0383
-enforceable|raw|t1|c2|native=0|1
-forced|raw|t1|c2|native=0|name= params= open= close=
-enforceable|raw|t1|c2|native=1|1
-forced|raw|t1|c2|native=1|name= params= open= close=
+enforceable|raw|t1|c2|1
+forced|raw|t1|c2|name= params= open= close=
 constraint|raw|t1|c2|[]
 strict|raw|t1|c2|[]
 prompt|raw|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|raw|t1|c3|native=0|0
-forced|raw|t1|c3|native=0|name= params= open= close=
-enforceable|raw|t1|c3|native=1|0
-forced|raw|t1|c3|native=1|name= params= open= close=
+enforceable|raw|t1|c3|0
+forced|raw|t1|c3|name= params= open= close=
 constraint|raw|t1|c3|[]
 strict|raw|t1|c3|[]
 prompt|raw|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|raw|t1|c4|native=0|1
-forced|raw|t1|c4|native=0|name= params= open= close=
-enforceable|raw|t1|c4|native=1|1
-forced|raw|t1|c4|native=1|name= params= open= close=
+enforceable|raw|t1|c4|1
+forced|raw|t1|c4|name= params= open= close=
 constraint|raw|t1|c4|[]
 strict|raw|t1|c4|[]
 prompt|raw|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|raw|t1|c5|native=0|0
-forced|raw|t1|c5|native=0|name= params= open= close=
-enforceable|raw|t1|c5|native=1|0
-forced|raw|t1|c5|native=1|name= params= open= close=
+enforceable|raw|t1|c5|0
+forced|raw|t1|c5|name= params= open= close=
 constraint|raw|t1|c5|[]
 strict|raw|t1|c5|[]
 prompt|raw|t1|c6|len=674 h=1da59c74b946c761
-enforceable|raw|t1|c6|native=0|0
-forced|raw|t1|c6|native=0|name= params= open= close=
-enforceable|raw|t1|c6|native=1|0
-forced|raw|t1|c6|native=1|name= params= open= close=
+enforceable|raw|t1|c6|0
+forced|raw|t1|c6|name= params= open= close=
 constraint|raw|t1|c6|[]
 strict|raw|t1|c6|[]
 prompt|raw|t1|c7|len=677 h=d4517213d15e3275
-enforceable|raw|t1|c7|native=0|0
-forced|raw|t1|c7|native=0|name= params= open= close=
-enforceable|raw|t1|c7|native=1|0
-forced|raw|t1|c7|native=1|name= params= open= close=
+enforceable|raw|t1|c7|0
+forced|raw|t1|c7|name= params= open= close=
 constraint|raw|t1|c7|[]
 strict|raw|t1|c7|[]
 prompt|raw|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|raw|t1|c8|native=0|1
-forced|raw|t1|c8|native=0|name= params= open= close=
-enforceable|raw|t1|c8|native=1|1
-forced|raw|t1|c8|native=1|name= params= open= close=
+enforceable|raw|t1|c8|1
+forced|raw|t1|c8|name= params= open= close=
 constraint|raw|t1|c8|[]
 strict|raw|t1|c8|[]
 prompt|raw|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|raw|t2|c0|native=0|1
-forced|raw|t2|c0|native=0|name= params= open= close=
-enforceable|raw|t2|c0|native=1|1
-forced|raw|t2|c0|native=1|name= params= open= close=
+enforceable|raw|t2|c0|1
+forced|raw|t2|c0|name= params= open= close=
 constraint|raw|t2|c0|[]
 strict|raw|t2|c0|[]
 prompt|raw|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|raw|t2|c1|native=0|1
-forced|raw|t2|c1|native=0|name= params= open= close=
-enforceable|raw|t2|c1|native=1|1
-forced|raw|t2|c1|native=1|name= params= open= close=
+enforceable|raw|t2|c1|1
+forced|raw|t2|c1|name= params= open= close=
 constraint|raw|t2|c1|[]
 strict|raw|t2|c1|[]
 prompt|raw|t2|c2|len=0 h=14650fb0739d0383
-enforceable|raw|t2|c2|native=0|1
-forced|raw|t2|c2|native=0|name= params= open= close=
-enforceable|raw|t2|c2|native=1|1
-forced|raw|t2|c2|native=1|name= params= open= close=
+enforceable|raw|t2|c2|1
+forced|raw|t2|c2|name= params= open= close=
 constraint|raw|t2|c2|[]
 strict|raw|t2|c2|[]
 prompt|raw|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|raw|t2|c3|native=0|0
-forced|raw|t2|c3|native=0|name= params= open= close=
-enforceable|raw|t2|c3|native=1|0
-forced|raw|t2|c3|native=1|name= params= open= close=
+enforceable|raw|t2|c3|0
+forced|raw|t2|c3|name= params= open= close=
 constraint|raw|t2|c3|[]
 strict|raw|t2|c3|[]
 prompt|raw|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|raw|t2|c4|native=0|1
-forced|raw|t2|c4|native=0|name= params= open= close=
-enforceable|raw|t2|c4|native=1|1
-forced|raw|t2|c4|native=1|name= params= open= close=
+enforceable|raw|t2|c4|1
+forced|raw|t2|c4|name= params= open= close=
 constraint|raw|t2|c4|[]
 strict|raw|t2|c4|[]
 prompt|raw|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|raw|t2|c5|native=0|0
-forced|raw|t2|c5|native=0|name= params= open= close=
-enforceable|raw|t2|c5|native=1|0
-forced|raw|t2|c5|native=1|name= params= open= close=
+enforceable|raw|t2|c5|0
+forced|raw|t2|c5|name= params= open= close=
 constraint|raw|t2|c5|[]
 strict|raw|t2|c5|[]
 prompt|raw|t2|c6|len=576 h=b944c22e813fa711
-enforceable|raw|t2|c6|native=0|0
-forced|raw|t2|c6|native=0|name= params= open= close=
-enforceable|raw|t2|c6|native=1|0
-forced|raw|t2|c6|native=1|name= params= open= close=
+enforceable|raw|t2|c6|0
+forced|raw|t2|c6|name= params= open= close=
 constraint|raw|t2|c6|[]
 strict|raw|t2|c6|[]
 prompt|raw|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|raw|t2|c7|native=0|0
-forced|raw|t2|c7|native=0|name= params= open= close=
-enforceable|raw|t2|c7|native=1|0
-forced|raw|t2|c7|native=1|name= params= open= close=
+enforceable|raw|t2|c7|0
+forced|raw|t2|c7|name= params= open= close=
 constraint|raw|t2|c7|[]
 strict|raw|t2|c7|[]
 prompt|raw|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|raw|t2|c8|native=0|1
-forced|raw|t2|c8|native=0|name= params= open= close=
-enforceable|raw|t2|c8|native=1|1
-forced|raw|t2|c8|native=1|name= params= open= close=
+enforceable|raw|t2|c8|1
+forced|raw|t2|c8|name= params= open= close=
 constraint|raw|t2|c8|[]
 strict|raw|t2|c8|[]
 prompt|raw|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|raw|t3|c0|native=0|1
-forced|raw|t3|c0|native=0|name= params= open= close=
-enforceable|raw|t3|c0|native=1|1
-forced|raw|t3|c0|native=1|name= params= open= close=
+enforceable|raw|t3|c0|1
+forced|raw|t3|c0|name= params= open= close=
 constraint|raw|t3|c0|[]
 strict|raw|t3|c0|[]
 prompt|raw|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|raw|t3|c1|native=0|1
-forced|raw|t3|c1|native=0|name= params= open= close=
-enforceable|raw|t3|c1|native=1|1
-forced|raw|t3|c1|native=1|name= params= open= close=
+enforceable|raw|t3|c1|1
+forced|raw|t3|c1|name= params= open= close=
 constraint|raw|t3|c1|[]
 strict|raw|t3|c1|[]
 prompt|raw|t3|c2|len=0 h=14650fb0739d0383
-enforceable|raw|t3|c2|native=0|1
-forced|raw|t3|c2|native=0|name= params= open= close=
-enforceable|raw|t3|c2|native=1|1
-forced|raw|t3|c2|native=1|name= params= open= close=
+enforceable|raw|t3|c2|1
+forced|raw|t3|c2|name= params= open= close=
 constraint|raw|t3|c2|[]
 strict|raw|t3|c2|[]
 prompt|raw|t3|c3|len=512 h=784df809eda58f63
-enforceable|raw|t3|c3|native=0|0
-forced|raw|t3|c3|native=0|name= params= open= close=
-enforceable|raw|t3|c3|native=1|0
-forced|raw|t3|c3|native=1|name= params= open= close=
+enforceable|raw|t3|c3|0
+forced|raw|t3|c3|name= params= open= close=
 constraint|raw|t3|c3|[]
 strict|raw|t3|c3|[]
 prompt|raw|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|raw|t3|c4|native=0|1
-forced|raw|t3|c4|native=0|name= params= open= close=
-enforceable|raw|t3|c4|native=1|1
-forced|raw|t3|c4|native=1|name= params= open= close=
+enforceable|raw|t3|c4|1
+forced|raw|t3|c4|name= params= open= close=
 constraint|raw|t3|c4|[]
 strict|raw|t3|c4|[]
 prompt|raw|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|raw|t3|c5|native=0|0
-forced|raw|t3|c5|native=0|name= params= open= close=
-enforceable|raw|t3|c5|native=1|0
-forced|raw|t3|c5|native=1|name= params= open= close=
+enforceable|raw|t3|c5|0
+forced|raw|t3|c5|name= params= open= close=
 constraint|raw|t3|c5|[]
 strict|raw|t3|c5|[]
 prompt|raw|t3|c6|len=508 h=c318379e71fd8690
-enforceable|raw|t3|c6|native=0|0
-forced|raw|t3|c6|native=0|name= params= open= close=
-enforceable|raw|t3|c6|native=1|0
-forced|raw|t3|c6|native=1|name= params= open= close=
+enforceable|raw|t3|c6|0
+forced|raw|t3|c6|name= params= open= close=
 constraint|raw|t3|c6|[]
 strict|raw|t3|c6|[]
 prompt|raw|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|raw|t3|c7|native=0|0
-forced|raw|t3|c7|native=0|name= params= open= close=
-enforceable|raw|t3|c7|native=1|0
-forced|raw|t3|c7|native=1|name= params= open= close=
+enforceable|raw|t3|c7|0
+forced|raw|t3|c7|name= params= open= close=
 constraint|raw|t3|c7|[]
 strict|raw|t3|c7|[]
 prompt|raw|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|raw|t3|c8|native=0|1
-forced|raw|t3|c8|native=0|name= params= open= close=
-enforceable|raw|t3|c8|native=1|1
-forced|raw|t3|c8|native=1|name= params= open= close=
+enforceable|raw|t3|c8|1
+forced|raw|t3|c8|name= params= open= close=
 constraint|raw|t3|c8|[]
 strict|raw|t3|c8|[]
 prompt|raw|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|raw|t4|c0|native=0|1
-forced|raw|t4|c0|native=0|name= params= open= close=
-enforceable|raw|t4|c0|native=1|1
-forced|raw|t4|c0|native=1|name= params= open= close=
+enforceable|raw|t4|c0|1
+forced|raw|t4|c0|name= params= open= close=
 constraint|raw|t4|c0|[]
 strict|raw|t4|c0|[]
 prompt|raw|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|raw|t4|c1|native=0|1
-forced|raw|t4|c1|native=0|name= params= open= close=
-enforceable|raw|t4|c1|native=1|1
-forced|raw|t4|c1|native=1|name= params= open= close=
+enforceable|raw|t4|c1|1
+forced|raw|t4|c1|name= params= open= close=
 constraint|raw|t4|c1|[]
 strict|raw|t4|c1|[]
 prompt|raw|t4|c2|len=0 h=14650fb0739d0383
-enforceable|raw|t4|c2|native=0|1
-forced|raw|t4|c2|native=0|name= params= open= close=
-enforceable|raw|t4|c2|native=1|1
-forced|raw|t4|c2|native=1|name= params= open= close=
+enforceable|raw|t4|c2|1
+forced|raw|t4|c2|name= params= open= close=
 constraint|raw|t4|c2|[]
 strict|raw|t4|c2|[]
 prompt|raw|t4|c3|len=450 h=10ab789eeca37372
-enforceable|raw|t4|c3|native=0|0
-forced|raw|t4|c3|native=0|name= params= open= close=
-enforceable|raw|t4|c3|native=1|0
-forced|raw|t4|c3|native=1|name= params= open= close=
+enforceable|raw|t4|c3|0
+forced|raw|t4|c3|name= params= open= close=
 constraint|raw|t4|c3|[]
 strict|raw|t4|c3|[]
 prompt|raw|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|raw|t4|c4|native=0|1
-forced|raw|t4|c4|native=0|name= params= open= close=
-enforceable|raw|t4|c4|native=1|1
-forced|raw|t4|c4|native=1|name= params= open= close=
+enforceable|raw|t4|c4|1
+forced|raw|t4|c4|name= params= open= close=
 constraint|raw|t4|c4|[]
 strict|raw|t4|c4|[]
 prompt|raw|t4|c5|len=453 h=d69a277545a94dce
-enforceable|raw|t4|c5|native=0|0
-forced|raw|t4|c5|native=0|name= params= open= close=
-enforceable|raw|t4|c5|native=1|0
-forced|raw|t4|c5|native=1|name= params= open= close=
+enforceable|raw|t4|c5|0
+forced|raw|t4|c5|name= params= open= close=
 constraint|raw|t4|c5|[]
 strict|raw|t4|c5|[]
 prompt|raw|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|raw|t4|c6|native=0|0
-forced|raw|t4|c6|native=0|name= params= open= close=
-enforceable|raw|t4|c6|native=1|0
-forced|raw|t4|c6|native=1|name= params= open= close=
+enforceable|raw|t4|c6|0
+forced|raw|t4|c6|name= params= open= close=
 constraint|raw|t4|c6|[]
 strict|raw|t4|c6|[]
 prompt|raw|t4|c7|len=449 h=b933549f14745329
-enforceable|raw|t4|c7|native=0|0
-forced|raw|t4|c7|native=0|name= params= open= close=
-enforceable|raw|t4|c7|native=1|0
-forced|raw|t4|c7|native=1|name= params= open= close=
+enforceable|raw|t4|c7|0
+forced|raw|t4|c7|name= params= open= close=
 constraint|raw|t4|c7|[]
 strict|raw|t4|c7|[]
 prompt|raw|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|raw|t4|c8|native=0|1
-forced|raw|t4|c8|native=0|name= params= open= close=
-enforceable|raw|t4|c8|native=1|1
-forced|raw|t4|c8|native=1|name= params= open= close=
+enforceable|raw|t4|c8|1
+forced|raw|t4|c8|name= params= open= close=
 constraint|raw|t4|c8|[]
 strict|raw|t4|c8|[]
 reconstruct|raw|k0|t0|xml=0|
@@ -968,318 +878,228 @@ stream|chatml|s27|seed3|h=76502f432063d16c
 scan|chatml|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|chatml|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|chatml|t0|c0|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c0|native=0|1
-forced|chatml|t0|c0|native=0|name= params= open= close=
-enforceable|chatml|t0|c0|native=1|1
-forced|chatml|t0|c0|native=1|name= params= open= close=
+enforceable|chatml|t0|c0|1
+forced|chatml|t0|c0|name= params= open= close=
 constraint|chatml|t0|c0|[]
 strict|chatml|t0|c0|[]
 prompt|chatml|t0|c1|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c1|native=0|1
-forced|chatml|t0|c1|native=0|name= params= open= close=
-enforceable|chatml|t0|c1|native=1|1
-forced|chatml|t0|c1|native=1|name= params= open= close=
+enforceable|chatml|t0|c1|1
+forced|chatml|t0|c1|name= params= open= close=
 constraint|chatml|t0|c1|[]
 strict|chatml|t0|c1|[]
 prompt|chatml|t0|c2|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c2|native=0|1
-forced|chatml|t0|c2|native=0|name= params= open= close=
-enforceable|chatml|t0|c2|native=1|1
-forced|chatml|t0|c2|native=1|name= params= open= close=
+enforceable|chatml|t0|c2|1
+forced|chatml|t0|c2|name= params= open= close=
 constraint|chatml|t0|c2|[]
 strict|chatml|t0|c2|[]
 prompt|chatml|t0|c3|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c3|native=0|1
-forced|chatml|t0|c3|native=0|name= params= open= close=
-enforceable|chatml|t0|c3|native=1|1
-forced|chatml|t0|c3|native=1|name= params= open= close=
+enforceable|chatml|t0|c3|1
+forced|chatml|t0|c3|name= params= open= close=
 constraint|chatml|t0|c3|[]
 strict|chatml|t0|c3|[]
 prompt|chatml|t0|c4|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c4|native=0|1
-forced|chatml|t0|c4|native=0|name= params= open= close=
-enforceable|chatml|t0|c4|native=1|1
-forced|chatml|t0|c4|native=1|name= params= open= close=
+enforceable|chatml|t0|c4|1
+forced|chatml|t0|c4|name= params= open= close=
 constraint|chatml|t0|c4|[]
 strict|chatml|t0|c4|[]
 prompt|chatml|t0|c5|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c5|native=0|1
-forced|chatml|t0|c5|native=0|name= params= open= close=
-enforceable|chatml|t0|c5|native=1|1
-forced|chatml|t0|c5|native=1|name= params= open= close=
+enforceable|chatml|t0|c5|1
+forced|chatml|t0|c5|name= params= open= close=
 constraint|chatml|t0|c5|[]
 strict|chatml|t0|c5|[]
 prompt|chatml|t0|c6|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c6|native=0|1
-forced|chatml|t0|c6|native=0|name= params= open= close=
-enforceable|chatml|t0|c6|native=1|1
-forced|chatml|t0|c6|native=1|name= params= open= close=
+enforceable|chatml|t0|c6|1
+forced|chatml|t0|c6|name= params= open= close=
 constraint|chatml|t0|c6|[]
 strict|chatml|t0|c6|[]
 prompt|chatml|t0|c7|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c7|native=0|1
-forced|chatml|t0|c7|native=0|name= params= open= close=
-enforceable|chatml|t0|c7|native=1|1
-forced|chatml|t0|c7|native=1|name= params= open= close=
+enforceable|chatml|t0|c7|1
+forced|chatml|t0|c7|name= params= open= close=
 constraint|chatml|t0|c7|[]
 strict|chatml|t0|c7|[]
 prompt|chatml|t0|c8|len=0 h=14650fb0739d0383
-enforceable|chatml|t0|c8|native=0|1
-forced|chatml|t0|c8|native=0|name= params= open= close=
-enforceable|chatml|t0|c8|native=1|1
-forced|chatml|t0|c8|native=1|name= params= open= close=
+enforceable|chatml|t0|c8|1
+forced|chatml|t0|c8|name= params= open= close=
 constraint|chatml|t0|c8|[]
 strict|chatml|t0|c8|[]
 prompt|chatml|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|chatml|t1|c0|native=0|1
-forced|chatml|t1|c0|native=0|name= params= open= close=
-enforceable|chatml|t1|c0|native=1|1
-forced|chatml|t1|c0|native=1|name= params= open= close=
+enforceable|chatml|t1|c0|1
+forced|chatml|t1|c0|name= params= open= close=
 constraint|chatml|t1|c0|[]
 strict|chatml|t1|c0|[get_weather={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]};bash={"type":"object","additionalProperties":true};]
 prompt|chatml|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|chatml|t1|c1|native=0|1
-forced|chatml|t1|c1|native=0|name= params= open= close=
-enforceable|chatml|t1|c1|native=1|1
-forced|chatml|t1|c1|native=1|name= params= open= close=
+enforceable|chatml|t1|c1|1
+forced|chatml|t1|c1|name= params= open= close=
 constraint|chatml|t1|c1|[]
 strict|chatml|t1|c1|[get_weather={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]};bash={"type":"object","additionalProperties":true};]
 prompt|chatml|t1|c2|len=0 h=14650fb0739d0383
-enforceable|chatml|t1|c2|native=0|1
-forced|chatml|t1|c2|native=0|name= params= open= close=
-enforceable|chatml|t1|c2|native=1|1
-forced|chatml|t1|c2|native=1|name= params= open= close=
+enforceable|chatml|t1|c2|1
+forced|chatml|t1|c2|name= params= open= close=
 constraint|chatml|t1|c2|[]
 strict|chatml|t1|c2|[]
 prompt|chatml|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|chatml|t1|c3|native=0|1
-forced|chatml|t1|c3|native=0|name= params= open= close=
-enforceable|chatml|t1|c3|native=1|1
-forced|chatml|t1|c3|native=1|name= params= open= close=
+enforceable|chatml|t1|c3|1
+forced|chatml|t1|c3|name= params= open= close=
 constraint|chatml|t1|c3|[get_weather={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]};bash={"type":"object","properties":{"cmd":{"type":"string"}}};]
 strict|chatml|t1|c3|[]
 prompt|chatml|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|chatml|t1|c4|native=0|1
-forced|chatml|t1|c4|native=0|name= params= open= close=
-enforceable|chatml|t1|c4|native=1|1
-forced|chatml|t1|c4|native=1|name= params= open= close=
+enforceable|chatml|t1|c4|1
+forced|chatml|t1|c4|name= params= open= close=
 constraint|chatml|t1|c4|[]
-strict|chatml|t1|c4|[]
+strict|chatml|t1|c4|[get_weather={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]};bash={"type":"object","additionalProperties":true};]
 prompt|chatml|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|chatml|t1|c5|native=0|1
-forced|chatml|t1|c5|native=0|name= params= open= close=
-enforceable|chatml|t1|c5|native=1|1
-forced|chatml|t1|c5|native=1|name= params= open= close=
+enforceable|chatml|t1|c5|1
+forced|chatml|t1|c5|name= params= open= close=
 constraint|chatml|t1|c5|[get_weather={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]};]
 strict|chatml|t1|c5|[]
 prompt|chatml|t1|c6|len=674 h=1da59c74b946c761
-enforceable|chatml|t1|c6|native=0|1
-forced|chatml|t1|c6|native=0|name= params= open= close=
-enforceable|chatml|t1|c6|native=1|1
-forced|chatml|t1|c6|native=1|name= params= open= close=
+enforceable|chatml|t1|c6|1
+forced|chatml|t1|c6|name= params= open= close=
 constraint|chatml|t1|c6|[bash={"type":"object","properties":{"cmd":{"type":"string"}}};]
 strict|chatml|t1|c6|[]
 prompt|chatml|t1|c7|len=677 h=d4517213d15e3275
-enforceable|chatml|t1|c7|native=0|1
-forced|chatml|t1|c7|native=0|name= params= open= close=
-enforceable|chatml|t1|c7|native=1|1
-forced|chatml|t1|c7|native=1|name= params= open= close=
+enforceable|chatml|t1|c7|1
+forced|chatml|t1|c7|name= params= open= close=
 constraint|chatml|t1|c7|[]
 strict|chatml|t1|c7|[]
 prompt|chatml|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|chatml|t1|c8|native=0|1
-forced|chatml|t1|c8|native=0|name= params= open= close=
-enforceable|chatml|t1|c8|native=1|1
-forced|chatml|t1|c8|native=1|name= params= open= close=
+enforceable|chatml|t1|c8|1
+forced|chatml|t1|c8|name= params= open= close=
 constraint|chatml|t1|c8|[]
-strict|chatml|t1|c8|[]
+strict|chatml|t1|c8|[get_weather={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]};bash={"type":"object","additionalProperties":true};]
 prompt|chatml|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|chatml|t2|c0|native=0|1
-forced|chatml|t2|c0|native=0|name= params= open= close=
-enforceable|chatml|t2|c0|native=1|1
-forced|chatml|t2|c0|native=1|name= params= open= close=
+enforceable|chatml|t2|c0|1
+forced|chatml|t2|c0|name= params= open= close=
 constraint|chatml|t2|c0|[]
 strict|chatml|t2|c0|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};noargs={"type":"object","additionalProperties":true};]
 prompt|chatml|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|chatml|t2|c1|native=0|1
-forced|chatml|t2|c1|native=0|name= params= open= close=
-enforceable|chatml|t2|c1|native=1|1
-forced|chatml|t2|c1|native=1|name= params= open= close=
+enforceable|chatml|t2|c1|1
+forced|chatml|t2|c1|name= params= open= close=
 constraint|chatml|t2|c1|[]
 strict|chatml|t2|c1|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};noargs={"type":"object","additionalProperties":true};]
 prompt|chatml|t2|c2|len=0 h=14650fb0739d0383
-enforceable|chatml|t2|c2|native=0|1
-forced|chatml|t2|c2|native=0|name= params= open= close=
-enforceable|chatml|t2|c2|native=1|1
-forced|chatml|t2|c2|native=1|name= params= open= close=
+enforceable|chatml|t2|c2|1
+forced|chatml|t2|c2|name= params= open= close=
 constraint|chatml|t2|c2|[]
 strict|chatml|t2|c2|[]
 prompt|chatml|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|chatml|t2|c3|native=0|1
-forced|chatml|t2|c3|native=0|name= params= open= close=
-enforceable|chatml|t2|c3|native=1|1
-forced|chatml|t2|c3|native=1|name= params= open= close=
+enforceable|chatml|t2|c3|1
+forced|chatml|t2|c3|name= params= open= close=
 constraint|chatml|t2|c3|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};noargs={"type":"object","properties":{},"additionalProperties":false};]
 strict|chatml|t2|c3|[]
 prompt|chatml|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|chatml|t2|c4|native=0|1
-forced|chatml|t2|c4|native=0|name= params= open= close=
-enforceable|chatml|t2|c4|native=1|1
-forced|chatml|t2|c4|native=1|name= params= open= close=
+enforceable|chatml|t2|c4|1
+forced|chatml|t2|c4|name= params= open= close=
 constraint|chatml|t2|c4|[]
-strict|chatml|t2|c4|[]
+strict|chatml|t2|c4|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};noargs={"type":"object","additionalProperties":true};]
 prompt|chatml|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|chatml|t2|c5|native=0|1
-forced|chatml|t2|c5|native=0|name= params= open= close=
-enforceable|chatml|t2|c5|native=1|1
-forced|chatml|t2|c5|native=1|name= params= open= close=
+enforceable|chatml|t2|c5|1
+forced|chatml|t2|c5|name= params= open= close=
 constraint|chatml|t2|c5|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};]
 strict|chatml|t2|c5|[]
 prompt|chatml|t2|c6|len=576 h=b944c22e813fa711
-enforceable|chatml|t2|c6|native=0|1
-forced|chatml|t2|c6|native=0|name= params= open= close=
-enforceable|chatml|t2|c6|native=1|1
-forced|chatml|t2|c6|native=1|name= params= open= close=
+enforceable|chatml|t2|c6|1
+forced|chatml|t2|c6|name= params= open= close=
 constraint|chatml|t2|c6|[]
 strict|chatml|t2|c6|[]
 prompt|chatml|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|chatml|t2|c7|native=0|1
-forced|chatml|t2|c7|native=0|name= params= open= close=
-enforceable|chatml|t2|c7|native=1|1
-forced|chatml|t2|c7|native=1|name= params= open= close=
+enforceable|chatml|t2|c7|1
+forced|chatml|t2|c7|name= params= open= close=
 constraint|chatml|t2|c7|[]
 strict|chatml|t2|c7|[]
 prompt|chatml|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|chatml|t2|c8|native=0|1
-forced|chatml|t2|c8|native=0|name= params= open= close=
-enforceable|chatml|t2|c8|native=1|1
-forced|chatml|t2|c8|native=1|name= params= open= close=
+enforceable|chatml|t2|c8|1
+forced|chatml|t2|c8|name= params= open= close=
 constraint|chatml|t2|c8|[]
-strict|chatml|t2|c8|[]
+strict|chatml|t2|c8|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};noargs={"type":"object","additionalProperties":true};]
 prompt|chatml|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|chatml|t3|c0|native=0|1
-forced|chatml|t3|c0|native=0|name= params= open= close=
-enforceable|chatml|t3|c0|native=1|1
-forced|chatml|t3|c0|native=1|name= params= open= close=
+enforceable|chatml|t3|c0|1
+forced|chatml|t3|c0|name= params= open= close=
 constraint|chatml|t3|c0|[]
 strict|chatml|t3|c0|[]
 prompt|chatml|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|chatml|t3|c1|native=0|1
-forced|chatml|t3|c1|native=0|name= params= open= close=
-enforceable|chatml|t3|c1|native=1|1
-forced|chatml|t3|c1|native=1|name= params= open= close=
+enforceable|chatml|t3|c1|1
+forced|chatml|t3|c1|name= params= open= close=
 constraint|chatml|t3|c1|[]
 strict|chatml|t3|c1|[]
 prompt|chatml|t3|c2|len=0 h=14650fb0739d0383
-enforceable|chatml|t3|c2|native=0|1
-forced|chatml|t3|c2|native=0|name= params= open= close=
-enforceable|chatml|t3|c2|native=1|1
-forced|chatml|t3|c2|native=1|name= params= open= close=
+enforceable|chatml|t3|c2|1
+forced|chatml|t3|c2|name= params= open= close=
 constraint|chatml|t3|c2|[]
 strict|chatml|t3|c2|[]
 prompt|chatml|t3|c3|len=512 h=784df809eda58f63
-enforceable|chatml|t3|c3|native=0|1
-forced|chatml|t3|c3|native=0|name= params= open= close=
-enforceable|chatml|t3|c3|native=1|1
-forced|chatml|t3|c3|native=1|name= params= open= close=
+enforceable|chatml|t3|c3|1
+forced|chatml|t3|c3|name= params= open= close=
 constraint|chatml|t3|c3|[bash={"type":"object","properties":{"cmd":{"type":"string"}}};]
 strict|chatml|t3|c3|[]
 prompt|chatml|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|chatml|t3|c4|native=0|1
-forced|chatml|t3|c4|native=0|name= params= open= close=
-enforceable|chatml|t3|c4|native=1|1
-forced|chatml|t3|c4|native=1|name= params= open= close=
+enforceable|chatml|t3|c4|1
+forced|chatml|t3|c4|name= params= open= close=
 constraint|chatml|t3|c4|[]
 strict|chatml|t3|c4|[]
 prompt|chatml|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|chatml|t3|c5|native=0|1
-forced|chatml|t3|c5|native=0|name= params= open= close=
-enforceable|chatml|t3|c5|native=1|1
-forced|chatml|t3|c5|native=1|name= params= open= close=
+enforceable|chatml|t3|c5|1
+forced|chatml|t3|c5|name= params= open= close=
 constraint|chatml|t3|c5|[]
 strict|chatml|t3|c5|[]
 prompt|chatml|t3|c6|len=508 h=c318379e71fd8690
-enforceable|chatml|t3|c6|native=0|1
-forced|chatml|t3|c6|native=0|name= params= open= close=
-enforceable|chatml|t3|c6|native=1|1
-forced|chatml|t3|c6|native=1|name= params= open= close=
+enforceable|chatml|t3|c6|1
+forced|chatml|t3|c6|name= params= open= close=
 constraint|chatml|t3|c6|[bash={"type":"object","properties":{"cmd":{"type":"string"}}};]
 strict|chatml|t3|c6|[]
 prompt|chatml|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|chatml|t3|c7|native=0|1
-forced|chatml|t3|c7|native=0|name= params= open= close=
-enforceable|chatml|t3|c7|native=1|1
-forced|chatml|t3|c7|native=1|name= params= open= close=
+enforceable|chatml|t3|c7|1
+forced|chatml|t3|c7|name= params= open= close=
 constraint|chatml|t3|c7|[]
 strict|chatml|t3|c7|[]
 prompt|chatml|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|chatml|t3|c8|native=0|1
-forced|chatml|t3|c8|native=0|name= params= open= close=
-enforceable|chatml|t3|c8|native=1|1
-forced|chatml|t3|c8|native=1|name= params= open= close=
+enforceable|chatml|t3|c8|1
+forced|chatml|t3|c8|name= params= open= close=
 constraint|chatml|t3|c8|[]
 strict|chatml|t3|c8|[]
 prompt|chatml|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|chatml|t4|c0|native=0|1
-forced|chatml|t4|c0|native=0|name= params= open= close=
-enforceable|chatml|t4|c0|native=1|1
-forced|chatml|t4|c0|native=1|name= params= open= close=
+enforceable|chatml|t4|c0|1
+forced|chatml|t4|c0|name= params= open= close=
 constraint|chatml|t4|c0|[]
 strict|chatml|t4|c0|[]
 prompt|chatml|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|chatml|t4|c1|native=0|1
-forced|chatml|t4|c1|native=0|name= params= open= close=
-enforceable|chatml|t4|c1|native=1|1
-forced|chatml|t4|c1|native=1|name= params= open= close=
+enforceable|chatml|t4|c1|1
+forced|chatml|t4|c1|name= params= open= close=
 constraint|chatml|t4|c1|[]
 strict|chatml|t4|c1|[]
 prompt|chatml|t4|c2|len=0 h=14650fb0739d0383
-enforceable|chatml|t4|c2|native=0|1
-forced|chatml|t4|c2|native=0|name= params= open= close=
-enforceable|chatml|t4|c2|native=1|1
-forced|chatml|t4|c2|native=1|name= params= open= close=
+enforceable|chatml|t4|c2|1
+forced|chatml|t4|c2|name= params= open= close=
 constraint|chatml|t4|c2|[]
 strict|chatml|t4|c2|[]
 prompt|chatml|t4|c3|len=450 h=10ab789eeca37372
-enforceable|chatml|t4|c3|native=0|1
-forced|chatml|t4|c3|native=0|name= params= open= close=
-enforceable|chatml|t4|c3|native=1|1
-forced|chatml|t4|c3|native=1|name= params= open= close=
+enforceable|chatml|t4|c3|1
+forced|chatml|t4|c3|name= params= open= close=
 constraint|chatml|t4|c3|[]
 strict|chatml|t4|c3|[]
 prompt|chatml|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|chatml|t4|c4|native=0|1
-forced|chatml|t4|c4|native=0|name= params= open= close=
-enforceable|chatml|t4|c4|native=1|1
-forced|chatml|t4|c4|native=1|name= params= open= close=
+enforceable|chatml|t4|c4|1
+forced|chatml|t4|c4|name= params= open= close=
 constraint|chatml|t4|c4|[]
 strict|chatml|t4|c4|[]
 prompt|chatml|t4|c5|len=453 h=d69a277545a94dce
-enforceable|chatml|t4|c5|native=0|1
-forced|chatml|t4|c5|native=0|name= params= open= close=
-enforceable|chatml|t4|c5|native=1|1
-forced|chatml|t4|c5|native=1|name= params= open= close=
+enforceable|chatml|t4|c5|1
+forced|chatml|t4|c5|name= params= open= close=
 constraint|chatml|t4|c5|[]
 strict|chatml|t4|c5|[]
 prompt|chatml|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|chatml|t4|c6|native=0|1
-forced|chatml|t4|c6|native=0|name= params= open= close=
-enforceable|chatml|t4|c6|native=1|1
-forced|chatml|t4|c6|native=1|name= params= open= close=
+enforceable|chatml|t4|c6|1
+forced|chatml|t4|c6|name= params= open= close=
 constraint|chatml|t4|c6|[]
 strict|chatml|t4|c6|[]
 prompt|chatml|t4|c7|len=449 h=b933549f14745329
-enforceable|chatml|t4|c7|native=0|1
-forced|chatml|t4|c7|native=0|name= params= open= close=
-enforceable|chatml|t4|c7|native=1|1
-forced|chatml|t4|c7|native=1|name= params= open= close=
+enforceable|chatml|t4|c7|1
+forced|chatml|t4|c7|name= params= open= close=
 constraint|chatml|t4|c7|[]
 strict|chatml|t4|c7|[]
 prompt|chatml|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|chatml|t4|c8|native=0|1
-forced|chatml|t4|c8|native=0|name= params= open= close=
-enforceable|chatml|t4|c8|native=1|1
-forced|chatml|t4|c8|native=1|name= params= open= close=
+enforceable|chatml|t4|c8|1
+forced|chatml|t4|c8|name= params= open= close=
 constraint|chatml|t4|c8|[]
 strict|chatml|t4|c8|[]
 reconstruct|chatml|k0|t0|xml=0|
@@ -1628,318 +1448,228 @@ stream|llama2|s27|seed3|h=76502f432063d16c
 scan|llama2|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|llama2|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|llama2|t0|c0|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c0|native=0|1
-forced|llama2|t0|c0|native=0|name= params= open= close=
-enforceable|llama2|t0|c0|native=1|1
-forced|llama2|t0|c0|native=1|name= params= open= close=
+enforceable|llama2|t0|c0|1
+forced|llama2|t0|c0|name= params= open= close=
 constraint|llama2|t0|c0|[]
 strict|llama2|t0|c0|[]
 prompt|llama2|t0|c1|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c1|native=0|1
-forced|llama2|t0|c1|native=0|name= params= open= close=
-enforceable|llama2|t0|c1|native=1|1
-forced|llama2|t0|c1|native=1|name= params= open= close=
+enforceable|llama2|t0|c1|1
+forced|llama2|t0|c1|name= params= open= close=
 constraint|llama2|t0|c1|[]
 strict|llama2|t0|c1|[]
 prompt|llama2|t0|c2|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c2|native=0|1
-forced|llama2|t0|c2|native=0|name= params= open= close=
-enforceable|llama2|t0|c2|native=1|1
-forced|llama2|t0|c2|native=1|name= params= open= close=
+enforceable|llama2|t0|c2|1
+forced|llama2|t0|c2|name= params= open= close=
 constraint|llama2|t0|c2|[]
 strict|llama2|t0|c2|[]
 prompt|llama2|t0|c3|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c3|native=0|0
-forced|llama2|t0|c3|native=0|name= params= open= close=
-enforceable|llama2|t0|c3|native=1|0
-forced|llama2|t0|c3|native=1|name= params= open= close=
+enforceable|llama2|t0|c3|0
+forced|llama2|t0|c3|name= params= open= close=
 constraint|llama2|t0|c3|[]
 strict|llama2|t0|c3|[]
 prompt|llama2|t0|c4|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c4|native=0|1
-forced|llama2|t0|c4|native=0|name= params= open= close=
-enforceable|llama2|t0|c4|native=1|1
-forced|llama2|t0|c4|native=1|name= params= open= close=
+enforceable|llama2|t0|c4|1
+forced|llama2|t0|c4|name= params= open= close=
 constraint|llama2|t0|c4|[]
 strict|llama2|t0|c4|[]
 prompt|llama2|t0|c5|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c5|native=0|0
-forced|llama2|t0|c5|native=0|name= params= open= close=
-enforceable|llama2|t0|c5|native=1|0
-forced|llama2|t0|c5|native=1|name= params= open= close=
+enforceable|llama2|t0|c5|0
+forced|llama2|t0|c5|name= params= open= close=
 constraint|llama2|t0|c5|[]
 strict|llama2|t0|c5|[]
 prompt|llama2|t0|c6|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c6|native=0|0
-forced|llama2|t0|c6|native=0|name= params= open= close=
-enforceable|llama2|t0|c6|native=1|0
-forced|llama2|t0|c6|native=1|name= params= open= close=
+enforceable|llama2|t0|c6|0
+forced|llama2|t0|c6|name= params= open= close=
 constraint|llama2|t0|c6|[]
 strict|llama2|t0|c6|[]
 prompt|llama2|t0|c7|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c7|native=0|0
-forced|llama2|t0|c7|native=0|name= params= open= close=
-enforceable|llama2|t0|c7|native=1|0
-forced|llama2|t0|c7|native=1|name= params= open= close=
+enforceable|llama2|t0|c7|0
+forced|llama2|t0|c7|name= params= open= close=
 constraint|llama2|t0|c7|[]
 strict|llama2|t0|c7|[]
 prompt|llama2|t0|c8|len=0 h=14650fb0739d0383
-enforceable|llama2|t0|c8|native=0|1
-forced|llama2|t0|c8|native=0|name= params= open= close=
-enforceable|llama2|t0|c8|native=1|1
-forced|llama2|t0|c8|native=1|name= params= open= close=
+enforceable|llama2|t0|c8|1
+forced|llama2|t0|c8|name= params= open= close=
 constraint|llama2|t0|c8|[]
 strict|llama2|t0|c8|[]
 prompt|llama2|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|llama2|t1|c0|native=0|1
-forced|llama2|t1|c0|native=0|name= params= open= close=
-enforceable|llama2|t1|c0|native=1|1
-forced|llama2|t1|c0|native=1|name= params= open= close=
+enforceable|llama2|t1|c0|1
+forced|llama2|t1|c0|name= params= open= close=
 constraint|llama2|t1|c0|[]
 strict|llama2|t1|c0|[]
 prompt|llama2|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|llama2|t1|c1|native=0|1
-forced|llama2|t1|c1|native=0|name= params= open= close=
-enforceable|llama2|t1|c1|native=1|1
-forced|llama2|t1|c1|native=1|name= params= open= close=
+enforceable|llama2|t1|c1|1
+forced|llama2|t1|c1|name= params= open= close=
 constraint|llama2|t1|c1|[]
 strict|llama2|t1|c1|[]
 prompt|llama2|t1|c2|len=0 h=14650fb0739d0383
-enforceable|llama2|t1|c2|native=0|1
-forced|llama2|t1|c2|native=0|name= params= open= close=
-enforceable|llama2|t1|c2|native=1|1
-forced|llama2|t1|c2|native=1|name= params= open= close=
+enforceable|llama2|t1|c2|1
+forced|llama2|t1|c2|name= params= open= close=
 constraint|llama2|t1|c2|[]
 strict|llama2|t1|c2|[]
 prompt|llama2|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|llama2|t1|c3|native=0|0
-forced|llama2|t1|c3|native=0|name= params= open= close=
-enforceable|llama2|t1|c3|native=1|0
-forced|llama2|t1|c3|native=1|name= params= open= close=
+enforceable|llama2|t1|c3|0
+forced|llama2|t1|c3|name= params= open= close=
 constraint|llama2|t1|c3|[]
 strict|llama2|t1|c3|[]
 prompt|llama2|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|llama2|t1|c4|native=0|1
-forced|llama2|t1|c4|native=0|name= params= open= close=
-enforceable|llama2|t1|c4|native=1|1
-forced|llama2|t1|c4|native=1|name= params= open= close=
+enforceable|llama2|t1|c4|1
+forced|llama2|t1|c4|name= params= open= close=
 constraint|llama2|t1|c4|[]
 strict|llama2|t1|c4|[]
 prompt|llama2|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|llama2|t1|c5|native=0|0
-forced|llama2|t1|c5|native=0|name= params= open= close=
-enforceable|llama2|t1|c5|native=1|0
-forced|llama2|t1|c5|native=1|name= params= open= close=
+enforceable|llama2|t1|c5|0
+forced|llama2|t1|c5|name= params= open= close=
 constraint|llama2|t1|c5|[]
 strict|llama2|t1|c5|[]
 prompt|llama2|t1|c6|len=674 h=1da59c74b946c761
-enforceable|llama2|t1|c6|native=0|0
-forced|llama2|t1|c6|native=0|name= params= open= close=
-enforceable|llama2|t1|c6|native=1|0
-forced|llama2|t1|c6|native=1|name= params= open= close=
+enforceable|llama2|t1|c6|0
+forced|llama2|t1|c6|name= params= open= close=
 constraint|llama2|t1|c6|[]
 strict|llama2|t1|c6|[]
 prompt|llama2|t1|c7|len=677 h=d4517213d15e3275
-enforceable|llama2|t1|c7|native=0|0
-forced|llama2|t1|c7|native=0|name= params= open= close=
-enforceable|llama2|t1|c7|native=1|0
-forced|llama2|t1|c7|native=1|name= params= open= close=
+enforceable|llama2|t1|c7|0
+forced|llama2|t1|c7|name= params= open= close=
 constraint|llama2|t1|c7|[]
 strict|llama2|t1|c7|[]
 prompt|llama2|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|llama2|t1|c8|native=0|1
-forced|llama2|t1|c8|native=0|name= params= open= close=
-enforceable|llama2|t1|c8|native=1|1
-forced|llama2|t1|c8|native=1|name= params= open= close=
+enforceable|llama2|t1|c8|1
+forced|llama2|t1|c8|name= params= open= close=
 constraint|llama2|t1|c8|[]
 strict|llama2|t1|c8|[]
 prompt|llama2|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|llama2|t2|c0|native=0|1
-forced|llama2|t2|c0|native=0|name= params= open= close=
-enforceable|llama2|t2|c0|native=1|1
-forced|llama2|t2|c0|native=1|name= params= open= close=
+enforceable|llama2|t2|c0|1
+forced|llama2|t2|c0|name= params= open= close=
 constraint|llama2|t2|c0|[]
 strict|llama2|t2|c0|[]
 prompt|llama2|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|llama2|t2|c1|native=0|1
-forced|llama2|t2|c1|native=0|name= params= open= close=
-enforceable|llama2|t2|c1|native=1|1
-forced|llama2|t2|c1|native=1|name= params= open= close=
+enforceable|llama2|t2|c1|1
+forced|llama2|t2|c1|name= params= open= close=
 constraint|llama2|t2|c1|[]
 strict|llama2|t2|c1|[]
 prompt|llama2|t2|c2|len=0 h=14650fb0739d0383
-enforceable|llama2|t2|c2|native=0|1
-forced|llama2|t2|c2|native=0|name= params= open= close=
-enforceable|llama2|t2|c2|native=1|1
-forced|llama2|t2|c2|native=1|name= params= open= close=
+enforceable|llama2|t2|c2|1
+forced|llama2|t2|c2|name= params= open= close=
 constraint|llama2|t2|c2|[]
 strict|llama2|t2|c2|[]
 prompt|llama2|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|llama2|t2|c3|native=0|0
-forced|llama2|t2|c3|native=0|name= params= open= close=
-enforceable|llama2|t2|c3|native=1|0
-forced|llama2|t2|c3|native=1|name= params= open= close=
+enforceable|llama2|t2|c3|0
+forced|llama2|t2|c3|name= params= open= close=
 constraint|llama2|t2|c3|[]
 strict|llama2|t2|c3|[]
 prompt|llama2|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|llama2|t2|c4|native=0|1
-forced|llama2|t2|c4|native=0|name= params= open= close=
-enforceable|llama2|t2|c4|native=1|1
-forced|llama2|t2|c4|native=1|name= params= open= close=
+enforceable|llama2|t2|c4|1
+forced|llama2|t2|c4|name= params= open= close=
 constraint|llama2|t2|c4|[]
 strict|llama2|t2|c4|[]
 prompt|llama2|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|llama2|t2|c5|native=0|0
-forced|llama2|t2|c5|native=0|name= params= open= close=
-enforceable|llama2|t2|c5|native=1|0
-forced|llama2|t2|c5|native=1|name= params= open= close=
+enforceable|llama2|t2|c5|0
+forced|llama2|t2|c5|name= params= open= close=
 constraint|llama2|t2|c5|[]
 strict|llama2|t2|c5|[]
 prompt|llama2|t2|c6|len=576 h=b944c22e813fa711
-enforceable|llama2|t2|c6|native=0|0
-forced|llama2|t2|c6|native=0|name= params= open= close=
-enforceable|llama2|t2|c6|native=1|0
-forced|llama2|t2|c6|native=1|name= params= open= close=
+enforceable|llama2|t2|c6|0
+forced|llama2|t2|c6|name= params= open= close=
 constraint|llama2|t2|c6|[]
 strict|llama2|t2|c6|[]
 prompt|llama2|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|llama2|t2|c7|native=0|0
-forced|llama2|t2|c7|native=0|name= params= open= close=
-enforceable|llama2|t2|c7|native=1|0
-forced|llama2|t2|c7|native=1|name= params= open= close=
+enforceable|llama2|t2|c7|0
+forced|llama2|t2|c7|name= params= open= close=
 constraint|llama2|t2|c7|[]
 strict|llama2|t2|c7|[]
 prompt|llama2|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|llama2|t2|c8|native=0|1
-forced|llama2|t2|c8|native=0|name= params= open= close=
-enforceable|llama2|t2|c8|native=1|1
-forced|llama2|t2|c8|native=1|name= params= open= close=
+enforceable|llama2|t2|c8|1
+forced|llama2|t2|c8|name= params= open= close=
 constraint|llama2|t2|c8|[]
 strict|llama2|t2|c8|[]
 prompt|llama2|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|llama2|t3|c0|native=0|1
-forced|llama2|t3|c0|native=0|name= params= open= close=
-enforceable|llama2|t3|c0|native=1|1
-forced|llama2|t3|c0|native=1|name= params= open= close=
+enforceable|llama2|t3|c0|1
+forced|llama2|t3|c0|name= params= open= close=
 constraint|llama2|t3|c0|[]
 strict|llama2|t3|c0|[]
 prompt|llama2|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|llama2|t3|c1|native=0|1
-forced|llama2|t3|c1|native=0|name= params= open= close=
-enforceable|llama2|t3|c1|native=1|1
-forced|llama2|t3|c1|native=1|name= params= open= close=
+enforceable|llama2|t3|c1|1
+forced|llama2|t3|c1|name= params= open= close=
 constraint|llama2|t3|c1|[]
 strict|llama2|t3|c1|[]
 prompt|llama2|t3|c2|len=0 h=14650fb0739d0383
-enforceable|llama2|t3|c2|native=0|1
-forced|llama2|t3|c2|native=0|name= params= open= close=
-enforceable|llama2|t3|c2|native=1|1
-forced|llama2|t3|c2|native=1|name= params= open= close=
+enforceable|llama2|t3|c2|1
+forced|llama2|t3|c2|name= params= open= close=
 constraint|llama2|t3|c2|[]
 strict|llama2|t3|c2|[]
 prompt|llama2|t3|c3|len=512 h=784df809eda58f63
-enforceable|llama2|t3|c3|native=0|0
-forced|llama2|t3|c3|native=0|name= params= open= close=
-enforceable|llama2|t3|c3|native=1|0
-forced|llama2|t3|c3|native=1|name= params= open= close=
+enforceable|llama2|t3|c3|0
+forced|llama2|t3|c3|name= params= open= close=
 constraint|llama2|t3|c3|[]
 strict|llama2|t3|c3|[]
 prompt|llama2|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|llama2|t3|c4|native=0|1
-forced|llama2|t3|c4|native=0|name= params= open= close=
-enforceable|llama2|t3|c4|native=1|1
-forced|llama2|t3|c4|native=1|name= params= open= close=
+enforceable|llama2|t3|c4|1
+forced|llama2|t3|c4|name= params= open= close=
 constraint|llama2|t3|c4|[]
 strict|llama2|t3|c4|[]
 prompt|llama2|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|llama2|t3|c5|native=0|0
-forced|llama2|t3|c5|native=0|name= params= open= close=
-enforceable|llama2|t3|c5|native=1|0
-forced|llama2|t3|c5|native=1|name= params= open= close=
+enforceable|llama2|t3|c5|0
+forced|llama2|t3|c5|name= params= open= close=
 constraint|llama2|t3|c5|[]
 strict|llama2|t3|c5|[]
 prompt|llama2|t3|c6|len=508 h=c318379e71fd8690
-enforceable|llama2|t3|c6|native=0|0
-forced|llama2|t3|c6|native=0|name= params= open= close=
-enforceable|llama2|t3|c6|native=1|0
-forced|llama2|t3|c6|native=1|name= params= open= close=
+enforceable|llama2|t3|c6|0
+forced|llama2|t3|c6|name= params= open= close=
 constraint|llama2|t3|c6|[]
 strict|llama2|t3|c6|[]
 prompt|llama2|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|llama2|t3|c7|native=0|0
-forced|llama2|t3|c7|native=0|name= params= open= close=
-enforceable|llama2|t3|c7|native=1|0
-forced|llama2|t3|c7|native=1|name= params= open= close=
+enforceable|llama2|t3|c7|0
+forced|llama2|t3|c7|name= params= open= close=
 constraint|llama2|t3|c7|[]
 strict|llama2|t3|c7|[]
 prompt|llama2|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|llama2|t3|c8|native=0|1
-forced|llama2|t3|c8|native=0|name= params= open= close=
-enforceable|llama2|t3|c8|native=1|1
-forced|llama2|t3|c8|native=1|name= params= open= close=
+enforceable|llama2|t3|c8|1
+forced|llama2|t3|c8|name= params= open= close=
 constraint|llama2|t3|c8|[]
 strict|llama2|t3|c8|[]
 prompt|llama2|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|llama2|t4|c0|native=0|1
-forced|llama2|t4|c0|native=0|name= params= open= close=
-enforceable|llama2|t4|c0|native=1|1
-forced|llama2|t4|c0|native=1|name= params= open= close=
+enforceable|llama2|t4|c0|1
+forced|llama2|t4|c0|name= params= open= close=
 constraint|llama2|t4|c0|[]
 strict|llama2|t4|c0|[]
 prompt|llama2|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|llama2|t4|c1|native=0|1
-forced|llama2|t4|c1|native=0|name= params= open= close=
-enforceable|llama2|t4|c1|native=1|1
-forced|llama2|t4|c1|native=1|name= params= open= close=
+enforceable|llama2|t4|c1|1
+forced|llama2|t4|c1|name= params= open= close=
 constraint|llama2|t4|c1|[]
 strict|llama2|t4|c1|[]
 prompt|llama2|t4|c2|len=0 h=14650fb0739d0383
-enforceable|llama2|t4|c2|native=0|1
-forced|llama2|t4|c2|native=0|name= params= open= close=
-enforceable|llama2|t4|c2|native=1|1
-forced|llama2|t4|c2|native=1|name= params= open= close=
+enforceable|llama2|t4|c2|1
+forced|llama2|t4|c2|name= params= open= close=
 constraint|llama2|t4|c2|[]
 strict|llama2|t4|c2|[]
 prompt|llama2|t4|c3|len=450 h=10ab789eeca37372
-enforceable|llama2|t4|c3|native=0|0
-forced|llama2|t4|c3|native=0|name= params= open= close=
-enforceable|llama2|t4|c3|native=1|0
-forced|llama2|t4|c3|native=1|name= params= open= close=
+enforceable|llama2|t4|c3|0
+forced|llama2|t4|c3|name= params= open= close=
 constraint|llama2|t4|c3|[]
 strict|llama2|t4|c3|[]
 prompt|llama2|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|llama2|t4|c4|native=0|1
-forced|llama2|t4|c4|native=0|name= params= open= close=
-enforceable|llama2|t4|c4|native=1|1
-forced|llama2|t4|c4|native=1|name= params= open= close=
+enforceable|llama2|t4|c4|1
+forced|llama2|t4|c4|name= params= open= close=
 constraint|llama2|t4|c4|[]
 strict|llama2|t4|c4|[]
 prompt|llama2|t4|c5|len=453 h=d69a277545a94dce
-enforceable|llama2|t4|c5|native=0|0
-forced|llama2|t4|c5|native=0|name= params= open= close=
-enforceable|llama2|t4|c5|native=1|0
-forced|llama2|t4|c5|native=1|name= params= open= close=
+enforceable|llama2|t4|c5|0
+forced|llama2|t4|c5|name= params= open= close=
 constraint|llama2|t4|c5|[]
 strict|llama2|t4|c5|[]
 prompt|llama2|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|llama2|t4|c6|native=0|0
-forced|llama2|t4|c6|native=0|name= params= open= close=
-enforceable|llama2|t4|c6|native=1|0
-forced|llama2|t4|c6|native=1|name= params= open= close=
+enforceable|llama2|t4|c6|0
+forced|llama2|t4|c6|name= params= open= close=
 constraint|llama2|t4|c6|[]
 strict|llama2|t4|c6|[]
 prompt|llama2|t4|c7|len=449 h=b933549f14745329
-enforceable|llama2|t4|c7|native=0|0
-forced|llama2|t4|c7|native=0|name= params= open= close=
-enforceable|llama2|t4|c7|native=1|0
-forced|llama2|t4|c7|native=1|name= params= open= close=
+enforceable|llama2|t4|c7|0
+forced|llama2|t4|c7|name= params= open= close=
 constraint|llama2|t4|c7|[]
 strict|llama2|t4|c7|[]
 prompt|llama2|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|llama2|t4|c8|native=0|1
-forced|llama2|t4|c8|native=0|name= params= open= close=
-enforceable|llama2|t4|c8|native=1|1
-forced|llama2|t4|c8|native=1|name= params= open= close=
+enforceable|llama2|t4|c8|1
+forced|llama2|t4|c8|name= params= open= close=
 constraint|llama2|t4|c8|[]
 strict|llama2|t4|c8|[]
 reconstruct|llama2|k0|t0|xml=0|
@@ -2288,318 +2018,228 @@ stream|mistral_v3|s27|seed3|h=76502f432063d16c
 scan|mistral_v3|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|mistral_v3|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|mistral_v3|t0|c0|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c0|native=0|1
-forced|mistral_v3|t0|c0|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c0|native=1|1
-forced|mistral_v3|t0|c0|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c0|1
+forced|mistral_v3|t0|c0|name= params= open= close=
 constraint|mistral_v3|t0|c0|[]
 strict|mistral_v3|t0|c0|[]
 prompt|mistral_v3|t0|c1|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c1|native=0|1
-forced|mistral_v3|t0|c1|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c1|native=1|1
-forced|mistral_v3|t0|c1|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c1|1
+forced|mistral_v3|t0|c1|name= params= open= close=
 constraint|mistral_v3|t0|c1|[]
 strict|mistral_v3|t0|c1|[]
 prompt|mistral_v3|t0|c2|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c2|native=0|1
-forced|mistral_v3|t0|c2|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c2|native=1|1
-forced|mistral_v3|t0|c2|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c2|1
+forced|mistral_v3|t0|c2|name= params= open= close=
 constraint|mistral_v3|t0|c2|[]
 strict|mistral_v3|t0|c2|[]
 prompt|mistral_v3|t0|c3|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c3|native=0|0
-forced|mistral_v3|t0|c3|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c3|native=1|0
-forced|mistral_v3|t0|c3|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c3|0
+forced|mistral_v3|t0|c3|name= params= open= close=
 constraint|mistral_v3|t0|c3|[]
 strict|mistral_v3|t0|c3|[]
 prompt|mistral_v3|t0|c4|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c4|native=0|1
-forced|mistral_v3|t0|c4|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c4|native=1|1
-forced|mistral_v3|t0|c4|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c4|1
+forced|mistral_v3|t0|c4|name= params= open= close=
 constraint|mistral_v3|t0|c4|[]
 strict|mistral_v3|t0|c4|[]
 prompt|mistral_v3|t0|c5|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c5|native=0|0
-forced|mistral_v3|t0|c5|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c5|native=1|0
-forced|mistral_v3|t0|c5|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c5|0
+forced|mistral_v3|t0|c5|name= params= open= close=
 constraint|mistral_v3|t0|c5|[]
 strict|mistral_v3|t0|c5|[]
 prompt|mistral_v3|t0|c6|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c6|native=0|0
-forced|mistral_v3|t0|c6|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c6|native=1|0
-forced|mistral_v3|t0|c6|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c6|0
+forced|mistral_v3|t0|c6|name= params= open= close=
 constraint|mistral_v3|t0|c6|[]
 strict|mistral_v3|t0|c6|[]
 prompt|mistral_v3|t0|c7|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c7|native=0|0
-forced|mistral_v3|t0|c7|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c7|native=1|0
-forced|mistral_v3|t0|c7|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c7|0
+forced|mistral_v3|t0|c7|name= params= open= close=
 constraint|mistral_v3|t0|c7|[]
 strict|mistral_v3|t0|c7|[]
 prompt|mistral_v3|t0|c8|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t0|c8|native=0|1
-forced|mistral_v3|t0|c8|native=0|name= params= open= close=
-enforceable|mistral_v3|t0|c8|native=1|1
-forced|mistral_v3|t0|c8|native=1|name= params= open= close=
+enforceable|mistral_v3|t0|c8|1
+forced|mistral_v3|t0|c8|name= params= open= close=
 constraint|mistral_v3|t0|c8|[]
 strict|mistral_v3|t0|c8|[]
 prompt|mistral_v3|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|mistral_v3|t1|c0|native=0|1
-forced|mistral_v3|t1|c0|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c0|native=1|1
-forced|mistral_v3|t1|c0|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c0|1
+forced|mistral_v3|t1|c0|name= params= open= close=
 constraint|mistral_v3|t1|c0|[]
 strict|mistral_v3|t1|c0|[]
 prompt|mistral_v3|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|mistral_v3|t1|c1|native=0|1
-forced|mistral_v3|t1|c1|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c1|native=1|1
-forced|mistral_v3|t1|c1|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c1|1
+forced|mistral_v3|t1|c1|name= params= open= close=
 constraint|mistral_v3|t1|c1|[]
 strict|mistral_v3|t1|c1|[]
 prompt|mistral_v3|t1|c2|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t1|c2|native=0|1
-forced|mistral_v3|t1|c2|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c2|native=1|1
-forced|mistral_v3|t1|c2|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c2|1
+forced|mistral_v3|t1|c2|name= params= open= close=
 constraint|mistral_v3|t1|c2|[]
 strict|mistral_v3|t1|c2|[]
 prompt|mistral_v3|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|mistral_v3|t1|c3|native=0|0
-forced|mistral_v3|t1|c3|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c3|native=1|0
-forced|mistral_v3|t1|c3|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c3|0
+forced|mistral_v3|t1|c3|name= params= open= close=
 constraint|mistral_v3|t1|c3|[]
 strict|mistral_v3|t1|c3|[]
 prompt|mistral_v3|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|mistral_v3|t1|c4|native=0|1
-forced|mistral_v3|t1|c4|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c4|native=1|1
-forced|mistral_v3|t1|c4|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c4|1
+forced|mistral_v3|t1|c4|name= params= open= close=
 constraint|mistral_v3|t1|c4|[]
 strict|mistral_v3|t1|c4|[]
 prompt|mistral_v3|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|mistral_v3|t1|c5|native=0|0
-forced|mistral_v3|t1|c5|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c5|native=1|0
-forced|mistral_v3|t1|c5|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c5|0
+forced|mistral_v3|t1|c5|name= params= open= close=
 constraint|mistral_v3|t1|c5|[]
 strict|mistral_v3|t1|c5|[]
 prompt|mistral_v3|t1|c6|len=674 h=1da59c74b946c761
-enforceable|mistral_v3|t1|c6|native=0|0
-forced|mistral_v3|t1|c6|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c6|native=1|0
-forced|mistral_v3|t1|c6|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c6|0
+forced|mistral_v3|t1|c6|name= params= open= close=
 constraint|mistral_v3|t1|c6|[]
 strict|mistral_v3|t1|c6|[]
 prompt|mistral_v3|t1|c7|len=677 h=d4517213d15e3275
-enforceable|mistral_v3|t1|c7|native=0|0
-forced|mistral_v3|t1|c7|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c7|native=1|0
-forced|mistral_v3|t1|c7|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c7|0
+forced|mistral_v3|t1|c7|name= params= open= close=
 constraint|mistral_v3|t1|c7|[]
 strict|mistral_v3|t1|c7|[]
 prompt|mistral_v3|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|mistral_v3|t1|c8|native=0|1
-forced|mistral_v3|t1|c8|native=0|name= params= open= close=
-enforceable|mistral_v3|t1|c8|native=1|1
-forced|mistral_v3|t1|c8|native=1|name= params= open= close=
+enforceable|mistral_v3|t1|c8|1
+forced|mistral_v3|t1|c8|name= params= open= close=
 constraint|mistral_v3|t1|c8|[]
 strict|mistral_v3|t1|c8|[]
 prompt|mistral_v3|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|mistral_v3|t2|c0|native=0|1
-forced|mistral_v3|t2|c0|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c0|native=1|1
-forced|mistral_v3|t2|c0|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c0|1
+forced|mistral_v3|t2|c0|name= params= open= close=
 constraint|mistral_v3|t2|c0|[]
 strict|mistral_v3|t2|c0|[]
 prompt|mistral_v3|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|mistral_v3|t2|c1|native=0|1
-forced|mistral_v3|t2|c1|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c1|native=1|1
-forced|mistral_v3|t2|c1|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c1|1
+forced|mistral_v3|t2|c1|name= params= open= close=
 constraint|mistral_v3|t2|c1|[]
 strict|mistral_v3|t2|c1|[]
 prompt|mistral_v3|t2|c2|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t2|c2|native=0|1
-forced|mistral_v3|t2|c2|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c2|native=1|1
-forced|mistral_v3|t2|c2|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c2|1
+forced|mistral_v3|t2|c2|name= params= open= close=
 constraint|mistral_v3|t2|c2|[]
 strict|mistral_v3|t2|c2|[]
 prompt|mistral_v3|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|mistral_v3|t2|c3|native=0|0
-forced|mistral_v3|t2|c3|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c3|native=1|0
-forced|mistral_v3|t2|c3|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c3|0
+forced|mistral_v3|t2|c3|name= params= open= close=
 constraint|mistral_v3|t2|c3|[]
 strict|mistral_v3|t2|c3|[]
 prompt|mistral_v3|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|mistral_v3|t2|c4|native=0|1
-forced|mistral_v3|t2|c4|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c4|native=1|1
-forced|mistral_v3|t2|c4|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c4|1
+forced|mistral_v3|t2|c4|name= params= open= close=
 constraint|mistral_v3|t2|c4|[]
 strict|mistral_v3|t2|c4|[]
 prompt|mistral_v3|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|mistral_v3|t2|c5|native=0|0
-forced|mistral_v3|t2|c5|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c5|native=1|0
-forced|mistral_v3|t2|c5|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c5|0
+forced|mistral_v3|t2|c5|name= params= open= close=
 constraint|mistral_v3|t2|c5|[]
 strict|mistral_v3|t2|c5|[]
 prompt|mistral_v3|t2|c6|len=576 h=b944c22e813fa711
-enforceable|mistral_v3|t2|c6|native=0|0
-forced|mistral_v3|t2|c6|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c6|native=1|0
-forced|mistral_v3|t2|c6|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c6|0
+forced|mistral_v3|t2|c6|name= params= open= close=
 constraint|mistral_v3|t2|c6|[]
 strict|mistral_v3|t2|c6|[]
 prompt|mistral_v3|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|mistral_v3|t2|c7|native=0|0
-forced|mistral_v3|t2|c7|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c7|native=1|0
-forced|mistral_v3|t2|c7|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c7|0
+forced|mistral_v3|t2|c7|name= params= open= close=
 constraint|mistral_v3|t2|c7|[]
 strict|mistral_v3|t2|c7|[]
 prompt|mistral_v3|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|mistral_v3|t2|c8|native=0|1
-forced|mistral_v3|t2|c8|native=0|name= params= open= close=
-enforceable|mistral_v3|t2|c8|native=1|1
-forced|mistral_v3|t2|c8|native=1|name= params= open= close=
+enforceable|mistral_v3|t2|c8|1
+forced|mistral_v3|t2|c8|name= params= open= close=
 constraint|mistral_v3|t2|c8|[]
 strict|mistral_v3|t2|c8|[]
 prompt|mistral_v3|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|mistral_v3|t3|c0|native=0|1
-forced|mistral_v3|t3|c0|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c0|native=1|1
-forced|mistral_v3|t3|c0|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c0|1
+forced|mistral_v3|t3|c0|name= params= open= close=
 constraint|mistral_v3|t3|c0|[]
 strict|mistral_v3|t3|c0|[]
 prompt|mistral_v3|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|mistral_v3|t3|c1|native=0|1
-forced|mistral_v3|t3|c1|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c1|native=1|1
-forced|mistral_v3|t3|c1|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c1|1
+forced|mistral_v3|t3|c1|name= params= open= close=
 constraint|mistral_v3|t3|c1|[]
 strict|mistral_v3|t3|c1|[]
 prompt|mistral_v3|t3|c2|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t3|c2|native=0|1
-forced|mistral_v3|t3|c2|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c2|native=1|1
-forced|mistral_v3|t3|c2|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c2|1
+forced|mistral_v3|t3|c2|name= params= open= close=
 constraint|mistral_v3|t3|c2|[]
 strict|mistral_v3|t3|c2|[]
 prompt|mistral_v3|t3|c3|len=512 h=784df809eda58f63
-enforceable|mistral_v3|t3|c3|native=0|0
-forced|mistral_v3|t3|c3|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c3|native=1|0
-forced|mistral_v3|t3|c3|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c3|0
+forced|mistral_v3|t3|c3|name= params= open= close=
 constraint|mistral_v3|t3|c3|[]
 strict|mistral_v3|t3|c3|[]
 prompt|mistral_v3|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|mistral_v3|t3|c4|native=0|1
-forced|mistral_v3|t3|c4|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c4|native=1|1
-forced|mistral_v3|t3|c4|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c4|1
+forced|mistral_v3|t3|c4|name= params= open= close=
 constraint|mistral_v3|t3|c4|[]
 strict|mistral_v3|t3|c4|[]
 prompt|mistral_v3|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|mistral_v3|t3|c5|native=0|0
-forced|mistral_v3|t3|c5|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c5|native=1|0
-forced|mistral_v3|t3|c5|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c5|0
+forced|mistral_v3|t3|c5|name= params= open= close=
 constraint|mistral_v3|t3|c5|[]
 strict|mistral_v3|t3|c5|[]
 prompt|mistral_v3|t3|c6|len=508 h=c318379e71fd8690
-enforceable|mistral_v3|t3|c6|native=0|0
-forced|mistral_v3|t3|c6|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c6|native=1|0
-forced|mistral_v3|t3|c6|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c6|0
+forced|mistral_v3|t3|c6|name= params= open= close=
 constraint|mistral_v3|t3|c6|[]
 strict|mistral_v3|t3|c6|[]
 prompt|mistral_v3|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|mistral_v3|t3|c7|native=0|0
-forced|mistral_v3|t3|c7|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c7|native=1|0
-forced|mistral_v3|t3|c7|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c7|0
+forced|mistral_v3|t3|c7|name= params= open= close=
 constraint|mistral_v3|t3|c7|[]
 strict|mistral_v3|t3|c7|[]
 prompt|mistral_v3|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|mistral_v3|t3|c8|native=0|1
-forced|mistral_v3|t3|c8|native=0|name= params= open= close=
-enforceable|mistral_v3|t3|c8|native=1|1
-forced|mistral_v3|t3|c8|native=1|name= params= open= close=
+enforceable|mistral_v3|t3|c8|1
+forced|mistral_v3|t3|c8|name= params= open= close=
 constraint|mistral_v3|t3|c8|[]
 strict|mistral_v3|t3|c8|[]
 prompt|mistral_v3|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|mistral_v3|t4|c0|native=0|1
-forced|mistral_v3|t4|c0|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c0|native=1|1
-forced|mistral_v3|t4|c0|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c0|1
+forced|mistral_v3|t4|c0|name= params= open= close=
 constraint|mistral_v3|t4|c0|[]
 strict|mistral_v3|t4|c0|[]
 prompt|mistral_v3|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|mistral_v3|t4|c1|native=0|1
-forced|mistral_v3|t4|c1|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c1|native=1|1
-forced|mistral_v3|t4|c1|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c1|1
+forced|mistral_v3|t4|c1|name= params= open= close=
 constraint|mistral_v3|t4|c1|[]
 strict|mistral_v3|t4|c1|[]
 prompt|mistral_v3|t4|c2|len=0 h=14650fb0739d0383
-enforceable|mistral_v3|t4|c2|native=0|1
-forced|mistral_v3|t4|c2|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c2|native=1|1
-forced|mistral_v3|t4|c2|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c2|1
+forced|mistral_v3|t4|c2|name= params= open= close=
 constraint|mistral_v3|t4|c2|[]
 strict|mistral_v3|t4|c2|[]
 prompt|mistral_v3|t4|c3|len=450 h=10ab789eeca37372
-enforceable|mistral_v3|t4|c3|native=0|0
-forced|mistral_v3|t4|c3|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c3|native=1|0
-forced|mistral_v3|t4|c3|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c3|0
+forced|mistral_v3|t4|c3|name= params= open= close=
 constraint|mistral_v3|t4|c3|[]
 strict|mistral_v3|t4|c3|[]
 prompt|mistral_v3|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|mistral_v3|t4|c4|native=0|1
-forced|mistral_v3|t4|c4|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c4|native=1|1
-forced|mistral_v3|t4|c4|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c4|1
+forced|mistral_v3|t4|c4|name= params= open= close=
 constraint|mistral_v3|t4|c4|[]
 strict|mistral_v3|t4|c4|[]
 prompt|mistral_v3|t4|c5|len=453 h=d69a277545a94dce
-enforceable|mistral_v3|t4|c5|native=0|0
-forced|mistral_v3|t4|c5|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c5|native=1|0
-forced|mistral_v3|t4|c5|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c5|0
+forced|mistral_v3|t4|c5|name= params= open= close=
 constraint|mistral_v3|t4|c5|[]
 strict|mistral_v3|t4|c5|[]
 prompt|mistral_v3|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|mistral_v3|t4|c6|native=0|0
-forced|mistral_v3|t4|c6|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c6|native=1|0
-forced|mistral_v3|t4|c6|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c6|0
+forced|mistral_v3|t4|c6|name= params= open= close=
 constraint|mistral_v3|t4|c6|[]
 strict|mistral_v3|t4|c6|[]
 prompt|mistral_v3|t4|c7|len=449 h=b933549f14745329
-enforceable|mistral_v3|t4|c7|native=0|0
-forced|mistral_v3|t4|c7|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c7|native=1|0
-forced|mistral_v3|t4|c7|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c7|0
+forced|mistral_v3|t4|c7|name= params= open= close=
 constraint|mistral_v3|t4|c7|[]
 strict|mistral_v3|t4|c7|[]
 prompt|mistral_v3|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|mistral_v3|t4|c8|native=0|1
-forced|mistral_v3|t4|c8|native=0|name= params= open= close=
-enforceable|mistral_v3|t4|c8|native=1|1
-forced|mistral_v3|t4|c8|native=1|name= params= open= close=
+enforceable|mistral_v3|t4|c8|1
+forced|mistral_v3|t4|c8|name= params= open= close=
 constraint|mistral_v3|t4|c8|[]
 strict|mistral_v3|t4|c8|[]
 reconstruct|mistral_v3|k0|t0|xml=0|
@@ -2948,318 +2588,228 @@ stream|llama3|s27|seed3|h=76502f432063d16c
 scan|llama3|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|llama3|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|llama3|t0|c0|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c0|native=0|1
-forced|llama3|t0|c0|native=0|name= params= open= close=
-enforceable|llama3|t0|c0|native=1|1
-forced|llama3|t0|c0|native=1|name= params= open= close=
+enforceable|llama3|t0|c0|1
+forced|llama3|t0|c0|name= params= open= close=
 constraint|llama3|t0|c0|[]
 strict|llama3|t0|c0|[]
 prompt|llama3|t0|c1|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c1|native=0|1
-forced|llama3|t0|c1|native=0|name= params= open= close=
-enforceable|llama3|t0|c1|native=1|1
-forced|llama3|t0|c1|native=1|name= params= open= close=
+enforceable|llama3|t0|c1|1
+forced|llama3|t0|c1|name= params= open= close=
 constraint|llama3|t0|c1|[]
 strict|llama3|t0|c1|[]
 prompt|llama3|t0|c2|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c2|native=0|1
-forced|llama3|t0|c2|native=0|name= params= open= close=
-enforceable|llama3|t0|c2|native=1|1
-forced|llama3|t0|c2|native=1|name= params= open= close=
+enforceable|llama3|t0|c2|1
+forced|llama3|t0|c2|name= params= open= close=
 constraint|llama3|t0|c2|[]
 strict|llama3|t0|c2|[]
 prompt|llama3|t0|c3|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c3|native=0|0
-forced|llama3|t0|c3|native=0|name= params= open= close=
-enforceable|llama3|t0|c3|native=1|0
-forced|llama3|t0|c3|native=1|name= params= open= close=
+enforceable|llama3|t0|c3|0
+forced|llama3|t0|c3|name= params= open= close=
 constraint|llama3|t0|c3|[]
 strict|llama3|t0|c3|[]
 prompt|llama3|t0|c4|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c4|native=0|1
-forced|llama3|t0|c4|native=0|name= params= open= close=
-enforceable|llama3|t0|c4|native=1|1
-forced|llama3|t0|c4|native=1|name= params= open= close=
+enforceable|llama3|t0|c4|1
+forced|llama3|t0|c4|name= params= open= close=
 constraint|llama3|t0|c4|[]
 strict|llama3|t0|c4|[]
 prompt|llama3|t0|c5|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c5|native=0|1
-forced|llama3|t0|c5|native=0|name= params= open= close=
-enforceable|llama3|t0|c5|native=1|1
-forced|llama3|t0|c5|native=1|name= params= open= close=
+enforceable|llama3|t0|c5|1
+forced|llama3|t0|c5|name= params= open= close=
 constraint|llama3|t0|c5|[]
 strict|llama3|t0|c5|[]
 prompt|llama3|t0|c6|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c6|native=0|1
-forced|llama3|t0|c6|native=0|name= params= open= close=
-enforceable|llama3|t0|c6|native=1|1
-forced|llama3|t0|c6|native=1|name= params= open= close=
+enforceable|llama3|t0|c6|1
+forced|llama3|t0|c6|name= params= open= close=
 constraint|llama3|t0|c6|[]
 strict|llama3|t0|c6|[]
 prompt|llama3|t0|c7|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c7|native=0|1
-forced|llama3|t0|c7|native=0|name= params= open= close=
-enforceable|llama3|t0|c7|native=1|1
-forced|llama3|t0|c7|native=1|name= params= open= close=
+enforceable|llama3|t0|c7|1
+forced|llama3|t0|c7|name= params= open= close=
 constraint|llama3|t0|c7|[]
 strict|llama3|t0|c7|[]
 prompt|llama3|t0|c8|len=0 h=14650fb0739d0383
-enforceable|llama3|t0|c8|native=0|1
-forced|llama3|t0|c8|native=0|name= params= open= close=
-enforceable|llama3|t0|c8|native=1|1
-forced|llama3|t0|c8|native=1|name= params= open= close=
+enforceable|llama3|t0|c8|1
+forced|llama3|t0|c8|name= params= open= close=
 constraint|llama3|t0|c8|[]
 strict|llama3|t0|c8|[]
 prompt|llama3|t1|c0|len=502 h=c2743d25c81d354a|\n\nYou have access to the following functions:\n\n{"name":"get_weather","description":"Weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}\n\n{"name":"bash","description":"","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}\n\nFor each function call, return a JSON object within <function=function_name> tags:\n<function=function_name>{"param": "value"}</function>\n\nIf no function call is needed, respond normally without any function tags.
-enforceable|llama3|t1|c0|native=0|1
-forced|llama3|t1|c0|native=0|name= params= open= close=
-enforceable|llama3|t1|c0|native=1|1
-forced|llama3|t1|c0|native=1|name= params= open= close=
+enforceable|llama3|t1|c0|1
+forced|llama3|t1|c0|name= params= open= close=
 constraint|llama3|t1|c0|[]
 strict|llama3|t1|c0|[]
 prompt|llama3|t1|c1|len=502 h=c2743d25c81d354a
-enforceable|llama3|t1|c1|native=0|1
-forced|llama3|t1|c1|native=0|name= params= open= close=
-enforceable|llama3|t1|c1|native=1|1
-forced|llama3|t1|c1|native=1|name= params= open= close=
+enforceable|llama3|t1|c1|1
+forced|llama3|t1|c1|name= params= open= close=
 constraint|llama3|t1|c1|[]
 strict|llama3|t1|c1|[]
 prompt|llama3|t1|c2|len=0 h=14650fb0739d0383
-enforceable|llama3|t1|c2|native=0|1
-forced|llama3|t1|c2|native=0|name= params= open= close=
-enforceable|llama3|t1|c2|native=1|1
-forced|llama3|t1|c2|native=1|name= params= open= close=
+enforceable|llama3|t1|c2|1
+forced|llama3|t1|c2|name= params= open= close=
 constraint|llama3|t1|c2|[]
 strict|llama3|t1|c2|[]
 prompt|llama3|t1|c3|len=536 h=325df2ca9bf79806|\n\nYou have access to the following functions:\n\n{"name":"get_weather","description":"Weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}\n\n{"name":"bash","description":"","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}\n\nFor each function call, return a JSON object within <function=function_name> tags:\n<function=function_name>{"param": "value"}</function>\n\nIf no function call is needed, respond normally without any function tags.\n\nYou MUST call at least one tool.
-enforceable|llama3|t1|c3|native=0|0
-forced|llama3|t1|c3|native=0|name= params= open= close=
-enforceable|llama3|t1|c3|native=1|0
-forced|llama3|t1|c3|native=1|name= params= open= close=
+enforceable|llama3|t1|c3|0
+forced|llama3|t1|c3|name= params= open= close=
 constraint|llama3|t1|c3|[]
 strict|llama3|t1|c3|[]
 prompt|llama3|t1|c4|len=502 h=c2743d25c81d354a
-enforceable|llama3|t1|c4|native=0|1
-forced|llama3|t1|c4|native=0|name= params= open= close=
-enforceable|llama3|t1|c4|native=1|1
-forced|llama3|t1|c4|native=1|name= params= open= close=
+enforceable|llama3|t1|c4|1
+forced|llama3|t1|c4|name= params= open= close=
 constraint|llama3|t1|c4|[]
 strict|llama3|t1|c4|[]
 prompt|llama3|t1|c5|len=539 h=5b0392172e7f0d12|\n\nYou have access to the following functions:\n\n{"name":"get_weather","description":"Weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}\n\n{"name":"bash","description":"","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}\n\nFor each function call, return a JSON object within <function=function_name> tags:\n<function=function_name>{"param": "value"}</function>\n\nIf no function call is needed, respond normally without any function tags.\n\nYou MUST call the get_weather tool.
-enforceable|llama3|t1|c5|native=0|1
-forced|llama3|t1|c5|native=0|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]} open=<function=get_weather> close=</function>
-enforceable|llama3|t1|c5|native=1|1
-forced|llama3|t1|c5|native=1|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]} open=<function=get_weather> close=</function>
+enforceable|llama3|t1|c5|1
+forced|llama3|t1|c5|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]} open=<function=get_weather> close=</function>
 constraint|llama3|t1|c5|[]
 strict|llama3|t1|c5|[]
 prompt|llama3|t1|c6|len=532 h=8fcc2e2970a46cf1
-enforceable|llama3|t1|c6|native=0|1
-forced|llama3|t1|c6|native=0|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<function=bash> close=</function>
-enforceable|llama3|t1|c6|native=1|1
-forced|llama3|t1|c6|native=1|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<function=bash> close=</function>
+enforceable|llama3|t1|c6|1
+forced|llama3|t1|c6|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<function=bash> close=</function>
 constraint|llama3|t1|c6|[]
 strict|llama3|t1|c6|[]
 prompt|llama3|t1|c7|len=535 h=165bc08389190045
-enforceable|llama3|t1|c7|native=0|1
-forced|llama3|t1|c7|native=0|name= params= open= close=
-enforceable|llama3|t1|c7|native=1|1
-forced|llama3|t1|c7|native=1|name= params= open= close=
+enforceable|llama3|t1|c7|1
+forced|llama3|t1|c7|name= params= open= close=
 constraint|llama3|t1|c7|[]
 strict|llama3|t1|c7|[]
 prompt|llama3|t1|c8|len=502 h=c2743d25c81d354a
-enforceable|llama3|t1|c8|native=0|1
-forced|llama3|t1|c8|native=0|name= params= open= close=
-enforceable|llama3|t1|c8|native=1|1
-forced|llama3|t1|c8|native=1|name= params= open= close=
+enforceable|llama3|t1|c8|1
+forced|llama3|t1|c8|name= params= open= close=
 constraint|llama3|t1|c8|[]
 strict|llama3|t1|c8|[]
 prompt|llama3|t2|c0|len=423 h=b9d067c3aa0c112f
-enforceable|llama3|t2|c0|native=0|1
-forced|llama3|t2|c0|native=0|name= params= open= close=
-enforceable|llama3|t2|c0|native=1|1
-forced|llama3|t2|c0|native=1|name= params= open= close=
+enforceable|llama3|t2|c0|1
+forced|llama3|t2|c0|name= params= open= close=
 constraint|llama3|t2|c0|[]
 strict|llama3|t2|c0|[]
 prompt|llama3|t2|c1|len=423 h=b9d067c3aa0c112f
-enforceable|llama3|t2|c1|native=0|1
-forced|llama3|t2|c1|native=0|name= params= open= close=
-enforceable|llama3|t2|c1|native=1|1
-forced|llama3|t2|c1|native=1|name= params= open= close=
+enforceable|llama3|t2|c1|1
+forced|llama3|t2|c1|name= params= open= close=
 constraint|llama3|t2|c1|[]
 strict|llama3|t2|c1|[]
 prompt|llama3|t2|c2|len=0 h=14650fb0739d0383
-enforceable|llama3|t2|c2|native=0|1
-forced|llama3|t2|c2|native=0|name= params= open= close=
-enforceable|llama3|t2|c2|native=1|1
-forced|llama3|t2|c2|native=1|name= params= open= close=
+enforceable|llama3|t2|c2|1
+forced|llama3|t2|c2|name= params= open= close=
 constraint|llama3|t2|c2|[]
 strict|llama3|t2|c2|[]
 prompt|llama3|t2|c3|len=457 h=59b7d0f379016c7f
-enforceable|llama3|t2|c3|native=0|0
-forced|llama3|t2|c3|native=0|name= params= open= close=
-enforceable|llama3|t2|c3|native=1|0
-forced|llama3|t2|c3|native=1|name= params= open= close=
+enforceable|llama3|t2|c3|0
+forced|llama3|t2|c3|name= params= open= close=
 constraint|llama3|t2|c3|[]
 strict|llama3|t2|c3|[]
 prompt|llama3|t2|c4|len=423 h=b9d067c3aa0c112f
-enforceable|llama3|t2|c4|native=0|1
-forced|llama3|t2|c4|native=0|name= params= open= close=
-enforceable|llama3|t2|c4|native=1|1
-forced|llama3|t2|c4|native=1|name= params= open= close=
+enforceable|llama3|t2|c4|1
+forced|llama3|t2|c4|name= params= open= close=
 constraint|llama3|t2|c4|[]
 strict|llama3|t2|c4|[]
 prompt|llama3|t2|c5|len=460 h=243c58e55a25c2b5
-enforceable|llama3|t2|c5|native=0|1
-forced|llama3|t2|c5|native=0|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}}} open=<function=get_weather> close=</function>
-enforceable|llama3|t2|c5|native=1|1
-forced|llama3|t2|c5|native=1|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}}} open=<function=get_weather> close=</function>
+enforceable|llama3|t2|c5|1
+forced|llama3|t2|c5|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}}} open=<function=get_weather> close=</function>
 constraint|llama3|t2|c5|[]
 strict|llama3|t2|c5|[]
 prompt|llama3|t2|c6|len=453 h=c7827b89328c6494
-enforceable|llama3|t2|c6|native=0|1
-forced|llama3|t2|c6|native=0|name= params= open= close=
-enforceable|llama3|t2|c6|native=1|1
-forced|llama3|t2|c6|native=1|name= params= open= close=
+enforceable|llama3|t2|c6|1
+forced|llama3|t2|c6|name= params= open= close=
 constraint|llama3|t2|c6|[]
 strict|llama3|t2|c6|[]
 prompt|llama3|t2|c7|len=456 h=a07201d19953bfc6
-enforceable|llama3|t2|c7|native=0|1
-forced|llama3|t2|c7|native=0|name= params= open= close=
-enforceable|llama3|t2|c7|native=1|1
-forced|llama3|t2|c7|native=1|name= params= open= close=
+enforceable|llama3|t2|c7|1
+forced|llama3|t2|c7|name= params= open= close=
 constraint|llama3|t2|c7|[]
 strict|llama3|t2|c7|[]
 prompt|llama3|t2|c8|len=423 h=b9d067c3aa0c112f
-enforceable|llama3|t2|c8|native=0|1
-forced|llama3|t2|c8|native=0|name= params= open= close=
-enforceable|llama3|t2|c8|native=1|1
-forced|llama3|t2|c8|native=1|name= params= open= close=
+enforceable|llama3|t2|c8|1
+forced|llama3|t2|c8|name= params= open= close=
 constraint|llama3|t2|c8|[]
 strict|llama3|t2|c8|[]
 prompt|llama3|t3|c0|len=363 h=17780e0176cb23c4
-enforceable|llama3|t3|c0|native=0|1
-forced|llama3|t3|c0|native=0|name= params= open= close=
-enforceable|llama3|t3|c0|native=1|1
-forced|llama3|t3|c0|native=1|name= params= open= close=
+enforceable|llama3|t3|c0|1
+forced|llama3|t3|c0|name= params= open= close=
 constraint|llama3|t3|c0|[]
 strict|llama3|t3|c0|[]
 prompt|llama3|t3|c1|len=363 h=17780e0176cb23c4
-enforceable|llama3|t3|c1|native=0|1
-forced|llama3|t3|c1|native=0|name= params= open= close=
-enforceable|llama3|t3|c1|native=1|1
-forced|llama3|t3|c1|native=1|name= params= open= close=
+enforceable|llama3|t3|c1|1
+forced|llama3|t3|c1|name= params= open= close=
 constraint|llama3|t3|c1|[]
 strict|llama3|t3|c1|[]
 prompt|llama3|t3|c2|len=0 h=14650fb0739d0383
-enforceable|llama3|t3|c2|native=0|1
-forced|llama3|t3|c2|native=0|name= params= open= close=
-enforceable|llama3|t3|c2|native=1|1
-forced|llama3|t3|c2|native=1|name= params= open= close=
+enforceable|llama3|t3|c2|1
+forced|llama3|t3|c2|name= params= open= close=
 constraint|llama3|t3|c2|[]
 strict|llama3|t3|c2|[]
 prompt|llama3|t3|c3|len=397 h=2d70abef0b55c024
-enforceable|llama3|t3|c3|native=0|0
-forced|llama3|t3|c3|native=0|name= params= open= close=
-enforceable|llama3|t3|c3|native=1|0
-forced|llama3|t3|c3|native=1|name= params= open= close=
+enforceable|llama3|t3|c3|0
+forced|llama3|t3|c3|name= params= open= close=
 constraint|llama3|t3|c3|[]
 strict|llama3|t3|c3|[]
 prompt|llama3|t3|c4|len=363 h=17780e0176cb23c4
-enforceable|llama3|t3|c4|native=0|1
-forced|llama3|t3|c4|native=0|name= params= open= close=
-enforceable|llama3|t3|c4|native=1|1
-forced|llama3|t3|c4|native=1|name= params= open= close=
+enforceable|llama3|t3|c4|1
+forced|llama3|t3|c4|name= params= open= close=
 constraint|llama3|t3|c4|[]
 strict|llama3|t3|c4|[]
 prompt|llama3|t3|c5|len=400 h=f4f5a7a1bbd0a360
-enforceable|llama3|t3|c5|native=0|1
-forced|llama3|t3|c5|native=0|name= params= open= close=
-enforceable|llama3|t3|c5|native=1|1
-forced|llama3|t3|c5|native=1|name= params= open= close=
+enforceable|llama3|t3|c5|1
+forced|llama3|t3|c5|name= params= open= close=
 constraint|llama3|t3|c5|[]
 strict|llama3|t3|c5|[]
 prompt|llama3|t3|c6|len=393 h=f80807f9a8685fcb
-enforceable|llama3|t3|c6|native=0|1
-forced|llama3|t3|c6|native=0|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<function=bash> close=</function>
-enforceable|llama3|t3|c6|native=1|1
-forced|llama3|t3|c6|native=1|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<function=bash> close=</function>
+enforceable|llama3|t3|c6|1
+forced|llama3|t3|c6|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<function=bash> close=</function>
 constraint|llama3|t3|c6|[]
 strict|llama3|t3|c6|[]
 prompt|llama3|t3|c7|len=396 h=f7ed168933e9a9f3
-enforceable|llama3|t3|c7|native=0|1
-forced|llama3|t3|c7|native=0|name= params= open= close=
-enforceable|llama3|t3|c7|native=1|1
-forced|llama3|t3|c7|native=1|name= params= open= close=
+enforceable|llama3|t3|c7|1
+forced|llama3|t3|c7|name= params= open= close=
 constraint|llama3|t3|c7|[]
 strict|llama3|t3|c7|[]
 prompt|llama3|t3|c8|len=363 h=17780e0176cb23c4
-enforceable|llama3|t3|c8|native=0|1
-forced|llama3|t3|c8|native=0|name= params= open= close=
-enforceable|llama3|t3|c8|native=1|1
-forced|llama3|t3|c8|native=1|name= params= open= close=
+enforceable|llama3|t3|c8|1
+forced|llama3|t3|c8|name= params= open= close=
 constraint|llama3|t3|c8|[]
 strict|llama3|t3|c8|[]
 prompt|llama3|t4|c0|len=313 h=ac4d2048fbf75533
-enforceable|llama3|t4|c0|native=0|1
-forced|llama3|t4|c0|native=0|name= params= open= close=
-enforceable|llama3|t4|c0|native=1|1
-forced|llama3|t4|c0|native=1|name= params= open= close=
+enforceable|llama3|t4|c0|1
+forced|llama3|t4|c0|name= params= open= close=
 constraint|llama3|t4|c0|[]
 strict|llama3|t4|c0|[]
 prompt|llama3|t4|c1|len=313 h=ac4d2048fbf75533
-enforceable|llama3|t4|c1|native=0|1
-forced|llama3|t4|c1|native=0|name= params= open= close=
-enforceable|llama3|t4|c1|native=1|1
-forced|llama3|t4|c1|native=1|name= params= open= close=
+enforceable|llama3|t4|c1|1
+forced|llama3|t4|c1|name= params= open= close=
 constraint|llama3|t4|c1|[]
 strict|llama3|t4|c1|[]
 prompt|llama3|t4|c2|len=0 h=14650fb0739d0383
-enforceable|llama3|t4|c2|native=0|1
-forced|llama3|t4|c2|native=0|name= params= open= close=
-enforceable|llama3|t4|c2|native=1|1
-forced|llama3|t4|c2|native=1|name= params= open= close=
+enforceable|llama3|t4|c2|1
+forced|llama3|t4|c2|name= params= open= close=
 constraint|llama3|t4|c2|[]
 strict|llama3|t4|c2|[]
 prompt|llama3|t4|c3|len=347 h=45d0b83c5d1b769b
-enforceable|llama3|t4|c3|native=0|0
-forced|llama3|t4|c3|native=0|name= params= open= close=
-enforceable|llama3|t4|c3|native=1|0
-forced|llama3|t4|c3|native=1|name= params= open= close=
+enforceable|llama3|t4|c3|0
+forced|llama3|t4|c3|name= params= open= close=
 constraint|llama3|t4|c3|[]
 strict|llama3|t4|c3|[]
 prompt|llama3|t4|c4|len=313 h=ac4d2048fbf75533
-enforceable|llama3|t4|c4|native=0|1
-forced|llama3|t4|c4|native=0|name= params= open= close=
-enforceable|llama3|t4|c4|native=1|1
-forced|llama3|t4|c4|native=1|name= params= open= close=
+enforceable|llama3|t4|c4|1
+forced|llama3|t4|c4|name= params= open= close=
 constraint|llama3|t4|c4|[]
 strict|llama3|t4|c4|[]
 prompt|llama3|t4|c5|len=350 h=1bd728a7a4b7e651
-enforceable|llama3|t4|c5|native=0|1
-forced|llama3|t4|c5|native=0|name= params= open= close=
-enforceable|llama3|t4|c5|native=1|1
-forced|llama3|t4|c5|native=1|name= params= open= close=
+enforceable|llama3|t4|c5|1
+forced|llama3|t4|c5|name= params= open= close=
 constraint|llama3|t4|c5|[]
 strict|llama3|t4|c5|[]
 prompt|llama3|t4|c6|len=343 h=8ef5460bb937a6b8
-enforceable|llama3|t4|c6|native=0|1
-forced|llama3|t4|c6|native=0|name= params= open= close=
-enforceable|llama3|t4|c6|native=1|1
-forced|llama3|t4|c6|native=1|name= params= open= close=
+enforceable|llama3|t4|c6|1
+forced|llama3|t4|c6|name= params= open= close=
 constraint|llama3|t4|c6|[]
 strict|llama3|t4|c6|[]
 prompt|llama3|t4|c7|len=346 h=76c5e219ab71363a
-enforceable|llama3|t4|c7|native=0|1
-forced|llama3|t4|c7|native=0|name= params= open= close=
-enforceable|llama3|t4|c7|native=1|1
-forced|llama3|t4|c7|native=1|name= params= open= close=
+enforceable|llama3|t4|c7|1
+forced|llama3|t4|c7|name= params= open= close=
 constraint|llama3|t4|c7|[]
 strict|llama3|t4|c7|[]
 prompt|llama3|t4|c8|len=313 h=ac4d2048fbf75533
-enforceable|llama3|t4|c8|native=0|1
-forced|llama3|t4|c8|native=0|name= params= open= close=
-enforceable|llama3|t4|c8|native=1|1
-forced|llama3|t4|c8|native=1|name= params= open= close=
+enforceable|llama3|t4|c8|1
+forced|llama3|t4|c8|name= params= open= close=
 constraint|llama3|t4|c8|[]
 strict|llama3|t4|c8|[]
 reconstruct|llama3|k0|t0|xml=0|
@@ -3608,318 +3158,228 @@ stream|nemotron|s27|seed3|h=76502f432063d16c
 scan|nemotron|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|nemotron|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|nemotron|t0|c0|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c0|native=0|1
-forced|nemotron|t0|c0|native=0|name= params= open= close=
-enforceable|nemotron|t0|c0|native=1|1
-forced|nemotron|t0|c0|native=1|name= params= open= close=
+enforceable|nemotron|t0|c0|1
+forced|nemotron|t0|c0|name= params= open= close=
 constraint|nemotron|t0|c0|[]
 strict|nemotron|t0|c0|[]
 prompt|nemotron|t0|c1|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c1|native=0|1
-forced|nemotron|t0|c1|native=0|name= params= open= close=
-enforceable|nemotron|t0|c1|native=1|1
-forced|nemotron|t0|c1|native=1|name= params= open= close=
+enforceable|nemotron|t0|c1|1
+forced|nemotron|t0|c1|name= params= open= close=
 constraint|nemotron|t0|c1|[]
 strict|nemotron|t0|c1|[]
 prompt|nemotron|t0|c2|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c2|native=0|1
-forced|nemotron|t0|c2|native=0|name= params= open= close=
-enforceable|nemotron|t0|c2|native=1|1
-forced|nemotron|t0|c2|native=1|name= params= open= close=
+enforceable|nemotron|t0|c2|1
+forced|nemotron|t0|c2|name= params= open= close=
 constraint|nemotron|t0|c2|[]
 strict|nemotron|t0|c2|[]
 prompt|nemotron|t0|c3|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c3|native=0|0
-forced|nemotron|t0|c3|native=0|name= params= open= close=
-enforceable|nemotron|t0|c3|native=1|0
-forced|nemotron|t0|c3|native=1|name= params= open= close=
+enforceable|nemotron|t0|c3|0
+forced|nemotron|t0|c3|name= params= open= close=
 constraint|nemotron|t0|c3|[]
 strict|nemotron|t0|c3|[]
 prompt|nemotron|t0|c4|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c4|native=0|1
-forced|nemotron|t0|c4|native=0|name= params= open= close=
-enforceable|nemotron|t0|c4|native=1|1
-forced|nemotron|t0|c4|native=1|name= params= open= close=
+enforceable|nemotron|t0|c4|1
+forced|nemotron|t0|c4|name= params= open= close=
 constraint|nemotron|t0|c4|[]
 strict|nemotron|t0|c4|[]
 prompt|nemotron|t0|c5|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c5|native=0|0
-forced|nemotron|t0|c5|native=0|name= params= open= close=
-enforceable|nemotron|t0|c5|native=1|0
-forced|nemotron|t0|c5|native=1|name= params= open= close=
+enforceable|nemotron|t0|c5|0
+forced|nemotron|t0|c5|name= params= open= close=
 constraint|nemotron|t0|c5|[]
 strict|nemotron|t0|c5|[]
 prompt|nemotron|t0|c6|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c6|native=0|0
-forced|nemotron|t0|c6|native=0|name= params= open= close=
-enforceable|nemotron|t0|c6|native=1|0
-forced|nemotron|t0|c6|native=1|name= params= open= close=
+enforceable|nemotron|t0|c6|0
+forced|nemotron|t0|c6|name= params= open= close=
 constraint|nemotron|t0|c6|[]
 strict|nemotron|t0|c6|[]
 prompt|nemotron|t0|c7|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c7|native=0|0
-forced|nemotron|t0|c7|native=0|name= params= open= close=
-enforceable|nemotron|t0|c7|native=1|0
-forced|nemotron|t0|c7|native=1|name= params= open= close=
+enforceable|nemotron|t0|c7|0
+forced|nemotron|t0|c7|name= params= open= close=
 constraint|nemotron|t0|c7|[]
 strict|nemotron|t0|c7|[]
 prompt|nemotron|t0|c8|len=0 h=14650fb0739d0383
-enforceable|nemotron|t0|c8|native=0|1
-forced|nemotron|t0|c8|native=0|name= params= open= close=
-enforceable|nemotron|t0|c8|native=1|1
-forced|nemotron|t0|c8|native=1|name= params= open= close=
+enforceable|nemotron|t0|c8|1
+forced|nemotron|t0|c8|name= params= open= close=
 constraint|nemotron|t0|c8|[]
 strict|nemotron|t0|c8|[]
 prompt|nemotron|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|nemotron|t1|c0|native=0|1
-forced|nemotron|t1|c0|native=0|name= params= open= close=
-enforceable|nemotron|t1|c0|native=1|1
-forced|nemotron|t1|c0|native=1|name= params= open= close=
+enforceable|nemotron|t1|c0|1
+forced|nemotron|t1|c0|name= params= open= close=
 constraint|nemotron|t1|c0|[]
 strict|nemotron|t1|c0|[]
 prompt|nemotron|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|nemotron|t1|c1|native=0|1
-forced|nemotron|t1|c1|native=0|name= params= open= close=
-enforceable|nemotron|t1|c1|native=1|1
-forced|nemotron|t1|c1|native=1|name= params= open= close=
+enforceable|nemotron|t1|c1|1
+forced|nemotron|t1|c1|name= params= open= close=
 constraint|nemotron|t1|c1|[]
 strict|nemotron|t1|c1|[]
 prompt|nemotron|t1|c2|len=0 h=14650fb0739d0383
-enforceable|nemotron|t1|c2|native=0|1
-forced|nemotron|t1|c2|native=0|name= params= open= close=
-enforceable|nemotron|t1|c2|native=1|1
-forced|nemotron|t1|c2|native=1|name= params= open= close=
+enforceable|nemotron|t1|c2|1
+forced|nemotron|t1|c2|name= params= open= close=
 constraint|nemotron|t1|c2|[]
 strict|nemotron|t1|c2|[]
 prompt|nemotron|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|nemotron|t1|c3|native=0|0
-forced|nemotron|t1|c3|native=0|name= params= open= close=
-enforceable|nemotron|t1|c3|native=1|0
-forced|nemotron|t1|c3|native=1|name= params= open= close=
+enforceable|nemotron|t1|c3|0
+forced|nemotron|t1|c3|name= params= open= close=
 constraint|nemotron|t1|c3|[]
 strict|nemotron|t1|c3|[]
 prompt|nemotron|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|nemotron|t1|c4|native=0|1
-forced|nemotron|t1|c4|native=0|name= params= open= close=
-enforceable|nemotron|t1|c4|native=1|1
-forced|nemotron|t1|c4|native=1|name= params= open= close=
+enforceable|nemotron|t1|c4|1
+forced|nemotron|t1|c4|name= params= open= close=
 constraint|nemotron|t1|c4|[]
 strict|nemotron|t1|c4|[]
 prompt|nemotron|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|nemotron|t1|c5|native=0|0
-forced|nemotron|t1|c5|native=0|name= params= open= close=
-enforceable|nemotron|t1|c5|native=1|0
-forced|nemotron|t1|c5|native=1|name= params= open= close=
+enforceable|nemotron|t1|c5|0
+forced|nemotron|t1|c5|name= params= open= close=
 constraint|nemotron|t1|c5|[]
 strict|nemotron|t1|c5|[]
 prompt|nemotron|t1|c6|len=674 h=1da59c74b946c761
-enforceable|nemotron|t1|c6|native=0|0
-forced|nemotron|t1|c6|native=0|name= params= open= close=
-enforceable|nemotron|t1|c6|native=1|0
-forced|nemotron|t1|c6|native=1|name= params= open= close=
+enforceable|nemotron|t1|c6|0
+forced|nemotron|t1|c6|name= params= open= close=
 constraint|nemotron|t1|c6|[]
 strict|nemotron|t1|c6|[]
 prompt|nemotron|t1|c7|len=677 h=d4517213d15e3275
-enforceable|nemotron|t1|c7|native=0|0
-forced|nemotron|t1|c7|native=0|name= params= open= close=
-enforceable|nemotron|t1|c7|native=1|0
-forced|nemotron|t1|c7|native=1|name= params= open= close=
+enforceable|nemotron|t1|c7|0
+forced|nemotron|t1|c7|name= params= open= close=
 constraint|nemotron|t1|c7|[]
 strict|nemotron|t1|c7|[]
 prompt|nemotron|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|nemotron|t1|c8|native=0|1
-forced|nemotron|t1|c8|native=0|name= params= open= close=
-enforceable|nemotron|t1|c8|native=1|1
-forced|nemotron|t1|c8|native=1|name= params= open= close=
+enforceable|nemotron|t1|c8|1
+forced|nemotron|t1|c8|name= params= open= close=
 constraint|nemotron|t1|c8|[]
 strict|nemotron|t1|c8|[]
 prompt|nemotron|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|nemotron|t2|c0|native=0|1
-forced|nemotron|t2|c0|native=0|name= params= open= close=
-enforceable|nemotron|t2|c0|native=1|1
-forced|nemotron|t2|c0|native=1|name= params= open= close=
+enforceable|nemotron|t2|c0|1
+forced|nemotron|t2|c0|name= params= open= close=
 constraint|nemotron|t2|c0|[]
 strict|nemotron|t2|c0|[]
 prompt|nemotron|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|nemotron|t2|c1|native=0|1
-forced|nemotron|t2|c1|native=0|name= params= open= close=
-enforceable|nemotron|t2|c1|native=1|1
-forced|nemotron|t2|c1|native=1|name= params= open= close=
+enforceable|nemotron|t2|c1|1
+forced|nemotron|t2|c1|name= params= open= close=
 constraint|nemotron|t2|c1|[]
 strict|nemotron|t2|c1|[]
 prompt|nemotron|t2|c2|len=0 h=14650fb0739d0383
-enforceable|nemotron|t2|c2|native=0|1
-forced|nemotron|t2|c2|native=0|name= params= open= close=
-enforceable|nemotron|t2|c2|native=1|1
-forced|nemotron|t2|c2|native=1|name= params= open= close=
+enforceable|nemotron|t2|c2|1
+forced|nemotron|t2|c2|name= params= open= close=
 constraint|nemotron|t2|c2|[]
 strict|nemotron|t2|c2|[]
 prompt|nemotron|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|nemotron|t2|c3|native=0|0
-forced|nemotron|t2|c3|native=0|name= params= open= close=
-enforceable|nemotron|t2|c3|native=1|0
-forced|nemotron|t2|c3|native=1|name= params= open= close=
+enforceable|nemotron|t2|c3|0
+forced|nemotron|t2|c3|name= params= open= close=
 constraint|nemotron|t2|c3|[]
 strict|nemotron|t2|c3|[]
 prompt|nemotron|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|nemotron|t2|c4|native=0|1
-forced|nemotron|t2|c4|native=0|name= params= open= close=
-enforceable|nemotron|t2|c4|native=1|1
-forced|nemotron|t2|c4|native=1|name= params= open= close=
+enforceable|nemotron|t2|c4|1
+forced|nemotron|t2|c4|name= params= open= close=
 constraint|nemotron|t2|c4|[]
 strict|nemotron|t2|c4|[]
 prompt|nemotron|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|nemotron|t2|c5|native=0|0
-forced|nemotron|t2|c5|native=0|name= params= open= close=
-enforceable|nemotron|t2|c5|native=1|0
-forced|nemotron|t2|c5|native=1|name= params= open= close=
+enforceable|nemotron|t2|c5|0
+forced|nemotron|t2|c5|name= params= open= close=
 constraint|nemotron|t2|c5|[]
 strict|nemotron|t2|c5|[]
 prompt|nemotron|t2|c6|len=576 h=b944c22e813fa711
-enforceable|nemotron|t2|c6|native=0|0
-forced|nemotron|t2|c6|native=0|name= params= open= close=
-enforceable|nemotron|t2|c6|native=1|0
-forced|nemotron|t2|c6|native=1|name= params= open= close=
+enforceable|nemotron|t2|c6|0
+forced|nemotron|t2|c6|name= params= open= close=
 constraint|nemotron|t2|c6|[]
 strict|nemotron|t2|c6|[]
 prompt|nemotron|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|nemotron|t2|c7|native=0|0
-forced|nemotron|t2|c7|native=0|name= params= open= close=
-enforceable|nemotron|t2|c7|native=1|0
-forced|nemotron|t2|c7|native=1|name= params= open= close=
+enforceable|nemotron|t2|c7|0
+forced|nemotron|t2|c7|name= params= open= close=
 constraint|nemotron|t2|c7|[]
 strict|nemotron|t2|c7|[]
 prompt|nemotron|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|nemotron|t2|c8|native=0|1
-forced|nemotron|t2|c8|native=0|name= params= open= close=
-enforceable|nemotron|t2|c8|native=1|1
-forced|nemotron|t2|c8|native=1|name= params= open= close=
+enforceable|nemotron|t2|c8|1
+forced|nemotron|t2|c8|name= params= open= close=
 constraint|nemotron|t2|c8|[]
 strict|nemotron|t2|c8|[]
 prompt|nemotron|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|nemotron|t3|c0|native=0|1
-forced|nemotron|t3|c0|native=0|name= params= open= close=
-enforceable|nemotron|t3|c0|native=1|1
-forced|nemotron|t3|c0|native=1|name= params= open= close=
+enforceable|nemotron|t3|c0|1
+forced|nemotron|t3|c0|name= params= open= close=
 constraint|nemotron|t3|c0|[]
 strict|nemotron|t3|c0|[]
 prompt|nemotron|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|nemotron|t3|c1|native=0|1
-forced|nemotron|t3|c1|native=0|name= params= open= close=
-enforceable|nemotron|t3|c1|native=1|1
-forced|nemotron|t3|c1|native=1|name= params= open= close=
+enforceable|nemotron|t3|c1|1
+forced|nemotron|t3|c1|name= params= open= close=
 constraint|nemotron|t3|c1|[]
 strict|nemotron|t3|c1|[]
 prompt|nemotron|t3|c2|len=0 h=14650fb0739d0383
-enforceable|nemotron|t3|c2|native=0|1
-forced|nemotron|t3|c2|native=0|name= params= open= close=
-enforceable|nemotron|t3|c2|native=1|1
-forced|nemotron|t3|c2|native=1|name= params= open= close=
+enforceable|nemotron|t3|c2|1
+forced|nemotron|t3|c2|name= params= open= close=
 constraint|nemotron|t3|c2|[]
 strict|nemotron|t3|c2|[]
 prompt|nemotron|t3|c3|len=512 h=784df809eda58f63
-enforceable|nemotron|t3|c3|native=0|0
-forced|nemotron|t3|c3|native=0|name= params= open= close=
-enforceable|nemotron|t3|c3|native=1|0
-forced|nemotron|t3|c3|native=1|name= params= open= close=
+enforceable|nemotron|t3|c3|0
+forced|nemotron|t3|c3|name= params= open= close=
 constraint|nemotron|t3|c3|[]
 strict|nemotron|t3|c3|[]
 prompt|nemotron|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|nemotron|t3|c4|native=0|1
-forced|nemotron|t3|c4|native=0|name= params= open= close=
-enforceable|nemotron|t3|c4|native=1|1
-forced|nemotron|t3|c4|native=1|name= params= open= close=
+enforceable|nemotron|t3|c4|1
+forced|nemotron|t3|c4|name= params= open= close=
 constraint|nemotron|t3|c4|[]
 strict|nemotron|t3|c4|[]
 prompt|nemotron|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|nemotron|t3|c5|native=0|0
-forced|nemotron|t3|c5|native=0|name= params= open= close=
-enforceable|nemotron|t3|c5|native=1|0
-forced|nemotron|t3|c5|native=1|name= params= open= close=
+enforceable|nemotron|t3|c5|0
+forced|nemotron|t3|c5|name= params= open= close=
 constraint|nemotron|t3|c5|[]
 strict|nemotron|t3|c5|[]
 prompt|nemotron|t3|c6|len=508 h=c318379e71fd8690
-enforceable|nemotron|t3|c6|native=0|0
-forced|nemotron|t3|c6|native=0|name= params= open= close=
-enforceable|nemotron|t3|c6|native=1|0
-forced|nemotron|t3|c6|native=1|name= params= open= close=
+enforceable|nemotron|t3|c6|0
+forced|nemotron|t3|c6|name= params= open= close=
 constraint|nemotron|t3|c6|[]
 strict|nemotron|t3|c6|[]
 prompt|nemotron|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|nemotron|t3|c7|native=0|0
-forced|nemotron|t3|c7|native=0|name= params= open= close=
-enforceable|nemotron|t3|c7|native=1|0
-forced|nemotron|t3|c7|native=1|name= params= open= close=
+enforceable|nemotron|t3|c7|0
+forced|nemotron|t3|c7|name= params= open= close=
 constraint|nemotron|t3|c7|[]
 strict|nemotron|t3|c7|[]
 prompt|nemotron|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|nemotron|t3|c8|native=0|1
-forced|nemotron|t3|c8|native=0|name= params= open= close=
-enforceable|nemotron|t3|c8|native=1|1
-forced|nemotron|t3|c8|native=1|name= params= open= close=
+enforceable|nemotron|t3|c8|1
+forced|nemotron|t3|c8|name= params= open= close=
 constraint|nemotron|t3|c8|[]
 strict|nemotron|t3|c8|[]
 prompt|nemotron|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|nemotron|t4|c0|native=0|1
-forced|nemotron|t4|c0|native=0|name= params= open= close=
-enforceable|nemotron|t4|c0|native=1|1
-forced|nemotron|t4|c0|native=1|name= params= open= close=
+enforceable|nemotron|t4|c0|1
+forced|nemotron|t4|c0|name= params= open= close=
 constraint|nemotron|t4|c0|[]
 strict|nemotron|t4|c0|[]
 prompt|nemotron|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|nemotron|t4|c1|native=0|1
-forced|nemotron|t4|c1|native=0|name= params= open= close=
-enforceable|nemotron|t4|c1|native=1|1
-forced|nemotron|t4|c1|native=1|name= params= open= close=
+enforceable|nemotron|t4|c1|1
+forced|nemotron|t4|c1|name= params= open= close=
 constraint|nemotron|t4|c1|[]
 strict|nemotron|t4|c1|[]
 prompt|nemotron|t4|c2|len=0 h=14650fb0739d0383
-enforceable|nemotron|t4|c2|native=0|1
-forced|nemotron|t4|c2|native=0|name= params= open= close=
-enforceable|nemotron|t4|c2|native=1|1
-forced|nemotron|t4|c2|native=1|name= params= open= close=
+enforceable|nemotron|t4|c2|1
+forced|nemotron|t4|c2|name= params= open= close=
 constraint|nemotron|t4|c2|[]
 strict|nemotron|t4|c2|[]
 prompt|nemotron|t4|c3|len=450 h=10ab789eeca37372
-enforceable|nemotron|t4|c3|native=0|0
-forced|nemotron|t4|c3|native=0|name= params= open= close=
-enforceable|nemotron|t4|c3|native=1|0
-forced|nemotron|t4|c3|native=1|name= params= open= close=
+enforceable|nemotron|t4|c3|0
+forced|nemotron|t4|c3|name= params= open= close=
 constraint|nemotron|t4|c3|[]
 strict|nemotron|t4|c3|[]
 prompt|nemotron|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|nemotron|t4|c4|native=0|1
-forced|nemotron|t4|c4|native=0|name= params= open= close=
-enforceable|nemotron|t4|c4|native=1|1
-forced|nemotron|t4|c4|native=1|name= params= open= close=
+enforceable|nemotron|t4|c4|1
+forced|nemotron|t4|c4|name= params= open= close=
 constraint|nemotron|t4|c4|[]
 strict|nemotron|t4|c4|[]
 prompt|nemotron|t4|c5|len=453 h=d69a277545a94dce
-enforceable|nemotron|t4|c5|native=0|0
-forced|nemotron|t4|c5|native=0|name= params= open= close=
-enforceable|nemotron|t4|c5|native=1|0
-forced|nemotron|t4|c5|native=1|name= params= open= close=
+enforceable|nemotron|t4|c5|0
+forced|nemotron|t4|c5|name= params= open= close=
 constraint|nemotron|t4|c5|[]
 strict|nemotron|t4|c5|[]
 prompt|nemotron|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|nemotron|t4|c6|native=0|0
-forced|nemotron|t4|c6|native=0|name= params= open= close=
-enforceable|nemotron|t4|c6|native=1|0
-forced|nemotron|t4|c6|native=1|name= params= open= close=
+enforceable|nemotron|t4|c6|0
+forced|nemotron|t4|c6|name= params= open= close=
 constraint|nemotron|t4|c6|[]
 strict|nemotron|t4|c6|[]
 prompt|nemotron|t4|c7|len=449 h=b933549f14745329
-enforceable|nemotron|t4|c7|native=0|0
-forced|nemotron|t4|c7|native=0|name= params= open= close=
-enforceable|nemotron|t4|c7|native=1|0
-forced|nemotron|t4|c7|native=1|name= params= open= close=
+enforceable|nemotron|t4|c7|0
+forced|nemotron|t4|c7|name= params= open= close=
 constraint|nemotron|t4|c7|[]
 strict|nemotron|t4|c7|[]
 prompt|nemotron|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|nemotron|t4|c8|native=0|1
-forced|nemotron|t4|c8|native=0|name= params= open= close=
-enforceable|nemotron|t4|c8|native=1|1
-forced|nemotron|t4|c8|native=1|name= params= open= close=
+enforceable|nemotron|t4|c8|1
+forced|nemotron|t4|c8|name= params= open= close=
 constraint|nemotron|t4|c8|[]
 strict|nemotron|t4|c8|[]
 reconstruct|nemotron|k0|t0|xml=0|
@@ -4268,318 +3728,228 @@ stream|gemma|s27|seed3|h=76502f432063d16c
 scan|gemma|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|gemma|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|gemma|t0|c0|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c0|native=0|1
-forced|gemma|t0|c0|native=0|name= params= open= close=
-enforceable|gemma|t0|c0|native=1|1
-forced|gemma|t0|c0|native=1|name= params= open= close=
+enforceable|gemma|t0|c0|1
+forced|gemma|t0|c0|name= params= open= close=
 constraint|gemma|t0|c0|[]
 strict|gemma|t0|c0|[]
 prompt|gemma|t0|c1|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c1|native=0|1
-forced|gemma|t0|c1|native=0|name= params= open= close=
-enforceable|gemma|t0|c1|native=1|1
-forced|gemma|t0|c1|native=1|name= params= open= close=
+enforceable|gemma|t0|c1|1
+forced|gemma|t0|c1|name= params= open= close=
 constraint|gemma|t0|c1|[]
 strict|gemma|t0|c1|[]
 prompt|gemma|t0|c2|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c2|native=0|1
-forced|gemma|t0|c2|native=0|name= params= open= close=
-enforceable|gemma|t0|c2|native=1|1
-forced|gemma|t0|c2|native=1|name= params= open= close=
+enforceable|gemma|t0|c2|1
+forced|gemma|t0|c2|name= params= open= close=
 constraint|gemma|t0|c2|[]
 strict|gemma|t0|c2|[]
 prompt|gemma|t0|c3|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c3|native=0|0
-forced|gemma|t0|c3|native=0|name= params= open= close=
-enforceable|gemma|t0|c3|native=1|0
-forced|gemma|t0|c3|native=1|name= params= open= close=
+enforceable|gemma|t0|c3|0
+forced|gemma|t0|c3|name= params= open= close=
 constraint|gemma|t0|c3|[]
 strict|gemma|t0|c3|[]
 prompt|gemma|t0|c4|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c4|native=0|1
-forced|gemma|t0|c4|native=0|name= params= open= close=
-enforceable|gemma|t0|c4|native=1|1
-forced|gemma|t0|c4|native=1|name= params= open= close=
+enforceable|gemma|t0|c4|1
+forced|gemma|t0|c4|name= params= open= close=
 constraint|gemma|t0|c4|[]
 strict|gemma|t0|c4|[]
 prompt|gemma|t0|c5|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c5|native=0|0
-forced|gemma|t0|c5|native=0|name= params= open= close=
-enforceable|gemma|t0|c5|native=1|0
-forced|gemma|t0|c5|native=1|name= params= open= close=
+enforceable|gemma|t0|c5|0
+forced|gemma|t0|c5|name= params= open= close=
 constraint|gemma|t0|c5|[]
 strict|gemma|t0|c5|[]
 prompt|gemma|t0|c6|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c6|native=0|0
-forced|gemma|t0|c6|native=0|name= params= open= close=
-enforceable|gemma|t0|c6|native=1|0
-forced|gemma|t0|c6|native=1|name= params= open= close=
+enforceable|gemma|t0|c6|0
+forced|gemma|t0|c6|name= params= open= close=
 constraint|gemma|t0|c6|[]
 strict|gemma|t0|c6|[]
 prompt|gemma|t0|c7|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c7|native=0|0
-forced|gemma|t0|c7|native=0|name= params= open= close=
-enforceable|gemma|t0|c7|native=1|0
-forced|gemma|t0|c7|native=1|name= params= open= close=
+enforceable|gemma|t0|c7|0
+forced|gemma|t0|c7|name= params= open= close=
 constraint|gemma|t0|c7|[]
 strict|gemma|t0|c7|[]
 prompt|gemma|t0|c8|len=0 h=14650fb0739d0383
-enforceable|gemma|t0|c8|native=0|1
-forced|gemma|t0|c8|native=0|name= params= open= close=
-enforceable|gemma|t0|c8|native=1|1
-forced|gemma|t0|c8|native=1|name= params= open= close=
+enforceable|gemma|t0|c8|1
+forced|gemma|t0|c8|name= params= open= close=
 constraint|gemma|t0|c8|[]
 strict|gemma|t0|c8|[]
 prompt|gemma|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|gemma|t1|c0|native=0|1
-forced|gemma|t1|c0|native=0|name= params= open= close=
-enforceable|gemma|t1|c0|native=1|1
-forced|gemma|t1|c0|native=1|name= params= open= close=
+enforceable|gemma|t1|c0|1
+forced|gemma|t1|c0|name= params= open= close=
 constraint|gemma|t1|c0|[]
 strict|gemma|t1|c0|[]
 prompt|gemma|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|gemma|t1|c1|native=0|1
-forced|gemma|t1|c1|native=0|name= params= open= close=
-enforceable|gemma|t1|c1|native=1|1
-forced|gemma|t1|c1|native=1|name= params= open= close=
+enforceable|gemma|t1|c1|1
+forced|gemma|t1|c1|name= params= open= close=
 constraint|gemma|t1|c1|[]
 strict|gemma|t1|c1|[]
 prompt|gemma|t1|c2|len=0 h=14650fb0739d0383
-enforceable|gemma|t1|c2|native=0|1
-forced|gemma|t1|c2|native=0|name= params= open= close=
-enforceable|gemma|t1|c2|native=1|1
-forced|gemma|t1|c2|native=1|name= params= open= close=
+enforceable|gemma|t1|c2|1
+forced|gemma|t1|c2|name= params= open= close=
 constraint|gemma|t1|c2|[]
 strict|gemma|t1|c2|[]
 prompt|gemma|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|gemma|t1|c3|native=0|0
-forced|gemma|t1|c3|native=0|name= params= open= close=
-enforceable|gemma|t1|c3|native=1|0
-forced|gemma|t1|c3|native=1|name= params= open= close=
+enforceable|gemma|t1|c3|0
+forced|gemma|t1|c3|name= params= open= close=
 constraint|gemma|t1|c3|[]
 strict|gemma|t1|c3|[]
 prompt|gemma|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|gemma|t1|c4|native=0|1
-forced|gemma|t1|c4|native=0|name= params= open= close=
-enforceable|gemma|t1|c4|native=1|1
-forced|gemma|t1|c4|native=1|name= params= open= close=
+enforceable|gemma|t1|c4|1
+forced|gemma|t1|c4|name= params= open= close=
 constraint|gemma|t1|c4|[]
 strict|gemma|t1|c4|[]
 prompt|gemma|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|gemma|t1|c5|native=0|0
-forced|gemma|t1|c5|native=0|name= params= open= close=
-enforceable|gemma|t1|c5|native=1|0
-forced|gemma|t1|c5|native=1|name= params= open= close=
+enforceable|gemma|t1|c5|0
+forced|gemma|t1|c5|name= params= open= close=
 constraint|gemma|t1|c5|[]
 strict|gemma|t1|c5|[]
 prompt|gemma|t1|c6|len=674 h=1da59c74b946c761
-enforceable|gemma|t1|c6|native=0|0
-forced|gemma|t1|c6|native=0|name= params= open= close=
-enforceable|gemma|t1|c6|native=1|0
-forced|gemma|t1|c6|native=1|name= params= open= close=
+enforceable|gemma|t1|c6|0
+forced|gemma|t1|c6|name= params= open= close=
 constraint|gemma|t1|c6|[]
 strict|gemma|t1|c6|[]
 prompt|gemma|t1|c7|len=677 h=d4517213d15e3275
-enforceable|gemma|t1|c7|native=0|0
-forced|gemma|t1|c7|native=0|name= params= open= close=
-enforceable|gemma|t1|c7|native=1|0
-forced|gemma|t1|c7|native=1|name= params= open= close=
+enforceable|gemma|t1|c7|0
+forced|gemma|t1|c7|name= params= open= close=
 constraint|gemma|t1|c7|[]
 strict|gemma|t1|c7|[]
 prompt|gemma|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|gemma|t1|c8|native=0|1
-forced|gemma|t1|c8|native=0|name= params= open= close=
-enforceable|gemma|t1|c8|native=1|1
-forced|gemma|t1|c8|native=1|name= params= open= close=
+enforceable|gemma|t1|c8|1
+forced|gemma|t1|c8|name= params= open= close=
 constraint|gemma|t1|c8|[]
 strict|gemma|t1|c8|[]
 prompt|gemma|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|gemma|t2|c0|native=0|1
-forced|gemma|t2|c0|native=0|name= params= open= close=
-enforceable|gemma|t2|c0|native=1|1
-forced|gemma|t2|c0|native=1|name= params= open= close=
+enforceable|gemma|t2|c0|1
+forced|gemma|t2|c0|name= params= open= close=
 constraint|gemma|t2|c0|[]
 strict|gemma|t2|c0|[]
 prompt|gemma|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|gemma|t2|c1|native=0|1
-forced|gemma|t2|c1|native=0|name= params= open= close=
-enforceable|gemma|t2|c1|native=1|1
-forced|gemma|t2|c1|native=1|name= params= open= close=
+enforceable|gemma|t2|c1|1
+forced|gemma|t2|c1|name= params= open= close=
 constraint|gemma|t2|c1|[]
 strict|gemma|t2|c1|[]
 prompt|gemma|t2|c2|len=0 h=14650fb0739d0383
-enforceable|gemma|t2|c2|native=0|1
-forced|gemma|t2|c2|native=0|name= params= open= close=
-enforceable|gemma|t2|c2|native=1|1
-forced|gemma|t2|c2|native=1|name= params= open= close=
+enforceable|gemma|t2|c2|1
+forced|gemma|t2|c2|name= params= open= close=
 constraint|gemma|t2|c2|[]
 strict|gemma|t2|c2|[]
 prompt|gemma|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|gemma|t2|c3|native=0|0
-forced|gemma|t2|c3|native=0|name= params= open= close=
-enforceable|gemma|t2|c3|native=1|0
-forced|gemma|t2|c3|native=1|name= params= open= close=
+enforceable|gemma|t2|c3|0
+forced|gemma|t2|c3|name= params= open= close=
 constraint|gemma|t2|c3|[]
 strict|gemma|t2|c3|[]
 prompt|gemma|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|gemma|t2|c4|native=0|1
-forced|gemma|t2|c4|native=0|name= params= open= close=
-enforceable|gemma|t2|c4|native=1|1
-forced|gemma|t2|c4|native=1|name= params= open= close=
+enforceable|gemma|t2|c4|1
+forced|gemma|t2|c4|name= params= open= close=
 constraint|gemma|t2|c4|[]
 strict|gemma|t2|c4|[]
 prompt|gemma|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|gemma|t2|c5|native=0|0
-forced|gemma|t2|c5|native=0|name= params= open= close=
-enforceable|gemma|t2|c5|native=1|0
-forced|gemma|t2|c5|native=1|name= params= open= close=
+enforceable|gemma|t2|c5|0
+forced|gemma|t2|c5|name= params= open= close=
 constraint|gemma|t2|c5|[]
 strict|gemma|t2|c5|[]
 prompt|gemma|t2|c6|len=576 h=b944c22e813fa711
-enforceable|gemma|t2|c6|native=0|0
-forced|gemma|t2|c6|native=0|name= params= open= close=
-enforceable|gemma|t2|c6|native=1|0
-forced|gemma|t2|c6|native=1|name= params= open= close=
+enforceable|gemma|t2|c6|0
+forced|gemma|t2|c6|name= params= open= close=
 constraint|gemma|t2|c6|[]
 strict|gemma|t2|c6|[]
 prompt|gemma|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|gemma|t2|c7|native=0|0
-forced|gemma|t2|c7|native=0|name= params= open= close=
-enforceable|gemma|t2|c7|native=1|0
-forced|gemma|t2|c7|native=1|name= params= open= close=
+enforceable|gemma|t2|c7|0
+forced|gemma|t2|c7|name= params= open= close=
 constraint|gemma|t2|c7|[]
 strict|gemma|t2|c7|[]
 prompt|gemma|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|gemma|t2|c8|native=0|1
-forced|gemma|t2|c8|native=0|name= params= open= close=
-enforceable|gemma|t2|c8|native=1|1
-forced|gemma|t2|c8|native=1|name= params= open= close=
+enforceable|gemma|t2|c8|1
+forced|gemma|t2|c8|name= params= open= close=
 constraint|gemma|t2|c8|[]
 strict|gemma|t2|c8|[]
 prompt|gemma|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|gemma|t3|c0|native=0|1
-forced|gemma|t3|c0|native=0|name= params= open= close=
-enforceable|gemma|t3|c0|native=1|1
-forced|gemma|t3|c0|native=1|name= params= open= close=
+enforceable|gemma|t3|c0|1
+forced|gemma|t3|c0|name= params= open= close=
 constraint|gemma|t3|c0|[]
 strict|gemma|t3|c0|[]
 prompt|gemma|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|gemma|t3|c1|native=0|1
-forced|gemma|t3|c1|native=0|name= params= open= close=
-enforceable|gemma|t3|c1|native=1|1
-forced|gemma|t3|c1|native=1|name= params= open= close=
+enforceable|gemma|t3|c1|1
+forced|gemma|t3|c1|name= params= open= close=
 constraint|gemma|t3|c1|[]
 strict|gemma|t3|c1|[]
 prompt|gemma|t3|c2|len=0 h=14650fb0739d0383
-enforceable|gemma|t3|c2|native=0|1
-forced|gemma|t3|c2|native=0|name= params= open= close=
-enforceable|gemma|t3|c2|native=1|1
-forced|gemma|t3|c2|native=1|name= params= open= close=
+enforceable|gemma|t3|c2|1
+forced|gemma|t3|c2|name= params= open= close=
 constraint|gemma|t3|c2|[]
 strict|gemma|t3|c2|[]
 prompt|gemma|t3|c3|len=512 h=784df809eda58f63
-enforceable|gemma|t3|c3|native=0|0
-forced|gemma|t3|c3|native=0|name= params= open= close=
-enforceable|gemma|t3|c3|native=1|0
-forced|gemma|t3|c3|native=1|name= params= open= close=
+enforceable|gemma|t3|c3|0
+forced|gemma|t3|c3|name= params= open= close=
 constraint|gemma|t3|c3|[]
 strict|gemma|t3|c3|[]
 prompt|gemma|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|gemma|t3|c4|native=0|1
-forced|gemma|t3|c4|native=0|name= params= open= close=
-enforceable|gemma|t3|c4|native=1|1
-forced|gemma|t3|c4|native=1|name= params= open= close=
+enforceable|gemma|t3|c4|1
+forced|gemma|t3|c4|name= params= open= close=
 constraint|gemma|t3|c4|[]
 strict|gemma|t3|c4|[]
 prompt|gemma|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|gemma|t3|c5|native=0|0
-forced|gemma|t3|c5|native=0|name= params= open= close=
-enforceable|gemma|t3|c5|native=1|0
-forced|gemma|t3|c5|native=1|name= params= open= close=
+enforceable|gemma|t3|c5|0
+forced|gemma|t3|c5|name= params= open= close=
 constraint|gemma|t3|c5|[]
 strict|gemma|t3|c5|[]
 prompt|gemma|t3|c6|len=508 h=c318379e71fd8690
-enforceable|gemma|t3|c6|native=0|0
-forced|gemma|t3|c6|native=0|name= params= open= close=
-enforceable|gemma|t3|c6|native=1|0
-forced|gemma|t3|c6|native=1|name= params= open= close=
+enforceable|gemma|t3|c6|0
+forced|gemma|t3|c6|name= params= open= close=
 constraint|gemma|t3|c6|[]
 strict|gemma|t3|c6|[]
 prompt|gemma|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|gemma|t3|c7|native=0|0
-forced|gemma|t3|c7|native=0|name= params= open= close=
-enforceable|gemma|t3|c7|native=1|0
-forced|gemma|t3|c7|native=1|name= params= open= close=
+enforceable|gemma|t3|c7|0
+forced|gemma|t3|c7|name= params= open= close=
 constraint|gemma|t3|c7|[]
 strict|gemma|t3|c7|[]
 prompt|gemma|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|gemma|t3|c8|native=0|1
-forced|gemma|t3|c8|native=0|name= params= open= close=
-enforceable|gemma|t3|c8|native=1|1
-forced|gemma|t3|c8|native=1|name= params= open= close=
+enforceable|gemma|t3|c8|1
+forced|gemma|t3|c8|name= params= open= close=
 constraint|gemma|t3|c8|[]
 strict|gemma|t3|c8|[]
 prompt|gemma|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|gemma|t4|c0|native=0|1
-forced|gemma|t4|c0|native=0|name= params= open= close=
-enforceable|gemma|t4|c0|native=1|1
-forced|gemma|t4|c0|native=1|name= params= open= close=
+enforceable|gemma|t4|c0|1
+forced|gemma|t4|c0|name= params= open= close=
 constraint|gemma|t4|c0|[]
 strict|gemma|t4|c0|[]
 prompt|gemma|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|gemma|t4|c1|native=0|1
-forced|gemma|t4|c1|native=0|name= params= open= close=
-enforceable|gemma|t4|c1|native=1|1
-forced|gemma|t4|c1|native=1|name= params= open= close=
+enforceable|gemma|t4|c1|1
+forced|gemma|t4|c1|name= params= open= close=
 constraint|gemma|t4|c1|[]
 strict|gemma|t4|c1|[]
 prompt|gemma|t4|c2|len=0 h=14650fb0739d0383
-enforceable|gemma|t4|c2|native=0|1
-forced|gemma|t4|c2|native=0|name= params= open= close=
-enforceable|gemma|t4|c2|native=1|1
-forced|gemma|t4|c2|native=1|name= params= open= close=
+enforceable|gemma|t4|c2|1
+forced|gemma|t4|c2|name= params= open= close=
 constraint|gemma|t4|c2|[]
 strict|gemma|t4|c2|[]
 prompt|gemma|t4|c3|len=450 h=10ab789eeca37372
-enforceable|gemma|t4|c3|native=0|0
-forced|gemma|t4|c3|native=0|name= params= open= close=
-enforceable|gemma|t4|c3|native=1|0
-forced|gemma|t4|c3|native=1|name= params= open= close=
+enforceable|gemma|t4|c3|0
+forced|gemma|t4|c3|name= params= open= close=
 constraint|gemma|t4|c3|[]
 strict|gemma|t4|c3|[]
 prompt|gemma|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|gemma|t4|c4|native=0|1
-forced|gemma|t4|c4|native=0|name= params= open= close=
-enforceable|gemma|t4|c4|native=1|1
-forced|gemma|t4|c4|native=1|name= params= open= close=
+enforceable|gemma|t4|c4|1
+forced|gemma|t4|c4|name= params= open= close=
 constraint|gemma|t4|c4|[]
 strict|gemma|t4|c4|[]
 prompt|gemma|t4|c5|len=453 h=d69a277545a94dce
-enforceable|gemma|t4|c5|native=0|0
-forced|gemma|t4|c5|native=0|name= params= open= close=
-enforceable|gemma|t4|c5|native=1|0
-forced|gemma|t4|c5|native=1|name= params= open= close=
+enforceable|gemma|t4|c5|0
+forced|gemma|t4|c5|name= params= open= close=
 constraint|gemma|t4|c5|[]
 strict|gemma|t4|c5|[]
 prompt|gemma|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|gemma|t4|c6|native=0|0
-forced|gemma|t4|c6|native=0|name= params= open= close=
-enforceable|gemma|t4|c6|native=1|0
-forced|gemma|t4|c6|native=1|name= params= open= close=
+enforceable|gemma|t4|c6|0
+forced|gemma|t4|c6|name= params= open= close=
 constraint|gemma|t4|c6|[]
 strict|gemma|t4|c6|[]
 prompt|gemma|t4|c7|len=449 h=b933549f14745329
-enforceable|gemma|t4|c7|native=0|0
-forced|gemma|t4|c7|native=0|name= params= open= close=
-enforceable|gemma|t4|c7|native=1|0
-forced|gemma|t4|c7|native=1|name= params= open= close=
+enforceable|gemma|t4|c7|0
+forced|gemma|t4|c7|name= params= open= close=
 constraint|gemma|t4|c7|[]
 strict|gemma|t4|c7|[]
 prompt|gemma|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|gemma|t4|c8|native=0|1
-forced|gemma|t4|c8|native=0|name= params= open= close=
-enforceable|gemma|t4|c8|native=1|1
-forced|gemma|t4|c8|native=1|name= params= open= close=
+enforceable|gemma|t4|c8|1
+forced|gemma|t4|c8|name= params= open= close=
 constraint|gemma|t4|c8|[]
 strict|gemma|t4|c8|[]
 reconstruct|gemma|k0|t0|xml=0|
@@ -4928,318 +4298,228 @@ stream|deepseek_r1|s27|seed3|h=76502f432063d16c
 scan|deepseek_r1|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|deepseek_r1|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|deepseek_r1|t0|c0|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c0|native=0|1
-forced|deepseek_r1|t0|c0|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c0|native=1|1
-forced|deepseek_r1|t0|c0|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c0|1
+forced|deepseek_r1|t0|c0|name= params= open= close=
 constraint|deepseek_r1|t0|c0|[]
 strict|deepseek_r1|t0|c0|[]
 prompt|deepseek_r1|t0|c1|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c1|native=0|1
-forced|deepseek_r1|t0|c1|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c1|native=1|1
-forced|deepseek_r1|t0|c1|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c1|1
+forced|deepseek_r1|t0|c1|name= params= open= close=
 constraint|deepseek_r1|t0|c1|[]
 strict|deepseek_r1|t0|c1|[]
 prompt|deepseek_r1|t0|c2|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c2|native=0|1
-forced|deepseek_r1|t0|c2|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c2|native=1|1
-forced|deepseek_r1|t0|c2|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c2|1
+forced|deepseek_r1|t0|c2|name= params= open= close=
 constraint|deepseek_r1|t0|c2|[]
 strict|deepseek_r1|t0|c2|[]
 prompt|deepseek_r1|t0|c3|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c3|native=0|0
-forced|deepseek_r1|t0|c3|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c3|native=1|0
-forced|deepseek_r1|t0|c3|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c3|0
+forced|deepseek_r1|t0|c3|name= params= open= close=
 constraint|deepseek_r1|t0|c3|[]
 strict|deepseek_r1|t0|c3|[]
 prompt|deepseek_r1|t0|c4|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c4|native=0|1
-forced|deepseek_r1|t0|c4|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c4|native=1|1
-forced|deepseek_r1|t0|c4|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c4|1
+forced|deepseek_r1|t0|c4|name= params= open= close=
 constraint|deepseek_r1|t0|c4|[]
 strict|deepseek_r1|t0|c4|[]
 prompt|deepseek_r1|t0|c5|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c5|native=0|0
-forced|deepseek_r1|t0|c5|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c5|native=1|0
-forced|deepseek_r1|t0|c5|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c5|0
+forced|deepseek_r1|t0|c5|name= params= open= close=
 constraint|deepseek_r1|t0|c5|[]
 strict|deepseek_r1|t0|c5|[]
 prompt|deepseek_r1|t0|c6|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c6|native=0|0
-forced|deepseek_r1|t0|c6|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c6|native=1|0
-forced|deepseek_r1|t0|c6|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c6|0
+forced|deepseek_r1|t0|c6|name= params= open= close=
 constraint|deepseek_r1|t0|c6|[]
 strict|deepseek_r1|t0|c6|[]
 prompt|deepseek_r1|t0|c7|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c7|native=0|0
-forced|deepseek_r1|t0|c7|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c7|native=1|0
-forced|deepseek_r1|t0|c7|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c7|0
+forced|deepseek_r1|t0|c7|name= params= open= close=
 constraint|deepseek_r1|t0|c7|[]
 strict|deepseek_r1|t0|c7|[]
 prompt|deepseek_r1|t0|c8|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t0|c8|native=0|1
-forced|deepseek_r1|t0|c8|native=0|name= params= open= close=
-enforceable|deepseek_r1|t0|c8|native=1|1
-forced|deepseek_r1|t0|c8|native=1|name= params= open= close=
+enforceable|deepseek_r1|t0|c8|1
+forced|deepseek_r1|t0|c8|name= params= open= close=
 constraint|deepseek_r1|t0|c8|[]
 strict|deepseek_r1|t0|c8|[]
 prompt|deepseek_r1|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|deepseek_r1|t1|c0|native=0|1
-forced|deepseek_r1|t1|c0|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c0|native=1|1
-forced|deepseek_r1|t1|c0|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c0|1
+forced|deepseek_r1|t1|c0|name= params= open= close=
 constraint|deepseek_r1|t1|c0|[]
 strict|deepseek_r1|t1|c0|[]
 prompt|deepseek_r1|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|deepseek_r1|t1|c1|native=0|1
-forced|deepseek_r1|t1|c1|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c1|native=1|1
-forced|deepseek_r1|t1|c1|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c1|1
+forced|deepseek_r1|t1|c1|name= params= open= close=
 constraint|deepseek_r1|t1|c1|[]
 strict|deepseek_r1|t1|c1|[]
 prompt|deepseek_r1|t1|c2|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t1|c2|native=0|1
-forced|deepseek_r1|t1|c2|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c2|native=1|1
-forced|deepseek_r1|t1|c2|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c2|1
+forced|deepseek_r1|t1|c2|name= params= open= close=
 constraint|deepseek_r1|t1|c2|[]
 strict|deepseek_r1|t1|c2|[]
 prompt|deepseek_r1|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|deepseek_r1|t1|c3|native=0|0
-forced|deepseek_r1|t1|c3|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c3|native=1|0
-forced|deepseek_r1|t1|c3|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c3|0
+forced|deepseek_r1|t1|c3|name= params= open= close=
 constraint|deepseek_r1|t1|c3|[]
 strict|deepseek_r1|t1|c3|[]
 prompt|deepseek_r1|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|deepseek_r1|t1|c4|native=0|1
-forced|deepseek_r1|t1|c4|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c4|native=1|1
-forced|deepseek_r1|t1|c4|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c4|1
+forced|deepseek_r1|t1|c4|name= params= open= close=
 constraint|deepseek_r1|t1|c4|[]
 strict|deepseek_r1|t1|c4|[]
 prompt|deepseek_r1|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|deepseek_r1|t1|c5|native=0|0
-forced|deepseek_r1|t1|c5|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c5|native=1|0
-forced|deepseek_r1|t1|c5|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c5|0
+forced|deepseek_r1|t1|c5|name= params= open= close=
 constraint|deepseek_r1|t1|c5|[]
 strict|deepseek_r1|t1|c5|[]
 prompt|deepseek_r1|t1|c6|len=674 h=1da59c74b946c761
-enforceable|deepseek_r1|t1|c6|native=0|0
-forced|deepseek_r1|t1|c6|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c6|native=1|0
-forced|deepseek_r1|t1|c6|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c6|0
+forced|deepseek_r1|t1|c6|name= params= open= close=
 constraint|deepseek_r1|t1|c6|[]
 strict|deepseek_r1|t1|c6|[]
 prompt|deepseek_r1|t1|c7|len=677 h=d4517213d15e3275
-enforceable|deepseek_r1|t1|c7|native=0|0
-forced|deepseek_r1|t1|c7|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c7|native=1|0
-forced|deepseek_r1|t1|c7|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c7|0
+forced|deepseek_r1|t1|c7|name= params= open= close=
 constraint|deepseek_r1|t1|c7|[]
 strict|deepseek_r1|t1|c7|[]
 prompt|deepseek_r1|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|deepseek_r1|t1|c8|native=0|1
-forced|deepseek_r1|t1|c8|native=0|name= params= open= close=
-enforceable|deepseek_r1|t1|c8|native=1|1
-forced|deepseek_r1|t1|c8|native=1|name= params= open= close=
+enforceable|deepseek_r1|t1|c8|1
+forced|deepseek_r1|t1|c8|name= params= open= close=
 constraint|deepseek_r1|t1|c8|[]
 strict|deepseek_r1|t1|c8|[]
 prompt|deepseek_r1|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|deepseek_r1|t2|c0|native=0|1
-forced|deepseek_r1|t2|c0|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c0|native=1|1
-forced|deepseek_r1|t2|c0|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c0|1
+forced|deepseek_r1|t2|c0|name= params= open= close=
 constraint|deepseek_r1|t2|c0|[]
 strict|deepseek_r1|t2|c0|[]
 prompt|deepseek_r1|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|deepseek_r1|t2|c1|native=0|1
-forced|deepseek_r1|t2|c1|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c1|native=1|1
-forced|deepseek_r1|t2|c1|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c1|1
+forced|deepseek_r1|t2|c1|name= params= open= close=
 constraint|deepseek_r1|t2|c1|[]
 strict|deepseek_r1|t2|c1|[]
 prompt|deepseek_r1|t2|c2|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t2|c2|native=0|1
-forced|deepseek_r1|t2|c2|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c2|native=1|1
-forced|deepseek_r1|t2|c2|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c2|1
+forced|deepseek_r1|t2|c2|name= params= open= close=
 constraint|deepseek_r1|t2|c2|[]
 strict|deepseek_r1|t2|c2|[]
 prompt|deepseek_r1|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|deepseek_r1|t2|c3|native=0|0
-forced|deepseek_r1|t2|c3|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c3|native=1|0
-forced|deepseek_r1|t2|c3|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c3|0
+forced|deepseek_r1|t2|c3|name= params= open= close=
 constraint|deepseek_r1|t2|c3|[]
 strict|deepseek_r1|t2|c3|[]
 prompt|deepseek_r1|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|deepseek_r1|t2|c4|native=0|1
-forced|deepseek_r1|t2|c4|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c4|native=1|1
-forced|deepseek_r1|t2|c4|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c4|1
+forced|deepseek_r1|t2|c4|name= params= open= close=
 constraint|deepseek_r1|t2|c4|[]
 strict|deepseek_r1|t2|c4|[]
 prompt|deepseek_r1|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|deepseek_r1|t2|c5|native=0|0
-forced|deepseek_r1|t2|c5|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c5|native=1|0
-forced|deepseek_r1|t2|c5|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c5|0
+forced|deepseek_r1|t2|c5|name= params= open= close=
 constraint|deepseek_r1|t2|c5|[]
 strict|deepseek_r1|t2|c5|[]
 prompt|deepseek_r1|t2|c6|len=576 h=b944c22e813fa711
-enforceable|deepseek_r1|t2|c6|native=0|0
-forced|deepseek_r1|t2|c6|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c6|native=1|0
-forced|deepseek_r1|t2|c6|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c6|0
+forced|deepseek_r1|t2|c6|name= params= open= close=
 constraint|deepseek_r1|t2|c6|[]
 strict|deepseek_r1|t2|c6|[]
 prompt|deepseek_r1|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|deepseek_r1|t2|c7|native=0|0
-forced|deepseek_r1|t2|c7|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c7|native=1|0
-forced|deepseek_r1|t2|c7|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c7|0
+forced|deepseek_r1|t2|c7|name= params= open= close=
 constraint|deepseek_r1|t2|c7|[]
 strict|deepseek_r1|t2|c7|[]
 prompt|deepseek_r1|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|deepseek_r1|t2|c8|native=0|1
-forced|deepseek_r1|t2|c8|native=0|name= params= open= close=
-enforceable|deepseek_r1|t2|c8|native=1|1
-forced|deepseek_r1|t2|c8|native=1|name= params= open= close=
+enforceable|deepseek_r1|t2|c8|1
+forced|deepseek_r1|t2|c8|name= params= open= close=
 constraint|deepseek_r1|t2|c8|[]
 strict|deepseek_r1|t2|c8|[]
 prompt|deepseek_r1|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|deepseek_r1|t3|c0|native=0|1
-forced|deepseek_r1|t3|c0|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c0|native=1|1
-forced|deepseek_r1|t3|c0|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c0|1
+forced|deepseek_r1|t3|c0|name= params= open= close=
 constraint|deepseek_r1|t3|c0|[]
 strict|deepseek_r1|t3|c0|[]
 prompt|deepseek_r1|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|deepseek_r1|t3|c1|native=0|1
-forced|deepseek_r1|t3|c1|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c1|native=1|1
-forced|deepseek_r1|t3|c1|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c1|1
+forced|deepseek_r1|t3|c1|name= params= open= close=
 constraint|deepseek_r1|t3|c1|[]
 strict|deepseek_r1|t3|c1|[]
 prompt|deepseek_r1|t3|c2|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t3|c2|native=0|1
-forced|deepseek_r1|t3|c2|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c2|native=1|1
-forced|deepseek_r1|t3|c2|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c2|1
+forced|deepseek_r1|t3|c2|name= params= open= close=
 constraint|deepseek_r1|t3|c2|[]
 strict|deepseek_r1|t3|c2|[]
 prompt|deepseek_r1|t3|c3|len=512 h=784df809eda58f63
-enforceable|deepseek_r1|t3|c3|native=0|0
-forced|deepseek_r1|t3|c3|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c3|native=1|0
-forced|deepseek_r1|t3|c3|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c3|0
+forced|deepseek_r1|t3|c3|name= params= open= close=
 constraint|deepseek_r1|t3|c3|[]
 strict|deepseek_r1|t3|c3|[]
 prompt|deepseek_r1|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|deepseek_r1|t3|c4|native=0|1
-forced|deepseek_r1|t3|c4|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c4|native=1|1
-forced|deepseek_r1|t3|c4|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c4|1
+forced|deepseek_r1|t3|c4|name= params= open= close=
 constraint|deepseek_r1|t3|c4|[]
 strict|deepseek_r1|t3|c4|[]
 prompt|deepseek_r1|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|deepseek_r1|t3|c5|native=0|0
-forced|deepseek_r1|t3|c5|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c5|native=1|0
-forced|deepseek_r1|t3|c5|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c5|0
+forced|deepseek_r1|t3|c5|name= params= open= close=
 constraint|deepseek_r1|t3|c5|[]
 strict|deepseek_r1|t3|c5|[]
 prompt|deepseek_r1|t3|c6|len=508 h=c318379e71fd8690
-enforceable|deepseek_r1|t3|c6|native=0|0
-forced|deepseek_r1|t3|c6|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c6|native=1|0
-forced|deepseek_r1|t3|c6|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c6|0
+forced|deepseek_r1|t3|c6|name= params= open= close=
 constraint|deepseek_r1|t3|c6|[]
 strict|deepseek_r1|t3|c6|[]
 prompt|deepseek_r1|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|deepseek_r1|t3|c7|native=0|0
-forced|deepseek_r1|t3|c7|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c7|native=1|0
-forced|deepseek_r1|t3|c7|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c7|0
+forced|deepseek_r1|t3|c7|name= params= open= close=
 constraint|deepseek_r1|t3|c7|[]
 strict|deepseek_r1|t3|c7|[]
 prompt|deepseek_r1|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|deepseek_r1|t3|c8|native=0|1
-forced|deepseek_r1|t3|c8|native=0|name= params= open= close=
-enforceable|deepseek_r1|t3|c8|native=1|1
-forced|deepseek_r1|t3|c8|native=1|name= params= open= close=
+enforceable|deepseek_r1|t3|c8|1
+forced|deepseek_r1|t3|c8|name= params= open= close=
 constraint|deepseek_r1|t3|c8|[]
 strict|deepseek_r1|t3|c8|[]
 prompt|deepseek_r1|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|deepseek_r1|t4|c0|native=0|1
-forced|deepseek_r1|t4|c0|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c0|native=1|1
-forced|deepseek_r1|t4|c0|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c0|1
+forced|deepseek_r1|t4|c0|name= params= open= close=
 constraint|deepseek_r1|t4|c0|[]
 strict|deepseek_r1|t4|c0|[]
 prompt|deepseek_r1|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|deepseek_r1|t4|c1|native=0|1
-forced|deepseek_r1|t4|c1|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c1|native=1|1
-forced|deepseek_r1|t4|c1|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c1|1
+forced|deepseek_r1|t4|c1|name= params= open= close=
 constraint|deepseek_r1|t4|c1|[]
 strict|deepseek_r1|t4|c1|[]
 prompt|deepseek_r1|t4|c2|len=0 h=14650fb0739d0383
-enforceable|deepseek_r1|t4|c2|native=0|1
-forced|deepseek_r1|t4|c2|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c2|native=1|1
-forced|deepseek_r1|t4|c2|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c2|1
+forced|deepseek_r1|t4|c2|name= params= open= close=
 constraint|deepseek_r1|t4|c2|[]
 strict|deepseek_r1|t4|c2|[]
 prompt|deepseek_r1|t4|c3|len=450 h=10ab789eeca37372
-enforceable|deepseek_r1|t4|c3|native=0|0
-forced|deepseek_r1|t4|c3|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c3|native=1|0
-forced|deepseek_r1|t4|c3|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c3|0
+forced|deepseek_r1|t4|c3|name= params= open= close=
 constraint|deepseek_r1|t4|c3|[]
 strict|deepseek_r1|t4|c3|[]
 prompt|deepseek_r1|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|deepseek_r1|t4|c4|native=0|1
-forced|deepseek_r1|t4|c4|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c4|native=1|1
-forced|deepseek_r1|t4|c4|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c4|1
+forced|deepseek_r1|t4|c4|name= params= open= close=
 constraint|deepseek_r1|t4|c4|[]
 strict|deepseek_r1|t4|c4|[]
 prompt|deepseek_r1|t4|c5|len=453 h=d69a277545a94dce
-enforceable|deepseek_r1|t4|c5|native=0|0
-forced|deepseek_r1|t4|c5|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c5|native=1|0
-forced|deepseek_r1|t4|c5|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c5|0
+forced|deepseek_r1|t4|c5|name= params= open= close=
 constraint|deepseek_r1|t4|c5|[]
 strict|deepseek_r1|t4|c5|[]
 prompt|deepseek_r1|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|deepseek_r1|t4|c6|native=0|0
-forced|deepseek_r1|t4|c6|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c6|native=1|0
-forced|deepseek_r1|t4|c6|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c6|0
+forced|deepseek_r1|t4|c6|name= params= open= close=
 constraint|deepseek_r1|t4|c6|[]
 strict|deepseek_r1|t4|c6|[]
 prompt|deepseek_r1|t4|c7|len=449 h=b933549f14745329
-enforceable|deepseek_r1|t4|c7|native=0|0
-forced|deepseek_r1|t4|c7|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c7|native=1|0
-forced|deepseek_r1|t4|c7|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c7|0
+forced|deepseek_r1|t4|c7|name= params= open= close=
 constraint|deepseek_r1|t4|c7|[]
 strict|deepseek_r1|t4|c7|[]
 prompt|deepseek_r1|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|deepseek_r1|t4|c8|native=0|1
-forced|deepseek_r1|t4|c8|native=0|name= params= open= close=
-enforceable|deepseek_r1|t4|c8|native=1|1
-forced|deepseek_r1|t4|c8|native=1|name= params= open= close=
+enforceable|deepseek_r1|t4|c8|1
+forced|deepseek_r1|t4|c8|name= params= open= close=
 constraint|deepseek_r1|t4|c8|[]
 strict|deepseek_r1|t4|c8|[]
 reconstruct|deepseek_r1|k0|t0|xml=0|
@@ -5588,318 +4868,228 @@ stream|phi|s27|seed3|h=76502f432063d16c
 scan|phi|s27|@10|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|phi|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|phi|t0|c0|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c0|native=0|1
-forced|phi|t0|c0|native=0|name= params= open= close=
-enforceable|phi|t0|c0|native=1|1
-forced|phi|t0|c0|native=1|name= params= open= close=
+enforceable|phi|t0|c0|1
+forced|phi|t0|c0|name= params= open= close=
 constraint|phi|t0|c0|[]
 strict|phi|t0|c0|[]
 prompt|phi|t0|c1|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c1|native=0|1
-forced|phi|t0|c1|native=0|name= params= open= close=
-enforceable|phi|t0|c1|native=1|1
-forced|phi|t0|c1|native=1|name= params= open= close=
+enforceable|phi|t0|c1|1
+forced|phi|t0|c1|name= params= open= close=
 constraint|phi|t0|c1|[]
 strict|phi|t0|c1|[]
 prompt|phi|t0|c2|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c2|native=0|1
-forced|phi|t0|c2|native=0|name= params= open= close=
-enforceable|phi|t0|c2|native=1|1
-forced|phi|t0|c2|native=1|name= params= open= close=
+enforceable|phi|t0|c2|1
+forced|phi|t0|c2|name= params= open= close=
 constraint|phi|t0|c2|[]
 strict|phi|t0|c2|[]
 prompt|phi|t0|c3|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c3|native=0|0
-forced|phi|t0|c3|native=0|name= params= open= close=
-enforceable|phi|t0|c3|native=1|0
-forced|phi|t0|c3|native=1|name= params= open= close=
+enforceable|phi|t0|c3|0
+forced|phi|t0|c3|name= params= open= close=
 constraint|phi|t0|c3|[]
 strict|phi|t0|c3|[]
 prompt|phi|t0|c4|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c4|native=0|1
-forced|phi|t0|c4|native=0|name= params= open= close=
-enforceable|phi|t0|c4|native=1|1
-forced|phi|t0|c4|native=1|name= params= open= close=
+enforceable|phi|t0|c4|1
+forced|phi|t0|c4|name= params= open= close=
 constraint|phi|t0|c4|[]
 strict|phi|t0|c4|[]
 prompt|phi|t0|c5|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c5|native=0|0
-forced|phi|t0|c5|native=0|name= params= open= close=
-enforceable|phi|t0|c5|native=1|0
-forced|phi|t0|c5|native=1|name= params= open= close=
+enforceable|phi|t0|c5|0
+forced|phi|t0|c5|name= params= open= close=
 constraint|phi|t0|c5|[]
 strict|phi|t0|c5|[]
 prompt|phi|t0|c6|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c6|native=0|0
-forced|phi|t0|c6|native=0|name= params= open= close=
-enforceable|phi|t0|c6|native=1|0
-forced|phi|t0|c6|native=1|name= params= open= close=
+enforceable|phi|t0|c6|0
+forced|phi|t0|c6|name= params= open= close=
 constraint|phi|t0|c6|[]
 strict|phi|t0|c6|[]
 prompt|phi|t0|c7|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c7|native=0|0
-forced|phi|t0|c7|native=0|name= params= open= close=
-enforceable|phi|t0|c7|native=1|0
-forced|phi|t0|c7|native=1|name= params= open= close=
+enforceable|phi|t0|c7|0
+forced|phi|t0|c7|name= params= open= close=
 constraint|phi|t0|c7|[]
 strict|phi|t0|c7|[]
 prompt|phi|t0|c8|len=0 h=14650fb0739d0383
-enforceable|phi|t0|c8|native=0|1
-forced|phi|t0|c8|native=0|name= params= open= close=
-enforceable|phi|t0|c8|native=1|1
-forced|phi|t0|c8|native=1|name= params= open= close=
+enforceable|phi|t0|c8|1
+forced|phi|t0|c8|name= params= open= close=
 constraint|phi|t0|c8|[]
 strict|phi|t0|c8|[]
 prompt|phi|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|phi|t1|c0|native=0|1
-forced|phi|t1|c0|native=0|name= params= open= close=
-enforceable|phi|t1|c0|native=1|1
-forced|phi|t1|c0|native=1|name= params= open= close=
+enforceable|phi|t1|c0|1
+forced|phi|t1|c0|name= params= open= close=
 constraint|phi|t1|c0|[]
 strict|phi|t1|c0|[]
 prompt|phi|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|phi|t1|c1|native=0|1
-forced|phi|t1|c1|native=0|name= params= open= close=
-enforceable|phi|t1|c1|native=1|1
-forced|phi|t1|c1|native=1|name= params= open= close=
+enforceable|phi|t1|c1|1
+forced|phi|t1|c1|name= params= open= close=
 constraint|phi|t1|c1|[]
 strict|phi|t1|c1|[]
 prompt|phi|t1|c2|len=0 h=14650fb0739d0383
-enforceable|phi|t1|c2|native=0|1
-forced|phi|t1|c2|native=0|name= params= open= close=
-enforceable|phi|t1|c2|native=1|1
-forced|phi|t1|c2|native=1|name= params= open= close=
+enforceable|phi|t1|c2|1
+forced|phi|t1|c2|name= params= open= close=
 constraint|phi|t1|c2|[]
 strict|phi|t1|c2|[]
 prompt|phi|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|phi|t1|c3|native=0|0
-forced|phi|t1|c3|native=0|name= params= open= close=
-enforceable|phi|t1|c3|native=1|0
-forced|phi|t1|c3|native=1|name= params= open= close=
+enforceable|phi|t1|c3|0
+forced|phi|t1|c3|name= params= open= close=
 constraint|phi|t1|c3|[]
 strict|phi|t1|c3|[]
 prompt|phi|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|phi|t1|c4|native=0|1
-forced|phi|t1|c4|native=0|name= params= open= close=
-enforceable|phi|t1|c4|native=1|1
-forced|phi|t1|c4|native=1|name= params= open= close=
+enforceable|phi|t1|c4|1
+forced|phi|t1|c4|name= params= open= close=
 constraint|phi|t1|c4|[]
 strict|phi|t1|c4|[]
 prompt|phi|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|phi|t1|c5|native=0|0
-forced|phi|t1|c5|native=0|name= params= open= close=
-enforceable|phi|t1|c5|native=1|0
-forced|phi|t1|c5|native=1|name= params= open= close=
+enforceable|phi|t1|c5|0
+forced|phi|t1|c5|name= params= open= close=
 constraint|phi|t1|c5|[]
 strict|phi|t1|c5|[]
 prompt|phi|t1|c6|len=674 h=1da59c74b946c761
-enforceable|phi|t1|c6|native=0|0
-forced|phi|t1|c6|native=0|name= params= open= close=
-enforceable|phi|t1|c6|native=1|0
-forced|phi|t1|c6|native=1|name= params= open= close=
+enforceable|phi|t1|c6|0
+forced|phi|t1|c6|name= params= open= close=
 constraint|phi|t1|c6|[]
 strict|phi|t1|c6|[]
 prompt|phi|t1|c7|len=677 h=d4517213d15e3275
-enforceable|phi|t1|c7|native=0|0
-forced|phi|t1|c7|native=0|name= params= open= close=
-enforceable|phi|t1|c7|native=1|0
-forced|phi|t1|c7|native=1|name= params= open= close=
+enforceable|phi|t1|c7|0
+forced|phi|t1|c7|name= params= open= close=
 constraint|phi|t1|c7|[]
 strict|phi|t1|c7|[]
 prompt|phi|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|phi|t1|c8|native=0|1
-forced|phi|t1|c8|native=0|name= params= open= close=
-enforceable|phi|t1|c8|native=1|1
-forced|phi|t1|c8|native=1|name= params= open= close=
+enforceable|phi|t1|c8|1
+forced|phi|t1|c8|name= params= open= close=
 constraint|phi|t1|c8|[]
 strict|phi|t1|c8|[]
 prompt|phi|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|phi|t2|c0|native=0|1
-forced|phi|t2|c0|native=0|name= params= open= close=
-enforceable|phi|t2|c0|native=1|1
-forced|phi|t2|c0|native=1|name= params= open= close=
+enforceable|phi|t2|c0|1
+forced|phi|t2|c0|name= params= open= close=
 constraint|phi|t2|c0|[]
 strict|phi|t2|c0|[]
 prompt|phi|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|phi|t2|c1|native=0|1
-forced|phi|t2|c1|native=0|name= params= open= close=
-enforceable|phi|t2|c1|native=1|1
-forced|phi|t2|c1|native=1|name= params= open= close=
+enforceable|phi|t2|c1|1
+forced|phi|t2|c1|name= params= open= close=
 constraint|phi|t2|c1|[]
 strict|phi|t2|c1|[]
 prompt|phi|t2|c2|len=0 h=14650fb0739d0383
-enforceable|phi|t2|c2|native=0|1
-forced|phi|t2|c2|native=0|name= params= open= close=
-enforceable|phi|t2|c2|native=1|1
-forced|phi|t2|c2|native=1|name= params= open= close=
+enforceable|phi|t2|c2|1
+forced|phi|t2|c2|name= params= open= close=
 constraint|phi|t2|c2|[]
 strict|phi|t2|c2|[]
 prompt|phi|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|phi|t2|c3|native=0|0
-forced|phi|t2|c3|native=0|name= params= open= close=
-enforceable|phi|t2|c3|native=1|0
-forced|phi|t2|c3|native=1|name= params= open= close=
+enforceable|phi|t2|c3|0
+forced|phi|t2|c3|name= params= open= close=
 constraint|phi|t2|c3|[]
 strict|phi|t2|c3|[]
 prompt|phi|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|phi|t2|c4|native=0|1
-forced|phi|t2|c4|native=0|name= params= open= close=
-enforceable|phi|t2|c4|native=1|1
-forced|phi|t2|c4|native=1|name= params= open= close=
+enforceable|phi|t2|c4|1
+forced|phi|t2|c4|name= params= open= close=
 constraint|phi|t2|c4|[]
 strict|phi|t2|c4|[]
 prompt|phi|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|phi|t2|c5|native=0|0
-forced|phi|t2|c5|native=0|name= params= open= close=
-enforceable|phi|t2|c5|native=1|0
-forced|phi|t2|c5|native=1|name= params= open= close=
+enforceable|phi|t2|c5|0
+forced|phi|t2|c5|name= params= open= close=
 constraint|phi|t2|c5|[]
 strict|phi|t2|c5|[]
 prompt|phi|t2|c6|len=576 h=b944c22e813fa711
-enforceable|phi|t2|c6|native=0|0
-forced|phi|t2|c6|native=0|name= params= open= close=
-enforceable|phi|t2|c6|native=1|0
-forced|phi|t2|c6|native=1|name= params= open= close=
+enforceable|phi|t2|c6|0
+forced|phi|t2|c6|name= params= open= close=
 constraint|phi|t2|c6|[]
 strict|phi|t2|c6|[]
 prompt|phi|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|phi|t2|c7|native=0|0
-forced|phi|t2|c7|native=0|name= params= open= close=
-enforceable|phi|t2|c7|native=1|0
-forced|phi|t2|c7|native=1|name= params= open= close=
+enforceable|phi|t2|c7|0
+forced|phi|t2|c7|name= params= open= close=
 constraint|phi|t2|c7|[]
 strict|phi|t2|c7|[]
 prompt|phi|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|phi|t2|c8|native=0|1
-forced|phi|t2|c8|native=0|name= params= open= close=
-enforceable|phi|t2|c8|native=1|1
-forced|phi|t2|c8|native=1|name= params= open= close=
+enforceable|phi|t2|c8|1
+forced|phi|t2|c8|name= params= open= close=
 constraint|phi|t2|c8|[]
 strict|phi|t2|c8|[]
 prompt|phi|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|phi|t3|c0|native=0|1
-forced|phi|t3|c0|native=0|name= params= open= close=
-enforceable|phi|t3|c0|native=1|1
-forced|phi|t3|c0|native=1|name= params= open= close=
+enforceable|phi|t3|c0|1
+forced|phi|t3|c0|name= params= open= close=
 constraint|phi|t3|c0|[]
 strict|phi|t3|c0|[]
 prompt|phi|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|phi|t3|c1|native=0|1
-forced|phi|t3|c1|native=0|name= params= open= close=
-enforceable|phi|t3|c1|native=1|1
-forced|phi|t3|c1|native=1|name= params= open= close=
+enforceable|phi|t3|c1|1
+forced|phi|t3|c1|name= params= open= close=
 constraint|phi|t3|c1|[]
 strict|phi|t3|c1|[]
 prompt|phi|t3|c2|len=0 h=14650fb0739d0383
-enforceable|phi|t3|c2|native=0|1
-forced|phi|t3|c2|native=0|name= params= open= close=
-enforceable|phi|t3|c2|native=1|1
-forced|phi|t3|c2|native=1|name= params= open= close=
+enforceable|phi|t3|c2|1
+forced|phi|t3|c2|name= params= open= close=
 constraint|phi|t3|c2|[]
 strict|phi|t3|c2|[]
 prompt|phi|t3|c3|len=512 h=784df809eda58f63
-enforceable|phi|t3|c3|native=0|0
-forced|phi|t3|c3|native=0|name= params= open= close=
-enforceable|phi|t3|c3|native=1|0
-forced|phi|t3|c3|native=1|name= params= open= close=
+enforceable|phi|t3|c3|0
+forced|phi|t3|c3|name= params= open= close=
 constraint|phi|t3|c3|[]
 strict|phi|t3|c3|[]
 prompt|phi|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|phi|t3|c4|native=0|1
-forced|phi|t3|c4|native=0|name= params= open= close=
-enforceable|phi|t3|c4|native=1|1
-forced|phi|t3|c4|native=1|name= params= open= close=
+enforceable|phi|t3|c4|1
+forced|phi|t3|c4|name= params= open= close=
 constraint|phi|t3|c4|[]
 strict|phi|t3|c4|[]
 prompt|phi|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|phi|t3|c5|native=0|0
-forced|phi|t3|c5|native=0|name= params= open= close=
-enforceable|phi|t3|c5|native=1|0
-forced|phi|t3|c5|native=1|name= params= open= close=
+enforceable|phi|t3|c5|0
+forced|phi|t3|c5|name= params= open= close=
 constraint|phi|t3|c5|[]
 strict|phi|t3|c5|[]
 prompt|phi|t3|c6|len=508 h=c318379e71fd8690
-enforceable|phi|t3|c6|native=0|0
-forced|phi|t3|c6|native=0|name= params= open= close=
-enforceable|phi|t3|c6|native=1|0
-forced|phi|t3|c6|native=1|name= params= open= close=
+enforceable|phi|t3|c6|0
+forced|phi|t3|c6|name= params= open= close=
 constraint|phi|t3|c6|[]
 strict|phi|t3|c6|[]
 prompt|phi|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|phi|t3|c7|native=0|0
-forced|phi|t3|c7|native=0|name= params= open= close=
-enforceable|phi|t3|c7|native=1|0
-forced|phi|t3|c7|native=1|name= params= open= close=
+enforceable|phi|t3|c7|0
+forced|phi|t3|c7|name= params= open= close=
 constraint|phi|t3|c7|[]
 strict|phi|t3|c7|[]
 prompt|phi|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|phi|t3|c8|native=0|1
-forced|phi|t3|c8|native=0|name= params= open= close=
-enforceable|phi|t3|c8|native=1|1
-forced|phi|t3|c8|native=1|name= params= open= close=
+enforceable|phi|t3|c8|1
+forced|phi|t3|c8|name= params= open= close=
 constraint|phi|t3|c8|[]
 strict|phi|t3|c8|[]
 prompt|phi|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|phi|t4|c0|native=0|1
-forced|phi|t4|c0|native=0|name= params= open= close=
-enforceable|phi|t4|c0|native=1|1
-forced|phi|t4|c0|native=1|name= params= open= close=
+enforceable|phi|t4|c0|1
+forced|phi|t4|c0|name= params= open= close=
 constraint|phi|t4|c0|[]
 strict|phi|t4|c0|[]
 prompt|phi|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|phi|t4|c1|native=0|1
-forced|phi|t4|c1|native=0|name= params= open= close=
-enforceable|phi|t4|c1|native=1|1
-forced|phi|t4|c1|native=1|name= params= open= close=
+enforceable|phi|t4|c1|1
+forced|phi|t4|c1|name= params= open= close=
 constraint|phi|t4|c1|[]
 strict|phi|t4|c1|[]
 prompt|phi|t4|c2|len=0 h=14650fb0739d0383
-enforceable|phi|t4|c2|native=0|1
-forced|phi|t4|c2|native=0|name= params= open= close=
-enforceable|phi|t4|c2|native=1|1
-forced|phi|t4|c2|native=1|name= params= open= close=
+enforceable|phi|t4|c2|1
+forced|phi|t4|c2|name= params= open= close=
 constraint|phi|t4|c2|[]
 strict|phi|t4|c2|[]
 prompt|phi|t4|c3|len=450 h=10ab789eeca37372
-enforceable|phi|t4|c3|native=0|0
-forced|phi|t4|c3|native=0|name= params= open= close=
-enforceable|phi|t4|c3|native=1|0
-forced|phi|t4|c3|native=1|name= params= open= close=
+enforceable|phi|t4|c3|0
+forced|phi|t4|c3|name= params= open= close=
 constraint|phi|t4|c3|[]
 strict|phi|t4|c3|[]
 prompt|phi|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|phi|t4|c4|native=0|1
-forced|phi|t4|c4|native=0|name= params= open= close=
-enforceable|phi|t4|c4|native=1|1
-forced|phi|t4|c4|native=1|name= params= open= close=
+enforceable|phi|t4|c4|1
+forced|phi|t4|c4|name= params= open= close=
 constraint|phi|t4|c4|[]
 strict|phi|t4|c4|[]
 prompt|phi|t4|c5|len=453 h=d69a277545a94dce
-enforceable|phi|t4|c5|native=0|0
-forced|phi|t4|c5|native=0|name= params= open= close=
-enforceable|phi|t4|c5|native=1|0
-forced|phi|t4|c5|native=1|name= params= open= close=
+enforceable|phi|t4|c5|0
+forced|phi|t4|c5|name= params= open= close=
 constraint|phi|t4|c5|[]
 strict|phi|t4|c5|[]
 prompt|phi|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|phi|t4|c6|native=0|0
-forced|phi|t4|c6|native=0|name= params= open= close=
-enforceable|phi|t4|c6|native=1|0
-forced|phi|t4|c6|native=1|name= params= open= close=
+enforceable|phi|t4|c6|0
+forced|phi|t4|c6|name= params= open= close=
 constraint|phi|t4|c6|[]
 strict|phi|t4|c6|[]
 prompt|phi|t4|c7|len=449 h=b933549f14745329
-enforceable|phi|t4|c7|native=0|0
-forced|phi|t4|c7|native=0|name= params= open= close=
-enforceable|phi|t4|c7|native=1|0
-forced|phi|t4|c7|native=1|name= params= open= close=
+enforceable|phi|t4|c7|0
+forced|phi|t4|c7|name= params= open= close=
 constraint|phi|t4|c7|[]
 strict|phi|t4|c7|[]
 prompt|phi|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|phi|t4|c8|native=0|1
-forced|phi|t4|c8|native=0|name= params= open= close=
-enforceable|phi|t4|c8|native=1|1
-forced|phi|t4|c8|native=1|name= params= open= close=
+enforceable|phi|t4|c8|1
+forced|phi|t4|c8|name= params= open= close=
 constraint|phi|t4|c8|[]
 strict|phi|t4|c8|[]
 reconstruct|phi|k0|t0|xml=0|
@@ -6248,318 +5438,228 @@ stream|harmony|s27|seed3|h=76502f432063d16c
 scan|harmony|s27|@10|k=1 cl=0 bs=0 close= gemma=0 fn=
 scan|harmony|s27|@46|k=0 cl=0 bs=0 close= gemma=0 fn=
 prompt|harmony|t0|c0|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c0|native=0|1
-forced|harmony|t0|c0|native=0|name= params= open= close=
-enforceable|harmony|t0|c0|native=1|1
-forced|harmony|t0|c0|native=1|name= params= open= close=
+enforceable|harmony|t0|c0|1
+forced|harmony|t0|c0|name= params= open= close=
 constraint|harmony|t0|c0|[]
 strict|harmony|t0|c0|[]
 prompt|harmony|t0|c1|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c1|native=0|1
-forced|harmony|t0|c1|native=0|name= params= open= close=
-enforceable|harmony|t0|c1|native=1|1
-forced|harmony|t0|c1|native=1|name= params= open= close=
+enforceable|harmony|t0|c1|1
+forced|harmony|t0|c1|name= params= open= close=
 constraint|harmony|t0|c1|[]
 strict|harmony|t0|c1|[]
 prompt|harmony|t0|c2|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c2|native=0|1
-forced|harmony|t0|c2|native=0|name= params= open= close=
-enforceable|harmony|t0|c2|native=1|1
-forced|harmony|t0|c2|native=1|name= params= open= close=
+enforceable|harmony|t0|c2|1
+forced|harmony|t0|c2|name= params= open= close=
 constraint|harmony|t0|c2|[]
 strict|harmony|t0|c2|[]
 prompt|harmony|t0|c3|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c3|native=0|0
-forced|harmony|t0|c3|native=0|name= params= open= close=
-enforceable|harmony|t0|c3|native=1|0
-forced|harmony|t0|c3|native=1|name= params= open= close=
+enforceable|harmony|t0|c3|0
+forced|harmony|t0|c3|name= params= open= close=
 constraint|harmony|t0|c3|[]
 strict|harmony|t0|c3|[]
 prompt|harmony|t0|c4|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c4|native=0|1
-forced|harmony|t0|c4|native=0|name= params= open= close=
-enforceable|harmony|t0|c4|native=1|1
-forced|harmony|t0|c4|native=1|name= params= open= close=
+enforceable|harmony|t0|c4|1
+forced|harmony|t0|c4|name= params= open= close=
 constraint|harmony|t0|c4|[]
 strict|harmony|t0|c4|[]
 prompt|harmony|t0|c5|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c5|native=0|1
-forced|harmony|t0|c5|native=0|name= params= open= close=
-enforceable|harmony|t0|c5|native=1|1
-forced|harmony|t0|c5|native=1|name= params= open= close=
+enforceable|harmony|t0|c5|1
+forced|harmony|t0|c5|name= params= open= close=
 constraint|harmony|t0|c5|[]
 strict|harmony|t0|c5|[]
 prompt|harmony|t0|c6|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c6|native=0|1
-forced|harmony|t0|c6|native=0|name= params= open= close=
-enforceable|harmony|t0|c6|native=1|1
-forced|harmony|t0|c6|native=1|name= params= open= close=
+enforceable|harmony|t0|c6|1
+forced|harmony|t0|c6|name= params= open= close=
 constraint|harmony|t0|c6|[]
 strict|harmony|t0|c6|[]
 prompt|harmony|t0|c7|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c7|native=0|1
-forced|harmony|t0|c7|native=0|name= params= open= close=
-enforceable|harmony|t0|c7|native=1|1
-forced|harmony|t0|c7|native=1|name= params= open= close=
+enforceable|harmony|t0|c7|1
+forced|harmony|t0|c7|name= params= open= close=
 constraint|harmony|t0|c7|[]
 strict|harmony|t0|c7|[]
 prompt|harmony|t0|c8|len=0 h=14650fb0739d0383
-enforceable|harmony|t0|c8|native=0|1
-forced|harmony|t0|c8|native=0|name= params= open= close=
-enforceable|harmony|t0|c8|native=1|1
-forced|harmony|t0|c8|native=1|name= params= open= close=
+enforceable|harmony|t0|c8|1
+forced|harmony|t0|c8|name= params= open= close=
 constraint|harmony|t0|c8|[]
 strict|harmony|t0|c8|[]
 prompt|harmony|t1|c0|len=644 h=fbda3f15e21d22ba|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.
-enforceable|harmony|t1|c0|native=0|1
-forced|harmony|t1|c0|native=0|name= params= open= close=
-enforceable|harmony|t1|c0|native=1|1
-forced|harmony|t1|c0|native=1|name= params= open= close=
+enforceable|harmony|t1|c0|1
+forced|harmony|t1|c0|name= params= open= close=
 constraint|harmony|t1|c0|[]
 strict|harmony|t1|c0|[]
 prompt|harmony|t1|c1|len=644 h=fbda3f15e21d22ba
-enforceable|harmony|t1|c1|native=0|1
-forced|harmony|t1|c1|native=0|name= params= open= close=
-enforceable|harmony|t1|c1|native=1|1
-forced|harmony|t1|c1|native=1|name= params= open= close=
+enforceable|harmony|t1|c1|1
+forced|harmony|t1|c1|name= params= open= close=
 constraint|harmony|t1|c1|[]
 strict|harmony|t1|c1|[]
 prompt|harmony|t1|c2|len=0 h=14650fb0739d0383
-enforceable|harmony|t1|c2|native=0|1
-forced|harmony|t1|c2|native=0|name= params= open= close=
-enforceable|harmony|t1|c2|native=1|1
-forced|harmony|t1|c2|native=1|name= params= open= close=
+enforceable|harmony|t1|c2|1
+forced|harmony|t1|c2|name= params= open= close=
 constraint|harmony|t1|c2|[]
 strict|harmony|t1|c2|[]
 prompt|harmony|t1|c3|len=678 h=e937faa676b14696|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call at least one tool.
-enforceable|harmony|t1|c3|native=0|0
-forced|harmony|t1|c3|native=0|name= params= open= close=
-enforceable|harmony|t1|c3|native=1|0
-forced|harmony|t1|c3|native=1|name= params= open= close=
+enforceable|harmony|t1|c3|0
+forced|harmony|t1|c3|name= params= open= close=
 constraint|harmony|t1|c3|[]
 strict|harmony|t1|c3|[]
 prompt|harmony|t1|c4|len=644 h=fbda3f15e21d22ba
-enforceable|harmony|t1|c4|native=0|1
-forced|harmony|t1|c4|native=0|name= params= open= close=
-enforceable|harmony|t1|c4|native=1|1
-forced|harmony|t1|c4|native=1|name= params= open= close=
+enforceable|harmony|t1|c4|1
+forced|harmony|t1|c4|name= params= open= close=
 constraint|harmony|t1|c4|[]
 strict|harmony|t1|c4|[]
 prompt|harmony|t1|c5|len=681 h=c29e24b367c4a222|\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n<tools>\n[{"type":"function","function":{"name":"get_weather","description":"Weather","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]\n</tools>\n\nFor each function call, return a JSON object within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": "function_name", "arguments": {"param": "value"}}\n</tool_call>\n\nIf no function call is needed, respond normally without any tool_call tags.\n\nYou MUST call the get_weather tool.
-enforceable|harmony|t1|c5|native=0|1
-forced|harmony|t1|c5|native=0|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]} open=<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|> close=<|call|>
-enforceable|harmony|t1|c5|native=1|1
-forced|harmony|t1|c5|native=1|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]} open=<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|> close=<|call|>
+enforceable|harmony|t1|c5|1
+forced|harmony|t1|c5|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]} open=<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|> close=<|call|>
 constraint|harmony|t1|c5|[]
 strict|harmony|t1|c5|[]
 prompt|harmony|t1|c6|len=674 h=1da59c74b946c761
-enforceable|harmony|t1|c6|native=0|1
-forced|harmony|t1|c6|native=0|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<|channel|>commentary to=functions.bash <|constrain|>json<|message|> close=<|call|>
-enforceable|harmony|t1|c6|native=1|1
-forced|harmony|t1|c6|native=1|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<|channel|>commentary to=functions.bash <|constrain|>json<|message|> close=<|call|>
+enforceable|harmony|t1|c6|1
+forced|harmony|t1|c6|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<|channel|>commentary to=functions.bash <|constrain|>json<|message|> close=<|call|>
 constraint|harmony|t1|c6|[]
 strict|harmony|t1|c6|[]
 prompt|harmony|t1|c7|len=677 h=d4517213d15e3275
-enforceable|harmony|t1|c7|native=0|1
-forced|harmony|t1|c7|native=0|name= params= open= close=
-enforceable|harmony|t1|c7|native=1|1
-forced|harmony|t1|c7|native=1|name= params= open= close=
+enforceable|harmony|t1|c7|1
+forced|harmony|t1|c7|name= params= open= close=
 constraint|harmony|t1|c7|[]
 strict|harmony|t1|c7|[]
 prompt|harmony|t1|c8|len=644 h=fbda3f15e21d22ba
-enforceable|harmony|t1|c8|native=0|1
-forced|harmony|t1|c8|native=0|name= params= open= close=
-enforceable|harmony|t1|c8|native=1|1
-forced|harmony|t1|c8|native=1|name= params= open= close=
+enforceable|harmony|t1|c8|1
+forced|harmony|t1|c8|name= params= open= close=
 constraint|harmony|t1|c8|[]
 strict|harmony|t1|c8|[]
 prompt|harmony|t2|c0|len=546 h=bd932f3538c2f02a
-enforceable|harmony|t2|c0|native=0|1
-forced|harmony|t2|c0|native=0|name= params= open= close=
-enforceable|harmony|t2|c0|native=1|1
-forced|harmony|t2|c0|native=1|name= params= open= close=
+enforceable|harmony|t2|c0|1
+forced|harmony|t2|c0|name= params= open= close=
 constraint|harmony|t2|c0|[]
 strict|harmony|t2|c0|[]
 prompt|harmony|t2|c1|len=546 h=bd932f3538c2f02a
-enforceable|harmony|t2|c1|native=0|1
-forced|harmony|t2|c1|native=0|name= params= open= close=
-enforceable|harmony|t2|c1|native=1|1
-forced|harmony|t2|c1|native=1|name= params= open= close=
+enforceable|harmony|t2|c1|1
+forced|harmony|t2|c1|name= params= open= close=
 constraint|harmony|t2|c1|[]
 strict|harmony|t2|c1|[]
 prompt|harmony|t2|c2|len=0 h=14650fb0739d0383
-enforceable|harmony|t2|c2|native=0|1
-forced|harmony|t2|c2|native=0|name= params= open= close=
-enforceable|harmony|t2|c2|native=1|1
-forced|harmony|t2|c2|native=1|name= params= open= close=
+enforceable|harmony|t2|c2|1
+forced|harmony|t2|c2|name= params= open= close=
 constraint|harmony|t2|c2|[]
 strict|harmony|t2|c2|[]
 prompt|harmony|t2|c3|len=580 h=b2a433556d2ad1a6
-enforceable|harmony|t2|c3|native=0|0
-forced|harmony|t2|c3|native=0|name= params= open= close=
-enforceable|harmony|t2|c3|native=1|0
-forced|harmony|t2|c3|native=1|name= params= open= close=
+enforceable|harmony|t2|c3|0
+forced|harmony|t2|c3|name= params= open= close=
 constraint|harmony|t2|c3|[]
 strict|harmony|t2|c3|[]
 prompt|harmony|t2|c4|len=546 h=bd932f3538c2f02a
-enforceable|harmony|t2|c4|native=0|1
-forced|harmony|t2|c4|native=0|name= params= open= close=
-enforceable|harmony|t2|c4|native=1|1
-forced|harmony|t2|c4|native=1|name= params= open= close=
+enforceable|harmony|t2|c4|1
+forced|harmony|t2|c4|name= params= open= close=
 constraint|harmony|t2|c4|[]
 strict|harmony|t2|c4|[]
 prompt|harmony|t2|c5|len=583 h=47c4bb4e8b9deaf2
-enforceable|harmony|t2|c5|native=0|1
-forced|harmony|t2|c5|native=0|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}}} open=<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|> close=<|call|>
-enforceable|harmony|t2|c5|native=1|1
-forced|harmony|t2|c5|native=1|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}}} open=<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|> close=<|call|>
+enforceable|harmony|t2|c5|1
+forced|harmony|t2|c5|name=get_weather params={"type":"object","properties":{"city":{"type":"string"}}} open=<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|> close=<|call|>
 constraint|harmony|t2|c5|[]
 strict|harmony|t2|c5|[]
 prompt|harmony|t2|c6|len=576 h=b944c22e813fa711
-enforceable|harmony|t2|c6|native=0|1
-forced|harmony|t2|c6|native=0|name= params= open= close=
-enforceable|harmony|t2|c6|native=1|1
-forced|harmony|t2|c6|native=1|name= params= open= close=
+enforceable|harmony|t2|c6|1
+forced|harmony|t2|c6|name= params= open= close=
 constraint|harmony|t2|c6|[]
 strict|harmony|t2|c6|[]
 prompt|harmony|t2|c7|len=579 h=3ca87429a97c84e5
-enforceable|harmony|t2|c7|native=0|1
-forced|harmony|t2|c7|native=0|name= params= open= close=
-enforceable|harmony|t2|c7|native=1|1
-forced|harmony|t2|c7|native=1|name= params= open= close=
+enforceable|harmony|t2|c7|1
+forced|harmony|t2|c7|name= params= open= close=
 constraint|harmony|t2|c7|[]
 strict|harmony|t2|c7|[]
 prompt|harmony|t2|c8|len=546 h=bd932f3538c2f02a
-enforceable|harmony|t2|c8|native=0|1
-forced|harmony|t2|c8|native=0|name= params= open= close=
-enforceable|harmony|t2|c8|native=1|1
-forced|harmony|t2|c8|native=1|name= params= open= close=
+enforceable|harmony|t2|c8|1
+forced|harmony|t2|c8|name= params= open= close=
 constraint|harmony|t2|c8|[]
 strict|harmony|t2|c8|[]
 prompt|harmony|t3|c0|len=478 h=ef5e1fdcdaa5affb
-enforceable|harmony|t3|c0|native=0|1
-forced|harmony|t3|c0|native=0|name= params= open= close=
-enforceable|harmony|t3|c0|native=1|1
-forced|harmony|t3|c0|native=1|name= params= open= close=
+enforceable|harmony|t3|c0|1
+forced|harmony|t3|c0|name= params= open= close=
 constraint|harmony|t3|c0|[]
 strict|harmony|t3|c0|[]
 prompt|harmony|t3|c1|len=478 h=ef5e1fdcdaa5affb
-enforceable|harmony|t3|c1|native=0|1
-forced|harmony|t3|c1|native=0|name= params= open= close=
-enforceable|harmony|t3|c1|native=1|1
-forced|harmony|t3|c1|native=1|name= params= open= close=
+enforceable|harmony|t3|c1|1
+forced|harmony|t3|c1|name= params= open= close=
 constraint|harmony|t3|c1|[]
 strict|harmony|t3|c1|[]
 prompt|harmony|t3|c2|len=0 h=14650fb0739d0383
-enforceable|harmony|t3|c2|native=0|1
-forced|harmony|t3|c2|native=0|name= params= open= close=
-enforceable|harmony|t3|c2|native=1|1
-forced|harmony|t3|c2|native=1|name= params= open= close=
+enforceable|harmony|t3|c2|1
+forced|harmony|t3|c2|name= params= open= close=
 constraint|harmony|t3|c2|[]
 strict|harmony|t3|c2|[]
 prompt|harmony|t3|c3|len=512 h=784df809eda58f63
-enforceable|harmony|t3|c3|native=0|0
-forced|harmony|t3|c3|native=0|name= params= open= close=
-enforceable|harmony|t3|c3|native=1|0
-forced|harmony|t3|c3|native=1|name= params= open= close=
+enforceable|harmony|t3|c3|0
+forced|harmony|t3|c3|name= params= open= close=
 constraint|harmony|t3|c3|[]
 strict|harmony|t3|c3|[]
 prompt|harmony|t3|c4|len=478 h=ef5e1fdcdaa5affb
-enforceable|harmony|t3|c4|native=0|1
-forced|harmony|t3|c4|native=0|name= params= open= close=
-enforceable|harmony|t3|c4|native=1|1
-forced|harmony|t3|c4|native=1|name= params= open= close=
+enforceable|harmony|t3|c4|1
+forced|harmony|t3|c4|name= params= open= close=
 constraint|harmony|t3|c4|[]
 strict|harmony|t3|c4|[]
 prompt|harmony|t3|c5|len=515 h=a3c080794bcc83c9
-enforceable|harmony|t3|c5|native=0|1
-forced|harmony|t3|c5|native=0|name= params= open= close=
-enforceable|harmony|t3|c5|native=1|1
-forced|harmony|t3|c5|native=1|name= params= open= close=
+enforceable|harmony|t3|c5|1
+forced|harmony|t3|c5|name= params= open= close=
 constraint|harmony|t3|c5|[]
 strict|harmony|t3|c5|[]
 prompt|harmony|t3|c6|len=508 h=c318379e71fd8690
-enforceable|harmony|t3|c6|native=0|1
-forced|harmony|t3|c6|native=0|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<|channel|>commentary to=functions.bash <|constrain|>json<|message|> close=<|call|>
-enforceable|harmony|t3|c6|native=1|1
-forced|harmony|t3|c6|native=1|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<|channel|>commentary to=functions.bash <|constrain|>json<|message|> close=<|call|>
+enforceable|harmony|t3|c6|1
+forced|harmony|t3|c6|name=bash params={"type":"object","properties":{"cmd":{"type":"string"}}} open=<|channel|>commentary to=functions.bash <|constrain|>json<|message|> close=<|call|>
 constraint|harmony|t3|c6|[]
 strict|harmony|t3|c6|[]
 prompt|harmony|t3|c7|len=511 h=a72dce7ca3d3e732
-enforceable|harmony|t3|c7|native=0|1
-forced|harmony|t3|c7|native=0|name= params= open= close=
-enforceable|harmony|t3|c7|native=1|1
-forced|harmony|t3|c7|native=1|name= params= open= close=
+enforceable|harmony|t3|c7|1
+forced|harmony|t3|c7|name= params= open= close=
 constraint|harmony|t3|c7|[]
 strict|harmony|t3|c7|[]
 prompt|harmony|t3|c8|len=478 h=ef5e1fdcdaa5affb
-enforceable|harmony|t3|c8|native=0|1
-forced|harmony|t3|c8|native=0|name= params= open= close=
-enforceable|harmony|t3|c8|native=1|1
-forced|harmony|t3|c8|native=1|name= params= open= close=
+enforceable|harmony|t3|c8|1
+forced|harmony|t3|c8|name= params= open= close=
 constraint|harmony|t3|c8|[]
 strict|harmony|t3|c8|[]
 prompt|harmony|t4|c0|len=416 h=cea5989cc2ed318e
-enforceable|harmony|t4|c0|native=0|1
-forced|harmony|t4|c0|native=0|name= params= open= close=
-enforceable|harmony|t4|c0|native=1|1
-forced|harmony|t4|c0|native=1|name= params= open= close=
+enforceable|harmony|t4|c0|1
+forced|harmony|t4|c0|name= params= open= close=
 constraint|harmony|t4|c0|[]
 strict|harmony|t4|c0|[]
 prompt|harmony|t4|c1|len=416 h=cea5989cc2ed318e
-enforceable|harmony|t4|c1|native=0|1
-forced|harmony|t4|c1|native=0|name= params= open= close=
-enforceable|harmony|t4|c1|native=1|1
-forced|harmony|t4|c1|native=1|name= params= open= close=
+enforceable|harmony|t4|c1|1
+forced|harmony|t4|c1|name= params= open= close=
 constraint|harmony|t4|c1|[]
 strict|harmony|t4|c1|[]
 prompt|harmony|t4|c2|len=0 h=14650fb0739d0383
-enforceable|harmony|t4|c2|native=0|1
-forced|harmony|t4|c2|native=0|name= params= open= close=
-enforceable|harmony|t4|c2|native=1|1
-forced|harmony|t4|c2|native=1|name= params= open= close=
+enforceable|harmony|t4|c2|1
+forced|harmony|t4|c2|name= params= open= close=
 constraint|harmony|t4|c2|[]
 strict|harmony|t4|c2|[]
 prompt|harmony|t4|c3|len=450 h=10ab789eeca37372
-enforceable|harmony|t4|c3|native=0|0
-forced|harmony|t4|c3|native=0|name= params= open= close=
-enforceable|harmony|t4|c3|native=1|0
-forced|harmony|t4|c3|native=1|name= params= open= close=
+enforceable|harmony|t4|c3|0
+forced|harmony|t4|c3|name= params= open= close=
 constraint|harmony|t4|c3|[]
 strict|harmony|t4|c3|[]
 prompt|harmony|t4|c4|len=416 h=cea5989cc2ed318e
-enforceable|harmony|t4|c4|native=0|1
-forced|harmony|t4|c4|native=0|name= params= open= close=
-enforceable|harmony|t4|c4|native=1|1
-forced|harmony|t4|c4|native=1|name= params= open= close=
+enforceable|harmony|t4|c4|1
+forced|harmony|t4|c4|name= params= open= close=
 constraint|harmony|t4|c4|[]
 strict|harmony|t4|c4|[]
 prompt|harmony|t4|c5|len=453 h=d69a277545a94dce
-enforceable|harmony|t4|c5|native=0|1
-forced|harmony|t4|c5|native=0|name= params= open= close=
-enforceable|harmony|t4|c5|native=1|1
-forced|harmony|t4|c5|native=1|name= params= open= close=
+enforceable|harmony|t4|c5|1
+forced|harmony|t4|c5|name= params= open= close=
 constraint|harmony|t4|c5|[]
 strict|harmony|t4|c5|[]
 prompt|harmony|t4|c6|len=446 h=2b480355348a5ae5
-enforceable|harmony|t4|c6|native=0|1
-forced|harmony|t4|c6|native=0|name= params= open= close=
-enforceable|harmony|t4|c6|native=1|1
-forced|harmony|t4|c6|native=1|name= params= open= close=
+enforceable|harmony|t4|c6|1
+forced|harmony|t4|c6|name= params= open= close=
 constraint|harmony|t4|c6|[]
 strict|harmony|t4|c6|[]
 prompt|harmony|t4|c7|len=449 h=b933549f14745329
-enforceable|harmony|t4|c7|native=0|1
-forced|harmony|t4|c7|native=0|name= params= open= close=
-enforceable|harmony|t4|c7|native=1|1
-forced|harmony|t4|c7|native=1|name= params= open= close=
+enforceable|harmony|t4|c7|1
+forced|harmony|t4|c7|name= params= open= close=
 constraint|harmony|t4|c7|[]
 strict|harmony|t4|c7|[]
 prompt|harmony|t4|c8|len=416 h=cea5989cc2ed318e
-enforceable|harmony|t4|c8|native=0|1
-forced|harmony|t4|c8|native=0|name= params= open= close=
-enforceable|harmony|t4|c8|native=1|1
-forced|harmony|t4|c8|native=1|name= params= open= close=
+enforceable|harmony|t4|c8|1
+forced|harmony|t4|c8|name= params= open= close=
 constraint|harmony|t4|c8|[]
 strict|harmony|t4|c8|[]
 reconstruct|harmony|k0|t0|xml=0|

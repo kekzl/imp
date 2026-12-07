@@ -253,14 +253,10 @@ void dump_prompt_and_constraints(std::ostringstream& out, ChatTemplateFamily fam
             if (ti == 1 && (ci == 0 || ci == 3 || ci == 5))
                 out << "|" << esc(p);
             out << "\n";
-            for (int native = 0; native < 2; ++native) {
-                out << "enforceable|" << k << "|native=" << native << "|"
-                    << tool_choice_is_enforceable(fam, tc, native != 0) << "\n";
-                ForcedToolEnvelope e = collect_forced_bare_args_tool(fam, tools, tc, native != 0);
-                out << "forced|" << k << "|native=" << native << "|name=" << esc(e.name)
-                    << " params=" << esc(e.params) << " open=" << esc(e.open) << " close=" << esc(e.close)
-                    << "\n";
-            }
+            out << "enforceable|" << k << "|" << tool_choice_is_enforceable(fam, tc) << "\n";
+            const ForcedToolEnvelope e = collect_forced_bare_args_tool(fam, tools, tc);
+            out << "forced|" << k << "|name=" << esc(e.name) << " params=" << esc(e.params)
+                << " open=" << esc(e.open) << " close=" << esc(e.close) << "\n";
             out << "constraint|" << k << "|" << ser_pairs(collect_tool_constraint(fam, tools, tc)) << "\n";
             out << "strict|" << k << "|" << ser_pairs(collect_strict_tool_constraint(fam, tools, tc)) << "\n";
         }
