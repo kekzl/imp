@@ -147,8 +147,10 @@ inline size_t expert_stride(const Tensor& packed, QType qtype) {
 struct ExecServices;
 // Phase 7 of Qwen4Exp decode rows (n <= kMoeNvfp4DecodeRows) whose shared expert ran on the side stream:
 // waits on join, then one moe_post_fused launch does the scatter, both phase-8 adds and hc_write when
-// hc_read_ left the block input in residual. False: nothing launched, the old sequence runs.
+// hc_read_ left the block input in residual. False: nothing launched, the old sequence runs. rows_down set:
+// the routed outputs are [n * top_k, d] token-major (host decode rows, no scatter map), weights rows_weights.
 [[nodiscard]] bool run_moe_post_fused(ExecServices& svc, MoeFfnContext& ctx, int layer, const void* shared,
-                                      cudaEvent_t join, cudaStream_t stream);
+                                      cudaEvent_t join, cudaStream_t stream, const void* rows_down = nullptr,
+                                      const float* rows_weights = nullptr);
 
 }  // namespace imp

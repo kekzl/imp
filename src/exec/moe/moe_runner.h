@@ -284,6 +284,7 @@ private:
             return buf.get() + (3 * static_cast<size_t>(rows) * eff * sizeof(uint16_t));
         }
     } shexp_overlap_;
+    MoeTailRows tail_rows_;  // host decode rows: weighted sum deferred to phase 8 (moe_decode_args.h)
     // Expert gather overlap: the miss gather on its own stream, the hit GEMVs beside it.
     struct GatherOverlap {
         CudaStream stream;

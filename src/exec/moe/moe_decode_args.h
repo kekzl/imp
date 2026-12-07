@@ -42,6 +42,17 @@ struct MoeDecodeNvfp4HostArgs {
     bool* residual_fused = nullptr;
     bool non_gated_experts = false;
     int n_rows = 1;
+    // The call covers every row of the MoE call: with the shared expert forked, the weighted sum may wait
+    // for phase 8 (MoeRunner::tail_rows_). A per-row loop leaves it false.
+    bool defer_tail = false;
+};
+
+// Host-expert decode rows whose shared expert is forked: the weighted sum waits for phase 8, where one
+// moe_post_fused launch (identity rows) does it with both adds and hc_write (moe_post_fused.h).
+struct MoeTailRows {
+    bool pending = false;
+    const void* down = nullptr;      // [n * top_k, d] FP16 routed down outputs, token-major
+    const float* weights = nullptr;  // [n * top_k]
 };
 
 }  // namespace imp

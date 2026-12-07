@@ -49,6 +49,26 @@ __global__ void write_slot_idx_kernel(int32_t* dst, SlotIdxBatch b) {
     if (static_cast<int>(threadIdx.x) < b.n)
         dst[threadIdx.x] = b.v[threadIdx.x];
 }
+
+// Weighted sum of the routed rows (+ residual when no shared expert follows). With the shared expert forked
+// (own buffers, down_buf intact) and every row in this call, phase 8 runs the sum inside moe_post_fused.
+void host_decode_tail(const ExecServices& svc, const MoeDecodeNvfp4HostArgs& a, void* down_buf,
+                      const float* expert_weights, bool shexp_pending, MoeTailRows& tail) {
+    const bool has_shared_expert = (svc.model->layer(a.layer).w_up_shared.data != nullptr);
+    const bool fp32_res = a.moe_use_fp32_residual;
+    const void* res_ptr = (has_shared_expert || fp32_res)
+                              ? nullptr
+                              : (a.will_skip_residual_copy ? a.h->data : a.r->data);
+    const bool defer = a.defer_tail && has_shared_expert && !fp32_res && shexp_pending &&
+                       svc.model->profile().gated_residual && svc.compute_dtype == QType::F16;
+    if (defer)
+        tail = {.pending = true, .down = down_buf, .weights = expert_weights};
+    else
+        moe_weighted_sum_residual(down_buf, expert_weights, res_ptr, a.h->data, a.d, a.top_k, a.stream,
+                                  a.n_rows);
+    if (!has_shared_expert && !fp32_res)
+        *a.residual_fused = true;
+}
 }  // namespace
 
 // Refuses a placement nothing can serve (the #1403 gate), moved to where
@@ -470,12 +490,9 @@ NvFP4MoEQuantResult pool_view(char* layer_pool, size_t slot_size, size_t ms_off,
 
 void MoeRunner::run_moe_decode_nvfp4_host(const MoeDecodeNvfp4HostArgs& a) {
     const auto& [layer, stream, d, eff, top_k, routing_p, no_p, h_p, r_p, moe_use_fp32_residual,
-                 will_skip_residual_copy, residual_fused_p, non_gated_experts, n_rows] = a;
+                 will_skip_residual_copy, residual_fused_p, non_gated_experts, n_rows, defer_tail] = a;
     const MoeRoutingResult& routing = *routing_p;
     const Tensor& no = *no_p;
-    Tensor& h = *h_p;
-    const Tensor& r = *r_p;
-    bool& residual_fused = *residual_fused_p;
     const auto& cfg = svc_.model->config();
     const auto& ly = svc_.model->layer(layer);
 
@@ -625,13 +642,7 @@ void MoeRunner::run_moe_decode_nvfp4_host(const MoeDecodeNvfp4HostArgs& a) {
         gemv_nvfp4_moe_decode(down_view, down_idx, up_buf, down_buf, d, eff, /*x_stride=*/eff, nk, stream);
     }
 
-    const bool has_shared_expert = (ly.w_up_shared.data != nullptr);
-    const void* res_ptr = (has_shared_expert || moe_use_fp32_residual)
-                              ? nullptr
-                              : (will_skip_residual_copy ? h.data : r.data);
-    moe_weighted_sum_residual(down_buf, expert_weights, res_ptr, h.data, d, top_k, stream, n_rows);
-    if (!has_shared_expert && !moe_use_fp32_residual)
-        residual_fused = true;
+    host_decode_tail(svc_, a, down_buf, expert_weights, shexp_overlap_.pending, tail_rows_);
 }
 
 // Rows a verify step may run through the per-row n == 1 path: MTP k <= 7. Past it the
@@ -680,7 +691,8 @@ void MoeRunner::run_moe_decode_rows_host_(int layer, cudaStream_t stream, MoeFfn
                                    .will_skip_residual_copy = ctx.will_skip_residual_copy,
                                    .residual_fused = &ctx.residual_fused,
                                    .non_gated_experts = ctx.non_gated_experts,
-                                   .n_rows = ctx.n});
+                                   .n_rows = ctx.n,
+                                   .defer_tail = true});
         return;
     }
     const size_t row_bytes = static_cast<size_t>(ctx.d) * ctx.es;

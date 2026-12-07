@@ -34,24 +34,6 @@ __device__ __forceinline__ H8 load8(const half* p) {
     return v;
 }
 
-// hc_write_kernel per element: out = half(h - mixed), hidden = half(hidden + float(out) * g).
-__device__ __forceinline__ void hc_write8(const MoePostFusedArgs& a, int t, int j, const H8& h) {
-    const H8 m = load8(a.hc_mixed + (static_cast<int64_t>(t) * a.d) + j);
-    float o[kVec];
-#pragma unroll
-    for (int i = 0; i < kVec; ++i)
-        o[i] = __half2float(__float2half(__half2float(h.h()[i]) - __half2float(m.h()[i])));
-    for (int s = 0; s < a.hc; ++s) {
-        const float g = __half2float(a.hc_inj[(static_cast<int64_t>(t) * a.hc) + s]);
-        half* p = a.hc_hidden + ((((static_cast<int64_t>(t) * a.hc) + s) * a.d) + j);
-        H8 x = load8(p);
-#pragma unroll
-        for (int i = 0; i < kVec; ++i)
-            x.h()[i] = __float2half(__half2float(x.h()[i]) + (o[i] * g));
-        *reinterpret_cast<uint4*>(p) = x.u;
-    }
-}
-
 // grid (ceil(d / 8 / kThreads), n): thread = 8 adjacent columns of one row.
 template <bool kHc>
 __global__ __launch_bounds__(kThreads) void moe_post_fused_kernel(const MoePostFusedArgs a) {
@@ -67,7 +49,7 @@ __global__ __launch_bounds__(kThreads) void moe_post_fused_kernel(const MoePostF
 #pragma unroll
     for (int k = 0; k < kMaxTopK; ++k) {
         if (k < a.top_k) {
-            rows[k] = a.token_to_expanded[base + k];
+            rows[k] = a.token_to_expanded != nullptr ? a.token_to_expanded[base + k] : base + k;
             w[k] = a.expert_weights[base + k];
         }
     }
@@ -94,6 +76,21 @@ __global__ __launch_bounds__(kThreads) void moe_post_fused_kernel(const MoePostF
     const int64_t off = (static_cast<int64_t>(t) * a.d) + j;
     const H8 sh = load8(a.shared + off);
     const H8 r = load8(a.residual + off);
+    // hc_write inputs loaded before the first store: the stores could alias them for the compiler, which
+    // then left 5 dependent round trips (mixed, 4 streams) behind the out store (2.85 us per call at n = 1).
+    H8 m{};
+    H8 xs[kHc ? kMaxHc : 1];
+    float g[kHc ? kMaxHc : 1] = {};
+    if constexpr (kHc) {
+        m = load8(a.hc_mixed + off);
+#pragma unroll
+        for (int s = 0; s < kMaxHc; ++s) {
+            if (s < a.hc) {
+                xs[s] = load8(a.hc_hidden + ((((static_cast<int64_t>(t) * a.hc) + s) * a.d) + j));
+                g[s] = __half2float(a.hc_inj[(static_cast<int64_t>(t) * a.hc) + s]);
+            }
+        }
+    }
     H8 h{};
 #pragma unroll
     for (int i = 0; i < kVec / 2; ++i) {
@@ -101,8 +98,23 @@ __global__ __launch_bounds__(kThreads) void moe_post_fused_kernel(const MoePostF
         h.h2()[i] = __hadd2(__hadd2(s2, sh.h2()[i]), r.h2()[i]);  // elementwise_add x2: shared, then r
     }
     *reinterpret_cast<uint4*>(a.out + off) = h.u;
-    if constexpr (kHc)
-        hc_write8(a, t, j, h);
+    if constexpr (kHc) {
+        // hc_write_kernel per element: out = half(h - mixed), hidden = half(hidden + float(out) * g).
+        float o[kVec];
+#pragma unroll
+        for (int i = 0; i < kVec; ++i)
+            o[i] = __half2float(__float2half(__half2float(h.h()[i]) - __half2float(m.h()[i])));
+#pragma unroll
+        for (int s = 0; s < kMaxHc; ++s) {
+            if (s < a.hc) {
+#pragma unroll
+                for (int i = 0; i < kVec; ++i)
+                    xs[s].h()[i] = __float2half(__half2float(xs[s].h()[i]) + (o[i] * g[s]));
+                *reinterpret_cast<uint4*>(a.hc_hidden +
+                                          ((((static_cast<int64_t>(t) * a.hc) + s) * a.d) + j)) = xs[s].u;
+            }
+        }
+    }
 }
 
 bool a16(const void* p) { return (reinterpret_cast<uintptr_t>(p) % 16) == 0; }
@@ -114,9 +126,9 @@ bool moe_post_fused_supported(const MoePostFusedArgs& a) {
     const bool hc_ok = !hc_any || (a.hc_hidden != nullptr && a.hc_mixed != nullptr && a.hc_inj != nullptr &&
                                    a.hc >= 1 && a.hc <= kMaxHc && a16(a.hc_hidden) && a16(a.hc_mixed));
     return hc_ok && a.n >= 1 && a.top_k >= 1 && a.top_k <= kMaxTopK && a.d > 0 && a.d % kVec == 0 &&
-           a.token_to_expanded != nullptr && a.expert_weights != nullptr && a16(a.expert_output) &&
-           a16(a.shared) && a16(a.residual) && a16(a.out) && a.expert_output != nullptr &&
-           a.shared != nullptr && a.residual != nullptr && a.out != nullptr;
+           a.expert_weights != nullptr && a16(a.expert_output) && a16(a.shared) && a16(a.residual) &&
+           a16(a.out) && a.expert_output != nullptr && a.shared != nullptr && a.residual != nullptr &&
+           a.out != nullptr;
 }
 
 void moe_post_fused(const MoePostFusedArgs& a, cudaStream_t stream) {
