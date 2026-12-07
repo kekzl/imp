@@ -318,11 +318,8 @@ void gemv_dispatch(const WeightHandle& w, const Tensor& x, Tensor& y, cudaStream
             return;
         }
 
-        // Decode NVFP4_SFATOM: phase-2 shim payload carries only SfAtom layout, not per-16 FP8
-        // micro_scales, so gemv_nvfp4_kpar cannot be called directly.
-        // Fallback: gemv_fp8 on the FP4-packed data reinterpreted as FP8_E4M3 (wrong dtype, same
-        // pointer width) - NOT numerically correct, not for production until Phase 3 carries the
-        // real NvFP4QuantResult. For now: log an error and return (stub, Phase 2).
+        // Decode NVFP4_SFATOM: the payload carries only the SfAtom layout, not the per-16 FP8
+        // micro_scales gemv_nvfp4_kpar needs, so this tier throws.
         case StorageTier::NVFP4_SFATOM: {
             // Unreachable today, and must stay an error rather than a silent return: NVFP4_SFATOM is
             // a prefill tier (M>1); decode reaches the NVFP4 GEMV through the consumer, and
