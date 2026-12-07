@@ -41,23 +41,30 @@ __global__ void mtp_add_rows_kernel(__half* __restrict__ a, const __half* __rest
 }
 
 // One hyper-connection read of ws.d_hc_x: block input into `out` [d]; inject weights into
-// ws.d_hc_inj when the module has a block_inject (final mixer: none).
+// ws.d_hc_inj when the module has a block_inject (final mixer: none). The two fused decode kernels the
+// target's hc_read_ runs at n = 1 (bit-identical to the chain below, test_gated_residual_decode): 2
+// launches instead of 5-7 (B-184). The chain stays for shapes they refuse.
 void hc_read_row(const MtpHyperConnection& m, MtpDraftWorkspace& ws, int d, void* out, cudaStream_t stream) {
     const int hc = ws.hc_count;
     Tensor x = row_view(ws.d_hc_x, 1, static_cast<int64_t>(hc) * d);
     Tensor normed = row_view(ws.d_hc_normed, 1, static_cast<int64_t>(hc) * d);
     Tensor low = row_view(ws.d_hc_low, 1, ws.hc_lowrank);
-    Tensor mixw = row_view(ws.d_hc_mixw, 1, static_cast<int64_t>(hc) * d);
+    Tensor inj = row_view(ws.d_hc_inj, 1, hc);
     Tensor o = row_view(out, 1, d);
-    hc_grouped_rmsnorm(x, m.norm, normed, hc, d, ws.rms_norm_eps, stream);
-    gemm(normed, m.mix_down, low, 1.0f, 0.0f, stream);
-    hc_silu_div(low, hc, stream);
-    gemm(low, m.mix_up, mixw, 1.0f, 0.0f, stream);
-    hc_mix(mixw, normed, o, hc, d, stream);
-    if (m.block_inject.data != nullptr) {
-        Tensor inj = row_view(ws.d_hc_inj, 1, hc);
-        gemm(normed, m.block_inject, inj, 1.0f, 0.0f, stream);
-        hc_inject_weights(inj, hc, stream);
+    const Tensor* inject = m.block_inject.data != nullptr ? &m.block_inject : nullptr;
+    if (!hc_read_decode(x, m.norm, m.mix_down, inject, normed, low, inj, hc, d, ws.rms_norm_eps, stream)) {
+        hc_grouped_rmsnorm(x, m.norm, normed, hc, d, ws.rms_norm_eps, stream);
+        gemm(normed, m.mix_down, low, 1.0f, 0.0f, stream);
+        hc_silu_div(low, hc, stream);
+        if (inject != nullptr) {
+            gemm(normed, *inject, inj, 1.0f, 0.0f, stream);
+            hc_inject_weights(inj, hc, stream);
+        }
+    }
+    if (!hc_up_mix_decode(low, m.mix_up, normed, o, hc, d, stream)) {
+        Tensor mixw = row_view(ws.d_hc_mixw, 1, static_cast<int64_t>(hc) * d);
+        gemm(low, m.mix_up, mixw, 1.0f, 0.0f, stream);
+        hc_mix(mixw, normed, o, hc, d, stream);
     }
 }
 
