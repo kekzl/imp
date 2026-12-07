@@ -60,7 +60,7 @@ only where the loaded model's chat template has a grammar for it:
 
 Gemma-4 (`gemma` with the `<|tool_call>` token) serves `"required"` and a named function unconstrained and parses the reply as `"auto"`, as vLLM's `gemma4` parser does (`supports_required_and_named = False`, B-143): a call to another declared function comes back as that call, a reply without a call as content. gemma-3 has no `<|tool_call>` token: both stay a 400 there, the body naming the family and the families that enforce.
 
-Named-function envelopes forced on the bare-args families (#2279), body = the function's `parameters` schema as JSON:
+Named-function envelopes forced on the bare-args families (#2279), body = the function's `parameters` schema as JSON; a function without `properties` takes exactly `{}` (every enforcing family; before #3611 / #3614 it fell back to a prompt hint with 200):
 
 | family | forced open literal | close |
 |---|---|---|
