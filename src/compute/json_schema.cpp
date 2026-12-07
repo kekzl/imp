@@ -989,6 +989,17 @@ static bool xml_tag_name_ok(const std::string& s) {
     return s.find_first_of("<>\n") == std::string::npos;
 }
 
+// Can a tool's resolved parameter schema bind an arguments body in this dialect?
+// #1729: a free-form object (no properties, free keys) only in JSON: XML renders keys as tags. A
+// zero-arg tool (additionalProperties false) is `{}` / `<function=NAME>\n</function>` in both;
+// declining it dropped tool_choice "required" with get_time to the prompt hint on Qwen4 (0/12).
+static bool tool_params_enforceable(const SchemaNode* res, bool xml) {
+    if (res && res->type == SchemaType::ENUM)
+        return !xml && res->has_enum();
+    return res && res->type == SchemaType::OBJECT &&
+           (!res->properties.empty() || !res->additional_properties || !xml);
+}
+
 static bool collect_tool_defs(const std::vector<std::pair<std::string, std::string>>& tools,
                               SchemaNode* root, std::vector<std::string>& names, bool xml) {
     for (auto& [name, params_json] : tools) {
@@ -998,15 +1009,7 @@ static bool collect_tool_defs(const std::vector<std::pair<std::string, std::stri
             return false;
         auto params = parse_json_schema(params_json);
         const SchemaNode* res = params ? resolve_schema_ref(params.get(), params.get()) : nullptr;
-        // #1729: a free-form object (free keys, undescribed values) is
-        // representable only in the JSON dialect - the XML dialect renders
-        // parameter keys as tags, and a schema with none has no tag to render.
-        const bool free_form_object = res && res->type == SchemaType::OBJECT &&
-                                      res->properties.empty() && res->additional_properties;
-        const bool enforceable = res && ((res->type == SchemaType::OBJECT && !res->properties.empty()) ||
-                                         (!xml && free_form_object) ||
-                                         (!xml && res->type == SchemaType::ENUM && res->has_enum()));
-        if (!enforceable)
+        if (!tool_params_enforceable(res, xml))
             return false;
         if (xml) {
             for (auto& [key, _] : res->properties)

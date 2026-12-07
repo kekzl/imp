@@ -1119,7 +1119,7 @@ enforceable|chatml|t2|c3|native=0|1
 forced|chatml|t2|c3|native=0|name= params= open= close=
 enforceable|chatml|t2|c3|native=1|1
 forced|chatml|t2|c3|native=1|name= params= open= close=
-constraint|chatml|t2|c3|[]
+constraint|chatml|t2|c3|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};noargs={"type":"object","properties":{},"additionalProperties":false};]
 strict|chatml|t2|c3|[]
 prompt|chatml|t2|c4|len=546 h=bd932f3538c2f02a
 enforceable|chatml|t2|c4|native=0|1

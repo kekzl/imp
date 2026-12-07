@@ -12,6 +12,12 @@
 
 namespace {
 
+// Arguments body for a non-strict tool on the strict path: any JSON object (#1729, JSON dialect only).
+constexpr const char* kFreeFormParams = R"({"type":"object","additionalProperties":true})";
+// Arguments body for a tool without properties (get_time): exactly `{}`, enforceable in the JSON and
+// the XML dialect (`<function=NAME>\n</function>`).
+constexpr const char* kNoArgsParams = R"({"type":"object","properties":{},"additionalProperties":false})";
+
 // "call_imp_7" and its Anthropic form "toolu_7" name the same emitted call.
 std::string call_id_key(const std::string& id) {
     for (const char* p : {"call_imp_", "toolu_"})
@@ -151,14 +157,14 @@ std::vector<std::pair<std::string, std::string>> collect_tool_constraint(imp::Ch
         std::string name = fn.value("name", "");
         if (name.empty() || (!forced_name.empty() && name != forced_name))
             continue;
-        // Enforceable parameters only — an absent/free-form schema would
-        // dead-end the FSM's key phase (engine-side builder re-checks).
-        if (!fn.contains("parameters") || !fn["parameters"].is_object() ||
-            !fn["parameters"].contains("properties") || fn["parameters"]["properties"].empty()) {
-            out.clear();
-            return out;  // one unenforceable tool → whole request falls back
-        }
-        out.emplace_back(std::move(name), dump_safe(fn["parameters"]));
+        // A tool without properties (get_time, list_files) takes the `{}` body. It used to drop the
+        // whole request to the prompt hint: "required" with one zero-arg tool answered in prose on
+        // Qwen4 (0/3 calls vs 3/3 with one property).
+        const bool has_props = fn.contains("parameters") && fn["parameters"].is_object() &&
+                               fn["parameters"].contains("properties") &&
+                               !fn["parameters"]["properties"].empty();
+        out.emplace_back(std::move(name),
+                         has_props ? dump_safe(fn["parameters"]) : std::string(kNoArgsParams));
     }
     if (!forced_name.empty() && out.size() != 1)
         out.clear();  // forced function not found — fall back to the hint
@@ -218,7 +224,6 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     // unconstrained. Bailing out entirely on one loose tool used to disable constrained decoding for
     // the whole set (#1597: a schema-bound write_file next to a free-text bash tool). Free-form
     // schemas became representable in #1729.
-    static constexpr const char* kFreeFormParams = R"({"type":"object","additionalProperties":true})";
     bool any_strict = false;
     for (const auto& tool : tools) {
         if (!tool.contains("function"))

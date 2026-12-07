@@ -112,6 +112,13 @@ TEST(SchemaConstrainTest, ToolCallBuilderRejectsUnenforceable) {
     // declines: it renders parameter keys as tags and a schema with none has no tag to render.
     EXPECT_TRUE(build_tool_call_schema({{"t", R"({"type":"object"})"}}) != nullptr);
     EXPECT_TRUE(build_xml_tool_call_schema({{"t", R"({"type":"object"})"}}) == nullptr);
+    // A zero-arg tool (no properties, additionalProperties false) builds in both dialects: `{}` /
+    // `<function=t>\n</function>`. Declining it dropped tool_choice "required" with get_time to the
+    // prompt hint on Qwen4 (XML, 0/12 calls).
+    const char* no_args = R"({"type":"object","properties":{},"additionalProperties":false})";
+    EXPECT_TRUE(build_tool_call_schema({{"t", no_args}}) != nullptr);
+    EXPECT_TRUE(build_xml_tool_call_schema({{"t", no_args}}) != nullptr);
+    EXPECT_TRUE(build_xml_tool_call_schema({{"t", R"({"type":"string"})"}}) == nullptr);
     // Unresolvable $ref → parse fails → decline (would enforce a wrong grammar).
     EXPECT_TRUE(build_tool_call_schema(
                     {{"t", R"({"type":"object","properties":{"i":{"$ref":"#/$defs/Missing"}}})"}}) ==
