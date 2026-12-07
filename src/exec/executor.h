@@ -450,6 +450,9 @@ private:
     void hc_read_(const Tensor& norm_w, const Tensor& down, const Tensor& up, const Tensor* inject, int n,
                   cudaStream_t stream, bool write_first = false);
     void hc_write_(int n, cudaStream_t stream);
+    // The block's hc_write may wait for layer i + 1's hc_read: no step in between writes hidden_ or
+    // hc_mixed_ (layer_out_scale, PLI, PLE, control vector, SAE, DeepStack, looped passes, debug forward).
+    [[nodiscard]] bool hc_write_defers_(const InferenceState& state, int i, int max_layer) const;
     [[nodiscard]] bool hc_alloc_(int max_tokens);  // the seven hc_* buffers, no-op without gated_residual
     void hc_free_();
 public:

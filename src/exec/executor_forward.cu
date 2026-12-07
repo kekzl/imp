@@ -362,6 +362,18 @@ void debug_after_last_layer(int i, int max_layer, const Tensor& h, cudaStream_t 
 
 }  // namespace
 
+bool GraphExecutor::hc_write_defers_(const InferenceState& state, int i, int max_layer) const {
+    if (i + 1 >= max_layer || looped_ || debug_forward_enabled())
+        return false;
+    const auto& ly = model_->layer(i);
+    if (ly.layer_out_scale.data != nullptr || ly.pli_gate.data != nullptr ||
+        model_->layer(i + 1).ple_key_proj.data != nullptr)
+        return false;
+    if (cvec_on_layer(cvec_, i) || sae_on_layer(steering_.sae(), i, !sae_rows_.empty()))
+        return false;
+    return !(state.is_prefill && i < state.n_deepstack);
+}
+
 // run_attention: moved to executor_attention.cu
 
 // run_ffn: moved to executor_ffn.cu
@@ -425,6 +437,8 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     const int loop_layers = layer_extras_.run_inkling_(state, h, n, stream);
     const int max_layer = loop_layers;
     residual_holds_input_ = false;  // set per block by hc_read_ (gated residual only)
+    bool hc_write_pending =
+        false;  // gated residual: the last MoE block's hc_write waits for the next hc_read
     for (int i = 0; i < max_layer; ++i) {
         gemm_.offload_enter_(i, cfg.n_layers, stream);  // --gpu-layers: slot copy, prefetch next layer
 
@@ -439,7 +453,9 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
             const auto& hly = model_->layer(i);
             if (hly.ple_key_proj.data != nullptr)
                 layer_extras_.ple_run_(state, i, n, stream);
-            hc_read_(hly.hc_attn_norm, hly.hc_attn_down, hly.hc_attn_up, &hly.hc_attn_inject, n, stream);
+            hc_read_(hly.hc_attn_norm, hly.hc_attn_down, hly.hc_attn_up, &hly.hc_attn_inject, n, stream,
+                     /*write_first=*/hc_write_pending);
+            hc_write_pending = false;
         }
 
         attention_.parallel_block_step_(0, n, stream);
@@ -471,9 +487,15 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         attention_.parallel_block_step_(1, n, stream);
         run_ffn_phase_(i, stream);  // graph-replayed on eligible prefills (executor_ffn_graph.cpp)
         attention_.parallel_block_step_(2, n, stream);
-        // Cleared: the MoE decode tail already ran hc_write (moe_post_fused.h).
-        if (model_->profile().gated_residual && residual_holds_input_)
-            hc_write_(n, stream);
+        // Cleared: the MoE decode tail already ran hc_write (moe_post_fused.h). Otherwise the next
+        // layer's attention hc_read folds it into its norm kernel when nothing in between touches
+        // hidden_ / hc_mixed_ (one pass over hc_hidden_ instead of two, same bits).
+        if (model_->profile().gated_residual && residual_holds_input_) {
+            if (hc_write_defers_(state, i, max_layer))
+                hc_write_pending = true;
+            else
+                hc_write_(n, stream);
+        }
         forward_diag::debug_after_ffn(*this, i, n, decode_step, layer_is_moe(model_->layer(i)),
                                       layer_is_dense_ffn(model_->layer(i)), cfg.d_model, stream);
 
