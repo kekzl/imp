@@ -23,6 +23,7 @@ __global__ void __launch_bounds__(kKparThreads) gemv_nvfp4_kpar_kernel(
     if (row >= M)
         return;
     pdl_wait();
+    pdl_trigger();  // scheduling only: the dependent launches while the rows run, its pdl_wait still waits
 
     const int tid = threadIdx.x;
     const int K_half = K / 2;
@@ -33,7 +34,6 @@ __global__ void __launch_bounds__(kKparThreads) gemv_nvfp4_kpar_kernel(
     float acc = gemv_nvfp4_row(packed_data + ((int64_t)row * K_half), micro_scales + ((int64_t)row * n_mb),
                                tensor_scale, x, n_mb, tid);
 
-    pdl_trigger();
     float total = reduce_kpar(acc, tid, smem.warp_sums);
     if (tid == 0)
         y[row] = __float2half(total);

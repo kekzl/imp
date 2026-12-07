@@ -146,6 +146,7 @@ __global__ void gemv_fp16_kernel(const half* __restrict__ A, const half* __restr
     if (row >= M)
         return;
     pdl_wait();
+    pdl_trigger();  // scheduling only: the dependent launches while the rows run, its pdl_wait still waits
 
     const half* A_row = A + ((int64_t)row * K);
 
