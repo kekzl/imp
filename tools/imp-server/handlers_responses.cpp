@@ -10,6 +10,7 @@
 #include "utils.h"
 #include "tool_call.h"
 #include "responses.h"
+#include "anthropic.h"
 
 #include "runtime/request.h"
 
@@ -482,6 +483,14 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
         const std::string field = wrong_field_type_message(req.body);
         send_json_error(res, 400, "invalid_request_error", field.empty() ? std::string(e.what()) : field);
         return;
+    }
+    // reasoning.effort onto the loaded template's level list, as /v1/messages output_config.effort.
+    if (oai_body.contains("reasoning_effort") && oai_body["reasoning_effort"].is_string()) {
+        std::vector<std::string> values;
+        if (std::unique_lock<std::timed_mutex> lock(state.mtx, kObservabilityLockTimeout); lock.owns_lock())
+            values = state.chat_tpl.reasoning_effort_values();
+        oai_body["reasoning_effort"] = imp_server::anthropic::nearest_reasoning_effort(
+            oai_body["reasoning_effort"].get<std::string>(), values);
     }
 
     const std::string response_id =

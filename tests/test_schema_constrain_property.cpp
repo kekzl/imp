@@ -679,5 +679,24 @@ TEST(SchemaEnvelope, BareArgsZeroArgToolForcesEmptyObject) {
     EXPECT_FALSE(sc.token_legal("Sure")) << "prose before the envelope";
 }
 
+// B-180: only an object with open keys and no constraint is free-form (any-JSON constrainer). A closed
+// `{}` ran as "any object" before; it stays on the schema FSM, which admits exactly `{}`.
+TEST(SchemaFreeForm, OnlyAnOpenUnconstrainedObjectIsFreeForm) {
+    auto free_form = [](const char* s) {
+        auto n = parse_json_schema(s);
+        return n && schema_is_free_form_object(resolve_schema_ref(n.get(), n.get()));
+    };
+    EXPECT_TRUE(free_form(R"({"type":"object"})"));
+    EXPECT_TRUE(free_form(R"({"type":"object","additionalProperties":true})"));
+    EXPECT_FALSE(free_form(R"({"type":"object","properties":{},"additionalProperties":false})"));
+    EXPECT_FALSE(free_form(R"({"type":"object","additionalProperties":{"type":"integer"}})"));
+    EXPECT_FALSE(free_form(R"({"type":"object","minProperties":1})"));
+    EXPECT_FALSE(free_form(R"({"type":"object","properties":{"a":{"type":"string"}}})"));
+    auto closed = make_fsm(R"({"type":"object","properties":{},"additionalProperties":false})");
+    ASSERT_NE(closed, nullptr);
+    EXPECT_TRUE(closed->token_legal("{}"));
+    EXPECT_FALSE(closed->token_legal("{\""));
+}
+
 }  // namespace
 }  // namespace imp

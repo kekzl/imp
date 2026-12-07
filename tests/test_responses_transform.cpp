@@ -650,3 +650,13 @@ TEST(ResponsesTransform, ReasoningEffortXhighAndUnknownValues) {
     EXPECT_DOUBLE_EQ(responses_to_openai_body(with("high"))["think_budget"].get<double>(), 0.8);
     EXPECT_THROW(responses_to_openai_body(with("ultra")), std::invalid_argument);
 }
+
+// B-180: reasoning.effort set only think_budget; the template's reasoning_effort (Harmony "Reasoning:",
+// Qwen3.8 effort list) stayed at its default. vLLM passes it to the template.
+TEST(ResponsesTransform, ReasoningEffortReachesTheTemplate) {
+    auto with = [](const char* e) { return json{{"input", "hi"}, {"reasoning", {{"effort", e}}}}; };
+    EXPECT_EQ(responses_to_openai_body(with("high"))["reasoning_effort"], "high");
+    EXPECT_EQ(responses_to_openai_body(with("none"))["reasoning_effort"], "none");
+    EXPECT_EQ(responses_to_openai_body(with("minimal"))["reasoning_effort"], "low");
+    EXPECT_FALSE(responses_to_openai_body(json{{"input", "hi"}}).contains("reasoning_effort"));
+}

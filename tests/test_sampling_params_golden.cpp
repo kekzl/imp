@@ -540,4 +540,27 @@ TEST(ChatTemplateKwargsParams, EffortFallbackAndPassthrough) {
     EXPECT_EQ(none.second, "");
 }
 
+// B-180: the server passed a schema with no properties / enum as "any JSON object", dropping an
+// `additionalProperties` value schema, `minProperties` and a closed `{}`. The engine decides now
+// (schema_is_free_form_object); the server forwards every json_schema.
+TEST(ResponseFormatSchema, EveryJsonSchemaReachesTheEngine) {
+    for (const char* s :
+         {R"({"type":"object"})", R"({"type":"object","additionalProperties":{"type":"integer"}})",
+          R"({"type":"object","minProperties":1})",
+          R"({"type":"object","properties":{},"additionalProperties":false})"}) {
+        const json body = {{"model", "m"},
+                           {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})},
+                           {"response_format",
+                            {{"type", "json_schema"},
+                             {"json_schema", {{"name", "r"}, {"schema", json::parse(s)}}}}}};
+        httplib::Request req;
+        req.body = body.dump();
+        httplib::Response res;
+        ChatRequestContext ctx;
+        ASSERT_TRUE(parse_chat_request_params(req, res, test_state(), ctx)) << s << " " << res.body;
+        EXPECT_EQ(json::parse(ctx.params.json_schema_str), json::parse(s));
+        EXPECT_TRUE(ctx.params.json_mode);
+    }
+}
+
 }  // namespace

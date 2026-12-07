@@ -342,20 +342,11 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
             if (body["response_format"].contains("json_schema") &&
                 body["response_format"]["json_schema"].is_object()) {
                 auto& js = body["response_format"]["json_schema"];
-                if (js.contains("schema") && js["schema"].is_object()) {
-                    const auto& sch = js["schema"];
-                    // Free-form object schema ({"type":"object"}, no properties/enum) carries no structure
-                    // the
-                    // constrainer could enforce (its key phase would reject every token). Treated as
-                    // json_object:
-                    // leave json_schema_str empty so the request takes the any-JSON constrainer path.
-                    const bool free_form = sch.value("type", "") == "object" &&
-                                           (!sch.contains("properties") || sch["properties"].empty()) &&
-                                           !sch.contains("enum");
-                    if (!free_form) {
-                        ctx.params.json_schema_str = dump_safe(sch);
-                    }
-                }
+                // The engine routes a free-form object to the any-JSON constrainer
+                // (schema_is_free_form_object); a server copy of that test dropped `additionalProperties`
+                // value schemas, `minProperties` and closed `{}` objects to "any object" (B-180).
+                if (js.contains("schema") && js["schema"].is_object())
+                    ctx.params.json_schema_str = dump_safe(js["schema"]);
             }
         } else if (fmt_type != "text") {
             // A response_format type this build does not know is a DIFFERENT request, not a weaker one:

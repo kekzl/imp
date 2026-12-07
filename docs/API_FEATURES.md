@@ -164,7 +164,7 @@ Three knobs, and only one of them caps tokens:
 |---|---|---|
 | `think_budget` / `--think-budget` | OpenAI | FRACTION of `max_tokens` (default 0.5) the model may spend reasoning |
 | `thinking_token_budget` / `thinking.budget_tokens` | OpenAI (vLLM field) / Anthropic | a token count: reasoning is force-closed at N, no answer-reserve floor, capped at `runtime.think_max_tokens`; `budget_tokens: 0` disables thinking |
-| `reasoning_effort` / `reasoning.effort` | OpenAI / Responses | a TEMPLATE instruction, no token cap of its own. Identical prompt-token counts across efforts mean it never reached the template. On `/v1/responses` the effort additionally maps to a fraction (0.0 / 0.25 / 0.5 / 0.8). The loaded model's values: `/v1/models` `meta.reasoning_effort` |
+| `reasoning_effort` / `reasoning.effort` | OpenAI / Responses | a TEMPLATE instruction, no token cap of its own. Identical prompt-token counts across efforts mean it never reached the template. On `/v1/responses` the effort additionally maps to a think-budget fraction (0.0 / 0.25 / 0.5 / 0.8 / 0.9) and snaps to the template's list as `output_config.effort` does (`minimal` renders `low`); before 2026-12-07 it set only the fraction (B-180). The loaded model's values: `/v1/models` `meta.reasoning_effort` |
 
 Without a token count the engine enforces an answer reserve: reasoning force-closed (injected `</think>`) when it reaches `max_tokens - max(runtime.think_answer_reserve, max_tokens / 4)` or the fraction, whichever is later, capped at `runtime.think_max_tokens` (32768).
 

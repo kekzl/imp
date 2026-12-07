@@ -550,6 +550,11 @@ json responses_to_openai_body(const json& rsp) {
         else if (!effort.empty())
             throw std::invalid_argument("unsupported reasoning.effort \"" + effort +
                                         "\" (none, minimal, low, medium, high, xhigh)");
+        // And the template's own effort (vLLM passes reasoning.effort to the template): it set only the
+        // budget, so Harmony's "Reasoning:" line and effort lists stayed at their default (B-180).
+        // "minimal" has no template level: the lowest, "low". The handler snaps it to the loaded list.
+        if (!effort.empty())
+            oai["reasoning_effort"] = effort == "minimal" ? std::string("low") : effort;
     }
 
     return oai;
