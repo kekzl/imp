@@ -134,6 +134,7 @@ __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __r
     }
     __syncthreads();
 
+    int missed = 0;
     for (int i = tid; i < n; i += kResolveThreads) {
         const int proj = i / nk;
         const int j = i - (proj * nk);
@@ -148,22 +149,25 @@ __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __r
         }
         const int s = L.slot_of[key];
         s_miss[i] = s < 0 ? 1 : pf_state(L, s);
+        missed |= static_cast<int>(s < 0);
         s_victim[i] = s;
         if (s >= 0) {
             L.stamp[s] = s_clock;
             slot_idx_out[i] = s;
         }
     }
-    __syncthreads();
+    // No miss (Qwen4-35B-A3B decode: 99.5 % hits): no victim scan, so the stamps stay in global memory.
+    const bool any_miss = __syncthreads_or(missed) != 0;
 
     // Stamps in shared memory for the victim scans (hits restamped above are visible after the barrier).
     const bool stamps_in_smem = L.slots <= kResolveSmemSlots;
-    if (stamps_in_smem)
+    if (any_miss && stamps_in_smem) {
         for (int s = tid; s < L.slots; s += kResolveThreads)
             s_stamp[s] = L.stamp[s];
-    __syncthreads();
+        __syncthreads();
+    }
 
-    for (int i = 0; i < n; ++i) {
+    for (int i = 0; any_miss && i < n; ++i) {
         if (s_miss[i] != 1)
             continue;
         const int best = lru_victim(L, s_stamp, stamps_in_smem, s_clock, s_best, s_bestv);
