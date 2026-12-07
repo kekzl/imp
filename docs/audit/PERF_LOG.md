@@ -4,6 +4,37 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-07 · Qwen4-35B-A3B decode + prefill, Gemma-4-26B-A4B decode router (all bit-identical)
+
+RTX 5090 32 GB, imp-server; decode: `mtp_chat`-style 6 x 1024-token greedy chats (1 stream) and 300-token waves (8 / 32 streams), alternating images; prefill: nsys `--cuda-graph-trace=node` kernel sums of 2 x 56053-token prompts. Bits: memcmp unit test per kernel against the replaced one (each with a mutant that fails it) plus `runtime.deterministic=true` top-5 logprob md5 (Qwen4 `5347ce3ff261`, Gemma-4 `6e4706d8cacf`) equal to main.
+
+| PR | Path | Before | After |
+|---|---|---|---|
+| #3575 | Qwen4 `hc_read_decode` 4 weight rows per block | 255.4-256.1 tok/s (1 stream) | 266.5-267.2 |
+| #3576 | Qwen4 host-expert decode stages inline at >= half a layer cached | 267.1 / 970-976 tok/s (1 / 8 streams) | 277.0 / 1046-1048 |
+| #3577 | gate + up in one pair launch below a wave | 277.0-277.3 tok/s | 281.3-281.5 |
+| #3578 | MoE top-k in one warp, resolve skips the stamp copy | 1045-1046 / 2998-3057 tok/s (8 / 32) | 1095-1098 / 3107-3151 |
+| #3581 | MoE hc_write folded into the next hc_read norm | 60k-token TTFT 2792-2793 ms | 2743-2751 |
+| #3582 | `moe_post_fused`: weighted sum, both adds, hc_write in one launch | 283.3 tok/s, 32 streams 3066-3113 | 288.5, 3173-3207 |
+| #3584 | prefill conv1d + SiLU, 2 channels x 16 tokens per thread | 394.9 us per call | 270.1 |
+| #3585 | GDN RMSNormGated one warp per (token, head) | 241.4 us per call (floor 124) | 122.4 |
+| #3589 | Gemma-4 router norm + 1/sqrt(d) register form, gate GEMV 8 loads ahead | step 3668.0 us, 274.1 tok/s (nsys) | 3516.3 us, 285.7 |
+| #3590 | top-k gating one warp per row up to 256 experts | 5.02 us per layer (Gemma-4) | 3.78 |
+
+Refuted (`sm120-cuda-expert/references/known-issues.md`, #3583, #3586):
+
+| Lever | Main | Variant |
+|---|---|---|
+| `hc_read_decode` as a cluster with DSMEM exchange | 5.05 us per call | 10.73 |
+| `hc_up_mix` split-K over a 4-CTA cluster, n <= 64 | 1100.0-1104.7 / 3015.7-3078.9 tok/s (8 / 32) | 989.6-993.0 / 2889.6-2906.5 |
+| prefill `hc_up_mix` at 128-row CTAs | 230.7 us per 8192 rows | 244.9 |
+| warp-shared expert search in the MoE NVFP4 activation quantize | 106.4 us per call | 104.5 |
+| embedding lookup with 16 B loads (host-mapped table, Qwen3.8-27B 30k prompt) | 35.28 ms per 2581 ms burst | 33.18 |
+
+At floor (no lever): Gemma-4 LM head 523 us for 738 MB FP8 (87 % of 1628 GB/s), Qwen3.8-27B 30k prefill = NVFP4 GEMM 48 % + FA2 16 % + chunkpar 21 % (closed classes).
+
+---
+
 ## 2026-12-02 · I8B32 FFN GEMV default on 16-bit Gemma-4 (B-137)
 
 RTX 5090, main 615278cc + `gemm.i8_ffn_proj`, `tools/analysis/decode_gate.sh`, 5100 forced rows, 3 alternating
