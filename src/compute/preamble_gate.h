@@ -150,6 +150,12 @@ private:
             }
         }
 
+        // Strict optional tool call (#1002): text before an opener is a free answer. A `{` / `[` in it
+        // (CSS, code, a selector) or a long answer must not hand the mask to the envelope FSM, which then
+        // admits only the opener or EOS and cut answers mid-sentence (Qwen4 agent runs, 2026-12-07).
+        if (strict_tool_)
+            return true;
+
         // JSON start — exit to FSM and forward this token. Inside an open think block only as the
         // first non-whitespace output (a model skipping its reasoning): a `{` after reasoning text
         // is a draft in the block, and enforcing there ends the request without an answer.
