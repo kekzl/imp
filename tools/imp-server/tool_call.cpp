@@ -18,6 +18,37 @@ constexpr const char* kFreeFormParams = R"({"type":"object","additionalPropertie
 // the XML dialect (`<function=NAME>\n</function>`).
 constexpr const char* kNoArgsParams = R"({"type":"object","properties":{},"additionalProperties":false})";
 
+// A tool's `parameters`: kNone = absent, or an object schema that declares no key (`{"type":"object"}`,
+// empty `properties`); kProps = non-empty `properties`; kOther = anything else (free keys with typed
+// values, a $ref / anyOf root): never `{}`, the engine's schema gate decides.
+enum class ToolParams { kNone, kProps, kOther };
+
+ToolParams classify_tool_params(const json& fn) {
+    if (!fn.contains("parameters") || fn["parameters"].is_null())
+        return ToolParams::kNone;
+    const json& p = fn["parameters"];
+    if (!p.is_object())
+        return ToolParams::kOther;
+    if (p.contains("properties") && p["properties"].is_object() && !p["properties"].empty())
+        return ToolParams::kProps;
+    for (const auto& [key, value] : p.items()) {
+        const bool inert = key == "type" || key == "description" || key == "title" || key == "$schema" ||
+                           (key == "properties" && value.is_object() && value.empty()) ||
+                           (key == "required" && value.is_array() && value.empty()) ||
+                           (key == "additionalProperties" && value == false);
+        if (!inert)
+            return ToolParams::kOther;
+    }
+    const bool object = !p.contains("type") || (p["type"].is_string() && p["type"] == "object");
+    return object ? ToolParams::kNone : ToolParams::kOther;
+}
+
+// Forced / required body schema: `{}` for a tool without keys (#3611, #3614), else its own schema.
+std::string forced_params_schema(const json& fn) {
+    return classify_tool_params(fn) == ToolParams::kNone ? std::string(kNoArgsParams)
+                                                         : dump_safe(fn["parameters"]);
+}
+
 // "call_imp_7" and its Anthropic form "toolu_7" name the same emitted call.
 std::string call_id_key(const std::string& id) {
     for (const char* p : {"call_imp_", "toolu_"})
@@ -157,14 +188,9 @@ std::vector<std::pair<std::string, std::string>> collect_tool_constraint(imp::Ch
         std::string name = fn.value("name", "");
         if (name.empty() || (!forced_name.empty() && name != forced_name))
             continue;
-        // A tool without properties (get_time, list_files) takes the `{}` body. It used to drop the
-        // whole request to the prompt hint: "required" with one zero-arg tool answered in prose on
-        // Qwen4 (0/3 calls vs 3/3 with one property).
-        const bool has_props = fn.contains("parameters") && fn["parameters"].is_object() &&
-                               fn["parameters"].contains("properties") &&
-                               !fn["parameters"]["properties"].empty();
-        out.emplace_back(std::move(name),
-                         has_props ? dump_safe(fn["parameters"]) : std::string(kNoArgsParams));
+        // A tool without keys (get_time) takes the `{}` body; it used to drop the whole request to the
+        // prompt hint: "required" with one zero-arg tool answered in prose on Qwen4 (0/3 calls).
+        out.emplace_back(std::move(name), forced_params_schema(fn));
     }
     if (!forced_name.empty() && out.size() != 1)
         out.clear();  // forced function not found — fall back to the hint
@@ -191,13 +217,9 @@ ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family,
         const auto& fn = tool["function"];
         if (fn.value("name", "") != forced)
             continue;
-        // A tool without properties takes the `{}` body, as on ChatML (#3611). Declining it ran a
-        // named zero-arg call on Llama3 / Harmony as a prompt hint with 200.
-        const bool has_props = fn.contains("parameters") && fn["parameters"].is_object() &&
-                               fn["parameters"].contains("properties") &&
-                               !fn["parameters"]["properties"].empty();
-        ForcedToolEnvelope out{forced, has_props ? dump_safe(fn["parameters"]) : std::string(kNoArgsParams),
-                               "", ""};
+        // A tool without keys takes the `{}` body, as on ChatML (#3611): declining it ran a named
+        // zero-arg call on Llama3 / Harmony as a prompt hint with 200 (#3614).
+        ForcedToolEnvelope out{forced, forced_params_schema(fn), "", ""};
         d.forced_envelope(forced, out.open, out.close);
         return out;
     }
@@ -234,9 +256,7 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
         if (name.empty())
             return {};  // an unnameable tool cannot enter the enum
         const bool strict = fn.value("strict", false);
-        const bool enforceable_params = fn.contains("parameters") && fn["parameters"].is_object() &&
-                                        fn["parameters"].contains("properties") &&
-                                        !fn["parameters"]["properties"].empty();
+        const bool enforceable_params = classify_tool_params(fn) == ToolParams::kProps;
         any_strict = any_strict || strict;
         out.emplace_back(std::move(name), (strict && enforceable_params)
                                               ? dump_safe(fn["parameters"])
