@@ -270,6 +270,30 @@ TEST(PreambleGateTest, ToolModeBudgetExhaustExitsToFsm) {
     EXPECT_FALSE(g.active());  // budget exhausted → FSM kicks in
 }
 
+// Strict optional tool call: text before an opener is a free answer. `{`, `[` and a spent budget
+// (think tokens included) keep the mask off; only the opener engages the body FSM. Before the fix
+// `:root{` and `input#speed[type` ended Qwen4 replies, a think budget of 8192 ended them after </think>.
+TEST(PreambleGateTest, StrictToolFreeTextIgnoresBracesAndBudget) {
+    PreambleGate g;
+    g.configure_with_tools(TOK_THINK_CLOSE, /*budget=*/3, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "",
+                           /*thinking_open=*/true, /*strict_tool=*/true);
+    for (int i = 0; i < 4; ++i)
+        EXPECT_TRUE(g.absorb(TOK_TEXT, "thinking"));
+    EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
+    EXPECT_TRUE(g.active()) << "a spent budget inside the think block must not engage the mask";
+    EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, ":root{"));
+    EXPECT_TRUE(g.active()) << "`{` in free text";
+    EXPECT_TRUE(g.absorb(TOK_TEXT, "input#speed[type"));
+    EXPECT_TRUE(g.active()) << "`[` in free text";
+    for (int i = 0; i < 4; ++i)
+        EXPECT_TRUE(g.absorb(TOK_TEXT, "more answer"));
+    EXPECT_TRUE(g.active()) << "a long answer past the budget";
+    EXPECT_FALSE(g.in_tool_args());
+    EXPECT_TRUE(g.absorb(TOK_TOOL_OPEN, "<tool_call>"));
+    EXPECT_TRUE(g.in_tool_args()) << "the opener still engages the body FSM";
+    EXPECT_FALSE(g.active());
+}
+
 TEST(PreambleGateTest, ToolModeParallelCallsStayTerminalOff) {
     PreambleGate g;
     g.configure_with_tools(TOK_THINK_CLOSE, 64, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
