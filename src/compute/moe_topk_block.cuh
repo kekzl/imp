@@ -75,63 +75,66 @@ __device__ __forceinline__ void gating_softmax_probs(const LogitT* __restrict__ 
 
 // Experts per lane of the one-warp top-k: routers up to 32 * 16 = 512 experts take it.
 inline constexpr int kWarpTopkSlots = 16;
+static_assert(BLOCK_SIZE == 8 * WARP_SIZE && kWarpTopkSlots == 16,
+              "slot order below assumes 8 warps, j < 16");
 
-// The block form's pick order: larger score first; a tie goes by (warp, lane, j) of the owning thread
-// (tid = e % BLOCK_SIZE, j = e / BLOCK_SIZE). An xor butterfly keeps its own side on a tie, so lanes
-// (and warps) rank by their 5-bit reversed index; owned slots scan j upwards.
-__device__ __forceinline__ int topk_tie_key(int e) {
-    const unsigned tid = static_cast<unsigned>(e % BLOCK_SIZE);
-    const unsigned w = __brev(tid / WARP_SIZE) >> 27;
-    const unsigned l = __brev(tid % WARP_SIZE) >> 27;
-    return static_cast<int>((w << 9) | (l << 4) | static_cast<unsigned>(e / BLOCK_SIZE));
+// The block form's pick order: larger score first; a tie goes by (warp, lane, j / 8) of the owning thread
+// (tid = e % BLOCK_SIZE, warp = j % 8 for e = lane + 32 * j). An xor butterfly keeps its own side on a
+// tie, so warps and lanes rank by their 5-bit reversed index; owned slots scan j / 8 upwards.
+// Lane slot q holds j = bitrev4(q): inside one lane that order is ascending, so the lane scan needs `>`
+// only and the key rides the butterfly.
+__device__ __forceinline__ int topk_slot_j(int q) {
+    return static_cast<int>(__brev(static_cast<unsigned>(q)) >> 28);
 }
-static_assert(kTopkSlotsPerThread <= 16 && BLOCK_SIZE / WARP_SIZE <= 32, "topk_tie_key packs j in 4 bits");
-__device__ __forceinline__ bool topk_before(float v, int e, float ov, int oe) {
-    return v > ov || (v == ov && topk_tie_key(e) < topk_tie_key(oe));
+__device__ __forceinline__ int topk_rev5(int x) {
+    return static_cast<int>(__brev(static_cast<unsigned>(x)) >> 27);
 }
 
-// topk_select_block's picks from warp 0 alone (lane owns lane + 32 * j): no block barrier per round.
-// Same total order, so the same indices and values. Qwen4-35B-A3B resolve kernel top-k 2.66 -> TODO us.
+// topk_select_block's picks from warp 0 alone: no block barrier per round, same total order, so the same
+// indices and values.
 __device__ __forceinline__ void topk_select_warp(const float* sel, const float* unbiased, int n_experts,
                                                  int top_k, int32_t* s_topk_idx, float* s_topk_val) {
     if (threadIdx.x < WARP_SIZE) {
         const int lane = static_cast<int>(threadIdx.x);
+        const int lane_key = topk_rev5(lane) << 4;
         float v[kWarpTopkSlots];
 #pragma unroll
-        for (int j = 0; j < kWarpTopkSlots; ++j) {
-            const int e = lane + (j * WARP_SIZE);
-            v[j] = e < n_experts ? sel[e] : -FLT_MAX;
+        for (int q = 0; q < kWarpTopkSlots; ++q) {
+            const int e = lane + (topk_slot_j(q) * WARP_SIZE);
+            v[q] = e < n_experts ? sel[e] : -FLT_MAX;
         }
         for (int k = 0; k < top_k; ++k) {
             float bv = v[0];
-            int be = lane;
+            int bq = 0;
 #pragma unroll
-            for (int j = 1; j < kWarpTopkSlots; ++j) {
-                const int e = lane + (j * WARP_SIZE);
-                if (topk_before(v[j], e, bv, be)) {
-                    bv = v[j];
-                    be = e;
+            for (int q = 1; q < kWarpTopkSlots; ++q) {
+                if (v[q] > bv) {
+                    bv = v[q];
+                    bq = q;
                 }
             }
+            const int j = topk_slot_j(bq);
+            int bk = (topk_rev5(j % 8) << 9) | lane_key | (j / 8);
 #pragma unroll
             for (int off = WARP_SIZE / 2; off > 0; off >>= 1) {
                 const float ov = __shfl_xor_sync(0xFFFFFFFF, bv, off);
-                const int oe = __shfl_xor_sync(0xFFFFFFFF, be, off);
-                if (topk_before(ov, oe, bv, be)) {
+                const int ok = __shfl_xor_sync(0xFFFFFFFF, bk, off);
+                if (ov > bv || (ov == bv && ok < bk)) {
                     bv = ov;
-                    be = oe;
+                    bk = ok;
                 }
             }
+            const int win_lane = topk_rev5((bk >> 4) & 31);
+            const int e = win_lane + (WARP_SIZE * topk_rev5(bk >> 9)) + (BLOCK_SIZE * (bk & 15));
             if (lane == 0) {
-                s_topk_idx[k] = be;
-                s_topk_val[k] = unbiased ? unbiased[be] : bv;
+                s_topk_idx[k] = e;
+                s_topk_val[k] = unbiased ? unbiased[e] : bv;
             }
-            if ((be % WARP_SIZE) == lane) {
-                const int slot = be / WARP_SIZE;
+            if (lane == win_lane) {
 #pragma unroll
-                for (int j = 0; j < kWarpTopkSlots; ++j)
-                    if (j == slot)
-                        v[j] = -FLT_MAX;
+                for (int q = 0; q < kWarpTopkSlots; ++q)
+                    if (q == bq)
+                        v[q] = -FLT_MAX;
             }
         }
     }
