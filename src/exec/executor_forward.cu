@@ -1,6 +1,7 @@
 #include "core/cuda_raii.h"
 #include "core/dispatch_policy.h"
 #include "exec/executor_forward_diag.h"
+#include "exec/hc_write_defer_decision.h"
 #include "exec/forward_profile.h"
 #include "exec/executor.h"
 #include "lora/control_vector.h"
@@ -363,15 +364,20 @@ void debug_after_last_layer(int i, int max_layer, const Tensor& h, cudaStream_t 
 }  // namespace
 
 bool GraphExecutor::hc_write_defers_(const InferenceState& state, int i, int max_layer) const {
-    if (i + 1 >= max_layer || looped_ || debug_forward_enabled())
+    HcWriteDeferInputs in;
+    in.last_block = i + 1 >= max_layer;
+    if (in.last_block)  // model_->layer(i + 1) below exists only for an inner block
         return false;
     const auto& ly = model_->layer(i);
-    if (ly.layer_out_scale.data != nullptr || ly.pli_gate.data != nullptr ||
-        model_->layer(i + 1).ple_key_proj.data != nullptr)
-        return false;
-    if (cvec_on_layer(cvec_, i) || sae_on_layer(steering_.sae(), i, !sae_rows_.empty()))
-        return false;
-    return !(state.is_prefill && i < state.n_deepstack);
+    in.looped = looped_ != nullptr;
+    in.debug_forward = debug_forward_enabled();
+    in.layer_out_scale = ly.layer_out_scale.data != nullptr;
+    in.pli_gate = ly.pli_gate.data != nullptr;
+    in.next_ple_key = model_->layer(i + 1).ple_key_proj.data != nullptr;
+    in.cvec = cvec_on_layer(cvec_, i);
+    in.sae = sae_on_layer(steering_.sae(), i, !sae_rows_.empty());
+    in.prefill_deepstack = state.is_prefill && i < state.n_deepstack;
+    return can_defer_hc_write(in);
 }
 
 // run_attention: moved to executor_attention.cu
