@@ -4,6 +4,39 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-07 · 1-stream decode launch gaps: Nemotron-3-Nano, LFM2.5, Kimi-Linear, Gemma-4, Qwen4 (all bit-identical)
+
+RTX 5090 32 GB, imp-server, 6 x 1024-token greedy chats, 1 stream, nsys `--cuda-graph-trace=node`, step period = median between `argmax_reduce` kernels, alternating images. Bits: `runtime.deterministic=true` logprob and natural-stop md5 equal to main.
+
+| PR | Path | Before | After |
+|---|---|---|---|
+| #3592 | post-decode stop scan one thread per id (Nemotron) | 61.8 us per step | 5.0 |
+| #3593 | FP16-input router GEMV 8 loads ahead, PDL (Nemotron) | step 2328 us | 2301 |
+| #3594 | Mamba2 conv1d + SiLU in one launch, register scan under PDL | step 2327 us | 2270 |
+| #3595 | Mamba2 group RMSNorm in registers, 2 barriers instead of 9 | step 2301 us | 2267 |
+| #3596 | Mamba2 block adds into h in place, 2 memcpy nodes per layer fewer | step 2192 us | 2111 |
+| #3597 | LFM2 short-conv and KDA blocks add into h in place | LFM2.5 step 1934 us | 1844 |
+| #3598 | expert cache resolve routes sigmoid + score-bias rows | Kimi step 2711 us | 2635 |
+| #3599 | `rmsnorm_quantize_q8_1` x and weights in compile-time-indexed registers | - | - |
+| #3600 | MLA decode rows and Gemma-4 K=V layers without memcpy nodes | Kimi step 2615 us, idle 168 | 2596, 149 |
+| #3601 | one-row decode pipeline on PLE n-gram models | Qwen4 step 3438 us | 3421 |
+| #3602 | router GEMV weight row in registers before the PDL wait, 2-warp blocks | Nemotron step 2072 us | 2033 |
+| #3603 | FP32-input router GEMV on the register kernel | Gemma-4 step 3445 us | 3417 |
+| #3604 | NVFP4 KPAR and FP16 GEMVs trigger right after the PDL wait | Kimi 2589 us, LFM2.5 1803, Nemotron 2034 | 2562, 1769, 2022 |
+| #3605 | KDA q / k / v GEMMs write the conv input directly at one row | Kimi step 2575 us, 64.1 memcpy per step | 2496, 4.1 |
+
+After #3605 the decode graphs hold 0.5-7.1 memcpy per step (H2D / D2H around the argmax, one 4 KB D2D after Qwen4 `hc_up_mix`).
+
+Refuted:
+
+| Lever | Main | Variant |
+|---|---|---|
+| Qwen4 `hc_read` split into a norm kernel + dot kernel | step 3414 us | 3456 |
+| Qwen4 `hc_up_mix` loads its `up` rows before the PDL wait, `hc_read` triggers after its cp.async loads | step 3413 us | 3812 |
+| Qwen4 shared-expert join moved earlier | step 3438 us | 3444 |
+| n = 1 decode pipeline on non-PLE models | Gemma-4 step | +5.5 us |
+| MoE decode MR GEMVs trigger at entry (no wait) | Qwen4 idle 115.2-117.3 us per step | 115.9-116.4 |
+
 ## 2026-12-07 · Qwen4-35B-A3B decode + prefill, Gemma-4-26B-A4B decode router (all bit-identical)
 
 RTX 5090 32 GB, imp-server; decode: `mtp_chat`-style 6 x 1024-token greedy chats (1 stream) and 300-token waves (8 / 32 streams), alternating images; prefill: nsys `--cuda-graph-trace=node` kernel sums of 2 x 56053-token prompts. Bits: memcmp unit test per kernel against the replaced one (each with a mutant that fails it) plus `runtime.deterministic=true` top-5 logprob md5 (Qwen4 `5347ce3ff261`, Gemma-4 `6e4706d8cacf`) equal to main.
