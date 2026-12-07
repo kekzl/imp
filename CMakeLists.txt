@@ -1623,6 +1623,7 @@ if(IMP_BUILD_TESTS)
         tests/test_swiglu_quantize_sfatom.cpp
         tests/test_nvfp4_tile_swiglu_quant.cu
         tests/test_moe_topk_warp.cu
+        tests/test_nvfp4_moe_decode_pair.cu
         tests/test_ffn_graph_cache_gpu.cpp
         tests/test_rope.cpp
         # The fused QK-norm + RoPE decode kernel (#1957) had no test reference

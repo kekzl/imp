@@ -172,6 +172,16 @@ void gemv_nvfp4_moe_decode(const NvFP4MoEQuantResult& w, const int32_t* expert_i
                            half* y, int rows, int K, int x_stride, int top_k, cudaStream_t stream,
                            int x_group = 1, const int32_t* entry_flags = nullptr, int want = 0);
 
+// Two gemv_nvfp4_moe_decode calls of one shape (equal strides), each with its own slot indices, in one
+// launch; every output equals the single call's bits. False (nothing launched) when K takes the KPAR
+// path, the strides differ or one matrix needs more than 1024 blocks (a wave each already): run the
+// two single decodes.
+[[nodiscard]] bool gemv_nvfp4_moe_decode_pair(const NvFP4MoEQuantResult& w0, const int32_t* idx0, half* y0,
+                                              const NvFP4MoEQuantResult& w1, const int32_t* idx1, half* y1,
+                                              const half* x, int rows, int K, int x_stride, int top_k,
+                                              cudaStream_t stream, int x_group = 1,
+                                              const int32_t* entry_flags = nullptr, int want = 0);
+
 // Fused gate+up MoE GEMV: two weight matrices, shared input, separate outputs.
 void gemv_nvfp4_moe_gate_up_fused(const NvFP4MoEQuantResult& gate, const NvFP4MoEQuantResult& up,
                                   const int32_t* expert_indices, const half* x, half* y_gate, half* y_up,
