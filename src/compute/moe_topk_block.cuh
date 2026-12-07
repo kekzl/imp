@@ -73,11 +73,74 @@ __device__ __forceinline__ void gating_softmax_probs(const LogitT* __restrict__ 
     }
 }
 
-// Parallel top-k over sel[n_experts] (shared memory, written before a barrier): block-wide argmax,
-// record, mask out, top_k times. s_topk_val[k] = unbiased[idx] when unbiased is set (score_bias:
-// select on biased scores, weight with unbiased ones), else the selected score.
-__device__ __forceinline__ void topk_select_block(const float* sel, const float* unbiased, int n_experts,
-                                                  int top_k, int32_t* s_topk_idx, float* s_topk_val) {
+// Experts per lane of the one-warp top-k: routers up to 32 * 16 = 512 experts take it.
+inline constexpr int kWarpTopkSlots = 16;
+
+// The block form's pick order: larger score first; a tie goes by (warp, lane, j) of the owning thread
+// (tid = e % BLOCK_SIZE, j = e / BLOCK_SIZE). An xor butterfly keeps its own side on a tie, so lanes
+// (and warps) rank by their 5-bit reversed index; owned slots scan j upwards.
+__device__ __forceinline__ int topk_tie_key(int e) {
+    const unsigned tid = static_cast<unsigned>(e % BLOCK_SIZE);
+    const unsigned w = __brev(tid / WARP_SIZE) >> 27;
+    const unsigned l = __brev(tid % WARP_SIZE) >> 27;
+    return static_cast<int>((w << 9) | (l << 4) | static_cast<unsigned>(e / BLOCK_SIZE));
+}
+static_assert(kTopkSlotsPerThread <= 16 && BLOCK_SIZE / WARP_SIZE <= 32, "topk_tie_key packs j in 4 bits");
+__device__ __forceinline__ bool topk_before(float v, int e, float ov, int oe) {
+    return v > ov || (v == ov && topk_tie_key(e) < topk_tie_key(oe));
+}
+
+// topk_select_block's picks from warp 0 alone (lane owns lane + 32 * j): no block barrier per round.
+// Same total order, so the same indices and values. Qwen4-35B-A3B resolve kernel top-k 2.66 -> TODO us.
+__device__ __forceinline__ void topk_select_warp(const float* sel, const float* unbiased, int n_experts,
+                                                 int top_k, int32_t* s_topk_idx, float* s_topk_val) {
+    if (threadIdx.x < WARP_SIZE) {
+        const int lane = static_cast<int>(threadIdx.x);
+        float v[kWarpTopkSlots];
+#pragma unroll
+        for (int j = 0; j < kWarpTopkSlots; ++j) {
+            const int e = lane + (j * WARP_SIZE);
+            v[j] = e < n_experts ? sel[e] : -FLT_MAX;
+        }
+        for (int k = 0; k < top_k; ++k) {
+            float bv = v[0];
+            int be = lane;
+#pragma unroll
+            for (int j = 1; j < kWarpTopkSlots; ++j) {
+                const int e = lane + (j * WARP_SIZE);
+                if (topk_before(v[j], e, bv, be)) {
+                    bv = v[j];
+                    be = e;
+                }
+            }
+#pragma unroll
+            for (int off = WARP_SIZE / 2; off > 0; off >>= 1) {
+                const float ov = __shfl_xor_sync(0xFFFFFFFF, bv, off);
+                const int oe = __shfl_xor_sync(0xFFFFFFFF, be, off);
+                if (topk_before(ov, oe, bv, be)) {
+                    bv = ov;
+                    be = oe;
+                }
+            }
+            if (lane == 0) {
+                s_topk_idx[k] = be;
+                s_topk_val[k] = unbiased ? unbiased[be] : bv;
+            }
+            if ((be % WARP_SIZE) == lane) {
+                const int slot = be / WARP_SIZE;
+#pragma unroll
+                for (int j = 0; j < kWarpTopkSlots; ++j)
+                    if (j == slot)
+                        v[j] = -FLT_MAX;
+            }
+        }
+    }
+    __syncthreads();
+}
+
+// The block form (every round a block argmax and two barriers): routers wider than the warp form.
+__device__ __forceinline__ void topk_select_block_wide(const float* sel, const float* unbiased, int n_experts,
+                                                       int top_k, int32_t* s_topk_idx, float* s_topk_val) {
     constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
     __shared__ float s_warp_max[NUM_WARPS];
     __shared__ int s_warp_argmax[NUM_WARPS];
@@ -134,6 +197,19 @@ __device__ __forceinline__ void topk_select_block(const float* sel, const float*
         // Mask out the selected expert so it won't be picked again
         topk_clear_slot(my_vals, s_topk_idx[k], tid);
     }
+}
+
+// Parallel top-k over sel[n_experts] (shared memory, written before a barrier): block-wide argmax,
+// record, mask out, top_k times. s_topk_val[k] = unbiased[idx] when unbiased is set (score_bias:
+// select on biased scores, weight with unbiased ones), else the selected score. Up to 512 experts
+// topk_select_warp picks.
+__device__ __forceinline__ void topk_select_block(const float* sel, const float* unbiased, int n_experts,
+                                                  int top_k, int32_t* s_topk_idx, float* s_topk_val) {
+    if (n_experts <= WARP_SIZE * kWarpTopkSlots) {
+        topk_select_warp(sel, unbiased, n_experts, top_k, s_topk_idx, s_topk_val);
+        return;
+    }
+    topk_select_block_wide(sel, unbiased, n_experts, top_k, s_topk_idx, s_topk_val);
 }
 
 // Thread 0: normalise the selected weights and write one token's row.
