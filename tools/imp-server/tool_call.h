@@ -79,6 +79,13 @@ ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family,
                                                  const json& tool_choice,
                                                  bool gemma_native_tool_call = false);
 
+// The engine's own schema builder over a collected forced / required constraint (the one
+// ConstraintManager::prepare_tool_call runs). Returns the first tool it cannot bind, "" = buildable.
+// A null build there ran the request as a prompt hint with 200 (unparseable schema, a name or key the
+// XML dialect cannot carry). bare_args / xml as ChatRequestParams::tool_constraint_*.
+std::string unbuildable_tool_constraint(const std::vector<std::pair<std::string, std::string>>& tools,
+                                        bool xml, bool bare_args);
+
 std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_chatml(
     const std::string& text, std::atomic<int>& next_tool_call_id);
 

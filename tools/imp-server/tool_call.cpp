@@ -1,6 +1,7 @@
 #include "tool_call.h"
 #include "tool_arg_coerce.h"
 #include "tool_call_dialect.h"
+#include "compute/json_schema.h"
 #include "utils.h"
 
 #include <algorithm>
@@ -226,6 +227,19 @@ ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family,
     return {};
 }
 
+std::string unbuildable_tool_constraint(const std::vector<std::pair<std::string, std::string>>& tools,
+                                        bool xml, bool bare_args) {
+    auto builds = [&](const std::vector<std::pair<std::string, std::string>>& set) {
+        if (bare_args)
+            return set.size() == 1 && imp::build_bare_args_schema(set[0].second) != nullptr;
+        return (xml ? imp::build_xml_tool_call_schema(set) : imp::build_tool_call_schema(set)) != nullptr;
+    };
+    for (const auto& t : tools)
+        if (!builds({t}))
+            return t.first;
+    return builds(tools) ? std::string() : tools.empty() ? std::string("(none)") : tools.front().first;
+}
+
 std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     imp::ChatTemplateFamily family, const json& tools, const json& tool_choice) {
     std::vector<std::pair<std::string, std::string>> out;
@@ -256,11 +270,16 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
         if (name.empty())
             return {};  // an unnameable tool cannot enter the enum
         const bool strict = fn.value("strict", false);
-        const bool enforceable_params = classify_tool_params(fn) == ToolParams::kProps;
+        const ToolParams params = classify_tool_params(fn);
         any_strict = any_strict || strict;
-        out.emplace_back(std::move(name), (strict && enforceable_params)
-                                              ? dump_safe(fn["parameters"])
-                                              : std::string(kFreeFormParams));
+        // A strict tool closed to keys (additionalProperties false) is `{}`, which binds on XML too; a bare
+        // {"type":"object"} stays any JSON object (#1597: a free-text bash tool), JSON dialect only.
+        const bool closed = params == ToolParams::kNone && fn.contains("parameters") &&
+                            fn["parameters"].value("additionalProperties", true) == false;
+        out.emplace_back(std::move(name), !strict                        ? std::string(kFreeFormParams)
+                                          : closed                       ? std::string(kNoArgsParams)
+                                          : params == ToolParams::kProps ? dump_safe(fn["parameters"])
+                                                                         : std::string(kFreeFormParams));
     }
     // No tool asked for enforcement: the prompt hint is what the caller wanted.
     if (!any_strict)

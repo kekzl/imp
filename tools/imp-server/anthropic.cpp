@@ -281,8 +281,11 @@ json convert_tool_choice(const json& anth_choice) {
         return "auto";
     if (anth_choice.is_string())
         return anth_choice;  // user supplied OpenAI-style
-    if (!anth_choice.is_object())
-        return "auto";
+    // An unknown shape or type ran as "auto" with 200 (2026-04-23 .. 2026-12-07): a caller demanding a
+    // call got prose. 400, as chat (#3612) and /v1/responses (#3613) answer.
+    if (!anth_choice.is_object() || (anth_choice.contains("type") && !anth_choice["type"].is_string()))
+        throw RouteUnsupported("tool_choice", "/v1/messages",
+                               "expected an object {\"type\": \"auto\" | \"any\" | \"tool\" | \"none\"}");
 
     std::string type = anth_choice.value("type", "auto");
     if (type == "auto")
@@ -292,12 +295,13 @@ json convert_tool_choice(const json& anth_choice) {
     if (type == "any")
         return "required";  // "must call some tool"
     if (type == "tool") {
-        return json{
-            {"type", "function"},
-            {"function", {{"name", anth_choice.value("name", "")}}},
-        };
+        if (!anth_choice.contains("name") || !anth_choice["name"].is_string() ||
+            anth_choice["name"].get<std::string>().empty())
+            throw RouteUnsupported("tool_choice", "/v1/messages", "type \"tool\" needs a non-empty \"name\"");
+        return json{{"type", "function"}, {"function", {{"name", anth_choice["name"]}}}};
     }
-    return "auto";
+    throw RouteUnsupported("tool_choice", "/v1/messages",
+                           ("unknown type \"" + type + "\" (auto, any, tool, none)").c_str());
 }
 
 // Anthropic allows `system` as string OR [content_block]; collapse to text.

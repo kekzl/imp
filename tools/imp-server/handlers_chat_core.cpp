@@ -293,6 +293,21 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         res.set_content(dump_safe(error), "application/json");
         return false;
     }
+    // B-179: the engine builds the same schema; a null build there ran a forced call as a prompt hint (200).
+    if (!ctx.params.tool_constraint_tools.empty() && !ctx.params.tool_constraint_optional) {
+        const std::string bad = unbuildable_tool_constraint(ctx.params.tool_constraint_tools,
+                                                            ctx.params.tool_constraint_xml,
+                                                            ctx.params.tool_constraint_bare_args);
+        if (!bad.empty()) {
+            send_json_error(
+                res, 400, "invalid_request_error",
+                "\"tool_choice\" cannot be enforced: the parameters of tool \"" + bad +
+                    "\" are not a JSON Schema this server can constrain (or the name / a key cannot "
+                    "be written in this model's tool-call syntax). Fix the schema or send "
+                    "\"tool_choice\": \"auto\".");
+            return false;
+        }
+    }
 
     // Channel models (Gemma-4) degenerate more easily on casual prompts under default sampling;
     // tighten the default when the caller doesn't specify a sampler param. Other models keep the
