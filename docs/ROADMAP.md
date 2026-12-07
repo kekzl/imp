@@ -1,6 +1,6 @@
 # Roadmap
 
-Last reviewed: 2026-12-02
+Last reviewed: 2026-12-07
 
 Single-author, single-GPU experiment: "roadmap" means current focus, not
 schedule. Shipped work is in [`CHANGELOG.md`](../CHANGELOG.md), competitive
@@ -63,7 +63,6 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-29c | gemma-3 Q8_0 / Q6_K mode 1 keeps a per-weight FP16 copy beside the fused one | BLOCKED: no gemma-3 Q8_0 / Q6_K local | root `AUDIT.md` item 7 |
 | B-29e | dense MXFP4 GGUF keeps a linear-scale copy (6.25 % of the FP4 bytes) | BLOCKED: no dense MXFP4 GGUF local; Qwen3.5-4B-mxfp4 is GDN (FP16 fallback, 8020 MiB), gpt-oss-20b is MoE | root `AUDIT.md` item 9 |
 | B-33 | MaxL1 carveout on MoE NVFP4 decode GEMVs | BLOCKED: the KPAR path runs only at K/16 > 512, no local model reaches it | [`DISPATCH_CLEANUP.md`](archive/audit/DISPATCH_CLEANUP.md) "2026-10-17 C-017 / C-018", row `open` |
-| B-154 | `imp-quantize`: the activation pre-scale (x64 / x16 / x8) is documented modelopt-safe (`act_prescale.h`), but `plan_fused_scales` runs after it for every format, so GLM `up_proj` x64 sets `gate_proj`'s tensor scale and pushes its micro-scales toward the 2^-9 clamp | BLOCKED 2026-12-02: needs a PPL A/B on GLM-4.7-Flash (GPU) before any claim; no GLM checkpoint in `/srv/models` | AUDIT_SURFACES Q-2 |
 
 ## Not gaps
 
