@@ -190,9 +190,7 @@ void RecurrentMixer::run_kda(int layer, const InferenceState& state, cudaStream_
     auto ctx = gemm_.gemm_ctx_(stream);
 
     Tensor h = svc_.view_tokens(svc_.hidden, n);
-    Tensor r = svc_.view_tokens(svc_.residual, n);
-    Tensor no = svc_.block_norm_view(n);
-    device_copy_async(r.data, h.data, h.nbytes(), stream);
+    Tensor no = svc_.block_norm_view(n);  // h stays the residual until the add after ssm_out
     gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, cfg.rms_norm_eps, ctx.mode, stream,
                               svc_.norm_w_off);
 
@@ -244,8 +242,8 @@ void RecurrentMixer::run_kda(int layer, const InferenceState& state, cudaStream_
                            inner / n_heads, stream, /*sigmoid_gate=*/true);
     Tensor out = svc_.view_tokens(svc_.ssm_out_buf, n);
     gemm_.gemm_via_handle_(ly.ssm_out_id, y, out, ctx);
-    elementwise_add(out, r, stream);
-    device_copy_async(h.data, out.data, h.nbytes(), stream);
+    // h + out = out + r bit for bit (__hadd2 commutes): no residual save, no copy back.
+    elementwise_add(h, out, stream);
 }
 
 }  // namespace imp
