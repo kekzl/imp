@@ -136,7 +136,9 @@ void RecurrentMixer::kda_scan_(int layer, const InferenceState& state, KdaScanAr
 }
 
 // q / k / v GEMMs into back-to-back [n, inner] blocks of ssm_proj_buf_, then each block into its column
-// range of the [n, conv_channels] rows in ssm_xBC_buf_ (the layout the fused in_proj_qkv GEMM writes).
+// range of the [n, conv_channels] rows in ssm_xBC_buf_ (the layout the fused in_proj_qkv GEMM writes). One
+// row: the column ranges are contiguous, the GEMMs write them directly (no memcpy node cutting the decode
+// graph's PDL chain, 3 per layer).
 void RecurrentMixer::kda_split_qkv_(int layer, const Tensor& normed, const GemmContext& ctx,
                                     cudaStream_t stream) {
     const auto& cfg = svc_.model->config();
@@ -150,6 +152,12 @@ void RecurrentMixer::kda_split_qkv_(int layer, const Tensor& normed, const GemmC
     const TensorID ids[3] = {ly.ssm_in_id, ly.kda_k_proj_id, ly.kda_v_proj_id};
     int64_t shape[2] = {n, inner};
     for (int i = 0; i < 3; ++i) {
+        if (n == 1) {
+            Tensor out(static_cast<char*>(svc_.ssm_xBC_buf.data) + (static_cast<size_t>(i) * inner * es),
+                       svc_.compute_dtype, 2, shape, true);
+            gemm_.gemm_via_handle_(ids[i], normed, out, ctx);
+            continue;
+        }
         char* blk = static_cast<char*>(svc_.ssm_proj_buf.data) + exec_kda_split_qkv_offset(n, inner, es, i);
         Tensor out(blk, svc_.compute_dtype, 2, shape, true);
         gemm_.gemm_via_handle_(ids[i], normed, out, ctx);
