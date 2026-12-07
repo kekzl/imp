@@ -81,3 +81,17 @@ TEST(ToolCallDialectRegistry, DefaultGateIsChatml) {
     EXPECT_EQ(g.close, "</tool_call>");
     EXPECT_TRUE(g.tokens);
 }
+
+// B-179 T-4 / T-6: the server picks the strict-optional envelope and ConstraintManager::prepare_tool_call
+// requires the tool gate to open it; a forced envelope is never gated on a native token (Gemma-4 runs
+// forced choices as auto), so collect_forced_bare_args_tool needs no token flag.
+TEST(ToolCallDialectRegistry, EnvelopeAndGateContract) {
+    for (const Expect& e : kExpect) {
+        SCOPED_TRACE(imp::chat_template_family_name(e.family));
+        const ToolCallDialect& d = tool_call_dialect(e.family);
+        if (d.json_envelope_open != nullptr)
+            EXPECT_TRUE(std::string(d.json_envelope_open).starts_with(tool_call_gate(e.family).open))
+                << d.json_envelope_open;
+        EXPECT_FALSE(d.forced_envelope != nullptr && d.native_token != nullptr);
+    }
+}

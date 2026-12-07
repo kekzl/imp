@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,14 +45,28 @@ std::string tool_call_fault(const ParsedToolCall& tc, const json& tools, bool wi
 // vLLM 0.33 glm47 does (tool_arg_coerce.h). A Qwen XML call with an id is remembered as emitted.
 void restore_raw_string_params(ParsedToolCall& tc, const json& tools);
 
+// tool_choice, parsed in one place (B-179 T-5: the name was read at 8 sites, "required" at 5). After
+// validate_tool_choice no other shape reaches a handler; here an object without a function name and an
+// unknown string force nothing (kAuto).
+struct ToolChoice {
+    enum class Kind : uint8_t { kAuto, kNone, kRequired, kNamed };
+    Kind kind = Kind::kAuto;
+    std::string name;  // kNamed only
+    [[nodiscard]] bool forces() const { return kind == Kind::kRequired || kind == Kind::kNamed; }
+    // What a Jinja template's tool_choice sees: a named function renders as "auto".
+    [[nodiscard]] const char* template_value() const {
+        return kind == Kind::kNone ? "none" : kind == Kind::kRequired ? "required" : "auto";
+    }
+};
+[[nodiscard]] ToolChoice parse_tool_choice(const json& tool_choice);
+
 std::string build_tool_prompt(imp::ChatTemplateFamily family, const json& tools, const json& tool_choice);
 
 // tool_choice_is_enforceable (#1002): whether the loaded template family can enforce this
 // tool_choice through the decode FSM rather than degrade to a prompt sentence (#1592).
 // "required" -> CHATML only; {"function":{..}} -> CHATML, LLAMA3, HARMONY; "auto"/"none"/absent ->
 // always true. ToolChoiceEnforcement.HelperAgreesWithTheCollectors asserts this matches the collectors.
-bool tool_choice_is_enforceable(imp::ChatTemplateFamily family, const json& tool_choice,
-                                bool gemma_native_tool_call = false);
+bool tool_choice_is_enforceable(imp::ChatTemplateFamily family, const json& tool_choice);
 
 // "required" and a named function on Gemma-4 (native <|tool_call> token) are served unconstrained and
 // parsed as "auto", as vLLM's gemma4 parser does (supports_required_and_named = False): a call to
@@ -76,8 +91,7 @@ struct ForcedToolEnvelope {
     std::string name, params, open, close;
 };
 ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family, const json& tools,
-                                                 const json& tool_choice,
-                                                 bool gemma_native_tool_call = false);
+                                                 const json& tool_choice);
 
 // The engine's own schema builder over a collected forced / required constraint (the one
 // ConstraintManager::prepare_tool_call runs). Returns the first tool it cannot bind, "" = buildable.
