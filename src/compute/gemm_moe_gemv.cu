@@ -219,13 +219,18 @@ void gemv_f16_moe_gate_up_fused(const void* gate_weights, const void* up_weights
 
 // FP16 GEMV with FP32 output for MoE gate logits: y = W@x. W[M,K] FP16, x[K] FP16, y[M] FP32.
 // For M=n_experts (64-256), K=d_model (2048-8192), n=1 decode; replaces cuBLAS gemm() +
-// fp16_to_fp32 cast for tiny M=1 GEMMs. Each warp handles one row, half2 vectorized loads.
+// fp16_to_fp32 cast for tiny M=1 GEMMs. One warp per row, half2 loads; kU > 1 issues kU iterations'
+// loads before their adds, same per-lane add order (bit-identical to kU = 1). Nemotron-3-Nano decode,
+// 128 x 2688 weights: kU = 1 took 4.31 us per layer.
+template <int kU>
 __global__ void gemv_gate_fp32_kernel(const half* __restrict__ W, const half* __restrict__ x,
                                       float* __restrict__ y, int M, int K) {
     const int warps_per_block = blockDim.x / 32;
     const int warp_id = threadIdx.x / 32;
     const int lane = threadIdx.x % 32;
     const int row = (blockIdx.x * warps_per_block) + warp_id;
+    pdl_wait();  // x is the router norm's output
+    pdl_trigger();
 
     if (row >= M)
         return;
@@ -233,12 +238,27 @@ __global__ void gemv_gate_fp32_kernel(const half* __restrict__ W, const half* __
     const half* W_row = W + ((size_t)row * K);
     float sum = 0.0f;
 
-    // Process 2 elements per thread per iteration using half2
     const int K2 = K / 2;
     const half2* W2 = reinterpret_cast<const half2*>(W_row);
     const half2* x2 = reinterpret_cast<const half2*>(x);
 
-    for (int i = lane; i < K2; i += 32) {
+    int i = lane;
+    if constexpr (kU > 1) {
+        for (; i + (32 * (kU - 1)) < K2; i += 32 * kU) {
+            half2 w[kU], v[kU];
+#pragma unroll
+            for (int u = 0; u < kU; ++u) {
+                w[u] = W2[i + (32 * u)];
+                v[u] = x2[i + (32 * u)];
+            }
+#pragma unroll
+            for (int u = 0; u < kU; ++u) {
+                sum += __half2float(w[u].x) * __half2float(v[u].x);
+                sum += __half2float(w[u].y) * __half2float(v[u].y);
+            }
+        }
+    }
+    for (; i < K2; i += 32) {
         half2 w = W2[i];
         half2 v = x2[i];
         sum += __half2float(w.x) * __half2float(v.x);
@@ -257,8 +277,16 @@ __global__ void gemv_gate_fp32_kernel(const half* __restrict__ W, const half* __
         y[row] = sum;
 }
 
-void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaStream_t stream) {
-    gemv_gate_fp32_kernel<<<gemv_blocks(M), kGemvThreads, 0, stream>>>(W, x, y, M, K);
+void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaStream_t stream,
+                    bool reference) {
+    if (reference) {
+        gemv_gate_fp32_kernel<1><<<gemv_blocks(M), kGemvThreads, 0, stream>>>(W, x, y, M, K);
+        IMP_CUDA_CHECK_LAUNCH();
+        return;
+    }
+    pdl::enable_kernel(gemv_gate_fp32_kernel<8>);
+    pdl::launch(gemv_gate_fp32_kernel<8>, dim3(gemv_blocks(M)), dim3(kGemvThreads), size_t(0), stream, W, x,
+                y, M, K);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

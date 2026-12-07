@@ -135,6 +135,31 @@ TEST(MoeRouterDecode, Fp32InputGemvPipelinedBitIdentical) {
     }
 }
 
+// The FP16-input gate GEMV (Nemotron-3-Nano decode router, 128 x 2688): the pipelined kernel adds in the
+// reference kernel's per-lane order, so the logits match it bit for bit.
+TEST(MoeRouterDecode, Fp16InputGemvPipelinedBitIdentical) {
+    for (const int K : {2688, 2830, 300}) {
+        const int ne = 128;
+        std::mt19937 rng(K);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        std::vector<half> w(static_cast<size_t>(ne) * K), x(K);
+        for (auto& v : w)
+            v = __float2half(nd(rng) * 0.05f);
+        for (auto& v : x)
+            v = __float2half(nd(rng));
+        Dev dw(w.size() * sizeof(half)), dx(K * sizeof(half)), yr(ne * sizeof(float)), yn(ne * sizeof(float));
+        cudaMemcpy(dw.p, w.data(), w.size() * sizeof(half), cudaMemcpyHostToDevice);
+        cudaMemcpy(dx.p, x.data(), K * sizeof(half), cudaMemcpyHostToDevice);
+        gemv_gate_fp32(static_cast<const half*>(dw.p), static_cast<const half*>(dx.p),
+                       static_cast<float*>(yr.p), ne, K, nullptr, /*reference=*/true);
+        gemv_gate_fp32(static_cast<const half*>(dw.p), static_cast<const half*>(dx.p),
+                       static_cast<float*>(yn.p), ne, K, nullptr);
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        const auto r = to_host<float>(yr.p, ne), n = to_host<float>(yn.p, ne);
+        EXPECT_EQ(std::memcmp(r.data(), n.data(), ne * sizeof(float)), 0) << "K " << K;
+    }
+}
+
 // The Gemma-4 router norm folds the 1/sqrt(d) scale into the rmsnorm kernel: every output is the unscaled
 // norm output times the scale, rounded once (what the separate scale_fp32 launch computed).
 TEST(MoeRouterDecode, Fp32RouterNormPostScaleBitIdentical) {

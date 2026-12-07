@@ -86,7 +86,8 @@ void gemv_q8_0(const void* W, const half* x, half* y, int M, int K, cudaStream_t
 
 // FP16 GEMV with FP32 output: y = W @ x. W: [M, K] FP16, x: [K] FP16, y: [M] FP32.
 // Designed for MoE gate logits (small M, large K). Replaces cuBLAS + FP16→FP32 cast.
-void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaStream_t stream = nullptr);
+void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaStream_t stream = nullptr,
+                    bool reference = false);
 
 // Router logits for n rows, FP32 out: Y[n,M] = X[n,K] @ W[M,K]^T. A row's bits do not depend on
 // n or on the other rows (fixed per-row reduction order, #2167). K must be even.
