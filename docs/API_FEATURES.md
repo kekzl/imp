@@ -46,7 +46,7 @@ constraint entirely.
 ✅. Tested: `make test-agents-external` (aider on OpenAI, Claude Code on Anthropic, Agents SDK on `/v1/responses`).
 
 `tool_choice` that contradicts the request is a `400`: naming a function absent
-from `tools`, or `"required"` with no tools.
+from `tools`, or `"required"` with no tools. Since 2026-12-07 (B-179) also: a function choice without a name, a non-string non-object `tool_choice`, a string other than `auto` / `none` / `required`, a forced name `tools` lists twice, an Anthropic `tool_choice` of unknown type or `{"type":"tool"}` without `name`, and a forced / required call whose tool `parameters` the constraint builder cannot bind (an unresolvable `$ref`, a key the XML dialect cannot write): each ran as `auto` or a prompt hint with 200 before.
 
 **`tool_choice` that this server cannot enforce is also a `400`** (#1592), with
 `code: "tool_choice_unenforceable"`. The decode FSM constrains the tool envelope

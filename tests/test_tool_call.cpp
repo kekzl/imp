@@ -155,14 +155,11 @@ TEST(ToolChoiceEnforcement, NamedFunctionIsEnforceableOnHarmony) {
 
 // Gemma forces nothing (B-143): no FSM envelope, with or without the native <|tool_call> token.
 TEST(ToolChoiceEnforcement, GemmaForcesNoEnvelope) {
-    for (const bool native : {false, true}) {
-        EXPECT_FALSE(
-            tool_choice_is_enforceable(ChatTemplateFamily::GEMMA, named_choice("get_weather"), native));
-        EXPECT_FALSE(tool_choice_is_enforceable(ChatTemplateFamily::GEMMA, json("required"), native));
-        EXPECT_TRUE(collect_forced_bare_args_tool(ChatTemplateFamily::GEMMA, weather_tools(),
-                                                  named_choice("get_weather"), native)
-                        .name.empty());
-    }
+    EXPECT_FALSE(tool_choice_is_enforceable(ChatTemplateFamily::GEMMA, named_choice("get_weather")));
+    EXPECT_FALSE(tool_choice_is_enforceable(ChatTemplateFamily::GEMMA, json("required")));
+    EXPECT_TRUE(
+        collect_forced_bare_args_tool(ChatTemplateFamily::GEMMA, weather_tools(), named_choice("get_weather"))
+            .name.empty());
 }
 
 // vLLM gemma4 parser: supports_required_and_named = False, "required" and a named function are
@@ -252,9 +249,9 @@ TEST(ToolChoiceEnforcement, BareArgsFamiliesEnforceTheNamedCaseButNotRequired) {
     // parameter schema, while "required" would need a name enum in the header that does not exist.
     for (ChatTemplateFamily f : {ChatTemplateFamily::LLAMA3, ChatTemplateFamily::HARMONY}) {
         EXPECT_FALSE(
-            collect_forced_bare_args_tool(f, weather_tools(), named_choice("get_weather"), true).name.empty())
+            collect_forced_bare_args_tool(f, weather_tools(), named_choice("get_weather")).name.empty())
             << imp::chat_template_family_name(f);
-        EXPECT_TRUE(collect_forced_bare_args_tool(f, weather_tools(), json("required"), true).name.empty())
+        EXPECT_TRUE(collect_forced_bare_args_tool(f, weather_tools(), json("required")).name.empty())
             << imp::chat_template_family_name(f);
         EXPECT_TRUE(collect_tool_constraint(f, weather_tools(), json("required")).empty())
             << imp::chat_template_family_name(f);
@@ -317,6 +314,42 @@ TEST(ToolChoiceEnforcement, OnlyAKeylessSchemaBecomesTheEmptyBody) {
     }
 }
 
+// B-179: the server runs the engine's builder before admitting a forced / required call. Each case below
+// built to null in ConstraintManager::prepare_tool_call and ran as a prompt hint with 200.
+TEST(ToolChoiceEnforcement, UnbuildableConstraintNamesTheTool) {
+    const std::string ok = R"({"type":"object","properties":{"city":{"type":"string"}}})";
+    const std::string bad_ref = R"({"type":"object","properties":{"a":{"$ref":"#/$defs/Missing"}}})";
+    EXPECT_EQ(unbuildable_tool_constraint({{"get_weather", ok}}, false, false), "");
+    EXPECT_EQ(unbuildable_tool_constraint({{"get_weather", ok}, {"broken", bad_ref}}, false, false),
+              "broken");
+    // XML dialect (Qwen4): a key with a newline cannot be written as <parameter=KEY>.
+    const std::string nl_key = R"({"type":"object","properties":{"a\nb":{"type":"string"}}})";
+    EXPECT_EQ(unbuildable_tool_constraint({{"t", nl_key}}, true, false), "t");
+    EXPECT_EQ(unbuildable_tool_constraint({{"t", ok}}, true, false), "");
+    // Bare args (Llama3 / Harmony): a free-form object has no bare root; the zero-arg body binds.
+    EXPECT_EQ(unbuildable_tool_constraint({{"t", R"({"type":"object","additionalProperties":true})"}}, false,
+                                          true),
+              "t");
+    EXPECT_EQ(unbuildable_tool_constraint(
+                  {{"t", R"({"type":"object","properties":{},"additionalProperties":false})"}}, false, true),
+              "");
+}
+
+// A strict zero-arg tool takes `{}`, which the XML dialect binds; a free-form body declined the whole
+// strict set there (B-179 T-3 d).
+TEST(ToolChoiceEnforcement, StrictZeroArgToolTakesTheEmptyBody) {
+    const json tools = json::array(
+        {{{"type", "function"},
+          {"function",
+           {{"name", "now"},
+            {"strict", true},
+            {"parameters", {{"type", "object"}, {"additionalProperties", false}}}}}}});
+    const auto out = collect_strict_tool_constraint(ChatTemplateFamily::CHATML, tools, json("auto"));
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(json::parse(out[0].second).value("additionalProperties", true), false);
+    EXPECT_EQ(unbuildable_tool_constraint(out, true, false), "");
+}
+
 TEST(ToolChoiceEnforcement, NamedFunctionNotInTheToolsArrayFallsBack) {
     EXPECT_TRUE(
         collect_tool_constraint(ChatTemplateFamily::CHATML, weather_tools(), named_choice("nope")).empty());
@@ -334,16 +367,12 @@ TEST(ToolChoiceEnforcement, HelperAgreesWithTheCollectors) {
     // looking correct from its own side. Asserted equal on the same inputs.
     const json enforceable_schema = weather_tools();
     for (ChatTemplateFamily f : kAllFamilies) {
-        for (const bool gemma_native : {false, true}) {
-            for (const json& choice : {json("required"), named_choice("get_weather")}) {
-                const bool predicate = tool_choice_is_enforceable(f, choice, gemma_native);
-                const bool collected =
-                    !collect_tool_constraint(f, enforceable_schema, choice).empty() ||
-                    !collect_forced_bare_args_tool(f, enforceable_schema, choice, gemma_native).name.empty();
-                EXPECT_EQ(predicate, collected)
-                    << "family " << imp::chat_template_family_name(f) << " choice " << choice.dump()
-                    << " gemma_native " << gemma_native;
-            }
+        for (const json& choice : {json("required"), named_choice("get_weather")}) {
+            const bool predicate = tool_choice_is_enforceable(f, choice);
+            const bool collected = !collect_tool_constraint(f, enforceable_schema, choice).empty() ||
+                                   !collect_forced_bare_args_tool(f, enforceable_schema, choice).name.empty();
+            EXPECT_EQ(predicate, collected)
+                << "family " << imp::chat_template_family_name(f) << " choice " << choice.dump();
         }
     }
 }
@@ -841,4 +870,34 @@ TEST(ToolCallCohere, ActionArrayParsesThroughTheChatmlParser) {
     EXPECT_FALSE(parse_cohere_action_calls("[]", out));
     EXPECT_FALSE(parse_cohere_action_calls("[{\"name\": \"f\"}]", out));  // ChatML shape, not Cohere
     EXPECT_TRUE(out.empty());
+}
+
+// B-179 T-5: the one tool_choice parser. Every collector, predicate and the template string read it.
+TEST(ToolChoiceParse, EveryShapeHasOneKind) {
+    using K = ToolChoice::Kind;
+    struct Case {
+        json in;
+        K kind;
+        const char* name;
+        const char* tpl;
+    };
+    const Case cases[] = {
+        {json(nullptr), K::kAuto, "", "auto"},
+        {json("auto"), K::kAuto, "", "auto"},
+        {json("none"), K::kNone, "", "none"},
+        {json("required"), K::kRequired, "", "required"},
+        {json("bogus"), K::kAuto, "", "auto"},
+        {named_choice("get_weather"), K::kNamed, "get_weather", "auto"},
+        {json{{"type", "function"}, {"function", json::object()}}, K::kAuto, "", "auto"},
+        {json{{"type", "function"}, {"function", {{"name", ""}}}}, K::kAuto, "", "auto"},
+        {json{{"type", "function"}, {"function", {{"name", 7}}}}, K::kAuto, "", "auto"},
+        {json{{"type", "function"}, {"function", "get_weather"}}, K::kAuto, "", "auto"},
+    };
+    for (const Case& c : cases) {
+        const ToolChoice tc = parse_tool_choice(c.in);
+        EXPECT_EQ(tc.kind, c.kind) << c.in.dump();
+        EXPECT_EQ(tc.name, c.name) << c.in.dump();
+        EXPECT_STREQ(tc.template_value(), c.tpl) << c.in.dump();
+        EXPECT_EQ(tc.forces(), c.kind == K::kRequired || c.kind == K::kNamed) << c.in.dump();
+    }
 }

@@ -289,6 +289,10 @@ bool validate_tool_choice(const json& body, httplib::Response& res) {
         const std::string s = tc.get<std::string>();
         if (s == "required" && !has_tools)
             return reject("\"tool_choice\": \"required\" needs a non-empty \"tools\" array");
+        // Any other string ran as "auto" (B-179 T-5); OpenAI and vLLM accept these three only.
+        if (s != "auto" && s != "none" && s != "required")
+            return reject("unsupported \"tool_choice\" \"" + s +
+                          "\" (auto, none, required, or a named function)");
         return true;
     }
 
@@ -298,20 +302,29 @@ bool validate_tool_choice(const json& body, httplib::Response& res) {
     if (tc.is_object() && tc.contains("type") && tc["type"].is_string() && tc["type"] != "function")
         return reject("unsupported \"tool_choice\" type \"" + tc["type"].get<std::string>() +
                       "\" (a string, or {\"type\":\"function\",\"function\":{\"name\":...}})");
-    if (!tc.is_object() || !tc.contains("function") || !tc["function"].is_object())
-        return true;  // shapes this server does not interpret are left alone
-    const std::string want = tc["function"].value("name", "");
-    if (want.empty())
-        return true;
+    if (!tc.is_object())
+        return reject("\"tool_choice\" must be a string or an object");
+    // A function choice without a name forced nothing and ran as "auto" with 200.
+    const json* fn = tc.contains("function") ? &tc["function"] : nullptr;
+    if (!fn || !fn->is_object() || !fn->contains("name") || !(*fn)["name"].is_string() ||
+        (*fn)["name"].get<std::string>().empty())
+        return reject("\"tool_choice\" of type \"function\" needs \"function\": {\"name\": ...}");
+    const std::string want = (*fn)["name"].get<std::string>();
     if (!has_tools)
         return reject("\"tool_choice\" names the function \"" + want +
                       "\" but the request carries no \"tools\"");
+    int listed = 0;
     for (const auto& t : body["tools"]) {
-        if (!t.is_object() || !t.contains("function") || !t["function"].is_object())
-            continue;
-        if (t["function"].value("name", "") == want)
-            return true;
+        if (t.is_object() && t.contains("function") && t["function"].is_object() &&
+            t["function"].value("name", "") == want)
+            ++listed;
     }
+    // Listed twice: the forced-envelope collector cannot pick one and fell back to a prompt hint (200).
+    if (listed > 1)
+        return reject("\"tool_choice\" names the function \"" + want + "\", which \"tools\" lists " +
+                      std::to_string(listed) + " times");
+    if (listed == 1)
+        return true;
     return reject("\"tool_choice\" names the function \"" + want +
                   "\", which is not among the tools in this request");
 }

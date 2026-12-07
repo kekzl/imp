@@ -505,13 +505,32 @@ TEST(ToolChoice, NamedToolWithNoToolsAtAllIsRejected) {
     EXPECT_FALSE(tc_ok(json{{"tool_choice", {{"type", "function"}, {"function", {{"name", "f"}}}}}}));
 }
 
-// Shapes this server does not interpret must pass through rather than 400 —
-// rejecting an unfamiliar dialect would be worse than ignoring it.
-TEST(ToolChoice, UnrecognisedShapesArePassedThrough) {
-    EXPECT_TRUE(tc_ok(json{{"tool_choice", 42}}));
-    EXPECT_TRUE(tc_ok(json{{"tool_choice", {{"type", "function"}}}})) << "no function object";
-    EXPECT_TRUE(tc_ok(json{{"tool_choice", {{"type", "function"}, {"function", {{"name", ""}}}}}}))
-        << "empty name carries no requirement";
+// B-179: these ran as "auto" with 200; vLLM answers all three with 400 (schema validation, "not found in
+// tools"), and a caller who wrote a function choice wanted a call.
+TEST(ToolChoice, MalformedShapesAreRejected) {
+    const json tools = json::array({tool("f")});
+    EXPECT_FALSE(tc_ok(json{{"tool_choice", 42}, {"tools", tools}}));
+    EXPECT_FALSE(tc_ok(json{{"tool_choice", {{"type", "function"}}}, {"tools", tools}}))
+        << "no function object";
+    EXPECT_FALSE(
+        tc_ok(json{{"tool_choice", {{"type", "function"}, {"function", {{"name", ""}}}}}, {"tools", tools}}))
+        << "empty name";
+    // B-179 T-5: any other string ran as "auto".
+    EXPECT_FALSE(tc_ok(json{{"tool_choice", "any"}, {"tools", tools}}));
+    EXPECT_FALSE(tc_ok(json{{"tool_choice", "bogus"}, {"tools", tools}}));
+    for (const char* s : {"auto", "none", "required"})
+        EXPECT_TRUE(tc_ok(json{{"tool_choice", s}, {"tools", tools}})) << s;
+}
+
+// B-179: a forced name listed twice made the collector drop the constraint (prompt hint, 200).
+TEST(ToolChoice, AForcedNameListedTwiceIsRejected) {
+    httplib::Response res;
+    json body = {{"tool_choice", {{"type", "function"}, {"function", {{"name", "f"}}}}},
+                 {"tools", json::array({tool("f"), tool("g"), tool("f")})}};
+    ASSERT_FALSE(validate_tool_choice(body, res));
+    EXPECT_NE(res.body.find("2 times"), std::string::npos) << res.body;
+    EXPECT_TRUE(tc_ok(json{{"tool_choice", "required"}, {"tools", json::array({tool("f"), tool("f")})}}))
+        << "only a forced name has to be unique";
 }
 
 TEST(ToolChoice, TypedShapesTheServerCannotHonourAreRejected) {

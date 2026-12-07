@@ -144,8 +144,7 @@ static void collect_tool_enforcement_(ChatRequestContext& ctx) {
     // paths above found nothing (different family).
     if (ctx.params.tool_constraint_tools.empty()) {
         ForcedToolEnvelope env = collect_forced_bare_args_tool(ctx.snap.tpl_family, ctx.params.tools,
-                                                               ctx.params.tool_choice,
-                                                               native_tool_token_(ctx));
+                                                               ctx.params.tool_choice);
         if (!env.name.empty()) {
             ctx.params.tool_constraint_tools = {{env.name, env.params}};
             ctx.params.tool_constraint_bare_args = true;
@@ -271,11 +270,10 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // tool-call grammar, rather than degrade to a prose hint with 200. Measured 0/40 across
     // gemma-3/gemma-4/gpt-oss (no grammar) vs 10/10 on Qwen3-4B ChatML (has one); "auto" is untouched.
     // Gemma-4 "required" / named run as "auto" (B-143: its native call is sampleable since the ban-list fix).
-    if (ctx.params.has_tools &&
-        !tool_choice_is_enforceable(ctx.snap.tpl_family, ctx.params.tool_choice, native_tool_token_(ctx)) &&
+    if (ctx.params.has_tools && !tool_choice_is_enforceable(ctx.snap.tpl_family, ctx.params.tool_choice) &&
         !tool_choice_runs_as_auto(ctx.snap.tpl_family, ctx.params.tool_choice, native_tool_token_(ctx))) {
         const char* fam = imp::chat_template_family_name(ctx.snap.tpl_family);
-        const bool named = ctx.params.tool_choice.is_object();
+        const bool named = parse_tool_choice(ctx.params.tool_choice).kind == ToolChoice::Kind::kNamed;
         res.status = 400;
         json error = {
             {"error",
@@ -292,6 +290,21 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
               {"code", "tool_choice_unenforceable"}}}};
         res.set_content(dump_safe(error), "application/json");
         return false;
+    }
+    // B-179: the engine builds the same schema; a null build there ran a forced call as a prompt hint (200).
+    if (!ctx.params.tool_constraint_tools.empty() && !ctx.params.tool_constraint_optional) {
+        const std::string bad = unbuildable_tool_constraint(ctx.params.tool_constraint_tools,
+                                                            ctx.params.tool_constraint_xml,
+                                                            ctx.params.tool_constraint_bare_args);
+        if (!bad.empty()) {
+            send_json_error(
+                res, 400, "invalid_request_error",
+                "\"tool_choice\" cannot be enforced: the parameters of tool \"" + bad +
+                    "\" are not a JSON Schema this server can constrain (or the name / a key cannot "
+                    "be written in this model's tool-call syntax). Fix the schema or send "
+                    "\"tool_choice\": \"auto\".");
+            return false;
+        }
     }
 
     // Channel models (Gemma-4) degenerate more easily on casual prompts under default sampling;
@@ -476,8 +489,8 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         if (ctx.snap.tools_via_jinja)
             ctx.snap.tokens = ctx.snap.chat_tpl.apply_with_tools(
                 *ctx.snap.tok, msgs, ctx.snap.tool_defs,
-                ctx.params.tool_choice.is_string() ? ctx.params.tool_choice.get<std::string>() : "auto",
-                ctx.snap.suppress_thinking, force_thinking, ctx.snap.reasoning_effort);
+                parse_tool_choice(ctx.params.tool_choice).template_value(), ctx.snap.suppress_thinking,
+                force_thinking, ctx.snap.reasoning_effort);
         else
             ctx.snap.tokens.clear();
         if (ctx.snap.tokens.empty()) {
@@ -501,8 +514,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
             return false;
         }
     } else if (ctx.snap.have_template && ctx.snap.tools_via_jinja) {
-        std::string tc_str = ctx.params.tool_choice.is_string() ? ctx.params.tool_choice.get<std::string>()
-                                                                : "auto";
+        const std::string tc_str = parse_tool_choice(ctx.params.tool_choice).template_value();
         ctx.snap.tokens = ctx.snap.chat_tpl.apply_with_tools(*ctx.snap.tok, ctx.params.chat_msgs,
                                                              ctx.snap.tool_defs, tc_str,
                                                              ctx.snap.suppress_thinking, force_thinking,

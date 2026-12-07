@@ -1,6 +1,7 @@
 #include "tool_call.h"
 #include "tool_arg_coerce.h"
 #include "tool_call_dialect.h"
+#include "compute/json_schema.h"
 #include "utils.h"
 
 #include <algorithm>
@@ -114,53 +115,63 @@ XmlCallMemory& xml_call_memory() {
 
 }  // namespace
 
+ToolChoice parse_tool_choice(const json& tool_choice) {
+    ToolChoice out;
+    if (tool_choice.is_string()) {
+        const auto& s = tool_choice.get_ref<const std::string&>();
+        out.kind = s == "none"       ? ToolChoice::Kind::kNone
+                   : s == "required" ? ToolChoice::Kind::kRequired
+                                     : out.kind;
+    } else if (tool_choice.is_object() && tool_choice.contains("function") &&
+               tool_choice["function"].is_object()) {
+        const json& fn = tool_choice["function"];
+        if (fn.contains("name") && fn["name"].is_string() &&
+            !fn["name"].get_ref<const std::string&>().empty()) {
+            out.kind = ToolChoice::Kind::kNamed;
+            out.name = fn["name"].get<std::string>();
+        }
+    }
+    return out;
+}
+
 std::string build_tool_prompt(imp::ChatTemplateFamily family, const json& tools, const json& tool_choice) {
     if (tools.empty())
         return "";
 
     // tool_choice "none" means no tool injection
-    if (tool_choice.is_string() && tool_choice.get<std::string>() == "none")
+    const ToolChoice tc = parse_tool_choice(tool_choice);
+    if (tc.kind == ToolChoice::Kind::kNone)
         return "";
 
     std::string prompt = tool_call_dialect(family).prompt(tools);
 
     // Add constraints based on tool_choice
-    if (tool_choice.is_string()) {
-        std::string choice = tool_choice.get<std::string>();
-        if (choice == "required") {
-            prompt += "\n\nYou MUST call at least one tool.";
-        }
-    } else if (tool_choice.is_object() && tool_choice.contains("function")) {
-        std::string fn_name = tool_choice["function"].value("name", "");
-        if (!fn_name.empty()) {
-            prompt += "\n\nYou MUST call the " + fn_name + " tool.";
-        }
-    }
+    if (tc.kind == ToolChoice::Kind::kRequired)
+        prompt += "\n\nYou MUST call at least one tool.";
+    else if (tc.kind == ToolChoice::Kind::kNamed)
+        prompt += "\n\nYou MUST call the " + tc.name + " tool.";
 
     return prompt;
 }
 
-bool tool_choice_is_enforceable(imp::ChatTemplateFamily family, const json& tool_choice,
-                                bool gemma_native_tool_call) {
+bool tool_choice_is_enforceable(imp::ChatTemplateFamily family, const json& tool_choice) {
     const ToolCallDialect& d = tool_call_dialect(family);
-    if (tool_choice.is_object() && tool_choice.contains("function")) {
-        if (tool_choice["function"].value("name", "").empty())
-            return true;  // an object without a name forces nothing
-        return d.json_envelope_open != nullptr ||
-               (d.forced_envelope != nullptr && (d.native_token == nullptr || gemma_native_tool_call));
+    switch (parse_tool_choice(tool_choice).kind) {
+        case ToolChoice::Kind::kNamed:
+            return d.json_envelope_open != nullptr || d.forced_envelope != nullptr;
+        case ToolChoice::Kind::kRequired:
+            return d.json_envelope_open != nullptr;
+        case ToolChoice::Kind::kAuto:
+        case ToolChoice::Kind::kNone:
+            return true;  // forces nothing
     }
-    if (tool_choice.is_string() && tool_choice.get<std::string>() == "required")
-        return d.json_envelope_open != nullptr;
     return true;
 }
 
 bool tool_choice_runs_as_auto(imp::ChatTemplateFamily family, const json& tool_choice,
                               bool gemma_native_tool_call) {
-    if (family != imp::ChatTemplateFamily::GEMMA || !gemma_native_tool_call)
-        return false;
-    if (tool_choice.is_object() && tool_choice.contains("function"))
-        return !tool_choice["function"].value("name", "").empty();
-    return tool_choice.is_string() && tool_choice.get<std::string>() == "required";
+    return family == imp::ChatTemplateFamily::GEMMA && gemma_native_tool_call &&
+           parse_tool_choice(tool_choice).forces();
 }
 
 std::vector<std::pair<std::string, std::string>> collect_tool_constraint(imp::ChatTemplateFamily family,
@@ -174,12 +185,10 @@ std::vector<std::pair<std::string, std::string>> collect_tool_constraint(imp::Ch
     if (tool_call_dialect(family).json_envelope_open == nullptr)
         return out;
 
-    std::string forced_name;
-    if (tool_choice.is_object() && tool_choice.contains("function"))
-        forced_name = tool_choice["function"].value("name", "");
-    const bool required = tool_choice.is_string() && tool_choice.get<std::string>() == "required";
-    if (forced_name.empty() && !required)
+    const ToolChoice tc = parse_tool_choice(tool_choice);
+    if (!tc.forces())
         return out;
+    const std::string& forced_name = tc.name;  // empty for "required"
 
     for (const auto& tool : tools) {
         if (!tool.contains("function"))
@@ -198,19 +207,18 @@ std::vector<std::pair<std::string, std::string>> collect_tool_constraint(imp::Ch
 }
 
 ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family, const json& tools,
-                                                 const json& tool_choice, bool gemma_native_tool_call) {
+                                                 const json& tool_choice) {
     // The envelope carries the name, so the body IS the arguments object and only a FORCED single
     // function maps onto the plain parameter schema. "required"/auto would need a name enum inside the
     // header (follow-up). Gemma-4 gets a JSON body: tool_call_gemma.cpp parses it next to its own syntax.
     const ToolCallDialect& d = tool_call_dialect(family);
-    if (d.forced_envelope == nullptr || (d.native_token != nullptr && !gemma_native_tool_call) ||
-        tools.empty())
+    // No dialect has both a forced envelope and a native token (ToolCallDialectRegistry test).
+    if (d.forced_envelope == nullptr || tools.empty())
         return {};
-    if (!tool_choice.is_object() || !tool_choice.contains("function"))
+    const ToolChoice tc = parse_tool_choice(tool_choice);
+    if (tc.kind != ToolChoice::Kind::kNamed)
         return {};
-    std::string forced = tool_choice["function"].value("name", "");
-    if (forced.empty())
-        return {};
+    const std::string& forced = tc.name;
     for (const auto& tool : tools) {
         if (!tool.contains("function"))
             continue;
@@ -226,6 +234,19 @@ ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family,
     return {};
 }
 
+std::string unbuildable_tool_constraint(const std::vector<std::pair<std::string, std::string>>& tools,
+                                        bool xml, bool bare_args) {
+    auto builds = [&](const std::vector<std::pair<std::string, std::string>>& set) {
+        if (bare_args)
+            return set.size() == 1 && imp::build_bare_args_schema(set[0].second) != nullptr;
+        return (xml ? imp::build_xml_tool_call_schema(set) : imp::build_tool_call_schema(set)) != nullptr;
+    };
+    for (const auto& t : tools)
+        if (!builds({t}))
+            return t.first;
+    return builds(tools) ? std::string() : tools.empty() ? std::string("(none)") : tools.front().first;
+}
+
 std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     imp::ChatTemplateFamily family, const json& tools, const json& tool_choice) {
     std::vector<std::pair<std::string, std::string>> out;
@@ -236,10 +257,8 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
         return out;
     // Optional strict enforcement applies only when the model is FREE to choose (tool_choice
     // auto/absent); a forced function or "required" takes the forced-envelope path
-    // (collect_tool_constraint) instead, and "none"/unknown suppress tools.
-    if (tool_choice.is_object())
-        return out;
-    if (tool_choice.is_string() && tool_choice.get<std::string>() != "auto")
+    // (collect_tool_constraint) instead, and "none" suppresses tools.
+    if (parse_tool_choice(tool_choice).kind != ToolChoice::Kind::kAuto)
         return out;
 
     // `strict` is per-function (OpenAI API): a tool without enforcement, or with no properties to
@@ -256,11 +275,16 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
         if (name.empty())
             return {};  // an unnameable tool cannot enter the enum
         const bool strict = fn.value("strict", false);
-        const bool enforceable_params = classify_tool_params(fn) == ToolParams::kProps;
+        const ToolParams params = classify_tool_params(fn);
         any_strict = any_strict || strict;
-        out.emplace_back(std::move(name), (strict && enforceable_params)
-                                              ? dump_safe(fn["parameters"])
-                                              : std::string(kFreeFormParams));
+        // A strict tool closed to keys (additionalProperties false) is `{}`, which binds on XML too; a bare
+        // {"type":"object"} stays any JSON object (#1597: a free-text bash tool), JSON dialect only.
+        const bool closed = params == ToolParams::kNone && fn.contains("parameters") &&
+                            fn["parameters"].value("additionalProperties", true) == false;
+        out.emplace_back(std::move(name), !strict                        ? std::string(kFreeFormParams)
+                                          : closed                       ? std::string(kNoArgsParams)
+                                          : params == ToolParams::kProps ? dump_safe(fn["parameters"])
+                                                                         : std::string(kFreeFormParams));
     }
     // No tool asked for enforcement: the prompt hint is what the caller wanted.
     if (!any_strict)

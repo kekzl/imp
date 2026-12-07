@@ -2,6 +2,7 @@
 // expert FFN and the miss gather run beside the
 // routed GEMVs; joins keep the add order, so output bits match the serial path.
 #include "exec/moe/moe_runner.h"
+#include "exec/moe/moe_defer_topk_decision.h"
 #include "exec/layer_shape.h"
 #include "model/model.h"
 #include "core/dispatch_policy_fwd.h"
@@ -290,13 +291,27 @@ bool MoeRunner::defer_topk_to_resolve_(int layer, const Tensor& logits, int top_
     const auto& prof = svc_.model->profile();
     const auto& diag = diagnostics_section(svc_.dispatch_policy());
     // Softmax, or sigmoid with an optional selection-only bias; the scores fit the resolve block's stamps.
-    const int64_t scores = logits.shape[1] * (score_bias != nullptr ? 2 : 1);
-    return logits.shape[0] == 1 && decode_fast && (sigmoid || score_bias == nullptr) && !grp.active() &&
-           scores <= kDevRouteMaxScores && top_k <= kDevExpertMaxTopK &&
-           svc_.moe.routing_buffers.pool != nullptr && svc_.dev_expert_cache.layer_ready(layer) &&
-           ly.nvfp4_moe_up_ptr == nullptr && !prof.moe_expert_bias_glu && !prof.expert_out_scale &&
-           nvfp4_host_decode_ready(ly, layer, svc_.expert_cache, svc_.moe, top_k) &&
-           diag.moe_expert_hist.empty() && diag.moe_expert_trace.empty() && !debug_forward_enabled();
+    DeferTopkInputs in;
+    in.one_row = logits.shape[0] == 1;
+    in.decode_fast = decode_fast;
+    in.sigmoid = sigmoid;
+    in.score_bias = score_bias != nullptr;
+    in.group_limited = grp.active();
+    in.n_scores = logits.shape[1] * (score_bias != nullptr ? 2 : 1);
+    in.top_k = top_k;
+    in.max_scores = kDevRouteMaxScores;
+    in.max_top_k = kDevExpertMaxTopK;
+    in.routing_pool = svc_.moe.routing_buffers.pool != nullptr;
+    in.cache_layer_ready = svc_.dev_expert_cache.layer_ready(layer);
+    in.fused_up = ly.nvfp4_moe_up_ptr != nullptr;
+    in.expert_bias_glu = prof.moe_expert_bias_glu;
+    in.expert_out_scale = prof.expert_out_scale;
+    in.expert_hist = !diag.moe_expert_hist.empty();
+    in.expert_trace = !diag.moe_expert_trace.empty();
+    in.debug_forward = debug_forward_enabled();
+    // Probed last, only when every cheaper term passes (as the && chain did): it walks the expert tables.
+    in.host_decode_ready = true;
+    return can_defer_topk(in) && nvfp4_host_decode_ready(ly, layer, svc_.expert_cache, svc_.moe, top_k);
 }
 
 void MoeRunner::run_topk_or_defer_(int layer, const Tensor& logits, int top_k, bool sigmoid, bool normalize,

@@ -5,10 +5,15 @@
 
 #include "compute/attention_dispatch_decision.h"
 #include "core/dispatch_policy.h"
+#include "exec/hc_write_defer_decision.h"
+#include "exec/moe/moe_defer_topk_decision.h"
 #include "exec/moe/moe_prefill_decision.h"
 #include "exec/moe/moe_imbalance.h"
 
 #include <gtest/gtest.h>
+
+#include <iterator>
+#include <utility>
 
 using namespace imp;
 
@@ -364,4 +369,72 @@ TEST(MoeLaunchRows, EmptyAndDegenerateInputsAreZero) {
     EXPECT_EQ(r.total_rows, 0);
     EXPECT_EQ(moe_launch_rows(nullptr, 4).max_rows, 0);
     EXPECT_EQ(moe_launch_rows(offsets, 0).total_rows, 0);
+}
+
+// B-182 H-4: the deferred top-k writes the routing late, so each reader of it and each path the
+// resolve kernel does not serve must veto. Every single term flipped from the deferring baseline
+// (Qwen4 decode: softmax, one row, cache warm) must turn the decision off.
+TEST(MoeDeferTopk, EveryTermVetoes) {
+    using imp::DeferTopkInputs;
+    DeferTopkInputs ok;
+    ok.one_row = ok.decode_fast = ok.routing_pool = ok.cache_layer_ready = ok.host_decode_ready = true;
+    ok.n_scores = 256;
+    ok.top_k = 8;
+    ok.max_scores = 4096;
+    ok.max_top_k = 32;
+    ASSERT_TRUE(imp::can_defer_topk(ok));
+    const std::pair<const char*, void (*)(DeferTopkInputs&)> flips[] = {
+        {"two rows", [](DeferTopkInputs& i) { i.one_row = false; }},
+        {"not decode_fast", [](DeferTopkInputs& i) { i.decode_fast = false; }},
+        {"softmax with bias", [](DeferTopkInputs& i) { i.score_bias = true; }},
+        {"group limit", [](DeferTopkInputs& i) { i.group_limited = true; }},
+        {"too many scores", [](DeferTopkInputs& i) { i.n_scores = 4097; }},
+        {"top_k too large", [](DeferTopkInputs& i) { i.top_k = 33; }},
+        {"no routing pool", [](DeferTopkInputs& i) { i.routing_pool = false; }},
+        {"cache layer cold", [](DeferTopkInputs& i) { i.cache_layer_ready = false; }},
+        {"fused gate|up", [](DeferTopkInputs& i) { i.fused_up = true; }},
+        {"expert GLU bias", [](DeferTopkInputs& i) { i.expert_bias_glu = true; }},
+        {"expert out scale", [](DeferTopkInputs& i) { i.expert_out_scale = true; }},
+        {"host decode not ready", [](DeferTopkInputs& i) { i.host_decode_ready = false; }},
+        {"expert histogram", [](DeferTopkInputs& i) { i.expert_hist = true; }},
+        {"expert trace", [](DeferTopkInputs& i) { i.expert_trace = true; }},
+        {"debug forward", [](DeferTopkInputs& i) { i.debug_forward = true; }},
+    };
+    for (const auto& [name, flip] : flips) {
+        DeferTopkInputs in = ok;
+        flip(in);
+        EXPECT_FALSE(imp::can_defer_topk(in)) << name;
+    }
+    DeferTopkInputs sig = ok;
+    sig.sigmoid = sig.score_bias = true;
+    sig.n_scores = 512;
+    EXPECT_TRUE(imp::can_defer_topk(sig)) << "sigmoid with a selection bias (Kimi) defers";
+    sig.n_scores = 4096;
+    EXPECT_TRUE(imp::can_defer_topk(sig)) << "the limit is inclusive";
+}
+
+// B-182 H-2: block i's gated-residual hc_write moves into block i+1's hc_read only when nothing reads
+// or rewrites the block output in between. Every single term flipped from an inner Qwen4 decode block
+// must turn the deferral off.
+TEST(HcWriteDefer, EveryTermVetoes) {
+    using imp::HcWriteDeferInputs;
+    const HcWriteDeferInputs ok;
+    ASSERT_TRUE(imp::can_defer_hc_write(ok));
+    bool HcWriteDeferInputs::* const terms[] = {
+        &HcWriteDeferInputs::last_block,
+        &HcWriteDeferInputs::looped,
+        &HcWriteDeferInputs::debug_forward,
+        &HcWriteDeferInputs::layer_out_scale,
+        &HcWriteDeferInputs::pli_gate,
+        &HcWriteDeferInputs::next_ple_key,
+        &HcWriteDeferInputs::cvec,
+        &HcWriteDeferInputs::sae,
+        &HcWriteDeferInputs::prefill_deepstack,
+    };
+    for (size_t t = 0; t < std::size(terms); ++t) {
+        HcWriteDeferInputs in = ok;
+        in.*terms[t] = true;
+        EXPECT_FALSE(imp::can_defer_hc_write(in)) << "term " << t;
+    }
+    EXPECT_EQ(std::size(terms), sizeof(HcWriteDeferInputs)) << "a new term needs a row here";
 }

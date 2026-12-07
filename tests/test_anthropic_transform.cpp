@@ -297,6 +297,17 @@ TEST(AnthropicToolChoice, NamedToolMapsToFunction) {
     EXPECT_EQ(tc["function"].value("name", ""), "get_weather");
 }
 
+// B-179: an unknown type, a non-object or "tool" without a name ran as "auto" with 200 (2026-04-23 ..
+// 2026-12-07). They throw RouteUnsupported (400), as the chat and Responses routes answer.
+TEST(AnthropicToolChoice, UnknownOrNamelessChoicesAreRefused) {
+    for (const json& tc : {json{{"type", "allowed_tools"}}, json{{"type", "tool"}},
+                           json{{"type", "tool"}, {"name", ""}}, json(42), json{{"type", 7}}}) {
+        json req = base_request();
+        req["tool_choice"] = tc;
+        EXPECT_THROW(anthropic_to_openai_body(req), std::invalid_argument) << tc.dump();
+    }
+}
+
 TEST(AnthropicToolChoice, StringPassthrough) {
     // A client that already supplied the OpenAI string form is kept as-is.
     json req = base_request();
