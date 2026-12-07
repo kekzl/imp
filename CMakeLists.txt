@@ -1794,6 +1794,7 @@ if(IMP_BUILD_TESTS)
         tests/test_gdn.cpp
         tests/test_gdn_batched.cpp
         tests/test_gdn_ragged_riders.cpp
+        tests/test_gdn_gated_norm.cpp
         tests/test_kda.cpp
         tests/test_moe_group_topk.cpp
         tests/test_ple_batched.cpp

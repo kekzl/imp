@@ -132,7 +132,8 @@ void gdn_scan_chunkpar_bf16(const GdnChunkparArgs<__nv_bfloat16>& a);
 // Processes all tokens × heads in one launch.
 // sigmoid_gate: Qwen4Exp output_gate_type=sigmoid; false = SiLU (Qwen3.5/3.6 hidden_act).
 void gdn_rmsnorm_gated_silu(half* y, const half* gate, const half* weight, float eps, int n_tokens,
-                            int n_heads, int head_dim, cudaStream_t stream, bool sigmoid_gate = false);
+                            int n_heads, int head_dim, cudaStream_t stream, bool sigmoid_gate = false,
+                            bool block_form = false);  // tests: the block-per-head kernel (reference)
 
 // Reference multi-token GDN scan: deliberately unfused, state in global memory, per-token
 // serial loop; L2-norm via shared-memory reductions (no register-cached state). Same

@@ -52,9 +52,59 @@ __global__ void gdn_rmsnorm_gated_silu_kernel(
     y[base + d] = __float2half(normed * silu_g);
 }
 
+// head_dim 128 as one warp per (token, head), 8 rows per block: lane l holds d = l + 32 i. The block
+// kernel's smem tree (stride 64 .. 1, s[d] += s[d + stride] over rounded squares) runs as strides 64
+// and 32 inside the lane, then shfl_down 16 .. 1: the same pairs, so the same sum. The block form spent
+// 241 us per 8192-row chunk of Qwen4-35B-A3B (32 heads) on its 7 barriers, the bytes need ~124.
+constexpr int kWarpRows = 8;
+
+__global__ void __launch_bounds__(kWarpRows * 32) gdn_rmsnorm_gated_silu_warp_kernel(
+    half* __restrict__ y, const half* __restrict__ gate, const half* __restrict__ weight, float eps,
+    int n_rows, int gate_act) {
+    constexpr int kHd = 128;
+    const int row = static_cast<int>((blockIdx.x * kWarpRows) + (threadIdx.x >> 5));
+    const int lane = static_cast<int>(threadIdx.x & 31);
+    pdl_wait();
+    if (row >= n_rows)
+        return;
+    const int64_t base = static_cast<int64_t>(row) * kHd;
+    float v[4], g[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int d = lane + (32 * i);
+        v[i] = __half2float(y[base + d]);
+        g[i] = __half2float(gate[base + d]);
+    }
+    // s[l] after stride 64 and 32: (sq0 + sq2) + (sq1 + sq3), squares rounded as the smem stores were.
+    float s = __fadd_rn(__fadd_rn(__fmul_rn(v[0], v[0]), __fmul_rn(v[2], v[2])),
+                        __fadd_rn(__fmul_rn(v[1], v[1]), __fmul_rn(v[3], v[3])));
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1)
+        s = __fadd_rn(s, __shfl_down_sync(0xffffffffu, s, off));
+    s = __shfl_sync(0xffffffffu, s, 0);
+    const float inv_rms = rsqrtf((s / static_cast<float>(kHd)) + eps);
+    pdl_trigger();
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int d = lane + (32 * i);
+        const float normed = v[i] * inv_rms * __half2float(weight[d]);
+        const float silu_g = gate_act ? 1.0f / (1.0f + expf(-g[i])) : g[i] / (1.0f + expf(-g[i]));
+        y[base + d] = __float2half(normed * silu_g);
+    }
+}
+
 // Fused RMSNormGated + SiLU
 void gdn_rmsnorm_gated_silu(half* y, const half* gate, const half* weight, float eps, int n_tokens,
-                            int n_heads, int head_dim, cudaStream_t stream, bool sigmoid_gate) {
+                            int n_heads, int head_dim, cudaStream_t stream, bool sigmoid_gate,
+                            bool block_form) {
+    if (head_dim == 128 && !block_form) {
+        const int n_rows = n_tokens * n_heads;
+        pdl::enable_kernel(gdn_rmsnorm_gated_silu_warp_kernel);
+        pdl::launch(gdn_rmsnorm_gated_silu_warp_kernel, dim3((n_rows + kWarpRows - 1) / kWarpRows),
+                    dim3(kWarpRows * 32), 0, stream, y, gate, weight, eps, n_rows, sigmoid_gate ? 1 : 0);
+        IMP_CUDA_CHECK_LAUNCH();
+        return;
+    }
     size_t smem = head_dim * sizeof(float);
     dim3 grid(n_tokens, n_heads);
     pdl::enable_kernel(gdn_rmsnorm_gated_silu_kernel);
