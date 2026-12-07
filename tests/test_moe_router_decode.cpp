@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace imp {
@@ -138,8 +139,8 @@ TEST(MoeRouterDecode, Fp32InputGemvPipelinedBitIdentical) {
 // The FP16-input gate GEMV (Nemotron-3-Nano decode router, 128 x 2688): the pipelined kernel adds in the
 // reference kernel's per-lane order, so the logits match it bit for bit.
 TEST(MoeRouterDecode, Fp16InputGemvPipelinedBitIdentical) {
-    for (const int K : {2688, 2830, 300}) {
-        const int ne = 128;
+    for (const auto [K, ne] : {std::pair{2688, 128}, std::pair{2830, 128}, std::pair{300, 128},
+                               std::pair{2048, 256}, std::pair{2304, 256}, std::pair{2048, 129}}) {
         std::mt19937 rng(K);
         std::normal_distribution<float> nd(0.0f, 1.0f);
         std::vector<half> w(static_cast<size_t>(ne) * K), x(K);
