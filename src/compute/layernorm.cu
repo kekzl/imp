@@ -38,11 +38,12 @@ __device__ __forceinline__ float rms_weight(__half w) { return __half2float(w); 
 __device__ __forceinline__ void rms_store(float* p, float v) { *p = v; }
 __device__ __forceinline__ void rms_store(__half* p, float v) { *p = __float2half(v); }
 
-// One FP32-input RMSNorm row.
-template <typename TW, typename TO>
+// One FP32-input RMSNorm row; kPost multiplies each output by post_scale after the weight.
+template <typename TW, typename TO, bool kPost = false>
 __device__ __forceinline__ void rmsnorm_fp32_row(const float* __restrict__ x_row,
                                                  const TW* __restrict__ weight, TO* __restrict__ out_row,
-                                                 int d_model, float eps, float weight_offset) {
+                                                 int d_model, float eps, float weight_offset,
+                                                 float post_scale = 1.0f) {
     float sum_sq = 0.0f;
     for (int i = threadIdx.x; i < d_model; i += blockDim.x) {
         const float v = x_row[i];
@@ -58,7 +59,8 @@ __device__ __forceinline__ void rmsnorm_fp32_row(const float* __restrict__ x_row
     const float inv_rms = s_inv_rms;
 
     for (int i = threadIdx.x; i < d_model; i += blockDim.x) {
-        rms_store(&out_row[i], x_row[i] * inv_rms * (rms_weight(weight[i]) + weight_offset));
+        const float v = x_row[i] * inv_rms * (rms_weight(weight[i]) + weight_offset);
+        rms_store(&out_row[i], kPost ? v * post_scale : v);
     }
 }
 
@@ -280,14 +282,84 @@ void rmsnorm_fp32_to_fp16(const Tensor& x_fp32, const Tensor& weight, Tensor& ou
                 static_cast<__half*>(out_fp16.data), d_model, eps, weight_offset);
 }
 
+// The Gemma-4 router input: rmsnorm, then x post_scale (1/sqrt(d)) in the same kernel (was a scale_fp32
+// launch after it), launched with PDL.
+__global__ void rmsnorm_fp32_router_kernel(const float* __restrict__ x, const __half* __restrict__ weight,
+                                           float* __restrict__ out, int d_model, float eps,
+                                           float weight_offset, float post_scale) {
+    const int64_t off = static_cast<int64_t>(blockIdx.x) * d_model;
+    pdl_wait();  // x is the residual stream the previous kernel wrote
+    pdl_trigger();
+    rmsnorm_fp32_row<__half, float, true>(x + off, weight, out + off, d_model, eps, weight_offset,
+                                          post_scale);
+}
+
+// Register form of the router norm for d_model <= 512 x kPer: weights loaded before the grid dependency, x
+// read once into registers, same thread ownership and add order as rmsnorm_fp32_row (bit-identical).
+// Gemma-4-26B-A4B decode: the two-pass kernel took 3.73 us per layer.
+template <int kPer>
+__global__ void __launch_bounds__(512) rmsnorm_fp32_router_regs_kernel(const float* __restrict__ x,
+                                                                       const __half* __restrict__ weight,
+                                                                       float* __restrict__ out, int d_model,
+                                                                       float eps, float weight_offset,
+                                                                       float post_scale) {
+    const int tid = static_cast<int>(threadIdx.x);
+    const int nt = static_cast<int>(blockDim.x);
+    const int64_t off = static_cast<int64_t>(blockIdx.x) * d_model;
+    float wv[kPer], xv[kPer];
+#pragma unroll
+    for (int j = 0; j < kPer; ++j) {
+        const int i = tid + (j * nt);
+        wv[j] = i < d_model ? rms_weight(weight[i]) + weight_offset : 0.0f;
+    }
+    pdl_wait();  // x is the residual stream the previous kernel wrote
+    pdl_trigger();
+#pragma unroll
+    for (int j = 0; j < kPer; ++j) {
+        const int i = tid + (j * nt);
+        xv[j] = i < d_model ? x[off + i] : 0.0f;
+    }
+    float sum_sq = 0.0f;
+#pragma unroll
+    for (int j = 0; j < kPer; ++j)
+        if (tid + (j * nt) < d_model)
+            sum_sq += xv[j] * xv[j];
+    sum_sq = block_reduce_sum(sum_sq);
+    __shared__ float s_inv_rms;
+    if (tid == 0)
+        s_inv_rms = rsqrtf((sum_sq / static_cast<float>(d_model)) + eps);
+    __syncthreads();
+    const float inv_rms = s_inv_rms;
+#pragma unroll
+    for (int j = 0; j < kPer; ++j) {
+        const int i = tid + (j * nt);
+        if (i < d_model) {
+            const float v = xv[j] * inv_rms * wv[j];
+            out[off + i] = v * post_scale;
+        }
+    }
+}
+
 void rmsnorm_fp32_to_fp32(const Tensor& x_fp32, const Tensor& weight, float* out_fp32, int rows, int d_model,
-                          float eps, cudaStream_t stream, float weight_offset) {
+                          float eps, cudaStream_t stream, float weight_offset, float post_scale,
+                          bool reference) {
     if (rows == 0 || d_model == 0)
         return;
     const int block = 512;
-    pdl::launch(rmsnorm_fp32_in_kernel<__half, float>, dim3(rows), dim3(block), 0, stream,
+    constexpr int kPer = 8;
+    if (!reference && d_model <= block * kPer) {
+        pdl::enable_kernel(rmsnorm_fp32_router_regs_kernel<kPer>);
+        pdl::launch(rmsnorm_fp32_router_regs_kernel<kPer>, dim3(rows), dim3(block), size_t(0), stream,
+                    static_cast<const float*>(x_fp32.data), static_cast<const __half*>(weight.data), out_fp32,
+                    d_model, eps, weight_offset, post_scale);
+        IMP_CUDA_CHECK_LAUNCH();
+        return;
+    }
+    pdl::enable_kernel(rmsnorm_fp32_router_kernel);
+    pdl::launch(rmsnorm_fp32_router_kernel, dim3(rows), dim3(block), size_t(0), stream,
                 static_cast<const float*>(x_fp32.data), static_cast<const __half*>(weight.data), out_fp32,
-                d_model, eps, weight_offset);
+                d_model, eps, weight_offset, post_scale);
+    IMP_CUDA_CHECK_LAUNCH();
 }
 
 void layernorm_pdl_register() {

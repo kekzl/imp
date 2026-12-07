@@ -40,10 +40,11 @@ void rmsnorm_fp16_rowblock(const Tensor& x, const Tensor& weight, Tensor& out, i
 void rmsnorm_fp32_to_fp16(const Tensor& x_fp32, const Tensor& weight, Tensor& out_fp16, float eps = 1e-5f,
                           cudaStream_t stream = nullptr, float weight_offset = 0.0f);
 
-// RMSNorm with FP32 input and FP32 output (FP16 weight). Used for Gemma-4 ggml
-// MMVQ prefill to keep full FP32 precision through norm → Q8_1 quantization.
+// RMSNorm with FP32 input and FP32 output (FP16 weight), each output times post_scale: the Gemma-4 router
+// input (post_scale = 1/sqrt(d)).
 void rmsnorm_fp32_to_fp32(const Tensor& x_fp32, const Tensor& weight, float* out_fp32, int rows, int d_model,
-                          float eps = 1e-5f, cudaStream_t stream = nullptr, float weight_offset = 0.0f);
+                          float eps = 1e-5f, cudaStream_t stream = nullptr, float weight_offset = 0.0f,
+                          float post_scale = 1.0f, bool reference = false);  // tests: two-pass kernel
 
 // True LayerNorm with residual add (#836, encoder post-LN):
 //   out = ((x+residual) - mean) / sqrt(var+eps) * weight + bias

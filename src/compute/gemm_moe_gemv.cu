@@ -6,6 +6,8 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <mma.h>
+#include "core/pdl_device.cuh"
+#include "core/pdl_launch.cuh"
 
 namespace imp {
 
@@ -260,13 +262,18 @@ void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaSt
     IMP_CUDA_CHECK_LAUNCH();
 }
 
-// FP32-input variant: avoids FP16 truncation of router input for MoE precision.
+// FP32-input variant: avoids FP16 truncation of router input for MoE precision. One warp per expert row;
+// kU > 1 issues kU iterations' loads before their adds, same per-lane add order (bit-identical to kU = 1).
+// Gemma-4-26B-A4B decode, 128 x 2816 weights: kU = 1 took 5.17 us per layer.
+template <int kU>
 __global__ void gemv_gate_fp32_fp32input_kernel(const half* __restrict__ W, const float* __restrict__ x,
                                                 float* __restrict__ y, int M, int K) {
     const int warps_per_block = blockDim.x / 32;
     const int warp_id = threadIdx.x / 32;
     const int lane = threadIdx.x % 32;
     const int row = (blockIdx.x * warps_per_block) + warp_id;
+    pdl_wait();  // x is the router norm's output
+    pdl_trigger();
 
     if (row >= M)
         return;
@@ -278,7 +285,26 @@ __global__ void gemv_gate_fp32_fp32input_kernel(const half* __restrict__ W, cons
     const int K2 = K / 2;
     const half2* W2 = reinterpret_cast<const half2*>(W_row);
 
-    for (int i = lane; i < K2; i += 32) {
+    int i = lane;
+    if constexpr (kU > 1) {
+        for (; i + (32 * (kU - 1)) < K2; i += 32 * kU) {
+            half2 w[kU];
+            float x0[kU], x1[kU];
+#pragma unroll
+            for (int u = 0; u < kU; ++u) {
+                const int j = i + (32 * u);
+                w[u] = W2[j];
+                x0[u] = x[static_cast<ptrdiff_t>(j * 2)];
+                x1[u] = x[(j * 2) + 1];
+            }
+#pragma unroll
+            for (int u = 0; u < kU; ++u) {
+                sum += __half2float(w[u].x) * x0[u];
+                sum += __half2float(w[u].y) * x1[u];
+            }
+        }
+    }
+    for (; i < K2; i += 32) {
         half2 w = W2[i];
         sum += __half2float(w.x) * x[static_cast<ptrdiff_t>(i * 2)];
         sum += __half2float(w.y) * x[(i * 2) + 1];
@@ -293,8 +319,16 @@ __global__ void gemv_gate_fp32_fp32input_kernel(const half* __restrict__ W, cons
         y[row] = sum;
 }
 
-void gemv_gate_fp32_fp32input(const half* W, const float* x, float* y, int M, int K, cudaStream_t stream) {
-    gemv_gate_fp32_fp32input_kernel<<<gemv_blocks(M), kGemvThreads, 0, stream>>>(W, x, y, M, K);
+void gemv_gate_fp32_fp32input(const half* W, const float* x, float* y, int M, int K, cudaStream_t stream,
+                              bool reference) {
+    if (reference) {
+        gemv_gate_fp32_fp32input_kernel<1><<<gemv_blocks(M), kGemvThreads, 0, stream>>>(W, x, y, M, K);
+        IMP_CUDA_CHECK_LAUNCH();
+        return;
+    }
+    pdl::enable_kernel(gemv_gate_fp32_fp32input_kernel<8>);
+    pdl::launch(gemv_gate_fp32_fp32input_kernel<8>, dim3(gemv_blocks(M)), dim3(kGemvThreads), size_t(0),
+                stream, W, x, y, M, K);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
