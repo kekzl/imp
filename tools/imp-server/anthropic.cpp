@@ -251,6 +251,16 @@ json convert_tools(const json& anth_tools) {
     for (const auto& t : anth_tools) {
         if (!t.is_object())
             continue;
+        // Anthropic-defined (bash_20250124, text_editor_*) and server tools (web_search_*, code_execution_*)
+        // carry no input_schema: they became a nameless-schema function the model could not use. 400.
+        if (const std::string ty = t.contains("type") && t["type"].is_string() ? t["type"].get<std::string>()
+                                                                               : "";
+            !ty.empty() && ty != "custom") {
+            const std::string why = "tool type \"" + ty +
+                                    "\" is an Anthropic-defined or server tool; declare it as a custom tool "
+                                    "with an input_schema";
+            throw RouteUnsupported("tools", "/v1/messages", why.c_str());
+        }
         json fn = {
             {"name", t.value("name", "")},
             {"description", t.value("description", "")},
@@ -307,6 +317,27 @@ std::string flatten_system(const json& system_field) {
         }
     }
     return out;
+}
+
+// Structured outputs: output_config.format (and the deprecated top-level output_format)
+// {type: "json_schema", schema} -> OpenAI response_format json_schema. Read by nothing before, so the
+// reply came back unconstrained with 200. Another format type is a 400; an explicit response_format wins.
+void map_output_format_(const json& anth, json& oai) {
+    const json* fmt = nullptr;
+    if (anth.contains("output_config") && anth["output_config"].is_object() &&
+        anth["output_config"].contains("format"))
+        fmt = &anth["output_config"]["format"];
+    else if (anth.contains("output_format"))
+        fmt = &anth["output_format"];
+    if (fmt == nullptr || fmt->is_null() || oai.contains("response_format"))
+        return;
+    if (!fmt->is_object() || fmt->value("type", "") != "json_schema" || !fmt->contains("schema") ||
+        !(*fmt)["schema"].is_object())
+        throw RouteUnsupported("output_config.format", "/v1/messages",
+                               "only {\"type\":\"json_schema\",\"schema\":{...}} is served");
+    oai["response_format"] = {{"type", "json_schema"},
+                              {"json_schema",
+                               {{"name", "output"}, {"schema", (*fmt)["schema"]}, {"strict", true}}}};
 }
 
 }  // namespace
@@ -388,6 +419,7 @@ json anthropic_to_openai_body(const json& anth) {
     if (anth.contains("output_config") && anth["output_config"].is_object() &&
         anth["output_config"].contains("effort") && anth["output_config"]["effort"].is_string())
         oai["reasoning_effort"] = anth["output_config"]["effort"];
+    map_output_format_(anth, oai);
 
     // Extended-thinking control as vLLM maps it (serving.py _handle_thinking): no `thinking` (or an
     // unknown type) sets nothing, the template default applies; disabled/between_tools sets

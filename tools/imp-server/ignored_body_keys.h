@@ -57,9 +57,9 @@ inline constexpr std::string_view kCompletions[] = {"model",     "prompt",      
 inline constexpr std::string_view kInfillOnly[] = {"input_prefix", "input_suffix", "input_extra",
                                                    "n_predict"};
 inline constexpr std::string_view kMessages[] = {
-    "model",         "messages",       "system",         "max_tokens",  "max_completion_tokens",
-    "metadata",      "stop_sequences", "tools",          "tool_choice", "thinking",
-    "output_config", "guided_regex",   "guided_grammar", "grammar",     "response_format"};
+    "model",          "messages", "system",          "max_tokens",   "max_completion_tokens", "metadata",
+    "stop_sequences", "tools",    "tool_choice",     "thinking",     "output_config",         "guided_regex",
+    "guided_grammar", "grammar",  "response_format", "output_format"};
 inline constexpr std::string_view kResponses[] = {
     "model", "input",     "instructions",      "tools", "tool_choice",          "parallel_tool_calls",
     "text",  "reasoning", "max_output_tokens", "store", "previous_response_id", "continue_final_message"};

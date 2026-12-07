@@ -262,15 +262,24 @@ bool anthropic_unreadable_block(const json& body, std::string& why) {
 // tool_choice naming a tool absent from `tools`, or requiring a call with no tools at all, is a
 // contradictory request: 400, not a degrade-to-prompt-hint (OpenAI parity).
 bool validate_tool_choice(const json& body, httplib::Response& res) {
-    if (!body.contains("tool_choice"))
-        return true;
-
     auto reject = [&res](const std::string& message) {
         res.status = 400;
         json err = {{"error", {{"message", message}, {"type", "invalid_request_error"}}}};
         res.set_content(dump_safe(err), "application/json");
         return false;
     };
+
+    // tools[] of a type other than function (OpenAI "custom" freeform tools) were read by no consumer:
+    // the model never saw them and answered as if no tool existed, at 200. /v1/responses maps custom
+    // tools itself and hands only functions on, so this sees chat bodies.
+    if (body.contains("tools") && body["tools"].is_array())
+        for (const auto& t : body["tools"])
+            if (t.is_object() && t.contains("type") && t["type"].is_string() && t["type"] != "function")
+                return reject("unsupported \"tools\" entry of type \"" + t["type"].get<std::string>() +
+                              "\" (only {\"type\":\"function\",\"function\":{...}} is served)");
+
+    if (!body.contains("tool_choice"))
+        return true;
 
     const json& tc = body["tool_choice"];
     const bool has_tools = body.contains("tools") && body["tools"].is_array() && !body["tools"].empty();
