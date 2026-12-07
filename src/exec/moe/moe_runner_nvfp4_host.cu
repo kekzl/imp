@@ -642,6 +642,8 @@ void MoeRunner::run_moe_decode_nvfp4_host(const MoeDecodeNvfp4HostArgs& a) {
         gemv_nvfp4_moe_decode(down_view, down_idx, up_buf, down_buf, d, eff, /*x_stride=*/eff, nk, stream);
     }
 
+    // B-182 H-3: a tail is summed in the same layer's phase 8; one left over would add into this layer.
+    IMP_CHECK(!tail_rows_.pending, "MoE layer %d: the previous host decode tail was never summed", a.layer);
     host_decode_tail(svc_, a, down_buf, expert_weights, shexp_overlap_.pending, tail_rows_);
 }
 
