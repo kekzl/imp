@@ -95,6 +95,8 @@ static void ssm_conv_silu_separate(const InferenceState& state, bool batched, vo
             ssm_conv1d_prefill(conv_st, xBC_in, w, b, xBC_out, conv_kernel, stream, state.d_chunk_len,
                                conv_prev ? conv_snap : nullptr, conv_prev ? state.d_snap_n : nullptr,
                                conv_prev);
+        } else if (ssm_conv1d_decode_silu(conv_st, xBC_in, w, b, xBC_out, conv_kernel, stream)) {
+            return;  // SiLU ran in the conv launch
         } else {
             ssm_conv1d_decode(conv_st, xBC_in, w, b, xBC_out, conv_kernel, stream);
         }

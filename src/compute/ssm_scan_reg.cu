@@ -4,6 +4,8 @@
 #include "compute/ssm_scan_reg.h"
 
 #include "core/logging.h"
+#include "core/pdl_device.cuh"
+#include "core/pdl_launch.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -68,8 +70,6 @@ __global__ void ssm_scan_reg_kernel(const half* __restrict__ x, const half* __re
     const int lane = threadIdx.x & 31;
     const int s_tid = threadIdx.x % S_TILES;
     const int d = (blockIdx.y * (kThreads / S_TILES)) + (threadIdx.x / S_TILES);
-    const int real_n = d_real_n ? min(n_tokens, __ldg(d_real_n)) : n_tokens;
-    const int snap_n = (h_snap && d_snap_n) ? min(n_tokens, __ldg(d_snap_n)) : 0;
 
     const int g = h / (n_heads / n_groups);
     const float a_log_h = A_log[h];
@@ -96,6 +96,12 @@ __global__ void ssm_scan_reg_kernel(const half* __restrict__ x, const half* __re
         else
             hs[i] = static_cast<const float*>(h_state)[idx];
     }
+    // Above: weights and this layer's own state (written only by its scan, steps back). Below: the
+    // predecessor's x / B / C / dt and the device token counts.
+    pdl_wait();
+    pdl_trigger();
+    const int real_n = d_real_n ? min(n_tokens, __ldg(d_real_n)) : n_tokens;
+    const int snap_n = (h_snap && d_snap_n) ? min(n_tokens, __ldg(d_snap_n)) : 0;
 
     // dt_val / a_bar depend on (t, h) only: lane l computes token blk + l, step() reads it by
     // shuffle. Same expressions as ssm_scan_kernel (bit-identity is the contract).
@@ -211,11 +217,13 @@ __global__ void ssm_scan_reg_kernel(const half* __restrict__ x, const half* __re
 template <int S_TILES, int SPT>
 void launch(const SsmScanArgs& a, bool fp16, bool fused) {
     const dim3 grid(a.n_heads, a.head_dim_ssm / (kThreads / S_TILES));
-#define IMP_SSM_REG(H16, FG)                                                                                 \
-    ssm_scan_reg_kernel<H16, FG, S_TILES, SPT>                                                               \
-        <<<grid, kThreads, 0, a.stream>>>(a.x, a.B, a.C, a.dt, a.A_log, a.D, a.dt_bias, a.h_state, a.y, a.z, \
-                                          a.n_tokens, a.n_heads, a.head_dim_ssm, a.n_groups, a.d_real_n,     \
-                                          a.h_snap, a.d_snap_n)
+#define IMP_SSM_REG(H16, FG)                                                                               \
+    do {                                                                                                   \
+        pdl::enable_kernel(ssm_scan_reg_kernel<H16, FG, S_TILES, SPT>);                                    \
+        pdl::launch(ssm_scan_reg_kernel<H16, FG, S_TILES, SPT>, grid, dim3(kThreads), size_t(0), a.stream, \
+                    a.x, a.B, a.C, a.dt, a.A_log, a.D, a.dt_bias, a.h_state, a.y, a.z, a.n_tokens,         \
+                    a.n_heads, a.head_dim_ssm, a.n_groups, a.d_real_n, a.h_snap, a.d_snap_n);              \
+    } while (0)
     if (fp16 && fused)
         IMP_SSM_REG(true, true);
     else if (fp16)

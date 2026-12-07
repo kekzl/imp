@@ -26,6 +26,12 @@ void ssm_conv1d_decode_f32_silu_batched(void* conv_state_pool, const int* seq_sl
 void ssm_conv1d_decode(void* conv_state, const Tensor& x_in, const Tensor& weight, const Tensor& bias,
                        Tensor& x_out, int conv_kernel, cudaStream_t stream);
 
+// ssm_conv1d_decode + silu_inplace in one PDL launch, same bits (ssm_conv_decode_silu.cu). false = not
+// served (conv kernel != 4, non-FP16 tensors): nothing launched, run the pair.
+[[nodiscard]] bool ssm_conv1d_decode_silu(void* conv_state, const Tensor& x_in, const Tensor& weight,
+                                          const Tensor& bias, Tensor& x_out, int conv_kernel,
+                                          cudaStream_t stream);
+
 // Batched Mamba2 conv1d decode: x_in/x_out [n_seq, channels]; row i uses the conv state of
 // pool slot seq_slots[i] (device table, stride in floats). Per row bit-identical to ssm_conv1d_decode.
 void ssm_conv1d_decode_batched(void* conv_state_pool, const int* seq_slots, int64_t conv_state_seq_stride,

@@ -450,6 +450,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/ssm_scan_reg.cu
     src/compute/ssm_scan_ssd.cu
     src/compute/ssm_conv_split.cu
+    src/compute/ssm_conv_decode_silu.cu
     src/compute/gated_residual.cu
     src/compute/gated_residual_prefill.cu
     src/compute/ple.cu
@@ -1806,6 +1807,7 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_body_nvfp4.cpp
         tests/test_ssm.cpp
         tests/test_ssm_scan_reg.cpp
+        tests/test_ssm_conv_decode_silu.cpp
         tests/test_ssm_scan_ssd.cpp
         tests/test_ssm_conv_split.cpp
         tests/test_ssm_conv_tile.cpp
