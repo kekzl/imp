@@ -80,7 +80,7 @@ done
 
 ```bash
 rg -n 'DISABLED_' tests                                                            # 9, read all
-awk -f .claude/skills/find-stubs/tests_without_assertions.awk $(find tests -name '*.cpp' -o -name '*.cu')   # 16, all explained
+awk -f .claude/skills/find-stubs/tests_without_assertions.awk $(find tests -name '*.cpp' -o -name '*.cu')   # 24 at 1ecb1076, all explained (script header)
 python3 tools/check_test_lanes.py --report                                         # per-module unit / no-CI macro counts, delta vs base
 rg -c 'GTEST_SKIP' tests | awk -F: '{s+=$2} END {print s}'                          # 208, mostly legitimate (no GPU, no model)
 ```
