@@ -126,6 +126,7 @@ imp::(anonymous namespace)::ple_ngram_gather_kernel	sm_120a	40	128	0
 imp::inkling::(anonymous namespace)::rows_softmax_k	sm_120a	40	128	0
 imp::(anonymous namespace)::ple_conv_add_kernel	sm_120a	40	32	0
 imp::inkling::(anonymous namespace)::mix_out_k	sm_120a	40	24	0
+imp::post_decode_step_kernel	sm_120a	40	24	0
 imp::(anonymous namespace)::gemv_dp4a_multi_kernel	sm_120a	40	16	0
 void imp::gemv_dp4a_fp32_kernel<imp::DequantTraits<(imp::DPQTag)6>, 1>	sm_120a	40	16	0
 void imp::gemv_dp4a_gate_up_kernel<imp::DequantTraits<(imp::DPQTag)6>, 1>	sm_120a	40	16	0
@@ -138,7 +139,6 @@ void imp::gemv_dp4a_kpar_kernel<imp::DequantTraits<(imp::DPQTag)6>, true>	sm_120
 void imp::gemv_dp4a_kpar_qkv_kernel<imp::DequantTraits<(imp::DPQTag)6> >	sm_120a	40	16	0
 void imp::gemv_dp4a_moe_decode_kernel<imp::DequantTraits<(imp::DPQTag)6>, 1>	sm_120a	40	16	0
 void imp::gemv_dp4a_qkv_kernel<imp::DequantTraits<(imp::DPQTag)6>, 1>	sm_120a	40	16	0
-imp::post_decode_step_kernel	sm_120a	39	24	0
 imp::(anonymous namespace)::plp_rmsnorm_q8_roundtrip_kernel	sm_120a	38	128	0
 void imp::inkling::(anonymous namespace)::gate_rms_t<9>	sm_120a	38	24	0
 imp::rowwise_topm_reduce_kernel	sm_120a	37	64	0
