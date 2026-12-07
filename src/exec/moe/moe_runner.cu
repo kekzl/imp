@@ -704,8 +704,12 @@ void MoeRunner::moe_ffn_phase7_scatter_(int layer, cudaStream_t stream, MoeFfnCo
 // post_ffw_norm_2 / shared expert FFN / post_ffn_norm (FP32-accum or
 // plain) / residual add / debug stats / free routing buffers if owned.
 void MoeRunner::moe_ffn_phase8_post_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
-    if (ctx.post_fused)  // moe_post_fused added the shared expert and the residual
+    if (ctx.post_fused) {  // moe_post_fused added the shared expert and the residual
+        // B-182 H-3: the fused post path never sums a deferred tail; one pending here would leak a layer.
+        IMP_CHECK(!tail_rows_.pending, "MoE layer %d: host decode tail pending on the fused post path",
+                  layer);
         return;
+    }
     if (tail_rows_.pending) {
         // The host decode rows left their weighted sum here: one launch with both adds and hc_write, else
         // the sum first and the old sequence (join add, residual add) after it.
