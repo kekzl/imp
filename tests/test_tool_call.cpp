@@ -296,6 +296,27 @@ TEST(ToolChoiceEnforcement, AZeroArgToolStaysEnforced) {
     }
 }
 
+// Only a schema that declares no key is a zero-arg tool. Free keys with typed values or an anyOf root
+// keep their own schema (the engine gate decides); #3611 / #3614 first forced `{}` on them.
+TEST(ToolChoiceEnforcement, OnlyAKeylessSchemaBecomesTheEmptyBody) {
+    const json keyless = json::parse(R"({"type":"object","properties":{},"required":[],"description":"d"})");
+    const json free_keys = json::parse(R"({"type":"object","additionalProperties":{"type":"string"}})");
+    const json any_of = json::parse(R"({"anyOf":[{"type":"object","properties":{"a":{"type":"string"}}}]})");
+    const json open_object = json::parse(R"({"type":"object","additionalProperties":true})");
+    for (const auto& [p, zero_arg] : std::vector<std::pair<json, bool>>{
+             {keyless, true}, {free_keys, false}, {any_of, false}, {open_object, false}}) {
+        const json tools = json::array(
+            {{{"type", "function"}, {"function", {{"name", "t"}, {"parameters", p}}}}});
+        const auto chatml = collect_tool_constraint(ChatTemplateFamily::CHATML, tools, json("required"));
+        ASSERT_EQ(chatml.size(), 1u) << p.dump();
+        EXPECT_EQ(json::parse(chatml[0].second) == p, !zero_arg) << p.dump();
+        const auto l3 = collect_forced_bare_args_tool(ChatTemplateFamily::LLAMA3, tools, named_choice("t"));
+        EXPECT_EQ(json::parse(l3.params) == p, !zero_arg) << p.dump();
+        if (zero_arg)
+            EXPECT_EQ(json::parse(l3.params).value("additionalProperties", true), false);
+    }
+}
+
 TEST(ToolChoiceEnforcement, NamedFunctionNotInTheToolsArrayFallsBack) {
     EXPECT_TRUE(
         collect_tool_constraint(ChatTemplateFamily::CHATML, weather_tools(), named_choice("nope")).empty());
