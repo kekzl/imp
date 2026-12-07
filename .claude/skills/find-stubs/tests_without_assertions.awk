@@ -26,6 +26,15 @@
 # A templated harness call (`check_x<float>(0)`) matches too: without the
 # `<...>` group the 3 GdnVerifySnapshot cases read as 3 new gaps (19 vs 16).
 #
+# Baseline 2026-12-07 (`1ecb1076`): 24 hits, all explained. 5 benchmarks in
+# tests/bench/, 3 MMVQ (`compare_dp4a_vs_mmvq`), 2 GDN (`chunkpar_matches_fused`)
+# and 14 on harnesses that assert inside: `gated_nvfp4_producer_bit_identity`
+# (10), `scan_rows_match` (7), `fp4_multitok_head_dim_sweep` (5),
+# `rows_decode_independently_of_their_order` (3), `mtp_identity` (5),
+# `ngram_identity` (4), `block_drafter_identity` (4). A raw string with a
+# delimiter (`R"JSON(...)JSON"`) ended the body early until this date (2 tokenizer
+# tests flagged).
+#
 # Usage: awk -f tests_without_assertions.awk $(find tests -name '*.cpp' -o -name '*.cu')
 
 function verdict(name, body) {
@@ -37,8 +46,8 @@ function verdict(name, body) {
 # CURRENT line is, so the closing `})";` line is still treated as literal.
 {
   was_raw = in_raw
-  if (in_raw) { if ($0 ~ /\)"/) in_raw = 0 }
-  else if ($0 ~ /R"\(/ && $0 !~ /\)"/) in_raw = 1
+  if (in_raw) { if ($0 ~ /\)[A-Za-z_]*"/) in_raw = 0 }
+  else if ($0 ~ /R"[A-Za-z_]*\(/ && $0 !~ /\)[A-Za-z_]*"/) in_raw = 1
 }
 
 !was_raw && /^TEST(_F|_P)?\(/ {
