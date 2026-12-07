@@ -514,6 +514,7 @@ bool stops_skip_reasoning_(const ChatRequestContext& ctx, const ServerState& sta
 const char* nonstream_should_stop_(ServerState& state, ServerRequest& sr,
                                    std::chrono::steady_clock::time_point start,
                                    const std::function<bool()>& client_gone);
+// Defined in handlers_chat_nonstream.cpp.
 void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRequestContext& ctx,
                               std::shared_ptr<imp::Request>& imp_req,
                               std::shared_ptr<ServerRequest>& server_req,

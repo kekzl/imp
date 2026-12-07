@@ -21,6 +21,7 @@ OpenAI, Anthropic, OpenAI-Responses: thin wire-format adapters over one engine (
 
 - `main.cpp`: routes, CORS, auth
 - `handlers_chat.cpp` / `handlers_chat_stream.cpp`: OpenAI; `stream_driver.cpp`: shared driver
+- `handlers_chat_nonstream.cpp`: non-streaming chat response builder (n-loop, usage, JSON body)
 - `handlers_completions.cpp` / `fim_request.cpp`: `/v1/completions`, `POST /infill` (prompt assembly `src/model/fim.h`)
 - `handlers_messages.cpp`: Anthropic
 - `handlers_responses.cpp`: `/v1/responses`
