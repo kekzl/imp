@@ -527,3 +527,14 @@ TEST(ToolChoice, TypedShapesTheServerCannotHonourAreRejected) {
         EXPECT_NE(res.body.find(t), std::string::npos) << "the error names the type";
     }
 }
+
+// tools[] of type custom (OpenAI freeform) reached no consumer: the model never saw them, 200.
+TEST(ToolChoice, ToolsOfANonFunctionTypeAreRejected) {
+    httplib::Response res;
+    json body = {
+        {"tools", json::array({tool("f"), json{{"type", "custom"}, {"custom", {{"name", "apply_patch"}}}}})}};
+    ASSERT_FALSE(validate_tool_choice(body, res));
+    EXPECT_EQ(res.status, 400);
+    EXPECT_NE(res.body.find("custom"), std::string::npos);
+    EXPECT_TRUE(tc_ok(json{{"tools", json::array({tool("f")})}})) << "function tools without tool_choice";
+}

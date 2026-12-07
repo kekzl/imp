@@ -107,6 +107,8 @@ Reasoning models separate their chain of thought into `reasoning_content` (Anthr
 - Without `thinking` field: the template default; a model that reasons returns a thinking block first.
 - `{"type":"disabled"}` / `"between_tools"`: `reasoning_effort` `"none"` (stamps `enable_thinking=false`), over `output_config.effort`. Probed at load like vLLM's `DisabledThinkingEffortResolver`: `"low"` where the template rejects `"none"` (Harmony) or renders it like a thinking effort. The startup log names the pick. Whatever a model reasons anyway comes back as a thinking block.
 - `output_config.effort` picks the template's `reasoning_effort`: the same level, else the next higher one listed, else the highest. Qwen3.8 (`xhigh`, `medium`, `low`): `high` and `max` render `xhigh`. It changes the system prompt, so keep it fixed within a session or the prefix cache misses.
+- `output_config.format` (and the deprecated top-level `output_format`) `{"type":"json_schema","schema":...}` is the chat `response_format` json_schema; another format type is a `400`. Read by nothing before 2026-12-07: the reply came back unconstrained.
+- A tool with a `type` other than `custom` (Anthropic-defined `bash_20250124`, `text_editor_*`, server tools such as `web_search_*`) is a `400`. Before, it became a function without a schema.
 - Measured 2026-11-29, 20 prompts, temperature 0, same on both transports:
 
 | model, `max_tokens` | request `thinking` | empty text | thinking block | output tokens |

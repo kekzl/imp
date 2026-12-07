@@ -261,13 +261,25 @@ TEST(ToolChoiceEnforcement, BareArgsFamiliesEnforceTheNamedCaseButNotRequired) {
     }
 }
 
-TEST(ToolChoiceEnforcement, AFreeFormSchemaFallsBackEverywhere) {
-    // No `properties` = nothing for the FSM's key phase to walk, so even ChatML
-    // degrades to the prompt hint. One unenforceable tool takes the whole
-    // request with it.
+TEST(ToolChoiceEnforcement, AZeroArgToolStaysEnforcedOnChatml) {
+    // ChatML: a tool without properties takes the `{}` body, so "required" and a
+    // named zero-arg tool stay enforced. Before, one such tool dropped the whole request to the prompt
+    // hint and Qwen4 answered "required" in prose (0/3 calls). Bare-args envelopes (Llama3, Harmony)
+    // still need properties: their engine builder refuses an empty parameter schema.
     json tools = json::array(
-        {{{"type", "function"}, {"function", {{"name", "ping"}, {"parameters", {{"type", "object"}}}}}}});
-    EXPECT_TRUE(collect_tool_constraint(ChatTemplateFamily::CHATML, tools, json("required")).empty());
+        {{{"type", "function"}, {"function", {{"name", "ping"}, {"parameters", {{"type", "object"}}}}}},
+         {{"type", "function"}, {"function", {{"name", "list_files"}}}},
+         {{"type", "function"},
+          {"function",
+           {{"name", "get_weather"},
+            {"parameters", {{"type", "object"}, {"properties", {{"city", {{"type", "string"}}}}}}}}}}});
+    const auto req = collect_tool_constraint(ChatTemplateFamily::CHATML, tools, json("required"));
+    ASSERT_EQ(req.size(), 3u) << "every tool enters the name enum";
+    EXPECT_EQ(json::parse(req[0].second).value("additionalProperties", true), false) << "exactly {}";
+    EXPECT_EQ(json::parse(req[1].second).value("additionalProperties", true), false);
+    EXPECT_TRUE(json::parse(req[2].second).contains("properties"))
+        << "a tool with properties keeps its schema";
+    EXPECT_EQ(collect_tool_constraint(ChatTemplateFamily::CHATML, tools, named_choice("ping")).size(), 1u);
     EXPECT_TRUE(
         collect_forced_bare_args_tool(ChatTemplateFamily::LLAMA3, tools, named_choice("ping")).name.empty());
     EXPECT_TRUE(
