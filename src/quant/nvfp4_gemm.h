@@ -174,7 +174,8 @@ void gemv_nvfp4_moe_decode(const NvFP4MoEQuantResult& w, const int32_t* expert_i
 
 // Two gemv_nvfp4_moe_decode calls of one shape (equal strides), each with its own slot indices, in one
 // launch; every output equals the single call's bits. False (nothing launched) when K takes the KPAR
-// path or the strides differ: run the two single decodes.
+// path, the strides differ or one matrix needs more than 1024 blocks (a wave each already): run the
+// two single decodes.
 [[nodiscard]] bool gemv_nvfp4_moe_decode_pair(const NvFP4MoEQuantResult& w0, const int32_t* idx0, half* y0,
                                               const NvFP4MoEQuantResult& w1, const int32_t* idx1, half* y1,
                                               const half* x, int rows, int K, int x_stride, int top_k,

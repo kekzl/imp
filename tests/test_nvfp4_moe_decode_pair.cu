@@ -92,11 +92,13 @@ TEST(Nvfp4MoeDecodePair, MatchesTwoSingleDecodesBitForBit) {
                 << "matrix " << m << (use_flags ? ", flags pass" : ", all slots");
         }
     }
-    // A stride mismatch launches nothing and says so.
+    // A stride mismatch, or 128 slots x 13 blocks (over 1024 per matrix), launches nothing and says so.
     NvFP4MoEQuantResult odd = b.q;
     odd.expert_stride_ms += 16;
     EXPECT_FALSE(
         gemv_nvfp4_moe_decode_pair(a.q, d_i0, y[2], odd, d_i1, y[3], d_x, N, K, K, SLOTS, nullptr, XG));
+    EXPECT_FALSE(
+        gemv_nvfp4_moe_decode_pair(a.q, d_i0, y[2], b.q, d_i1, y[3], d_x, N, K, K, 128, nullptr, XG));
     for (void* p : {static_cast<void*>(d_i0), static_cast<void*>(d_i1), static_cast<void*>(d_fl),
                     static_cast<void*>(d_x), static_cast<void*>(y[0]), static_cast<void*>(y[1]),
                     static_cast<void*>(y[2]), static_cast<void*>(y[3])})
