@@ -432,6 +432,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/schema_constrain_steps.cpp
     src/compute/schema_constrain_sim.cpp
     src/compute/moe_routing.cu
+    src/compute/moe_topk_gating.cu
     src/compute/moe_token_permute.cu
     src/compute/moe_route_quant.cu
     src/compute/ssm.cu
@@ -1645,6 +1646,7 @@ if(IMP_BUILD_TESTS)
         tests/test_gemm_f16_narrow_prefill.cpp
         tests/test_moe_router_fused.cpp
         tests/test_moe_router_decode.cpp
+        tests/test_topk_gating_warp.cpp
         tests/test_gemm_f16_tile.cu
         tests/test_gemm_q6k_f16_tile.cu
         tests/test_gemm_mxfp4_f16_tile.cu
