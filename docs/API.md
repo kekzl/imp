@@ -159,6 +159,7 @@ Every response echoes back the `X-Request-Id` header, refusals and unmatched rou
 
 - Generation endpoints answer with the server's own completion id when no client id was sent, so every generation response carries some id a caller can quote.
 - With `--log-requests`, the JSONL record carries the client id as `client_request_id` next to the server `req_id`, the join an agent framework needs to attribute its own latency to this hop.
+- Without either, the one INFO summary line per chat, messages or responses request ends in `(ttft=, queue=, prefill=, cached=, client_id=)`: `prefill` = `ttft` - `queue`, `client_id` = the caller's `X-Request-Id`; an unmeasured field is left out (`tools/imp-server/request_timing_log.h`).
 - With `server.otlp_endpoint` set (the full traces URL of an OTLP/HTTP collector, JSON encoding, `http://` only), every generation request is exported as an OpenTelemetry span: a SERVER span named after the endpoint (`/v1/chat/completions`, `/v1/messages`, ...).
 - Span attributes: `imp.request_id`, `imp.client_request_id`, `gen_ai.request.model`, `gen_ai.usage.input_tokens` / `output_tokens`, `imp.cached_tokens`, `gen_ai.response.finish_reasons`, `imp.stream`, `imp.queue_ms`, `imp.ttft_ms`. A stream that ends on an engine fault after its 200 (`capacity`, `internal_error`) has span status ERROR and `error.type`.
 - Child spans on the request's timeline: `queue`, `prefill`, `decode` (the last two for streaming requests, where the first token is observed).

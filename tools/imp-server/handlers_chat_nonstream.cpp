@@ -5,6 +5,7 @@
 #include "handlers.h"
 #include "handlers_internal.h"
 #include "output_markers.h"
+#include "request_timing_log.h"
 #include "stream_pipeline.h"
 #include "tool_call.h"
 #include "tool_stream_filter.h"  // parse_tool_calls_at_finish
@@ -344,8 +345,13 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
     // Log aggregate request
     auto t_end = std::chrono::high_resolution_clock::now();
     double ms = std::chrono::duration<double, std::milli>(t_end - ctx.t_start).count();
-    IMP_LOG_INFO("[%s] %d prompt + %d completion tokens (%d choices), %.1f ms", comp_id.c_str(),
-                 ctx.snap.n_prompt_tokens, total_output_tokens, ctx.params.n_completions, ms);
+    const double queue_ms = server_req ? server_req->queue_ms.load(std::memory_order_relaxed) : -1.0;
+    IMP_LOG_INFO("[%s] %d prompt + %d completion tokens (%d choices), %.1f ms (%s)", comp_id.c_str(),
+                 ctx.snap.n_prompt_tokens, total_output_tokens, ctx.params.n_completions, ms,
+                 imp_server::request_timing_fields(
+                     ttft_ms, queue_ms, imp_req && imp_req->cached_tokens > 0 ? imp_req->cached_tokens : 0,
+                     ctx.log_client_request_id)
+                     .c_str());
     state.metrics.record_completion(ctx.log_endpoint, ms, ttft_ms, ctx.snap.n_prompt_tokens,
                                     total_output_tokens);
 
