@@ -94,6 +94,21 @@ void moe_topk_gating(const Tensor& gate_logits, int top_k, MoeRoutingOwned& resu
                      cudaStream_t stream = nullptr, bool use_sigmoid = false, bool normalize_weights = true,
                      const void* score_bias = nullptr, MoeGroupLimit grp = {});
 
+// Router softmax / sigmoid + top-k for n_tokens rows of logits: expert_indices / expert_weights
+// [n_tokens, top_k]. Up to 256 experts without a group limit run one warp per row (same bits);
+// block_form forces the block kernel (tests).
+struct TopkGatingLaunch {
+    const void* logits;  // [n_tokens, n_experts], FP16 or FP32
+    bool logits_f16;
+    int n_tokens, n_experts, top_k;
+    int32_t* expert_indices;
+    float* expert_weights;
+    bool use_sigmoid, normalize_weights;
+    const void* score_bias;  // FP16 [n_experts] or null
+    MoeGroupLimit grp;
+};
+void topk_gating_launch(const TopkGatingLaunch& a, cudaStream_t stream, bool block_form = false);
+
 // Variant using pre-allocated buffers (no cudaMalloc inside).
 // skip_sorting: when true, only runs the top-k gating kernel and skips
 // count/scan/scatter (useful for n=1 decode where gather/scatter is skipped).

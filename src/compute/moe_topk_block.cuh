@@ -73,6 +73,47 @@ __device__ __forceinline__ void gating_softmax_probs(const LogitT* __restrict__ 
     }
 }
 
+// gating_softmax_probs from one warp for n_experts <= BLOCK_SIZE: lane l stands in for thread 32 w + l of
+// every block warp w, each block reduction runs as the same xor butterfly over the same 32 inputs, so the
+// probabilities carry the block form's bits without a block barrier.
+template <class LogitT>
+__device__ __forceinline__ void gating_softmax_probs_warp(const LogitT* __restrict__ logits, int n_experts,
+                                                          float* s_probs) {
+    constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
+    const int lane = static_cast<int>(threadIdx.x);
+    float lg[NUM_WARPS];
+#pragma unroll
+    for (int w = 0; w < NUM_WARPS; ++w) {
+        const int e = lane + (w * WARP_SIZE);
+        lg[w] = e < n_experts ? gating_logit(logits[e]) : 0.0f;
+    }
+    float part = -FLT_MAX;
+#pragma unroll
+    for (int w = 0; w < NUM_WARPS; ++w) {
+        const float m = warp_reduce_max(lane + (w * WARP_SIZE) < n_experts ? fmaxf(-FLT_MAX, lg[w])
+                                                                           : -FLT_MAX);
+        if (lane == w)
+            part = m;
+    }
+    const float gmax = warp_reduce_max(part);
+    part = 0.0f;
+#pragma unroll
+    for (int w = 0; w < NUM_WARPS; ++w) {
+        float ls = 0.0f;
+        if (lane + (w * WARP_SIZE) < n_experts)
+            ls += expf(lg[w] - gmax);
+        const float s = warp_reduce_sum(ls);
+        if (lane == w)
+            part = s;
+    }
+    const float inv_sum = 1.0f / warp_reduce_sum(part);
+#pragma unroll
+    for (int w = 0; w < NUM_WARPS; ++w) {
+        const int e = lane + (w * WARP_SIZE);
+        if (e < n_experts)
+            s_probs[e] = expf(lg[w] - gmax) * inv_sum;
+    }
+}
 // Experts per lane of the one-warp top-k: routers up to 32 * 16 = 512 experts take it.
 inline constexpr int kWarpTopkSlots = 16;
 static_assert(BLOCK_SIZE == 8 * WARP_SIZE && kWarpTopkSlots == 16,
