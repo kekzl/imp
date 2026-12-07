@@ -713,6 +713,19 @@ void MoeRunner::moe_ffn_phase7_scatter_(int layer, cudaStream_t stream, MoeFfnCo
 void MoeRunner::moe_ffn_phase8_post_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
     if (ctx.post_fused)  // moe_post_fused added the shared expert and the residual
         return;
+    if (tail_rows_.pending) {
+        // The host decode rows left their weighted sum here: one launch with both adds and hc_write, else
+        // the sum first and the old sequence (join add, residual add) after it.
+        tail_rows_.pending = false;
+        auto& o = shexp_overlap_;
+        if (o.pending && run_moe_post_fused(svc_, ctx, layer, o.down(), o.join, stream, tail_rows_.down,
+                                            tail_rows_.weights)) {
+            o.pending = false;
+            return;
+        }
+        moe_weighted_sum_residual(tail_rows_.down, tail_rows_.weights, nullptr, ctx.h.data, ctx.d, ctx.top_k,
+                                  stream, ctx.n);
+    }
     const auto& ly = svc_.model->layer(layer);
     // Gemma-4 decode: the shared MLP input norm + its quantize, then one tail launch for both branch
     // post-norms, the add, post_ffn_norm, layer_out_scale and the next attn_norm

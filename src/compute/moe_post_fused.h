@@ -14,7 +14,7 @@ namespace imp {
 
 struct MoePostFusedArgs {
     const half* expert_output = nullptr;         // [expanded, d], the down GEMM output
-    const int32_t* token_to_expanded = nullptr;  // [n * top_k]
+    const int32_t* token_to_expanded = nullptr;  // [n * top_k]; null: row t * top_k + k (n = 1 decode order)
     const float* expert_weights = nullptr;       // [n * top_k]
     const half* shared = nullptr;                // [n, d], shared expert output
     const half* residual = nullptr;              // [n, d]

@@ -213,15 +213,16 @@ bool MoeRunner::join_shared_expert_(cudaStream_t stream, int n, int d, Tensor& h
 namespace {
 
 // The phase-8 tail moe_post_fused reproduces: shared add, then residual add, nothing in between.
-bool moe_post_fusable(const ExecServices& svc, const MoeFfnContext& ctx, int layer) {
+bool moe_post_fusable(const ExecServices& svc, const MoeFfnContext& ctx, int layer, bool identity_rows) {
     const auto& prof = svc.model->profile();
     const auto& ly = svc.model->layer(layer);
     if (!prof.gated_residual || svc.compute_dtype != QType::F16 || ctx.n < 1 ||
         ctx.n > imp::cfg::kMoeNvfp4DecodeRows)
         return false;
     // Scatter bias, FP32 residual, branch norms, debug dumps of the intermediate h: old sequence.
-    if (ctx.routing.token_to_expanded == nullptr || ctx.scatter_down_bias != nullptr || ctx.residual_fused ||
-        ctx.moe_use_fp32_residual || svc.fp32_accum_buf.get() != nullptr || debug_forward_enabled())
+    if ((ctx.routing.token_to_expanded == nullptr && !identity_rows) || ctx.scatter_down_bias != nullptr ||
+        ctx.residual_fused || ctx.moe_use_fp32_residual || svc.fp32_accum_buf.get() != nullptr ||
+        debug_forward_enabled())
         return false;
     return ly.w_up_shared.data != nullptr && ly.post_ffn_norm.data == nullptr &&
            ly.ffn_post_norm_2.data == nullptr && !prof.sandwich_norms && !prof.sanitize_ffn_fp16 &&
@@ -245,13 +246,15 @@ void plan_hc_write(ExecServices& svc, int n, MoePostFusedArgs& a) {
 }  // namespace
 
 bool run_moe_post_fused(ExecServices& svc, MoeFfnContext& ctx, int layer, const void* shared,
-                        cudaEvent_t join, cudaStream_t stream) {
-    if (!moe_post_fusable(svc, ctx, layer))
+                        cudaEvent_t join, cudaStream_t stream, const void* rows_down,
+                        const float* rows_weights) {
+    const bool identity = rows_down != nullptr;
+    if (!moe_post_fusable(svc, ctx, layer, identity))
         return false;
     MoePostFusedArgs a;
-    a.expert_output = static_cast<const half*>(svc.moe.expert_down.data);
-    a.token_to_expanded = ctx.routing.token_to_expanded;
-    a.expert_weights = static_cast<const float*>(ctx.routing.expert_weights.data);
+    a.expert_output = static_cast<const half*>(identity ? rows_down : svc.moe.expert_down.data);
+    a.token_to_expanded = identity ? nullptr : ctx.routing.token_to_expanded;
+    a.expert_weights = identity ? rows_weights : static_cast<const float*>(ctx.routing.expert_weights.data);
     a.shared = static_cast<const half*>(shared);
     a.residual = static_cast<const half*>(ctx.r.data);
     a.out = static_cast<half*>(ctx.h.data);

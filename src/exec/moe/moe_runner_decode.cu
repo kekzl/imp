@@ -78,7 +78,8 @@ void MoeRunner::run_moe_decode_fast(const MoeDecodeFastArgs& a) {
                                    .moe_use_fp32_residual = moe_use_fp32_residual,
                                    .will_skip_residual_copy = will_skip_residual_copy,
                                    .residual_fused = &residual_fused,
-                                   .non_gated_experts = non_gated_experts});
+                                   .non_gated_experts = non_gated_experts,
+                                   .defer_tail = true});
         return;
     }
 

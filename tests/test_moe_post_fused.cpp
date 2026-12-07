@@ -62,7 +62,9 @@ size_t count_diff(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b
     return d;
 }
 
-void run_case(int n, bool with_hc) {
+// identity: token_to_expanded null, routed rows token-major, reference moe_weighted_sum_residual (host
+// decode).
+void run_case(int n, bool with_hc, bool identity = false) {
     std::mt19937 g(0x3565u + (static_cast<unsigned>(n) * 7u) + (with_hc ? 1u : 0u));
     const int expanded = n * kTopK;
     // Expanded rows shuffled, as the expert-sorted layout scatters a token's top_k rows.
@@ -98,8 +100,11 @@ void run_case(int n, bool with_hc) {
 
     // Reference: the old launch sequence.
     const int64_t shp[2] = {n, kD}, shp_hw[2] = {n, static_cast<int64_t>(kHc) * kD}, shp_inj[2] = {n, kHc};
-    moe_scatter_fused_residual(d_eo.p, d_t2e.as<int32_t>(), d_w.as<float>(), nullptr, d_h_ref.p, n, kD, kTopK,
-                               nullptr);
+    if (identity)
+        moe_weighted_sum_residual(d_eo.p, d_w.as<float>(), nullptr, d_h_ref.p, kD, kTopK, nullptr, n);
+    else
+        moe_scatter_fused_residual(d_eo.p, d_t2e.as<int32_t>(), d_w.as<float>(), nullptr, d_h_ref.p, n, kD,
+                                   kTopK, nullptr);
     Tensor h_ref(d_h_ref.p, QType::F16, 2, shp, true), sh(d_sh.p, QType::F16, 2, shp, true),
         r(d_r.p, QType::F16, 2, shp, true), mixed(d_mixed.p, QType::F16, 2, shp, true),
         inj(d_inj.p, QType::F16, 2, shp_inj, true), hw_ref(d_hw_ref.p, QType::F16, 2, shp_hw, true);
@@ -110,7 +115,7 @@ void run_case(int n, bool with_hc) {
 
     MoePostFusedArgs a;
     a.expert_output = d_eo.as<const half>();
-    a.token_to_expanded = d_t2e.as<const int32_t>();
+    a.token_to_expanded = identity ? nullptr : d_t2e.as<const int32_t>();
     a.expert_weights = d_w.as<const float>();
     a.shared = d_sh.as<const half>();
     a.residual = d_r.as<const half>();
@@ -149,6 +154,13 @@ TEST(MoePostFused, BitIdenticalToScatterAddAddHcWrite) {
 TEST(MoePostFused, BitIdenticalToScatterAddAddWithoutHc) {
     for (int n : {2, 8, 32})
         run_case(n, /*with_hc=*/false);
+}
+
+TEST(MoePostFused, IdentityRowsBitIdenticalToWeightedSumAddAddHcWrite) {
+    for (int n : {1, 3, 8}) {
+        run_case(n, /*with_hc=*/true, /*identity=*/true);
+        run_case(n, /*with_hc=*/false, /*identity=*/true);
+    }
 }
 
 TEST(MoePostFused, DeclinesUnsupportedShapes) {
