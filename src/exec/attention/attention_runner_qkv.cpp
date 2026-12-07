@@ -58,35 +58,38 @@ void AttnLayerPass::project_qkv_mla() {
         Tensor kv_a(kv_a_buf, QType::F16, 2, kva_shape, true);
         ex.gemm_.gemm_via_handle_(ly.kv_a_proj_id, no, kv_a, ctx);
 
-        // 4. Extract latent [n, kv_lora_rank] — first kv_lora_rank cols of kv_a.
+        // 4.-6. latent = rmsnorm(first kv_lora_rank cols of kv_a), k_rope = last rope_dim cols. One row
+        // (decode): both are contiguous in kv_a, so the norm reads kv_a and writes latent_buf and the
+        // assembly reads k_rope in place; n > 1 extracts both with strided copies first (two memcpy
+        // nodes per layer, which also cut the decode graph's PDL chain).
         void* latent_buf = ex.mla_latent_buf_.data();
-        IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(latent_buf, static_cast<size_t>(kv_lora_rank) * sizeof(half),
-                                             kv_a_buf, static_cast<size_t>(kva_out) * sizeof(half),
-                                             static_cast<size_t>(kv_lora_rank) * sizeof(half),
-                                             static_cast<size_t>(n), cudaMemcpyDeviceToDevice, stream));
-
-        // 5. Extract k_rope [n, rope_dim] — last rope_dim cols of kv_a.
-        void* k_rope_buf = ex.mla_k_rope_buf_.data();
-        IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(k_rope_buf, static_cast<size_t>(rope_dim) * sizeof(half),
-                                             static_cast<const char*>(kv_a_buf) +
+        const void* k_rope_buf = static_cast<const char*>(kv_a_buf) +
+                                 (static_cast<size_t>(kv_lora_rank) * sizeof(half));
+        int64_t lat_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(kv_lora_rank)};
+        Tensor lat(latent_buf, QType::F16, 2, lat_shape, true);
+        if (n == 1) {
+            Tensor kv_lat(kv_a_buf, QType::F16, 2, lat_shape, true);
+            rmsnorm(kv_lat, ly.kv_a_layernorm, lat, eps, stream);
+        } else {
+            IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(latent_buf, static_cast<size_t>(kv_lora_rank) * sizeof(half),
+                                                 kv_a_buf, static_cast<size_t>(kva_out) * sizeof(half),
                                                  static_cast<size_t>(kv_lora_rank) * sizeof(half),
-                                             static_cast<size_t>(kva_out) * sizeof(half),
-                                             static_cast<size_t>(rope_dim) * sizeof(half),
-                                             static_cast<size_t>(n), cudaMemcpyDeviceToDevice, stream));
-
-        // 6. latent = rmsnorm(latent, kv_a_layernorm)
-        {
-            int64_t lat_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(kv_lora_rank)};
-            Tensor lat(latent_buf, QType::F16, 2, lat_shape, true);
+                                                 static_cast<size_t>(n), cudaMemcpyDeviceToDevice, stream));
+            void* k_rope_dst = ex.mla_k_rope_buf_.data();
+            IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(k_rope_dst, static_cast<size_t>(rope_dim) * sizeof(half),
+                                                 static_cast<const char*>(kv_a_buf) +
+                                                     static_cast<size_t>(kv_lora_rank) * sizeof(half),
+                                                 static_cast<size_t>(kva_out) * sizeof(half),
+                                                 static_cast<size_t>(rope_dim) * sizeof(half),
+                                                 static_cast<size_t>(n), cudaMemcpyDeviceToDevice, stream));
+            k_rope_buf = k_rope_dst;
             rmsnorm(lat, ly.kv_a_layernorm, lat, eps, stream);
         }
 
         // 7. kv_b = latent @ kv_b_proj^T   [n, kvb_out]
         void* kv_b_buf = ex.mla_kv_b_buf_.data();
         {
-            int64_t lat_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(kv_lora_rank)};
             int64_t kvb_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(kvb_out)};
-            Tensor lat(latent_buf, QType::F16, 2, lat_shape, true);
             Tensor kvb(kv_b_buf, QType::F16, 2, kvb_shape, true);
             ex.gemm_.gemm_via_handle_(ly.kv_b_proj_id, lat, kvb, ctx);
         }

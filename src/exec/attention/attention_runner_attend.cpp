@@ -47,7 +47,8 @@ void AttnLayerPass::finish_kv_inputs() {
     if (prof.k_as_v_without_wv && !kv_shared && ly.wv.data == nullptr && kk.data != nullptr &&
         vv.data != nullptr) {
         size_t kv_bytes = static_cast<size_t>(n) * nkv * hd * dtype_size(kk.qtype);
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(vv.data, kk.data, kv_bytes, cudaMemcpyDeviceToDevice, stream));
+        // Kernel copy: a memcpy node has no programmatic edge and cut the decode graph's PDL chain.
+        device_copy_async(vv.data, kk.data, kv_bytes, stream);
     }
 
     // V-normalization (Gemma 4): per-head RMSNorm with NO learned weight.
