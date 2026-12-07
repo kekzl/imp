@@ -171,8 +171,10 @@ private:
         if (think_open && text.find_first_not_of(" \t\n\r") != std::string::npos)
             reasoning_text_seen_ = true;
 
-        // Budget exhausted — give up on preamble.
-        if (max_tokens_ > 0 && seen_ >= max_tokens_) {
+        // Budget exhausted — give up on preamble. Not inside an open think block: the server ends
+        // reasoning at its own think limit (24576 of max_tokens 32768); a cap of 8192 here masked
+        // the reasoning mid-sentence into the schema (json_schema + enable_thinking, Qwen4).
+        if (max_tokens_ > 0 && seen_ >= max_tokens_ && !think_open) {
             state_ = State::OFF;
             return true;
         }

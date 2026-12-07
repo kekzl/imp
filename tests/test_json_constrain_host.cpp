@@ -160,15 +160,16 @@ TEST(PreambleGateTest, BracketAlsoTriggersTransition) {
     EXPECT_FALSE(g.active());
 }
 
-TEST(PreambleGateTest, BudgetExhaustionForcesTransition) {
+TEST(PreambleGateTest, BudgetExhaustionInsideThinkKeepsGateOpen) {
     PreambleGate g;
-    g.configure(TOK_THINK_CLOSE, 3);  // tiny budget
-    for (int i = 0; i < 2; i++) {
+    g.configure(TOK_THINK_CLOSE, 3);  // tiny budget, think block open
+    for (int i = 0; i < 3; i++) {
         EXPECT_TRUE(g.absorb(TOK_TEXT, "blah"));
         EXPECT_TRUE(g.active());
     }
-    // Third token hits the budget — absorbed, then gate goes inactive.
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "blah"));
+    // Was: the third token hit the budget and masked the open reasoning (#103 safety cap, before the
+    // server think limit existed). Now only </think> ends the preamble.
+    EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
     EXPECT_FALSE(g.active());
 }
 
@@ -292,6 +293,29 @@ TEST(PreambleGateTest, StrictToolFreeTextIgnoresBracesAndBudget) {
     EXPECT_TRUE(g.absorb(TOK_TOOL_OPEN, "<tool_call>"));
     EXPECT_TRUE(g.in_tool_args()) << "the opener still engages the body FSM";
     EXPECT_FALSE(g.active());
+}
+
+// The budget does not end an open think block: json_schema + enable_thinking on Qwen4 had its
+// reasoning masked into the schema at 8192 tokens (server think limit 24576). After </think> the
+// structural mask applies as before.
+TEST(PreambleGateTest, BudgetDoesNotEndOpenThinkBlock) {
+    PreambleGate g;
+    g.configure(TOK_THINK_CLOSE, /*max_tokens=*/3);
+    for (int i = 0; i < 6; ++i)
+        EXPECT_TRUE(g.absorb(TOK_TEXT, "reasoning past the budget"));
+    EXPECT_TRUE(g.active()) << "think block still open";
+    EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
+    EXPECT_FALSE(g.active()) << "the schema mask applies after the close";
+
+    PreambleGate t;  // tool-aware: same rule inside the think block
+    t.configure_with_tools(TOK_THINK_CLOSE, /*budget=*/3, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
+    for (int i = 0; i < 6; ++i)
+        EXPECT_TRUE(t.absorb(TOK_TEXT, "reasoning"));
+    EXPECT_TRUE(t.active());
+
+    PreambleGate n;  // a request that is not reasoning keeps the budget
+    n.configure(TOK_THINK_CLOSE, /*max_tokens=*/3, /*thinking_open=*/false);
+    EXPECT_FALSE(n.active()) << "reasoning already closed starts OFF";
 }
 
 TEST(PreambleGateTest, ToolModeParallelCallsStayTerminalOff) {
