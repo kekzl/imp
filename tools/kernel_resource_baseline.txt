@@ -97,6 +97,8 @@ void imp::paged_attention_splitk_fp8_pipeline_kernel<128>	sm_120a	56	16	0
 void imp::paged_attention_splitk_pipeline_kernel<192>	sm_120a	56	16	0
 void imp::paged_attention_splitk_pipeline_kernel<128>	sm_120a	53	16	0
 imp::inkling::(anonymous namespace)::attention_k	sm_120a	48	512	0
+void imp::topk_gating_kernel<__half>	sm_120a	48	256	0
+void imp::topk_gating_kernel<float>	sm_120a	48	256	0
 imp::inkling::(anonymous namespace)::gate_mix_k	sm_120a	48	24	0
 void imp::flash_attention_blackwell_kernel<64, 128>	sm_120a	48	16	0
 void imp::gemv_dp4a_fp32_batched_kernel<imp::DequantTraits<(imp::DPQTag)6>, 4>	sm_120a	48	16	0
@@ -119,8 +121,6 @@ imp::topk_finalize_rows_kernel	sm_120a	40	1056	0
 imp::topk_partial_kernel	sm_120a	40	1056	0
 imp::topk_partial_rows_kernel	sm_120a	40	1056	0
 imp::inkling::(anonymous namespace)::mix_partial_k	sm_120a	40	384	0
-void imp::topk_gating_kernel<__half>	sm_120a	40	256	0
-void imp::topk_gating_kernel<float>	sm_120a	40	256	0
 imp::(anonymous namespace)::ple_conv_shift_kernel	sm_120a	40	128	0
 imp::(anonymous namespace)::ple_ngram_gather_kernel	sm_120a	40	128	0
 imp::inkling::(anonymous namespace)::rows_softmax_k	sm_120a	40	128	0
