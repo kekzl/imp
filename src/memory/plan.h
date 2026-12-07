@@ -18,6 +18,7 @@
 
 #include "memory/backend.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -184,5 +185,13 @@ PlanResult plan_memory(const PlanInput& in);
 // hold_one_sequence: the global KV pool must also hold one max_seq_len sequence (the auto batch yields to
 // context, as vLLM keeps max_model_len; Flint at 32 slots cut 131072 -> 107104).
 int plan_fitting_batch(const PlanInput& in, size_t ssm_bytes_per_slot, bool hold_one_sequence = false);
+
+// An auto batch that yields to one sequence keeps at least kAutoBatchFloor slots (fewer only when the cap
+// is lower); the auto context then follows the pool they leave. Qwen4-35B-A3B, 32 GB: 1 or 5 slots by
+// ~240 MB of desktop VRAM, at 1 two chats ran back to back. fit 0 (nothing fits) stays 0. Pure.
+inline constexpr int kAutoBatchFloor = 4;
+[[nodiscard]] constexpr int floored_auto_batch(int fit, int max_batch) {
+    return fit < 1 ? fit : std::max(fit, std::min(kAutoBatchFloor, max_batch));
+}
 
 }  // namespace imp

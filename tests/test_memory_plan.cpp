@@ -1026,3 +1026,14 @@ TEST(MtpWorkspaceBytes, BodyNvfp4CopyIsPricedForADenseHead) {
     odd.o_proj = w(5120, 6000);
     EXPECT_EQ(mtp_body_nvfp4_bytes(odd), 0u) << "K % 128 != 0 has no small-M NVFP4 GEMM";
 }
+
+// The auto batch yields to one max_seq_len sequence down to kAutoBatchFloor slots, never to 1: Qwen4-35B-A3B
+// on 32 GB fell to 1 or 5 slots by ~240 MB of desktop VRAM and served one chat at a time.
+TEST(AutoBatchFloor, KeepsFourSlotsUnlessTheCapIsLower) {
+    EXPECT_EQ(floored_auto_batch(1, 32), 4);
+    EXPECT_EQ(floored_auto_batch(3, 32), 4);
+    EXPECT_EQ(floored_auto_batch(5, 32), 5) << "a plan that holds more keeps them";
+    EXPECT_EQ(floored_auto_batch(24, 31), 24);
+    EXPECT_EQ(floored_auto_batch(1, 2), 2) << "the cap bounds the floor";
+    EXPECT_EQ(floored_auto_batch(0, 32), 0) << "nothing fits stays nothing";
+}
