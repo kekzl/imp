@@ -26,6 +26,7 @@
 #include "memory/host_expert_tier.h"
 #include "memory/host_pinned.h"
 
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <atomic>
 #include <chrono>
@@ -93,14 +94,20 @@ struct DevExpertLayer {
     int pf_blocks;      // prefetch gather blocks per key
 };
 
-// One decode row's softmax top-k, run inside the resolve kernel instead of topk_gating_kernel
-// (moe_topk_block.cuh, same bits): saves one launch per MoE layer (B-59). logits null = routed already.
+// One decode row's top-k, run inside the resolve kernel instead of topk_gating_kernel (moe_topk_block.cuh,
+// same bits): saves one launch per MoE layer (B-59), and with scale != 1 the scale_fp32 launch too.
+// logits null = routed already.
 struct DevRouteTopk {
     const float* logits = nullptr;  // [n_experts] FP32 router logits
     int32_t* indices = nullptr;     // [top_k] out: the routing expert_indices point at
     float* weights = nullptr;       // [top_k] out
     bool normalize = false;
+    bool sigmoid = false;              // sigmoid scores instead of softmax
+    const half* score_bias = nullptr;  // sigmoid only: selection-only bias [n_experts]
+    float scale = 1.0f;                // expert_weights_scale, applied after the normalisation
 };
+// Router scores the resolve block holds (its stamp array): n_experts, twice with a score bias.
+inline constexpr int kDevRouteMaxScores = 4096;
 
 inline constexpr int kDevExpertMaxTopK = 32;  // 3 * top_k <= 96 entries per row
 inline constexpr int kDevExpertMaxRows = 8;   // decode rows one resolve serves (non-tiered layers)

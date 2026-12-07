@@ -3,6 +3,7 @@
 #include "exec/expert_cache_device.h"
 #include "compute/moe_topk_block.cuh"
 #include "exec/expert_cache_device_kernels.cuh"
+#include "exec/expert_cache_route.cuh"
 #include "exec/executor_helpers.h"
 #include "exec/nvfp4_expert_offload.h"
 #include "model/model.h"
@@ -25,6 +26,7 @@ using namespace expert_cache_kernels;  // NOLINT(google-build-using-namespace): 
 
 static_assert(kResolveThreads == BLOCK_SIZE, "the resolve block runs topk_gating_kernel's block code");
 static_assert(kResolveSmemSlots >= kTopkSlotsPerThread * BLOCK_SIZE, "the router probs borrow the stamps");
+static_assert(kResolveSmemSlots >= kDevRouteMaxScores, "the router scores borrow the stamps");
 
 // First of entries [0, j) routing expert e (an earlier row routed it too), -1 if none.
 __device__ __forceinline__ int first_entry_of(const int* s_idx, int j, int e) {
@@ -121,13 +123,8 @@ __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __r
     if (entry_miss)
         for (int j = tid; j < nk; j += kResolveThreads)
             entry_miss[j] = 0;
-    if (rt.logits) {  // the stamps load after phase 1: their array holds the probabilities until then
-        float* s_probs = reinterpret_cast<float*>(s_stamp);
-        gating_softmax_probs(rt.logits, L.n_experts, s_probs, s_warp);
-        __syncthreads();
-        topk_select_block(s_probs, nullptr, L.n_experts, top_k, s_idx, s_topv);
-        if (tid == 0)
-            gating_write_topk(s_idx, s_topv, top_k, rt.normalize, rt.indices, rt.weights);
+    if (rt.logits) {  // the stamps load after phase 1: their array holds the scores until then
+        resolve_route_row(rt, L.n_experts, top_k, reinterpret_cast<float*>(s_stamp), s_warp, s_idx, s_topv);
     } else {
         for (int j = tid; j < nk; j += kResolveThreads)
             s_idx[j] = expert_indices[j];

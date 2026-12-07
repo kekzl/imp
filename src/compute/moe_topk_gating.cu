@@ -56,15 +56,7 @@ __global__ void topk_gating_kernel(const LogitT* __restrict__ gate_logits, int n
     int32_t* s_topk_idx = reinterpret_cast<int32_t*>(s_topk_val + top_k);
 
     if (use_sigmoid) {
-        // --- Sigmoid gating (Nemotron-H): prob_i = sigmoid(logit_i) ---
-        for (int i = tid; i < n_experts; i += blockDim.x) {
-            float p = 1.0f / (1.0f + expf(-gating_logit(logits[i])));
-            s_probs[i] = p;
-            if (score_bias) {
-                // Bias is added to sigmoid outputs for selection only
-                s_sel_probs[i] = p + __half2float(score_bias[i]);
-            }
-        }
+        gating_sigmoid_probs(logits, n_experts, score_bias, s_probs, s_sel_probs);
     } else {
         gating_softmax_probs(logits, n_experts, s_probs, s_warp);
     }
@@ -103,12 +95,7 @@ __global__ void __launch_bounds__(WARP_SIZE) topk_gating_warp_kernel(const Logit
     int32_t* s_topk_idx = reinterpret_cast<int32_t*>(s_topk_val + top_k);
 
     if (use_sigmoid) {
-        for (int i = lane; i < n_experts; i += WARP_SIZE) {
-            float p = 1.0f / (1.0f + expf(-gating_logit(logits[i])));
-            s_probs[i] = p;
-            if (score_bias)
-                s_sel_probs[i] = p + __half2float(score_bias[i]);
-        }
+        gating_sigmoid_probs(logits, n_experts, score_bias, s_probs, s_sel_probs);
     } else {
         gating_softmax_probs_warp(logits, n_experts, s_probs);
     }

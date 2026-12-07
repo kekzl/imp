@@ -457,8 +457,9 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
         }
     }
 
-    // Per-expert weight scaling (Nemotron: scale = 2.5)
-    if (cfg.expert_weights_scale != 1.0f) {
+    // Per-expert weight scaling (Nemotron: scale = 2.5). A row routed by the resolve kernel (pending_route_)
+    // gets it there.
+    if (cfg.expert_weights_scale != 1.0f && pending_route_.logits == nullptr) {
         int64_t n_weights = static_cast<int64_t>(n) * top_k;
         int threads_s = 256;
         int blocks_s = static_cast<int>((n_weights + threads_s - 1) / threads_s);
