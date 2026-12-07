@@ -129,7 +129,6 @@ void RecurrentMixer::run_ssm(int layer, const InferenceState& state, cudaStream_
     int head_dim_ssm = inner / n_heads;
 
     Tensor h = svc_.view_tokens(svc_.hidden, n);
-    Tensor r = svc_.view_tokens(svc_.residual, n);
     Tensor no = svc_.block_norm_view(n);
 
     // The verify mode in gemm_ctx_ is load-bearing here (missing until 2026-08-18): without
@@ -139,8 +138,7 @@ void RecurrentMixer::run_ssm(int layer, const InferenceState& state, cudaStream_
     // already threaded it; on a GDN hybrid this is 48 of 64 layers.
     auto ctx = gemm_.gemm_ctx_(stream);
 
-    // 1. Save residual + RMSNorm
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(r.data, h.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
+    // 1. RMSNorm; h stays the residual until the add after ssm_out
     // Producer fusion: quantizes into the small-M scratch inside the norm
     // kernel when ssm_in will take that route (batched decode, NVFP4_SFATOM
     // tier); falls back to plain rmsnorm. n==1 packed-input path is unaffected (producer gate requires n>=2).
@@ -344,8 +342,9 @@ void RecurrentMixer::run_ssm(int layer, const InferenceState& state, cudaStream_
     // ssm_out projection + residual.
     Tensor out_buf = svc_.view_tokens(svc_.ssm_out_buf, n);
     gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
-    elementwise_add(out_buf, r, stream);
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h.data, out_buf.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
+    // h is still this block's input (nothing above writes it): h += out is out + r with the operands
+    // swapped (__hadd2 commutes), without the residual save and the copy back (two memcpy nodes per layer).
+    elementwise_add(h, out_buf, stream);
 }
 
 // Gated DeltaNet (GDN) layer forward: same pipeline as Mamba2 SSM but with
