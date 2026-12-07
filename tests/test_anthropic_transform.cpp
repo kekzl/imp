@@ -8,6 +8,7 @@
 #include <string>
 
 #include <gtest/gtest.h>
+#include <stdexcept>
 
 namespace {
 
@@ -885,4 +886,42 @@ TEST(AnthropicThinking, EveryStreamedBlockIsSignedOverItsOwnText) {
     EXPECT_TRUE(block.empty());
     block.add("The second call was a find.");
     EXPECT_EQ(block.close(), thinking_signature("The second call was a find."));
+}
+
+// Nested fields the converter used to drop silently: Anthropic-defined / server tools became a
+// schema-less function, output_config.format was read by nothing (reply unconstrained, 200).
+TEST(AnthropicTools, TypedToolsOtherThanCustomAreRejected) {
+    for (const char* ty : {"bash_20250124", "text_editor_20250728", "web_search_20260209"}) {
+        json req = base_request();
+        req["tools"] = json::array({json{{"type", ty}, {"name", "bash"}}});
+        EXPECT_THROW(anthropic_to_openai_body(req), std::invalid_argument) << ty;
+    }
+    json req = base_request();
+    req["tools"] = json::array(
+        {json{{"type", "custom"}, {"name", "f"}, {"input_schema", json{{"type", "object"}}}}});
+    EXPECT_EQ(anthropic_to_openai_body(req)["tools"].size(), 1u) << "type custom is a plain client tool";
+}
+
+TEST(AnthropicStructuredOutputs, OutputConfigFormatBecomesResponseFormat) {
+    const json schema = {{"type", "object"}, {"properties", {{"a", {{"type", "integer"}}}}}};
+    json req = base_request();
+    req["output_config"] = {{"effort", "low"}, {"format", {{"type", "json_schema"}, {"schema", schema}}}};
+    json oai = anthropic_to_openai_body(req);
+    ASSERT_TRUE(oai.contains("response_format"));
+    EXPECT_EQ(oai["response_format"]["type"], "json_schema");
+    EXPECT_EQ(oai["response_format"]["json_schema"]["schema"], schema);
+    EXPECT_EQ(oai["reasoning_effort"], "low") << "effort still read next to format";
+
+    json legacy = base_request();
+    legacy["output_format"] = {{"type", "json_schema"}, {"schema", schema}};
+    EXPECT_EQ(anthropic_to_openai_body(legacy)["response_format"]["json_schema"]["schema"], schema);
+
+    json bad = base_request();
+    bad["output_config"] = {{"format", {{"type", "text"}}}};
+    EXPECT_THROW(anthropic_to_openai_body(bad), std::invalid_argument);
+
+    json own = base_request();
+    own["response_format"] = {{"type", "json_object"}};
+    own["output_config"] = {{"format", {{"type", "json_schema"}, {"schema", schema}}}};
+    EXPECT_EQ(anthropic_to_openai_body(own)["response_format"]["type"], "json_object") << "explicit wins";
 }

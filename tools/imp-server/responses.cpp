@@ -545,6 +545,11 @@ json responses_to_openai_body(const json& rsp) {
             oai["think_budget"] = 0.5;
         else if (effort == "high")
             oai["think_budget"] = 0.8;
+        else if (effort == "xhigh")  // set nothing before: the server default (0.5) ran under "xhigh"
+            oai["think_budget"] = 0.9;
+        else if (!effort.empty())
+            throw std::invalid_argument("unsupported reasoning.effort \"" + effort +
+                                        "\" (none, minimal, low, medium, high, xhigh)");
     }
 
     return oai;

@@ -642,3 +642,11 @@ TEST(ResponsesTransform, CustomInputWithoutWrapperPassesThrough) {
     EXPECT_EQ(imp_server::responses::custom_tool_input("{\"other\":1}"), "{\"other\":1}");
     EXPECT_EQ(imp_server::responses::custom_tool_input("{\"input\":\"a\\nb\"}"), "a\nb");
 }
+
+// reasoning.effort "xhigh" set nothing (server default 0.5 ran); an unknown value was dropped too.
+TEST(ResponsesTransform, ReasoningEffortXhighAndUnknownValues) {
+    auto with = [](const char* e) { return json{{"input", "hi"}, {"reasoning", {{"effort", e}}}}; };
+    EXPECT_DOUBLE_EQ(responses_to_openai_body(with("xhigh"))["think_budget"].get<double>(), 0.9);
+    EXPECT_DOUBLE_EQ(responses_to_openai_body(with("high"))["think_budget"].get<double>(), 0.8);
+    EXPECT_THROW(responses_to_openai_body(with("ultra")), std::invalid_argument);
+}
