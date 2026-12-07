@@ -73,6 +73,20 @@ __device__ __forceinline__ void gating_softmax_probs(const LogitT* __restrict__ 
     }
 }
 
+// Sigmoid gating (Nemotron-H, Kimi-Linear) into s_probs; with a selection-only score bias also
+// s_sel[i] = s_probs[i] + bias[i] (the weights stay unbiased). Strided over the launching block or warp.
+template <class LogitT>
+__device__ __forceinline__ void gating_sigmoid_probs(const LogitT* __restrict__ logits, int n_experts,
+                                                     const half* __restrict__ score_bias, float* s_probs,
+                                                     float* s_sel) {
+    for (int i = static_cast<int>(threadIdx.x); i < n_experts; i += static_cast<int>(blockDim.x)) {
+        const float p = 1.0f / (1.0f + expf(-gating_logit(logits[i])));
+        s_probs[i] = p;
+        if (score_bias)
+            s_sel[i] = p + __half2float(score_bias[i]);
+    }
+}
+
 // gating_softmax_probs from one warp for n_experts <= BLOCK_SIZE: lane l stands in for thread 32 w + l of
 // every block warp w, each block reduction runs as the same xor butterfly over the same 32 inputs, so the
 // probabilities carry the block form's bits without a block barrier.
