@@ -1000,6 +1000,7 @@ if(IMP_BUILD_SERVER)
         tools/imp-server/handlers_chat_params.cpp
         tools/imp-server/image_fetch.cpp
         tools/imp-server/handlers_chat_stream.cpp
+        tools/imp-server/handlers_chat_nonstream.cpp
         tools/imp-server/stream_driver.cpp
         tools/imp-server/handlers_admin.cpp
         tools/imp-server/handlers_lifetime.cpp
