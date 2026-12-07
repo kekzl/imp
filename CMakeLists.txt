@@ -1778,6 +1778,7 @@ if(IMP_BUILD_TESTS)
         tests/test_touch_audit.cpp
         tests/test_device_alloc_all.cpp
         tests/test_capture_abort.cu
+        tests/test_stop_id_scan.cu
         tests/test_prefix_cache_equiv.cpp
         tests/test_kv_cache_gpu.cpp
         tests/test_kv_cache_grow_admission_gpu.cpp

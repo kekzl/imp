@@ -2,6 +2,7 @@
 // PDL edges and CudaGraphRunner are in cuda_graph_capture.cpp.
 #include "runtime/cuda_graph.h"
 #include "memory/device_alloc_all.h"
+#include "runtime/stop_id_scan.cuh"
 #include "runtime/think_stop_logic.h"
 #include "core/graph_diag.h"
 #include "core/pdl.h"
@@ -9,6 +10,7 @@
 #include "compute/sampling.h"
 #include "core/logging.h"
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -25,12 +27,14 @@ namespace imp {
 __constant__ int d_graph_diag_enabled = 0;
 
 namespace {
-__device__ __forceinline__ bool is_stop_token(int32_t token, int eos_id, const int32_t* d_stop_ids,
-                                              int n_stop_ids) {
-    bool stop = (token == eos_id);
-    for (int i = 0; i < n_stop_ids; i++)
-        stop = stop || token == d_stop_ids[i];
-    return stop;
+// Penalty ring: d_penalty_ring[(*d_penalty_count)++] = token; d_penalty_ring may be null (no penalties).
+__device__ __forceinline__ void push_penalty_token(int32_t* d_penalty_ring, int* d_penalty_count,
+                                                   int32_t token) {
+    if (!d_penalty_ring)
+        return;
+    const int n = *d_penalty_count;
+    d_penalty_ring[n] = token;
+    *d_penalty_count = n + 1;
 }
 
 // Per-launch step cap from device memory (rearm() bounds a burst without recapture); max_steps
@@ -50,8 +54,8 @@ struct ThinkTrack {
 
 // Think state for one emitted token: <think>/</think> transitions, the reasoning counter (budget only),
 // and the first real answer token after </think> (non-stop, non-whitespace) releasing the grace window.
-__device__ __forceinline__ void track_think_token(const ThinkTrack& t, int32_t token, int step, int eos_id,
-                                                  const int32_t* d_stop_ids, int n_stop_ids) {
+__device__ __forceinline__ void track_think_token(const ThinkTrack& t, int32_t token, int step,
+                                                  bool is_stop) {
     if (token == t.start_id) {
         *t.in_think = 1;
     } else if (token == t.end_id && imp::think_logic::closer_exits_block(*t.in_think != 0)) {
@@ -67,7 +71,7 @@ __device__ __forceinline__ void track_think_token(const ThinkTrack& t, int32_t t
         token == t.end_id)
         return;
     const bool ws = t.is_ws && token >= 0 && token < t.vocab_size && t.is_ws[token];
-    if (!is_stop_token(token, eos_id, d_stop_ids, n_stop_ids) && !ws)
+    if (!is_stop && !ws)
         *t.content_after = 1;
 }
 
@@ -117,8 +121,12 @@ __global__ void post_decode_step_kernel(
     const int* __restrict__ d_step_limit,  // [1] per-launch cap (0 = max_steps)
     int* __restrict__ d_burst_done,        // [1] mapped done flag (host-visible)
     cudaGraphConditionalHandle handle) {
-    int step = *d_step_counter;
+    // Every thread scans its share of the stop ids; thread 0 alone does the bookkeeping below.
     int32_t token = *d_token_id;
+    const bool is_stop = token_is_stop(token, eos_id, d_stop_ids, n_stop_ids);
+    if (threadIdx.x != 0)
+        return;
+    int step = *d_step_counter;
     const int think_budget_limit = d_think_limit ? *d_think_limit : 0;
     const int eff_max = effective_step_cap(max_steps, d_step_limit);
 
@@ -129,18 +137,14 @@ __global__ void post_decode_step_kernel(
         const ThinkTrack tt{think_start_id, think_end_id,      think_budget_limit,    d_think_count,
                             d_in_think,     d_think_exit_step, d_content_after_think, d_token_is_whitespace,
                             vocab_size};
-        track_think_token(tt, token, step, eos_id, d_stop_ids, n_stop_ids);
+        track_think_token(tt, token, step, is_stop);
     }
 
     // Write token to ring buffer (visible to host via mapped memory)
     d_ring_buffer[step] = token;
 
     // Write token to penalty ring buffer (for next iteration's penalty application)
-    if (d_penalty_ring) {
-        const int n = *d_penalty_count;
-        d_penalty_ring[n] = token;
-        *d_penalty_count = n + 1;
-    }
+    push_penalty_token(d_penalty_ring, d_penalty_count, token);
 
     // Increment counters
     *d_position += 1;
@@ -168,8 +172,7 @@ __global__ void post_decode_step_kernel(
                   (step - *d_think_exit_step) < think_grace_tokens &&
                   (!d_content_after_think || *d_content_after_think == 0));
     const bool stop_allowed = !in_think && !grace && !ignore_eos;
-    bool should_stop = (step + 1 >= eff_max) ||
-                       (stop_allowed && is_stop_token(token, eos_id, d_stop_ids, n_stop_ids));
+    bool should_stop = (step + 1 >= eff_max) || (stop_allowed && is_stop);
     // Stop mask for the NEXT step's sampler (ban_logits_if_kernel): the same
     // rule as the host (think_logic::stop_mask_active), with output_size ==
     // step + 1 and the budget standing in for "a </think> can be forced".
@@ -245,7 +248,9 @@ bool CudaGraphConditionalRunner::capture_decode_body_(GraphExecutor* executor,
     }
 
     // 5b. Post-decode-step kernel: ring buffer write, counter increment, EOS check, think budget
-    post_decode_step_kernel<<<1, 1, 0, stream>>>(
+    // One stop id per thread (32..1024 threads): a block wider than the list only adds barrier time.
+    const int scan_threads = std::clamp((static_cast<int>(config_.stop_ids.size()) + 31) / 32 * 32, 32, 1024);
+    post_decode_step_kernel<<<1, scan_threads, 0, stream>>>(
         d_token_id_, d_ring_buffer_, d_step_counter_mapped_, d_position_, d_context_len_, d_step_counter_,
         config_.max_steps, config_.eos_id, d_stop_ids_, static_cast<int>(config_.stop_ids.size()),
         d_think_limit_, config_.think_start_id, config_.think_end_id, config_.think_grace_tokens,
