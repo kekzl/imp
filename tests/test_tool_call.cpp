@@ -317,6 +317,42 @@ TEST(ToolChoiceEnforcement, OnlyAKeylessSchemaBecomesTheEmptyBody) {
     }
 }
 
+// B-179: the server runs the engine's builder before admitting a forced / required call. Each case below
+// built to null in ConstraintManager::prepare_tool_call and ran as a prompt hint with 200.
+TEST(ToolChoiceEnforcement, UnbuildableConstraintNamesTheTool) {
+    const std::string ok = R"({"type":"object","properties":{"city":{"type":"string"}}})";
+    const std::string bad_ref = R"({"type":"object","properties":{"a":{"$ref":"#/$defs/Missing"}}})";
+    EXPECT_EQ(unbuildable_tool_constraint({{"get_weather", ok}}, false, false), "");
+    EXPECT_EQ(unbuildable_tool_constraint({{"get_weather", ok}, {"broken", bad_ref}}, false, false),
+              "broken");
+    // XML dialect (Qwen4): a key with a newline cannot be written as <parameter=KEY>.
+    const std::string nl_key = R"({"type":"object","properties":{"a\nb":{"type":"string"}}})";
+    EXPECT_EQ(unbuildable_tool_constraint({{"t", nl_key}}, true, false), "t");
+    EXPECT_EQ(unbuildable_tool_constraint({{"t", ok}}, true, false), "");
+    // Bare args (Llama3 / Harmony): a free-form object has no bare root; the zero-arg body binds.
+    EXPECT_EQ(unbuildable_tool_constraint({{"t", R"({"type":"object","additionalProperties":true})"}}, false,
+                                          true),
+              "t");
+    EXPECT_EQ(unbuildable_tool_constraint(
+                  {{"t", R"({"type":"object","properties":{},"additionalProperties":false})"}}, false, true),
+              "");
+}
+
+// A strict zero-arg tool takes `{}`, which the XML dialect binds; a free-form body declined the whole
+// strict set there (B-179 T-3 d).
+TEST(ToolChoiceEnforcement, StrictZeroArgToolTakesTheEmptyBody) {
+    const json tools = json::array(
+        {{{"type", "function"},
+          {"function",
+           {{"name", "now"},
+            {"strict", true},
+            {"parameters", {{"type", "object"}, {"additionalProperties", false}}}}}}});
+    const auto out = collect_strict_tool_constraint(ChatTemplateFamily::CHATML, tools, json("auto"));
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(json::parse(out[0].second).value("additionalProperties", true), false);
+    EXPECT_EQ(unbuildable_tool_constraint(out, true, false), "");
+}
+
 TEST(ToolChoiceEnforcement, NamedFunctionNotInTheToolsArrayFallsBack) {
     EXPECT_TRUE(
         collect_tool_constraint(ChatTemplateFamily::CHATML, weather_tools(), named_choice("nope")).empty());
