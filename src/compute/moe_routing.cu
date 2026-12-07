@@ -19,72 +19,6 @@
 
 namespace imp {
 
-// Top-k gating: one block per token, processes gate_logits[n_experts], softmax, top-k
-// select, normalize weights.
-// expert_indices[token*top_k+j] = j-th selected expert; expert_weights[...] = its normalized weight.
-
-// Group-limited routing: experts of groups outside the topk_group best leave the selection scores.
-// Block-uniform; the launcher has validated the group geometry.
-__device__ void apply_group_limit(float* sel, int n_experts, MoeGroupLimit grp) {
-    __shared__ unsigned char s_keep[kMoeMaxGroups];
-    if (threadIdx.x == 0)
-        (void)moe_group_limit_mask(sel, n_experts, grp, s_keep);
-    __syncthreads();
-    const int gs = n_experts / grp.n_group;
-    for (int i = threadIdx.x; i < n_experts; i += blockDim.x)
-        if (!s_keep[i / gs])
-            sel[i] = -FLT_MAX;
-    __syncthreads();
-}
-
-template <class LogitT>
-__global__ void topk_gating_kernel(const LogitT* __restrict__ gate_logits, int n_experts, int top_k,
-                                   int32_t* __restrict__ expert_indices, float* __restrict__ expert_weights,
-                                   bool use_sigmoid, bool normalize_weights,
-                                   const half* __restrict__ score_bias, MoeGroupLimit grp) {
-    const int token = blockIdx.x;
-    const int tid = threadIdx.x;
-    const LogitT* logits = gate_logits + (static_cast<int64_t>(token) * n_experts);
-    pdl_wait();  // gate_logits is the router GEMV's output
-
-    constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
-    __shared__ float s_warp[NUM_WARPS];
-
-    extern __shared__ char smem_raw[];
-    float* s_probs = reinterpret_cast<float*>(smem_raw);
-    // When using score_bias, we need a second array for selection scores
-    // s_probs holds unbiased scores (used for weight values)
-    // s_sel_probs holds biased scores (used for top-k selection)
-    float* s_sel_probs = s_probs + (score_bias ? n_experts : 0);
-    float* s_topk_val = s_probs + (score_bias ? 2 * n_experts : n_experts);
-    int32_t* s_topk_idx = reinterpret_cast<int32_t*>(s_topk_val + top_k);
-
-    if (use_sigmoid) {
-        // --- Sigmoid gating (Nemotron-H): prob_i = sigmoid(logit_i) ---
-        for (int i = tid; i < n_experts; i += blockDim.x) {
-            float p = 1.0f / (1.0f + expf(-gating_logit(logits[i])));
-            s_probs[i] = p;
-            if (score_bias) {
-                // Bias is added to sigmoid outputs for selection only
-                s_sel_probs[i] = p + __half2float(score_bias[i]);
-            }
-        }
-    } else {
-        gating_softmax_probs(logits, n_experts, s_probs, s_warp);
-    }
-    __syncthreads();
-    if (grp.active())
-        apply_group_limit(score_bias ? s_sel_probs : s_probs, n_experts, grp);
-
-    // With score_bias: select on biased scores (s_sel_probs) but weight values use UNBIASED scores (s_probs).
-    topk_select_block(score_bias ? s_sel_probs : s_probs, score_bias ? s_probs : nullptr, n_experts, top_k,
-                      s_topk_idx, s_topk_val);
-    const ptrdiff_t row = static_cast<ptrdiff_t>(token) * top_k;
-    if (tid == 0)
-        gating_write_topk(s_topk_idx, s_topk_val, top_k, normalize_weights, expert_indices + row,
-                          expert_weights + row);
-}
-
 // Fused gate GEMV + softmax/sigmoid + top-k (decode M=1): avoids intermediate FP32 logits
 // buffer + 1 kernel launch. 1 block x 256 threads (8 warps); each warp computes
 // ceil(n_experts/8) dot products into shared logits, then all threads cooperate on
@@ -358,16 +292,9 @@ void moe_topk_gating(const Tensor& gate_logits, int top_k, MoeRoutingOwned& resu
     int32_t* d_sorted_flat_idx = d_sorted_token_ids + total_assignments;
 
     // ---- Kernel 1: Softmax + top-k selection per token ----
-    int probs_arrays = score_bias ? 2 : 1;
-    size_t smem_gating = (static_cast<size_t>(n_experts) * probs_arrays * sizeof(float)) +
-                         (static_cast<size_t>(top_k) * sizeof(float)) +
-                         (static_cast<size_t>(top_k) * sizeof(int32_t));
-
-    pdl::enable_kernel(topk_gating_kernel<float>);
-    pdl::launch(topk_gating_kernel<float>, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
-                static_cast<const float*>(d_logits), n_experts, top_k, d_expert_indices, d_expert_weights,
-                use_sigmoid, normalize_weights, static_cast<const half*>(score_bias), grp);
-    IMP_CUDA_CHECK_LAUNCH();
+    topk_gating_launch({d_logits, false, n_tokens, n_experts, top_k, d_expert_indices, d_expert_weights,
+                        use_sigmoid, normalize_weights, score_bias, grp},
+                       stream);
 
     // ---- Stable count + scan + scatter ----
     int32_t* d_permute_scratch = moe_permute_scratch_ints(n_experts) ? d_expert_offsets + n_experts + 1
@@ -483,27 +410,11 @@ void moe_topk_gating(const Tensor& gate_logits, int top_k, MoeRoutingBuffers& bu
     int32_t* d_expert_indices = buffers.expert_indices;
     float* d_expert_weights = buffers.expert_weights;
 
-    // Kernel 1: Softmax + top-k selection per token
-    int probs_arrays = score_bias ? 2 : 1;
-    size_t smem_gating = (static_cast<size_t>(n_experts) * probs_arrays * sizeof(float)) +
-                         (static_cast<size_t>(top_k) * sizeof(float)) +
-                         (static_cast<size_t>(top_k) * sizeof(int32_t));
-
-    // F16 logits: the cuBLAS router output read directly, one fp16_to_fp32 launch less (gating_logit).
-    if (gate_logits.qtype == QType::F16) {
-        pdl::enable_kernel(topk_gating_kernel<half>);
-        pdl::launch(topk_gating_kernel<half>, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
-                    static_cast<const half*>(gate_logits.data), n_experts, top_k, d_expert_indices,
-                    d_expert_weights, use_sigmoid, normalize_weights, static_cast<const half*>(score_bias),
-                    grp);
-    } else {
-        pdl::enable_kernel(topk_gating_kernel<float>);
-        pdl::launch(topk_gating_kernel<float>, dim3(n_tokens), dim3(BLOCK_SIZE), smem_gating, stream,
-                    static_cast<const float*>(gate_logits.data), n_experts, top_k, d_expert_indices,
-                    d_expert_weights, use_sigmoid, normalize_weights, static_cast<const half*>(score_bias),
-                    grp);
-    }
-    IMP_CUDA_CHECK_LAUNCH();
+    // Kernel 1: Softmax + top-k selection per token. F16 logits: the cuBLAS router output read directly,
+    // one fp16_to_fp32 launch less (gating_logit).
+    topk_gating_launch({gate_logits.data, gate_logits.qtype == QType::F16, n_tokens, n_experts, top_k,
+                        d_expert_indices, d_expert_weights, use_sigmoid, normalize_weights, score_bias, grp},
+                       stream);
     moe_topk_finish(n_tokens, n_experts, top_k, buffers, result, stream, skip_sorting);
 }
 
