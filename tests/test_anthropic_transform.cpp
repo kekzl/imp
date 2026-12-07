@@ -63,6 +63,21 @@ TEST(AnthropicCacheControl, ToolDefinitionMarkerSetsCachePrompt) {
     EXPECT_TRUE(oai.value("cache_prompt", false));
 }
 
+// Anthropic `strict` on a tool reaches function.strict (the lazy tool-body FSM); absent stays absent.
+TEST(AnthropicTools, StrictMapsToFunctionStrict) {
+    json req = base_request();
+    req["tools"] = json::array({
+        json{{"name", "bash"}, {"input_schema", json{{"type", "object"}}}, {"strict", true}},
+        json{{"name", "read"}, {"input_schema", json{{"type", "object"}}}},
+        json{{"name", "edit"}, {"input_schema", json{{"type", "object"}}}, {"strict", "yes"}},
+    });
+    json oai = anthropic_to_openai_body(req);
+    ASSERT_EQ(oai["tools"].size(), 3u);
+    EXPECT_EQ(oai["tools"][0]["function"].value("strict", false), true);
+    EXPECT_FALSE(oai["tools"][1]["function"].contains("strict"));
+    EXPECT_FALSE(oai["tools"][2]["function"].contains("strict"));  // not a boolean: ignored
+}
+
 TEST(AnthropicCacheControl, PlainStringSystemNoCachePrompt) {
     json req = base_request();
     req["system"] = "plain string system";

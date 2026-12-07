@@ -251,15 +251,16 @@ json convert_tools(const json& anth_tools) {
     for (const auto& t : anth_tools) {
         if (!t.is_object())
             continue;
-        out.push_back({
-            {"type", "function"},
-            {"function",
-             {
-                 {"name", t.value("name", "")},
-                 {"description", t.value("description", "")},
-                 {"parameters", t.value("input_schema", json::object())},
-             }},
-        });
+        json fn = {
+            {"name", t.value("name", "")},
+            {"description", t.value("description", "")},
+            {"parameters", t.value("input_schema", json::object())},
+        };
+        // Anthropic strict tool use = OpenAI function.strict: with tool_choice auto the body FSM engages
+        // once the model opens a call (collect_strict_tool_constraint).
+        if (t.contains("strict") && t["strict"].is_boolean())
+            fn["strict"] = t["strict"];
+        out.push_back({{"type", "function"}, {"function", std::move(fn)}});
     }
     return out;
 }

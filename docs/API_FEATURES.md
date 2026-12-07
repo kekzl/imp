@@ -1,7 +1,7 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-12-05
+verified: 2026-12-07
 commit: 83cc897b
 -->
 
@@ -76,6 +76,8 @@ On every other family (measurement: 10 requests @ temperature 0.7 with one `get_
 | Qwen3-4B Q8_0 | `chatml` | `required` / named | 10 / 10 each |
 
 `"auto"` is not enforced: a best-effort call is what `auto` asks for. Gemma-4 (26B-A4B NVFP4, E4B BF16): 20 of 20 since B-143, 0 of 20 while the engine banned `<|tool_call>`.
+
+Opt-in: a tool with `strict: true` (OpenAI `function.strict`, Anthropic tool `strict` on `/v1/messages`) under `auto` on a `<tool_call>` family constrains the call body once the model opens `<tool_call>` (`collect_strict_tool_constraint`, `tools/imp-server/tool_call.cpp`).
 
 **gpt-oss calls tools** (#1716). Envelope: channel with recipient, not tag:
 
