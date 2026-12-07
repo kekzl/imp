@@ -55,7 +55,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-177), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-185), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -63,6 +63,12 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-29c | gemma-3 Q8_0 / Q6_K mode 1 keeps a per-weight FP16 copy beside the fused one | BLOCKED: no gemma-3 Q8_0 / Q6_K local | root `AUDIT.md` item 7 |
 | B-29e | dense MXFP4 GGUF keeps a linear-scale copy (6.25 % of the FP4 bytes) | BLOCKED: no dense MXFP4 GGUF local; Qwen3.5-4B-mxfp4 is GDN (FP16 fallback, 8020 MiB), gpt-oss-20b is MoE | root `AUDIT.md` item 9 |
 | B-33 | MaxL1 carveout on MoE NVFP4 decode GEMVs | BLOCKED: the KPAR path runs only at K/16 > 512, no local model reaches it | [`DISPATCH_CLEANUP.md`](archive/audit/DISPATCH_CLEANUP.md) "2026-10-17 C-017 / C-018", row `open` |
+| B-179 | Tool-call admission: server says enforceable, engine declines, 200 with a prompt hint (unparseable tool schema, XML-unsafe names, duplicate forced name, strict set with a loose tool on XML); strict mode decided twice; `tool_choice` parsed at 8 + 5 sites; dead `gemma_native_tool_call` parameter; Anthropic unknown `tool_choice` runs as `auto` | OPEN | [`AUDIT_DEBT_2026_12_07.md`](audit/AUDIT_DEBT_2026_12_07.md) T-3 .. T-7 |
+| B-180 | Responses `reasoning.effort` never sets `reasoning_effort`; the server free-form `response_format` check drops `additionalProperties` schemas and `minProperties` | OPEN | `AUDIT_DEBT_2026_12_07.md` R-2, R-3 |
+| B-181 | `tools/imp-server/handlers_chat_core.cpp` at the 800 code-LOC hard limit: move the 380-line non-streaming response builder out | OPEN | `AUDIT_DEBT_2026_12_07.md` F-1c |
+| B-182 | Qwen4 cross-op handshakes without a test: `residual_holds_input_`, `hc_write_defers_`, `MoeRunner::tail_rows_`, `defer_topk_to_resolve_` | OPEN | `AUDIT_DEBT_2026_12_07.md` H-1 .. H-4 |
+| B-183 | Superseded kernels kept as fallbacks no local model reaches (unfused hc read, `ssm_conv_tile` row kernel, Mamba2 decode conv + SiLU, GDN gated-norm block form, `group_rmsnorm_reference`): log once, then fail loud or delete | OPEN | `AUDIT_DEBT_2026_12_07.md` F-1, F-4 .. F-6, F-9 |
+| B-184 | Copies: Qwen4-Exp MTP `hc_read_row` vs `executor_gated_residual.cpp`; `fp8_proj` cp.async vs cluster stage loop | OPEN | `AUDIT_DEBT_2026_12_07.md` F-2, D-1 |
 
 ## Not gaps
 
