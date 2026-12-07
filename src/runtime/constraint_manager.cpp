@@ -199,13 +199,11 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
             IMP_LOG_INFO("ConstraintManager: bare-args tool call needs exactly one tool");
             return false;
         }
-        auto parsed = parse_json_schema(tools[0].second);
-        const SchemaNode* res = parsed ? resolve_schema_ref(parsed.get(), parsed.get()) : nullptr;
-        if (!res || res->type != SchemaType::OBJECT || res->properties.empty()) {
+        schema = build_bare_args_schema(tools[0].second);
+        if (!schema) {
             IMP_LOG_INFO("ConstraintManager: bare-args parameter schema not enforceable");
             return false;
         }
-        schema = std::move(parsed);
     } else if (xml) {
         schema = build_xml_tool_call_schema(tools);
     } else {
