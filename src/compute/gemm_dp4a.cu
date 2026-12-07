@@ -187,11 +187,13 @@ void relu_sqr_quantize_q8_1(const half* input, block_q8_1* q8_out, float* d8_out
 
 // Fused RMSNorm + Q8_1 quantization: combines RMSNorm(weight) and FP16->Q8_1 in one kernel,
 // eliminating the intermediate norm_out FP16 write+read. Single-row only (n=1 decode), one
-// CUDA block, 256 threads. Phase 1: sum of squares + block-reduce for RMS. Phase 2: normalize,
-// write to shared memory. Phase 3: quantize from shared memory to Q8_1 (32 elements/warp).
-// Also writes FP16 norm_out if norm_out_ptr is non-null (needed when the GEMV path doesn't
-// consume Q8_1, e.g. non-quantized weights).
-__global__ void rmsnorm_quantize_q8_1_kernel(
+// CUDA block, 1024 threads. Phase 1: sum of squares + block-reduce for RMS. Phase 2+3: normalize
+// and quantize to Q8_1 (32 elements/warp) from registers. Also writes FP16 norm_out if norm_out_ptr
+// is non-null (needed when the GEMV path doesn't consume Q8_1, e.g. non-quantized weights).
+// kPer >= Q8_1 blocks per warp: x and the weights sit in compile-time-indexed registers (the runtime-
+// indexed float[32] was a 128 B stack frame); the weights load before the PDL wait.
+template <int kPer>
+__global__ void __launch_bounds__(1024) rmsnorm_quantize_q8_1_kernel(
     const half* __restrict__ x,       // [d_model] input hidden state
     const half* __restrict__ weight,  // [d_model] RMSNorm weight
     block_q8_1* __restrict__ q8_out,  // [d_model/32] Q8_1 output blocks
@@ -206,20 +208,27 @@ __global__ void rmsnorm_quantize_q8_1_kernel(
     const int lane = threadIdx.x & 31;
     const int warp_id = threadIdx.x >> 5;
     const int n_warps = blockDim.x >> 5;
-    pdl_wait();                            // x is the previous layer's hidden state
     const int n_q8_blocks = d_model >> 5;  // d_model / 32
+    float w_cache[kPer];
+#pragma unroll
+    for (int i = 0; i < kPer; ++i) {
+        const int b = warp_id + (i * n_warps);
+        w_cache[i] = b < n_q8_blocks ? __half2float(weight[(b * 32) + lane]) : 0.0f;
+    }
+    pdl_wait();  // x is the previous layer's hidden state
 
     // Phase 1: loads x with warp-aligned Q8_1 block access (coalesced), caches in registers,
-    // computes sum of squares. Each warp handles blocks in stride-n_warps order. Max blocks/warp
-    // = d_model/(32*n_warps) = d_model/256 (32 for d_model=8192, fits registers).
-    float x_cache[32];
+    // computes sum of squares. Each warp handles blocks in stride-n_warps order.
+    float x_cache[kPer];
     float sum_sq = 0.0f;
-    int n_cached = 0;
-
-    for (int b = warp_id; b < n_q8_blocks; b += n_warps) {
-        float v = __half2float(x[(b * 32) + lane]);
-        x_cache[n_cached++] = v;
-        sum_sq += v * v;
+#pragma unroll
+    for (int i = 0; i < kPer; ++i) {
+        const int b = warp_id + (i * n_warps);
+        if (b < n_q8_blocks) {
+            float v = __half2float(x[(b * 32) + lane]);
+            x_cache[i] = v;
+            sum_sq += v * v;
+        }
     }
 
 // Warp reduce sum_sq
@@ -243,10 +252,12 @@ __global__ void rmsnorm_quantize_q8_1_kernel(
     float inv_rms = s_inv_rms;
 
     // Phase 2+3: Normalize (from register cache) + Quantize to Q8_1 (fused).
-    // No intermediate shared memory buffer needed.
-    int cache_idx = 0;
-    for (int b = warp_id; b < n_q8_blocks; b += n_warps) {
-        float val = x_cache[cache_idx++] * inv_rms * (__half2float(weight[(b * 32) + lane]) + weight_offset);
+#pragma unroll
+    for (int i = 0; i < kPer; ++i) {
+        const int b = warp_id + (i * n_warps);
+        if (b >= n_q8_blocks)
+            break;
+        float val = x_cache[i] * inv_rms * (w_cache[i] + weight_offset);
 
         if (norm_out_ptr)
             norm_out_ptr[(b * 32) + lane] = __float2half(val);
@@ -270,12 +281,30 @@ __global__ void rmsnorm_quantize_q8_1_kernel(
     }
 }
 
+namespace {
+template <int kPer>
+void launch_rmsnorm_q8_1(const half* x, const half* weight, block_q8_1* q8_out, float* d8_out, half* norm_out,
+                         int d_model, float eps, cudaStream_t stream, float weight_offset, int threads) {
+    pdl::enable_kernel(rmsnorm_quantize_q8_1_kernel<kPer>);
+    pdl::launch(rmsnorm_quantize_q8_1_kernel<kPer>, dim3(1), dim3(threads), size_t(0), stream, x, weight,
+                q8_out, d8_out, norm_out, d_model, eps, weight_offset);
+}
+}  // namespace
+
 void rmsnorm_quantize_q8_1(const half* x, const half* weight, block_q8_1* q8_out, float* d8_out,
                            half* norm_out, int d_model, float eps, cudaStream_t stream, float weight_offset) {
-    const int threads = 1024;
-    pdl::enable_kernel(rmsnorm_quantize_q8_1_kernel);
-    pdl::launch(rmsnorm_quantize_q8_1_kernel, dim3(1), dim3(threads), size_t(0), stream, x, weight, q8_out,
-                d8_out, norm_out, d_model, eps, weight_offset);
+    constexpr int threads = 1024;
+    const int per_warp = ((d_model / 32) + (threads / 32) - 1) / (threads / 32);
+    IMP_CHECK(per_warp <= 32, "rmsnorm_quantize_q8_1: d_model %d above 32768", d_model);
+    if (per_warp <= 4)
+        launch_rmsnorm_q8_1<4>(x, weight, q8_out, d8_out, norm_out, d_model, eps, stream, weight_offset,
+                               threads);
+    else if (per_warp <= 8)
+        launch_rmsnorm_q8_1<8>(x, weight, q8_out, d8_out, norm_out, d_model, eps, stream, weight_offset,
+                               threads);
+    else
+        launch_rmsnorm_q8_1<32>(x, weight, q8_out, d8_out, norm_out, d_model, eps, stream, weight_offset,
+                                threads);
     IMP_CUDA_CHECK_LAUNCH();
 }
 // dp4a GEMV template instantiations. See gemv_dp4a_traits.cuh for DequantTraits<QType>
