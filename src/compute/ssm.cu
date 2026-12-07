@@ -401,105 +401,26 @@ void ssm_conv1d_prefill(void* conv_state, const Tensor& x_in, const Tensor& weig
                          d_real_n, nullptr, 0, 1, stream);
 }
 
-// Fused conv1d + SiLU + FP32 output for prefill, replacing 3 kernels (conv->SiLU->FP16-
-// >FP32) with one.
-// seq_slots/slot_stride (grouped verify, blockIdx.z=sequence): rows are gridDim.z groups
-// of n_tokens, group z reads/commits the conv window of pool slot seq_slots[z] (stride in
-// floats); nullptr = single-sequence launch (gridDim.z==1). Snapshot written from group 0
-// only (every group's row 0 is the same token from the same committed window).
-__global__ void ssm_conv1d_prefill_f32_silu_kernel(
-    float* __restrict__ conv_state, const half* __restrict__ x_in, const half* __restrict__ weight,
-    const half* __restrict__ bias, float* __restrict__ x_out_f32, int n_tokens, int channels, int kernel_size,
-    const int* __restrict__ d_real_n, float* __restrict__ conv_snap, const int* __restrict__ d_snap_n,
-    const float* __restrict__ conv_prev, const int* __restrict__ seq_slots = nullptr, int64_t slot_stride = 0,
-    // Bytes from conv_snap to a second slab taking the window at snap_n + 1 rows; 0 = none.
-    int64_t snap2_off = 0) {
-    int token = blockIdx.x;
-    if (token >= n_tokens)
-        return;
-    const int seq = blockIdx.z;
-    if (seq_slots) {
-        conv_state += static_cast<size_t>(seq_slots[seq]) * static_cast<size_t>(slot_stride);
-        x_in += static_cast<size_t>(seq) * n_tokens * channels;
-        x_out_f32 += static_cast<size_t>(seq) * n_tokens * channels;
-        if (seq != 0)
-            conv_snap = nullptr;
-    }
-    const int real_n = d_real_n ? min(n_tokens, __ldg(d_real_n)) : n_tokens;
-    // Second commit row for the speculative verify (see the h_state snapshot in
-    // gdn.cu): the conv window as of snap_n rows. 0 disables it.
-    const int snap_n = (conv_snap && d_snap_n) ? min(n_tokens, __ldg(d_snap_n)) : 0;
-
-    // Channels split across blockIdx.y as well as threads: with the grid keyed on tokens
-    // alone, a small speculative verify chunk launched few blocks and left most SMs idle
-    // while each walked every channel. Tokens are independent (each reads its own window
-    // from x_in, conv_state only for leading positions), and the two state commits below are
-    // per channel, so widening the grid changes no result. Prefill keeps the same mapping
-    // with more blocks.
-    for (int ch = (blockIdx.y * blockDim.x) + threadIdx.x; ch < channels; ch += gridDim.y * blockDim.x) {
-        float sum = 0.0f;
-        for (int k = 0; k < kernel_size; k++) {
-            int src_t = token - (kernel_size - 1) + k;
-            float val;
-            if (src_t >= 0) {
-                val = __half2float(x_in[(static_cast<int64_t>(src_t) * channels) + ch]);
-            } else if (conv_state) {
-                // Chunked prefill: read trailing context from previous chunk's
-                // conv_state instead of zero-padding.  conv_state[ch*K + s]
-                // holds the input at global position (chunk_offset - K + s).
-                int state_idx = src_t + kernel_size;  // maps to [1..K-1]
-                val = (state_idx >= 0 && state_idx < kernel_size) ? conv_state[(ch * kernel_size) + state_idx]
-                                                                  : 0.0f;
-            } else {
-                val = 0.0f;
-            }
-            sum += val * __half2float(weight[(ch * kernel_size) + k]);
-        }
-        if (bias)
-            sum += __half2float(bias[ch]);
-
-        // Fused SiLU + FP32 output
-        x_out_f32[(static_cast<int64_t>(token) * channels) + ch] = sum / (1.0f + expf(-sum));
-
-        // Conv window commit is ssm_conv1d_commit_kernel, launched after this grid. Same window
-        // at snap_n rows; its leading values come from the state BEFORE this chunk and must be
-        // read from the caller's pre-chunk copy, not conv_state: the commit above writes
-        // conv_state from a different block and nothing orders the two. Reading the live buffer
-        // here silently picks up whichever block ran first, dropping draft acceptance with no
-        // error anywhere.
-        const bool second = snap2_off != 0 && snap_n > 0 && token == snap_n;
-        if (conv_snap && conv_prev && ((token == snap_n - 1 && snap_n != real_n) || second)) {
-            const int rows = token + 1;  // window as of this many rows
-            const float* src_state = conv_prev + (static_cast<int64_t>(ch) * kernel_size);
-            float* snap = reinterpret_cast<float*>(reinterpret_cast<char*>(conv_snap) +
-                                                   (second ? snap2_off : int64_t(0))) +
-                          (static_cast<int64_t>(ch) * kernel_size);
-            for (int k = 0; k < kernel_size; k++) {
-                int src_t = rows - kernel_size + k;
-                snap[k] = (src_t >= 0) ? __half2float(x_in[(src_t * channels) + ch])
-                                       : src_state[src_t + kernel_size];
-            }
-        }
-    }
-}
-
 void ssm_conv1d_prefill_f32_silu(void* conv_state, const Tensor& x_in, const Tensor& weight,
                                  const Tensor& bias, float* x_out_f32, int conv_kernel, cudaStream_t stream,
                                  const int* d_real_n, void* conv_snap, const int* d_snap_n,
                                  const void* conv_prev, int64_t snap2_off) {
-    int n_tokens = static_cast<int>(x_in.shape[0]);
-    int channels = static_cast<int>(x_in.shape[1]);
-    // Grid over (tokens, channel tiles). A 2-row verify chunk used to occupy
-    // two SMs; the y extent gives it the whole card, the same way the
-    // single-token decode launcher already does.
-    constexpr int kThreads = 256;
-    dim3 grid(n_tokens, (channels + kThreads - 1) / kThreads);
-    ssm_conv1d_prefill_f32_silu_kernel<<<grid, kThreads, 0, stream>>>(
-        static_cast<float*>(conv_state), static_cast<const half*>(x_in.data),
-        static_cast<const half*>(weight.data), bias.data ? static_cast<const half*>(bias.data) : nullptr,
-        x_out_f32, n_tokens, channels, conv_kernel, d_real_n, static_cast<float*>(conv_snap), d_snap_n,
-        static_cast<const float*>(conv_prev), nullptr, int64_t(0), snap2_off);
-    IMP_CUDA_CHECK_LAUNCH();
+    const int n_tokens = static_cast<int>(x_in.shape[0]);
+    const int channels = static_cast<int>(x_in.shape[1]);
+    ssm_conv1d_silu_launch({.conv_state = static_cast<float*>(conv_state),
+                            .x_in = static_cast<const half*>(x_in.data),
+                            .weight = static_cast<const half*>(weight.data),
+                            .bias = static_cast<const half*>(bias.data),
+                            .x_out_f32 = x_out_f32,
+                            .n_tokens = n_tokens,
+                            .channels = channels,
+                            .kernel_size = conv_kernel,
+                            .d_real_n = d_real_n,
+                            .conv_snap = static_cast<float*>(conv_snap),
+                            .d_snap_n = d_snap_n,
+                            .conv_prev = static_cast<const float*>(conv_prev),
+                            .snap2_off = snap2_off},
+                           1, stream);
     launch_conv1d_commit(conv_state, static_cast<const half*>(x_in.data), n_tokens, channels, conv_kernel,
                          d_real_n, nullptr, 0, 1, stream);
 }
@@ -519,17 +440,24 @@ void ssm_conv1d_prefill_f32_silu_grouped(const SsmConv1dGroupedArgs& a) {
     // x_in is [n_seq * n_tokens, channels]; the kernel rebases per group.
     const int n_tokens = static_cast<int>(x_in.shape[0]) / n_seq;
     const int channels = static_cast<int>(x_in.shape[1]);
-    constexpr int kThreads = 256;
-    dim3 grid(n_tokens, (channels + kThreads - 1) / kThreads, n_seq);
     // Per-group snapshot slots take the snapshot as a second commit launch
     // below, not inside the grid (the grid's other rows still read the live
     // window, and an in-place snapshot would race them).
-    ssm_conv1d_prefill_f32_silu_kernel<<<grid, kThreads, 0, stream>>>(
-        static_cast<float*>(conv_state_pool), static_cast<const half*>(x_in.data),
-        static_cast<const half*>(weight.data), bias.data ? static_cast<const half*>(bias.data) : nullptr,
-        x_out_f32, n_tokens, channels, conv_kernel, d_real_n, snap_slots ? nullptr : static_cast<float*>(conv_snap),
-        d_snap_n, static_cast<const float*>(conv_prev), seq_slots, slot_stride);
-    IMP_CUDA_CHECK_LAUNCH();
+    ssm_conv1d_silu_launch({.conv_state = static_cast<float*>(conv_state_pool),
+                            .x_in = static_cast<const half*>(x_in.data),
+                            .weight = static_cast<const half*>(weight.data),
+                            .bias = static_cast<const half*>(bias.data),
+                            .x_out_f32 = x_out_f32,
+                            .n_tokens = n_tokens,
+                            .channels = channels,
+                            .kernel_size = conv_kernel,
+                            .d_real_n = d_real_n,
+                            .conv_snap = snap_slots ? nullptr : static_cast<float*>(conv_snap),
+                            .d_snap_n = d_snap_n,
+                            .conv_prev = static_cast<const float*>(conv_prev),
+                            .seq_slots = seq_slots,
+                            .slot_stride = slot_stride},
+                           n_seq, stream);
     // Real-row commit first (reads seq_slots, writes out_slots), then the
     // snapshot commit (reads seq_slots, writes snap_slots, in place allowed:
     // the per-thread shift reads index k+1 before it writes index k).

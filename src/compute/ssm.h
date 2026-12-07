@@ -69,6 +69,30 @@ void ssm_conv1d_commit(void* conv_state, const half* x_in, int64_t pitch, int n_
 void ssm_conv1d_window_at(const void* conv_state, const half* x_in, int rows, int channels, int conv_kernel,
                           void* dst, cudaStream_t stream);
 
+// ssm_conv1d_prefill_f32_silu_kernel's arguments (compute/ssm_conv_tile.cu): x_in [n_seq * n_tokens,
+// channels], seq_slots null = one sequence.
+struct ConvTileArgs {
+    float* conv_state = nullptr;
+    const half* x_in = nullptr;
+    const half* weight = nullptr;
+    const half* bias = nullptr;
+    float* x_out_f32 = nullptr;
+    int n_tokens = 0;
+    int channels = 0;
+    int kernel_size = 0;
+    const int* d_real_n = nullptr;
+    float* conv_snap = nullptr;
+    const int* d_snap_n = nullptr;
+    const float* conv_prev = nullptr;
+    const int* seq_slots = nullptr;
+    int64_t slot_stride = 0;
+    int64_t snap2_off = 0;
+    bool rows_only = false;  // tests: the per-token kernel, the tiled kernel's reference
+};
+// The fused conv1d + SiLU + FP32 prefill launch: 4 taps, even channels take the tiled kernel (2 channels x
+// 16 tokens per thread, bit-identical), other shapes the per-token kernel.
+void ssm_conv1d_silu_launch(const ConvTileArgs& a, int n_seq, cudaStream_t stream);
+
 // Fused conv1d + SiLU + FP32 output for prefill (GDN layers).
 // Replaces 3 separate kernels (conv → SiLU → FP16→FP32) with one launch.
 // d_real_n: see ssm_conv1d_prefill.

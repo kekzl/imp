@@ -455,6 +455,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/gemma_pli.cu
     src/compute/gdn_factor.cu
     src/compute/ssm_conv_tap.cu
+    src/compute/ssm_conv_tile.cu
     src/compute/gdn.cu
     src/compute/gdn_gated_norm.cu
     src/compute/kda_recurrent.cu
@@ -1804,6 +1805,7 @@ if(IMP_BUILD_TESTS)
         tests/test_ssm_scan_reg.cpp
         tests/test_ssm_scan_ssd.cpp
         tests/test_ssm_conv_split.cpp
+        tests/test_ssm_conv_tile.cpp
         tests/test_ssm_batched_decode.cpp
         tests/test_json_constrain.cu
         tests/test_schema_constrain.cpp
