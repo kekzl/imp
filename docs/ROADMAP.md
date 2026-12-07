@@ -39,7 +39,11 @@ Method: both engines on one client (`tools/analysis/vllm_conc_ab.sh`), 3 alterna
 
 ## Now
 
-No open row. A new row takes the next free number (136), ranked by what an agent workload notices first.
+| # | outcome | now -> target | size | ref |
+|---|---|---|---|---|
+| 136 | Qwen4-35B-A3B past 2051 tokens attends through the model's QSA block selection on the default NVFP4 KV, prefill and decode | OPEN 2026-12-07: QSA runs only on F16 KV (`src/exec/attention/attention_runner_attend.cpp:404 QType::F16`), NVFP4 KV attends densely. 58k-token prompt, RTX 5090 32 GB, main 980c2eec vs vLLM qwen4 image, both NVFP4 KV: TTFT 2796-2798 vs 2456-2466 ms; FA2 1121 of 2960 ms, vLLM QSA kernels ~365 ms. 4 streams x 60k: TTFT p99 12.05 vs 9.19 s, ITL p99 234 vs 83 ms. Next: paged NVFP4 QSA attention kernel, then PPL / NIAH against dense | L | this row |
+
+A new row takes the next free number (137), ranked by what an agent workload notices first.
 
 ## Next
 
