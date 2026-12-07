@@ -32,10 +32,9 @@ void RecurrentMixer::run_shortconv(int layer, const InferenceState& state, cudaS
     const int n = state.n_tokens;
     const int hidden = cfg.ssm_inner_size;
     Tensor h = svc_.view_tokens(svc_.hidden, n);
-    Tensor r = svc_.view_tokens(svc_.residual, n);
     Tensor no = svc_.block_norm_view(n);
 
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(r.data, h.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
+    // h stays the residual until the add after ssm_out (nothing below writes it).
     auto ctx = gemm_.gemm_ctx_(stream);
     gemm_.rmsnorm_for_smallm_(h, ly.attn_norm, no, ly.ssm_in_id, n, cfg.rms_norm_eps, ctx.mode, stream,
                               svc_.norm_w_off);
@@ -61,8 +60,8 @@ void RecurrentMixer::run_shortconv(int layer, const InferenceState& state, cudaS
 
     Tensor out_buf = svc_.view_tokens(svc_.ssm_out_buf, n);
     gemm_.gemm_via_handle_(ly.ssm_out_id, y, out_buf, ctx);
-    elementwise_add(out_buf, r, stream);
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h.data, out_buf.data, h.nbytes(), cudaMemcpyDeviceToDevice, stream));
+    // h + out = out + r bit for bit (__hadd2 commutes): no residual save, no copy back (two memcpy nodes).
+    elementwise_add(h, out_buf, stream);
 }
 
 }  // namespace imp
