@@ -6,7 +6,7 @@
 #include "model/model.h"
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/diagnostics.h"
-#include "core/config/moe.h"  // kMoeExpertPrefetch*
+#include "core/config/moe.h"  // kMoeExpertPrefetch*, kMoeInlineStageCoverage
 #include "exec/executor_helpers.h"
 #include "exec/executor_kernels.h"
 #include "core/logging.h"
@@ -86,7 +86,19 @@ void MoeRunner::init_gather_overlap_() {
         g.stream.reset();
         return;
     }
-    IMP_LOG_INFO("expert_gather_overlap: routed experts that hit run beside the expert miss gather");
+    int n_dev = 0, n_inline = 0;
+    for (int i = 0; i < svc_.model->config().n_layers; ++i) {
+        if (!svc_.dev_expert_cache.layer_ready(i))
+            continue;
+        ++n_dev;
+        if (!svc_.dev_expert_cache.layer_tiered(i) &&
+            svc_.dev_expert_cache.coverage(i) >= imp::cfg::kMoeInlineStageCoverage)
+            ++n_inline;
+    }
+    IMP_LOG_INFO(
+        "expert_gather_overlap: routed experts that hit run beside the miss gather on %d of %d cached "
+        "layers, %d stage inline (pool >= %.2f of the keys)",
+        n_dev - n_inline, n_dev, n_inline, imp::cfg::kMoeInlineStageCoverage);
     // imp::cfg::kMoeExpertPrefetch keys issue prefetches; diagnostics.moe_expert_trace alone records the
     // predictions (main stream, in trace order) without prefetching.
     const int budget = std::clamp(imp::cfg::kMoeExpertPrefetch, 0, kDevExpertPrefetchMax);
@@ -312,10 +324,15 @@ bool MoeRunner::stage_dev_experts_(int layer, const int32_t* expert_indices, int
     // Gated only: relu_sqr runs in place, a second pass would square the hit rows twice.
     auto& g = gather_overlap_;
     const bool pf_here = g.pf_layer == layer && n_rows == 1;
-    if (!g.stream || non_gated_experts || svc_.dev_expert_cache.layer_tiered(layer) || !pf_here)
+    // A pool holding most keys stages inline: one GEMV pass after the gather beats the hit pass +
+    // miss pass + next-layer prefetch (imp::cfg::kMoeInlineStageCoverage).
+    const bool inline_stage = !g.stream || non_gated_experts ||
+                              (!svc_.dev_expert_cache.layer_tiered(layer) &&
+                               svc_.dev_expert_cache.coverage(layer) >= imp::cfg::kMoeInlineStageCoverage);
+    if (inline_stage || svc_.dev_expert_cache.layer_tiered(layer) || !pf_here)
         join_expert_prefetch_(stream);  // no-op without a prefetch in flight
     // Tiered layers too: the miss gather waits for the tier ack on the gather stream, the hit GEMVs run.
-    if (!g.stream || non_gated_experts) {
+    if (inline_stage) {
         svc_.dev_expert_cache.resolve_and_stage(layer, expert_indices, top_k, n_rows,
                                                 svc_.moe.d_slot_idx.get(), stream, route);
         return false;
