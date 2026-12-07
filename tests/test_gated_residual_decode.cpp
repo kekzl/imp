@@ -100,6 +100,11 @@ TEST(GatedResidualDecode, ReadBitIdenticalNoInject) { check_read(4, 2560, 320, f
 
 TEST(GatedResidualDecode, ReadBitIdenticalSmallShape) { check_read(2, 1024, 64, true); }
 
+// Qwen4-35B-A3B (256 + 4 rows); 61 + 2 rows leave a one-row tail block.
+TEST(GatedResidualDecode, ReadBitIdenticalQwen4Shape) { check_read(4, 2048, 256, true); }
+
+TEST(GatedResidualDecode, ReadBitIdenticalOddRowTail) { check_read(2, 1024, 61, true); }
+
 TEST(GatedResidualDecode, ReadRefusesUnsupported) {
     const int hc = 4, d = 2560, K = hc * d, lowrank = 320;
     DevBuf x(2 * K * 2), w(K * 2), down(static_cast<size_t>(lowrank) * K * 2), o(2 * K * 2),

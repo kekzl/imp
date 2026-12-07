@@ -4,6 +4,7 @@
 
 #include <cuda_fp16.h>
 
+#include <algorithm>
 #include <cstdint>
 
 #include "compute/gemm_internal_device.cuh"
@@ -15,6 +16,9 @@ namespace {
 
 constexpr int kThreads = 256;
 constexpr int kMaxHc = 8;  // hc_read_decode_kernel stream registers
+// Weight rows per hc_read_decode_kernel block, at most (smem cap): Qwen4-35B-A3B 1 / 2 / 4 rows =
+// 7.05 / 5.21 us per call, 1 stream 256.0 / 265.6 / 267.3 tok/s.
+constexpr int kHcReadRowsMax = 4;
 
 __device__ __forceinline__ float sigmoidf_(float x) { return 1.0f / (1.0f + expf(-x)); }
 
@@ -153,30 +157,36 @@ __device__ __forceinline__ float warp_dot_smem_(const half* a, const half* x, in
 }
 
 // Decode (n = 1) hc_read front end: grouped RMSNorm + [down; inject] GEMV + silu / 2*sigmoid.
-// One block per weight row, 256 threads. x, w and the row are cp.async-staged at entry (one DRAM
-// round trip; the scalar L2 loads of the norm cost 9.1 us per call). Same op order as
-// hc_grouped_rmsnorm_kernel + gemv_fp16_kernel (sm_120 path) + the epilogue kernels: bit-identical.
+// rows_per_block (<= kHcReadRowsMax) weight rows per block, 256 threads, warp r dots row r. x, w and the
+// rows are cp.async-staged at entry (one DRAM round trip; the scalar L2 loads of the norm cost 9.1 us per
+// call). Same op order as hc_grouped_rmsnorm_kernel + gemv_fp16_kernel (sm_120 path) + the epilogue
+// kernels: bit-identical.
 __global__ void hc_read_decode_kernel(const half* __restrict__ x, const half* __restrict__ w,
                                       const half* __restrict__ down, const half* __restrict__ inject,
                                       half* __restrict__ normed, half* __restrict__ low,
-                                      half* __restrict__ inj, int hc, int d, int lowrank, float eps,
-                                      float inv_hc) {
-    extern __shared__ __align__(16) half s_x[];  // [K] x, then normed in place; [K] w; [K] weight row
+                                      half* __restrict__ inj, int hc, int d, int lowrank, int n_rows,
+                                      int rows_per_block, float eps, float inv_hc) {
+    extern __shared__ __align__(16) half s_x[];  // [K] x, then normed in place; [K] w; [rows][K] weight rows
     __shared__ float red[kMaxHc][kThreads / 32];
     __shared__ float inv[kMaxHc];
     const int K = hc * d;
     half* s_w = s_x + K;
     half* s_a = s_w + K;
-    const int row = static_cast<int>(blockIdx.x);
-    const half* A_row = row < lowrank ? down + (static_cast<size_t>(row) * K)
-                                      : inject + (static_cast<size_t>(row - lowrank) * K);
+    const int row0 = static_cast<int>(blockIdx.x) * rows_per_block;
+    const int rows = min(rows_per_block, n_rows - row0);
     for (int c = threadIdx.x * 8; c < K; c += kThreads * 8) {
         cp16_(s_x + c, x + c);
         cp16_(s_w + c, w + c);
     }
     asm volatile("cp.async.commit_group;" ::: "memory");
-    for (int c = threadIdx.x * 8; c < K; c += kThreads * 8)
-        cp16_(s_a + c, A_row + c);
+    for (int r = 0; r < rows; ++r) {
+        const int row = row0 + r;
+        const half* A_row = row < lowrank ? down + (static_cast<size_t>(row) * K)
+                                          : inject + (static_cast<size_t>(row - lowrank) * K);
+        half* s_row = s_a + (static_cast<ptrdiff_t>(r) * K);
+        for (int c = threadIdx.x * 8; c < K; c += kThreads * 8)
+            cp16_(s_row + c, A_row + c);
+    }
     asm volatile("cp.async.commit_group;" ::: "memory");
     asm volatile("cp.async.wait_group 1;" ::: "memory");
     __syncthreads();
@@ -200,11 +210,14 @@ __global__ void hc_read_decode_kernel(const half* __restrict__ x, const half* __
     }
     asm volatile("cp.async.wait_group 0;" ::: "memory");
     __syncthreads();
-    if (threadIdx.x >= 32)
+    const int r = static_cast<int>(threadIdx.x) / 32;
+    if (r >= rows)
         return;
-    const float sum = warp_dot_smem_(s_a, s_x, K, static_cast<int>(threadIdx.x));
-    if (threadIdx.x != 0)
+    const int lane = static_cast<int>(threadIdx.x) % 32;
+    const float sum = warp_dot_smem_(s_a + (static_cast<ptrdiff_t>(r) * K), s_x, K, lane);
+    if (lane != 0)
         return;
+    const int row = row0 + r;
     const float y = __half2float(__float2half(sum)) * inv_hc;
     if (row < lowrank)
         low[row] = __float2half(y * sigmoidf_(y));
@@ -411,9 +424,13 @@ bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const 
     const int K = hc * d;
     const int lowrank = static_cast<int>(down.shape[0]);
     const int n_inj = inject ? static_cast<int>(inject->shape[0]) : 0;
-    // x, w and one weight row staged: 48 KiB at K = 8192, two blocks per SM.
-    const size_t smem = 3 * static_cast<size_t>(K) * sizeof(half);
+    // x, w and as many weight rows as kMaxSmem holds (<= kHcReadRowsMax): 4 rows = 96 KiB at Qwen4's
+    // K = 8192 (65 blocks for 260 rows), 2 rows at Flash-Next's K = 10240.
     constexpr size_t kMaxSmem = size_t{96} * 1024;
+    const size_t row_bytes = static_cast<size_t>(K) * sizeof(half);
+    const int rows_per_block = std::clamp(static_cast<int>(kMaxSmem / std::max<size_t>(row_bytes, 1)) - 2, 1,
+                                          kHcReadRowsMax);
+    const size_t smem = (2 + static_cast<size_t>(rows_per_block)) * row_bytes;
     static const bool smem_ok = cudaFuncSetAttribute(hc_read_decode_kernel,
                                                      cudaFuncAttributeMaxDynamicSharedMemorySize,
                                                      static_cast<int>(kMaxSmem)) == cudaSuccess;
@@ -424,11 +441,13 @@ bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const 
         x.qtype != QType::F16 || w.qtype != QType::F16 || down.shape[1] != K ||
         (inject && inject->shape[1] != K))
         return false;
-    hc_read_decode_kernel<<<lowrank + n_inj, kThreads, smem, stream>>>(
+    const int n_rows = lowrank + n_inj;
+    hc_read_decode_kernel<<<(n_rows + rows_per_block - 1) / rows_per_block, kThreads, smem, stream>>>(
         static_cast<const half*>(x.data), static_cast<const half*>(w.data),
         static_cast<const half*>(down.data), inject ? static_cast<const half*>(inject->data) : nullptr,
         static_cast<half*>(normed.data), static_cast<half*>(low.data),
-        inject ? static_cast<half*>(inj.data) : nullptr, hc, d, lowrank, eps, 1.0f / static_cast<float>(hc));
+        inject ? static_cast<half*>(inj.data) : nullptr, hc, d, lowrank, n_rows, rows_per_block, eps,
+        1.0f / static_cast<float>(hc));
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }
