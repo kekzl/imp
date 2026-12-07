@@ -2,6 +2,7 @@
 // logical unit per TU; the hard-review size gate was the trigger). Kernels moved VERBATIM.
 #include "compute/gdn.h"
 #include "core/logging.h"
+#include "core/log_once.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include "core/pdl_device.cuh"
@@ -105,6 +106,10 @@ void gdn_rmsnorm_gated_silu(half* y, const half* gate, const half* weight, float
         IMP_CUDA_CHECK_LAUNCH();
         return;
     }
+    static LogOnce s_block_form;
+    if (!block_form && s_block_form.first())  // B-183: every local GDN model has head_dim 128 (warp form)
+        IMP_LOG_WARN("gdn gated rmsnorm: block form for head_dim %d: the warp kernel serves 128 only",
+                     head_dim);
     size_t smem = head_dim * sizeof(float);
     dim3 grid(n_tokens, n_heads);
     pdl::enable_kernel(gdn_rmsnorm_gated_silu_kernel);

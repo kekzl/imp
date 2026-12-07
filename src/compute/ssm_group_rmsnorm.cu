@@ -6,6 +6,7 @@
 // before the PDL wait. Nemotron-3-Nano decode (8 groups of 512): the legacy kernel took 2.22 us per layer.
 #include "compute/ssm.h"
 #include "compute/ssm_group_rmsnorm.h"
+#include "core/log_once.h"
 #include "core/logging.h"
 #include "core/pdl_device.cuh"
 #include "core/pdl_launch.cuh"
@@ -159,6 +160,10 @@ void group_rmsnorm(const Tensor& x, const Tensor& weight, Tensor& out, int n_gro
     else if (group_size == 1024)
         launch_reg<4>(xp, wp, op, n_tokens, total_dim, n_groups, eps, stream);
     else {
+        static LogOnce s_reference;
+        if (s_reference.first())  // B-183: Nemotron uses 512; the reference stays as the tests' oracle
+            IMP_LOG_WARN("group rmsnorm: reference kernel for group size %d (register forms: 256, 512, 1024)",
+                         group_size);
         group_rmsnorm_reference(x, weight, out, n_groups, eps, stream);
         return;
     }

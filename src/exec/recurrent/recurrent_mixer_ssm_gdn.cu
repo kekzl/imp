@@ -20,6 +20,7 @@
 #include "compute/ssm.h"
 #include "compute/gdn.h"
 #include "core/cuda_errors.h"
+#include "core/log_once.h"
 #include "core/logging.h"
 #include "core/pdl.h"
 
@@ -98,6 +99,11 @@ static void ssm_conv_silu_separate(const InferenceState& state, bool batched, vo
         } else if (ssm_conv1d_decode_silu(conv_st, xBC_in, w, b, xBC_out, conv_kernel, stream)) {
             return;  // SiLU ran in the conv launch
         } else {
+            static LogOnce s_separate_decode;
+            if (s_separate_decode.first())  // B-183: every local Mamba2 model takes the fused form (K 4)
+                IMP_LOG_WARN(
+                    "Mamba2 decode: conv1d + separate SiLU (K=%d): ssm_conv1d_decode_silu does not serve it",
+                    conv_kernel);
             ssm_conv1d_decode(conv_st, xBC_in, w, b, xBC_out, conv_kernel, stream);
         }
     }
