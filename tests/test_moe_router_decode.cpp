@@ -110,10 +110,11 @@ TEST(MoeRouterDecode, RefusesShapesItCannotServe) {
 }
 
 // The FP32-input router GEMV (Gemma-4 decode) issues 8 iterations' loads before their adds: bit-identical to
-// the one-at-a-time kernel, K with a pipelined part plus tail (2816, 2830), K below one pipelined step.
+// the one-at-a-time kernel, K with a pipelined part plus tail (2816, 2830), K below one pipelined step; the
+// register form at 2816 and 2048 (odd row count included).
 TEST(MoeRouterDecode, Fp32InputGemvPipelinedBitIdentical) {
-    for (const int K : {2816, 2830, 300}) {
-        const int ne = 128;
+    for (const auto [K, ne] : {std::pair{2816, 128}, std::pair{2830, 128}, std::pair{300, 128},
+                               std::pair{2048, 256}, std::pair{2816, 129}}) {
         std::mt19937 rng(K);
         std::normal_distribution<float> nd(0.0f, 1.0f);
         std::vector<half> w(static_cast<size_t>(ne) * K);
