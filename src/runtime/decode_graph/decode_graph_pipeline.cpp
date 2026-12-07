@@ -55,7 +55,12 @@ bool DecodeGraphRunner::row_eligible(const Request& r) const {
 
 bool DecodeGraphRunner::batch_eligible(const std::vector<std::shared_ptr<Request>>& rows) const {
     const int n = static_cast<int>(rows.size());
-    if (n < 2 || n > kMaxGraphPoolSize)
+    if (n < 1 || n > kMaxGraphPoolSize)
+        return false;
+    // One row runs the conditional graph loop; a PLE n-gram model is loop_blocked and stepped one synced
+    // graph per token instead (Qwen4-35B-A3B 3438 -> 3421 us per step pipelined). Gemma-4 (loop + n-gram
+    // spec) read 3449 -> 3454 us pipelined at one row: it stays out.
+    if (n == 1 && svc_.model->ngram_table() == nullptr)
         return false;
     if (!svc_.rt.cuda_graphs || svc_.rc.diagnostics->profile)
         return false;
