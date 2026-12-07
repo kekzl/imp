@@ -277,12 +277,74 @@ __global__ void gemv_gate_fp32_kernel(const half* __restrict__ W, const half* __
         y[row] = sum;
 }
 
+// K = 64 * kNI: the lane's kNI weight half2 in registers before the PDL wait (weights are immutable), x
+// after it, adds in gemv_gate_fp32_kernel's per-lane order (bit-identical). 2 warps per block spread the
+// rows over 4x the SMs.
+constexpr int kGateRegThreads = 64;
+template <int kNI>
+__global__ void __launch_bounds__(kGateRegThreads) gemv_gate_fp32_reg_kernel(const half* __restrict__ W,
+                                                                             const half* __restrict__ x,
+                                                                             float* __restrict__ y, int M) {
+    const int row = (blockIdx.x * (kGateRegThreads / 32)) + (threadIdx.x / 32);
+    const int lane = threadIdx.x % 32;
+    half2 w[kNI];
+    if (row < M) {
+        const half2* W2 = reinterpret_cast<const half2*>(W + (static_cast<size_t>(row) * kNI * 64));
+#pragma unroll
+        for (int u = 0; u < kNI; ++u)
+            w[u] = W2[lane + (32 * u)];
+    }
+    pdl_wait();  // x is the router norm's output
+    pdl_trigger();
+    if (row >= M)
+        return;
+    const half2* x2 = reinterpret_cast<const half2*>(x);
+    float sum = 0.0f;
+#pragma unroll
+    for (int u = 0; u < kNI; ++u) {
+        const half2 v = __ldcg(x2 + (lane + (32 * u)));
+        sum += __half2float(w[u].x) * __half2float(v.x);
+        sum += __half2float(w[u].y) * __half2float(v.y);
+    }
+    sum = warp_reduce_sum(sum);
+    if (lane == 0)
+        y[row] = sum;
+}
+
+template <int kNI>
+static void launch_gate_reg(const half* W, const half* x, float* y, int M, cudaStream_t stream) {
+    static const bool registered = [] {
+        pdl::enable_kernel(gemv_gate_fp32_reg_kernel<kNI>);
+        return true;
+    }();
+    (void)registered;
+    const int blocks = (M + (kGateRegThreads / 32) - 1) / (kGateRegThreads / 32);
+    pdl::launch(gemv_gate_fp32_reg_kernel<kNI>, dim3(blocks), dim3(kGateRegThreads), size_t(0), stream, W, x,
+                y, M);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
 void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaStream_t stream,
                     bool reference) {
     if (reference) {
         gemv_gate_fp32_kernel<1><<<gemv_blocks(M), kGemvThreads, 0, stream>>>(W, x, y, M, K);
         IMP_CUDA_CHECK_LAUNCH();
         return;
+    }
+    if (K % 64 == 0) {
+        switch (K / 64) {
+            case 32:  // d_model 2048: Qwen4-35B-A3B
+                launch_gate_reg<32>(W, x, y, M, stream);
+                return;
+            case 36:  // 2304
+                launch_gate_reg<36>(W, x, y, M, stream);
+                return;
+            case 42:  // 2688: Nemotron-3-Nano-30B-A3B
+                launch_gate_reg<42>(W, x, y, M, stream);
+                return;
+            default:
+                break;
+        }
     }
     pdl::enable_kernel(gemv_gate_fp32_kernel<8>);
     pdl::launch(gemv_gate_fp32_kernel<8>, dim3(gemv_blocks(M)), dim3(kGemvThreads), size_t(0), stream, W, x,
