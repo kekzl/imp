@@ -1082,4 +1082,12 @@ std::unique_ptr<SchemaNode> build_xml_tool_call_schema(
     return root;
 }
 
+std::unique_ptr<SchemaNode> build_bare_args_schema(const std::string& params) {
+    auto parsed = parse_json_schema(params);
+    // The XML-body gate: an object with properties or a zero-arg `{}`; no free-form object, no enum.
+    if (!parsed || !tool_params_enforceable(resolve_schema_ref(parsed.get(), parsed.get()), /*xml=*/true))
+        return nullptr;
+    return parsed;
+}
+
 }  // namespace imp

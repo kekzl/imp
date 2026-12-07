@@ -660,5 +660,24 @@ TEST(SchemaEnvelope, ForcedOpenBoundsLeadingWhitespace) {
     EXPECT_EQ(m, (std::vector<uint8_t>{0, 0, 0, 1, 1}));
 }
 
+// Llama3 / Harmony named zero-arg tool: the bare-args root is the `{}` schema the server sends
+// (properties empty, additionalProperties false). It was declined: prompt hint with 200.
+TEST(SchemaEnvelope, BareArgsZeroArgToolForcesEmptyObject) {
+    const char* no_args = R"({"type":"object","properties":{},"additionalProperties":false})";
+    EXPECT_TRUE(build_bare_args_schema(R"({"type":"object"})") == nullptr) << "free-form object";
+    EXPECT_TRUE(build_bare_args_schema(R"({"type":"string"})") == nullptr);
+    EXPECT_TRUE(build_bare_args_schema(R"({"type":"string","enum":["a"]})") == nullptr);
+    EXPECT_TRUE(build_bare_args_schema(R"({"type":"object","properties":{"d":{"type":"number"}}})") !=
+                nullptr);
+    auto schema = build_bare_args_schema(no_args);
+    ASSERT_TRUE(schema != nullptr);
+    SchemaConstrainer sc;
+    sc.set_envelope("<function=ping>", "</function>");
+    ASSERT_TRUE(sc.init_grammar_for_test(std::move(schema)));
+    EXPECT_TRUE(sc.token_legal("<function=ping>{}</function>"));
+    EXPECT_FALSE(sc.token_legal("<function=ping>{\"")) << "no key is legal in a zero-arg body";
+    EXPECT_FALSE(sc.token_legal("Sure")) << "prose before the envelope";
+}
+
 }  // namespace
 }  // namespace imp

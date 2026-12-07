@@ -191,12 +191,13 @@ ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family,
         const auto& fn = tool["function"];
         if (fn.value("name", "") != forced)
             continue;
-        // Enforceable parameters only (an absent/free-form schema dead-ends the
-        // FSM's key phase — the engine-side parser re-checks).
-        if (!fn.contains("parameters") || !fn["parameters"].is_object() ||
-            !fn["parameters"].contains("properties") || fn["parameters"]["properties"].empty())
-            return {};
-        ForcedToolEnvelope out{forced, dump_safe(fn["parameters"]), "", ""};
+        // A tool without properties takes the `{}` body, as on ChatML (#3611). Declining it ran a
+        // named zero-arg call on Llama3 / Harmony as a prompt hint with 200.
+        const bool has_props = fn.contains("parameters") && fn["parameters"].is_object() &&
+                               fn["parameters"].contains("properties") &&
+                               !fn["parameters"]["properties"].empty();
+        ForcedToolEnvelope out{forced, has_props ? dump_safe(fn["parameters"]) : std::string(kNoArgsParams),
+                               "", ""};
         d.forced_envelope(forced, out.open, out.close);
         return out;
     }

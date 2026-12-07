@@ -231,4 +231,9 @@ std::unique_ptr<SchemaNode> build_tool_call_schema(
 std::unique_ptr<SchemaNode> build_xml_tool_call_schema(
     const std::vector<std::pair<std::string, std::string>>& tools);
 
+// Llama3 / Harmony forced call: the envelope names the function, so the constraint root is the
+// tool's own parameter schema. An object with properties, or a zero-arg tool (properties empty,
+// additionalProperties false: body `{}`); anything else returns nullptr (prompt hint).
+std::unique_ptr<SchemaNode> build_bare_args_schema(const std::string& params);
+
 }  // namespace imp

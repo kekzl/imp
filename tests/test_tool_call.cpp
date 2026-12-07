@@ -261,11 +261,10 @@ TEST(ToolChoiceEnforcement, BareArgsFamiliesEnforceTheNamedCaseButNotRequired) {
     }
 }
 
-TEST(ToolChoiceEnforcement, AZeroArgToolStaysEnforcedOnChatml) {
+TEST(ToolChoiceEnforcement, AZeroArgToolStaysEnforced) {
     // ChatML: a tool without properties takes the `{}` body, so "required" and a
     // named zero-arg tool stay enforced. Before, one such tool dropped the whole request to the prompt
-    // hint and Qwen4 answered "required" in prose (0/3 calls). Bare-args envelopes (Llama3, Harmony)
-    // still need properties: their engine builder refuses an empty parameter schema.
+    // hint and Qwen4 answered "required" in prose (0/3 calls).
     json tools = json::array(
         {{{"type", "function"}, {"function", {{"name", "ping"}, {"parameters", {{"type", "object"}}}}}},
          {{"type", "function"}, {"function", {{"name", "list_files"}}}},
@@ -280,10 +279,15 @@ TEST(ToolChoiceEnforcement, AZeroArgToolStaysEnforcedOnChatml) {
     EXPECT_TRUE(json::parse(req[2].second).contains("properties"))
         << "a tool with properties keeps its schema";
     EXPECT_EQ(collect_tool_constraint(ChatTemplateFamily::CHATML, tools, named_choice("ping")).size(), 1u);
-    EXPECT_TRUE(
-        collect_forced_bare_args_tool(ChatTemplateFamily::LLAMA3, tools, named_choice("ping")).name.empty());
-    EXPECT_TRUE(
-        collect_forced_bare_args_tool(ChatTemplateFamily::HARMONY, tools, named_choice("ping")).name.empty());
+    // Llama3 / Harmony name the function in the envelope: a named zero-arg tool gets the bare `{}`
+    // body (was declined: a prompt hint with 200).
+    for (ChatTemplateFamily f : {ChatTemplateFamily::LLAMA3, ChatTemplateFamily::HARMONY}) {
+        for (const char* name : {"ping", "list_files"}) {
+            const auto env = collect_forced_bare_args_tool(f, tools, named_choice(name));
+            EXPECT_EQ(env.name, name) << imp::chat_template_family_name(f);
+            EXPECT_EQ(json::parse(env.params).value("additionalProperties", true), false) << name;
+        }
+    }
 }
 
 TEST(ToolChoiceEnforcement, NamedFunctionNotInTheToolsArrayFallsBack) {
