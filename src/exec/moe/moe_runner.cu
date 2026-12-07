@@ -271,14 +271,7 @@ void MoeRunner::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnCont
             Tensor fp32_h = svc_.view_tokens(svc_.fp32_hidden, ctx.n);
             float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(ctx.d));
             rmsnorm_fp32_to_fp32(fp32_h, ly.ffn_gate_inp_scale, fp32_router, ctx.n, ctx.d, ctx.eps, stream,
-                                 0.0f);
-            {
-                int64_t total = static_cast<int64_t>(ctx.n) * ctx.d;
-                int thr = 256;
-                int blk = static_cast<int>((total + thr - 1) / thr);
-                scale_fp32_kernel<<<blk, thr, 0, stream>>>(fp32_router, inv_sqrt_d, total);
-                IMP_CUDA_CHECK_LAUNCH();
-            }
+                                 0.0f, inv_sqrt_d);
             // Gate GEMV directly from FP32 router → FP32 logits (no FP16 truncation).
             // Writes to moe_.gate_logits — same buffer the topk gating reads from.
             {

@@ -95,7 +95,8 @@ void gemm_gate_fp32_rows(const half* W, const half* X, float* Y, int n, int M, i
 
 // FP32-input variant: avoids FP16 truncation of router input (Gemma-4 MoE precision).
 void gemv_gate_fp32_fp32input(const half* W, const float* x, float* y, int M, int K,
-                              cudaStream_t stream = nullptr);
+                              cudaStream_t stream = nullptr,
+                              bool reference = false);  // tests: unpipelined kernel
 
 // MMVQ (Mixed-precision Matrix-Vector Quantized) GEMV: quantizes the FP16 input to
 // Q8_1, then uses dp4a (INT8x4 dot product) for the accumulation.
