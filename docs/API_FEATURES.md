@@ -31,6 +31,7 @@ All four forms are carried by `/v1/responses` as `text.format` too.
 
 - Until #1930 that transform mapped only `json_object` and `json_schema` and wrote nothing for the rest, so the same `regex` or `grammar` request was constrained on `/v1/chat/completions` and free text on `/v1/responses`, at 200.
 - A `text.format` or a `tool_choice` shape the transform cannot map is now a `400` naming it, rather than a field deleted before the parser's own check could see it.
+- `/v1/chat/completions` answers the same way since 2026-12-07: a `tool_choice` object with a `type` other than `function` (`allowed_tools`, `custom`) is a `400`; it ran as `auto` before (Qwen4 `allowed_tools` mode `required`: 0/3 calls).
 
 Schema, regex and grammar inputs are bounded: nesting past 64 levels, a `{n,m}`
 repeat above 1024, or a pattern needing more than 100k NFA states is a `400`

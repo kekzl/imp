@@ -513,3 +513,17 @@ TEST(ToolChoice, UnrecognisedShapesArePassedThrough) {
     EXPECT_TRUE(tc_ok(json{{"tool_choice", {{"type", "function"}, {"function", {{"name", ""}}}}}}))
         << "empty name carries no requirement";
 }
+
+TEST(ToolChoice, TypedShapesTheServerCannotHonourAreRejected) {
+    // Ran as "auto" before: allowed_tools mode "required" on Qwen4 answered in prose, 0/3 calls.
+    const json tools = json::array({tool("f")});
+    for (const char* t : {"allowed_tools", "custom", "nonsense_value"}) {
+        httplib::Response res;
+        json body = {{"tool_choice", {{"type", t}}}, {"tools", tools}};
+        if (std::string(t) == "allowed_tools")
+            body["tool_choice"]["allowed_tools"] = {{"mode", "required"}, {"tools", tools}};
+        ASSERT_FALSE(validate_tool_choice(body, res)) << t;
+        EXPECT_EQ(res.status, 400);
+        EXPECT_NE(res.body.find(t), std::string::npos) << "the error names the type";
+    }
+}
