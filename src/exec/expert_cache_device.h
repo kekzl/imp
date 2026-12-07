@@ -143,6 +143,12 @@ public:
         return layer_ready(layer) && !layer_tiered(layer) &&
                layers_[layer].slots >= 3 * layers_[layer].n_experts;
     }
+    // Share of the layer's 3 * n_experts keys the pool holds (Qwen4-35B-A3B server: 515 / 768).
+    [[nodiscard]] double coverage(int layer) const {
+        if (!layer_ready(layer) || layers_[layer].n_experts <= 0)
+            return 0.0;
+        return static_cast<double>(layers_[layer].slots) / (3.0 * layers_[layer].n_experts);
+    }
     // Resolves the layer's routed experts of n_rows decode rows to slots (staging each missed
     // expert once), on `stream`: writes 3 * top_k * n_rows slot indices to `slot_idx_out` (gate, up,
     // down blocks, row-major inside) and the per-slot scales, then copies the misses into the pool.
