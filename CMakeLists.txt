@@ -1649,6 +1649,7 @@ if(IMP_BUILD_TESTS)
         tests/test_moe_router_fused.cpp
         tests/test_moe_router_decode.cpp
         tests/test_topk_gating_warp.cpp
+        tests/test_rmsnorm_quantize_q8_1.cu
         tests/test_gemm_f16_tile.cu
         tests/test_gemm_q6k_f16_tile.cu
         tests/test_gemm_mxfp4_f16_tile.cu

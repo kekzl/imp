@@ -79,6 +79,7 @@ void imp::(anonymous namespace)::gemv_dp4a_rows_kernel<imp::DequantTraits<(imp::
 void imp::(anonymous namespace)::gemv_dp4a_rows_kernel<imp::DequantTraits<(imp::DPQTag)5>, false, 4>	sm_120a	72	8	0
 void imp::(anonymous namespace)::gemv_dp4a_rows_kernel<imp::DequantTraits<(imp::DPQTag)5>, true, 4>	sm_120a	72	8	0
 imp::inkling::(anonymous namespace)::mix_rows_partial_k	sm_120a	64	184	0
+void imp::rmsnorm_quantize_q8_1_kernel<32>	sm_120a	64	144	0
 void imp::flash_attention_blackwell_kernel<128, 64>	sm_120a	64	16	0
 void imp::paged_attention_splitk_int4_pipeline_kernel<256>	sm_120a	64	16	0
 void imp::paged_attention_splitk_pipeline_kernel<256>	sm_120a	64	16	0
@@ -142,7 +143,6 @@ void imp::gemv_dp4a_qkv_kernel<imp::DequantTraits<(imp::DPQTag)6>, 1>	sm_120a	40
 imp::(anonymous namespace)::plp_rmsnorm_q8_roundtrip_kernel	sm_120a	38	128	0
 void imp::inkling::(anonymous namespace)::gate_rms_t<9>	sm_120a	38	24	0
 imp::rowwise_topm_reduce_kernel	sm_120a	37	64	0
-imp::rmsnorm_quantize_q8_1_kernel	sm_120a	36	128	0
 imp::bench_separate	sm_120a	29	8	0
 imp::inkling::(anonymous namespace)::gate_rms_k	sm_120a	26	24	0
 imp::bench_tma_v_load	sm_120a	26	8	0
