@@ -52,4 +52,8 @@ inline constexpr int kMoeNvfp4DecodeRows = 64;
 inline constexpr int kMoeExpertPrefetch = 6;
 // Copy blocks per prefetched key: 1 / 2 blocks = 102.6-103.0 / 99.8-100.3 tok/s (Flash-Next, 6 keys).
 inline constexpr int kMoeExpertPrefetchBlocks = 1;
+// Decode stages a host-expert layer inline (one GEMV pass, no next-layer prefetch) when its pool holds
+// at least this share of the 3 * n_experts keys: Qwen4-35B-A3B (515 / 768) 1 / 8 streams 267.2 ->
+// 277.0 / 972 -> 1042 tok/s; Flash-Next inline 94.8 vs overlap + prefetch 106.0.
+inline constexpr double kMoeInlineStageCoverage = 0.5;
 }  // namespace imp::cfg
