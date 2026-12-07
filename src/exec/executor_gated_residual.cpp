@@ -7,6 +7,7 @@
 
 #include "compute/gated_residual.h"
 #include "compute/gemm.h"
+#include "core/log_once.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/executor_helpers.h"
@@ -40,8 +41,15 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
         !hc_read_decode(hw, norm_w, down, inject, normed, low, inj, hc, d, cfg.rms_norm_eps, stream)) {
         const bool fused = write_first || (n > 1 && hc_norm_inject(hw, norm_w, inject, normed, inj, hc, d,
                                                                    cfg.rms_norm_eps, stream));
-        if (!fused)
+        if (!fused) {
+            static LogOnce s_unfused_norm;
+            if (s_unfused_norm.first())  // B-183: no local model reaches it (hc 4, d 8192 / 10240)
+                IMP_LOG_WARN(
+                    "gated residual: unfused hc_read norm + inject (n=%d hc=%d d=%d): no fused kernel serves "
+                    "this shape",
+                    n, hc, d);
             hc_grouped_rmsnorm(hw, norm_w, normed, hc, d, cfg.rms_norm_eps, stream);
+        }
         gemm(normed, down, low, 1.0f, 0.0f, stream);  // [n, hc*d] x [lowrank, hc*d]^T
         low_raw = true;
         if (inject != nullptr && !fused) {
@@ -59,6 +67,12 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
         hc_silu_div(low, hc, stream);
     if (hc_up_mix_decode(low, up, normed, h, hc, d, stream, &mixed, &no))
         return;
+    static LogOnce s_unfused_mix;
+    if (s_unfused_mix.first())  // B-183: no local model reaches it
+        IMP_LOG_WARN(
+            "gated residual: unfused hc_read up GEMM + mix (n=%d hc=%d d=%d): no fused kernel serves this "
+            "shape",
+            n, hc, d);
     gemm(low, up, mixw, 1.0f, 0.0f, stream);  // [n, lowrank] x [hc*d, lowrank]^T
     hc_mix(mixw, normed, h, hc, d, stream, &mixed, &no);
 }

@@ -4,6 +4,7 @@
 // bias, then the same SiLU: bit-identical. Separate TU because ssm.cu sits at the kernel LOC ceiling.
 
 #include "compute/ssm.h"
+#include "core/log_once.h"
 #include "core/logging.h"
 
 #include <cuda_fp16.h>
@@ -222,6 +223,12 @@ void ssm_conv1d_silu_launch(const ConvTileArgs& a, int n_seq, cudaStream_t strea
         IMP_CUDA_CHECK_LAUNCH();
         return;
     }
+    static LogOnce s_row_form;
+    if (!a.rows_only && s_row_form.first())  // B-183: every local model takes the tile (K 4, even channels)
+        IMP_LOG_WARN(
+            "ssm conv1d: per-token row kernel (K=%d channels=%d, aligned=%d): the tiled kernel does not "
+            "serve this shape",
+            a.kernel_size, a.channels, static_cast<int>(a_n(a.x_in, 4) && a_n(a.x_out_f32, 8)));
     // Grid over (tokens, channel tiles, sequences): a 2-row verify chunk still fills the card.
     constexpr int kRowThreads = 256;
     const dim3 grid(a.n_tokens, (a.channels + kRowThreads - 1) / kRowThreads, n_seq);
