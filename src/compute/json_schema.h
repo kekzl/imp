@@ -236,4 +236,13 @@ std::unique_ptr<SchemaNode> build_xml_tool_call_schema(
 // additionalProperties false: body `{}`); anything else returns nullptr (prompt hint).
 std::unique_ptr<SchemaNode> build_bare_args_schema(const std::string& params);
 
+// Free-form object ({"type":"object"}, no properties / enum / value schema / property count, keys open):
+// the any-JSON constrainer takes it, same language at lower cost. A closed one (additionalProperties
+// false) is exactly `{}` and stays on the schema FSM; it was "any object" before B-180.
+[[nodiscard]] inline bool schema_is_free_form_object(const SchemaNode* res) {
+    return res && res->type == SchemaType::OBJECT && res->properties.empty() && !res->has_enum() &&
+           res->additional_properties && !res->additional_schema && res->min_properties < 0 &&
+           res->max_properties < 0;
+}
+
 }  // namespace imp

@@ -4975,12 +4975,14 @@
   },
   "{\"reasoning\":{\"effort\":\"low\"}}": {
    "params": {
-    "think_budget": 0.25
+    "think_budget": 0.25,
+    "reasoning_effort": "low"
    }
   },
   "{\"reasoning\":{\"effort\":\"high\"}}": {
    "params": {
-    "think_budget": 0.800000011920929
+    "think_budget": 0.800000011920929,
+    "reasoning_effort": "high"
    }
   },
   "{\"enable_thinking\":true}": {
