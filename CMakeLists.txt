@@ -1263,6 +1263,7 @@ if(IMP_BUILD_TESTS)
         tests/test_grow_rows.cpp
         tests/test_memory_allocators.cpp
         tests/test_memory_plan.cpp
+        tests/test_kv_growth_keep.cpp
         # Weight-upload reserve and the batch it fits (#2393, header-only memory/upload_reserve.h).
         tests/test_upload_reserve.cpp
         # PLE n-gram context from the token history (header-only, model/ngram_table.h).

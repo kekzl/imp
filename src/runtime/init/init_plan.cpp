@@ -325,9 +325,8 @@ static bool kv_gather_windowed(const Model& model, const RuntimeConfig& rc, int 
 // The init clamp reads the pool ceiling, planned before warmup, snapshots and graphs took their VRAM:
 // Flint-NVFP4 advertised 131072 from 8231 blocks, growth stopped at 5347 and a 98215-token prompt
 // waited 10 s for VRAM, then 503. Clamped here, the server answers 400 context_length_exceeded.
-void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KVCache* kv,
-                                            EngineRuntimeState& rt, const Model& model,
-                                            const RuntimeConfig& rc, int chunk_rows) {
+void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, KVCache* kv, EngineRuntimeState& rt,
+                                            const Model& model, const RuntimeConfig& rc, int chunk_rows) {
     if (plan.max_seq_len_explicit || kv == nullptr)
         return;
     // A full-length prompt also needs its chunked-prefill K/V gather beside the pool: Qwen4-35B-A3B
@@ -337,8 +336,17 @@ void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KV
                                               windowed, chunk_rows, model.config().n_heads);
     const int reach_blocks = kv->growth().reachable_blocks(g.keep_bytes, g.per_block);
     const int reach = reach_blocks * kv->block_size();
-    if (reach <= 0 || reach >= rt.max_seq_len)
+    // Growth keeps the gather for the advertised context free, or a lazy SSM slot loses it later.
+    const auto keep_gather_for = [&](int seq_len) {
+        const size_t blocks = (static_cast<size_t>(seq_len) + kv->block_size() - 1) / kv->block_size();
+        kv->growth().keep_beside(g.keep_bytes + (g.per_block * blocks));
+    };
+    if (reach <= 0 || reach >= rt.max_seq_len) {
+        if (reach > 0)
+            keep_gather_for(rt.max_seq_len);
         return;
+    }
+    keep_gather_for(reach);
     IMP_LOG_INFO(
         "max_seq_len: auto %d -> %d (the KV pool reaches %d of its %d-block ceiling after init; prefill K/V "
         "gather beside it: %s, %zu MiB + %zu B/block)",

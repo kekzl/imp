@@ -107,6 +107,7 @@ bool SSMState::init_lazy_(Backend& be, int n_slots) {
     pool_ = region_.base();
     slot_stride_bytes_ = stride;
     committed_.assign(static_cast<size_t>(n_slots), false);
+    refusal_logged_.assign(static_cast<size_t>(n_slots), false);
     n_committed_ = 0;
     // The whole reservation is charged by the plan and not yet backed.
     vram_reserved_uncommitted_add(static_cast<std::ptrdiff_t>(region_.reserved()));
@@ -164,10 +165,15 @@ bool SSMState::ensure_slot(int slot) {
         size_t free_now = 0;
         if (!vram_fits(slot_stride_bytes_, floor, own_pending, &free_now)) {
             const size_t free_for_us = free_now + own_pending;
-            IMP_LOG_WARN(
-                "SSM state: slot %d not committed, %.0f MiB free against %.0f MiB headroom + %.1f MiB slot",
-                slot, free_for_us / (1024.0 * 1024.0), floor / (1024.0 * 1024.0),
-                slot_stride_bytes_ / (1024.0 * 1024.0));
+            if (!refusal_logged_[static_cast<size_t>(slot)]) {
+                refusal_logged_[static_cast<size_t>(slot)] = true;
+                IMP_LOG_WARN(
+                    "SSM state: slot %d not committed, %.0f MiB free against %.0f MiB headroom + %.1f MiB "
+                    "slot "
+                    "(logged once until it commits)",
+                    slot, free_for_us / (1024.0 * 1024.0), floor / (1024.0 * 1024.0),
+                    slot_stride_bytes_ / (1024.0 * 1024.0));
+            }
             return false;
         }
     }
@@ -181,6 +187,10 @@ bool SSMState::ensure_slot(int slot) {
     }
     committed_[static_cast<size_t>(slot)] = true;
     ++n_committed_;
+    if (refusal_logged_[static_cast<size_t>(slot)]) {
+        refusal_logged_[static_cast<size_t>(slot)] = false;
+        IMP_LOG_INFO("SSM state: slot %d committed after a refusal", slot);
+    }
     vram_reserved_uncommitted_add(-static_cast<std::ptrdiff_t>(added));
     MemAccount::instance().note("ssm_state", static_cast<std::ptrdiff_t>(added));
     return true;

@@ -43,6 +43,13 @@ struct KvGrowthView {
 // Growth of a growable KV pool: when to commit more blocks and how many, the VMM commit and
 // zeroing of the K/V, scale and key min/max planes, the grow-ahead worker and idle release.
 // KVCache owns the layout, the regions and the id space and hands over a KvGrowthView.
+// Blocks growth may commit: base plus what spare VRAM above the headroom holds after `keep` (the prefill
+// gather the auto context promised) stays free. Pure.
+[[nodiscard]] constexpr size_t growth_affordable_blocks(size_t base, size_t spare, size_t keep,
+                                                        size_t per_block) {
+    return per_block == 0 ? base : base + ((spare > keep ? spare - keep : 0) / per_block);
+}
+
 class KVPoolGrowth {
 public:
     KVPoolGrowth() = default;
@@ -144,6 +151,10 @@ public:
     // K/V gather), at most the ceiling (the cap try_grow_to applies). A fixed pool: its blocks.
     [[nodiscard]] int reachable_blocks(size_t keep_bytes = 0, size_t scratch_per_block = 0) const;
 
+    // Bytes growth leaves free beside the pool: the chunked-prefill K/V gather the auto context was sized
+    // with. Qwen4, 8 slots: growth took 53295 of 50962 reachable blocks, a lazy SSM slot then missed 23 MiB.
+    void keep_beside(size_t bytes) { keep_beside_bytes_.store(bytes, std::memory_order_relaxed); }
+
 private:
     KvGrowthView view_;
 
@@ -151,6 +162,7 @@ private:
     // Last affordable count the "growth capped" line printed: admission retries
     // growth every scheduling round while a request waits (27799 lines in one run).
     std::atomic<int> last_capped_logged_{-1};
+    std::atomic<size_t> keep_beside_bytes_{0};
     int committed_blocks_ = 0;   // blocks whose memory is backed in every layer
     double last_zero_ms_ = 0.0;  // commit_blocks(): memset + stream-0 sync of the last growth
     std::atomic<int> usable_blocks_{0};
