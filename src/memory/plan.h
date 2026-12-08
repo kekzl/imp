@@ -186,11 +186,10 @@ PlanResult plan_memory(const PlanInput& in);
 // context, as vLLM keeps max_model_len; Flint at 32 slots cut 131072 -> 107104).
 int plan_fitting_batch(const PlanInput& in, size_t ssm_bytes_per_slot, bool hold_one_sequence = false);
 
-// Context first, as vLLM auto-fits max_model_len: when one max_seq_len sequence does not fit beside the
-// auto batch's per-slot state, the auto batch is kLongContextAutoBatch slots (fewer when the cap or the state
-// plan allows fewer) and the auto context follows the pool they leave. The fitted count swung 1..25 on
-// Qwen4-35B-A3B, 32 GB (654608..825840 context). state_fit 0 (no slot's state fits) stays 0. Pure.
-inline constexpr int kLongContextAutoBatch = 4;
+// Context first (vLLM max_model_len auto-fit): when per-slot state keeps one max_seq_len sequence out of the
+// pool, the auto batch is 8 slots (fewer if the cap or state allows less; fitted count swung 1..25 on Qwen4).
+// 8 = one agent + 4 background agents, eval peak 7; Qwen4 pays 3 % context vs 4. state_fit 0 stays 0. Pure.
+inline constexpr int kLongContextAutoBatch = 8;
 [[nodiscard]] constexpr int long_context_auto_batch(int state_fit, int max_batch) {
     return state_fit < 1 ? state_fit : std::min({kLongContextAutoBatch, max_batch, state_fit});
 }

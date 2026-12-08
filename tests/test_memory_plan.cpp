@@ -1028,10 +1028,10 @@ TEST(MtpWorkspaceBytes, BodyNvfp4CopyIsPricedForADenseHead) {
 }
 
 // Context first, as vLLM auto-fits max_model_len: an auto batch whose per-slot state keeps one max_seq_len
-// sequence out of the pool takes 4 slots, whatever count the plan would hold (Qwen4-35B-A3B, 32 GB: 1..25).
-TEST(LongContextAutoBatch, FourSlotsUnlessTheCapOrTheStateAllowFewer) {
-    EXPECT_EQ(long_context_auto_batch(32, 32), 4) << "the state plan holds all slots: still 4";
-    EXPECT_EQ(long_context_auto_batch(25, 32), 4);
+// sequence out of the pool takes 8 slots, whatever count the plan would hold (Qwen4-35B-A3B, 32 GB: 1..25).
+TEST(LongContextAutoBatch, EightSlotsUnlessTheCapOrTheStateAllowFewer) {
+    EXPECT_EQ(long_context_auto_batch(32, 32), 8) << "the state plan holds all slots: still 8";
+    EXPECT_EQ(long_context_auto_batch(25, 32), 8);
     EXPECT_EQ(long_context_auto_batch(1, 32), 1) << "the state plan holds only 1";
     EXPECT_EQ(long_context_auto_batch(32, 2), 2) << "the cap bounds it";
     EXPECT_EQ(long_context_auto_batch(3, 32), 3) << "the state plan holds 3";
