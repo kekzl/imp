@@ -281,6 +281,28 @@ size_t utf8_complete_len(const std::string& s);
 
 // Trim a trailing incomplete UTF-8 sequence from a finished string (#1310).
 void drop_incomplete_utf8_tail(std::string& s);
+// Length (2-4) of the well-formed UTF-8 sequence starting at a byte >= 0x80 (Unicode Table 3-7: no
+// overlong, surrogate or > U+10FFFF), 0 when ill-formed or cut short. Pure.
+[[nodiscard]] inline size_t utf8_valid_seq_len(const char* s, size_t avail) {
+    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
+    const auto cont = [&](size_t k, unsigned char lo = 0x80, unsigned char hi = 0xBF) {
+        return k < avail && b(k) >= lo && b(k) <= hi;
+    };
+    const unsigned char c = b(0);
+    if (c >= 0xC2 && c <= 0xDF)
+        return cont(1) ? 2 : 0;
+    if (c >= 0xE0 && c <= 0xEF) {
+        const unsigned char lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
+        return cont(1, lo, hi) && cont(2) ? 3 : 0;
+    }
+    if (c >= 0xF0 && c <= 0xF4) {
+        const unsigned char lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
+        return cont(1, lo, hi) && cont(2) && cont(3) ? 4 : 0;
+    }
+    return 0;
+}
+// JSON string body escape for the SSE hot path; an ill-formed UTF-8 byte becomes U+FFFD (a sampled
+// byte token can leave a lead byte before ASCII: one Anthropic text_delta was not JSON, familiar 2026-12-08).
 void json_escape_into(std::string& out, const char* s, size_t len);
 
 int b64_val(unsigned char c);
