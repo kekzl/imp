@@ -4,6 +4,18 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.79.1] - 2026-12-08
+
+### Changed
+- exec: the gated-residual handshake is HcWriteLedger: every hc_read, hc_write and MoE-tail fold checks the block owes exactly one hc_write (IMP_CHECK; was a bare bool with 0 tests), Qwen4-35B-A3B single-stream greedy bit-identical to v0.79.0 [BACKLOG-B-182] (#3632)
+- compute: fp8_proj cp.async and cluster kernels share one stage loop (fp8_proj_ring_loop, -62 lines), SASS instruction counts unchanged, projection sweep mean -0.13 % over 72 cases [BACKLOG-B-184] (#3633)
+
+### Fixed
+- runtime: a decode-pipeline row steps synced through the post-`</think>` grace window, so the token after the answer no longer draws with `<|im_end|>` banned (Qwen4-35B-A3B T 0.7 replay: 27 of 80 replies ran on past "3", e.g. `3<tool_call>`, now 0 of 80); a spec-verify chunk ends where the stop mask flips (#3635)
+
+### Internal
+- roadmap: B-183 closes kept (0 fallback WARNs over 8 local models), done rows B-179 .. B-181 and B-183 move to the ledger archive, open backlog 8 -> 4 rows (all BLOCKED on a missing checkpoint) (#3634)
+
 ## [0.79.0] - 2026-12-08
 
 ### Added
