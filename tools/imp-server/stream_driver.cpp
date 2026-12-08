@@ -9,6 +9,7 @@
 #include "tool_stream_filter.h"
 #include "stream_pipeline.h"
 #include "reasoning_split.h"
+#include "request_timing_log.h"
 
 #include "runtime/request.h"
 
@@ -701,8 +702,11 @@ void finish_stream_accounting_(ServerState& state, ChatRequestContext& ctx,
     double ms = std::chrono::duration<double, std::milli>(t_end - ctx.t_start).count();
     int cached = (active_req && active_req->cached_tokens > 0) ? active_req->cached_tokens : 0;
     int n_prompt_tokens = ctx.snap.n_prompt_tokens;
-    IMP_LOG_INFO("[%s] %s%d prompt + %d completion tokens, %.1f ms (ttft=%.1f ms, cached=%d)", req_id.c_str(),
-                 label, n_prompt_tokens, out.n_output_tokens, ms, out.ttft_ms, cached);
+    IMP_LOG_INFO("[%s] %s%d prompt + %d completion tokens, %.1f ms (%s)", req_id.c_str(), label,
+                 n_prompt_tokens, out.n_output_tokens, ms,
+                 imp_server::request_timing_fields(out.n_output_tokens > 0 ? out.ttft_ms : -1.0,
+                                                   ctx.trace.queue_ms, cached, ctx.log_client_request_id)
+                     .c_str());
     state.metrics.record_completion(ctx.log_endpoint, ms, out.n_output_tokens > 0 ? out.ttft_ms : -1.0,
                                     n_prompt_tokens, out.n_output_tokens, cached);
 

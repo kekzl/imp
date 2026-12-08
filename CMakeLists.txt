@@ -1496,6 +1496,7 @@ if(IMP_BUILD_TESTS)
             tests/test_responses_transform.cpp
             tests/test_responses_store.cpp
             tests/test_spec_usage.cpp  # includes handlers_internal.h -> httplib.h
+            tests/test_request_timing_log.cpp
             tests/test_sse_stream_utils.cpp
             tests/test_logprobs_shapes.cpp
             tests/test_phrase_ban.cpp
