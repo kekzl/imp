@@ -4,6 +4,74 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-08
+
+### Added
+- server: Anthropic tool strict: true on /v1/messages engages the strict tool-call FSM, as OpenAI function.strict does (was dropped) (#3608)
+- server: the per-request summary line logs queue and prefill apart plus the caller's X-Request-Id on chat, messages and responses (was ttft and cached only, client id on the chat entry line only) (#3627)
+
+### Changed
+- exec: hc_read_decode stages up to 4 weight rows per block (65 instead of 260 blocks): Qwen4-35B-A3B 1 stream 255.4-256.1 -> 266.5-267.2 tok/s, 7.05 -> 5.21 us per call at 2 rows (#3575)
+- moe: host-expert decode stages inline when the expert cache holds >= half a layer's keys (one GEMV pass, no miss pass or prefetch): Qwen4-35B-A3B 1 stream 267.1 -> 277.0 tok/s, 8 streams 970-976 -> 1046-1048 tok/s (#3576)
+- moe: host-expert decode runs gate and up in one pair launch below a wave (bit-identical): Qwen4-35B-A3B 1 stream 277.0-277.3 -> 281.3-281.5 tok/s, Flash-Next 106.0 -> 107.0-107.6 (#3577)
+- moe: MoE top-k in one warp with the block form's tie order, resolve kernel skips the stamp copy without a miss: Qwen4-35B-A3B 8 / 32 streams 1045-1046 -> 1095-1098 / 2998-3057 -> 3107-3151 tok/s, 1 stream 281.5 -> 283.5 (#3578)
+- exec: the MoE block hc_write folds into the next layer hc_read norm kernel (bit-identical): Qwen4-35B-A3B 60k-token TTFT 2792-2793 -> 2743-2751 ms, hc_write kernels 640 -> 32 per 2 x 58k prefill (#3581)
+- moe: host-expert decode rows run weighted sum, both adds and hc_write in one moe_post_fused launch (bit-identical): Qwen4-35B-A3B 1 stream 283.3 -> 288.5 tok/s, 32 streams 3066-3113 -> 3173-3207 (#3582)
+- gdn: prefill conv1d + SiLU runs 2 channels x 16 tokens per thread with the window in registers (bit-identical): Qwen4-35B-A3B 56k-token prompt conv 394.9 -> 270.1 us per call, forward 2737.7 -> 2706.5 ms (#3584)
+- gdn: RMSNormGated runs one warp per (token, head) with the block tree pairs (bit-identical): Qwen4-35B-A3B 56k-token prompt 241.4 -> 122.4 us per call, 50.69 -> 25.70 ms per forward (#3585)
+- moe: Gemma-4 decode router runs norm + 1/sqrt(d) in one register-form kernel and a pipelined gate GEMV (bit-identical): Gemma-4-26B-A4B 1 stream step 3668 -> 3516 us, 274.1 -> 285.7 tok/s under nsys (#3589)
+- moe: top-k gating runs one warp per row up to 256 experts with the block softmax tree (bit-identical): Gemma-4-26B-A4B 1 stream 5.02 -> 3.78 us per layer, step 3668 -> 3626 us (#3590)
+- moe: FP16-input router GEMV issues 8 loads ahead and launches under PDL (bit-identical): Nemotron-3-Nano-30B-A3B 1 stream step 2328 -> 2301 us, 428.8 -> 433.7 tok/s under nsys (#3593)
+- ssm: Mamba2 decode runs conv1d + SiLU in one launch and the register scan under PDL (bit-identical): Nemotron-3-Nano-30B-A3B 1 stream step 2327 -> 2270 us, 428.9 -> 439.2 tok/s under nsys (#3594)
+- graph: post-decode step scans the stop ids with one thread per id: Nemotron-3-Nano-30B-A3B 1 stream 61.8 -> 5.0 us per step, 427.6-428.8 -> 436.8 tok/s under nsys (#3592)
+- ssm: Mamba2 group RMSNorm runs in registers with 2 barriers instead of 9 and under PDL (bit-identical): Nemotron-3-Nano-30B-A3B 1 stream step 2301 -> 2267 us, 432.8 -> 439.2 tok/s under nsys (#3595)
+- ssm: Mamba2 block adds its output into h in place, two memcpy nodes per layer fewer (bit-identical): Nemotron-3-Nano-30B-A3B 1 stream step 2192 -> 2111 us, 452.8 -> 469.8 tok/s under nsys (#3596)
+- recurrent: LFM2 short-conv and Kimi-Linear KDA blocks add their output into h in place (bit-identical): LFM2.5-24B-A2B 1 stream step 1934 -> 1844 us, 516 -> 541 tok/s under nsys (#3597)
+- moe: the expert cache resolve kernel routes sigmoid + score-bias rows and applies the weight scale (bit-identical): Kimi-Linear-48B-A3B 1 stream step 2711 -> 2635 us, 368.8 -> 377.9 tok/s under nsys (#3598)
+- norm: rmsnorm_quantize_q8_1 keeps x and the weights in compile-time-indexed registers, weights before the PDL wait (bit-identical) (#3599)
+- attention: MLA decode rows and Gemma-4 K=V layers leave no memcpy nodes in the decode graph (bit-identical): Kimi-Linear-48B-A3B 1 stream step 2615 -> 2596 us, idle 168 -> 149 us (#3600)
+- runtime: one-row decode pipelines on PLE n-gram models instead of one synced graph per token (bit-identical): Qwen4-35B-A3B 1 stream step 3438 -> 3421 us, 290.6 -> 291.8 tok/s (#3601)
+- moe: router GEMV keeps the weight row in registers before the PDL wait on 2-warp blocks (bit-identical): Nemotron-3-Nano-30B-A3B 1 stream step 2072 -> 2033 us, 479.0 -> 487.6 tok/s (#3602)
+- moe: FP32-input router GEMV runs the register kernel too (bit-identical): Gemma-4-26B-A4B 1 stream step 3445 -> 3417 us, 289.6 -> 292.2 tok/s (#3603)
+- gemv: NVFP4 KPAR and FP16 decode GEMVs trigger their dependent right after the PDL wait (bit-identical): Kimi-Linear-48B-A3B 1 stream step 2589 -> 2562 us, 384.1 -> 388.2 tok/s (#3604)
+- recurrent: KDA q / k / v projections write the conv input directly at one row, 60 memcpy nodes per step fewer (bit-identical): Kimi-Linear-48B-A3B 1 stream step 2575 -> 2496 us, 386.5 -> 398.6 tok/s (#3605)
+- deps: Bump the docker group across 3 directories with 2 updates (#3574)
+- server: the non-streaming chat response builder moves to handlers_chat_nonstream.cpp: handlers_chat_core.cpp 800 -> 524 code LOC (hard limit 800), bodies verbatim (#3618)
+- server: tool_choice is parsed in one place (parse_tool_choice, was 8 + 5 sites), an unknown tool_choice string is a 400 (ran as "auto"), the dead gemma_native_tool_call flag leaves the forced path, the engine checks the strict gate against the server's envelope [BACKLOG-B-179] (#3623)
+- mtp: the Qwen4-Exp MTP head reads its hyper-connections with the two fused decode kernels the target uses (hc_read_decode + hc_up_mix_decode, bit-identical), 2 launches instead of 5-7 per read, 3 reads per draft token (#3624)
+
+### Fixed
+- server: /health mtp_head_hint names the reason speculative.mtp_k=auto declined the head: Qwen4-35B-A3B read "not a GDN hybrid", the decline is the qwen4_exp rule (k=2 neutral, 230-244 vs 233-239 tok/s) (#3573)
+- constraints: strict optional tool calls leave free text unmasked until the opener: a `{` / `[` in prose or a spent 512 / 8192-token budget no longer ends the reply (Qwen4 cut at "  :root{") (#3609)
+- constraints: JSON schema, regex and grammar constraints no longer mask an open think block at 8192 tokens: Qwen4 json_schema + enable_thinking reasoned 8217 tokens into an empty answer, now 22147 / 24577 tokens and valid JSON (#3610)
+- server: request fields the dialect converters dropped silently now map or 400: Anthropic output_config.format constrains the reply, typed Anthropic tools and chat custom tools are a 400, Responses reasoning.effort xhigh sets think budget 0.9 (was the 0.5 default) (#3613)
+- tools: tool_choice "required" and named calls are enforced for tools without parameters: get_time on Qwen4 went 0/12 -> 12/12 tool calls (was a prose answer with 200) (#3611)
+- server: /v1/chat/completions answers a tool_choice of type allowed_tools or custom with 400, as /v1/responses does: it ran as auto, Qwen4 allowed_tools mode required gave 0/3 tool calls at 200 (#3612)
+- tools: a named tool_choice for a tool without parameters is enforced on Llama3 and Harmony (gpt-oss): the bare-args collector declined it and the request ran as a prompt hint with 200 (#3614)
+- tools: only a tool schema that declares no key becomes the forced {} body: free keys with typed values or an anyOf / $ref root keep their own schema (#3611 / #3614 forced {} on any schema without "properties") (#3616)
+- server: response_format json_schema keeps additionalProperties value schemas, minProperties and closed {} objects (was "any JSON object"), and /v1/responses reasoning.effort reaches the template's reasoning_effort (was think budget only) [BACKLOG-B-180] (#3619)
+- server: a tool_choice the server cannot enforce is a 400, not a prompt hint with 200: unbindable tool schemas, a forced name listed twice, a nameless function choice, Anthropic tool_choice of unknown type [BACKLOG-B-179] (#3620)
+- exec: the 5 superseded fallback kernels (unfused hc_read norm and up-mix, conv1d row kernel, Mamba2 separate decode conv, GDN gated-norm block form, group_rmsnorm reference) each log one WARN with the shape per model load [BACKLOG-B-183] (#3622)
+- moe: a host decode tail that outlives its layer aborts (IMP_CHECK) instead of adding into the next layer: checked before each new tail and on the fused post path, which returned before looking at it (#3625)
+- plan: an auto batch that yields to one max_seq_len sequence keeps 4 slots, Qwen4-35B-A3B on 32 GB served 1 chat at a time (1 or 5 slots by ~240 MB desktop VRAM), now 4 slots at 815600 auto context (was 790624-825840), 8 slots since #3628 (#3626)
+- plan: context first like vLLM's max_model_len auto-fit: an auto batch whose SSM/GDN state keeps one max_seq_len sequence out of the KV pool takes 8 slots (Qwen4-35B-A3B on 32 GB fitted 1..25 slots per start, 654608..825840 context) (#3628)
+- memory: KV growth leaves the chunked-prefill gather the auto context promised free (Qwen4 8 slots grew 50962 -> 53295 blocks into the 260 MiB gather, a lazy SSM slot then missed 23 MiB and stayed shut 5 min), and an SSM slot refusal logs once per episode (was 23884 lines) (#3629)
+- server: an SSE delta with ill-formed UTF-8 bytes carries U+FFFD instead of the raw bytes, on all three dialects (an Anthropic text_delta was not JSON and a client dropped the stream; dump_safe already replaced on the non-streaming paths) (#3630)
+
+### Internal
+- roadmap: row 136, Qwen4 QSA on NVFP4 KV: 58k-token TTFT 2796-2798 vs vLLM 2456-2466 ms, dense FA2 1121 of 2960 ms (#3579)
+- roadmap: row 136 blocked on an owner decision, 58k-token TTFT gap is dense vs QSA (#2059: QSA PPL 4.7558 vs dense 4.6978) (#3580)
+- skills: known-issues records two refuted Qwen4 gated-residual decode levers (hc_read cluster form 5.05 -> 10.73 us per call) and the load-before-store lever of #3582 (#3583)
+- skills: known-issues records three refuted Qwen4 levers, among them a 4-CTA cluster split-K hc_up_mix (32 streams 3016-3079 -> 2890-2907 tok/s) (#3586)
+- skills: find-stubs assertion scan reads delimited raw strings (R"JSON(...)JSON"), 26 -> 24 hits, baseline 24 explained (#3587)
+- compute: gemv_dispatch NVFP4_SFATOM comment says the branch throws, not "log an error and return (stub)" (find-stubs rung 1, 1 of 14 markers stale) (#3588)
+- audit: PERF_LOG records the 2026-12-07 Qwen4 and Gemma-4 levers (10 shipped, 5 refuted), e.g. Qwen4 1 stream 255.4 -> 288.5 tok/s over #3575-#3582 (#3591)
+- audit: PERF_LOG records the 2026-12-07 one-stream launch-gap levers (14 shipped, 5 refuted), e.g. Kimi-Linear-48B-A3B step 2711 -> 2496 us over #3598-#3605 (#3606)
+- roadmap: B-154 closed by owner decision (no GLM-4.7-Flash download), backlog ledger 5 -> 4 open rows (#3607)
+- api: a function without properties takes the {} body on every enforcing family (#3615)
+- audit: structural-debt audit of the 335 commits since 41225f0b: 21 findings, backlog B-179 .. B-184, 15 file-size and 17 CCN pins re-pinned to their shrunk values (#3617)
+- exec: the MoE deferred top-k (15 vetoes) and the gated-residual hc_write deferral (9 vetoes) are pure predicates with CPU tests, each veto flipped alone turns them off [BACKLOG-B-182] (#3621)
+
 ## [0.78.0] - 2026-12-06
 
 ### Added
