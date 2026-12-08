@@ -1086,6 +1086,8 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
     };
     // The next row's token masked out (greedy) or row unmasked (sampled): row j's token is the bonus.
     const auto extends = [&](int j) {
+        if (!stop_mask_unchanged(*req, stop_.vocab().think_end_id, mask))
+            return false;
         return rows ? rows->extends(j) : spec_.constraint_allows(*req, am[j + 1], stream);
     };
     // A token crossing a budgeted think boundary ends the chunk as its bonus (either direction):

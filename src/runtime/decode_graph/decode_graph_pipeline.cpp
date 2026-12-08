@@ -18,6 +18,7 @@
 #include "runtime/request.h"
 #include "runtime/spec/mtp_drafter.h"
 #include "runtime/stop/stop_and_snapshot.h"
+#include "runtime/stop_mask.h"
 
 #include <algorithm>
 
@@ -41,6 +42,10 @@ bool DecodeGraphRunner::row_eligible(const Request& r) const {
     // server takes the model's repetition_penalty (1.05 on Gemma-4 channel models), so a serving row
     // carries them). DRY needs the host-side token array: excluded.
     if ((r.lane_needs_now() & lane_refuses::kPipelineRow) != 0 || r.constraints)
+        return false;
+    // Qwen4-35B-A3B T 0.7: 27 of 80 replies ran on past "3" ("3<tool_call>..."): the answer token's successor
+    // drew with <|im_end|> still banned (stop_mask.h).
+    if (stop_grace_pending(r))
         return false;
     const bool greedy = (r.temperature <= 0.0f || r.top_k == 1);
     if (!greedy) {
