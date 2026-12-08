@@ -423,7 +423,7 @@ void GdnLayerPass::input_projection() {
     // (gdn_out_residual_m1_ok_) never reads r, so skip the save there. Kernel copy, not
     // cudaMemcpyAsync: a memcpy node has no programmatic edge, cutting the PDL chain once per layer.
     // Gated residual: hc_read_ already left h in r.
-    const bool skip_residual_save = mx.svc_.residual_holds_input ||
+    const bool skip_residual_save = mx.svc_.hc_ledger.holds_input() ||
                                     (!dump_hidden_dir() && mx.gdn_out_residual_m1_ok_(ly, n, h, ctx.mode));
     if (!skip_residual_save)
         device_copy_async(r.data, h.data, h.nbytes(), stream);

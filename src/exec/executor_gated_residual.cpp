@@ -59,7 +59,8 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
     }
     // Every route below writes the block input to h, mixed (= residual_) and norm_out: the block's pre-norm
     // is the identity, so it neither saves r = h nor copies no = h (exec_services.h).
-    residual_holds_input_ = true;
+    IMP_CHECK(hc_ledger_.read(write_first), "gated residual: hc_read (n=%d) %s a write %s owed", n,
+              write_first ? "paid" : "skipped", write_first ? "none" : "one");
     Tensor no = svc_.view_tokens(norm_out_, n);
     if (n > 1 && hc_up_mix(low, up, normed, h, hc, d, stream, &mixed, &no, low_raw))
         return;
@@ -104,7 +105,7 @@ bool GraphExecutor::hc_alloc_(int max_tokens) {
     const bool ok = mk(hc_hidden_, hc * d, "hc_hidden") && mk(hc_normed_, hc * d, "hc_normed") &&
                     mk(hc_mixw_, hc * d, "hc_mixw") && mk(hc_low_, cfg.hc_lowrank, "hc_low") &&
                     mk(hc_inj_, hc, "hc_inj");
-    // mixed lives in residual_: the block input then needs no r = h save (residual_holds_input_).
+    // mixed lives in residual_: the block input then needs no r = h save (hc_ledger_).
     hc_mixed_ = svc_.view_tokens(residual_, max_tokens);
     if (ok)
         IMP_LOG_INFO("gated residual: hc=%d lowrank=%d, %d streams x %d wide, %.1f MiB for %d tokens", hc,
@@ -123,7 +124,7 @@ void GraphExecutor::hc_free_() {
 }
 
 void GraphExecutor::hc_write_(int n, cudaStream_t stream) {
-    residual_holds_input_ = false;
+    IMP_CHECK(hc_ledger_.write(), "gated residual: hc_write (n=%d) with no write owed", n);
     const auto& cfg = model_->config();
     Tensor h = svc_.view_tokens(hidden_, n);
     Tensor mixed = svc_.view_tokens(hc_mixed_, n);
