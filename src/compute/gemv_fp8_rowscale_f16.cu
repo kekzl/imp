@@ -21,43 +21,28 @@ namespace {
 using namespace fp8_rowscale;  // NOLINT(google-build-using-namespace): the TU's own helpers
 namespace cg = cooperative_groups;
 
-// Split-K like fp8_head_mma_kernel (kNT * 8 rows per block, warp w = K quarter w); each warp streams its
-// quarter through a kS-stage cp.async ring, 4 rows x 128 B per instruction, and loads the activation
-// fragments one stage ahead. Same chunk MMAs, same w0 + w1 + w2 + w3 fold as the split-K kernel.
+// One warp's main loop, shared by both kernels: rows row0..row0+8*kNT-1 of its K slice from k_begin,
+// streamed through a kS-stage cp.async ring at ring_smem + ring_off (4 rows x 128 B per instruction),
+// activation fragments loaded one stage ahead, chunk MMAs into acc (zeroed here).
 template <int MT, int kNT, int kS>
-__global__ void __launch_bounds__(kThreads) fp8_proj_cpasync_kernel(const uint8_t* __restrict__ W,
-                                                                    const float* __restrict__ row_scales,
-                                                                    const half* __restrict__ x,
-                                                                    half* __restrict__ y, int M, int K,
-                                                                    int n_rows) {
+__device__ __forceinline__ void fp8_proj_ring_loop(float (&acc)[MT][kNT][4], const uint8_t* __restrict__ W,
+                                                   const half* __restrict__ x, uint8_t* ring_smem,
+                                                   int ring_off, int M, int K, int n_rows, int row0,
+                                                   int k_begin, int lane) {
     constexpr int kC = kStageBytes / 64;  // MMA chunks per stage
-    constexpr int kR = kNT * 8;
-    constexpr int kLoads = kR / 4;
-    constexpr int kSlot = kR * kRowPitch;
-    constexpr bool kAlias = kNT == 4;  // 49 KB ring + 12 KB partials: 1 CTA per SM, aliased 2
-    constexpr int kRed = (kWarps - 1) * MT * kNT * 4 * 32;
-    __shared__ float s_red_own[kAlias ? 1 : kRed];
-    extern __shared__ __align__(16) uint8_t ring_smem[];
-    static_assert(!kAlias || static_cast<int>(sizeof(float)) * kRed <= kWarps * kS * kSlot,
-                  "s_red fits the ring");
-    // kNT = 4: the ring is dead after the last stage and holds the split-K partials.
-    auto* s_red = reinterpret_cast<float (*)[MT * kNT * 4][32]>(kAlias ? static_cast<void*>(ring_smem)
-                                                                       : static_cast<void*>(s_red_own));
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
+    constexpr int kLoads = kNT * 2;       // 8 * kNT rows, 4 per instruction
+    constexpr int kSlot = kNT * 8 * kRowPitch;
     const int g = lane >> 2;
     const int t = lane & 3;
-    const int n_base = blockIdx.x * kR;
-    const int k_begin = warp * (K / kWarps);
     const int n_stages = K / (kWarps * kStageBytes);
-    const uint32_t ring = static_cast<uint32_t>(__cvta_generic_to_shared(ring_smem)) + (warp * kS * kSlot);
+    const uint32_t ring = static_cast<uint32_t>(__cvta_generic_to_shared(ring_smem)) + ring_off;
 
     const uint8_t* src[kLoads];
     uint32_t dst[kLoads];
 #pragma unroll
     for (int i = 0; i < kLoads; ++i) {
         const int row = (i * 4) + (lane >> 3);
-        const int r = min(n_base + row, M - 1);  // clamped rows are never stored
+        const int r = min(row0 + row, M - 1);  // clamped rows are never stored
         src[i] = W + (static_cast<int64_t>(r) * K) + k_begin + static_cast<int64_t>((lane & 7) * 16);
         dst[i] = (row * kRowPitch) + ((lane & 7) * 16);
     }
@@ -84,7 +69,6 @@ __global__ void __launch_bounds__(kThreads) fp8_proj_cpasync_kernel(const uint8_
     for (int s = 0; s < kS - 1; ++s)
         issue(s);
 
-    float acc[MT][kNT][4];
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
@@ -116,7 +100,7 @@ __global__ void __launch_bounds__(kThreads) fp8_proj_cpasync_kernel(const uint8_
         __syncwarp();
         issue(st + kS - 1);  // refills the slot consumed by stage st - 1
         // NOLINTNEXTLINE(bugprone-implicit-widening-of-multiplication-result): smem offsets < 25 KB
-        const uint8_t* slot = ring_smem + (warp * kS * kSlot) + ((st % kS) * kSlot);
+        const uint8_t* slot = ring_smem + ring_off + ((st % kS) * kSlot);
 #pragma unroll
         for (int cc = 0; cc < kC; ++cc) {
             uint4 wr[kNT];
@@ -130,6 +114,36 @@ __global__ void __launch_bounds__(kThreads) fp8_proj_cpasync_kernel(const uint8_
         __syncwarp();
     }
     cp_async_wait<0>();
+}
+
+// Split-K like fp8_head_mma_kernel (kNT * 8 rows per block, warp w = K quarter w); each warp streams its
+// quarter through a kS-stage cp.async ring, 4 rows x 128 B per instruction, and loads the activation
+// fragments one stage ahead. Same chunk MMAs, same w0 + w1 + w2 + w3 fold as the split-K kernel.
+template <int MT, int kNT, int kS>
+__global__ void __launch_bounds__(kThreads) fp8_proj_cpasync_kernel(const uint8_t* __restrict__ W,
+                                                                    const float* __restrict__ row_scales,
+                                                                    const half* __restrict__ x,
+                                                                    half* __restrict__ y, int M, int K,
+                                                                    int n_rows) {
+    constexpr int kR = kNT * 8;
+    constexpr int kSlot = kR * kRowPitch;
+    constexpr bool kAlias = kNT == 4;  // 49 KB ring + 12 KB partials: 1 CTA per SM, aliased 2
+    constexpr int kRed = (kWarps - 1) * MT * kNT * 4 * 32;
+    __shared__ float s_red_own[kAlias ? 1 : kRed];
+    extern __shared__ __align__(16) uint8_t ring_smem[];
+    static_assert(!kAlias || static_cast<int>(sizeof(float)) * kRed <= kWarps * kS * kSlot,
+                  "s_red fits the ring");
+    // kNT = 4: the ring is dead after the last stage and holds the split-K partials.
+    auto* s_red = reinterpret_cast<float (*)[MT * kNT * 4][32]>(kAlias ? static_cast<void*>(ring_smem)
+                                                                       : static_cast<void*>(s_red_own));
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int g = lane >> 2;
+    const int t = lane & 3;
+    const int n_base = blockIdx.x * kR;
+    float acc[MT][kNT][4];
+    fp8_proj_ring_loop<MT, kNT, kS>(acc, W, x, ring_smem, warp * kS * kSlot, M, K, n_rows, n_base,
+                                    warp * (K / kWarps), lane);
     __syncthreads();  // every warp is done with its ring slots
     if (warp > 0)
         stash_partials<MT, kNT>(acc, s_red[warp - 1], lane);
@@ -161,7 +175,6 @@ template <int MT, int kS>
 __global__ void __cluster_dims__(1, kWarps, 1) __launch_bounds__(kThreads)
 fp8_proj_cluster_kernel(const uint8_t* __restrict__ W, const float* __restrict__ row_scales,
                         const half* __restrict__ x, half* __restrict__ y, int M, int K, int n_rows) {
-    constexpr int kC = kStageBytes / 64;
     constexpr int kSlot = 8 * kRowPitch;
     __shared__ float s_part[kWarps][MT * 4][32];
     extern __shared__ __align__(16) uint8_t ring_smem[];
@@ -172,82 +185,9 @@ fp8_proj_cluster_kernel(const uint8_t* __restrict__ W, const float* __restrict__
     const int g = lane >> 2;
     const int t = lane & 3;
     const int n_cta = blockIdx.x * kWarps * 8;
-    const int k_begin = q * (K / kWarps);
-    const int n_stages = K / (kWarps * kStageBytes);
-    const uint32_t ring = static_cast<uint32_t>(__cvta_generic_to_shared(ring_smem)) + (warp * kS * kSlot);
-
-    const uint8_t* src[2];
-    uint32_t dst[2];
-#pragma unroll
-    for (int i = 0; i < 2; ++i) {
-        const int row = (i * 4) + (lane >> 3);
-        const int r = min(n_cta + (warp * 8) + row, M - 1);  // clamped rows are never stored
-        src[i] = W + (static_cast<int64_t>(r) * K) + k_begin + static_cast<int64_t>((lane & 7) * 16);
-        dst[i] = (row * kRowPitch) + ((lane & 7) * 16);
-    }
-    auto issue = [&](int st) {
-        if (st < n_stages) {
-            const uint32_t slot = ring + ((st % kS) * kSlot);
-#pragma unroll
-            for (int i = 0; i < 2; ++i)
-                cp_async16(slot + dst[i], src[i] + (static_cast<int64_t>(st) * kStageBytes));
-        }
-        cp_async_commit();
-    };
-    const uint4* xp[MT][2];
-    bool x_ok[MT][2];
-#pragma unroll
-    for (int mt = 0; mt < MT; ++mt)
-#pragma unroll
-        for (int h = 0; h < 2; ++h) {
-            const int r = (mt * 16) + (h * 8) + g;
-            x_ok[mt][h] = r < n_rows;
-            xp[mt][h] = reinterpret_cast<const uint4*>(x + (static_cast<int64_t>(x_ok[mt][h] ? r : 0) * K));
-        }
-#pragma unroll
-    for (int s = 0; s < kS - 1; ++s)
-        issue(s);
-
     float acc[MT][1][4];
-#pragma unroll
-    for (int mt = 0; mt < MT; ++mt)
-#pragma unroll
-        for (int e = 0; e < 4; ++e)
-            acc[mt][0][e] = 0.0f;
-    uint4 xn[kC][MT][2][2];
-    auto load_x_stage = [&](int st) {
-#pragma unroll
-        for (int cc = 0; cc < kC; ++cc)
-            load_x_chunk<MT>(xn[cc], xp, x_ok, k_begin + (st * kStageBytes) + (cc * 64), t);
-    };
-    load_x_stage(0);
-    for (int st = 0; st < n_stages; ++st) {
-        uint4 xc[kC][MT][2][2];
-#pragma unroll
-        for (int cc = 0; cc < kC; ++cc)
-#pragma unroll
-            for (int mt = 0; mt < MT; ++mt)
-#pragma unroll
-                for (int h = 0; h < 2; ++h) {
-                    xc[cc][mt][h][0] = xn[cc][mt][h][0];
-                    xc[cc][mt][h][1] = xn[cc][mt][h][1];
-                }
-        if (st + 1 < n_stages)
-            load_x_stage(st + 1);
-        cp_async_wait<kS - 2>();
-        __syncwarp();
-        issue(st + kS - 1);
-        // NOLINTNEXTLINE(bugprone-implicit-widening-of-multiplication-result): smem offsets < 13 KB
-        const uint8_t* slot = ring_smem + (warp * kS * kSlot) + ((st % kS) * kSlot);
-#pragma unroll
-        for (int cc = 0; cc < kC; ++cc) {
-            const int off = (g * kRowPitch) + (cc * 64) + (16 * t);
-            const uint4 wr[1] = {*reinterpret_cast<const uint4*>(slot + off)};
-            mma_chunk_x<MT, 1>(acc, wr, xc[cc]);
-        }
-        __syncwarp();
-    }
-    cp_async_wait<0>();
+    fp8_proj_ring_loop<MT, 1, kS>(acc, W, x, ring_smem, warp * kS * kSlot, M, K, n_rows, n_cta + (warp * 8),
+                                  q * (K / kWarps), lane);
 
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt)
