@@ -135,6 +135,28 @@ TEST(JsonEscape, ControlCharsQuotesAndUtf8) {
     EXPECT_EQ(j.get<std::string>(), in);
 }
 
+// A sampled byte token can leave a lead byte before ASCII; the delta must still be JSON: one Anthropic
+// text_delta carried raw bytes and familiar dropped the stream (2026-12-08). U+FFFD like dump_safe.
+TEST(JsonEscape, IllFormedUtf8BecomesReplacementChar) {
+    const std::string fffd = "\xEF\xBF\xBD";
+    const auto esc = [](const std::string& in) {
+        std::string out;
+        json_escape_into(out, in.data(), in.size());
+        return json::parse("\"" + out + "\"").get<std::string>();  // throws on invalid UTF-8
+    };
+    EXPECT_EQ(esc("a\xE4"
+                  "b"),
+              "a" + fffd + "b")
+        << "lead byte before ASCII";
+    EXPECT_EQ(esc("\xE4\xB8"), fffd + fffd) << "cut-short 3-byte sequence";
+    EXPECT_EQ(esc("x\x80y"), "x" + fffd + "y") << "lone continuation byte";
+    EXPECT_EQ(esc("\xC0\xAF"), fffd + fffd) << "overlong";
+    EXPECT_EQ(esc("\xED\xA0\x80"), fffd + fffd + fffd) << "surrogate";
+    EXPECT_EQ(esc("\xF4\x90\x80\x80"), fffd + fffd + fffd + fffd) << "above U+10FFFF";
+    EXPECT_EQ(esc("\xE4\xB8\xAD \xF0\x9F\x98\x80 \xC3\xBC"), "\xE4\xB8\xAD \xF0\x9F\x98\x80 \xC3\xBC")
+        << "well-formed 3-, 4- and 2-byte characters pass unchanged";
+}
+
 // ---------------------------------------------------------------------------
 // Reasoning split (<think>)
 // ---------------------------------------------------------------------------

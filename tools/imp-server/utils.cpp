@@ -495,8 +495,16 @@ void json_escape_into(std::string& out, const char* s, size_t len) {
                     char buf[8];
                     snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char)c);
                     out += buf;
-                } else {
+                } else if ((unsigned char)c < 0x80) {
                     out += c;
+                } else {
+                    const size_t n = utf8_valid_seq_len(s + i, len - i);
+                    if (n == 0) {
+                        out += "\xEF\xBF\xBD";  // U+FFFD, as dump_safe's error_handler_t::replace
+                    } else {
+                        out.append(s + i, n);
+                        i += n - 1;
+                    }
                 }
         }
     }
