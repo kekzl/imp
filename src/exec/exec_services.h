@@ -8,6 +8,7 @@
 #include "core/qtype.h"
 #include "core/tensor.h"
 #include "exec/buffer_stamp.h"
+#include "exec/hc_write_ledger.h"
 #include "exec/smallm_xq_tag.h"
 #include "memory/device_owned.h"
 
@@ -72,11 +73,10 @@ struct ExecServices {
     const Tensor& hidden;
     const Tensor& residual;
     const Tensor& norm_out;
-    // Qwen4Exp gated residual: hc_read_ wrote the block input into residual (hc_mixed aliases it) and
-    // norm_out too, so the block skips its r = h save and its identity pre-norm copy. hc_write_, the MoE
-    // tail that ran hc_write (moe_post_fused.h; the forward then skips hc_write_) and the final mixer read
-    // clear it.
-    bool& residual_holds_input;
+    // Qwen4Exp gated residual: holds_input() = hc_read_ wrote the block input into residual (hc_mixed
+    // aliases it) and norm_out, so the block skips its r = h save and identity pre-norm copy; the block
+    // owes one hc_write until hc_write_ or the MoE tail (moe_post_fused.h) pays it (hc_write_ledger.h).
+    HcWriteLedger& hc_ledger;
     MoEWorkspace& moe;    // moe/ writes the routing, staging and diagnostic buffers
     GemmaPliState& gpli;  // layer_extras/ allocates and frees it
     BufferStamp<PrenormPayload>& prenorm;

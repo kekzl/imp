@@ -6,6 +6,7 @@
 #include "compute/attention_dispatch_decision.h"
 #include "core/dispatch_policy.h"
 #include "exec/hc_write_defer_decision.h"
+#include "exec/hc_write_ledger.h"
 #include "exec/moe/moe_defer_topk_decision.h"
 #include "exec/moe/moe_prefill_decision.h"
 #include "exec/moe/moe_imbalance.h"
@@ -437,4 +438,42 @@ TEST(HcWriteDefer, EveryTermVetoes) {
         EXPECT_FALSE(imp::can_defer_hc_write(in)) << "term " << t;
     }
     EXPECT_EQ(std::size(terms), sizeof(HcWriteDeferInputs)) << "a new term needs a row here";
+}
+
+// B-182 H-1: the forward's four ways to pay a block's hc_write, in the order executor_forward.cu runs
+// them, each pay exactly what the read before it left owed.
+TEST(HcWriteLedger, ForwardPaysEachBlockOnce) {
+    imp::HcWriteLedger l;
+    l.clear();
+    EXPECT_FALSE(l.holds_input());
+    EXPECT_TRUE(l.read(false)) << "layer 0 attention read: nothing owed yet";
+    EXPECT_TRUE(l.holds_input()) << "the attention block skips its r = h save";
+    EXPECT_TRUE(l.read(true)) << "MLP read, n > 1: the norm kernel pays the attention block";
+    EXPECT_TRUE(l.write()) << "FFN end: hc_write_";
+    EXPECT_FALSE(l.holds_input());
+    EXPECT_TRUE(l.read(false)) << "layer 1 attention read";
+    EXPECT_TRUE(l.write()) << "MLP read, n = 1: hc_write_ first ...";
+    EXPECT_TRUE(l.read(false)) << "... then the read with write_first cleared";
+    // FFN end deferred (can_defer_hc_write): nothing paid here.
+    EXPECT_TRUE(l.read(true)) << "layer 2 attention read pays the deferred write";
+    EXPECT_TRUE(l.read(true)) << "MLP read";
+    EXPECT_TRUE(l.write()) << "the MoE tail folds hc_write in";
+    EXPECT_FALSE(l.holds_input()) << "so the forward skips hc_write_";
+    EXPECT_TRUE(l.read(false)) << "final mixer read: the last block cannot defer";
+    l.clear();
+    EXPECT_FALSE(l.holds_input()) << "the LM head and MTP save their own residual";
+}
+
+TEST(HcWriteLedger, DoubleAndLostWritesFail) {
+    imp::HcWriteLedger l;
+    ASSERT_TRUE(l.read(false));
+    ASSERT_TRUE(l.write());
+    EXPECT_FALSE(l.write()) << "hc_write_ after the MoE tail paid: block output added twice";
+
+    imp::HcWriteLedger lost;
+    ASSERT_TRUE(lost.read(false));
+    EXPECT_FALSE(lost.read(false)) << "deferred, then a read without write_first: block output dropped";
+
+    imp::HcWriteLedger none;
+    EXPECT_FALSE(none.read(true)) << "write_first on layer 0: pays a write nobody owed";
 }

@@ -186,7 +186,7 @@ void MoeRunner::moe_ffn_phase2_state_and_norm_(int layer, cudaStream_t stream, M
 
     // fp32_post_attn_fused_ already wrote r = h and no = norm_w(fp32 residual) for this layer.
     const bool prenormed = gemm_.moe_take_prenorm_(norm_w, ctx);
-    if (!ctx.will_skip_residual_copy && !prenormed && !svc_.residual_holds_input) {
+    if (!ctx.will_skip_residual_copy && !prenormed && !svc_.hc_ledger.holds_input()) {
         // Kernel copy, not cudaMemcpyAsync: the D2D DMA submission blocked
         // the host ~165 us per call — at one residual copy per MoE layer per
         // decode step that alone was ~8 ms/step at n=16 (nsys 2026-07-12).

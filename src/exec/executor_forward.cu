@@ -442,7 +442,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
     // 0: the Inkling2 branch ran every layer
     const int loop_layers = layer_extras_.run_inkling_(state, h, n, stream);
     const int max_layer = loop_layers;
-    residual_holds_input_ = false;  // set per block by hc_read_ (gated residual only)
+    hc_ledger_.clear();  // read and paid per block (gated residual only, hc_write_ledger.h)
     bool hc_write_pending =
         false;  // gated residual: the last MoE block's hc_write waits for the next hc_read
     for (int i = 0; i < max_layer; ++i) {
@@ -496,7 +496,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         // Cleared: the MoE decode tail already ran hc_write (moe_post_fused.h). Otherwise the next
         // layer's attention hc_read folds it into its norm kernel when nothing in between touches
         // hidden_ / hc_mixed_ (one pass over hc_hidden_ instead of two, same bits).
-        if (model_->profile().gated_residual && residual_holds_input_) {
+        if (model_->profile().gated_residual && hc_ledger_.holds_input()) {
             if (hc_write_defers_(state, i, max_layer))
                 hc_write_pending = true;
             else
@@ -536,7 +536,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         // Qwen4Exp: fold the hc streams back to d_model for the final norm + LM head (mixer has no
         // inject weight; hidden_[n] is the mixed stream afterwards).
         hc_read_(model_->hc_mixer_norm(), model_->hc_mixer_down(), model_->hc_mixer_up(), nullptr, n, stream);
-        residual_holds_input_ = false;  // no block follows: the LM head and MTP save their own residual
+        hc_ledger_.clear();  // no block follows: the LM head and MTP save their own residual
     }
     final_fp32_to_fp16(*this, fp32_accum, h, n, cfg.d_model, fp32_view, stream);
 

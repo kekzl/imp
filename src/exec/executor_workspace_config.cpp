@@ -81,7 +81,7 @@ Tensor ExecServices::block_norm_view(int n) const {
 }
 
 void ExecServices::identity_prenorm(const Tensor& h, const Tensor& no, cudaStream_t stream) const {
-    if (residual_holds_input && no.data == norm_out.data)
+    if (hc_ledger.holds_input() && no.data == norm_out.data)
         return;  // hc_read_ wrote the block input into norm_out too
     device_copy_async(no.data, h.data, h.nbytes(),
                       stream);  // a kernel keeps the PDL chain, a memcpy node cut it

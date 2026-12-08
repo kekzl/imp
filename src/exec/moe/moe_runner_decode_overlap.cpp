@@ -234,7 +234,7 @@ bool moe_post_fusable(const ExecServices& svc, const MoeFfnContext& ctx, int lay
 // block input in residual. Same views as hc_write_ (each retires the stamps on its buffer).
 void plan_hc_write(ExecServices& svc, int n, MoePostFusedArgs& a) {
     const auto& cfg = svc.model->config();
-    if (cfg.parallel_block || !svc.residual_holds_input || svc.hc_hidden.data == nullptr ||
+    if (cfg.parallel_block || !svc.hc_ledger.holds_input() || svc.hc_hidden.data == nullptr ||
         svc.hc_mixed.data == nullptr || svc.hc_inj.data == nullptr)
         return;
     (void)svc.view_tokens(svc.hidden, n);
@@ -274,7 +274,7 @@ bool run_moe_post_fused(ExecServices& svc, MoeFfnContext& ctx, int layer, const 
     moe_post_fused(a, stream);
     ctx.residual_fused = ctx.post_fused = true;
     if (a.hc_hidden != nullptr)
-        svc.residual_holds_input = false;  // hc_write ran: the forward skips hc_write_
+        IMP_CHECK(svc.hc_ledger.write(), "MoE layer %d: hc_write folded into the tail with none owed", layer);
     return true;
 }
 
