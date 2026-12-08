@@ -241,8 +241,8 @@ void resolve_max_batch_size(const InitResolveCtx& c, Scheduler* scheduler) {
 
 // The live pass never charged the SSM/GDN state, so serving max_batch_size slots could oversubscribe the
 // device (bandwidth reads spilled, not resident): capacity is planned, not discovered. An auto batch also
-// yields to one max_seq_len sequence (Flint: 32 slots cut 131072 -> 107104, 16 hold it), down to
-// kAutoBatchFloor slots (plan.h).
+// yields to one max_seq_len sequence (Flint: 32 slots cut 131072 -> 107104, 16 hold it); with per-slot
+// state it takes kLongContextAutoBatch slots (plan.h).
 void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, ShadowPlanProbe& probe,
                              PlanResult& plan, int& ssm_reserved_slots, VRAMBudget& vram_budget) {
     const bool hold_one_sequence = c.rc.runtime.max_batch_size <= 0 && !c.plan.max_seq_len_explicit;
@@ -257,22 +257,22 @@ void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, Shad
     // the batch then.
     if (c.config.kv_cache_max_blocks.value_or(0) > 0)
         fit_in.limits.min_kv_tokens = 0;
-    int fit = plan_fitting_batch(fit_in, per_batch_slot,
-                                 hold_one_sequence && c.config.kv_cache_max_blocks.value_or(0) <= 0);
-    if (fit < 1 || fit >= probe.max_batch_size)
-        return;
-    // The auto context then follows the pool the floor slots leave (clamp_auto_max_seq_len_to_reachable_kv).
-    const int floored_fit = plan.ok && hold_one_sequence ? floored_auto_batch(fit, probe.max_batch_size)
-                                                         : fit;
-    const bool floored = floored_fit != fit;
-    fit = floored_fit;
+    const bool context_first = hold_one_sequence && c.config.kv_cache_max_blocks.value_or(0) <= 0;
+    int fit = plan_fitting_batch(fit_in, per_batch_slot, context_first);
     if (fit >= probe.max_batch_size)
         return;
-    if (floored)
+    // Slots without state cost no context: only a per-slot state makes the batch trade against it.
+    const bool long_context = context_first && per_batch_slot > 0;
+    if (long_context)
+        fit = long_context_auto_batch(plan_fitting_batch(fit_in, per_batch_slot), probe.max_batch_size);
+    if (fit < 1 || fit >= probe.max_batch_size)
+        return;
+    if (long_context)
         IMP_LOG_INFO(
-            "max_batch_size: auto %d -> %d (floor): one max_seq_len=%d sequence needs fewer slots, the auto "
-            "context follows the KV pool the %d slots leave",
-            probe.max_batch_size, fit, c.rt.max_seq_len, fit);
+            "max_batch_size: auto %d -> %d: one max_seq_len=%d sequence does not fit beside %d slots of "
+            "SSM/GDN state, the context comes first (as vLLM auto-fits max_model_len) and follows the KV "
+            "pool %d slots leave (set runtime.max_batch_size for more slots at a shorter context)",
+            probe.max_batch_size, fit, c.rt.max_seq_len, probe.max_batch_size, fit);
     else if (plan.ok)
         IMP_LOG_INFO(
             "max_batch_size: auto %d -> %d so the KV pool holds one max_seq_len=%d sequence "
