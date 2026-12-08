@@ -76,9 +76,8 @@ void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, Shad
 // Auto max_seq_len down to what the KV pool reaches once init is done (no-op for an operator value).
 // chunk_rows: the largest prefill chunk (executor max_tokens), sizing the windowed K/V gather beside the
 // pool.
-void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, const KVCache* kv,
-                                            EngineRuntimeState& rt, const Model& model,
-                                            const RuntimeConfig& rc, int chunk_rows);
+void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, KVCache* kv, EngineRuntimeState& rt,
+                                            const Model& model, const RuntimeConfig& rc, int chunk_rows);
 // Decode graph pool sizes the warmup ladder captures: 0 = none, 1 = only size 1 (F16 experts).
 [[nodiscard]] int graph_prewarm_sizes(const EngineRuntimeState& rt, SSMState* ssm_state,
                                       const MoeRunner& moe);

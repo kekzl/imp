@@ -138,6 +138,8 @@ private:
     Backend* backend_ = nullptr;
     Region region_;
     std::vector<bool> committed_;
+    // Slots whose refusal was logged: admission asks every pass (23884 lines in 5 min, Qwen4 8 slots).
+    std::vector<bool> refusal_logged_;
     int n_committed_ = 0;
 };
 

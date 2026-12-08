@@ -225,14 +225,16 @@ int KVPoolGrowth::cap_by_free_vram_(int target, int base) {
     if (per_block > 0)
         free_vram_queries_.fetch_add(1, std::memory_order_relaxed);
     if (per_block > 0 && spare_vram_now_(spare, free_now, headroom)) {
-        const size_t affordable = static_cast<size_t>(base) + (spare / per_block);
+        const size_t keep = keep_beside_bytes_.load(std::memory_order_relaxed);
+        const size_t affordable = growth_affordable_blocks(static_cast<size_t>(base), spare, keep, per_block);
         if (affordable < static_cast<size_t>(target)) {
             const int capped = static_cast<int>(affordable);
             if (last_capped_logged_.exchange(capped, std::memory_order_relaxed) != capped) {
                 IMP_LOG_INFO(
                     "KV cache: growth capped %d -> %d blocks by free VRAM (%.0f MiB free, %.0f MiB "
-                    "allocator headroom kept)",
-                    target, capped, free_now / (1024.0 * 1024.0), headroom / (1024.0 * 1024.0));
+                    "allocator headroom + %.0f MiB prefill gather kept)",
+                    target, capped, free_now / (1024.0 * 1024.0), headroom / (1024.0 * 1024.0),
+                    keep / (1024.0 * 1024.0));
             }
             target = capped;
         }
