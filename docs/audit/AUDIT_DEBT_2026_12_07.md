@@ -44,7 +44,7 @@ Deliberate, not flagged: unknown top-level keys get a WARN and 200 (`ignored_bod
 | F-4, F-5, F-9 | `ssm_conv_tile.cu` row kernel, Mamba2 decode `ssm_conv1d_decode` + `silu_inplace`, GDN gated-norm block form: every local model takes the new form (conv 4, hd 128) | guards in `ssm_conv_tile.cu`, `recurrent_mixer_ssm_gdn.cu`, `gdn_gated_norm.cu` | SUSPECTED unreached | B-183 |
 | F-6 | `group_rmsnorm_reference` for group sizes outside 256 / 512 / 1024 | `ssm_group_rmsnorm.cu`; Nemotron uses 512 | reachable by shape, SUSPECTED unhit | B-183, keep as test reference |
 | F-2 | The Qwen4-Exp MTP head copies the unfused hc read (`hc_read_row`, 15 statements = `executor_gated_residual.cpp`) instead of the fused decode kernels | `mtp_forward_qwen4exp.cu` | CONFIRMED | B-184: one `hc_read_rows` helper, bit-equality via `test_gated_residual_decode` |
-| D-1 | `fp8_proj_cpasync_kernel` and `fp8_proj_cluster_kernel` share about 30 lines of stage loop | `gemv_fp8_rowscale_f16.cu`; cluster kernel 2f4e87d4 | CONFIRMED-BY-READER | B-184: `__device__ __forceinline__` stage helper |
+| D-1 | `fp8_proj_cpasync_kernel` and `fp8_proj_cluster_kernel` share about 30 lines of stage loop | `gemv_fp8_rowscale_f16.cu`; cluster kernel 2f4e87d4 | FIXED 2026-12-08: `fp8_proj_ring_loop`, SASS instruction counts unchanged, sweep neutral | B-184 |
 
 Not debt: top-k gating keeps its block form for group-limited routers and > 256 experts (a tier, added to SETTLED B); `rmsnorm_quantize_q8_1` kPer 4 / 8 / 32 covers every d_model to 32768 (no fallback kept); router-GEMV `kNI` switches fall back to the generic kernel (reachable, about 20 lines of parallel structure, low value); `moe_runner_legacy.cpp` is a rename; `hc_sub` was test-only already at `41225f0b`.
 
