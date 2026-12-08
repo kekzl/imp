@@ -38,4 +38,14 @@ struct StopMask {
 // means no budget can force the close, so the in-think half stays off.
 [[nodiscard]] bool stop_mask_active(const Request& req, int32_t think_end_id);
 
+// A verify chunk draws every row under its first row's mask. A row after an emitted token that flipped
+// it drew under a stale mask (Qwen4: <|im_end|> banned after the answer "3", the row drew <tool_call>),
+// so that token must end the chunk as its bonus. false = flipped.
+[[nodiscard]] bool stop_mask_unchanged(const Request& req, int32_t think_end_id, bool chunk_mask);
+
+// Post-</think> grace window: the mask bans the stop until the first answer token. A pipelined step
+// samples from host state one token behind, so the step after that answer token would still ban it:
+// such a row steps synced (decode pipeline row_eligible).
+[[nodiscard]] bool stop_grace_pending(const Request& req);
+
 }  // namespace imp

@@ -4,7 +4,9 @@
 // the rule was an inline Engine method unreachable from any CI lane.
 
 #include "runtime/spec_accept.h"
+#include "runtime/request.h"
 #include "runtime/spec_gates.h"
+#include "runtime/stop_mask.h"
 #include "runtime/think_stop_logic.h"
 
 #include <gtest/gtest.h>
@@ -166,6 +168,91 @@ AcceptRun accept(const std::vector<int32_t>& argmax, const std::vector<int32_t>&
     a.r = imp::spec_accept_rows(argmax.data(), draft.data(), nd, nd + 1, budgeted, a.in_think, think_left,
                                 emit, [&](int j) { return j + 1 != masked_row; });
     return a;
+}
+
+// track_think_state + content release as the engine keeps them (stop/stop_think.cpp), on a Request.
+struct MaskedRun {
+    imp::Request req;
+    std::vector<int32_t> out;
+    imp::SpecAccept r;
+};
+
+MaskedRun accept_masked(imp::Request req, const std::vector<int32_t>& argmax,
+                        const std::vector<int32_t>& draft, bool check_mask) {
+    MaskedRun m{std::move(req), {}, {}};
+    imp::Request& q = m.req;
+    const bool chunk_mask = imp::stop_mask_active(q, kClose);
+    const auto emit = [&](int, int32_t tok) {
+        q.output_tokens.push_back(tok);
+        m.out.push_back(tok);
+        if (tok == kClose && q.in_think_block) {
+            q.in_think_block = false;
+            q.think_exit_idx = static_cast<int>(q.output_tokens.size());
+            q.content_after_think = false;
+        } else if (q.think_exit_idx >= 0 && tok != kEos) {
+            q.content_after_think = true;
+        }
+        return tok == kEos && !imp::think_logic::grace_blocks_stop(q.think_exit_idx,
+                                                                   static_cast<int>(q.output_tokens.size()),
+                                                                   q.content_after_think);
+    };
+    const auto extends = [&](int) { return !check_mask || imp::stop_mask_unchanged(q, kClose, chunk_mask); };
+    const int nd = static_cast<int>(draft.size());
+    m.r = imp::spec_accept_rows(argmax.data(), draft.data(), nd, nd + 1, false, q.in_think_block,
+                                imp::think_logic::kThinkUnbounded, emit, extends);
+    return m;
+}
+
+// Qwen4-35B-A3B, German, reasoning_effort high, T 0.7: an n-gram chunk began right after </think>, so every
+// row drew with <|im_end|> banned; the answer "3" landed in row 0 and row 1 drew <tool_call> (content
+// "3<tool_call>�hink: ..."). The token that flips the mask must end the chunk.
+TEST(SpecAcceptRows, StopMaskFlipEndsTheChunkAfterTheAnswer) {
+    constexpr int32_t kAnswer = 7, kToolCall = 903;
+    imp::Request req;
+    req.output_tokens = {kClose};
+    req.think_exit_idx = 1;
+    ASSERT_TRUE(imp::stop_mask_active(req, kClose)) << "grace window: the chunk draws with the stop banned";
+
+    const MaskedRun stale = accept_masked(req, {kAnswer, kToolCall, kEos}, {kAnswer, kToolCall}, false);
+    EXPECT_EQ(stale.out, (std::vector<int32_t>{kAnswer, kToolCall, kEos}))
+        << "the defect: a banned-row draw kept";
+
+    const MaskedRun fixed = accept_masked(req, {kAnswer, kToolCall, kEos}, {kAnswer, kToolCall}, true);
+    EXPECT_EQ(fixed.out, (std::vector<int32_t>{kAnswer}));
+    EXPECT_EQ(fixed.r.emitted, 1);
+    EXPECT_EQ(fixed.r.matched, 0) << "the answer is the bonus: the next step draws with the stop allowed";
+    EXPECT_FALSE(imp::stop_mask_active(fixed.req, kClose));
+}
+
+// Other direction: an unbudgeted think block draws unmasked; a </think> inside the chunk opens the grace
+// window, so the row after it (an <|im_end|> that should_stop suppresses into the context) is dropped.
+TEST(SpecAcceptRows, StopMaskFlipEndsTheChunkAtTheCloser) {
+    imp::Request req;
+    req.output_tokens = {kOpen};
+    req.in_think_block = true;
+    ASSERT_FALSE(imp::stop_mask_active(req, kClose));
+    const MaskedRun fixed = accept_masked(req, {kClose, kEos, 7}, {kClose, kEos}, true);
+    EXPECT_EQ(fixed.out, (std::vector<int32_t>{kClose}));
+    EXPECT_EQ(fixed.r.matched, 0);
+}
+
+// Decode pipeline: a row steps synced exactly while the grace mask waits for the first answer token.
+TEST(StopGrace, PendingFromCloseUntilTheAnswerToken) {
+    imp::Request req;
+    req.output_tokens = {kOpen, 7};
+    req.in_think_block = true;
+    EXPECT_FALSE(imp::stop_grace_pending(req)) << "inside the block: no grace";
+    req.in_think_block = false;
+    req.output_tokens.push_back(kClose);
+    req.think_exit_idx = 3;
+    EXPECT_TRUE(imp::stop_grace_pending(req));
+    req.output_tokens.push_back(8);  // "\n\n": whitespace keeps the window
+    EXPECT_TRUE(imp::stop_grace_pending(req));
+    req.content_after_think = true;  // the answer token
+    EXPECT_FALSE(imp::stop_grace_pending(req));
+    req.content_after_think = false;
+    req.ignore_eos = true;
+    EXPECT_FALSE(imp::stop_grace_pending(req)) << "ignore_eos never masks";
 }
 
 // Every argmax/draft pattern over {plain, <think>, </think>, eos} at 1 .. 3 drafts: the kept KV rows are

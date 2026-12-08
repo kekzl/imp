@@ -681,6 +681,9 @@ bool SpecVerifyDriver::batch_accept(Batch& b, int g) {
     const int32_t* h_am = spec_.verifier().bv().h_argmax.as<int32_t>();
     // A hard stop ends the accept loop (spec_accept_rows breaks on it): Engine finishes the request next.
     bool finish = false;
+    // batch_argmax_ chose this request's rows' mask from the same state, before any emit.
+    const int32_t think_end = stop_.vocab().think_end_id;
+    const bool chunk_mask = stop_mask_active(*req, think_end);
     const auto emit = [&](int, int32_t tok) {
         req->output_tokens.push_back(tok);
         stop_.track_think_state(*req, tok);
@@ -693,7 +696,7 @@ bool SpecVerifyDriver::batch_accept(Batch& b, int g) {
     };
     b.acc = spec_accept_rows(h_am + (static_cast<size_t>(b.rows) * g), dr, nd, nd + 1,
                              req->think_budget > 0.0f, req->in_think_block, stop_.think_tokens_left(*req),
-                             emit, [](int) { return true; });
+                             emit, [&](int) { return stop_mask_unchanged(*req, think_end, chunk_mask); });
     return finish;
 }
 

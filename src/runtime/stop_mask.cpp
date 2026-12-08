@@ -44,4 +44,14 @@ bool stop_mask_active(const Request& req, int32_t think_end_id) {
                                          req.ignore_eos);
 }
 
+bool stop_mask_unchanged(const Request& req, int32_t think_end_id, bool chunk_mask) {
+    return stop_mask_active(req, think_end_id) == chunk_mask;
+}
+
+bool stop_grace_pending(const Request& req) {
+    return !req.ignore_eos &&
+           think_logic::grace_blocks_stop(req.think_exit_idx, static_cast<int>(req.output_tokens.size()),
+                                          req.content_after_think);
+}
+
 }  // namespace imp
