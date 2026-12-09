@@ -114,6 +114,17 @@ TEST(SpecGates, MtpBindsOnlyARequestThatCanVerify) {
 }
 
 // Linear chunk [t0, d1..dK]: the slab ends at row K. A stop at row j < K leaves it ahead.
+// Sampled verify on MoE: only host-row experts under the block drafter measured neutral (Qwen4-35B-A3B
+// coin t=+1.06 / -0.13); resident experts (Qwen3-30B-A3B t=+3.96) and MTP on host rows stay refused.
+TEST(SpecGates, SampledMoeVerifyNeedsBlockDrafterOnHostRows) {
+    EXPECT_TRUE(imp::sampled_moe_verify_ok({}));
+    EXPECT_TRUE(
+        imp::sampled_moe_verify_ok({.is_moe = true, .block_drafter = true, .experts_host_rows = true}));
+    EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true}));
+    EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true, .block_drafter = true}));
+    EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true, .experts_host_rows = true}));
+}
+
 TEST(SpecGates, HybridSlabMatchesOnlyAtTheCommittedRow) {
     const int K = 16;
     for (int j = 0; j <= K; ++j)

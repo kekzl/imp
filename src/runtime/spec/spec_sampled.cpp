@@ -23,7 +23,10 @@ const char* spec_sampling_refusal(const EngineServices& svc, const Request& req)
         return "sampling_not_greedy";
     // MoE verify chunks shift the drawn distribution (expert GEMMs, docs/LIMITATIONS.md). GDN hybrids
     // verify: Qwen3.8-27B MTP vs eager coin length t=-0.38. Qwen3-30B-A3B P(H) t=+3.96 / +2.91 (2 seed sets).
-    if (svc.model->profile().is_moe)
+    const bool host_rows = svc.executor && svc.executor->moe_runner().moe_host_rows_capture_max() > 0;
+    if (!sampled_moe_verify_ok({.is_moe = svc.model->profile().is_moe,
+                                .block_drafter = !svc.rc.speculative->dspark_model.empty(),
+                                .experts_host_rows = host_rows}))
         return "sampling_verify_numerics";
     // The row sampler holds at most SAMPLE_MAX_TOP_K candidates per row; the eager path sorts past it.
     if (sample_effective_top_k(req.top_k, svc.model->config().vocab_size) > SAMPLE_MAX_TOP_K)
