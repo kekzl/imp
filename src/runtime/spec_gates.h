@@ -47,6 +47,19 @@ constexpr bool mtp_binds_request(const MtpBindState& s) {
     return s.mtp_armed && !s.constrained && !s.sampling_refused;
 }
 
+// May a sampled request verify on this target? A MoE verify draws from the decode distribution only
+// where its experts run the decode row GEMV: host-resident experts under the block drafter
+// (Qwen4-35B-A3B coin P(H) t=+1.06 / -0.13). The A4 grouped GEMM shifts it (Qwen3-30B-A3B t=+3.96).
+struct SampledMoeVerify {
+    bool is_moe = false;
+    bool block_drafter = false;      // speculative.dspark_model set
+    bool experts_host_rows = false;  // MoeRunner::moe_host_rows_capture_max() > 0
+};
+
+constexpr bool sampled_moe_verify_ok(const SampledMoeVerify& s) {
+    return !s.is_moe || (s.block_drafter && s.experts_host_rows);
+}
+
 // Round-robin batched speculation (#1003 stage 1): at
 // batch > 1 one request per step runs its verify while the rest decode
 // batched. Entering it is the same question as any verify step: is there a

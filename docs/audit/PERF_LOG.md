@@ -4,6 +4,29 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-09 · Sampled requests draft with DFlash2 on Qwen4-35B-A3B (T 0.7 / 1.0: 273 -> 396 tok/s over 6 chats)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4 + `speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`, imp-server, 1 slot, `enable_thinking=false`, top_p 0.95, top_k 20, seed 7, request wall including prefill, 1 round. Baseline `runtime.max_batch_size=1`, no drafter.
+
+| Chat | T | nospec tok/s | DFlash2 tok/s |
+|---|---|---|---|
+| code (ISO 8601 parser) | 0.7 | 277.1 | 481.9 |
+| prose (300 words) | 0.7 | 267.8 | 274.3 |
+| arithmetic (two trains) | 0.7 | 271.8 | 564.3 |
+| code | 1.0 | 268.1 | 446.7 |
+| prose | 1.0 | 282.6 | 256.9 |
+| arithmetic | 1.0 | 269.6 | 508.3 |
+| B-tree tutorial, 4500 tokens | 1.0 | 287.7 | 424.4 |
+| 4602-token prompt, 700 tokens | 1.0 | 269.2 | 232.6 |
+| second turn, 137 tokens | 1.0 | 275.7 | 530.6 |
+| thinking on, 889 / 1204 tokens | 1.0 | 288.2 | 321.7 |
+
+- Sum over the first six: 2678 tokens in 6767 ms = 396 tok/s against 2663 in 9764 ms = 273. All 10 coherent, 0 server errors, distinct-4gram 1.00 / 0.93 / 1.00 / 0.99 on the last four.
+- Coin test (150 flips, T 1.0, 80 seeds per arm, plain decode vs drafter): P(H) per seed 0.4297 -> 0.4357 (t=+1.06) on seeds 5000-5079, 0.4693 -> 0.4687 (t=-0.13) on seeds 6000-6079; flips per seed 223.1 -> 212.3 (t=-1.17), 203.6 -> 199.4 (t=-0.59). Two server starts per arm on the first set: identical outputs per arm. 5401 sampled verifies at 3.14 tok/verify on the drafter arm.
+- Scope of the release (`sampled_moe_verify_ok`): MoE target, block drafter loaded, experts on the host-row path. The verify then runs the decode's own F16 row GEMV on the experts. Resident experts (A4 grouped GEMM, Qwen3-30B-A3B t=+3.96) and MTP on Qwen4 stay refused, not measured here.
+
+---
+
 ## 2026-12-09 · DFlash2 block drafter on Qwen4-35B-A3B (greedy 264 -> 396 tok/s over 3 chats)
 
 RTX 5090 32 GB, imp-server, Qwen4-35B-A3B-NVFP4 (experts host-resident, device expert cache), `speculative.dspark_model=RadixArk/Qwen4-35B-A3B-Dflash2` (790 MB BF16, 5 layers, block 8 = anchor + 7 drafts), 1 slot, greedy, `enable_thinking=false`, up to 500 tokens, 1 round, request wall including prefill. Baseline `runtime.max_batch_size=1`.
@@ -19,7 +42,7 @@ RTX 5090 32 GB, imp-server, Qwen4-35B-A3B-NVFP4 (experts host-resident, device e
 | thinking on, 818 / 1007 tokens | 273.4 | 305.0 | - |
 
 - Sum over the first three: 1392 tokens in 3511 ms = 396 tok/s against 1337 in 5063 ms = 264. All 7 coherent, 0 server errors; tok/verify from a `diagnostics.spec_trace` run of the same chats. Break-even is 2.7 tok/verify (10.3 ms per step, 3.8 ms per plain token). The checkpoint card reports 4.66 tok/verify greedy (SGLang, concurrency 64).
-- Sampled requests do not draft: `sampling_verify_numerics` refuses every MoE target (LIMITATIONS), T 0.7 stays at 260 tok/s.
+- Sampled requests did not draft in this build (`sampling_verify_numerics`, T 0.7 at 260 tok/s); released in the entry above.
 - Step cost, nsys `--cuda-graph-trace=node`: 8-row verify graph 7.7 ms (MoE GEMV 2.8, FP8 projections 1.4), head 0.3, drafter 1.0.
 - FP16 residual stream in the drafter went non-finite in layer 1 (absmax 32384 after layer 0): the stream is FP32, o / down stay FP16 through cuBLAS.
 - Feature tap: block input of layer id + 1 (after the gated-residual read) 3.78 tok/verify, layer output 2.56.
