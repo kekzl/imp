@@ -27,6 +27,8 @@ RTX 5090 32 GB, imp-server, Qwen4-35B-A3B-NVFP4 (experts host-resident, device e
 - Top-16 over 64 CTAs per row plus a merge: 820 -> 42 us for 8 x 248320 logits, same drafts.
 - Partial acceptance (2 .. 6 of 7, 141 of 350 steps) replayed the 8-row chunk for the GDN state: 7 snapshot slabs (`kSpecBlockSnapSlabs`, 8 x 33.9 MiB) adopt the state of any row, same text, code 359.7 -> 445.2, arithmetic 402.7 -> 523.7 (the build before the last kernel edit).
 - FP16 drafter weights instead of FP8: 3.58 vs 3.78 tok/verify, 1766 vs 1143 MiB: FP8 stays.
+- Refuted after the merge, 1 round each. Grouped A4 expert GEMM for the 8-row verify (`kHostDecodeRowsMax` 4, captured): verify 10.6 -> 8.9 ms with trace, but 4-bit activations move the target text and the drafter follows it worse: 3.60 vs 3.78 tok/verify, code 343.3 vs 473.5, prose 212.6 vs 256.7, arithmetic 469.4 vs 590.4 tok/s. Drafts cut to 3 (4-row chunk): step 9.4 -> 8.6 ms under nsys (MoE 2.69 -> 1.36 ms, the M <= 4 projections fall back to one GEMV per row), not enough for the lost rows.
+- Step floor: the MR expert GEMV reads 34 MiB in 23 us (1.5 TB/s); 8 rows cost the plain step (3.8 ms) plus 2.4 ms of expert reads, measured 7.7 ms.
 - MTP head after the 2026-12-07 weight sync (RadixArk b5e5f103), `mtp_k=2`, same chats: acceptance 70.9 -> 78.9 %, 2.15 -> 2.36 tok/verify, code 249.3 -> 278.9, prose 218.9 -> 219.0, arithmetic 253.3 -> 274.1 tok/s.
 
 ---
