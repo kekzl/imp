@@ -343,9 +343,11 @@ test-e2e: build
 		-e IMP_TEST_MODEL_DSPARK_TARGET=/models/Qwen3-8B-NVFP4-cortecs \
 		-e IMP_TEST_MODEL_DSPARK=/models/dflash_qwen3_8b_block7 \
 		-e IMP_TEST_MODEL_DFLASH=/models/Qwen3-8B-DFlash-b16 \
+		-e IMP_TEST_MODEL_DFLASH2=/models/Qwen4-35B-A3B-Dflash2 \
+		-e IMP_TEST_MODEL_DFLASH2_TARGET=/models/Qwen4-35B-A3B-NVFP4 \
 		-e IMP_TEST_MODEL_MTP_QWEN4EXP=/models/Qwen3.8-Flash-Next-NVFP4 \
 		-e IMP_MTP_MODEL=/models/Qwen3.8-27B-NVFP4-vllm \
-		$(DOCKER_IMG) test-e2e --gtest_filter="DSparkDrafterTest.*:DFlashDrafterTest.*:MtpGreedyIdentityTest.NgramDoesNotChangeGreedyTokensDense:MtpGreedyIdentityTest.DSparkDoesNotChangeGreedyTokens:MtpGreedyIdentityTest.DFlashDoesNotChangeGreedyTokens:MtpQwen4ExpReference.*:MtpProbe.FindsTheHeadInARealCheckpoint" \
+		$(DOCKER_IMG) test-e2e --gtest_filter="DSparkDrafterTest.*:DFlashDrafterTest.*:DFlash2DrafterTest.*:MtpGreedyIdentityTest.NgramDoesNotChangeGreedyTokensDense:MtpGreedyIdentityTest.DSparkDoesNotChangeGreedyTokens:MtpGreedyIdentityTest.DFlashDoesNotChangeGreedyTokens:MtpQwen4ExpReference.*:MtpProbe.FindsTheHeadInARealCheckpoint" \
 		|| echo drafters >> $(E2E_FAILED)
 	@if [ -s $(E2E_FAILED) ]; then echo "test-e2e: FAIL, red group(s): $$(tr '\n' ' ' < $(E2E_FAILED))"; exit 1; fi
 	@echo "test-e2e: PASS, 7 groups green"

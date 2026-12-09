@@ -91,29 +91,31 @@ __global__ void ple_conv_add_kernel(const half* __restrict__ gv, const half* __r
 
 // Grid (channels / kThreads, n_seq). One thread per (channel, sequence) reads its state_len
 // new values before writing: no cross-thread hazard. d_rows (device, nullable): rows committed
-// per sequence (verify chunk: real rows, or 1 for the row-0 snapshot), plus rows_add (1 = the
-// second-row snapshot), capped at rows_per_seq.
+// per sequence (verify chunk: real rows, or 1 for the row-0 snapshot), plus rows_add, capped at
+// rows_per_seq. n_slabs > 1: slab k, k * slab_bytes behind dst_state, takes rows + k (later-row snapshots).
 __global__ void ple_conv_shift_kernel(const half* __restrict__ gvn, const half* src_state, half* dst_state,
                                       int64_t slot_stride, const int* __restrict__ slots, int rows_per_seq,
                                       const int* __restrict__ d_rows, int rows_add, int channels,
-                                      int state_len) {
+                                      int state_len, int n_slabs = 1, int64_t slab_bytes = 0) {
     const int c = (blockIdx.x * blockDim.x) + threadIdx.x;
     if (c >= channels)
         return;
     const int s = blockIdx.y;
     const int row0 = s * rows_per_seq;
-    const int rows = d_rows ? min(rows_per_seq, max(0, __ldg(d_rows) + rows_add)) : rows_per_seq;
     const size_t off = seq_state_off_(slot_stride, slots, s);
     const half* st = src_state + off;
-    half* out = dst_state + off;
-    half nv[kMaxKernel * kMaxKernel];
-    for (int r = 0; r < state_len; r++) {
-        const int tp = rows - state_len + r;
-        nv[r] = (tp >= 0) ? gvn[(static_cast<size_t>(row0 + tp) * channels) + c]
-                          : st[(static_cast<size_t>(state_len + tp) * channels) + c];
+    for (int k = 0; k < n_slabs; k++) {
+        const int rows = d_rows ? min(rows_per_seq, max(0, __ldg(d_rows) + rows_add + k)) : rows_per_seq;
+        half* out = reinterpret_cast<half*>(reinterpret_cast<char*>(dst_state) + (k * slab_bytes)) + off;
+        half nv[kMaxKernel * kMaxKernel];
+        for (int r = 0; r < state_len; r++) {
+            const int tp = rows - state_len + r;
+            nv[r] = (tp >= 0) ? gvn[(static_cast<size_t>(row0 + tp) * channels) + c]
+                              : st[(static_cast<size_t>(state_len + tp) * channels) + c];
+        }
+        for (int r = 0; r < state_len; r++)
+            out[(static_cast<size_t>(r) * channels) + c] = nv[r];
     }
-    for (int r = 0; r < state_len; r++)
-        out[(static_cast<size_t>(r) * channels) + c] = nv[r];
 }
 
 // 4 bytes per thread: one 32-bit load, two 32-bit stores; the 256-entry table lives in smem.
@@ -222,7 +224,7 @@ void ple_gate_value(const Tensor& key, Tensor& q_gv, const Tensor& value, int hc
 
 void ple_conv_add(const PleConvAddArgs& a) {
     const auto& [gv_p, gvn_p, w_p, conv_state, slot_stride, slots, n_seq, hidden_p, channels, kernel,
-                 dilation, stream, snap_state, d_snap_n, d_real_n, snap2_state, snap_rows] = a;
+                 dilation, stream, snap_state, d_snap_n, d_real_n, snap2_state, snap_rows, snap_count] = a;
     const Tensor& gv = *gv_p;
     const Tensor& gvn = *gvn_p;
     const Tensor& w = *w_p;
@@ -251,10 +253,12 @@ void ple_conv_add(const PleConvAddArgs& a) {
                                                               nullptr, rows_per_seq, d_snap_n, 0, channels,
                                                               state_len);
         IMP_CUDA_CHECK_LAUNCH();
-        if (snap2_state != nullptr) {  // state after d_snap_n + 1 rows (one draft accepted)
+        if (snap2_state != nullptr && snap_count > 1) {  // slab k: state after d_snap_n + k rows
+            const int64_t slab_bytes = static_cast<char*>(snap2_state) - static_cast<char*>(snap_state);
             ple_conv_shift_kernel<<<sgrid, kThreads, 0, stream>>>(gvn_h, st, static_cast<half*>(snap2_state),
                                                                   0, nullptr, rows_per_seq, d_snap_n, 1,
-                                                                  channels, state_len);
+                                                                  channels, state_len, snap_count - 1,
+                                                                  slab_bytes);
             IMP_CUDA_CHECK_LAUNCH();
         }
     } else if (snap_state != nullptr && snap_rows > 0 && snap_rows < n && n_seq == 1) {

@@ -307,7 +307,7 @@ ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, con
                      budget = static_cast<size_t>(c.rc.server.recurrent_snapshot_mb) << 20;
         probe.recurrent_snapshot_bytes = e > 0 ? budget / e * e : 0;
     }
-    // Hybrid verify state scratch (#2452): 2 x one sequence's recurrent state, taken at init.
+    // Hybrid verify state scratch (#2452): (1 + snapshot slabs) x one recurrent slot, taken at init.
     probe.spec_decode_bytes = spec_decode_bytes;
     probe.mtp_workspace_bytes = mtp_workspace_bytes;
     if (executor) {

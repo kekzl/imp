@@ -18,15 +18,17 @@ namespace {
 constexpr int kThreads = 128;
 constexpr int kTileT = 16;  // tokens per thread
 
-// The original kernel's snapshot rows for one channel (rare: one or two tokens per launch).
+// The original kernel's snapshot rows for one channel (rare: snap_count tokens per launch at most).
+// Slab k, k * snap2_off bytes behind conv_snap, takes the window at snap_n + k rows.
 __device__ __forceinline__ void conv_snap_row(const ConvTileArgs& a, const half* x_in, float* conv_snap,
                                               int token, int ch, int real_n, int snap_n, int kernel_size) {
-    const bool second = a.snap2_off != 0 && snap_n > 0 && token == snap_n;
-    if (conv_snap && a.conv_prev && ((token == snap_n - 1 && snap_n != real_n) || second)) {
+    const int slab = token - (snap_n - 1);
+    const bool later = a.snap2_off != 0 && snap_n > 0 && slab > 0 && slab < a.snap_count;
+    if (conv_snap && a.conv_prev && ((slab == 0 && snap_n != real_n) || later)) {
         const int rows = token + 1;
         const float* src_state = a.conv_prev + (static_cast<int64_t>(ch) * kernel_size);
         float* snap = reinterpret_cast<float*>(reinterpret_cast<char*>(conv_snap) +
-                                               (second ? a.snap2_off : int64_t(0))) +
+                                               (later ? slab * a.snap2_off : int64_t(0))) +
                       (static_cast<int64_t>(ch) * kernel_size);
         for (int k = 0; k < kernel_size; k++) {
             const int src_t = rows - kernel_size + k;
@@ -137,8 +139,8 @@ __global__ void ssm_conv1d_prefill_f32_silu_kernel(
     const half* __restrict__ bias, float* __restrict__ x_out_f32, int n_tokens, int channels, int kernel_size,
     const int* __restrict__ d_real_n, float* __restrict__ conv_snap, const int* __restrict__ d_snap_n,
     const float* __restrict__ conv_prev, const int* __restrict__ seq_slots = nullptr, int64_t slot_stride = 0,
-    // Bytes from conv_snap to a second slab taking the window at snap_n + 1 rows; 0 = none.
-    int64_t snap2_off = 0) {
+    // Bytes between snap_count slabs from conv_snap on, slab k the window at snap_n + k rows; 0 = one slab.
+    int64_t snap2_off = 0, int snap_count = 2) {
     int token = blockIdx.x;
     if (token >= n_tokens)
         return;
@@ -192,12 +194,13 @@ __global__ void ssm_conv1d_prefill_f32_silu_kernel(
         // conv_state from a different block and nothing orders the two. Reading the live buffer
         // here silently picks up whichever block ran first, dropping draft acceptance with no
         // error anywhere.
-        const bool second = snap2_off != 0 && snap_n > 0 && token == snap_n;
-        if (conv_snap && conv_prev && ((token == snap_n - 1 && snap_n != real_n) || second)) {
+        const int slab = token - (snap_n - 1);
+        const bool later = snap2_off != 0 && snap_n > 0 && slab > 0 && slab < snap_count;
+        if (conv_snap && conv_prev && ((slab == 0 && snap_n != real_n) || later)) {
             const int rows = token + 1;  // window as of this many rows
             const float* src_state = conv_prev + (static_cast<int64_t>(ch) * kernel_size);
             float* snap = reinterpret_cast<float*>(reinterpret_cast<char*>(conv_snap) +
-                                                   (second ? snap2_off : int64_t(0))) +
+                                                   (later ? slab * snap2_off : int64_t(0))) +
                           (static_cast<int64_t>(ch) * kernel_size);
             for (int k = 0; k < kernel_size; k++) {
                 int src_t = rows - kernel_size + k;
@@ -234,7 +237,8 @@ void ssm_conv1d_silu_launch(const ConvTileArgs& a, int n_seq, cudaStream_t strea
     const dim3 grid(a.n_tokens, (a.channels + kRowThreads - 1) / kRowThreads, n_seq);
     ssm_conv1d_prefill_f32_silu_kernel<<<grid, kRowThreads, 0, stream>>>(
         a.conv_state, a.x_in, a.weight, a.bias, a.x_out_f32, a.n_tokens, a.channels, a.kernel_size,
-        a.d_real_n, a.conv_snap, a.d_snap_n, a.conv_prev, a.seq_slots, a.slot_stride, a.snap2_off);
+        a.d_real_n, a.conv_snap, a.d_snap_n, a.conv_prev, a.seq_slots, a.slot_stride, a.snap2_off,
+        a.snap_count);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

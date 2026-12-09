@@ -19,11 +19,12 @@ struct DSparkOptions {
     std::string target_path;
 };
 
-// DSpark / DFlash block drafter: 5 non-causal Qwen3 layers draft a block in one pass from the target's
-// hidden states at target_layer_ids (concatenated, fc + hidden_norm). Two checkpoint layouts:
-// DSpark (deepseek-ai/dflash_qwen3_8b_block7, markov_rank 0): all block_size rows draft, own embed / lm_head;
-// DFlash (z-lab/Qwen3-8B-DFlash-b16, architectures DFlashDraftModel): rows 1.. draft, dflash_config holds
-// mask id + layers, embed / lm_head come from the target. Reference forward:
+// DSpark / DFlash block drafter: 5 Qwen3 layers draft a block in one pass from the target's hidden states
+// at target_layer_ids (concatenated, fc + hidden_norm). Three checkpoint layouts; DFlash2
+// (RadixArk/Qwen4-35B-A3B-Dflash2: causal, 2047-key window, conv, top-16 selector) in
+// dspark_drafter_dflash2.cu; DSpark (deepseek-ai/dflash_qwen3_8b_block7, markov_rank 0): all block_size rows
+// draft, own embed / lm_head; DFlash (z-lab/Qwen3-8B-DFlash-b16, architectures DFlashDraftModel): rows 1..
+// draft, dflash_config holds mask id + layers, embed / lm_head come from the target. Reference forward:
 // tools/analysis/dspark_reference.py. Batch 1, one sequence; FP16 weights converted from the BF16 checkpoint.
 class DSparkDrafter {
 public:

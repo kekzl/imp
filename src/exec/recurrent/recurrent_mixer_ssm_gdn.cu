@@ -595,7 +595,8 @@ void GdnLayerPass::conv1d_prefill() {
                              state.ssm_state->conv_state_in(state.prefill_snap_slab, ssm_idx), stream);
     ssm_conv1d_prefill_f32_silu(conv_st, xBC_out, ly.ssm_conv1d_w, ly.ssm_conv1d_b, conv_f32, conv_kernel,
                                 stream, state.d_chunk_len, conv_prev ? conv_snap : nullptr,
-                                conv_prev ? state.d_snap_n : nullptr, conv_prev, state.spec_snap2_off);
+                                conv_prev ? state.d_snap_n : nullptr, conv_prev, state.spec_snap2_off,
+                                state.spec_snap_count);
 }
 
 // Decode: FP32 fused conv+SiLU (matches llama.cpp precision). Copies FP16

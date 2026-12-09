@@ -29,12 +29,12 @@ void GemmRouter::released_source_gemm_(const WeightHandle& h, const Tensor& inpu
         const int64_t K = input.shape[1], N = output.shape[1];
         // Decode and spec verify (M <= 8): the M=1 GEMV per row, same bits as decode. Batch decode and
         // short prefill: one weight pass for all M rows.
-        if (e && e->d_row_scales && M > 1 && !(ctx.mode.spec_verify && M <= 8) &&
+        if (e && e->d_row_scales && M > 1 && !(ctx.mode.spec_verify && M <= kSpecVerifyA16MaxRows) &&
             gemv_fp8_rowscale_f16(e->weight.data, e->d_row_scales, static_cast<const half*>(input.data),
                                   static_cast<half*>(output.data), static_cast<int>(N), static_cast<int>(K),
                                   M, ctx.stream))
             return;
-        if (e && e->d_row_scales && (M <= 4 || (ctx.mode.spec_verify && M <= 8))) {
+        if (e && e->d_row_scales && M <= 4) {
             for (int r = 0; r < M; ++r) {
                 const int64_t xs[2] = {1, K}, ys[2] = {1, N};
                 const Tensor x(static_cast<char*>(input.data) + (r * K * sizeof(half)), QType::F16, 2, xs,

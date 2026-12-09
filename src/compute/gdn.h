@@ -81,7 +81,9 @@ struct GdnScanArgs {
     const int* d_real_n = nullptr;
     StateT* h_snap = nullptr;
     const int* d_snap_n = nullptr;
-    int64_t snap2_off = 0;  // bytes from h_snap to a second slab: state at d_snap_n + 1 rows; 0 = none
+    // Bytes between snap_count slabs from h_snap on, slab k the state at d_snap_n + k rows; 0 = one slab.
+    int64_t snap2_off = 0;
+    int snap_count = 2;
 };
 
 void gdn_scan_fused_f32(const GdnScanArgs<float>& a);

@@ -93,6 +93,7 @@ struct ConvTileArgs {
     const int* seq_slots = nullptr;
     int64_t slot_stride = 0;
     int64_t snap2_off = 0;
+    int snap_count = 2;      // slabs from conv_snap on, snap2_off bytes apart: slab k at d_snap_n + k rows
     bool rows_only = false;  // tests: the per-token kernel, the tiled kernel's reference
 };
 // The fused conv1d + SiLU + FP32 prefill launch: 4 taps, even channels take the tiled kernel (2 channels x
@@ -106,8 +107,8 @@ void ssm_conv1d_prefill_f32_silu(void* conv_state, const Tensor& x_in, const Ten
                                  const Tensor& bias, float* x_out_f32, int conv_kernel, cudaStream_t stream,
                                  const int* d_real_n = nullptr, void* conv_snap = nullptr,
                                  const int* d_snap_n = nullptr, const void* conv_prev = nullptr,
-                                 // Bytes from conv_snap to a second slab: window at d_snap_n + 1 rows.
-                                 int64_t snap2_off = 0);
+                                 // Bytes between snap_count slabs: slab k the window at d_snap_n + k rows.
+                                 int64_t snap2_off = 0, int snap_count = 2);
 
 // Grouped form (multi-candidate verify chunk on a hybrid): x_in holds n_seq groups of
 // n_tokens rows; group z reads/commits the conv window of pool slot seq_slots[z]

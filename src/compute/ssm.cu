@@ -404,7 +404,7 @@ void ssm_conv1d_prefill(void* conv_state, const Tensor& x_in, const Tensor& weig
 void ssm_conv1d_prefill_f32_silu(void* conv_state, const Tensor& x_in, const Tensor& weight,
                                  const Tensor& bias, float* x_out_f32, int conv_kernel, cudaStream_t stream,
                                  const int* d_real_n, void* conv_snap, const int* d_snap_n,
-                                 const void* conv_prev, int64_t snap2_off) {
+                                 const void* conv_prev, int64_t snap2_off, int snap_count) {
     const int n_tokens = static_cast<int>(x_in.shape[0]);
     const int channels = static_cast<int>(x_in.shape[1]);
     ssm_conv1d_silu_launch({.conv_state = static_cast<float*>(conv_state),
@@ -419,7 +419,8 @@ void ssm_conv1d_prefill_f32_silu(void* conv_state, const Tensor& x_in, const Ten
                             .conv_snap = static_cast<float*>(conv_snap),
                             .d_snap_n = d_snap_n,
                             .conv_prev = static_cast<const float*>(conv_prev),
-                            .snap2_off = snap2_off},
+                            .snap2_off = snap2_off,
+                            .snap_count = snap_count},
                            1, stream);
     launch_conv1d_commit(conv_state, static_cast<const half*>(x_in.data), n_tokens, channels, conv_kernel,
                          d_real_n, nullptr, 0, 1, stream);

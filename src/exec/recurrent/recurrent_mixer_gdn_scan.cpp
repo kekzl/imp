@@ -69,7 +69,8 @@ void GdnLayerPass::scan_rows(bool state_bf16, bool use_chunkwise, int row0, int 
             .d_real_n = state.d_chunk_len,
             .h_snap = snap,
             .d_snap_n = h_snap ? state.d_snap_n : nullptr,
-            .snap2_off = state.spec_snap2_off};
+            .snap2_off = state.spec_snap2_off,
+            .snap_count = state.spec_snap_count};
     };
     auto chunkpar_args = [&](auto* h_state) {
         return GdnChunkparArgs<std::remove_pointer_t<decltype(h_state)>>{

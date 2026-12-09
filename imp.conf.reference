@@ -758,8 +758,9 @@ suffix               = true
 # Empty = off.
 # Experimental, expires: 2026-12-31 (remove or promote by then).
 ngram_corpus         = ""
-# DSpark / DFlash block drafter checkpoint dir (deepseek-ai/dflash_qwen3_8b_block7 or
-# z-lab/Qwen3-8B-DFlash-b16 for Qwen3-8B; DFlash reads embed / lm_head from the target); forces batch 1.
+# DSpark / DFlash / DFlash2 block drafter checkpoint dir (deepseek-ai/dflash_qwen3_8b_block7 or
+# z-lab/Qwen3-8B-DFlash-b16 for Qwen3-8B, RadixArk/Qwen4-35B-A3B-Dflash2 for Qwen4-35B-A3B; DFlash and
+# DFlash2 read embed / lm_head from the target); forces batch 1. Greedy requests only on MoE targets.
 dspark_model         = ""
 # Shortest / longest suffix n-gram match searched. Longer min_match =
 # fewer but far more precise drafts (6 vs 3: +16% on code-edit, and the

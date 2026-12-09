@@ -88,13 +88,69 @@ class Draft:
             h = h + (torch.nn.functional.silu(gate) * up) @ w[p + "mlp.down_proj.weight"].T
         return rms(h, w["norm.weight"], eps)
 
+    def conv(self, x, coef, base, side):
+        """DFlash2 grouped dynamic 2-tap causal conv over block rows; coef [B, 2 sides, 2 taps, G]."""
+        g = self.c["conv_group_size"]
+        k0 = base[side, 0] + coef[:, side, 0].repeat_interleave(g, -1)
+        k1 = base[side, 1] + coef[:, side, 1].repeat_interleave(g, -1)
+        prev = torch.cat([torch.zeros_like(x[:1]), x[:-1]])
+        return k0 * x + k1 * prev
+
+    def block2(self, emb, pos):
+        """DFlash2: causal block over the last sliding_window - 1 ctx rows; conv_out(f(conv_in(norm(h))))."""
+        c, w = self.c, self.w
+        hd, nh, nkv, eps = c["head_dim"], c["num_attention_heads"], c["num_key_value_heads"], c["rms_norm_eps"]
+        theta, b = c["rope_parameters"]["rope_theta"], emb.shape[0]
+        win = c["sliding_window"] - 1 if c.get("use_sliding_window") else None
+        h = emb
+        for li in range(c["num_hidden_layers"]):
+            p = f"layers.{li}."
+            x = rms(h, w[p + "input_layernorm.weight"], eps)
+            ca = (x @ w[p + "attention_conv.kernel_projection.weight"].T).view(b, 2, 2, -1)
+            u = self.conv(x, ca, w[p + "attention_conv.base_kernel"], 0)
+            q = (u @ w[p + "self_attn.q_proj.weight"].T).view(-1, nh, hd)
+            q = rope(rms(q, w[p + "self_attn.q_norm.weight"], eps), pos, theta, hd)
+            k = (u @ w[p + "self_attn.k_proj.weight"].T).view(-1, nkv, hd)
+            k = rope(rms(k, w[p + "self_attn.k_norm.weight"], eps), pos, theta, hd)
+            v = (u @ w[p + "self_attn.v_proj.weight"].T).view(-1, nkv, hd)
+            kc, vc = self.cache[li]
+            if win is not None:
+                kc, vc = kc[-win:], vc[-win:]
+            n_ctx = kc.shape[0]
+            g = nh // nkv
+            kk, vv = torch.cat([kc, k]).repeat_interleave(g, 1), torch.cat([vc, v]).repeat_interleave(g, 1)
+            s = torch.einsum("qhd,khd->hqk", q, kk) / math.sqrt(hd)
+            keys = torch.arange(n_ctx + b)[None, :]
+            s = s.masked_fill((keys > n_ctx + torch.arange(b)[:, None])[None], float("-inf"))
+            a = torch.einsum("hqk,khd->qhd", s.softmax(-1), vv).reshape(-1, nh * hd)
+            h = h + self.conv(a @ w[p + "self_attn.o_proj.weight"].T, ca, w[p + "attention_conv.base_kernel"], 1)
+            x = rms(h, w[p + "post_attention_layernorm.weight"], eps)
+            cm = (x @ w[p + "mlp_conv.kernel_projection.weight"].T).view(b, 2, 2, -1)
+            u = self.conv(x, cm, w[p + "mlp_conv.base_kernel"], 0)
+            m = (torch.nn.functional.silu(u @ w[p + "mlp.gate_proj.weight"].T) * (u @ w[p + "mlp.up_proj.weight"].T))
+            h = h + self.conv(m @ w[p + "mlp.down_proj.weight"].T, cm, w[p + "mlp_conv.base_kernel"], 1)
+        return rms(h, w["norm.weight"], eps)
+
+    def select(self, hid, logits, anchor):
+        """DFlash2 greedy chain walk over the top-16 logits of rows 1..: ids for rows 1.. ."""
+        w, prev, out = self.w, anchor, []
+        hp = hid @ w["candidate_selector.hidden_projection.weight"].T
+        for e in range(1, hid.shape[0]):
+            vals, cand = logits[e].topk(self.c["selector_top_k"])
+            a = w["candidate_selector.predecessor_codebook"][prev]
+            score = vals + ((a * hp[e])[None, :] * w["candidate_selector.successor_codebook"][cand]).sum(-1)
+            prev = int(cand[score.argmax()])
+            out.append(prev)
+        return torch.tensor(out)
+
 
 def target_head(ddir, tdir):
     """embed_tokens / lm_head: the drafter's own (DSpark, == target's), else the target's shards (DFlash)."""
     tw = load(f"{ddir}/model.safetensors", {"embed_tokens.weight", "lm_head.weight"})
     if len(tw) == 2:
         return tw
-    names = {"model.embed_tokens.weight": "embed_tokens.weight", "lm_head.weight": "lm_head.weight"}
+    names = {"model.embed_tokens.weight": "embed_tokens.weight", "lm_head.weight": "lm_head.weight",
+             "model.language_model.embed_tokens.weight": "embed_tokens.weight"}
     for f in sorted(glob.glob(f"{tdir}/*.safetensors")):
         for k, v in load(f, set(names)).items():
             tw[names[k]] = v
@@ -105,7 +161,9 @@ def main():
     ddir, tdir, out = sys.argv[1], sys.argv[2], sys.argv[3]
     n_ctx = int(sys.argv[4]) if len(sys.argv) > 4 else 24
     cfg = json.load(open(f"{ddir}/config.json"))
-    dflash = cfg.get("architectures", [""])[0] == "DFlashDraftModel"  # rows 1.. draft, dflash_config
+    arch = cfg.get("architectures", [""])[0]
+    dflash2 = arch == "DFlash2DraftModel"  # causal, conv, selector
+    dflash = arch == "DFlashDraftModel" or dflash2  # rows 1.. draft, dflash_config
     cfg.update(cfg.get("dflash_config", {}))
     cfg.setdefault("rope_parameters", {"rope_theta": cfg.get("rope_theta", 1e6)})
     row0 = 1 if dflash else 0
@@ -125,6 +183,9 @@ def main():
         for n in parts:
             d.ctx(feat[start:start + n], pos_ctx[start:start + n])
             start += n
+        if dflash2:
+            hid = d.block2(emb, pos_blk)
+            return hid, d.select(hid, hid @ tw["lm_head.weight"].T, 785)
         hid = d.block(emb, pos_blk)
         ids = (hid @ tw["lm_head.weight"].T).argmax(-1)  # DSpark row r -> C + r + 1, DFlash row r >= 1 -> C + r
         return hid, ids[row0:]

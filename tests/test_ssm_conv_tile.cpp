@@ -61,14 +61,14 @@ struct Outs {
 };
 
 // n_seq groups of n_tokens rows; slots = pool slot per group (grouped launch) or empty (single sequence,
-// conv_state = slot 0). snap_n < 0: no snapshot.
+// conv_state = slot 0). snap_n < 0: no snapshot. snap_count slabs, one window apart.
 Outs run(int n_tokens, int channels, int n_seq, bool grouped, bool bias, int snap_n, int real_n,
-         bool rows_only) {
+         bool rows_only, int snap_count = 2) {
     const size_t rows = static_cast<size_t>(n_seq) * n_tokens;
     const int n_slots = n_seq + 2;
     Dev<half> x(rows * channels), w(static_cast<size_t>(channels) * kK), b(channels);
     Dev<float> state(static_cast<size_t>(n_slots) * channels * kK), prev(static_cast<size_t>(channels) * kK);
-    Dev<float> out(rows * channels), snap(static_cast<size_t>(2) * channels * kK);
+    Dev<float> out(rows * channels), snap(static_cast<size_t>(snap_count) * channels * kK);
     Dev<int> slots(n_seq), d_snap(1), d_real(1);
     x.put(rand_half(rows * channels, 1, 2.0f));
     w.put(rand_half(static_cast<size_t>(channels) * kK, 2, 0.5f));
@@ -96,15 +96,17 @@ Outs run(int n_tokens, int channels, int n_seq, bool grouped, bool bias, int sna
                    .seq_slots = grouped ? slots.p : nullptr,
                    .slot_stride = grouped ? static_cast<int64_t>(channels) * kK : 0,
                    .snap2_off = snap_n >= 0 ? static_cast<int64_t>(channels) * kK * 4 : 0,
+                   .snap_count = snap_count,
                    .rows_only = rows_only};
     ssm_conv1d_silu_launch(a, grouped ? n_seq : 1, nullptr);
     EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
     return {out.get(), snap.get()};
 }
 
-void check(int n_tokens, int channels, int n_seq, bool grouped, bool bias, int snap_n = -1, int real_n = -1) {
-    const Outs ref = run(n_tokens, channels, n_seq, grouped, bias, snap_n, real_n, true);
-    const Outs got = run(n_tokens, channels, n_seq, grouped, bias, snap_n, real_n, false);
+void check(int n_tokens, int channels, int n_seq, bool grouped, bool bias, int snap_n = -1, int real_n = -1,
+           int snap_count = 2) {
+    const Outs ref = run(n_tokens, channels, n_seq, grouped, bias, snap_n, real_n, true, snap_count);
+    const Outs got = run(n_tokens, channels, n_seq, grouped, bias, snap_n, real_n, false, snap_count);
     EXPECT_EQ(std::memcmp(ref.out.data(), got.out.data(), ref.out.size() * sizeof(float)), 0)
         << "out, n_tokens " << n_tokens << " channels " << channels;
     EXPECT_EQ(std::memcmp(ref.snap.data(), got.snap.data(), ref.snap.size() * sizeof(float)), 0)
@@ -127,6 +129,29 @@ TEST(SsmConvTile, BitIdenticalSnapshots) {
     check(8, 2048, 1, false, true, /*snap_n=*/3, /*real_n=*/6);
     check(5, 2048, 1, false, true, /*snap_n=*/2, /*real_n=*/5);
     check(4, 512, 2, true, true, /*snap_n=*/1, /*real_n=*/4);
+}
+
+// 7 slabs (block-drafter verify): windows at snap_n .. snap_n + 6 rows, the second case across a tile edge.
+TEST(SsmConvTile, BitIdenticalSevenSnapshotSlabs) {
+    check(8, 2048, 1, false, true, /*snap_n=*/1, /*real_n=*/8, /*snap_count=*/7);
+    check(20, 512, 1, false, true, /*snap_n=*/12, /*real_n=*/20, /*snap_count=*/7);
+    // Slab k's newest tap is input row snap_n + k - 1, its older taps slab k - 1 shifted by one.
+    constexpr int kN = 20, kCh = 512, kSnap = 12, kCount = 7;
+    const std::vector<half> x = rand_half(static_cast<size_t>(kN) * kCh, 1, 2.0f);
+    for (const bool rows_only : {true, false}) {
+        const Outs o = run(kN, kCh, 1, false, true, kSnap, kN, rows_only, kCount);
+        for (int k = 0; k < kCount; ++k)
+            for (int ch = 0; ch < kCh; ++ch) {
+                const float* w = o.snap.data() + (((static_cast<size_t>(k) * kCh) + ch) * kK);
+                ASSERT_EQ(w[kK - 1], __half2float(x[(static_cast<size_t>(kSnap + k - 1) * kCh) + ch]))
+                    << "slab " << k << " channel " << ch << " rows_only " << rows_only;
+                if (k > 0)
+                    ASSERT_EQ(std::memcmp(w, w - (static_cast<size_t>(kCh) * kK) + 1,
+                                          (kK - 1) * sizeof(float)),
+                              0)
+                        << "slab " << k << " channel " << ch << " rows_only " << rows_only;
+            }
+    }
 }
 
 }  // namespace

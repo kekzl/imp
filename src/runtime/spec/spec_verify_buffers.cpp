@@ -132,10 +132,11 @@ bool SpecVerifier::ensure_state_scratch() {
     // allowlist only ever shrinks (a raw pair here broke the Alloc-sites
     // gate, #1459).
     if (!bufs_.state_snap) {
-        // Two rows where the kernels write both (snap_rows): state after row 0 and after row 1.
+        // One slab per row the kernels snapshot (snap_rows): slab k = state after chunk row k.
         bufs_.state_snap = VramOwned<char>(svc_.vram, bytes * static_cast<size_t>(snap_rows()),
                                            "spec_state_snapshot");
-        bufs_.state_snap2_off = (bufs_.state_snap && snap_rows() == 2) ? static_cast<int64_t>(bytes) : 0;
+        bufs_.state_snap2_off = (bufs_.state_snap && snap_rows() >= 2) ? static_cast<int64_t>(bytes) : 0;
+        bufs_.state_snap_count = bufs_.state_snap ? snap_rows() : 1;
         if (!bufs_.state_snap)
             IMP_LOG_WARN(
                 "spec-hybrid: snapshot slab alloc failed (%zu bytes) — partial acceptances "
@@ -145,13 +146,16 @@ bool SpecVerifier::ensure_state_scratch() {
     return true;
 }
 
-// GDN conv + fused scan and the PLE conv (n-gram table) write a second snapshot row; Mamba2 and KDA do not.
+// GDN conv + fused scan and the PLE conv (n-gram table) write later snapshot rows; Mamba2 and KDA do not.
+// The block drafter (speculative.dspark_model) gets one slab per partial acceptance, kSpecBlockSnapSlabs.
 int SpecVerifier::snap_rows() const {
     const Model* model = svc_.model.get();
     if (!model)
         return 1;
     const auto& mcfg = model->config();
-    return (model->profile().is_gdn && mcfg.ssm_state_size > 0 && !mcfg.gdn_kda) ? 2 : 1;
+    if (!model->profile().is_gdn || mcfg.ssm_state_size <= 0 || mcfg.gdn_kda)
+        return 1;
+    return svc_.rc.speculative->dspark_model.empty() ? 2 : cfg::kSpecBlockSnapSlabs;
 }
 
 bool SpecVerifier::state_scratch_wanted() const {
@@ -194,6 +198,8 @@ void SpecVerifier::free_buffers() {
     bufs_.h_logits.clear();
     bufs_.h_logits.shrink_to_fit();
     bufs_.state_snap.reset();
+    bufs_.state_snap2_off = 0;
+    bufs_.state_snap_count = 1;
     // Captured verify graphs bake these buffer pointers — drop them first.
     free_graphs();
     bufs_.state_scratch.reset();

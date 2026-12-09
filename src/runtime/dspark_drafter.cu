@@ -1,4 +1,4 @@
-#include "runtime/dspark_drafter.h"
+#include "runtime/dspark_drafter_impl.h"
 
 #include "compute/activation.h"
 #include "compute/dspark_attention.h"
@@ -30,7 +30,11 @@ namespace imp {
 
 namespace {
 
-constexpr int kHeadDim = kHeadNormRopeDim;  // the norm + RoPE kernel's pair layout (64 threads x 2)
+constexpr int kHeadDim = kDsparkHeadDim;
+constexpr auto bf16_to_half = dspark_bf16_to_half;
+inline Tensor t2(void* p, int64_t rows, int64_t cols, QType q = QType::F16) {
+    return dspark_t2(p, rows, cols, q);
+}
 
 __global__ void dspark_iota_kernel(int* __restrict__ out, int base, int n) {
     const int i = static_cast<int>((blockIdx.x * blockDim.x) + threadIdx.x);
@@ -96,111 +100,22 @@ __global__ void dspark_argmax_rows_kernel(const half* __restrict__ logits, int v
     }
 }
 
-half bf16_to_half(uint16_t b) {
-    uint32_t u = static_cast<uint32_t>(b) << 16;
-    float f = 0.0f;
-    std::memcpy(&f, &u, sizeof(f));
-    return __float2half(f);
-}
-
-Tensor t2(void* p, int64_t rows, int64_t cols, QType q = QType::F16) {
-    const int64_t s[2] = {rows, cols};
-    return Tensor(p, q, 2, s, true);
-}
-
 }  // namespace
 
-struct DSparkDrafter::Impl {
-    // Per-row E4M3 weight [rows, K] + FP32 row scales; w == nullptr: the FP16 copy serves.
-    struct Fp8Mat {
-        uint8_t* w = nullptr;
-        float* sc = nullptr;
-    };
-    struct Layer {
-        half *in_norm = nullptr, *post_norm = nullptr, *wq = nullptr, *wk = nullptr, *wv = nullptr,
-             *wo = nullptr;
-        half *qn = nullptr, *kn = nullptr, *gate = nullptr, *up = nullptr, *down = nullptr;
-        half *k_cache = nullptr, *v_cache = nullptr;  // [cap, n_kv * head_dim]
-        Fp8Mat q8, o8, gate8, up8, down8;
-    };
-    int d = 0, n_layers = 0, nh = 0, nkv = 0, ff = 0, vocab = 0, block = 0, mask_id = 0, cap = 0;
-    int row0 = 0;  // first drafting block row: 0 DSpark, 1 DFlash
-    float eps = 1e-6f, log2_theta = 0.0f;
-    bool fp8 = false;
-    bool graph = false;  // capture on the next eager-warmed propose
-    bool warm = false;
-    cudaGraphExec_t exec = nullptr;
-    uint64_t exec_epoch = 0;  // graph_epoch() before the capture (I3)
-    int replays = 0;
-    int* d_params = nullptr;            // [pos, ctx rows] for the propose
-    int* h_params = nullptr;            // pin_params
-    half *kb = nullptr, *vb = nullptr;  // [block, kv_dim] before the cache row store
-    std::vector<int> layer_ids;
-    std::vector<Layer> layers;
-    half *fc = nullptr, *hidden_norm = nullptr, *norm = nullptr, *lm_head = nullptr, *mask_emb = nullptr;
-    Fp8Mat head8;
-    // Scratch.
-    float* t32 = nullptr;  // [append rows, d] fc output
-    half *tn = nullptr, *h = nullptr, *xn = nullptr, *q = nullptr, *o = nullptr, *res = nullptr;
-    half *gate = nullptr, *up = nullptr, *act = nullptr, *logits = nullptr;
-    float* s = nullptr;  // dspark_attention split partials
-    int* d_pos = nullptr;
-    int32_t* d_ids = nullptr;
-    PinnedBuffer pin_anchor, pin_ids, pin_params;
-    half* h_anchor = nullptr;  // pin_anchor [d]
-    int32_t* h_ids = nullptr;  // pin_ids
-    RawSafeTensors st;
-    std::vector<RawSafeTensors> target_st;  // target shards holding embed_tokens / lm_head (DFlash)
-    std::string target_path;
-    const uint16_t* embed_bf16 = nullptr;  // host mmap [vocab, d]
-    std::vector<int> ctx_pos;              // position of every held context row, ascending
-    size_t bytes = 0;
-    VRAMAllocator* alloc = nullptr;
-    cudaStream_t stream = nullptr;  // load-time uploads
-    std::vector<VramOwned<char>> owned;
+void dspark_store_rows(half* dst, const half* src, const int* row0, int row_elems, int n, cudaStream_t st) {
+    dspark_store_rows_kernel<<<(n + 255) / 256, 256, 0, st>>>(dst, src, row0, row_elems, n);
+    IMP_CUDA_CHECK_LAUNCH();
+}
 
-    Impl() = default;
-    Impl(const Impl&) = delete;
-    Impl& operator=(const Impl&) = delete;
-    ~Impl() {
-        if (exec)
-            IMP_CUDA_CHECK_LOG(cudaGraphExecDestroy(exec));
-    }
+void dspark_iota_dev(int* out, const int* base, int n, cudaStream_t st) {
+    dspark_iota_dev_kernel<<<1, 32, 0, st>>>(out, base, n);
+    IMP_CUDA_CHECK_LAUNCH();
+}
 
-    template <typename T>
-    T* dev(size_t n) {
-        owned.emplace_back(*alloc, n * sizeof(T), "dspark");
-        if (!owned.back())
-            return nullptr;
-        bytes += n * sizeof(T);
-        return reinterpret_cast<T*>(owned.back().get());
-    }
-
-    int kv_dim() const { return nkv * kHeadDim; }
-    half* upload(const std::map<std::string, const RawTensor*>& by_name, const std::string& name,
-                 int64_t numel);
-    Fp8Mat upload_fp8(const std::map<std::string, const RawTensor*>& by_name, const std::string& name,
-                      int64_t rows, int64_t k, half* stage, int64_t stage_elems);
-    // y[b, m] (+)= x[b, k] W^T through the FP8 copy when present, else cuBLAS on the FP16 one.
-    void proj(const half* x, int k, const half* w16, const Fp8Mat& w8, half* y, int m, bool accumulate,
-              cudaStream_t st_) const;
-    std::string borrow_target_tensors(std::map<std::string, const RawTensor*>& by_name);
-    std::string upload_weights();
-    std::string alloc_scratch(cudaStream_t stream);
-    // The whole propose from h_params / h_anchor to h_ids, fixed pointers only: graph-capturable.
-    void enqueue_propose(cudaStream_t st_);
-    void launch_propose(cudaStream_t st_);
-
-    void head_norm_rope(half* x, int rows, int row_stride, int heads, const half* w, cudaStream_t st_) const {
-        head_norm_rope_fp16(x, rows, row_stride, heads, w, d_pos, log2_theta, eps, st_);
-    }
-
-    // Positions pos0 .. pos0 + n - 1 written on the device: no pinned staging reused across async copies.
-    void upload_positions(int pos0, int n, cudaStream_t st_) const {
-        dspark_iota_kernel<<<(n + 255) / 256, 256, 0, st_>>>(d_pos, pos0, n);
-        IMP_CUDA_CHECK_LAUNCH();
-    }
-};
+void DSparkDrafter::Impl::upload_positions(int pos0, int n, cudaStream_t st_) const {
+    dspark_iota_kernel<<<(n + 255) / 256, 256, 0, st_>>>(d_pos, pos0, n);
+    IMP_CUDA_CHECK_LAUNCH();
+}
 
 DSparkDrafter::DSparkDrafter() = default;
 DSparkDrafter::~DSparkDrafter() = default;
@@ -232,7 +147,7 @@ double json_num(const JValue& obj, const char* key, double dflt) {
 bool is_dflash_layout(const JValue& cfg) {
     const JValue* a = jobj_find(cfg, "architectures");
     return a && a->type == JType::ARRAY && !a->arr.empty() && a->arr[0].type == JType::STRING &&
-           a->arr[0].str_val == "DFlashDraftModel";
+           (a->arr[0].str_val == "DFlashDraftModel" || a->arr[0].str_val == "DFlash2DraftModel");
 }
 
 // config.json -> dims, block, mask id, theta, target layers. "" or a one-line reason.
@@ -357,7 +272,8 @@ std::string DSparkDrafter::Impl::borrow_target_tensors(std::map<std::string, con
         if (!t.open(f).empty())
             continue;
         const bool wanted = std::any_of(t.tensors().begin(), t.tensors().end(), [](const RawTensor& rt) {
-            return rt.name == "lm_head.weight" || rt.name == "model.embed_tokens.weight";
+            return rt.name == "lm_head.weight" || rt.name == "model.embed_tokens.weight" ||
+                   rt.name == "model.language_model.embed_tokens.weight";
         });
         if (wanted)
             target_st.push_back(std::move(t));
@@ -366,7 +282,8 @@ std::string DSparkDrafter::Impl::borrow_target_tensors(std::map<std::string, con
         for (const RawTensor& rt : t.tensors()) {
             if (rt.name == "lm_head.weight")
                 by_name.emplace("lm_head.weight", &rt);
-            else if (rt.name == "model.embed_tokens.weight")
+            else if (rt.name == "model.embed_tokens.weight" ||
+                     rt.name == "model.language_model.embed_tokens.weight")
                 by_name.emplace("embed_tokens.weight", &rt);
         }
     if (!by_name.contains("lm_head.weight") && by_name.contains("embed_tokens.weight"))
@@ -400,14 +317,16 @@ std::string DSparkDrafter::Impl::upload_weights() {
         if (!stage)
             return "FP8 staging buffer allocation failed";
     }
-    auto mat = [&](const std::string& name, int64_t rows, int64_t k, half*& w16, Fp8Mat& w8) {
-        if (fp8)
+    // DFlash2: o / down write the FP32 residual stream through cuBLAS and stay FP16 (out8 false).
+    const bool out8 = fp8 & !dflash2;
+    auto mat = [&](const std::string& name, int64_t rows, int64_t k, half*& w16, Fp8Mat& w8, bool as8) {
+        if (as8)
             w8 = upload_fp8(by_name, name, rows, k, stage, kStageElems);
         else
             w16 = upload(by_name, name, rows * k);
         return w16 != nullptr || w8.w != nullptr;
     };
-    if (!mat("lm_head.weight", vocab, dd, lm_head, head8) || !all_set({fc, hidden_norm, norm}))
+    if (!mat("lm_head.weight", vocab, dd, lm_head, head8, fp8) || !all_set({fc, hidden_norm, norm}))
         return "fc / hidden_norm / norm / lm_head missing, not BF16, or mis-shaped";
     layers.resize(static_cast<size_t>(n_layers));
     for (int l = 0; l < n_layers; ++l) {
@@ -419,16 +338,18 @@ std::string DSparkDrafter::Impl::upload_weights() {
         L.wv = upload(by_name, pre + "self_attn.v_proj.weight", kvd * dd);
         L.qn = upload(by_name, pre + "self_attn.q_norm.weight", kHeadDim);
         L.kn = upload(by_name, pre + "self_attn.k_norm.weight", kHeadDim);
-        const bool mats = mat(pre + "self_attn.q_proj.weight", qd, dd, L.wq, L.q8) &&
-                          mat(pre + "self_attn.o_proj.weight", dd, qd, L.wo, L.o8) &&
-                          mat(pre + "mlp.gate_proj.weight", ff, dd, L.gate, L.gate8) &&
-                          mat(pre + "mlp.up_proj.weight", ff, dd, L.up, L.up8) &&
-                          mat(pre + "mlp.down_proj.weight", dd, ff, L.down, L.down8);
+        const bool mats = mat(pre + "self_attn.q_proj.weight", qd, dd, L.wq, L.q8, fp8) &&
+                          mat(pre + "self_attn.o_proj.weight", dd, qd, L.wo, L.o8, out8) &&
+                          mat(pre + "mlp.gate_proj.weight", ff, dd, L.gate, L.gate8, fp8) &&
+                          mat(pre + "mlp.up_proj.weight", ff, dd, L.up, L.up8, fp8) &&
+                          mat(pre + "mlp.down_proj.weight", dd, ff, L.down, L.down8, out8);
         L.k_cache = dev<half>(static_cast<size_t>(cap) * kvd);
         L.v_cache = dev<half>(static_cast<size_t>(cap) * kvd);
         if (!mats || !all_set({L.in_norm, L.post_norm, L.wk, L.wv, L.qn, L.kn, L.k_cache, L.v_cache}))
             return "layer " + std::to_string(l) + ": tensor missing / mis-shaped, or out of VRAM";
     }
+    if (std::string err = upload_dflash2(by_name); !err.empty())
+        return err;
     auto eit = by_name.find("embed_tokens.weight");
     if (eit == by_name.end() || eit->second->dtype != "BF16" ||
         eit->second->numel() != static_cast<int64_t>(vocab) * d)
@@ -449,7 +370,7 @@ std::string DSparkDrafter::Impl::alloc_scratch(cudaStream_t stream) {
     res = dev<half>(b * d);
     kb = dev<half>(b * kv_dim());
     vb = dev<half>(b * kv_dim());
-    d_params = dev<int>(2);
+    d_params = dev<int>(4);
     gate = dev<half>(b * ff);
     up = dev<half>(b * ff);
     act = dev<half>(b * ff);
@@ -463,7 +384,7 @@ std::string DSparkDrafter::Impl::alloc_scratch(cudaStream_t stream) {
         return "scratch allocation failed";
     pin_anchor = PinnedBuffer::acquire(cuda_host_pinned_allocator(), d * sizeof(half));
     pin_ids = PinnedBuffer::acquire(cuda_host_pinned_allocator(), b * sizeof(int32_t));
-    pin_params = PinnedBuffer::acquire(cuda_host_pinned_allocator(), 2 * sizeof(int));
+    pin_params = PinnedBuffer::acquire(cuda_host_pinned_allocator(), 4 * sizeof(int));
     h_anchor = pin_anchor.as<half>();
     h_ids = pin_ids.as<int32_t>();
     h_params = pin_params.as<int>();
@@ -502,6 +423,8 @@ std::string DSparkDrafter::load(VRAMAllocator& alloc, const std::string& dir, in
         !err.empty())
         return err;
     p->row0 = is_dflash_layout(cfg) ? 1 : 0;
+    if (std::string err = Impl::parse_dflash2(cfg, *p); !err.empty())
+        return err;
     log_unread_keys(dir + "/config.json", "root", cfg);
     if (p->d != target_d_model)
         return "hidden_size " + std::to_string(p->d) + " != target d_model " + std::to_string(target_d_model);
@@ -510,11 +433,17 @@ std::string DSparkDrafter::load(VRAMAllocator& alloc, const std::string& dir, in
             return "target_layer_ids entry " + std::to_string(id) + " outside the target's layers";
     if (std::string err = p->st.open(dir + "/model.safetensors"); !err.empty())
         return err;
-    p->cap = max_ctx + p->block;
+    // Windowed (DFlash2): the K / V rows a block can see plus one append and one block; compact_window
+    // moves the window to the front when they fill up.
+    p->cap = p->window > 0 ? std::min(max_ctx, (2 * p->window) + kMaxAppendRows + 64) + p->block
+                           : max_ctx + p->block;
     if (std::string err = p->upload_weights(); !err.empty())
         return err;
     if (std::string err = p->alloc_scratch(stream); !err.empty())
         return err;
+    if (p->dflash2)
+        if (std::string err = p->alloc_dflash2(); !err.empty())
+            return err;
     p_ = std::move(p);
     return "";
 }
@@ -525,12 +454,25 @@ void DSparkDrafter::append_ctx(const half* feat, int ld, int n, int pos0, cudaSt
     P.ctx_pos.erase(std::lower_bound(P.ctx_pos.begin(), P.ctx_pos.end(), pos0), P.ctx_pos.end());
     if (n <= 0)
         return;
-    if (n > kMaxAppendRows || ld != feature_dim()) {
-        IMP_LOG_ERROR("dspark: append of %d rows (ld %d, want <= %d rows, ld %d) refused", n, ld,
-                      kMaxAppendRows, feature_dim());
+    if (ld != feature_dim()) {
+        IMP_LOG_ERROR("dspark: append of %d rows with ld %d (want %d) refused", n, ld, feature_dim());
         return;
     }
-    if (static_cast<int>(P.ctx_pos.size()) + n + P.block > P.cap)
+    if (P.window > 0 && n > P.window) {  // rows no later block can see
+        const int skip = n - P.window;
+        feat += static_cast<size_t>(skip) * ld;
+        pos0 += skip;
+        n = P.window;
+    }
+    if (n > kMaxAppendRows) {
+        for (int off = 0; off < n; off += kMaxAppendRows)
+            append_ctx(feat + (static_cast<size_t>(off) * ld), ld, std::min(kMaxAppendRows, n - off),
+                       pos0 + off, stream);
+        return;
+    }
+    if (P.window > 0)
+        P.compact_window(n, stream);
+    else if (static_cast<int>(P.ctx_pos.size()) + n + P.block > P.cap)
         P.ctx_pos.clear();  // past the sized context: restart from these rows
     const int row0 = static_cast<int>(P.ctx_pos.size());
     const int kvd = P.kv_dim();
@@ -560,7 +502,7 @@ void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
     const int qd = nh * kHeadDim;
     const int kvd = kv_dim();
     const int* d_ctx = d_params + 1;
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_params, h_params, 2 * sizeof(int), cudaMemcpyHostToDevice, st_));
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_params, h_params, 4 * sizeof(int), cudaMemcpyHostToDevice, st_));
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h, h_anchor, d * sizeof(half), cudaMemcpyHostToDevice, st_));
     for (int r = 1; r < b; ++r)
         IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h + (static_cast<size_t>(r) * d), mask_emb, d * sizeof(half),
@@ -628,7 +570,7 @@ void DSparkDrafter::Impl::launch_propose(cudaStream_t st_) {
         cudaGraph_t g = nullptr;
         exec_epoch = graph_epoch();
         if (cudaStreamBeginCapture(st_, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
-            enqueue_propose(st_);
+            dflash2 ? enqueue_propose_dflash2(st_) : enqueue_propose(st_);
             const cudaError_t end = cudaStreamEndCapture(st_, &g);
             if (end != cudaSuccess || !g || cudaGraphInstantiate(&exec, g, 0) != cudaSuccess)
                 exec = nullptr;
@@ -646,7 +588,7 @@ void DSparkDrafter::Impl::launch_propose(cudaStream_t st_) {
         ++replays;
         return;
     }
-    enqueue_propose(st_);
+    dflash2 ? enqueue_propose_dflash2(st_) : enqueue_propose(st_);
 }
 
 std::vector<int32_t> DSparkDrafter::propose(int32_t anchor, int pos, cudaStream_t stream) {
@@ -660,6 +602,11 @@ std::vector<int32_t> DSparkDrafter::propose(int32_t anchor, int pos, cudaStream_
         P.h_anchor[i] = bf16_to_half(P.embed_bf16[(static_cast<int64_t>(anchor) * P.d) + i]);
     P.h_params[0] = pos;
     P.h_params[1] = n_ctx;
+    // Windowed: the launch's key 0 and its context key count (dspark_attention d_first / d_ctx).
+    P.h_params[2] = P.window > 0 ? std::max(0, n_ctx - P.window) : 0;
+    P.h_params[3] = n_ctx - P.h_params[2];
+    if (P.h_anchor_id)
+        *P.h_anchor_id = anchor;
     P.launch_propose(stream);
     if (cudaStreamSynchronize(stream) != cudaSuccess)
         return out;

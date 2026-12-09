@@ -51,9 +51,9 @@ struct Speculative {
     // engine-wide suffix index, asked when the request's own history has no match (speculative.suffix).
     // "" = off.
     std::string ngram_corpus;
-    // DSpark / DFlash block drafter checkpoint directory (deepseek-ai/dflash_qwen3_8b_block7: 7 drafts,
-    // z-lab/Qwen3-8B-DFlash-b16: 15 drafts, embed / lm_head read from the target): drafts from the target's
-    // hidden states; forces batch 1. "" = off.
+    // DSpark / DFlash / DFlash2 block drafter checkpoint directory (deepseek-ai/dflash_qwen3_8b_block7,
+    // z-lab/Qwen3-8B-DFlash-b16, RadixArk/Qwen4-35B-A3B-Dflash2: 7 drafts, embed / lm_head from the target):
+    // drafts from the target's hidden states; forces batch 1. "" = off.
     std::string dspark_model;
     // Longer suffix matches trade draft frequency for precision, and precision
     // wins: a higher min_match cuts false n-gram matches (e.g. in number
@@ -164,6 +164,9 @@ inline constexpr int kRecycleMinStreak = 1;
 // Block drafter (DSpark): below 1.8 emitted tokens per verify after 8 verifies a request stops
 // drafting until the next burst re-arm. Qwen3-8B-NVFP4 prose: 1.8 348, 2.0 300, nospec 282 tok/s.
 inline constexpr float kDsparkMinEmit = 1.8f;
+// Block drafter on a GDN hybrid: verify snapshot slabs, one per partial acceptance of its 7 drafts
+// (matched 0 .. 6), so no partial acceptance replays the chunk. Qwen4-35B-A3B: 7 x 33.9 MiB.
+inline constexpr int kSpecBlockSnapSlabs = 7;
 // Captured verify: gather grids and K/V scratch sized for this context (2 * cap * nkv * hd * 2 B,
 // clamped to max_seq_len); longer verify steps run eager.
 inline constexpr int kSpecCaptureCtxCap = 32768;

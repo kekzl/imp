@@ -41,6 +41,12 @@ public:
     [[nodiscard]] bool logit_lens_readout(const std::vector<int32_t>& targets, int top_n,
                                           LogitLensResult& out, cudaStream_t stream);
     void post_layer_taps_(int layer, int n, cudaStream_t stream);  // logit lens rows + feature_tap
+    // hidden_ rows into the tap column of `layer`; block_input_tap_ serves FeatureTap::block_input.
+    void feature_tap_copy_(int layer, int n, cudaStream_t stream);
+    void block_input_tap_(int layer, int n, cudaStream_t stream) {
+        if (feature_tap.block_input && layer >= 1)
+            feature_tap_copy_(layer - 1, n, stream);
+    }
     FeatureTap feature_tap;  // exec/sae.h; feature_tap_configure() sets it
 
     // ── SAE (row 116, exec/sae.h, exec_steering_sae.cu) ───────────────

@@ -205,4 +205,81 @@ TEST(DFlashDrafterTest, BlockMatchesReference) {
     cudaStreamDestroy(stream);
 }
 
+// DFlash2 (RadixArk/Qwen4-35B-A3B-Dflash2): causal block, conv around every sublayer, chain selector over
+// the top-16 logits, 2047-key window. `dspark_reference.py <drafter> <target> out.json <ctx>` per case.
+struct DFlash2Case {
+    int ctx;
+    int chunk;  // rows per append_ctx call
+    std::vector<int32_t> ids;
+};
+
+TEST(DFlash2DrafterTest, BlockMatchesReference) {
+    const std::string dir = env_or("IMP_TEST_MODEL_DFLASH2", "/models/Qwen4-35B-A3B-Dflash2");
+    const std::string target = env_or("IMP_TEST_MODEL_DFLASH2_TARGET", "/models/Qwen4-35B-A3B-NVFP4");
+    if (!std::filesystem::exists(dir + "/model.safetensors") || !std::filesystem::exists(target))
+        GTEST_SKIP() << "no DFlash2 drafter at " << dir << " or target at " << target;
+    cudaStream_t stream = nullptr;
+    ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
+    imp::VRAMAllocator va;
+    ASSERT_TRUE(va.init());
+    imp::DSparkOptions opt = kEager16;
+    opt.target_path = target;
+    // 2500: the window drops 453 rows. 6000 in 1000-row appends: the K / V rows compact. FP16 activations
+    // against the FP32 reference: 53 of 56 ids (one late row off at 24, 25 and 57).
+    int same_ids = 0;
+    const std::vector<DFlash2Case> cases = {{24, 24, {3578, 11, 3238, 92, 80286, 209490, 55705}},
+                                            {23, 23, {3578, 11, 3238, 92, 81232, 211305, 185194}},
+                                            {25, 25, {3578, 11, 3238, 11304, 22462, 58404, 7794}},
+                                            {56, 56, {1277, 45586, 2228, 6374, 98560, 22853, 167742}},
+                                            {57, 57, {1278, 2357, 2228, 6374, 126141, 216035, 232901}},
+                                            {200, 200, {455, 1657, 735, 220, 15243, 48593, 7420}},
+                                            {2500, 1000, {267, 25, 42, 11, 264, 11173, 49825}},
+                                            {6000, 1000, {267, 25, 220, 220, 264, 314, 24039}}};
+    for (const DFlash2Case& c : cases) {
+        imp::DSparkDrafter dr;
+        const std::string err = dr.load(va, dir, 2048, 40, 1 << 20, stream, opt);
+        ASSERT_TRUE(err.empty()) << err;
+        ASSERT_EQ(dr.block_size(), 8);
+        ASSERT_EQ(dr.draft_len(), 7);
+        ASSERT_EQ(dr.feature_dim(), 5 * 2048);
+        const std::vector<half> host = features(c.ctx, dr.feature_dim());
+        half* feat = nullptr;
+        ASSERT_EQ(cudaMalloc(&feat, host.size() * sizeof(half)), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(feat, host.data(), host.size() * sizeof(half), cudaMemcpyHostToDevice),
+                  cudaSuccess);
+        for (int r = 0; r < c.ctx; r += c.chunk)
+            dr.append_ctx(feat + (static_cast<size_t>(r) * dr.feature_dim()), dr.feature_dim(),
+                          std::min(c.chunk, c.ctx - r), r, stream);
+        const std::vector<int32_t> ids = dr.propose(785, c.ctx, stream);
+        ASSERT_EQ(ids.size(), c.ids.size()) << "ctx " << c.ctx;
+        int same = 0;
+        for (size_t i = 0; i < ids.size(); ++i)
+            same += ids[i] == c.ids[i] ? 1 : 0;
+        EXPECT_GE(same, 6) << "ctx " << c.ctx;
+        same_ids += same;
+        cudaFree(feat);
+    }
+    EXPECT_GE(same_ids, 53) << "of 56 over 8 contexts";
+    // FP8 weights + graph replay: the serving configuration.
+    imp::DSparkDrafter g;
+    opt.fp8 = true;
+    opt.graph = true;
+    ASSERT_TRUE(g.load(va, dir, 2048, 40, 1 << 20, stream, opt).empty());
+    const std::vector<half> host = features(24, g.feature_dim());
+    half* feat = nullptr;
+    ASSERT_EQ(cudaMalloc(&feat, host.size() * sizeof(half)), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(feat, host.data(), host.size() * sizeof(half), cudaMemcpyHostToDevice), cudaSuccess);
+    g.append_ctx(feat, g.feature_dim(), 24, 0, stream);
+    const std::vector<int32_t> eager = g.propose(785, 24, stream);
+    ASSERT_EQ(eager.size(), cases[0].ids.size());
+    int same = 0;
+    for (size_t i = 0; i < eager.size(); ++i)
+        same += eager[i] == cases[0].ids[i] ? 1 : 0;
+    EXPECT_GE(same, 4) << "FP8 drafts agreeing with the FP32 reference";
+    EXPECT_EQ(g.propose(785, 24, stream), eager) << "graph replay";
+    EXPECT_EQ(g.graph_replays(), 1);
+    cudaFree(feat);
+    cudaStreamDestroy(stream);
+}
+
 }  // namespace
