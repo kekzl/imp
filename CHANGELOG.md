@@ -4,6 +4,16 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-09
+
+### Added
+- memory: flex recurrent slots: a long-context auto batch plans 8 SSM/GDN slots and serves the rest from VRAM the KV pool has not grown into (Qwen4-35B-A3B defaults, 32 GB: 8 -> 32 slots, c=32 1118.4 -> 3070.2 tok/s, TTFT p50 6439 -> 66 ms, auto context 800208 -> 759792) (#3637)
+- spec: DFlash2 block drafter for Qwen4-35B-A3B (speculative.dspark_model, greedy 264 -> 396 tok/s over 3 chats, 4500-token generation 268.1 -> 474.5) (#3638)
+- spec: sampled requests draft with the DFlash2 block drafter on Qwen4-35B-A3B (T 0.7 / 1.0 over 6 chats 273 -> 396 tok/s; coin P(H) t=+1.06 / -0.13 against plain decode) (#3640)
+
+### Internal
+- perf-log: DFlash2 verify on Qwen4, two levers refuted (grouped A4 expert GEMM 3.60 vs 3.78 tok/verify and code 343.3 vs 473.5 tok/s, 3-draft chunks step 9.4 -> 8.6 ms) (#3639)
+
 ## [0.79.1] - 2026-12-08
 
 ### Changed
