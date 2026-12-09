@@ -30,14 +30,22 @@ __global__ void gdn_scan_decode_kernel(const float*, const float*, const float*,
 // is column-independent; K/Q normalisation is recomputed per CTA. fac_out has one writer per
 // element (delta[d] its column, k and g the d == 0 lanes).
 // Snapshot slab for the state after `rows` rows, nullptr = none: h_snap at snap_n rows, and for a single
-// sequence (no slot table) the slab snap2_off bytes behind it at snap_n + 1 rows.
+// sequence (no slot table) slab k < count, k * off bytes behind it, at snap_n + k rows. snap2 packs both
+// (gdn_snap_pack): a new kernel parameter would re-key the kernel's CCN pin.
+constexpr int kGdnSnapCountShift = 48;
+inline int64_t gdn_snap_pack(int64_t snap2_off, int snap_count) {
+    return snap2_off == 0 ? 0 : (snap2_off | (static_cast<int64_t>(snap_count) << kGdnSnapCountShift));
+}
 template <typename StateT>
 __device__ __forceinline__ StateT* gdn_snap_slab(StateT* h_snap, int rows, int snap_n, const int* seq_slots,
-                                                 int64_t snap2_off) {
+                                                 int64_t snap2) {
     if (rows == snap_n)
         return h_snap;
-    if (seq_slots == nullptr && snap2_off != 0 && snap_n > 0 && rows == snap_n + 1)
-        return reinterpret_cast<StateT*>(reinterpret_cast<char*>(h_snap) + snap2_off);
+    const int k = rows - snap_n;
+    const int count = static_cast<int>(snap2 >> kGdnSnapCountShift);
+    const int64_t off = snap2 & ((int64_t{1} << kGdnSnapCountShift) - 1);
+    if (seq_slots == nullptr && snap2 != 0 && snap_n > 0 && k > 0 && k < count)
+        return reinterpret_cast<StateT*>(reinterpret_cast<char*>(h_snap) + (k * off));
     return nullptr;
 }
 
@@ -61,7 +69,7 @@ __global__ void __launch_bounds__(HD * SPLIT / CSPLIT, 1) gdn_scan_fused_kernel(
     // gridDim.y=1). Sequences are INDEPENDENT and parallelise across blockIdx.y like heads do across
     // blockIdx.x; tokens within one sequence stay sequential (cannot batch).
     // Without seq_slots (single sequence, h_snap contract) h_state_seq_stride is the byte distance from
-    // h_snap to a second slab that takes the state at snap_n + 1 rows; 0 = none (gdn_snap_slab).
+    // h_snap to the next slab with the slab count packed above it (gdn_snap_pack); 0 = one slab.
     const int* __restrict__ seq_slots = nullptr, int64_t h_state_seq_stride = 0,
     // Ragged batch (cross-sequence prefill batching, roadmap 0(d)): seq_row_offsets is a prefix sum
     // [n_seq+1] into concatenated row arrays; sequence `seq` owns rows [off[seq],off[seq+1]),
@@ -417,7 +425,8 @@ void gdn_scan_fused_bf16_batched(const GdnScanBatchedArgs<__nv_bfloat16>& a) {
 void gdn_scan_fused_f32(const GdnScanArgs<float>& a) {
     const auto& [conv_f32, conv_channels, alpha, beta, A_log, dt_bias, h_state, y, n_tokens, n_heads,
                  head_dim_ssm, state_size, n_groups, stream, grouped_layout, d_real_n, h_snap, d_snap_n,
-                 snap2_off] = a;
+                 snap2_off, snap_count] = a;
+    const int64_t snap2 = gdn_snap_pack(snap2_off, snap_count);
     // Shared memory: K_norm[SS] + Q_norm[SS] + reduce[HD]
     size_t smem = ((2 * state_size) + head_dim_ssm) * sizeof(float);
 
@@ -425,7 +434,7 @@ void gdn_scan_fused_f32(const GdnScanArgs<float>& a) {
     if (head_dim_ssm == 128 && state_size == 128) {
         launch_scan128<half, float>(n_heads, 1, stream, conv_f32, alpha, beta, A_log, dt_bias, h_state, y,
                                     n_tokens, n_heads, n_groups, conv_channels, grouped_layout, d_real_n,
-                                    h_snap, d_snap_n, static_cast<const int*>(nullptr), snap2_off,
+                                    h_snap, d_snap_n, static_cast<const int*>(nullptr), snap2,
                                     static_cast<const int*>(nullptr), static_cast<const int*>(nullptr),
                                     static_cast<const int*>(nullptr), static_cast<float*>(nullptr), 0);
     } else if (head_dim_ssm == 64 && state_size == 64) {
@@ -433,7 +442,7 @@ void gdn_scan_fused_f32(const GdnScanArgs<float>& a) {
         pdl::launch(gdn_scan_fused_kernel<64, 64, half>, dim3(n_heads), dim3(64), size_t(smem), stream,
                     conv_f32, alpha, beta, A_log, dt_bias, h_state, y, n_tokens, n_heads, n_groups,
                     conv_channels, grouped_layout, d_real_n, h_snap, d_snap_n,
-                    static_cast<const int*>(nullptr), snap2_off, static_cast<const int*>(nullptr),
+                    static_cast<const int*>(nullptr), snap2, static_cast<const int*>(nullptr),
                     static_cast<const int*>(nullptr), static_cast<const int*>(nullptr),
                     static_cast<float*>(nullptr), 0);
         IMP_CUDA_CHECK_LAUNCH();
@@ -465,13 +474,14 @@ void gdn_scan_fused_f32(const GdnScanArgs<float>& a) {
 void gdn_scan_fused_bf16(const GdnScanArgs<__nv_bfloat16>& a) {
     const auto& [conv_f32, conv_channels, alpha, beta, A_log, dt_bias, h_state, y, n_tokens, n_heads,
                  head_dim_ssm, state_size, n_groups, stream, grouped_layout, d_real_n, h_snap, d_snap_n,
-                 snap2_off] = a;
+                 snap2_off, snap_count] = a;
+    const int64_t snap2 = gdn_snap_pack(snap2_off, snap_count);
     if (head_dim_ssm != 128 || state_size != 128)
         throw std::runtime_error("gdn_scan_fused_bf16: no kernel for HD=" + std::to_string(head_dim_ssm) +
                                  " SS=" + std::to_string(state_size));
     launch_scan128<half, __nv_bfloat16>(n_heads, 1, stream, conv_f32, alpha, beta, A_log, dt_bias, h_state, y,
                                         n_tokens, n_heads, n_groups, conv_channels, grouped_layout, d_real_n,
-                                        h_snap, d_snap_n, static_cast<const int*>(nullptr), snap2_off,
+                                        h_snap, d_snap_n, static_cast<const int*>(nullptr), snap2,
                                         static_cast<const int*>(nullptr), static_cast<const int*>(nullptr),
                                         static_cast<const int*>(nullptr), static_cast<float*>(nullptr), 0);
 }

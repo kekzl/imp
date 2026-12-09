@@ -61,10 +61,11 @@ protected:
 // The snapshot of a `rows`-row scan at row `snap_row` must equal a `snap_row`-row fused scan from
 // the same state. The slab starts as NaN, so an unwritten one fails on the finite check.
 template <typename StateT>
-void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1, bool second = false) {
-    // second: the slab at snap2_off must hold the state after snap_row + 1 rows, the first slab still
-    // the state after snap_row.
-    const int ref_rows = snap_row + (second ? 1 : 0);
+void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1, bool second = false,
+                                 int count = 2, int slab = 1) {
+    // second: slab `slab` of `count` (slab * snap2_off bytes in) must hold the state after snap_row + slab
+    // rows, the first slab still the state after snap_row, the slab past the count untouched.
+    const int ref_rows = snap_row + (second ? slab : 0);
     const int conv_channels = 2 * kGroups * kStateSize + kHeads * kHeadDim;
     const size_t h_elems = static_cast<size_t>(kHeads) * kStateSize * kHeadDim;
     std::vector<float> h_conv(static_cast<size_t>(rows) * conv_channels), af(rows * kHeads),
@@ -97,7 +98,7 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
     ASSERT_EQ(cudaMalloc(&d_chunk_h, h_elems * sizeof(StateT)), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_one_h, h_elems * sizeof(StateT)), cudaSuccess);
     const int64_t snap2_off = second ? static_cast<int64_t>(h_elems * sizeof(StateT)) : 0;
-    ASSERT_EQ(cudaMalloc(&d_snap, 2 * h_elems * sizeof(StateT)), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&d_snap, (count + 1) * h_elems * sizeof(StateT)), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_snap_n, sizeof(int)), cudaSuccess);
     cudaMemcpy(d_conv, h_conv.data(), h_conv.size() * sizeof(float), cudaMemcpyHostToDevice);
     cudaMemcpy(d_a, ha.data(), ha.size() * sizeof(half), cudaMemcpyHostToDevice);
@@ -106,7 +107,7 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
     cudaMemcpy(d_dtb, h_dtb.data(), h_dtb.size() * sizeof(float), cudaMemcpyHostToDevice);
     cudaMemcpy(d_chunk_h, h0.data(), h_elems * sizeof(StateT), cudaMemcpyHostToDevice);
     cudaMemcpy(d_one_h, h0.data(), h_elems * sizeof(StateT), cudaMemcpyHostToDevice);
-    cudaMemset(d_snap, 0xFF, 2 * h_elems * sizeof(StateT));
+    cudaMemset(d_snap, 0xFF, (count + 1) * h_elems * sizeof(StateT));
     cudaMemcpy(d_snap_n, &snap_row, sizeof(int), cudaMemcpyHostToDevice);
 
     half* const y16 = d_y;
@@ -131,7 +132,8 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                     .d_real_n = nullptr,
                                     .h_snap = snap,
                                     .d_snap_n = snap_n,
-                                    .snap2_off = off});
+                                    .snap2_off = off,
+                                    .snap_count = count});
             else
                 gdn_scan_chunkwise_f32({.conv_f32 = d_conv,
                                         .conv_channels = conv_channels,
@@ -151,7 +153,8 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                         .d_real_n = nullptr,
                                         .h_snap = snap,
                                         .d_snap_n = snap_n,
-                                        .snap2_off = off},
+                                        .snap2_off = off,
+                                        .snap_count = count},
                                        64);
         } else {
             gdn_scan_fused_bf16({.conv_f32 = d_conv,
@@ -172,7 +175,8 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                  .d_real_n = nullptr,
                                  .h_snap = snap,
                                  .d_snap_n = snap_n,
-                                 .snap2_off = off});
+                                 .snap2_off = off,
+                                 .snap_count = count});
         }
     };
     scan(variant, d_chunk_h, rows, d_snap, d_snap_n, snap2_off);
@@ -180,7 +184,7 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
 
     std::vector<StateT> snap(h_elems), one_row(h_elems);
-    cudaMemcpy(snap.data(), d_snap + (second ? h_elems : 0), h_elems * sizeof(StateT),
+    cudaMemcpy(snap.data(), d_snap + (second ? slab * h_elems : 0), h_elems * sizeof(StateT),
                cudaMemcpyDeviceToHost);
     cudaMemcpy(one_row.data(), d_one_h, h_elems * sizeof(StateT), cudaMemcpyDeviceToHost);
     double max_diff = 0.0;
@@ -209,11 +213,15 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                                         static_cast<double>(static_cast<float>(one_row[i]))));
         EXPECT_LE(first_diff, 1e-6) << "first slab is not the state after row " << snap_row;
         std::vector<StateT> two(h_elems);
-        cudaMemcpy(two.data(), d_snap + h_elems, h_elems * sizeof(StateT), cudaMemcpyDeviceToHost);
+        cudaMemcpy(two.data(), d_snap + (slab * h_elems), h_elems * sizeof(StateT), cudaMemcpyDeviceToHost);
         for (size_t i = 0; i < h_elems; ++i)
             slabs_diff = std::max(slabs_diff, std::fabs(static_cast<double>(static_cast<float>(snap[i])) -
                                                         static_cast<double>(static_cast<float>(two[i]))));
         EXPECT_GT(slabs_diff, 1e-4) << "both slabs hold the same state: the test proves nothing";
+        std::vector<uint8_t> past(h_elems * sizeof(StateT));
+        cudaMemcpy(past.data(), d_snap + (count * h_elems), past.size(), cudaMemcpyDeviceToHost);
+        EXPECT_EQ(std::count(past.begin(), past.end(), uint8_t{0xFF}), static_cast<ptrdiff_t>(past.size()))
+            << "a slab past snap_count was written";
     }
     for (void* p : {static_cast<void*>(d_conv), static_cast<void*>(d_a), static_cast<void*>(d_b),
                     static_cast<void*>(d_Alog), static_cast<void*>(d_dtb), static_cast<void*>(d_y),
@@ -242,14 +250,25 @@ TEST_F(GdnVerifySnapshotTest, SecondSlabIsTheStateOneRowLater) {
     check_snapshot_is_row_state<__nv_bfloat16>(kFusedF32, 3, 1, /*second=*/true);
     check_snapshot_is_row_state<float>(kChunkwiseF32, 17, 1, /*second=*/true);
 }
+// 8-row block-drafter verify chunk, 7 slabs: slab k is the state after 1 + k rows (k drafts accepted).
+TEST_F(GdnVerifySnapshotTest, SlabKIsTheStateKRowsLater) {
+    for (int k = 2; k <= 6; ++k) {
+        check_snapshot_is_row_state<float>(kFusedF32, 8, 1, /*second=*/true, /*count=*/7, k);
+        check_snapshot_is_row_state<__nv_bfloat16>(kFusedF32, 8, 1, /*second=*/true, /*count=*/7, k);
+        check_snapshot_is_row_state<float>(kChunkwiseF32, 17, 1, /*second=*/true, /*count=*/7, k);
+    }
+    // The count bounds the writes: 3 slabs of an 8-row chunk, slab 2 written, slab 3 untouched.
+    check_snapshot_is_row_state<float>(kFusedF32, 8, 1, /*second=*/true, /*count=*/3, 2);
+}
 TEST_F(GdnVerifySnapshotTest, ChunkwiseF32SnapshotOnAFullChunk) {
     check_snapshot_is_row_state<float>(kChunkwiseF32, 64, 33);
 }
 
-// GDN conv, 3-row verify chunk: the first slab holds the window after 1 row, the slab at snap2_off the
-// window after 2 rows (one of two drafts accepted); both equal a plain 1- and 2-row conv's commit.
-TEST_F(GdnVerifySnapshotTest, ConvSecondSlabIsTheWindowOneRowLater) {
-    constexpr int channels = 40, K = 4, n_chunk = 3;
+// GDN conv verify chunk: the first slab holds the window after 1 row, the slabs snap2_off apart the later.
+// `count` slabs over an n_chunk-row chunk: slab k equals a plain (1 + k)-row conv's commit, the slab past
+// the count stays untouched.
+void check_conv_slabs(int n_chunk, int count) {
+    constexpr int channels = 40, K = 4;
     std::mt19937 rng(7);
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
     std::vector<float> h_x(static_cast<size_t>(n_chunk) * channels), h_w(static_cast<size_t>(channels) * K),
@@ -264,7 +283,7 @@ TEST_F(GdnVerifySnapshotTest, ConvSecondSlabIsTheWindowOneRowLater) {
     int* d_snap_n = nullptr;
     ASSERT_EQ(cudaMalloc(&d_st, st * sizeof(float)), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_prev, st * sizeof(float)), cudaSuccess);
-    ASSERT_EQ(cudaMalloc(&d_snap, 2 * st * sizeof(float)), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&d_snap, (count + 1) * st * sizeof(float)), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_out, static_cast<size_t>(n_chunk) * channels * sizeof(float)), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_snap_n, sizeof(int)), cudaSuccess);
     const int one = 1;
@@ -281,31 +300,47 @@ TEST_F(GdnVerifySnapshotTest, ConvSecondSlabIsTheWindowOneRowLater) {
         cudaFree(d_x.data);
         return out;
     };
-    const std::vector<float> ref1 = commit_after(1), ref2 = commit_after(2);
+    std::vector<std::vector<float>> ref;
+    for (int k = 0; k < count; ++k)
+        ref.push_back(commit_after(1 + k));
 
     Tensor d_x = make_fp16_gpu(h_x.data(), {n_chunk, channels});
     cudaMemcpy(d_st, h_state0.data(), st * sizeof(float), cudaMemcpyHostToDevice);
     cudaMemcpy(d_prev, h_state0.data(), st * sizeof(float), cudaMemcpyHostToDevice);
-    std::vector<float> poison(2 * st, 12345.0f);
-    cudaMemcpy(d_snap, poison.data(), 2 * st * sizeof(float), cudaMemcpyHostToDevice);
+    const size_t slabs = static_cast<size_t>(count) + 1;
+    std::vector<float> poison(slabs * st, 12345.0f);
+    cudaMemcpy(d_snap, poison.data(), slabs * st * sizeof(float), cudaMemcpyHostToDevice);
     ssm_conv1d_prefill_f32_silu(d_st, d_x, d_w, d_b, d_out, K, nullptr, nullptr, d_snap, d_snap_n, d_prev,
-                                static_cast<int64_t>(st * sizeof(float)));
+                                static_cast<int64_t>(st * sizeof(float)), count);
     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
-    std::vector<float> snaps(2 * st);
-    cudaMemcpy(snaps.data(), d_snap, 2 * st * sizeof(float), cudaMemcpyDeviceToHost);
-    bool differs = false;
-    for (size_t i = 0; i < st; i++) {
-        EXPECT_NEAR(snaps[i], ref1[i], 1e-5f) << "first slab, i=" << i;
-        EXPECT_NEAR(snaps[st + i], ref2[i], 1e-5f) << "second slab, i=" << i;
-        differs = differs || std::fabs(ref1[i] - ref2[i]) > 1e-4f;
+    std::vector<float> snaps(slabs * st);
+    cudaMemcpy(snaps.data(), d_snap, slabs * st * sizeof(float), cudaMemcpyDeviceToHost);
+    for (int k = 0; k < count; ++k) {
+        size_t bad = 0;
+        bool differs = k == 0;
+        for (size_t i = 0; i < st; i++) {
+            bad += std::fabs(snaps[(k * st) + i] - ref[k][i]) > 1e-5f ? 1 : 0;
+            differs = differs || std::fabs(ref[k][i] - ref[k - 1][i]) > 1e-4f;
+        }
+        EXPECT_EQ(bad, 0u) << "slab " << k << " is not the window after " << 1 + k << " rows";
+        EXPECT_TRUE(differs) << "windows " << k << " and " << k + 1 << " rows are identical: proves nothing";
     }
-    EXPECT_TRUE(differs) << "1-row and 2-row windows are identical: the test proves nothing";
+    for (size_t i = 0; i < st; i++)
+        ASSERT_EQ(snaps[(count * st) + i], 12345.0f) << "a slab past snap_count was written, i=" << i;
     cudaFree(d_x.data);
     cudaFree(d_w.data);
     cudaFree(d_b.data);
     for (void* p : {static_cast<void*>(d_st), static_cast<void*>(d_prev), static_cast<void*>(d_snap),
                     static_cast<void*>(d_out), static_cast<void*>(d_snap_n)})
         cudaFree(p);
+}
+
+// 3-row MTP chunk, 2 slabs (one of two drafts accepted adopts the second).
+TEST_F(GdnVerifySnapshotTest, ConvSecondSlabIsTheWindowOneRowLater) { check_conv_slabs(3, 2); }
+// 8-row block-drafter chunk, 7 slabs: k accepted drafts adopt slab k.
+TEST_F(GdnVerifySnapshotTest, ConvSlabKIsTheWindowKRowsLater) {
+    check_conv_slabs(8, 7);
+    check_conv_slabs(8, 3);  // the count bounds the writes
 }
 
 }  // namespace

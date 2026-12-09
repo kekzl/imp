@@ -26,10 +26,10 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     if (dir.empty())
         return true;
     const auto& mc = svc_.model->config();
-    if (svc_.model->profile().is_moe || mc.is_mla() || offloaded) {
+    if (mc.is_mla() || offloaded) {
         IMP_LOG_ERROR(
-            "speculative.dspark_model: needs a dense, fully resident target (MoE, MLA and "
-            "--gpu-layers are not supported)");
+            "speculative.dspark_model: needs a fully resident target (MLA and --gpu-layers are not "
+            "supported)");
         return false;
     }
     auto dr = std::make_unique<DSparkDrafter>();
@@ -52,6 +52,7 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     // both checkpoints (PERF_LOG 2026-11-01).
     feature_tap_configure(svc_.executor->steering().feature_tap, dr->target_layer_ids(), mc.n_layers,
                           mc.d_model, dspark_feat_.get(), rows);
+    svc_.executor->steering().feature_tap.block_input = svc_.model->profile().gated_residual;
     IMP_LOG_INFO(
         "dspark: %s, block %d, %d drafts per propose, %zu target layers, %zu MiB drafter + %zu MiB "
         "feature rows (%d)",

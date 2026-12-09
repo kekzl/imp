@@ -34,7 +34,7 @@ __global__ void dspark_attn_split_kernel(const half* __restrict__ q, const half*
                                          const half* __restrict__ v, float* __restrict__ work, int rows,
                                          int n_heads, int n_kv_heads, const int* __restrict__ d_ctx,
                                          int kv_len_arg, float scale, const int* __restrict__ d_first,
-                                         const int* __restrict__ blocks) {
+                                         const int* __restrict__ blocks, bool causal) {
     const int kv_len = kv_len_of(d_ctx, rows, kv_len_arg);
     const int n_splits = n_splits_for(kv_len);
     if (static_cast<int>(blockIdx.y) >= n_splits)
@@ -64,8 +64,10 @@ __global__ void dspark_attn_split_kernel(const half* __restrict__ q, const half*
     const int j_begin = split * keys_per_split;
     const int j_end = min(kv_len, j_begin + keys_per_split);
     float m[R], l[R], o[R][4];
+    int last_key[R];  // causal: block row r (the launch's last `rows` keys) sees keys up to its own
 #pragma unroll
     for (int r = 0; r < R; ++r) {
+        last_key[r] = kv_len - 1 - (static_cast<int>(causal) * (rows - 1 - r));
         m[r] = -FLT_MAX;
         l[r] = 0.f;
         o[r][0] = o[r][1] = o[r][2] = o[r][3] = 0.f;
@@ -97,10 +99,11 @@ __global__ void dspark_attn_split_kernel(const half* __restrict__ q, const half*
                 s[r] += (qq.x * kk.x) + (qq.y * kk.y);
             }
         }
-        const bool valid = j0 + lane < j_end;
+        const bool in_split = j0 + lane < j_end;
         float p[R];
 #pragma unroll
         for (int r = 0; r < R; ++r) {
+            const bool valid = in_split & (j0 + lane <= last_key[r]);
             const float sr = valid ? s[r] * scale : -FLT_MAX;
             float mt = sr;
             for (int off = 16; off > 0; off >>= 1)
@@ -191,7 +194,7 @@ namespace {
 cudaError_t launch_dspark_attention(const half* q, const half* k, const half* v, half* o, float* work,
                                     int rows, int n_heads, int n_kv_heads, const int* d_ctx, int kv_len,
                                     float scale, cudaStream_t stream, const int* d_first = nullptr,
-                                    const int* blocks = nullptr) {
+                                    const int* blocks = nullptr, bool causal = false) {
     const int group = n_kv_heads > 0 ? n_heads / n_kv_heads : 0;
     const int r_cap = rows <= 8 ? 8 : 16;
     if (rows < 1 || rows > kDSparkMaxRows || n_kv_heads < 1 || n_heads % n_kv_heads != 0 || group < 1 ||
@@ -201,12 +204,13 @@ cudaError_t launch_dspark_attention(const half* q, const half* k, const half* v,
     const dim3 grid(n_kv_heads, splits);
     if (r_cap == 8) {
         dspark_attn_split_kernel<8><<<grid, group * 32, 0, stream>>>(q, k, v, work, rows, n_heads, n_kv_heads,
-                                                                     d_ctx, kv_len, scale, d_first, blocks);
+                                                                     d_ctx, kv_len, scale, d_first, blocks,
+                                                                     causal);
         IMP_CUDA_CHECK_LAUNCH();
     } else {
         dspark_attn_split_kernel<16><<<grid, group * 32, 0, stream>>>(q, k, v, work, rows, n_heads,
                                                                       n_kv_heads, d_ctx, kv_len, scale,
-                                                                      d_first, blocks);
+                                                                      d_first, blocks, causal);
         IMP_CUDA_CHECK_LAUNCH();
     }
     dspark_attn_combine_kernel<<<dim3(n_heads, rows), kHd, 0, stream>>>(work, o, rows, n_heads, splits, d_ctx,
@@ -225,11 +229,11 @@ cudaError_t dspark_attention(const half* q, const half* k, const half* v, half* 
 
 cudaError_t dspark_attention_dev(const DsparkAttentionDevArgs& a) {
     const auto& [q, k, v, o, work, rows, n_heads, n_kv_heads, d_ctx, max_kv_len, scale, stream, d_first,
-                 blocks] = a;
+                 blocks, causal] = a;
     if (!d_ctx)
         return cudaErrorInvalidValue;
     return launch_dspark_attention(q, k, v, o, work, rows, n_heads, n_kv_heads, d_ctx, max_kv_len, scale,
-                                   stream, d_first, blocks);
+                                   stream, d_first, blocks, causal);
 }
 
 }  // namespace imp

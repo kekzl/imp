@@ -65,8 +65,9 @@ struct SpecVerifyBuffers {
     // advances state through rejected draft positions; on partial acceptance
     // the slab is restored and the accepted prefix re-forwarded).
     VramOwned<char> state_scratch;
-    VramOwned<char> state_snap;   // mid-chunk recurrent snapshot (row 0, then row 1 where written)
-    int64_t state_snap2_off = 0;  // bytes to the row-1 snapshot, 0 = one row only
+    VramOwned<char> state_snap;   // mid-chunk recurrent snapshots: slab k = state after k + 1 chunk rows
+    int64_t state_snap2_off = 0;  // bytes between slabs, 0 = one slab only
+    int state_snap_count = 1;     // slabs in state_snap (snap_rows())
     int* d_snap_n = nullptr;      // device row count the snapshot is taken at
     size_t state_scratch_bytes = 0;
 };
@@ -143,7 +144,9 @@ private:
         int eager_uses = 0;  // first use per slot runs eager (algo warmup)
     };
 
-    [[nodiscard]] int snap_rows() const;  // 2 = GDN conv + fused scan write both rows
+    // Snapshot slabs: 1, 2 where GDN conv + fused scan + PLE conv write later rows, kSpecBlockSnapSlabs
+    // there with the block drafter.
+    [[nodiscard]] int snap_rows() const;
     // True when a speculative mode can reach the hybrid verify (KV plan charge + init prewarm).
     [[nodiscard]] bool state_scratch_wanted() const;
     // diagnostics.spec_capture_fidelity: replay `exec` after an eager forward of the same state, diff

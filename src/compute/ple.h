@@ -42,6 +42,8 @@ struct PleConvAddArgs {
     void* snap2_state = nullptr;
     // With snap_state and no d_snap_n: the state after snap_rows (host) rows, the in-pass prefix snapshot.
     int snap_rows = 0;
+    // Slabs from snap_state on, snap2_state - snap_state bytes apart: slab k after d_snap_n + k rows.
+    int snap_count = 2;
 };
 void ple_conv_add(const PleConvAddArgs& a);
 

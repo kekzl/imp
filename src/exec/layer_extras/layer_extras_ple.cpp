@@ -24,9 +24,9 @@
 namespace imp {
 
 namespace {
-// Snapshots of the conv rows beside the GDN state. Verify chunk: row 0 (spec_snap_slab) and row 1
-// (spec_snap2_off, one accepted draft adopts it instead of replaying the chunk). Prompt chunk: the rows
-// as of prefill_snap_row (in-pass prefix snapshot). Null when absent.
+// Snapshots of the conv rows beside the GDN state. Verify chunk: row 0 (spec_snap_slab) and rows 1 ..
+// spec_snap_count - 1 (spec_snap2_off apart, k accepted drafts adopt slab k instead of replaying the
+// chunk). Prompt chunk: the rows as of prefill_snap_row (in-pass prefix snapshot). Null when absent.
 struct PleSnaps {
     void* snap = nullptr;
     void* snap2 = nullptr;
@@ -334,7 +334,8 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
                   .d_snap_n = state.d_snap_n,
                   .d_real_n = batched ? nullptr : state.d_chunk_len,
                   .snap2_state = snaps.snap2,
-                  .snap_rows = snaps.rows});
+                  .snap_rows = snaps.rows,
+                  .snap_count = state.spec_snap_count});
 }
 
 void LayerExtras::ple_prepare_host_(const int32_t* ids, int n, int n_seq, const int32_t* ctx,

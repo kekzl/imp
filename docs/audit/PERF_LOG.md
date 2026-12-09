@@ -4,6 +4,33 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-09 · DFlash2 block drafter on Qwen4-35B-A3B (greedy 264 -> 396 tok/s over 3 chats)
+
+RTX 5090 32 GB, imp-server, Qwen4-35B-A3B-NVFP4 (experts host-resident, device expert cache), `speculative.dspark_model=RadixArk/Qwen4-35B-A3B-Dflash2` (790 MB BF16, 5 layers, block 8 = anchor + 7 drafts), 1 slot, greedy, `enable_thinking=false`, up to 500 tokens, 1 round, request wall including prefill. Baseline `runtime.max_batch_size=1`.
+
+| Prompt | nospec tok/s | DFlash2 tok/s | tok/verify |
+|---|---|---|---|
+| code (ISO 8601 parser) | 263.1 | 473.5 | 4.69 |
+| prose (300 words) | 265.3 | 256.7 | 2.44 |
+| arithmetic (two trains) | 264.0 | 590.4 | 5.42 |
+| B-tree tutorial, 4500 tokens | 268.1 | 474.5 | 4.45 |
+| 4602-token prompt, 700 tokens | 246.7 | 242.7 | 2.96 |
+| second turn, 119 / 153 tokens | 262.4 | 573.2 | - |
+| thinking on, 818 / 1007 tokens | 273.4 | 305.0 | - |
+
+- Sum over the first three: 1392 tokens in 3511 ms = 396 tok/s against 1337 in 5063 ms = 264. All 7 coherent, 0 server errors; tok/verify from a `diagnostics.spec_trace` run of the same chats. Break-even is 2.7 tok/verify (10.3 ms per step, 3.8 ms per plain token). The checkpoint card reports 4.66 tok/verify greedy (SGLang, concurrency 64).
+- Sampled requests do not draft: `sampling_verify_numerics` refuses every MoE target (LIMITATIONS), T 0.7 stays at 260 tok/s.
+- Step cost, nsys `--cuda-graph-trace=node`: 8-row verify graph 7.7 ms (MoE GEMV 2.8, FP8 projections 1.4), head 0.3, drafter 1.0.
+- FP16 residual stream in the drafter went non-finite in layer 1 (absmax 32384 after layer 0): the stream is FP32, o / down stay FP16 through cuBLAS.
+- Feature tap: block input of layer id + 1 (after the gated-residual read) 3.78 tok/verify, layer output 2.56.
+- Verify rows 5 .. 8 on a released-source FP8 weight take one `gemv_fp8_rowscale_f16` pass instead of one GEMV per row: 1469 -> 190 launches per step, verify 12.9 -> 9.2 ms. Greedy text against plain decode differed before and after (first differing byte 17 / 147 / 75 vs 17 / 181 / 75).
+- Top-16 over 64 CTAs per row plus a merge: 820 -> 42 us for 8 x 248320 logits, same drafts.
+- Partial acceptance (2 .. 6 of 7, 141 of 350 steps) replayed the 8-row chunk for the GDN state: 7 snapshot slabs (`kSpecBlockSnapSlabs`, 8 x 33.9 MiB) adopt the state of any row, same text, code 359.7 -> 445.2, arithmetic 402.7 -> 523.7 (the build before the last kernel edit).
+- FP16 drafter weights instead of FP8: 3.58 vs 3.78 tok/verify, 1766 vs 1143 MiB: FP8 stays.
+- MTP head after the 2026-12-07 weight sync (RadixArk b5e5f103), `mtp_k=2`, same chats: acceptance 70.9 -> 78.9 %, 2.15 -> 2.36 tok/verify, code 249.3 -> 278.9, prose 218.9 -> 219.0, arithmetic 253.3 -> 274.1 tok/s.
+
+---
+
 ## 2026-12-07 · 1-stream decode launch gaps: Nemotron-3-Nano, LFM2.5, Kimi-Linear, Gemma-4, Qwen4 (all bit-identical)
 
 RTX 5090 32 GB, imp-server, 6 x 1024-token greedy chats, 1 stream, nsys `--cuda-graph-trace=node`, step period = median between `argmax_reduce` kernels, alternating images. Bits: `runtime.deterministic=true` logprob and natural-stop md5 equal to main.

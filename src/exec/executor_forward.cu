@@ -462,6 +462,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
             hc_read_(hly.hc_attn_norm, hly.hc_attn_down, hly.hc_attn_up, &hly.hc_attn_inject, n, stream,
                      /*write_first=*/hc_write_pending);
             hc_write_pending = false;
+            steering_.block_input_tap_(i, n, stream);  // DFlash2 feature tap of layer i - 1
         }
 
         attention_.parallel_block_step_(0, n, stream);

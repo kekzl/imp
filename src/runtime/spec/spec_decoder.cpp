@@ -40,8 +40,9 @@ void SpecDecoder::resolve_model_capable(bool recurrent, bool experts_on_host, bo
             return false;
         // Host-resident experts: verify rows 2..8 take the per-row decode path (run_moe_ffn, device cache
         // or host LRU); the staged path it replaces took 1.9 s per 6 tokens (2026-09-20). Only the MTP
-        // source drafts there (step_spec_verify_). NVFP4-only: GGUF-MoE is refused above.
-        if (experts_on_host && scfg.mtp_k <= 0)
+        // source and the block drafter (speculative.dspark_model) draft there. NVFP4-only: GGUF-MoE is
+        // refused above.
+        if (experts_on_host && scfg.mtp_k <= 0 && scfg.dspark_model.empty())
             return false;
         return chunked_prefill;
     }();

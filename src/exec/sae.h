@@ -60,6 +60,9 @@ struct FeatureTap {
     void* dst = nullptr;
     int rows = 0;
     size_t ld = 0;  // bytes per dst row
+    // Gated residual (Qwen4): the residual is hc streams, the tap is the mixed input of layer L + 1's
+    // attention stage (SGLang captures after attn_boundary.prepare of layer L + 1).
+    bool block_input = false;
 };
 
 inline void feature_tap_configure(FeatureTap& t, const std::vector<int>& layers, int n_layers, int d_model,

@@ -35,6 +35,8 @@ struct DsparkAttentionDevArgs {
     cudaStream_t stream = nullptr;
     const int* d_first = nullptr;
     const int* blocks = nullptr;
+    // Block row r (the launch's last `rows` keys are the block) attends keys up to its own (DFlash2).
+    bool causal = false;
 };
 cudaError_t dspark_attention_dev(const DsparkAttentionDevArgs& a);
 
