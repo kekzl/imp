@@ -1263,6 +1263,8 @@ if(IMP_BUILD_TESTS)
         tests/test_grow_rows.cpp
         tests/test_memory_allocators.cpp
         tests/test_memory_plan.cpp
+        # Flex recurrent slots: plan split and the scheduler side (SSMState ledger: test_memory_allocators).
+        tests/test_flex_slots.cpp
         tests/test_kv_growth_keep.cpp
         # Weight-upload reserve and the batch it fits (#2393, header-only memory/upload_reserve.h).
         tests/test_upload_reserve.cpp

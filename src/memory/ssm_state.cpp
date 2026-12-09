@@ -17,7 +17,8 @@ SSMState::~SSMState() {
         // what was committed leaves the audit table with the region.
         // The region's own numbers: a commit books what the backend mapped, which is more than the
         // slot when ranges round out to a granule.
-        vram_reserved_uncommitted_add(-static_cast<std::ptrdiff_t>(region_.reserved() - region_.committed()));
+        vram_reserved_uncommitted_add(-pending_charge_);
+        pending_charge_ = 0;
         MemAccount::instance().note("ssm_state", -static_cast<std::ptrdiff_t>(region_.committed()));
         region_.reset();
         pool_ = nullptr;
@@ -34,9 +35,10 @@ SSMState::~SSMState() {
 
 bool SSMState::init(int n_ssm_layers, int max_sequences, int conv_channels, int conv_kernel, int n_heads,
                     int head_dim_ssm, int state_size, QType h_dtype, VRAMAllocator* alloc, int n_reserved,
-                    Backend* lazy_backend, int n_reserved_lazy, size_t extra_bytes_per_slot) {
+                    Backend* lazy_backend, int n_reserved_lazy, size_t extra_bytes_per_slot, int n_flex) {
     n_ssm_layers_ = n_ssm_layers;
     max_sequences_ = max_sequences;
+    n_flex_ = std::clamp(n_flex, 0, std::max(0, max_sequences));
     n_reserved_ = std::max(0, n_reserved);
     n_reserved_lazy_ = std::clamp(n_reserved_lazy, 0, n_reserved_);
     h_dtype_ = h_dtype;
@@ -56,6 +58,14 @@ bool SSMState::init(int n_ssm_layers, int max_sequences, int conv_channels, int 
 
     if (lazy_backend && per_seq_bytes_ > 0 && init_lazy_(*lazy_backend, max_sequences_ + n_reserved_))
         return true;
+    if (n_flex_ > 0) {
+        // The plan charged max_sequences - n_flex slots: a fixed pool would take them all.
+        IMP_LOG_ERROR(
+            "SSM state: %d of %d slots are planned as flex slots and need the lazy pool, which is "
+            "unavailable (set runtime.max_batch_size=%d)",
+            n_flex_, max_sequences_, max_sequences_ - n_flex_);
+        return false;
+    }
 
     if (alloc_) {
         // No raw-cudaMalloc retry behind the allocator's back: that hatch is how state landed
@@ -109,15 +119,18 @@ bool SSMState::init_lazy_(Backend& be, int n_slots) {
     committed_.assign(static_cast<size_t>(n_slots), false);
     refusal_logged_.assign(static_cast<size_t>(n_slots), false);
     n_committed_ = 0;
-    // The whole reservation is charged by the plan and not yet backed.
-    vram_reserved_uncommitted_add(static_cast<std::ptrdiff_t>(region_.reserved()));
+    n_live_committed_ = 0;
+    // The plan charged every slot but the flex ones, and none is backed yet.
+    pending_charge_ = static_cast<std::ptrdiff_t>(region_.reserved() -
+                                                  (static_cast<size_t>(n_flex_) * stride));
+    vram_reserved_uncommitted_add(pending_charge_);
 
     for (int i = 0; i < n_reserved_ - n_reserved_lazy_; ++i) {
         if (!ensure_slot(reserved_slot(i))) {
             IMP_LOG_WARN("SSM state: could not commit reserved slot %d of %d — allocating every slot", i,
                          n_reserved_);
-            vram_reserved_uncommitted_add(
-                -static_cast<std::ptrdiff_t>(region_.reserved() - region_.committed()));
+            vram_reserved_uncommitted_add(-pending_charge_);
+            pending_charge_ = 0;
             MemAccount::instance().note("ssm_state", -static_cast<std::ptrdiff_t>(region_.committed()));
             region_.reset();
             pool_ = nullptr;
@@ -125,16 +138,18 @@ bool SSMState::init_lazy_(Backend& be, int n_slots) {
             backend_ = nullptr;
             committed_.clear();
             n_committed_ = 0;
+            n_live_committed_ = 0;
             slot_stride_bytes_ = per_seq_bytes_;
             return false;
         }
     }
     IMP_LOG_INFO(
         "SSM state: %d layers x %d sequences lazy, %.2f MiB reserved, %.2f MiB committed "
-        "(%d reserved slot(s); %.1f MiB per slot, stride %.1f MiB; conv=%.1f KB, h=%.1f KB [%s] per layer)",
+        "(%d reserved slot(s), %d flex slot(s) outside the plan; %.1f MiB per slot, stride %.1f MiB; "
+        "conv=%.1f KB, h=%.1f KB [%s] per layer)",
         n_ssm_layers_, max_sequences_, reserve / (1024.0 * 1024.0), committed_bytes() / (1024.0 * 1024.0),
-        n_reserved_, per_seq_bytes_ / (1024.0 * 1024.0), stride / (1024.0 * 1024.0), conv_bytes_ / 1024.0,
-        h_bytes_ / 1024.0, dtype_name(h_dtype_));
+        n_reserved_, n_flex_, per_seq_bytes_ / (1024.0 * 1024.0), stride / (1024.0 * 1024.0),
+        conv_bytes_ / 1024.0, h_bytes_ / 1024.0, dtype_name(h_dtype_));
     return true;
 }
 
@@ -148,20 +163,26 @@ size_t SSMState::committed_bytes() const {
     return lazy_ ? static_cast<size_t>(n_committed_) * slot_stride_bytes_ : (pool_ ? total_bytes_ : 0);
 }
 
-bool SSMState::ensure_slot(int slot) {
+bool SSMState::ensure_slot(int slot, bool allow_flex, size_t flex_keep_bytes) {
     if (slot < 0 || slot >= max_sequences_ + n_reserved_)
         return false;
     if (!lazy_)
         return pool_ != nullptr;
     if (committed_[static_cast<size_t>(slot)])
         return true;
+    // A live slot past the planned ones is a flex slot: no charge of its own, it takes VRAM the
+    // KV pool has not grown into, flex_keep_bytes above the headroom.
+    const bool flex = slot < max_sequences_ && n_live_committed_ >= max_sequences_ - n_flex_;
+    if (flex && !allow_flex)
+        return false;
     // Refuse rather than spill: the commit itself would succeed into host memory on a full
-    // card (#1103). The reading excludes every lazy pool's pending charge except this one's,
-    // which is added back since it's what this commit draws on; what is left must cover the
-    // slot above the headroom.
+    // card (#1103). The reading excludes every lazy pool's pending charge; a planned slot adds
+    // this pool's back since it's what the commit draws on. What is left must cover the slot
+    // above the headroom.
     if (const size_t total_now = vram_budget_total_bytes(); total_now > 0) {
-        const size_t own_pending = region_.reserved() - committed_bytes();
-        const size_t floor = vram_allocator_headroom(total_now);
+        const size_t own_pending = flex ? 0
+                                        : static_cast<size_t>(std::max<std::ptrdiff_t>(0, pending_charge_));
+        const size_t floor = vram_allocator_headroom(total_now) + (flex ? flex_keep_bytes : 0);
         size_t free_now = 0;
         if (!vram_fits(slot_stride_bytes_, floor, own_pending, &free_now)) {
             const size_t free_for_us = free_now + own_pending;
@@ -187,11 +208,16 @@ bool SSMState::ensure_slot(int slot) {
     }
     committed_[static_cast<size_t>(slot)] = true;
     ++n_committed_;
+    if (slot < max_sequences_)
+        ++n_live_committed_;
     if (refusal_logged_[static_cast<size_t>(slot)]) {
         refusal_logged_[static_cast<size_t>(slot)] = false;
         IMP_LOG_INFO("SSM state: slot %d committed after a refusal", slot);
     }
-    vram_reserved_uncommitted_add(-static_cast<std::ptrdiff_t>(added));
+    if (!flex) {
+        pending_charge_ -= static_cast<std::ptrdiff_t>(added);
+        vram_reserved_uncommitted_add(-static_cast<std::ptrdiff_t>(added));
+    }
     MemAccount::instance().note("ssm_state", static_cast<std::ptrdiff_t>(added));
     return true;
 }
@@ -207,7 +233,16 @@ bool SSMState::decommit_slot(int slot) {
         return false;
     committed_[static_cast<size_t>(slot)] = false;
     --n_committed_;
-    vram_reserved_uncommitted_add(static_cast<std::ptrdiff_t>(released));
+    // Mirror of ensure_slot: a live slot leaving the count at or above the planned ones was flex.
+    bool flex = false;
+    if (slot < max_sequences_) {
+        --n_live_committed_;
+        flex = n_live_committed_ >= max_sequences_ - n_flex_;
+    }
+    if (!flex) {
+        pending_charge_ += static_cast<std::ptrdiff_t>(released);
+        vram_reserved_uncommitted_add(static_cast<std::ptrdiff_t>(released));
+    }
     MemAccount::instance().note("ssm_state", -static_cast<std::ptrdiff_t>(released));
     return true;
 }

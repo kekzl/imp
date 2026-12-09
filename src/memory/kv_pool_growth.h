@@ -154,6 +154,7 @@ public:
     // Bytes growth leaves free beside the pool: the chunked-prefill K/V gather the auto context was sized
     // with. Qwen4, 8 slots: growth took 53295 of 50962 reachable blocks, a lazy SSM slot then missed 23 MiB.
     void keep_beside(size_t bytes) { keep_beside_bytes_.store(bytes, std::memory_order_relaxed); }
+    [[nodiscard]] size_t kept_beside() const { return keep_beside_bytes_.load(std::memory_order_relaxed); }
 
 private:
     KvGrowthView view_;

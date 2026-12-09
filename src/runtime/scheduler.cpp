@@ -78,6 +78,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
     // 3. Promote pending requests to prefill (up to max_batch_size_ budget). A swapped request
     // comes back first and holds the queue: new admissions would take the blocks it waits for.
     kv_adopt_grown(kv_manager_);
+    flex_round_begin_();
     if (!swap_in_waiting_()) {
         auto it = pending_.begin();
         while (it != pending_.end() && static_cast<int>(active_.size()) < max_batch_size_) {
@@ -142,6 +143,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                 if (active_.empty() && !kv_manager_->can_allocate(admit_blocks) &&
                     kv_manager_->can_allocate(blocks_needed))
                     admit_blocks = blocks_needed;
+                const int flex_held = flex_reclaim_for_(admit_blocks);
                 if (!kv_manager_->can_allocate(admit_blocks)) {
                     // If the request needs more blocks than the KV cache can ever
                     // hold, no eviction frees enough: leaving it in pending_ busy-loops
@@ -158,7 +160,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                         cap = kv_manager_->kv_cache()->growth().try_grow_to_now(blocks_needed +
                                                                                 decode_blocks);
                     }
-                    if (kv_cancel_now_(*req, blocks_needed, cap)) {
+                    if (kv_cancel_now_(*req, blocks_needed, cap, flex_held)) {
                         IMP_LOG_ERROR(
                             "Scheduler: request %d needs %d KV blocks but cache capacity is %d "
                             "(ctx_len=%d, block_size=%d) — cancelling (KV cache too small for prompt)",
@@ -267,6 +269,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
             prefill_batch.push_back(r);
             active_.push_back(r);
         }
+        flex_round_end_(it == pending_.end());
     }
 
     // 3. Re-schedule incomplete PREFILLING requests (chunked prefill), skipping
@@ -303,12 +306,39 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
 // True = the prompt cannot be held: over the grown pool and over its ceiling, or still short after
 // kKvGrowWaitMs. Under the ceiling free VRAM is short now, not for good: the request stays pending (the
 // growth is retried every round); logged once per request.
-bool Scheduler::kv_cancel_now_(Request& req, int blocks_needed, int cap) const {
+void Scheduler::flex_round_begin_() {
+    starved_now_ = false;
+    if (flex_reclaim_ && active_.empty())
+        (void)flex_reclaim_();
+}
+
+// Short of blocks: free flex recurrent slots go back first and the pool grows into what they held.
+// Returns the flex slots still committed (running sequences).
+int Scheduler::flex_reclaim_for_(int admit_blocks) {
+    if (!flex_reclaim_ || kv_manager_->can_allocate(admit_blocks))
+        return 0;
+    starved_now_ = true;
+    const FlexReclaim r = flex_reclaim_();
+    auto* kvc = kv_manager_->kv_cache();
+    if (r.freed > 0 && kvc->ceiling_blocks() > kvc->total_blocks())
+        kvc->growth().try_grow_to_now(kvc->total_blocks() + admit_blocks);
+    return r.held;
+}
+
+// kv_starved_ for the next round: set by a request left short, kept when the round ended (gate, aged
+// head, full batch) before every pending request was asked again.
+void Scheduler::flex_round_end_(bool all_asked) { kv_starved_ = starved_now_ || (kv_starved_ && !all_asked); }
+
+bool Scheduler::kv_cancel_now_(Request& req, int blocks_needed, int cap, int flex_held) const {
     if (blocks_needed <= cap)
         return false;
     const int ceiling = kv_manager_->kv_cache()->ceiling_blocks();
     if (!kv_short_wait(blocks_needed, cap, ceiling, 0))
         return true;
+    // Running flex slots hold VRAM the pool is entitled to: they drain (no new one is committed while
+    // this request waits), so the wait has an end and the window does not apply.
+    if (flex_held > 0)
+        return false;
     const auto now = std::chrono::steady_clock::now();
     if (req.kv_short_since == std::chrono::steady_clock::time_point{}) {
         req.kv_short_since = now;

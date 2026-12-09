@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/decode_length_estimate.h"
+#include "runtime/flex_reclaim.h"
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -66,6 +67,13 @@ public:
     // nothing behind could be seated either); retried next round. Lazy SSM slab answers with a slot commit (docs/internals/MEMORY.md).
     using AdmissionGateFn = std::function<bool()>;
     void set_admission_gate(AdmissionGateFn fn) { admission_gate_ = std::move(fn); }
+    // Flex recurrent slots (SSMState): hands the free ones back to the device, called with nothing running
+    // and when a request cannot get its KV blocks. kv_starved(): the last admission round left one short;
+    // the gate commits no flex slot then, so the running ones drain and the pool can grow (context first).
+    using FlexReclaim = imp::FlexReclaim;
+    using FlexReclaimFn = std::function<FlexReclaim()>;
+    void set_flex_reclaim(FlexReclaimFn fn) { flex_reclaim_ = std::move(fn); }
+    [[nodiscard]] bool kv_starved() const { return kv_starved_; }
 
     // #2486: decode tokens reserved per admitted request (admission_decode_tokens: -1 =
     // max_tokens, 0 = DecodeLengthEstimate, > 0 fixed). The engine passes -1 unless it can swap.
@@ -78,11 +86,14 @@ public:
     [[nodiscard]] int swapped_count() const;
 
 private:
-    [[nodiscard]] bool kv_cancel_now_(Request& req, int blocks_needed, int cap) const;
+    [[nodiscard]] bool kv_cancel_now_(Request& req, int blocks_needed, int cap, int flex_held) const;
     // Idle pool, prompt fits the pool but not the allocatable blocks: release idle pins.
     void release_idle_pins_if_blocked_(int blocks_needed);
     // Swap SWAPPED requests back in, oldest first; true while one still waits.
     [[nodiscard]] bool swap_in_waiting_();
+    void flex_round_begin_();
+    [[nodiscard]] int flex_reclaim_for_(int admit_blocks);
+    void flex_round_end_(bool all_asked);
     // Feeds FINISHED output lengths into decode_estimate_ (before schedule() erases them).
     void record_finished_();
     // Admission's decode promise for req (#1635), held until its blocks are written.
@@ -96,6 +107,9 @@ private:
     KVCacheManager* kv_manager_ = nullptr;  // optional, for memory-aware scheduling
     PrefixReuseLimitFn prefix_reuse_limit_;  // optional, hybrid snapshot boundary
     AdmissionGateFn admission_gate_;         // optional, lazy recurrent-slot commit
+    FlexReclaimFn flex_reclaim_;             // optional, flex recurrent slots
+    bool kv_starved_ = false;                // a request waited for KV blocks in the last admission round
+    bool starved_now_ = false;               // the same, for the round in progress
     SwapInFn swap_in_;                       // optional, KV swap-in (#2486)
     int admission_decode_mode_ = -1;
     DecodeLengthEstimate decode_estimate_;

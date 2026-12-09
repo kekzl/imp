@@ -244,7 +244,8 @@ void resolve_max_batch_size(const InitResolveCtx& c, Scheduler* scheduler) {
 // yields to one max_seq_len sequence (Flint: 32 slots cut 131072 -> 107104, 16 hold it); with per-slot
 // state it takes kLongContextAutoBatch slots (plan.h).
 void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, ShadowPlanProbe& probe,
-                             PlanResult& plan, int& ssm_reserved_slots, VRAMBudget& vram_budget) {
+                             PlanResult& plan, int& ssm_reserved_slots, int& ssm_flex_slots,
+                             VRAMBudget& vram_budget) {
     const bool hold_one_sequence = c.rc.runtime.max_batch_size <= 0 && !c.plan.max_seq_len_explicit;
     if ((plan.ok && !hold_one_sequence) || (probe.ssm_state_bytes == 0 && !hold_one_sequence) ||
         probe.max_batch_size <= 1)
@@ -263,16 +264,24 @@ void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, Shad
         return;
     // Slots without state cost no context: only a per-slot state makes the batch trade against it.
     const bool long_context = context_first && per_batch_slot > 0;
-    if (long_context)
-        fit = long_context_auto_batch(plan_fitting_batch(fit_in, per_batch_slot), probe.max_batch_size);
-    if (fit < 1 || fit >= probe.max_batch_size)
+    int flex = 0;
+    if (long_context) {
+        const LongContextSlots s = long_context_slots(plan_fitting_batch(fit_in, per_batch_slot),
+                                                      probe.max_batch_size,
+                                                      growable_backend(c.rc.vram.lazy_commit) != nullptr);
+        fit = s.batch;
+        flex = s.flex;
+    }
+    if (fit < 1 || (fit >= probe.max_batch_size && flex == 0))
         return;
+    ssm_flex_slots = flex;
     if (long_context)
         IMP_LOG_INFO(
-            "max_batch_size: auto %d -> %d: one max_seq_len=%d sequence does not fit beside %d slots of "
-            "SSM/GDN state, the context comes first (as vLLM auto-fits max_model_len) and follows the KV "
-            "pool %d slots leave (set runtime.max_batch_size for more slots at a shorter context)",
-            probe.max_batch_size, fit, c.rt.max_seq_len, probe.max_batch_size, fit);
+            "max_batch_size: auto %d -> %d, %d planned + %d flex: one max_seq_len=%d sequence does not "
+            "fit beside %d slots of SSM/GDN state, the context comes first (as vLLM auto-fits "
+            "max_model_len) and follows the KV pool the planned slots leave; a flex slot commits from "
+            "VRAM the KV pool has not grown into (set runtime.max_batch_size to plan every slot)",
+            probe.max_batch_size, fit, fit - flex, flex, c.rt.max_seq_len, probe.max_batch_size);
     else if (plan.ok)
         IMP_LOG_INFO(
             "max_batch_size: auto %d -> %d so the KV pool holds one max_seq_len=%d sequence "
@@ -285,7 +294,7 @@ void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, Shad
             "silence this, or free VRAM to raise it.",
             probe.max_batch_size, fit, probe.max_batch_size, probe.ssm_state_bytes / (1024.0 * 1024.0),
             plan.failure.over_by / (1024.0 * 1024.0), fit);
-    probe.ssm_state_bytes -= per_batch_slot * static_cast<size_t>(probe.max_batch_size - fit);
+    probe.ssm_state_bytes -= per_batch_slot * static_cast<size_t>(probe.max_batch_size - fit + flex);
     probe.max_batch_size = fit;
     c.rt.max_batch_size = fit;
     c.rc.runtime.max_batch_size = std::min(c.rc.runtime.max_batch_size, fit);
