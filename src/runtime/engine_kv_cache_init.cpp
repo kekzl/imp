@@ -716,22 +716,26 @@ struct RecurrentStateOut {
     std::unique_ptr<RecurrentSnapshotStore>& snapshots;
 };
 
-void init_ssm_state_pool(const KvInitCtx& c, int n_ssm, int ssm_reserved_slots, VRAMAllocator* alloc,
-                         Scheduler* scheduler, Scheduler::AdmissionGateFn gate, RecurrentStateOut& out) {
+void init_ssm_state_pool(const KvInitCtx& c, int n_ssm, int ssm_reserved_slots, int ssm_flex_slots,
+                         VRAMAllocator* alloc, Scheduler* scheduler, Scheduler::AdmissionGateFn gate,
+                         Scheduler::FlexReclaimFn reclaim, RecurrentStateOut& out) {
     const auto& mcfg = c.mcfg;
     int conv_ch = mcfg.ssm_conv_channels();
     int n_heads = mcfg.ssm_dt_rank;
     int hd = (n_heads > 0) ? mcfg.ssm_inner_size / n_heads : 0;
     out.ssm_state = std::make_unique<SSMState>();
     // Lazy: reserve every slot, commit one per admitted sequence
-    // (scheduler admission gate below). The plan above charged the
-    // whole slab either way.
+    // (scheduler admission gate below). The plan above charged every
+    // slot but the flex ones (plan.h long_context_slots).
     const bool ssm_pool_ok = out.ssm_state->init(
         n_ssm, c.rt.max_batch_size, conv_ch, mcfg.ssm_conv_kernel, n_heads, hd, mcfg.ssm_state_size,
         c.rt.ssm_state_dtype, alloc, ssm_reserved_slots, c.rc.vram.lazy_commit ? vmm_backend() : nullptr,
-        batch_verify_spare_slots(c.rc, &c.model, c.rt.max_batch_size), c.model.ple_state_bytes());
-    if (ssm_pool_ok && out.ssm_state->lazy() && scheduler)
+        batch_verify_spare_slots(c.rc, &c.model, c.rt.max_batch_size), c.model.ple_state_bytes(),
+        ssm_flex_slots);
+    if (ssm_pool_ok && out.ssm_state->lazy() && scheduler) {
         scheduler->set_admission_gate(std::move(gate));
+        scheduler->set_flex_reclaim(std::move(reclaim));
+    }
     if (must_refuse_without_ssm_state(n_ssm, ssm_pool_ok)) {
         // NOT "continuing without it": a GDN/SSM layer with a missing
         // recurrent state reads a null slab and produces garbage for
@@ -791,9 +795,10 @@ void init_recurrent_snapshots(const KvInitCtx& c, KVCacheManager& kvm, Scheduler
     }
 }
 
-void init_recurrent_state(const KvInitCtx& c, KVCacheManager& kvm, int ssm_reserved_slots,
+void init_recurrent_state(const KvInitCtx& c, KVCacheManager& kvm, int ssm_reserved_slots, int ssm_flex_slots,
                           VRAMAllocator* alloc, Scheduler* scheduler, Scheduler::AdmissionGateFn gate,
-                          Scheduler::PrefixReuseLimitFn reuse_limit, RecurrentStateOut out) {
+                          Scheduler::FlexReclaimFn reclaim, Scheduler::PrefixReuseLimitFn reuse_limit,
+                          RecurrentStateOut out) {
     if (c.mcfg.ssm_inner_size <= 0)
         return;
     int n_ssm = 0;
@@ -801,7 +806,8 @@ void init_recurrent_state(const KvInitCtx& c, KVCacheManager& kvm, int ssm_reser
         if (c.model.layer(i).ssm_in.data != nullptr)
             n_ssm++;
     if (n_ssm > 0)
-        init_ssm_state_pool(c, n_ssm, ssm_reserved_slots, alloc, scheduler, std::move(gate), out);
+        init_ssm_state_pool(c, n_ssm, ssm_reserved_slots, ssm_flex_slots, alloc, scheduler, std::move(gate),
+                            std::move(reclaim), out);
     // PLE conv rows live in the SSM slab tail (layer_extras_ple.cpp): no slab, no PLE state.
     if (const size_t ple = c.model.ple_state_bytes();
         ple > 0 && (!out.ssm_state || out.ssm_state->extra_bytes() < ple))
@@ -959,7 +965,9 @@ bool Engine::init_kv_cache() {
                                                ssm_reserved_slots);
     PlanResult plan = plan_memory(shadow_plan_input(probe));
     IMP_LOG_INFO("%s", shadow_plan_report(probe, plan, vram_budget.kv_max_blocks).c_str());
-    clamp_max_batch_to_plan(ictx, scheduler_.get(), probe, plan, ssm_reserved_slots, vram_budget);
+    int ssm_flex_slots = 0;
+    clamp_max_batch_to_plan(ictx, scheduler_.get(), probe, plan, ssm_reserved_slots, ssm_flex_slots,
+                            vram_budget);
     // Mode-2 weight caches stop at the plan's grant and leave its KV pool free (vram_budget.h).
     apply_plan_to_weight_caches(vram_budget, plan, probe.distributable_bytes, mcfg.is_nvfp4_prequant);
     const int plan_blocks = kv_blocks_from_plan(resolved_engine_config(config_, rt_), plan, vram_budget);
@@ -1071,8 +1079,9 @@ bool Engine::init_kv_cache() {
     scheduler_->set_kv_manager(kv_manager_.get());
 
     init_recurrent_state(
-        ctx, *kv_manager_, ssm_reserved_slots, &vram_alloc_, scheduler_.get(),
+        ctx, *kv_manager_, ssm_reserved_slots, ssm_flex_slots, &vram_alloc_, scheduler_.get(),
         [this] { return stop_.recurrent_slot_admissible(*scheduler_); },
+        [this] { return stop_.reclaim_flex_slots(*scheduler_); },
         [this](Request& r) { return stop_.hybrid_prefix_reuse_limit(r, serial_.snapshot_inputs()); },
         {ssm_state_, d_ssm_seq_slots_, h_ssm_seq_slots_, recurrent_snapshots_});
     init_swa_snapshots(

@@ -66,9 +66,11 @@ void resolve_max_batch_size(const InitResolveCtx& c, Scheduler* scheduler);
 [[nodiscard]] const NativeCacheDemand& native_cache_demand(const InitResolveCtx& c);
 // The SSM/GDN state is batch-shaped and mandatory: clamps the batch to what the memory plan fits (MEMORY.md
 // I4, D14); an auto batch also yields to one max_seq_len sequence. Re-plans probe/plan at the clamped
-// batch, writes rt, the runtime config, the admission cap, the spare slots and the SWA group.
+// batch, writes rt, the runtime config, the admission cap, the spare slots, the flex slots (plan.h
+// long_context_slots) and the SWA group.
 void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, ShadowPlanProbe& probe,
-                             PlanResult& plan, int& ssm_reserved_slots, VRAMBudget& vram_budget);
+                             PlanResult& plan, int& ssm_reserved_slots, int& ssm_flex_slots,
+                             VRAMBudget& vram_budget);
 // DSpark (spec/spec_dspark.cpp) drafts for one sequence: loads it, then clamps the batch before the KV pool
 // and the decode graphs are sized. false = the load failed.
 [[nodiscard]] bool init_dspark(SpecDecoder& spec, bool offloaded, EngineRuntimeState& rt, RuntimeConfig& rc,

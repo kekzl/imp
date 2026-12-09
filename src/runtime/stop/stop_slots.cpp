@@ -12,6 +12,7 @@
 #include "runtime/scheduler.h"
 #include "core/logging.h"
 
+#include <cuda_runtime.h>
 #include <stdexcept>
 #include <string>
 
@@ -123,8 +124,45 @@ bool StopAndSnapshot::recurrent_slot_admissible(const Scheduler& sched) {
     const int pos = static_cast<int>(free_recurrent_slots_.size()) - 1 - waiting;
     if (pos < 0)
         return true;  // max_batch_size holds the line, not this gate
-    // acquire_recurrent_slot_ pops from the back: commit the slot this request will get.
-    return ssm->ensure_slot(free_recurrent_slots_[static_cast<size_t>(pos)]);
+    // acquire_recurrent_slot_ pops from the back: commit the slot this request will get. A free
+    // slot that is still committed goes first, so a flex commit is asked for only when none is.
+    int& slot = free_recurrent_slots_[static_cast<size_t>(pos)];
+    if (!ssm->slot_committed(slot))
+        for (int i = 0; i < pos; ++i)
+            if (ssm->slot_committed(free_recurrent_slots_[static_cast<size_t>(i)])) {
+                std::swap(slot, free_recurrent_slots_[static_cast<size_t>(i)]);
+                break;
+            }
+    // A flex commit leaves the K/V gather free that KV growth leaves (KVPoolGrowth::keep_beside).
+    const size_t keep = svc_.kv_cache ? svc_.kv_cache->growth().kept_beside() : 0;
+    return ssm->ensure_slot(slot, /*allow_flex=*/!sched.kv_starved(), keep);
+}
+
+FlexReclaim StopAndSnapshot::reclaim_flex_slots(const Scheduler& sched) {
+    SSMState* ssm = svc_.ssm_state.get();
+    if (!ssm || ssm->flex_committed() == 0)
+        return {};
+    // Admitted requests pop the last `waiting` entries at prefill: those stay committed.
+    int waiting = 0;
+    for (const int id : sched.active_ids())
+        if (!svc_.recurrent_slot_of.contains(id))
+            ++waiting;
+    const int n = static_cast<int>(free_recurrent_slots_.size()) - waiting;
+    int freed = 0;
+    for (int i = 0; i < n && ssm->flex_committed() > 0; ++i) {
+        const int s = free_recurrent_slots_[static_cast<size_t>(i)];
+        if (!ssm->slot_committed(s))
+            continue;
+        // A finished request's snapshot copy may still read the slab on a stream.
+        if (freed == 0)
+            IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
+        if (ssm->decommit_slot(s))
+            ++freed;
+    }
+    if (freed > 0)
+        IMP_LOG_INFO("SSM state: %d flex slot(s) handed back, %d still running, %.0f MiB committed", freed,
+                     ssm->flex_committed(), ssm->committed_bytes() / (1024.0 * 1024.0));
+    return {.freed = freed, .held = ssm->flex_committed()};
 }
 
 int StopAndSnapshot::recurrent_slot(int req_id) const {

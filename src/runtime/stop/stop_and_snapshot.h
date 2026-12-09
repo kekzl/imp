@@ -6,6 +6,7 @@
 // snapshot?); Engine acts on the request lifecycle (finish, cancel, the decode pipeline drain).
 
 #include "runtime/engine_services.h"
+#include "runtime/flex_reclaim.h"
 #include "runtime/phrase_ban.h"
 #include "runtime/stop_mask.h"
 #include "memory/vram_owned.h"
@@ -125,6 +126,9 @@ public:
     // Scheduler admission gate: the slot the next acquire will hand out is committed (lazy SSM
     // slab), or there is no slab to commit. sched: its live requests pop before this one.
     [[nodiscard]] bool recurrent_slot_admissible(const Scheduler& sched);
+    // Scheduler::set_flex_reclaim: decommits free flex slots (SSMState::flex_committed) after a device
+    // sync.
+    FlexReclaim reclaim_flex_slots(const Scheduler& sched);
     // After warmup: hand the free slots the graph prewarm touched back to the lazy slab.
     void trim_recurrent_slots_after_warmup();
     std::vector<int>& free_slots() noexcept { return free_recurrent_slots_; }

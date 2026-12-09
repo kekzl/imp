@@ -194,4 +194,19 @@ inline constexpr int kLongContextAutoBatch = 8;
     return state_fit < 1 ? state_fit : std::min({kLongContextAutoBatch, max_batch, state_fit});
 }
 
+// With a lazy state pool the batch keeps every slot whose state fits at all: the plan charges the
+// long_context_auto_batch() slots, the others are flex slots committed from VRAM the KV pool has not
+// grown into (SSMState::ensure_slot). Without a lazy pool the batch is the planned slots. Pure.
+struct LongContextSlots {
+    int batch = 0;  // max_batch_size
+    int flex = 0;   // of those, not charged by the plan
+};
+[[nodiscard]] constexpr LongContextSlots long_context_slots(int state_fit, int max_batch, bool lazy_pool) {
+    const int planned = long_context_auto_batch(state_fit, max_batch);
+    if (!lazy_pool || planned < 1)
+        return {planned, 0};
+    const int batch = std::min(state_fit, max_batch);
+    return {batch, batch - planned};
+}
+
 }  // namespace imp

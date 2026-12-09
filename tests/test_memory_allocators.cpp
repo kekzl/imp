@@ -530,6 +530,37 @@ TEST(SSMStateLazy, ReservedSlotsCommitAtInit) {
     vram_reserved_uncommitted_add(-guard);
 }
 
+// Flex slots: the plan charged 2 of 4 live slots, so the ledger holds 2 strides and a third live
+// commit draws on none of it. allow_flex=false (a request waits for KV) refuses exactly that commit.
+TEST(SSMStateLazy, FlexSlotsCarryNoCharge) {
+    FakeBackend be;
+    const std::ptrdiff_t guard = 1 << 20;
+    vram_reserved_uncommitted_add(guard);
+    const size_t ledger0 = vram_reserved_uncommitted_bytes();
+    {
+        SSMState st;
+        ASSERT_TRUE(st.init(/*n_ssm_layers=*/2, /*max_sequences=*/4, /*conv_channels=*/64, /*conv_kernel=*/4,
+                            /*n_heads=*/2, /*head_dim_ssm=*/8, /*state_size=*/17, QType::F32,
+                            /*alloc=*/nullptr, /*n_reserved=*/0, &be, /*n_reserved_lazy=*/0,
+                            /*extra_bytes_per_slot=*/0, /*n_flex=*/2));
+        EXPECT_EQ(st.flex_slots(), 2);
+        EXPECT_EQ(vram_reserved_uncommitted_bytes(), ledger0 + 2 * kSsmStride) << "2 planned slots pending";
+        ASSERT_TRUE(st.ensure_slot(0, /*allow_flex=*/false));
+        ASSERT_TRUE(st.ensure_slot(1, /*allow_flex=*/false));
+        EXPECT_EQ(vram_reserved_uncommitted_bytes(), ledger0) << "both planned slots committed";
+        EXPECT_EQ(st.flex_committed(), 0);
+        EXPECT_FALSE(st.ensure_slot(2, /*allow_flex=*/false)) << "the third live slot is a flex slot";
+        EXPECT_EQ(st.committed_slots(), 2);
+        ASSERT_TRUE(st.ensure_slot(2));
+        ASSERT_TRUE(st.ensure_slot(3));
+        EXPECT_EQ(st.flex_committed(), 2);
+        EXPECT_EQ(vram_reserved_uncommitted_bytes(), ledger0) << "a flex commit moves no charge";
+        ASSERT_TRUE(st.ensure_slot(1, /*allow_flex=*/false)) << "a committed slot is not asked again";
+    }
+    EXPECT_EQ(vram_reserved_uncommitted_bytes(), ledger0) << "nothing pending leaves with the pool";
+    vram_reserved_uncommitted_add(-guard);
+}
+
 // acquire() hands out the lowest free id, also after ids were freed out of order and after the
 // pool grew: the grown tail stays unreferenced while a lower id is free.
 TEST(BlockPoolSlots, TheLowestFreeIdGoesOutFirst) {

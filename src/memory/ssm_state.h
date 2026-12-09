@@ -3,6 +3,8 @@
 #include "core/tensor.h"
 #include "memory/backend.h"
 #include <cuda_runtime.h>
+#include <algorithm>
+#include <cstddef>
 #include <vector>
 
 namespace imp {
@@ -40,7 +42,7 @@ public:
                             int n_heads, int head_dim_ssm, int state_size, QType h_dtype = QType::F32,
                             VRAMAllocator* alloc = nullptr, int n_reserved = 0,
                             Backend* lazy_backend = nullptr, int n_reserved_lazy = 0,
-                            size_t extra_bytes_per_slot = 0);
+                            size_t extra_bytes_per_slot = 0, int n_flex = 0);
 
     // Get pointers into the state pool for a given sequence and SSM layer index.
     void* conv_state(int seq_id, int ssm_layer_idx);
@@ -101,7 +103,13 @@ public:
     // every valid slot. Does not zero the slab: every acquisition is followed by
     // reset_sequence() or a snapshot restore on the engine stream, and a memset here would
     // race that restore.
-    [[nodiscard]] bool ensure_slot(int slot);
+    // Flex slots (init's n_flex, lazy pool only): the plan charged max_sequences - n_flex live
+    // slots. A live commit past that count has no charge: it needs free VRAM beyond every pending
+    // charge, the headroom and flex_keep_bytes, and allow_flex (false while a request waits for KV).
+    [[nodiscard]] bool ensure_slot(int slot, bool allow_flex = true, size_t flex_keep_bytes = 0);
+    int flex_slots() const { return n_flex_; }
+    // Live slots committed past the planned count: what decommit_slot() hands back to the KV pool.
+    int flex_committed() const { return std::max(0, n_live_committed_ - (max_sequences_ - n_flex_)); }
     // Lazy pool: hand a committed slot's pages back to the driver (the address stays
     // reserved, so graphs that step to it by id stay valid). Used once, after warmup, which
     // had touched every slot capturing the decode graphs. False when the slot was not
@@ -141,6 +149,9 @@ private:
     // Slots whose refusal was logged: admission asks every pass (23884 lines in 5 min, Qwen4 8 slots).
     std::vector<bool> refusal_logged_;
     int n_committed_ = 0;
+    int n_flex_ = 0;                     // live slots the plan did not charge
+    int n_live_committed_ = 0;           // committed slots below max_sequences_
+    std::ptrdiff_t pending_charge_ = 0;  // this pool's share of vram_reserved_uncommitted_bytes()
 };
 
 }  // namespace imp
