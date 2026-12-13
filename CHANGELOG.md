@@ -4,6 +4,12 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.80.1] - 2026-12-13
+
+### Changed
+- spec: DFlash2 drafter on Qwen4-35B-A3B hands slow verify windows back to plain decode and keeps its context across the burst (4602-token prompt 244.4 -> 270.2 tok/s, plain 287.7) (#3642)
+- qwen4: Qwen4-35B-A3B single-stream decode 291.0 -> 300.3 tok/s (RTX 5090, NVFP4): the hyper-connection read prefetches the next kernel's weights into L2, outputs bit-identical (#3643)
+
 ## [0.80.0] - 2026-12-09
 
 ### Added
