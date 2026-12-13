@@ -38,10 +38,11 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
 
 // n = 1: grouped_rmsnorm + low = silu(normed @ down^T / hc) + inj = 2*sigmoid(normed @ inject^T / hc) in
 // one kernel, bit-identical to the separate kernels. False (nothing launched): n != 1, hc > 8, d % 8,
-// hc*d % 16, hc*d > 16384, an x/w/normed/weight pointer not 16-byte aligned or a non-FP16 operand.
+// hc*d % 16, hc*d > 16384, an x/w/normed/weight pointer not 16-byte aligned or a non-FP16 operand. prefetch:
+// immutable weights the next kernel reads, pulled into L2 while this latency-bound kernel leaves DRAM idle.
 [[nodiscard]] bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const Tensor* inject,
                                   Tensor& normed, Tensor& low, Tensor& inj, int hc, int d, float eps,
-                                  cudaStream_t stream);
+                                  cudaStream_t stream, const Tensor* prefetch = nullptr);
 
 // n = 1: gemm(low, up) + hc_mix in one kernel, bit-identical to the pair. False (nothing launched):
 // hc != 4, n != 1, lowrank % 16, a shape mismatch, low/up not 16-byte aligned or a non-FP16 operand.
