@@ -27,7 +27,7 @@ namespace imp {
 
 struct Request;
 class StopAndSnapshot;
-class MtpDrafter;
+class SpecDecoder;
 class MropeBinder;
 
 class DecodeGraphRunner {
@@ -124,8 +124,8 @@ public:
     };
 
     // stop, mtp, mrope: sibling members of Engine, bound in its member initializer (not used there).
-    DecodeGraphRunner(EngineServices svc, StopAndSnapshot& stop, MtpDrafter& mtp, MropeBinder& mrope)
-        : svc_(svc), stop_(stop), mtp_(mtp), mrope_(mrope) {}
+    DecodeGraphRunner(EngineServices svc, StopAndSnapshot& stop, SpecDecoder& spec, MropeBinder& mrope)
+        : svc_(svc), stop_(stop), spec_(spec), mrope_(mrope) {}
     DecodeGraphRunner(const DecodeGraphRunner&) = delete;
     DecodeGraphRunner& operator=(const DecodeGraphRunner&) = delete;
 
@@ -239,7 +239,7 @@ private:
 
     EngineServices svc_;
     StopAndSnapshot& stop_;  // sampling params, stop/think checks, banned ids, recurrent state
-    MtpDrafter& mtp_;        // chained rows' MTP carry
+    SpecDecoder& spec_;      // chained rows: MTP carry, block drafter feature row
     MropeBinder& mrope_;     // Qwen3-VL single-row M-RoPE positions
     BatchedPipeline pipe_;
     // Mapped-pinned block-table patch staging for the chain-advance kernel

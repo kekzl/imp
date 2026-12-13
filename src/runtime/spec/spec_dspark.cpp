@@ -21,6 +21,11 @@
 
 namespace imp {
 
+namespace {
+// Plain-step feature rows kept before one append (cfg::kSpecBurst steps between two arms).
+constexpr size_t kDsparkStashRows = 128;
+}  // namespace
+
 bool SpecDecoder::load_dspark(bool offloaded) {
     const std::string& dir = svc_.rc.speculative->dspark_model;
     if (dir.empty())
@@ -48,6 +53,12 @@ bool SpecDecoder::load_dspark(bool offloaded) {
                       feat_bytes >> 20);
         return false;
     }
+    dspark_stash_ = VramOwned<char>(svc_.vram, kDsparkStashRows * dr->feature_dim() * sizeof(half),
+                                    "dspark_stash");
+    if (!dspark_stash_) {
+        IMP_LOG_ERROR("speculative.dspark_model: plain-step row buffer allocation failed");
+        return false;
+    }
     // Tap after layer id (HF hidden_states[id + 1]): taps at id - 1 / id + 1 measured lower tok/verify for
     // both checkpoints (PERF_LOG 2026-11-01).
     feature_tap_configure(svc_.executor->steering().feature_tap, dr->target_layer_ids(), mc.n_layers,
@@ -68,6 +79,7 @@ void SpecDecoder::dspark_prefill_feed(const Request& req, int offset, int n) {
     if (req.id != dspark_req_) {
         dspark_->reset();
         dspark_req_ = req.id;
+        dspark_stash_n_ = 0;
     }
     dspark_->append_ctx(reinterpret_cast<const half*>(dspark_feat_.get()), dspark_->feature_dim(), n, offset,
                         svc_.decode_stream);
@@ -92,6 +104,7 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 std::vector<int32_t> SpecDecoder::dspark_draft(const Request& req) {
     if (!dspark_ || req.id != dspark_req_ || req.output_tokens.empty())
         return {};
+    dspark_stash_flush_(req.context_len() - 1);  // the anchor row comes with the verify
     if (svc_.rc.diagnostics->spec_trace)
         IMP_LOG_INFO("[dspark] draft anchor=%d pos=%d ctx_rows=%d next_pos=%d", req.output_tokens.back(),
                      req.context_len() - 1, dspark_->ctx_rows(), dspark_->next_pos());
@@ -121,6 +134,57 @@ void SpecDecoder::dspark_post_verify(int rows, int pos0) {
     dspark_->append_ctx(reinterpret_cast<const half*>(dspark_feat_.get()), dspark_->feature_dim(), rows, pos0,
                         svc_.decode_stream);
     g_dspark_timing.append_ms += ms_since(t0);
+}
+
+void SpecDecoder::dspark_stash_row(const std::vector<std::shared_ptr<Request>>& rows, int pos_bias,
+                                   cudaStream_t stream) {
+    if (!dspark_ || rows.size() != 1 || rows[0]->id != dspark_req_)
+        return;
+    const int pos = rows[0]->context_len() - 1 + pos_bias;
+    // A step at a kept position supersedes it and the rows after; a step past the kept run starts a new one.
+    if (pos > dspark_stash_pos0_ + dspark_stash_n_ || dspark_stash_n_ == static_cast<int>(kDsparkStashRows))
+        dspark_stash_flush_(pos);
+    if (dspark_stash_n_ == 0 || pos < dspark_stash_pos0_)
+        dspark_stash_pos0_ = pos;
+    dspark_stash_n_ = pos - dspark_stash_pos0_;
+    const size_t ld = static_cast<size_t>(dspark_->feature_dim()) * sizeof(half);
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(dspark_stash_.get() + (static_cast<size_t>(dspark_stash_n_) * ld),
+                                       dspark_feat_.get(), ld, cudaMemcpyDeviceToDevice, stream));
+    ++dspark_stash_n_;
+}
+
+void SpecDecoder::dspark_stash_flush_(int end_pos) {
+    const int n = std::min(dspark_stash_n_, end_pos - dspark_stash_pos0_);
+    dspark_stash_n_ = 0;
+    if (n <= 0)
+        return;
+    dspark_->append_ctx(reinterpret_cast<const half*>(dspark_stash_.get()), dspark_->feature_dim(), n,
+                        dspark_stash_pos0_, svc_.decode_stream);
+}
+
+bool SpecDecoder::dspark_time_poor(Request& req, std::chrono::steady_clock::time_point t0,
+                                   int emitted) const {
+    if (!dspark_)
+        return false;
+    const int out = static_cast<int>(req.output_tokens.size());
+    if (req.spec_win_verifies == 0) {
+        req.spec_win_t0_ms = std::chrono::duration<double, std::milli>(t0.time_since_epoch()).count();
+        req.spec_win_pos = out - emitted;
+    }
+    ++req.spec_win_verifies;
+    if (req.spec_win_verifies < (req.spec_win_established ? 32 : 8))
+        return false;
+    // The plain burst priced a context within 4096 tokens of this one, else unknown: a plain step slows with
+    // the context (291.5 tok/s at 41 prompt tokens, 289.1 at 4602).
+    const int ctx = req.context_len();
+    const bool near = ctx - plain_ctx_ <= 4096 && plain_ctx_ - ctx <= 4096;
+    const bool stop = spec_time_stop({.verifies = req.spec_win_verifies,
+                                      .win_ms = spec_clock_ms() - req.spec_win_t0_ms,
+                                      .win_tokens = out - req.spec_win_pos,
+                                      .plain_ms_per_tok = near ? plain_ms_per_tok_ : 0.0});
+    req.spec_win_established = true;
+    req.spec_win_verifies = 0;
+    return stop;
 }
 
 }  // namespace imp

@@ -17,6 +17,7 @@
 #include "runtime/suffix_draft.h"
 #include "memory/vram_owned.h"
 
+#include <chrono>
 #include <cuda_runtime.h>
 
 #include <cstdint>
@@ -29,6 +30,12 @@ namespace imp {
 struct Request;
 class TokenRecycleTable;
 class DSparkDrafter;  // src/runtime/dspark_drafter.h
+
+// Steady clock in ms, for the speculation economics.
+[[nodiscard]] inline double spec_clock_ms() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 class SpecDecoder {
 public:
@@ -125,9 +132,20 @@ public:
     // it.
     [[nodiscard]] bool load_dspark(bool offloaded);
     [[nodiscard]] bool dspark_on() const noexcept { return dspark_ != nullptr; }
+    // One verify of `emitted` tokens started at t0: true when the block drafter's wall-time window says
+    // stop (spec_time_stop). The first window of an arm is judged at 8 verifies, each later one whole at 32:
+    // judged per verify, a slow stretch of a winning request cost it 128 plain tokens (Qwen4-35B-A3B +
+    // DFlash2, 4500-token code: 434.1 vs 512.2 tok/s).
+    [[nodiscard]] bool dspark_time_poor(Request& req, std::chrono::steady_clock::time_point t0,
+                                        int emitted) const;
     void dspark_prefill_feed(const Request& req, int offset, int n);
     std::vector<int32_t> dspark_draft(const Request& req);
     void dspark_post_verify(int rows, int pos0);
+    // Plain decode step of the drafter's request (one row, position context_len - 1 + pos_bias): keeps its
+    // feature row; dspark_draft appends the kept rows before it proposes. Without them a re-armed request
+    // drafts over a context gap (0 of 14 accepted after a 128-token burst, Qwen4-35B-A3B + DFlash2).
+    void dspark_stash_row(const std::vector<std::shared_ptr<Request>>& rows, int pos_bias,
+                          cudaStream_t stream);
 
     // ── Counters (#1321) ──
     // Engine thread and tests only; /metrics reads them through Engine::metrics_snapshot().
@@ -165,6 +183,12 @@ private:
     std::unique_ptr<DSparkDrafter> dspark_;
     VramOwned<char> dspark_feat_;
     int dspark_req_ = -1;  // request whose context the drafter holds
+    mutable double plain_ms_per_tok_ = 0.0;  // maybe_rearm writes both
+    mutable int plain_ctx_ = 0;
+    VramOwned<char> dspark_stash_;  // [kDsparkStashRows, feature_dim] FP16, plain-step rows not yet appended
+    int dspark_stash_n_ = 0;
+    int dspark_stash_pos0_ = 0;
+    void dspark_stash_flush_(int end_pos);  // appends the rows below end_pos
 
     SpecVerifier verifier_{svc_, mtp_};  // after mtp_: reads its draft depth
 };

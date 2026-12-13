@@ -4,6 +4,26 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-13 · DFlash2 on Qwen4-35B-A3B: plain bursts feed the drafter, wall-time give-up (4602-token prompt 244.4 -> 270.2 tok/s)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4 + `speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`, imp-server, 1 slot, `enable_thinking=false`, top_p 0.95, top_k 20, seed 7, request wall including prefill. Arms alternate per server start; the first request of a start is dropped (cold prefill). Before = v0.80.0, plain = `runtime.max_batch_size=1` without drafter.
+
+| Request | v0.80.0 tok/s | this tok/s | plain tok/s |
+|---|---|---|---|
+| 4602-token prompt, 700 tokens, T 0 / 1.0 | 217.1-252.8, mean 244.4 (5 starts) | 268.1-273.2, mean 270.2 (2 starts) | 285.5-289.1, mean 287.7 (3 starts) |
+| prose (600 words), T 0 | 289.8-290.1 (2 starts) | 273.2-288.0 (2 starts) | 289.1-291.5 (2 starts) |
+| code (ISO 8601 parser), T 0 | 573.6-579.0 | 573.7 / 578.9 | |
+| arithmetic (two trains), T 0 | 621.7-630.9 | 625.8 / 631.0 | |
+| code / arithmetic, T 0.7 | 528.0 / 597.9 | 528.4 / 598.2 | |
+
+- Defect: a given-up request decodes a 128-token plain burst whose feature rows never reached the drafter. v0.80.0 re-armed over that context gap: 4 of 6 give-ups per start on the long prompt read `draft-poor: verifies=2 accepted=0/14`. Now every plain step keeps its tap row (one D2D copy) and the next draft appends them: 1 such give-up per start.
+- Rule (`spec_time_stop`): a window stops when its ms per emitted token exceed the plain burst measured in the same server (first window at 8 verifies, later ones whole at 32). Plain speed unknown: only a window under 2.7 tokens per verify stops to measure it.
+- Two rule variants lost and are not in: judged at every verify, a 4500-token code generation ran 434.1 against 512.2 tok/s; with a 3.5 tokens per verify probe bound the arithmetic answer at T 0.7 ran 433.2 against 597.0.
+- Coherence set on this build (4602-token prompt, 4500-token generation, second turn, thinking on): 264.4 / 514.2 / 582.2 / 343.7 tok/s, distinct-4gram 1.00 / 0.87 / 1.00 / 0.98, 0 server errors.
+- Still open: the long prompt stays 6 % under plain decode (270.2 vs 287.7).
+
+---
+
 ## 2026-12-09 · Sampled requests draft with DFlash2 on Qwen4-35B-A3B (T 0.7 / 1.0: 273 -> 396 tok/s over 6 chats)
 
 RTX 5090, Qwen4-35B-A3B-NVFP4 + `speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`, imp-server, 1 slot, `enable_thinking=false`, top_p 0.95, top_k 20, seed 7, request wall including prefill, 1 round. Baseline `runtime.max_batch_size=1`, no drafter.

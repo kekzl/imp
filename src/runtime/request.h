@@ -153,6 +153,13 @@ struct Request {
     long long spec_emitted = 0;
     bool spec_ngram_given_up = false;
     int spec_last_giveup_pos = 0;  // output size at last give-up (burst re-arm)
+    // Block drafter time economics (spec_time_stop): wall window of verifies since the last arm, and the
+    // clock at the last give-up (the burst after it prices plain decode).
+    int spec_win_verifies = 0;
+    bool spec_win_established = false;  // this arm passed its first window
+    int spec_win_pos = 0;
+    double spec_win_t0_ms = 0.0;
+    double spec_giveup_ms = 0.0;
     // Sticky acceptance verdict: structured-but-mutating content (number tables) re-trips the
     // acceptance economics after every re-arm window; once doomed, give-up is final for this request.
     bool spec_acceptance_doomed = false;

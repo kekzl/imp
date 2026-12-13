@@ -16,7 +16,7 @@
 #include "runtime/engine_internal.h"
 #include "runtime/lora/lora_rows_bind.h"
 #include "runtime/request.h"
-#include "runtime/spec/mtp_drafter.h"
+#include "runtime/spec/spec_decoder.h"
 #include "runtime/stop/stop_and_snapshot.h"
 #include "runtime/stop_mask.h"
 
@@ -322,7 +322,8 @@ bool DecodeGraphRunner::enqueue_next(int parity, CudaGraphRunner& runner, int ca
     if (!chain_forward(parity, runner, captured_max_ctx, stream))
         return false;
     // The chained step's input is the in-flight token, one past the host-visible context.
-    mtp_.carry_rows(bd.rows, 1, stream);
+    spec_.mtp().carry_rows(bd.rows, 1, stream);
+    spec_.dspark_stash_row(bd.rows, 1, stream);
 
     auto& ex = *svc_.executor;
     ex.sampler().set_sample_parity(parity);
