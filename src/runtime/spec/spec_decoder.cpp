@@ -88,6 +88,14 @@ void SpecDecoder::maybe_rearm(Request& req) const {
         return;
     if (static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos < cfg::kSpecBurst)
         return;
+    const int burst = static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos;
+    if (dspark_ != nullptr && req.spec_giveup_ms > 0.0 && burst > 0) {
+        plain_ms_per_tok_ = (spec_clock_ms() - req.spec_giveup_ms) / burst;
+        plain_ctx_ = req.context_len();
+        IMP_LOG_DEBUG("[dspark] plain burst: %d tokens, %.2f ms per token", burst, plain_ms_per_tok_);
+    }
+    req.spec_win_verifies = 0;
+    req.spec_win_established = false;
     req.spec_ngram_given_up = false;
     req.spec_consecutive_misses = std::max(0, scfg.give_up_after - 2);
     req.spec_verifies = 0;

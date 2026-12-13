@@ -125,6 +125,20 @@ TEST(SpecGates, SampledMoeVerifyNeedsBlockDrafterOnHostRows) {
     EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true, .experts_host_rows = true}));
 }
 
+// Block drafter wall-time rule. Qwen4-35B-A3B + DFlash2: prose window 8 verifies, 76.9 ms, 20 tokens against
+// plain 3.63 ms per token stops; code window 8 verifies, 80.2 ms, 29 tokens runs on.
+TEST(SpecGates, TimeStopPricesAWindowAgainstPlainDecode) {
+    EXPECT_FALSE(
+        imp::spec_time_stop({.verifies = 7, .win_ms = 500.0, .win_tokens = 7, .plain_ms_per_tok = 3.63}));
+    EXPECT_TRUE(
+        imp::spec_time_stop({.verifies = 8, .win_ms = 76.9, .win_tokens = 20, .plain_ms_per_tok = 3.63}));
+    EXPECT_FALSE(
+        imp::spec_time_stop({.verifies = 8, .win_ms = 80.2, .win_tokens = 29, .plain_ms_per_tok = 3.63}));
+    // Plain speed unknown: only a window under 2.7 tokens per verify stops to measure it.
+    EXPECT_TRUE(imp::spec_time_stop({.verifies = 8, .win_ms = 76.9, .win_tokens = 21}));
+    EXPECT_FALSE(imp::spec_time_stop({.verifies = 8, .win_ms = 76.0, .win_tokens = 24}));
+}
+
 TEST(SpecGates, HybridSlabMatchesOnlyAtTheCommittedRow) {
     const int K = 16;
     for (int j = 0; j <= K; ++j)

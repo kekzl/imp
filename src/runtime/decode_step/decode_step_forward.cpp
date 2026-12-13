@@ -309,6 +309,7 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
         (void)graph_runner.execute(dec_stream);
         spec_.mtp().carry_rows(valid_decode, 0,
                                dec_stream);  // before graph_.enter chains a forward over the hidden
+        spec_.dspark_stash_row(valid_decode, 0, dec_stream);
 
         if (logits_out.data == nullptr) {
             logits_out = svc_.executor->get_logits_view(gpu_batch.n_sequences);
@@ -346,6 +347,7 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
     } else {
         svc_.executor->forward_logits(state, decode_logits_out, dec_stream);
         spec_.mtp().carry_rows(valid_decode, 0, dec_stream);
+        spec_.dspark_stash_row(valid_decode, 0, dec_stream);
         steering_.cfg_combine_rows(valid_decode, decode_logits_out, dec_stream);
         if (s_timing)
             tp2 = std::chrono::steady_clock::now();

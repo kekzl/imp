@@ -357,7 +357,7 @@ private:
     StopAndSnapshot stop_{services_};
     // Decode pipeline, constrained pipeline, async graph loop (decode_graph/); after stop_ and spec_,
     // which it holds by reference.
-    DecodeGraphRunner graph_{services_, stop_, spec_.mtp(), mrope_};
+    DecodeGraphRunner graph_{services_, stop_, spec_, mrope_};
     // StreamingLLM valve, middle-block eviction, KV swap to host (kv_pressure/); writes rt_ (the valve).
     KvPressure kv_pressure_{services_, rt_, config_};
     // Inkling2-Loop pool bind, slot resume, prefix-reuse cap, cross-slot snapshots (inkling/); creates

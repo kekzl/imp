@@ -112,6 +112,25 @@ constexpr SpecEconVerdict spec_economics(const SpecEconState& s) {
     return {.stop = s.accepted * 100 < s.drafted * 15, .final = true};
 }
 
+// Block drafter priced on wall time: a window of >= 8 verifies stops when its ms per emitted token exceed
+// plain decode's (plain_ms_per_tok, measured over a give-up burst). Plain unknown (0): a window under the 2.7
+// tokens per verify break-even stops once to measure it (Qwen4-35B-A3B + DFlash2: prose 2.5, an arithmetic
+// answer opens at 3.0 and runs 597.0 tok/s; stopped there it ran 433.2).
+struct SpecTimeEcon {
+    int verifies = 0;
+    double win_ms = 0.0;
+    long long win_tokens = 0;
+    double plain_ms_per_tok = 0.0;
+};
+constexpr bool spec_time_stop(const SpecTimeEcon& s) {
+    constexpr int kSample = 8;
+    if (s.verifies < kSample)
+        return false;
+    if (s.plain_ms_per_tok <= 0.0)
+        return s.win_tokens * 10 < static_cast<long long>(s.verifies) * 27;
+    return s.win_ms > s.plain_ms_per_tok * static_cast<double>(s.win_tokens);
+}
+
 // MTP economics guard over a binding's MTP verifies, lone and batched (spec/spec_driver_ngram.cpp).
 // cfg_min = speculative.mtp_econ_min_emit: < 0 = 1 + 0.40 * k_ran (k_ran = rows / verify), 0 = off.
 // f = 0.40 is the measured break-even acceptance at k = 1 / 2 / 3 (dispatch_policy.h).

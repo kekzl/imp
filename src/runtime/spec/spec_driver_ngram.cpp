@@ -738,23 +738,28 @@ void mtp_verify_econ(MtpBind& b, const cfg::Speculative& scfg, int emitted, int 
 // step pays a full verify chunk for 1 emitted token. After a fair
 // sample, an acceptance rate below 15% can't amortize the verify cost;
 // hand the request back to the async loop.
-void judge_spec_giveup(Request& req, const cfg::Speculative& scfg, bool offload, bool dspark) {
+void judge_spec_giveup(Request& req, const cfg::Speculative& scfg, bool offload, bool dspark,
+                       bool time_poor) {
     const SpecEconVerdict econ = spec_economics({req.spec_verifies, req.spec_drafted, req.spec_accepted,
                                                  req.spec_emitted, dspark, cfg::kDsparkMinEmit});
-    const bool acceptance_poor = econ.stop;
+    const bool acceptance_poor = econ.stop || time_poor;
     // Layer offload: a verify costs one streamed pass like a decode step (190.5 vs 188.6 ms), nothing to
     // amortize.
     if (!req.spec_ngram_given_up && scfg.give_up_after > 0 && !offload &&
         (acceptance_poor || req.spec_consecutive_misses >= scfg.give_up_after)) {
         req.spec_ngram_given_up = true;
         req.spec_last_giveup_pos = static_cast<int>(req.output_tokens.size());
-        if (acceptance_poor && econ.final)
+        req.spec_giveup_ms = spec_clock_ms();
+        if (econ.stop && econ.final)
             req.spec_acceptance_doomed = true;  // n-gram economics verdict is final
         IMP_LOG_INFO(
             "spec-ngram: req %d gave up (%s: verifies=%d accepted=%lld/%lld misses=%d) — "
             "re-enabling async graph loop",
-            req.id, acceptance_poor ? "acceptance-poor" : "draft-poor", req.spec_verifies, req.spec_accepted,
-            req.spec_drafted, req.spec_consecutive_misses);
+            req.id,
+            time_poor         ? "slower than plain decode"
+            : acceptance_poor ? "acceptance-poor"
+                              : "draft-poor",
+            req.spec_verifies, req.spec_accepted, req.spec_drafted, req.spec_consecutive_misses);
     }
 }
 }  // namespace
@@ -1158,7 +1163,8 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
                                           .mask_sum_ms = st.mask_ms,
                                           .mask_max_ms = st.mask_max_ms}))
         spec_.mtp().unbind("masked verify slower than eager");
-    judge_spec_giveup(*req, scfg, svc_.offload_mgr != nullptr, spec_.dspark_on());
+    judge_spec_giveup(*req, scfg, svc_.offload_mgr != nullptr, spec_.dspark_on(),
+                      spec_.dspark_time_poor(*req, st.t0, emitted));
 }
 
 // The graph-captured verify (#847) lives in spec/spec_verify_capture.cpp.
