@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 #include "compute/gemm_internal_device.cuh"
 #include "core/logging.h"
@@ -21,6 +22,13 @@ constexpr int kMaxHc = 8;  // hc_read_decode_kernel stream registers
 constexpr int kHcReadRowsMax = 4;
 
 __device__ __forceinline__ float sigmoidf_(float x) { return 1.0f / (1.0f + expf(-x)); }
+
+// (pointer, bytes) of an optional prefetch tensor; {nullptr, 0} = none.
+std::pair<const char*, size_t> l2_span_(const Tensor* t) {
+    if (t == nullptr)
+        return {nullptr, 0};
+    return {static_cast<const char*>(t->data), t->nbytes()};
+}
 
 // One block per (row, stream): RMS over d elements, then x / rms * (1 + w).
 __global__ void hc_grouped_rmsnorm_kernel(const half* __restrict__ x, const half* __restrict__ w,
@@ -165,7 +173,8 @@ __global__ void hc_read_decode_kernel(const half* __restrict__ x, const half* __
                                       const half* __restrict__ down, const half* __restrict__ inject,
                                       half* __restrict__ normed, half* __restrict__ low,
                                       half* __restrict__ inj, int hc, int d, int lowrank, int n_rows,
-                                      int rows_per_block, float eps, float inv_hc) {
+                                      int rows_per_block, float eps, float inv_hc,
+                                      const char* __restrict__ pf, size_t pf_bytes) {
     extern __shared__ __align__(16) half s_x[];  // [K] x, then normed in place; [K] w; [rows][K] weight rows
     __shared__ float red[kMaxHc][kThreads / 32];
     __shared__ float inv[kMaxHc];
@@ -211,6 +220,12 @@ __global__ void hc_read_decode_kernel(const half* __restrict__ x, const half* __
     asm volatile("cp.async.wait_group 0;" ::: "memory");
     __syncthreads();
     const int r = static_cast<int>(threadIdx.x) / 32;
+    // L2 prefetch of the next kernel's weights (hc_up_mix_decode's up), issued once this block's rows landed:
+    // this kernel is latency-bound (hot = cold 4.5 us). Qwen4 1 stream: up_mix 304 -> 185, hc_read 397 -> 410
+    // us per step; issued at entry it delayed this kernel's own loads (hc_read 396 -> 540 us).
+    for (size_t o = ((static_cast<size_t>(blockIdx.x) * kThreads) + threadIdx.x) * 128; o < pf_bytes;
+         o += static_cast<size_t>(gridDim.x) * kThreads * 128)
+        asm volatile("prefetch.global.L2 [%0];" ::"l"(pf + o));
     if (r >= rows)
         return;
     const int lane = static_cast<int>(threadIdx.x) % 32;
@@ -420,7 +435,8 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
 }
 
 bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const Tensor* inject,
-                    Tensor& normed, Tensor& low, Tensor& inj, int hc, int d, float eps, cudaStream_t stream) {
+                    Tensor& normed, Tensor& low, Tensor& inj, int hc, int d, float eps, cudaStream_t stream,
+                    const Tensor* prefetch) {
     const int K = hc * d;
     const int lowrank = static_cast<int>(down.shape[0]);
     const int n_inj = inject ? static_cast<int>(inject->shape[0]) : 0;
@@ -447,7 +463,7 @@ bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const 
         static_cast<const half*>(down.data), inject ? static_cast<const half*>(inject->data) : nullptr,
         static_cast<half*>(normed.data), static_cast<half*>(low.data),
         inject ? static_cast<half*>(inj.data) : nullptr, hc, d, lowrank, n_rows, rows_per_block, eps,
-        1.0f / static_cast<float>(hc));
+        1.0f / static_cast<float>(hc), l2_span_(prefetch).first, l2_span_(prefetch).second);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }

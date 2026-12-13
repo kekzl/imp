@@ -56,7 +56,7 @@ Tensor t2(const DevBuf& b, int64_t r, int64_t c) {
     return Tensor(b.p, QType::F16, 2, s, true);
 }
 
-void check_read(int hc, int d, int lowrank, bool with_inject) {
+void check_read(int hc, int d, int lowrank, bool with_inject, bool prefetch = false) {
     const int K = hc * d;
     const float eps = 1e-6f;
     DevBuf x(K * 2), w(K * 2), down(static_cast<size_t>(lowrank) * K * 2),
@@ -83,8 +83,8 @@ void check_read(int hc, int d, int lowrank, bool with_inject) {
         gemm(tn_ref, tinj_w, ti_ref, 1.0f, 0.0f, nullptr);
         hc_inject_weights(ti_ref, hc, nullptr);
     }
-    ASSERT_TRUE(
-        hc_read_decode(tx, tw, tdown, with_inject ? &tinj_w : nullptr, tn, tl, ti, hc, d, eps, nullptr));
+    ASSERT_TRUE(hc_read_decode(tx, tw, tdown, with_inject ? &tinj_w : nullptr, tn, tl, ti, hc, d, eps,
+                               nullptr, prefetch ? &tdown : nullptr));
     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
 
     EXPECT_EQ(download(normed, K), download(normed_ref, K));
@@ -102,6 +102,9 @@ TEST(GatedResidualDecode, ReadBitIdenticalSmallShape) { check_read(2, 1024, 64, 
 
 // Qwen4-35B-A3B (256 + 4 rows); 61 + 2 rows leave a one-row tail block.
 TEST(GatedResidualDecode, ReadBitIdenticalQwen4Shape) { check_read(4, 2048, 256, true); }
+
+// The L2 prefetch of the next kernel's weights changes no bit.
+TEST(GatedResidualDecode, ReadBitIdenticalQwen4ShapeWithPrefetch) { check_read(4, 2048, 256, true, true); }
 
 TEST(GatedResidualDecode, ReadBitIdenticalOddRowTail) { check_read(2, 1024, 61, true); }
 

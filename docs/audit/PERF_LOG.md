@@ -4,6 +4,22 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-13 · Qwen4-35B-A3B 1-stream decode: hc_read prefetches hc_up_mix's weights into L2 (291.0 -> 300.3 tok/s)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4, imp-server default config, plain decode, 3 chats x 512 tokens greedy `ignore_eos`, 2 requests per chat and start, 4 alternating starts per arm. Step classes: nsys `--cuda-graph-trace=node`, exclusive time over the fastest third of the steady steps (300-token chat).
+
+| Arm | tok/s per start | nsys step p50 | hc_up_mix_decode us/step | hc_read_decode us/step |
+|---|---|---|---|---|
+| main 3b1f3cf8 | 291.1 / 291.0 / 291.0 / 291.1 | 3411 us | 303.7 | 396.9 |
+| prefetch after the block's rows landed | 300.3 / 300.4 / 300.4 / 300.2 | 3303 us | 184.8 | 410.0 |
+
+- Binding (isolated, 400 launches): hc_read hot 4.66 / cold 4.49 us = latency chain (x load, norm, dot), not bytes; hc_up_mix hot 2.27 / cold 4.00 us = memory. Greedy replies md5-equal in both arms.
+- Refuted: prefetch at hc_read entry (up_mix 304 -> 186 but hc_read 396 -> 540 us, step +26 us); L2 prefetch of hc_read's own rows under PDL + hc_write trigger (hc_read 400 -> 416 us); TMA bulk staging of hc_read (hot 4.43, cold 5.56 us); weight rows in registers before a PDL wait (hc_read -40 us, moe_post_fused +95 us, step 3407 -> 3445 us).
+- Refuted, quality: shared expert as I8B32 / FP8 decode copy (`gemm.i8_ffn_proj` / `gemm.fp8_ffn_proj=on`): +4.2 / +3.6 % tok/s but `decode_gate.sh` KL mean 0.022 / 0.025 nats, top-1 96.73 / 96.24 % (gate: < 0.01, >= 99 %).
+- Environment, not imp: under KDE 294 of 294 slow steps (layer-27 q projection or the step boundary +150-400 us) hold a GPU context switch to an untraced context (`--gpuctxsw=true`), fast steps 2 of 324; it moves single-stream tok/s by up to 5 % between runs.
+
+---
+
 ## 2026-12-13 · DFlash2 on Qwen4-35B-A3B: plain bursts feed the drafter, wall-time give-up (4602-token prompt 244.4 -> 270.2 tok/s)
 
 RTX 5090, Qwen4-35B-A3B-NVFP4 + `speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`, imp-server, 1 slot, `enable_thinking=false`, top_p 0.95, top_k 20, seed 7, request wall including prefill. Arms alternate per server start; the first request of a start is dropped (cold prefill). Before = v0.80.0, plain = `runtime.max_batch_size=1` without drafter.

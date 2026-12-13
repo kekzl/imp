@@ -38,7 +38,7 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
     // n > 1: norm + inject, down GEMM, up GEMM + silu + mix: 3 launches, mixw never in memory.
     bool low_raw = false;  // the down GEMM ran: silu(low / hc) still to apply (hc_up_mix folds it in)
     if (write_first ||
-        !hc_read_decode(hw, norm_w, down, inject, normed, low, inj, hc, d, cfg.rms_norm_eps, stream)) {
+        !hc_read_decode(hw, norm_w, down, inject, normed, low, inj, hc, d, cfg.rms_norm_eps, stream, &up)) {
         const bool fused = write_first || (n > 1 && hc_norm_inject(hw, norm_w, inject, normed, inj, hc, d,
                                                                    cfg.rms_norm_eps, stream));
         if (!fused) {
