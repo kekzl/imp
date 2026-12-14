@@ -53,7 +53,7 @@ jobs:
       # Ubuntu 26.04, GCC 15.2: same libstdc++ 15 as the release image (#903).
       # Also on docs-only diffs: a `Changes` job choosing an empty image there saved 27 s per docs-only
       # PR but delayed every code PR's Build start by 13-24 s (PR #3375, M11).
-      image: ghcr.io/kekzl/imp-ci:cuda13.5@sha256:75ec69fed50b1d34acb6a67bfa3cc850df04a2f9941fbba08bcb08e1b6f1d54d
+      image: ghcr.io/kekzl/imp-ci:cuda13.5@sha256:4cb16c3604b56e92c158df222a4a151e0dce83d536a918a433bfb4f219e3a862
 
     env:
       # CUDA toolchain version — used by the verify step and cache keys. Kept in
@@ -606,7 +606,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     container:
-      image: ghcr.io/kekzl/imp-ci:cuda13.5@sha256:75ec69fed50b1d34acb6a67bfa3cc850df04a2f9941fbba08bcb08e1b6f1d54d
+      image: ghcr.io/kekzl/imp-ci:cuda13.5@sha256:4cb16c3604b56e92c158df222a4a151e0dce83d536a918a433bfb4f219e3a862
     defaults:
       run:
         shell: bash
@@ -719,7 +719,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     container:
-      image: ghcr.io/kekzl/imp-ci:cuda13.5@sha256:75ec69fed50b1d34acb6a67bfa3cc850df04a2f9941fbba08bcb08e1b6f1d54d
+      image: ghcr.io/kekzl/imp-ci:cuda13.5@sha256:4cb16c3604b56e92c158df222a4a151e0dce83d536a918a433bfb4f219e3a862
     # Own ccache namespace: these objects are RelWithDebInfo + ASan/UBSan host
     # flags, so nothing here is shareable with the `Build` (Release) or
     # `PTX fallback` stores and a shared dir would only evict theirs.
