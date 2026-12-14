@@ -36,7 +36,7 @@ For a machine with the CUDA toolkit installed natively.
 
 | Needs | Version |
 |---|---|
-| CUDA toolkit | 13.2 or newer (CMake refuses older); tested: 13.5.0 |
+| CUDA toolkit | 13.2 or newer (CMake refuses older); tested: 13.5.1 |
 | CMake | 3.25 or newer |
 | host compiler | C++23: GCC 13+ or Clang 16+ |
 | CUDA libraries linked | `cudart`, `cuda_driver`, `cublasLt` |

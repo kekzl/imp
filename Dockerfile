@@ -3,7 +3,7 @@
 # =============================================================================
 # Stage 1: Build imp from source
 # =============================================================================
-# Native CUDA 13.5.0 devel image: nvcc 13.5 (V13.5.37) is on PATH at
+# Native CUDA 13.5.1 devel image: nvcc 13.5 (V13.5.79) is on PATH at
 # /usr/local/cuda (-> /usr/local/cuda-13.5) out of the box, no apt toolkit
 # install needed. sm_120: no new tensor-core HW (still mma.sync, no tcgen05/wgmma).
 # Ubuntu 26.04 LTS host userland → GCC 15.2 / libstdc++ 15. GCC 15 no longer
@@ -20,7 +20,7 @@
 # Dockerfile built two different base layers on two different days. Refresh
 # with `docker buildx imagetools inspect nvidia/cuda:<tag>` (the index digest,
 # not a per-platform one) and keep the five ci.yml `image:` lines in step.
-FROM nvidia/cuda:13.5.0-devel-ubuntu26.04@sha256:cafb2ca8fcffb6669cd80b929830de884bd12bb6eb364b474e8fe99108249d1e AS toolchain
+FROM nvidia/cuda:13.5.1-devel-ubuntu26.04@sha256:4fcaea0ce0bf767a67ba2f7cb6be1f667692d8c90fbb68279fff2597ce305f62 AS toolchain
 
 ARG CMAKE_BUILD_TYPE=Release
 
@@ -148,7 +148,7 @@ COPY --from=bundle-build /dist/*.tar.gz* /
 # CUDA `base` (cudart only) + cuBLASLt from the toolchain stage: every binary links
 # exactly libcudart.so.13 + libcublasLt.so.13 (ldd); `runtime` carried 2.1 GB of
 # CUDA libs, 1.6 GB unused (cuFFT, cuSPARSE, cuSOLVER, NPP, nvrtc, ...).
-FROM nvidia/cuda:13.5.0-base-ubuntu26.04@sha256:2b8fc7b402eb045b809c3bb6296853e7d6e99a5acaded62b28f9494b357fbb4f
+FROM nvidia/cuda:13.5.1-base-ubuntu26.04@sha256:60d3d6ccdb4693d4d03ddbbfad23aa49a230f4fe9811010e5d60f889966a85c8
 
 # OCI image metadata — GHCR renders org.opencontainers.image.description on the
 # package page (https://github.com/kekzl/imp/pkgs/container/imp). Hardcoded here

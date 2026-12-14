@@ -12,7 +12,7 @@
 # image diverged from the C++23 CI build. Nsight Compute and nsys already ship in
 # this CUDA devel base.
 # Same base as the Dockerfile toolchain stage (tag + digest), so recompiles match the build (#2404).
-FROM nvidia/cuda:13.5.0-devel-ubuntu26.04@sha256:cafb2ca8fcffb6669cd80b929830de884bd12bb6eb364b474e8fe99108249d1e
+FROM nvidia/cuda:13.5.1-devel-ubuntu26.04@sha256:4fcaea0ce0bf767a67ba2f7cb6be1f667692d8c90fbb68279fff2597ce305f62
 
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends libdw1t64 \

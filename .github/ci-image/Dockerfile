@@ -2,7 +2,7 @@
 # nvidia/cuda:13.5.0-devel is 5007 MB compressed and cost a median 72 s "Initialize containers"
 # per job (98 PR Builds, 2026-11-23); this is the base image plus the CUDA packages imp links.
 # Published by .github/workflows/ci-image.yml; ci.yml pins the digest.
-FROM nvidia/cuda:13.5.0-base-ubuntu26.04@sha256:2b8fc7b402eb045b809c3bb6296853e7d6e99a5acaded62b28f9494b357fbb4f
+FROM nvidia/cuda:13.5.1-base-ubuntu26.04@sha256:60d3d6ccdb4693d4d03ddbbfad23aa49a230f4fe9811010e5d60f889966a85c8
 
 ARG CUDA_PKG=13-5
 ENV DEBIAN_FRONTEND=noninteractive
