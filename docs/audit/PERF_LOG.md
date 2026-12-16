@@ -125,7 +125,7 @@ RTX 5090 32 GB, imp-server, 6 x 1024-token greedy chats, 1 stream, nsys `--cuda-
 | #3598 | expert cache resolve routes sigmoid + score-bias rows | Kimi step 2711 us | 2635 |
 | #3599 | `rmsnorm_quantize_q8_1` x and weights in compile-time-indexed registers | - | - |
 | #3600 | MLA decode rows and Gemma-4 K=V layers without memcpy nodes | Kimi step 2615 us, idle 168 | 2596, 149 |
-| #3601 | one-row decode pipeline on PLE n-gram models | Qwen4 step 3438 us | 3421 |
+| #3601 | one-row decode pipeline on PLE n-gram models; REVERTED 2026-12-16: replays reused host-staged n-gram rows, greedy output wrong (`pipeline_rows.h`) | Qwen4 step 3438 us | 3421 |
 | #3602 | router GEMV weight row in registers before the PDL wait, 2-warp blocks | Nemotron step 2072 us | 2033 |
 | #3603 | FP32-input router GEMV on the register kernel | Gemma-4 step 3445 us | 3417 |
 | #3604 | NVFP4 KPAR and FP16 GEMVs trigger right after the PDL wait | Kimi 2589 us, LFM2.5 1803, Nemotron 2034 | 2562, 1769, 2022 |
