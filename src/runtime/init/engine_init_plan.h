@@ -71,10 +71,9 @@ void resolve_max_batch_size(const InitResolveCtx& c, Scheduler* scheduler);
 void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, ShadowPlanProbe& probe,
                              PlanResult& plan, int& ssm_reserved_slots, int& ssm_flex_slots,
                              VRAMBudget& vram_budget);
-// DSpark (spec/spec_dspark.cpp) drafts for one sequence: loads it, then clamps the batch before the KV pool
-// and the decode graphs are sized. false = the load failed.
-[[nodiscard]] bool init_dspark(SpecDecoder& spec, bool offloaded, EngineRuntimeState& rt, RuntimeConfig& rc,
-                               Scheduler* scheduler);
+// DSpark (spec/spec_dspark.cpp) drafts for one bound sequence at a time: loads it before the KV pool and the
+// decode graphs are sized; the batch is not clamped. false = the load failed.
+[[nodiscard]] bool init_dspark(SpecDecoder& spec, bool offloaded, const EngineRuntimeState& rt);
 // Auto max_seq_len down to what the KV pool reaches once init is done (no-op for an operator value).
 // chunk_rows: the largest prefill chunk (executor max_tokens), sizing the windowed K/V gather beside the
 // pool.

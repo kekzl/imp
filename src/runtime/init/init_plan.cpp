@@ -307,18 +307,12 @@ void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, Shad
         vram_budget.swa_max_blocks = plan.plan.kv.swa_blocks;  // the SWA group follows the clamped batch
 }
 
-bool init_dspark(SpecDecoder& spec, bool offloaded, EngineRuntimeState& rt, RuntimeConfig& rc,
-                 Scheduler* scheduler) {
+bool init_dspark(SpecDecoder& spec, bool offloaded, const EngineRuntimeState& rt) {
     if (!spec.load_dspark(offloaded))
         return false;
-    if (spec.dspark_on() && rt.max_batch_size != 1) {
-        IMP_LOG_INFO("max_batch_size %d -> 1: speculative.dspark_model drafts for one sequence",
+    if (spec.dspark_on() && rt.max_batch_size != 1)
+        IMP_LOG_INFO("dspark: max_batch_size %d kept; the drafter drafts while its request decodes alone",
                      rt.max_batch_size);
-        rt.max_batch_size = 1;
-        rc.runtime.max_batch_size = 1;
-        if (scheduler)
-            scheduler->clamp_max_batch_size(1);
-    }
     return true;
 }
 
