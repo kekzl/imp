@@ -378,11 +378,15 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // #1431: any structured-output constraint (regex/grammar/json_schema) covers the WHOLE reply, so
     // thinking must be disabled - the constrainer would hold the mask open through reasoning. On a
     // model whose </think> is multi-token BPE the block never closed in text (0/8 wrong vs 10/10 fixed).
-    const bool thinking_default =
-        ctx.snap.is_think_model && template_think_evidence &&
-        !imp::server::structured_output_excludes_thinking(
-            ctx.params.json_mode, ctx.params.has_tools, !ctx.params.json_schema_str.empty(),
-            !ctx.params.regex_pattern.empty(), !ctx.params.grammar.empty());
+    // A forced call (collect_tool_enforcement_ above) constrains from the first token; tool_choice auto
+    // leaves the template default.
+    const bool forced_call = imp::server::tools_force_call(ctx.params.has_tools,
+                                                           !ctx.params.tool_constraint_tools.empty(),
+                                                           ctx.params.tool_constraint_optional);
+    const bool thinking_default = ctx.snap.is_think_model && template_think_evidence &&
+                                  !imp::server::structured_output_excludes_thinking(
+                                      ctx.params.json_mode, forced_call, !ctx.params.json_schema_str.empty(),
+                                      !ctx.params.regex_pattern.empty(), !ctx.params.grammar.empty());
     // vLLM: reasoning_effort "none" stamps enable_thinking=false when the request sets neither; not an
     // explicit off below, so what the model reasons anyway still comes back (Anthropic disabled).
     const bool effort_none = ctx.params.reasoning_effort == "none";
