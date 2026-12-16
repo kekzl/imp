@@ -4,6 +4,24 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-16 · DFlash2 on Qwen4-35B-A3B without the batch-1 clamp: drafts while its request decodes alone (1 stream 355.9 -> 373.1 tok/s, c4 unchanged)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4, `build-dev` imp-server in `imp:toolchain`, greedy `ignore_eos`, `enable_thinking=false`, one server start per arm and round, arm order reversed in round 2. Drafter arms `--set speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`; "batch 1" adds `runtime.max_batch_size=1` (the old clamp); default batch resolves to auto 32.
+
+| Workload (2 rounds) | plain, auto 32 | drafter, batch 1 | drafter, auto 32 |
+|---|---|---|---|
+| 1 stream, 3 chats x 512 tokens x 2, mean tok/s | 300.1 | 355.9 | 373.1 |
+| 4 requests x 512 at once, aggregate tok/s | 696.1 / 697.3 | - | 695.2 / 696.1 |
+| A 1536 tokens, B 384 joins after 2 s: A tok/s | 257.1 / 257.1 | - | 388.8 / 388.7 |
+| A 768 tokens, B 2048 joins after 0.5 s: B tok/s | 264.3 / 264.3 | - | 293.1 / 294.2 |
+
+- B joins through the mixed ragged prefill (A rides as one row); that path never fed the drafter, so B stayed unbound and decoded alone at plain speed: 264.5 / 264.6 tok/s before the ragged feed.
+- Binding rule in the ragged path: a new member binds unless the bound request rides along with a larger token budget left. Newest-always binding cost the 2-s case A 388.7 -> 379.4 tok/s.
+- Deletion mutant of the batched-decode stash (bound row kept only at batch 1): B 292.6 tok/s, md5 differs (the path ran), within the arms' spread: kept for a gap-free drafter context, not for speed.
+- Drafter 1143 + 160 MiB at auto 32: planned KV pool 55652 (plain) -> 38869 blocks (drafter); 51709 with drafter at batch 1.
+
+---
+
 ## 2026-12-13 · Qwen4-35B-A3B 1-stream decode: hc_read prefetches hc_up_mix's weights into L2 (291.0 -> 300.3 tok/s)
 
 RTX 5090, Qwen4-35B-A3B-NVFP4, imp-server default config, plain decode, 3 chats x 512 tokens greedy `ignore_eos`, 2 requests per chat and start, 4 alternating starts per arm. Step classes: nsys `--cuda-graph-trace=node`, exclusive time over the fastest third of the steady steps (300-token chat).

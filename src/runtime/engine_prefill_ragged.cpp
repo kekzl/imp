@@ -11,6 +11,43 @@
 
 namespace imp {
 
+namespace {
+
+// DSpark context of one ragged forward: the bound member's chunk, else the newest member at its prompt start
+// binds (as a serial prefill would) unless the bound request rides along with a larger token budget left,
+// the one likelier to decode alone last; then the bound rider's decode row. Without it a request admitted
+// beside a decoding one never drafted (Qwen4-35B-A3B + DFlash2: 2048-token reply 264.3 -> 292.9 tok/s).
+void dspark_feed_wave(SpecDecoder& spec, const RaggedPrefill::Wave& w, cudaStream_t stream) {
+    if (!spec.dspark_on())
+        return;
+    int pick = -1;
+    for (int s = 0; s < w.n_pf; ++s) {
+        const auto& g = w.geoms[static_cast<size_t>(s)];
+        if (g.req->id == spec.dspark_bound()) {
+            pick = s;
+            break;
+        }
+        if (g.offset == 0 && (pick < 0 || g.req->id > w.geoms[static_cast<size_t>(pick)].req->id))
+            pick = s;
+    }
+    const auto left = [](const Request& r) {
+        return static_cast<long long>(r.max_tokens) - static_cast<long long>(r.output_tokens.size());
+    };
+    for (size_t s = static_cast<size_t>(w.n_pf); pick >= 0 && s < w.geoms.size(); ++s) {
+        const Request& r = *w.geoms[s].req;
+        if (r.id == spec.dspark_bound() && left(r) >= left(*w.geoms[static_cast<size_t>(pick)].req))
+            pick = -1;  // the bound rider keeps the drafter
+    }
+    if (pick >= 0) {
+        const auto& g = w.geoms[static_cast<size_t>(pick)];
+        spec.dspark_prefill_feed(*g.req, g.offset, g.chunk_len, w.h_soff[static_cast<size_t>(pick)]);
+    }
+    for (size_t s = static_cast<size_t>(w.n_pf); s < w.geoms.size(); ++s)
+        spec.dspark_stash_at(*w.geoms[s].req, static_cast<size_t>(w.h_soff[s]), 0, stream);
+}
+
+}  // namespace
+
 void Engine::mixed_collect_riders_(std::vector<std::shared_ptr<Request>>& riders) {
     riders.clear();
     if (!ragged_.riders_admitted(sched_decode_batch_, graph_.pipe().in_flight, graph_.constrained().active))
@@ -63,6 +100,7 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
         }
         return;
     }
+    dspark_feed_wave(spec_, w, stream);
     for (int s = 0; s < w.n_pf; ++s)
         if (ragged_.finish_row(w, s, logits_out, stream))
             teardown_.finish(w.geoms[s].req);

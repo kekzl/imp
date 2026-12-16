@@ -128,8 +128,8 @@ public:
 
     // ── DSpark block drafter (speculative.dspark_model, spec_dspark.cpp) ──
     // Loads the drafter and arms the executor feature tap; true when none is configured. offloaded =
-    // --gpu-layers is on (refused). init_dspark (init/init_plan.cpp) clamps the batch to one sequence after
-    // it.
+    // --gpu-layers is on (refused). The drafter holds one request's context (dspark_req_, bound by its
+    // serial prefill) and drafts while that request decodes alone; other rows decode plain.
     [[nodiscard]] bool load_dspark(bool offloaded);
     [[nodiscard]] bool dspark_on() const noexcept { return dspark_ != nullptr; }
     // One verify of `emitted` tokens started at t0: true when the block drafter's wall-time window says
@@ -138,14 +138,19 @@ public:
     // DFlash2, 4500-token code: 434.1 vs 512.2 tok/s).
     [[nodiscard]] bool dspark_time_poor(Request& req, std::chrono::steady_clock::time_point t0,
                                         int emitted) const;
-    void dspark_prefill_feed(const Request& req, int offset, int n);
+    // Prompt rows [offset, offset + n) of req at feature-tap rows [row0, row0 + n); another request rebinds.
+    void dspark_prefill_feed(const Request& req, int offset, int n, int row0 = 0);
+    [[nodiscard]] int dspark_bound() const noexcept { return dspark_ ? dspark_req_ : -1; }
     std::vector<int32_t> dspark_draft(const Request& req);
     void dspark_post_verify(int rows, int pos0);
-    // Plain decode step of the drafter's request (one row, position context_len - 1 + pos_bias): keeps its
-    // feature row; dspark_draft appends the kept rows before it proposes. Without them a re-armed request
-    // drafts over a context gap (0 of 14 accepted after a 128-token burst, Qwen4-35B-A3B + DFlash2).
+    // Plain decode step that holds the drafter's request (its row in `rows`, position context_len - 1 +
+    // pos_bias): keeps its feature row; dspark_draft appends the kept rows before it proposes. Without them
+    // a re-armed request drafts over a context gap (0 of 14 accepted after a 128-token burst, Qwen4-35B-A3B
+    // + DFlash2).
     void dspark_stash_row(const std::vector<std::shared_ptr<Request>>& rows, int pos_bias,
                           cudaStream_t stream);
+    // The same for one decode row at feature-tap row `row` (a rider of a ragged prefill).
+    void dspark_stash_at(const Request& req, size_t row, int pos_bias, cudaStream_t stream);
 
     // ── Counters (#1321) ──
     // Engine thread and tests only; /metrics reads them through Engine::metrics_snapshot().

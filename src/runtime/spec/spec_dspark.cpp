@@ -1,6 +1,6 @@
 // DSpark block drafter (speculative.dspark_model): load, context feed from the executor feature tap,
 // draft per verify step. Drafter: runtime/dspark_drafter.h; reference: tools/analysis/dspark_reference.py.
-// The batch clamp to one sequence after the load is init_dspark (init/init_plan.cpp).
+// One bound request (dspark_req_) at a time; the batch is not clamped (init_dspark, init/init_plan.cpp).
 
 #include "runtime/spec/spec_decoder.h"
 
@@ -73,7 +73,7 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     return true;
 }
 
-void SpecDecoder::dspark_prefill_feed(const Request& req, int offset, int n) {
+void SpecDecoder::dspark_prefill_feed(const Request& req, int offset, int n, int row0) {
     if (!dspark_)
         return;
     if (req.id != dspark_req_) {
@@ -81,8 +81,9 @@ void SpecDecoder::dspark_prefill_feed(const Request& req, int offset, int n) {
         dspark_req_ = req.id;
         dspark_stash_n_ = 0;
     }
-    dspark_->append_ctx(reinterpret_cast<const half*>(dspark_feat_.get()), dspark_->feature_dim(), n, offset,
-                        svc_.decode_stream);
+    const size_t ld = static_cast<size_t>(dspark_->feature_dim()) * sizeof(half);
+    dspark_->append_ctx(reinterpret_cast<const half*>(dspark_feat_.get() + (static_cast<size_t>(row0) * ld)),
+                        dspark_->feature_dim(), n, offset, svc_.decode_stream);
 }
 
 namespace {
@@ -138,9 +139,18 @@ void SpecDecoder::dspark_post_verify(int rows, int pos0) {
 
 void SpecDecoder::dspark_stash_row(const std::vector<std::shared_ptr<Request>>& rows, int pos_bias,
                                    cudaStream_t stream) {
-    if (!dspark_ || rows.size() != 1 || rows[0]->id != dspark_req_)
+    if (!dspark_)
         return;
-    const int pos = rows[0]->context_len() - 1 + pos_bias;
+    // The feature tap writes forward row i at dst row i: the bound request's row is its index in `rows`.
+    const auto it = std::ranges::find_if(rows, [this](const auto& r) { return r->id == dspark_req_; });
+    if (it != rows.end())
+        dspark_stash_at(**it, static_cast<size_t>(it - rows.begin()), pos_bias, stream);
+}
+
+void SpecDecoder::dspark_stash_at(const Request& req, size_t row, int pos_bias, cudaStream_t stream) {
+    if (!dspark_ || req.id != dspark_req_)
+        return;
+    const int pos = req.context_len() - 1 + pos_bias;
     // A step at a kept position supersedes it and the rows after; a step past the kept run starts a new one.
     if (pos > dspark_stash_pos0_ + dspark_stash_n_ || dspark_stash_n_ == static_cast<int>(kDsparkStashRows))
         dspark_stash_flush_(pos);
@@ -149,7 +159,8 @@ void SpecDecoder::dspark_stash_row(const std::vector<std::shared_ptr<Request>>& 
     dspark_stash_n_ = pos - dspark_stash_pos0_;
     const size_t ld = static_cast<size_t>(dspark_->feature_dim()) * sizeof(half);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(dspark_stash_.get() + (static_cast<size_t>(dspark_stash_n_) * ld),
-                                       dspark_feat_.get(), ld, cudaMemcpyDeviceToDevice, stream));
+                                       dspark_feat_.get() + (row * ld), ld, cudaMemcpyDeviceToDevice,
+                                       stream));
     ++dspark_stash_n_;
 }
 

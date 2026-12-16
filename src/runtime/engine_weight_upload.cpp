@@ -401,8 +401,8 @@ bool Engine::init_weights() {
             "(host-resident weights refault on demand)",
             static_cast<double>(dropped) / (1024.0 * 1024.0 * 1024.0));
 
-    // The DSpark drafter and its batch clamp before the KV pool plans the rest.
-    return init_dspark(spec_, offload_mgr_ != nullptr, rt_, runtime_config_, scheduler_.get());
+    // The DSpark drafter before the KV pool plans the rest.
+    return init_dspark(spec_, offload_mgr_ != nullptr, rt_);
 }
 
 }  // namespace imp
