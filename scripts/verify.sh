@@ -8,7 +8,7 @@
 # 2 smoke, ~5min).
 # Env: IMP_VERIFY_BIN, IMP_VERIFY_TESTS, IMP_VERIFY_MODELS, IMP_VERIFY_MODEL_STORE, IMP_VERIFY_BASELINE,
 # IMP_VERIFY_CHUNK_SIZE (0=single-chunk), IMP_VERIFY_SKIP_BUILD=1, IMP_VERIFY_SKIP_INKLING=1,
-# IMP_VERIFY_SKIP_INTERPOSE=1 (I2 row), IMP_VERIFY_SKIP_PERF=1
+# IMP_VERIFY_SKIP_INTERPOSE=1 (I2 row), IMP_VERIFY_SKIP_QWEN4=1, IMP_VERIFY_QWEN4_MODEL, IMP_VERIFY_SKIP_PERF=1
 # (stale baseline; refresh via gen_perf_baseline.sh), IMP_VERIFY_TRIALS=3 (processes the perf
 # gate medians over), IMP_VERIFY_IN_DOCKER=1 (internal re-exec sentinel, do not set manually).
 # Auto-Docker fallback: re-execs inside the worktree image (scripts/image_tag.sh) when cmake is
@@ -736,6 +736,44 @@ else
                 pass "server throughput within ${SRV_THR}% of baseline"
             fi
         fi
+    fi
+fi
+
+# ------------------------------------------------- main LLM: Qwen4 answers and decode paths
+# The perf and smoke gates run other checkpoints; #3601 shipped wrong Qwen4 one-row decodes in 4 releases.
+section "Qwen4 answers (main LLM)"
+QWEN4_MODEL="${IMP_VERIFY_QWEN4_MODEL:-Qwen4-35B-A3B-NVFP4}"
+QWEN4_DIR=$(model_dir "$QWEN4_MODEL")
+if [ "${IMP_VERIFY_SKIP_QWEN4:-0}" = "1" ]; then
+    skip "Qwen4 gates (IMP_VERIFY_SKIP_QWEN4=1)"
+elif [ -z "$QWEN4_DIR" ]; then
+    skip "Qwen4 gates ($QWEN4_MODEL not present)"
+else
+    model_gate_ran
+    E2E_BIN="$(dirname "$TESTS_BIN")/test-e2e"
+    if [ ! -x "$E2E_BIN" ]; then
+        fail "Qwen4 decode-path parity: $E2E_BIN not found"
+    elif IMP_TEST_MODEL_QWEN4="$QWEN4_DIR" "$E2E_BIN" --gtest_filter='Qwen4PipelineParity.*' \
+            >/tmp/imp_verify_qwen4_parity.log 2>&1; then
+        # A skipped gtest exits 0 too: 1 + 4 scored rows or it measured nothing.
+        QWEN4_ROWS=$(grep -c '^\[qwen4-pipeline\]' /tmp/imp_verify_qwen4_parity.log)
+        if [ "$QWEN4_ROWS" = 5 ]; then
+            pass "Qwen4 decode-path parity (pipelined tokens scored per step, 1 and 4 rows)"
+        else
+            fail "Qwen4 decode-path parity scored $QWEN4_ROWS rows, want 5 (skipped?)"
+        fi
+    else
+        fail "Qwen4 decode-path parity (see /tmp/imp_verify_qwen4_parity.log)"
+        grep -E '\[qwen4-pipeline\]|Failure|trails|mean gap|differs' /tmp/imp_verify_qwen4_parity.log | head -12
+    fi
+    QWEN4_SRV="$(dirname "$BIN")/imp-server"
+    if [ ! -x "$QWEN4_SRV" ]; then
+        fail "Qwen4 answers: $QWEN4_SRV not found"
+    elif bash scripts/qwen4_answer_gate.sh "$QWEN4_SRV" "$QWEN4_DIR" >/tmp/imp_verify_qwen4_answers.log 2>&1; then
+        pass "Qwen4 answers (tool call with thinking, arithmetic; 1 and 4 at once)"
+    else
+        fail "Qwen4 answers (see /tmp/imp_verify_qwen4_answers.log)"
+        grep -E '^FAIL' /tmp/imp_verify_qwen4_answers.log | head -6
     fi
 fi
 

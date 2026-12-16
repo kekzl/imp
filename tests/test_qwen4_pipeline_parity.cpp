@@ -1,0 +1,181 @@
+// Qwen4-35B-A3B decode pipeline vs per-step on the real checkpoint (IMP_TEST_MODEL_QWEN4): the same rows
+// admitted before the first step, greedy. Plain rows chain (DecodeGraphRunner::batch_eligible), logprobs
+// rows step synced (row_eligible). The two sample differently at near-ties (4 rows: "question" vs "request"),
+// so the per-step arm scores the pipelined tokens teacher-forced instead of matching them.
+// #3601 let one row chain on host-staged n-gram rows: a greedy tool call came out as "<function_calls>".
+
+#include <gtest/gtest.h>
+
+#include "api/imp_internal.h"
+#include "imp/imp.h"
+#include "runtime/config.h"
+#include "runtime/engine.h"
+#include "runtime/request.h"
+#include "test_models.h"
+
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace imp {
+namespace {
+
+constexpr const char* kEnvQwen4 = "IMP_TEST_MODEL_QWEN4";
+constexpr int kGreedy = 96;
+// Widest gap (nats) between a pipelined token and the per-step argmax on its prefix, and the row mean.
+// 1 row, both arms on one kernel set: rounding 0.017 / 0.0002, #3601 5.08 / 0.139. 4 rows the arms batch
+// differently and route near-tie experts apart (4-row per-step tokens scored alone: up to 2.48):
+// rounding up to 2.84 / 0.193, a stale token feed 17.5-25.5 / 0.94-2.34; only gross errors show there.
+struct GapLimit {
+    float widest;
+    double mean;
+};
+constexpr GapLimit kOneRow{1.0f, 0.02};
+constexpr GapLimit kFourRows{8.0f, 0.5};
+constexpr const char* kPrompts[] = {
+    "<|im_start|>user\nWhat is 17 * 23? Answer with the number and one sentence.<|im_end|>\n"
+    "<|im_start|>assistant\n<think>\n",
+    "<|im_start|>user\nName three German cities on the Elbe and one fact about each.<|im_end|>\n"
+    "<|im_start|>assistant\n<think>\n\n</think>\n\nHere are three cities on the Elbe:\n\n1.",
+    "<|im_start|>user\nExplain how a paged KV cache shares blocks between sequences.<|im_end|>\n"
+    "<|im_start|>assistant\n<think>\n",
+    "<|im_start|>user\nWrite a haiku about a "
+    "lighthouse.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHere is a haiku:\n\n",
+};
+
+class Qwen4PipelineParity : public ::testing::Test {
+protected:
+    void SetUp() override {
+        const std::string path = imp_test::env_path(kEnvQwen4);
+        if (path.empty())
+            GTEST_SKIP() << "Set " << kEnvQwen4 << " to the Qwen4-35B-A3B checkpoint directory";
+        ASSERT_NO_FATAL_FAILURE(imp_test::require_readable(path.c_str(), kEnvQwen4));
+        ASSERT_EQ(imp_model_load(path.c_str(), IMP_FORMAT_SAFETENSORS, &model_), IMP_SUCCESS);
+        ImpConfig cfg = imp_config_default();
+        cfg.max_seq_len = 4096;
+        cfg.max_batch_size = 4;
+        cfg.enable_cuda_graphs = 1;
+        cfg.use_prefix_caching = 0;
+        ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+        engine_ = ctx_->engine.get();
+        ASSERT_NE(engine_, nullptr);
+        // The device n-gram gather (the only PLE source a chained step has) goes live after its copy.
+        const auto t0 = std::chrono::steady_clock::now();
+        while (engine_->warming() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(180)) {
+            engine_->poll_background(/*idle=*/true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        ASSERT_FALSE(engine_->warming()) << "PLE device copy not live after 180 s";
+    }
+    void TearDown() override {
+        if (ctx_)
+            imp_context_free(ctx_);
+        if (model_)
+            imp_model_free(model_);
+    }
+
+    // rows requests admitted before the first step. forced: teacher-force each row on these tokens and
+    // score them per step (logprobs rows never chain).
+    std::vector<std::shared_ptr<Request>> run(int rows, const std::vector<std::vector<int32_t>>* forced) {
+        std::vector<std::shared_ptr<Request>> reqs;
+        for (int i = 0; i < rows; ++i) {
+            auto req = std::make_shared<Request>();
+            std::vector<int32_t> toks(4096);
+            int n = 0;
+            EXPECT_EQ(imp_tokenize(model_, kPrompts[i], toks.data(), &n, static_cast<int>(toks.size())),
+                      IMP_SUCCESS);
+            toks.resize(n > 0 ? n : 0);
+            req->input_tokens = std::move(toks);
+            req->max_tokens = kGreedy;
+            req->temperature = 0.0f;
+            req->ignore_eos = true;
+            if (forced) {
+                req->logprobs = true;
+                req->top_logprobs = 1;
+                // Decode steps take forced tokens; the prefill's own sample stays token 0.
+                const auto& f = (*forced)[static_cast<size_t>(i)];
+                if (!f.empty())
+                    req->forced_decode.assign(f.begin() + 1, f.end());
+            }
+            reqs.push_back(req);
+        }
+        for (auto& r : reqs)
+            engine_->add_request(r);
+        for (int s = 0; s < 4 * kGreedy; ++s) {
+            bool busy = false;
+            for (auto& r : reqs)
+                busy = busy ||
+                       (r->status != RequestStatus::FINISHED && r->status != RequestStatus::CANCELLED);
+            if (!busy)
+                break;
+            (void)engine_->step();
+        }
+        for (auto& r : reqs)
+            EXPECT_EQ(r->status, RequestStatus::FINISHED);
+        return reqs;
+    }
+
+    // Greedy pipelined tokens, scored per step on the same prefix: each must be the per-step argmax or
+    // trail it by a rounding-size gap. Wrong decode inputs draw tokens far down the list (#3601: the
+    // per-step argmax at logprob 0.0, the drawn token not in its top 4).
+    void expect_pipelined_tokens_are_argmax(int rows, GapLimit limit) {
+        (void)run(rows, nullptr);  // capture the shapes
+        std::vector<std::vector<int32_t>> piped;
+        for (const auto& r : run(rows, nullptr))
+            piped.push_back(r->output_tokens);
+        const auto scored = run(rows, &piped);
+        for (int i = 0; i < rows; ++i) {
+            const Request& r = *scored[static_cast<size_t>(i)];
+            ASSERT_FALSE(r.output_tokens.empty());
+            ASSERT_EQ(r.output_tokens[0], piped[static_cast<size_t>(i)][0])
+                << "row " << i << ": the prefill sample differs between the arms, the scoring would read "
+                << "another prefix (a near-tie at token 0: pin the answer start in the prompt)";
+            ASSERT_EQ(r.output_tokens, piped[static_cast<size_t>(i)])
+                << "row " << i << ": forcing did not hold";
+            const size_t off = r.output_tokens.size() - r.output_logprobs.size();
+            float worst = 0.0f;
+            size_t at = 0;
+            int over = 0;
+            double sum = 0.0;
+            for (size_t k = 0; k < r.output_logprobs.size(); ++k) {
+                const TokenLogprobInfo& lp = r.output_logprobs[k];
+                const float gap = lp.top.empty() ? 0.0f : lp.top[0].logprob - lp.logprob;
+                over += gap > 0.5f ? 1 : 0;
+                sum += gap;
+                if (gap > worst) {
+                    worst = gap;
+                    at = k + off;
+                }
+            }
+            const double mean = r.output_logprobs.empty()
+                                    ? 0.0
+                                    : sum / static_cast<double>(r.output_logprobs.size());
+            std::printf(
+                "[qwen4-pipeline] %d rows, row %d: %zu tokens scored, widest gap to the argmax %.3f nats "
+                "at token %zu, %d tokens over 0.5, mean %.4f\n",
+                rows, i, r.output_logprobs.size(), worst, at, over, mean);
+            EXPECT_LT(worst, limit.widest) << rows << " rows, row " << i << ": pipelined token " << at
+                                           << " trails the per-step argmax by " << worst << " nats";
+            EXPECT_LT(mean, limit.mean) << rows << " rows, row " << i << ": mean gap " << mean << " nats";
+        }
+    }
+
+    ImpModel model_ = nullptr;
+    ImpContext ctx_ = nullptr;
+    Engine* engine_ = nullptr;
+};
+
+}  // namespace
+
+TEST_F(Qwen4PipelineParity, OneRowTokensAreThePerStepArgmax) {
+    expect_pipelined_tokens_are_argmax(1, kOneRow);
+}
+
+TEST_F(Qwen4PipelineParity, FourRowTokensAreThePerStepArgmax) {
+    expect_pipelined_tokens_are_argmax(4, kFourRows);
+}
+
+}  // namespace imp

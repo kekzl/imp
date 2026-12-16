@@ -1886,6 +1886,8 @@ if(IMP_BUILD_TESTS)
         tests/test_hybrid_restore_chain.cpp
         # Engine-level batch invariance of the batched GDN decode: eight rows vs solo, greedy.
         tests/test_hybrid_batched_decode.cpp
+        # Qwen4-35B-A3B decode pipeline vs per-step, 1 and 4 rows, greedy (IMP_TEST_MODEL_QWEN4).
+        tests/test_qwen4_pipeline_parity.cpp
         # Engine::cancel_request on a real checkpoint: audit C-1 (GDN slot), C-4 (tables), C-5 (burst).
         tests/test_cancel_lifecycle.cpp
         # #2198 shared scoring: rows restoring one recurrent snapshot in one ragged forward.
