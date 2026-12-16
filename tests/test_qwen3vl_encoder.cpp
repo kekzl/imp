@@ -442,12 +442,12 @@ TEST(Qwen3VLEncoder, MatchesAnIndependentCpuReference) {
     run_case(4, 6);
 }
 
-// Attention is chunked over query rows, so a single-chunk image never exercises
-// the strides that advance between chunks. This grid crosses the boundary.
+// FA2 tiles query rows by 128 and KV rows by 64: a one-tile image never exercises the tail
+// masking or the tile strides. 1224 patches cross both.
 TEST(Qwen3VLEncoder, MatchesTheReferenceAcrossAttentionChunks) {
     if (!gpu_available())
         GTEST_SKIP() << "no CUDA device";
-    run_case(34, 36);  // 1224 patches > one 512-row chunk
+    run_case(34, 36);  // 1224 patches: 10 query tiles, the last one partial
 }
 
 }  // namespace

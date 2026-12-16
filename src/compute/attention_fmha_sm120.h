@@ -24,10 +24,13 @@ namespace imp {
 // d_kv_len: optional device int overriding KV length (K.shape[1] is only buffer capacity);
 // kernel derives q_offset=seq_kv-seq_q. Grid depends only on seq_q, so a captured graph replays
 // correctly as context grows (#847).
+// f32_acc: f32-accumulate QK^T and PV whatever the process f16acc default (Qwen4 vision tower: f16acc put
+// the image embeddings at relL2 1.08e-2 from f32 accumulation, the unfused cuBLAS path at 4.4e-3).
 [[nodiscard]] bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O,
                                           float scale, bool causal, int sliding_window, float softcap,
                                           cudaStream_t stream, int q_offset = 0,
-                                          const int* d_kv_len = nullptr, const half* sinks = nullptr);
+                                          const int* d_kv_len = nullptr, const half* sinks = nullptr,
+                                          bool f32_acc = false);
 
 // One KV window of a windowed FA2 scan (fa2_kv_window.h): K/V rows are absolute rows [kv_base, ...), the call
 // scans KV tiles [kv_base / 64, tile_hi) and hands its online-softmax state (m, l, unnormalized O as raw

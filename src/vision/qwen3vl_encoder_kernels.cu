@@ -106,18 +106,23 @@ __global__ void gelu_erf_kernel(half* __restrict__ x, int64_t n) {
 // per-head layout the batched attention GEMMs want, and rotates q/k on the way.
 __global__ void split_qkv_rope_kernel(const half* __restrict__ qkv, const int32_t* __restrict__ row_id,
                                       const int32_t* __restrict__ col_id, half* __restrict__ q,
-                                      half* __restrict__ k, half* __restrict__ v, int tokens, int heads,
-                                      int head_dim, float theta) {
+                                      half* __restrict__ k, half* __restrict__ v, int heads, int head_dim,
+                                      int width, float theta) {
     const int head = blockIdx.y;
     const int token = blockIdx.x;
     const int hidden = heads * head_dim;
     const int half_rot = head_dim / 2;  // rotated pair distance
     const int quarter = half_rot / 2;   // where the row axis hands over to the column axis
     const int64_t src = (static_cast<int64_t>(token) * 3 * hidden) + (static_cast<int64_t>(head) * head_dim);
-    const int64_t dst = ((static_cast<int64_t>(head) * tokens) + token) * head_dim;
+    const int64_t dst = ((static_cast<int64_t>(token) * heads) + head) * width;
 
     for (int j = threadIdx.x; j < head_dim; j += blockDim.x)
         v[dst + j] = qkv[src + (static_cast<int64_t>(2) * hidden) + j];
+    for (int j = head_dim + threadIdx.x; j < width; j += blockDim.x) {
+        q[dst + j] = __float2half(0.0f);
+        k[dst + j] = __float2half(0.0f);
+        v[dst + j] = __float2half(0.0f);
+    }
 
     const float r = static_cast<float>(row_id[token]);
     const float c = static_cast<float>(col_id[token]);
@@ -190,6 +195,18 @@ __global__ void merge_heads_kernel(const half* __restrict__ per_head, half* __re
     }
 }
 
+__global__ void unpad_heads_kernel(const half* __restrict__ padded, half* __restrict__ out, int heads,
+                                   int head_dim, int width) {
+    const int token = blockIdx.x;
+    const int hidden = heads * head_dim;
+    for (int j = threadIdx.x; j < hidden; j += blockDim.x) {
+        const int head = j / head_dim;
+        const int d = j % head_dim;
+        out[(static_cast<int64_t>(token) * hidden) + j] =
+            padded[(((static_cast<int64_t>(token) * heads) + head) * width) + d];
+    }
+}
+
 int reduce_threads(int dim) {
     int t = 32;
     while (t < dim && t < 1024)
@@ -234,10 +251,16 @@ void launch_qwen3vl_gelu_erf(half* x, int64_t n, cudaStream_t stream) {
 }
 
 void launch_qwen3vl_split_qkv_rope(const half* qkv, const int32_t* row, const int32_t* col, half* q, half* k,
-                                   half* v, int tokens, int heads, int head_dim, float theta,
+                                   half* v, int tokens, int heads, int head_dim, int width, float theta,
                                    cudaStream_t stream) {
     dim3 grid(tokens, heads);
-    split_qkv_rope_kernel<<<grid, 64, 0, stream>>>(qkv, row, col, q, k, v, tokens, heads, head_dim, theta);
+    split_qkv_rope_kernel<<<grid, 64, 0, stream>>>(qkv, row, col, q, k, v, heads, head_dim, width, theta);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
+void launch_qwen3vl_unpad_heads(const half* padded, half* out, int tokens, int heads, int head_dim, int width,
+                                cudaStream_t stream) {
+    unpad_heads_kernel<<<tokens, kBlock, 0, stream>>>(padded, out, heads, head_dim, width);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
