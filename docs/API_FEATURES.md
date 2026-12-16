@@ -189,7 +189,7 @@ to scan for reasoning model (`<think>`). Without tools: holds 8 tokens, releases
 
 On `/v1/chat/completions` at `max_tokens: 400` with JSON prompt, `think_budget: 0` and `enable_thinking: false` both fully disable reasoning.
 
-Structured output disables thinking on its own: `json_mode`, `json_schema`, `tools`, `regex` and `grammar` all suppress it without either field.
+Structured output disables thinking on its own: `json_mode`, `json_schema`, `regex`, `grammar` and a forced tool call (`tool_choice` `"required"` or a named function) all suppress it without either field. `tools` with `tool_choice` `"auto"` keep the template default, as vLLM does.
 
 - Answer and thinking share the token budget: a small `max_tokens` on a thinking model can be spent before the reply starts (empty `content`, `finish_reason: stop`).
 - For short structured calls, disable thinking instead of raising every budget; see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
