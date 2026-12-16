@@ -55,7 +55,7 @@ Fields by clusters touching them: 116 one, 63 two, 12 three, 20 four or more, 4 
 
 | rule | why |
 |---|---|
-| B-172 rules apply (by value, no pimpl, no virtual call, own fields move, no forwarders, folder `src/exec/<component>/`) | `docs/plans/2026-12-02-engine-split.md` |
+| B-172 rules apply (by value, no pimpl, no virtual call, own fields move, no forwarders, folder `src/exec/<component>/`) | `docs/archive/plans/2026-12-02-engine-split.md` |
 | no `friend` into `GraphExecutor`, no `GraphExecutor*` in a component | the D2 failure mode |
 | GEMM routing moves first: recurrent, moe, outputs and core call it 47 times | a later component would need a back-pointer to reach it |
 | `executor_attention.cpp` stays one TU with its fragments | S-32 refuted the TU split |

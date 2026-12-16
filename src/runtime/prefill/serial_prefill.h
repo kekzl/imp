@@ -1,6 +1,7 @@
 #pragma once
 
-// Serial (one request per forward) chunked prefill (B-172 step 10b, docs/plans/2026-12-02-engine-split.md):
+// Serial (one request per forward) chunked prefill
+// (B-172 step 10b, docs/archive/plans/2026-12-02-engine-split.md):
 // chunked-prefill scope and chunk size, chunk geometry, KV allocation, SWA window, metadata upload, the
 // forward (graph-replayed offset-0 chunks) and the per-chunk epilogue. Held by value in Engine; reads
 // engine state through EngineServices and its sibling components by reference, never an Engine*. Engine

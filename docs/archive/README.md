@@ -73,6 +73,8 @@ A plan whose state turns CLOSED moves here with its index row.
 | [2026-10-17-gptq-nvfp4](plans/2026-10-17-gptq-nvfp4.md) | CLOSED 2026-11-02 | roadmap row 101 |
 | [2026-10-18-kv-cold-pages-decision](plans/2026-10-18-kv-cold-pages-decision.md) | CLOSED 2026-10-18, NO-GO | roadmap row 112 |
 | [2026-10-18-one-measured-vram-margin](plans/2026-10-18-one-measured-vram-margin.md) | DONE 2026-10-18 | backlog B-29f |
+| [2026-12-02-engine-split](plans/2026-12-02-engine-split.md) | DONE 2026-12-03: `Engine` 332 -> 87 member functions (#3468-#3480), class pin deleted | roadmap B-172 |
+| [2026-12-03-executor-split](plans/2026-12-03-executor-split.md) | DONE 2026-12-03: `GraphExecutor` 327 -> 52 member functions (#3484, #3486-#3490), class pin deleted | roadmap B-173 |
 
 | audit record | kind | last commit | read it when |
 |---|---|---|---|

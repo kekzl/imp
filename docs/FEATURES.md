@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-12-05
-commit: 83cc897b
+verified: 2026-12-17
+commit: dac576ea
 -->
 
 # Feature matrix
@@ -55,7 +55,7 @@ GGUF formats (Q\*, IQ\*, MXFP4 from a `.gguf` file) are **legacy** since 2026-10
 | OpenAI Responses `/v1/responses` | ✅ | the dialect Codex and the Agents SDK speak |
 | SSE streaming, per token, all three dialects | ✅ | one shared driver since v0.18.1 |
 | `/v1/embeddings` | ✅ | `make test-embed`: Qwen3-Embedding-0.6B (SafeTensors, last-token pooling read from `1_Pooling/config.json`) against the HF golden `tests/refs/qwen3_embedding_ref.json`, and Qwen3-0.6B (mean pooling over `last_hidden_state`) against `tests/refs/qwen3_meanpool_ref.json`, cos >= 0.9999 per text |
-| `/v1/rerank` (Cohere/Jina/vLLM shape) | 🟡 | the cross-check against a reference reranker is opt-in behind `COMPARE_URL=` (`Makefile:532 --compare $(COMPARE_URL)`), so the default gate does not run it (#1680) |
+| `/v1/rerank` (Cohere/Jina/vLLM shape) | 🟡 | the cross-check against a reference reranker is opt-in behind `COMPARE_URL=` (`Makefile:534 --compare $(COMPARE_URL)`), so the default gate does not run it (#1680) |
 | `/tokenize`, `/detokenize`, `/v1/models`, `/health`, `/metrics`, `/props`, `/info` | ✅ | |
 | `/admin/suspend`, `/admin/resume` | 🟡 | frees the GPU in seconds, resumes without re-reading weights. No gate exercises it (#1680) |
 | model swap on request (`server.model_swap`) | 🟡 | in-flight generations drain, never cancelled. No gate exercises it (#1680) |
@@ -75,7 +75,7 @@ GGUF formats (Q\*, IQ\*, MXFP4 from a `.gguf` file) are **legacy** since 2026-10
 |---|---|---|
 | NVFP4 block-scaled `mma.sync` GEMM/GEMV | ✅ | |
 | FP8 `f8f6f4` attention scores | ✅ | |
-| TMA bulk-tensor loads | ✅ | `src/quant/nvfp4_gemm_tile_ptx.cuh:53 cp.async.bulk.tensor.2d`, emits UTMALDG (`tools/standalone/gemm_nvfp4_sm120a_tma.cu:120 UTMALDG on sm_120`) |
+| TMA bulk-tensor loads | ✅ | `src/quant/nvfp4_gemm_tile_ptx.cuh:62 cp.async.bulk.tensor.2d`, emits UTMALDG (`tools/standalone/gemm_nvfp4_sm120a_tma.cu:120 UTMALDG on sm_120`) |
 | FlashAttention-2 style prefill, hd=64, hd=128 and hd=256 | ✅ | default since #930; hd=64 at two CTAs per SM (#2656) |
 | APA prefill (FP4 pass 1, exact FP16 pass 2 for hot KV tiles) | ✅ default on, hd=128 | `attention.apa_eps` 0.01 (`0` = off), `apa_min_kv` 8192; Llama-3.2-3B Q8_0 106451 tokens 6746.01 -> 4824.90 ms (#2640). Source: [kekzl/apa](https://github.com/kekzl/apa), MPL-2.0 |
 | RA2 prefill (INT8 QK^T, two-term NVFP4 PV) | ✅ opt-in | `attention.ra2_prefill`; hd 64/128/256, GQA; PPL within +0.1 % on 3 models (#2628) |

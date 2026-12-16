@@ -1,6 +1,6 @@
 # Roadmap
 
-Last reviewed: 2026-12-07
+Last reviewed: 2026-12-17
 
 Single-author, single-GPU experiment: "roadmap" means current focus, not
 schedule. Shipped work is in [`CHANGELOG.md`](../CHANGELOG.md), competitive
@@ -23,19 +23,16 @@ numbers in [`BENCHMARKS.md`](BENCHMARKS.md), limitations in
 | Goal | fastest local engine for AI agent workloads on consumer Blackwell |
 | Workload | 20k-100k+ tokens per session, context accumulates, streams run in parallel |
 | Working regime | aggregate throughput at tens of concurrent streams; batch=1 is settled |
-| Foundations (2026-05) | chunked-prefill FMHA + 256 MiB S-matrix, ctx ~4-6k to 32k+ (#453), multi-request decode batching (#454), StreamingLLM auto-enable on full KV (#455) |
-| Serving ground (2026-08) | warm weight cache (#956), suspend-to-RAM (#954), request-order independence (#957), gemma-3 IMA fix (#959) |
 
 ## Standing position
 
 | axis | state | measured | ref |
 |---|---|---|---|
-| GDN hybrid @32 vs vLLM | AHEAD. Qwen3.8-27B 1807.9 vs 1447.8 tok/s (+24.9%, vLLM 0.27.1), 1833.8 vs 1410.7 (+30.0%, 0.28.0), @8 573.0 vs 495.8 (+15.6%), @32 x 1082-token prompts 873.4 vs 497.8 (+75.5%), 3 trials each | 2026-09-02 | [`BENCHMARKS.md`](BENCHMARKS.md#imp-vs-vllm-at-concurrency) runs 1-4 |
-| dense NVFP4 @32 vs vLLM | PARITY OR AHEAD. Qwen3-14B 38-token prompts 3948.9 vs 3817.6 (+3.4%, 2026-09-03); 982-token prompts +0.2/+1.0/-0.6% (was 0.75x before #1953) | 2026-09-08 | [`BENCHMARKS_PRE_V0.44.md`](archive/BENCHMARKS_PRE_V0.44.md) runs 8-10 |
-| batch=1 | 99.5 tok/s spec-off (fused M=1 GDN kernel; `gdn.m1_fused` key removed 2026-11-14) vs the ~112 tok/s roofline (14.5 GB/token at 1628 GB/s resident), was 87.4 = 78% on 2026-08-27; past it only through the MTP verify | 2026-09-10 | `CHANGELOG.md` 0.39.0, [archive](archive/ROADMAP_LEDGER_2026_09_28.md#batch1) |
-| raw-speed half of [`GOAL.md`](GOAL.md) | MET: batch=1 decode +13-48% vs llama.cpp on every hero, MoE prefill leads vLLM single-seq, cross-engine PPL parity measured | 2026-07-12 | [`PERF.md`](PERF.md), [`GOAL.md`](GOAL.md) |
+| single stream vs vLLM | AHEAD. Qwen4-35B-A3B-NVFP4 decode 248.23 vs 174.35 tok/s, prefill 3789 tokens 27602.0 vs 23405.1 tok/s (imp v0.77.0, speculation off, 3 starts per arm); imp alone 300.3 tok/s since #3643 | 2026-12-05 | [`BENCHMARKS.md`](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm) |
+| concurrent streams vs vLLM | AHEAD on short prompts, PARITY on long: 32 x 37 tokens 1824.0 vs 1559.1 tok/s, 32 x 16000 tokens 305.0 vs 301.6 (2 trials); imp alone c=32 1118.4 -> 3070.2 tok/s since #3637 (flex slots) | 2026-12-06 | [`BENCHMARKS.md`](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm) |
+| speculation | DFlash2 drafter (`speculative.dspark_model`): 1 stream 373.1 vs 300.1 tok/s plain, 4 at once 695.2 vs 696.1 (#3649) | 2026-12-16 | [`LIMITATIONS.md`](LIMITATIONS.md) |
 
-Method: both engines on one client (`tools/analysis/vllm_conc_ab.sh`), 3 alternating trials, same checkpoint; PROV rows in [`BENCHMARKS.md`](BENCHMARKS.md#imp-vs-vllm-at-concurrency). Superseded rows: [archive](archive/ROADMAP_LEDGER_2026_09_28.md#standing-position-rows-superseded-2026-10-01).
+Method: fresh server per start, alternating arms, same checkpoint on both engines; PROV and raw logs in [`BENCHMARKS.md`](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm). Superseded rows (Qwen3.8-27B, Qwen3-14B, 2026-09): [archive](archive/ROADMAP_LEDGER_2026_12_02.md#standing-position-and-direction-rows-superseded-2026-12-17).
 
 ## Now
 

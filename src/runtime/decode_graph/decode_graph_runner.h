@@ -1,6 +1,6 @@
 #pragma once
 
-// Decode graph state (B-172 step 6, docs/plans/2026-12-02-engine-split.md): the pipelined batched
+// Decode graph state (B-172 step 6, docs/archive/plans/2026-12-02-engine-split.md): the pipelined batched
 // decode (one step in flight), the constrained single-row pipeline and the async graph loop, with
 // their launches and host steps. Held by value in Engine; reads engine state through EngineServices
 // and its sibling components (stop, MTP, M-RoPE) by reference, never an Engine*. A finish goes back

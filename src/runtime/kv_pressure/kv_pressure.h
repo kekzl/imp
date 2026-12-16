@@ -1,6 +1,6 @@
 #pragma once
 
-// KV pool pressure (B-172 step 8a, docs/plans/2026-12-02-engine-split.md): the >90 % StreamingLLM
+// KV pool pressure (B-172 step 8a, docs/archive/plans/2026-12-02-engine-split.md): the >90 % StreamingLLM
 // valve, the middle-block eviction and the KV swap to pinned host (#2486). Held by value in Engine;
 // reads engine state through EngineServices, never an Engine*. The valve returns its graph decision
 // (Engine::kv_valve_check_ demotes or promotes); a failed swap-out goes back to Engine's cancel.

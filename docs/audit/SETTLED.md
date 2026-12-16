@@ -95,7 +95,7 @@ loop, and the shared part is already factored out.
   `pre_dequant_*` include `quant_pipeline.h`: one edit 125 -> 78 compiles, 68.8 -> 47.4 s.
   2026-12-03 (owner): the runner verdict is lifted for the B-172 pattern (components own their
   fields, shared state as references, no `friend`, no `GraphExecutor*`): B-173,
-  `docs/plans/2026-12-03-executor-split.md`. The friend-backdoor verdict stands for any other shape.
+  `docs/archive/plans/2026-12-03-executor-split.md`. The friend-backdoor verdict stands for any other shape.
 
 ## C — Hunted and absent (07-29 §6.2 — the sweep already ran)
 
@@ -716,7 +716,7 @@ report's status lines so the fourth occurrence fails CI instead of costing a day
   a forward walk with memoisation silently poisons its cache on include cycles and reported
   2 of 463 TUs.
   **2026-12-02, owner:** `Engine` gets split for cohesion, not rebuild cost (B-172,
-  `docs/plans/2026-12-02-engine-split.md`). The rebuild verdict above stands; the plan claims no
+  `docs/archive/plans/2026-12-02-engine-split.md`). The rebuild verdict above stands; the plan claims no
   compile-time gain and keeps components by value (no pimpl on the decode path).
 
 ## H — AUDIT_ARCH_2026 dispatch queue: what closed and on what evidence

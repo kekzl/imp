@@ -1,6 +1,7 @@
 #pragma once
 
-// Engine::init's resolve phase (B-172 step 7, docs/plans/2026-12-02-engine-split.md): free functions of
+// Engine::init's resolve phase (B-172 step 7, docs/archive/plans/2026-12-02-engine-split.md):
+// free functions of
 // explicit inputs that read the model, EngineConfig and RuntimeConfig and write the plan (rt, the
 // RuntimeConfig keys they settle, EngineInitPlan). Engine owns every target and applies them in init order.
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// The engine state a component split off Engine reads (B-172, docs/plans/2026-12-02-engine-split.md):
+// The engine state a component split off Engine reads (B-172, docs/archive/plans/2026-12-02-engine-split.md):
 // references to the owning members, bound in Engine's member initializer, valid once Engine::init
 // filled the pointers. A component never holds an Engine*.
 

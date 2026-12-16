@@ -1,8 +1,8 @@
 <!--
 layer: L2
 audience: kernel-devs
-verified: 2026-12-05
-commit: 83cc897b
+verified: 2026-12-17
+commit: dac576ea
 -->
 
 # imp Memory Architecture
