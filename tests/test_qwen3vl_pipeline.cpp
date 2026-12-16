@@ -54,8 +54,7 @@ protected:
         arena_ = std::make_unique<ScopedEngineArena>(vision_bytes + vision_bytes / 8);
         ASSERT_TRUE(arena_->opened());
         ASSERT_TRUE(alloc_.init(0.10f));
-        // 4096 patches = a 1024x1024 image at patch 16, and enough to cross the
-        // encoder's attention chunk boundary.
+        // 4096 patches = a 1024x1024 image at patch 16: the widest grid the arena is sized for.
         ASSERT_TRUE(pipeline_.init(*model_->vision_tower, 4096));
     }
 

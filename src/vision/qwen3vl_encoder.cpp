@@ -1,11 +1,11 @@
 #include "vision/qwen3vl_encoder.h"
+#include "compute/attention_fmha_sm120.h"
 #include "compute/gemm_lt_ex.h"
 
 #include "core/cublas_check.h"
 #include "core/logging.h"
 #include "memory/engine_arena.h"
 #include "vision/qwen3vl_encoder_kernels.h"
-
 
 #include <algorithm>
 #include <cmath>
@@ -14,10 +14,6 @@ namespace imp {
 
 namespace {
 
-// Query rows per attention pass. The score matrix is the only buffer that grows
-// with tokens^2, so it is the one that gets chunked rather than sized for the
-// worst case.
-constexpr int kAttnChunk = 512;
 constexpr float kLayerNormEps = 1e-6f;
 constexpr float kVisionRopeTheta = 10000.0f;
 
@@ -60,8 +56,7 @@ size_t Qwen3VLEncoder::demand_bytes(const VisionConfig& c, int max_tokens) {
     total += static_cast<size_t>(n * H) * h;                       // normed
     total += static_cast<size_t>(n * H) * h;                       // proj
     total += static_cast<size_t>(n * 3 * H) * h;                   // qkv
-    total += static_cast<size_t>(n * H) * h * 4;                   // q, k, v, attn
-    total += static_cast<size_t>(c.num_heads * std::min<int64_t>(kAttnChunk, n) * n) * h;  // scores
+    total += static_cast<size_t>(n * c.num_heads * attn_width(c.head_dim)) * h * 4;  // q, k, v, attn
     total += static_cast<size_t>(n * c.intermediate_size) * h;     // ffn
     total += static_cast<size_t>(n * H) * h * 2;                   // merge_norm, merge_fc
     total += static_cast<size_t>(n) * sizeof(int32_t) * 2;         // row, col
@@ -76,7 +71,7 @@ void Qwen3VLEncoder::free_buffers() {
     // re-init from reading slices that a closed arena no longer backs.
     taken_bytes_ = 0;
     d_hidden_ = d_normed_ = d_proj_ = d_qkv_ = {};
-    d_q_ = d_k_ = d_v_ = d_attn_ = d_scores_ = d_ffn_ = {};
+    d_q_ = d_k_ = d_v_ = d_attn_ = d_ffn_ = {};
     d_merge_norm_ = d_merge_fc_ = {};
     d_row_ = d_col_ = d_taps_ = {};
     d_weights_ = {};
@@ -99,6 +94,11 @@ bool Qwen3VLEncoder::init(const VisionModel& model, int max_tokens) {
     const VisionConfig& c = model.config;
     if (!c.is_qwen3vl) {
         IMP_LOG_ERROR("Qwen3-VL encoder: config is not a Qwen3-VL vision config");
+        return false;
+    }
+    if (attn_width(c.head_dim) == 0) {
+        IMP_LOG_ERROR("Qwen3-VL encoder: head_dim %d is wider than the FA2 head widths (64, 128)",
+                      c.head_dim);
         return false;
     }
     const int unit = c.merge_size * c.merge_size;
@@ -137,12 +137,11 @@ bool Qwen3VLEncoder::init(const VisionModel& model, int max_tokens) {
     d_normed_ = take_half(n * H, "vision_enc_normed");
     d_proj_ = take_half(n * H, "vision_enc_proj");
     d_qkv_ = take_half(n * 3 * H, "vision_enc_qkv");
-    d_q_ = take_half(n * H, "vision_enc_q");
-    d_k_ = take_half(n * H, "vision_enc_k");
-    d_v_ = take_half(n * H, "vision_enc_v");
-    d_attn_ = take_half(n * H, "vision_enc_attn");
-    d_scores_ = take_half(static_cast<int64_t>(c.num_heads) * std::min<int64_t>(kAttnChunk, n) * n,
-                          "vision_enc_scores");
+    const int64_t padded = n * c.num_heads * attn_width(c.head_dim);
+    d_q_ = take_half(padded, "vision_enc_q");
+    d_k_ = take_half(padded, "vision_enc_k");
+    d_v_ = take_half(padded, "vision_enc_v");
+    d_attn_ = take_half(padded, "vision_enc_attn");
     d_ffn_ = take_half(n * c.intermediate_size, "vision_enc_ffn");
     d_merge_norm_ = take_half(n * H, "vision_enc_merge_norm");
     d_merge_fc_ = take_half(n * H, "vision_enc_merge_fc");
@@ -162,73 +161,23 @@ bool Qwen3VLEncoder::init(const VisionModel& model, int max_tokens) {
 
 bool Qwen3VLEncoder::attention(int tokens, cudaStream_t stream) {
     const VisionConfig& c = model_->config;
-    const int heads = c.num_heads;
-    const int hd = c.head_dim;
-    const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
-    const float zero = 0.0f;
-
-    for (int c0 = 0; c0 < tokens; c0 += kAttnChunk) {
-        const int rows = std::min(kAttnChunk, tokens - c0);
-
-        // scores[h] = Q[h][c0 : c0+rows] @ K[h]^T * scale   -> [rows, tokens]
-        cublasStatus_t st = lt_gemm_strided_batched({.transa = CUBLAS_OP_T,
-                                                     .transb = CUBLAS_OP_N,
-                                                     .m = tokens,
-                                                     .n = rows,
-                                                     .k = hd,
-                                                     .alpha = &scale,
-                                                     .A = d_k_.data(),
-                                                     .a_type = CUDA_R_16F,
-                                                     .lda = hd,
-                                                     .stride_a = static_cast<long long>(tokens) * hd,
-                                                     .B = d_q_.data() + (static_cast<int64_t>(c0) * hd),
-                                                     .b_type = CUDA_R_16F,
-                                                     .ldb = hd,
-                                                     .stride_b = static_cast<long long>(tokens) * hd,
-                                                     .beta = &zero,
-                                                     .C = d_scores_.data(),
-                                                     .c_type = CUDA_R_16F,
-                                                     .ldc = tokens,
-                                                     .stride_c = static_cast<long long>(rows) * tokens,
-                                                     .batch = heads,
-                                                     .compute = CUBLAS_COMPUTE_32F,
-                                                     .stream = stream});
-        if (st != CUBLAS_STATUS_SUCCESS) {
-            IMP_LOG_ERROR("Qwen3-VL encoder: QK^T failed (%d)", static_cast<int>(st));
-            return false;
-        }
-
-        // Every head's chunk is contiguous, so one launch normalises them all.
-        launch_qwen3vl_softmax_rows(d_scores_.data(), heads * rows, tokens, stream);
-
-        // out[h][c0 : c0+rows] = scores[h] @ V[h]   -> [rows, head_dim]
-        const float one = 1.0f;
-        st = lt_gemm_strided_batched({.transa = CUBLAS_OP_N,
-                                      .transb = CUBLAS_OP_N,
-                                      .m = hd,
-                                      .n = rows,
-                                      .k = tokens,
-                                      .alpha = &one,
-                                      .A = d_v_.data(),
-                                      .a_type = CUDA_R_16F,
-                                      .lda = hd,
-                                      .stride_a = static_cast<long long>(tokens) * hd,
-                                      .B = d_scores_.data(),
-                                      .b_type = CUDA_R_16F,
-                                      .ldb = tokens,
-                                      .stride_b = static_cast<long long>(rows) * tokens,
-                                      .beta = &zero,
-                                      .C = d_attn_.data() + (static_cast<int64_t>(c0) * hd),
-                                      .c_type = CUDA_R_16F,
-                                      .ldc = hd,
-                                      .stride_c = static_cast<long long>(tokens) * hd,
-                                      .batch = heads,
-                                      .compute = CUBLAS_COMPUTE_32F,
-                                      .stream = stream});
-        if (st != CUBLAS_STATUS_SUCCESS) {
-            IMP_LOG_ERROR("Qwen3-VL encoder: attn@V failed (%d)", static_cast<int>(st));
-            return false;
-        }
+    const int width = attn_width(c.head_dim);
+    // The zero columns add 0 to every q.k and leave the real output columns untouched; the scale
+    // stays the model's 1/sqrt(head_dim).
+    const float scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
+    const int64_t shape[4] = {1, tokens, c.num_heads, width};
+    const Tensor q(d_q_.data(), QType::F16, 4, shape, true);
+    const Tensor k(d_k_.data(), QType::F16, 4, shape, true);
+    const Tensor v(d_v_.data(), QType::F16, 4, shape, true);
+    Tensor o(d_attn_.data(), QType::F16, 4, shape, true);
+    // f32 accumulation: the f16acc default moved the Qwen4 image embeddings 2.4x further from it than
+    // the unfused path (relL2 1.08e-2 vs 4.4e-3, webui.png 1000 tokens).
+    if (!fmha_sm120_fa2_prefill(q, k, v, o, scale, /*causal=*/false, /*sliding_window=*/0, /*softcap=*/0.0f,
+                                stream, /*q_offset=*/0, /*d_kv_len=*/nullptr, /*sinks=*/nullptr,
+                                /*f32_acc=*/true)) {
+        IMP_LOG_ERROR("Qwen3-VL encoder: FA2 declined %d tokens x %d heads at width %d", tokens, c.num_heads,
+                      width);
+        return false;
     }
     return true;
 }
@@ -320,10 +269,12 @@ bool Qwen3VLEncoder::encode(const half* d_patches, const QwenVisionGrid& grid, h
                 stream);
         launch_qwen3vl_add_bias(d_qkv_.data(), static_cast<const half*>(L.bq.data), n, 3 * H, stream);
         launch_qwen3vl_split_qkv_rope(d_qkv_.data(), d_row_.data(), d_col_.data(), d_q_.data(), d_k_.data(),
-                                      d_v_.data(), n, c.num_heads, c.head_dim, kVisionRopeTheta, stream);
+                                      d_v_.data(), n, c.num_heads, c.head_dim, attn_width(c.head_dim),
+                                      kVisionRopeTheta, stream);
         if (!attention(n, stream))
             return false;
-        launch_qwen3vl_merge_heads(d_attn_.data(), d_normed_.data(), n, c.num_heads, c.head_dim, stream);
+        launch_qwen3vl_unpad_heads(d_attn_.data(), d_normed_.data(), n, c.num_heads, c.head_dim,
+                                   attn_width(c.head_dim), stream);
         gemm_nt(d_normed_.data(), static_cast<const half*>(L.wo.data), d_proj_.data(), n, H, H, 1.0f, 0.0f,
                 stream);
         launch_qwen3vl_add_bias(d_proj_.data(), static_cast<const half*>(L.bo.data), n, H, stream);

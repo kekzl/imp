@@ -1144,7 +1144,7 @@ struct Fa2Choice {
     size_t smem = 0;
 };
 
-static Fa2Choice fa2_choose(int seq_q, int batch_size, int n_heads, int head_dim) {
+static Fa2Choice fa2_choose(int seq_q, int batch_size, int n_heads, int head_dim, bool f32_acc = false) {
     Fa2Choice c;
     // HD=128 is the tuned mainline. HD=256 (Qwen3.6 hybrids, gemma-class) is a stage-1 port, default
     // on since #932: fixed Bq=64/Bkv=64/TWOSLOT (a double buffer at HD=256 needs 135KB smem > the 99KB
@@ -1165,7 +1165,7 @@ static Fa2Choice fa2_choose(int seq_q, int batch_size, int n_heads, int head_dim
     const long blocks_128 = (long)((seq_q + 127) / 128) * batch_size * n_heads;
 
     // f16-acc QK^T (#597): +3-4% pp2048/pp4096 NVFP4 for +0.37% PPL.
-    bool f16acc = imp::process_diag_fa2_f16acc();
+    bool f16acc = !f32_acc && imp::process_diag_fa2_f16acc();
     // PV f16-accumulate rides on the f16acc path (full-rate PV MMA + halved
     // O-fragment registers), default on.
     bool pv_f16 = f16acc && imp::process_diag_fa2_pv_f16acc();
@@ -1221,7 +1221,7 @@ static Fa2Choice fa2_choose(int seq_q, int batch_size, int n_heads, int head_dim
 // fmha_sm120_fa2_prefill and its windowed form; seq_kv = the context length (K.shape[1] unwindowed).
 static bool fa2_launch(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, float scale, bool causal,
                        int sliding_window, float softcap, cudaStream_t stream, int q_offset, int seq_kv,
-                       const int* d_kv_len, const half* sinks, const Fa2Window& win) {
+                       const int* d_kv_len, const half* sinks, const Fa2Window& win, bool f32_acc = false) {
     if (Q.qtype != QType::F16)
         return false;
     const int batch_size = static_cast<int>(Q.shape[0]);
@@ -1234,7 +1234,7 @@ static bool fa2_launch(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor
         return false;
     if (seq_q == 0 || seq_kv == 0)
         return false;
-    const Fa2Choice ch = fa2_choose(seq_q, batch_size, n_heads, head_dim);
+    const Fa2Choice ch = fa2_choose(seq_q, batch_size, n_heads, head_dim, f32_acc);
     const bool windowed = win.state != nullptr;  // else win is empty or one window at kv_base 0
     if (ch.kern == nullptr || (windowed && ch.win_kern == nullptr))
         return false;
@@ -1282,9 +1282,9 @@ static bool fa2_launch(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor
 
 bool fmha_sm120_fa2_prefill(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, float scale,
                             bool causal, int sliding_window, float softcap, cudaStream_t stream, int q_offset,
-                            const int* d_kv_len, const half* sinks) {
+                            const int* d_kv_len, const half* sinks, bool f32_acc) {
     return fa2_launch(Q, K, V, O, scale, causal, sliding_window, softcap, stream, q_offset,
-                      static_cast<int>(K.shape[1]), d_kv_len, sinks, Fa2Window{});
+                      static_cast<int>(K.shape[1]), d_kv_len, sinks, Fa2Window{}, f32_acc);
 }
 
 bool fmha_sm120_fa2_prefill_window(const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, float scale,

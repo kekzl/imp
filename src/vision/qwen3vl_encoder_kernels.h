@@ -28,13 +28,17 @@ void launch_qwen3vl_residual_add(half* dst, const half* src, int64_t n, cudaStre
 void launch_qwen3vl_gelu_tanh(half* x, int64_t n, cudaStream_t stream);
 void launch_qwen3vl_gelu_erf(half* x, int64_t n, cudaStream_t stream);
 
-// Splits the fused QKV projection into per-head [heads][tokens][head_dim] and rotates q/k
-// by the encoder's 2-D RoPE in one pass: the first half of each head's rotary dims is driven
-// by the patch ROW, the second half by its COLUMN; rotation is half-split (NeoX), not
-// interleaved.
+// Splits the fused QKV projection into token-major [tokens][heads][width] (the FA2 layout,
+// columns head_dim..width zero) and rotates q/k by the encoder's 2-D RoPE in one pass: the
+// first half of each head's rotary dims is driven by the patch ROW, the second half by its
+// COLUMN; rotation is half-split (NeoX), not interleaved.
 void launch_qwen3vl_split_qkv_rope(const half* qkv, const int32_t* row, const int32_t* col, half* q, half* k,
-                                   half* v, int tokens, int heads, int head_dim, float theta,
+                                   half* v, int tokens, int heads, int head_dim, int width, float theta,
                                    cudaStream_t stream);
+
+// [tokens][heads][width] -> [tokens, heads*head_dim] (drops the zero columns of the split).
+void launch_qwen3vl_unpad_heads(const half* padded, half* out, int tokens, int heads, int head_dim, int width,
+                                cudaStream_t stream);
 
 // Row-wise softmax in FP32 over `cols`, in place.
 void launch_qwen3vl_softmax_rows(half* scores, int rows, int cols, cudaStream_t stream);
