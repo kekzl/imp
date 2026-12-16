@@ -97,7 +97,7 @@ using imp::server::structured_output_excludes_thinking;
 // that never closed in the text the splitter reads. Each flag pinned separately.
 TEST(StructuredOutputThinking, EveryWholeReplyConstraintExcludesThinking) {
     EXPECT_TRUE(structured_output_excludes_thinking(true, false, false, false, false));   // json_mode
-    EXPECT_TRUE(structured_output_excludes_thinking(false, true, false, false, false));   // tools
+    EXPECT_TRUE(structured_output_excludes_thinking(false, true, false, false, false));   // forced call
     EXPECT_TRUE(structured_output_excludes_thinking(false, false, true, false, false));   // json_schema
     EXPECT_TRUE(structured_output_excludes_thinking(false, false, false, true, false));   // regex
     EXPECT_TRUE(structured_output_excludes_thinking(false, false, false, false, true));   // grammar
@@ -105,6 +105,18 @@ TEST(StructuredOutputThinking, EveryWholeReplyConstraintExcludesThinking) {
 
 TEST(StructuredOutputThinking, AnUnconstrainedRequestMayStillThink) {
     EXPECT_FALSE(structured_output_excludes_thinking(false, false, false, false, false));
+}
+
+// tool_choice auto keeps the thinking default, as vLLM does: only a call the FSM forces from the first
+// token (required / named, not strict optional) excludes it. Before, any `tools` turned thinking off.
+TEST(StructuredOutputThinking, OnlyAForcedToolCallExcludesThinking) {
+    using imp::server::tools_force_call;
+    EXPECT_FALSE(tools_force_call(/*has_tools=*/true, /*has_tool_constraint=*/false, false));  // auto
+    EXPECT_TRUE(tools_force_call(true, true, /*constraint_optional=*/false));                  // required
+    EXPECT_FALSE(tools_force_call(true, true, /*constraint_optional=*/true));                  // strict auto
+    EXPECT_FALSE(tools_force_call(/*has_tools=*/false, false, false));
+    EXPECT_FALSE(structured_output_excludes_thinking(false, tools_force_call(true, false, false), false,
+                                                     false, false));
 }
 
 // Not stamping != stamping false: unstamped, a template uses its own default (Qwen3.8's is

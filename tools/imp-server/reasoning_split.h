@@ -20,10 +20,18 @@ namespace imp::server {
 // pre-closes despite mentioning enable_thinking); neither -> keep current. Explicit caller
 // enable_thinking is left untouched either way.
 // structured_output_excludes_thinking: true when the reply is constrained end-to-end (json_mode,
-// tools, json_schema - #1431 added the last), leaving no room for a reasoning preamble.
-inline bool structured_output_excludes_thinking(bool json_mode, bool has_tools, bool has_json_schema,
+// json_schema - #1431 added it, regex, grammar, or a call the decode FSM forces from the first token:
+// tool_choice required / a named function), leaving no room for a reasoning preamble. tool_choice auto
+// keeps the template's thinking default, as vLLM does (Qwen4-35B-A3B thought with tools there, not here).
+inline bool structured_output_excludes_thinking(bool json_mode, bool tools_force_call, bool has_json_schema,
                                                 bool has_regex, bool has_grammar) {
-    return json_mode || has_tools || has_json_schema || has_regex || has_grammar;
+    return json_mode || tools_force_call || has_json_schema || has_regex || has_grammar;
+}
+
+// tools_force_call: the request's tool constraint (collect_tool_enforcement_) forces a call. A strict
+// optional constraint engages only once the model opens a tag; no constraint = tool_choice auto / none.
+inline bool tools_force_call(bool has_tools, bool has_tool_constraint, bool constraint_optional) {
+    return has_tools && has_tool_constraint && !constraint_optional;
 }
 
 // should_stamp_thinking_off: NOT stamping is not the same as stamping false - an unstamped
