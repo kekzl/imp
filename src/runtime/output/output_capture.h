@@ -1,6 +1,6 @@
 #pragma once
 
-// Non-sampling outputs and output shaping (B-172 step 8b, docs/plans/2026-12-02-engine-split.md):
+// Non-sampling outputs and output shaping (B-172 step 8b, docs/archive/plans/2026-12-02-engine-split.md):
 // decoder embeddings, rerank scores, teacher-forced perplexity, the encoder embedder and the
 // pooled ConstraintManagers. Held by value in Engine; reads engine state through EngineServices,
 // never an Engine*. Engine keeps the request lifecycle (finish, cancel) around these calls.

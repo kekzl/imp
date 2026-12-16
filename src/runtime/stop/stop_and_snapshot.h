@@ -1,7 +1,7 @@
 #pragma once
 
 // Stop, think and sampling policy, recurrent state slots, prefix snapshots and banned phrases
-// (B-172 step 5, docs/plans/2026-12-02-engine-split.md). Held by value in Engine; reads engine
+// (B-172 step 5, docs/archive/plans/2026-12-02-engine-split.md). Held by value in Engine; reads engine
 // state through EngineServices, never an Engine*. It decides (stop? think state? which slot, which
 // snapshot?); Engine acts on the request lifecycle (finish, cancel, the decode pipeline drain).
 

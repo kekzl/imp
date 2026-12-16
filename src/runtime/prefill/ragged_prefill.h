@@ -1,6 +1,7 @@
 #pragma once
 
-// Cross-sequence ragged prefill and mixed riders (B-172 step 9b, docs/plans/2026-12-02-engine-split.md):
+// Cross-sequence ragged prefill and mixed riders
+// (B-172 step 9b, docs/archive/plans/2026-12-02-engine-split.md):
 // gates, per-member chunk geometry, the concatenated metadata upload and forward, the last-chunk
 // epilogue. Held by value in Engine; reads engine state through EngineServices and its sibling
 // components (stop, spec, M-RoPE) by reference, never an Engine*. KV allocation, cancel, finish and

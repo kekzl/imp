@@ -62,3 +62,11 @@ Code changes, listed so they are not lost:
 |---|---|
 | `BENCHMARKS.md` sections "Decode vs llama.cpp", "GGUF prefill", "Agentic reliability vs llama.cpp", the llama.cpp rows of the Qwen3.8-27B engine table | moved verbatim to `docs/archive/BENCHMARKS_GGUF.md`; vLLM on the same SafeTensors checkpoint is the only reference engine |
 | README llama.cpp column and GGUF rows; `PERF.md` decode-lead line; `QUANTIZATION.md` llama.cpp tg128 column; `LIMITATIONS.md` PPL-vs-llama.cpp row; `GOAL.md` llama.cpp PPL parity line and history delta; `internals/SM120.md` MMQ gap line | comparisons against an engine imp no longer measures against; dated values stay in the archive and CHANGELOG |
+
+## 2026-12-17 - stale rows after v0.80.1
+
+| removed | why |
+|---|---|
+| `LIMITATIONS.md` row "GDN-hybrid concurrency fixed 2026-08-24; table is the OLD behaviour, kept because the fix is one release old" (81.5 vs 474.9 tok/s aggregate, commit ce77a94) | fixed 2026-08-24, kept for one release; 40+ releases since (v0.80.1) |
+| `LIMITATIONS.md` "The DFlash2 block drafter takes the server to 1 slot" | #3649 keeps `max_batch_size` at auto 32 |
+| `MODELS.md` Qwen4-35B-A3B "Vision tower loads (333 tensors), sight not checked", decode **248** | #3654 describes both test images; decode 300.3 tok/s 1 stream (#3643) |

@@ -1,6 +1,6 @@
 #pragma once
 
-// Inkling2-Loop serving plumbing (B-172 step 9a, docs/plans/2026-12-02-engine-split.md): the KV pool
+// Inkling2-Loop serving plumbing (B-172 step 9a, docs/archive/plans/2026-12-02-engine-split.md): the KV pool
 // bind, slot resume at prefill, the scheduler's prefix-reuse cap and the cross-slot snapshot store.
 // Held by value in Engine; reads engine state through EngineServices, never an Engine*. Request
 // lifecycle (finish, cancel, the inkling_slot teardown row) stays on Engine.
