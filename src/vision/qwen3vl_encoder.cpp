@@ -97,7 +97,7 @@ bool Qwen3VLEncoder::init(const VisionModel& model, int max_tokens) {
         return false;
     }
     if (attn_width(c.head_dim) == 0) {
-        IMP_LOG_ERROR("Qwen3-VL encoder: head_dim %d is wider than the FA2 head widths (64, 128)",
+        IMP_LOG_ERROR("Qwen3-VL encoder: head_dim %d is wider than the FA2 head widths (64, 80, 128)",
                       c.head_dim);
         return false;
     }
