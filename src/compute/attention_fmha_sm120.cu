@@ -1115,18 +1115,33 @@ static size_t compute_smem_fa2(int head_dim, int Bkv, bool twoslot = false) {
            + (slots * Bkv * kvstride * sizeof(half));  // V_buf f16 (padded)
 }
 
-// hd=64: the hd=128 bands, f32 accumulators (f16acc/pv_f16 flags do not apply), Bkv=64.
-// Dense 2-CTA: 2 x 36864 B dbuf smem fits one SM; the bound caps 163 -> 128 regs.
-static decltype(&fmha_sm120_fa2_kernel<128, 128>) fa2_hd64_kernel(long blocks_128, int sm_count, int& Bq,
-                                                                  bool& twoslot) {
+// hd=64 (gpt-oss) and hd=80 (vision head_dim 72 padded, f32_acc callers only): the hd=128 bands, f32
+// accumulators (f16acc/pv_f16 flags do not apply), Bkv=64. Dense 2-CTA at hd=64: 2 x 36864 B dbuf smem
+// fits one SM; the bound caps 163 -> 128 regs.
+template <int HD>
+static decltype(&fmha_sm120_fa2_kernel<128, 128>) fa2_f32acc_kernel(long blocks_128, int sm_count, int& Bq,
+                                                                    bool& twoslot) {
     Bq = blocks_128 >= (long)sm_count ? 128 : 64;
     twoslot = Bq == 64 && blocks_128 >= (long)(sm_count / 2);
     if (Bq == 128)
         return imp::process_diag_fa2_dense_2cta()
-                   ? fmha_sm120_fa2_kernel_2cta<128, 64, false, 64, false, false>
-                   : fmha_sm120_fa2_kernel<128, 64, false, 64>;
-    return twoslot ? fmha_sm120_fa2_kernel<64, 64, false, 64, true>
-                   : fmha_sm120_fa2_kernel<64, 64, false, 64>;
+                   ? fmha_sm120_fa2_kernel_2cta<128, HD, false, 64, false, false>
+                   : fmha_sm120_fa2_kernel<128, HD, false, 64>;
+    return twoslot ? fmha_sm120_fa2_kernel<64, HD, false, 64, true>
+                   : fmha_sm120_fa2_kernel<64, HD, false, 64>;
+}
+
+static decltype(&fmha_sm120_fa2_kernel<128, 128>) fa2_f32acc_kernel_for(int head_dim, long blocks_128,
+                                                                        int sm_count, int& Bq,
+                                                                        bool& twoslot) {
+    return head_dim == 64 ? fa2_f32acc_kernel<64>(blocks_128, sm_count, Bq, twoslot)
+                          : fa2_f32acc_kernel<80>(blocks_128, sm_count, Bq, twoslot);
+}
+
+// HD=80: vision towers with head_dim 72 (Qwen3-VL family) zero-padded to 80, f32 accumulation only.
+static bool fa2_serves_head_dim(int head_dim, bool f32_acc) {
+    return head_dim == 128 || head_dim == 64 || (head_dim == 80 && f32_acc) ||
+           (head_dim == 256 && imp::process_diag_fa2_hd256());
 }
 
 using Fa2KernelFn = decltype(&fmha_sm120_fa2_kernel<128, 128>);
@@ -1150,7 +1165,7 @@ static Fa2Choice fa2_choose(int seq_q, int batch_size, int n_heads, int head_dim
     // on since #932: fixed Bq=64/Bkv=64/TWOSLOT (a double buffer at HD=256 needs 135KB smem > the 99KB
     // opt-in; TWOSLOT fits at 67.6KB). HD=64 (gpt-oss): f32 accumulators for QK and PV. gpt-oss has no
     // QK norm: f16-accumulated raw logits moved its PPL 308.48 (cuBLAS) -> 267.28.
-    if (head_dim != 128 && head_dim != 64 && !(head_dim == 256 && imp::process_diag_fa2_hd256()))
+    if (!fa2_serves_head_dim(head_dim, f32_acc))
         return c;
 
     const int max_smem = device_attr_or_0(cudaDevAttrMaxSharedMemoryPerBlockOptin);  // 0: declines below
@@ -1183,10 +1198,10 @@ static Fa2Choice fa2_choose(int seq_q, int batch_size, int n_heads, int head_dim
         c.win_kern = pv_f16   ? fmha_sm120_fa2_kernel_win<64, 256, true, 64, true, true>
                      : f16acc ? fmha_sm120_fa2_kernel_win<64, 256, true, 64, true, false>
                               : fmha_sm120_fa2_kernel_win<64, 256, false, 64, true, false>;
-    } else if (head_dim == 64) {
+    } else if (head_dim == 64 || head_dim == 80) {
         f16acc = pv_f16 = false;
         Bkv = 64;
-        kern = fa2_hd64_kernel(blocks_128, sm_count, Bq, twoslot);
+        kern = fa2_f32acc_kernel_for(head_dim, blocks_128, sm_count, Bq, twoslot);
     } else if (blocks_128 >= (long)sm_count) {
         Bq = 128, Bkv = 64;
         // Dense 2-CTA: TWOSLOT at Bq=128 (35 KB smem) with the kernel pinned to <= 128 registers,

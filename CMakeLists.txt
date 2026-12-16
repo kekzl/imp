@@ -1696,6 +1696,8 @@ if(IMP_BUILD_TESTS)
         tests/test_attention_paged_reduce.cpp
         tests/test_attention_chunked.cu
         tests/test_fa2_kv_window.cpp
+        # FA2 width 80 (vision head_dim 72 padded), f32_acc, both tile bands vs fp64.
+        tests/test_fa2_hd80_vision.cpp
         tests/test_sparse_attn_select.cpp
         tests/test_sparse_prefill.cpp
     )

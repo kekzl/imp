@@ -7,6 +7,7 @@
 #include "core/logging.h"
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 
@@ -117,6 +118,14 @@ void patchify_resized(std::span<const uint8_t* const> temporal, const SmartResiz
     out.features = C * T * P * P;
     out.data.assign(static_cast<size_t>(out.tokens) * out.features, __float2half(0.0f));
 
+    // A u8 channel value has 256 normalised halves: one table per channel, the same expression as
+    // per pixel (bit-identical), instead of a divide and a host float->half for each of 6.1M values.
+    std::array<std::array<half, 256>, 3> lut;
+    for (int c = 0; c < C; ++c)
+        for (int raw = 0; raw < 256; ++raw)
+            lut[static_cast<size_t>(c)][static_cast<size_t>(raw)] = __float2half(
+                ((static_cast<uint8_t>(raw) / 255.0f) - cfg.mean[c]) / cfg.std[c]);
+
     // Token index follows (gh/M, gw/M, M, M); inside a token, (C, T, ph, pw).
     size_t tok = 0;
     for (int bh = 0; bh < gh / M; ++bh) {
@@ -129,17 +138,15 @@ void patchify_resized(std::span<const uint8_t* const> temporal, const SmartResiz
                     for (int c = 0; c < C; ++c) {
                         for (int t = 0; t < T; ++t) {
                             const uint8_t* frame = temporal[static_cast<size_t>(t)];
+                            const std::array<half, 256>& to_half = lut[static_cast<size_t>(c)];
                             for (int ph = 0; ph < P; ++ph) {
                                 const int y = (patch_row * P) + ph;
-                                for (int pw = 0; pw < P; ++pw) {
-                                    const int x = (patch_col * P) + pw;
-                                    const uint8_t raw =
-                                        frame[(((static_cast<size_t>(y) * rs.width) + x) * 3) + c];
-                                    const float v = ((raw / 255.0f) - cfg.mean[c]) / cfg.std[c];
-                                    const size_t idx = (((((static_cast<size_t>(c) * T) + t) * P) + ph) * P) +
-                                                       pw;
-                                    dst[idx] = __float2half(v);
-                                }
+                                const size_t px = (static_cast<size_t>(y) * rs.width) +
+                                                  (static_cast<size_t>(patch_col) * P);
+                                const uint8_t* src = frame + (px * 3) + c;
+                                half* row = dst + (((((static_cast<size_t>(c) * T) + t) * P) + ph) * P);
+                                for (int pw = 0; pw < P; ++pw)
+                                    row[pw] = to_half[src[static_cast<size_t>(pw) * 3]];
                             }
                         }
                     }

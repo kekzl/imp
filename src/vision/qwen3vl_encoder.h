@@ -3,7 +3,7 @@
 // Qwen3-VL vision encoder forward: unlike the fixed-resolution encoder, this has no
 // image_size, token count comes from the image. Buffers sized once to a configured maximum;
 // forward runs over whatever prefix an image needs. Attention is one non-causal FA2 call over
-// q/k/v zero-padded to the FA2 head width (72 -> 128): no tokens^2 score buffer.
+// q/k/v zero-padded to the FA2 head width (72 -> 80): no tokens^2 score buffer.
 
 #include "memory/span.h"
 #include "vision/qwen3vl_vision_grid.h"
@@ -34,9 +34,9 @@ public:
     static size_t demand_bytes(const VisionConfig& c, int max_tokens);
     size_t taken_bytes() const { return taken_bytes_; }
 
-    // FA2 head width the attention runs at (fmha_sm120_fa2_prefill: 64 or 128); 0 = none fits.
+    // FA2 head width the attention runs at (fmha_sm120_fa2_prefill: 64, 80 with f32_acc, 128); 0 = none fits.
     static constexpr int attn_width(int head_dim) {
-        return head_dim <= 0 ? 0 : head_dim <= 64 ? 64 : head_dim <= 128 ? 128 : 0;
+        return head_dim <= 0 ? 0 : head_dim <= 64 ? 64 : head_dim <= 80 ? 80 : head_dim <= 128 ? 128 : 0;
     }
 
     int max_tokens() const { return max_tokens_; }
