@@ -3,6 +3,7 @@
 // nothing logged it (found via nsys kernel-instance-count comparison). CPU tests on purpose:
 // the rule was an inline Engine method unreachable from any CI lane.
 
+#include "runtime/decode_graph/pipeline_rows.h"
 #include "runtime/spec_accept.h"
 #include "runtime/request.h"
 #include "runtime/spec_gates.h"
@@ -278,6 +279,16 @@ TEST(StopGrace, PendingFromCloseUntilTheAnswerToken) {
     req.content_after_think = false;
     req.ignore_eos = true;
     EXPECT_FALSE(imp::stop_grace_pending(req)) << "ignore_eos never masks";
+}
+
+// One row never chains: on a PLE n-gram model its rows are host-staged and a replay reused them
+// (Qwen4-35B-A3B greedy, pipelined vs per-step: 3 of 3 thinking replies differed, a tool call broke).
+TEST(DecodePipelineRows, OneRowNeverChains) {
+    EXPECT_FALSE(imp::pipeline_serves_rows(1, /*ngram_table=*/true, /*ple_device_live=*/true));
+    EXPECT_FALSE(imp::pipeline_serves_rows(1, false, false));
+    EXPECT_TRUE(imp::pipeline_serves_rows(2, true, true));
+    EXPECT_FALSE(imp::pipeline_serves_rows(2, true, false)) << "n-gram rows need the device gather";
+    EXPECT_TRUE(imp::pipeline_serves_rows(2, false, false));
 }
 
 // Every argmax/draft pattern over {plain, <think>, </think>, eos} at 1 .. 3 drafts: the kept KV rows are

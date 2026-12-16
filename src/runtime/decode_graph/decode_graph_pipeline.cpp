@@ -3,6 +3,7 @@
 // (finish_request_release_) is Engine glue in engine_decode_pipeline.cpp.
 
 #include "runtime/decode_graph/decode_graph_runner.h"
+#include "runtime/decode_graph/pipeline_rows.h"
 
 #include "core/config/diagnostics.h"
 #include "core/log_once.h"
@@ -62,23 +63,18 @@ bool DecodeGraphRunner::batch_eligible(const std::vector<std::shared_ptr<Request
     const int n = static_cast<int>(rows.size());
     if (n < 1 || n > kMaxGraphPoolSize)
         return false;
-    // One row runs the conditional graph loop; a PLE n-gram model is loop_blocked and stepped one synced
-    // graph per token instead (Qwen4-35B-A3B 3438 -> 3421 us per step pipelined). Gemma-4 (loop + n-gram
-    // spec) read 3449 -> 3454 us pipelined at one row: it stays out.
-    if (n == 1 && svc_.model->ngram_table() == nullptr)
+    // One row runs the conditional graph loop, or one synced graph per token on a PLE n-gram model
+    // (pipeline_rows.h); recurrent hybrids pipeline at n >= 2: on the batched GDN path (per-step slot
+    // table, deferred finish release, transcript snapshot keyed with the final token) six alternating
+    // pairs at 32 streams measured +1.4 % median, reversing the #975/#1750 verdict.
+    if (!pipeline_serves_rows(n, svc_.model->ngram_table() != nullptr,
+                              svc_.executor->layer_extras().ple_device_live()))
         return false;
     if (!svc_.rt.cuda_graphs || svc_.rc.diagnostics->profile)
         return false;
     if (!svc_.decode_batch_pool.is_allocated())
         return false;
     if (svc_.offload_mgr)
-        return false;
-    // Recurrent hybrids pipeline too: on the batched GDN path (per-step slot table, deferred finish
-    // release, transcript snapshot keyed with the final token) six alternating pairs at 32 streams
-    // measured +1.4 % median, reversing the #975/#1750 verdict of the older per-step hybrid step.
-    // PLE: step N+1 needs step N's token for its n-gram rows; only the device gather (rows and the
-    // advancing context inside the forward graph) has it without a host round trip.
-    if (svc_.model->ngram_table() != nullptr && !svc_.executor->layer_extras().ple_device_live())
         return false;
     if (svc_.swa_sizing_active || svc_.rt.streaming_kv)
         return false;
