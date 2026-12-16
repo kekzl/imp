@@ -43,8 +43,8 @@ Split drive(StreamReasoningSplitter& s, const std::vector<std::string>& pieces, 
     return out;
 }
 
-// Mirrors imp::server::kAgentScanLimit in the stream driver.
-constexpr int kAgentScan = 256;
+// The tool-request budget, from the driver's own rule (scan_hold, reasoning_split.h).
+const int kAgentScan = imp::server::scan_hold(/*has_tools=*/true, /*explicit_thinking_off=*/false).limit;
 
 // A chain of thought long enough to outrun the default 8-token scan budget —
 // real ones are hundreds of tokens.
@@ -221,6 +221,26 @@ TEST(StreamReasoningSplit, EarlyReleaseStillSwallowsABareCloser) {
     auto r = drive(s, {"\n", "</think>", "\n\nthe answer"}, /*close_id=*/42);
     EXPECT_EQ(r.content, "the answer") << r.content;
     EXPECT_EQ(r.content.find("</think>"), std::string::npos);
+}
+
+// A tool request whose client set enable_thinking=false streams its first plain word, as without
+// tools; tools that only suppressed the default keep the 256-token hold. Qwen4-35B-A3B tool-result
+// turn: the whole reply arrived in one chunk at 197 ms (vLLM first byte 33 ms).
+TEST(StreamReasoningSplit, ExplicitThinkingOffWithToolsStreamsFirstWord) {
+    const auto off = imp::server::scan_hold(/*has_tools=*/true, /*explicit_thinking_off=*/true);
+    StreamReasoningSplitter s(ThinkPhase::SCAN, -1, -1, off.limit);
+    s.set_release_on_plain_text(off.release_on_plain_text);
+    std::string early;
+    for (const std::string p : {"The", " current", " weather"})
+        early += s.feed(p, 1).content;
+    EXPECT_EQ(early, "The current weather") << "held until the stream ended";
+
+    const auto implicit = imp::server::scan_hold(/*has_tools=*/true, /*explicit_thinking_off=*/false);
+    EXPECT_EQ(implicit.limit, 256);
+    EXPECT_FALSE(implicit.release_on_plain_text);
+    const auto plain = imp::server::scan_hold(/*has_tools=*/false, /*explicit_thinking_off=*/false);
+    EXPECT_EQ(plain.limit, 8);
+    EXPECT_TRUE(plain.release_on_plain_text);
 }
 
 TEST(StreamReasoningSplit, CouldOpenMarkerPrefixRule) {

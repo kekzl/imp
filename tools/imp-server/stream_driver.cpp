@@ -25,19 +25,16 @@ imp::server::StreamReasoningSplitter make_think_splitter_(const ChatRequestConte
         phase = imp::server::ThinkPhase::SCAN;  // model decides
     else
         phase = imp::server::ThinkPhase::CONTENT;  // no extraction
-    // kAgentScanLimit: when tools suppress the thinking default, the template renders a pre-closed
-    // think block, but a model that reasons anyway emits only the CLOSER - the SCAN opener it's
-    // waiting for never arrives, so at the default budget the whole CoT streamed as the answer
-    // (found via Claude Code against imp-server). Holding longer here is safe: an agent client is
-    // waiting for a tool call anyway; paid only on a prose reply (AUDIT_ARCH_2026 E-4).
-    constexpr int kAgentScanLimit = 256;
-    const bool has_tools = ctx.params.has_tools;
+    // Tools that suppress the thinking default: the template renders a pre-closed think block, but a model
+    // that reasons anyway emits only the CLOSER, so a short hold streamed the whole CoT as the answer (found
+    // via Claude Code against imp-server; AUDIT_ARCH_2026 E-4): 256 tokens. Without tools, or with the
+    // client's explicit enable_thinking=false, 8 tokens released on the first plain word (TTFT 99-126 ->
+    // 17-43 ms, Qwen3.8-27B-NVFP4). scan_hold (reasoning_split.h) holds the rule.
+    const bool explicit_off = ctx.params.enable_thinking_set && !ctx.params.enable_thinking_requested;
+    const imp::server::ScanHold hold = imp::server::scan_hold(ctx.params.has_tools, explicit_off);
     imp::server::StreamReasoningSplitter split(phase, ctx.snap.think_start_id, ctx.snap.think_end_id,
-                                               has_tools ? kAgentScanLimit : 8);
-    // Without tools the SCAN hold (8 tokens) buys almost nothing but every thinking-off answer paid
-    // it in full before its first delta - measured TTFT 99-126ms client-side vs 17-43ms server-side
-    // (Qwen3.8-27B-NVFP4). Released as soon as the first word proves the answer started.
-    split.set_release_on_plain_text(!has_tools);
+                                               hold.limit);
+    split.set_release_on_plain_text(hold.release_on_plain_text);
     return split;
 }
 

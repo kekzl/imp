@@ -34,6 +34,21 @@ inline bool should_stamp_thinking_off(bool is_think_model, bool enable_thinking,
     return is_think_model && !enable_thinking && (budget_disabled || !want_thinking);
 }
 
+// SCAN hold of a thinking-off reply. Tools that suppressed the thinking default: 256 tokens, no early
+// release (a model reasoning anyway emits only the closer). A client's explicit enable_thinking=false gets
+// the plain-chat hold: 8 tokens, released on plain text, as without tools (Qwen4-35B-A3B tool-result turn:
+// first byte 197 ms = the whole reply, vLLM 33 ms).
+struct ScanHold {
+    int limit;
+    bool release_on_plain_text;
+};
+inline ScanHold scan_hold(bool has_tools, bool explicit_thinking_off) {
+    constexpr int kAgentScanLimit = 256;
+    if (has_tools && !explicit_thinking_off)
+        return {kAgentScanLimit, false};
+    return {8, true};
+}
+
 // template_thinking_switch: a template that reads enable_thinking on a model without a <think>
 // token (Gemma-4, Nemotron) gets the request's explicit switch, as vLLM passes it (B-178).
 // -1 stamp off, +1 stamp on, 0 leave the template default. Harmony has its own channel rule.
