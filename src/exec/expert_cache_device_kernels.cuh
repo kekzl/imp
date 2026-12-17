@@ -14,6 +14,7 @@ namespace imp::expert_cache_kernels {
 constexpr int kResolveThreads = 256;
 constexpr int kMaxEntries = 3 * kDevExpertMaxTopK * kDevExpertMaxRows;
 constexpr int kResolveSmemSlots = 4096;  // 16 KiB of stamps; larger layers scan global memory
+constexpr int kResolveKeysPerThread = 6;  // slot_of preloaded while the router runs: 3 * n_experts <= 1536
 
 // (stamp, slot) lexicographic min: the least recently used slot, ties to the lower index.
 __device__ __forceinline__ void argmin_merge(uint32_t& bestv, int& best, uint32_t ov, int ob) {

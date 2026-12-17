@@ -55,9 +55,9 @@ __device__ __forceinline__ void resolve_finish(const DevExpertLayer& L, int n, i
 }
 
 // Slot s in the next-layer prefetch list: 0 not listed, 2 still copying, 3 landed
-// (every copy block counted in pf_done; its stores were fenced before the count).
-__device__ __forceinline__ int pf_state(const DevExpertLayer& L, int s) {
-    const int c = L.pf_count ? *L.pf_count : 0;
+// (every copy block counted in pf_done; its stores were fenced before the count). c = *L.pf_count, read at
+// the kernel start (the planner ran before; only resolve_finish clears it).
+__device__ __forceinline__ int pf_state(const DevExpertLayer& L, int c, int s) {
     for (int q = 0; q < c; ++q) {
         if (L.pf_slots[q] != s)
             continue;
@@ -66,6 +66,55 @@ __device__ __forceinline__ int pf_state(const DevExpertLayer& L, int s) {
         return done >= static_cast<uint32_t>(c * L.pf_blocks) ? 3 : 2;
     }
     return 0;
+}
+
+// The per-layer tables a resolve reads are cold (~3 ms of weight streaming since this layer ran): they go
+// to L2 at kernel start and load into registers after the router scores, overlapping the top-k
+// (Qwen4-35B-A3B decode: the lookup waited 1.0-1.3 us on slot_of after the top-k). A warp's loads return
+// in order: loaded first, they held the logits back (softmax 768 -> 1216 ns).
+struct ResolveTables {
+    int slot[kResolveKeysPerThread];  // slot_of[tid + q * kResolveThreads]
+    int pf_count;
+    uint32_t clock;  // thread 0: *L.clock before this resolve
+    int n_keys;      // 3 * n_experts
+    bool keys_in_smem;
+};
+
+__device__ __forceinline__ ResolveTables resolve_tables_prefetch(const DevExpertLayer& L) {
+    ResolveTables t{};
+    t.n_keys = 3 * L.n_experts;
+    t.keys_in_smem = t.n_keys <= kResolveKeysPerThread * kResolveThreads;
+    const int line = static_cast<int>(threadIdx.x) * 32;  // one 128-byte line of slot_of per thread
+    if (t.keys_in_smem && line < t.n_keys)
+        asm volatile("prefetch.global.L2 [%0];" ::"l"(L.slot_of + line));
+    if (threadIdx.x == kResolveThreads - 1) {
+        asm volatile("prefetch.global.L2 [%0];" ::"l"(L.clock));
+        if (L.pf_count)
+            asm volatile("prefetch.global.L2 [%0];" ::"l"(L.pf_count));
+    }
+    return t;
+}
+
+__device__ __forceinline__ void resolve_tables_load(const DevExpertLayer& L, ResolveTables& t) {
+    const int tid = static_cast<int>(threadIdx.x);
+#pragma unroll
+    for (int q = 0; q < kResolveKeysPerThread; ++q) {
+        const int k = tid + (q * kResolveThreads);
+        t.slot[q] = t.keys_in_smem && k < t.n_keys ? L.slot_of[k] : -1;
+    }
+    t.pf_count = L.pf_count ? *L.pf_count : 0;
+    t.clock = tid == 0 ? *L.clock : 0;  // incremented after the picks: no stall before them
+}
+
+__device__ __forceinline__ void resolve_tables_store(const ResolveTables& t, int* s_slot) {
+    if (!t.keys_in_smem)
+        return;
+#pragma unroll
+    for (int q = 0; q < kResolveKeysPerThread; ++q) {
+        const int k = static_cast<int>(threadIdx.x) + (q * kResolveThreads);
+        if (k < t.n_keys)
+            s_slot[k] = t.slot[q];
+    }
 }
 
 // Phase 3 of the resolve for entry i: commit a miss, write its slot, flag the waiting entries.
@@ -109,6 +158,7 @@ __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __r
     __shared__ int s_ord[kMaxEntries];     // miss ordinal in the gather list; alias: the entry it copies
     __shared__ int s_best[kResolveThreads / 32];
     __shared__ uint32_t s_bestv[kResolveThreads / 32];
+    __shared__ int s_slot[kResolveKeysPerThread * kResolveThreads];  // slot_of, loaded beside the top-k
     __shared__ uint32_t s_stamp[kResolveSmemSlots];
     __shared__ uint32_t s_clock;
     __shared__ int s_nmiss;
@@ -116,19 +166,26 @@ __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __r
     const int tid = threadIdx.x;
     const int nk = n_rows * top_k;
     const int n = 3 * nk;
-    if (tid == 0) {
-        s_clock = ++(*L.clock);
-        s_nmiss = 0;
-    }
+    ResolveTables tables = resolve_tables_prefetch(L);
     if (entry_miss)
         for (int j = tid; j < nk; j += kResolveThreads)
             entry_miss[j] = 0;
-    if (rt.logits) {  // the stamps load after phase 1: their array holds the scores until then
-        resolve_route_row(rt, L.n_experts, top_k, reinterpret_cast<float*>(s_stamp), s_warp, s_idx, s_topv);
+    float* const s_scores = reinterpret_cast<float*>(s_stamp);  // the stamps load after phase 1
+    if (rt.logits) {
+        resolve_route_probs(rt, L.n_experts, s_scores, s_warp);
     } else {
         for (int j = tid; j < nk; j += kResolveThreads)
             s_idx[j] = expert_indices[j];
     }
+    resolve_tables_load(L, tables);
+    if (rt.logits)
+        resolve_route_pick(rt, L.n_experts, top_k, s_scores, s_idx, s_topv);
+    if (tid == 0) {
+        s_clock = tables.clock + 1;
+        *L.clock = tables.clock + 1;
+        s_nmiss = 0;
+    }
+    resolve_tables_store(tables, s_slot);
     __syncthreads();
 
     int missed = 0;
@@ -144,8 +201,8 @@ __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __r
             s_ord[i] = (proj * nk) + first;
             continue;
         }
-        const int s = L.slot_of[key];
-        s_miss[i] = s < 0 ? 1 : pf_state(L, s);
+        const int s = tables.keys_in_smem ? s_slot[key] : L.slot_of[key];
+        s_miss[i] = s < 0 ? 1 : pf_state(L, tables.pf_count, s);
         missed |= static_cast<int>(s < 0);
         s_victim[i] = s;
         if (s >= 0) {

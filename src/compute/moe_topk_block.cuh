@@ -257,12 +257,87 @@ __device__ __forceinline__ void topk_select_block_wide(const float* sel, const f
     }
 }
 
+// Score bits made monotonic, -0 counted as +0 (as `>` does); 0 is left for lanes past n_experts.
+__device__ __forceinline__ uint32_t topk_rank_ord(float v) {
+    const uint32_t b = __float_as_uint(v == 0.0f ? 0.0f : v);
+    return max((b & 0x80000000u) ? ~b : (b | 0x80000000u), 1u);
+}
+
+// The warp form's total order as one 64-bit word per expert e = lane + 32 * j, larger = picked first:
+// topk_rank_ord, then the inverted butterfly key.
+__device__ __forceinline__ unsigned long long topk_rank_word(uint32_t ord, int e) {
+    const int lane = e % WARP_SIZE;
+    const int j = e / WARP_SIZE;
+    const int key = (topk_rev5(j % 8) << 9) | (topk_rev5(lane) << 4) | (j / 8);
+    return (static_cast<unsigned long long>(ord) << 32) | static_cast<uint32_t>(0xFFFF - key);
+}
+
+// topk_select_warp's picks by rank instead of top_k serial rounds (Qwen4-35B-A3B router, 256 experts,
+// top-8: 2.2 us -> one barrier): a warp keeps its top_k by in-warp rank, the 8 * top_k candidates count
+// who beats them. Same order, same indices and values. n_experts <= BLOCK_SIZE, top_k <= WARP_SIZE.
+__device__ __forceinline__ void topk_select_rank(const float* sel, const float* unbiased, int n_experts,
+                                                 int top_k, int32_t* s_topk_idx, float* s_topk_val) {
+    constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
+    __shared__ unsigned long long s_cand[NUM_WARPS * WARP_SIZE];
+    __shared__ int s_cand_e[NUM_WARPS * WARP_SIZE];
+    const int tid = static_cast<int>(threadIdx.x);
+    const int lane = tid % WARP_SIZE;
+    const uint32_t ord = tid < n_experts ? topk_rank_ord(sel[tid]) : 0u;
+    // One warp shares j: a tie goes by the reversed lane alone, so the partner lane ^ o wins it when
+    // this lane has a 1 at the lowest set bit of o (the first bit the reversal compares).
+    int r = 0;
+#pragma unroll
+    for (int o = 1; o < WARP_SIZE; ++o) {
+        const uint32_t oo = __shfl_xor_sync(0xFFFFFFFF, ord, o);
+        r += static_cast<int>(oo > ord || (oo == ord && (lane & (o & -o)) != 0));
+    }
+    if (r < top_k) {
+        s_cand[((tid / WARP_SIZE) * top_k) + r] = topk_rank_word(ord, tid);
+        s_cand_e[((tid / WARP_SIZE) * top_k) + r] = tid;
+    }
+    __syncthreads();
+    const int n_cand = NUM_WARPS * top_k;
+    constexpr int kParts = 4;  // threads per candidate while n_cand <= BLOCK_SIZE / kParts
+    if (n_cand * kParts <= BLOCK_SIZE) {
+        const int c = tid / kParts;
+        int g = 0;
+        unsigned long long wc = 0;
+        if (c < n_cand) {
+            wc = s_cand[c];
+            for (int q = tid % kParts; q < n_cand; q += kParts)
+                g += static_cast<int>(s_cand[q] > wc);
+        }
+        g += __shfl_xor_sync(0xFFFFFFFF, g, 1);
+        g += __shfl_xor_sync(0xFFFFFFFF, g, 2);
+        const int e = c < n_cand ? s_cand_e[c] : n_experts;
+        if (tid % kParts == 0 && g < top_k && e < n_experts) {
+            s_topk_idx[g] = e;
+            s_topk_val[g] = unbiased ? unbiased[e] : sel[e];
+        }
+    } else if (tid < n_cand) {
+        const unsigned long long wc = s_cand[tid];
+        int g = 0;
+        for (int q = 0; q < n_cand; ++q)
+            g += static_cast<int>(s_cand[q] > wc);
+        const int e = s_cand_e[tid];
+        if (g < top_k && e < n_experts) {
+            s_topk_idx[g] = e;
+            s_topk_val[g] = unbiased ? unbiased[e] : sel[e];
+        }
+    }
+    __syncthreads();
+}
+
 // Parallel top-k over sel[n_experts] (shared memory, written before a barrier): block-wide argmax,
 // record, mask out, top_k times. s_topk_val[k] = unbiased[idx] when unbiased is set (score_bias:
-// select on biased scores, weight with unbiased ones), else the selected score. Up to 512 experts
-// topk_select_warp picks.
+// select on biased scores, weight with unbiased ones), else the selected score. Up to 256 experts
+// (top_k <= 32) topk_select_rank picks, up to 512 topk_select_warp.
 __device__ __forceinline__ void topk_select_block(const float* sel, const float* unbiased, int n_experts,
                                                   int top_k, int32_t* s_topk_idx, float* s_topk_val) {
+    if (n_experts <= BLOCK_SIZE && top_k <= WARP_SIZE) {
+        topk_select_rank(sel, unbiased, n_experts, top_k, s_topk_idx, s_topk_val);
+        return;
+    }
     if (n_experts <= WARP_SIZE * kWarpTopkSlots) {
         topk_select_warp(sel, unbiased, n_experts, top_k, s_topk_idx, s_topk_val);
         return;

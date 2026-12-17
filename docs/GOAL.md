@@ -2,7 +2,7 @@
 layer: L1
 audience: operators
 verified: 2026-12-17
-commit: 7b57667b
+commit: 6f02800f
 -->
 
 # imp - Goal Definition
@@ -135,10 +135,11 @@ Methodology: pp512 + tg128 at minimum, plus pp8192/tg512 @ 16k ctx; same machine
 
 | When | tok/s | Note |
 |---|---:|---|
-| 2026-12-13 (current) | 300.3 | hc_read L2 prefetch (#3643), 4 starts 300.2-300.4, bit-identical to 291.0 before |
+| 2026-12-17 (current) | 305.9 | MoE resolve: rank top-k, table loads beside it; 4 starts 305.5-306.2 vs main 298.9-299.5 in the same session, bit-identical |
+| 2026-12-13 | 300.3 | hc_read L2 prefetch (#3643), 4 starts 300.2-300.4, bit-identical to 291.0 before |
 | 2026-12-05 | 248.23 | v0.77.0 vs vLLM 174.35 on the same checkpoint ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)) |
 
-[PROV: commit=7d883692 date=2026-12-13 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.0 path=server-api cmd=`imp-server` default config, alternating server starts n=4 note=docs/audit/PERF_LOG.md 2026-12-13]
+[PROV: commit=6f02800f+resolve date=2026-12-17 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.1 path=server-api cmd=`imp-server` default config, alternating server starts n=4 note=docs/audit/PERF_LOG.md 2026-12-17]
 
 Next: **400 tok/s** single stream.
 
