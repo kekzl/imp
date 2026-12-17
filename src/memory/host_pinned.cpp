@@ -7,10 +7,13 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 
 namespace imp {
 
@@ -96,6 +99,50 @@ RegisteredHostAllocator& registered_host_allocator() {
     return a;
 }
 
+// Owner of acquire_filled_chunked buffers: one cudaHostRegister per chunk, so free unregisters
+// each chunk before the pages go back.
+class ChunkRegisteredHostAllocator final : public HostPinnedAllocator {
+public:
+    bool alloc(size_t, HostPinnedKind, void** out_host, void** out_device) override {
+        if (out_host)
+            *out_host = nullptr;
+        if (out_device)
+            *out_device = nullptr;
+        return false;  // acquire_filled_chunked only
+    }
+    void free(void* host) override {
+        if (!host)
+            return;
+        std::vector<std::pair<size_t, size_t>> chunks;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            auto it = chunks_.find(host);
+            if (it != chunks_.end()) {
+                chunks = std::move(it->second);
+                chunks_.erase(it);
+            }
+        }
+        for (const auto& [off, len] : chunks) {
+            (void)len;
+            IMP_CUDA_CHECK_LOG(cudaHostUnregister(static_cast<char*>(host) + off));
+        }
+        std::free(host);
+    }
+    void remember(void* host, std::vector<std::pair<size_t, size_t>> chunks) {
+        std::lock_guard<std::mutex> lock(mu_);
+        chunks_[host] = std::move(chunks);
+    }
+
+private:
+    std::mutex mu_;
+    std::unordered_map<void*, std::vector<std::pair<size_t, size_t>>> chunks_;
+};
+
+ChunkRegisteredHostAllocator& chunk_registered_host_allocator() {
+    static ChunkRegisteredHostAllocator a;
+    return a;
+}
+
 }  // namespace
 
 HostPinnedAllocator& cuda_host_pinned_allocator() {
@@ -152,6 +199,84 @@ PinnedBuffer PinnedBuffer::acquire_filled(size_t bytes, HostPinnedKind kind,
         return out;
     }
     out.owner_ = &registered_host_allocator();
+    out.host_ = host;
+    out.device_ = device;
+    out.bytes_ = bytes;
+    note_pinned(host, bytes, file, "");
+    return out;
+}
+
+PinnedBuffer PinnedBuffer::acquire_filled_chunked(size_t bytes, HostPinnedKind kind,
+                                                  const std::function<void(void*)>& fill, size_t chunk_bytes,
+                                                  const char* file) {
+    constexpr size_t kPage = 4096;
+    const size_t chunk = (chunk_bytes + kPage - 1) / kPage * kPage;
+    if (chunk == 0 || bytes <= chunk)
+        return acquire_filled(bytes, kind, fill, file);
+    PinnedBuffer out;
+    const size_t n = (bytes + kPage - 1) / kPage * kPage;
+    void* host = std::aligned_alloc(kPage, n);
+    if (!host)
+        return out;
+    fill(host);
+    char* base = static_cast<char*>(host);
+    const unsigned flags = kind == HostPinnedKind::Mapped ? cudaHostRegisterMapped : cudaHostRegisterDefault;
+    std::vector<std::pair<size_t, size_t>> done;
+    auto unregister_done = [&] {
+        for (const auto& [off, len] : done) {
+            (void)len;
+            IMP_CUDA_CHECK_LOG(cudaHostUnregister(base + off));
+        }
+        done.clear();
+    };
+    void* device = nullptr;
+    bool contiguous = true;
+    for (size_t off = 0; off < n; off += chunk) {
+        if (off > 0)  // the driver lock goes to a waiting decode launch between chunks
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const size_t len = std::min(chunk, n - off);
+        if (const cudaError_t err = cudaHostRegister(base + off, len, flags); err != cudaSuccess) {
+            IMP_LOG_WARN("cudaHostRegister of chunk %zu MiB of a filled %.1f MiB buffer failed: %s",
+                         off >> 20, bytes / (1024.0 * 1024.0), cudaGetErrorString(err));
+            unregister_done();
+            std::free(host);
+            return out;
+        }
+        done.emplace_back(off, len);
+        if (kind != HostPinnedKind::Mapped)
+            continue;
+        void* d = nullptr;
+        if (cudaHostGetDevicePointer(&d, base + off, 0) != cudaSuccess) {
+            unregister_done();
+            std::free(host);
+            return out;
+        }
+        if (off == 0)
+            device = d;
+        else if (static_cast<char*>(d) != static_cast<char*>(device) + off)
+            contiguous = false;
+        if (!contiguous)
+            break;
+    }
+    if (!contiguous) {
+        // A device view split across chunks cannot back one kernel pointer: one registration.
+        unregister_done();
+        if (const cudaError_t err = cudaHostRegister(host, bytes, flags); err != cudaSuccess) {
+            IMP_LOG_WARN("cudaHostRegister of a filled %.1f MiB buffer failed: %s", bytes / (1024.0 * 1024.0),
+                         cudaGetErrorString(err));
+            std::free(host);
+            return out;
+        }
+        if (cudaHostGetDevicePointer(&device, host, 0) != cudaSuccess) {
+            IMP_CUDA_CHECK_LOG(cudaHostUnregister(host));
+            std::free(host);
+            return out;
+        }
+        out.owner_ = &registered_host_allocator();
+    } else {
+        chunk_registered_host_allocator().remember(host, std::move(done));
+        out.owner_ = &chunk_registered_host_allocator();
+    }
     out.host_ = host;
     out.device_ = device;
     out.bytes_ = bytes;

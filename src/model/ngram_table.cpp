@@ -30,6 +30,9 @@ namespace {
 constexpr int kMaxTableShards = 1024;
 constexpr int kMaxNGramHeads = 256;
 constexpr int kMaxNGramSize = 8;
+// Pinned device copy registered in 64 MiB pieces (2-3 ms of driver time each, measured 33.9 MiB
+// 0.35-0.5 ms, 128 MiB 5-6.6 ms): one 19.1 GiB call stalled decode 0.46-1.1 s (B-185).
+constexpr size_t kRegisterChunkBytes = size_t{64} << 20;
 
 // One SafeTensors file opened for header-driven access: I64 buffers by pread, shards by mmap.
 struct StFile {
@@ -433,25 +436,29 @@ bool NGramTable::start_device_copy() {
             }
         } settle{dev_settled_, stop};
         const size_t hd = static_cast<size_t>(head_dim_);
-        PinnedBuffer buf = PinnedBuffer::acquire_filled(bytes, HostPinnedKind::Mapped, [&](void* host) {
-            auto* dst = static_cast<uint8_t*>(host);
-            const int n_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
-            auto run = [&](int t) {
-                for (size_t k = t; k < shards_.size() && !stop.stop_requested(); k += n_threads) {
-                    const Shard& s = shards_[k];
-                    std::memcpy(dst + (static_cast<size_t>(s.row_start) * hd), s.data,
-                                static_cast<size_t>(s.rows) * hd);
-                }
-            };
-            std::vector<std::thread> pool;
-            pool.reserve(n_threads - 1);
-            for (int t = 1; t < n_threads; t++)
-                pool.emplace_back(run, t);
-            run(0);
-            for (auto& th : pool)
-                th.join();
-            t_filled = std::chrono::steady_clock::now();
-        });
+        PinnedBuffer buf = PinnedBuffer::acquire_filled_chunked(
+            bytes, HostPinnedKind::Mapped,
+            [&](void* host) {
+                auto* dst = static_cast<uint8_t*>(host);
+                const int n_threads = static_cast<int>(
+                    std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+                auto run = [&](int t) {
+                    for (size_t k = t; k < shards_.size() && !stop.stop_requested(); k += n_threads) {
+                        const Shard& s = shards_[k];
+                        std::memcpy(dst + (static_cast<size_t>(s.row_start) * hd), s.data,
+                                    static_cast<size_t>(s.rows) * hd);
+                    }
+                };
+                std::vector<std::thread> pool;
+                pool.reserve(n_threads - 1);
+                for (int t = 1; t < n_threads; t++)
+                    pool.emplace_back(run, t);
+                run(0);
+                for (auto& th : pool)
+                    th.join();
+                t_filled = std::chrono::steady_clock::now();
+            },
+            kRegisterChunkBytes);
         if (stop.stop_requested())
             return;
         if (!buf || buf.device() == nullptr) {
@@ -477,7 +484,6 @@ bool NGramTable::start_device_copy() {
         dev_ = std::move(d);
         host_rows_.store(static_cast<const uint8_t*>(dev_pin_->data()), std::memory_order_release);
         dev_ready_.store(true, std::memory_order_release);
-        // register: cudaHostRegister of the whole copy, the suspect of the decode stall at the flip.
         const auto t_end = std::chrono::steady_clock::now();
         IMP_LOG_INFO(
             "ngram table: %.1f GiB mapped pinned copy for device gathers in %.1f s (register %.2f s)",
