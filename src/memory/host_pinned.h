@@ -78,6 +78,13 @@ public:
                                        const std::function<void(void*)>& fill,
                                        const char* file = __builtin_FILE());
 
+    // acquire_filled, registered in chunk_bytes pieces with 1 ms between them: one 19.1 GiB
+    // cudaHostRegister held the driver 0.46-1.1 s and stalled every decode launch (B-185).
+    // Mapped: chunks must form one contiguous device view, else one registration.
+    static PinnedBuffer acquire_filled_chunked(size_t bytes, HostPinnedKind kind,
+                                               const std::function<void(void*)>& fill, size_t chunk_bytes,
+                                               const char* file = __builtin_FILE());
+
     // Release the memory. Idempotent, and safe on a moved-from buffer.
     void reset();
 

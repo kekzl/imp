@@ -8,6 +8,9 @@
 #include "memory/host_pinned.h"
 #include "memory/mem_account.h"
 
+#include <cuda_runtime_api.h>
+
+#include <algorithm>
 #include <cstdlib>
 #include <utility>
 #include <vector>
@@ -359,6 +362,48 @@ TEST(PinnedBuffer, AcquireFilledRunsFillThenRegisters) {
     EXPECT_NE(b.device(), nullptr);
     EXPECT_EQ(b.as<unsigned char>()[0], 0x5A);
     EXPECT_EQ(b.as<unsigned char>()[9999], 0xA5);
+}
+
+// acquire_filled_chunked (B-185): 3.5 chunks of 8 KiB registered one by one. CPU lane: empty, fill
+// ran once. GPU box: every chunk is registered, its device pointer is device() + offset and reads what
+// fill wrote.
+TEST(PinnedBuffer, AcquireFilledChunkedIsOneContiguousDeviceView) {
+    constexpr size_t kChunk = 8192;
+    constexpr size_t kBytes = kChunk * 3 + kChunk / 2;
+    int calls = 0;
+    auto fill = [&calls](void* host) {
+        ++calls;
+        auto* p = static_cast<unsigned char*>(host);
+        for (size_t i = 0; i < kBytes; ++i)
+            p[i] = static_cast<unsigned char>(i * 7 + 3);
+    };
+    PinnedBuffer b = PinnedBuffer::acquire_filled_chunked(kBytes, HostPinnedKind::Mapped, fill, kChunk);
+    EXPECT_EQ(calls, 1);
+    if (b.empty()) {
+        EXPECT_EQ(b.bytes(), 0u);
+        return;
+    }
+    ASSERT_EQ(b.bytes(), kBytes);
+    ASSERT_NE(b.device(), nullptr);
+    // One copy per chunk: the copy API refuses a range spanning two registrations, a kernel does not.
+    std::vector<unsigned char> back(kBytes, 0);
+    for (size_t off = 0; off < kBytes; off += kChunk) {
+        const size_t len = std::min(kChunk, kBytes - off);
+        cudaPointerAttributes attr{};
+        ASSERT_EQ(cudaPointerGetAttributes(&attr, b.as<unsigned char>() + off), cudaSuccess);
+        EXPECT_EQ(attr.type, cudaMemoryTypeHost) << "chunk at " << off << " is not registered";
+        EXPECT_EQ(attr.devicePointer, b.device_as<unsigned char>() + off) << "chunk at " << off;
+        ASSERT_EQ(cudaMemcpy(back.data() + off, b.device_as<unsigned char>() + off, len,
+                             cudaMemcpyDeviceToHost),
+                  cudaSuccess)
+            << "chunk at " << off;
+    }
+    for (size_t i = 0; i < kBytes; ++i)
+        ASSERT_EQ(back[i], static_cast<unsigned char>(i * 7 + 3)) << "byte " << i;
+    b.reset();
+    EXPECT_TRUE(b.empty());
+    PinnedBuffer again = PinnedBuffer::acquire_filled_chunked(kBytes, HostPinnedKind::Mapped, fill, kChunk);
+    EXPECT_FALSE(again.empty());
 }
 
 TEST(PinnedBuffer, RealAllocatorEitherFailsCleanlyOrMapsOnlyWhenAsked) {

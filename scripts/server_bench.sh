@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# server_bench.sh <imp-server> <model> [clients] [max_tokens] [port]: boots imp-server, warms it with
-# one request, then sends <clients> concurrent streamed chat requests (SSE writer included;
-# ignore_eos, temperature 0) and prints the aggregate completion tok/s and the slowest request's
+# server_bench.sh <imp-server> <model> [clients] [max_tokens] [port]: boots imp-server, waits for /ready
+# (a PLE model warms its device n-gram copy for seconds after /health, B-185), warms it with one
+# request, then sends <clients> concurrent streamed chat requests (SSE writer included; ignore_eos,
+# temperature 0) and prints the aggregate completion tok/s and the slowest request's
 # wall ms: "<tok/s> <max_ms>".
 # The verify.sh server gate and gen_perf_baseline.sh share it (roadmap row 44). Exit 1 = no number.
 set -uo pipefail
@@ -11,7 +12,7 @@ LOG="$(mktemp)"
 PID=$!
 trap 'kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; rm -f "$LOG" "$LOG".r*' EXIT
 for _ in $(seq 1 300); do
-    curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break
+    curl -sf "http://127.0.0.1:$PORT/ready" >/dev/null 2>&1 && break
     kill -0 "$PID" 2>/dev/null || { tail -5 "$LOG" >&2; exit 1; }
     sleep 1
 done
