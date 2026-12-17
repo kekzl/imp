@@ -16,7 +16,7 @@ BAND_HI="${BAND_HI:-286}"
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 IMG="${IMG:-imp:test}"
 GATE_MODEL="${GATE_MODEL:-/models/Qwen3-8B-NVFP4-cortecs}"
-NORTH_STAR_MODEL="${NORTH_STAR_MODEL:-/models/Qwen3-14B-NVFP4}"
+NORTH_STAR_MODEL="${NORTH_STAR_MODEL:-/models/Qwen4-35B-A3B-NVFP4}"
 
 # Load criterion (utilization + VRAM), not `docker ps`: idle non-GPU containers are no tenant,
 # a Windows-side tenant is invisible there.

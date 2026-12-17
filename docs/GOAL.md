@@ -2,7 +2,7 @@
 layer: L1
 audience: operators
 verified: 2026-12-17
-commit: 6ec24123
+commit: 7b57667b
 -->
 
 # imp - Goal Definition
@@ -146,4 +146,6 @@ Next: **400 tok/s** single stream.
 - Paths: bit-identical kernel work, and the DFlash2 drafter (`speculative.dspark_model`: 373.1 tok/s 1 stream, #3649).
 - Not taken: NVFP4 LM head (313.0 tok/s, top-1 97.86 %), 8-bit hyper-connection or shared-expert weights (top-1 95.0-96.7 %): fail the quality gate (owner decision 2026-12-16).
 
-Gate: `make verify-north-star` still pins Qwen3-14B-NVFP4 (`tests/perf_baseline_north_star.json`, tg128 170.88, 2026-10-30) until a Qwen4 pin replaces it.
+Gate: `make verify-north-star` pins it in `tests/perf_baseline_north_star.json`: `imp-cli --bench` tg128 290.04 and pp512 21928.18 tok/s (median of 5 processes x 5 reps, speculation off), 8 % band; the server number above is the headline, the CLI pin the regression gate.
+
+[PROV: commit=6ec24123 date=2026-12-17 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.1 path=imp-cli-bench cmd=`scripts/gen_perf_baseline.sh /models/Qwen4-35B-A3B-NVFP4` n=5 trials x 5 reps]
