@@ -70,3 +70,10 @@ Code changes, listed so they are not lost:
 | `LIMITATIONS.md` row "GDN-hybrid concurrency fixed 2026-08-24; table is the OLD behaviour, kept because the fix is one release old" (81.5 vs 474.9 tok/s aggregate, commit ce77a94) | fixed 2026-08-24, kept for one release; 40+ releases since (v0.80.1) |
 | `LIMITATIONS.md` "The DFlash2 block drafter takes the server to 1 slot" | #3649 keeps `max_batch_size` at auto 32 |
 | `MODELS.md` Qwen4-35B-A3B "Vision tower loads (333 tensors), sight not checked", decode **248** | #3654 describes both test images; decode 300.3 tok/s 1 stream (#3643) |
+
+## 2026-12-17 - north star moves to Qwen4-35B-A3B (owner decision)
+
+| removed | why |
+|---|---|
+| `GOAL.md` north star "Qwen3-14B Q6_K decode tok/s at batch=1, ctx=2048": 149.47 tok/s (2026-07-26), history 157.71 / 150.1 / 121.4, next 175, stretch 200 via speculation "parked" | Q6_K is GGUF, legacy since 2026-10-30; owner moved the north star to Qwen4-35B-A3B-NVFP4 1 stream (300.3 tok/s, #3643, target 400) |
+| `GOAL.md` Speculation row "TurboDraft parked ... generation stays parked, needs a non-recurrent MTP model" | MTP released on Qwen3.8-27B, DFlash2 on Qwen4-35B-A3B (#3638, #3649) |

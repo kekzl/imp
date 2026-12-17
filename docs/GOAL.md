@@ -1,8 +1,8 @@
 <!--
 layer: L1
 audience: operators
-verified: 2026-12-05
-commit: 0ab75e2b
+verified: 2026-12-17
+commit: 6ec24123
 -->
 
 # imp - Goal Definition
@@ -48,9 +48,9 @@ Leading on 5090, no exceptions (realigned 2026-06-06, #549/#550; gpt-oss-20b clo
 
 | Model | Quant | Why |
 |---|---|---|
-| Qwen4-35B-A3B | NVFP4 experts, FP8 PLE (RadixArk Modelopt) | lead hero and README default since v0.77.0: GDN+attention+MoE, experts in host RAM, all cached on the card; prefill 27602 vs vLLM 23405 tok/s, decode 248 vs 174 ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)); release bar 2 contests it against the `vllm/vllm-openai:qwen4` image (`VLLM_QWEN4_IMAGE`) |
+| Qwen4-35B-A3B | NVFP4 experts, FP8 PLE (RadixArk Modelopt) | lead hero, north-star model since 2026-12-17, README default since v0.77.0: GDN+attention+MoE, experts in host RAM, all cached on the card; prefill 27602 vs vLLM 23405 tok/s, decode 248 vs 174 ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)); release bar 2 contests it against the `vllm/vllm-openai:qwen4` image (`VLLM_QWEN4_IMAGE`) |
 | Qwen3-8B | NVFP4, FP8 | daily driver dense |
-| Qwen3-14B | NVFP4 | sweet spot, the north-star model |
+| Qwen3-14B | NVFP4 | sweet spot dense; north-star model until 2026-12-17 |
 | Qwen3-Coder-30B-A3B | NVFP4 | hero MoE |
 | Qwen3.8-Flash-Next | NVFP4 | 123.6 GiB GDN+MoE on one 32 GB card, experts in host RAM; no vLLM arm |
 | Gemma-4 26B-A4B (text+vision) | NVFP4 | multimodal + MoE hero; tower from the SafeTensors checkpoint, 256 tokens per image ([MODELS](MODELS.md#vision)) |
@@ -77,7 +77,7 @@ Means, not ends.
 |---|---|
 | Compute | NVFP4 stays the default fast path (FP16/BF16 correctness-only). MXFP4 attention removed (#2911; REFUTED #868, +10 % NLL at 9k). FA2 prefill family carries the prefill commitment (FP8xFP8 cuBLAS prefill `NOT_SUPPORTED` on `sm_120`). Paged decode attention (FP16/FP8/INT8/INT4/NVFP4 KV) + CUDA-graph decode is the workhorse, tuned per hero head dim. Grouped-GEMM MoE prefill: gap to vLLM closed, see table above |
 | Memory & latency | Paged KV cache (block 16), LRU, prefix caching: keep, extend. NVFP4 decode KV ships, expand to prefill where quality allows; TurboQuant retired 2026-05-17, CLI flags survive as deprecated aliases. CUDA graphs everywhere on decode: done, never regress. PDL: keep aggressive. No host syncs on the decode hot path, ever, CI-enforced |
-| Speculation | TurboDraft (L2-resident draft) parked: "~25-30 % K=1 acceptance" (2026-05-30) was a kernel bug (MTP attn-output gate used silu where sigmoid was expected), fixed (#804) to 85 %+ on Qwen3.6; generation stays parked, GDN-hybrid MTP carries irreversible recurrent state through verify (net-negative), needs a non-recurrent MTP model |
+| Speculation | n-gram, suffix, MTP (`speculative.mtp_k`, released on Qwen3.8-27B) and the DFlash2 block drafter on Qwen4-35B-A3B (`speculative.dspark_model`, greedy 264 -> 396 tok/s); economics per model ([`LIMITATIONS.md`](LIMITATIONS.md)) |
 | Surface | OpenAI/Anthropic HTTP server first-class: chat/completions, `/v1/messages`, SSE, tool calling, logprobs, `/tokenize`. C library stable enough to embed. CLI for bench + interactive use |
 
 ## Agentic surface
@@ -129,22 +129,21 @@ Methodology: pp512 + tg128 at minimum, plus pp8192/tg512 @ 16k ctx; same machine
 
 ## North-star single number
 
-**Qwen3-14B Q6_K decode tok/s at batch=1, ctx=2048.** Goes up over time, never down.
+**Qwen4-35B-A3B-NVFP4 decode tok/s, 1 stream, speculation off, `imp-server` defaults.** Goes up over time, never down; quality gates first (`decode_gate.sh`: KL < 0.01 nats, top-1 >= 99 %), a byte cut that fails them does not ship.
 
-- Methodology: 5x `imp-cli --bench` x 5 reps x 15 s cooldown, cold-median, resists cuBLAS-algo-state drift over long sessions (`memory/bench_sustained_load_cublas_algo_drift_2026_05_23.md`).
-- `--bench-pp 2048` required (`--bench-pp 16` reads 169.00, `--bench-pp 512` reads 164.83 on the same build, shorter contexts, not gains).
+- Methodology: 3 chats x 512 greedy tokens `ignore_eos`, 2 requests per chat and start, 4 alternating server starts per arm, quiet host (a KDE context switch moves it up to 5 %, [`audit/PERF_LOG.md`](audit/PERF_LOG.md)).
 
 | When | tok/s | Note |
 |---|---:|---|
-| 2026-07-26 (current) | 149.47 | 3x10-rep cold, spread <0.03 %, `ngram=false`; unchanged from 149.54 (07-15); delta vs May is the accepted `nvfp4_lm_head` trade (#982) |
-| history | 157.71 / 150.1 / 121.4 | 2026-05-23 cold-median pre-speculation pre-#982 / 2026-05-22 single-shot post #362/#364/#367 / 2026-05 |
+| 2026-12-13 (current) | 300.3 | hc_read L2 prefetch (#3643), 4 starts 300.2-300.4, bit-identical to 291.0 before |
+| 2026-12-05 | 248.23 | v0.77.0 vs vLLM 174.35 on the same checkpoint ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)) |
 
-Gate re-pinned spec-OFF 2026-07-15: dense bench drafts ~99.9 % accept, so spec-ON tg measured the restart-volatile spec-verify GEMMs (11 % swing); pure decode stable <1 %. Default (spec ON) reads above spec-OFF since the verify-chunk NVFP4 overlay (#998/#1001), not pinnable at 3 %.
+[PROV: commit=7d883692 date=2026-12-13 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.0 path=server-api cmd=`imp-server` default config, alternating server starts n=4 note=docs/audit/PERF_LOG.md 2026-12-13]
 
-Next: **175 tok/s**, multi-week kernel fusion.
+Next: **400 tok/s** single stream.
 
-- Roofline (2026-05-30): decode 87 % NVFP4 GEMVs at 66-70 % HBM, 4-bit-dequant co-limit (L1TEX 91 %).
-- Occupancy/KPAR/MR rerouting are dead ends; the LM-head quantization unlock already shipped (#479/#483).
-- "FP8 prefill" does not exist on this hardware: `NOT_SUPPORTED` on `sm_120` (#550).
+- Byte floor: 3.33 GB per step at 1628 GB/s = 2.04 ms = 490 tok/s; step p50 3303 us (#3643).
+- Paths: bit-identical kernel work, and the DFlash2 drafter (`speculative.dspark_model`: 373.1 tok/s 1 stream, #3649).
+- Not taken: NVFP4 LM head (313.0 tok/s, top-1 97.86 %), 8-bit hyper-connection or shared-expert weights (top-1 95.0-96.7 %): fail the quality gate (owner decision 2026-12-16).
 
-Stretch: 200 tok/s needs speculative decoding, parked - Qwen3.6 MTP accepts 85 %+ (#804 sigmoid fix) but generation dead-ends on GDN-hybrid irreversible recurrent state through verify; needs a non-recurrent MTP model. No MTP head for Qwen3-14B; draft-model integration multi-week, uncommitted.
+Gate: `make verify-north-star` still pins Qwen3-14B-NVFP4 (`tests/perf_baseline_north_star.json`, tg128 170.88, 2026-10-30) until a Qwen4 pin replaces it.

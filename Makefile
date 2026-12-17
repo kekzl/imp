@@ -634,7 +634,7 @@ verify-chunked: build check-gpu
 	 IMP_VERIFY_CHUNK_SIZE=512 \
 	 $(GPU_LOCKED) scripts/verify.sh fast
 
-# verify-north-star: gates the docs/GOAL.md north-star model (Qwen3-14B NVFP4) against
+# verify-north-star: gates Qwen3-14B NVFP4 (docs/GOAL.md north star until 2026-12-17) against
 # tests/perf_baseline_north_star.json. Same 8%/8% thresholds as perf_baseline.json.
 # Requires Qwen3-14B-NVFP4 in $(HOME)/models; numbers from scripts/gen_perf_baseline.sh.
 verify-north-star: build check-gpu

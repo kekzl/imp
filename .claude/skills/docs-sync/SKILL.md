@@ -24,7 +24,7 @@ description: Keep docs and config examples coherent after a change - ARCHITECTUR
 | `docs/internals/MEMORY.md`, root `AUDIT.md`, `docs/audit/AUDIT_ARCH_2026_07_29.md` | memory subsystem (tiers, allocators, invariants I1-I7), running findings log (incl. REFUTED), 07-29 architecture audit | ownership, lifetime, capacity, VRAM behaviour |
 | `README.md` | pitch + quickstart; no CI gate numbers | supported models or build steps change |
 | `docs/PERF.md` | every number (partly generated) | any perf number changes |
-| `docs/GOAL.md` | north star (Qwen3-14B Q6_K @ctx2048 -> 175 tok/s) + hardware scope | goal or scope changes |
+| `docs/GOAL.md` | north star (Qwen4-35B-A3B-NVFP4 1-stream decode -> 400 tok/s) + hardware scope | goal or scope changes |
 | `docs/BENCHMARKS.md` | reproducible SHA-anchored table; `**Toolchain (current: \`vX.Y.Z\`):**` line parsed by `check-release.sh` | a publishable number; a release |
 | `docs/FEATURES.md`, `docs/LIMITATIONS.md`, `docs/DESIGN_DECISIONS.md` | what exists / what does not / why | feature ships, limitation opens or closes, decision made or reversed |
 | `docs/ROADMAP.md` | OPEN rows only (fact + number + decision + next step, state cell <= 600 chars) and the open `B-nn` backlog, citations drift-gated by `check_doc_citations.py` (#1772) | a lever is measured, shipped, refuted or closed; a backlog item opens or closes: a closed row moves verbatim to the newest `docs/archive/ROADMAP_LEDGER_*.md` in the same PR, a partial slice replaces the state cell (old text to the archive); investigation goes to `docs/plans/YYYY-MM-DD-<topic>.md`, a closed plan to `docs/archive/plans/` |
