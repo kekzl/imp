@@ -9,7 +9,7 @@ include:
 
 services:
   open-webui:
-    image: ghcr.io/open-webui/open-webui:v0.14.0@sha256:91698f9fdb11b70a07db780f95a1d4dd06ffdfa36a0830424bb0ff4312e12c10
+    image: ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
     restart: unless-stopped
     ports:
       - "${IMP_BIND:-127.0.0.1}:${WEBUI_PORT:-3000}:8080"
@@ -52,7 +52,7 @@ services:
         condition: service_healthy
 
   prometheus:
-    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
     ports:
       - "${IMP_BIND:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
