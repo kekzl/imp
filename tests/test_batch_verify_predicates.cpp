@@ -91,6 +91,18 @@ TEST(BatchVerifyPredicates, EconomicsGuardConfig) {
     EXPECT_FLOAT_EQ(mtp_econ_min_emit(10, 30, -1.0f), 2.20f);
 }
 
+// Lone chain depth: +1 on a full accept up to the ceiling, -1 on a rejection down to min(2, ceiling).
+TEST(BatchVerifyPredicates, ChainDepthFloorIsTwo) {
+    EXPECT_EQ(mtp_next_chain_k(2, false, 3), 2) << "a rejection at depth 2 keeps 2 (floor 1 gave 1)";
+    EXPECT_EQ(mtp_next_chain_k(3, false, 3), 2);
+    EXPECT_EQ(mtp_next_chain_k(2, true, 3), 3);
+    EXPECT_EQ(mtp_next_chain_k(3, true, 3), 3) << "capped at the request's depth";
+    EXPECT_EQ(mtp_next_chain_k(4, false, 4), 3);
+    EXPECT_EQ(mtp_next_chain_k(2, false, 2), 2);
+    EXPECT_EQ(mtp_next_chain_k(1, false, 1), 1) << "mtp_k=1 never rides up to 2";
+    EXPECT_EQ(mtp_next_chain_k(1, true, 1), 1);
+}
+
 // A binding whose head cache lags its context (decoded in a batch) is dead; synced is not.
 TEST(BatchVerifyPredicates, HeadCacheBehindAfterBatchedDecode) {
     EXPECT_FALSE(mtp_cache_behind(120, 120));

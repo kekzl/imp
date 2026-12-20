@@ -6,7 +6,7 @@
 # speculation in a think block on this reasoning model), fresh process per arm, arms ALTERNATED
 # across rounds, tokens from usage.completion_tokens, verifies from /metrics.
 # Prints CSV: k,round,tokens,ms,tok_s,drafted,accepted,verifies. Results: docs/ROADMAP.md.
-# Usage: bash tools/analysis/mtp_k_sweep.sh [KS="0 1"] [ROUNDS=1] [MTP_MODEL=...].
+# Usage: bash tools/analysis/mtp_k_sweep.sh [KS="0 1"] [ROUNDS=1] [MTP_MODEL=...] [PROMPT_FILE=...] [EXTRA="--set ..."].
 set -uo pipefail
 IMG=${IMP_IMAGE:-imp:test}
 MODEL=${MTP_MODEL:-/models/Qwen3.8-27B-NVFP4}
@@ -55,6 +55,7 @@ ask(){ # prompt -> "tokens elapsed_ms"
 import json,sys
 try:
   d=json.loads(sys.argv[1]); print(d['usage']['completion_tokens'], int(($t1-$t0)/1000000))
+  import hashlib; print('# answer md5', hashlib.md5(d['choices'][0]['message']['content'].encode()).hexdigest(), file=sys.stderr)
 except Exception as e: print(0,0)
 " "$r"
 }
@@ -64,6 +65,7 @@ PROMPTS=(
  "Write a Python function that merges overlapping intervals, then explain its complexity."
  "List the trade-offs between speculative decoding and larger batch sizes on a memory-bound GPU."
 )
+[ -n "${PROMPT_FILE:-}" ] && mapfile -t PROMPTS < "$PROMPT_FILE"  # one prompt per line
 
 echo "k,round,tokens,ms,tok_s,drafted,accepted,verifies"
 for r in $(seq 1 $ROUNDS); do

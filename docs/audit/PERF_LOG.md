@@ -4,6 +4,18 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-20 · Qwen4-35B-A3B MTP: lone chain depth floor 2 (mtp_k=3 365.9 -> 404.8 tok/s)
+
+RTX 5090, 768 expert slots, `tools/analysis/mtp_k_sweep.sh`, images alternated per start. The lone verify's AIMD shed one draft per rejection down to 1: at mtp_k=3 a verify drafted 2.16 tokens on average, and every 2-row verify paid most of a 4-row verify (6.66 vs 6.81 ms per verify). `mtp_next_chain_k` (spec_gates.h) stops the shed at min(2, mtp_k).
+
+| Arm | k=2 | k=3 | k=4 |
+|---|---:|---:|---:|
+| main (788263364) | 365.1 / 373.4 / 373.4 | 358.6 / 365.9 / 366.0 / 365.6 | 368.7 |
+| floor 2 | 380.6 / 388.6 / 389.0 | 403.2 / 404.8 / 404.8 / 404.9 | 381.2 |
+| fixed depth (no shed) | 384.0 / 380.4 | 347.5 / 356.4 | 345.2 / 363.0 |
+
+k=3: 1861 drafted / 1234 accepted / 863 verifies -> 1949 / 1336 / 761. MTP greedy text depends on the verify row count (k=0 md5 equal across arms, MTP md5 differ per depth, as on main between depths); `degen_suite.py` 52 checks 0 FAIL at mtp_k=3, repeated 3-grams 0.01-0.03. Qwen3.8-27B-NVFP4-QAD (batched verify path): identical counts and 171.0 / 179.9 tok/s in both arms.
+
 ## 2026-12-20 · Qwen4-35B-A3B MTP verify: host-expert rows route unsorted (mtp_k=2 363.5 -> 373.7 tok/s, bit-equal)
 
 RTX 5090, 768 expert slots, `tools/analysis/mtp_k_sweep.sh`, images alternated per start. Verify rows (2-8) on host-resident NVFP4 experts run `run_moe_decode_rows_host_`, which reads only `expert_indices` / `expert_weights`; the top-k still sorted (`moe_permute_tile_hist`, `moe_permute_scatter`) and recorded `moe_imbalance_kernel`, 3.3 us per MoE layer. nsys k=3: 6.396 -> 6.244 ms per verify cycle.

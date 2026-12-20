@@ -141,6 +141,15 @@ constexpr float mtp_econ_min_emit(int verifies, long long rows, float cfg_min) {
     return 1.0f + (kAccept * (static_cast<float>(rows) / static_cast<float>(verifies)));
 }
 
+// Lone MTP chain depth after a verify that ran k drafts: a full accept adds one (up to the request's
+// ceiling), a rejection sheds one but not below min(2, ceiling). Qwen4-35B-A3B-NVFP4 mtp_k=3: floor 1
+// 365.9 tok/s (2.16 drafts per verify), floor 2 404.8.
+constexpr int mtp_next_chain_k(int k_ran, bool full_accept, int ceiling) {
+    const int floor = ceiling < 2 ? ceiling : 2;
+    const int next = full_accept ? k_ran + 1 : k_ran - 1;
+    return next > ceiling ? ceiling : (next < floor ? floor : next);
+}
+
 // Unbind MTP for the request: after 8 verifies, average emitted per verify below the break-even.
 constexpr bool mtp_econ_uneconomic(int verifies, long long emitted, long long rows, float cfg_min) {
     constexpr int kSample = 8;

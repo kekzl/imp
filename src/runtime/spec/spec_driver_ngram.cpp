@@ -702,17 +702,11 @@ template <class ReqCeiling, class ChainK, class Unbind>
 void mtp_verify_econ(MtpBind& b, const cfg::Speculative& scfg, int emitted, int K, int matched,
                      ReqCeiling&& request_k, ChainK&& chain_k, Unbind&& unbind) {
     mtp_econ_count(b, emitted, K, /*batched=*/false);
-    // Adaptive chain depth (AIMD): a fully accepted chain earns one more
-    // row next draft (up to the configured k), any rejection sheds one.
-    // Draft-poor prompts converge to k=1 verifies instead of paying the
-    // deep-chunk cost at low accept; draft-rich prompts climb back.
+    // Adaptive chain depth (mtp_next_chain_k): a full accept earns one row, a rejection sheds one, floor 2.
     // Ceiling is the depth THIS request resolved to, not the process-wide
     // one: a caller that asked for mtp_k=1 must not ride the ladder back up.
     const int req_ceiling = std::forward<ReqCeiling>(request_k)();
-    if (matched >= K)
-        b.k_live = std::min(req_ceiling, std::forward<ChainK>(chain_k)() + 1);
-    else
-        b.k_live = std::max(1, std::forward<ChainK>(chain_k)() - 1);
+    b.k_live = mtp_next_chain_k(std::forward<ChainK>(chain_k)(), matched >= K, req_ceiling);
     // Break-even avg emitted/verify is configurable (0 disables): the
     // right value depends on the chain lm_head cost (NVFP4 vs FP16) and
     // the verify-chunk cost, both of which have moved since #852.
