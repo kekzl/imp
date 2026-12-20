@@ -4,6 +4,17 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-20 · Qwen4-35B-A3B MTP verify: host-expert rows route unsorted (mtp_k=2 363.5 -> 373.7 tok/s, bit-equal)
+
+RTX 5090, 768 expert slots, `tools/analysis/mtp_k_sweep.sh`, images alternated per start. Verify rows (2-8) on host-resident NVFP4 experts run `run_moe_decode_rows_host_`, which reads only `expert_indices` / `expert_weights`; the top-k still sorted (`moe_permute_tile_hist`, `moe_permute_scatter`) and recorded `moe_imbalance_kernel`, 3.3 us per MoE layer. nsys k=3: 6.396 -> 6.244 ms per verify cycle.
+
+| Arm | k=2 | k=3 |
+|---|---:|---:|
+| main (7db1db0d8) | 363.6 / 363.4 | 357.1 / 357.4 |
+| unsorted rows | 373.6 / 373.7 | 366.5 / 367.3 |
+
+Same drafted / accepted counts.
+
 ## 2026-12-20 · Qwen4-35B-A3B MTP: full expert coverage from the regrow tail (mtp_k=2 346.0 -> 361.9 tok/s, bit-equal)
 
 RTX 5090, desktop 1.9-2.2 GiB VRAM, `tools/analysis/mtp_k_sweep.sh` (now prints the expert slots per start), images alternated per start.
