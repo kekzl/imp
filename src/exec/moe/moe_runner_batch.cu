@@ -3,6 +3,7 @@
 
 #include "core/dispatch_policy.h"
 #include "core/process_diag.h"
+#include "exec/inference_state.h"
 #include "exec/moe/moe_runner.h"
 #include "model/model.h"
 #include "exec/moe/moe_imbalance.h"
@@ -177,6 +178,24 @@ static void router_logits_gemm(const Tensor& in, const Tensor& gate, void* scrat
     }
 }
 
+// Unfused router logits [n, ne] FP32. n = 1 and spec-verify rows (<= kSpecVerifyA16MaxRows) get the decode
+// step's gemv_gate_fp32 bits per row; other row-invariant routers gemm_gate_fp32_rows; the rest a GEMM.
+static void router_logits_unfused(const ExecServices& svc, const Tensor& gate, const Tensor& in, int n,
+                                  int ne, int d, bool verify_rows, float* out, cudaStream_t stream) {
+    const bool f16 = svc.compute_dtype == QType::F16 && gate.qtype == QType::F16;
+    const auto* w = static_cast<const half*>(gate.data);
+    const auto* x = static_cast<const half*>(in.data);
+    if (f16 && n == 1)
+        gemv_gate_fp32(w, x, out, ne, d, stream);
+    else if (f16 && verify_rows && n <= kSpecVerifyA16MaxRows && in.stride[0] == d)
+        gemv_gate_fp32_rows(w, x, out, n, ne, d, stream);
+    else if (row_invariant_router(svc.compute_dtype, gate, in, d))
+        gemm_gate_fp32_rows(w, x, out, n, ne, d, stream);
+    else
+        router_logits_gemm(in, gate, svc.moe.gathered.data, svc.compute_dtype, out, n, ne,
+                           svc.moe.router_ws.get(), svc.moe.router_ws_bytes, stream);
+}
+
 // The per-launch imbalance accumulator (#1548), allocated on first use; null = this layer is not recorded.
 static unsigned int* moe_imbalance_acc(const ExecServices& svc, int layer, int ne, cudaStream_t stream) {
     MoEWorkspace& moe = svc.moe;
@@ -304,6 +323,7 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
     const auto& ly = svc_.model->layer(layer);
     const MoeGroupLimit grp{cfg.moe_n_group, cfg.moe_topk_group};
     const bool unsorted = std::exchange(route_rows_unsorted_, false);  // phase 3, this call only
+    const bool verify_rows = std::exchange(route_verify_rows_, false);  // phase 3, this call only
 
     auto run_topk = [&](const Tensor& logits_f32) {
         // gpt-oss (#547): router bias is a true LINEAR bias on the logits, added
@@ -364,19 +384,8 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
         // Decode rows: router GEMM, fp16 top-k, permute + imbalance (+ gate/up quantize when quantized).
     } else {
         Tensor gate_logits_f32 = slice_rows(svc_.moe.gate_logits, n);
-        if (n == 1 && svc_.compute_dtype == QType::F16 && ly.moe_gate.qtype == QType::F16) {
-            gemv_gate_fp32(static_cast<const half*>(ly.moe_gate.data),
-                           static_cast<const half*>(router_in.data),
-                           static_cast<float*>(gate_logits_f32.data), ne, d, stream);
-        } else if (row_invariant_router(svc_.compute_dtype, ly.moe_gate, router_in, d)) {
-            gemm_gate_fp32_rows(static_cast<const half*>(ly.moe_gate.data),
-                                static_cast<const half*>(router_in.data),
-                                static_cast<float*>(gate_logits_f32.data), n, ne, d, stream);
-        } else {
-            router_logits_gemm(router_in, ly.moe_gate, svc_.moe.gathered.data, svc_.compute_dtype,
-                               static_cast<float*>(gate_logits_f32.data), n, ne, svc_.moe.router_ws.get(),
-                               svc_.moe.router_ws_bytes, stream);
-        }
+        router_logits_unfused(svc_, ly.moe_gate, router_in, n, ne, d, verify_rows,
+                              static_cast<float*>(gate_logits_f32.data), stream);
 
         if (debug_forward_enabled() && layer == 0)
             dump_router_logits_l0(n, ne, static_cast<const float*>(gate_logits_f32.data));

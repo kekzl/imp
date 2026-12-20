@@ -287,6 +287,102 @@ __global__ void gemv_bf16_kernel(const __nv_bfloat16* __restrict__ A, const __nv
     }
 }
 
+// R rows of gemv_fp16_kernel's sm_120 path, the weight row read once: row r keeps the single-row lane order
+// and remainder handling, so it equals its own gemv_fp16_kernel launch bit for bit.
+template <int R>
+__global__ void gemv_fp16_rows_kernel(const half* __restrict__ A, const half* __restrict__ x,
+                                      half* __restrict__ y, int M, int K) {
+    const int lane = threadIdx.x % 32;
+    const int row = (blockIdx.x * (blockDim.x / 32)) + (threadIdx.x / 32);
+    if (row >= M)
+        return;
+    pdl_wait();
+    pdl_trigger();
+    const half* A_row = A + ((int64_t)row * K);
+    float sum[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+        sum[r] = 0.0f;
+    const int K_vec16 = K / 16;
+    const float4* A_row_v = reinterpret_cast<const float4*>(A_row);
+    for (int i = lane; i < K_vec16; i += 32) {
+        const int64_t i2 = 2 * static_cast<int64_t>(i);
+        const float4 a0 = A_row_v[i2];
+        const float4 a1 = A_row_v[i2 + 1];
+        const half2* a_h2_0 = reinterpret_cast<const half2*>(&a0);
+        const half2* a_h2_1 = reinterpret_cast<const half2*>(&a1);
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+            const float4* x_v = reinterpret_cast<const float4*>(x + ((int64_t)r * K));
+            const float4 x0 = x_v[i2];
+            const float4 x1 = x_v[i2 + 1];
+            const half2* x_h2_0 = reinterpret_cast<const half2*>(&x0);
+            const half2* x_h2_1 = reinterpret_cast<const half2*>(&x1);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const half2 prod = __hmul2(a_h2_0[j], x_h2_0[j]);
+                sum[r] += __half2float(prod.x) + __half2float(prod.y);
+            }
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const half2 prod = __hmul2(a_h2_1[j], x_h2_1[j]);
+                sum[r] += __half2float(prod.x) + __half2float(prod.y);
+            }
+        }
+    }
+    int base16 = K_vec16 * 16;
+    if (base16 + 8 <= K) {
+        const int K_vec8_rem = (K - base16) / 8;
+        const float4* A_rem = reinterpret_cast<const float4*>(A_row + base16);
+        for (int i = lane; i < K_vec8_rem; i += 32) {
+            const float4 a_raw = A_rem[i];
+            const half2* a_h2 = reinterpret_cast<const half2*>(&a_raw);
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                const float4 x_raw = reinterpret_cast<const float4*>(x + ((int64_t)r * K) + base16)[i];
+                const half2* x_h2 = reinterpret_cast<const half2*>(&x_raw);
+                for (int j = 0; j < 4; ++j) {
+                    const half2 prod = __hmul2(a_h2[j], x_h2[j]);
+                    sum[r] += __half2float(prod.x) + __half2float(prod.y);
+                }
+            }
+        }
+        base16 = base16 + K_vec8_rem * 8;
+    }
+    for (int i = base16 + lane; i < K; i += 32) {
+#pragma unroll
+        for (int r = 0; r < R; ++r)
+            sum[r] += __half2float(A_row[i]) * __half2float(x[((int64_t)r * K) + i]);
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const float s = warp_reduce_sum(sum[r]);
+        if (lane == 0)
+            y[((int64_t)r * M) + row] = __float2half(s);
+    }
+}
+
+bool gemv_fp16_rows(const half* A, const half* x, half* y, int M, int K, int rows, cudaStream_t stream) {
+    const auto go = [&](auto kern) {
+        pdl::launch(kern, dim3(gemv_blocks(M)), dim3(kGemvThreads), size_t(0), stream, A, x, y, M, K);
+        IMP_CUDA_CHECK_LAUNCH();
+        return true;
+    };
+    switch (rows) {
+        case 2:
+            pdl::enable_kernel(gemv_fp16_rows_kernel<2>);
+            return go(gemv_fp16_rows_kernel<2>);
+        case 3:
+            pdl::enable_kernel(gemv_fp16_rows_kernel<3>);
+            return go(gemv_fp16_rows_kernel<3>);
+        case 4:
+            pdl::enable_kernel(gemv_fp16_rows_kernel<4>);
+            return go(gemv_fp16_rows_kernel<4>);
+        default:
+            return false;
+    }
+}
+
 // gemv: y = A@x. A[M,K], x[K] or [K,batch], y[M] or [M,batch]. Custom CUDA kernels for the
 // memory-bandwidth-bound case; batched case (x has 2 dims) loops over batch columns.
 void gemv(const Tensor& A, const Tensor& x, Tensor& y, cudaStream_t stream) {
