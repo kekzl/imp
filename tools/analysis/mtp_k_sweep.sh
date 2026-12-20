@@ -72,6 +72,9 @@ for r in $(seq 1 $ROUNDS); do
   for k in $ORDER; do
     start_arm "$k" || continue
     if poisoned; then echo "# k=$k round=$r POISONED CARD — skipping" >&2; continue; fi
+    # Host-expert models: the expert cache size follows free VRAM at start (765 vs 768 slots = 23202 PCIe
+    # misses per run on Qwen4-35B-A3B + MTP); stderr names it per arm.
+    grep -o "served from the expert cache ([0-9]* slots/layer" <<< "$(docker logs mtpsweep 2>&1)" | sed "s/^/# k=$k round=$r /" >&2
     tot_tok=0; tot_ms=0
     for p in "${PROMPTS[@]}"; do
       read -r tk ms <<< "$(ask "$p")"
