@@ -175,6 +175,17 @@ __global__ void hc_read_decode_kernel(const half* __restrict__ x, const half* __
                                       half* __restrict__ inj, int hc, int d, int lowrank, int n_rows,
                                       int rows_per_block, float eps, float inv_hc,
                                       const char* __restrict__ pf, size_t pf_bytes) {
+    // blockIdx.y: token row (verify rows; the decode step launches one), its own x, normed, low and inj rows.
+    {
+        const auto t = static_cast<int64_t>(blockIdx.y);
+        x += t * hc * d;
+        normed += t * hc * d;
+        low += t * lowrank;
+        if (inj != nullptr)
+            inj += t * (n_rows - lowrank);
+        if (t != 0)
+            pf_bytes = 0;
+    }
     extern __shared__ __align__(16) half s_x[];  // [K] x, then normed in place; [K] w; [rows][K] weight rows
     __shared__ float red[kMaxHc][kThreads / 32];
     __shared__ float inv[kMaxHc];
@@ -247,6 +258,16 @@ __global__ void hc_up_mix_decode_kernel(const half* __restrict__ low, const half
                                         const half* __restrict__ normed, half* __restrict__ out,
                                         half* __restrict__ out2, half* __restrict__ out3, int d, int lowrank,
                                         int hc) {
+    {
+        const auto t = static_cast<int64_t>(blockIdx.y);  // token row, see hc_read_decode_kernel
+        low += t * lowrank;
+        normed += t * hc * d;
+        out += t * d;
+        if (out2)
+            out2 += t * d;
+        if (out3)
+            out3 += t * d;
+    }
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int j = (blockIdx.x * (kThreads / 32)) + warp;
     if (j >= d)
@@ -434,9 +455,32 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
     IMP_CUDA_CHECK_LAUNCH();
 }
 
-bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const Tensor* inject,
-                    Tensor& normed, Tensor& low, Tensor& inj, int hc, int d, float eps, cudaStream_t stream,
-                    const Tensor* prefetch) {
+namespace {
+// Token rows of x / normed / low / inj dense in their own columns (n_tok = 1 reads one row).
+bool hc_read_rows_dense(const Tensor& x, const Tensor& normed, const Tensor& low, const Tensor* inject,
+                        const Tensor& inj, int64_t K, int64_t lowrank, int64_t n_inj, int n_tok) {
+    const auto dense = [n_tok](const Tensor& t, int64_t cols) {
+        return n_tok == 1 || (t.shape[0] == n_tok && t.stride[0] == cols);
+    };
+    return x.shape[0] == n_tok && dense(x, K) && dense(normed, K) && dense(low, lowrank) &&
+           (inject == nullptr || dense(inj, n_inj));
+}
+
+// F16 operands, 16-byte aligned, hc <= kMaxHc, K = hc * d in 16s, down / inject [*, K].
+bool hc_read_layout_ok(const Tensor& x, const Tensor& w, const Tensor& down, const Tensor* inject,
+                       const Tensor& normed, int hc, int d) {
+    const int64_t K = static_cast<int64_t>(hc) * d;
+    const auto a16 = [](const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0; };
+    const bool inject_ok = inject == nullptr ||
+                           (a16(inject->data) && inject->qtype == QType::F16 && inject->shape[1] == K);
+    return inject_ok && hc <= kMaxHc && K % 16 == 0 && d % 8 == 0 && a16(x.data) && a16(w.data) &&
+           a16(normed.data) && a16(down.data) && down.qtype == QType::F16 && x.qtype == QType::F16 &&
+           w.qtype == QType::F16 && down.shape[1] == K;
+}
+
+bool hc_read_decode_n(const Tensor& x, const Tensor& w, const Tensor& down, const Tensor* inject,
+                      Tensor& normed, Tensor& low, Tensor& inj, int hc, int d, float eps, cudaStream_t stream,
+                      const Tensor* prefetch, int n_tok) {
     const int K = hc * d;
     const int lowrank = static_cast<int>(down.shape[0]);
     const int n_inj = inject ? static_cast<int>(inject->shape[0]) : 0;
@@ -450,39 +494,72 @@ bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const 
     static const bool smem_ok = cudaFuncSetAttribute(hc_read_decode_kernel,
                                                      cudaFuncAttributeMaxDynamicSharedMemorySize,
                                                      static_cast<int>(kMaxSmem)) == cudaSuccess;
-    const auto a16 = [](const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0; };
-    if (!smem_ok || x.shape[0] != 1 || hc > kMaxHc || K % 16 != 0 || d % 8 != 0 || !a16(x.data) ||
-        !a16(w.data) || !a16(normed.data) || !a16(down.data) || (inject && !a16(inject->data)) ||
-        smem > kMaxSmem || down.qtype != QType::F16 || (inject && inject->qtype != QType::F16) ||
-        x.qtype != QType::F16 || w.qtype != QType::F16 || down.shape[1] != K ||
-        (inject && inject->shape[1] != K))
+    if (!smem_ok || smem > kMaxSmem ||
+        !hc_read_rows_dense(x, normed, low, inject, inj, K, lowrank, n_inj, n_tok) ||
+        !hc_read_layout_ok(x, w, down, inject, normed, hc, d))
         return false;
     const int n_rows = lowrank + n_inj;
-    hc_read_decode_kernel<<<(n_rows + rows_per_block - 1) / rows_per_block, kThreads, smem, stream>>>(
-        static_cast<const half*>(x.data), static_cast<const half*>(w.data),
-        static_cast<const half*>(down.data), inject ? static_cast<const half*>(inject->data) : nullptr,
-        static_cast<half*>(normed.data), static_cast<half*>(low.data),
-        inject ? static_cast<half*>(inj.data) : nullptr, hc, d, lowrank, n_rows, rows_per_block, eps,
-        1.0f / static_cast<float>(hc), l2_span_(prefetch).first, l2_span_(prefetch).second);
+    hc_read_decode_kernel<<<dim3((n_rows + rows_per_block - 1) / rows_per_block, n_tok), kThreads, smem,
+                            stream>>>(static_cast<const half*>(x.data), static_cast<const half*>(w.data),
+                                      static_cast<const half*>(down.data),
+                                      inject ? static_cast<const half*>(inject->data) : nullptr,
+                                      static_cast<half*>(normed.data), static_cast<half*>(low.data),
+                                      inject ? static_cast<half*>(inj.data) : nullptr, hc, d, lowrank, n_rows,
+                                      rows_per_block, eps, 1.0f / static_cast<float>(hc),
+                                      l2_span_(prefetch).first, l2_span_(prefetch).second);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }
 
-bool hc_up_mix_decode(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc, int d,
-                      cudaStream_t stream, Tensor* out2, Tensor* out3) {
+bool hc_up_mix_decode_n(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc, int d,
+                        cudaStream_t stream, Tensor* out2, Tensor* out3, int n_tok) {
     const int lowrank = static_cast<int>(up.shape[1]);
     const auto a16 = [](const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0; };
-    if (hc != 4 || low.shape[0] != 1 || out.shape[0] != 1 || lowrank % 16 != 0 || low.shape[1] != lowrank ||
-        up.shape[0] != static_cast<int64_t>(hc) * d || up.qtype != QType::F16 || low.qtype != QType::F16 ||
-        normed.qtype != QType::F16 || !a16(low.data) || !a16(up.data))
+    const auto dense = [n_tok](const Tensor* t, int64_t cols) {
+        return t == nullptr || n_tok == 1 || (t->shape[0] == n_tok && t->stride[0] == cols);
+    };
+    if (!dense(&low, lowrank) || !dense(&normed, static_cast<int64_t>(hc) * d) || !dense(&out, d) ||
+        !dense(out2, d) || !dense(out3, d))
         return false;
-    hc_up_mix_decode_kernel<4><<<(d + (kThreads / 32) - 1) / (kThreads / 32), kThreads, 0, stream>>>(
-        static_cast<const half*>(low.data), static_cast<const half*>(up.data),
-        static_cast<const half*>(normed.data), static_cast<half*>(out.data),
-        out2 ? static_cast<half*>(out2->data) : nullptr, out3 ? static_cast<half*>(out3->data) : nullptr, d,
-        lowrank, hc);
+    if (hc != 4 || low.shape[0] != n_tok || out.shape[0] != n_tok || lowrank % 16 != 0 ||
+        low.shape[1] != lowrank || up.shape[0] != static_cast<int64_t>(hc) * d || up.qtype != QType::F16 ||
+        low.qtype != QType::F16 || normed.qtype != QType::F16 || !a16(low.data) || !a16(up.data))
+        return false;
+    hc_up_mix_decode_kernel<4>
+        <<<dim3((d + (kThreads / 32) - 1) / (kThreads / 32), n_tok), kThreads, 0, stream>>>(
+            static_cast<const half*>(low.data), static_cast<const half*>(up.data),
+            static_cast<const half*>(normed.data), static_cast<half*>(out.data),
+            out2 ? static_cast<half*>(out2->data) : nullptr, out3 ? static_cast<half*>(out3->data) : nullptr,
+            d, lowrank, hc);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
+}
+}  // namespace
+
+bool hc_read_decode(const Tensor& x, const Tensor& w, const Tensor& down, const Tensor* inject,
+                    Tensor& normed, Tensor& low, Tensor& inj, int hc, int d, float eps, cudaStream_t stream,
+                    const Tensor* prefetch) {
+    return hc_read_decode_n(x, w, down, inject, normed, low, inj, hc, d, eps, stream, prefetch, 1);
+}
+
+bool hc_up_mix_decode(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc, int d,
+                      cudaStream_t stream, Tensor* out2, Tensor* out3) {
+    return hc_up_mix_decode_n(low, up, normed, out, hc, d, stream, out2, out3, 1);
+}
+
+bool hc_read_decode_rows(const Tensor& x, const Tensor& w, const Tensor& down, const Tensor* inject,
+                         Tensor& normed, Tensor& low, Tensor& inj, int hc, int d, float eps,
+                         cudaStream_t stream, const Tensor* prefetch) {
+    const int n = static_cast<int>(x.shape[0]);
+    return n >= 2 && n <= kHcDecodeRowsMax &&
+           hc_read_decode_n(x, w, down, inject, normed, low, inj, hc, d, eps, stream, prefetch, n);
+}
+
+bool hc_up_mix_decode_rows(const Tensor& low, const Tensor& up, const Tensor& normed, Tensor& out, int hc,
+                           int d, cudaStream_t stream, Tensor* out2, Tensor* out3) {
+    const int n = static_cast<int>(low.shape[0]);
+    return n >= 2 && n <= kHcDecodeRowsMax &&
+           hc_up_mix_decode_n(low, up, normed, out, hc, d, stream, out2, out3, n);
 }
 
 void hc_write(Tensor& hidden, const Tensor& h, const Tensor& mixed, const Tensor& inj, int hc, int d,

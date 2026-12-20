@@ -1624,6 +1624,7 @@ if(IMP_BUILD_TESTS)
         tests/test_lora_rows.cpp
         tests/test_cuda_fault_signal.cu
         tests/test_shortconv.cpp
+        tests/test_verify_rows_hc.cu
         tests/test_inkling_parity.cpp
         tests/test_inkling_cross_slot.cpp
         tests/test_inkling_slot_batch.cu
