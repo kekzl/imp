@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "runtime/auto_context_plan.h"
+#include "exec/expert_regrow_plan.h"
 #include "runtime/config.h"
 #include "core/dispatch_policy.h"
 #include "core/dispatch_policy_fwd.h"
@@ -281,6 +282,23 @@ TEST(RuntimeConfigTest, AutoContextQwen4PerCard) {
 
 // Families capped at <= kExpertCacheContextFloor resolve exactly as under the 55 % expert share (sweep over
 // room, model window and full-coverage cache bytes; a cache under its share differs and is not swept).
+// Expert-cache regrow, Qwen4-35B-A3B + MTP head (768 slots/layer x 40 x 0.5625 MiB = 17280 MiB): 754 slots
+// (14 short = 315 MiB) reach full coverage from the 640 MiB tail margin above the 896 MiB library reserve.
+TEST(RuntimeConfigTest, ExpertRegrowTakesTheTailMarginForFullCoverage) {
+    constexpr size_t kMiB = 1ULL << 20;
+    constexpr size_t kFull = 17280 * kMiB, kSlot40 = 45 * kMiB / 2, kReserve = 896 * kMiB;
+    const size_t at754 = 754 * kSlot40;
+    EXPECT_EQ(expert_regrow_target(at754 - (100 * kMiB), 100 * kMiB, kFull, true, kReserve), kFull);
+    // The margin edge: 640 MiB short is taken, one MiB more is not.
+    EXPECT_EQ(expert_regrow_target(kFull - (640 * kMiB), 0, kFull, true, kReserve), kFull);
+    EXPECT_EQ(expert_regrow_target(kFull - (641 * kMiB), 0, kFull, true, kReserve), kFull - (641 * kMiB));
+    // No measured slack (freed weights only): never past budget + grow.
+    EXPECT_EQ(expert_regrow_target(at754, 0, kFull, false, kReserve), at754);
+    // A library reserve at the tail leaves no margin; grow past full is capped.
+    EXPECT_EQ(expert_regrow_target(at754, 0, kFull, true, kExpertRegrowTail), at754);
+    EXPECT_EQ(expert_regrow_target(kFull, 4096 * kMiB, kFull, true, kReserve), kFull);
+}
+
 TEST(RuntimeConfigTest, AutoContextCappedFamiliesUnchanged) {
     constexpr size_t kMiB = 1ULL << 20, kKvTok = 5760;
     for (const int cap : {0, kLongContextAutoCap})

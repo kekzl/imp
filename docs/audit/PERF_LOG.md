@@ -4,6 +4,25 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-20 · Qwen4-35B-A3B MTP: full expert coverage from the regrow tail (mtp_k=2 346.0 -> 361.9 tok/s, bit-equal)
+
+RTX 5090, desktop 1.9-2.2 GiB VRAM, `tools/analysis/mtp_k_sweep.sh` (now prints the expert slots per start), images alternated per start.
+
+The MTP head (1.60 GiB) leaves the expert-cache regrow 14-16 slots/layer short of the 768 that hold every expert (754/756 at 2.1 GiB desktop, 765 at 1.8 GiB): nsys k=3, `expert_cache_gather_kernel` 0.295 ms per verify cycle (9-15 us per 72-96-row call, PCIe misses) vs 0.04 at 768 slots, cycle 6.741 -> 6.396 ms. `expert_regrow_target` takes a shortfall within the 640 MiB the 1536 MiB tail holds above the 896 MiB library reserve.
+
+| Arm | slots | k=2 | k=3 |
+|---|---|---:|---:|
+| main | 754 / 756 | 346.0 / 346.4 | 338.9 / 340.1 |
+| regrow rule | 768 / 768 | 361.9 / 363.4 | 356.8 / 357.2 |
+| + GDN input L2 prefetch on verify rows | 768 / 768 | 362.9 / 362.5 | 355.0 / 355.0 |
+
+Same drafted / accepted counts in every arm. The prefetch arm is not shipped (neutral).
+
+Refuted on the verify step (2-4 rows), nsys k=3 per verify cycle at 768 slots (6.40 ms):
+- `gemv_fp16_rows` for F16 `gemm()` at M 2-4 (decode bits per row), replacing cuBLAS + split-K: one warp per weight row 1.86 ms, grid rows 1.30, grid rows + 4-step load batch 1.05 vs cuBLAS 1.11; per verify 6.41 vs 6.40 ms.
+- `hc_read_decode` / `hc_up_mix_decode` with one grid row per activation row: 9.3 / 3.9 us at 3 rows (5.3 / 3.4 at 1) beside `hc_write`, 6.48 vs 6.40 ms per verify.
+- Idle between kernels 0.40 ms per cycle, of it draft -> verify 89 us and verify -> draft 52 us (host syncs).
+
 ## 2026-12-20 · Qwen4-35B-A3B MTP verify: FP8 rows GEMV + multi-block MTP router (mtp_k=2 293.7 -> 344.1 tok/s, bit-equal)
 
 RTX 5090, Qwen4-35B-A3B-NVFP4 (HF b5e5f103, MTP head of 2026-12-07), `tools/analysis/mtp_k_sweep.sh` (3 prompts x 700 greedy tokens, `speculative.ngram=false`, `mtp_econ_min_emit=0`, prefix cache off, fresh server per arm, arms alternated).

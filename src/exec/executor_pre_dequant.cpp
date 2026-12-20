@@ -5,6 +5,7 @@
 
 #include "exec/executor.h"
 #include "runtime/vram_budget.h"  // VRAMBudget: executor.h forward-declares it
+#include "exec/expert_regrow_plan.h"
 #include "exec/expert_batch_policy.h"
 #include "memory/mem_account.h"
 #include "memory/vram_query.h"
@@ -61,8 +62,9 @@ void QuantPipeline::regrow_expert_cache_() {
         return;
     const auto& mcfg = svc_.model->config();
     const int before = svc_.expert_cache.slots_per_layer_;
-    const size_t budget = std::min(svc_.expert_cache_budget + grow,
-                                   expert_cache_full_bytes_(svc_.expert_cache_slot_raw));
+    const size_t budget = expert_regrow_target(svc_.expert_cache_budget, grow,
+                                               expert_cache_full_bytes_(svc_.expert_cache_slot_raw),
+                                               slack > 0, library_reserve_pending_);
     if (budget <= svc_.expert_cache_budget)
         return;  // every expert already has a slot
     const size_t got = svc_.expert_cache.reinit_or_disable(
@@ -121,14 +123,13 @@ size_t QuantPipeline::expert_cache_free_slack_bytes_() const {
         return 0;
     const size_t free_mem = vram_planned_free_bytes();  // imp's own books, not the device (I4)
     vram_i4_probe("expert_cache_regrow_slack");
-    constexpr size_t kTail = 1536ULL << 20;
     // An auto context keeps only its floor: the full-coverage cache first, KV takes the rest (Qwen4-35B-A3B).
     const int keep_tokens = svc_.kv_keep_tokens > 0 ? std::min(svc_.kv_ctx_tokens, svc_.kv_keep_tokens)
                                                     : svc_.kv_ctx_tokens;
     const size_t kv = static_cast<size_t>(keep_tokens) * kv_ceiling_seqs(svc_.kv_ctx_batch, true) *
                       kv_bytes_per_token_();
     const size_t state = ssm_pool_bytes_ / static_cast<size_t>(svc_.kv_ctx_batch) * (svc_.kv_ctx_batch - 1);
-    const size_t tail = std::max(kTail, library_reserve_pending_);
+    const size_t tail = std::max(kExpertRegrowTail, library_reserve_pending_);
     const size_t keep = kv + state + (svc_.vram ? svc_.vram->headroom() : 0) + tail;
     return free_mem > keep ? free_mem - keep : 0;
 }
