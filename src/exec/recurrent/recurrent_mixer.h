@@ -108,6 +108,8 @@ private:
                                                const GemmMode& mode) const;
     void gdn_out_residual_m1_(int layer, const TransformerLayer& ly, const Tensor& y, Tensor& h,
                               cudaStream_t stream);
+    [[nodiscard]] bool gdn_out_residual_rows_(const TransformerLayer& ly, const Tensor& y, Tensor& h, int n,
+                                              const GemmMode& mode, cudaStream_t stream);
 
     // ── Kimi Delta Attention (recurrent_mixer_kda.cpp) ────────────────
     void run_kda(int layer, const InferenceState& state, cudaStream_t stream);

@@ -1723,6 +1723,7 @@ if(IMP_BUILD_TESTS)
         tests/test_lm_head_draft_rows.cu
         tests/test_lm_head_screen.cu
         tests/test_gemv_fp8_rows.cu
+        tests/test_verify_rows_gdn.cu
         tests/test_nvfp4_gemv_gemma3_dims.cpp
         tests/test_nvfp4_norm_fold.cpp
         tests/test_nvfp4_gemv_gdn_input.cpp

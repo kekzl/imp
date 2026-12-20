@@ -104,6 +104,30 @@ __global__ void gemv_fp8_residual_kernel(const uint8_t* __restrict__ A, const ha
         norm_fold_emit(fout, row, hv, gain);
 }
 
+// R verify rows of gemv_fp8_residual_kernel without the fold: the weight row read once, each row the same
+// fp8_row_dot order and the same single rounding of dot + h, so row r equals its M = 1 launch.
+template <int R>
+__global__ void gemv_fp8_residual_rows_kernel(const uint8_t* __restrict__ A, const half* __restrict__ x,
+                                              half* h, int M, int K, float scale,
+                                              const float* __restrict__ row_scales) {
+    const int lane = threadIdx.x % 32;
+    const int row = (blockIdx.x * (blockDim.x / 32)) + (threadIdx.x / 32);
+    if (row >= M)
+        return;
+    if (row_scales != nullptr)
+        scale = row_scales[row];
+    pdl_wait();
+    const uint8_t* A_row = A + (static_cast<int64_t>(row) * K);
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const float sum = warp_reduce(fp8_row_dot(A_row, x + (static_cast<int64_t>(r) * K), K, scale, lane));
+        if (lane == 0) {
+            half* hr = h + (static_cast<int64_t>(r) * M) + row;
+            *hr = __float2half(sum + __half2float(*hr));
+        }
+    }
+}
+
 // Rows [0, n_in) FP8 in, [n_in, n_in + n_gate) FP8 gate, then n_ab FP16 alpha and n_ab FP16 beta rows.
 // Every row: y = dot(A_row, x) * norm_fold_scale(fold).
 __global__ void gemv_fp8_gdn_input_kernel(Fp8GdnInputArgs a) {
@@ -157,6 +181,30 @@ void gemv_fp8_residual(const void* A, float scale, const float* d_row_scales, co
     pdl::launch(gemv_fp8_residual_kernel, dim3(fold_gemv_blocks(M)), dim3(kFoldGemvThreads), size_t(0),
                 stream, static_cast<const uint8_t*>(A), x, h, M, K, scale, d_row_scales, fold);
     IMP_CUDA_CHECK_LAUNCH();
+}
+
+bool gemv_fp8_residual_rows(const void* A, float scale, const float* d_row_scales, const half* x, half* h,
+                            int M, int K, int rows, cudaStream_t stream) {
+    const auto* a = static_cast<const uint8_t*>(A);
+    const auto go = [&](auto kern) {
+        pdl::launch(kern, dim3(fold_gemv_blocks(M)), dim3(kFoldGemvThreads), size_t(0), stream, a, x, h, M, K,
+                    scale, d_row_scales);
+        IMP_CUDA_CHECK_LAUNCH();
+        return true;
+    };
+    switch (rows) {
+        case 2:
+            pdl::enable_kernel(gemv_fp8_residual_rows_kernel<2>);
+            return go(gemv_fp8_residual_rows_kernel<2>);
+        case 3:
+            pdl::enable_kernel(gemv_fp8_residual_rows_kernel<3>);
+            return go(gemv_fp8_residual_rows_kernel<3>);
+        case 4:
+            pdl::enable_kernel(gemv_fp8_residual_rows_kernel<4>);
+            return go(gemv_fp8_residual_rows_kernel<4>);
+        default:
+            return false;
+    }
 }
 
 }  // namespace imp

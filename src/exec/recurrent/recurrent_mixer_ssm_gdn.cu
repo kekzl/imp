@@ -432,10 +432,12 @@ void GdnLayerPass::input_projection() {
     // A dropped pack (Phase 4b) is served by its FP8 sidecar, which writes F16 only.
     fused_input = (n == 1) && ly.gdn_input_packed.data && mx.svc_.gdn_fused_proj_buf.data &&
                   (!ly.gdn_input_packed.dropped_source || mx.svc_.compute_dtype == QType::F16);
+    // Verify rows (2..4) read the dropped pack's FP8 rows like the M=1 step: row r's bits equal the step's.
+    const bool verify_packed = gdn_verify_packed_rows(ly, n, ctx.mode, mx.svc_);
     // Norm fold: only the M=1 fused NVFP4 input GEMV reads a folded `no`; if it declines, the
     // norm runs right before the fallback projections.
-    in_fold = mx.fold_.norm_fold_or_norm_(!fused_input, h, ly.attn_norm, no, ly.ssm_in_id, n, eps, ctx.mode,
-                                          stream);
+    in_fold = mx.fold_.norm_fold_or_norm_(!fused_input && !verify_packed, h, ly.attn_norm, no, ly.ssm_in_id,
+                                          n, eps, ctx.mode, stream);
     packed_conv_channels = fused_input ? ly.gdn_packed_conv_channels : 0;
     packed_inner = fused_input ? ly.gdn_packed_inner : 0;
     packed_n_heads = fused_input ? ly.gdn_packed_n_heads : 0;
@@ -453,6 +455,12 @@ void GdnLayerPass::input_projection() {
         mx.gemm_.gemm_via_handle_(ly.gdn_input_packed_id, no, fused_out, ctx);
         mx.l2pf_.fork(mx.svc_, layer, stream);
         proj = Tensor(mx.svc_.gdn_fused_proj_buf.data, mx.svc_.compute_dtype, 2, proj_shape, true);
+    } else if (verify_packed) {
+        proj = Tensor(mx.svc_.ssm_proj_buf.data, mx.svc_.compute_dtype, 2, proj_shape, true);
+        gdn_verify_packed_input(ly, no, n, n_heads, inner, conv_channels, mx.svc_, mx.gemm_, ctx, stream);
+        dp4a_done = RecurrentMixer::kGdnM1Fused | RecurrentMixer::kGdnGateDone;
+        gate_paired = true;
+        m1_fused_input = true;  // alpha/beta already in the 4-call layout
     } else {
         // Original path: ssm_proj_buf_ is [max_tokens, ssm_in_dim] but we only
         // need [n, conv_channels].
@@ -892,6 +900,8 @@ void GdnLayerPass::out_projection() {
         // M=1: h = out_proj(y) + h in the GEMV epilogue; the residual save above was skipped
         // under the same gate.
         mx.gdn_out_residual_m1_(layer, ly, y_buf, h, stream);
+    } else if (!dump_hidden_dir() && mx.gdn_out_residual_rows_(ly, y_buf, h, n, ctx.mode, stream)) {
+        mx.gemm_.record_dense_({ly.ssm_out_id}, DensePath::GEMV_FP8_RESIDUAL);
     } else {
         mx.gemm_.gemm_via_handle_(ly.ssm_out_id, y_buf, out_buf, ctx);
         // The M=1 residual epilogue above declines under an adapter.

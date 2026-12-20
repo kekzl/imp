@@ -64,7 +64,7 @@ struct DenseGemmFacts {
     constexpr void decline(DensePath p) { declined |= uint64_t{1} << static_cast<unsigned>(p); }
 };
 
-// True for the 10 exits a kernel can still refuse at launch; every other exit always serves.
+// True for the 11 exits a kernel can still refuse at launch; every other exit always serves.
 [[nodiscard]] constexpr bool dense_path_can_decline(DensePath p) {
     switch (p) {
         case DensePath::MXFP8_PREFILL_COPY:
@@ -77,6 +77,7 @@ struct DenseGemmFacts {
         case DensePath::IMMA_SOURCE:
         case DensePath::NVFP4_PROMPT_A16:
         case DensePath::NVFP4_TILE:
+        case DensePath::GEMV_FP8_ROWS:
             return true;
         default:
             return false;
@@ -211,6 +212,10 @@ namespace dense_detail {
         return p;
     if (f.source_released)
         return DensePath::RELEASED_SOURCE;
+    // Verify rows on an FP8 row-scaled decode tier: row r's bits = the M=1 step's GEMV_FP8_ROWSCALE.
+    if (f.spec_verify && f.M >= 2 && f.verify_a16_rows && f.beta == 0.0f && f.in_f16 && f.out_f16 &&
+        f.decode == StorageTier::FP8 && f.fp8_row_scales && !f.refused(DensePath::GEMV_FP8_ROWS))
+        return DensePath::GEMV_FP8_ROWS;
     if (f.primary == StorageTier::Undefined)
         return undefined_tier(f);
     if (f.M == 1 && f.beta == 0.0f) {
