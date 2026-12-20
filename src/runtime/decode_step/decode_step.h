@@ -184,6 +184,8 @@ private:
     int last_decode_max_ctx_per_graph_[kMaxGraphPoolSize] = {};
     // Request-id key of the batch at the last (re)capture; read under runtime.deterministic only.
     uint64_t last_decode_batch_key_per_graph_[kMaxGraphPoolSize] = {};
+    // InferenceState::lm_head_argmax_only and its ban list at the last (re)capture, 0 = full head.
+    uint64_t last_screen_key_per_graph_[kMaxGraphPoolSize] = {};
     // Recurrent slot whose state pointers the decode graph pool captured: a replay for a request in a
     // DIFFERENT slot would read/write the wrong sequence's state, so a slot change re-captures.
     int decode_graph_recurrent_slot_ = -1;

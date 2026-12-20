@@ -15,6 +15,8 @@
 #include "exec/lm_head_route.h"
 #include "compute/gemm.h"
 #include "compute/layernorm.h"
+#include "compute/lm_head_screen.h"
+#include "quant/nvfp4_gemm.h"
 #include "compute/nvfp4_sfatom_owned.h"
 #include "compute/nvfp4_sfatom_quant.h"
 #include "core/dispatch_policy.h"
@@ -98,10 +100,26 @@ bool GemmRouter::inkling_take_logits_(Tensor& lg, cudaStream_t stream) {
                            cudaMemcpyDeviceToDevice, stream) == cudaSuccess;
 }
 
+namespace {
+// gemm.lm_head_screen on one normed row x: NVFP4 scores into y, argmax_mask(y), the candidate tiles exact.
+// False = no screen built (nothing launched) or K the exact kernel cannot split (y holds the scores).
+bool screened_fp8_head(const WeightCaches& wc, const ModelConfig& cfg, const half* x, float* y,
+                       const std::function<void(float*)>& argmax_mask, cudaStream_t stream) {
+    if (wc.lm_head_screen_nvfp4.packed_data == nullptr || !wc.lm_head_screen_bound)
+        return false;
+    gemv_nvfp4_kpar_fp32(wc.lm_head_screen_nvfp4, x, y, cfg.vocab_size, cfg.d_model, stream);
+    argmax_mask(y);
+    float* c = wc.lm_head_screen_bound.get();
+    return lm_head_screen_exact(wc.lm_head_fp8.weight.data, wc.lm_head_fp8.d_row_scales, c, x, y,
+                                c + cfg.vocab_size, cfg.vocab_size, cfg.d_model, stream);
+}
+}  // namespace
+
 // LM-head dispatch for the per-row FP8 E4M3 head (gemm.nvfp4_lm_head=fp8, #2156). One kernel
 // family for n==1 decode, batched decode, ragged prefill and --perplexity: row bits never depend on n.
 // An Inkling2 lookahead row takes its stored logits first.
-bool GemmRouter::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream) {
+bool GemmRouter::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream,
+                              const std::function<void(float*)>& argmax_mask) {
     const FP8CacheEntry& e = svc_.wcache.lm_head_fp8;
     if (e.weight.data == nullptr)
         return false;
@@ -115,8 +133,12 @@ bool GemmRouter::lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream) 
     const int n = static_cast<int>(h.shape[0]);
     Tensor no = svc_.view_tokens(svc_.norm_out, n);
     rmsnorm(h, svc_.model->output_norm(), no, cfg.rms_norm_eps, stream, svc_.norm_w_off);
-    return gemv_fp8_rowscale_fp32(e.weight.data, e.d_row_scales, static_cast<const half*>(no.data),
-                                  static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model, n, stream);
+    const auto* x = static_cast<const half*>(no.data);
+    auto* y = static_cast<float*>(lg.data);
+    if (n == 1 && argmax_mask && screened_fp8_head(svc_.wcache, cfg, x, y, argmax_mask, stream))
+        return true;
+    return gemv_fp8_rowscale_fp32(e.weight.data, e.d_row_scales, x, y, cfg.vocab_size, cfg.d_model, n,
+                                  stream);
 }
 
 void GemmRouter::build_lm_head_sfatom_(cudaStream_t stream) {

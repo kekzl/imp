@@ -33,6 +33,10 @@ struct GDN {
     // scan (chunkwise/ref kernels are FP32-state only). FP16 state is refuted
     // (subnormal truncation). Default on; opt out via gdn.state_bf16=false.
     bool state_bf16 = true;
+    // Single-row decode: after a GDN layer's fused FP8 input GEMV a side stream paces the first half of the
+    // next GDN layer's input weight into L2 (prefetch.global.L2::evict_last); that GEMV waits for it.
+    // Qwen4-35B-A3B-NVFP4 1 stream greedy 306.2 -> 312.2 tok/s, bit-identical. Off: no side stream.
+    bool l2_prefetch = true;
     // Override gated-DeltaNet weight layout.
     std::string layout_override;
 };

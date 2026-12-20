@@ -17,6 +17,7 @@
 #include "exec/executor_debug.h"
 #include "exec/executor_gemv_helpers.h"
 #include "exec/executor_helpers.h"
+#include "exec/executor_sampling_internal.h"
 #include "exec/gemm/gemm_router.h"
 #include "exec/gemm/norm_fold.h"
 #include "exec/gemm_mode.h"
@@ -83,6 +84,18 @@ bool compact_ragged_lm_rows(const InferenceState& state, const Tensor& hidden, i
 // A non-ragged prefill: only the last row goes through the LM head.
 bool lm_head_last_row_only(const InferenceState& state, bool ragged_lm) {
     return state.is_prefill && !ragged_lm;
+}
+
+std::function<void(float*)> argmax_bans(const InferenceState& state, int vocab, cudaStream_t stream) {
+    if (!state.lm_head_argmax_only)
+        return {};
+    return [&state, vocab, stream](float* lp) {
+        if (state.d_banned_tokens && state.n_d_banned_tokens > 0)
+            launch_ban_logits(lp, state.d_banned_tokens, state.n_d_banned_tokens, vocab, stream);
+        if (state.d_stop_mask_tokens && state.n_d_stop_mask_tokens > 0 && state.d_stop_mask_active)
+            launch_ban_logits_if(lp, state.d_stop_mask_tokens, state.n_d_stop_mask_tokens, vocab,
+                                 state.d_stop_mask_active, stream);
+    };
 }
 
 namespace {

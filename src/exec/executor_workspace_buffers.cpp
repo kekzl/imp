@@ -1345,6 +1345,8 @@ void GraphExecutor::free_buffers() {
         wcache_.lm_head_fp8 = FP8CacheEntry{};
         wcache_.lm_head_fp8_bulk.reset();
         wcache_.mtp_lm_head_nvfp4 = NvFP4CacheEntry{};
+        wcache_.lm_head_screen_nvfp4 = NvFP4CacheEntry{};
+        wcache_.lm_head_screen_bound.reset();
         wcache_.released_f16_scratch.reset();
     }
 

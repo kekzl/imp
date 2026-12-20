@@ -5,6 +5,7 @@
 #include "runtime/decode_step/decode_step.h"
 
 #include "core/config/diagnostics.h"
+#include "core/config/gemm.h"
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "memory/kv_cache.h"
@@ -32,6 +33,31 @@
 namespace imp {
 
 using engine_internal::compute_step_seed;
+
+namespace {
+// gemm.lm_head_screen: a lone greedy row whose sampler only bans (from a device list) reads the screened
+// head; typical_p could drop the argmax, every other filter here reads more than the top row.
+bool lm_head_argmax_only_row(const InferenceState& s, const cfg::GEMM& gemm, int n_rows, bool logprobs,
+                             bool constrained) {
+    return gemm.lm_head_screen && n_rows == 1 && (s.temperature <= 0.0f || s.top_k == 1) && !logprobs &&
+           !constrained && s.repetition_penalty == 1.0f && s.frequency_penalty == 0.0f &&
+           s.presence_penalty == 0.0f && s.dry_multiplier <= 0.0f && s.n_logit_bias == 0 && s.mirostat == 0 &&
+           s.typical_p >= 1.0f && s.json_constrainer == nullptr && s.schema_constrainer == nullptr &&
+           s.regex_constrainer == nullptr && s.grammar_constrainer == nullptr &&
+           (s.n_banned_tokens == 0 || s.n_d_banned_tokens == s.n_banned_tokens);
+}
+
+// The screened LM head bakes its ban list into the decode graph: flag, list and length key a re-capture.
+void screen_recapture(const InferenceState& s, uint64_t& last_key, CudaGraphRunner& runner) {
+    const uint64_t key = s.lm_head_argmax_only ? (reinterpret_cast<uintptr_t>(s.d_banned_tokens) ^
+                                                  (static_cast<uint64_t>(s.n_d_banned_tokens) << 48) ^ 1u)
+                                               : 0u;
+    if (key == last_key)
+        return;
+    runner.invalidate_for_update_keep_cold();
+    last_key = key;
+}
+}  // namespace
 
 // Populate the InferenceState for a decode step from the uploaded GPU batch.
 // Handles per-seq residual metadata (single-seq fast path vs multi-seq
@@ -232,6 +258,8 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
     // Host work the forward must not contain (PLE rows, device expert cache take-over):
     // done here, so the graph pool can capture and replay the forward.
     engine_internal::prepare_decode_step(*svc_.executor, *svc_.model, valid_decode, batch, dec_stream, state);
+    state.lm_head_argmax_only = lm_head_argmax_only_row(state, *svc_.rc.gemm, gpu_batch.n_sequences,
+                                                        needs_logprobs, needs_constrained);
 
     // Per-request sampling lambda
 
@@ -286,6 +314,7 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
                                        decode_graph_batch_key_of(valid_decode),
                                        svc_.rc.runtime.deterministic))
             graph_runner.invalidate_for_update_keep_cold();
+        screen_recapture(state, last_screen_key_per_graph_[graph_idx], graph_runner);
         // Recurrent (SSM/GDN) state pointers are baked into the capture as
         // kernel params. A replay for a request in a DIFFERENT state slot
         // would read/write the previous sequence's state — possible whenever

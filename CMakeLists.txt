@@ -419,6 +419,8 @@ set(IMP_COMPUTE_SOURCES
     src/compute/mmq_q8_imma_k128.cu
     src/compute/moe_routing_permute.cu
     src/compute/moe_post_fused.cu
+    src/compute/l2_prefetch.cu
+    src/compute/lm_head_screen.cu
     src/compute/softmax.cu
     src/compute/regex_constrain.cu
     src/compute/grammar_constrain.cu
@@ -652,6 +654,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_ffn_graph.cpp
     src/exec/ffn_graph_cache.cpp
     src/exec/recurrent/recurrent_mixer_ssm_gdn.cu
+    src/exec/recurrent/gdn_l2_prefetch.cpp
     src/exec/gdn_ragged.cpp
     src/exec/recurrent/recurrent_mixer_kda.cpp
     src/exec/recurrent/recurrent_mixer_shortconv.cpp
@@ -1716,6 +1719,7 @@ if(IMP_BUILD_TESTS)
         tests/test_nvfp4_gemv_kpar_loop.cpp
         tests/test_nvfp4_gemm_batched.cpp
         tests/test_lm_head_draft_rows.cu
+        tests/test_lm_head_screen.cu
         tests/test_nvfp4_gemv_gemma3_dims.cpp
         tests/test_nvfp4_norm_fold.cpp
         tests/test_nvfp4_gemv_gdn_input.cpp

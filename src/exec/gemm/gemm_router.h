@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 
 namespace imp {
@@ -177,8 +178,11 @@ public:
     // The NVFP4 head the GEMVs read: the Phase-3 secondary cache entry, else the registry payload.
     [[nodiscard]] NvFP4QuantResult lm_head_nvfp4_() const;
     // FP8 per-row LM head (gemm.nvfp4_lm_head=fp8): final norm + gemv_fp8_rowscale_fp32 over h's rows
-    // into lg (FP32). False = no FP8 head built; the caller keeps its own dispatch.
-    [[nodiscard]] bool lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream);
+    // into lg (FP32). False = no FP8 head built; the caller keeps its own dispatch. argmax_mask set (one row
+    // feeding a plain argmax): the gemm.lm_head_screen head, its bans (-1e30) applied before the threshold;
+    // rows that cannot reach the top keep the NVFP4 score.
+    [[nodiscard]] bool lm_head_fp8_(const Tensor& h, Tensor& lg, cudaStream_t stream,
+                                    const std::function<void(float*)>& argmax_mask = {});
     // Builds the SfAtom NVFP4 LM-head weight for batched decode (n>1): one
     // tensor-core GEMM (weight read once) instead of per-row/batched-M GEMV
     // (read ceil(M/4)x). Only the SfAtom scale buffer is allocated; FP4 data

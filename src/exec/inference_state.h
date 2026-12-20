@@ -115,6 +115,10 @@ struct InferenceState {
     // Verify reads its argmax from greedy_argmax_all over every chunk row: forward_logits skips its own LM
     // head (a second full head pass per verify step, 0.94 ms on the Qwen3.8-27B FP8 head). logits_out empty.
     bool skip_lm_head = false;
+    // One row whose logits feed only d_banned_tokens, the stop mask and a greedy argmax: the LM head may be
+    // the screened one (gemm.lm_head_screen), exact at the argmax only. Set by the decode step and graph
+    // loop.
+    bool lm_head_argmax_only = false;
     // Verify step that runs graph-captured: chunks above kSpecVerifyA16MaxRows rows take the
     // small-M block, the step's eager warmup and fidelity forwards too, so graph and eager match.
     bool spec_verify_smallm = false;

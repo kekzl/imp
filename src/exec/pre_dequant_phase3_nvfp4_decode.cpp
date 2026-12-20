@@ -80,6 +80,8 @@ bool alloc_scale_scratch(ScaleScratch& s, size_t a_count, size_t b_count, const 
     return false;
 }
 
+}  // namespace
+
 // FP16 [rows, cols] device head -> NVFP4 with its own tensor scale; false = scratch alloc failed.
 bool quantize_head_nvfp4(const Tensor& lm, NvFP4Owned& out, const char* pass, cudaStream_t stream) {
     ScaleScratch scratch;
@@ -98,7 +100,6 @@ bool quantize_head_nvfp4(const Tensor& lm, NvFP4Owned& out, const char* pass, cu
     scratch.reset();
     return true;
 }
-}  // namespace
 
 void QuantPipeline::nvfp4_decode_collect_candidates_(const ModelConfig& cfg,
                                                      Nvfp4DecodeContext& dctx) {

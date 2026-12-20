@@ -4,6 +4,78 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-20 · Qwen4-35B-A3B GDN input L2 prefetch + screened FP8 LM head (1 stream 306.1 -> 317.4 tok/s, bit-equal)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4, `build-dev` imp-server in `imp:toolchain`, same binary per arm, `--set gdn.l2_prefetch=false --set gemm.lm_head_screen=false` for "off"; greedy `ignore_eos`, `enable_thinking=false`, 3 prompts x 2 x 512 tokens per server start, arm order reversed every other round.
+
+| Arm | round 1 | round 2 | round 3 | round 4 | mean tok/s |
+|---|---|---|---|---|---|
+| off (= the 2026-12-17 resolve) | 306.2 | 306.1 | 306.1 | 305.9 | 306.1 |
+| on (defaults) | 317.4 | 317.3 | 317.5 | 317.5 | 317.4 |
+
+Per lever (rounds 1-2 of a 3-arm run, per prompt story / code / explain):
+
+| Arm | story | code | explain | mean |
+|---|---|---|---|---|
+| off | 306.3 | 306.0 | 306.2 | 306.2 |
+| `gemm.lm_head_screen` only | 302.9 | 315.6 | 314.5 | 311.0 |
+| both | 308.9 | 322.1 | 321.1 | 317.4 |
+| `gdn.l2_prefetch` only (earlier run, 1 round) | 312.2 | 312.2 | 312.2 | 312.2 |
+
+Answer md5 equal per prompt in every arm and to main (54f1c575, afe18174, 421b8e61).
+
+- Screen: the NVFP4 copy (272.8 MiB) scores all 248320 rows, a load-time bound c = ||w8 - w4||_2 per row (Cauchy-Schwarz with ||x||_2) picks the 8-row tiles that can reach max(s - c ||x||); those run fp8_head_mma_kernel's chain. nsys (prototype): screen GEMV 170 us + threshold 5.5 us + exact 43 us vs FP8 head 309 us. Flat distributions (story) leave ~10 % of rows as candidates; a margin of 12 above the bound cost 290.1 tok/s.
+- Prefetch: 4 blocks, 400 ns per line round, first 50 % of the next GDN layer's FP8 input weight. Unpaced 310.2, 200 ns 309.5, slower pacing 154-247 (the side stream lags the step), adding out_proj 293.2.
+- Refuted the same day (bit-equal, slower): SwiGLU folded into the MoE down GEMV per warp / via smem / smem + weight preload 300.2 / 302.8 / 303.8; MoE `pair_mr` loading all 4 micro-blocks per lane before the dots 304.5; `vram.library_reserve_mb` +273 MiB 306.1 (experts stay at 768/768 slots).
+
+## 2026-12-17 · Qwen4-35B-A3B MoE resolve: rank top-k and table loads beside it (1 stream 299.2 -> 305.9 tok/s, bit-equal)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4, `build-dev` imp-server (main 6f02800f vs this change) in `imp:toolchain`, greedy `ignore_eos`, `enable_thinking=false`, 3 prompts x 2 x 512 tokens per server start, 4 rounds, arm order reversed every other round.
+
+| Arm | round 1 | round 2 | round 3 | round 4 | mean tok/s |
+|---|---|---|---|---|---|
+| main | 299.1 | 299.5 | 299.3 | 298.9 | 299.2 |
+| new | 306.0 | 306.1 | 306.2 | 305.5 | 305.9 |
+
+Answer md5 equal per prompt in both arms (54f1c575, afe18174, 421b8e61).
+
+nsys (2 chats x 300 tokens, step p50 3319.7 us): router GEMV -> `expert_cache_resolve_kernel` (1 block) -> gather -> `pair_mr` is the critical MoE chain; resolve 5.2-7.4 us in situ, while its busy-union share read 3.19 us (the shared expert overlaps it on the other stream).
+
+Phases inside the resolve kernel, `%globaltimer` from thread 0, every 64th call, 600 samples, p50 ns:
+
+| Phase | before | after |
+|---|---|---|
+| softmax (logits load) | 768 | 768 |
+| top-8 of 256 | 2208 | 896 |
+| row write (thread 0 serial) | 288 | 32 |
+| lookup (`slot_of`, `pf_count` loads) | 992 | 512 |
+| commit | 352 | 320 |
+| finish | 96 | 96 |
+| sum | 4704 | 2624 |
+
+- Top-8: `topk_select_warp` ran 8 serial rounds of a 5-stage butterfly. `topk_select_rank` keeps each warp's top 8 by in-warp rank, then 4 threads per candidate count the 64 candidates that beat it; same total order (score, then the butterfly key), same indices and values (`MoeTopkWarp.PicksWhatTheBlockFormPicks`, a mutant with the key not inverted fails it).
+- `__brev` per shuffle step in the in-warp tie test: top-8 2240 ns; the tie decided by `lane & (o & -o)` instead: 896 ns.
+- Loading `slot_of` before the routing: softmax 768 -> 1216 ns (a warp's loads return in order and the table is cold after ~3 ms of weight streaming). Final form: `prefetch.global.L2` at kernel start, register loads after the scores, `++clock` split into an early load and a late store.
+- Skipping the final barrier when nothing missed: commit 320 ns either way, not kept.
+
+## 2026-12-13 · Qwen4-35B-A3B levers measured after #3643 and not shipped
+
+`tools/analysis/decode_gate.sh` (KL < 0.01 and top-1 >= 99 %), Qwen4-35B-A3B-NVFP4, `build-dev`:
+
+| Arm | KL mean | Top-1 | 1 stream tok/s |
+|---|---|---|---|
+| hc down/up fake-quant FP8 per row | 0.038 | 95.35 % | - |
+| hc FP8 per 32 | 0.041 | 95.08 % | - |
+| hc int8 per 32 | 0.036 | 95.00 % | - |
+| `gemm.nvfp4_lm_head=on` (head 486 -> 273 MiB) | 0.0067 | 97.86 % | 300.0 -> 313.0 |
+| shared expert `gemm.i8_ffn_proj` / `gemm.fp8_ffn_proj=on` | 0.022 / 0.025 | 96.73 / 96.24 % | 276 / 275 |
+
+- All fail the gate; owner decision 2026-12-16: quality over speed, the NVFP4 LM head stays off.
+- GDN out_proj L2 prefetch from the conv1d tail: out_proj -37 us, conv1d +42, scan +21, step +24 us per token. Not kept.
+- hc_read: prefetch at its input +144 us; own rows under PDL, TMA bulk and rows in registers before the PDL wait (`moe_post_fused` +95 us) all slower; 1 or 2 rows per block 7.05 / 5.21 us vs 4 rows 4.66 us.
+
+---
+
 ## 2026-12-16 · DFlash2 on Qwen4-35B-A3B without the batch-1 clamp: drafts while its request decodes alone (1 stream 355.9 -> 373.1 tok/s, c4 unchanged)
 
 RTX 5090, Qwen4-35B-A3B-NVFP4, `build-dev` imp-server in `imp:toolchain`, greedy `ignore_eos`, `enable_thinking=false`, one server start per arm and round, arm order reversed in round 2. Drafter arms `--set speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`; "batch 1" adds `runtime.max_batch_size=1` (the old clamp); default batch resolves to auto 32.

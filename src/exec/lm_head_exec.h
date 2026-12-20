@@ -7,6 +7,8 @@
 
 #include <cuda_runtime.h>
 
+#include <functional>
+
 namespace imp {
 
 class GraphExecutor;
@@ -43,6 +45,10 @@ void stream_lm_head_through_l2(const Model& model, cudaStream_t stream);
                                           int& n, cudaStream_t stream);
 // A non-ragged prefill: only the last row goes through the LM head.
 [[nodiscard]] bool lm_head_last_row_only(const InferenceState& state, bool ragged_lm);
+// InferenceState::lm_head_argmax_only: the step's device bans and stop mask on a [vocab] row, for
+// GemmRouter::lm_head_fp8_'s screened head. Empty otherwise (the full head runs).
+[[nodiscard]] std::function<void(float*)> argmax_bans(const InferenceState& state, int vocab,
+                                                      cudaStream_t stream);
 
 // Prefill last row after the FP8 head declined: cached, Nvfp4 or Dp4a route; false = generic head.
 [[nodiscard]] bool lm_head_quant_last_row(GraphExecutor& ex, const LmHeadArgs& a, LmHeadRoute route,

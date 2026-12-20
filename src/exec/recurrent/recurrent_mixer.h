@@ -11,6 +11,7 @@
 #include "exec/gdn_workspace.h"
 #include "exec/gemm_mode.h"
 #include "exec/inference_state.h"
+#include "exec/recurrent/gdn_l2_prefetch.h"
 #include "quant/nvfp4_gemm.h"
 
 #include <cuda_runtime.h>
@@ -123,6 +124,7 @@ private:
     GemmRouter& gemm_;
     ExecSteering& steering_;
     NormFold& fold_;
+    GdnL2Prefetch l2pf_;  // gdn.l2_prefetch
     bool attn_m1_qkv_logged_ = false;
 };
 
