@@ -4,6 +4,22 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-20 · Qwen4-35B-A3B MTP verify: FP8 rows GEMV + multi-block MTP router (mtp_k=2 293.7 -> 344.1 tok/s, bit-equal)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4 (HF b5e5f103, MTP head of 2026-12-07), `tools/analysis/mtp_k_sweep.sh` (3 prompts x 700 greedy tokens, `speculative.ngram=false`, `mtp_econ_min_emit=0`, prefix cache off, fresh server per arm, arms alternated).
+
+nsys node trace, mtp_k=1 vs plain: one verify cycle 6.37 ms (1.83 tokens) vs 3.14 ms per plain token. Excess per cycle: dense FP8 GEMVs +0.92 ms (`gemm_router_released.cpp`: rows <= 4 ran the M=1 GEMV once per row), F16 weights via cuBLAS +0.77, MoE +0.62, MTP router `gemv_gate_topk_fused_kernel` 93 us per draft on one block, host idle +0.26, chunk-shaped GDN/attention +0.21.
+
+| Step | k=1 | k=3 | accepted / drafted |
+|---|---:|---:|---|
+| base | 284.4 / 284.5 | 281.1 / 280.9 | equal in every arm |
+| + `gemv_fp8_rowscale_rows` (2-4 rows, one weight pass, M=1 bits per row) | 305.5 / 305.5 | 325.1 / 325.0 | equal |
+| + `gate_logits_warp_kernel` + `topk_gating_launch` (MTP router over 32 blocks) | 314.0 / 313.8 | 338.5 / 336.9 | equal |
+
+Final sweep, 2 rounds: k=0 319.0 / 302.8, k=1 314.2 / 314.0, k=2 346.2 / 342.0, k=3 339.6 / 339.7, k=4 342.5 / 342.5, k=5 342.8 / 342.6. Base sweep the same day: k=0 318.3, k=1 285.0, k=2 293.7, k=3 281.3.
+
+Refuted: `hc_read_rows` / `hc_up_mix_rows` (decode hyper-connection kernels for 2-4 rows): 17.2 + 5.2 us per call vs 8.2 + 5.4 us on the prefill route (norm + cuBLAS), k=3 339.7 -> 307-312 tok/s; 33 blocks of 8 warps stream the 4.2 MiB [down; inject] weight too thinly.
+
 ## 2026-12-20 · Qwen4-35B-A3B GDN input L2 prefetch + screened FP8 LM head (1 stream 306.1 -> 317.4 tok/s, bit-equal)
 
 RTX 5090, Qwen4-35B-A3B-NVFP4, `build-dev` imp-server in `imp:toolchain`, same binary per arm, `--set gdn.l2_prefetch=false --set gemm.lm_head_screen=false` for "off"; greedy `ignore_eos`, `enable_thinking=false`, 3 prompts x 2 x 512 tokens per server start, arm order reversed every other round.
