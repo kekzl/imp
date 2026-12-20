@@ -357,6 +357,12 @@ struct ShardInfo {
     void* mmap_base = nullptr;
     size_t mmap_size = 0;
 };
+// Why a whole shard is dropped: the PLE n-gram table is read host-side, not unused.
+const char* skipped_shard_reason(const std::vector<std::string>& tensors) {
+    return std::all_of(tensors.begin(), tensors.end(), imp::llm_compressor::name_is_ple_host_table)
+               ? "PLE n-gram table, read host-side by NGramTable"
+               : "MTP/vision-only and unused";
+}
 }  // namespace
 
 // mtp_out (optional): when non-null, mtp.*/model.mtp.* tensors (which translate_name would
@@ -702,8 +708,8 @@ static bool load_sharded(const std::string& model_dir, std::unordered_map<std::s
                    });
         };
         if (all_unused(keep_mtp)) {
-            IMP_LOG_INFO("Skipping shard %s (%zu tensors are MTP/vision-only and unused)", fname.c_str(),
-                         tensors.size());
+            IMP_LOG_INFO("Skipping shard %s (%zu tensors: %s)", fname.c_str(), tensors.size(),
+                         skipped_shard_reason(tensors));
             continue;
         }
         // Kept only for its MTP tensors, next to unused ones: map sparse (see load_shard).
