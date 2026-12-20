@@ -195,6 +195,19 @@ static unsigned int* moe_imbalance_acc(const ExecServices& svc, int layer, int n
     return moe.imb_acc.get();
 }
 
+// Per-launch expert imbalance (#1548), always on (not diagnostics-gated): answers "is this layer
+// padding-bound" for a running server, unlike the histogram written at shutdown. n > 1 only: a decode step
+// routes one token and a launch per MoE layer would decide nothing (~48 launches per decode step).
+static void record_moe_imbalance(const ExecServices& svc, int layer, int n, int ne,
+                                 const MoeRoutingOwned& routing, cudaStream_t stream) {
+    unsigned int* imb_acc = n > 1 && ne > 0 ? moe_imbalance_acc(svc, layer, ne, stream) : nullptr;
+    if (imb_acc == nullptr)
+        return;
+    moe_imbalance_kernel<<<1, 256, 0, stream>>>(static_cast<const int32_t*>(routing.expert_offsets.data),
+                                                imb_acc, ne, layer);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
 namespace {
 
 // Decode rows bound for the grouped NVFP4 path (q->x set by phase 3), routed by route_rows_fused.
@@ -290,6 +303,7 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
     const auto& cfg = svc_.model->config();
     const auto& ly = svc_.model->layer(layer);
     const MoeGroupLimit grp{cfg.moe_n_group, cfg.moe_topk_group};
+    const bool unsorted = std::exchange(route_rows_unsorted_, false);  // phase 3, this call only
 
     auto run_topk = [&](const Tensor& logits_f32) {
         // gpt-oss (#547): router bias is a true LINEAR bias on the logits, added
@@ -300,7 +314,7 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
             moe_add_logit_bias(static_cast<float*>(logits_f32.data), ly.router_bias.data, n, ne, stream);
         // A device expert cache decode row is routed by the resolve kernel instead (B-59).
         run_topk_or_defer_(layer, logits_f32, top_k, use_sigmoid, norm_weights, router_bias_ptr, grp,
-                           will_decode_fast, routing, stream);
+                           will_decode_fast, routing, stream, unsorted);
     };
 
     // Fused gate GEMV+topk only profitable when n_experts <= warps (8). Higher
@@ -369,18 +383,9 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
         run_topk(gate_logits_f32);
     }
 
-    // Per-launch expert imbalance (#1548), always on (not diagnostics-gated):
-    // answers "is this layer padding-bound" for a running server, unlike the
-    // histogram which is written only at shutdown. n>1 only: a decode step
-    // routes one token and a kernel launch per MoE layer would decide nothing (~48 launches/decode step).
-    // route_rows_fused records it in its permute launch (quantized).
-    unsigned int* imb_acc = n > 1 && ne > 0 && !quantized ? moe_imbalance_acc(svc_, layer, ne, stream)
-                                                          : nullptr;
-    if (imb_acc != nullptr) {
-        moe_imbalance_kernel<<<1, 256, 0, stream>>>(static_cast<const int32_t*>(routing.expert_offsets.data),
-                                                    imb_acc, ne, layer);
-        IMP_CUDA_CHECK_LAUNCH();
-    }
+    // route_rows_fused records it in its permute launch (quantized); unsorted rows have no offsets.
+    if (!quantized && !unsorted)
+        record_moe_imbalance(svc_, layer, n, ne, routing, stream);
 
     // Expert-activation histogram hooked HERE, at the end of the routing
     // funnel, not inside run_topk: the fused gate+top-k decode branch above

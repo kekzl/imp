@@ -142,7 +142,7 @@ private:
     // the resolve kernel routes it (pending_route_, consumed there).
     void run_topk_or_defer_(int layer, const Tensor& logits, int top_k, bool sigmoid, bool normalize,
                             const void* score_bias, MoeGroupLimit grp, bool decode_fast,
-                            MoeRoutingOwned& routing, cudaStream_t stream);
+                            MoeRoutingOwned& routing, cudaStream_t stream, bool unsorted = false);
     [[nodiscard]] bool defer_topk_to_resolve_(int layer, const Tensor& logits, int top_k, bool sigmoid,
                                               const void* score_bias, MoeGroupLimit grp, bool decode_fast);
 
@@ -301,6 +301,9 @@ private:
     // route_quantized_ = the permute launch wrote it (phase 3 copies it into MoeFfnContext).
     const MoeRouteQuantOut* route_quant_ = nullptr;
     bool route_quantized_ = false;
+    // Phase 3, this call only: host-expert decode rows read only expert_indices / weights (2-8 rows, spec
+    // verify), so the top-k skips the sort, the permute and moe_imbalance_kernel (3.3 us per layer).
+    bool route_rows_unsorted_ = false;
 };
 
 }  // namespace imp

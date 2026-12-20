@@ -316,7 +316,7 @@ bool MoeRunner::defer_topk_to_resolve_(int layer, const Tensor& logits, int top_
 
 void MoeRunner::run_topk_or_defer_(int layer, const Tensor& logits, int top_k, bool sigmoid, bool normalize,
                                    const void* score_bias, MoeGroupLimit grp, bool decode_fast,
-                                   MoeRoutingOwned& routing, cudaStream_t stream) {
+                                   MoeRoutingOwned& routing, cudaStream_t stream, bool unsorted) {
     IMP_CHECK(pending_route_.logits == nullptr, "MoE layer %d: a deferred top-k was never resolved", layer);
     if (defer_topk_to_resolve_(layer, logits, top_k, sigmoid, score_bias, grp, decode_fast)) {
         pending_route_ = {static_cast<const float*>(logits.data),
@@ -333,7 +333,7 @@ void MoeRunner::run_topk_or_defer_(int layer, const Tensor& logits, int top_k, b
     } else if (svc_.moe.routing_buffers.pool) {
         moe_topk_gating(logits, top_k, svc_.moe.routing_buffers, routing, stream, sigmoid, normalize,
                         score_bias,
-                        /*skip_sorting=*/decode_fast, grp);
+                        /*skip_sorting=*/decode_fast || unsorted, grp);
     } else {
         moe_topk_gating(logits, top_k, routing, stream, sigmoid, normalize, score_bias, grp);
     }
