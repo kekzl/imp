@@ -421,6 +421,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/moe_post_fused.cu
     src/compute/l2_prefetch.cu
     src/compute/lm_head_screen.cu
+    src/compute/gemv_fp8_rows.cu
     src/compute/softmax.cu
     src/compute/regex_constrain.cu
     src/compute/grammar_constrain.cu
@@ -1637,6 +1638,7 @@ if(IMP_BUILD_TESTS)
         tests/test_swiglu_quantize_sfatom.cpp
         tests/test_nvfp4_tile_swiglu_quant.cu
         tests/test_moe_topk_warp.cu
+        tests/test_moe_gate_topk_fused.cu
         tests/test_nvfp4_moe_decode_pair.cu
         tests/test_ffn_graph_cache_gpu.cpp
         tests/test_rope.cpp
@@ -1720,6 +1722,7 @@ if(IMP_BUILD_TESTS)
         tests/test_nvfp4_gemm_batched.cpp
         tests/test_lm_head_draft_rows.cu
         tests/test_lm_head_screen.cu
+        tests/test_gemv_fp8_rows.cu
         tests/test_nvfp4_gemv_gemma3_dims.cpp
         tests/test_nvfp4_norm_fold.cpp
         tests/test_nvfp4_gemv_gdn_input.cpp

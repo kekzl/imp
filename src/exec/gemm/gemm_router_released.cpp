@@ -35,6 +35,10 @@ void GemmRouter::released_source_gemm_(const WeightHandle& h, const Tensor& inpu
                                   M, ctx.stream))
             return;
         if (e && e->d_row_scales && M <= 4) {
+            if (gemv_fp8_rowscale_rows(e->weight.data, e->d_row_scales, static_cast<const half*>(input.data),
+                                       static_cast<half*>(output.data), static_cast<int>(N),
+                                       static_cast<int>(K), M, ctx.stream))
+                return;  // 2-4 rows: one weight pass, the M=1 GEMV's bits per row
             for (int r = 0; r < M; ++r) {
                 const int64_t xs[2] = {1, K}, ys[2] = {1, N};
                 const Tensor x(static_cast<char*>(input.data) + (r * K * sizeof(half)), QType::F16, 2, xs,

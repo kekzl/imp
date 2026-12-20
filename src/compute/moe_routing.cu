@@ -24,6 +24,30 @@ namespace imp {
 // ceil(n_experts/8) dot products into shared logits, then all threads cooperate on
 // softmax/sigmoid + top-k (same algorithm as topk_gating_kernel).
 
+// One warp per expert: phase 1 of gemv_gate_topk_fused_kernel verbatim, logits to global.
+__global__ void gate_logits_warp_kernel(const half* __restrict__ W_gate, const half* __restrict__ x,
+                                        int n_experts, int d_model, float* __restrict__ logits) {
+    const int e = (blockIdx.x * (blockDim.x / WARP_SIZE)) + (threadIdx.x / WARP_SIZE);
+    const int lane_id = threadIdx.x % WARP_SIZE;
+    if (e >= n_experts)
+        return;
+    const int K2 = d_model / 2;
+    const half2* x2 = reinterpret_cast<const half2*>(x);
+    const half2* W2 = reinterpret_cast<const half2*>(W_gate + (static_cast<size_t>(e) * d_model));
+    float sum = 0.0f;
+    for (int i = lane_id; i < K2; i += WARP_SIZE) {
+        half2 w = W2[i];
+        half2 v = x2[i];
+        sum += __half2float(w.x) * __half2float(v.x);
+        sum += __half2float(w.y) * __half2float(v.y);
+    }
+#pragma unroll
+    for (int off = WARP_SIZE / 2; off > 0; off >>= 1)
+        sum += __shfl_down_sync(0xFFFFFFFF, sum, off);
+    if (lane_id == 0)
+        logits[e] = sum;
+}
+
 __global__ void gemv_gate_topk_fused_kernel(const half* __restrict__ W_gate,  // [n_experts, d_model] FP16
                                             const half* __restrict__ x,       // [d_model] FP16 input
                                             int n_experts, int d_model, int top_k,
@@ -333,8 +357,9 @@ bool MoeRoutingBuffers::allocate(int max_tok, int max_exp, int top_k_val, VRAMAl
     size_t offsets_sz = align256(static_cast<size_t>(max_experts + 1) * sizeof(int32_t));
     size_t scratch_sz = align256(moe_permute_scratch_ints(max_experts) * sizeof(int32_t));
     size_t t2e_sz = align256(static_cast<size_t>(total_assignments) * sizeof(int32_t));
+    size_t logits_sz = align256(static_cast<size_t>(max_experts) * sizeof(float));
 
-    pool_size = indices_sz + weights_sz + sorted_sz + offsets_sz + scratch_sz + t2e_sz;
+    pool_size = indices_sz + weights_sz + sorted_sz + offsets_sz + scratch_sz + t2e_sz + logits_sz;
     cudaError_t err = cudaSuccess;
     if (va_)
         pool = va_->allocate(pool_size, "moe_routing");
@@ -362,6 +387,8 @@ bool MoeRoutingBuffers::allocate(int max_tok, int max_exp, int top_k_val, VRAMAl
     ptr += scratch_sz;
     token_to_expanded = reinterpret_cast<int32_t*>(ptr);
     ptr += t2e_sz;
+    gate_logits = reinterpret_cast<float*>(ptr);
+    ptr += logits_sz;
     return true;
 }
 
@@ -379,6 +406,7 @@ MoeRoutingBuffers& MoeRoutingBuffers::operator=(MoeRoutingBuffers&& o) noexcept 
     expert_offsets = std::exchange(o.expert_offsets, nullptr);
     permute_scratch = std::exchange(o.permute_scratch, nullptr);
     token_to_expanded = std::exchange(o.token_to_expanded, nullptr);
+    gate_logits = std::exchange(o.gate_logits, nullptr);
     max_tokens = std::exchange(o.max_tokens, 0);
     max_experts = std::exchange(o.max_experts, 0);
     top_k = std::exchange(o.top_k, 0);
@@ -395,6 +423,7 @@ void MoeRoutingBuffers::free() {
     expert_offsets = nullptr;
     permute_scratch = nullptr;
     token_to_expanded = nullptr;
+    gate_logits = nullptr;
 }
 
 // ============================================================================
@@ -457,14 +486,34 @@ void moe_gate_topk_fused(const void* W_gate, const void* x, int n_experts, int d
                   (static_cast<size_t>(top_k) * sizeof(int32_t)) + (NUM_WARPS * sizeof(float)) +
                   (NUM_WARPS * sizeof(int));
 
-    gemv_gate_topk_fused_kernel<<<1, BLOCK_SIZE, smem, stream>>>(static_cast<const half*>(W_gate),
-                                                                 static_cast<const half*>(x), n_experts,
-                                                                 d_model, top_k, buffers.expert_indices,
-                                                                 buffers.expert_weights, use_sigmoid,
-                                                                 normalize_weights,
-                                                                 static_cast<const half*>(score_bias));
-    IMP_CUDA_CHECK_LAUNCH();
-
+    // Multi-block gate GEMV (one warp per expert, the fused phase-1 loop) + the gating kernel: one block
+    // reading 256 x 2048 halves took 93 us (Qwen4-35B-A3B MTP head). Same ids and weight bits (test).
+    if (buffers.gate_logits != nullptr && n_experts <= buffers.max_experts) {
+        gate_logits_warp_kernel<<<(n_experts + NUM_WARPS - 1) / NUM_WARPS, BLOCK_SIZE, 0, stream>>>(
+            static_cast<const half*>(W_gate), static_cast<const half*>(x), n_experts, d_model,
+            buffers.gate_logits);
+        IMP_CUDA_CHECK_LAUNCH();
+        topk_gating_launch({buffers.gate_logits,
+                            false,
+                            1,
+                            n_experts,
+                            top_k,
+                            buffers.expert_indices,
+                            buffers.expert_weights,
+                            use_sigmoid,
+                            normalize_weights,
+                            score_bias,
+                            {}},
+                           stream);
+    } else {
+        gemv_gate_topk_fused_kernel<<<1, BLOCK_SIZE, smem, stream>>>(static_cast<const half*>(W_gate),
+                                                                     static_cast<const half*>(x), n_experts,
+                                                                     d_model, top_k, buffers.expert_indices,
+                                                                     buffers.expert_weights, use_sigmoid,
+                                                                     normalize_weights,
+                                                                     static_cast<const half*>(score_bias));
+        IMP_CUDA_CHECK_LAUNCH();
+    }
     // Fill result struct (no ownership — memory belongs to buffers)
     result.expert_indices = make_tensor_2d(buffers.expert_indices, QType::INT32, 1, top_k, true);
     result.expert_weights = make_tensor_2d(buffers.expert_weights, QType::F32, 1, top_k, true);

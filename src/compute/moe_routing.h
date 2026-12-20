@@ -60,6 +60,7 @@ struct MoeRoutingBuffers {
     int32_t* expert_offsets = nullptr;     // [max_experts + 1]
     int32_t* permute_scratch = nullptr;    // [moe_permute_scratch_ints(max_experts)] tile histograms
     int32_t* token_to_expanded = nullptr;  // [max_tokens * top_k] inverse map
+    float* gate_logits = nullptr;          // [max_experts] moe_gate_topk_fused: multi-block gate GEMV output
 
     int max_tokens = 0;
     int max_experts = 0;
