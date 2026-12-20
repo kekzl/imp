@@ -11,6 +11,8 @@
 #include "compute/schema_constrain.h"
 #include "compute/regex_constrain.h"
 #include "compute/grammar_constrain.h"
+#include "core/config/gemm.h"
+#include "core/dispatch_policy.h"
 #include "core/cuda_errors.h"
 #include "core/logging.h"
 #include "exec/executor_sampling_internal.h"
@@ -338,7 +340,15 @@ bool GraphExecutor::forward_decode_async(const InferenceState& state, int32_t* d
     // state.token_ids = d_token_id so embedding_lookup reads the freshly
     // sampled token from device memory (CudaGraphConditionalRunner::setup).
     Tensor logits;
-    forward_logits(state, logits, stream);
+    const bool greedy = state.temperature <= 0.0f || state.top_k == 1;
+    if (greedy && state.penalty_tokens == nullptr && state.n_tokens == 1 &&
+        dispatch_policy().gemm.lm_head_screen) {
+        InferenceState argmax_state = state;
+        argmax_state.lm_head_argmax_only = true;
+        forward_logits(argmax_state, logits, stream);
+    } else {
+        forward_logits(state, logits, stream);
+    }
 
     // ---- Device-side post-processing (graph-safe, runs each iteration) ----
     int vocab = static_cast<int>(logits.shape[logits.ndim - 1]);

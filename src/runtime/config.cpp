@@ -246,6 +246,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("gdn.chunkpar_scan", cfg.gdn->chunkpar_scan);
     B("gdn.ssd_scan", cfg.gdn->ssd_scan);
     B("gdn.state_bf16", cfg.gdn->state_bf16);
+    B("gdn.l2_prefetch", cfg.gdn->l2_prefetch);
 
     // [gemm]
     B("gemm.moe_imma_prefill", cfg.gemm->moe_imma_prefill);
@@ -263,6 +264,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     T("gemm.cublas_fp16_acc", cfg.gemm->cublas_fp16_acc);
     B("gemm.nvfp4_lm_head_gdn", cfg.gemm->nvfp4_lm_head_gdn);
     B("gemm.nvfp4_lm_head_cutlass", cfg.gemm->nvfp4_lm_head_cutlass);
+    B("gemm.lm_head_screen", cfg.gemm->lm_head_screen);
     B("gemm.nvfp4_lm_head_smallm", cfg.gemm->nvfp4_lm_head_smallm);
     T("gemm.nvfp4_prompt_streamk", cfg.gemm->nvfp4_prompt_streamk);
     T("gemm.f16_row_pin", cfg.gemm->f16_row_pin);

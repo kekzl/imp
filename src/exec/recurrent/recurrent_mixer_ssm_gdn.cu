@@ -32,11 +32,6 @@
 
 namespace imp {
 
-// Map global layer index to SSM/GDN state index.
-static inline int get_ssm_layer(const std::vector<int>& ssm_layer_map, int layer) {
-    return ssm_layer_map[layer];
-}
-
 // Prefill front end in one launch: conv1d + SiLU + x/B/C split straight from the projection
 // rows into the scan's planes (x -> x_out, B/C -> bc_out); replaces 4 copies and the SiLU.
 // Returns false when the separate kernels must run; xBC is then copied out to xbc_in.
@@ -202,7 +197,7 @@ void RecurrentMixer::run_ssm(int layer, const InferenceState& state, cudaStream_
     void* conv_out_ptr = views_into_proj ? svc_.ssm_xBC_buf.data : svc_.ssm_proj_buf.data;
     Tensor xBC_out(conv_out_ptr, svc_.compute_dtype, 2, conv_out_shape, true);
 
-    int ssm_idx = get_ssm_layer(svc_.ssm_layer_map, layer);
+    int ssm_idx = svc_.ssm_layer_map[layer];
     const bool batched_dec = ssm_batched_decode_rows(state, n, ssm_idx);
     void* conv_st = (state.ssm_state && ssm_idx >= 0) ? state.ssm_state->conv_state(state.ssm_seq_id, ssm_idx)
                                                       : nullptr;
@@ -448,6 +443,7 @@ void GdnLayerPass::input_projection() {
     // 2. ssm_in (attn_qkv) projection → [n, conv_channels]
     //    GDN: no z-split, no dt — the full projection goes to conv1d.
     int64_t proj_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(conv_channels)};
+    mx.l2pf_.join(stream);  // gdn.l2_prefetch: an earlier layer's fork, before this layer reads weights
     if (fused_input) {
         // One GEMV produces [proj | gate | alpha | beta] contiguously in
         // gdn_fused_proj_buf_; the views below take offset slices.
@@ -455,6 +451,7 @@ void GdnLayerPass::input_projection() {
         int64_t fused_shape[2] = {1, total_out};
         Tensor fused_out(mx.svc_.gdn_fused_proj_buf.data, mx.svc_.compute_dtype, 2, fused_shape, true);
         mx.gemm_.gemm_via_handle_(ly.gdn_input_packed_id, no, fused_out, ctx);
+        mx.l2pf_.fork(mx.svc_, layer, stream);
         proj = Tensor(mx.svc_.gdn_fused_proj_buf.data, mx.svc_.compute_dtype, 2, proj_shape, true);
     } else {
         // Original path: ssm_proj_buf_ is [max_tokens, ssm_in_dim] but we only
@@ -476,7 +473,7 @@ void GdnLayerPass::conv1d() {
     xBC_in = Tensor(proj.data, mx.svc_.compute_dtype, 2, conv_shape, true);
     xBC_out = Tensor(mx.svc_.ssm_xBC_buf.data, mx.svc_.compute_dtype, 2, conv_shape, true);
 
-    ssm_idx = get_ssm_layer(mx.svc_.ssm_layer_map, layer);
+    ssm_idx = mx.svc_.ssm_layer_map[layer];
     conv_st = (state.ssm_state && ssm_idx >= 0) ? state.ssm_state->conv_state(state.ssm_seq_id, ssm_idx)
                                                 : nullptr;
 

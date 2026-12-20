@@ -564,6 +564,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
                                       .stream = stream,
                                       .svc = svc_,
                                       .norm_out = norm_out_};
+    const std::function<void(float*)> argmax_mask = lm_head_exec::argmax_bans(state, cfg.vocab_size, stream);
     if (state.skip_lm_head) {
         logits_out = Tensor{};  // verify: greedy_argmax_all projects every chunk row itself
     } else if (lm_head_exec::lm_head_last_row_only(state, ragged_lm)) {
@@ -571,7 +572,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
         Tensor lg = svc_.view_tokens(logits_, 1);
 
         const LmHeadRoute route = lm_head_route(lm_facts, LmHeadUse::ServeRow);
-        if (gemm_.lm_head_fp8_(h_last, lg, stream)) {
+        if (gemm_.lm_head_fp8_(h_last, lg, stream, argmax_mask)) {
         } else if (lm_head_exec::lm_head_quant_last_row(*this, lm, route, h_last, lg, ctx.mode)) {
         } else {
             Tensor no_last = svc_.view_tokens(norm_out_, 1);
@@ -589,7 +590,7 @@ void GraphExecutor::forward_logits(const InferenceState& state, Tensor& logits_o
 
         const LmHeadRoute route = lm_head_route(lm_facts,
                                                 n == 1 ? LmHeadUse::ServeRow : LmHeadUse::ServeBatch);
-        if (gemm_.lm_head_fp8_(h_final, lg, stream)) {
+        if (gemm_.lm_head_fp8_(h_final, lg, stream, argmax_mask)) {
         } else if (lm_head_exec::lm_head_quant_rows(*this, lm, route, h_final, lg, n, ctx.mode,
                                                     gemm_.lm_head_sfatom_ready_)) {
         } else {

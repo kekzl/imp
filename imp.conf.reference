@@ -471,6 +471,10 @@ layout_override      = ""
 # aggregate at 32 streams on Qwen3.8-27B-NVFP4 for +0.21 % PPL, and the freed
 # bytes go to the KV pool. false = FP32 state.
 state_bf16           = true
+# Single-row decode: a side stream paces the first half of the next GDN layer's
+# FP8 input weight into L2 after this layer's input GEMV. Qwen4-35B-A3B-NVFP4
+# 1 stream greedy 306.2 -> 312.2 tok/s, bit-identical. false = no side stream.
+l2_prefetch          = true
 
 [gemm]
 # Extend NVFP4 decode cache to Q4_K/Q3_K/Q2_K models (default: only Q8/Q6/Q5).
@@ -516,6 +520,12 @@ fp8_static_act_scale = true
 # @16; PPL +1.9-2.1% on MoE/hybrid, +0.2-0.5% (noise-level) on dense. Default ON
 # since 2026-07-12; single-stream and spec-verify are unaffected (bit-identical).
 nvfp4_lm_head_cutlass = true
+# Greedy single-row graph decode without penalties: an NVFP4 copy of the F16 head
+# (+273 MiB at 248320 x 2048) screens the FP8 head, rows that can reach the top
+# run the FP8 head exactly: same token as the full FP8 head. Qwen4-35B-A3B-NVFP4
+# 1 stream 306.2 -> 311.0 tok/s (flat story text 302.9). Sampling, penalties,
+# logit bias, DRY, logprobs, constraints and prefill keep the full FP8 head.
+lm_head_screen = true
 # Batched-decode LM head at n <= 32 on the small-M mxf4nvf4 kernel (FP32 logits,
 # norm-fused activation quantize) ahead of the CUTLASS 128-row tile: Qwen3-14B
 # at 32 streams 365 us per step on CUTLASS against a 268 us weight floor.

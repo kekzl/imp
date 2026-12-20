@@ -4,6 +4,30 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-20 · Qwen4-35B-A3B GDN input L2 prefetch + screened FP8 LM head (1 stream 306.1 -> 317.4 tok/s, bit-equal)
+
+RTX 5090, Qwen4-35B-A3B-NVFP4, `build-dev` imp-server in `imp:toolchain`, same binary per arm, `--set gdn.l2_prefetch=false --set gemm.lm_head_screen=false` for "off"; greedy `ignore_eos`, `enable_thinking=false`, 3 prompts x 2 x 512 tokens per server start, arm order reversed every other round.
+
+| Arm | round 1 | round 2 | round 3 | round 4 | mean tok/s |
+|---|---|---|---|---|---|
+| off (= the 2026-12-17 resolve) | 306.2 | 306.1 | 306.1 | 305.9 | 306.1 |
+| on (defaults) | 317.4 | 317.3 | 317.5 | 317.5 | 317.4 |
+
+Per lever (rounds 1-2 of a 3-arm run, per prompt story / code / explain):
+
+| Arm | story | code | explain | mean |
+|---|---|---|---|---|
+| off | 306.3 | 306.0 | 306.2 | 306.2 |
+| `gemm.lm_head_screen` only | 302.9 | 315.6 | 314.5 | 311.0 |
+| both | 308.9 | 322.1 | 321.1 | 317.4 |
+| `gdn.l2_prefetch` only (earlier run, 1 round) | 312.2 | 312.2 | 312.2 | 312.2 |
+
+Answer md5 equal per prompt in every arm and to main (54f1c575, afe18174, 421b8e61).
+
+- Screen: the NVFP4 copy (272.8 MiB) scores all 248320 rows, a load-time bound c = ||w8 - w4||_2 per row (Cauchy-Schwarz with ||x||_2) picks the 8-row tiles that can reach max(s - c ||x||); those run fp8_head_mma_kernel's chain. nsys (prototype): screen GEMV 170 us + threshold 5.5 us + exact 43 us vs FP8 head 309 us. Flat distributions (story) leave ~10 % of rows as candidates; a margin of 12 above the bound cost 290.1 tok/s.
+- Prefetch: 4 blocks, 400 ns per line round, first 50 % of the next GDN layer's FP8 input weight. Unpaced 310.2, 200 ns 309.5, slower pacing 154-247 (the side stream lags the step), adding out_proj 293.2.
+- Refuted the same day (bit-equal, slower): SwiGLU folded into the MoE down GEMV per warp / via smem / smem + weight preload 300.2 / 302.8 / 303.8; MoE `pair_mr` loading all 4 micro-blocks per lane before the dots 304.5; `vram.library_reserve_mb` +273 MiB 306.1 (experts stay at 768/768 slots).
+
 ## 2026-12-17 · Qwen4-35B-A3B MoE resolve: rank top-k and table loads beside it (1 stream 299.2 -> 305.9 tok/s, bit-equal)
 
 RTX 5090, Qwen4-35B-A3B-NVFP4, `build-dev` imp-server (main 6f02800f vs this change) in `imp:toolchain`, greedy `ignore_eos`, `enable_thinking=false`, 3 prompts x 2 x 512 tokens per server start, 4 rounds, arm order reversed every other round.

@@ -11,6 +11,10 @@
 #include "core/qtype.h"
 #include "quant/dequant_gpu.h"
 #include "quant/fp8_quant.h"
+#include "quant/nvfp4_owned.h"
+#include "compute/lm_head_screen.h"
+#include "exec/weight_caches.h"
+#include "memory/device_owned.h"
 
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -20,6 +24,41 @@
 namespace imp {
 
 static FallbackSite s_fb_fp8_lm_head{"fp8_lm_head"};
+
+// pre_dequant_phase3_nvfp4_decode.cpp
+bool quantize_head_nvfp4(const Tensor& lm, NvFP4Owned& out, const char* pass, cudaStream_t stream);
+
+namespace {
+
+// gemm.lm_head_screen: the NVFP4 copy of the F16 head and its per-row bounds against the FP8 head just built.
+// False = quantize, allocation or launch failed; wc keeps no screen.
+[[nodiscard]] bool build_lm_head_screen(const Tensor& lm, WeightCaches& wc, VRAMAllocator* va,
+                                        cudaStream_t stream) {
+    const FP8CacheEntry& e = wc.lm_head_fp8;
+    const int rows = static_cast<int>(lm.shape[0]);
+    const int cols = static_cast<int>(lm.shape[1]);
+    NvFP4Owned q;
+    auto bound = DeviceOwned<float>::allocate(va,
+                                              (static_cast<size_t>(rows) + kLmHeadScreenScratch) *
+                                                  sizeof(float),
+                                              "lm_head_screen", /*force=*/true);
+    const bool ok = bound && quantize_head_nvfp4(lm, q, "LM head screen", stream) &&
+                    lm_head_screen_bound(e.weight.data, e.d_row_scales, q, bound.get(), rows, cols, stream);
+    if (ok) {
+        IMP_CUDA_CHECK_LOG(
+            cudaMemsetAsync(bound.get() + rows, 0, kLmHeadScreenScratch * sizeof(float), stream));
+        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+        IMP_LOG_INFO(
+            "LM head screen: NVFP4 copy (%.1f MiB) scores the %d rows; greedy decode runs the FP8 head "
+            "on the candidate tiles",
+            static_cast<double>(nvfp4_result_bytes(q)) / (1024.0 * 1024.0), rows);
+        wc.lm_head_screen_nvfp4 = NvFP4CacheEntry(std::move(q));
+        wc.lm_head_screen_bound = std::move(bound);
+    }
+    return ok;
+}
+
+}  // namespace
 
 void QuantPipeline::fp8_lm_head_cache_(cudaStream_t stream) {
     const LmHeadMode mode = lm_head_mode(dispatch_policy().gemm.nvfp4_lm_head);
@@ -106,6 +145,10 @@ void QuantPipeline::fp8_lm_head_cache_(cudaStream_t stream) {
         "FP8 LM head: [%d x %d] %s -> E4M3 per-row scales (%.1f MiB), all LM-head rows; "
         "source released after load if no path reads it",
         rows, cols, qtype_name(q), total / (1024.0 * 1024.0));
+    if (f16_src && dispatch_policy().gemm.lm_head_screen)
+        if (!build_lm_head_screen(lm, *wcache_, vram_alloc_, stream))
+            IMP_LOG_WARN(
+                "LM head screen: quantize, alloc or launch failed, the full FP8 head serves every row");
 }
 
 // A per-row FP8 checkpoint head (#2479) IS the served head: no allocation, no conversion, every

@@ -104,6 +104,10 @@ struct WeightCaches {
     // [0, speculative.mtp_draft_vocab): 270 MiB at 98304 rows, 682 MiB at all 248320 (Qwen3.8-27B; FP8 head
     // 1213 MiB). Verify keeps the FP8 head. Empty = absent.
     NvFP4CacheEntry mtp_lm_head_nvfp4;
+    // Screened FP8 head (gemm.lm_head_screen): NVFP4 copy of the 16-bit head that scores every row, and one
+    // bulk of [vocab] per-row bounds plus the decode scratch (kLmHeadScreenScratch floats). Empty = off.
+    NvFP4CacheEntry lm_head_screen_nvfp4;
+    DeviceOwned<float> lm_head_screen_bound;
     // Bytes Phase 4b freed: GDN (F16 input packs; with host-resident experts also the F16
     // ssm_in / gdn_gate / ssm_out), F16 q/k/v/o with host-resident experts, and what of them
     // reached the driver net of the rebuild scratch: the expert cache grows by it.
