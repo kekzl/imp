@@ -234,15 +234,17 @@ struct MtpHead {
     bool loaded = false;
 };
 
-// speculative.mtp_k=auto depth for this head: 0 = kMtpAutoK, > 0 = this depth, < 0 = auto declines it.
-// Qwen4Exp per-expert FP8 (Flash-Next) declines: k=1 53.15 vs 65.31 tok/s (#2272). Packed BF16 experts
-// (Qwen4-35B-A3B): k=2, greedy output == plain (#3672), 365.3 vs 317.0 tok/s plain, 4 + 4 starts.
+// speculative.mtp_k=auto depth for this head: 0 = kMtpAutoK, < 0 = auto declines the head.
+// Qwen4Exp declines: Flash-Next k=1 53.15 vs 65.31 tok/s k=0 (#2272).
 inline constexpr int kMtpAutoDeclines = -1;
-inline constexpr int kMtpAutoKQwen4Packed = 2;
+// Declined too, but an explicit depth takes the pair (ngram off, or sampled requests draft nothing):
+// Qwen4-35B-A3B k=2 373 vs 317 tok/s; its head takes about 1 GiB from the KV pool, so from auto max_seq_len
+// (owner decision 2026-12-21).
+inline constexpr int kMtpOptInPair = -2;
 inline int mtp_auto_k_cap(const MtpHead& head) {
     if (head.layout != MtpLayout::Qwen4Exp)
         return 0;
-    return head.qwen4exp_packed_experts ? kMtpAutoKQwen4Packed : kMtpAutoDeclines;
+    return head.qwen4exp_packed_experts ? kMtpOptInPair : kMtpAutoDeclines;
 }
 
 // Verify rows of this head's target equal its one-row decode step bit for bit: measured on Qwen4-35B-A3B

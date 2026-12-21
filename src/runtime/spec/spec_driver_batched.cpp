@@ -687,16 +687,13 @@ bool SpecVerifyDriver::batch_accept(Batch& b, int g) {
     // batch_argmax_ chose this request's rows' mask from the same state, before any emit.
     const int32_t think_end = stop_.vocab().think_end_id;
     const bool chunk_mask = stop_mask_active(*req, think_end);
-    const auto emit = [&](int j, int32_t tok) {
+    const auto emit = [&](int, int32_t tok) {
         req->output_tokens.push_back(tok);
         stop_.track_think_state(*req, tok);
         const bool hard_stop = stop_.should_stop(*req, tok) ||
                                static_cast<int>(req->output_tokens.size()) >= req->max_tokens;
         if (req->constraints)
             req->constraints->update(tok);
-        // The live slot holds the state after row 0 until batch_settle: a stop further on has no snapshot.
-        if (hard_stop && j > 0)
-            req->recurrent_slab_ahead = true;
         finish = hard_stop;
         return hard_stop;
     };

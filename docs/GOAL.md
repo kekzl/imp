@@ -135,18 +135,17 @@ Methodology: pp512 + tg128 at minimum, plus pp8192/tg512 @ 16k ctx; same machine
 
 | When | tok/s | Note |
 |---|---:|---|
-| 2026-12-21 (current) | 365.3 | MTP head on by default (`speculative.mtp_k` auto = 2); 4 starts 365.1-365.5 vs main 316.7-317.1, same md5 on all 3 chats |
-| 2026-12-20 | 317.4 | GDN input L2 prefetch (`gdn.l2_prefetch`) + screened FP8 LM head (`gemm.lm_head_screen`); 4 starts 317.3-317.5 vs 305.9-306.2 with both off, bit-identical |
+| 2026-12-20 (current) | 317.4 | GDN input L2 prefetch (`gdn.l2_prefetch`) + screened FP8 LM head (`gemm.lm_head_screen`); 4 starts 317.3-317.5 vs 305.9-306.2 with both off, bit-identical |
 | 2026-12-17 | 305.9 | MoE resolve: rank top-k, table loads beside it; 4 starts 305.5-306.2 vs main 298.9-299.5 in the same session, bit-identical |
 | 2026-12-13 | 300.3 | hc_read L2 prefetch (#3643), 4 starts 300.2-300.4, bit-identical to 291.0 before |
 | 2026-12-05 | 248.23 | v0.77.0 vs vLLM 174.35 on the same checkpoint ([BENCHMARKS](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm)) |
 
-[PROV: commit=9661f5569+mtp-default date=2026-12-21 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.1 path=server-api cmd=`imp-server` default config, alternating server starts n=4 note=docs/audit/PERF_LOG.md 2026-12-21]
+[PROV: commit=02d11b8b+screen date=2026-12-20 hw=RTX5090 model=Qwen4-35B-A3B quant=NVFP4 cuda=13.5.1 path=server-api cmd=`imp-server` default config, alternating server starts n=4 note=docs/audit/PERF_LOG.md 2026-12-20]
 
 Next: **400 tok/s** single stream.
 
 - Byte floor: 3.33 GB per step at 1628 GB/s = 2.04 ms = 490 tok/s; step p50 3303 us (#3643).
-- Paths: bit-identical kernel work and the MTP verify step (mtp_k=3 404.8 tok/s in `mtp_k_sweep.sh`, auto takes k=2, [`audit/PERF_LOG.md`](audit/PERF_LOG.md) 2026-12-20). DFlash2 (`speculative.dspark_model`, 373.1 tok/s, #3649) is outside the number.
+- Paths: bit-identical kernel work and the MTP verify step (mtp_k=3 404.8 tok/s in `mtp_k_sweep.sh`, opt-in: auto stays off on Qwen4, [`audit/PERF_LOG.md`](audit/PERF_LOG.md) 2026-12-20). DFlash2 (`speculative.dspark_model`, 373.1 tok/s, #3649) is outside the number.
 - Not taken: NVFP4 LM head (313.0 tok/s, top-1 97.86 %), 8-bit hyper-connection or shared-expert weights (top-1 95.0-96.7 %): fail the quality gate (owner decision 2026-12-16).
 
 Gate: `make verify-north-star` pins it in `tests/perf_baseline_north_star.json`: `imp-cli --bench` tg128 290.04 and pp512 21928.18 tok/s (median of 5 processes x 5 reps, speculation off), 8 % band; the server number above is the headline, the CLI pin the regression gate.

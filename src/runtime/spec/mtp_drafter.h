@@ -119,6 +119,9 @@ public:
     const MtpBindPool& pool() const noexcept { return mtp_pool_; }
     void activate(int req_id);  // park the active one, load req_id's (must be bound)
     void release(int req_id);   // request end: binding dropped, slot freed, history kept
+    // After a prewarm: no slot history, so the first chat takes the committed slot 0 (32 MiB per further
+    // one).
+    void forget_slots();
     // The MTP head is bound to this request: its per-step feed needs every token on the host (no async loop).
     [[nodiscard]] bool holds_eager(const Request& req) const;
     // Binds the head: serial prefill. prompts_this_step = the scheduler's prefill batch size,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# qwen4_mtp_equal_gate.sh <imp-server> <Qwen4-35B-A3B dir> [port]: the main LLM's production default (no flags,
-# MTP auto) must answer the 20 decode_gate prompts (one process, 256 greedy tokens, thinking off) byte for byte
-# like plain decode (speculative.mtp_k=0). #3662-#3665 shipped verify rows that differed from the step (#3672).
+# qwen4_mtp_equal_gate.sh <imp-server> <Qwen4-35B-A3B dir> [port]: speculative.mtp_k=2 (opt-in) must answer the
+# 20 decode_gate prompts (one process, 256 greedy tokens, thinking off) byte for byte like the flag-free server,
+# whose auto stays off. #3662-#3665 shipped verify rows that differed from the step (#3672).
 # Contexts stay under 1024: past it plain grows its split plan and changes its own later answers.
 # Prints one line per check; exit 1 = a check failed, 2 = no server.
 set -uo pipefail
@@ -39,13 +39,13 @@ answers() {  # -> one md5 per prompt
 FAILS=0
 ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
-start || { echo "FAIL default server did not start"; exit 2; }
-auto=$(grep -o "speculative.mtp_k: auto -> [^ ]*" "$LOG" | head -1)
-if [ "$auto" = "speculative.mtp_k: auto -> 2" ]; then ok "default server: $auto"; else bad "default server: '${auto:-no auto line}', want auto -> 2"; fi
+start --set speculative.mtp_k=2 || { echo "FAIL MTP server did not start"; exit 2; }
 mtp=$(answers | tr '\n' ' ')
 drafted=$(curl -sf "$URL/metrics" | awk '/^imp_spec_drafted_total/ {s += $2} END {print s + 0}')
 if [ "${drafted%.*}" -gt 0 ]; then ok "MTP drafted $drafted tokens"; else bad "MTP drafted nothing (imp_spec_drafted_total $drafted)"; fi
-start --set speculative.mtp_k=0 || { echo "FAIL plain server did not start"; exit 2; }
+start || { echo "FAIL default server did not start"; exit 2; }
+auto=$(grep -o "speculative.mtp_k: auto -> [^ ]*" "$LOG" | head -1)
+if [ "$auto" = "speculative.mtp_k: auto -> off" ]; then ok "default server: $auto"; else bad "default server: '${auto:-no auto line}', want auto -> off"; fi
 plain=$(answers | tr '\n' ' ')
 stop
 read -ra a <<<"$mtp"; read -ra b <<<"$plain"
@@ -54,6 +54,6 @@ for i in "${!P[@]}"; do
     if [ -n "${a[i]:-}" ] && [ "${a[i]}" = "${b[i]:-}" ]; then same=$((same + 1)); else echo "     prompt $i: MTP ${a[i]:-none}, plain ${b[i]:-none}"; fi
 done
 uniq=$(tr " " "\n" <<<"$plain" | grep . | sort -u | wc -l)  # equal error replies would compare equal
-if [ "$same" = 20 ] && [ "$uniq" = 20 ]; then ok "MTP default == plain: 20 of 20 md5"; else bad "MTP default == plain: $same of 20 md5, $uniq distinct plain answers"; fi
+if [ "$same" = 20 ] && [ "$uniq" = 20 ]; then ok "mtp_k=2 == default: 20 of 20 md5"; else bad "mtp_k=2 == default: $same of 20 md5, $uniq distinct plain answers"; fi
 echo "$FAILS failure(s)"
 [ "$FAILS" = 0 ]

@@ -321,10 +321,11 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
         // re-instantiates.
         // runtime.deterministic: a new request set re-captures too, else it replays the
         // previous request's high-water topology (split-K count) at its small contexts (#2182).
+        const bool det = svc_.rc.runtime.deterministic;
         if (decode_graph_ctx_recapture(last_decode_max_ctx_per_graph_[graph_idx],
-                                       last_decode_batch_key_per_graph_[graph_idx], max_ctx,
-                                       decode_graph_batch_key_of(valid_decode),
-                                       svc_.rc.runtime.deterministic))
+                                       last_decode_batch_key_per_graph_[graph_idx],
+                                       decode_graph_step_ctx(graph_.step1_attn_plan, graph_idx, max_ctx, det),
+                                       decode_graph_batch_key_of(valid_decode), det))
             graph_runner.invalidate_for_update_keep_cold();
         screen_recapture(state, last_screen_key_per_graph_[graph_idx], graph_runner);
         // Recurrent (SSM/GDN) state pointers are baked into the capture as

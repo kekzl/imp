@@ -85,6 +85,9 @@ bool mtp_commit_slot_now(MtpDraftWorkspace& ws, int slot) {
         return false;
     }
     ws.slot_ready[static_cast<size_t>(slot)] = 1;
+    IMP_LOG_INFO("mtp: head KV slot %d committed, %.0f MiB for %d of %d slots", slot,
+                 static_cast<double>(now) / (1024.0 * 1024.0),
+                 static_cast<int>(std::ranges::count(ws.slot_ready, 1)), ws.n_kv_slots);
     return true;
 }
 

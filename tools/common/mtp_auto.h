@@ -26,8 +26,7 @@ MtpAutoServing mtp_auto_serving(int configured_batch, bool gdn_hybrid);
 
 // Engine batch of a batch-1 GDN hybrid auto drafts on: the bound verify stages its rows only at engine
 // batch 2, so this returns 2 and pins runtime.max_batch_size=1 (admission, decode and KV ceiling stay
-// at one chat). Else configured_batch; a head with its own auto depth (head_auto_k_cap > 0) keeps the
-// chain. Callers: imp-server --max-batch 1 and imp-cli chat runs.
+// at one chat). Else configured_batch. Callers: imp-server --max-batch 1 and imp-cli chat runs.
 inline constexpr int kMtpBoundVerifyEngineBatch = 2;
 int mtp_auto_engine_batch(RuntimeConfig& cfg, int configured_batch, bool gdn_hybrid, int requested_k,
                           bool head_loaded, int head_auto_k_cap = 0);
@@ -44,8 +43,8 @@ int mtp_auto_request_k(const RuntimeConfig& cfg);
 // Phase 2, after load: installs the resolved pair into cfg and logs the decision once.
 // head_loaded is what the load actually produced: a checkpoint without a head must fall back
 // to the documented default rather than leave ngram off with nothing drafting.
-// head_auto_k_cap > 0 (mtp_auto_k_cap of the loaded head) is the auto depth, < 0 turns auto off for
-// that head; explicit settings pass through. ConcurrentOther declines.
+// head_auto_k_cap > 0 (mtp_auto_k_cap of the loaded head) caps the auto depth only, < 0 turns
+// auto off for that head; explicit settings pass through. ConcurrentOther declines.
 // Returns why auto declined a loaded head (/health names it), nullptr otherwise.
 const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, int head_auto_k_cap = 0,
                               MtpAutoServing serving = MtpAutoServing::SingleStream);

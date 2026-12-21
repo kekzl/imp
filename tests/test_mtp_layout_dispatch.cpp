@@ -124,8 +124,7 @@ TEST(MtpLayoutDispatch, Qwen4PackedBf16MapsAll31Names) {
     EXPECT_EQ(mtp_packed_expert_d_ff(h), 512);
     EXPECT_EQ(h.hc_count, 4);
     EXPECT_TRUE(h.experts_up.empty());
-    // Qwen4-35B-A3B: auto drafts 2 (365.3 vs 317.0 tok/s); Flash-Next, a per-expert FP8 head, declines.
-    EXPECT_EQ(mtp_auto_k_cap(h), 2);
+    EXPECT_EQ(mtp_auto_k_cap(h), kMtpOptInPair) << "opt-in: the head's 973 MiB shorten auto max_seq_len";
     EXPECT_TRUE(mtp_rows_equal_step(h));  // sampled requests verify on it
 }
 

@@ -96,7 +96,7 @@ int MtpDrafter::acquire_slot(const Request& req, int offset) {
     const int n_slots = std::max(1, ws->n_kv_slots);
     if (!mtp_pool_.initialized) {
         mtp_pool_.free_slots.clear();
-        for (int s = n_slots - 1; s >= 0; --s)
+        for (int s = 0; s < n_slots; ++s)  // slot 0 is committed: the first chat commits no second one
             mtp_pool_.free_slots.push_back(s);
         mtp_pool_.slot_history.assign(static_cast<size_t>(n_slots), {});
         mtp_pool_.slot_used.assign(static_cast<size_t>(n_slots), 0);
@@ -131,6 +131,11 @@ int MtpDrafter::acquire_slot(const Request& req, int offset) {
     mtp_pool_.free_slots.erase(mtp_pool_.free_slots.begin() + pick);
     mtp_pool_.slot_used[static_cast<size_t>(slot)] = ++mtp_pool_.use_clock;
     return slot;
+}
+
+void MtpDrafter::forget_slots() {
+    if (mtp_active_.req < 0 && mtp_pool_.binds.empty())
+        mtp_pool_.initialized = false;
 }
 
 void MtpDrafter::release(int req_id) {

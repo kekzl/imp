@@ -36,4 +36,18 @@ constexpr int decode_attn_row_plan_ctx(const DecodeAttnPlan& p, int ctx) {
     return ctx <= p.bucket ? p.baked_ctx : decode_attn_plan_ctx(ctx);
 }
 
+// A verify forwarded a kept row at `ctx`: past the bucket the plan moves as the plain step's re-capture there
+// would, else the next chat below that context gets another plan than after plain decode.
+constexpr DecodeAttnPlan decode_attn_plan_raised(const DecodeAttnPlan& p, int ctx) {
+    if (p.baked_ctx <= 0 || ctx <= p.bucket)
+        return p;
+    return {.bucket = 2 * (decode_attn_plan_ctx(ctx) - 1), .baked_ctx = decode_attn_plan_ctx(ctx)};
+}
+
+// The context graph `graph_idx` must cover: batch 1 also what verifies raised the plan to. deterministic: a
+// request plans on itself alone (#2182).
+constexpr int decode_graph_step_ctx(const DecodeAttnPlan& p, int graph_idx, int max_ctx, bool deterministic) {
+    return graph_idx == 0 && !deterministic && p.bucket > max_ctx ? p.bucket : max_ctx;
+}
+
 }  // namespace imp

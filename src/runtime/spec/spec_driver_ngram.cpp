@@ -1073,6 +1073,8 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     KVCacheManager& kvm = *svc_.kv_manager;
     const VerifyChunk& ch = st.ch;
     const auto [matched, emitted] = st.acc;
+    // Row j ran at context p0 + 1 + j and gave token j.
+    graph_.step1_attn_plan = decode_attn_plan_raised(graph_.step1_attn_plan, ch.p0 + emitted);
     touch_if_live(kvm, *req);
 
     commit_mc_winner(svc_.kv_cache, kvm, ch, st.mc_row0, matched, *req, other_stream_may_reuse, stream);
