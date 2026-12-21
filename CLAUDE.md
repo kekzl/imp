@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-12-05
-commit: 83cc897b
+verified: 2026-12-21
+commit: b0b3b678
 -->
 
 # imp - Project Instructions
@@ -37,7 +37,7 @@ Router: rules for every task here, playbooks in skills. A rule a skill also cove
 
 ## Build & test
 
-- **Before each GPU job: card free?** User skill `gpu-stats` (`gpu-busy-check.sh`, exit 0 = free). Criterion is load (utilization + VRAM), not `docker ps` (WDDM tenants are invisible there). Busy: report and ask, no wait loop, no start.
+- **Before each GPU job: card free?** User skill `gpu-stats` (`gpu-busy-check.sh`, exit 0 = free). Criterion is load (utilization + VRAM), not `docker ps` (games and native processes are missing there). Busy: report and ask, no wait loop, no start.
 - No CUDA toolkit on the host: build in Docker. `build/`, `build-dev/` are root-owned: `make dev-clean` or a throwaway container, never `sudo`.
 
 ```
@@ -60,6 +60,6 @@ make verify                # full
 - Branch off `main`, `gh pr create --base main`, never stack PRs; batch.
 - Perf gate: `tests/perf_baseline.json` (8 % decode / 8 % prefill). Refresh via `scripts/gen_perf_baseline.sh` only for an intentional move, stated in the PR.
 - Runtime config only via `RuntimeConfig` (`src/runtime/config.h`: `imp.conf` + `--config` + `--set`). Seeded env vars: `IMP_DETERMINISTIC`, `IMP_FMHA_FA2`; `diagnostics.*`: `IMP_SPEC_TRACE`, `IMP_PPL_DUMP`, `IMP_WORKER_TIMING`. No ad-hoc env reads.
-- Dependency pins only in `cmake/imp-deps.cmake`. Dockerfile: no `--mount=type=cache` on the build dir (stale ninja objects, 03a2cc19); the `ccache` mount stays.
+- Dependency pins only in `cmake/imp-deps.cmake`; the `Dockerfile` `ARG` defaults repeat them, bump both (`scripts/check_dep_pins.sh`). Dockerfile: no `--mount=type=cache` on the build dir (stale ninja objects, 03a2cc19); the `ccache` mount stays.
 - File size gate: per file, per function body (> 500 code LOC hard), per TU (an `#include`d `.cu` counts against its includer), per class (> 60 member functions; pins in `tools/class_size_baseline.toml` only shrink). Exceptions: `[allow]` with reason in `docs/audit/AUDIT_FILESIZE.md`.
 - VRAM (WSL2/WDDM): a successful `cudaMalloc` proves nothing, bandwidth tells resident from spilled (#1103), free VRAM only decreases within a process. Capacity is planned: `docs/internals/MEMORY.md`.

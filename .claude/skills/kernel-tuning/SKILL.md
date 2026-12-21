@@ -100,7 +100,7 @@ Throughput verdict: 10 prompts x 700 tokens, temp 0, stream, tok/s = (n-1) / (to
 - Cold reading at 85-89 % of 1628 GB/s: the kernel is done; the step is bytes. Remaining levers are quantisation, fewer distinct weights, speculation.
 - Price every idea against the step in ms first (Qwen3.8 MTP lane: 15.0 ms = fwd 12.7 + head 2.27).
 - A step whose GEMMs sit at the floor leaves 1-2 % per fusion; say so instead of building the fifth one.
-- Record the verdict, refuted ones included: `docs/audit/PERF_LOG.md` + a `docs/ROADMAP.md` ledger row; a refutation also goes into `sm120-cuda-expert/references/known-issues.md`.
+- Record the verdict, refuted ones included: `docs/audit/PERF_LOG.md` + a row in the newest `docs/archive/ROADMAP_LEDGER_*.md` (`docs/ROADMAP.md` only while open); a refutation also goes into `sm120-cuda-expert/references/known-issues.md`.
 
 ## Order of work on a new hot path
 

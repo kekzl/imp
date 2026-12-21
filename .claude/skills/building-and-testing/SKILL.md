@@ -13,11 +13,11 @@ description: Build, test suite, CI status, build/test failures - make build, tes
 | 2 | `build/` and `build-dev/` are root-owned | `make dev-clean`, or `docker run --rm -v $PWD:/src -w /src ubuntu rm -rf build`. Never `sudo`. |
 | 3 | No `--mount=type=cache` on the build dir in the Dockerfile | 03a2cc19: ninja reused stale objects. The `ccache` mount (`id=imp-ccache`) is content-addressed and stays; `docker builder prune` empties it, which only costs one cold build. |
 | 4 | `models/` in the repo is a symlink farm | Custom `docker run` mounts `$HOME/models:/models`; Makefile targets already do. |
-| 5 | Dependency pins live ONLY in `cmake/imp-deps.cmake` | CUTLASS, GTest, httplib, nlohmann/json, each a TAG plus the SHA the build fetches. `make build` injects both via `scripts/dep_build_args.sh`. `check_dep_pins.sh` runs offline in the `deps` gate (drift, missing SHA, unpinned `uses:`) and `--online` in `Lint` (tag must still resolve to the pinned commit). |
+| 5 | Dependency pins live ONLY in `cmake/imp-deps.cmake`; the `Dockerfile` `ARG` defaults repeat them, bump both | GTest, httplib, nlohmann/json, PCRE2, each a TAG plus the SHA the build fetches. `make build` injects both via `scripts/dep_build_args.sh`. `check_dep_pins.sh` runs offline in the `deps` gate (drift, missing SHA, unpinned `uses:`) and `--online` in `Lint` (tag must still resolve to the pinned commit). |
 | 6 | CI has no GPU runner | No GPU job in `ci.yml` (the dormant `Test` job was removed 2026-11-25). GPU correctness and perf are gated LOCALLY, by hand or with `IMP_HOOK_GPU=1` on the hooks: pre-commit (`make build` + GPU modules or the full `make test-gpu`), pre-push (`make verify-fast`, plus the paired A/B `make verify-ab` on kernel diffs). The hook prints the skipped command; run it before the PR. |
-| 6a | `git commit` / `git push` are CPU jobs | Both hooks run `make preflight` only. With `IMP_HOOK_GPU=1` they and make GPU targets refuse while another worktree holds `scripts/gpu_lock.sh` (`scripts/require_free_gpu.sh`, `hook_gpu` in `scripts/hook_lib.sh`), then check load. Holding the card across jobs: `scripts/gpu_lock.sh acquire "<purpose>"` in your worktree, `release` after, `status` shows the holder (lock `/tmp/gpu-lock`, shared with `~/.claude/skills/gpu-stats/gpu-lock.sh`, keeper TTL 4 h; a live pid in the old `/tmp/imp-gpu.lock` also refuses). Still send the START/END handshake to other sessions. No `--no-verify`: the hooks touch no GPU by default. The skipped GPU tests are owed: run them and report the result in the PR (CI `Test` never runs: `.github/workflows/ci.yml:999`). |
+| 6a | `git commit` / `git push` are CPU jobs | Both hooks run `make preflight` only. With `IMP_HOOK_GPU=1` they and make GPU targets refuse while another worktree holds `scripts/gpu_lock.sh` (`scripts/require_free_gpu.sh`, `hook_gpu` in `scripts/hook_lib.sh`), then check load. Holding the card across jobs: `scripts/gpu_lock.sh acquire "<purpose>"` in your worktree, `release` after, `status` shows the holder (lock `/tmp/gpu-lock`, shared with `~/.claude/skills/gpu-stats/gpu-lock.sh`, keeper TTL 4 h; a live pid in the old `/tmp/imp-gpu.lock` also refuses). Still send the START/END handshake to other sessions. No `--no-verify`: the hooks touch no GPU by default. The skipped GPU tests are owed: run them and report the result in the PR. |
 | 7 | Required check = `Build`, ruleset 14716423 | Static gates run as its FIRST step (`scripts/ci_static_gates.sh`, unfiltered) and block the merge since #1527. Rename the job without the ruleset and every PR sits at `mergeStateStatus=BLOCKED`. |
-| 8 | `main`'s CI status is stale by default | Auto-merge squashes with `GITHUB_TOKEN`, which starts no workflow run. Judge a fix by the PR run or the file; refresh with `gh workflow run CI --ref main`. |
+| 8 | `main`'s CI status can be stale | Auto-merge uses `AUTO_MERGE_TOKEN`, whose merge starts CI on `main`; without that secret it falls back to `GITHUB_TOKEN`, which starts no workflow run. Judge a fix by the PR run or the file; refresh with `gh workflow run CI --ref main`. |
 
 ## Command table
 
@@ -41,7 +41,7 @@ description: Build, test suite, CI status, build/test failures - make build, tes
 | clang-format | `make format-check`; never bare `make format` | repo is not format-clean |
 | clang-format, changed lines only (what CI checks) | per file: ranges from `git diff -U0 main -- f`, then `docker run --rm --user $(id -u):$(id -g) -v $PWD:/work -w /work $CLANG_FORMAT_IMG clang-format --style=file -i --lines=a:b ... f` (`--dry-run` to check) | image name: `CLANG_FORMAT_IMG` in `Makefile` |
 | Host ASan/UBSan over test-core/test-text | `make asan` | works on WSL2 |
-| compute-sanitizer | `make sanitize` | does NOT work on WSL2 (WDDM) |
+| compute-sanitizer | `make sanitize` | does NOT work on WSL2 (WDDM); untested on the native Linux host |
 | Alloc-interpose census | `make check-alloc-interpose` (`build-interpose/`); also the I2 row of `make verify-fast` / `make verify` (`make interpose-build` first, unless `IMP_VERIFY_SKIP_INTERPOSE=1`) | never benchmark it (reads ~3% low); the row adds 2 Qwen3.8-27B server boots, its line prints the seconds |
 | Server gcov | `make coverage` | GPU + model |
 | API mock contract | `pytest tests/api/` or `tests/api/run_mock_tests.sh` | no GPU; the mock lane also runs the nomodel tests |
@@ -52,7 +52,7 @@ Filtered GPU run (GTEST_FILTER is not threaded through `make test-gpu`):
 
 ```bash
 docker run --rm --gpus all -v $HOME/models:/models \
-  -e IMP_TEST_MODEL=/models/Qwen3-8B-Q8_0.gguf \
+  -e IMP_TEST_MODEL=/models/Qwen3-8B-NVFP4-cortecs \
   imp:test imp-tests --gtest_filter="DegenerationTest.*"
 ```
 
@@ -80,7 +80,7 @@ docker run --rm --gpus all -v $HOME/models:/models \
 | `launchguards` | Build, hooks | `check_launch_guards.py`; `check_pdl_registration.py`: a kernel whose body reaches `pdl_wait()` has a `pdl::enable_kernel` / `pdl::enable` reference, a registered kernel waits, every `*_pdl_register()` is called from `executor_workspace.cpp` or a called register function (`make check-pdl-registration` lists them) |
 | `docs` | Build, hooks, `Docs` job | `sync_docs.py --check`, `docs_lint.py`, `check_arch_map.py` (every directory under `src/` has a row in the Source directories table of `docs/internals/ARCHITECTURE.md` and a rank in `check_layering.py`) |
 | `citations` | Build, hooks | `check_doc_citations.py` over all living docs (#1783) |
-| `hygiene` | Build, `Release hygiene` job only | `check-release.sh` with `SKIP_VERIFY=1` (also resolves relative links in docs) |
+| `hygiene` | Build, hooks, `Release hygiene` job | `check-release.sh` with `SKIP_VERIFY=1` (also resolves relative links in docs) |
 
 clang-tidy blocks inside `Build` since 2026-11-25 (step `clang-tidy (blocking, changed .cpp + .cu host side)`, changed files only, median 30 s; no `clang-tidy` check any more). Advisory jobs: `Lint`, `Mock API contract`, `Real API contract (model-less)`, `Sanitizers`, `PTX fallback`.
 
