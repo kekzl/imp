@@ -14,6 +14,27 @@
 
 namespace imp {
 
+namespace {
+// Verify rows (2..4): row r gets its n = 1 hc_read + up-mix bits, from one launch per kernel (grid y = row),
+// else the n = 1 kernels per row.
+void hc_read_verify_rows(const Tensor& hw, const Tensor& norm_w, const Tensor& down, const Tensor& up,
+                         const Tensor* inject, Tensor& normed, Tensor& low, Tensor& inj, Tensor& h,
+                         Tensor& mixed, Tensor& no, int hc, int d, float eps, cudaStream_t stream) {
+    if (hc_read_decode_rows(hw, norm_w, down, inject, normed, low, inj, hc, d, eps, stream, &up) &&
+        hc_up_mix_decode_rows(low, up, normed, h, hc, d, stream, &mixed, &no))
+        return;
+    for (int r = 0; r < static_cast<int>(hw.shape[0]); ++r) {
+        Tensor hw_r = hw.slice(r, r + 1), normed_r = normed.slice(r, r + 1), low_r = low.slice(r, r + 1);
+        Tensor inj_r = inj.slice(r, r + 1), h_r = h.slice(r, r + 1), mixed_r = mixed.slice(r, r + 1);
+        Tensor no_r = no.slice(r, r + 1);
+        IMP_CHECK(hc_read_decode(hw_r, norm_w, down, inject, normed_r, low_r, inj_r, hc, d, eps, stream,
+                                 &up) &&
+                      hc_up_mix_decode(low_r, up, normed_r, h_r, hc, d, stream, &mixed_r, &no_r),
+                  "gated residual: verify row %d declined the n = 1 hc kernels", r);
+    }
+}
+}  // namespace
+
 void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Tensor& up, const Tensor* inject,
                              int n, cudaStream_t stream, bool write_first) {
     const auto& cfg = model_->config();
@@ -27,6 +48,16 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
     Tensor mixed = svc_.view_tokens(hc_mixed_, n);
 
     Tensor inj = svc_.view_tokens(hc_inj_, n);
+    // Verify rows (2..4): row r's block input gets the decode step's bits.
+    if (cur_mode_.spec_verify && n >= 2 && n <= kSpecVerifyA16MaxRows) {
+        if (write_first)
+            hc_write_(n, stream);
+        IMP_CHECK(hc_ledger_.read(false), "gated residual: verify hc_read (n=%d) skipped a write owed", n);
+        Tensor no = svc_.view_tokens(norm_out_, n);
+        hc_read_verify_rows(hw, norm_w, down, up, inject, normed, low, inj, h, mixed, no, hc, d,
+                            cfg.rms_norm_eps, stream);
+        return;
+    }
     // write_first, n > 1: the previous block's hc_write runs inside the norm kernel (one pass over
     // hc_hidden_ instead of two); still set below = done there.
     if (write_first && !(n > 1 && hc_norm_inject(hw, norm_w, inject, normed, inj, hc, d, cfg.rms_norm_eps,

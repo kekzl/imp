@@ -44,6 +44,19 @@ PleSnaps ple_snaps(const InferenceState& state, SSMState* ss, bool batched) {
                       : ss->extra_state_in(static_cast<char*>(state.spec_snap_slab) + state.spec_snap2_off);
     return {ss->extra_state_in(state.spec_snap_slab), snap2, 0};
 }
+
+// PLE projection out = emb x w^T. Verify rows (2..4): the M = 1 GEMM per row, each row with the step's bits.
+void ple_proj(const InferenceState& state, const Tensor& emb, const Tensor& w, Tensor& out, int n,
+              cudaStream_t stream) {
+    if (!state.spec_verify_chunk || n < 2 || n > kSpecVerifyA16MaxRows) {
+        gemm(emb, w, out, 1.0f, 0.0f, stream);
+        return;
+    }
+    for (int r = 0; r < n; ++r) {
+        Tensor out_r = out.slice(r, r + 1);
+        gemm(emb.slice(r, r + 1), w, out_r, 1.0f, 0.0f, stream);
+    }
+}
 }  // namespace
 
 bool LayerExtras::ple_alloc_(int max_tokens) {
@@ -303,9 +316,9 @@ void LayerExtras::ple_run_(const InferenceState& state, int layer, int n, cudaSt
     Tensor keyn = svc_.view_tokens(svc_.hc_normed, n);  // [n, hc*d]: normed key, then normed gv
     Tensor value = svc_.view_tokens(svc_.hc_mixed, n);  // [n, d]
     Tensor hw = svc_.view_tokens(svc_.hc_hidden, n);
-    gemm(emb, L.ple_key_proj, key, 1.0f, 0.0f, stream);  // [n, d] x [hc*d, d]^T
+    ple_proj(state, emb, L.ple_key_proj, key, n, stream);  // [n, d] x [hc*d, d]^T
     hc_grouped_rmsnorm(key, L.ple_norm_key, keyn, hc, d, cfg.rms_norm_eps, stream);
-    gemm(emb, L.ple_value_proj, value, 1.0f, 0.0f, stream);  // [n, d] x [d, d]^T
+    ple_proj(state, emb, L.ple_value_proj, value, n, stream);  // [n, d] x [d, d]^T
     hc_grouped_rmsnorm(hw, L.ple_norm_query, key, hc, d, cfg.rms_norm_eps, stream);
     ple_gate_value(keyn, key, value, hc, d, stream);
     hc_grouped_rmsnorm(key, L.ple_norm_conv, keyn, hc, d, cfg.rms_norm_eps, stream);
