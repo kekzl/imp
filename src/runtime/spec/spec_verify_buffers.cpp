@@ -16,6 +16,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace imp {
@@ -101,6 +102,21 @@ bool SpecVerifier::ensure_buffers(int chunk_cap, int max_blocks) {
     return true;
 }
 
+void SpecVerifier::stage_prev_state(int req_id, int rec_slot, int context_len, cudaStream_t stream) {
+    prev_state_ = {};
+    SSMState* const ssm = svc_.ssm_state.get();
+    if (ssm == nullptr || rec_slot < 0 || !bufs_.state_scratch ||
+        bufs_.state_scratch_bytes < ssm->per_seq_bytes())
+        return;
+    if (cudaMemcpyAsync(bufs_.state_scratch.get(), ssm->seq_base(rec_slot), ssm->per_seq_bytes(),
+                        cudaMemcpyDeviceToDevice, stream) == cudaSuccess)
+        prev_state_ = {req_id, rec_slot, context_len, mtp_.chain_serial()};
+}
+
+bool SpecVerifier::take_prev_state(int req_id, int rec_slot, int context_len) {
+    return std::exchange(prev_state_, {}) == PrevState{req_id, rec_slot, context_len, mtp_.chain_serial()};
+}
+
 // Hybrid verify: scratch slab holding the committed recurrent state across
 // the speculative chunk forward. Sized once (per_seq_bytes is fixed after
 // init); freed with the other spec buffers.
@@ -112,6 +128,7 @@ bool SpecVerifier::ensure_state_scratch() {
     if (bufs_.state_scratch && bufs_.state_scratch_bytes >= bytes)
         return true;
     bufs_.state_scratch.reset();  // before the allocation: old and new never coexist
+    prev_state_ = {};
     bufs_.state_scratch_bytes = 0;
     bufs_.state_scratch = VramOwned<char>(svc_.vram, bytes, "spec_state_scratch");
     if (!bufs_.state_scratch) {
@@ -204,6 +221,10 @@ void SpecVerifier::free_buffers() {
     free_graphs();
     bufs_.state_scratch.reset();
     bufs_.state_scratch_bytes = 0;
+    prev_state_ = {};
+    bufs_.row_tables_rows = 0;
+    bufs_.row_tables_ints = 0;
+    bufs_.block_table_sent.clear();
     // d_tokens/positions/row_ctx_lens/context_len/past_len/
     // chunk_len are sub-pointers into d_stage; d_topm into
     // d_argmax: only the block heads own.

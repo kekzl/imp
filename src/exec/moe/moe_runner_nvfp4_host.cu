@@ -649,7 +649,6 @@ void MoeRunner::run_moe_decode_nvfp4_host(const MoeDecodeNvfp4HostArgs& a) {
 
 // Rows a verify step may run through the per-row n == 1 path: MTP k <= 7. Past it the
 // per-row launches (7 per row per layer) cost more than they save; the staged path takes over.
-constexpr int kHostDecodeRowsMax = 8;
 
 bool MoeRunner::host_decode_rows_ok_(int layer, int n, int top_k) const {
     return n > 1 && n <= kHostDecodeRowsMax && svc_.compute_dtype == QType::F16 &&
@@ -670,15 +669,19 @@ int MoeRunner::moe_host_rows_capture_max() const {
     return any && device_expert_cache_covers_host_layers() ? kHostDecodeRowsMax : 0;
 }
 
+bool rows_share_one_resolve(const ExecServices& svc, int layer, int n, int top_k) {
+    const int nk3 = kExpertProjCount * n * top_k;
+    return svc.dev_expert_cache.layer_ready(layer) && !svc.dev_expert_cache.layer_tiered(layer) &&
+           n <= kDevExpertMaxRows && svc.expert_cache.slots_per_layer_ >= nk3 &&
+           svc.moe.d_slot_idx_count >= nk3;
+}
+
 // Row r reads routing [r * top_k, (r + 1) * top_k) (token order: n > 1 routing sorts into separate
 // arrays) and writes its own row of h; the shared expert and residual follow in phase 8 for all rows.
 void MoeRunner::run_moe_decode_rows_host_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
     // All rows in one resolve (each missed expert gathered once) and one GEMV set: 8 rows took
     // 8 x (resolve + gather + 3 GEMV + activation + sum) launches per layer.
-    const int nk3 = kExpertProjCount * ctx.n * ctx.top_k;
-    if (svc_.dev_expert_cache.layer_ready(layer) && !svc_.dev_expert_cache.layer_tiered(layer) &&
-        ctx.n <= kDevExpertMaxRows && svc_.expert_cache.slots_per_layer_ >= nk3 &&
-        svc_.moe.d_slot_idx_count >= nk3) {
+    if (rows_share_one_resolve(svc_, layer, ctx.n, ctx.top_k)) {
         (void)fork_shared_expert_(layer, stream, ctx.d, ctx.no);  // joined in phase 8
         run_moe_decode_nvfp4_host({.layer = layer,
                                    .stream = stream,

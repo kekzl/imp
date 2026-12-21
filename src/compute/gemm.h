@@ -63,9 +63,20 @@ void gemv_fp8_rowscale(const Tensor& A, const Tensor& x, Tensor& y, const float*
 // false: rows outside [2, 4], nothing launched.
 [[nodiscard]] bool gemv_fp8_rowscale_rows(const void* A, const float* d_row_scales, const half* x, half* y,
                                           int M, int K, int rows, cudaStream_t stream = nullptr);
+// The same launch on a packed weight: its slice s (width[s] weight rows, in order) writes [rows, width[s]] at
+// y[s].
+inline constexpr int kGemvRowSlices = 4;
+[[nodiscard]] bool gemv_fp8_rowscale_rows_sliced(const void* A, const float* d_row_scales, const half* x,
+                                                 half* const (&y)[kGemvRowSlices],
+                                                 const int (&width)[kGemvRowSlices], int K, int rows,
+                                                 cudaStream_t stream = nullptr);
 // F16 weight, rows in [2, 4]: one weight pass, each row's bits = its gemv_fp16_kernel (M = 1 gemm) launch.
 [[nodiscard]] bool gemv_fp16_rows(const half* A, const half* x, half* y, int M, int K, int rows,
                                   cudaStream_t stream = nullptr);
+// Two F16 weights [M, K] on one input in one launch, rows in [1, 4]: y0 / y1 bits = two gemv_fp16_kernel
+// calls.
+[[nodiscard]] bool gemv_fp16_pair_rows(const half* A0, const half* A1, const half* x, half* y0, half* y1,
+                                       int M, int K, int rows, cudaStream_t stream = nullptr);
 // FP32-output variant for the FP8 LM head: W [M,K] E4M3, x [n_rows,K] FP16, y [n_rows,M] FP32.
 // Tensor-core (mma m16n8k16), one weight pass per 32 rows; row bits independent of n_rows. K % 256 == 0.
 [[nodiscard]] bool gemv_fp8_rowscale_fp32(const void* W_fp8, const float* d_row_scales, const half* x, float* y, int M, int K,

@@ -32,6 +32,11 @@ struct MoeFfnContext;  // exec/moe_ffn_context.h
 struct LmHeadFacts;    // exec/lm_head_route.h
 struct TransformerLayer;
 
+// Captured verify rows on the small-M block: only above kSpecVerifyA16MaxRows.
+[[nodiscard]] inline bool verify_smallm_rows(const GemmMode& mode, int M) {
+    return mode.verify_smallm && M > kSpecVerifyA16MaxRows;
+}
+
 class GemmRouter {
 public:
     explicit GemmRouter(ExecServices svc) : svc_(svc) {}
@@ -108,6 +113,10 @@ public:
     // would not take that route; caller then issues the two separate calls it would have anyway.
     [[nodiscard]] bool try_smallm_pair_dispatch_(TensorID id_a, TensorID id_b, const Tensor& input,
                                                  Tensor& out_a, Tensor& out_b, const GemmContext& ctx);
+    // Two F16 source weights of one shape on one input, 1 row or 2..kSpecVerifyA16MaxRows verify rows: one
+    // gemv_fp16_pair_rows launch, bits as the two single calls. False (and no-op) otherwise.
+    [[nodiscard]] bool try_fp16_pair_dispatch_(TensorID id_a, TensorID id_b, const Tensor& input,
+                                               Tensor& out_a, Tensor& out_b, const GemmContext& ctx);
     // General form: 2..3 weights on one input (attention q|k|v adds the
     // striped k/v shapes to q's single-stripe wave). Outputs must have row
     // stride N.
@@ -216,10 +225,6 @@ public:
 private:
     // lm_head_fp8_: a row of an Inkling2 lookahead call copies its stored logits (true = copied).
     [[nodiscard]] bool inkling_take_logits_(Tensor& lg, cudaStream_t stream);
-    // Captured verify rows on the small-M block: only above kSpecVerifyA16MaxRows.
-    [[nodiscard]] static bool verify_smallm_rows_(const GemmMode& mode, int M) {
-        return mode.verify_smallm && M > kSpecVerifyA16MaxRows;
-    }
     // NVFP4 tile GEMM on activation bytes quantized elsewhere (`input`: shape only); a refusal fails loud.
     void gemm_nvfp4_prequant_(TensorID id, const Tensor& input, const void* act, const void* act_sf,
                               Tensor& output, const GemmContext& ctx);

@@ -84,6 +84,7 @@ void MtpDrafter::collect_feed_rows(const std::vector<std::shared_ptr<Request>>& 
 void MtpDrafter::batched_feed(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& rows,
                               const std::vector<int>& emitted, const BatchVerifyState& bv,
                               cudaStream_t stream) {
+    land_chain();
     auto* ws = mtp_ws_storage_.get();
     if (ws == nullptr || !svc_.model || !svc_.model->mtp_ || !svc_.model->mtp_->loaded)
         return;

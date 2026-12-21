@@ -11,6 +11,7 @@ namespace imp {
 struct DeferTopkInputs {
     bool one_row = false;        // logits.shape[0] == 1
     bool decode_fast = false;    // run_moe_decode_fast sends the rows to the device-cache branch
+    bool verify_rows = false;    // 2+ rows the resolve kernel routes, all served by one resolve
     bool sigmoid = false;        // sigmoid router (bias allowed), else softmax (no bias)
     bool score_bias = false;     // selection-only bias present
     bool group_limited = false;  // MoeGroupLimit active (Ling, DeepSeek moe_n_group)
@@ -30,10 +31,11 @@ struct DeferTopkInputs {
 };
 
 [[nodiscard]] constexpr bool can_defer_topk(const DeferTopkInputs& in) {
-    return in.one_row && in.decode_fast && (in.sigmoid || !in.score_bias) && !in.group_limited &&
-           in.n_scores <= in.max_scores && in.top_k <= in.max_top_k && in.routing_pool &&
-           in.cache_layer_ready && !in.fused_up && !in.expert_bias_glu && !in.expert_out_scale &&
-           in.host_decode_ready && !in.expert_hist && !in.expert_trace && !in.debug_forward;
+    return ((in.one_row && in.decode_fast) || (!in.one_row && in.verify_rows)) &&
+           (in.sigmoid || !in.score_bias) && !in.group_limited && in.n_scores <= in.max_scores &&
+           in.top_k <= in.max_top_k && in.routing_pool && in.cache_layer_ready && !in.fused_up &&
+           !in.expert_bias_glu && !in.expert_out_scale && in.host_decode_ready && !in.expert_hist &&
+           !in.expert_trace && !in.debug_forward;
 }
 
 }  // namespace imp

@@ -247,6 +247,9 @@ bool MtpDrafter::enable(int k, const std::function<void()>& prewarm_state_scratc
     // the MTP carry scratch; refused = one binding, as without it.
     (void)imp::mtp_carry_allocate(*ws, shape.carry_rows);
     alloc_alt_probe();
+    chain_rb_.h = PinnedBuffer::acquire(cuda_host_pinned_allocator(), kMtpMaxChainK * sizeof(int32_t));
+    if (!chain_rb_.h || !chain_rb_.done.create())
+        IMP_LOG_WARN("mtp: no draft readback buffer, every verify step waits for its drafts");
     // Same labelled init scope: the hybrid verify scratch, unless init's prewarm already took it.
     prewarm_state_scratch();
     if (shape.body_nvfp4_bytes > 0) {
@@ -324,6 +327,7 @@ void MtpDrafter::alloc_alt_probe() {
 }
 
 void MtpDrafter::free_workspace() {
+    land_chain();  // its copy targets chain_rb_.h
     d_alt_top2_.reset();
     if (mtp_ws_storage_) {
         imp::mtp_workspace_free(*mtp_ws_storage_);

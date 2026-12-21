@@ -286,7 +286,8 @@ void MoeRunner::wait_shared_expert_(cudaStream_t stream) const {
 // Exactly the decode rows run_moe_decode_fast sends to run_moe_decode_nvfp4_host's device cache branch, and
 // no reader of the routing in between (histogram, trace, weight scales, debug dumps).
 bool MoeRunner::defer_topk_to_resolve_(int layer, const Tensor& logits, int top_k, bool sigmoid,
-                                       const void* score_bias, MoeGroupLimit grp, bool decode_fast) {
+                                       const void* score_bias, MoeGroupLimit grp, bool decode_fast,
+                                       bool unsorted) {
     const auto& ly = svc_.model->layer(layer);
     const auto& prof = svc_.model->profile();
     const auto& diag = diagnostics_section(svc_.dispatch_policy());
@@ -294,6 +295,8 @@ bool MoeRunner::defer_topk_to_resolve_(int layer, const Tensor& logits, int top_
     DeferTopkInputs in;
     in.one_row = logits.shape[0] == 1;
     in.decode_fast = decode_fast;
+    in.verify_rows = unsorted && dev_route_rows_ok(logits.shape[0], logits.shape[1], top_k, sigmoid) &&
+                     rows_share_one_resolve(svc_, layer, static_cast<int>(logits.shape[0]), top_k);
     in.sigmoid = sigmoid;
     in.score_bias = score_bias != nullptr;
     in.group_limited = grp.active();
@@ -318,7 +321,7 @@ void MoeRunner::run_topk_or_defer_(int layer, const Tensor& logits, int top_k, b
                                    const void* score_bias, MoeGroupLimit grp, bool decode_fast,
                                    MoeRoutingOwned& routing, cudaStream_t stream, bool unsorted) {
     IMP_CHECK(pending_route_.logits == nullptr, "MoE layer %d: a deferred top-k was never resolved", layer);
-    if (defer_topk_to_resolve_(layer, logits, top_k, sigmoid, score_bias, grp, decode_fast)) {
+    if (defer_topk_to_resolve_(layer, logits, top_k, sigmoid, score_bias, grp, decode_fast, unsorted)) {
         pending_route_ = {static_cast<const float*>(logits.data),
                           svc_.moe.routing_buffers.expert_indices,
                           svc_.moe.routing_buffers.expert_weights,
@@ -327,8 +330,8 @@ void MoeRunner::run_topk_or_defer_(int layer, const Tensor& logits, int top_k, b
                           static_cast<const half*>(score_bias),
                           svc_.model->config().expert_weights_scale};
         // skip_sorting: no launch, only the result views over the routing buffers.
-        moe_topk_finish(1, static_cast<int>(logits.shape[1]), top_k, svc_.moe.routing_buffers, routing,
-                        stream,
+        moe_topk_finish(static_cast<int>(logits.shape[0]), static_cast<int>(logits.shape[1]), top_k,
+                        svc_.moe.routing_buffers, routing, stream,
                         /*skip_sorting=*/true);
     } else if (svc_.moe.routing_buffers.pool) {
         moe_topk_gating(logits, top_k, svc_.moe.routing_buffers, routing, stream, sigmoid, normalize,

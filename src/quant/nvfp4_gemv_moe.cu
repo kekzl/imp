@@ -265,9 +265,9 @@ void gemv_nvfp4_moe_decode(const NvFP4MoEQuantResult& w, const int32_t* expert_i
     }
 }
 
-// Pair launch only below this many blocks per matrix (under a wave): Qwen4-35B-A3B host experts,
-// 512 blocks (1 stream) 277.0-277.3 -> 281.3-281.5 tok/s, 4096 (8 streams) 1050.0-1050.9 -> 1046.1-1047.9.
-constexpr int kMoePairMaxBlocks = 1024;
+// Pair launch only below this many blocks per matrix: Qwen4-35B-A3B host experts, 512 blocks (1 stream)
+// 277.0-277.3 -> 281.3-281.5 tok/s, 1536 (3 verify rows) 357.6 -> 359.5-362.5, 4096 (8 streams) loses 0.4 %.
+constexpr int kMoePairMaxBlocks = 2048;
 
 bool gemv_nvfp4_moe_decode_pair(const NvFP4MoEQuantResult& w0, const int32_t* idx0, half* y0,
                                 const NvFP4MoEQuantResult& w1, const int32_t* idx1, half* y1, const half* x,

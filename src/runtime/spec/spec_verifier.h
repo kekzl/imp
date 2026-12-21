@@ -59,6 +59,11 @@ struct SpecVerifyBuffers {
     int* d_row_ctx_lens = nullptr;  // sub-pointer into d_stage
     VramOwned<int> d_row_block_tables;
     PinnedBuffer h_row_tables_pinned;  // pinned staging, chunk_cap * table_cap (T5b)
+    // What the device tables hold, so an unchanged table is not sent again: rows x ints of the row
+    // tables' pinned twin, and d_block_table's content.
+    int row_tables_rows = 0;
+    size_t row_tables_ints = 0;
+    std::vector<int> block_table_sent;
     int chunk_cap = 0;
     int table_cap = 0;
     // Hybrid (SSM/GDN) verify: device scratch holding the committed
@@ -97,6 +102,10 @@ public:
     // KV plan charge for the hybrid verify scratch (init_kv_cache).
     [[nodiscard]] size_t state_scratch_plan_bytes(size_t ssm_footprint_bytes, int reserved_slots) const;
     void prewarm_state_scratch();  // init time; a no-op once sized or on a non-hybrid model
+    // The committed slab of the next verify, copied behind the draft chain while the host works.
+    void stage_prev_state(int req_id, int rec_slot, int context_len, cudaStream_t stream);
+    // True once if state_scratch holds req_id's slab at context_len and no draft chain ran since.
+    [[nodiscard]] bool take_prev_state(int req_id, int rec_slot, int context_len);
 
     // ── Graph-captured verify chunk (#847, spec_verify_capture.cpp) ──
     // One cached cudaGraphExec_t per padded chunk length (bucket); replayed
@@ -150,6 +159,12 @@ private:
     [[nodiscard]] int snap_rows() const;
     // True when a speculative mode can reach the hybrid verify (KV plan charge + init prewarm).
     [[nodiscard]] bool state_scratch_wanted() const;
+    struct PrevState {  // whose committed slab state_scratch holds (stage_prev_state)
+        int req = -1, slot = -1, ctx = -1;
+        uint64_t chain = 0;
+        bool operator==(const PrevState&) const = default;
+    };
+    PrevState prev_state_;
     // diagnostics.spec_capture_fidelity: replay `exec` after an eager forward of the same state, diff
     // row 0. False = the replay launch failed (the caller launches again).
     [[nodiscard]] bool fidelity_replay(InferenceState& state, Tensor& logits_out, cudaGraphExec_t exec,
