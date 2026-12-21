@@ -59,6 +59,9 @@ struct Diagnostics {
     // agreement (runtime/decode_logits_diag.h, tools/analysis/decode_gate.sh). "" = off.
     std::string decode_logits_dump;
     std::string decode_logits_ref;
+    // Teacher-forced rows take the speculative verify (MTP drafts, forced tokens accepted) instead of the
+    // per-step decode: the MTP-vs-plain gate scores the verify rows MTP emits (decode_gate.sh MODE=mtp).
+    bool decode_logits_verify = false;
     std::string graph_dump_dir;
     // Skip building the NVFP4 decode cache (bisection/eval): decode runs the
     // pre-cache source-precision paths (dp4a GEMV for GGUF, FP16 GEMV

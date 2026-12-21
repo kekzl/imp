@@ -502,7 +502,7 @@ void ban_and_mask_rows(float* lg, int row0, int csz, int V, const GreedyArgmaxAr
 void ExecSampler::greedy_argmax_all(const GreedyArgmaxArgs& a) {
     const auto& [n_rows, d_out, stream, d_hist, n_hist, d_draft, rep_pen, freq_pen, pres_pen, d_topm, topm,
                  d_banned, n_banned, allow_w4a4_head, d_banned_alt, n_banned_alt, h_row_alt, h_row_hist,
-                 h_row_hist_n, h_row_pens, row_mask] = a;
+                 h_row_hist_n, h_row_pens, row_mask, h_logits] = a;
     if (!svc_.initialized || n_rows <= 0 || d_out == nullptr) {
         return;
     }
@@ -547,6 +547,10 @@ void ExecSampler::greedy_argmax_all(const GreedyArgmaxArgs& a) {
             }
         }
         ban_and_mask_rows(static_cast<float*>(lg.data), row0, csz, V, a, stream);
+        if (h_logits != nullptr)
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h_logits + (static_cast<size_t>(row0) * V), lg.data,
+                                               static_cast<size_t>(csz) * V * sizeof(float),
+                                               cudaMemcpyDeviceToHost, stream));
         pick_verify_rows_(lg, row0, csz, n_rows, d_out, stream);
         if (d_topm && topm > 0)
             rowwise_topm(static_cast<const float*>(lg.data), csz, V, topm,

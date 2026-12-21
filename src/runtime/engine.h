@@ -378,8 +378,8 @@ private:
     // Verify gates, single-stream and batched verify drivers (spec/); after graph_ and stop_, which it
     // holds by reference, and the penalty histories it shares with the batched decode.
     SpecVerifyDriver spec_verify_{
-        services_,        stop_,        spec_, graph_, decode_graph_pool_[0], experts_on_host_,
-        d_ssm_seq_slots_, penalty_hist_};
+        services_,        stop_,         spec_,    graph_, decode_graph_pool_[0], experts_on_host_,
+        d_ssm_seq_slots_, penalty_hist_, steering_};
     // The batched decode step: per-row KV, verify routing, graph-pool forward, sampling, delivery, the
     // pipelined release (decode_step/); last of the components, it drives the ones above.
     DecodeStep decode_{services_,

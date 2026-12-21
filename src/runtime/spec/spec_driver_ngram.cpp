@@ -55,6 +55,8 @@
 #include "runtime/constraint_manager.h"
 #include "runtime/offload_spec_defaults.h"
 #include "runtime/spec_trace.h"
+#include "runtime/engine_internal.h"
+#include "runtime/steering/request_steering.h"
 #include "runtime/ngram_draft.h"
 #include "runtime/lora/lora_rows_bind.h"
 #include "runtime/request.h"
@@ -420,7 +422,7 @@ int banned_count(const int32_t* d_ban, bool mask, const StopMask& stop_mask,
 bool verify_argmax(GraphExecutor& ex, const Request& req, int chunk_len, int32_t* d_argmax,
                    const int32_t* d_hist, int n_hist, const int32_t* d_draft, int32_t* d_topm, int recycle_m,
                    const int32_t* d_ban, int n_ban, int32_t* h_argmax, int chunk_cap,
-                   const VerifyRowMask* row_mask, cudaStream_t stream) {
+                   const VerifyRowMask* row_mask, float* h_logits, cudaStream_t stream) {
     ex.sampler().greedy_argmax_all({.n_rows = chunk_len,
                                     .d_out = d_argmax,
                                     .stream = stream,
@@ -434,7 +436,8 @@ bool verify_argmax(GraphExecutor& ex, const Request& req, int chunk_len, int32_t
                                     .topm = recycle_m,
                                     .d_banned = d_ban,
                                     .n_banned = n_ban,
-                                    .row_mask = row_mask});
+                                    .row_mask = row_mask,
+                                    .h_logits = h_logits});
     ex.sampler().set_verify_sampling(nullptr);
     const size_t d2h_ints = recycle_m > 0 ? static_cast<size_t>(chunk_cap) +
                                                 (static_cast<size_t>(chunk_len) * recycle_m)
@@ -443,6 +446,34 @@ bool verify_argmax(GraphExecutor& ex, const Request& req, int chunk_len, int32_t
                                    stream),
                    "argmax D2H") &&
            cuda_ok(cudaStreamSynchronize(stream), "verify sync");
+}
+
+// diagnostics.decode_logits_verify: a teacher-forced request's chunk rows decide the forced tokens, so the
+// drafts are accepted where they equal them and every emitted row is scored like a forced decode step.
+float* forced_rows_logits(std::vector<float>& h, const Request& req, bool on, int chunk_len, int vocab) {
+    if (!on || !req.forcing() || !req.logprobs)
+        return nullptr;
+    h.resize(static_cast<size_t>(chunk_len) * vocab);
+    return h.data();
+}
+
+void force_verify_rows(const Request& req, int32_t* h_argmax, int chunk_len) {
+    for (int r = 0; r < chunk_len; ++r) {
+        const size_t idx = req.forced_pos + static_cast<size_t>(r);
+        if (idx < req.forced_decode.size())
+            h_argmax[r] = req.forced_decode[idx];
+    }
+}
+
+// One emitted chunk row of a forced request: the decode-gate diag, its logprob, the forced token taken.
+void score_forced_row(RequestSteering& steering, Request& req, const float* logits, int vocab, int32_t tok,
+                      Tokenizer* tokenizer) {
+    if (req.forcing())
+        steering.decode_logits_diag(req, logits, vocab, req.scored_token(tok));
+    req.output_logprobs.push_back(engine_internal::build_logprob_info(logits, vocab, req.scored_token(tok),
+                                                                      req.top_logprobs, tokenizer));
+    req.note_scored(req.output_logprobs.back().logprob);
+    (void)req.take_forced(tok);
 }
 
 // Whole block in runtime/spec_trace.cpp: the speculation loop should
@@ -956,6 +987,11 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
     const int n_ban = banned_count(d_ban, mask, stop_.vocab().stop_mask, stop_.vocab().banned_ids);
     st.sampled = spec_.arm_verify_sampling(*req);  // rows draw instead of argmax (spec/spec_sampled.cpp)
     // Sampled constrained: every row draws from its masked distribution (spec/spec_constrained.cpp).
+    const int vocab = svc_.model->config().vocab_size;
+    float* forced_logits = ch.mc_on ? nullptr
+                                    : forced_rows_logits(vb.h_gate_logits, *req,
+                                                         svc_.rc.diagnostics->decode_logits_verify,
+                                                         ch.chunk_len, vocab);
     std::optional<SpecConstrainedRows> rows;
     if (st.sampled && !ch.mc_on && SpecDecoder::masks_rows(*req))
         rows.emplace(*req->constraints, std::span<const int32_t>(st.nd.tokens.data(), ch.K), ch.chunk_len,
@@ -963,11 +999,13 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
                      req->max_tokens - static_cast<int>(req->output_tokens.size()), stream);
     if (!verify_argmax(*svc_.executor, *req, ch.chunk_len, vb.d_argmax.get(), d_hist, n_hist, vb.d_tokens + 1,
                        vb.d_topm, st.recycle_m, d_ban, n_ban, vb.h_argmax.as<int32_t>(), vb.chunk_cap,
-                       rows ? rows->hook() : nullptr, stream)) {
+                       rows ? rows->hook() : nullptr, forced_logits, stream)) {
         // no tokens emitted: leave the request exactly as before the step
         (void)spec_.verify_abandon(req->id, st.hybrid, st.rec_slot, ch.p0, /*count_miss=*/false, stream);
         return Verdict::kDeclined;
     }
+    if (forced_logits != nullptr)
+        force_verify_rows(*req, vb.h_argmax.as<int32_t>(), ch.chunk_len);
     if (rows) {
         rows->finish();  // FSM back at row 0: the emit loop advances it with the accepted tokens
         st.mask_rows = rows->masked();
@@ -997,6 +1035,9 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
     // A hard stop ends the accept loop (spec_accept_rows breaks on it): Engine finishes the request next.
     bool finish = false;
     const auto emit = [&](int j, int32_t tokj) {
+        if (forced_logits != nullptr)
+            score_forced_row(steering_, *req, forced_logits + (static_cast<size_t>(mc_row0 + j) * vocab),
+                             vocab, tokj, svc_.model->tokenizer());
         req->output_tokens.push_back(tokj);
         stop_.track_think_state(*req, tokj);
         const bool hard_stop = stop_.should_stop(*req, tokj) ||

@@ -46,6 +46,7 @@ struct SpecVerifyBuffers {
     // report the top-2 gap per row rather than just which token won.
     VramOwned<float> d_logits;
     std::vector<float> h_logits;
+    std::vector<float> h_gate_logits;  // diagnostics.decode_logits_verify: the chunk rows' logits
     PinnedBuffer h_argmax;  // pinned, [argmax | topm] twin (T5b)
     // Token-Recycling top-M harvest (speculative.token_recycling): per-row
     // top-M logit ids from the verify chunk, chunk_cap * kRowwiseTopMMax.
