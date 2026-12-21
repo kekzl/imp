@@ -60,6 +60,8 @@ public:
     [[nodiscard]] ExpertCacheLayout device_expert_cache_layout() const;
     // Rows a captured verify chunk may carry when every MoE layer is host-resident NVFP4 served
     // per row by the device expert cache (the captured decode path); 0 = not that layout.
+    // kHostDecodeRowsMax otherwise. Walks every expert of every layer (30 us on Qwen4-35B-A3B).
+    static constexpr int kHostDecodeRowsMax = 8;
     int moe_host_rows_capture_max() const;
     // True when MoE prefill will run the legacy host-args fallback (no grouped
     // NVFP4 workspace, e.g. GGUF Q*_K MoE). That path reads routing on
@@ -144,7 +146,8 @@ private:
                             const void* score_bias, MoeGroupLimit grp, bool decode_fast,
                             MoeRoutingOwned& routing, cudaStream_t stream, bool unsorted = false);
     [[nodiscard]] bool defer_topk_to_resolve_(int layer, const Tensor& logits, int top_k, bool sigmoid,
-                                              const void* score_bias, MoeGroupLimit grp, bool decode_fast);
+                                              const void* score_bias, MoeGroupLimit grp, bool decode_fast,
+                                              bool unsorted);
 
     // ── Prefill paths (moe_runner_prefill.cpp, _grouped.cpp, _legacy.cpp) ──
     // NVFP4→FP16 batch dequant fallback (when the grouped NVFP4

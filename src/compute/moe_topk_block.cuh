@@ -272,6 +272,19 @@ __device__ __forceinline__ unsigned long long topk_rank_word(uint32_t ord, int e
     return (static_cast<unsigned long long>(ord) << 32) | static_cast<uint32_t>(0xFFFF - key);
 }
 
+// In-warp rank of this lane's order word. One warp shares j: a tie goes by the reversed lane alone, so the
+// partner lane ^ o wins it when this lane has a 1 at the lowest set bit of o (the first bit the reversal
+// compares).
+__device__ __forceinline__ int topk_warp_rank(uint32_t ord, int lane) {
+    int r = 0;
+#pragma unroll
+    for (int o = 1; o < WARP_SIZE; ++o) {
+        const uint32_t oo = __shfl_xor_sync(0xFFFFFFFF, ord, o);
+        r += static_cast<int>(oo > ord || (oo == ord && (lane & (o & -o)) != 0));
+    }
+    return r;
+}
+
 // topk_select_warp's picks by rank instead of top_k serial rounds (Qwen4-35B-A3B router, 256 experts,
 // top-8: 2.2 us -> one barrier): a warp keeps its top_k by in-warp rank, the 8 * top_k candidates count
 // who beats them. Same order, same indices and values. n_experts <= BLOCK_SIZE, top_k <= WARP_SIZE.
@@ -283,14 +296,7 @@ __device__ __forceinline__ void topk_select_rank(const float* sel, const float* 
     const int tid = static_cast<int>(threadIdx.x);
     const int lane = tid % WARP_SIZE;
     const uint32_t ord = tid < n_experts ? topk_rank_ord(sel[tid]) : 0u;
-    // One warp shares j: a tie goes by the reversed lane alone, so the partner lane ^ o wins it when
-    // this lane has a 1 at the lowest set bit of o (the first bit the reversal compares).
-    int r = 0;
-#pragma unroll
-    for (int o = 1; o < WARP_SIZE; ++o) {
-        const uint32_t oo = __shfl_xor_sync(0xFFFFFFFF, ord, o);
-        r += static_cast<int>(oo > ord || (oo == ord && (lane & (o & -o)) != 0));
-    }
+    const int r = topk_warp_rank(ord, lane);
     if (r < top_k) {
         s_cand[((tid / WARP_SIZE) * top_k) + r] = topk_rank_word(ord, tid);
         s_cand_e[((tid / WARP_SIZE) * top_k) + r] = tid;

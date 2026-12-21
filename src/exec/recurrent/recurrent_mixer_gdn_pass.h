@@ -16,9 +16,9 @@ namespace imp {
 // (recurrent_mixer_gdn_alpha_beta.cpp).
 [[nodiscard]] bool gdn_verify_packed_rows(const TransformerLayer& ly, int n, const GemmMode& mode,
                                           const ExecServices& svc);
-void gdn_verify_packed_input(const TransformerLayer& ly, const Tensor& no, int n, int n_heads, int inner,
-                             int conv_channels, const ExecServices& svc, GemmRouter& gemm,
-                             const GemmContext& ctx, cudaStream_t stream);
+[[nodiscard]] void* gdn_verify_packed_input(const TransformerLayer& ly, const Tensor& no, int n, int n_heads,
+                                            int inner, int conv_channels, const ExecServices& svc,
+                                            GemmRouter& gemm, const GemmContext& ctx, cudaStream_t stream);
 
 struct GdnLayerPass {
     GdnLayerPass(RecurrentMixer& m, int l, const InferenceState& s, cudaStream_t st)

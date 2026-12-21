@@ -287,18 +287,11 @@ __global__ void gemv_bf16_kernel(const __nv_bfloat16* __restrict__ A, const __nv
     }
 }
 
-// R rows of gemv_fp16_kernel's sm_120 path, the weight row read once: row r keeps the single-row lane order
-// and remainder handling, so it equals its own gemv_fp16_kernel launch bit for bit.
+// One weight row against R rows of gemv_fp16_kernel's sm_120 path, the weight row read once: row r keeps the
+// single-row lane order and remainder handling, so it equals its own gemv_fp16_kernel launch bit for bit.
 template <int R>
-__global__ void gemv_fp16_rows_kernel(const half* __restrict__ A, const half* __restrict__ x,
-                                      half* __restrict__ y, int M, int K) {
-    const int lane = threadIdx.x % 32;
-    const int row = (blockIdx.x * (blockDim.x / 32)) + (threadIdx.x / 32);
-    if (row >= M)
-        return;
-    pdl_wait();
-    pdl_trigger();
-    const half* A_row = A + ((int64_t)row * K);
+__device__ __forceinline__ void fp16_weight_row(const half* __restrict__ A_row, const half* __restrict__ x,
+                                                half* __restrict__ y, int row, int M, int K, int lane) {
     float sum[R];
 #pragma unroll
     for (int r = 0; r < R; ++r)
@@ -359,6 +352,59 @@ __global__ void gemv_fp16_rows_kernel(const half* __restrict__ A, const half* __
         const float s = warp_reduce_sum(sum[r]);
         if (lane == 0)
             y[((int64_t)r * M) + row] = __float2half(s);
+    }
+}
+
+template <int R>
+__global__ void gemv_fp16_rows_kernel(const half* __restrict__ A, const half* __restrict__ x,
+                                      half* __restrict__ y, int M, int K) {
+    const int row = (blockIdx.x * (blockDim.x / 32)) + (threadIdx.x / 32);
+    if (row >= M)
+        return;
+    pdl_wait();
+    pdl_trigger();
+    fp16_weight_row<R>(A + ((int64_t)row * K), x, y, row, M, K, threadIdx.x % 32);
+}
+
+// Two [M, K] weights on one input: weight rows [0, M) are A0's, [M, 2M) A1's, bits as in two launches.
+template <int R>
+__global__ void gemv_fp16_pair_rows_kernel(const half* __restrict__ A0, const half* __restrict__ A1,
+                                           const half* __restrict__ x, half* __restrict__ y0,
+                                           half* __restrict__ y1, int M, int K) {
+    const int both = (blockIdx.x * (blockDim.x / 32)) + (threadIdx.x / 32);
+    if (both >= 2 * M)
+        return;
+    pdl_wait();
+    pdl_trigger();
+    const bool second = both >= M;
+    const int row = second ? both - M : both;
+    fp16_weight_row<R>((second ? A1 : A0) + ((int64_t)row * K), x, second ? y1 : y0, row, M, K,
+                       threadIdx.x % 32);
+}
+
+bool gemv_fp16_pair_rows(const half* A0, const half* A1, const half* x, half* y0, half* y1, int M, int K,
+                         int rows, cudaStream_t stream) {
+    const auto go = [&](auto kern) {
+        pdl::launch(kern, dim3(gemv_blocks(2 * M)), dim3(kGemvThreads), size_t(0), stream, A0, A1, x, y0, y1,
+                    M, K);
+        IMP_CUDA_CHECK_LAUNCH();
+        return true;
+    };
+    switch (rows) {
+        case 1:
+            pdl::enable_kernel(gemv_fp16_pair_rows_kernel<1>);
+            return go(gemv_fp16_pair_rows_kernel<1>);
+        case 2:
+            pdl::enable_kernel(gemv_fp16_pair_rows_kernel<2>);
+            return go(gemv_fp16_pair_rows_kernel<2>);
+        case 3:
+            pdl::enable_kernel(gemv_fp16_pair_rows_kernel<3>);
+            return go(gemv_fp16_pair_rows_kernel<3>);
+        case 4:
+            pdl::enable_kernel(gemv_fp16_pair_rows_kernel<4>);
+            return go(gemv_fp16_pair_rows_kernel<4>);
+        default:
+            return false;
     }
 }
 

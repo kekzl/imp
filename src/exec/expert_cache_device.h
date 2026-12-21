@@ -94,13 +94,19 @@ struct DevExpertLayer {
     int pf_blocks;      // prefetch gather blocks per key
 };
 
-// One decode row's top-k, run inside the resolve kernel instead of topk_gating_kernel (moe_topk_block.cuh,
-// same bits): saves one launch per MoE layer (B-59), and with scale != 1 the scale_fp32 launch too.
-// logits null = routed already.
+// Rows whose top-k one resolve runs: softmax without a bias, n_experts <= 256, rows * top_k <= 32.
+inline constexpr int kDevRouteMaxRows = 4;
+[[nodiscard]] constexpr bool dev_route_rows_ok(int64_t rows, int64_t n_experts, int top_k, bool sigmoid) {
+    return rows >= 2 && rows <= kDevRouteMaxRows && !sigmoid && n_experts <= 256 && rows * top_k <= 32;
+}
+
+// One decode row's (dev_route_rows_ok: 2-4 verify rows') top-k, run inside the resolve kernel instead of
+// topk_gating_kernel (moe_topk_block.cuh, same bits): saves one launch per MoE layer (B-59), and with scale
+// != 1 the scale_fp32 launch too. logits null = routed already.
 struct DevRouteTopk {
-    const float* logits = nullptr;  // [n_experts] FP32 router logits
-    int32_t* indices = nullptr;     // [top_k] out: the routing expert_indices point at
-    float* weights = nullptr;       // [top_k] out
+    const float* logits = nullptr;  // [rows, n_experts] FP32 router logits
+    int32_t* indices = nullptr;     // [rows, top_k] out: the routing expert_indices point at
+    float* weights = nullptr;       // [rows, top_k] out
     bool normalize = false;
     bool sigmoid = false;              // sigmoid scores instead of softmax
     const half* score_bias = nullptr;  // sigmoid only: selection-only bias [n_experts]

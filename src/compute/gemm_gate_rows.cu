@@ -17,11 +17,11 @@ constexpr int kGateRowsThreads = 64;
 // n rows (<= kGateRowsMax) on one weight read: row r adds in gemv_gate_fp32_reg_kernel's per-lane order,
 // so each row's logits equal the n = 1 launch bit for bit (spec verify rows vs the decode step).
 constexpr int kGateRowsMax = 4;
-template <int kNI>
+template <int kNI, int R>
 __global__ void __launch_bounds__(kGateRowsThreads) gemv_gate_fp32_rows_reg_kernel(const half* __restrict__ W,
                                                                                    const half* __restrict__ X,
                                                                                    float* __restrict__ Y,
-                                                                                   int M, int n) {
+                                                                                   int M) {
     const int row = (blockIdx.x * (kGateRowsThreads / 32)) + (threadIdx.x / 32);
     const int lane = threadIdx.x % 32;
     half2 w[kNI];
@@ -35,14 +35,22 @@ __global__ void __launch_bounds__(kGateRowsThreads) gemv_gate_fp32_rows_reg_kern
     pdl_trigger();
     if (row >= M)
         return;
-    for (int r = 0; r < n; ++r) {
+    // Every row's loads are in flight before the first sum: one L2 round trip for the R rows, not R.
+    half2 x[R][kNI];
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
         const half2* x2 = reinterpret_cast<const half2*>(X + (static_cast<size_t>(r) * kNI * 64));
+#pragma unroll
+        for (int u = 0; u < kNI; ++u)
+            x[r][u] = __ldcg(x2 + (lane + (32 * u)));
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
         float sum = 0.0f;
 #pragma unroll
         for (int u = 0; u < kNI; ++u) {
-            const half2 v = __ldcg(x2 + (lane + (32 * u)));
-            sum += __half2float(w[u].x) * __half2float(v.x);
-            sum += __half2float(w[u].y) * __half2float(v.y);
+            sum += __half2float(w[u].x) * __half2float(x[r][u].x);
+            sum += __half2float(w[u].y) * __half2float(x[r][u].y);
         }
         sum = warp_reduce_sum(sum);
         if (lane == 0)
@@ -50,17 +58,28 @@ __global__ void __launch_bounds__(kGateRowsThreads) gemv_gate_fp32_rows_reg_kern
     }
 }
 
-template <int kNI>
-static void launch_gate_rows_reg(const half* W, const half* X, float* Y, int M, int n, cudaStream_t stream) {
+template <int kNI, int R>
+static void launch_gate_rows_r(const half* W, const half* X, float* Y, int M, cudaStream_t stream) {
     static const bool registered = [] {
-        pdl::enable_kernel(gemv_gate_fp32_rows_reg_kernel<kNI>);
+        pdl::enable_kernel(gemv_gate_fp32_rows_reg_kernel<kNI, R>);
         return true;
     }();
     (void)registered;
     const int blocks = (M + (kGateRowsThreads / 32) - 1) / (kGateRowsThreads / 32);
-    pdl::launch(gemv_gate_fp32_rows_reg_kernel<kNI>, dim3(blocks), dim3(kGateRowsThreads), size_t(0), stream,
-                W, X, Y, M, n);
+    pdl::launch(gemv_gate_fp32_rows_reg_kernel<kNI, R>, dim3(blocks), dim3(kGateRowsThreads), size_t(0),
+                stream, W, X, Y, M);
     IMP_CUDA_CHECK_LAUNCH();
+}
+
+template <int kNI>
+static void launch_gate_rows_reg(const half* W, const half* X, float* Y, int M, int n, cudaStream_t stream) {
+    static_assert(kGateRowsMax == 4);
+    if (n == 2)
+        launch_gate_rows_r<kNI, 2>(W, X, Y, M, stream);
+    else if (n == 3)
+        launch_gate_rows_r<kNI, 3>(W, X, Y, M, stream);
+    else
+        launch_gate_rows_r<kNI, 4>(W, X, Y, M, stream);
 }
 
 void gemv_gate_fp32_rows(const half* W, const half* X, float* Y, int n, int M, int K, cudaStream_t stream) {

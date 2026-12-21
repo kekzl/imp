@@ -52,7 +52,7 @@ Pair with `kernel-tuning` (which lever, first-version checklist), `sm120-cuda-ex
 | VRAM attribution | the VRAM audit table every `imp-cli` run prints at init and shutdown (`own_peak=` is what the gate parses) |
 | North-star gate | `make verify-north-star` (`tests/perf_baseline_north_star.json`) |
 | Long-context decode A/B | `scripts/bench_longctx_ab.sh`; capacity vs decode `tools/analysis/ctx_capacity_decode_sweep.sh` |
-| Prefill-kernel A/B for one config key (nsys kernel sum per arm) | `tools/analysis/prefill_kernel_ab.sh`; FA2 hd=256 variant `fa2_hd256_bkv_ab.sh` |
+| Prefill-kernel A/B for one config key (nsys kernel sum per arm) | `tools/analysis/prefill_kernel_ab.sh` |
 | 32-stream aggregate A/B, config key | `tools/analysis/smallm_v2_conc_ab.sh` + `tools/analysis/conc_client.py` |
 | 32-stream aggregate A/B, CODE change | `tools/analysis/two_image_conc_ab.sh` (two prebuilt images, alternating) |
 | Long-context serving A/B (tg8/tg520 differential) | `tools/analysis/serving_sparse_ab.sh` + `longctx_conc_client.py` |
@@ -81,7 +81,7 @@ Phantom: gemma-3-12b `--bench` prints bogus tok/s (#514); trust its PPL only.
 - Pin `runtime.max_batch_size`, `runtime.max_seq_len`, `kv_cache.max_blocks` in BOTH arms (free-VRAM swing ~1.6 GB re-resolves auto batch: 5 -> 28 once moved 224.68 -> 630.19 tok/s with no code change).
 - `MEDIAN 0.0` = broken client (exceptions become `(0, elapsed)`, model name hardcoded), not a regression. Read stderr and per-wave token counts.
 - Discard wave 1 (graph captures + ramp: 629 vs 954-991 steady).
-- Default-ON knobs that define "same flags": `runtime.prefill_batch`, `gdn.state_bf16`, `speculative.mtp_adaptive_k`, `runtime.prefill_chunk_decode_cap` (1024; 4096 = +~10% burst lever).
+- Default-ON knobs that define "same flags": `runtime.prefill_batch`, `gdn.state_bf16`, `runtime.prefill_chunk_decode_cap` (1024; 4096 = +~10% burst lever).
 - Profile the right binary: `make build` tags only `imp:test`; `imp:builder` can be days old.
 - Method behind #1750-#1793: two-image A/B, all pairs same sign. Prefill-bound bursts cannot see KV capacity (32x8k with 60-token completions: identical walls while the pool grew 3.2x); capacity levers need `max_tokens >= 512`.
 - PDL kernels start before their producer ends: an nsys duration includes the `griddepcontrol.wait`, overlapping kernels sum past the wall. Per-kernel bandwidth from exclusive time: `tools/analysis/nsys_exclusive_time.py` (Qwen3.8 verify gate/up 1.20 TB/s by duration, 1.65 exclusive).
@@ -124,7 +124,7 @@ nsys stats timeline.nsys-rep
 - Class maps come from the nsys steady-state sum (n >= 100 launches, decode vs prefill split by per-launch duration from the sqlite), never from the roofline's 120-launch ncu window: that window showed no GDN scan class while the scan was 42% of the hybrid pp512 wall.
 - On Qwen3.6-35B `total_kernel_ms` scatters 1203-1255 (MoE routing); judge by class sums plus pp.
 - `.nsys-rep`/`.sqlite` and `diagnostics.dump_hidden_dir` dumps (3.6 GB per arm at 300 tokens) fill the 40 GB tmpfs; delete after reading.
-- compute-sanitizer (`make sanitize`) does not work on WSL2 (WDDM).
+- compute-sanitizer (`make sanitize`) does not work on WSL2 (WDDM); untested on the native Linux host.
 
 ## Step 4: roofline
 
@@ -160,7 +160,7 @@ Kernel: <name>, config: <block=X, grid=Y, smem=Z>
 | "GDN scan: `must be FP32`" | layout bug; BF16 +12.5% (#1776) | - |
 | "QSA: attention is 0.3 % of the decode step, structural" (#2072) | computed, not measured: dense decode attention 81.6 us/layer, the select kernel was 128.4 us on one SM; fixed, QSA tg +11 % at 13.9k (#2074) | same day; a breakdown without a profile is a hypothesis |
 
-1. `git log --oneline <PROV commit>..HEAD -- <files of the measured path>` (all provenance blocks have perf-path commits behind them; only THIS path matters). Renamed TUs: `engine_scheduler.cpp` split into `engine_prefill.cpp`, `engine_prefill_ragged.cpp`, `engine_decode_pipeline.cpp` (#1782).
+1. `git log --oneline <PROV commit>..HEAD -- <files of the measured path>` (all provenance blocks have perf-path commits behind them; only THIS path matters). Renamed TUs: `engine_scheduler.cpp` split into `engine_prefill.cpp`, `engine_prefill_ragged.cpp`, `decode_step/decode_step_pipeline.cpp` (#1782).
 2. Re-run the harness instead of reasoning about the delta.
 3. Check the level, not only the delta (`token_recycling` re-read at 156 tok/s where the original said 99.37; #1102 sat between). A verdict can also be right for the wrong mechanism: the MR row cost was register pressure, both obvious fixes refuted (#1482).
 

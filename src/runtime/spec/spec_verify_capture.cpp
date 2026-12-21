@@ -159,9 +159,11 @@ bool SpecVerifier::capture_ready(int ctx_padded, int rows, bool paged_attn) {
         IMP_LOG_INFO("[spec-capture] %s (ctx_cap=%d)",
                      capture_ctx_cap_ > 0 ? "enabled" : "not applicable for this model", capture_ctx_cap_);
     }
-    const int max_rows = ex->moe_runner().moe_host_rows_capture_max();  // 0 = no row cap
     const int ctx_cap = paged_attn ? std::max(capture_ctx_cap_, svc_.rt.max_seq_len) : capture_ctx_cap_;
-    return capture_ctx_cap_ > 0 && ctx_padded <= ctx_cap && (max_rows == 0 || rows <= max_rows);
+    if (capture_ctx_cap_ <= 0 || ctx_padded > ctx_cap)
+        return false;
+    // Host experts cap the rows at kHostDecodeRowsMax: a shorter chunk needs no per-step expert walk.
+    return rows <= MoeRunner::kHostDecodeRowsMax || ex->moe_runner().moe_host_rows_capture_max() == 0;
 }
 
 void SpecVerifier::free_graphs() {
@@ -398,16 +400,24 @@ void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
 // context split across CTAs) instead of the small-M prefill FA2 tile +
 // full-context FP16 KV gather.
 void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
-                            const std::vector<int>& block_table, int32_t* h_row_tables, int row_cap,
-                            int* d_row_tables, int* d_row_ctx_lens, int ctx_tier, cudaStream_t stream,
-                            bool attn_only, const DecodeAttnPlan& step_plan) {
+                            const std::vector<int>& block_table, SpecVerifyBuffers& vb, int ctx_tier,
+                            cudaStream_t stream, bool attn_only, const DecodeAttnPlan& step_plan) {
+    auto* const h_row_tables = vb.h_row_tables_pinned.as<int32_t>();
+    int* const d_row_tables = vb.d_row_block_tables.get();
+    int* const d_row_ctx_lens = vb.d_row_ctx_lens;
+    const int row_cap = vb.table_cap;
     // Row ctx lens were staged with the chunk metadata above (pads and
     // short-candidate tails attend 1 token: their output is never read,
     // and a 1-token walk keeps the per-row KV traffic at real-chunk
-    // cost). Only the row-replicated tables remain: pinned staging,
-    // one H2D of the used region.
-    for (int i = 0; i < ch.chunk_pad; ++i)
-        std::copy(block_table.begin(), block_table.end(), h_row_tables + (static_cast<size_t>(i) * row_cap));
+    // cost). Only the row-replicated tables remain: pinned staging, one H2D of
+    // the used entries, none while the tables stay the same (they change once per KV block).
+    bool sent = !ch.mc_on && vb.row_tables_rows >= ch.chunk_pad && vb.row_tables_ints == block_table.size();
+    for (int i = 0; i < ch.chunk_pad; ++i) {
+        int32_t* const row = h_row_tables + (static_cast<size_t>(i) * row_cap);
+        sent = sent && std::equal(block_table.begin(), block_table.end(), row);
+        if (!sent)
+            std::copy(block_table.begin(), block_table.end(), row);
+    }
     // mc: alias each candidate's written block indices [mc_bp ..
     // mc_bp + mc_n_priv) to its private appended blocks: reads of the
     // committed prefix stay canonical, writes are candidate-isolated.
@@ -419,10 +429,19 @@ void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk
                 row[ch.mc_bp + t] = block_table[ch.mc_priv_base + (c * ch.mc_n_priv) + t];
         }
     }
-    if (bind_h2d_ok(cudaMemcpyAsync(d_row_tables, h_row_tables,
-                                    static_cast<size_t>(ch.chunk_pad) * row_cap * sizeof(int32_t),
-                                    cudaMemcpyHostToDevice, stream),
-                    "row block tables H2D")) {
+    if (!sent) {
+        vb.row_tables_rows = 0;
+        const size_t pitch = static_cast<size_t>(row_cap) * sizeof(int32_t);
+        sent = bind_h2d_ok(cudaMemcpy2DAsync(d_row_tables, pitch, h_row_tables, pitch,
+                                             block_table.size() * sizeof(int32_t), ch.chunk_pad,
+                                             cudaMemcpyHostToDevice, stream),
+                           "row block tables H2D");
+        if (sent && !ch.mc_on) {
+            vb.row_tables_rows = ch.chunk_pad;
+            vb.row_tables_ints = block_table.size();
+        }
+    }
+    if (sent) {
         if (attn_only) {  // the rows ride decode_attend one by one at their own context (live lens)
             state.attn_row_block_tables = d_row_tables;
             state.attn_row_ctx_lens = d_row_ctx_lens;

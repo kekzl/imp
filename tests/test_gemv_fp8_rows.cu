@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace imp {
@@ -41,7 +42,7 @@ protected:
 };
 
 // Runs rows 2..4 against per-row launches; returns the number of differing halves.
-size_t diff_vs_single(int M, int K, int rows, bool mutate) {
+size_t diff_vs_single(int M, int K, int rows, bool mutate, bool sliced = false) {
     std::vector<uint8_t> h_w(static_cast<size_t>(M) * K);
     for (size_t i = 0; i < h_w.size(); ++i) {
         uint8_t b = static_cast<uint8_t>(mix(static_cast<uint32_t>(i) * 2654435761u + 11u) >> 7);
@@ -78,7 +79,25 @@ size_t diff_vs_single(int M, int K, int rows, bool mutate) {
         Tensor y(d_ref + (static_cast<int64_t>(r) * M), QType::F16, 2, ys, true);
         gemv_fp8_rowscale(w, x, y, d_s, nullptr);
     }
-    EXPECT_TRUE(gemv_fp8_rowscale_rows(d_w, d_s, d_x, d_y, M, K, rows, nullptr));
+    if (sliced) {  // slices [rows, w] laid out one after the other in d_y; the reference is cut below
+        const int w[kGemvRowSlices] = {M - (M / 3) - 40, M / 3, 24, 16};
+        half* y[kGemvRowSlices];
+        half* at = d_y;
+        for (int s = 0; s < kGemvRowSlices; at += static_cast<int64_t>(rows) * w[s++])
+            y[s] = at;
+        EXPECT_TRUE(gemv_fp8_rowscale_rows_sliced(d_w, d_s, d_x, y, w, K, rows, nullptr));
+        half* d_cut = nullptr;
+        EXPECT_EQ(cudaMalloc(&d_cut, static_cast<size_t>(rows) * M * sizeof(half)), cudaSuccess);
+        int col = 0;
+        for (int s = 0; s < kGemvRowSlices; col += w[s++])
+            EXPECT_EQ(cudaMemcpy2D(d_cut + (y[s] - d_y), w[s] * sizeof(half), d_ref + col, M * sizeof(half),
+                                   w[s] * sizeof(half), rows, cudaMemcpyDeviceToDevice),
+                      cudaSuccess);
+        std::swap(d_ref, d_cut);
+        cudaFree(d_cut);
+    } else {
+        EXPECT_TRUE(gemv_fp8_rowscale_rows(d_w, d_s, d_x, d_y, M, K, rows, nullptr));
+    }
     EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
     std::vector<uint16_t> a(static_cast<size_t>(rows) * M), b(a.size());
     cudaMemcpy(a.data(), d_y, a.size() * 2, cudaMemcpyDeviceToHost);
@@ -99,6 +118,14 @@ TEST_P(GemvFp8Rows, EveryRowEqualsTheSingleRowGemvBitwise) {
     for (int rows = 2; rows <= 4; ++rows)
         EXPECT_EQ(diff_vs_single(c.M, c.K, rows, false), 0u)
             << "M=" << c.M << " K=" << c.K << " rows=" << rows;
+}
+
+TEST_P(GemvFp8Rows, SlicedOutputEqualsTheCutPlainOutputBitwise) {
+    const Case c = GetParam();
+    for (int rows = 2; rows <= 4; ++rows)
+        EXPECT_EQ(diff_vs_single(c.M, c.K, rows, false, /*sliced=*/true), 0u)
+            << "M=" << c.M << " K=" << c.K << " rows=" << rows;
+    EXPECT_GT(diff_vs_single(c.M, c.K, 3, true, /*sliced=*/true), 0u);
 }
 
 TEST_P(GemvFp8Rows, MutantShiftedRowDiffers) {

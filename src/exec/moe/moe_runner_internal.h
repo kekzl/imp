@@ -145,6 +145,8 @@ inline size_t expert_stride(const Tensor& packed, QType qtype) {
 }
 
 struct ExecServices;
+// run_moe_decode_rows_host_ serves the n rows with one resolve + gather + GEMV set.
+[[nodiscard]] bool rows_share_one_resolve(const ExecServices& svc, int layer, int n, int top_k);
 // Phase 7 of Qwen4Exp decode rows (n <= kMoeNvfp4DecodeRows) whose shared expert ran on the side stream:
 // waits on join, then one moe_post_fused launch does the scatter, both phase-8 adds and hc_write when
 // hc_read_ left the block input in residual. False: nothing launched, the old sequence runs. rows_down set:

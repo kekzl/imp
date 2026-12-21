@@ -150,7 +150,7 @@ uint8_t* GemmRouter::smallm_producer_xq_(TensorID consumer_id, int M, int K, con
         return nullptr;
     if (M < 2 || M > 32 || K <= 0 || (K % k_align) != 0)
         return nullptr;
-    if (mode.spec_verify && !verify_smallm_rows_(mode, M))
+    if (mode.spec_verify && !verify_smallm_rows(mode, M))
         return nullptr;  // the verify consumer reads FP16 rows, nobody reads the scratch
     if (consumer_id == kInvalidTensorID)
         return nullptr;

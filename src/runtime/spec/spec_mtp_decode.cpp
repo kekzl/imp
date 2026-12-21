@@ -77,6 +77,7 @@ void score_pending_chain(Pending& pending, Accept& accept, int cur_pos, int32_t 
 // Single-sequence only (batch=1 simplifies hidden-state addressing).
 // Skipped when MTP is disabled or the workspace lacks attention dims.
 void MtpDrafter::track_decode(const Request* lone, int32_t next_token) {
+    land_chain();
     const auto& model = svc_.model;
     if (!(enabled() && model && model->mtp_ && model->mtp_->loaded && lone != nullptr)) {
         mtp_pool_.pending_prediction = -1;  // batch>1 or MTP off → clear pending
@@ -132,7 +133,6 @@ void MtpDrafter::track_decode(const Request* lone, int32_t next_token) {
 // the main model actually does next). Roll back to mtp_pos_saved
 // after K-1 speculative steps so the real cache stays aligned.
 void MtpDrafter::decode_chain(int32_t next_token, void* h_data, int cur_pos, int K) {
-    settle_chain();
     const Model& model = *svc_.model;
     auto* ws = mtp_ws_storage_.get();
     const int hidden_dim = model.config_.d_model;

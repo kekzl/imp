@@ -412,6 +412,12 @@ TEST(MoeDeferTopk, EveryTermVetoes) {
     EXPECT_TRUE(imp::can_defer_topk(sig)) << "sigmoid with a selection bias (Kimi) defers";
     sig.n_scores = 4096;
     EXPECT_TRUE(imp::can_defer_topk(sig)) << "the limit is inclusive";
+    DeferTopkInputs rows = ok;
+    rows.one_row = rows.decode_fast = false;
+    rows.verify_rows = true;
+    EXPECT_TRUE(imp::can_defer_topk(rows)) << "verify rows one resolve serves";
+    rows.expert_hist = true;
+    EXPECT_FALSE(imp::can_defer_topk(rows)) << "a routing reader before the resolve";
 }
 
 // B-182 H-2: block i's gated-residual hc_write moves into block i+1's hc_read only when nothing reads

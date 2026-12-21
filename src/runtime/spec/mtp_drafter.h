@@ -5,6 +5,8 @@
 // (spec_.mtp()); reads engine state through EngineServices, never a back-pointer. Its own class so
 // SpecDecoder stays under the 60-function ratchet. TUs: spec_mtp*.cpp.
 
+#include "core/cuda_raii.h"
+#include "memory/host_pinned.h"
 #include "runtime/engine_services.h"
 #include "runtime/spec/mtp_alt_probe.h"
 #include "runtime/spec_batch_verify_state.h"
@@ -159,6 +161,10 @@ public:
     // tokens: 0 for the linear chunk, the winning candidate's first row for
     // a multi-candidate chunk.
     void post_verify_update(const Request& req, int emitted, int row0 = 0);
+    // The drafts of the last post_verify_update are still being computed (take_draft waits for them).
+    [[nodiscard]] bool chain_in_flight() const noexcept { return chain_rb_.n > 0; }
+    // Counts the draft chains: equal = no pair was fed since.
+    [[nodiscard]] uint64_t chain_serial() const noexcept { return chain_serial_; }
     void unbind(const char* why);
     // diagnostics.mtp_alt_probe (spec_mtp_batched.cpp): score one verify of req's chain, before the next
     // draft replaces it. draft = the verified drafts, target = the verify's token per row (nd + 1),
@@ -191,14 +197,13 @@ private:
     [[nodiscard]] bool bind_prompt(const Request& req, int offset);
     // Shared helper: run pair catch-up + chain draft from host token list.
     [[nodiscard]] bool feed_pairs(const int32_t* tokens, const void* d_hidden_rows, int n_pairs,
-                                  bool chain_after, bool defer_read = false);
+                                  bool chain_after, bool defer = false);
     // feed_pairs' chain after its last pair: K drafts into the pending chain, the head KV rolled back.
-    // pred = the last pair's host draft (-1 on the device chain). defer_read: a device chain stays unread, so
-    // the prompt's first token does not wait for its drafts (settle_chain).
-    [[nodiscard]] bool feed_chain(int K, bool device_chain, int pred, bool defer_read);
-    // Reads the drafts a prompt's chain left on the device into the pending chain: before the first verify,
-    // or before anything else writes ws.d_chain_tokens. No-op without unread drafts.
-    void settle_chain();
+    // pred = the last pair's host draft (-1 on the device chain).
+    // defer: the drafts' D2H is queued only, land_chain() waits for it.
+    [[nodiscard]] bool feed_chain(int K, bool device_chain, int pred, bool defer);
+    void land_chain();  // drafts in flight -> the active binding's pending chain; no valid draft unbinds
+    void set_pending(std::vector<int32_t>&& chain);
     // batched_feed's pass rows (spec_mtp_batched.cpp): every bound request's emitted pairs.
     struct FeedRows;
     void collect_feed_rows(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& rows,
@@ -257,6 +262,14 @@ private:
     std::vector<Accuracy> mtp_chain_accept_;
     MtpBind mtp_active_;  // the active binding (req >= 0)
     MtpBindPool mtp_pool_;
+    // The lone verify's drafts on their way to the host. n > 0: they belong to the active binding.
+    struct ChainReadback {
+        PinnedBuffer h;
+        CudaEvent done;
+        int n = 0;
+    };
+    ChainReadback chain_rb_;
+    uint64_t chain_serial_ = 0;
     std::unique_ptr<MtpHeadGraphs, MtpHeadGraphsDeleter> mtp_head_graphs_;
     // diagnostics.mtp_alt_probe: ranks 1-2 per draft row of one pass (kMtpChainSlots x kMtpMaxChainK rows),
     // allocated by enable() only with the probe on; its counters.

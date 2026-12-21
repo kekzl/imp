@@ -161,9 +161,48 @@ INSTANTIATE_TEST_SUITE_P(Shapes, VerifyRowsSharedExpert,
                          ::testing::Values(Case{512, 2048}, Case{2048, 512}, Case{1000, 2056},
                                            Case{300, 1032}));
 
+// Gate and up of the shared expert in one launch vs gemm() per weight and row; mutate = up fed the gate
+// weight.
+size_t fp16_pair_diff(int M, int K, int rows, bool mutate) {
+    const size_t wn = static_cast<size_t>(M) * K, yn = static_cast<size_t>(rows) * M;
+    half* d_w[2] = {upload(rnd(wn, 5u, 0.1f)), upload(rnd(wn, 6u, 0.1f))};
+    half* d_x = upload(rnd(static_cast<size_t>(rows) * K, 33u, 2.0f));
+    half *d_y = nullptr, *d_ref = nullptr;
+    EXPECT_EQ(cudaMalloc(&d_y, 2 * yn * sizeof(half)), cudaSuccess);
+    EXPECT_EQ(cudaMalloc(&d_ref, 2 * yn * sizeof(half)), cudaSuccess);
+    const int64_t ws[2] = {M, K}, xs[2] = {1, K}, ys[2] = {1, M};
+    for (int s = 0; s < 2; ++s) {
+        const Tensor w(d_w[s], QType::F16, 2, ws, true);
+        for (int r = 0; r < rows; ++r) {
+            const Tensor x(d_x + (static_cast<int64_t>(r) * K), QType::F16, 2, xs, true);
+            Tensor y(d_ref + (s * yn) + (static_cast<int64_t>(r) * M), QType::F16, 2, ys, true);
+            gemm(x, w, y, 1.0f, 0.0f, nullptr);
+        }
+    }
+    EXPECT_TRUE(gemv_fp16_pair_rows(d_w[0], d_w[mutate ? 0 : 1], d_x, d_y, d_y + yn, M, K, rows, nullptr));
+    EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+    const size_t diff = count_diff(reinterpret_cast<const uint16_t*>(d_y),
+                                   reinterpret_cast<const uint16_t*>(d_ref), 2 * yn);
+    cudaFree(d_w[0]);
+    cudaFree(d_w[1]);
+    cudaFree(d_x);
+    cudaFree(d_y);
+    cudaFree(d_ref);
+    return diff;
+}
+
+TEST_P(VerifyRowsSharedExpert, PairLaunchEqualsTwoGemmsBitwise) {
+    const Case c = GetParam();
+    for (int rows = 1; rows <= 4; ++rows)
+        EXPECT_EQ(fp16_pair_diff(c.M, c.K, rows, false), 0u)
+            << "M=" << c.M << " K=" << c.K << " rows=" << rows;
+    EXPECT_GT(fp16_pair_diff(c.M, c.K, 3, true), 0u);
+}
+
 TEST(VerifyRowsSharedExpertRange, RefusesOneAndFiveRows) {
     EXPECT_FALSE(gemv_fp16_rows(nullptr, nullptr, nullptr, 8, 16, 1, nullptr));
     EXPECT_FALSE(gemv_fp16_rows(nullptr, nullptr, nullptr, 8, 16, 5, nullptr));
+    EXPECT_FALSE(gemv_fp16_pair_rows(nullptr, nullptr, nullptr, nullptr, nullptr, 8, 16, 5, nullptr));
 }
 
 }  // namespace

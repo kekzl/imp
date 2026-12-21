@@ -523,14 +523,28 @@ bool gdn_verify_packed_rows(const TransformerLayer& ly, int n, const GemmMode& m
            svc.compute_dtype == QType::F16 && svc.lora == nullptr && !svc.calib;
 }
 
-// [n, proj | gate | alpha | beta] -> ssm_proj_buf, ssm_z_buf, ssm_dt_buf (alpha, beta).
-void gdn_verify_packed_input(const TransformerLayer& ly, const Tensor& no, int n, int n_heads, int inner,
-                             int conv_channels, const ExecServices& svc, GemmRouter& gemm,
-                             const GemmContext& ctx, cudaStream_t stream) {
+// [n, proj | gate | alpha | beta] -> ssm_z_buf, ssm_dt_buf (alpha, beta) and the returned proj rows: the
+// conv's own input buffer when the GEMV writes the slices itself. Copied slices cost 5 graph nodes, 6.5 us
+// per layer.
+void* gdn_verify_packed_input(const TransformerLayer& ly, const Tensor& no, int n, int n_heads, int inner,
+                              int conv_channels, const ExecServices& svc, GemmRouter& gemm,
+                              const GemmContext& ctx, cudaStream_t stream) {
     const int cc = ly.gdn_packed_conv_channels, gi = ly.gdn_packed_inner, nh = ly.gdn_packed_n_heads;
     if (cc != conv_channels || gi != inner || nh != n_heads)
         throw std::runtime_error("gdn_verify_packed_input: pack layout differs from the layer");
     const size_t es = sizeof(half);
+    const WeightHandle& pack = svc.registry.handle(ly.gdn_input_packed_id);
+    const FP8CacheEntry* fp8 = pack.entries.fp8 != nullptr ? pack.entries.fp8 : pack.entries.released_fp8;
+    auto* const dt = static_cast<half*>(svc.ssm_dt_buf.data);
+    if (fp8 != nullptr && fp8->d_row_scales != nullptr && no.qtype == QType::F16 &&
+        gemv_fp8_rowscale_rows_sliced(fp8->weight.data, fp8->d_row_scales, static_cast<const half*>(no.data),
+                                      {static_cast<half*>(svc.ssm_xBC_buf.data),
+                                       static_cast<half*>(svc.ssm_z_buf.data), dt,
+                                       dt + (exec_gdn_beta_offset(n, nh, es) / es)},
+                                      {cc, gi, nh, nh}, static_cast<int>(no.shape[1]), n, ctx.stream)) {
+        gemm.record_dense_({ly.gdn_input_packed_id}, DensePath::GEMV_FP8_ROWS);
+        return svc.ssm_xBC_buf.data;
+    }
     const int total = cc + gi + (2 * nh);
     const int64_t fused_shape[2] = {n, total};
     Tensor fused_out(svc.gdn_fused_proj_buf.data, svc.compute_dtype, 2, fused_shape, true);
@@ -548,6 +562,7 @@ void gdn_verify_packed_input(const TransformerLayer& ly, const Tensor& no, int n
         if (cudaMemcpy2DAsync(c.dst, c.width * es, src + (c.col * es), total * es, c.width * es, n,
                               cudaMemcpyDeviceToDevice, stream) != cudaSuccess)
             throw std::runtime_error("gdn_verify_packed_input: slice copy failed");
+    return svc.ssm_proj_buf.data;
 }
 
 }  // namespace imp

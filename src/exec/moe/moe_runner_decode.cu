@@ -354,7 +354,8 @@ Tensor MoeRunner::shared_expert_core_(int layer, cudaStream_t stream, int n, int
         Tensor sh_gate(gate_buf, svc_.compute_dtype, 2, sh_shape, true);
         // Decode rows: gate|up as one small-M launch on one activation quantize; declines to two calls.
         if (!gemm_.try_smallm_pair_dispatch_(ly.w_gate_shared_id, ly.w_up_shared_id, no, sh_gate, sh_up,
-                                             ctx)) {
+                                             ctx) &&
+            !gemm_.try_fp16_pair_dispatch_(ly.w_gate_shared_id, ly.w_up_shared_id, no, sh_gate, sh_up, ctx)) {
             gemm_.gemm_via_handle_(ly.w_up_shared_id, no, sh_up, ctx);
             gemm_.gemm_via_handle_(ly.w_gate_shared_id, no, sh_gate, ctx);
         }

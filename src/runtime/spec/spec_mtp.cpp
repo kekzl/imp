@@ -38,6 +38,7 @@ MtpDrafter::MtpDrafter(EngineServices svc) : svc_(svc) {}
 MtpDrafter::~MtpDrafter() = default;
 
 void MtpDrafter::unbind(const char* why) {
+    chain_rb_.n = 0;  // the copy lands in the pinned buffer, nobody reads it
     if (mtp_active_.req >= 0 && !mtp_active_.stale_logged) {
         IMP_LOG_INFO("mtp-spec: drafting off for req %d (%s)", mtp_active_.req, why);
         mtp_active_.stale_logged = true;
@@ -54,7 +55,6 @@ void MtpDrafter::unbind(const char* why) {
     }
     mtp_active_.req = -1;
     mtp_active_.pending.clear();
-    mtp_active_.chain_unread = 0;
     mtp_active_.draft_ctx = -1;
 }
 
@@ -68,10 +68,10 @@ int MtpDrafter::chain_k() const noexcept {
 void MtpDrafter::activate(int req_id) {
     if (mtp_ws_storage_ == nullptr || (req_id >= 0 && mtp_active_.req == req_id))
         return;
+    land_chain();  // before the active binding parks
     auto it = req_id >= 0 ? mtp_pool_.binds.find(req_id) : mtp_pool_.binds.end();
     if (req_id >= 0 && it == mtp_pool_.binds.end())
         return;
-    settle_chain();
     if (mtp_active_.req >= 0) {
         mtp_active_.slot = mtp_ws_storage_->cur_slot;
         const int req = mtp_active_.req;
@@ -202,11 +202,35 @@ int MtpDrafter::chain_k(const Request& req) const {
     return req_k <= 0 ? 0 : std::min(chain_k(), req_k);
 }
 
+// NaN-logits guard: the drafts before the first id outside the vocabulary.
+static std::vector<int32_t> mtp_valid_prefix(std::span<const int32_t> h, int vocab_size) {
+    const auto bad = std::ranges::find_if(h, [&](int32_t t) { return t < 0 || t >= vocab_size; });
+    return {h.begin(), bad};
+}
+
+void MtpDrafter::set_pending(std::vector<int32_t>&& chain) {
+    mtp_active_.pending = std::move(chain);
+    mtp_pool_.pending_prediction = mtp_active_.pending[0];  // legacy accuracy counter
+}
+
+void MtpDrafter::land_chain() {
+    const int n = std::exchange(chain_rb_.n, 0);
+    if (n == 0)
+        return;
+    std::vector<int32_t> chain;
+    if (cudaEventSynchronize(chain_rb_.done) == cudaSuccess)
+        chain = mtp_valid_prefix({chain_rb_.h.as<int32_t>(), static_cast<size_t>(n)},
+                                 svc_.model->config_.vocab_size);
+    if (chain.empty())
+        unbind("verify feed failed (no valid draft)");
+    else
+        set_pending(std::move(chain));
+}
+
 std::vector<int32_t> MtpDrafter::take_draft(const Request& req) {
+    land_chain();
     if (mtp_bound(mtp_active_, mtp_pool_, req.id))
         activate(req.id);
-    if (mtp_active_.req == req.id)
-        settle_chain();
     if (mtp_active_.req != req.id || mtp_active_.pending.empty())
         return {};
     // Drafted for a different context (an async-loop burst or eager steps
@@ -247,11 +271,10 @@ static bool mtp_feed_post_norm(MtpDraftWorkspace& ws, Model& model, const void*&
 // chaining feed needs logits/argmax: lm_head GEMV dominates per-pair cost (~1 GiB read on Qwen3.6's 248k
 // vocab).
 bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, int n_pairs, bool chain_after,
-                            bool defer_read) {
+                            bool defer) {
     auto* ws = mtp_ws_storage_.get();
     if (ws == nullptr || n_pairs <= 0)
         return false;
-    settle_chain();
     const int hidden_dim = svc_.model->config_.d_model;
     const int vocab_size = svc_.model->config_.vocab_size;
     const int K = chain_k();
@@ -305,12 +328,14 @@ bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, in
     }
     if (!chain_after)
         return true;
-    return feed_chain(K, device_chain, pred, defer_read && !d_alt_top2_);
+    return feed_chain(K, device_chain, pred, defer);
 }
 
 // Chain: continue on the head's own h_final. The chained KV appends are
 // speculative, so roll the cache back after so only real pairs persist.
-bool MtpDrafter::feed_chain(int K, bool device_chain, int pred, bool defer_read) {
+bool MtpDrafter::feed_chain(int K, bool device_chain, int pred, bool defer) {
+    chain_rb_.n = 0;  // an unread earlier chain is superseded
+    ++chain_serial_;
     auto* ws = mtp_ws_storage_.get();
     const int hidden_dim = svc_.model->config_.d_model;
     const int vocab_size = svc_.model->config_.vocab_size;
@@ -327,25 +352,23 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred, bool defer_read)
                 break;
             launched++;
         }
-        if (defer_read) {
+        const size_t rb_bytes = static_cast<size_t>(launched) * sizeof(int32_t);
+        if (defer && !d_alt_top2_ && chain_rb_.done && chain_rb_.h.bytes() >= rb_bytes &&
+            cudaMemcpyAsync(chain_rb_.h.data(), ws->d_chain_tokens, rb_bytes, cudaMemcpyDeviceToHost,
+                            stream) == cudaSuccess &&
+            cudaEventRecord(chain_rb_.done, stream) == cudaSuccess) {
             ws->mtp_pos = pos_after;
             mtp_active_.pending.clear();
-            mtp_active_.chain_unread = launched;
             mtp_active_.draft_ctx = static_cast<int>(mtp_active_.history.size());
+            chain_rb_.n = launched;
             return true;
         }
         int32_t h_chain[imp::kMtpMaxChainK];
-        if (engine_internal::copy_d2h_sync(h_chain, ws->d_chain_tokens,
-                                           static_cast<size_t>(launched) * sizeof(int32_t),
-                                           stream) != cudaSuccess) {
+        if (engine_internal::copy_d2h_sync(h_chain, ws->d_chain_tokens, rb_bytes, stream) != cudaSuccess) {
             ws->mtp_pos = pos_after;
             return false;
         }
-        for (int k = 0; k < launched; ++k) {
-            if (h_chain[k] < 0 || h_chain[k] >= vocab_size)
-                break;  // NaN-logits guard, keep the valid prefix
-            chain.push_back(h_chain[k]);
-        }
+        chain = mtp_valid_prefix({h_chain, static_cast<size_t>(launched)}, vocab_size);
         if (chain.empty()) {
             ws->mtp_pos = pos_after;
             return false;
@@ -368,9 +391,8 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred, bool defer_read)
         }
     }
     ws->mtp_pos = pos_after;
-    mtp_active_.pending = std::move(chain);
     mtp_active_.draft_ctx = static_cast<int>(mtp_active_.history.size());
-    mtp_pool_.pending_prediction = mtp_active_.pending[0];  // legacy accuracy counter
+    set_pending(std::move(chain));
     if (d_alt_top2_) {
         const int n = std::min(static_cast<int>(mtp_active_.pending.size()), kAltTop2Rows);
         std::vector<int32_t> h_top2(2 * static_cast<size_t>(n));
@@ -379,23 +401,6 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred, bool defer_read)
             alt_record(mtp_active_, h_top2.data(), n);
     }
     return true;
-}
-
-void MtpDrafter::settle_chain() {
-    const int n = std::exchange(mtp_active_.chain_unread, 0);
-    if (n <= 0 || mtp_active_.req < 0)
-        return;
-    int32_t h_chain[imp::kMtpMaxChainK];
-    if (engine_internal::copy_d2h_sync(h_chain, mtp_ws_storage_->d_chain_tokens,
-                                       static_cast<size_t>(n) * sizeof(int32_t),
-                                       svc_.decode_stream) == cudaSuccess)
-        for (int k = 0; k < n && h_chain[k] >= 0 && h_chain[k] < svc_.model->config_.vocab_size; ++k)
-            mtp_active_.pending.push_back(h_chain[k]);  // NaN-logits guard: the valid prefix
-    if (mtp_active_.pending.empty()) {
-        unbind("prompt drafts unreadable");
-        return;
-    }
-    mtp_pool_.pending_prediction = mtp_active_.pending.front();
 }
 
 void MtpDrafter::post_verify_update(const Request& req, int emitted, int row0) {
@@ -430,7 +435,9 @@ void MtpDrafter::post_verify_update(const Request& req, int emitted, int row0) {
     const void* rows = static_cast<const char*>(h.data) +
                        (static_cast<size_t>(row0) * imp::mtp_h_prev_cols(*ws) * sizeof(__half));
     const int32_t* toks = req.output_tokens.data() + req.output_tokens.size() - emitted;
-    if (!feed_pairs(toks, rows, emitted, /*chain_after=*/req.status == RequestStatus::DECODING))
+    // The host finishes the step while the head drafts: take_draft waits, not this feed.
+    if (!feed_pairs(toks, rows, emitted, /*chain_after=*/req.status == RequestStatus::DECODING,
+                    /*defer=*/true))
         unbind("verify feed failed (kv cap or forward error)");
 }
 
@@ -480,7 +487,7 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
     mtp_active_.req = req.id;
     mtp_active_.stale_logged = false;
     mtp_active_.pending.clear();
-    mtp_active_.chain_unread = 0;
+    chain_rb_.n = 0;
     mtp_active_.draft_ctx = -1;
     mtp_active_.alt_ctx = -1;
     mtp_active_.econ_verifies = 0;
@@ -567,7 +574,7 @@ void MtpDrafter::prefill_feed_chunk(const Request& req, int offset, int chunk_le
                        (static_cast<size_t>(start - offset) * imp::mtp_h_prev_cols(*ws) * sizeof(__half));
     const bool last_chunk = next_token >= 0;
     if (!feed_pairs(toks.data(), rows, static_cast<int>(toks.size()),
-                    /*chain_after=*/last_chunk, /*defer_read=*/true))
+                    /*chain_after=*/last_chunk, /*defer=*/true))
         unbind("prefill feed failed (kv cap or forward error)");
 }
 
@@ -579,7 +586,7 @@ void MtpDrafter::accuracy_reset() noexcept {
     mtp_active_.req = -1;
     mtp_active_.history.clear();
     mtp_active_.pending.clear();
-    mtp_active_.chain_unread = 0;
+    chain_rb_.n = 0;
     mtp_active_.draft_ctx = -1;
     mtp_active_.econ_verifies = 0;
     mtp_active_.econ_emitted = 0;
