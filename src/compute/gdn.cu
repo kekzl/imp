@@ -49,6 +49,22 @@ __device__ __forceinline__ StateT* gdn_snap_slab(StateT* h_snap, int rows, int s
     return nullptr;
 }
 
+// A spec verify (state snapshots wanted) scans rows of the M = 1 step; a prompt scan does not.
+__device__ __forceinline__ bool gdn_scans_verify_rows(const void* h_snap, const int* snap_slots) {
+    return h_snap != nullptr || snap_slots != nullptr;
+}
+// BF16 state, spec verify: the next row reads the state the M = 1 step stores and reloads.
+template <typename StateT, int N>
+__device__ __forceinline__ void gdn_verify_row_round(float (&H)[N], bool verify_rows) {
+    if constexpr (std::is_same_v<StateT, __nv_bfloat16>) {
+        if (verify_rows) {
+#pragma unroll
+            for (int s = 0; s < N; s++)
+                H[s] = __bfloat162float(__float2bfloat16(H[s]));
+        }
+    }
+}
+
 template <int HD, int SS, typename YOut, int SPLIT = 1, typename StateT = float, int CSPLIT = 1>
 // clang-format off: it reads HD * SPLIT inside __launch_bounds__ as a pointer type
 __global__ void __launch_bounds__(HD * SPLIT / CSPLIT, 1) gdn_scan_fused_kernel(
@@ -132,6 +148,7 @@ __global__ void __launch_bounds__(HD * SPLIT / CSPLIT, 1) gdn_scan_fused_kernel(
     const int snap_n = per_seq_snap                    ? min(n_tokens, __ldg(d_snap_n))
                        : (h_snap && d_snap_n && seq == 0) ? min(n_tokens, __ldg(d_snap_n))
                                                           : 0;
+    const bool verify_rows = gdn_scans_verify_rows(h_snap, snap_slots);
 
     // Head-to-K-group mapping: GGUF tiled layout has head h's group = h % n_groups; HF SafeTensors
     // (Qwen3.5/3.6) grouped layout has group = h / (n_heads/n_groups). grouped_layout=1 selects HF.
@@ -281,6 +298,7 @@ __global__ void __launch_bounds__(HD * SPLIT / CSPLIT, 1) gdn_scan_fused_kernel(
             for (int off = 1; off < SPLIT; off <<= 1)
                 y_partial += __shfl_xor_sync(0xffffffffu, y_partial, off);
         }
+        gdn_verify_row_round<StateT>(H_reg, verify_rows);
 
         if (part == 0) {
             const float out_val = y_partial * scale;

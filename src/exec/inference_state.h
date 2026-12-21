@@ -2,6 +2,7 @@
 
 #include "compute/rope.h"  // MRopeParams
 #include "core/tensor.h"
+#include "exec/attention/decode_attn_plan.h"  // DecodeAttnPlan
 #include "memory/kv_cache.h"     // KVCache
 #include "memory/ssm_state.h"    // SSMState
 #include <cuda_runtime.h>
@@ -107,6 +108,14 @@ struct InferenceState {
     // and row-replicated block_tables. is_prefill stays true so non-attention code keeps
     // chunk-forward semantics.
     bool chunk_decode_attn = false;
+    // Hybrid / MoE verify chunk: only the attention takes the rows as same-KV sequences (row tables, per-row
+    // context lens), so each row reads the paged decode kernel like the step; the rest stays one sequence.
+    const int* attn_row_block_tables = nullptr;
+    const int* attn_row_ctx_lens = nullptr;
+    int attn_row_max_blocks = 0;
+    DecodeAttnPlan
+        attn_row_plan{};        // the batch-1 step graph's plan the rows follow (decode_attn_row_plan_ctx)
+    int attn_row_plan_ctx = 0;  // captured verify: every row's plan context (a graph key); 0 = per row
     // Spec-verify chunk forward (#998): small-M GEMMs may read the NVFP4 decode overlay
     // (one weight pass per MR tile) instead of the M>1 prefill dequant path, since on GGUF
     // K-quants the per-chunk dequant cost made speculation net-negative. Set for every verify

@@ -172,7 +172,8 @@ private:
     // by SSMState::max_sequences (verify is batch-1-gated). Group rows is
     // the grouped recurrent geometry (rows per candidate group on a hybrid,
     // 0 = linear): the scan bakes gridDim.y = W and the per-group row count.
-    std::map<std::tuple<int, int, int, int>, SpecVerifyGraph> graphs_;
+    // Attention plan: the rows' decode_attn_plan_ctx (0 = no per-row attention route).
+    std::map<std::tuple<int, int, int, int, int>, SpecVerifyGraph> graphs_;
     int capture_ctx_cap_ = -1;  // resolved capacity; -1 = unresolved, 0 = disabled
     uint64_t capture_ws_gen_ = 0;
     int capture_failures_ = 0;

@@ -332,6 +332,28 @@ void AttnLayerPass::prepare_attention() {
 // Prefill attention for ONE sequence's rows (prefill_attend_seq, executor_attention_prefill.cpp):
 // non-ragged callers pass bt_flat=nullptr, keeping write_kv_cache on its historical default path.
 void AttnLayerPass::attend() {
+    if (state.spec_verify_chunk && state.attn_row_block_tables != nullptr && !state.ragged_prefill()) {
+        // Verify rows: one batch-1 paged decode per row at its own context and the batch-1 step's split-K
+        // plan (decode_attn_row_plan_ctx), so each row's bits are the decode step's.
+        for (int i = 0; i < n; ++i) {
+            InferenceState row = state;
+            row.n_sequences = 1;
+            row.n_tokens = 1;
+            row.positions = state.positions + i;
+            row.block_tables = state.attn_row_block_tables +
+                               (static_cast<ptrdiff_t>(i) * state.attn_row_max_blocks);
+            row.context_lens = state.attn_row_ctx_lens + i;
+            row.max_blocks_per_seq = state.attn_row_max_blocks;
+            row.max_context_len = state.attn_row_plan_ctx > 0
+                                      ? state.attn_row_plan_ctx
+                                      : decode_attn_row_plan_ctx(state.attn_row_plan,
+                                                                 state.prefill_offset + 1 + i);
+            row.chunk_decode_attn = true;
+            decode_attend(row, 1, i, qv.slice(i, i + 1), kk.slice(i, i + 1), vv.slice(i, i + 1),
+                          ao.slice(i, i + 1), row.block_tables);
+        }
+        return;
+    }
     if (state.is_prefill && !state.chunk_decode_attn) {
         if (state.ragged_prefill())
             attend_ragged();

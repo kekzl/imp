@@ -46,8 +46,11 @@ __global__ void gdn_factor_fold_kernel(char* __restrict__ h_pool, int64_t slot_s
         StateT* p = H_col + (static_cast<ptrdiff_t>(s) * head_dim);
         float v = static_cast<float>(*p);
         for (int r = 0; r < kGdnFactorFoldMaxRows; r++)
-            if (g[r] != 0.0f)
+            if (g[r] != 0.0f) {
                 v = (g[r] * v) + (k[r][s] * delta_d[r]);
+                if constexpr (std::is_same_v<StateT, __nv_bfloat16>)  // per row, as the verify scan rounds
+                    v = __bfloat162float(__float2bfloat16(v));
+            }
         *p = static_cast<StateT>(v);
     }
 }

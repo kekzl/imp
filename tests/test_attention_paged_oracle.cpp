@@ -13,6 +13,7 @@
 #include "compute/attention_paged.h"
 #include "core/tensor.h"
 #include "core/process_diag.h"
+#include "exec/attention/decode_attn_plan.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -183,6 +184,7 @@ struct PathCtx {
     int n_sinks = 0;            // StreamingLLM sinks; > 0 needs sliding_window > 0
     float softcap = 0.0f;       // NVFP4 path only (no softcap in the fp64 reference)
     PagedSplitKScratch splitk;  // null = no split-K
+    int plan_ctx = 0;           // max_context_len the split plan sizes on; 0 = kv_len
     void clear_o() const { cudaMemset(d_o, 0, q_elems * sizeof(half)); }
     Tensor O() const { return f16_tensor(d_o, {1, 1, n_heads, head_dim}); }
     // The decode fields every policy shares; a policy adds its scales (and softcap).
@@ -195,7 +197,7 @@ struct PathCtx {
                 .context_lens = d_ctx,
                 .block_size = BLOCK_SIZE,
                 .scale = scale,
-                .max_context_len = kv_len,
+                .max_context_len = plan_ctx > 0 ? plan_ctx : kv_len,
                 .sliding_window = sliding_window,
                 .stream = stream,
                 .max_blocks_per_seq = num_blocks,
@@ -1258,6 +1260,77 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
         }
     }
     process_diag_set_paged_nvfp4_mma(64);
+    cudaFree(d_scratch);
+    cudaStreamDestroy(stream);
+}
+
+// A spec-verify attention row plans on the batch-1 step graph's baked context (decode_attn_row_plan_ctx):
+// at kv_len 300 under the prewarm capture (bucket 1024, baked 1009, 15 splits) its bits equal the step's,
+// and its own context (4 splits) differs, so a row planning on its own context fails here.
+TEST(PagedNvfp4Mma, VerifyRowFollowsTheStepPlan) {
+    cudaStream_t stream;
+    cudaStreamCreate(&stream);
+    const size_t scratch_bytes = (size_t)16 << 20;
+    void* d_scratch = nullptr;
+    cudaMalloc(&d_scratch, scratch_bytes);
+    const int nh = 16, nkv = 2, hd = 256;
+    const DecodeAttnPlan step{.bucket = 1024, .baked_ctx = 1009};
+    for (int kv_len : {300, 777}) {
+        const int num_blocks = (kv_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        const size_t q_elems = (size_t)nh * hd, tok = (size_t)nkv * hd;
+        std::vector<half> Qh(q_elems), Kh(kv_len * tok), Vh(kv_len * tok);
+        lcg_fill(Qh, 0x51u + kv_len, 2.0f);
+        lcg_fill(Kh, 0x52u + kv_len, 2.0f);
+        lcg_fill(Vh, 0x53u + kv_len, 1.0f);
+        std::vector<int> bt(num_blocks);
+        for (int i = 0; i < num_blocks; i++)
+            bt[i] = i;
+        std::vector<double> ref;
+        ref_decode_f64(Qh, Kh, Vh, ref, kv_len, nh, nkv, hd, 1.0f / std::sqrt((float)hd));
+        int* d_bt = static_cast<int*>(up(bt.data(), num_blocks * sizeof(int)));
+        int* d_ctx = static_cast<int*>(up(&kv_len, sizeof(int)));
+        void* d_q = up(Qh.data(), q_elems * sizeof(half));
+        void* d_o = nullptr;
+        cudaMalloc(&d_o, q_elems * sizeof(half));
+        PathCtx c{stream,
+                  kv_len,
+                  nh,
+                  nkv,
+                  hd,
+                  num_blocks,
+                  1.0f / std::sqrt((float)hd),
+                  q_elems,
+                  &Kh,
+                  &Vh,
+                  &ref,
+                  f16_tensor(d_q, {1, 1, nh, hd}),
+                  d_o,
+                  d_bt,
+                  d_ctx,
+                  {},
+                  {},
+                  {},
+                  {}};
+        c.splitk = {.ptr = d_scratch, .size = scratch_bytes};
+        process_diag_set_paged_nvfp4_mma(64);
+        const auto run = [&](int plan) {
+            c.plan_ctx = plan;
+            const ErrStats e = PathNVFP4::run(c);
+            EXPECT_LT(e.max_rel, PathNVFP4::envelope()) << "plan " << plan << ": " << e.str();
+            return read_o(d_o, q_elems);
+        };
+        const std::vector<float> o_step = run(step.baked_ctx);
+        const std::vector<float> o_row = run(decode_attn_row_plan_ctx(step, kv_len));
+        const std::vector<float> o_own = run(kv_len);
+        SCOPED_TRACE("kv_len " + std::to_string(kv_len));
+        EXPECT_EQ(memcmp(o_row.data(), o_step.data(), q_elems * sizeof(float)), 0) << "row bits != step bits";
+        EXPECT_NE(memcmp(o_own.data(), o_step.data(), q_elems * sizeof(float)), 0)
+            << "the own-context plan matched the step's: the test cannot tell the plans apart";
+        cudaFree(d_q);
+        cudaFree(d_o);
+        cudaFree(d_bt);
+        cudaFree(d_ctx);
+    }
     cudaFree(d_scratch);
     cudaStreamDestroy(stream);
 }
