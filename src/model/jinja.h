@@ -183,6 +183,11 @@ private:
     std::vector<value_type> items_;
 };
 
+// Python str items: one entry per code point; a byte that starts no valid sequence is its own entry.
+std::vector<std::string> utf8_chars(const std::string& s);
+// JSON text as a value (jinja_from_json.cpp); null for text that is not JSON, 128 nesting levels.
+Value value_from_json(const std::string& json_str);
+
 inline Value Value::object(std::initializer_list<std::pair<std::string, Value>> items) {
     auto obj = std::make_shared<ObjectMap>();
     for (const auto& [k, v] : items)

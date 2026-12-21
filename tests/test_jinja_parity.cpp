@@ -79,6 +79,7 @@ TEST(JinjaParity, Flint) { check_template("flint.json"); }
 TEST(JinjaParity, KimiLinear) { check_template("kimi_linear.json"); }
 TEST(JinjaParity, GptOss) { check_template("gpt_oss.json"); }
 TEST(JinjaParity, Qwen4) { check_template("qwen4.json"); }
+TEST(JinjaParity, MuseGlimmer) { check_template("muse_glimmer.json"); }
 
 TEST(JinjaParity, Probes) {
     const ojson fx = load("probes.json");

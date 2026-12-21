@@ -54,8 +54,8 @@ only where the loaded model's chat template has a grammar for it:
 
 | `tool_choice` | enforced on |
 |---|---|
-| `"required"` | `chatml` |
-| a named function | `chatml`, `llama3`, `harmony` (gpt-oss) |
+| `"required"` | `chatml`, `muse` |
+| a named function | `chatml`, `llama3`, `harmony` (gpt-oss), `muse` |
 | `"auto"` / `"none"` / absent | nothing to enforce, every family |
 
 Gemma-4 (`gemma` with the `<|tool_call>` token) serves `"required"` and a named function unconstrained and parses the reply as `"auto"`, as vLLM's `gemma4` parser does (`supports_required_and_named = False`, B-143): a call to another declared function comes back as that call, a reply without a call as content. gemma-3 has no `<|tool_call>` token: both stay a 400 there, the body naming the family and the families that enforce.
@@ -66,6 +66,15 @@ Named-function envelopes forced on the bare-args families (#2279), body = the fu
 |---|---|---|
 | `llama3` | `<function=NAME>` | `</function>` |
 | `harmony` | `<\|channel\|>commentary to=functions.NAME <\|constrain\|>json<\|message\|>` | `<\|call\|>` |
+
+`muse` (Muse Glimmer), forced call = regex over the whole reply (`tools/imp-server/tool_call_atem_pattern.cpp`):
+
+| item | rule |
+|---|---|
+| shape | one `to=NAME` message with one `<atem:function_calls>` block, no reasoning before it |
+| parameters | required ones present, scalars and enums typed, strings free, arrays / objects from their bracket on |
+| pattern above 8 KiB | one untyped body for all tools |
+| `response_format` / regex / grammar together with tools | 400 |
 
 On every other family (measurement: 10 requests @ temperature 0.7 with one `get_weather` function):
 
@@ -95,6 +104,8 @@ Measurement on `gpt-oss-20b-mxfp4`, `tool_choice: "auto"` (10 requests each):
 
 `tool_choice: "required"` on `harmony` and `gemma` is still a 400 (the name sits in the envelope header and the FSM has no name enum there); a named function is forced (#2279).
 A call cut off by `max_tokens` still arrives as `tool_calls` / `tool_use` with `finish_reason: "length"` / `stop_reason: "max_tokens"`, as vLLM streams it: a JSON body carries the arguments sent so far, an XML `<parameter=` or GLM `<arg_key>` body its closed parameters (a cut freeform body is `{}`); a call cut before its name closes stays text.
+
+Muse Glimmer has no thinking-off: `enable_thinking: false` / `think_budget: 0` = effort `low`, reasoning runs and is dropped (as gpt-oss). `reasoning_effort` `none` / `minimal` / `off` = `low`; outside `low`..`xhigh` it is a 400.
 
 Reasoning models separate their chain of thought into `reasoning_content` (Anthropic: `thinking`) rather than emitting it as the answer.
 

@@ -39,8 +39,8 @@ struct StreamDialect {
     std::function<bool(const std::string&)> on_call_args_delta;
     std::function<bool(ParsedToolCall*)> on_call_end;
     std::function<bool(ParsedToolCall&)> on_call_buffered;
-    // Harmony (gpt-oss) reasoning-channel gate: the chat dialect drops
-    // analysis/commentary text when reasoning_format == "none"; the native
+    // Harmony (gpt-oss) and Muse reasoning gate: the chat dialect drops
+    // reasoning text when reasoning_format == "none"; the native
     // thinking dialects always emit it.
     bool harmony_reasoning_on = true;
 };

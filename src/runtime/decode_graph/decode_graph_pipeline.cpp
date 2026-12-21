@@ -20,6 +20,7 @@
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/stop/stop_and_snapshot.h"
 #include "runtime/stop_mask.h"
+#include "runtime/think_stop_logic.h"
 
 #include <algorithm>
 
@@ -116,11 +117,8 @@ void DecodeGraphRunner::finish_row_state(Request& req, int row_idx, InferenceSta
     // lacks the in-flight step's token. If that token was itself forced, advance the
     // "\n" then "</think>" sequence by one instead of repeating it (8 of 8 rows closed
     // twice at 103/104 on Qwen3.8-27B, 2026-09-15).
-    if (think_end_id >= 0 && req.pipe_inflight_force == think_end_id)
-        per.force_token = -1;
-    else if (think_newline_id >= 0 && req.pipe_inflight_force == think_newline_id &&
-             per.force_token == think_newline_id)
-        per.force_token = think_end_id;
+    per.force_token = think_logic::chained_force(per.force_token, req.pipe_inflight_force, think_end_id,
+                                                 think_newline_id, !stop_.vocab().harmony_force_seq.empty());
     req.pipe_inflight_force = per.force_token;
     // The chained step samples one output AHEAD of the host-visible count:
     // match the seed the eager path would compute after processing the

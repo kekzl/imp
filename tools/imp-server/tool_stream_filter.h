@@ -3,7 +3,7 @@
 // Streaming tool-call demux shared by OpenAI and Anthropic SSE paths: pure text-level state
 // machine (feed decoded pieces in, get content + tool calls out, in order). Dialects: ChatML
 // <tool_call>{json}</tool_call> (Qwen3.6 XML fallback), Llama3 <function=NAME>{json}</function>,
-// Gemma-4 <|tool_call>call:NAME{...}<tool_call|>.
+// Gemma-4 <|tool_call>call:NAME{...}<tool_call|>, Muse <atem:function_calls> (behind muse_reply.h).
 // JSON-layout calls stream incrementally (CALL_BEGIN once name+args start are known, then
 // CALL_ARGS_DELTA per raw byte, CALL_END at close) instead of buffering the whole body (which
 // cost 20-60s of zero SSE bytes on a large code edit); non-JSON layouts still buffer (their wire
@@ -37,6 +37,7 @@ public:
             CALL_ARGS_DELTA,  // raw argument bytes for the open call (text)
             CALL_END,         // streamed call closed (call complete; arguments =
                               //   concatenation of all deltas)
+            REASONING,        // reasoning text (muse_reply.h; this filter emits none)
         };
         Kind kind = Kind::TEXT;
         std::string text;
@@ -94,6 +95,7 @@ public:
                     fn_name_ = std::move(scan.fn_name);
                     gemma_body_ = scan.gemma_body;
                     parse_body_ = scan.parse_body;
+                    parse_calls_ = scan.parse_calls;
                     tag_buf_.clear();
                     reset_streaming_();
                     phase_ = Phase::BODY;
@@ -105,7 +107,7 @@ public:
 
                     // Incremental path: try to open + stream the arguments of
                     // a JSON-layout call while the body is still arriving.
-                    if (!gemma_body_ && stream_state_ != StreamState::REJECTED)
+                    if (!gemma_body_ && !parse_calls_ && stream_state_ != StreamState::REJECTED)
                         pump_streaming_(r);
 
                     size_t close_pos = body_buf_.find(close_tag_);
@@ -128,13 +130,17 @@ public:
                                                          : body.substr(bs, be - bs + 1);
 
                         Segment seg;
-                        std::vector<ParsedToolCall> action;  // Cohere2 array body: one CALL per element
-                        const bool is_action = !parse_body_ && !gemma_body_ && !body.empty() &&
-                                               body[0] == '[' && parse_cohere_action_calls(body, action);
+                        std::vector<ParsedToolCall>
+                            action;  // Cohere2 array / atem body: one CALL per element
+                        const bool is_action = parse_calls_ ? parse_calls_(body, action)
+                                                            : !parse_body_ && !gemma_body_ && !body.empty() &&
+                                                                  body[0] == '[' &&
+                                                                  parse_cohere_action_calls(body, action);
                         const bool parsed = is_action ||
-                                            (parse_body_ ? parse_body_(body, fn_name_, seg.call)
-                                                         : parse_stream_tool_body(body, gemma_body_, fn_name_,
-                                                                                  seg.call));
+                                            (!parse_calls_ &&
+                                             (parse_body_ ? parse_body_(body, fn_name_, seg.call)
+                                                          : parse_stream_tool_body(body, gemma_body_,
+                                                                                   fn_name_, seg.call)));
                         if (is_action) {
                             for (auto& a : action) {
                                 Segment s;
@@ -159,6 +165,7 @@ public:
                     fn_name_.clear();
                     gemma_body_ = false;
                     parse_body_ = nullptr;
+                    parse_calls_ = nullptr;
                     reset_streaming_();
                     phase_ = Phase::CONTENT;
                     trim_ws_ = true;  // drop cosmetic ws after the close marker
@@ -186,6 +193,22 @@ public:
         if (f == "stop")
             return finish_as_call(tc);
         return f == "length" && finish_as_truncated_call(tc);
+    }
+
+    // close(): the message this text belongs to has ended (muse_reply.h), the next one starts fresh. An
+    // open atem block becomes its calls. truncated (max_tokens): closed parameters only, and what is no
+    // call yet is dropped when the message was addressed to a tool; else held text is released as is.
+    Result close(bool truncated, bool addressed) {
+        Result r;
+        std::vector<ParsedToolCall> calls;
+        if (phase_ == Phase::BODY && parse_calls_ && parse_calls_(body_buf_, calls)) {
+            for (auto& c : calls)
+                r.push_back({Segment::Kind::CALL, {}, std::move(c)});
+        } else if (!(truncated && addressed)) {
+            append_text(r, finish());
+        }
+        *this = StreamToolCallFilter(family_);
+        return r;
     }
 
     // finish_as_call(): a buffered call whose stream ended at EOS before its close marker, parsed
@@ -456,6 +479,7 @@ private:
     std::string fn_name_;    // BODY, Llama3: name from the open tag
     bool gemma_body_ = false;
     decltype(ToolTagScan::parse_body) parse_body_ = nullptr;  // BODY: dialect body parser
+    decltype(ToolTagScan::parse_calls) parse_calls_ = nullptr;  // BODY: several calls in one body
     bool trim_ws_ = false;   // CONTENT: skip leading ws (right after a call)
 
     // Incremental-argument streaming state (BODY sub-state).

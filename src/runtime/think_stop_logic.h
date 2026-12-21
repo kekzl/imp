@@ -4,8 +4,11 @@
 // stop/stop_think.cpp and stop/stop_vocab.cpp for CPU unit tests.
 // StopAndSnapshot methods are thin wrappers; behaviour must stay byte-identical to them.
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,15 +49,26 @@ inline ThinkSeed seed_from_prompt_tail(std::string_view tail) {
     return start_id > vocab_size * 99 / 100;
 }
 
+// The output ends in the opener of a protocol that names the block in a header (Muse Glimmer
+// " to=self<|message|>", 3 ids; no single id says it).
+[[nodiscard]] inline bool ends_with_opener(std::span<const int32_t> output,
+                                           std::span<const int32_t> open_seq) {
+    return !open_seq.empty() && output.size() >= open_seq.size() &&
+           std::equal(open_seq.begin(), open_seq.end(),
+                      output.end() - static_cast<std::ptrdiff_t>(open_seq.size()));
+}
+
 // Counts tokens generated while inside a think block (fill_sampling_params).
 // The opener may live in the PROMPT (`<think>\n`); recount must start in-think
 // (started_in_think) or the budget never fires. currently_thinking_out returns final state.
 inline int count_reasoning_tokens(const std::vector<int32_t>& output_tokens, int32_t think_start_id,
-                                  int32_t think_end_id, bool started_in_think, bool& currently_thinking_out) {
+                                  int32_t think_end_id, bool started_in_think, bool& currently_thinking_out,
+                                  std::span<const int32_t> open_seq = {}) {
     bool currently_thinking = started_in_think;
     int n_reasoning = 0;
-    for (int32_t t : output_tokens) {
-        if (t == think_start_id)
+    for (size_t i = 0; i < output_tokens.size(); ++i) {
+        const int32_t t = output_tokens[i];
+        if (t == think_start_id || ends_with_opener({output_tokens.data(), i + 1}, open_seq))
             currently_thinking = true;
         else if (t == think_end_id)
             currently_thinking = false;
@@ -101,13 +115,13 @@ inline constexpr int kThinkUnbounded = std::numeric_limits<int>::max();
 inline int think_tokens_left(float think_budget, int32_t think_end_id, int max_tokens,
                              const std::vector<int32_t>& output_tokens, int32_t think_start_id,
                              bool started_in_think, int answer_reserve = kMaxAnswerReserve, int think_cap = 0,
-                             int budget_tokens = 0) {
+                             int budget_tokens = 0, std::span<const int32_t> open_seq = {}) {
     if (!(think_budget > 0.0f) || think_end_id < 0 || output_tokens.empty())
         return kThinkUnbounded;
     const int limit = think_limit(max_tokens, think_budget, answer_reserve, think_cap, budget_tokens);
     bool currently_thinking = false;
     int n_reasoning = count_reasoning_tokens(output_tokens, think_start_id, think_end_id, started_in_think,
-                                             currently_thinking);
+                                             currently_thinking, open_seq);
     if (!currently_thinking)
         return kThinkUnbounded;
     return n_reasoning >= limit ? 0 : limit - n_reasoning;
@@ -119,9 +133,10 @@ inline int think_tokens_left(float think_budget, int32_t think_end_id, int max_t
 inline bool should_force_think_end(float think_budget, int32_t think_end_id, int max_tokens,
                                    const std::vector<int32_t>& output_tokens, int32_t think_start_id,
                                    bool started_in_think, int answer_reserve = kMaxAnswerReserve,
-                                   int think_cap = 0, int budget_tokens = 0) {
+                                   int think_cap = 0, int budget_tokens = 0,
+                                   std::span<const int32_t> open_seq = {}) {
     return think_tokens_left(think_budget, think_end_id, max_tokens, output_tokens, think_start_id,
-                             started_in_think, answer_reserve, think_cap, budget_tokens) == 0;
+                             started_in_think, answer_reserve, think_cap, budget_tokens, open_seq) == 0;
 }
 
 // Client end-of-think (#2420, POST /v1/requests/{id}/end_thinking): forces the closer while the
@@ -153,6 +168,20 @@ inline bool should_force_think_end(float think_budget, int32_t think_end_id, int
     }
     const bool nl_done = newline_id < 0 || last_token == newline_id;
     return nl_done ? think_end_id : newline_id;
+}
+
+// The force of a CHAINED pipeline step, decided from an output that lacks the in-flight token. "\n" then
+// </think> moves on by one here; a forced sequence already moved its own index and is left alone (with it
+// the old rule dropped the token after <|end|>).
+[[nodiscard]] inline int32_t chained_force(int32_t force, int32_t inflight, int32_t think_end_id,
+                                           int32_t newline_id, bool sequence) {
+    if (sequence)
+        return force;
+    if (think_end_id >= 0 && inflight == think_end_id)
+        return -1;
+    if (newline_id >= 0 && inflight == newline_id && force == newline_id)
+        return think_end_id;
+    return force;
 }
 
 // Fallback for tokenizers that ship <think>/</think> as added_tokens with
