@@ -1,6 +1,7 @@
 // Decode graph re-capture points (#2182): runtime/decode_graph_ctx.h is header-only.
 // Two identical requests in one engine must re-capture at the same contexts under
 // runtime.deterministic; the default keeps the growth-only high-water mark (#948).
+#include "exec/attention/decode_attn_plan.h"
 #include "runtime/decode_graph_ctx.h"
 
 #include <gtest/gtest.h>
@@ -77,4 +78,21 @@ TEST(DecodeGraphCtx, BatchKeyOfRequestsMatchesIds) {
     const std::vector<const R*> reqs{&r3, &r4};
     const std::array<int, 2> ids{3, 4};
     EXPECT_EQ(decode_graph_batch_key_of(reqs), decode_graph_batch_key(ids));
+}
+
+// Spec-verify attention rows plan like the batch-1 step graph (exec/attention/decode_attn_plan.h).
+TEST(DecodeGraphCtx, VerifyRowPlanFollowsTheStepCapture) {
+    EXPECT_EQ(decode_attn_row_plan_ctx({}, 300), 300)
+        << "no capture: the eager step plans on its live context";
+    const DecodeAttnPlan prewarm{.bucket = 1024, .baked_ctx = 1009};
+    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 31), 1009);
+    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 1024), 1009);
+    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 1025), 1025) << "past the bucket: where decoding re-captures";
+    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 1500), 1025);
+    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 3000), 2049);
+    EXPECT_EQ(decode_attn_plan_ctx(129), 129);
+    EXPECT_EQ(decode_attn_plan_ctx(256), 129);
+    EXPECT_EQ(decode_attn_plan_ctx(257), 257);
+    for (int c = 3; c <= 4096; ++c)
+        EXPECT_EQ(decode_attn_plan_ctx(c), (decode_graph_bucket_pow2(c) / 2) + 1) << c;
 }

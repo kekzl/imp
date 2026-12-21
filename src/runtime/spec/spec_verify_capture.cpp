@@ -23,6 +23,7 @@
 // free_graphs).
 
 #include "runtime/spec/spec_verifier.h"
+#include "runtime/spec/spec_verify_state.h"
 
 #include "compute/gemm.h"
 #include "core/config/diagnostics.h"
@@ -188,7 +189,8 @@ bool SpecVerifier::captured_forward(InferenceState& state, Tensor& logits_out, c
     const bool batched_verify = state.ssm_out_slots != nullptr && state.ssm_snap_slots != nullptr;
     const int rec_slot = (state.ssm_state && !batched_verify) ? state.ssm_seq_id : -1;
     const int grouped_rows = state.ssm_grouped_chunk() ? state.ssm_seq_tokens : 0;
-    auto& slot = graphs_[{state.n_tokens, state.ctx_capacity, rec_slot, grouped_rows}];
+    auto& slot =
+        graphs_[{state.n_tokens, state.ctx_capacity, rec_slot, grouped_rows, state.attn_row_plan_ctx}];
     if (slot.exec) {
         // diagnostics.spec_capture_fidelity: verifies a cached graph reproduces
         // an eager forward of the same state (restores the recurrent slab
@@ -336,6 +338,113 @@ bool SpecVerifier::capture_into(SpecVerifyGraph& slot, InferenceState& state, Te
         state.n_tokens, state.ctx_capacity, rec_slot, ms(t_cap0, t_inst0), ms(t_inst0, t_launch0),
         ms(t_launch0, std::chrono::steady_clock::now()));
     return true;
+}
+
+namespace {
+bool bind_h2d_ok(cudaError_t err, const char* op) {
+    if (err != cudaSuccess) {
+        IMP_LOG_ERROR("spec-ngram: %s failed: %s", op, cudaGetErrorString(err));
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
+// Dense, non-MoE, non-MLA, no SWA sizing: the chunk rows can ride the batched-decode attention (#964).
+bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing) {
+    return !hybrid && !model.profile().is_moe && !model.config().is_mla() && !swa_sizing;
+}
+
+// Hybrid / MoE: only the attention takes the rows, one batch-1 paged decode per row at its own context.
+bool attn_rows_route_ok(const Model& model, bool decode_attn_route, bool mc_on, bool swa_sizing) {
+    return !decode_attn_route && !mc_on && !model.config().is_mla() && !swa_sizing;
+}
+
+void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch, KVCache* kv,
+                       const VerifyDevPtrs& d, bool skip_lm_head, int ctx_tier) {
+    state.token_ids = d.tokens;
+    state.positions = d.positions;
+    state.n_tokens = ch.chunk_pad;
+    state.kv_cache = kv;
+    state.block_tables = d.block_table;
+    state.block_tables_swa = d.block_table_swa;
+    state.context_lens = d.context_len;
+    state.max_context_len = ch.ctx_len;
+    state.n_sequences = 1;
+    state.max_blocks_per_seq = 0;
+    state.is_prefill = true;
+    state.prefill_offset = ch.p0;
+    state.spec_verify_chunk = true;
+    state.attn_row_block_tables = nullptr;  // bind_decode_attn_route sets them for this verify only
+    state.attn_row_ctx_lens = nullptr;
+    state.attn_row_max_blocks = 0;
+    state.attn_row_plan = {};
+    state.attn_row_plan_ctx = 0;
+    // greedy_argmax_all projects every chunk row; the fidelity diagnostic compares the forward's own logits.
+    state.skip_lm_head = skip_lm_head;
+    if (ch.capture_on) {
+        // The tier (not the full capacity) sizes the baked gather grids; the
+        // executor scratch covers the full capacity, so any tier fits it.
+        state.ctx_capacity = ctx_tier;
+        state.d_past_len = d.past_len;
+        state.d_chunk_len = d.chunk_len;
+    }
+}
+
+// #964 decode-attention route: present the chunk rows as n same-KV
+// "sequences" with per-row context lens (p0+1+i) and row-replicated
+// block tables; causality holds by construction, and run_attention
+// takes the batched-decode split-K path (quantized-KV direct reads,
+// context split across CTAs) instead of the small-M prefill FA2 tile +
+// full-context FP16 KV gather.
+void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
+                            const std::vector<int>& block_table, int32_t* h_row_tables, int row_cap,
+                            int* d_row_tables, int* d_row_ctx_lens, int ctx_tier, cudaStream_t stream,
+                            bool attn_only, const DecodeAttnPlan& step_plan) {
+    // Row ctx lens were staged with the chunk metadata above (pads and
+    // short-candidate tails attend 1 token: their output is never read,
+    // and a 1-token walk keeps the per-row KV traffic at real-chunk
+    // cost). Only the row-replicated tables remain: pinned staging,
+    // one H2D of the used region.
+    for (int i = 0; i < ch.chunk_pad; ++i)
+        std::copy(block_table.begin(), block_table.end(), h_row_tables + (static_cast<size_t>(i) * row_cap));
+    // mc: alias each candidate's written block indices [mc_bp ..
+    // mc_bp + mc_n_priv) to its private appended blocks: reads of the
+    // committed prefix stay canonical, writes are candidate-isolated.
+    if (ch.mc_on) {
+        for (int i = 0; i < ch.chunk_len; ++i) {
+            const int c = i / ch.mc_rows_per_cand;
+            int32_t* row = h_row_tables + (static_cast<size_t>(i) * row_cap);
+            for (int t = 0; t < ch.mc_n_priv; ++t)
+                row[ch.mc_bp + t] = block_table[ch.mc_priv_base + (c * ch.mc_n_priv) + t];
+        }
+    }
+    if (bind_h2d_ok(cudaMemcpyAsync(d_row_tables, h_row_tables,
+                                    static_cast<size_t>(ch.chunk_pad) * row_cap * sizeof(int32_t),
+                                    cudaMemcpyHostToDevice, stream),
+                    "row block tables H2D")) {
+        if (attn_only) {  // the rows ride decode_attend one by one at their own context (live lens)
+            state.attn_row_block_tables = d_row_tables;
+            state.attn_row_ctx_lens = d_row_ctx_lens;
+            state.attn_row_max_blocks = row_cap;
+            state.attn_row_plan = step_plan;
+            state.attn_row_plan_ctx = ch.capture_on ? decode_attn_row_plan_ctx(step_plan, ch.p0 + 1) : 0;
+            return;
+        }
+        state.chunk_decode_attn = true;
+        state.n_sequences = ch.chunk_pad;
+        state.context_lens = d_row_ctx_lens;
+        state.block_tables = d_row_tables;
+        state.max_blocks_per_seq = row_cap;
+        // Captured graphs bake the split-K grid from max_context_len at
+        // capture time: bake the tier ceiling so later replays in the
+        // same tier stay covered (per-row device lens bound the real
+        // work; #948/#950 pow2-bucket class).
+        if (ch.capture_on)
+            state.max_context_len = ctx_tier;
+    }
+    // On H2D failure the state keeps the plain single-sequence chunk
+    // fields and the FA2 prefill path serves the forward (correct, slow).
 }
 
 }  // namespace imp

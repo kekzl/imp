@@ -111,17 +111,17 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
     cudaMemcpy(d_snap_n, &snap_row, sizeof(int), cudaMemcpyHostToDevice);
 
     half* const y16 = d_y;
-    auto scan = [&](int v, StateT* h, int n, StateT* snap, const int* snap_n, int64_t off = 0) {
+    auto scan = [&](int v, StateT* h, int n, StateT* snap, const int* snap_n, int64_t off = 0, int r0 = 0) {
         if constexpr (std::is_same_v<StateT, float>) {
             if (v == kFusedF32)
-                gdn_scan_fused_f32({.conv_f32 = d_conv,
+                gdn_scan_fused_f32({.conv_f32 = d_conv + (static_cast<size_t>(r0) * conv_channels),
                                     .conv_channels = conv_channels,
-                                    .alpha = d_a,
-                                    .beta = d_b,
+                                    .alpha = d_a + (static_cast<size_t>(r0) * kHeads),
+                                    .beta = d_b + (static_cast<size_t>(r0) * kHeads),
                                     .A_log = d_Alog,
                                     .dt_bias = d_dtb,
                                     .h_state = h,
-                                    .y = y16,
+                                    .y = y16 + (static_cast<size_t>(r0) * kHeads * kHeadDim),
                                     .n_tokens = n,
                                     .n_heads = kHeads,
                                     .head_dim_ssm = kHeadDim,
@@ -135,14 +135,14 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                     .snap2_off = off,
                                     .snap_count = count});
             else
-                gdn_scan_chunkwise_f32({.conv_f32 = d_conv,
+                gdn_scan_chunkwise_f32({.conv_f32 = d_conv + (static_cast<size_t>(r0) * conv_channels),
                                         .conv_channels = conv_channels,
-                                        .alpha = d_a,
-                                        .beta = d_b,
+                                        .alpha = d_a + (static_cast<size_t>(r0) * kHeads),
+                                        .beta = d_b + (static_cast<size_t>(r0) * kHeads),
                                         .A_log = d_Alog,
                                         .dt_bias = d_dtb,
                                         .h_state = h,
-                                        .y = y16,
+                                        .y = y16 + (static_cast<size_t>(r0) * kHeads * kHeadDim),
                                         .n_tokens = n,
                                         .n_heads = kHeads,
                                         .head_dim_ssm = kHeadDim,
@@ -157,14 +157,14 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
                                         .snap_count = count},
                                        64);
         } else {
-            gdn_scan_fused_bf16({.conv_f32 = d_conv,
+            gdn_scan_fused_bf16({.conv_f32 = d_conv + (static_cast<size_t>(r0) * conv_channels),
                                  .conv_channels = conv_channels,
-                                 .alpha = d_a,
-                                 .beta = d_b,
+                                 .alpha = d_a + (static_cast<size_t>(r0) * kHeads),
+                                 .beta = d_b + (static_cast<size_t>(r0) * kHeads),
                                  .A_log = d_Alog,
                                  .dt_bias = d_dtb,
                                  .h_state = h,
-                                 .y = y16,
+                                 .y = y16 + (static_cast<size_t>(r0) * kHeads * kHeadDim),
                                  .n_tokens = n,
                                  .n_heads = kHeads,
                                  .head_dim_ssm = kHeadDim,
@@ -180,7 +180,9 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
         }
     };
     scan(variant, d_chunk_h, rows, d_snap, d_snap_n, snap2_off);
-    scan(kFusedF32, d_one_h, ref_rows, nullptr, nullptr);
+    // The reference is the M = 1 decode steps: one row per scan, the state stored and reloaded in between.
+    for (int r = 0; r < ref_rows; ++r)
+        scan(kFusedF32, d_one_h, 1, nullptr, nullptr, 0, r);
     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
 
     std::vector<StateT> snap(h_elems), one_row(h_elems);
@@ -203,7 +205,8 @@ void check_snapshot_is_row_state(int variant, int rows = kRows, int snap_row = 1
     if (second) {
         // The first slab still holds the state after snap_row rows.
         cudaMemcpy(d_one_h, h0.data(), h_elems * sizeof(StateT), cudaMemcpyHostToDevice);
-        scan(kFusedF32, d_one_h, snap_row, nullptr, nullptr);
+        for (int r = 0; r < snap_row; ++r)
+            scan(kFusedF32, d_one_h, 1, nullptr, nullptr, 0, r);
         ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
         cudaMemcpy(snap.data(), d_snap, h_elems * sizeof(StateT), cudaMemcpyDeviceToHost);
         cudaMemcpy(one_row.data(), d_one_h, h_elems * sizeof(StateT), cudaMemcpyDeviceToHost);

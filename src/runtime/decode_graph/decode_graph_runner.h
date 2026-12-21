@@ -225,6 +225,10 @@ public:
     // runs first when a device-resident layer is uncovered (#2180). Init time, once per load.
     void check_moe_decode_cache_coverage(const std::function<void()>& demote) const;
 
+    // The batch-1 step graph's attention split plan, recorded at its capture (DecodeStep); spec-verify rows
+    // plan on it (decode_attn_row_plan_ctx) so each row's bits are the step's.
+    DecodeAttnPlan step1_attn_plan;
+
 private:
     // Append KV blocks needed for the chained step (host ctx + 1) and stage
     // the block-table patches into the mapped-pinned set of `parity`.

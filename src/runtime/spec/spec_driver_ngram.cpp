@@ -45,6 +45,8 @@
 #include "memory/vram_allocator.h"
 #include "model/model.h"
 #include "runtime/config.h"
+#include "runtime/decode_graph/decode_graph_runner.h"  // step1_attn_plan
+#include "runtime/spec/spec_verify_state.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/spec/spec_constrained_rows.h"
 #include "runtime/stop/stop_and_snapshot.h"
@@ -144,11 +146,6 @@ bool shallow_at_long_ctx(int draft_len, const Request& req, bool hybrid, const M
                          const cfg::Speculative& scfg) {
     return draft_len < 2 && req.context_len() > cfg::kSpecShallowDraftCtx && !hybrid &&
            !(model.profile().is_moe && scfg.moe && model.profile().moe_experts_nvfp4);
-}
-
-// Dense, non-MoE, non-MLA, no SWA sizing: the chunk rows can ride the batched-decode attention (#964).
-bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing) {
-    return !hybrid && !model.profile().is_moe && !model.config().is_mla() && !swa_sizing;
 }
 
 // Token-recycling draft from the last emitted token: route (a) candidate rows when open and wide, else a
@@ -341,90 +338,6 @@ bool upload_chunk(int32_t* d_stage, const int32_t* h_stage, int cap, int* d_bt, 
              !cuda_ok(cudaMemcpyAsync(d_bt_swa, swa_bt.data(), static_cast<int>(swa_bt.size()) * sizeof(int),
                                       cudaMemcpyHostToDevice, stream),
                       "swa block table H2D"));
-}
-
-// Device pointers the verify forward reads (staged by upload_chunk).
-struct VerifyDevPtrs {
-    int32_t* tokens;
-    int* positions;
-    int* block_table;
-    int* block_table_swa;  // nullptr without an SWA table
-    int* context_len;
-    int* past_len;
-    int* chunk_len;
-};
-
-void fill_verify_state(InferenceState& state, const VerifyChunk& ch, KVCache* kv, const VerifyDevPtrs& d,
-                       bool skip_lm_head, int ctx_tier) {
-    state.token_ids = d.tokens;
-    state.positions = d.positions;
-    state.n_tokens = ch.chunk_pad;
-    state.kv_cache = kv;
-    state.block_tables = d.block_table;
-    state.block_tables_swa = d.block_table_swa;
-    state.context_lens = d.context_len;
-    state.max_context_len = ch.ctx_len;
-    state.n_sequences = 1;
-    state.max_blocks_per_seq = 0;
-    state.is_prefill = true;
-    state.prefill_offset = ch.p0;
-    state.spec_verify_chunk = true;
-    // greedy_argmax_all projects every chunk row; the fidelity diagnostic compares the forward's own logits.
-    state.skip_lm_head = skip_lm_head;
-    if (ch.capture_on) {
-        // The tier (not the full capacity) sizes the baked gather grids; the
-        // executor scratch covers the full capacity, so any tier fits it.
-        state.ctx_capacity = ctx_tier;
-        state.d_past_len = d.past_len;
-        state.d_chunk_len = d.chunk_len;
-    }
-}
-
-// #964 decode-attention route: present the chunk rows as n same-KV
-// "sequences" with per-row context lens (p0+1+i) and row-replicated
-// block tables; causality holds by construction, and run_attention
-// takes the batched-decode split-K path (quantized-KV direct reads,
-// context split across CTAs) instead of the small-M prefill FA2 tile +
-// full-context FP16 KV gather.
-void bind_decode_attn_route(InferenceState& state, const VerifyChunk& ch, const std::vector<int>& block_table,
-                            int32_t* h_row_tables, int row_cap, int* d_row_tables, int* d_row_ctx_lens,
-                            int ctx_tier, cudaStream_t stream) {
-    // Row ctx lens were staged with the chunk metadata above (pads and
-    // short-candidate tails attend 1 token: their output is never read,
-    // and a 1-token walk keeps the per-row KV traffic at real-chunk
-    // cost). Only the row-replicated tables remain: pinned staging,
-    // one H2D of the used region.
-    for (int i = 0; i < ch.chunk_pad; ++i)
-        std::copy(block_table.begin(), block_table.end(), h_row_tables + (static_cast<size_t>(i) * row_cap));
-    // mc: alias each candidate's written block indices [mc_bp ..
-    // mc_bp + mc_n_priv) to its private appended blocks: reads of the
-    // committed prefix stay canonical, writes are candidate-isolated.
-    if (ch.mc_on) {
-        for (int i = 0; i < ch.chunk_len; ++i) {
-            const int c = i / ch.mc_rows_per_cand;
-            int32_t* row = h_row_tables + (static_cast<size_t>(i) * row_cap);
-            for (int t = 0; t < ch.mc_n_priv; ++t)
-                row[ch.mc_bp + t] = block_table[ch.mc_priv_base + (c * ch.mc_n_priv) + t];
-        }
-    }
-    if (cuda_ok(cudaMemcpyAsync(d_row_tables, h_row_tables,
-                                static_cast<size_t>(ch.chunk_pad) * row_cap * sizeof(int32_t),
-                                cudaMemcpyHostToDevice, stream),
-                "row block tables H2D")) {
-        state.chunk_decode_attn = true;
-        state.n_sequences = ch.chunk_pad;
-        state.context_lens = d_row_ctx_lens;
-        state.block_tables = d_row_tables;
-        state.max_blocks_per_seq = row_cap;
-        // Captured graphs bake the split-K grid from max_context_len at
-        // capture time: bake the tier ceiling so later replays in the
-        // same tier stay covered (per-row device lens bound the real
-        // work; #948/#950 pow2-bucket class).
-        if (ch.capture_on)
-            state.max_context_len = ctx_tier;
-    }
-    // On H2D failure the state keeps the plain single-sequence chunk
-    // fields and the FA2 prefill path serves the forward (correct, slow).
 }
 
 // Seed each candidate's private partial block with the committed
@@ -891,6 +804,15 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     // below.
     const int bucket = ver.capture_bucket(ch.chunk_len);
     ch.capture_on = !svc_.swa_sizing_active && ver.capture_ready(ch.p0 + bucket, bucket);
+    // A captured verify bakes each attention row's split plan: rows with two step plans run eager.
+    const bool rows_route = attn_rows_route_ok(*svc_.model,
+                                               decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
+                                                                    svc_.swa_sizing_active),
+                                               ch.mc_on, svc_.swa_sizing_active);
+    if (ch.capture_on && rows_route &&
+        decode_attn_row_plan_ctx(graph_.step1_attn_plan, ch.p0 + 1) !=
+            decode_attn_row_plan_ctx(graph_.step1_attn_plan, ch.p0 + bucket))
+        ch.capture_on = false;
     plan_chunk_blocks(ch, bucket, mc.size());
     if (!grow_chunk_kv(kvm, req.id, ch, svc_.swa_sizing_active)) {
         spec_.count_miss();
@@ -931,6 +853,8 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
     // hybrid scan needs the chunk-forward semantics).
     const bool decode_attn_route = decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
                                                         svc_.swa_sizing_active);
+    const bool attn_rows_route = attn_rows_route_ok(*svc_.model, decode_attn_route, ch.mc_on,
+                                                    svc_.swa_sizing_active);
     // Forward the chunk through the standard continuation-prefill path.
     // Capture mode pins the workspace layout to the largest bucket so every
     // bucket's graph bakes the same activation-tensor carve.
@@ -952,9 +876,10 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
                             vb.d_past_len,
                             vb.d_chunk_len};
     fill_verify_state(state, ch, svc_.kv_cache, dev, !svc_.rc.diagnostics->spec_capture_fidelity, ctx_tier);
-    if (decode_attn_route)
+    if (decode_attn_route || attn_rows_route)
         bind_decode_attn_route(state, ch, block_table, vb.h_row_tables_pinned.as<int32_t>(), vb.table_cap,
-                               vb.d_row_block_tables.get(), vb.d_row_ctx_lens, ctx_tier, stream);
+                               vb.d_row_block_tables.get(), vb.d_row_ctx_lens, ctx_tier, stream,
+                               attn_rows_route, graph_.step1_attn_plan);
     // Declines after the KV growth: trim back to p0 (t0 not forwarded yet), count the miss.
     const auto decline = [&] {
         svc_.kv_manager->rollback(req.id, ch.p0);

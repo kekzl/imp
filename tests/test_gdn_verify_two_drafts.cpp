@@ -231,9 +231,14 @@ void run_scan_factor_row(int n_seq, int drafts) {
         const StateT* h_live_init = h_init.data() + static_cast<size_t>(live[i]) * state_elems;
         for (int n = 1; n <= T; n++) {
             cudaMemcpy(h_live, h_live_init, state_elems * sizeof(StateT), cudaMemcpyHostToDevice);
-            scan_single<StateT>(d_conv + seq_ptr(i, conv_channels), conv_channels,
-                                d_alpha + seq_ptr(i, s.n_heads), d_beta + seq_ptr(i, s.n_heads), d_Alog,
-                                d_dtb, h_live, d_y + seq_ptr(i, inner), n, s);
+            for (int r = 0; r < n; r++)  // M = 1 steps: the state stored and reloaded per row
+                scan_single<StateT>(d_conv + seq_ptr(i, conv_channels) +
+                                        (static_cast<size_t>(r) * conv_channels),
+                                    conv_channels,
+                                    d_alpha + seq_ptr(i, s.n_heads) + (static_cast<size_t>(r) * s.n_heads),
+                                    d_beta + seq_ptr(i, s.n_heads) + (static_cast<size_t>(r) * s.n_heads),
+                                    d_Alog, d_dtb, h_live,
+                                    d_y + seq_ptr(i, inner) + (static_cast<size_t>(r) * inner), 1, s);
             ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
             cudaMemcpy(one.data(), h_live, state_elems * sizeof(StateT), cudaMemcpyDeviceToHost);
             const size_t dst = static_cast<size_t>(n == T ? spare[i] : live[i]) * state_elems;
@@ -261,11 +266,12 @@ void run_scan_factor_row(int n_seq, int drafts) {
     read_pool(full);
     cudaMemcpy(y_full.data(), d_y, y_full.size() * sizeof(half), cudaMemcpyDeviceToHost);
     // ---- reference C (same batched kernel): 1 + c rows in place, the state a fold of c rows must land on.
+    // A verify launch (snapshot to the spare slots): its rows round the BF16 state like the fold.
     for (int c = 1; c <= L; c++) {
         reset_pool();
         scan_batched<StateT>(d_conv, conv_channels, d_alpha, d_beta, d_Alog, d_dtb, d_pool, d_live,
-                             static_cast<int64_t>(state_elems), d_y, s, d_lens + c, /*snap_n=*/nullptr,
-                             /*outs=*/nullptr, /*snaps=*/nullptr, /*fac_out=*/nullptr, 0);
+                             static_cast<int64_t>(state_elems), d_y, s, d_lens + c, /*snap_n=*/d_one,
+                             /*outs=*/nullptr, /*snaps=*/d_spare, /*fac_out=*/nullptr, 0);
         ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
         read_pool(part);
         for (int i = 0; i < s.n_seq; i++)

@@ -170,6 +170,16 @@ struct StepTiming {
     std::chrono::steady_clock::time_point last_end{};
 };
 StepTiming g_step_timing;
+
+// Runs the step graph and records the attention split plan a batch-1 capture baked (spec-verify rows plan on
+// it).
+void execute_step_graph(CudaGraphRunner& runner, cudaStream_t stream, int graph_idx, int bucket, int max_ctx,
+                        DecodeAttnPlan& step1_plan) {
+    const int captures = runner.capture_count();
+    (void)runner.execute(stream);  // false only without a decode fn; failures fall back to eager inside
+    if (graph_idx == 0 && runner.capture_count() != captures)
+        step1_plan = {.bucket = bucket, .baked_ctx = max_ctx};
+}
 }  // namespace
 
 bool DecodeStep::decode_graph_usable_(int n_seq) const {
@@ -334,8 +344,8 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
         graph_runner.set_decode_fn([this, &state, &logits_out](cudaStream_t s) {
             svc_.executor->forward_logits(state, logits_out, s);
         });
-        // false only without a decode fn; capture/replay failures fall back to eager inside execute().
-        (void)graph_runner.execute(dec_stream);
+        execute_step_graph(graph_runner, dec_stream, graph_idx, last_decode_max_ctx_per_graph_[graph_idx],
+                           max_ctx, graph_.step1_attn_plan);
         spec_.mtp().carry_rows(valid_decode, 0,
                                dec_stream);  // before graph_.enter chains a forward over the hidden
         spec_.dspark_stash_row(valid_decode, 0, dec_stream);
