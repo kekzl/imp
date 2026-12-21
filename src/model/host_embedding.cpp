@@ -5,7 +5,9 @@
 #include "model/weight_upload_traits.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <functional>
 #include <thread>
 
 namespace imp {
@@ -29,6 +31,30 @@ void convert_range(const void* src, QType q, size_t lo, size_t hi, uint16_t* dst
     }
 }
 
+// Rows [lo, hi) of an NVFP4 table: code * E4M3 group scale * tensor scale, then the RMS norm in FP32.
+void nvfp4_rows_to_fp16(const Tensor& emb, float rms_eps, int64_t lo, int64_t hi, uint16_t* dst) {
+    static constexpr float kFp4[16] = {0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
+                                       -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
+    const int64_t packed = emb.shape[1], k = 2 * packed;
+    std::vector<float> x(static_cast<size_t>(k));
+    for (int64_t r = lo; r < hi; ++r) {
+        const uint8_t* c = static_cast<const uint8_t*>(emb.data) + (r * packed);
+        const uint8_t* s = static_cast<const uint8_t*>(emb.scales) + (r * (packed / 8));
+        double ssq = 0.0;
+        for (int64_t b = 0; b < packed; ++b) {
+            const float scale = e4m3_to_float(s[b / 8]) * emb.tensor_scale;
+            const float even = kFp4[c[b] & 0xF] * scale, odd = kFp4[c[b] >> 4] * scale;
+            x[static_cast<size_t>(2 * b)] = even;
+            x[static_cast<size_t>((2 * b) + 1)] = odd;
+            ssq += (static_cast<double>(even) * even) + (static_cast<double>(odd) * odd);
+        }
+        const double ms = ssq / static_cast<double>(k);
+        const float inv = rms_eps > 0.0f ? static_cast<float>(1.0 / std::sqrt(ms + rms_eps)) : 1.0f;
+        for (int64_t i = 0; i < k; ++i)
+            dst[(r * k) + i] = to_half_bits(x[static_cast<size_t>(i)] * inv);
+    }
+}
+
 }  // namespace
 
 bool host_embedding_supported(QType q) {
@@ -46,26 +72,51 @@ void embedding_to_fp16(const void* src, QType q, size_t n, uint16_t* dst, unsign
         th.join();
 }
 
-bool place_embedding_on_host(Tensor& emb, std::vector<PinnedBuffer>& pins) {
-    if (!emb.data || emb.on_device || emb.ndim != 2 || !host_embedding_supported(emb.qtype))
+void nvfp4_embedding_to_fp16(const Tensor& emb, float rms_eps, uint16_t* dst, unsigned threads) {
+    const int64_t rows = emb.shape[0], packed = emb.shape[1];
+    threads = std::max(1u, threads);
+    const int64_t chunk = (rows + threads - 1) / threads;
+    std::vector<std::thread> pool;
+    for (int64_t lo = chunk; lo < rows; lo += chunk)
+        pool.emplace_back(nvfp4_rows_to_fp16, std::cref(emb), rms_eps, lo, std::min(rows, lo + chunk), dst);
+    nvfp4_rows_to_fp16(emb, rms_eps, 0, std::min(rows, chunk), dst);
+    for (auto& th : pool)
+        th.join();
+    IMP_LOG_DEBUG("token embedding: %lld NVFP4 rows of %lld decoded", static_cast<long long>(rows),
+                  static_cast<long long>(2 * packed));
+}
+
+bool place_embedding_on_host(Tensor& emb, std::vector<PinnedBuffer>& pins, float rms_eps) {
+    const bool nvfp4 = emb.qtype == QType::NVFP4 && emb.scales != nullptr && emb.shape[1] % 8 == 0;
+    if (!emb.data || emb.on_device || emb.ndim != 2 || !(nvfp4 || host_embedding_supported(emb.qtype)))
         return false;
+    if (rms_eps > 0.0f && !nvfp4)
+        return false;  // the caller refuses the load: no other table is normalized here
     const bool raw = emb.qtype == QType::Q8_0 || emb.qtype == QType::Q6_K;
-    const size_t n = static_cast<size_t>(emb.shape[0]) * static_cast<size_t>(emb.shape[1]);
+    const int64_t cols = nvfp4 ? 2 * emb.shape[1] : emb.shape[1];
+    const size_t n = static_cast<size_t>(emb.shape[0]) * static_cast<size_t>(cols);
     const size_t bytes = raw ? qtype_row_bytes(emb.qtype, emb.shape[1]) * static_cast<size_t>(emb.shape[0])
                              : n * sizeof(uint16_t);
     PinnedBuffer buf = PinnedBuffer::acquire_filled(bytes, HostPinnedKind::Mapped, [&](void* host) {
+        const unsigned threads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
         if (raw)
             std::memcpy(host, emb.data, bytes);
+        else if (nvfp4)
+            nvfp4_embedding_to_fp16(emb, rms_eps, static_cast<uint16_t*>(host), threads);
         else
-            embedding_to_fp16(emb.data, emb.qtype, n, static_cast<uint16_t*>(host),
-                              std::max(1u, std::min(16u, std::thread::hardware_concurrency())));
+            embedding_to_fp16(emb.data, emb.qtype, n, static_cast<uint16_t*>(host), threads);
     });
     if (!buf || !buf.device()) {
-        IMP_LOG_WARN("token embedding: %.1f MiB mapped pinned allocation failed, keeping it in VRAM",
-                     bytes / (1024.0 * 1024.0));
+        IMP_LOG_WARN("token embedding: %.1f MiB mapped pinned allocation failed%s", bytes / (1024.0 * 1024.0),
+                     nvfp4 ? "" : ", keeping it in VRAM");
         return false;
     }
     emb.data = buf.device();
+    if (nvfp4) {
+        emb.shape[1] = cols;
+        emb.scales = nullptr;
+        emb.tensor_scale = 1.0f;
+    }
     if (!raw)
         emb.qtype = QType::F16;
     emb.on_device = true;

@@ -347,11 +347,9 @@ static void mxfp4_prefill_gemm(const QuantScratch& qs, const WeightHandle& h, co
 // gemm.nvfp4_prompt_a16_attn: prompt rows (M>32) of an NVFP4_SFATOM attention projection read the plain
 // NVFP4 bytes (source_data + linear E4M3 source_scales, as smallm_weight_) with FP16 activations.
 static bool prompt_a16_view_ok(const WeightHandle& h, int M, bool on) {
-    const bool attn = h.kind == TensorKind::WQ || h.kind == TensorKind::WK || h.kind == TensorKind::WV ||
-                      h.kind == TensorKind::WO || h.kind == TensorKind::QKV_FUSED;
-    return on && attn && M > 32 && h.primary_tier == StorageTier::NVFP4_SFATOM && !h.source_released &&
-           h.source_data != nullptr && h.source_scales != nullptr && ((h.shape[1] * 2) % 64) == 0 &&
-           (h.shape[0] % 8) == 0;
+    return on && is_attn_projection(h.kind) && M > 32 && h.primary_tier == StorageTier::NVFP4_SFATOM &&
+           !h.source_released && h.source_data != nullptr && h.source_scales != nullptr &&
+           ((h.shape[1] * 2) % 64) == 0 && (h.shape[0] % 8) == 0;
 }
 
 GemmContext GemmRouter::gemm_ctx_(cudaStream_t stream, bool verify_small_m_routes) const {
@@ -371,7 +369,9 @@ bool GemmRouter::prefill_routes_nvfp4_sfatom_(TensorID id, int M, const GemmMode
         return true;
     if (h.primary_tier != StorageTier::NVFP4_SFATOM)
         return false;
-    if (prompt_a16_view_ok(h, M, svc_.dispatch_policy().gemm.nvfp4_prompt_a16_attn))
+    if (prompt_a16_view_ok(h, M,
+                           svc_.dispatch_policy().gemm.nvfp4_prompt_a16_attn ||
+                               attn_a16_declared(h, svc_.model->config())))
         return false;
     // #1055: small-M verify chunks divert to the batched NVFP4 GEMV overlay
     // (native branch in gemm_via_handle_) — no SfAtom activation quant.
@@ -715,11 +715,13 @@ DenseGemmFacts GemmRouter::dense_facts_(const WeightHandle& h, const Tensor& inp
         f.smallm_weight = true;
         f.smallm_k = static_cast<int>(nv.K);
     }
-    f.smallm_a4 = dispatch_policy().gemm.nvfp4_smallm_a4;
+    f.smallm_a4 = smallm_a4_for(h, svc_.model->config(), dispatch_policy().gemm.nvfp4_smallm_a4);
     f.dp4a_fits = f.M <= 64 && (h.source_qtype == QType::Q4_K || h.source_qtype == QType::Q5_K) &&
                   dp4a_dense_fits(h, ctx, f.M);
     f.prompt_a16_ok = f.in_f16 && f.out_f16 &&
-                      prompt_a16_view_ok(h, f.M, dispatch_policy().gemm.nvfp4_prompt_a16_attn) &&
+                      prompt_a16_view_ok(h, f.M,
+                                         dispatch_policy().gemm.nvfp4_prompt_a16_attn ||
+                                             attn_a16_declared(h, svc_.model->config())) &&
                       input.shape[1] == h.shape[1] * 2 && output.shape[1] == h.shape[0];
     return f;
 }

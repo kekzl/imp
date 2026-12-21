@@ -1285,6 +1285,7 @@ static bool apply_quant_declarations(Model& model, const std::unordered_map<std:
         cfg.nvfp4_group_size = nvfp4_cfg.group_size;
         cfg.is_llm_compressor_nvfp4 = (nvfp4_cfg.format == HFConfigLoader::NvFP4Format::LLM_COMPRESSOR);
         cfg.nvfp4_exclude_modules = nvfp4_cfg.exclude_modules;
+        cfg.nvfp4_attn_a16 = nvfp4_cfg.n_a16_attn_tensors > 0 && nvfp4_cfg.n_a4_attn_tensors == 0;
         std::string refusal;
         if (nvfp4_inventory_refuses(tensor_map, cfg, &refusal)) {
             IMP_LOG_ERROR("%s", refusal.c_str());

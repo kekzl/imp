@@ -251,6 +251,7 @@ set(IMP_MODEL_SOURCES
     src/model/weight_map_arch.cpp
     src/model/bailing_hybrid_tensors.cpp
     src/model/kimi_linear_tensors.cpp
+    src/model/muse_glimmer_tensors.cpp
     src/model/gdn_fused_split.cpp
     src/model/mxfp8_widen.cpp
     src/model/fp8_block_widen.cpp
@@ -1380,6 +1381,7 @@ if(IMP_BUILD_TESTS)
         # Kimi-Linear: config parse, KDA tensor rename / fusion, NVFP4 q/k/v split, without the checkpoint.
         tests/test_kimi_linear.cpp
         tests/test_flint.cpp
+        tests/test_muse_glimmer.cpp
         tests/test_weight_map_expert_gate.cpp
         tests/test_weight_map_modality_skips.cpp
         # Gemma-4 E-variants: PLE + KV-sharing config keys and tensor mapping (E4B config fixture).

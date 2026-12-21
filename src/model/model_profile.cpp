@@ -104,7 +104,8 @@ ModelProfile derive_model_profile(const Model& model, const ModelConfig& cfg) {
         p.attn_variant = ModelProfile::AttnVariant::NOPE;
     else if (is_gemma4 && !cfg.swa_layers.empty())
         p.attn_variant = ModelProfile::AttnVariant::GEMMA4_SWA;
-    else if ((is_gpt_oss || cfg.arch == ModelArch::COHERE2 || cfg.arch == ModelArch::FLINT) &&
+    else if ((is_gpt_oss || cfg.arch == ModelArch::COHERE2 || cfg.arch == ModelArch::FLINT ||
+              cfg.arch == ModelArch::MUSE_GLIMMER) &&
              !cfg.swa_layers.empty())
         p.attn_variant = ModelProfile::AttnVariant::GPTOSS_SWA;
     else

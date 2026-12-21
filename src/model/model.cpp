@@ -200,6 +200,7 @@ enum {
     kApiKimiLinear = 23,
     kApiFlint = 24,
     kApiInkling2 = 25,
+    kApiMuseGlimmer = 26,
 };
 
 // clang-format off
@@ -261,6 +262,9 @@ static constexpr ArchEntry kArchRegistry[] = {
     {ModelArch::FLINT, "flint", kApiFlint, -1, 0, -1, -1, true, false, 1.0f, 0.95f, 20, kDirect, kAsRow, "flint GGUF is not supported; load the SafeTensors checkpoint"},
     // Inkling2-Loop: no RoPE (distance bias), sigmoid router; the forward is exec/inkling_forward.cpp.
     {ModelArch::INKLING2, "inkling2_loop", kApiInkling2, -1, 0, -1, -1, true, true, 1.0f, 0.95f, 0, kDirect, kAsRow, "inkling2_loop GGUF is not supported; load the SafeTensors checkpoint"},
+    // Muse Glimmer: rotate_half RoPE on the sliding layers, norm=1 takes the FP32 residual accumulator; the block
+    // norms' 1 + W is baked in muse_glimmer_tensors.cpp (the final norm is direct). generation_config 1.0 / 0.95 / 64.
+    {ModelArch::MUSE_GLIMMER, "muse_glimmer", kApiMuseGlimmer, 1, 0, -1, 1, false, false, 1.0f, 0.95f, 64, kDirect, kAsRow, "muse_glimmer GGUF is not supported; load the SafeTensors checkpoint"},
     {ModelArch::GENERIC, "generic", kApiGeneric, -1, 0, -1, -1, false, false, 0.6f, 0.95f, 0, kDirect, kAsRow, kGgufLoads},
 };
 // clang-format on

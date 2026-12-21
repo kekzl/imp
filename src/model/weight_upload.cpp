@@ -343,8 +343,13 @@ static bool upload_embeddings_and_output(Tensor& tok_emb, Tensor& out_norm, Tens
     const QType tok_emb_orig_qtype = tok_emb.qtype;
     // Untied: the table only feeds embedding_lookup, which reads a mapped host view (#2484).
     const bool tied_source = out_proj.data == tok_emb_host_ptr;
+    const float rms_eps = ctx.model != nullptr ? ctx.model->config().embed_rms_norm_eps : 0.0f;
     if (tok_emb.data && !tok_emb.on_device && !tied_source)
-        (void)place_embedding_on_host(tok_emb, ctx.host_pinned_allocs);  // false: VRAM upload below
+        (void)place_embedding_on_host(tok_emb, ctx.host_pinned_allocs, rms_eps);  // false: VRAM upload below
+    if (tok_emb.data && !tok_emb.on_device && (tok_emb.qtype == QType::NVFP4 || rms_eps > 0.0f)) {
+        IMP_LOG_ERROR("token embedding: an NVFP4 or RMS-normalized table is served from host memory only");
+        return false;
+    }
     if (tok_emb.data && !tok_emb.on_device) {
         const bool emb_raw = (tok_emb.qtype == QType::Q8_0 || tok_emb.qtype == QType::Q6_K);
         if (!upload_unquantized_weight(tok_emb, tok_emb.qtype, ctx.compute_dtype, ctx.stream, ctx.gpu_allocs,
