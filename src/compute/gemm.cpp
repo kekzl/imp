@@ -50,6 +50,10 @@ bool gemm_lt_capture_allowed() {
     return g_lt_capture_allowed.load(std::memory_order_relaxed);
 }
 
+static thread_local bool t_draft_pins = false;
+GemmDraftPins::GemmDraftPins() : prev_(std::exchange(t_draft_pins, true)) {}
+GemmDraftPins::~GemmDraftPins() { t_draft_pins = prev_; }
+
 // kGemvThreads / kGemvWarps / gemv_blocks live in
 // gemm_internal.cuh, warp_reduce_sum in gemm_internal_device.cuh (shared with gemm_gemv_dtype.cu + gemm_moe_gemv.cu).
 
@@ -239,10 +243,11 @@ struct GemmCacheKey {
     int64_t M, K, N;
     bool has_scales;  // FP8 scale pointers present (affects opDesc attributes)
     bool exact_m = false;  // M is exact: this M failed the bucket pin's algo check (#2346)
+    bool draft = t_draft_pins;  // the MTP draft head's entry (GemmDraftPins)
 
     bool operator==(const GemmCacheKey& o) const {
         return dtA == o.dtA && dtB == o.dtB && dtC == o.dtC && compute == o.compute && M == o.M && K == o.K &&
-               N == o.N && has_scales == o.has_scales && exact_m == o.exact_m;
+               N == o.N && has_scales == o.has_scales && exact_m == o.exact_m && draft == o.draft;
     }
 };
 
@@ -262,6 +267,7 @@ struct GemmCacheKeyHash {
         mix(static_cast<uint64_t>(k.N));
         mix(static_cast<uint64_t>(k.has_scales));
         mix(static_cast<uint64_t>(k.exact_m));
+        mix(static_cast<uint64_t>(k.draft));
         return h;
     }
 };

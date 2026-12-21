@@ -967,6 +967,7 @@ bool mtp_emit_token(MtpDraftWorkspace& ws, const Tensor& main_lm_head, int hidde
                     int* out_token_id, cudaStream_t stream, const NvFP4QuantResult* lm_head_nvfp4,
                     int32_t* d_out_token, const void* lm_head_fp8, const float* lm_head_fp8_scales,
                     int32_t* d_top2) {
+    const GemmDraftPins pins;
     // Feed-only step (prefill / verify catch-up): the KV append above is the
     // whole point — skip the lm_head GEMV, argmax and stream sync.
     if (out_token_id == nullptr && d_out_token == nullptr)
@@ -1049,6 +1050,7 @@ static void keep_first(cudaError_t& first, cudaError_t err) {
 }
 
 bool mtp_draft_step(const MtpDraftStepArgs& a) {
+    const GemmDraftPins pins;
     const auto& [prev_token_id, d_h_prev, mtp_p, main_tok_emb_p, main_lm_head_p, ws_p, hidden_dim, vocab_size,
                  out_token_id, stream, lm_head_nvfp4, d_prev_token, d_out_token, lm_head_fp8,
                  lm_head_fp8_scales, d_top2] = a;
@@ -1616,6 +1618,7 @@ bool mtp_feed_dense_rows(const MtpHead& mtp, MtpDraftWorkspace& ws, Tensor& emb_
 bool mtp_feed_batch(const int32_t* h_tokens, const void* d_hidden_rows, int n_rows,
                     const MtpHead& mtp, const Tensor& main_tok_emb,
                     MtpDraftWorkspace& ws, int hidden_dim, cudaStream_t stream) {
+    const GemmDraftPins pins;
     if (!mtp.loaded || n_rows <= 0 || n_rows > ws.feed_rows_cap)
         return false;
     if (h_tokens == nullptr || d_hidden_rows == nullptr || main_tok_emb.data == nullptr)
@@ -1682,6 +1685,7 @@ bool mtp_feed_multislot_ready(const MtpHead& mtp, const MtpDraftWorkspace& ws, i
 }  // namespace
 
 bool mtp_feed_rows_multislot(const MtpFeedRowsArgs& a) {
+    const GemmDraftPins pins;
     const auto& [h_tokens, d_hidden_all, h_src_rows, n_rows, h_slots, h_pos, mtp_p, emb_p, ws_p, hidden_dim,
                  stream, post_norm, post_norm_eps, post_norm_offset] = a;
     const MtpHead& mtp = *mtp_p;
@@ -1717,6 +1721,7 @@ bool mtp_feed_rows_multislot(const MtpFeedRowsArgs& a) {
 }
 
 bool mtp_feed_rows_multislot_dev(const MtpFeedRowsDevArgs& a) {
+    const GemmDraftPins pins;
     const auto& [d_tokens, d_hidden_all, d_src_rows, n_rows, d_slots, d_pos, max_pos, mtp_p, emb_p, ws_p,
                  hidden_dim, stream, post_norm, post_norm_eps, post_norm_offset] = a;
     const MtpHead& mtp = *mtp_p;

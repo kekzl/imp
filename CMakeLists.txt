@@ -1685,6 +1685,7 @@ if(IMP_BUILD_TESTS)
         tests/test_gemm_dp4a.cpp
         tests/test_gemm_kernel_registry.cpp
         tests/test_nvfp4_prompt_streamk.cpp
+        tests/test_gemm_draft_pins.cpp
         tests/test_fp8_gemm.cpp
         tests/test_fp8_proj_stream.cpp
         tests/test_mmvq.cpp

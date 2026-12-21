@@ -25,6 +25,19 @@ void gemm_init();
 void gemm_set_lt_capture_allowed(bool allowed);
 [[nodiscard]] bool gemm_lt_capture_allowed();
 
+// While alive, this thread's cuBLASLt picks live in the MTP draft head's own cache entries. One entry serves
+// a bucket of row counts at the algo of its first M: a head feed of 99 rows picked for the model's 193.
+class GemmDraftPins {
+public:
+    GemmDraftPins();
+    ~GemmDraftPins();
+    GemmDraftPins(const GemmDraftPins&) = delete;
+    GemmDraftPins& operator=(const GemmDraftPins&) = delete;
+
+private:
+    bool prev_;
+};
+
 // Destroy cached cuBLASLt descriptors. Call at shutdown (e.g. Engine destructor).
 void gemm_cleanup();
 
