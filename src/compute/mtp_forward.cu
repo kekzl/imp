@@ -182,6 +182,18 @@ __global__ void mtp_kv_append_kernel(const __half* __restrict__ k_step,  // [n_r
         atomicMax(hi, p + 1);
 }
 
+void mtp_kv_append_rows(const MtpDraftWorkspace& ws, const void* d_k, const void* d_v, int n,
+                        cudaStream_t stream) {
+    const int grid = ((n * ws.num_kv_heads * ws.head_dim) + 255) / 256;
+    mtp_kv_append_kernel<<<grid, 256, 0, stream>>>(static_cast<const __half*>(d_k),
+                                                   static_cast<const __half*>(d_v),
+                                                   static_cast<__half*>(ws.d_k_cache),
+                                                   static_cast<__half*>(ws.d_v_cache), ws.mtp_pos,
+                                                   ws.num_kv_heads, ws.head_dim, n, ws.max_seq_len,
+                                                   mtp_active_hi(ws));
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
 // MTP mrope (Qwen3-VL style, mrope_section=[11,11,10] half-counts): pair k in [0,11) ->
 // section T (positions[0]); [11,22) -> H (positions[1]); [22,32) -> W (positions[2]).
 // Text-only tokens: positions[0]=[1]=[2]=mtp_pos, so mrope reduces to standard partial-rope.
@@ -575,6 +587,7 @@ bool mtp_workspace_allocate(const MtpWorkspaceAllocateArgs& a) {
         ok &= alloc(&ws.d_shared_out,  hidden_dim * sizeof(__half));
     }
 
+    mtp_hc_feed_allocate(ws);  // optional: without it the head feeds pair by pair
     // Batched prefill-feed scratch: dense-MLP heads with attention + KV cache
     // only (Qwen3.8/3.6-27B embedded head). MoE heads keep the per-pair loop
     // (their routing is per-token anyway). ~61 MiB at Qwen3.8-27B dims.
@@ -688,6 +701,7 @@ void mtp_workspace_free(MtpDraftWorkspace& ws) {
     ws.pass_tables_copied.reset();
     ws.d_b_gather = ws.d_b_h_final = nullptr;
     ws.d_feed_tokens = nullptr;
+    frfn(ws.d_hc_feed);
     frfn(ws.d_b_emb);
     frfn(ws.d_b_h_norm);
     frfn(ws.d_b_fc_in);
@@ -832,18 +846,7 @@ bool mtp_attention_row(const MtpHead& mtp, MtpDraftWorkspace& ws, int hidden_dim
                              .stream = stream});
         }
         const int pos = ws.mtp_pos;
-        // 5.A.4.a — append k_step, v_step into cache at pos
-        {
-            int block = 256;
-            int grid = ((nkv * hdh) + block - 1) / block;
-            mtp_kv_append_kernel<<<grid, block, 0, stream>>>(static_cast<const __half*>(ws.d_k_proj),
-                                                             static_cast<const __half*>(ws.d_v_proj),
-                                                             static_cast<__half*>(ws.d_k_cache),
-                                                             static_cast<__half*>(ws.d_v_cache), pos, nkv,
-                                                             hdh, /*n_rows=*/1, ws.max_seq_len,
-                                                             mtp_active_hi(ws));
-            IMP_CUDA_CHECK_LAUNCH();
-        }
+        mtp_kv_append_rows(ws, ws.d_k_proj, ws.d_v_proj, 1, stream);  // 5.A.4.a - k_step, v_step at pos
         // Softmax attention scan over [0,pos+1); scores in dynamic smem (opted in at workspace allocate).
         mtp_attn_scan(ws.d_q_attn, ws.d_k_cache, ws.d_v_cache, ws.d_attn_out, /*base_ctx=*/pos, 1, nh, nkv,
                       hdh, stream, ws.d_scan_part, ws.max_seq_len, mtp_active_hi(ws));
@@ -964,6 +967,7 @@ bool mtp_emit_token(MtpDraftWorkspace& ws, const Tensor& main_lm_head, int hidde
                     int* out_token_id, cudaStream_t stream, const NvFP4QuantResult* lm_head_nvfp4,
                     int32_t* d_out_token, const void* lm_head_fp8, const float* lm_head_fp8_scales,
                     int32_t* d_top2) {
+    const GemmDraftPins pins;
     // Feed-only step (prefill / verify catch-up): the KV append above is the
     // whole point — skip the lm_head GEMV, argmax and stream sync.
     if (out_token_id == nullptr && d_out_token == nullptr)
@@ -1046,6 +1050,7 @@ static void keep_first(cudaError_t& first, cudaError_t err) {
 }
 
 bool mtp_draft_step(const MtpDraftStepArgs& a) {
+    const GemmDraftPins pins;
     const auto& [prev_token_id, d_h_prev, mtp_p, main_tok_emb_p, main_lm_head_p, ws_p, hidden_dim, vocab_size,
                  out_token_id, stream, lm_head_nvfp4, d_prev_token, d_out_token, lm_head_fp8,
                  lm_head_fp8_scales, d_top2] = a;
@@ -1613,13 +1618,17 @@ bool mtp_feed_dense_rows(const MtpHead& mtp, MtpDraftWorkspace& ws, Tensor& emb_
 bool mtp_feed_batch(const int32_t* h_tokens, const void* d_hidden_rows, int n_rows,
                     const MtpHead& mtp, const Tensor& main_tok_emb,
                     MtpDraftWorkspace& ws, int hidden_dim, cudaStream_t stream) {
+    const GemmDraftPins pins;
     if (!mtp.loaded || n_rows <= 0 || n_rows > ws.feed_rows_cap)
         return false;
     if (h_tokens == nullptr || d_hidden_rows == nullptr || main_tok_emb.data == nullptr)
         return false;
-    if (!mtp_feed_dense_supported(mtp, ws))
-        return false;
     if (ws.d_k_cache == nullptr || ws.d_v_cache == nullptr || ws.max_seq_len <= 0 || n_rows > ws.max_seq_len)
+        return false;
+    if (mtp.layout == MtpLayout::Qwen4Exp)
+        return mtp_qwen4exp_feed_rows(h_tokens, d_hidden_rows, n_rows, mtp, main_tok_emb, ws, hidden_dim,
+                                      stream);
+    if (!mtp_feed_dense_supported(mtp, ws))
         return false;
 
     const int H    = hidden_dim;
@@ -1628,7 +1637,6 @@ bool mtp_feed_batch(const int32_t* h_tokens, const void* d_hidden_rows, int n_ro
     const int nkv  = ws.num_kv_heads;
     const int hdh  = ws.head_dim;
     const int base = ws.mtp_pos;
-    const int kBlock = 256;
 
     // 1 - token ids H2D + batched embedding lookup -> d_b_emb [n, H]
     if (cudaMemcpyAsync(ws.d_feed_tokens, h_tokens,
@@ -1643,15 +1651,7 @@ bool mtp_feed_batch(const int32_t* h_tokens, const void* d_hidden_rows, int n_ro
 
     // KV append at base..base+n, then the last row's scan (the only output mtp_feed_batch reads)
     auto kv_attn = [&] {
-        {
-            int grid = ((n * nkv * hdh) + kBlock - 1) / kBlock;
-            mtp_kv_append_kernel<<<grid, kBlock, 0, stream>>>(static_cast<const __half*>(ws.d_b_k),
-                                                              static_cast<const __half*>(ws.d_b_v),
-                                                              static_cast<__half*>(ws.d_k_cache),
-                                                              static_cast<__half*>(ws.d_v_cache), base, nkv,
-                                                              hdh, n, ws.max_seq_len, mtp_active_hi(ws));
-            IMP_CUDA_CHECK_LAUNCH();
-        }
+        mtp_kv_append_rows(ws, ws.d_b_k, ws.d_b_v, n, stream);
         mtp_attn_scan(ws.d_b_q_attn, ws.d_k_cache, ws.d_v_cache, ws.d_b_attn_out, /*base_ctx=*/base + n - 1,
                       1, nh, nkv, hdh, stream, ws.d_scan_part, ws.max_seq_len, mtp_active_hi(ws));
     };
@@ -1685,6 +1685,7 @@ bool mtp_feed_multislot_ready(const MtpHead& mtp, const MtpDraftWorkspace& ws, i
 }  // namespace
 
 bool mtp_feed_rows_multislot(const MtpFeedRowsArgs& a) {
+    const GemmDraftPins pins;
     const auto& [h_tokens, d_hidden_all, h_src_rows, n_rows, h_slots, h_pos, mtp_p, emb_p, ws_p, hidden_dim,
                  stream, post_norm, post_norm_eps, post_norm_offset] = a;
     const MtpHead& mtp = *mtp_p;
@@ -1720,6 +1721,7 @@ bool mtp_feed_rows_multislot(const MtpFeedRowsArgs& a) {
 }
 
 bool mtp_feed_rows_multislot_dev(const MtpFeedRowsDevArgs& a) {
+    const GemmDraftPins pins;
     const auto& [d_tokens, d_hidden_all, d_src_rows, n_rows, d_slots, d_pos, max_pos, mtp_p, emb_p, ws_p,
                  hidden_dim, stream, post_norm, post_norm_eps, post_norm_offset] = a;
     const MtpHead& mtp = *mtp_p;

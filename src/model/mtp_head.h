@@ -226,6 +226,7 @@ struct MtpHead {
     const float* fp8_down_scales = nullptr;
     int fp8_expert_d_ff = 0;  // d_ff_e of the device tables above, set by the upload
     int hc_count = 0;  // Qwen4Exp: width of the hc stream the head reads and writes (hc_count x hidden)
+    bool qwen4exp_packed_experts = false;  // Qwen4Exp routed experts from packed BF16 stacks (Qwen4-35B-A3B)
 
     MtpLayout layout = MtpLayout::None;
 
@@ -234,11 +235,22 @@ struct MtpHead {
 };
 
 // speculative.mtp_k=auto depth for this head: 0 = kMtpAutoK, < 0 = auto declines the head.
-// Qwen4Exp declines: Flash-Next k=1 53.15 vs 65.31 tok/s k=0 (-18.6 %, #2272); Qwen4-35B-A3B
-// greedy k=2 230-244 vs 233-239 tok/s at 68 % accepted, sampled chats draft 0 (2026-12-06).
+// Qwen4Exp declines: Flash-Next k=1 53.15 vs 65.31 tok/s k=0 (#2272).
 inline constexpr int kMtpAutoDeclines = -1;
+// Declined too, but an explicit depth takes the pair (ngram off, or sampled requests draft nothing):
+// Qwen4-35B-A3B k=2 373 vs 317 tok/s; its head takes about 1 GiB from the KV pool, so from auto max_seq_len
+// (owner decision 2026-12-21).
+inline constexpr int kMtpOptInPair = -2;
 inline int mtp_auto_k_cap(const MtpHead& head) {
-    return head.layout == MtpLayout::Qwen4Exp ? kMtpAutoDeclines : 0;
+    if (head.layout != MtpLayout::Qwen4Exp)
+        return 0;
+    return head.qwen4exp_packed_experts ? kMtpOptInPair : kMtpAutoDeclines;
+}
+
+// Verify rows of this head's target equal its one-row decode step bit for bit: measured on Qwen4-35B-A3B
+// only.
+[[nodiscard]] inline bool mtp_rows_equal_step(const MtpHead& head) {
+    return head.loaded && head.layout == MtpLayout::Qwen4Exp && head.qwen4exp_packed_experts;
 }
 
 // Maps a raw mtp.* tensor map (outer "model." already stripped) onto MtpHead fields.

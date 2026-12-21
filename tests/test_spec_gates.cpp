@@ -116,14 +116,18 @@ TEST(SpecGates, MtpBindsOnlyARequestThatCanVerify) {
 
 // Linear chunk [t0, d1..dK]: the slab ends at row K. A stop at row j < K leaves it ahead.
 // Sampled verify on MoE: only host-row experts under the block drafter measured neutral (Qwen4-35B-A3B
-// coin t=+1.06 / -0.13); resident experts (Qwen3-30B-A3B t=+3.96) and MTP on host rows stay refused.
-TEST(SpecGates, SampledMoeVerifyNeedsBlockDrafterOnHostRows) {
+// coin t=+1.06 / -0.13), or an MTP head whose rows equal the step (Qwen4-35B-A3B). Resident experts
+// (Qwen3-30B-A3B t=+3.96) and any other MTP head on host rows stay refused.
+TEST(SpecGates, SampledMoeVerifyNeedsProvenRowsOnHostExperts) {
     EXPECT_TRUE(imp::sampled_moe_verify_ok({}));
     EXPECT_TRUE(
         imp::sampled_moe_verify_ok({.is_moe = true, .block_drafter = true, .experts_host_rows = true}));
     EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true}));
     EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true, .block_drafter = true}));
     EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true, .experts_host_rows = true}));
+    EXPECT_TRUE(
+        imp::sampled_moe_verify_ok({.is_moe = true, .experts_host_rows = true, .mtp_rows_equal_step = true}));
+    EXPECT_FALSE(imp::sampled_moe_verify_ok({.is_moe = true, .mtp_rows_equal_step = true}));
 }
 
 // Block drafter wall-time rule. Qwen4-35B-A3B + DFlash2: prose window 8 verifies, 76.9 ms, 20 tokens against
@@ -144,6 +148,16 @@ TEST(SpecGates, HybridSlabMatchesOnlyAtTheCommittedRow) {
     const int K = 16;
     for (int j = 0; j <= K; ++j)
         EXPECT_EQ(imp::spec_hybrid_slab_at_row(j, K), j == K) << "j=" << j;
+}
+
+// A stop or rejection at row j adopts slab j; Qwen4 MTP k=2 keeps rows 0 and 1, 33.9 MiB apart.
+TEST(SpecGates, RowSlabKept) {
+    EXPECT_TRUE(imp::spec_row_slab_kept(0, 1, 0)) << "one slab: the first row only";
+    EXPECT_FALSE(imp::spec_row_slab_kept(1, 1, 0));
+    EXPECT_TRUE(imp::spec_row_slab_kept(1, 2, 1 << 20));
+    EXPECT_FALSE(imp::spec_row_slab_kept(1, 2, 0)) << "no stride: slab 1 was never written";
+    EXPECT_FALSE(imp::spec_row_slab_kept(2, 2, 1 << 20));
+    EXPECT_FALSE(imp::spec_row_slab_kept(0, 0, 1 << 20)) << "no snapshot armed";
 }
 
 // Block drafter economics. Measured Qwen3-8B-NVFP4 prose: the n-gram rule stopped DSpark after 12

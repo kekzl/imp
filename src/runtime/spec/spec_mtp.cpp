@@ -24,6 +24,7 @@
 
 #include <cuda_fp16.h>
 #include <algorithm>
+#include <utility>
 
 namespace imp {
 
@@ -95,7 +96,7 @@ int MtpDrafter::acquire_slot(const Request& req, int offset) {
     const int n_slots = std::max(1, ws->n_kv_slots);
     if (!mtp_pool_.initialized) {
         mtp_pool_.free_slots.clear();
-        for (int s = n_slots - 1; s >= 0; --s)
+        for (int s = 0; s < n_slots; ++s)  // slot 0 is committed: the first chat commits no second one
             mtp_pool_.free_slots.push_back(s);
         mtp_pool_.slot_history.assign(static_cast<size_t>(n_slots), {});
         mtp_pool_.slot_used.assign(static_cast<size_t>(n_slots), 0);
@@ -130,6 +131,11 @@ int MtpDrafter::acquire_slot(const Request& req, int offset) {
     mtp_pool_.free_slots.erase(mtp_pool_.free_slots.begin() + pick);
     mtp_pool_.slot_used[static_cast<size_t>(slot)] = ++mtp_pool_.use_clock;
     return slot;
+}
+
+void MtpDrafter::forget_slots() {
+    if (mtp_active_.req < 0 && mtp_pool_.binds.empty())
+        mtp_pool_.initialized = false;
 }
 
 void MtpDrafter::release(int req_id) {
@@ -290,10 +296,10 @@ bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, in
     // Batched feed (dense heads): the per-pair loop reads the whole head's
     // weights once per token, costing prefill throughput badly at scale. The
     // last pair of a chaining feed always stays per-pair (it drafts); below 8 pairs, batch setup costs more
-    // launches than it saves.
+    // launches than it saves. A K/V-only feed (d_hc_feed) is cheaper from one pair on.
     int j0 = 0;
     const int n_feed = chain_after ? n_pairs - 1 : n_pairs;
-    if (n_feed >= 8 && ws->feed_rows_cap > 0) {
+    if (n_feed >= (ws->d_hc_feed != nullptr ? 1 : 8) && ws->feed_rows_cap > 0) {
         while (j0 < n_feed) {
             const int m = std::min(ws->feed_rows_cap, n_feed - j0);
             const void* rows = base + (static_cast<size_t>(j0) * row_cols * sizeof(__half));
@@ -461,7 +467,8 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
     size_t L = 0;
     while (L < mtp_active_.history.size() && L < in.size() && mtp_active_.history[L] == in[L])
         ++L;
-    const int keep_pairs = std::max(0, static_cast<int>(L) - 1);
+    const int fed_pairs = std::min(ws->mtp_pos, std::max(0, static_cast<int>(L) - 1));
+    const int keep_pairs = imp::mtp_resume_pairs(offset, fed_pairs);
     // The head KV ring: a resume behind every row the slot still holds keeps nothing (restart below).
     auto& hi_bound = ws->slot_hi_bound[static_cast<size_t>(slot)];
     hi_bound = std::max(hi_bound, imp::mtp_slot_hi_bound(ws->mtp_pos, mtp_k_));
@@ -473,9 +480,14 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
     ws->mtp_pos = ring_lost ? 0 : std::min(ws->mtp_pos, keep_pairs);
     if (mtp_active_.history.size() > static_cast<size_t>(ws->mtp_pos) + 1)
         mtp_active_.history.resize(static_cast<size_t>(ws->mtp_pos) + 1);
+    if (!ring_lost && keep_pairs > fed_pairs) {
+        ws->mtp_pos = keep_pairs;
+        mtp_active_.history.assign(in.begin(), in.begin() + std::min<size_t>(in.size(), keep_pairs + 1));
+    }
     mtp_active_.req = req.id;
     mtp_active_.stale_logged = false;
     mtp_active_.pending.clear();
+    chain_rb_.n = 0;
     mtp_active_.draft_ctx = -1;
     mtp_active_.alt_ctx = -1;
     mtp_active_.econ_verifies = 0;
@@ -489,7 +501,8 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
             unbind("head KV ring floor failed");
             return false;
         }
-        IMP_LOG_INFO("mtp-spec: req %d binds slot %d from %d, no head rows below it", req.id, slot, offset);
+        IMP_LOG_INFO("mtp-spec: req %d binds slot %d from %d, no head rows below it (its history: %d)",
+                     req.id, slot, offset, fed_pairs);
         ws->mtp_pos = offset;
         mtp_active_.history.assign(in.begin(), in.begin() + std::min<size_t>(in.size(), offset + 1));
         return true;
@@ -561,7 +574,7 @@ void MtpDrafter::prefill_feed_chunk(const Request& req, int offset, int chunk_le
                        (static_cast<size_t>(start - offset) * imp::mtp_h_prev_cols(*ws) * sizeof(__half));
     const bool last_chunk = next_token >= 0;
     if (!feed_pairs(toks.data(), rows, static_cast<int>(toks.size()),
-                    /*chain_after=*/last_chunk))
+                    /*chain_after=*/last_chunk, /*defer=*/true))
         unbind("prefill feed failed (kv cap or forward error)");
 }
 
@@ -573,6 +586,7 @@ void MtpDrafter::accuracy_reset() noexcept {
     mtp_active_.req = -1;
     mtp_active_.history.clear();
     mtp_active_.pending.clear();
+    chain_rb_.n = 0;
     mtp_active_.draft_ctx = -1;
     mtp_active_.econ_verifies = 0;
     mtp_active_.econ_emitted = 0;

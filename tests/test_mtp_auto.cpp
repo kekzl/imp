@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/mtp_auto.h"
+#include "model/mtp_head.h"
 #include "runtime/config.h"
 #include "core/config/kv_cache.h"
 #include "core/config/speculative.h"
@@ -312,6 +313,35 @@ TEST(MtpAuto, ExplicitDepthIsUntouched) {
     tools::mtp_auto_finalize(cfg, 3, /*head_loaded=*/true);
     EXPECT_EQ(cfg.speculative->mtp_k, 3);
     EXPECT_TRUE(cfg.speculative->ngram) << "an explicit depth does not drag ngram with it";
+}
+
+// Qwen4-35B-A3B: auto stays off, speculative.mtp_k=2 alone is the whole opt-in (its sampled requests
+// draft only with the matcher off).
+TEST(MtpAuto, OptInPairHeadDeclinesAutoAndTakesThePairOnAnExplicitDepth) {
+    const auto serving = tools::MtpAutoServing::ConcurrentHybrid;
+    RuntimeConfig plain;
+    const char* why = tools::mtp_auto_finalize(plain, tools::mtp_auto_request_k(plain), /*head_loaded=*/true,
+                                               kMtpOptInPair, serving);
+    EXPECT_EQ(plain.speculative->mtp_k, 0);
+    EXPECT_TRUE(plain.speculative->ngram);
+    ASSERT_NE(why, nullptr);
+    EXPECT_NE(std::string(why).find("context"), std::string::npos) << why;
+
+    RuntimeConfig on;
+    ASSERT_TRUE(on.apply_overrides({"speculative.mtp_k=2"}).empty());
+    EXPECT_EQ(tools::mtp_auto_finalize(on, 2, /*head_loaded=*/true, kMtpOptInPair, serving), nullptr);
+    EXPECT_EQ(on.speculative->mtp_k, 2);
+    EXPECT_FALSE(on.speculative->ngram);
+
+    RuntimeConfig both;
+    ASSERT_TRUE(both.apply_overrides({"speculative.mtp_k=2", "speculative.ngram=true"}).empty());
+    tools::mtp_auto_finalize(both, 2, /*head_loaded=*/true, kMtpOptInPair, serving);
+    EXPECT_TRUE(both.speculative->ngram) << "the operator set it";
+
+    RuntimeConfig no_head;
+    ASSERT_TRUE(no_head.apply_overrides({"speculative.mtp_k=2"}).empty());
+    tools::mtp_auto_finalize(no_head, 2, /*head_loaded=*/false, kMtpOptInPair, serving);
+    EXPECT_TRUE(no_head.speculative->ngram) << "nothing would draft";
 }
 
 TEST(MtpAuto, ExplicitOffStaysOff) {

@@ -91,6 +91,9 @@ void mtp_concurrent_pool_defaults(RuntimeConfig& cfg, MtpAutoServing serving) {
 const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loaded, int head_auto_k_cap,
                               MtpAutoServing serving) {
     if (cfg.speculative->mtp_k >= 0) {
+        if (cfg.speculative->mtp_k > 0 && head_loaded && head_auto_k_cap == kMtpOptInPair &&
+            !cfg.was_set("speculative.ngram"))
+            cfg.speculative->ngram = false;
         mtp_concurrent_pool_defaults(cfg, serving);
         mtp_verify_depth_follows_k(cfg);
         return nullptr;  // explicit depth, nothing else to resolve
@@ -111,12 +114,17 @@ const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loa
     }
     if (requested_k > 0 && head_loaded && head_auto_k_cap < 0) {
         cfg.speculative->mtp_k = 0;
-        static constexpr const char* kWhy =
-            "a qwen4_exp head does not pay: Qwen3.8-Flash-Next k=1 53.15 vs 65.31 tok/s (#2272); "
-            "Qwen4-35B-A3B greedy k=2 accepts 68 % of drafts at 230-244 vs 233-239 tok/s, "
-            "sampled chats draft nothing (sampling_verify_numerics)";
-        IMP_LOG_INFO("speculative.mtp_k: auto -> off (%s). Set speculative.mtp_k=1 to force it.", kWhy);
-        return kWhy;
+        static constexpr const char* kNoGain =
+            "a qwen4_exp per-expert FP8 head does not pay: Qwen3.8-Flash-Next k=1 53.15 vs 65.31 tok/s "
+            "(#2272)";
+        static constexpr const char* kContext =
+            "Qwen4-35B-A3B k=2 decodes 373 vs 317 tok/s, but its head keeps about 1 GiB of VRAM from the KV "
+            "pool, so the auto context gets shorter";
+        const bool opt_in = head_auto_k_cap == kMtpOptInPair;
+        const char* why = opt_in ? kContext : kNoGain;
+        IMP_LOG_INFO("speculative.mtp_k: auto -> off (%s). Set speculative.mtp_k=%d to force it.", why,
+                     opt_in ? kMtpAutoK : 1);
+        return why;
     }
     if (requested_k > 0 && head_loaded) {
         // A concurrent GDN hybrid drafts what its bound verify stages per request (up to 7 with factor rows).

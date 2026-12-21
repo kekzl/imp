@@ -4,6 +4,46 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-21 · Qwen4-35B-A3B: speculative.mtp_k=2 over 24 held-out prompts (greedy 379.4 -> 400.9, sampled 303.0 -> 396.9 tok/s)
+
+RTX 5090, `imp-server --set speculative.mtp_k=2 --set speculative.ngram=false`, 24 chats x 512 tokens `ignore_eos`, thinking off, 1 stream, wall time with prefill, 2 fresh starts per arm in alternating order. main = #3675.
+
+| Arm | Greedy | Temperature 0.7 |
+|---|---:|---:|
+| plain (no server flags) | 317.7 / 317.4 | 305.4 / 305.5 |
+| main, mtp_k=2 | 379.3 / 379.5 | 303.4 / 302.7 |
+| this change without the guard margin | 387.4 / 387.3 | 369.7 / 369.4 |
+| this change | 400.9 / 400.9 | 396.9 / 396.9 |
+
+- Greedy text: 24 of 24 md5 equal to plain in every arm and round.
+- Guard margin: `mtp_econ_min_emit` < 0 stops drafting only past 1.5 x sqrt(verifies) emitted tokens of shortfall. 9 of 24 prompts stayed at plain speed before, 4 of them now run at 364-367 instead of 310-313 tok/s.
+- Cached follow-up turns, 3 documents x 3 turns: 6 of 18 replies differed from plain, 0 of 18 now (`GemmDraftPins`: the head's history feed no longer picks the model's cuBLASLt algo for a shared row bucket).
+- Not measured on a quiet host: the 3-chat method of [GOAL](../GOAL.md). 4 starts under desktop load: 350.4-384.6 with, 286.7-306.6 without MTP, text equal.
+
+## 2026-12-21 · Qwen4-35B-A3B: MTP with speculative.mtp_k=2 against plain, before #3675 (1 stream 317.0 -> 365.3 tok/s)
+
+RTX 5090, `imp-server` without flags, main 9661f5569 vs `speculative.mtp_k=2` (then the auto value, now opt-in), images alternated per start.
+
+| Load | main | k=2 | Delta |
+|---|---:|---:|---:|
+| 1 greedy stream, 3 chats x 512, 4 + 4 starts | 316.98 (316.7-317.1) | 365.25 (365.1-365.5) | +15.2 % |
+| 2 greedy streams, 5 rounds x 2 | 423.39 | 422.18 | -0.3 % |
+| 4 greedy streams, 5 rounds x 2 | 718.83 | 716.12 | -0.4 % |
+| 1 sampled stream (t 0.7, top_p 0.8, top_k 20), 5 rounds | 303.18 (303.0-303.4) | 301.08 (301.0-301.2) | -0.7 % |
+
+Sampled requests draft nothing on this MoE (`sampling_verify_numerics`); the head takes 973 MiB, the expert cache starts at 468 instead of 489 slots per layer.
+
+DET gate (`decode_gate.sh` with `GATE_DET`, 20 x 255 forced rows, reference = plain decode in a fresh process per sequence):
+
+| Arm, 20 sequences in one process | Bit-equal rows | Top-1 | KL mean |
+|---|---:|---:|---:|
+| mtp_k=2 | 5100 | 100.00 % | 0 |
+| mtp_k=2 + `gemm.nvfp4_lm_head=on` (known-bad) | 0 | 97.16 % | 0.0070 |
+| plain | 255 | 96.16 % | 0.0204 |
+| plain, step graph re-planned per request (one-line test build) | 5100 | 100.00 % | 0 |
+
+Plain decode is the arm that moves: its step graph keeps the largest split plan it captured ([LIMITATIONS](../LIMITATIONS.md)).
+
 ## 2026-12-21 · Qwen4-35B-A3B MTP verify cycle: 6.25 -> 5.74 ms (20 prompts, mtp_k=2 351.1 -> 374.6 tok/s, bit-equal)
 
 RTX 5090, 768 expert slots, release images, fresh server per arm and round, arms alternated, 20 chat prompts of `tools/analysis/decode_gate_prompts.txt` x 512 greedy tokens, thinking off, `speculative.mtp_k=2 speculative.ngram=false`. One md5 per prompt over all arms, plain included.

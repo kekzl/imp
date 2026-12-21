@@ -292,8 +292,12 @@ void Engine::poll_background(bool idle) {
     const bool flipped = executor_->layer_extras().ple_device_poll(decode_stream());
     if (flipped) {
         invalidate_forward_graphs("PLE device n-gram table ready");
-        if (idle && prewarm_token_ >= 0)
+        if (idle && prewarm_token_ >= 0) {
+            const bool no_chat_yet = !spec_.mtp().pool().initialized;
             prewarm_graphs_(prewarm_token_, /*at_init=*/false);
+            if (no_chat_yet)
+                spec_.mtp().forget_slots();
+        }
     }
     IMP_LOG_INFO("engine warm: PLE device n-gram table %s, %.1f s after engine ready",
                  !flipped                      ? "unavailable (host gather)"

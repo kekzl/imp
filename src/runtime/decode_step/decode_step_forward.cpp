@@ -171,14 +171,16 @@ struct StepTiming {
 };
 StepTiming g_step_timing;
 
-// Runs the step graph and records the attention split plan a batch-1 capture baked (spec-verify rows plan on
-// it).
-void execute_step_graph(CudaGraphRunner& runner, cudaStream_t stream, int graph_idx, int bucket, int max_ctx,
-                        DecodeAttnPlan& step1_plan) {
+// Runs the step graph; the batch-1 graph (index 0) plans attention on its bucket, and a capture records that
+// plan for the spec-verify rows.
+void execute_step_graph(CudaGraphRunner& runner, cudaStream_t stream, int graph_idx, int bucket,
+                        InferenceState& state, DecodeAttnPlan& step1_plan) {
+    if (graph_idx == 0)
+        state.max_context_len = decode_attn_capture_ctx(bucket, state.max_context_len);
     const int captures = runner.capture_count();
     (void)runner.execute(stream);  // false only without a decode fn; failures fall back to eager inside
     if (graph_idx == 0 && runner.capture_count() != captures)
-        step1_plan = {.bucket = bucket, .baked_ctx = max_ctx};
+        step1_plan = {.bucket = bucket, .baked_ctx = state.max_context_len};
 }
 }  // namespace
 
@@ -319,10 +321,11 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
         // re-instantiates.
         // runtime.deterministic: a new request set re-captures too, else it replays the
         // previous request's high-water topology (split-K count) at its small contexts (#2182).
+        const bool det = svc_.rc.runtime.deterministic;
         if (decode_graph_ctx_recapture(last_decode_max_ctx_per_graph_[graph_idx],
-                                       last_decode_batch_key_per_graph_[graph_idx], max_ctx,
-                                       decode_graph_batch_key_of(valid_decode),
-                                       svc_.rc.runtime.deterministic))
+                                       last_decode_batch_key_per_graph_[graph_idx],
+                                       decode_graph_step_ctx(graph_.step1_attn_plan, graph_idx, max_ctx, det),
+                                       decode_graph_batch_key_of(valid_decode), det))
             graph_runner.invalidate_for_update_keep_cold();
         screen_recapture(state, last_screen_key_per_graph_[graph_idx], graph_runner);
         // Recurrent (SSM/GDN) state pointers are baked into the capture as
@@ -345,7 +348,7 @@ void DecodeStep::step_decode_forward(std::vector<std::shared_ptr<Request>>& vali
             svc_.executor->forward_logits(state, logits_out, s);
         });
         execute_step_graph(graph_runner, dec_stream, graph_idx, last_decode_max_ctx_per_graph_[graph_idx],
-                           max_ctx, graph_.step1_attn_plan);
+                           state, graph_.step1_attn_plan);
         spec_.mtp().carry_rows(valid_decode, 0,
                                dec_stream);  // before graph_.enter chains a forward over the hidden
         spec_.dspark_stash_row(valid_decode, 0, dec_stream);

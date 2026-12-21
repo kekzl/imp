@@ -65,6 +65,13 @@ constexpr bool mtp_ring_resume_lost(int hi_bound, int keep, int ring) {
 // hi that makes mtp_ring_lo >= floor until the positions pass it: a slot bound over a prefix the head
 // never saw (mtp_kv_hi_floor) attends only the rows written from `floor` on.
 constexpr int mtp_ring_floor_hi(int floor, int ring) { return floor + ring; }
+constexpr int kMtpResumeHoleMax = 4;
+// Pairs a resume keeps: a history up to kMtpResumeHoleMax pairs short of `offset` counts as reaching it (the
+// last reply token often re-tokenizes differently). Those rows stay as they were written: drafts only.
+constexpr int mtp_resume_pairs(int offset, int keep_pairs) {
+    return keep_pairs >= 64 && keep_pairs < offset && offset - keep_pairs <= kMtpResumeHoleMax ? offset
+                                                                                               : keep_pairs;
+}
 // A prompt resuming at `offset` that no slot row reaches: pairs below it need hidden rows the cached
 // prefix never forwarded, so the head starts at `offset` with nothing below it.
 constexpr bool mtp_bind_has_gap(int offset, int keep_pairs, bool ring_lost) {
@@ -196,9 +203,25 @@ inline void mlp_bytes(const MtpWorkspaceShape& s, Tally& t) {
     }
 }
 
+// FP16 values per row of the Qwen4Exp K/V feed: embedding, its fc output, normed + mixed hc streams, low
+// rank, K, V. 0 = no such feed. 256 rows of Qwen4-35B-A3B: 10.7 MiB, whatever the prompt length.
+inline size_t hc_feed_elems(const MtpWorkspaceShape& s) {
+    if (s.hc_count <= 0 || s.hc_lowrank <= 0 || !has_kv(s))
+        return 0;
+    const size_t H = static_cast<size_t>(s.hidden_dim);
+    return (2 * H) + (2 * static_cast<size_t>(s.hc_count) * H) + static_cast<size_t>(s.hc_lowrank) +
+           (2 * kv_elems(s));
+}
+inline size_t hc_feed_bytes(const MtpWorkspaceShape& s) {
+    const size_t e = hc_feed_elems(s);
+    return e == 0 ? 0 : static_cast<size_t>(kMtpFeedRows) * ((e * kH2) + sizeof(int32_t));
+}
+
 // Batched prefill feed (dense-MLP heads with attention + KV only) and the mtp_carry rows it enables.
 inline void feed_bytes(const MtpWorkspaceShape& s, Tally& t) {
     const size_t dff = static_cast<size_t>(std::max(0, s.shared_d_ff));
+    if (const size_t hc = has_moe(s) ? hc_feed_bytes(s) : 0; hc > 0)
+        t.add(hc);
     if (has_moe(s) || dff == 0 || !has_kv(s))
         return;
     const size_t H = static_cast<size_t>(s.hidden_dim);

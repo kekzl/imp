@@ -276,3 +276,150 @@ TEST(MtpQwen4ExpReference, TwoDraftStepsMatchVllmMath) {
     EXPECT_EQ(head_allocs.release_all(nullptr), 0);
     cudaDeviceSynchronize();
 }
+
+// The K/V-only feed (mtp_feed_batch on a Qwen4Exp head) writes the head KV rows the pair-by-pair step
+// writes, on the packed Qwen4-35B-A3B head. Text output cannot show a wrong feed: the verify corrects it.
+TEST(MtpQwen4ExpReference, BatchedFeedWritesThePerPairKvRows) {
+    const std::string dir = "/models/Qwen4-35B-A3B-NVFP4";
+    if (!fs::exists(dir + "/model.safetensors.index.json"))
+        GTEST_SKIP() << "Qwen4-35B-A3B-NVFP4 not present at " << dir;
+    Checkpoint ck(dir);
+    std::unordered_map<std::string, imp::Tensor> tm;
+    size_t bytes = 0;
+    for (const std::string& n : ck.names_with_prefix("mtp.")) {
+        imp::Tensor t;
+        ASSERT_TRUE(ck.tensor(n, t));
+        bytes += t.nbytes();
+        tm.emplace(n, t);
+    }
+    imp::MtpHead head = imp::dispatch_mtp_head(tm, dir, bytes);
+    ASSERT_TRUE(head.loaded);
+    ASSERT_EQ(head.layout, imp::MtpLayout::Qwen4Exp);
+    std::vector<void*> allocs;
+    imp::WeightSet head_allocs;
+    ASSERT_TRUE(imp::upload_mtp_head(head, imp::QType::F16, /*arch_norm_offset=*/1.0f, nullptr, head_allocs));
+    constexpr int kRows = 300, kD35 = 2048, kKv = 2 * 256, kTokMax = 4096;
+    imp::Tensor emb_bf16, lm_bf16;
+    ASSERT_TRUE(ck.tensor("model.language_model.embed_tokens.weight", emb_bf16));
+    ASSERT_TRUE(ck.tensor("lm_head.weight", lm_bf16));
+    const imp::Tensor emb = bf16_rows_to_device(emb_bf16, kTokMax, allocs);
+    const imp::Tensor lm = bf16_rows_to_device(lm_bf16, kTokMax, allocs);
+
+    std::vector<int32_t> toks(kRows);
+    std::vector<__half> h(static_cast<size_t>(kRows) * kHc * kD35);
+    for (int i = 0; i < kRows; ++i)
+        toks[static_cast<size_t>(i)] = (i * 7919) % kTokMax;
+    for (uint32_t i = 0; i < h.size(); ++i)
+        h[i] = __float2half(static_cast<float>(static_cast<int>((i * 2654435761u) >> 20) - 2048) / 1024.0f);
+    void* d_h = nullptr;
+    ASSERT_EQ(cudaMalloc(&d_h, h.size() * sizeof(__half)), cudaSuccess);
+    allocs.push_back(d_h);
+    ASSERT_EQ(cudaMemcpy(d_h, h.data(), h.size() * sizeof(__half), cudaMemcpyHostToDevice), cudaSuccess);
+    auto row = [&](int r) {
+        return static_cast<const char*>(d_h) + (static_cast<size_t>(r) * kHc * kD35 * 2);
+    };
+
+    // [0] pair by pair, [1] the batched feed, [2..4] batched feeds with one plausible error each.
+    imp::MtpDraftWorkspace ws[5]{};
+    for (imp::MtpDraftWorkspace& w : ws) {
+        ASSERT_TRUE(
+            imp::mtp_workspace_allocate({.ws = &w,
+                                         .hidden_dim = kD35,
+                                         .vocab_size = kTokMax,
+                                         .n_experts = 256,
+                                         .top_k = 8,
+                                         .expert_d_ff = 512,
+                                         .shared_d_ff = 512,
+                                         .num_heads = 16,
+                                         .num_kv_heads = 2,
+                                         .head_dim = 256,
+                                         .max_seq_len = 512,
+                                         .n_kv_slots = 1,
+                                         .hc_count = kHc,
+                                         .hc_lowrank = static_cast<int>(head.attn_hc.mix_down.shape[0])}));
+        w.rope_theta = 1.0e7f;
+        w.rope_dim = 64;
+        w.mrope_sec0 = 11, w.mrope_sec1 = 11, w.mrope_sec2 = 10;
+        w.rms_norm_eps = 1e-6f;
+        w.arch_norm_offset = 0.0f;
+    }
+    ASSERT_GT(ws[1].feed_rows_cap, 0) << "the packed head must get the K/V feed scratch";
+    for (int r = 0; r < kRows; ++r)
+        ASSERT_TRUE(imp::mtp_draft_step({.prev_token_id = toks[static_cast<size_t>(r)],
+                                         .d_h_prev = row(r),
+                                         .mtp = &head,
+                                         .main_tok_emb = &emb,
+                                         .main_lm_head = &lm,
+                                         .ws = &ws[0],
+                                         .hidden_dim = kD35,
+                                         .vocab_size = kTokMax,
+                                         .out_token_id = nullptr,
+                                         .stream = nullptr}));
+    // One row, the 2..4 rows after a verify, and a full pass of 256.
+    int at = 0;
+    for (const int n : {1, 2, 3, 38, 256}) {
+        ASSERT_TRUE(imp::mtp_feed_batch(toks.data() + at, row(at), n, head, emb, ws[1], kD35, nullptr)) << n;
+        at += n;
+        ASSERT_EQ(ws[1].mtp_pos, at);
+    }
+    ASSERT_EQ(at, kRows);
+    // Relative L2 error of K and V of ref row r against row r + shift of w: the worst and the smallest row.
+    struct Err {
+        float worst = 0.0f, least = 1e9f;
+    };
+    auto rows_err = [&](const imp::MtpDraftWorkspace& w, int r0, int r1, int shift) {
+        Err e;
+        std::vector<double> num(kRows, 0.0), den(kRows, 0.0);
+        for (int c = 0; c < 2; ++c) {
+            const size_t n = static_cast<size_t>(kRows + 1) * kKv;
+            const auto a = d2h_f16(c ? ws[0].d_v_cache : ws[0].d_k_cache, n);
+            const auto b = d2h_f16(c ? w.d_v_cache : w.d_k_cache, n);
+            for (int r = r0; r < r1; ++r)
+                for (int i = 0; i < kKv; ++i) {
+                    const double x = a[(static_cast<size_t>(r) * kKv) + i];
+                    const double y = b[(static_cast<size_t>(r + shift) * kKv) + i];
+                    num[r] += (x - y) * (x - y), den[r] += x * x;
+                }
+        }
+        for (int r = r0; r < r1; ++r) {
+            const float rel = static_cast<float>(std::sqrt(num[r] / den[r]));
+            e.worst = std::max(e.worst, rel), e.least = std::min(e.least, rel);
+        }
+        return e;
+    };
+    // Limit: two FP16 roundings (2 x 2^-10) relative, the per-pair path stores the same intermediates in
+    // FP16. The least-wrong row of each error below must lie 5x above it.
+    constexpr float kLimit = 2.0f / 1024.0f;
+    const Err good = rows_err(ws[1], 0, kRows, 0);
+    EXPECT_LT(good.worst, kLimit);
+
+    // Position off by one: right inputs, RoPE at r + 1.
+    ws[2].mtp_pos = 1;
+    ASSERT_TRUE(imp::mtp_feed_batch(toks.data(), row(0), 256, head, emb, ws[2], kD35, nullptr));
+    const Err pos = rows_err(ws[2], 0, 256, 1);
+    // Hidden row of the neighbouring token.
+    ASSERT_TRUE(imp::mtp_feed_batch(toks.data(), row(1), 256, head, emb, ws[3], kD35, nullptr));
+    const Err hid = rows_err(ws[3], 0, 256, 0);
+    // A chunk boundary at 150 that drops pair 150, then one that repeats pair 149: every later row is off.
+    Err edge[2];
+    for (int m = 0; m < 2; ++m) {
+        const int next = m == 0 ? 151 : 149;
+        ws[4].mtp_pos = 0;
+        ASSERT_TRUE(imp::mtp_feed_batch(toks.data(), row(0), 150, head, emb, ws[4], kD35, nullptr));
+        ASSERT_TRUE(imp::mtp_feed_batch(toks.data() + next, row(next), 140, head, emb, ws[4], kD35, nullptr));
+        EXPECT_LT(rows_err(ws[4], 0, 150, 0).worst, kLimit);
+        edge[m] = rows_err(ws[4], 150, 290, 0);
+    }
+    std::printf(
+        "[qwen4exp-feed] worst row %.2e (limit %.2e); least-wrong row: position +1 %.2e, neighbour hidden "
+        "%.2e, dropped pair %.2e, repeated pair %.2e\n",
+        good.worst, kLimit, pos.least, hid.least, edge[0].least, edge[1].least);
+    for (const Err& e : {pos, hid, edge[0], edge[1]})
+        EXPECT_GT(e.least, 5.0f * kLimit);
+    for (imp::MtpDraftWorkspace& w : ws)
+        imp::mtp_workspace_free(w);
+    for (void* p : allocs)
+        cudaFree(p);
+    EXPECT_EQ(head_allocs.release_all(nullptr), 0);
+    cudaDeviceSynchronize();
+}

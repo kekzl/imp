@@ -50,14 +50,16 @@ constexpr bool mtp_binds_request(const MtpBindState& s) {
 // May a sampled request verify on this target? A MoE verify draws from the decode distribution only
 // where its experts run the decode row GEMV: host-resident experts under the block drafter
 // (Qwen4-35B-A3B coin P(H) t=+1.06 / -0.13). The A4 grouped GEMM shifts it (Qwen3-30B-A3B t=+3.96).
+// Or where the MTP rows are the step bit for bit (Qwen4-35B-A3B, 5100 of 5100 rows, #3674).
 struct SampledMoeVerify {
     bool is_moe = false;
     bool block_drafter = false;      // speculative.dspark_model set
     bool experts_host_rows = false;  // MoeRunner::moe_host_rows_capture_max() > 0
+    bool mtp_rows_equal_step = false;  // mtp_rows_equal_step(head), no n-gram drafts (17-row chunks unproven)
 };
 
 constexpr bool sampled_moe_verify_ok(const SampledMoeVerify& s) {
-    return !s.is_moe || (s.block_drafter && s.experts_host_rows);
+    return !s.is_moe || (s.experts_host_rows && (s.block_drafter || s.mtp_rows_equal_step));
 }
 
 // Round-robin batched speculation (#1003 stage 1): at
@@ -86,6 +88,10 @@ constexpr int spec_replay_kv_len(bool graph_replay, int p0, int chunk_pad, int m
 // A hybrid verify chunk leaves the live recurrent slab at the last real row of the chunk.
 // A request finishing at emit row j is only at that row when j == K; otherwise the slab is ahead.
 constexpr bool spec_hybrid_slab_at_row(int j, int K) { return j == K; }
+// The verify forward kept the state after chunk row `row`: slab 0 always, further ones `stride` bytes apart.
+constexpr bool spec_row_slab_kept(int row, int kept, int64_t stride) {
+    return row < kept && (row == 0 || stride != 0);
+}
 
 // Speculation economics after a request's verify step: stop drafting? `final` = for the rest of the
 // request. N-gram drafts are free, so below 15 % of drafted tokens accepted a verify cannot amortize (final).
@@ -150,12 +156,17 @@ constexpr int mtp_next_chain_k(int k_ran, bool full_accept, int ceiling) {
     return next > ceiling ? ceiling : (next < floor ? floor : next);
 }
 
-// Unbind MTP for the request: after 8 verifies, average emitted per verify below the break-even.
+// Unbind MTP for the request: after 8 verifies, emitted below the break-even. The k-aware default also wants
+// the shortfall past 1.5 * sqrt(verifies) (emitted per verify spreads by 0.8): 13 tokens in 8 verifies
+// stopped a Qwen4-35B-A3B chat that runs 1.83 per verify, 301 -> 317 tok/s without that stop.
 constexpr bool mtp_econ_uneconomic(int verifies, long long emitted, long long rows, float cfg_min) {
     constexpr int kSample = 8;
+    constexpr float kNoise = 1.5f;
     const float min_emit = mtp_econ_min_emit(verifies, rows, cfg_min);
-    return min_emit > 0.0f && verifies >= kSample &&
-           static_cast<float>(emitted) < static_cast<float>(verifies) * min_emit;
+    const auto n = static_cast<float>(verifies);
+    const float short_by = (n * min_emit) - static_cast<float>(emitted);
+    return min_emit > 0.0f && verifies >= kSample && short_by > 0.0f &&
+           (cfg_min >= 0.0f || short_by * short_by > kNoise * kNoise * n);
 }
 
 }  // namespace imp

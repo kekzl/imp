@@ -89,6 +89,7 @@ TEST(MtpLayoutDispatch, Qwen4ExpMapsAll3101Names) {
     EXPECT_TRUE(h.experts_up.empty()) << "FP8 experts must not reach the Nemotron upload vectors";
     EXPECT_EQ(h.hc_count, 4);
     EXPECT_EQ(mtp_auto_k_cap(h), kMtpAutoDeclines);
+    EXPECT_FALSE(mtp_rows_equal_step(h)) << "Flash-Next: not measured";
 }
 
 TEST(MtpLayoutDispatch, Qwen4ExpMissingExpertScaleIsIncomplete) {
@@ -123,6 +124,8 @@ TEST(MtpLayoutDispatch, Qwen4PackedBf16MapsAll31Names) {
     EXPECT_EQ(mtp_packed_expert_d_ff(h), 512);
     EXPECT_EQ(h.hc_count, 4);
     EXPECT_TRUE(h.experts_up.empty());
+    EXPECT_EQ(mtp_auto_k_cap(h), kMtpOptInPair) << "opt-in: the head's 973 MiB shorten auto max_seq_len";
+    EXPECT_TRUE(mtp_rows_equal_step(h));  // sampled requests verify on it
 }
 
 TEST(MtpLayoutDispatch, Qwen4PackedBadShapeOrDtypeIsIncomplete) {

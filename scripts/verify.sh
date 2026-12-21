@@ -775,6 +775,14 @@ else
         fail "Qwen4 answers (see /tmp/imp_verify_qwen4_answers.log)"
         grep -E '^FAIL' /tmp/imp_verify_qwen4_answers.log | head -6
     fi
+    if [ ! -x "$QWEN4_SRV" ]; then
+        fail "Qwen4 MTP == plain: $QWEN4_SRV not found"
+    elif bash scripts/qwen4_mtp_equal_gate.sh "$QWEN4_SRV" "$QWEN4_DIR" >/tmp/imp_verify_qwen4_mtp.log 2>&1; then
+        pass "Qwen4 mtp_k=2 == default (20 prompts x 256 greedy, md5)"
+    else
+        fail "Qwen4 mtp_k=2 != default (see /tmp/imp_verify_qwen4_mtp.log)"
+        grep -E '^FAIL' /tmp/imp_verify_qwen4_mtp.log | head -4
+    fi
 fi
 
 # ------------------------------------------------------------- 4. smoke prompts

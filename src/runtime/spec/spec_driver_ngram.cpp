@@ -93,10 +93,22 @@ bool verify_prep(GraphExecutor& ex, const Model& model, const Request& req, cons
     return ex.prepare_decode_step_host(tokens, rows, 1, ctx_ok ? ctx.data() : nullptr, stream);
 }
 
-// Stop at emit row j of a hybrid verify: the slab holds the chunk's committed row, not j
-// (spec_hybrid_slab_at_row), so the finish-time transcript snapshot must be skipped.
-void mark_slab_ahead(Request& req, bool hybrid, int j, int K) {
-    if (hybrid && !spec_hybrid_slab_at_row(j, K))
+// The state after chunk row `row`, kept by the forward (slab `row` of spec_snap_count), into the live slot:
+// a device copy instead of a full model forward. False = that row was not kept.
+bool adopt_row_slab(const InferenceState& state, SSMState* ssm, int rec_slot, int row, cudaStream_t stream) {
+    const char* slabs = static_cast<const char*>(state.spec_snap_slab);
+    if (slabs == nullptr || !spec_row_slab_kept(row, state.spec_snap_count, state.spec_snap2_off))
+        return false;
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ssm->seq_base(rec_slot), slabs + (row * state.spec_snap2_off),
+                                       ssm->per_seq_bytes(), cudaMemcpyDeviceToDevice, stream));
+    return true;
+}
+
+// Stop at emit row j of a hybrid verify: the live slot goes to row j's state, so the finish-time transcript
+// snapshot covers the reply; without that row's slab the snapshot is skipped.
+void settle_slab_at_stop(Request& req, const InferenceState& state, SSMState* ssm, int rec_slot, int j, int K,
+                         cudaStream_t stream) {
+    if (!spec_hybrid_slab_at_row(j, K) && !adopt_row_slab(state, ssm, rec_slot, j, stream))
         req.recurrent_slab_ahead = true;
 }
 
@@ -575,24 +587,10 @@ void restore_hybrid_after_accept(bool hybrid, SSMState* ssm, int rec_slot, void*
                                  const Request& req, const bool& capture_doomed, int* d_chunk_len,
                                  int* d_ctx_len, GraphExecutor& ex, CapturedFwd&& captured,
                                  cudaStream_t stream) {
-    if (hybrid && matched == 0 && state.spec_snap_slab != nullptr && req.status != RequestStatus::FINISHED) {
-        // Nothing was accepted, so the committed state must be the one
-        // after the chunk's first row, which the scan just wrote into the
-        // snapshot slab. Adopt it: a device copy instead of a full model
-        // forward. Everything below is the general path for a partial
-        // acceptance that landed further along.
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ssm->seq_base(rec_slot), state.spec_snap_slab,
-                                           ssm->per_seq_bytes(), cudaMemcpyDeviceToDevice, stream));
-    } else if (hybrid && matched >= 1 && matched < ch.K && matched < state.spec_snap_count &&
-               state.spec_snap_slab != nullptr && state.spec_snap2_off != 0 &&
-               req.status != RequestStatus::FINISHED) {
-        // matched drafts accepted: slab `matched` holds the state after chunk row `matched` (the replay
-        // it replaces ran in 141 of 350 block-drafter verifies on Qwen4-35B-A3B, a full forward each).
-        IMP_CUDA_CHECK_LOG(
-            cudaMemcpyAsync(ssm->seq_base(rec_slot),
-                            static_cast<char*>(state.spec_snap_slab) + (matched * state.spec_snap2_off),
-                            ssm->per_seq_bytes(), cudaMemcpyDeviceToDevice, stream));
-    } else if (hybrid && matched < ch.K && req.status != RequestStatus::FINISHED) {
+    if (!hybrid || matched >= ch.K || req.status == RequestStatus::FINISHED)
+        return;
+    // The replay below ran in 141 of 350 block-drafter verifies on Qwen4-35B-A3B, a full forward each.
+    if (!adopt_row_slab(state, ssm, rec_slot, matched, stream)) {
         IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(ssm->seq_base(rec_slot), scratch, ssm->per_seq_bytes(),
                                            cudaMemcpyDeviceToDevice, stream));
         Tensor replay_logits;
@@ -1052,7 +1050,8 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
         if (req->constraints)
             req->constraints->update(tokj);
         if (hard_stop) {
-            mark_slab_ahead(*req, st.hybrid, j, ch.K);
+            if (st.hybrid)
+                settle_slab_at_stop(*req, st.state, svc_.ssm_state.get(), st.rec_slot, j, ch.K, stream);
             finish = true;
         }
         return hard_stop;
@@ -1079,6 +1078,8 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     KVCacheManager& kvm = *svc_.kv_manager;
     const VerifyChunk& ch = st.ch;
     const auto [matched, emitted] = st.acc;
+    // Row j ran at context p0 + 1 + j and gave token j.
+    graph_.step1_attn_plan = decode_attn_plan_raised(graph_.step1_attn_plan, ch.p0 + emitted);
     touch_if_live(kvm, *req);
 
     commit_mc_winner(svc_.kv_cache, kvm, ch, st.mc_row0, matched, *req, other_stream_may_reuse, stream);

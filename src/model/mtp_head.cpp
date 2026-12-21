@@ -47,6 +47,7 @@ static bool take_qwen4exp_experts(MtpHead& head, int n_exp, bool packed, Take& t
     if (n_exp <= 0)
         return false;
     if (packed) {
+        head.qwen4exp_packed_experts = true;
         bool ok = take("mtp.layers.0.mlp.experts.gate_up_proj", head.experts_gate_up_packed);
         ok &= take("mtp.layers.0.mlp.experts.down_proj", head.experts_down_packed);
         return ok && mtp_packed_expert_d_ff(head) > 0;
