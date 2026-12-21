@@ -4,6 +4,22 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-21 · Qwen4-35B-A3B: speculative.mtp_k=2 over 24 held-out prompts (greedy 379.4 -> 400.9, sampled 303.0 -> 396.9 tok/s)
+
+RTX 5090, `imp-server --set speculative.mtp_k=2 --set speculative.ngram=false`, 24 chats x 512 tokens `ignore_eos`, thinking off, 1 stream, wall time with prefill, 2 fresh starts per arm in alternating order. main = #3675.
+
+| Arm | Greedy | Temperature 0.7 |
+|---|---:|---:|
+| plain (no server flags) | 317.7 / 317.4 | 305.4 / 305.5 |
+| main, mtp_k=2 | 379.3 / 379.5 | 303.4 / 302.7 |
+| this change without the guard margin | 387.4 / 387.3 | 369.7 / 369.4 |
+| this change | 400.9 / 400.9 | 396.9 / 396.9 |
+
+- Greedy text: 24 of 24 md5 equal to plain in every arm and round.
+- Guard margin: `mtp_econ_min_emit` < 0 stops drafting only past 1.5 x sqrt(verifies) emitted tokens of shortfall. 9 of 24 prompts stayed at plain speed before, 4 of them now run at 364-367 instead of 310-313 tok/s.
+- Cached follow-up turns, 3 documents x 3 turns: 6 of 18 replies differed from plain, 0 of 18 now (`GemmDraftPins`: the head's history feed no longer picks the model's cuBLASLt algo for a shared row bucket).
+- Not measured on a quiet host: the 3-chat method of [GOAL](../GOAL.md). 4 starts under desktop load: 350.4-384.6 with, 286.7-306.6 without MTP, text equal.
+
 ## 2026-12-21 · Qwen4-35B-A3B: MTP with speculative.mtp_k=2 against plain, before #3675 (1 stream 317.0 -> 365.3 tok/s)
 
 RTX 5090, `imp-server` without flags, main 9661f5569 vs `speculative.mtp_k=2` (then the auto value, now opt-in), images alternated per start.

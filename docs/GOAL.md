@@ -145,7 +145,7 @@ Methodology: pp512 + tg128 at minimum, plus pp8192/tg512 @ 16k ctx; same machine
 Next: **400 tok/s** single stream.
 
 - Byte floor: 3.33 GB per step at 1628 GB/s = 2.04 ms = 490 tok/s; step p50 3303 us (#3643).
-- Paths: bit-identical kernel work and the MTP verify step (mtp_k=3 404.8 tok/s in `mtp_k_sweep.sh`, opt-in: auto stays off on Qwen4, [`audit/PERF_LOG.md`](audit/PERF_LOG.md) 2026-12-20). DFlash2 (`speculative.dspark_model`, 373.1 tok/s, #3649) is outside the number.
+- Paths: bit-identical kernel work and the MTP verify step (mtp_k=2 400.9 tok/s over 24 held-out prompts, text equal to plain, opt-in: auto stays off on Qwen4, [`audit/PERF_LOG.md`](audit/PERF_LOG.md) 2026-12-21; the 3-chat number is open). DFlash2 (`speculative.dspark_model`, 373.1 tok/s, #3649) is outside the number.
 - Not taken: NVFP4 LM head (313.0 tok/s, top-1 97.86 %), 8-bit hyper-connection or shared-expert weights (top-1 95.0-96.7 %): fail the quality gate (owner decision 2026-12-16).
 
 Gate: `make verify-north-star` pins it in `tests/perf_baseline_north_star.json`: `imp-cli --bench` tg128 290.04 and pp512 21928.18 tok/s (median of 5 processes x 5 reps, speculation off), 8 % band; the server number above is the headline, the CLI pin the regression gate.
