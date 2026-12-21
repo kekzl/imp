@@ -15,8 +15,11 @@
 #        [REF_SETS=""] [ARMS='qo=--set gemm.fp8_attn_proj=qo;on=--set gemm.fp8_attn_proj=on']
 #        [WORK=~/.cache/imp-decode-gate] [GEN=256] [TRIALS=3] [KEEP=0] tools/analysis/decode_gate.sh
 # GATE_DET replaces the deterministic base flags of every arm. MTP gate (production numerics, server expert
-# placement): GATE_DET="--set speculative.ngram=false --set runtime.max_seq_len=1048576", REF_SETS mtp_k=0,
+# placement): GATE_DET="--max-seq-len 1048576 --set speculative.ngram=false" (the flag: imp-cli sets 4096 itself
+# and that wins over runtime.max_seq_len), REF_SETS mtp_k=0,
 # an arm with --set diagnostics.decode_logits_verify=true: its forced rows run the MTP verify.
+# With GATE_DET the reference runs one process per sequence: graphs on, plain decode keeps the largest split
+# plan the process has captured (#948), so in one process it scores 96.16 % top-1 against itself (2026-12-21).
 # The caller holds the GPU lock; the ref dump is 1 MiB per row at a 262144 vocab (5.3 GB for 20 x 255).
 set -uo pipefail
 
@@ -49,6 +52,25 @@ cli() {  # cli <log> <args...>: imp-cli in the image, prompts and WORK mounted
         -v "$HERE/decode_gate_prompts.txt:/prompts.txt:ro" "$IMG" imp-cli --model "$MODEL" $@ > "$out" 2>&1
 }
 
+ref_dump() {  # work/ref.bin: records of [vocab, forced][logits] per row, so per-process dumps concatenate
+    if [ -z "${GATE_DET:-}" ]; then
+        # shellcheck disable=SC2086
+        cli "$WORK/ref.log" --teacher-force /work/forced.txt $DET $REF_SETS \
+            --set diagnostics.decode_logits_dump=/work/ref.bin
+        return
+    fi
+    local line
+    : > "$WORK/ref.bin"
+    while IFS= read -r line <&3; do
+        echo "$line" > "$WORK/one.txt"
+        # shellcheck disable=SC2086
+        cli "$WORK/ref.log" --teacher-force /work/one.txt $DET $REF_SETS \
+            --set diagnostics.decode_logits_dump=/work/one.bin || return 1
+        cat "$WORK/one.bin" >> "$WORK/ref.bin" || return 1
+    done 3< "$WORK/forced.txt"
+    rm -f "$WORK/one.txt" "$WORK/one.bin"
+}
+
 quality() {
     # shellcheck disable=SC2086
     cli "$WORK/gen.log" --teacher-force /prompts.txt --max-tokens "$GEN" $DET $REF_SETS || {
@@ -56,8 +78,7 @@ quality() {
     grep '^ids ' "$WORK/gen.log" > "$WORK/forced.txt"
     echo "reference: $(wc -l < "$WORK/forced.txt") sequences x $GEN tokens" | tee -a "$LOG"
     # shellcheck disable=SC2086
-    cli "$WORK/ref.log" --teacher-force /work/forced.txt $DET $REF_SETS \
-        --set diagnostics.decode_logits_dump=/work/ref.bin || { echo "ref dump failed" | tee -a "$LOG"; return 1; }
+    ref_dump || { echo "ref dump failed" | tee -a "$LOG"; return 1; }
     echo "ref dump: $(grep 'decode gate:' "$WORK/ref.log" | tail -1 | sed 's/.*decode gate: //')" | tee -a "$LOG"
     echo "ref ppl:  $(grep '^teacher-force:' "$WORK/ref.log")" | tee -a "$LOG"
     while IFS='|' read -r name sets; do

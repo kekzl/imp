@@ -226,6 +226,7 @@ struct MtpHead {
     const float* fp8_down_scales = nullptr;
     int fp8_expert_d_ff = 0;  // d_ff_e of the device tables above, set by the upload
     int hc_count = 0;  // Qwen4Exp: width of the hc stream the head reads and writes (hc_count x hidden)
+    bool qwen4exp_packed_experts = false;  // Qwen4Exp routed experts from packed BF16 stacks (Qwen4-35B-A3B)
 
     MtpLayout layout = MtpLayout::None;
 
@@ -233,12 +234,15 @@ struct MtpHead {
     bool loaded = false;
 };
 
-// speculative.mtp_k=auto depth for this head: 0 = kMtpAutoK, < 0 = auto declines the head.
-// Qwen4Exp declines: Flash-Next k=1 53.15 vs 65.31 tok/s k=0 (-18.6 %, #2272); Qwen4-35B-A3B
-// greedy k=2 230-244 vs 233-239 tok/s at 68 % accepted, sampled chats draft 0 (2026-12-06).
+// speculative.mtp_k=auto depth for this head: 0 = kMtpAutoK, > 0 = this depth, < 0 = auto declines it.
+// Qwen4Exp per-expert FP8 (Flash-Next) declines: k=1 53.15 vs 65.31 tok/s (#2272). Packed BF16 experts
+// (Qwen4-35B-A3B): k=2, greedy output == plain (#3672), 365.3 vs 317.0 tok/s plain, 4 + 4 starts.
 inline constexpr int kMtpAutoDeclines = -1;
+inline constexpr int kMtpAutoKQwen4Packed = 2;
 inline int mtp_auto_k_cap(const MtpHead& head) {
-    return head.layout == MtpLayout::Qwen4Exp ? kMtpAutoDeclines : 0;
+    if (head.layout != MtpLayout::Qwen4Exp)
+        return 0;
+    return head.qwen4exp_packed_experts ? kMtpAutoKQwen4Packed : kMtpAutoDeclines;
 }
 
 // Maps a raw mtp.* tensor map (outer "model." already stripped) onto MtpHead fields.

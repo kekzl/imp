@@ -4,6 +4,30 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-21 · Qwen4-35B-A3B: MTP on by default, k=2 (1 stream 317.0 -> 365.3 tok/s)
+
+RTX 5090, `imp-server` without flags, main 9661f5569 vs `speculative.mtp_k` auto = 2, images alternated per start.
+
+| Load | main | auto k=2 | Delta |
+|---|---:|---:|---:|
+| 1 greedy stream, 3 chats x 512, 4 + 4 starts | 316.98 (316.7-317.1) | 365.25 (365.1-365.5) | +15.2 % |
+| 2 greedy streams, 5 rounds x 2 | 423.39 | 422.18 | -0.3 % |
+| 4 greedy streams, 5 rounds x 2 | 718.83 | 716.12 | -0.4 % |
+| 1 sampled stream (t 0.7, top_p 0.8, top_k 20), 5 rounds | 303.18 (303.0-303.4) | 301.08 (301.0-301.2) | -0.7 % |
+
+Sampled requests draft nothing on this MoE (`sampling_verify_numerics`); the head takes 973 MiB, the expert cache starts at 468 instead of 489 slots per layer.
+
+DET gate (`decode_gate.sh` with `GATE_DET`, 20 x 255 forced rows, reference = plain decode in a fresh process per sequence):
+
+| Arm, 20 sequences in one process | Bit-equal rows | Top-1 | KL mean |
+|---|---:|---:|---:|
+| mtp_k=2 | 5100 | 100.00 % | 0 |
+| mtp_k=2 + `gemm.nvfp4_lm_head=on` (known-bad) | 0 | 97.16 % | 0.0070 |
+| plain | 255 | 96.16 % | 0.0204 |
+| plain, step graph re-planned per request (one-line test build) | 5100 | 100.00 % | 0 |
+
+Plain decode is the arm that moves: its step graph keeps the largest split plan it captured ([LIMITATIONS](../LIMITATIONS.md)).
+
 ## 2026-12-20 · Qwen4-35B-A3B MTP: lone chain depth floor 2 (mtp_k=3 365.9 -> 404.8 tok/s)
 
 RTX 5090, 768 expert slots, `tools/analysis/mtp_k_sweep.sh`, images alternated per start. The lone verify's AIMD shed one draft per rejection down to 1: at mtp_k=3 a verify drafted 2.16 tokens on average, and every 2-row verify paid most of a 4-row verify (6.66 vs 6.81 ms per verify). `mtp_next_chain_k` (spec_gates.h) stops the shed at min(2, mtp_k).

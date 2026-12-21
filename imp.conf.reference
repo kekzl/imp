@@ -795,7 +795,9 @@ hybrid               = true
 # one stream - and only with runtime.deterministic off. Measured on
 # Qwen3.8-27B-NVFP4 (2026-08-29, 3 alternating rounds): 95.8 -> 141.6 tok/s
 # on a thinking prompt (+48 %), degen suite 50 checks / 0 fail. A concurrent
-# GDN-hybrid server (Qwen3.8-27B) takes the pair too (bound verify); other
+# GDN-hybrid server (Qwen3.8-27B) takes the pair too (bound verify). Qwen4-35B-A3B
+# takes k=2 everywhere: 1 greedy stream 317.0 -> 365.3 tok/s, same text as plain; the head
+# (973 MiB) costs 21 expert-cache slots per layer, sampled chats 303.2 -> 301.1. Other
 # concurrent servers and determinism (chunk-greedy is not the eager
 # trajectory) keep it off. An explicitly set `ngram` is never overruled by auto.
 mtp_k                = -1

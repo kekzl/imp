@@ -174,8 +174,8 @@ public:
     // decode sitting switched off, instead of requiring a startup-log grep.
     bool mtp_head_available_unloaded_ = false;
 
-    // speculative.mtp_k resolved to 0 after the head loaded (auto declines Qwen4Exp): drop it
-    // before the GPU upload so its VRAM (2560 MiB on Flash-Next) goes to the expert cache.
+    // speculative.mtp_k resolved to 0 after the head loaded (auto declines a Qwen4Exp per-expert FP8 head):
+    // drop it before the GPU upload so its VRAM (2560 MiB on Flash-Next) goes to the expert cache.
     void decline_mtp_head();
 
     // Load-time scratch for NVFP4 prequant scale tensors, keyed "L{idx}.{slot}" (dense),

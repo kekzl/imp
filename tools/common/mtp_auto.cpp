@@ -32,7 +32,7 @@ int mtp_auto_request_k(const RuntimeConfig& cfg) {
 int mtp_auto_engine_batch(RuntimeConfig& cfg, int configured_batch, bool gdn_hybrid, int requested_k,
                           bool head_loaded, int head_auto_k_cap) {
     const bool bound = configured_batch == 1 && gdn_hybrid && cfg.speculative->mtp_k < 0 && requested_k > 0 &&
-                       head_loaded && head_auto_k_cap >= 0 &&
+                       head_loaded && head_auto_k_cap == 0 &&
                        mtp_bound_verify_config_rows(cfg) >= kMtpBoundVerifyEngineBatch;
     if (!bound)
         return configured_batch;
@@ -112,9 +112,8 @@ const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loa
     if (requested_k > 0 && head_loaded && head_auto_k_cap < 0) {
         cfg.speculative->mtp_k = 0;
         static constexpr const char* kWhy =
-            "a qwen4_exp head does not pay: Qwen3.8-Flash-Next k=1 53.15 vs 65.31 tok/s (#2272); "
-            "Qwen4-35B-A3B greedy k=2 accepts 68 % of drafts at 230-244 vs 233-239 tok/s, "
-            "sampled chats draft nothing (sampling_verify_numerics)";
+            "a qwen4_exp per-expert FP8 head does not pay: Qwen3.8-Flash-Next k=1 53.15 vs 65.31 tok/s "
+            "(#2272)";
         IMP_LOG_INFO("speculative.mtp_k: auto -> off (%s). Set speculative.mtp_k=1 to force it.", kWhy);
         return kWhy;
     }
@@ -122,8 +121,8 @@ const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loa
         // A concurrent GDN hybrid drafts what its bound verify stages per request (up to 7 with factor rows).
         if (serving == MtpAutoServing::ConcurrentHybrid && mtp_bound_verify_config_rows(cfg) > 0)
             requested_k = std::max(requested_k, mtp_bound_verify_top_depth(cfg));
-        if (head_auto_k_cap > 0 && requested_k > head_auto_k_cap)
-            requested_k = head_auto_k_cap;  // the head's own auto depth (mtp_auto_k_cap)
+        if (head_auto_k_cap > 0)
+            requested_k = head_auto_k_cap;  // the head's own measured auto depth (mtp_auto_k_cap)
         cfg.speculative->mtp_k = requested_k;
         // The measured recommendation is the PAIR: with the matcher on, the
         // head drafted 1 token where it drafts 100 with it off (#1796). An
@@ -131,14 +130,17 @@ const char* mtp_auto_finalize(RuntimeConfig& cfg, int requested_k, bool head_loa
         const bool ngram_explicit = cfg.was_set("speculative.ngram");
         if (!ngram_explicit)
             cfg.speculative->ngram = false;
+        const char* measured = head_auto_k_cap > 0
+                                   ? "Qwen4-35B-A3B-NVFP4 k=2 365.3 vs 317.0 tok/s plain decode, 1 stream"
+                                   : "+27-30% on thinking chats, +17-21% plain decode on Qwen3.8-27B-NVFP4";
         IMP_LOG_INFO(
-            "speculative.mtp_k: auto -> %d with ngram=%s (%s, checkpoint ships an "
-            "MTP head; measured +27-30%% on thinking chats, +17-21%% plain decode on "
-            "Qwen3.8-27B-NVFP4). Set speculative.mtp_k=0 to opt out.",
+            "speculative.mtp_k: auto -> %d with ngram=%s (%s, checkpoint ships an MTP head; measured %s). "
+            "Set speculative.mtp_k=0 to opt out.",
             requested_k, cfg.speculative->ngram ? "true (explicitly set)" : "false",
             serving == MtpAutoServing::ConcurrentHybrid
                 ? "concurrent server: drafts while one request decodes"
-                : "single-stream run");
+                : "single-stream run",
+            measured);
         mtp_concurrent_pool_defaults(cfg, serving);
         mtp_verify_depth_follows_k(cfg);
         return nullptr;

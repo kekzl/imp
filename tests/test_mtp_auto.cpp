@@ -269,14 +269,14 @@ TEST(MtpAuto, BoundVerifyBatchIsForAOneChatAutoHybridOnly) {
         << "the imp.conf key counts";
 }
 
-// A Qwen4Exp head declines on a concurrent hybrid exactly as on a single stream.
+// A declining head (Flash-Next per-expert FP8) declines on a concurrent hybrid as on a single stream.
 TEST(MtpAuto, ConcurrentHybridKeepsTheHeadDecline) {
     RuntimeConfig cfg;
     const int k = tools::mtp_auto_request_k(cfg);
     const char* why = tools::mtp_auto_finalize(cfg, k, /*head_loaded=*/true, /*head_auto_k_cap=*/-1,
                                                tools::MtpAutoServing::ConcurrentHybrid);
     EXPECT_EQ(cfg.speculative->mtp_k, 0);
-    // /health names this reason, not "not a GDN hybrid" (Qwen4-35B-A3B is one).
+    // /health names this reason, not "not a GDN hybrid" (Flash-Next is one).
     ASSERT_NE(why, nullptr);
     EXPECT_NE(std::string(why).find("qwen4_exp"), std::string::npos) << why;
     EXPECT_EQ(std::string(why).find("not a GDN hybrid"), std::string::npos) << why;
@@ -350,6 +350,31 @@ TEST(MtpAuto, HeadAutoKCapClampsAutoOnly) {
     EXPECT_EQ(tools::mtp_auto_after_load(flag, 2, /*head_loaded=*/true, /*explicit_flag=*/2,
                                          /*head_auto_k_cap=*/1),
               2);
+}
+
+// A head with its own measured depth (Qwen4-35B-A3B: 2) sets the auto depth in every serving regime and
+// keeps the lone chain at batch 1 (the bound verify batch was not what it measured).
+TEST(MtpAuto, HeadAutoDepthSetsAutoAndKeepsTheChain) {
+    for (const auto serving :
+         {tools::MtpAutoServing::SingleStream, tools::MtpAutoServing::ConcurrentHybrid}) {
+        RuntimeConfig cfg;
+        EXPECT_EQ(tools::mtp_auto_finalize(cfg, tools::mtp_auto_request_k(cfg), /*head_loaded=*/true,
+                                           /*head_auto_k_cap=*/2, serving),
+                  nullptr);
+        EXPECT_EQ(cfg.speculative->mtp_k, 2);
+        EXPECT_FALSE(cfg.speculative->ngram);
+    }
+    RuntimeConfig one;
+    ASSERT_TRUE(one.apply_overrides({"runtime.max_batch_size=1"}).empty());
+    EXPECT_EQ(tools::mtp_auto_engine_batch(one, kSingleStream, /*gdn_hybrid=*/true,
+                                           tools::mtp_auto_request_k(one),
+                                           /*head_loaded=*/true, /*head_auto_k_cap=*/2),
+              kSingleStream);
+    RuntimeConfig det;
+    ASSERT_TRUE(det.apply_overrides({"runtime.deterministic=true"}).empty());
+    tools::mtp_auto_finalize(det, tools::mtp_auto_request_k(det), /*head_loaded=*/true,
+                             /*head_auto_k_cap=*/2);
+    EXPECT_EQ(det.speculative->mtp_k, 0) << "determinism still outranks the speedup";
 }
 
 // A head whose verify costs more than it emits (qwen4_exp) turns auto off; explicit settings pass.
