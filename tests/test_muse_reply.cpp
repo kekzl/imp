@@ -186,9 +186,12 @@ TEST(MuseReply, CharacterCutByAMarkerIsDropped) {
             split = id;
     ASSERT_GE(split, 0);
     ids.push_back(split);
-    ids.push_back(mf::kEom);
-    EXPECT_TRUE(run_ids(ids, "stop", false).content.starts_with("ok"));
-    EXPECT_NO_THROW((void)json(run_ids(ids, "stop", false).content).dump());
+    for (const int32_t id : mf::tokenizer().encode("<|eom|><|start|>assistant to=user<|message|>hi", true))
+        ids.push_back(id);
+    const std::string content = run_ids(ids, "stop", false).content;
+    EXPECT_TRUE(content.starts_with("ok") && content.ends_with("\n\nhi"))
+        << content;  // not in the next header
+    EXPECT_NO_THROW((void)json(content).dump());
 }
 
 TEST(AtemDialect, ParseReturnsTheTextAroundTheCalls) {
