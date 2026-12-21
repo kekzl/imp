@@ -34,6 +34,7 @@ make preflight                                     # CPU only: static gates, tid
 make verify-fast                                   # measures imp:test; rebuild first (make build)
 git push -u origin <topic>                         # NO --no-verify. scripts/pre-push.hook: make preflight; GPU verify-fast only with IMP_HOOK_GPU=1
 gh pr create --base main --title "<squash subject>" --body-file <file>
+bash scripts/gpu_gates.sh <PR>                     # GPU-relevant diff: gates on the clean head, posts status gpu-gates + log tails
 git log -1 --stat origin/main                      # after merge
 ```
 

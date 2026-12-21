@@ -46,6 +46,7 @@ description: Build, test suite, CI status, build/test failures - make build, tes
 | Server gcov | `make coverage` | GPU + model |
 | API mock contract | `pytest tests/api/` or `tests/api/run_mock_tests.sh` | no GPU; the mock lane also runs the nomodel tests |
 | GPU free? | `make check-gpu` (`scripts/require_free_gpu.sh`: utilisation AND memory) | |
+| PR status `gpu-gates` (GPU gates on the PR head, posted from this host) | `bash scripts/gpu_gates.sh <PR>` in a clean worktree at the head; `--dry-run` prints gates + `gh api` call. Gates = pre-push selection; any rc != 0 posts `failure`. Non-GPU diffs: CI job `GPU gates (path filter)` posts `success` | verify-fast 115 s + test-gpu 4-10 min (+ verify-ab ~5 min on `src/compute`, `src/exec`) |
 
 Filtered GPU run (GTEST_FILTER is not threaded through `make test-gpu`):
 
