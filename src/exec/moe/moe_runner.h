@@ -304,6 +304,8 @@ private:
     // Phase 3, this call only: host-expert decode rows read only expert_indices / weights (2-8 rows, spec
     // verify), so the top-k skips the sort, the permute and moe_imbalance_kernel (3.3 us per layer).
     bool route_rows_unsorted_ = false;
+    bool route_verify_rows_ =
+        false;  // phase 3 -> compute_moe_routing: spec verify rows (GemmMode::spec_verify)
 };
 
 }  // namespace imp
