@@ -526,6 +526,17 @@ static void launch_gemv_fp8(const WeightHandle& h, const Tensor& input, Tensor& 
         gemv_fp8(fp8_w, input, output, fp8->host_scale, ctx.stream);
 }
 
+// 2..4 verify rows, one weight pass; false (rows outside the kernel's range) declines to the next rung.
+static bool launch_gemv_fp8_rows(const WeightHandle& h, const Tensor& input, Tensor& output,
+                                 const GemmContext& ctx, int M) {
+    const FP8CacheEntry* fp8 = h.entries.fp8;
+    const int K = static_cast<int>((h.primary_tier == StorageTier::NVFP4_SFATOM) ? h.shape[1] * 2
+                                                                                 : h.shape[1]);
+    return gemv_fp8_rowscale_rows(fp8->weight.data, fp8->d_row_scales, static_cast<const half*>(input.data),
+                                  static_cast<half*>(output.data), static_cast<int>(h.shape[0]), K, M,
+                                  ctx.stream);
+}
+
 // Spec-verify chunk (#998, #1055): one weight pass per MR <= 4 tile, beta = 1 accumulates (o / down
 // residual). The GGUF overlay arm aligns verify argmax with decode; the native arm wins only in the
 // single-tile regime.
@@ -710,6 +721,8 @@ bool GemmRouter::run_dense_path_(DensePath p, const WeightHandle& h, const Tenso
         case DensePath::GEMV_FP8_ROWSCALE:
             launch_gemv_fp8(h, input, output, ctx);
             return true;
+        case DensePath::GEMV_FP8_ROWS:
+            return launch_gemv_fp8_rows(h, input, output, ctx, M);
         case DensePath::GEMV_NVFP4_SOURCE:
             launch_gemv_nvfp4(native_nvfp4_view(h), input, output, ctx);
             return true;

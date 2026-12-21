@@ -38,5 +38,10 @@ void gemv_fp8_gdn_input(const Fp8GdnInputArgs& a, cudaStream_t stream);
 // h[M] = (A_fp8[M,K] * scale) @ x[K] + h[M], then the fold emit for the norm that follows (x != h).
 void gemv_fp8_residual(const void* A, float scale, const float* d_row_scales, const half* x, half* h, int M,
                        int K, const NvFP4NormFoldOut& fold, cudaStream_t stream);
+// rows in [2, 4] of gemv_fp8_residual (no fold), one weight pass: row r equals its M = 1 launch. False
+// otherwise.
+[[nodiscard]] bool gemv_fp8_residual_rows(const void* A, float scale, const float* d_row_scales,
+                                          const half* x, half* h, int M, int K, int rows,
+                                          cudaStream_t stream);
 
 }  // namespace imp

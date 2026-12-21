@@ -11,6 +11,15 @@
 
 namespace imp {
 
+// Spec verify rows 2..kSpecVerifyA16MaxRows on a dropped (FP8-row) input pack: one pack GEMV, then the
+// proj / gate / alpha / beta slices where the unpacked route writes them
+// (recurrent_mixer_gdn_alpha_beta.cpp).
+[[nodiscard]] bool gdn_verify_packed_rows(const TransformerLayer& ly, int n, const GemmMode& mode,
+                                          const ExecServices& svc);
+void gdn_verify_packed_input(const TransformerLayer& ly, const Tensor& no, int n, int n_heads, int inner,
+                             int conv_channels, const ExecServices& svc, GemmRouter& gemm,
+                             const GemmContext& ctx, cudaStream_t stream);
+
 struct GdnLayerPass {
     GdnLayerPass(RecurrentMixer& m, int l, const InferenceState& s, cudaStream_t st)
         : mx(m), layer(l), state(s), stream(st) {}

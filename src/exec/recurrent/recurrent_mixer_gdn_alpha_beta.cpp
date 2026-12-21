@@ -20,9 +20,11 @@
 #include "exec/quant_scratch.h"
 #include "exec/weight_caches.h"
 #include "exec/recurrent/recurrent_mixer.h"
+#include "exec/recurrent/recurrent_mixer_gdn_pass.h"
 #include "exec/weight_handle.h"
 #include "model/model.h"
 #include "exec/gemm_context.h"
+#include "exec/inference_state.h"
 #include "exec/workspace_sizes.h"
 #include "quant/fp8_gemv_fold.h"
 #include "quant/nvfp4_gemm.h"
@@ -449,6 +451,25 @@ void RecurrentMixer::gdn_out_residual_m1_(int layer, const TransformerLayer& ly,
     gemm_.record_dense_({ly.ssm_out_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }
 
+// Verify rows (2..4) of the FP8 M = 1 out-projection: one weight pass, each row the step's single rounding of
+// dot + h. False where the step would not take gdn_out_residual_m1_ on its FP8 arm.
+bool RecurrentMixer::gdn_out_residual_rows_(const TransformerLayer& ly, const Tensor& y, Tensor& h, int n,
+                                            const GemmMode& mode, cudaStream_t stream) {
+    if (!mode.spec_verify || n < 2 || n > kSpecVerifyA16MaxRows)
+        return false;
+    GemmMode step = mode;
+    step.spec_verify = false;
+    NvFP4QuantResult w;
+    Fp8M1Weight w8;
+    if (!gdn_out_residual_m1_ok_(ly, 1, h, step) || nvfp4_decode_weight_(ly.ssm_out_id, w) ||
+        !fp8_decode_weight_(ly.ssm_out_id, w8) || w8.K != y.shape[1] || w8.N != h.shape[1] ||
+        y.qtype != QType::F16)
+        return false;
+    return gemv_fp8_residual_rows(w8.data, w8.scale, w8.row_scales, static_cast<const half*>(y.data),
+                                  static_cast<half*>(h.data), static_cast<int>(w8.N), static_cast<int>(w8.K),
+                                  n, stream);
+}
+
 bool RecurrentMixer::try_attn_qkv_fused_m1_(const TransformerLayer& ly, const Tensor& input, Tensor& q_out,
                                             Tensor& k_out, Tensor& v_out, const GemmMode& mode,
                                             cudaStream_t stream, const NvFP4NormFoldIn& fold) {
@@ -492,6 +513,41 @@ GemmContext RecurrentMixer::gdn_q8_reuse_ctx_(int layer, const Tensor& no, const
         return ctx;
     mmq_imma_act_forget();
     return ctx.with_act_quant_hint(no.data, n, static_cast<int>(no.shape[1]));
+}
+
+// No adapter, no calibration, F16 compute.
+bool gdn_verify_packed_rows(const TransformerLayer& ly, int n, const GemmMode& mode,
+                            const ExecServices& svc) {
+    return mode.spec_verify && n >= 2 && n <= kSpecVerifyA16MaxRows && ly.gdn_input_packed.data &&
+           ly.gdn_input_packed.dropped_source && svc.gdn_fused_proj_buf.data &&
+           svc.compute_dtype == QType::F16 && svc.lora == nullptr && !svc.calib;
+}
+
+// [n, proj | gate | alpha | beta] -> ssm_proj_buf, ssm_z_buf, ssm_dt_buf (alpha, beta).
+void gdn_verify_packed_input(const TransformerLayer& ly, const Tensor& no, int n, int n_heads, int inner,
+                             int conv_channels, const ExecServices& svc, GemmRouter& gemm,
+                             const GemmContext& ctx, cudaStream_t stream) {
+    const int cc = ly.gdn_packed_conv_channels, gi = ly.gdn_packed_inner, nh = ly.gdn_packed_n_heads;
+    if (cc != conv_channels || gi != inner || nh != n_heads)
+        throw std::runtime_error("gdn_verify_packed_input: pack layout differs from the layer");
+    const size_t es = sizeof(half);
+    const int total = cc + gi + (2 * nh);
+    const int64_t fused_shape[2] = {n, total};
+    Tensor fused_out(svc.gdn_fused_proj_buf.data, svc.compute_dtype, 2, fused_shape, true);
+    gemm.gemm_via_handle_(ly.gdn_input_packed_id, no, fused_out, ctx);
+    const char* src = static_cast<const char*>(svc.gdn_fused_proj_buf.data);
+    char* ab = static_cast<char*>(svc.ssm_dt_buf.data);
+    const struct {
+        void* dst;
+        int col, width;
+    } cuts[4] = {{svc.ssm_proj_buf.data, 0, cc},
+                 {svc.ssm_z_buf.data, cc, gi},
+                 {ab, cc + gi, nh},
+                 {ab + exec_gdn_beta_offset(n, nh, es), cc + gi + nh, nh}};
+    for (const auto& c : cuts)
+        if (cudaMemcpy2DAsync(c.dst, c.width * es, src + (c.col * es), total * es, c.width * es, n,
+                              cudaMemcpyDeviceToDevice, stream) != cudaSuccess)
+            throw std::runtime_error("gdn_verify_packed_input: slice copy failed");
 }
 
 }  // namespace imp
