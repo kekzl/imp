@@ -132,6 +132,7 @@ void MtpDrafter::track_decode(const Request* lone, int32_t next_token) {
 // the main model actually does next). Roll back to mtp_pos_saved
 // after K-1 speculative steps so the real cache stays aligned.
 void MtpDrafter::decode_chain(int32_t next_token, void* h_data, int cur_pos, int K) {
+    settle_chain();
     const Model& model = *svc_.model;
     auto* ws = mtp_ws_storage_.get();
     const int hidden_dim = model.config_.d_model;

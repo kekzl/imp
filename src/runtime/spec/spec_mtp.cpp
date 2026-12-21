@@ -24,6 +24,7 @@
 
 #include <cuda_fp16.h>
 #include <algorithm>
+#include <utility>
 
 namespace imp {
 
@@ -53,6 +54,7 @@ void MtpDrafter::unbind(const char* why) {
     }
     mtp_active_.req = -1;
     mtp_active_.pending.clear();
+    mtp_active_.chain_unread = 0;
     mtp_active_.draft_ctx = -1;
 }
 
@@ -69,6 +71,7 @@ void MtpDrafter::activate(int req_id) {
     auto it = req_id >= 0 ? mtp_pool_.binds.find(req_id) : mtp_pool_.binds.end();
     if (req_id >= 0 && it == mtp_pool_.binds.end())
         return;
+    settle_chain();
     if (mtp_active_.req >= 0) {
         mtp_active_.slot = mtp_ws_storage_->cur_slot;
         const int req = mtp_active_.req;
@@ -197,6 +200,8 @@ int MtpDrafter::chain_k(const Request& req) const {
 std::vector<int32_t> MtpDrafter::take_draft(const Request& req) {
     if (mtp_bound(mtp_active_, mtp_pool_, req.id))
         activate(req.id);
+    if (mtp_active_.req == req.id)
+        settle_chain();
     if (mtp_active_.req != req.id || mtp_active_.pending.empty())
         return {};
     // Drafted for a different context (an async-loop burst or eager steps
@@ -236,10 +241,12 @@ static bool mtp_feed_post_norm(MtpDraftWorkspace& ws, Model& model, const void*&
 // (optionally) chain-draft mtp_k_ tokens. Only the final pair of a
 // chaining feed needs logits/argmax: lm_head GEMV dominates per-pair cost (~1 GiB read on Qwen3.6's 248k
 // vocab).
-bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, int n_pairs, bool chain_after) {
+bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, int n_pairs, bool chain_after,
+                            bool defer_read) {
     auto* ws = mtp_ws_storage_.get();
     if (ws == nullptr || n_pairs <= 0)
         return false;
+    settle_chain();
     const int hidden_dim = svc_.model->config_.d_model;
     const int vocab_size = svc_.model->config_.vocab_size;
     const int K = chain_k();
@@ -261,10 +268,10 @@ bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, in
     // Batched feed (dense heads): the per-pair loop reads the whole head's
     // weights once per token, costing prefill throughput badly at scale. The
     // last pair of a chaining feed always stays per-pair (it drafts); below 8 pairs, batch setup costs more
-    // launches than it saves.
+    // launches than it saves. A K/V-only feed (d_hc_feed) is cheaper from one pair on.
     int j0 = 0;
     const int n_feed = chain_after ? n_pairs - 1 : n_pairs;
-    if (n_feed >= 8 && ws->feed_rows_cap > 0) {
+    if (n_feed >= (ws->d_hc_feed != nullptr ? 1 : 8) && ws->feed_rows_cap > 0) {
         while (j0 < n_feed) {
             const int m = std::min(ws->feed_rows_cap, n_feed - j0);
             const void* rows = base + (static_cast<size_t>(j0) * row_cols * sizeof(__half));
@@ -293,12 +300,12 @@ bool MtpDrafter::feed_pairs(const int32_t* tokens, const void* d_hidden_rows, in
     }
     if (!chain_after)
         return true;
-    return feed_chain(K, device_chain, pred);
+    return feed_chain(K, device_chain, pred, defer_read && !d_alt_top2_);
 }
 
 // Chain: continue on the head's own h_final. The chained KV appends are
 // speculative, so roll the cache back after so only real pairs persist.
-bool MtpDrafter::feed_chain(int K, bool device_chain, int pred) {
+bool MtpDrafter::feed_chain(int K, bool device_chain, int pred, bool defer_read) {
     auto* ws = mtp_ws_storage_.get();
     const int hidden_dim = svc_.model->config_.d_model;
     const int vocab_size = svc_.model->config_.vocab_size;
@@ -314,6 +321,13 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred) {
                            /*d_out_token=*/ws->d_chain_tokens + k, alt_top2_row(d_alt_top2_.get(), k)))
                 break;
             launched++;
+        }
+        if (defer_read) {
+            ws->mtp_pos = pos_after;
+            mtp_active_.pending.clear();
+            mtp_active_.chain_unread = launched;
+            mtp_active_.draft_ctx = static_cast<int>(mtp_active_.history.size());
+            return true;
         }
         int32_t h_chain[imp::kMtpMaxChainK];
         if (engine_internal::copy_d2h_sync(h_chain, ws->d_chain_tokens,
@@ -360,6 +374,23 @@ bool MtpDrafter::feed_chain(int K, bool device_chain, int pred) {
             alt_record(mtp_active_, h_top2.data(), n);
     }
     return true;
+}
+
+void MtpDrafter::settle_chain() {
+    const int n = std::exchange(mtp_active_.chain_unread, 0);
+    if (n <= 0 || mtp_active_.req < 0)
+        return;
+    int32_t h_chain[imp::kMtpMaxChainK];
+    if (engine_internal::copy_d2h_sync(h_chain, mtp_ws_storage_->d_chain_tokens,
+                                       static_cast<size_t>(n) * sizeof(int32_t),
+                                       svc_.decode_stream) == cudaSuccess)
+        for (int k = 0; k < n && h_chain[k] >= 0 && h_chain[k] < svc_.model->config_.vocab_size; ++k)
+            mtp_active_.pending.push_back(h_chain[k]);  // NaN-logits guard: the valid prefix
+    if (mtp_active_.pending.empty()) {
+        unbind("prompt drafts unreadable");
+        return;
+    }
+    mtp_pool_.pending_prediction = mtp_active_.pending.front();
 }
 
 void MtpDrafter::post_verify_update(const Request& req, int emitted, int row0) {
@@ -439,6 +470,7 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
     mtp_active_.req = req.id;
     mtp_active_.stale_logged = false;
     mtp_active_.pending.clear();
+    mtp_active_.chain_unread = 0;
     mtp_active_.draft_ctx = -1;
     mtp_active_.alt_ctx = -1;
     mtp_active_.econ_verifies = 0;
@@ -524,7 +556,7 @@ void MtpDrafter::prefill_feed_chunk(const Request& req, int offset, int chunk_le
                        (static_cast<size_t>(start - offset) * imp::mtp_h_prev_cols(*ws) * sizeof(__half));
     const bool last_chunk = next_token >= 0;
     if (!feed_pairs(toks.data(), rows, static_cast<int>(toks.size()),
-                    /*chain_after=*/last_chunk))
+                    /*chain_after=*/last_chunk, /*defer_read=*/true))
         unbind("prefill feed failed (kv cap or forward error)");
 }
 
@@ -536,6 +568,7 @@ void MtpDrafter::accuracy_reset() noexcept {
     mtp_active_.req = -1;
     mtp_active_.history.clear();
     mtp_active_.pending.clear();
+    mtp_active_.chain_unread = 0;
     mtp_active_.draft_ctx = -1;
     mtp_active_.econ_verifies = 0;
     mtp_active_.econ_emitted = 0;

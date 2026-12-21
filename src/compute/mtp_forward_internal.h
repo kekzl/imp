@@ -86,6 +86,19 @@ size_t mtp_scan_node_smem(const void* func, int rows);
 [[nodiscard]] bool mtp_qwen4exp_layer(const void* d_h_prev, const MtpHead& mtp, MtpDraftWorkspace& ws, int hidden_dim,
                         cudaStream_t stream);
 
+// The K/V rows alone of n (token, hc hidden row) pairs, appended at ws.mtp_pos: with one layer, all a later
+// draft reads of a fed pair. n <= ws.feed_rows_cap. false: a kernel declined, ws.mtp_pos not moved.
+[[nodiscard]] bool mtp_qwen4exp_feed_rows(const int32_t* h_tokens, const void* d_hidden_rows, int n,
+                                          const MtpHead& mtp, const Tensor& main_tok_emb,
+                                          MtpDraftWorkspace& ws, int hidden_dim, cudaStream_t stream);
+
+// Its scratch (hc_feed_bytes) and ws.feed_rows_cap; none for a head without hc streams or when refused.
+void mtp_hc_feed_allocate(MtpDraftWorkspace& ws);
+
+// n rows of k/v [num_kv_heads, head_dim] into the active slot's ring at ws.mtp_pos (which stays).
+void mtp_kv_append_rows(const MtpDraftWorkspace& ws, const void* d_k, const void* d_v, int n,
+                        cudaStream_t stream);
+
 // Pinned staging + copy event of the batched head pass's tables (mtp_pass_tables.cpp); false = none.
 [[nodiscard]] bool mtp_pass_staging_create(MtpDraftWorkspace& ws);
 

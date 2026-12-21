@@ -8,6 +8,7 @@
 //   sample = hc_mix_final(x)                                   [d] -> lm_head (no final norm)
 #include "compute/gated_residual.h"
 #include "compute/activation.h"
+#include "compute/embedding.h"
 #include "compute/gemm.h"
 #include "compute/gemv_fp8_block_moe.h"
 #include "compute/layernorm.h"
@@ -26,12 +27,13 @@ Tensor row_view(void* p, int64_t rows, int64_t cols) {
     return Tensor(p, QType::F16, 2, shape, /*on_device=*/true);
 }
 
-// x[s * d + j] += e[j] for every stream s: the layer's first combine (prev_injection = None).
-__global__ void mtp_hc_add_broadcast_kernel(__half* __restrict__ x, const __half* __restrict__ e, int hc, int d) {
+// x[r, s * d + j] += e[r, j] for every stream s: the layer's first combine (prev_injection = None).
+__global__ void mtp_hc_add_broadcast_kernel(__half* __restrict__ x, const __half* __restrict__ e, int hc,
+                                            int d, int n) {
     const int t = (blockIdx.x * blockDim.x) + threadIdx.x;
-    if (t >= hc * d)
+    if (t >= n * hc * d)
         return;
-    x[t] = __float2half(__half2float(x[t]) + __half2float(e[t % d]));
+    x[t] = __float2half(__half2float(x[t]) + __half2float(e[(t / (hc * d) * d) + (t % d)]));
 }
 
 __global__ void mtp_add_rows_kernel(__half* __restrict__ a, const __half* __restrict__ b, int n) {
@@ -162,7 +164,7 @@ bool mtp_qwen4exp_layer(const void* d_h_prev, const MtpHead& mtp, MtpDraftWorksp
 
     // 3. First combine: e onto every stream with unit weight.
     mtp_hc_add_broadcast_kernel<<<static_cast<int>((hcd + 255) / 256), 256, 0, stream>>>(
-        static_cast<__half*>(ws.d_hc_x), static_cast<const __half*>(ws.d_fc_out), hc, d);
+        static_cast<__half*>(ws.d_hc_x), static_cast<const __half*>(ws.d_fc_out), hc, d, /*n=*/1);
     IMP_CUDA_CHECK_LAUNCH();
 
     // 5-7. Attention block between the attn hc read and its inject.
@@ -179,6 +181,103 @@ bool mtp_qwen4exp_layer(const void* d_h_prev, const MtpHead& mtp, MtpDraftWorksp
 
     // 9. Final mixer (no inject, no final norm): sample_hidden for the LM head.
     hc_read_row(mtp.final_mixer, ws, d, ws.d_h_final, stream);
+    return true;
+}
+
+void mtp_hc_feed_allocate(MtpDraftWorkspace& ws) {
+    const size_t bytes = mtp_ws_detail::hc_feed_bytes({.hidden_dim = ws.hidden_dim,
+                                                       .num_heads = ws.num_heads,
+                                                       .num_kv_heads = ws.num_kv_heads,
+                                                       .head_dim = ws.head_dim,
+                                                       .max_seq_len = ws.max_seq_len,
+                                                       .hc_count = ws.hc_count,
+                                                       .hc_lowrank = ws.hc_lowrank});
+    if (bytes == 0 || ws.n_experts <= 0)
+        return;
+    if (mtp_dev_alloc(ws, &ws.d_hc_feed, bytes)) {
+        ws.feed_rows_cap = kMtpFeedRows;
+        ws.d_feed_tokens = reinterpret_cast<int32_t*>(static_cast<char*>(ws.d_hc_feed) + bytes) -
+                           kMtpFeedRows;
+    } else {
+        ws.d_hc_feed = nullptr;
+        IMP_LOG_WARN("mtp: K/V feed scratch refused (%zu bytes), the head feeds pair by pair", bytes);
+    }
+}
+
+bool mtp_qwen4exp_feed_rows(const int32_t* h_tokens, const void* d_hidden_rows, int n, const MtpHead& mtp,
+                            const Tensor& main_tok_emb, MtpDraftWorkspace& ws, int hidden_dim,
+                            cudaStream_t stream) {
+    const int d = hidden_dim, hc = ws.hc_count, nkv = ws.num_kv_heads, hdh = ws.head_dim;
+    if (ws.d_hc_feed == nullptr || n <= 0 || n > ws.feed_rows_cap || mtp.hc_count != hc)
+        return false;
+    const float eps = ws.rms_norm_eps;
+    const int64_t hcd = static_cast<int64_t>(hc) * d, kv = static_cast<int64_t>(nkv) * hdh;
+    half* at = static_cast<half*>(ws.d_hc_feed);
+    auto carve = [&](int64_t cols) {
+        Tensor t = row_view(at, n, cols);
+        at += static_cast<int64_t>(ws.feed_rows_cap) * cols;
+        return t;
+    };
+    Tensor emb = carve(d), e = carve(d), normed = carve(hcd), x = carve(hcd), low = carve(ws.hc_lowrank);
+    Tensor k = carve(kv), v = carve(kv);
+
+    // Steps 1-3 of the layer over n rows.
+    if (cudaMemcpyAsync(ws.d_feed_tokens, h_tokens, static_cast<size_t>(n) * sizeof(int32_t),
+                        cudaMemcpyHostToDevice, stream) != cudaSuccess)
+        return false;
+    embedding_lookup(main_tok_emb, ws.d_feed_tokens, n, emb, main_tok_emb.qtype, stream);
+    rmsnorm(emb, mtp.pre_fc_norm_embedding, emb, eps, stream);
+    gemm(emb, mtp.fc_embedding, e, 1.0f, 0.0f, stream);
+    rmsnorm(row_view(const_cast<void*>(d_hidden_rows), n, hcd), mtp.pre_fc_norm_hidden, normed, eps, stream);
+    Tensor hn = row_view(normed.data, static_cast<int64_t>(n) * hc, d);
+    Tensor xs = row_view(x.data, static_cast<int64_t>(n) * hc, d);
+    gemm(hn, mtp.fc_hidden, xs, 1.0f, 0.0f, stream);
+    mtp_hc_add_broadcast_kernel<<<static_cast<int>(((n * hcd) + 255) / 256), 256, 0, stream>>>(
+        static_cast<__half*>(x.data), static_cast<const __half*>(e.data), hc, d, n);
+    IMP_CUDA_CHECK_LAUNCH();
+
+    // The attn hc read into `emb` (free by now); no inject: these rows' residual is never read.
+    const MtpHyperConnection& m = mtp.attn_hc;
+    Tensor& in = emb;
+    Tensor inj = row_view(ws.d_hc_inj, 1, hc);
+    const bool one = n == 1 &&
+                     hc_read_decode(x, m.norm, m.mix_down, nullptr, normed, low, inj, hc, d, eps, stream);
+    if (!one) {
+        if (!hc_norm_inject(x, m.norm, nullptr, normed, inj, hc, d, eps, stream))
+            hc_grouped_rmsnorm(x, m.norm, normed, hc, d, eps, stream);
+        gemm(normed, m.mix_down, low, 1.0f, 0.0f, stream);
+    }
+    if (!(one && hc_up_mix_decode(low, m.mix_up, normed, in, hc, d, stream)) &&
+        !hc_up_mix(low, m.mix_up, normed, in, hc, d, stream, nullptr, nullptr, /*silu_low=*/!one))
+        return false;
+
+    gemm(in, mtp.k_proj, k, 1.0f, 0.0f, stream);
+    gemm(in, mtp.v_proj, v, 1.0f, 0.0f, stream);
+    if (mtp.k_norm.data) {
+        Tensor kh = row_view(k.data, static_cast<int64_t>(n) * nkv, hdh);
+        rmsnorm(kh, mtp.k_norm, kh, eps, stream, ws.arch_norm_offset);
+    }
+    if (mtp.attn_rope && ws.rope_dim > 0 && ws.mrope_sec0 + ws.mrope_sec1 + ws.mrope_sec2 == ws.rope_dim / 2)
+        mtp_apply_mrope({.d_q = nullptr,
+                         .n_heads = ws.num_heads,
+                         .d_k = k.data,
+                         .n_kv_heads = nkv,
+                         .head_dim = hdh,
+                         .rope_dim = ws.rope_dim,
+                         .theta = ws.rope_theta,
+                         .sec0 = ws.mrope_sec0,
+                         .sec1 = ws.mrope_sec1,
+                         .sec2 = ws.mrope_sec2,
+                         .pos = ws.mtp_pos,
+                         .inv_scaling = 1.0f / ws.rope_freq_scale,
+                         .ext_factor = ws.yarn_ext_factor,
+                         .attn_factor = ws.yarn_attn_factor,
+                         .corr_dim_0 = ws.yarn_corr_dim_0,
+                         .corr_dim_1 = ws.yarn_corr_dim_1,
+                         .stream = stream,
+                         .n_rows = n});
+    mtp_kv_append_rows(ws, k.data, v.data, n, stream);
+    ws.mtp_pos += n;
     return true;
 }
 

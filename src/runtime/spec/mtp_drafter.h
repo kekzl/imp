@@ -188,10 +188,14 @@ private:
     [[nodiscard]] bool bind_prompt(const Request& req, int offset);
     // Shared helper: run pair catch-up + chain draft from host token list.
     [[nodiscard]] bool feed_pairs(const int32_t* tokens, const void* d_hidden_rows, int n_pairs,
-                                  bool chain_after);
+                                  bool chain_after, bool defer_read = false);
     // feed_pairs' chain after its last pair: K drafts into the pending chain, the head KV rolled back.
-    // pred = the last pair's host draft (-1 on the device chain).
-    [[nodiscard]] bool feed_chain(int K, bool device_chain, int pred);
+    // pred = the last pair's host draft (-1 on the device chain). defer_read: a device chain stays unread, so
+    // the prompt's first token does not wait for its drafts (settle_chain).
+    [[nodiscard]] bool feed_chain(int K, bool device_chain, int pred, bool defer_read);
+    // Reads the drafts a prompt's chain left on the device into the pending chain: before the first verify,
+    // or before anything else writes ws.d_chain_tokens. No-op without unread drafts.
+    void settle_chain();
     // batched_feed's pass rows (spec_mtp_batched.cpp): every bound request's emitted pairs.
     struct FeedRows;
     void collect_feed_rows(const std::vector<std::shared_ptr<Request>>& reqs, const std::vector<int>& rows,

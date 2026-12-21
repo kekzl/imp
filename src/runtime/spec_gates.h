@@ -50,14 +50,16 @@ constexpr bool mtp_binds_request(const MtpBindState& s) {
 // May a sampled request verify on this target? A MoE verify draws from the decode distribution only
 // where its experts run the decode row GEMV: host-resident experts under the block drafter
 // (Qwen4-35B-A3B coin P(H) t=+1.06 / -0.13). The A4 grouped GEMM shifts it (Qwen3-30B-A3B t=+3.96).
+// Or where the MTP rows are the step bit for bit (Qwen4-35B-A3B, 5100 of 5100 rows, #3674).
 struct SampledMoeVerify {
     bool is_moe = false;
     bool block_drafter = false;      // speculative.dspark_model set
     bool experts_host_rows = false;  // MoeRunner::moe_host_rows_capture_max() > 0
+    bool mtp_rows_equal_step = false;  // mtp_rows_equal_step(head), no n-gram drafts (17-row chunks unproven)
 };
 
 constexpr bool sampled_moe_verify_ok(const SampledMoeVerify& s) {
-    return !s.is_moe || (s.block_drafter && s.experts_host_rows);
+    return !s.is_moe || (s.experts_host_rows && (s.block_drafter || s.mtp_rows_equal_step));
 }
 
 // Round-robin batched speculation (#1003 stage 1): at

@@ -245,6 +245,12 @@ inline int mtp_auto_k_cap(const MtpHead& head) {
     return head.qwen4exp_packed_experts ? kMtpAutoKQwen4Packed : kMtpAutoDeclines;
 }
 
+// Verify rows of this head's target equal its one-row decode step bit for bit: measured on Qwen4-35B-A3B
+// only.
+[[nodiscard]] inline bool mtp_rows_equal_step(const MtpHead& head) {
+    return head.loaded && head.layout == MtpLayout::Qwen4Exp && head.qwen4exp_packed_experts;
+}
+
 // Maps a raw mtp.* tensor map (outer "model." already stripped) onto MtpHead fields.
 // Layout is keyed on the fusion projection name: eh_proj -> Nemotron, fc_embedding ->
 // Qwen4Exp, else Qwen. `bytes` is the head's on-disk size, `src` is for logging.

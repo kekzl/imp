@@ -196,9 +196,25 @@ inline void mlp_bytes(const MtpWorkspaceShape& s, Tally& t) {
     }
 }
 
+// FP16 values per row of the Qwen4Exp K/V feed: embedding, its fc output, normed + mixed hc streams, low
+// rank, K, V. 0 = no such feed. 256 rows of Qwen4-35B-A3B: 10.7 MiB, whatever the prompt length.
+inline size_t hc_feed_elems(const MtpWorkspaceShape& s) {
+    if (s.hc_count <= 0 || s.hc_lowrank <= 0 || !has_kv(s))
+        return 0;
+    const size_t H = static_cast<size_t>(s.hidden_dim);
+    return (2 * H) + (2 * static_cast<size_t>(s.hc_count) * H) + static_cast<size_t>(s.hc_lowrank) +
+           (2 * kv_elems(s));
+}
+inline size_t hc_feed_bytes(const MtpWorkspaceShape& s) {
+    const size_t e = hc_feed_elems(s);
+    return e == 0 ? 0 : static_cast<size_t>(kMtpFeedRows) * ((e * kH2) + sizeof(int32_t));
+}
+
 // Batched prefill feed (dense-MLP heads with attention + KV only) and the mtp_carry rows it enables.
 inline void feed_bytes(const MtpWorkspaceShape& s, Tally& t) {
     const size_t dff = static_cast<size_t>(std::max(0, s.shared_d_ff));
+    if (const size_t hc = has_moe(s) ? hc_feed_bytes(s) : 0; hc > 0)
+        t.add(hc);
     if (has_moe(s) || dff == 0 || !has_kv(s))
         return;
     const size_t H = static_cast<size_t>(s.hidden_dim);

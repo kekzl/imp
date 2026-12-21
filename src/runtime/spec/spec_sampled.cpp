@@ -10,6 +10,7 @@
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/config.h"
 #include "core/config/speculative.h"
+#include "model/mtp_head.h"
 #include "runtime/engine_internal.h"
 
 namespace imp {
@@ -21,12 +22,16 @@ const char* spec_sampling_refusal(const EngineServices& svc, const Request& req)
         return nullptr;
     if (!svc.rc.speculative->sampled)
         return "sampling_not_greedy";
-    // MoE verify chunks shift the drawn distribution (expert GEMMs, docs/LIMITATIONS.md). GDN hybrids
-    // verify: Qwen3.8-27B MTP vs eager coin length t=-0.38. Qwen3-30B-A3B P(H) t=+3.96 / +2.91 (2 seed sets).
+    // MoE verify chunks shift the drawn distribution (expert GEMMs, docs/LIMITATIONS.md); rows equal to the
+    // step do not. GDN hybrids verify: Qwen3.8-27B MTP vs eager coin length t=-0.38. Qwen3-30B-A3B P(H)
+    // t=+3.96 / +2.91 (2 seed sets).
     const bool host_rows = svc.executor && svc.executor->moe_runner().moe_host_rows_capture_max() > 0;
+    const MtpHead* head = svc.model->mtp_.get();
+    const bool equal_rows = head != nullptr && mtp_rows_equal_step(*head) && !svc.rc.speculative->ngram;
     if (!sampled_moe_verify_ok({.is_moe = svc.model->profile().is_moe,
                                 .block_drafter = !svc.rc.speculative->dspark_model.empty(),
-                                .experts_host_rows = host_rows}))
+                                .experts_host_rows = host_rows,
+                                .mtp_rows_equal_step = equal_rows}))
         return "sampling_verify_numerics";
     // The row sampler holds at most SAMPLE_MAX_TOP_K candidates per row; the eager path sorts past it.
     if (sample_effective_top_k(req.top_k, svc.model->config().vocab_size) > SAMPLE_MAX_TOP_K)

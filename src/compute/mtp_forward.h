@@ -189,6 +189,8 @@ struct MtpDraftWorkspace {
     // head (MoE MLP, or no attention/KV cache), caller keeps the loop.
     int      feed_rows_cap = 0;
     int32_t* d_feed_tokens = nullptr;  // [feed_rows_cap]
+    // Qwen4Exp K/V feed scratch, one block (mtp_hc_feed_elems per row): d_feed_tokens carves its end.
+    void* d_hc_feed = nullptr;
     void* d_b_emb      = nullptr;  // [rows, H] emb rows, normed in place
     void* d_b_h_norm   = nullptr;  // [rows, H] normed hidden rows
     void* d_b_fc_in    = nullptr;  // [rows, 2H] concat(emb_n, h_n)
@@ -283,7 +285,8 @@ struct MtpDraftStepArgs {
 // Batched prefill feed: append n_rows (token,hidden) pairs to the MTP KV cache in one
 // M=n_rows pass (embedding/norm/fc/attention/MLP batched, causal attention per query row
 // over [0,mtp_pos+row+1)). Feed-only: no logits/argmax/sync. Advances ws.mtp_pos by n_rows.
-// Requires ws.feed_rows_cap>=n_rows (dense-MLP head w/ attention+KV cache).
+// Requires ws.feed_rows_cap>=n_rows (dense-MLP head w/ attention+KV cache; a Qwen4Exp head writes K/V only
+// and leaves ws.d_h_final / d_hc_x alone).
 // h_tokens: host ptr (uploaded internally); d_hidden_rows: [n_rows,hidden_dim] FP16 device.
 [[nodiscard]] bool mtp_feed_batch(const int32_t* h_tokens, const void* d_hidden_rows, int n_rows,
                     const MtpHead& mtp, const Tensor& main_tok_emb,

@@ -89,6 +89,7 @@ struct MtpBind {
     int econ_batched = 0;  // of econ_verifies, from the batched verify (speculative.mtp_batch_verify)
     int k_live = 0;
     bool stale_logged = false;  // "drafting off" logged once per binding
+    int chain_unread = 0;       // a prompt's drafts launched, still in ws.d_chain_tokens (settle_chain)
     int carry_n = 0;            // the MTP carry: hidden rows waiting in the slot's carry, -1 = a step missed
 };
 
