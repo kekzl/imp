@@ -14,22 +14,22 @@
 namespace imp {
 namespace {
 
-// Shared-expert shape of Qwen4-35B-A3B: rows 99 and 193 share a bucket and get different heuristic picks.
-constexpr int kK = 2048, kN = 512, kDraftM = 99, kModelM = 193;
+// Shared-expert shape of Qwen4-35B-A3B: rows 256 and 193 share a bucket and get different heuristic picks.
+constexpr int kK = 2048, kN = 512, kDraftM = 256, kModelM = 193;
 
 class GemmDraftPinsTest : public ::testing::Test {
 protected:
     void SetUp() override {
         std::mt19937 rng(7);
         std::normal_distribution<float> dist(0.0f, 0.5f);
-        std::vector<half> a(static_cast<size_t>(kModelM) * kK), b(static_cast<size_t>(kN) * kK);
+        std::vector<half> a(static_cast<size_t>(kDraftM) * kK), b(static_cast<size_t>(kN) * kK);
         for (half& v : a)
             v = __float2half(dist(rng));
         for (half& v : b)
             v = __float2half(dist(rng));
         ASSERT_EQ(cudaMalloc(&d_a_, a.size() * sizeof(half)), cudaSuccess);
         ASSERT_EQ(cudaMalloc(&d_b_, b.size() * sizeof(half)), cudaSuccess);
-        ASSERT_EQ(cudaMalloc(&d_c_, static_cast<size_t>(kModelM) * kN * sizeof(half)), cudaSuccess);
+        ASSERT_EQ(cudaMalloc(&d_c_, static_cast<size_t>(kDraftM) * kN * sizeof(half)), cudaSuccess);
         ASSERT_EQ(cudaMemcpy(d_a_, a.data(), a.size() * sizeof(half), cudaMemcpyHostToDevice), cudaSuccess);
         ASSERT_EQ(cudaMemcpy(d_b_, b.data(), b.size() * sizeof(half), cudaMemcpyHostToDevice), cudaSuccess);
     }
@@ -68,7 +68,7 @@ TEST_F(GemmDraftPinsTest, DraftRowsDoNotPickTheModelsAlgo) {
     }
     EXPECT_EQ(run(kModelM), alone);
 
-    // Control: without the scope the 99-row pick serves the 193 rows and moves their bits.
+    // Control: without the scope the 256-row pick serves the 193 rows and moves their bits.
     fresh_cache();
     (void)run(kDraftM);
     EXPECT_NE(run(kModelM), alone) << "both row counts pick one algo here: choose another shape";
