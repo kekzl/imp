@@ -88,6 +88,10 @@ constexpr int spec_replay_kv_len(bool graph_replay, int p0, int chunk_pad, int m
 // A hybrid verify chunk leaves the live recurrent slab at the last real row of the chunk.
 // A request finishing at emit row j is only at that row when j == K; otherwise the slab is ahead.
 constexpr bool spec_hybrid_slab_at_row(int j, int K) { return j == K; }
+// The verify forward kept the state after chunk row `row`: slab 0 always, further ones `stride` bytes apart.
+constexpr bool spec_row_slab_kept(int row, int kept, int64_t stride) {
+    return row < kept && (row == 0 || stride != 0);
+}
 
 // Speculation economics after a request's verify step: stop drafting? `final` = for the rest of the
 // request. N-gram drafts are free, so below 15 % of drafted tokens accepted a verify cannot amortize (final).

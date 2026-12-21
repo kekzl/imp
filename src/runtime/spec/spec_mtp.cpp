@@ -455,7 +455,8 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
     size_t L = 0;
     while (L < mtp_active_.history.size() && L < in.size() && mtp_active_.history[L] == in[L])
         ++L;
-    const int keep_pairs = std::max(0, static_cast<int>(L) - 1);
+    const int fed_pairs = std::min(ws->mtp_pos, std::max(0, static_cast<int>(L) - 1));
+    const int keep_pairs = imp::mtp_resume_pairs(offset, fed_pairs);
     // The head KV ring: a resume behind every row the slot still holds keeps nothing (restart below).
     auto& hi_bound = ws->slot_hi_bound[static_cast<size_t>(slot)];
     hi_bound = std::max(hi_bound, imp::mtp_slot_hi_bound(ws->mtp_pos, mtp_k_));
@@ -467,6 +468,10 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
     ws->mtp_pos = ring_lost ? 0 : std::min(ws->mtp_pos, keep_pairs);
     if (mtp_active_.history.size() > static_cast<size_t>(ws->mtp_pos) + 1)
         mtp_active_.history.resize(static_cast<size_t>(ws->mtp_pos) + 1);
+    if (!ring_lost && keep_pairs > fed_pairs) {
+        ws->mtp_pos = keep_pairs;
+        mtp_active_.history.assign(in.begin(), in.begin() + std::min<size_t>(in.size(), keep_pairs + 1));
+    }
     mtp_active_.req = req.id;
     mtp_active_.stale_logged = false;
     mtp_active_.pending.clear();
@@ -484,7 +489,8 @@ bool MtpDrafter::bind_prompt(const Request& req, int offset) {
             unbind("head KV ring floor failed");
             return false;
         }
-        IMP_LOG_INFO("mtp-spec: req %d binds slot %d from %d, no head rows below it", req.id, slot, offset);
+        IMP_LOG_INFO("mtp-spec: req %d binds slot %d from %d, no head rows below it (its history: %d)",
+                     req.id, slot, offset, fed_pairs);
         ws->mtp_pos = offset;
         mtp_active_.history.assign(in.begin(), in.begin() + std::min<size_t>(in.size(), offset + 1));
         return true;

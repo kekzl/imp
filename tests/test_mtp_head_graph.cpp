@@ -83,6 +83,11 @@ TEST(MtpHeadGraph, BindHasAGapOnlyPastTheSlotsRows) {
     EXPECT_FALSE(mtp_bind_has_gap(0, 900, true)) << "ring lost on a cold prompt: plain restart";
     EXPECT_FALSE(mtp_bind_has_gap(864, 899, false));
     EXPECT_TRUE(mtp_bind_has_gap(900, 899, false));
+    EXPECT_EQ(mtp_resume_pairs(900, 899), 900) << "one re-tokenized reply token keeps the 899 rows";
+    EXPECT_EQ(mtp_resume_pairs(900, 896), 900);
+    EXPECT_EQ(mtp_resume_pairs(900, 895), 895) << "a real gap";
+    EXPECT_EQ(mtp_resume_pairs(900, 950), 950);
+    EXPECT_EQ(mtp_resume_pairs(40, 38), 38) << "template head only";
     EXPECT_TRUE(mtp_bind_has_gap(4224, 4300, true)) << "first seen on the shared system prompt";
 }
 

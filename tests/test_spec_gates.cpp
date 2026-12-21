@@ -150,6 +150,16 @@ TEST(SpecGates, HybridSlabMatchesOnlyAtTheCommittedRow) {
         EXPECT_EQ(imp::spec_hybrid_slab_at_row(j, K), j == K) << "j=" << j;
 }
 
+// A stop or rejection at row j adopts slab j; Qwen4 MTP k=2 keeps rows 0 and 1, 33.9 MiB apart.
+TEST(SpecGates, RowSlabKept) {
+    EXPECT_TRUE(imp::spec_row_slab_kept(0, 1, 0)) << "one slab: the first row only";
+    EXPECT_FALSE(imp::spec_row_slab_kept(1, 1, 0));
+    EXPECT_TRUE(imp::spec_row_slab_kept(1, 2, 1 << 20));
+    EXPECT_FALSE(imp::spec_row_slab_kept(1, 2, 0)) << "no stride: slab 1 was never written";
+    EXPECT_FALSE(imp::spec_row_slab_kept(2, 2, 1 << 20));
+    EXPECT_FALSE(imp::spec_row_slab_kept(0, 0, 1 << 20)) << "no snapshot armed";
+}
+
 // Block drafter economics. Measured Qwen3-8B-NVFP4 prose: the n-gram rule stopped DSpark after 12
 // verifies (12 of 84 drafts accepted = 14 %, 2.00 tok/verify); priced per verify it ran on to 109 verifies
 // at 2.34 tok/verify, 348 vs 282 tok/s nospec.

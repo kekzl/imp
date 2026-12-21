@@ -65,6 +65,13 @@ constexpr bool mtp_ring_resume_lost(int hi_bound, int keep, int ring) {
 // hi that makes mtp_ring_lo >= floor until the positions pass it: a slot bound over a prefix the head
 // never saw (mtp_kv_hi_floor) attends only the rows written from `floor` on.
 constexpr int mtp_ring_floor_hi(int floor, int ring) { return floor + ring; }
+constexpr int kMtpResumeHoleMax = 4;
+// Pairs a resume keeps: a history up to kMtpResumeHoleMax pairs short of `offset` counts as reaching it (the
+// last reply token often re-tokenizes differently). Those rows stay as they were written: drafts only.
+constexpr int mtp_resume_pairs(int offset, int keep_pairs) {
+    return keep_pairs >= 64 && keep_pairs < offset && offset - keep_pairs <= kMtpResumeHoleMax ? offset
+                                                                                               : keep_pairs;
+}
 // A prompt resuming at `offset` that no slot row reaches: pairs below it need hidden rows the cached
 // prefix never forwarded, so the head starts at `offset` with nothing below it.
 constexpr bool mtp_bind_has_gap(int offset, int keep_pairs, bool ring_lost) {
