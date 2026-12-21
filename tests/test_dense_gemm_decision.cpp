@@ -192,6 +192,26 @@ TEST(DenseGemmDecision, VerifyChunks) {
     EXPECT_EQ(select_dense_path(n), DensePath::SMALLM_A4) << "captured verify rows take the small-M block";
 }
 
+// 2-4 verify rows on an FP8 row-scaled decode tier take the M = 1 step's GEMV per row (GEMV_FP8_ROWS).
+TEST(DenseGemmDecision, VerifyRowsOnFp8RowScales) {
+    DenseGemmFacts f = fp16_prompt(3);
+    f.decode = StorageTier::FP8;
+    f.has_fp8 = true;
+    f.fp8_row_scales = true;
+    f.spec_verify = true;
+    f.verify_a16_rows = true;
+    EXPECT_EQ(select_dense_path(f), DensePath::GEMV_FP8_ROWS);
+    EXPECT_NE(select_dense_path(declined(f, {DensePath::GEMV_FP8_ROWS})), DensePath::GEMV_FP8_ROWS);
+    f.beta = 1.0f;
+    EXPECT_NE(select_dense_path(f), DensePath::GEMV_FP8_ROWS) << "a residual add keeps the GEMM";
+    f.beta = 0.0f;
+    f.fp8_row_scales = false;
+    EXPECT_NE(select_dense_path(f), DensePath::GEMV_FP8_ROWS) << "per-tensor FP8 has no rows kernel";
+    f.fp8_row_scales = true;
+    f.spec_verify = false;
+    EXPECT_NE(select_dense_path(f), DensePath::GEMV_FP8_ROWS) << "prompt rows keep the prefill ladder";
+}
+
 TEST(DenseGemmDecision, SmallMChain) {
     DenseGemmFacts n = native_nvfp4(8);
     EXPECT_EQ(select_dense_path(n), DensePath::SMALLM_A4);
@@ -280,7 +300,7 @@ TEST(DenseGemmDecision, OnlyDeclinablePathsCanBeRefused) {
     int declinable = 0;
     for (int i = 0; i < static_cast<int>(DensePath::COUNT); ++i)
         declinable += dense_path_can_decline(static_cast<DensePath>(i)) ? 1 : 0;
-    EXPECT_EQ(declinable, 10);
+    EXPECT_EQ(declinable, 11);
 }
 
 // Sweep of tiers x row counts x entry / gate bits x refusals: never UNSET, never a refused path,
