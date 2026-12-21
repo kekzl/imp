@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-11-28
-commit: 89516523
+verified: 2026-12-21
+commit: b0b3b678
 -->
 
 # AGENTS.md - subagent roles and guardrails for imp
@@ -19,7 +19,8 @@ Rules with no other home:
 - **Performance comparisons are single-session only.** Compiler/cuBLAS autotuning makes
   cross-session numbers unreliable; compare results captured within one run. Decode `tg128`
   is the headline signal; the gate is 8 % decode / 8 % prefill / 10 % `own_peak_mb`.
-- **No version strings in markdown/configs**: versions live in CMake and lockfiles only.
+- **No version strings in markdown/configs**: versions live in CMake and lockfiles only. Exceptions: `CHANGELOG.md`, the
+  `**Toolchain (current: ...):**` line in `docs/BENCHMARKS.md` (parsed by `check-release.sh`), the toolchain row in skill building-and-testing.
 - **Verify every finding against the real source** before acting on it (fan-out sweeps
   over-flag). Secrets via env only.
 
@@ -71,4 +72,4 @@ Rules with no other home:
 - **Allowed tools:** edit (docs only).
 - **MUST:** keep docs in sync with code; cite perf numbers from `tests/perf_baseline.json` rather than
   re-typing them; English.
-- **MAY NOT:** edit any `.cpp/.cu/.h/.cmake`; introduce version strings; invent benchmark numbers.
+- **MAY NOT:** edit any `.cpp/.cu/.h/.cmake`; introduce version strings (exceptions above); invent benchmark numbers.

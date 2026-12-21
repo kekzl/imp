@@ -16,13 +16,16 @@ Many "obvious" optimizations are proven failures on sm_120. If the installed CUD
 > re-probed and stay ❌. sm_120's ISA surface is silicon-fixed; toolkit bumps don't add
 > tcgen05/wgmma/TMA. Baselines: the two `docs/ptx-status-*-sm120a.md` snapshots were consolidated away in #805 - regenerate with `tools/analysis/ptx_survey_all.sh` rather than looking for them.
 > 13.3's value is tooling (CUDA Tile C++, CompileIQ) + cuBLAS perf, not instructions.
+>
+> **CUDA 13.5.1 re-test (2026-12-21): 0 of 247 flipped** against the 13.3 snapshot (179 accepted). Set
+> `ARCH=compute_120a,code=sm_120a`: the default `compute_120f` rejects 3 sparse `mxf4nvf4` rows that `120a` accepts.
 
 | Dead end | Blocked by | Retry on |
 |----------|-----------|----------|
 | cuBLASLt grouped layout sm_120 | Zero algorithms for consumer Blackwell | New cuBLAS release (check algorithm count) |
-| CUTLASS TC GEMM at M=1 | Activation quant + TMA overhead | ~~CUTLASS 4.5+~~ pin has moved (read `cmake/imp-deps.cmake`, v4.7.0 as of 2026-08) - never re-probed, and now largely MOOT: the M<=32 gap was closed by the in-tree smallm v2 kernel (#1766), not CUTLASS. M=1 decode GEMV stays at its measured 66-70% HBM ceiling (4-bit-dequant co-limit). |
-| `cp.async.bulk` with `.ignore_oob` | Requires TMA descriptor rewrite | ~~CUDA 13.3+~~ still ❌ on 13.3 - TMA not on sm_120; next major |
-| `st.async .b128` to global | PTX 9.2 only targets `shared::cluster` | ~~New PTX ISA~~ still ❌ on PTX ISA 9.3 (13.3) |
+| CUTLASS TC GEMM at M=1 | Activation quant + TMA overhead | closed: imp no longer builds against CUTLASS; the M<=32 gap was closed by the in-tree smallm v2 kernel (#1766), not CUTLASS. M=1 decode GEMV stays at its measured 66-70% HBM ceiling (4-bit-dequant co-limit). |
+| `cp.async.bulk` with `.ignore_oob` | Requires TMA descriptor rewrite | ~~CUDA 13.3+~~ still ❌ on 13.3 (not a row of the survey) - TMA not on sm_120; next major |
+| `st.async .b128` to global | PTX 9.2 only targets `shared::cluster` | ~~New PTX ISA~~ still ❌ on 13.5.1 |
 | CUTLASS NVFP4 sm_120 graph-determinism | Universally non-deterministic for `cudaGraphExecUpdate` re-capture (verified 2026-05-05) | Future CUTLASS NVFP4 deterministic mode |
 | ~~Native FP4 GEMM faster than dequant→cuBLAS on sm_120~~ | **RESOLVED 2026-08-25 (#1766):** the retry condition ("future custom kernel") was met in-tree - see "Resolved" below. | - |
 
@@ -37,7 +40,7 @@ Many "obvious" optimizations are proven failures on sm_120. If the installed CUD
 
 - **Build target `sm_120a`** (was historically blocked by a `ptxas` C7600 bug on `120f` that needed the `f` workaround). As of CUDA 13.2.1 the `a` arch suffix is the correct target - superset of `120f`, adds `mma.sync.kind::mxf4nvf4.block_scale` and TMA-WS-Grouped-GEMM. Switched 2026-05-04 (commit `6568652`).
 
-- **CUDA Graphs + prequant-NVFP4 MoE.** Earlier "non-Gemma-4 MoE blocks graph capture" claim was stale. The MoE decode fast-path (`executor_forward_moe.cu`, the `n=1, device-resident packed experts` branch) is fully device-side, no D2H sync - graph-safe. Verified 2026-05-07 across Qwen3-Coder, Qwen3.6, Gemma-4 NVFP4 (all +193%-234% decode vs `--no-cuda-graphs`). GGUF MoE prefill paths still use D2H sync, but prefill isn't graph-captured anyway. Hybrid Mamba2 (Nemotron-H) does NOT benefit yet - SSM layers don't fast-path.
+- **CUDA Graphs + prequant-NVFP4 MoE.** Earlier "non-Gemma-4 MoE blocks graph capture" claim was stale. The MoE decode fast-path (`src/exec/moe/moe_runner*.cu`, the `n=1, device-resident packed experts` branch) is fully device-side, no D2H sync - graph-safe. Verified 2026-05-07 across Qwen3-Coder, Qwen3.6, Gemma-4 NVFP4 (all +193%-234% decode vs `--no-cuda-graphs`). GGUF MoE prefill paths still use D2H sync, but prefill isn't graph-captured anyway. Hybrid Mamba2 (Nemotron-H) does NOT benefit yet - SSM layers don't fast-path.
 
 - **Lever 1 SSM dispatch (commit `5b2c5db`).** Registered `ssm_in`/`ssm_out` in `cutlass_nvfp4_cache` so GDN/SSM weights hit the fast NVFP4 GEMM path. +95-376% decode on Qwen3.5/3.6 GDN families (2026-05-04): gain came from CUDA Graph capture enabled by faster GEMM. Always re-bench graphs ON after hot-path kernel change.
 
@@ -53,7 +56,7 @@ Many "obvious" optimizations are proven failures on sm_120. If the installed CUD
 | **Qwen3.5 Q8 α/β qtype consistency** | Pre-dequanted Q8→FP16 without updating qtype → dispatcher mis-interprets bytes → state collapse | `upload_weight` path - keep qtype tag in sync with stored bytes. |
 | **Qwen 3.6 h_state precision + PyTorch L2 norm** | NaN at L38 in GDN | The old "h_state must be FP32" note was a LAYOUT constraint, not numerics: the scan kernels assumed 4 B/element against a pool allocated at dtype size, and the NaN has the state-region-overflow signature. Since #1776/#1778 `gdn.state_bf16` (default ON) stores h_state as BF16 with FP32 register arithmetic: scan 2.04x isolated, +12.5% aggregate at 32 streams, PPL +0.21%. **FP16 state stays refuted** (~6e-5 subnormal truncation). The FP32 scan kernel itself measured 1527 GB/s isolated = this box's resident ceiling, so bytes were the only lever there. |
 | **Gemma-4 per-layer `rope_freqs` for non-SWA layers, `n_rot=hd`** | L13/L14 drift 11-15% (was) → <2% (fixed) | Pass per-layer rope_freqs through. |
-| **MoE expert-offload auto-probe at 10% before falling back to 30%** | Qwen3-Coder-30B Q6_K decode 234 → 77 tok/s | MoE offload path (`src/exec/executor_forward_moe*.cu` / `expert_cache.cu`, fixed 10% probe; key `moe.expert_overhead_pct` removed 2026-11-14) - keep the 10% probe. |
+| **MoE expert-offload auto-probe at 10% before falling back to 30%** | Qwen3-Coder-30B Q6_K decode 234 → 77 tok/s | MoE offload path (`src/model/weight_upload_experts.cpp`, fixed 10% probe; key `moe.expert_overhead_pct` removed 2026-11-14) - keep the 10% probe. |
 | **L2 access-policy window `num_bytes` clamp to `cudaDevAttrMaxAccessPolicyWindowSize`** | Silent CUDA error / IMA on 5090 (128 MiB max) | `set_l2_streaming` / `set_l2_persist_kv` in `runtime/`. |
 | **NVFP4 dequant graph-safe fallback (PR #121)** | `cudaMallocAsync` inside captured graph crash | `set_nvfp4_dequant_workspace()` + capture-guard in `ensure_dequant_buffer`. |
 | **Weight caches built BEFORE the KV pool (#1103 / PR #1106)** | Card ends at ~0 MiB free → WSL2/WDDM spills into host memory → ~7× decode collapse with no error (gpt-oss-20b-mxfp4 55 vs 331-359 tok/s). Nothing fails; bandwidth just drops ~1530 → ~237 GB/s | `src/runtime/engine_kv_cache_init.cpp` - caches (bounded by the model) first, KV pool takes the **measured** residual. Sizing KV from an *estimate* of cache demand is what broke it. |

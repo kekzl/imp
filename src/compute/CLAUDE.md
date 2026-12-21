@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-12-05
-commit: 83cc897b
+verified: 2026-12-21
+commit: b0b3b678
 -->
 
 # src/compute - CUDA kernels
@@ -40,7 +40,7 @@ docker run --rm --gpus all --entrypoint test-attention imp:test --gtest_filter='
 
 - `build-dev/` holds the last-compiled branch; `git checkout` does not rebuild.
 - `__launch_bounds__` moves perf both ways: add/remove only with `make verify-ab`.
-- `compute-sanitizer` fails on this WSL2 host; `make asan` = host code only.
+- `compute-sanitizer` (`make sanitize`) cannot initialize under WSL2 (WDDM); on the native Linux host it is untested; `make asan` = host code only.
 - `paged_attention_decode` split-K: `total_blocks_nosplit` counts the kernel that runs unsplit; GQA ratio > 8 without multitok = `paged_attention_gqa_kernel`, batch x n_kv CTAs (#2074).
 
 ## See also
