@@ -143,7 +143,9 @@ __device__ __forceinline__ void resolve_commit_entry(const DevExpertLayer& L, in
 // that entry; hits restamp their slot. Phase 2: misses, in order, each take the least recently stamped
 // slot not used this step. Phase 3: one thread per miss updates the tables and writes its gather entry.
 // entry_miss (optional, [n_rows * top_k]): 1 where any projection of (row, k) waits for the gather.
-// rt.logits set (n_rows 1): phase 0 routes the row first (topk_gating_kernel's code, one launch less).
+// rt.logits set: phase 0 routes first (topk_gating_kernel's code, one launch less), n_rows 1 or with
+// kRouteRows the 2-4 rows of dev_route_rows_ok.
+template <bool kRouteRows>
 __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __restrict__ expert_indices,
                                             int top_k, int n_rows, int32_t* __restrict__ slot_idx_out,
                                             DevMissEntry* __restrict__ misses, int* __restrict__ n_miss_out,
@@ -171,15 +173,21 @@ __global__ void expert_cache_resolve_kernel(DevExpertLayer L, const int32_t* __r
         for (int j = tid; j < nk; j += kResolveThreads)
             entry_miss[j] = 0;
     float* const s_scores = reinterpret_cast<float*>(s_stamp);  // the stamps load after phase 1
-    if (rt.logits) {
-        resolve_route_probs(rt, L.n_experts, s_scores, s_warp);
+    if constexpr (kRouteRows) {
+        const RouteRowsProbs pr = resolve_route_rows_probs(rt, L.n_experts, n_rows);
+        resolve_tables_load(L, tables);
+        resolve_route_rows_pick(rt, pr, L.n_experts, top_k, n_rows, s_idx);
     } else {
-        for (int j = tid; j < nk; j += kResolveThreads)
-            s_idx[j] = expert_indices[j];
+        if (rt.logits) {
+            resolve_route_probs(rt, L.n_experts, s_scores, s_warp);
+        } else {
+            for (int j = tid; j < nk; j += kResolveThreads)
+                s_idx[j] = expert_indices[j];
+        }
+        resolve_tables_load(L, tables);
+        if (rt.logits)
+            resolve_route_pick(rt, L.n_experts, top_k, s_scores, s_idx, s_topv);
     }
-    resolve_tables_load(L, tables);
-    if (rt.logits)
-        resolve_route_pick(rt, L.n_experts, top_k, s_scores, s_idx, s_topv);
     if (tid == 0) {
         s_clock = tables.clock + 1;
         *L.clock = tables.clock + 1;
@@ -461,15 +469,25 @@ void DeviceExpertCache::resolve(int layer, const int32_t* expert_indices, int to
     IMP_CHECK(n_rows >= 1 && n_rows <= (tier ? 1 : kDevExpertMaxRows) && L.slots >= 3 * top_k * n_rows,
               "expert cache resolve: %d rows at top_k %d exceed layer %d (%d slots, tiered %d)", n_rows,
               top_k, layer, L.slots, static_cast<int>(tier));
-    IMP_CHECK(route.logits == nullptr || (n_rows == 1 && route.indices && route.weights),
-              "expert cache resolve: in-kernel routing needs one row and both outputs (layer %d)", layer);
+    const bool route_rows = route.logits != nullptr && n_rows > 1;
+    IMP_CHECK(route.logits == nullptr || (route.indices && route.weights),
+              "expert cache resolve: in-kernel routing needs both outputs (layer %d)", layer);
+    IMP_CHECK(!route_rows || (dev_route_rows_ok(n_rows, L.n_experts, top_k, route.sigmoid) &&
+                              route.score_bias == nullptr),
+              "expert cache resolve: %d rows at top_k %d are not routed in the kernel (layer %d)", n_rows,
+              top_k, layer);
     DevMissEntry* misses = tier ? tier_misses_d_ : d_misses_;
     int* n_miss = tier ? tier_n_miss_d_ : d_n_miss_;
-    expert_cache_resolve_kernel<<<1, kResolveThreads, 0, stream>>>(L, expert_indices, top_k, n_rows,
-                                                                   slot_idx_out, misses, n_miss,
-                                                                   tier ? tier_mb_d_ : nullptr, d_tier_seq_,
-                                                                   layer, entry_miss, route);
-    IMP_CUDA_CHECK_LAUNCH();
+    const auto launch = [&](auto* kernel) {
+        kernel<<<1, kResolveThreads, 0, stream>>>(L, expert_indices, top_k, n_rows, slot_idx_out, misses,
+                                                  n_miss, tier ? tier_mb_d_ : nullptr, d_tier_seq_, layer,
+                                                  entry_miss, route);
+        IMP_CUDA_CHECK_LAUNCH();
+    };
+    if (route_rows)
+        launch(expert_cache_resolve_kernel<true>);
+    else
+        launch(expert_cache_resolve_kernel<false>);
 }
 
 void DeviceExpertCache::gather(int layer, int top_k, int n_rows, cudaStream_t stream) {

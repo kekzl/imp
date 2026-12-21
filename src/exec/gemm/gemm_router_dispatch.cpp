@@ -496,6 +496,35 @@ static void launch_uncached_fallback_rows(const WeightHandle& h, const Tensor& i
     }
 }
 
+// `h` runs gemv_fp16_kernel (1 row) or gemv_fp16_rows (verify rows) on its F16 source for this call.
+static bool fp16_source_rows(const WeightHandle& h, const Tensor& input, const Tensor& output) {
+    return h.source_qtype == QType::F16 && h.source_data != nullptr && output.qtype == QType::F16 &&
+           input.stride[0] == h.shape[1] && output.stride[0] == h.shape[0];
+}
+
+bool GemmRouter::try_fp16_pair_dispatch_(TensorID id_a, TensorID id_b, const Tensor& input, Tensor& out_a,
+                                         Tensor& out_b, const GemmContext& ctx) {
+    const int M = static_cast<int>(input.shape[0]);
+    if (svc_.calib || ctx.beta != 0.0f || input.qtype != QType::F16 || id_a == kInvalidTensorID ||
+        id_b == kInvalidTensorID || M < 1 || M > (ctx.mode.spec_verify ? kSpecVerifyA16MaxRows : 1))
+        return false;
+    const auto& a = svc_.registry.handle(id_a);
+    const auto& b = svc_.registry.handle(id_b);
+    if (!fp16_source_rows(a, input, out_a) || !fp16_source_rows(b, input, out_b) ||
+        a.shape[0] != b.shape[0] ||
+        select_dense_path(dense_facts_(a, input, out_a, ctx)) != DensePath::UNCACHED_FALLBACK ||
+        select_dense_path(dense_facts_(b, input, out_b, ctx)) != DensePath::UNCACHED_FALLBACK)
+        return false;
+    const TensorID ids[2] = {id_a, id_b};
+    return record_dense_if_(gemv_fp16_pair_rows(static_cast<const half*>(a.source_data),
+                                                static_cast<const half*>(b.source_data),
+                                                static_cast<const half*>(input.data),
+                                                static_cast<half*>(out_a.data),
+                                                static_cast<half*>(out_b.data), static_cast<int>(a.shape[0]),
+                                                static_cast<int>(a.shape[1]), M, ctx.stream),
+                            ids, 2, DensePath::GEMV_FP16_PAIR);
+}
+
 // The native NVFP4 source as an NVFP4 view (packed K / 2 bytes per row, linear micro-scales).
 static NvFP4QuantResult native_nvfp4_view(const WeightHandle& h) {
     NvFP4QuantResult nv;
@@ -658,7 +687,7 @@ DenseGemmFacts GemmRouter::dense_facts_(const WeightHandle& h, const Tensor& inp
     f.decode_rows = ctx.mode.decode_rows;
     f.spec_verify = ctx.mode.spec_verify;
     f.spec_verify_small_m = ctx.spec_verify_small_m;
-    f.verify_smallm = ctx.spec_verify_small_m && verify_smallm_rows_(ctx.mode, f.M);
+    f.verify_smallm = ctx.spec_verify_small_m && verify_smallm_rows(ctx.mode, f.M);
     f.verify_a16_rows = f.M <= kSpecVerifyA16MaxRows;
     f.primary = h.primary_tier;
     f.decode = h.decode_tier != StorageTier::Undefined ? h.decode_tier : h.primary_tier;

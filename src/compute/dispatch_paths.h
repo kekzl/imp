@@ -121,6 +121,7 @@ enum class DensePath : unsigned char {
     F16_NARROW,               // gemm_f16_narrow_{prefill,smallm}: GDN alpha + beta
     GEMV_I8B32,               // gemv_i8b32_f16 on the gemm.i8_attn_proj copy, decode rows <= 16
     GEMV_FP8_ROWS,            // spec verify 2..4 rows: gemv_fp8_rowscale_rows, each row = the M=1 GEMV
+    GEMV_FP16_PAIR,           // gemv_fp16_pair_rows: two F16 weights on one input, 1 row or 2..4 verify rows
     COUNT,
 };
 

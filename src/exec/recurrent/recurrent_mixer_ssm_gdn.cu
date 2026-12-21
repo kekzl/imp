@@ -456,8 +456,9 @@ void GdnLayerPass::input_projection() {
         mx.l2pf_.fork(mx.svc_, layer, stream);
         proj = Tensor(mx.svc_.gdn_fused_proj_buf.data, mx.svc_.compute_dtype, 2, proj_shape, true);
     } else if (verify_packed) {
-        proj = Tensor(mx.svc_.ssm_proj_buf.data, mx.svc_.compute_dtype, 2, proj_shape, true);
-        gdn_verify_packed_input(ly, no, n, n_heads, inner, conv_channels, mx.svc_, mx.gemm_, ctx, stream);
+        proj = Tensor(gdn_verify_packed_input(ly, no, n, n_heads, inner, conv_channels, mx.svc_, mx.gemm_,
+                                              ctx, stream),
+                      mx.svc_.compute_dtype, 2, proj_shape, true);
         dp4a_done = RecurrentMixer::kGdnM1Fused | RecurrentMixer::kGdnGateDone;
         gate_paired = true;
         m1_fused_input = true;  // alpha/beta already in the 4-call layout
@@ -523,8 +524,9 @@ void GdnLayerPass::conv1d() {
 // snapshot (state after row 0) comes from group 0 only, since every
 // group's row 0 is the same committed-state token.
 void GdnLayerPass::conv1d_grouped() {
-    device_copy_async(xBC_out.data, xBC_in.data,
-                      static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype), stream);
+    if (xBC_out.data != xBC_in.data)
+        device_copy_async(xBC_out.data, xBC_in.data,
+                          static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype), stream);
     const int T = state.ssm_seq_tokens;
     void* conv_snap = (state.spec_snap_slab && state.ssm_state && ssm_idx >= 0)
                           ? state.ssm_state->conv_state_in(state.spec_snap_slab, ssm_idx)
@@ -579,10 +581,11 @@ void GdnLayerPass::conv1d_grouped() {
 // Fused: conv1d + SiLU + FP32 output in one kernel (saves 2 launches).
 // Copy FP16 input to xBC_out first to avoid aliasing (conv_f32 = ssm_proj_buf_ = xBC_in).
 void GdnLayerPass::conv1d_prefill() {
-    IMP_CUDA_CHECK_LOG(
-        cudaMemcpyAsync(xBC_out.data, xBC_in.data,
-                        static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype),
-                        cudaMemcpyDeviceToDevice, stream));
+    if (xBC_out.data != xBC_in.data)  // equal: the packed verify input already wrote it there
+        IMP_CUDA_CHECK_LOG(
+            cudaMemcpyAsync(xBC_out.data, xBC_in.data,
+                            static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype),
+                            cudaMemcpyDeviceToDevice, stream));
     // Speculative verify: also write the conv window as of d_snap_n
     // rows into the snapshot slab, so a partial acceptance landing on
     // that row can adopt the state instead of re-forwarding to it.
@@ -611,7 +614,7 @@ void GdnLayerPass::conv1d_prefill() {
 // other sequences reading stale buffer contents (coherent output for seq 0, garbage for the
 // rest).
 void GdnLayerPass::conv1d_decode() {
-    if (n > 1)
+    if (n > 1 && xBC_out.data != xBC_in.data)
         device_copy_async(xBC_out.data, xBC_in.data,
                           static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype), stream);
     // Batched decode: ssm_n_seq sequences, one token each, each with
@@ -632,10 +635,11 @@ void GdnLayerPass::conv1d_decode() {
 
 // Fallback: copy input to output + SiLU + FP32 conversion
 void GdnLayerPass::conv1d_fallback() {
-    IMP_CUDA_CHECK_LOG(
-        cudaMemcpyAsync(xBC_out.data, xBC_in.data,
-                        static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype),
-                        cudaMemcpyDeviceToDevice, stream));
+    if (xBC_out.data != xBC_in.data)
+        IMP_CUDA_CHECK_LOG(
+            cudaMemcpyAsync(xBC_out.data, xBC_in.data,
+                            static_cast<size_t>(n) * conv_channels * dtype_size(mx.svc_.compute_dtype),
+                            cudaMemcpyDeviceToDevice, stream));
     silu_inplace(xBC_out, stream);
     int64_t total = static_cast<int64_t>(n) * conv_channels;
     int threads = 256;

@@ -4,6 +4,30 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-21 · Qwen4-35B-A3B MTP verify cycle: 6.25 -> 5.74 ms (20 prompts, mtp_k=2 351.1 -> 374.6 tok/s, bit-equal)
+
+RTX 5090, 768 expert slots, release images, fresh server per arm and round, arms alternated, 20 chat prompts of `tools/analysis/decode_gate_prompts.txt` x 512 greedy tokens, thinking off, `speculative.mtp_k=2 speculative.ngram=false`. One md5 per prompt over all arms, plain included.
+
+| Arm | round 1 | round 2 | ms per verify |
+|---|---:|---:|---:|
+| main (9661f5569) | 351.1 | 351.0 | 6.25 / 6.25 |
+| this change | 374.6 | 366.8 (727 slots, desktop took VRAM) | 5.74 / 5.84 |
+| this change, `mtp_econ_min_emit=0` | 375.5 | 373.1 (727 slots) | 5.70 / 5.72 |
+| this change, MTP off | 313.0 | 316.4 | - |
+
+| Step (dev builds, 3 chats x 512, control main 6.33-6.43 in the same runs) | ms per verify |
+|---|---:|
+| shared-expert gate/up FP16 row pair, expert gate/up pair to 2048 blocks | 6.19 |
+| GDN verify input written sliced (5 copies per layer gone) | 6.08 |
+| draft readback deferred, state copy staged at settle, tables sent on change, no expert walk per step | 5.98 |
+| top-k of the verify rows inside `expert_cache_resolve_kernel`, router row loads batched | 5.83 / 5.88 |
+
+2 / 4 streams, 512 tokens, 2 rounds: defaults 412.4-413.0 -> 419.3-422.7 and 699.1-700.7 -> 715.5-720.1 tok/s; mtp_k=2 408.0-414.2 -> 417.9-422.6 and 692.7-696.8 -> 710.6-718.0. Temperature 0.7: 292.5-296.5 -> 293.7-297.6. Qwen3.8-27B-NVFP4-QAD (MTP on by default): 7 chats md5-equal to main, 162.6-322.3 vs 159.3-314.2 tok/s.
+
+Refuted:
+- A side stream for the recurrent state copies: 5.98 ms per verify either way.
+- Economics guard off: +0.2 % over 20 prompts (prompt 16 308 -> 343, prompt 7 300 -> 270). The best choice per prompt in hindsight simulates to 390.3 vs 387.6 tok/s. Break-even 5.71 ms / 3.16 ms = 1.81 tokens per verify, the guard's 1.80 holds.
+
 ## 2026-12-20 · Qwen4-35B-A3B MTP: lone chain depth floor 2 (mtp_k=3 365.9 -> 404.8 tok/s)
 
 RTX 5090, 768 expert slots, `tools/analysis/mtp_k_sweep.sh`, images alternated per start. The lone verify's AIMD shed one draft per rejection down to 1: at mtp_k=3 a verify drafted 2.16 tokens on average, and every 2-row verify paid most of a 4-row verify (6.66 vs 6.81 ms per verify). `mtp_next_chain_k` (spec_gates.h) stops the shed at min(2, mtp_k).

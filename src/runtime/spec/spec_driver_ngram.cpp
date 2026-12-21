@@ -325,18 +325,26 @@ void stage_chunk(int32_t* h_stage, int cap, const VerifyChunk& ch, const std::ve
     h_stage[3ull * cap] = ch.ctx_len;
     h_stage[(3ull * cap) + 1] = ch.p0;
     h_stage[(3ull * cap) + 2] = ch.chunk_len;
-    h_stage[(3ull * cap) + 3] = 1;  // snapshot row (refreshed below on hybrids)
+    h_stage[(3ull * cap) + 3] = 1;  // d_snap_n: the snapshot is the state after the first row
 }
 
 // The staged block, the block table and (SWA sizing) the SWA table, in that order. False = an H2D failed.
 bool upload_chunk(int32_t* d_stage, const int32_t* h_stage, int cap, int* d_bt, const std::vector<int>& bt,
-                  int* d_bt_swa, const std::vector<int>& swa_bt, bool swa_table, cudaStream_t stream) {
-    return cuda_ok(cudaMemcpyAsync(d_stage, h_stage, ((3ull * cap) + 4) * sizeof(int32_t),
-                                   cudaMemcpyHostToDevice, stream),
-                   "stage H2D") &&
-           cuda_ok(cudaMemcpyAsync(d_bt, bt.data(), bt.size() * sizeof(int), cudaMemcpyHostToDevice, stream),
-                   "block table H2D") &&
-           !(swa_table &&
+                  std::vector<int>& bt_sent, int* d_bt_swa, const std::vector<int>& swa_bt, bool swa_table,
+                  cudaStream_t stream) {
+    if (!cuda_ok(cudaMemcpyAsync(d_stage, h_stage, ((3ull * cap) + 4) * sizeof(int32_t),
+                                 cudaMemcpyHostToDevice, stream),
+                 "stage H2D"))
+        return false;
+    if (bt_sent != bt) {
+        bt_sent.clear();
+        if (!cuda_ok(cudaMemcpyAsync(d_bt, bt.data(), bt.size() * sizeof(int), cudaMemcpyHostToDevice,
+                                     stream),
+                     "block table H2D"))
+            return false;
+        bt_sent = bt;
+    }
+    return !(swa_table &&
              !cuda_ok(cudaMemcpyAsync(d_bt_swa, swa_bt.data(), static_cast<int>(swa_bt.size()) * sizeof(int),
                                       cudaMemcpyHostToDevice, stream),
                       "swa block table H2D"));
@@ -365,18 +373,14 @@ void seed_mc_private_blocks(KVCache* kv, const std::vector<int>& block_table, co
 // snap2_off: bytes between snap_count slabs, slab k the state after row k (k drafts accepted adopt it);
 // grouped (multi-candidate) chunks take the grouped conv/scan launches, which write the first row only.
 void arm_first_row_snapshot(InferenceState& state, void* snap, int* d_snap_n, void* prev_slab,
-                            const VerifyChunk& ch, int64_t snap2_off, int snap_count, cudaStream_t stream) {
-    if (snap != nullptr && d_snap_n != nullptr) {
-        const int snap_rows = 1;
-        if (cuda_ok(cudaMemcpyAsync(d_snap_n, &snap_rows, sizeof(int), cudaMemcpyHostToDevice, stream),
-                    "snapshot row H2D")) {
-            state.spec_snap_slab = snap;
-            state.d_snap_n = d_snap_n;
-            state.spec_prev_slab = prev_slab;  // the pre-chunk copy
-            state.spec_snap2_off = ch.mc_on ? 0 : snap2_off;
-            state.spec_snap_count = (ch.mc_on || snap2_off == 0) ? 1 : snap_count;
-        }
-    }
+                            const VerifyChunk& ch, int64_t snap2_off, int snap_count) {
+    if (snap == nullptr || d_snap_n == nullptr)
+        return;
+    state.spec_snap_slab = snap;
+    state.d_snap_n = d_snap_n;         // staged with the chunk (stage_chunk)
+    state.spec_prev_slab = prev_slab;  // the pre-chunk copy
+    state.spec_snap2_off = ch.mc_on ? 0 : snap2_off;
+    state.spec_snap_count = (ch.mc_on || snap2_off == 0) ? 1 : snap_count;
 }
 
 // Forward the chunk; the capture window (begin/end capture) is inside `captured`
@@ -705,6 +709,7 @@ void judge_spec_giveup(Request& req, const cfg::Speculative& scfg, bool offload,
 SpecVerifyDriver::Verdict SpecVerifyDriver::verify(Step& st, std::shared_ptr<Request>& req,
                                                    cudaStream_t stream, int min_draft) {
     const auto& scfg = *svc_.rc.speculative;
+    st.t0 = std::chrono::steady_clock::now();  // includes the wait for a draft chain still in flight
     draft_(st, *req);
     const auto& draft = st.nd.tokens;
     const bool mc_on = !st.mc.empty();
@@ -815,7 +820,6 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     KVCacheManager& kvm = *svc_.kv_manager;
     const auto& mc = st.mc;
     const int kv_bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
-    st.t0 = std::chrono::steady_clock::now();
     VerifyChunk& ch = st.ch;
     ch = chunk_rows(req.output_tokens.back(), req.context_len() - 1, kv_bs, !mc.empty(), st.mc_depth,
                     static_cast<int>(st.nd.size()));
@@ -866,7 +870,8 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
 
     st.swa_table = svc_.swa_sizing_active && !swa_block_table.empty();
     return upload_chunk(vb.d_stage.get(), h_stage, vb.chunk_cap, vb.d_block_table.get(), block_table,
-                        vb.d_block_table_swa.get(), swa_block_table, st.swa_table, stream);
+                        vb.block_table_sent, vb.d_block_table_swa.get(), swa_block_table, st.swa_table,
+                        stream);
 }
 
 bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
@@ -908,9 +913,8 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
                             vb.d_chunk_len};
     fill_verify_state(state, ch, svc_.kv_cache, dev, !svc_.rc.diagnostics->spec_capture_fidelity, ctx_tier);
     if (decode_attn_route || attn_rows_route)
-        bind_decode_attn_route(state, ch, block_table, vb.h_row_tables_pinned.as<int32_t>(), vb.table_cap,
-                               vb.d_row_block_tables.get(), vb.d_row_ctx_lens, ctx_tier, stream,
-                               attn_rows_route, graph_.step1_attn_plan);
+        bind_decode_attn_route(state, ch, block_table, vb, ctx_tier, stream, attn_rows_route,
+                               graph_.step1_attn_plan);
     // Declines after the KV growth: trim back to p0 (t0 not forwarded yet), count the miss.
     const auto decline = [&] {
         svc_.kv_manager->rollback(req.id, ch.p0);
@@ -932,13 +936,14 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
         if (!ver.ensure_state_scratch())
             return decline();
         st.rec_slot = stop_.decode_slot(req.id);
-        if (!cuda_ok(cudaMemcpyAsync(vb.state_scratch.get(), ssm.seq_base(st.rec_slot), ssm.per_seq_bytes(),
+        if (!ver.take_prev_state(req.id, st.rec_slot, req.context_len()) &&
+            !cuda_ok(cudaMemcpyAsync(vb.state_scratch.get(), ssm.seq_base(st.rec_slot), ssm.per_seq_bytes(),
                                      cudaMemcpyDeviceToDevice, stream),
                      "state snapshot D2D"))
             return decline();
         (void)stop_.fill_recurrent_state(req, state, /*reset=*/false, stream);  // reset=false cannot fail
         arm_first_row_snapshot(state, vb.state_snap.get(), vb.d_snap_n, vb.state_scratch.get(), ch,
-                               vb.state_snap2_off, vb.state_snap_count, stream);
+                               vb.state_snap2_off, vb.state_snap_count);
     }
 
     state.ple_host_ready = !ch.mc_on && verify_prep(ex, *svc_.model, req, vb.h_stage.as<int32_t>(),
@@ -1102,6 +1107,8 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     restore_hybrid_after_accept(st.hybrid, svc_.ssm_state.get(), st.rec_slot, vb.state_scratch.get(),
                                 st.state, ch, matched, *req, ver.capture_doomed(), vb.d_chunk_len,
                                 vb.d_context_len, *svc_.executor, captured_forward, stream);
+    if (st.hybrid && spec_.mtp().chain_in_flight())
+        ver.stage_prev_state(req->id, st.rec_slot, req->context_len(), stream);
 
     const double wall_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count();

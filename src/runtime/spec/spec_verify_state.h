@@ -15,6 +15,7 @@ namespace imp {
 class KVCache;
 class Model;
 struct InferenceState;
+struct SpecVerifyBuffers;  // spec/spec_verifier.h
 
 // Device pointers the verify forward reads (staged by upload_chunk).
 struct VerifyDevPtrs {
@@ -33,8 +34,7 @@ struct VerifyDevPtrs {
 void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch, KVCache* kv,
                        const VerifyDevPtrs& d, bool skip_lm_head, int ctx_tier);
 void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
-                            const std::vector<int>& block_table, int32_t* h_row_tables, int row_cap,
-                            int* d_row_tables, int* d_row_ctx_lens, int ctx_tier, cudaStream_t stream,
-                            bool attn_only, const DecodeAttnPlan& step_plan);
+                            const std::vector<int>& block_table, SpecVerifyBuffers& vb, int ctx_tier,
+                            cudaStream_t stream, bool attn_only, const DecodeAttnPlan& step_plan);
 
 }  // namespace imp
