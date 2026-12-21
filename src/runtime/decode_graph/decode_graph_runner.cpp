@@ -11,6 +11,7 @@
 #include "model/model.h"
 #include "runtime/engine_internal.h"
 #include "runtime/request.h"
+#include "runtime/stop/stop_and_snapshot.h"
 
 #include <algorithm>
 #include <utility>
@@ -18,7 +19,9 @@
 namespace imp {
 
 bool DecodeGraphRunner::loop_blocked(const Request& r, bool experts_on_host) const {
-    return svc_.model->ngram_table() != nullptr || experts_on_host || r.forcing();
+    // The device loop tracks a think block by single ids; a header opener (Muse Glimmer) needs the host.
+    return svc_.model->ngram_table() != nullptr || experts_on_host || r.forcing() ||
+           !stop_.vocab().think_open_seq.empty();
 }
 
 int DecodeGraphRunner::prepare_graph_loop(const Request& req, int swa_burst_cap, int step_limit) {

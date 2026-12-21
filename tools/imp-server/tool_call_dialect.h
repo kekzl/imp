@@ -44,6 +44,8 @@ struct ToolCallDialect {
     const char* gate_open;                 // constraint preamble gate (imp::ToolCallGate)
     const char* gate_close;
     bool gate_tokens;
+    // Regex over the whole reply that forces a call (required / named) in the dialect's own syntax.
+    std::string (*forced_pattern)(const json& tools, const json& tool_choice) = nullptr;
 };
 
 const ToolCallDialect& tool_call_dialect(imp::ChatTemplateFamily family);
@@ -54,5 +56,8 @@ std::string chatml_tool_prompt(const json& tools);
 void chatml_render_call(std::string& out, const std::string& name, const std::string& args, bool xml);
 // <tool_call> scan; gemma_native also opens on <|tool_call> with a Gemma "call:NAME{...}" body.
 ToolTagScan scan_tool_call_tag(const std::string& buf, bool gemma_native);
+// Muse Glimmer (tool_call_atem*.cpp): attribute escaping and the forced-call regex, "" = no such tool.
+std::string atem_escape_attr(std::string_view s);
+std::string atem_forced_pattern(const json& tools, const json& tool_choice);
 // True iff some suffix of buf is a proper prefix of marker m (more bytes could complete it).
 bool suffix_is_marker_prefix(const std::string& buf, const char* m, size_t mlen);

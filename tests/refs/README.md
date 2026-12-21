@@ -60,6 +60,7 @@ Generators:
 | `gen_harmony_golden.py` | `harmony_golden.h` | `tests/test_gpt_oss_harmony_golden.cpp` |
 | `gen_gemma4_audio_golden.py` | `gemma4_audio_features_golden.h` | `tests/test_audio_features.cpp` (HF `Gemma4AudioFeatureExtractor`, transformers 5.22.1, 1e-4) |
 | `gen_chat_goldens.py` | `chat_template_goldens.h` | `tests/test_chat_template_goldens.cpp` |
+| `gen_muse_glimmer_fixture.py` | `tests/fixtures/muse_glimmer/*.json` | `tests/test_muse_glimmer_text.cpp` |
 | `gen_jinja_parity.py` | `tests/fixtures/jinja_parity/*.json` | `tests/test_jinja_parity.cpp` |
 | `gen_gemma4v_prompt.py` | `tests/fixtures/gemma4v_prompt.json` | `tests/test_gemma4v_template_prompt.cpp` (text), `tests/test_gemma4v_prompt_tokens.cpp` (ids; HF `Gemma4Processor`, transformers 5.22.1, gemma-4-E4B-it) |
 | `gen_gemma4_mixed_prompt.py` | `tests/fixtures/gemma4_mixed_prompt.json` | `tests/test_gemma4v_template_prompt.cpp` (text), `tests/test_gemma4v_prompt_tokens.cpp` (ids; HF `Gemma4Processor` with pictures and audio clips in part order, transformers 5.22.1, gemma-4-E4B-it) |

@@ -63,6 +63,7 @@ SOURCES = [
     ("nemotron", "nvidia/Nemotron-4-Mini-Hindi-4B-Instruct", "NEMOTRON"),
     ("deepseek_r1", "deepseek-ai/DeepSeek-R1", "DEEPSEEK_R1"),
     ("phi", "microsoft/Phi-3-mini-4k-instruct", "PHI"),
+    ("muse", "local:Muse-Glimmer-1.5-30B-NVFP4", "MUSE"),
 ]
 
 # Fixed, so a template calling strftime_now cannot make the golden change daily.
@@ -142,6 +143,19 @@ def make_env():
     """transformers' Jinja configuration, reproduced."""
     import jinja2
     import jinja2.ext
+
+    class Generation(jinja2.ext.Extension):
+        """{% generation %} marks assistant text for loss masking: it renders its body."""
+        tags = {"generation"}
+
+        def parse(self, parser):
+            line = next(parser.stream).lineno
+            body = parser.parse_statements(["name:endgeneration"], drop_needle=True)
+            return jinja2.nodes.CallBlock(self.call_method("_body"), [], [], body).set_lineno(line)
+
+        def _body(self, caller):
+            return caller()
+
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
@@ -152,7 +166,7 @@ def make_env():
                           separators=separators, sort_keys=sort_keys)
 
     env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
-                                        extensions=[jinja2.ext.loopcontrols])
+                                        extensions=[Generation, jinja2.ext.loopcontrols])
     env.filters["tojson"] = tojson
     env.globals["raise_exception"] = raise_exception
     env.globals["strftime_now"] = lambda fmt: FROZEN_DATE
@@ -165,7 +179,8 @@ def render(env, tpl, msgs, bos, eos, add_generation_prompt=True):
 
 
 def verify_against_transformers(slug, repo, tpl, msgs, mine):
-    """Render the same thing through transformers; return None or a diff message."""
+    """Render the same thing through transformers; return None or a diff message.
+    current_date only when the template takes it: transformers' strftime_now is today's."""
     if not repo.startswith("local:"):
         return None
     try:
@@ -175,7 +190,8 @@ def verify_against_transformers(slug, repo, tpl, msgs, mine):
     d = os.path.join(LOCAL_MODELS, repo[len("local:"):])
     try:
         tok = AutoTokenizer.from_pretrained(d, trust_remote_code=False)
-        theirs = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        kw = {"current_date": FROZEN_DATE} if "current_date | default(" in tpl else {}
+        theirs = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, **kw)
     except Exception as e:
         return "%s: transformers could not render (%s)" % (slug, e)
     if theirs != mine:

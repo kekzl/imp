@@ -685,7 +685,8 @@ void Engine::add_request(std::shared_ptr<Request> req) {
         // think). imp-server already seeds both since #784 (build_imp_request_);
         // this path covers imp-cli / embedded src/api only.
         Tokenizer* ptok = model_ ? model_->tokenizer() : nullptr;
-        if (ptok && !req->input_tokens.empty()) {
+        // Muse Glimmer never starts inside reasoning, and "<think>" in its prompt is the user's text.
+        if (ptok && !req->input_tokens.empty() && stop_.vocab().think_open_seq.empty()) {
             constexpr int kTailScan = 16;  // covers worst case BPE split + slack
             int n = static_cast<int>(req->input_tokens.size());
             int start = std::max(0, n - kTailScan);

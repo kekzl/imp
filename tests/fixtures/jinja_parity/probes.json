@@ -18,6 +18,10 @@
     1
    ]
   ],
+  "hole": {
+   "k": null
+  },
+  "word": "aäß日😀",
   "obj": {
    "zeta": 1,
    "alpha": "x",
@@ -114,6 +118,71 @@
    "name": "string_methods",
    "template": "{{ ' Ab '.strip() }}|{{ 'a,b,c'.split(',', 1) }}|{{ 'a,b,c'.rsplit(',', 1) }}|{{ 'ab'.startswith(('x', 'a')) }}|{{ 'a b'.title() }}|{{ 'abcb'.rfind('b') }}|{{ ', '.join(['x', 'y']) }}|{{ '{}-{}'.format('a', 3) }}|{{ '{0}{name}'.format(1, name=2) }}|{{ '12'.isdigit() }}{{ 'Ab'.isupper() }}|{{ 'hello world'.capitalize() }}",
    "expected": "Ab|['a', 'b,c']|['a,b', 'c']|True|A B|3|x, y|a-3|12|TrueFalse|Hello world"
+  },
+  {
+   "name": "macro_value",
+   "template": "{% macro m(a, b='d') %}[{{ a }}{{ b }}]{% endmacro %}{% set x = m('q') ~ m(1, b=2) %}{{ x | length }}{{ x | upper }}{{ m(items) | replace(',', ';') }}",
+   "expected": "8[QD][12][[1; 2; 3; 1]d]"
+  },
+  {
+   "name": "macro_nested",
+   "template": "{% macro e(v) %}{{ v | string | replace('<|', '< |') }}{% endmacro %}{% macro o(v) %}{{ e(v) | replace('a', 'b') }}{% endmacro %}{{ o('<|a|>') }}{% macro noargs() %}{% set n = 1 %}{{ n }}{% endmacro %}{{ noargs() ~ 'x' }}",
+   "expected": "< |b|>1x"
+  },
+  {
+   "name": "macro_scope",
+   "template": "{% set d = 5 %}{% macro m(a) %}{% set a = a + 1 %}{{ a }}/{{ d }}{% endmacro %}{% for a in items %}{{ m(a) }}={{ a }};{% endfor %}",
+   "expected": "2/5=1;3/5=2;4/5=3;2/5=1;"
+  },
+  {
+   "name": "namespace_attrs",
+   "template": "{% set ns = namespace(l=[], s='', b=false) %}{% for x in items %}{% set ns.l = ns.l + [x] %}{% set ns.s = ns.s ~ x %}{% set ns.b = ns.b or x > 2 %}{% endfor %}{{ ns.l }}{{ ns.s }}{{ ns.b }}",
+   "expected": "[1, 2, 3, 1]1231True"
+  },
+  {
+   "name": "unique_sort_case",
+   "template": "{% set n = ['b', 'B', 'a', 'A', 'b', '[x]', 'ä'] %}{{ n | unique | list }}|{{ n | unique(case_sensitive=true) | list }}|{{ n | sort }}|{{ n | unique(case_sensitive=true) | sort(case_sensitive=true) | join(' ') }}|{{ n | sort(reverse=true, case_sensitive=true) }}",
+   "expected": "['b', 'a', '[x]', 'ä']|['b', 'B', 'a', 'A', '[x]', 'ä']|['[x]', 'a', 'A', 'b', 'B', 'b', 'ä']|A B [x] a b ä|['ä', 'b', 'b', 'a', '[x]', 'B', 'A']"
+  },
+  {
+   "name": "slices",
+   "template": "{{ 'abcdef'[:-1] }}|{{ items[1:] }}|{{ items[-2:] }}|{{ 'abc'[::-1] }}|{{ items[::2] }}|{{ (obj | tojson)[:-1] ~ ', x}' }}|{{ 'äöü'[:-1] }}|{{ items[5:] }}",
+   "expected": "abcde|[2, 3, 1]|[3, 1]|cba|[1, 3]|{\"zeta\": 1, \"alpha\": \"x\", \"mid\": [1, 2], x}|äö|[]"
+  },
+  {
+   "name": "sameas",
+   "template": "{{ false is sameas false }}{{ 0 is sameas false }}{{ nope is sameas false }}{{ none is sameas none }}{{ nope is not sameas false }}{{ true is sameas(true) }}",
+   "expected": "TrueFalseFalseTrueTrueTrue"
+  },
+  {
+   "name": "defaults",
+   "template": "{{ nope | default('x') }}|{{ (none | default('x')) is none }}|{{ none | default('x', true) }}|{{ '' | default('x', boolean=true) }}|{{ 0 | default(4) }}|{{ (nope | default(none)) is none }}|{% set z = none %}{{ (z | default('x')) is none }}{{ z is defined }}{{ hole.k is defined }}{{ hole['k'] is undefined }}{{ hole.q is defined }}{{ (hole.k | default('x')) is none }}{{ hole.q | default('x') }}{{ items[9] is defined }}{{ items[0] is defined }}",
+   "expected": "x|True|x|x|0|True|TrueTrueTrueFalseFalseTruexFalseTrue"
+  },
+  {
+   "name": "unicode_items",
+   "template": "{{ word | length }}|{{ word[1] }}|{{ word | first }}{{ word | last }}|{{ word | reverse }}|{{ word | list | join('-') }}|{% for c in word %}{{ c }}{{ loop.index }}{% endfor %}",
+   "expected": "5|ä|a😀|😀日ßäa|a-ä-ß-日-😀|a1ä2ß3日4😀5"
+  },
+  {
+   "name": "membership",
+   "template": "{{ 'a' in obj }}{{ 'zeta' in obj }}{{ 'zeta' not in obj }}{{ 'ell' in 'hello' }}{{ 2 in items }}{{ nope in items }}{{ obj['zeta'] }}{{ {'low': 8}['low'] ~ '.' }}",
+   "expected": "FalseTrueFalseTrueTrueFalse18."
+  },
+  {
+   "name": "get_or",
+   "template": "{{ obj.get('q') or obj.get('alpha') }}|{{ obj.get('q') is none }}|{{ obj.get('q', '') }}|{{ (nope if false else 'z') }}|{{ obj.nope is defined }}",
+   "expected": "x|True||z|False"
+  },
+  {
+   "name": "concat_values",
+   "template": "{{ 1 ~ none ~ true ~ 2.0 ~ [1, 'a'] ~ {'k': none} }}|{{ 'a' + 'b' ~ 3 }}",
+   "expected": "1NoneTrue2.0[1, 'a']{'k': None}|ab3"
+  },
+  {
+   "name": "tojson_str",
+   "template": "{{ 'q\"\\\\\n\t\u0001 <a>&\\'ä' | tojson }}",
+   "expected": "\"q\\\"\\\\\\n\\t\\u0001 <a>&'ä\""
   },
   {
    "name": "list_methods",

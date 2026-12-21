@@ -109,7 +109,7 @@ std::vector<GoldenCase> cases(const std::string& user_only, const std::string& s
 // comments describe older checkpoints, so hand-picking failed twice and init() fell back to
 // raw for an unrelated reason.
 void check_family(ChatTemplateFamily expect_family, const std::string& tpl_src, const std::string& bos,
-                  const std::string& eos, const std::vector<GoldenCase>& cs) {
+                  const std::string& eos, const std::vector<GoldenCase>& cs, const std::string& kwargs = "") {
     const ChatTemplateFamily family = ChatTemplate::detect_family(tpl_src);
     ASSERT_EQ(family, expect_family)
         << "detect_family moved on this template; the golden below was rendered for the pinned "
@@ -117,6 +117,7 @@ void check_family(ChatTemplateFamily expect_family, const std::string& tpl_src, 
     Tokenizer tok = make_tokenizer(bos, eos, tpl_src);
     ChatTemplate tpl;
     ASSERT_TRUE(tpl.init(family, tok, tpl_src)) << "init failed";
+    tpl.set_template_kwargs(kwargs);
     ASSERT_TRUE(tpl.has_jinja()) << "the Jinja engine must be the one driving, or this golden "
                                     "measures the hardcoded family instead of the template";
     for (const auto& c : cs) {
@@ -126,6 +127,15 @@ void check_family(ChatTemplateFamily expect_family, const std::string& tpl_src, 
 }
 
 }  // namespace
+
+// current_date is a kwarg of this template; strftime_now would change the prompt daily.
+TEST(ChatTemplateGolden, Muse) {
+    check_family(ChatTemplateFamily::MUSE, chat_goldens::k_muse_template, chat_goldens::k_muse_bos,
+                 chat_goldens::k_muse_eos,
+                 cases(chat_goldens::k_muse_user_only, chat_goldens::k_muse_system_user,
+                       chat_goldens::k_muse_multi_turn),
+                 R"({"current_date": "2026-01-01"})");
+}
 
 TEST(ChatTemplateGolden, ChatML) {
     check_family(ChatTemplateFamily::CHATML, chat_goldens::k_chatml_template, chat_goldens::k_chatml_bos,

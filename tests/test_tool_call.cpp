@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "tool_call.h"
+#include "tool_call_dialect.h"
 #include "model/chat_template.h"
 
 #include <atomic>
@@ -139,7 +140,7 @@ constexpr ChatTemplateFamily kAllFamilies[] = {
     ChatTemplateFamily::RAW,        ChatTemplateFamily::CHATML,      ChatTemplateFamily::LLAMA2,
     ChatTemplateFamily::MISTRAL_V3, ChatTemplateFamily::LLAMA3,      ChatTemplateFamily::NEMOTRON,
     ChatTemplateFamily::GEMMA,      ChatTemplateFamily::DEEPSEEK_R1, ChatTemplateFamily::PHI,
-    ChatTemplateFamily::HARMONY,
+    ChatTemplateFamily::HARMONY,    ChatTemplateFamily::MUSE,
 };
 
 json named_choice(const char* name) { return {{"type", "function"}, {"function", {{"name", name}}}}; }
@@ -369,8 +370,11 @@ TEST(ToolChoiceEnforcement, HelperAgreesWithTheCollectors) {
     for (ChatTemplateFamily f : kAllFamilies) {
         for (const json& choice : {json("required"), named_choice("get_weather")}) {
             const bool predicate = tool_choice_is_enforceable(f, choice);
-            const bool collected = !collect_tool_constraint(f, enforceable_schema, choice).empty() ||
-                                   !collect_forced_bare_args_tool(f, enforceable_schema, choice).name.empty();
+            const bool collected =
+                !collect_tool_constraint(f, enforceable_schema, choice).empty() ||
+                !collect_forced_bare_args_tool(f, enforceable_schema, choice).name.empty() ||
+                (tool_call_dialect(f).forced_pattern != nullptr &&
+                 !tool_call_dialect(f).forced_pattern(enforceable_schema, choice).empty());
             EXPECT_EQ(predicate, collected)
                 << "family " << imp::chat_template_family_name(f) << " choice " << choice.dump();
         }
