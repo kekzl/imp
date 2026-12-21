@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ranges>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -169,7 +171,8 @@ Value f_trim(const Value& v, const Args& a, const Kwargs& kw) {
 
 Value f_length(const Value& v, const Args&, const Kwargs&) { return Value(v.length()); }
 
-// default(value='', boolean=false): Jinja treats none/undefined as missing; boolean=true also falsy.
+// default(value='', boolean=false) on a value without an expression (map('default', x)): none counts as
+// missing. The evaluator keeps an explicit none, as Jinja does (Evaluator::eval_filter).
 Value f_default(const Value& v, const Args& a, const Kwargs& kw) {
     const bool boolean = param(a, kw, 1, "boolean", Value(false)).truthy();
     if (v.is_none() || (boolean && !v.truthy()))
@@ -181,7 +184,7 @@ Value f_first(const Value& v, const Args&, const Kwargs&) {
     if (v.is_array())
         return v.as_array().empty() ? Value() : v.as_array().front();
     if (v.is_string())
-        return v.as_string().empty() ? Value() : Value(v.as_string().substr(0, 1));
+        return v.as_string().empty() ? Value() : Value(utf8_chars(v.as_string()).front());
     return Value();
 }
 
@@ -189,7 +192,7 @@ Value f_last(const Value& v, const Args&, const Kwargs&) {
     if (v.is_array())
         return v.as_array().empty() ? Value() : v.as_array().back();
     if (v.is_string())
-        return v.as_string().empty() ? Value() : Value(v.as_string().substr(v.as_string().size() - 1));
+        return v.as_string().empty() ? Value() : Value(utf8_chars(v.as_string()).back());
     return Value();
 }
 
@@ -241,8 +244,8 @@ Value f_list(const Value& v, const Args&, const Kwargs&) {
         return v;
     Value::Array arr;
     if (v.is_string()) {
-        for (char c : v.as_string())
-            arr.emplace_back(std::string(1, c));
+        for (auto& c : utf8_chars(v.as_string()))
+            arr.emplace_back(std::move(c));
     } else if (v.is_object() && v.as_object()) {
         for (const auto& [k, val] : *v.as_object())
             arr.emplace_back(k);
@@ -274,7 +277,8 @@ Value f_reverse(const Value& v, const Args&, const Kwargs&) {
         return Value(std::move(arr));
     }
     if (v.is_string())
-        return Value(std::string(v.as_string().rbegin(), v.as_string().rend()));
+        return Value(utf8_chars(v.as_string()) | std::views::reverse | std::views::join |
+                     std::ranges::to<std::string>());
     return v;
 }
 

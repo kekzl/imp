@@ -17,6 +17,8 @@ constexpr const char* kTrainedMarkers[] = {
     "<|channel>", "<channel|>",
     // Harmony (gpt-oss, #547): banned, the model never left the analysis channel.
     "<|channel|>", "<|message|>", "<|start|>", "<|end|>", "<|constrain|>",
+    // Muse Glimmer: ends a message of the turn (<|start|> and <|message|> as Harmony).
+    "<|eom|>",
     // Inkling2: every reply is <|message_model|> + a content marker + <|end_message|>.
     "<|message_model|>", "<|content_thinking|>", "<|content_text|>", "<|end_message|>",
     "<|content_invoke_tool_json|>", "<|content_model_end_sampling|>",

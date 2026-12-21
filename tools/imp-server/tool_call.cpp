@@ -156,6 +156,8 @@ std::string build_tool_prompt(imp::ChatTemplateFamily family, const json& tools,
 
 bool tool_choice_is_enforceable(imp::ChatTemplateFamily family, const json& tool_choice) {
     const ToolCallDialect& d = tool_call_dialect(family);
+    if (d.forced_pattern != nullptr)
+        return true;
     switch (parse_tool_choice(tool_choice).kind) {
         case ToolChoice::Kind::kNamed:
             return d.json_envelope_open != nullptr || d.forced_envelope != nullptr;

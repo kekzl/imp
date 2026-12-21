@@ -481,6 +481,9 @@ void Workspace::compute_shared_sizes(int max_tokens) {
                         (max_q_out > nh * hd
                              ? align256(static_cast<size_t>(max_tokens) * max_q_out * es)  // qv_full (Q+Gate)
                              : 0);
+    // Attention output gate rows of a model without recurrent layers (split_output_gate).
+    if (max_q_out > nh * hd && !*has_ssm_)
+        attn_shared_size_ += align256(static_cast<size_t>(max_tokens) * nh * hd * es);
 
     // Dense FFN phase: gate, up, swiglu, ffn_out
     if (*has_dense_ffn_ && ff > 0) {

@@ -26,8 +26,9 @@ std::string wrapped_lm_architecture(const JValue& root, const std::string& top_a
 }
 
 bool is_wrapper_vision_name(const std::string& n) {
-    static constexpr std::string_view kPrefixes[] = {"model.vision_tower.", "model.visual.",
-                                                     "model.embed_vision.", "vision_tower.",
+    static constexpr std::string_view kPrefixes[] = {"model.vision_tower.",   "model.visual.",
+                                                     "model.embed_vision.",   "vision_tower.",
+                                                     "model.vision_adapter.", "model.vision_projection.",
                                                      "multi_modal_projector."};
     for (const std::string_view p : kPrefixes)
         if (n.starts_with(p))

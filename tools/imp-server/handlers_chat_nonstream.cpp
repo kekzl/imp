@@ -4,6 +4,7 @@
 
 #include "handlers.h"
 #include "handlers_internal.h"
+#include "muse_reply.h"
 #include "output_markers.h"
 #include "request_timing_log.h"
 #include "stream_pipeline.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -62,6 +64,9 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         const bool stops_skip_reasoning = stops_skip_reasoning_(ctx, state);
         auto stop_split = make_think_splitter_(ctx, /*use_reasoning=*/stops_skip_reasoning);
         std::string stop_content;  // answer text seen so far, when stops_skip_reasoning
+        std::optional<imp::server::MuseReply> muse;  // the streaming path's demux, fed per token
+        if (ctx.snap.tpl_family == imp::ChatTemplateFamily::MUSE)
+            muse.emplace(*ctx.snap.tok, saved_tokens, ctx.params.has_tools);
 
         auto ns_request_start = std::chrono::steady_clock::now();
         auto t_prev_token = std::chrono::high_resolution_clock::now();  // last delivered token (ITL)
@@ -144,13 +149,17 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
             }
             t_prev_token = t_tok;
             output_ids.push_back(token);
+            if (muse)
+                muse->feed(token, ctx.snap.tok->decode_token(token));
 
             // Check text-level stop sequences
             if (!ctx.params.stop_sequences.empty()) {
                 const std::string piece = decode_chat_piece(*ctx.snap.tok, ctx.snap.output_aliases, token,
                                                             &marker_state);
                 output_text += piece;
-                if (stops_skip_reasoning && ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY)
+                if (muse)
+                    stop_content = muse->content;
+                else if (stops_skip_reasoning && ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY)
                     stop_content = split_harmony_channels(output_text, ctx.snap.suppress_thinking).content;
                 else if (stops_skip_reasoning)
                     stop_content += stop_split.feed(piece, token).content;
@@ -210,6 +219,11 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
             content = std::move(segs.content);
             if (state.default_args.reasoning_format != "none" && !ctx.snap.hide_reasoning)
                 reasoning_content = std::move(segs.reasoning);
+        } else if (muse) {
+            muse->finish(finish);
+            content = std::move(muse->content);
+            if (state.default_args.reasoning_format != "none" && !ctx.snap.hide_reasoning)
+                reasoning_content = std::move(muse->reasoning);
         } else if ((ctx.snap.is_think_model || ctx.snap.enable_thinking) &&
                    state.default_args.reasoning_format == "deepseek") {
             // If generation started inside an injected <think> prefix and never reached </think> (budget
@@ -247,10 +261,14 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         // completion_tokens_details.reasoning_tokens: streaming has reported this since #1593; without
         // it here the same request answered different numbers depending on transport, and non-stream
         // /v1/responses always said 0. Counting rule lives in utils.h.
-        total_reasoning_tokens += nonstream_reasoning_tokens(
-            output_ids, ctx.snap.think_start_id, ctx.snap.think_end_id,
-            active_req && active_req->started_in_think, reasoning_content.size(),
-            [&ctx](int32_t id) { return ctx.snap.tok ? ctx.snap.tok->decode_token(id).size() : 0u; });
+        total_reasoning_tokens +=
+            muse ? muse->filter.reasoning_tokens()
+                 : nonstream_reasoning_tokens(output_ids, ctx.snap.think_start_id, ctx.snap.think_end_id,
+                                              active_req && active_req->started_in_think,
+                                              reasoning_content.size(), [&ctx](int32_t id) {
+                                                  return ctx.snap.tok ? ctx.snap.tok->decode_token(id).size()
+                                                                      : 0u;
+                                              });
 
         // Build logprobs object if requested
         // Chat shape here; /v1/completions builds the other one (#1589). Both
@@ -268,9 +286,12 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         std::vector<ParsedToolCall> tool_calls;
         std::string tool_validation_error;
         if (ctx.params.has_tools) {
-            auto [pre_content, parsed_calls, call_finish] = imp::server::parse_tool_calls_at_finish(
-                ctx.snap.tpl_family, harmony_raw.empty() ? content : harmony_raw, finish,
-                !harmony_raw.empty(), state.next_tool_call_id, tool_names_from_request(ctx.params.tools));
+            auto [pre_content, parsed_calls,
+                  call_finish] = muse ? muse->take_calls(content, finish, state.next_tool_call_id)
+                                      : imp::server::parse_tool_calls_at_finish(
+                                            ctx.snap.tpl_family, harmony_raw.empty() ? content : harmony_raw,
+                                            finish, !harmony_raw.empty(), state.next_tool_call_id,
+                                            tool_names_from_request(ctx.params.tools));
             if (!parsed_calls.empty()) {
                 tool_calls = std::move(parsed_calls);
                 // OpenAI parallel_tool_calls=false: emit at most one call.

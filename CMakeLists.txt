@@ -251,6 +251,7 @@ set(IMP_MODEL_SOURCES
     src/model/weight_map_arch.cpp
     src/model/bailing_hybrid_tensors.cpp
     src/model/kimi_linear_tensors.cpp
+    src/model/muse_glimmer_tensors.cpp
     src/model/gdn_fused_split.cpp
     src/model/mxfp8_widen.cpp
     src/model/fp8_block_widen.cpp
@@ -283,6 +284,7 @@ set(IMP_MODEL_SOURCES
     src/model/chat_template_families.cpp
     src/model/jinja.cpp
     src/model/jinja_builtins.cpp
+    src/model/jinja_from_json.cpp
     src/model/jinja_json.cpp
     src/model/jinja_methods.cpp
     src/model/jinja_lex.cpp
@@ -979,7 +981,9 @@ if(IMP_BUILD_SERVER)
         tools/imp-server/tool_call_chatml.cpp
         tools/imp-server/tool_call_llama3.cpp
         tools/imp-server/tool_call_gemma.cpp
-        tools/imp-server/tool_call_harmony.cpp)
+        tools/imp-server/tool_call_harmony.cpp
+        tools/imp-server/tool_call_atem.cpp
+        tools/imp-server/tool_call_atem_pattern.cpp)
 
     # Server TUs test-core also links (test-core keeps only test sources).
     imp_server_objects(imp_server_core
@@ -991,6 +995,7 @@ if(IMP_BUILD_SERVER)
         tools/imp-server/rate_limit.cpp
         tools/imp-server/logit_bias.cpp
         tools/imp-server/output_markers.cpp
+        tools/imp-server/muse_reply.cpp
         ${IMP_TOOL_CALL_SOURCES}
         tools/imp-server/anthropic.cpp
         tools/imp-server/responses.cpp
@@ -1380,6 +1385,7 @@ if(IMP_BUILD_TESTS)
         # Kimi-Linear: config parse, KDA tensor rename / fusion, NVFP4 q/k/v split, without the checkpoint.
         tests/test_kimi_linear.cpp
         tests/test_flint.cpp
+        tests/test_muse_glimmer.cpp
         tests/test_weight_map_expert_gate.cpp
         tests/test_weight_map_modality_skips.cpp
         # Gemma-4 E-variants: PLE + KV-sharing config keys and tensor mapping (E4B config fixture).
@@ -1519,6 +1525,9 @@ if(IMP_BUILD_TESTS)
             tests/test_tool_call_dialect_golden.cpp
             tests/test_tool_call_dialect_registry.cpp
             tests/test_tool_call_xml_params.cpp
+            tests/test_muse_reply.cpp
+            tests/test_muse_server.cpp
+            tests/test_muse_think.cpp
             tests/test_output_markers.cpp
             tests/test_reasoning_reconcile.cpp
             tests/test_stream_reasoning_split.cpp
@@ -1610,6 +1619,7 @@ if(IMP_BUILD_TESTS)
         tests/test_ling3_chat_template.cpp
         tests/test_kimi_chat_template.cpp
         tests/test_inkling_chat_template.cpp
+        tests/test_muse_glimmer_text.cpp
         tests/test_inkling_draft_policy.cpp
         tests/test_jinja.cpp
         tests/test_jinja_undefined.cpp

@@ -484,7 +484,8 @@ void FfnLayerPass::down_fp32_post_norm_or_gemm(block_q8_1* q8) {
         Tensor fp32_h = ex.svc_.view_tokens(ex.fp32_hidden_, n);
         rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
             static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
-            static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, eps, ex.norm_w_off_);
+            static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, cfg.output_norm_eps(),
+            ex.norm_w_off_);
         IMP_CUDA_CHECK_LAUNCH();
     } else if (has_post_ffn_norm && using_fp32_accum && n == 1 && q8 != nullptr &&
                ex.qscratch_.d8_buf.data() != nullptr && is_dp4a_qtype(ly.w_down.qtype)) {
@@ -505,7 +506,8 @@ void FfnLayerPass::down_fp32_post_norm_or_gemm(block_q8_1* q8) {
         Tensor fp32_h = ex.svc_.view_tokens(ex.fp32_hidden_, n);
         rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
             static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
-            static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, eps, ex.norm_w_off_);
+            static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, cfg.output_norm_eps(),
+            ex.norm_w_off_);
         IMP_CUDA_CHECK_LAUNCH();
     } else {
         down_gemm();
@@ -551,13 +553,13 @@ void FfnLayerPass::down_gemm() {
             Tensor fp32_h = ex.svc_.view_tokens(ex.fp32_hidden_, n);
             rmsnorm_fp32_accum_to_fp16_kernel<<<n, 256, 0, stream>>>(
                 static_cast<const half*>(fo.data), static_cast<const half*>(ly.post_ffn_norm.data),
-                static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model, eps,
-                ex.norm_w_off_);
+                static_cast<float*>(fp32_h.data), static_cast<half*>(h.data), cfg.d_model,
+                cfg.output_norm_eps(), ex.norm_w_off_);
             IMP_CUDA_CHECK_LAUNCH();
         } else if (has_post_ffn_norm) {
             // Post-FFN norm + residual: h = rmsnorm(fo) + r
             // Fused: 2 ops → 1 kernel
-            rmsnorm_add_residual(fo, ly.post_ffn_norm, r, h, eps, stream, ex.norm_w_off_);
+            rmsnorm_add_residual(fo, ly.post_ffn_norm, r, h, cfg.output_norm_eps(), stream, ex.norm_w_off_);
         } else {
             // No post-norm: h = fo + residual, fused with the next layer's attn norm (#2414)
             ex.gemm_.ffn_residual_add_(layer, fo, r, h, no, n, eps, ctx.mode, stream);

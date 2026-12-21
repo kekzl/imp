@@ -1,8 +1,34 @@
 #pragma once
 
+#include "exec/weight_handle.h"
+#include "model/model_config.h"
 #include "quant/nvfp4_gemm.h"
 
 namespace imp {
+
+[[nodiscard]] inline bool is_attn_projection(TensorKind k) {
+    return k == TensorKind::WQ || k == TensorKind::WK || k == TensorKind::WV || k == TensorKind::WO ||
+           k == TensorKind::QKV_FUSED;
+}
+
+// Attention projection of a checkpoint that declares its attention W4A16: FP16 activations at every row
+// count.
+[[nodiscard]] inline bool attn_a16_declared(const WeightHandle& h, const ModelConfig& cfg) {
+    return cfg.nvfp4_attn_a16 && is_attn_projection(h.kind);
+}
+
+// Small-M activations packed to 4 bit for this weight (policy_a4: gemm.nvfp4_smallm_a4).
+[[nodiscard]] inline bool smallm_a4_for(const WeightHandle& h, const ModelConfig& cfg, bool policy_a4) {
+    return policy_a4 && !attn_a16_declared(h, cfg);
+}
+
+// First row count the W4A16 prompt GEMM (gemm_nvfp4_f16_tile) serves, 0 = never. A declared W4A16 projection
+// takes it from 2 rows: spec-verify chunks the small-M block refuses would reach the 4-bit activation tile.
+[[nodiscard]] inline int prompt_a16_min_rows(const WeightHandle& h, const ModelConfig& cfg, bool policy_a16) {
+    if (attn_a16_declared(h, cfg))
+        return 2;
+    return policy_a16 && is_attn_projection(h.kind) ? 33 : 0;
+}
 
 // Which small-M NVFP4 kernel serves a weight (or a sibling set of combined N_total, all of one K) on A4
 // decode rows, by shape only: a row's bits never depend on M. impl 3: the weight-streaming kernel (ws) where

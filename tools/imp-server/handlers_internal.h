@@ -186,7 +186,7 @@ struct ChatStateSnapshot {
     std::vector<imp::ToolFunction> tool_defs;
     bool tools_via_jinja = false;
     bool enable_thinking = false, suppress_thinking = false;
-    bool hide_reasoning = false;  // Harmony thinking off: analysis runs, reasoning_content is dropped
+    bool hide_reasoning = false;   // channel protocol, thinking off: it runs, reasoning_content is dropped
     std::string reasoning_effort;  // copied from params; stamped into the Jinja context
     std::vector<int32_t> tokens;
     int n_prompt_tokens = 0;
@@ -229,11 +229,11 @@ struct ChatRequestContext {
     std::shared_ptr<QueuedTokenLease> queued_lease;
 };
 
-// gpt-oss: a whole-reply constraint starts in the final channel (harmony_skip_analysis).
+// gpt-oss, Muse: a whole-reply constraint starts in the answer's channel (harmony_skip_analysis).
 inline bool harmony_final_only(const ChatRequestContext& ctx) {
     const auto& p = ctx.params;
-    return imp::server::harmony_skip_analysis(ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY,
-                                              p.json_mode, p.has_tools, !p.json_schema_str.empty(),
+    return imp::server::harmony_skip_analysis(imp::server::channel_protocol(ctx.snap.tpl_family), p.json_mode,
+                                              p.has_tools, !p.json_schema_str.empty(),
                                               !p.regex_pattern.empty(), !p.grammar.empty());
 }
 

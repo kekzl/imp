@@ -12,6 +12,7 @@ namespace imp {
 
 void ChatTemplate::build_control_token_map(const Tokenizer& tok) {
     control_tokens_.clear();
+    control_matcher_ = SpecialMatcher();
     if (!tok.has_token_types())
         return;
 
@@ -27,6 +28,7 @@ void ChatTemplate::build_control_token_map(const Tokenizer& tok) {
     // Sort longest first for greedy matching
     std::sort(control_tokens_.begin(), control_tokens_.end(),
               [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+    control_matcher_ = SpecialMatcher(control_tokens_);
 }
 
 namespace {
@@ -108,33 +110,27 @@ std::vector<int32_t> ChatTemplate::tokenize_rendered(const Tokenizer& tok, const
         return (unicode::cp_class(unicode::decode_utf8_at(rendered, k, len)) & unicode::kSpace) != 0;
     };
     while (pos < rendered.size()) {
-        // Try to match a control token at current position
-        bool matched = false;
-        for (const auto& [text, id] : control_tokens_) {
-            if (rendered.compare(pos, text.size(), text) == 0) {
-                result.push_back(id);
-                pos += text.size();
-                size_t len;
-                if (tok.strip_flags(id) & 2)
-                    while (pos < rendered.size() && space_at(pos, &len))
-                        pos += len;
-                matched = true;
+        // Longest control token at the current position
+        if (const int at = control_matcher_.match(rendered, pos); at >= 0) {
+            const auto& [text, id] = control_tokens_[static_cast<size_t>(at)];
+            result.push_back(id);
+            pos += text.size();
+            size_t len;
+            if (tok.strip_flags(id) & 2)
+                while (pos < rendered.size() && space_at(pos, &len))
+                    pos += len;
+            continue;
+        }
+
+        // Text until the next control token: one pass (a find per token and segment cost
+        // 2048 x segments on Muse Glimmer).
+        size_t next = pos;
+        int32_t next_id = -1;
+        for (; next < rendered.size(); ++next)
+            if (const int at = control_matcher_.match(rendered, next); at >= 0) {
+                next_id = control_tokens_[static_cast<size_t>(at)].second;
                 break;
             }
-        }
-        if (matched)
-            continue;
-
-        // Collect text until the next control token
-        size_t next = rendered.size();
-        int32_t next_id = -1;
-        for (const auto& [text, id] : control_tokens_) {
-            size_t found = rendered.find(text, pos);
-            if (found != std::string::npos && found < next) {
-                next = found;
-                next_id = id;
-            }
-        }
 
         // Encode the text segment
         size_t seg_end = next;

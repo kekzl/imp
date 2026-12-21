@@ -14,6 +14,8 @@ namespace imp {
 // projections and short convs row-concatenated into in_proj_qkv / conv1d (bytes owned by `owned`).
 // kimi_linear: KDA layers' self_attn.* renamed to linear_attn.* (dense q/k/v fused like bailing_hybrid,
 // NVFP4 q/k/v kept as in_proj_q/k/v), block_sparse_moe.* to the DeepSeek mlp.* spelling.
+// muse_glimmer: q_proj | gate_proj rows interleaved per head into one q_proj, block norms as 1 + W, QK-norm
+// weights synthesized, embedding scales on the weight, output_multiplier in lm_head.weight_scale_2.
 // No-op for other archs. Throws std::runtime_error on a checkpoint it cannot serve.
 void arch_prepare_tensor_map(const ModelConfig& cfg, std::unordered_map<std::string, Tensor>& tensors,
                              std::vector<void*>& owned);
@@ -22,6 +24,9 @@ void bailing_hybrid_prepare_tensor_map(const ModelConfig& cfg,
                                        std::vector<void*>& owned);
 void kimi_linear_prepare_tensor_map(const ModelConfig& cfg, std::unordered_map<std::string, Tensor>& tensors,
                                     std::vector<void*>& owned);
+
+void muse_glimmer_prepare_tensor_map(const ModelConfig& cfg, std::unordered_map<std::string, Tensor>& tensors,
+                                     std::vector<void*>& owned);
 
 // F32/F16/BF16, no scales, >= 2-D: a tensor kda_concat_rows can fuse.
 [[nodiscard]] bool kda_dense_tensor(const Tensor& t);

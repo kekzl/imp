@@ -34,9 +34,11 @@ enum class ModelArch {
                      // MoE
     KIMI_LINEAR,  // KimiLinearForCausalLM: 3:1 KDA (softplus gate, LoRA f/g) / MLA NoPE layers, sigmoid MoE
     FLINT,  // FlintForCausalLM: Qwen3-MoE block + learned sinks, SWA (RoPE) / full (NoPE) layers, sigmoid MoE
-    INKLING2,  // Inkling2LoopForConditionalGeneration: loop core (3 passes), distance-bias attention with
-               // per-token sinks, short convs, 128-expert MoE; own forward (exec/inkling_forward.h)
-    GENERIC,   // stays last: tests/test_model_profile_table.cpp walks 0..GENERIC
+    INKLING2,      // Inkling2LoopForConditionalGeneration: loop core (3 passes), distance-bias attention with
+                   // per-token sinks, short convs, 128-expert MoE; own forward (exec/inkling_forward.h)
+    MUSE_GLIMMER,  // MuseGlimmerForConditionalGeneration (text): sandwich norms, 3:1 SWA (RoPE) / full (NoPE)
+                   // layers, attention output gate, scaled weightless QK-norm (muse_glimmer_tensors.cpp)
+    GENERIC,       // stays last: tests/test_model_profile_table.cpp walks 0..GENERIC
 };
 
 const char* model_arch_name(ModelArch arch);
@@ -46,7 +48,7 @@ const char* model_arch_name(ModelArch arch);
 [[nodiscard]] bool norm_gamma_is_delta(ModelArch arch);
 // SafeTensors forces rope_neox: the row's interleaved default relies on GGUF's Q/K pre-permutation (#503).
 [[nodiscard]] bool safetensors_forces_neox_rope(ModelArch arch);
-// The error load_gguf throws for a SafeTensors-only arch (8 today); nullptr = GGUF loads.
+// The error load_gguf throws for a SafeTensors-only arch (9 today); nullptr = GGUF loads.
 [[nodiscard]] const char* gguf_refusal(ModelArch arch);
 
 // True iff this arch family is empirically verified safe to honor a kv_cache_quant_algo=FP8

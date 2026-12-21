@@ -51,6 +51,8 @@ std::vector<int32_t> ChatTemplate::continue_after_history_(
     std::vector<int32_t> tokens = render(plain, history);
     if (tokens.empty())
         return tokens;
+    if (family_ == ChatTemplateFamily::MUSE)  // without an open message the text would be a header
+        open_answer_(tok, tokens, /*suppress_thinking=*/true);
     const std::vector<int32_t> text = tok.encode(msgs.back().content);
     tokens.insert(tokens.end(), text.begin(), text.end());
     return tokens;

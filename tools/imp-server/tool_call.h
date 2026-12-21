@@ -64,7 +64,7 @@ std::string build_tool_prompt(imp::ChatTemplateFamily family, const json& tools,
 
 // tool_choice_is_enforceable (#1002): whether the loaded template family can enforce this
 // tool_choice through the decode FSM rather than degrade to a prompt sentence (#1592).
-// "required" -> CHATML only; {"function":{..}} -> CHATML, LLAMA3, HARMONY; "auto"/"none"/absent ->
+// "required" -> CHATML, MUSE; {"function":{..}} -> CHATML, LLAMA3, HARMONY, MUSE; "auto"/"none"/absent ->
 // always true. ToolChoiceEnforcement.HelperAgreesWithTheCollectors asserts this matches the collectors.
 bool tool_choice_is_enforceable(imp::ChatTemplateFamily family, const json& tool_choice);
 
@@ -167,10 +167,13 @@ struct ToolTagScan {
     std::string fn_name;         // OPEN: function name from the open marker (bare-args body)
     // OPEN: dialect body parser; nullptr = parse_stream_tool_body (JSON / Qwen3.6 XML / bare args).
     bool (*parse_body)(const std::string& body, const std::string& fn_name, ParsedToolCall& tc) = nullptr;
+    // OPEN: parser of a body that can hold several calls (atem); a body cut by max_tokens parses too.
+    bool (*parse_calls)(const std::string& body, std::vector<ParsedToolCall>& out) = nullptr;
 };
 
 // Open markers per dialect (tool_call_dialect.h registry): LLAMA3 "<function=NAME>", HARMONY
-// "to=functions.NAME", GEMMA "<|tool_call>" or "<tool_call>", every other family "<tool_call>".
+// "to=functions.NAME", GEMMA "<|tool_call>" or "<tool_call>", MUSE "<atem:function_calls>", every other
+// family "<tool_call>".
 ToolTagScan scan_tool_tag(const std::string& buf, imp::ChatTemplateFamily family);
 
 // parse_stream_tool_body: body has its close marker already stripped. gemma_body selects Gemma

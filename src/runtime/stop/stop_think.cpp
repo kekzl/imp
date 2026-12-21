@@ -57,6 +57,12 @@ void StopAndSnapshot::track_think_state(Request& req, int32_t token) const {
         req.content_after_think = false;  // fresh post-think grace window
         return;
     }
+    if (!vocab_.think_open_seq.empty()) {
+        // No text scan: "<think>" in a Muse answer is text, and in_think_block would suppress its stop.
+        req.in_think_block = req.in_think_block ||
+                             think_logic::ends_with_opener(req.output_tokens, vocab_.think_open_seq);
+        return;
+    }
 
     // Text-based fallback: NVFP4 SafeTensors loaders (Qwen3.6, Qwen3-Coder)
     // ship <think>/</think> as added_tokens with special=False; the think ids
@@ -90,14 +96,16 @@ bool StopAndSnapshot::think_end_due(const Request& req) const {
            think_logic::should_force_think_end(req.think_budget, vocab_.think_end_id, req.max_tokens,
                                                req.output_tokens, vocab_.think_start_id, req.started_in_think,
                                                svc_.rc.runtime.think_answer_reserve,
-                                               svc_.rc.runtime.think_max_tokens, req.think_budget_tokens);
+                                               svc_.rc.runtime.think_max_tokens, req.think_budget_tokens,
+                                               vocab_.think_open_seq);
 }
 
 int StopAndSnapshot::think_tokens_left(const Request& req) const {
     return think_logic::think_tokens_left(req.think_budget, vocab_.think_end_id, req.max_tokens,
                                           req.output_tokens, vocab_.think_start_id, req.started_in_think,
                                           svc_.rc.runtime.think_answer_reserve,
-                                          svc_.rc.runtime.think_max_tokens, req.think_budget_tokens);
+                                          svc_.rc.runtime.think_max_tokens, req.think_budget_tokens,
+                                          vocab_.think_open_seq);
 }
 
 bool StopAndSnapshot::think_closer_pending(const Request& req) const {
@@ -200,7 +208,8 @@ void StopAndSnapshot::fill_sampling_params(Request& req, InferenceState& state) 
     // prior turn, so the reply's KV stays reusable. Mid-opener steps keep forcing without a new decision.
     const bool due = req.harmony_force_idx < 0 && think_end_due(req);
     state.force_token = think_logic::next_forced_closer(due, vocab_.think_end_id, vocab_.think_newline_id,
-                                                        vocab_.harmony_force_seq, vocab_.harmony_reasoning,
+                                                        vocab_.harmony_force_seq,
+                                                        !vocab_.harmony_force_seq.empty(),
                                                         req.output_tokens.empty() ? -1
                                                                                   : req.output_tokens.back(),
                                                         req.harmony_force_idx);

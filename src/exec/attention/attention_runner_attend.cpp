@@ -143,21 +143,19 @@ void AttnLayerPass::resolve_tables_and_freqs() {
 // block-scale periodicity on disk confirms it.
 void AttnLayerPass::split_output_gate() {
     if (has_attn_output_gate) {
-        // The gate borrows the SSM z buffer (carved only by
-        // configure_ssm_workspace(), which forward_logits runs only before a GDN or SSM layer).
-        // Every gated checkpoint today is recurrent with a recurrent layer before
-        // its first attention layer, so the buffer is live here, but this is not
-        // guaranteed by construction: getting it wrong writes through a null/stale pointer silently, prefill
-        // only.
-        if (ex.svc_.ssm_z_buf.data == nullptr) {
+        // Models with recurrent layers borrow the SSM z buffer (carved by configure_ssm_workspace before the
+        // first of them); the others own the rows behind qv_full (Workspace::compute_shared_sizes charges
+        // both).
+        const size_t es_q = dtype_size(ex.svc_.compute_dtype);
+        const size_t qfull = ((static_cast<size_t>(n) * q_out_dim * es_q) + 255) & ~size_t(255);
+        void* gate_rows = ex.svc_.facts.has_ssm ? ex.svc_.ssm_z_buf.data
+                                                : static_cast<char*>(qv_full.data) + qfull;
+        if (gate_rows == nullptr)
             throw std::runtime_error(
-                "attention output gate has no buffer: it borrows the SSM z buffer, which this "
-                "model never carved (no recurrent layer ran before the first attention layer). "
-                "See exec_ssm_z_cols() — the gate needs its own allocation on such a model.");
-        }
-        size_t es_q = dtype_size(ex.svc_.compute_dtype);
+                "attention output gate has no buffer: no recurrent layer ran before the first attention "
+                "layer, so the SSM z buffer it borrows was never carved (exec_ssm_z_cols())");
         int64_t gate_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(q_actual_dim)};
-        attn_gate_buf = Tensor(ex.svc_.ssm_z_buf.data, ex.svc_.compute_dtype, 2, gate_shape, true);
+        attn_gate_buf = Tensor(gate_rows, ex.svc_.compute_dtype, 2, gate_shape, true);
 
         // Per-head interleaved (Qwen 3.5 layout): Q[t,h*hd:(h+1)*hd] =
         // src[t,h*2*hd:h*2*hd+hd], Gate = src[t,h*2*hd+hd:(h+1)*2*hd]. One fused

@@ -67,6 +67,7 @@ constexpr ProfileRow kRows[] = {
     {ModelArch::KIMI_LINEAR,      false, false, false,  false, false,   Variant::STANDARD,   kAll, false, false, "kimi_linear GGUF is not supported; load the SafeTensors checkpoint"},
     {ModelArch::FLINT,            false, false, false,  false, false,   Variant::GPTOSS_SWA, kMasked, false, false, "flint GGUF is not supported; load the SafeTensors checkpoint"},
     {ModelArch::INKLING2,         false, false, false,  false, false,   Variant::STANDARD,   kAll, false, false, "inkling2_loop GGUF is not supported; load the SafeTensors checkpoint"},
+    {ModelArch::MUSE_GLIMMER,     false, false, false,  false, false,   Variant::GPTOSS_SWA, kMasked, false, false, "muse_glimmer GGUF is not supported; load the SafeTensors checkpoint"},
     {ModelArch::GENERIC,          false, false, false,  false, false,   Variant::STANDARD,   kAll, false, false, kLoads},
 };
 // clang-format on
@@ -180,7 +181,7 @@ TEST(ModelProfileTable, LoaderTraitsMatchThePinnedLists) {
     }
     EXPECT_EQ(n_delta, 5);
     EXPECT_EQ(n_neox, 5);
-    EXPECT_EQ(n_refused, 8);
+    EXPECT_EQ(n_refused, 9);
 }
 
 // Without swa_layers no arch takes a per-layer SWA variant; Gemma-3 pattern 2 globals odd layers.

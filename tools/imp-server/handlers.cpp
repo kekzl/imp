@@ -897,7 +897,7 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
         const imp::ChatTemplate tpl = state.chat_tpl;
         const std::vector<imp::ChatMessage> probe{{"user", "Hi"}};
         state.disabled_thinking_effort = imp_server::anthropic::disabled_thinking_effort(
-            tpl.family() == imp::ChatTemplateFamily::HARMONY, [&](const std::string& effort) {
+            imp::server::channel_protocol(tpl.family()), [&](const std::string& effort) {
                 if (!tpl.reasoning_effort_error(effort).empty())
                     return std::vector<int32_t>{};
                 try {

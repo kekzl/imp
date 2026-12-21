@@ -89,6 +89,8 @@ ChatTemplateFamily ChatTemplate::parse_family(const std::string& name) {
         return ChatTemplateFamily::PHI;
     if (name == "harmony")
         return ChatTemplateFamily::HARMONY;
+    if (name == "muse")
+        return ChatTemplateFamily::MUSE;
     return ChatTemplateFamily::RAW;
 }
 
@@ -553,7 +555,7 @@ std::vector<int32_t> ChatTemplate::apply_with_image(const Tokenizer& tok,
 // reasoning_effort (model/reasoning_effort_spec.h): what the template source names; an empty source clears.
 void ChatTemplate::parse_effort_spec_(const std::string& jinja_src) {
     parse_reasoning_effort_spec(jinja_src, reasoning_effort_values_, reasoning_effort_default_,
-                                &reasoning_effort_levels_);
+                                &reasoning_effort_levels_, &reasoning_effort_names_only_);
     // An "off" effort (Qwen4) is the template's own thinking switch: no /no_think suffix.
     if (std::ranges::contains(reasoning_effort_values_, std::string("off")))
         own_think_switch_ = true;
@@ -569,13 +571,23 @@ std::string ChatTemplate::effort_for_(const std::string& effort, bool suppress_t
 // A template with a name -> number map gets a number as a number, as the HF kwarg would be.
 jinja::Value ChatTemplate::effort_value_(const std::string& effort) const {
     double v = 0.0;
-    if (!reasoning_effort_levels_.empty() && reasoning_effort_number(effort, v))
+    if (!reasoning_effort_levels_.empty() && !reasoning_effort_names_only_ &&
+        reasoning_effort_number(effort, v))
         return jinja::Value(v);
     return jinja::Value(effort);
 }
 
 std::string ChatTemplate::reasoning_effort_error(const std::string& value) const {
-    return reasoning_effort_map_error(value, reasoning_effort_values_, reasoning_effort_levels_);
+    return reasoning_effort_map_error(value, reasoning_effort_values_, reasoning_effort_levels_,
+                                      reasoning_effort_names_only_);
+}
+
+std::string ChatTemplate::effective_reasoning_effort(const std::string& value) const {
+    if (!reasoning_effort_names_only_ || (value != "none" && value != "minimal" && value != "off") ||
+        std::ranges::contains(reasoning_effort_values_, value))
+        return value;
+    const auto low = std::ranges::min_element(reasoning_effort_levels_);
+    return reasoning_effort_values_[static_cast<size_t>(low - reasoning_effort_levels_.begin())];
 }
 
 }  // namespace imp

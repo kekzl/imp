@@ -19,6 +19,7 @@
 #include "anthropic.h"
 #include "stream_pipeline.h"
 #include "reasoning_split.h"
+#include "compute/regex_constrain.h"
 
 #include "api/imp_internal.h"
 #include "vision/image_processor.h"
@@ -152,6 +153,28 @@ static void collect_tool_enforcement_(ChatRequestContext& ctx) {
             ctx.params.tool_envelope_close = std::move(env.close);
         }
     }
+    // Muse: a forced call is a regex over the whole reply, header included.
+    if (dialect.forced_pattern != nullptr && parse_tool_choice(ctx.params.tool_choice).forces())
+        ctx.params.regex_pattern = dialect.forced_pattern(ctx.params.tools, ctx.params.tool_choice);
+}
+
+// Muse: the constraint engines mask from the first token, so with tools offered a whole-reply constraint
+// would mask the tool-call header too. "" = fine; also names a forced call the engine cannot compile.
+static std::string channel_constraint_error_(const ChatRequestContext& ctx, bool whole_reply_constraint) {
+    if (ctx.snap.tpl_family != imp::ChatTemplateFamily::MUSE || !ctx.params.has_tools)
+        return {};
+    if (whole_reply_constraint)
+        return "\"response_format\" / regex / grammar cannot be combined with tools on this model's chat "
+               "template "
+               "(muse): send one of them, or \"tool_choice\": \"none\"";
+    if (!parse_tool_choice(ctx.params.tool_choice).forces())
+        return {};
+    imp::RegexConstrainer check;
+    if (!check.init_pattern_only(ctx.params.regex_pattern))
+        return "\"tool_choice\" cannot be enforced: no offered tool matches it, or its schema is too large "
+               "to "
+               "constrain. Send \"tool_choice\": \"auto\"";
+    return {};
 }
 
 // Text-form tool definitions onto the system turn of `msgs`. True: it had none and got one.
@@ -264,7 +287,14 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // Called after ensure_model_loaded (#1002): the request may have auto-loaded or switched the
     // model, so the grammar must derive from the template that actually renders this prompt, not
     // the parse-time family guess.
+    const bool whole_reply = ctx.params.json_mode || !ctx.params.json_schema_str.empty() ||
+                             !ctx.params.regex_pattern.empty() || !ctx.params.grammar.empty();
     collect_tool_enforcement_(ctx);
+    if (const std::string why = channel_constraint_error_(ctx, whole_reply); !why.empty()) {
+        send_json_error(res, 400, "invalid_request_error", why,
+                        whole_reply ? "response_format" : "tool_choice");
+        return false;
+    }
 
     // #1592: refuse (400) tool_choice "required"/named-function when the family's template has no
     // tool-call grammar, rather than degrade to a prose hint with 200. Measured 0/40 across
@@ -279,8 +309,9 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
             {"error",
              {{"message", std::string("\"tool_choice\": ") + (named ? "a named function" : "\"required\"") +
                               " cannot be enforced on this model's chat template family (" + fam +
-                              "). \"required\" is enforced on chatml; a named function on chatml, llama3, "
-                              "harmony (gpt-oss); gemma with the <|tool_call> token (Gemma-4) runs both as "
+                              "). \"required\" is enforced on chatml and muse; a named function on chatml, "
+                              "llama3, muse, harmony (gpt-oss); gemma with the <|tool_call> token (Gemma-4) "
+                              "runs both as "
                               "\"auto\" (vLLM's behavior). On every "
                               "other family it would degrade to a prompt hint and the model answers with "
                               "prose instead of calling the tool. Send \"tool_choice\": \"auto\", or load a "
@@ -414,13 +445,14 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // B-178: Gemma-4 with tools rendered thinking on for enable_thinking:false (377 tokens both arms).
     const int tpl_switch = imp::server::template_thinking_switch(
         ctx.snap.is_think_model, ctx.snap.have_template && ctx.snap.chat_tpl.mentions_thinking(),
-        ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY, ctx.params.enable_thinking_set,
+        imp::server::channel_protocol(ctx.snap.tpl_family), ctx.params.enable_thinking_set,
         ctx.params.enable_thinking_requested);
     ctx.snap.suppress_thinking = ctx.snap.suppress_thinking || tpl_switch < 0;
     // Harmony: suppress_thinking makes the template end on <|channel|>final<|message|>, only for a
     // whole-reply constraint. gpt-oss cannot skip analysis: prefilled final, it wrote its reasoning
     // into content (3/18 replies vs 0/18 at effort low). Thinking off = effort low, reasoning dropped.
-    if (ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY) {
+    // Muse Glimmer the same way: its template has no off, "low" is the least it can ask for.
+    if (imp::server::channel_protocol(ctx.snap.tpl_family)) {
         ctx.snap.suppress_thinking = harmony_final_only(ctx);
         ctx.snap.hide_reasoning =
             (ctx.params.enable_thinking_set && !ctx.params.enable_thinking_requested) || budget_disables_thinking;
@@ -433,7 +465,9 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     (void)silence_marker_thinking(ctx.snap.output_aliases,
                                   (ctx.params.enable_thinking_set && !ctx.params.enable_thinking_requested) ||
                                       budget_disables_thinking);
-    ctx.snap.reasoning_effort = ctx.params.reasoning_effort;
+    ctx.snap.reasoning_effort = ctx.snap.have_template ? ctx.snap.chat_tpl.effective_reasoning_effort(
+                                                             ctx.params.reasoning_effort)
+                                                       : ctx.params.reasoning_effort;
     // A level-map template (Inkling2) raises on an unknown level and would render an empty effort line.
     if (const std::string why = ctx.snap.chat_tpl.reasoning_effort_error(ctx.snap.reasoning_effort);
         ctx.snap.have_template && !why.empty()) {
@@ -472,6 +506,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
 
     // Tokenize with chat template (with image tokens if vision is active)
     ctx.snap.chat_tpl.set_continue_final(ctx.params.continue_final);
+    ctx.snap.chat_tpl.set_response_schema(ctx.params.json_schema_str);
     imp::server::VisionPromptRoute route{};  // kTemplate (Gemma-4 SafeTensors): renders as text below
     if (!route_vision_prompt(res, state.ctx ? state.ctx->engine.get() : nullptr, ctx.params, ctx.snap, route))
         return false;

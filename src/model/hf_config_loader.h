@@ -109,6 +109,8 @@ struct HFConfigLoader {
         int n_nvfp4_tensors = 0;
         int n_fp8_tensors = 0;
         int n_other_tensors = 0;  // an algorithm this build does not recognise
+        int n_a16_attn_tensors = 0;  // self_attn.* entries declared W4A16_NVFP4
+        int n_a4_attn_tensors = 0;   // self_attn.* entries declared NVFP4 (4-bit activations)
     };
     // True: an NVFP4 checkpoint. False on a Modelopt file with another quant_algo (FP8) still fills
     // kv_cache_quant_algo: the KV hint is the file's, not the weight format's.

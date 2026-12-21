@@ -51,6 +51,20 @@ bool think_marker_pair(const Tokenizer& tok, int32_t& ts, int32_t& te, bool& mar
     return markers;
 }
 
+}  // namespace
+
+void resolve_muse_reasoning(const Tokenizer& tok, StopVocab& v) {
+    const int32_t eom = tok.find_token("<|eom|>");
+    if (eom < 0)
+        return;
+    v.think_end_id = eom;
+    v.think_open_seq = tok.encode(" to=self<|message|>", /*no_prefix=*/true);
+    v.harmony_force_seq = tok.encode("<|eom|><|start|>assistant to=user<|message|>", /*no_prefix=*/true);
+    IMP_LOG_INFO("Muse reasoning: <|eom|>=%d, opener %zu ids, forced answer header %zu ids", eom,
+                 v.think_open_seq.size(), v.harmony_force_seq.size());
+}
+
+namespace {
 // The newline the model puts before its own </think> (and the template renders before it in a prior
 // turn): a forced think end emits it first. -1 = none.
 int32_t think_newline(const Tokenizer& tok, bool markers) {
@@ -141,6 +155,8 @@ void StopAndSnapshot::init_vocabulary(cudaStream_t stream) {
                         seq += std::to_string(t) + " ";
                     IMP_LOG_INFO("Harmony reasoning: <|end|>=%d, force opener=[ %s]", he, seq.c_str());
                 }
+            } else if (ct.family() == ChatTemplateFamily::MUSE) {
+                resolve_muse_reasoning(*ptok, vocab_);
             }
             // Build the whitespace-token mask once for any think model (post-</think>/<|end|> grace
             // needs it): a token that decodes to empty/all-whitespace must not count as answer

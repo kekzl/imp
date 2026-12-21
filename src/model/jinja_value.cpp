@@ -166,9 +166,24 @@ Value Value::operator+(const Value& o) const {
     return Value(to_number() + o.to_number());
 }
 
+std::vector<std::string> utf8_chars(const std::string& s) {
+    std::vector<std::string> out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        size_t n = c < 0xC0 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : (c < 0xF8 ? 4 : 1)));
+        for (size_t k = 1; k < n; ++k)
+            if (i + k >= s.size() || (static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80)
+                n = 1;
+        out.push_back(s.substr(i, n));
+        i += n;
+    }
+    return out;
+}
+
 int64_t Value::length() const {
     if (is_string())
-        return static_cast<int64_t>(as_string().size());
+        return static_cast<int64_t>(utf8_chars(as_string()).size());
     if (is_array())
         return static_cast<int64_t>(as_array().size());
     if (is_object() && as_object())
@@ -202,12 +217,12 @@ Value Value::get(const Value& key) const {
         return Value();
     }
     if (is_string() && key.is_int()) {
-        auto& s = as_string();
+        auto s = utf8_chars(as_string());
         int64_t idx = key.as_int();
         if (idx < 0)
             idx += static_cast<int64_t>(s.size());
         if (idx >= 0 && idx < static_cast<int64_t>(s.size()))
-            return Value(std::string(1, s[static_cast<size_t>(idx)]));
+            return Value(std::move(s[static_cast<size_t>(idx)]));
     }
     return Value();
 }

@@ -69,10 +69,10 @@ const char* mode_name(ScoreMode m) {
 }
 
 // Thinking off for any template that can open a reasoning block: the score position must be
-// the first answer token. Harmony: suppress ends the prompt on the final channel.
+// the first answer token. Harmony, Muse: suppress ends the prompt on the answer's opener.
 bool want_suppress_thinking(const ServerState& state) {
     return state.is_think_model || (state.have_template && state.chat_tpl.mentions_thinking()) ||
-           (state.have_template && state.chat_tpl.family() == imp::ChatTemplateFamily::HARMONY);
+           (state.have_template && imp::server::channel_protocol(state.chat_tpl.family()));
 }
 
 std::vector<double> softmax(const std::vector<float>& logits) {

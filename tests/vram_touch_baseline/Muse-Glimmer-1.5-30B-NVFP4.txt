@@ -1,0 +1,5 @@
+# VRAM touch audit baseline: <pool> <max MiB held> <reason>. make vram-touch-audit MODEL=/models/Muse-Glimmer-1.5-30B-NVFP4
+arena:attention_apa.cu 128 APA prefill scratch, first used at 8192 KV tokens (attention.apa_min_kv; seen in the 12549-token PPL run), the audit prompt has 8161
+arena:executor_workspace_buffers.cpp 66 split-K attention scratch sized for max_batch; the dequant fallback and chunk-capture buffers are taken at first use (docs/VRAM_AUDIT.md)
+arena:gemm.cpp 65 cuBLASLt workspace, used by the algos that ask for one
+WEIGHTS 14224 read-only weights

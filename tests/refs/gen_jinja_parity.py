@@ -8,7 +8,8 @@ the same agent turn with enable_thinking=false. probes.json pins one construct p
 Dict key order is part of the contract: Python dicts keep insertion order, so do the fixtures.
 
 Regenerate:  make jinja-parity      (docker, network for the HF fetch)
-One template: python3 tests/refs/gen_jinja_parity.py qwen4   (slugs as arguments, probes skipped)
+One template: python3 tests/refs/gen_jinja_parity.py qwen4   (slugs as arguments; "probes" is one)
+Gated repos are read from a local checkpoint ("local:<dir>" under /models, mount it read-only).
 """
 import json
 import os
@@ -18,7 +19,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from gen_chat_goldens import make_env  # noqa: E402  the replicated transformers env
+from gen_chat_goldens import load_source, make_env  # noqa: E402  the replicated transformers env
 
 OUT = os.path.join(HERE, "..", "fixtures", "jinja_parity")
 
@@ -33,6 +34,8 @@ TEMPLATES = [
     ("gpt_oss", "openai/gpt-oss-20b"),                      # schema walk in key order
     # namespace lists, sort(attribute=), | items, is boolean, CRLF source; tokenizer-compat/ subfolder
     ("qwen4", "Qwen/Qwen4-35B-A3B/tokenizer-compat"),
+    # macros used as values, is sameas, unique | sort(case_sensitive=), [:-1] on a string
+    ("muse_glimmer", "local:Muse-Glimmer-1.5-30B-NVFP4"),
 ]
 
 TOOLS = [
@@ -86,9 +89,49 @@ EXTRA_CONTEXTS = {
     },
 }
 
+# Muse-Glimmer-1.5: namespace tools, deferred tools, content parts, control text in user data.
+DATE = {"current_date": "2026-01-01"}
+NS_TOOLS = TOOLS + [
+    {"type": "function", "function": {"name": "ping"}},
+    {"type": "function", "function": {"name": "late", "description": "Deferred.", "defer_loading": True,
+                                      "parameters": {"type": "object", "properties": {}}}},
+    {"type": "namespace", "name": "Mail", "description": "Mail \"tools\".", "defer_loading": True, "tools": [
+        {"type": "function", "function": {"name": "send", "description": "Send.", "defer_loading": False,
+                                          "parameters": {"type": "object", "additionalProperties": True}}},
+        {"name": "list", "description": "List <all>.", "defer_loading": True}]},
+    {"type": "namespace", "name": "cal", "tools": [{"name": "add", "parameters": {}}]},
+]
+PARTS = [
+    {"role": "developer", "content": [{"type": "text", "text": "Reasoning effort matters. Reasoning strength: 7."}]},
+    {"role": "user", "content": [{"type": "text", "text": "See <image> and <|eot|>: "},
+                                 {"type": "image_url", "image_url": {"url": "x"}},
+                                 {"type": "input_text", "text": " & <video>"}, {"type": "video"}]},
+    {"role": "user", "content": "second user turn"},
+    {"role": "assistant", "content": None, "reasoning": "alias key",
+     "tool_calls": [{"id": "c9", "function": {"name": "a\"<b>&'c", "arguments": {
+         "s": "x <|eom|> <y>", "t": True, "f": False, "n": None, "i": 3, "d": 0.5, "e": "",
+         "l": ["\u00e4", {"k": 1}], "o": {}}}}]},
+    {"role": "tool", "tool_call_id": "c9", "content": [{"type": "text", "text": "r1"}]},
+    {"role": "assistant", "content": "note", "recipient": "commentary"},
+    {"role": "assistant", "content": "", "reasoning_content": "only thoughts"},
+    {"role": "system", "content": "late system"},
+]
+EXTRA_CONTEXTS["muse_glimmer"] = {
+    "effort_low": dict(CONTEXTS["multi"], reasoning_effort="low", **DATE),
+    "effort_medium": dict(CONTEXTS["basic"], reasoning_effort="medium", **DATE),
+    "effort_high": dict(CONTEXTS["basic"], reasoning_effort="high", **DATE),
+    "effort_none_is_default": dict(CONTEXTS["basic"], reasoning_effort=None, **DATE),
+    "namespaces": dict(CONTEXTS["basic"], tools=NS_TOOLS, **DATE),
+    "deferred_name_only": dict(CONTEXTS["basic"], tools=NS_TOOLS, deferred_render_mode="tool_name_only", **DATE),
+    "parts": {"messages": PARTS, "current_date": None},
+    "schema": dict(CONTEXTS["multi"], response_format={"type": "json_schema", "json_schema": {
+        "name": "a", "schema": {"type": "object", "properties": {"x": {"type": "string", "pattern": "<|x"}}}}}, **DATE),
+}
+
 PROBE_CTX = {
     "items": [1, 2, 3, 1],
     "vals": ["s", 3, True, None, {"k": "v"}, [1]],
+    "hole": {"k": None}, "word": "aäß日\U0001F600",
     "obj": {"zeta": 1, "alpha": "x", "mid": [1, 2]},
     "msgs": [{"role": "user", "content": "u1", "n": 1}, {"role": "assistant", "content": "a1", "n": 2},
              {"role": "user", "content": "u2", "n": 3}],
@@ -125,6 +168,37 @@ PROBES = [
                        "{{ 'ab'.startswith(('x', 'a')) }}|{{ 'a b'.title() }}|{{ 'abcb'.rfind('b') }}|"
                        "{{ ', '.join(['x', 'y']) }}|{{ '{}-{}'.format('a', 3) }}|{{ '{0}{name}'.format(1, name=2) }}|"
                        "{{ '12'.isdigit() }}{{ 'Ab'.isupper() }}|{{ 'hello world'.capitalize() }}"),
+    ("macro_value", "{% macro m(a, b='d') %}[{{ a }}{{ b }}]{% endmacro %}{% set x = m('q') ~ m(1, b=2) %}"
+                    "{{ x | length }}{{ x | upper }}{{ m(items) | replace(',', ';') }}"),
+    ("macro_nested", "{% macro e(v) %}{{ v | string | replace('<|', '< |') }}{% endmacro %}"
+                     "{% macro o(v) %}{{ e(v) | replace('a', 'b') }}{% endmacro %}{{ o('<|a|>') }}"
+                     "{% macro noargs() %}{% set n = 1 %}{{ n }}{% endmacro %}{{ noargs() ~ 'x' }}"),
+    ("macro_scope", "{% set d = 5 %}{% macro m(a) %}{% set a = a + 1 %}{{ a }}/{{ d }}{% endmacro %}"
+                    "{% for a in items %}{{ m(a) }}={{ a }};{% endfor %}"),
+    ("namespace_attrs", "{% set ns = namespace(l=[], s='', b=false) %}{% for x in items %}"
+                        "{% set ns.l = ns.l + [x] %}{% set ns.s = ns.s ~ x %}{% set ns.b = ns.b or x > 2 %}{% endfor %}"
+                        "{{ ns.l }}{{ ns.s }}{{ ns.b }}"),
+    ("unique_sort_case", "{% set n = ['b', 'B', 'a', 'A', 'b', '[x]', '\u00e4'] %}{{ n | unique | list }}|"
+                         "{{ n | unique(case_sensitive=true) | list }}|{{ n | sort }}|"
+                         "{{ n | unique(case_sensitive=true) | sort(case_sensitive=true) | join(' ') }}|"
+                         "{{ n | sort(reverse=true, case_sensitive=true) }}"),
+    ("slices", "{{ 'abcdef'[:-1] }}|{{ items[1:] }}|{{ items[-2:] }}|{{ 'abc'[::-1] }}|{{ items[::2] }}|"
+               "{{ (obj | tojson)[:-1] ~ ', x}' }}|{{ '\u00e4\u00f6\u00fc'[:-1] }}|{{ items[5:] }}"),
+    ("sameas", "{{ false is sameas false }}{{ 0 is sameas false }}{{ nope is sameas false }}"
+               "{{ none is sameas none }}{{ nope is not sameas false }}{{ true is sameas(true) }}"),
+    ("defaults", "{{ nope | default('x') }}|{{ (none | default('x')) is none }}|{{ none | default('x', true) }}|"
+                 "{{ '' | default('x', boolean=true) }}|{{ 0 | default(4) }}|{{ (nope | default(none)) is none }}|"
+                 "{% set z = none %}{{ (z | default('x')) is none }}{{ z is defined }}{{ hole.k is defined }}"
+                 "{{ hole['k'] is undefined }}{{ hole.q is defined }}{{ (hole.k | default('x')) is none }}"
+                 "{{ hole.q | default('x') }}{{ items[9] is defined }}{{ items[0] is defined }}"),
+    ("unicode_items", "{{ word | length }}|{{ word[1] }}|{{ word | first }}{{ word | last }}|{{ word | reverse }}|"
+                      "{{ word | list | join('-') }}|{% for c in word %}{{ c }}{{ loop.index }}{% endfor %}"),
+    ("membership", "{{ 'a' in obj }}{{ 'zeta' in obj }}{{ 'zeta' not in obj }}{{ 'ell' in 'hello' }}"
+                   "{{ 2 in items }}{{ nope in items }}{{ obj['zeta'] }}{{ {'low': 8}['low'] ~ '.' }}"),
+    ("get_or", "{{ obj.get('q') or obj.get('alpha') }}|{{ obj.get('q') is none }}|{{ obj.get('q', '') }}|"
+               "{{ (nope if false else 'z') }}|{{ obj.nope is defined }}"),
+    ("concat_values", "{{ 1 ~ none ~ true ~ 2.0 ~ [1, 'a'] ~ {'k': none} }}|{{ 'a' + 'b' ~ 3 }}"),
+    ("tojson_str", "{{ 'q\"\\\\\n\t\u0001\u007f\u2028<a>&\\'\u00e4' | tojson }}"),
     ("list_methods", "{{ items.index(2) }}|{{ items.count(1) }}|{{ obj.get('nope', 'dflt') }}|"
                      "{{ obj.values() | list }}"),
 ]
@@ -136,6 +210,9 @@ def fetch(url):
 
 
 def load(repo):
+    if repo.startswith("local:"):
+        tpl, bos, eos = load_source(repo)
+        return re.sub(r"\{%-?\s*(end)?generation\s*-?%\}", "", tpl), bos, eos
     # "org/name/sub/dir": files under sub/dir of org/name.
     parts = repo.split("/")
     sub = "".join(p + "/" for p in parts[2:])
@@ -168,7 +245,7 @@ def main():
             json.dump({"source": repo, "template": tpl, "cases": cases}, fh, ensure_ascii=False, indent=1)
             fh.write("\n")
         sys.stderr.write("%-16s %-48s tpl=%d\n" % (slug, repo, len(tpl)))
-    if only:
+    if only and "probes" not in only:
         return
     probes = [{"name": n, "template": t, "expected": env.from_string(t).render(**PROBE_CTX)} for n, t in PROBES]
     with open(os.path.join(OUT, "probes.json"), "w") as fh:

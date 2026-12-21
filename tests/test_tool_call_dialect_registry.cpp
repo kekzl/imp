@@ -45,6 +45,8 @@ constexpr Expect kExpect[] = {
      false},
     {ChatTemplateFamily::HARMONY, "harmony", "<tool_call>", "</tool_call>", true, false, false, nullptr,
      false},
+    {ChatTemplateFamily::MUSE, "atem", "<atem:function_calls>", "</atem:function_calls>", false, false, false,
+     nullptr, false},
 };
 
 }  // namespace
@@ -71,6 +73,7 @@ TEST(ToolCallDialectRegistry, EveryFamilyMatchesThePreRegistrySwitches) {
         EXPECT_NE(d.parse, nullptr);
         EXPECT_NE(d.scan, nullptr);
         EXPECT_NE(d.render_call, nullptr);
+        EXPECT_EQ(d.forced_pattern != nullptr, e.family == ChatTemplateFamily::MUSE);
     }
 }
 
