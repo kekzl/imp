@@ -233,7 +233,10 @@ const char* SpecVerifyDriver::gate_refusal(const Request& req, bool ignore_think
     // Logit-shaping the verify chunk does not replicate disqualifies.
     if ((needs & lane_refuses::kNgramShaping) != 0)
         return "logit_shaping";
-    if ((needs & lane_refuses::kNgramHostLogits) != 0 ||
+    // diagnostics.decode_logits_verify: a teacher-forced logprobs row verifies (accept_ scores each row).
+    const bool forced_rows = svc_.rc.diagnostics->decode_logits_verify && req.forcing() &&
+                             (needs & lane_need::kReadout) == 0;
+    if (((needs & lane_refuses::kNgramHostLogits) != 0 && !forced_rows) ||
         SpecDecoder::constrained_refused(req, *svc_.rc.speculative))
         return "constrained_decode";  // greedy rows mask-checked, sampled rows masked
                                       // (spec/spec_constrained.cpp)

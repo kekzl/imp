@@ -223,6 +223,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("diagnostics.ppl_dump", cfg.diagnostics->ppl_dump);
     S("diagnostics.decode_logits_dump", cfg.diagnostics->decode_logits_dump);
     S("diagnostics.decode_logits_ref", cfg.diagnostics->decode_logits_ref);
+    B("diagnostics.decode_logits_verify", cfg.diagnostics->decode_logits_verify);
     I("attention.sparse_topk_tokens", cfg.attention->sparse_topk_tokens);
     B("attention.qsa", cfg.attention->qsa);
     B("attention.qsa_force", cfg.attention->qsa_force);

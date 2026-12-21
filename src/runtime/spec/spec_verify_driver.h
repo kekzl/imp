@@ -26,6 +26,7 @@ class SpecDecoder;
 class DecodeGraphRunner;
 class CudaGraphRunner;
 struct PenaltyHistory;
+class RequestSteering;
 
 class SpecVerifyDriver {
 public:
@@ -103,7 +104,7 @@ public:
 
     SpecVerifyDriver(EngineServices svc, StopAndSnapshot& stop, SpecDecoder& spec, DecodeGraphRunner& graph,
                      const CudaGraphRunner& decode_graph0, const bool& experts_on_host,
-                     const VramOwned<int>& d_ssm_seq_slots, PenaltyHistory& pen)
+                     const VramOwned<int>& d_ssm_seq_slots, PenaltyHistory& pen, RequestSteering& steering)
         : svc_(svc),
           stop_(stop),
           spec_(spec),
@@ -111,7 +112,8 @@ public:
           decode_graph0_(decode_graph0),
           experts_on_host_(experts_on_host),
           d_ssm_seq_slots_(d_ssm_seq_slots),
-          pen_(pen) {}
+          pen_(pen),
+          steering_(steering) {}
     SpecVerifyDriver(const SpecVerifyDriver&) = delete;
     SpecVerifyDriver& operator=(const SpecVerifyDriver&) = delete;
 
@@ -168,6 +170,7 @@ private:
     const bool& experts_on_host_;
     const VramOwned<int>& d_ssm_seq_slots_;  // GDN slot table (batched verify gate)
     PenaltyHistory& pen_;                    // device penalty histories shared with the batched decode
+    RequestSteering& steering_;  // diagnostics.decode_logits_verify: the forced rows' decode-gate diag
 };
 
 }  // namespace imp

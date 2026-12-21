@@ -951,6 +951,9 @@ ppl_dump             = ""
 # mean / p99 / max and argmax agreement (tools/analysis/decode_gate.sh).
 decode_logits_dump   = ""
 decode_logits_ref    = ""
+# Teacher-forced rows run the speculative verify (MTP drafts, forced tokens accepted) instead of the
+# per-step decode, so the dump scores the rows MTP emits (decode_gate.sh GATE_DET, MTP vs plain).
+decode_logits_verify = false
 # Host-side phase attribution for batched decode steps (build / forward /
 # sample / distribute / outside), logged every 256 steps.
 step_timing          = false

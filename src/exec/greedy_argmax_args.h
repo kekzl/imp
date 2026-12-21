@@ -37,6 +37,7 @@ struct GreedyArgmaxArgs {
     const int* h_row_hist_n = nullptr;
     const float* h_row_pens = nullptr;
     const VerifyRowMask* row_mask = nullptr;
+    float* h_logits = nullptr;  // diagnostics.decode_logits_verify: [n_rows, V] after bans, D2H on stream
 };
 
 }  // namespace imp

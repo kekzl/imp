@@ -14,6 +14,9 @@
 # Usage: [MODE="quality tasks speed"] [MODEL=/models/Gemma-4-26B-A4B-it-NVFP4] [IMP_IMG=imp:test]
 #        [REF_SETS=""] [ARMS='qo=--set gemm.fp8_attn_proj=qo;on=--set gemm.fp8_attn_proj=on']
 #        [WORK=~/.cache/imp-decode-gate] [GEN=256] [TRIALS=3] [KEEP=0] tools/analysis/decode_gate.sh
+# GATE_DET replaces the deterministic base flags of every arm. MTP gate (production numerics, server expert
+# placement): GATE_DET="--set speculative.ngram=false --set runtime.max_seq_len=1048576", REF_SETS mtp_k=0,
+# an arm with --set diagnostics.decode_logits_verify=true: its forced rows run the MTP verify.
 # The caller holds the GPU lock; the ref dump is 1 MiB per row at a 262144 vocab (5.3 GB for 20 x 255).
 set -uo pipefail
 
@@ -29,7 +32,7 @@ GEN="${GEN:-256}"
 TRIALS="${TRIALS:-3}"
 PORT="${PORT:-18137}"
 CNAME="imp-decode-gate-$$"
-DET="--set runtime.deterministic=true --set runtime.cuda_graphs=never --set speculative.ngram=false"
+DET="${GATE_DET-"--set runtime.deterministic=true --set runtime.cuda_graphs=never --set speculative.ngram=false"}"
 mkdir -p "$WORK" && chmod 777 "$WORK"
 LOG="$WORK/gate.log"
 echo "== decode_gate $(date -Is) model=$MODEL img=$IMG mode=$MODE ref='$REF_SETS' arms='$ARMS'" | tee -a "$LOG"
@@ -65,6 +68,7 @@ quality() {
             tee -a "$LOG"
         echo "ppl $name: $(grep '^teacher-force:' "$WORK/q_$name.log")" | tee -a "$LOG"
         grep -h "fp8 decode sidecar" "$WORK/q_$name.log" | tail -1 | tee -a "$LOG"
+        grep -ho "verify_steps=.*tok/verify" "$WORK/q_$name.log" | tail -1 | sed "s/^/spec $name: /" | tee -a "$LOG"
     done < <(arms)
     [ "${KEEP:-0}" = 1 ] || docker run --rm -v "$WORK:/work" --entrypoint /bin/sh "$IMG" -c "rm -f /work/ref.bin"
 }
