@@ -23,6 +23,7 @@ hook_preflight() {
 # else prints the command for an explicit run and returns 0.
 hook_gpu() {
     local cmd="$1"
+    [ "$HOOK" = pre-push ] && echo "$HOOK: PR status gpu-gates: bash scripts/gpu_gates.sh <PR> (runs these gates, posts it)"
     if [ "${IMP_HOOK_GPU:-0}" != "1" ]; then
         echo "$HOOK: GPU step skipped (IMP_HOOK_GPU unset), run it yourself: $cmd"
         return 0

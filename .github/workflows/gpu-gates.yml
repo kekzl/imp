@@ -1,0 +1,47 @@
+name: GPU gates
+
+# Commit status "gpu-gates" on the PR head. CI has no GPU runner: for a diff the pre-push hook
+# would GPU-gate, scripts/gpu_gates.sh posts it from the local host after the gates pass, and
+# this job posts nothing. For any other diff (docs, workflows, .py, Dependabot action bumps) this
+# job posts success, so no PR waits on a status nobody owes. Selection: `gpu_gates.sh --select`,
+# the hook's own SOURCE_RE / PERF_RE / drop list.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: gpu-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  no-gpu-paths:
+    name: GPU gates (path filter)
+    # Fork PRs get a read-only token; their status comes from the local run.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # base and head sha for the three-dot diff
+      - name: Post gpu-gates success when no GPU gate applies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/files"
+          bash scripts/gpu_gates.sh --select < "$RUNNER_TEMP/files" > "$RUNNER_TEMP/gates"
+          if [ -s "$RUNNER_TEMP/gates" ]; then
+            echo "GPU gates owed (local: bash scripts/gpu_gates.sh ${{ github.event.pull_request.number }}):"
+            cat "$RUNNER_TEMP/gates"
+            exit 0
+          fi
+          gh api "repos/${{ github.repository }}/statuses/$HEAD_SHA" \
+            -f state=success -f context=gpu-gates -f "description=no GPU-relevant paths" > /dev/null
+          echo "gpu-gates=success on $HEAD_SHA: $(wc -l < "$RUNNER_TEMP/files") file(s), none GPU-relevant"
