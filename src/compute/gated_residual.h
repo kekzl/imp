@@ -50,6 +50,17 @@ void hc_mix(const Tensor& mixw, const Tensor& normed, Tensor& out, int hc, int d
                                     int hc, int d, cudaStream_t stream, Tensor* out2 = nullptr,
                                     Tensor* out3 = nullptr);
 
+// Spec-verify rows: 2..kHcDecodeRowsMax dense token rows, one launch each, grid y = row; row r's bits equal
+// its n = 1 call. False (nothing launched) outside that range or where the n = 1 call would decline.
+inline constexpr int kHcDecodeRowsMax = 4;
+[[nodiscard]] bool hc_read_decode_rows(const Tensor& x, const Tensor& w, const Tensor& down,
+                                       const Tensor* inject, Tensor& normed, Tensor& low, Tensor& inj, int hc,
+                                       int d, float eps, cudaStream_t stream,
+                                       const Tensor* prefetch = nullptr);
+[[nodiscard]] bool hc_up_mix_decode_rows(const Tensor& low, const Tensor& up, const Tensor& normed,
+                                         Tensor& out, int hc, int d, cudaStream_t stream,
+                                         Tensor* out2 = nullptr, Tensor* out3 = nullptr);
+
 // n > 1, hc = 4, (hc*d) % 2048 == 0: grouped_rmsnorm + inj = 2*sigmoid(normed @ inject^T / hc) per row
 // in one kernel. normed is bit-identical to hc_grouped_rmsnorm; the inject dot is FP32 (the GEMM it
 // replaces accumulates FP16). inject may be null. write_h + write_mixed (inject required): hc_write

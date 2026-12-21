@@ -406,6 +406,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/gemv_fp8_rowscale_fp32.cu
     src/compute/gemv_fp8_rowscale_f16.cu
     src/compute/gemm_moe_gemv.cu
+    src/compute/gemm_gate_rows.cu
     src/compute/gemm_batched.cpp
     src/compute/gemm_lt_ex.cpp
     src/compute/lt_route_trace.cpp
@@ -1619,11 +1620,13 @@ if(IMP_BUILD_TESTS)
     target_link_libraries(test-text PRIVATE nlohmann_json::nlohmann_json)
 
     imp_add_test_module(test-compute GPU SOURCES
+        tests/test_verify_rows_moe.cu
         tests/test_gemm_lt_ex.cpp
         tests/test_looped_kernels.cpp
         tests/test_lora_rows.cpp
         tests/test_cuda_fault_signal.cu
         tests/test_shortconv.cpp
+        tests/test_verify_rows_hc.cu
         tests/test_inkling_parity.cpp
         tests/test_inkling_cross_slot.cpp
         tests/test_inkling_slot_batch.cu

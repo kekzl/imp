@@ -63,6 +63,9 @@ void gemv_fp8_rowscale(const Tensor& A, const Tensor& x, Tensor& y, const float*
 // false: rows outside [2, 4], nothing launched.
 [[nodiscard]] bool gemv_fp8_rowscale_rows(const void* A, const float* d_row_scales, const half* x, half* y,
                                           int M, int K, int rows, cudaStream_t stream = nullptr);
+// F16 weight, rows in [2, 4]: one weight pass, each row's bits = its gemv_fp16_kernel (M = 1 gemm) launch.
+[[nodiscard]] bool gemv_fp16_rows(const half* A, const half* x, half* y, int M, int K, int rows,
+                                  cudaStream_t stream = nullptr);
 // FP32-output variant for the FP8 LM head: W [M,K] E4M3, x [n_rows,K] FP16, y [n_rows,M] FP32.
 // Tensor-core (mma m16n8k16), one weight pass per 32 rows; row bits independent of n_rows. K % 256 == 0.
 [[nodiscard]] bool gemv_fp8_rowscale_fp32(const void* W_fp8, const float* d_row_scales, const half* x, float* y, int M, int K,
@@ -92,6 +95,9 @@ void gemv_q8_0(const void* W, const half* x, half* y, int M, int K, cudaStream_t
 // Designed for MoE gate logits (small M, large K). Replaces cuBLAS + FP16→FP32 cast.
 void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaStream_t stream = nullptr,
                     bool reference = false);
+// n rows: each row bit-identical to gemv_gate_fp32 on that row (spec verify vs the decode step).
+void gemv_gate_fp32_rows(const half* W, const half* X, float* Y, int n, int M, int K,
+                         cudaStream_t stream = nullptr);
 
 // Router logits for n rows, FP32 out: Y[n,M] = X[n,K] @ W[M,K]^T. A row's bits do not depend on
 // n or on the other rows (fixed per-row reduction order, #2167). K must be even.

@@ -476,6 +476,26 @@ static void launch_uncached_fallback(const WeightHandle& h, const Tensor& input,
     gemm_dispatch_uncached_fallback(input, weight, output, ctx, ctx.mode.decode_rows);
 }
 
+// Spec-verify rows 2..kSpecVerifyA16MaxRows get the M = 1 call's bits per row: an F16 source through
+// gemv_fp16_rows (gemv_fp16_kernel order, one weight pass), any other source one M = 1 call per row.
+static void launch_uncached_fallback_rows(const WeightHandle& h, const Tensor& input, Tensor& output,
+                                          const GemmContext& ctx, int M) {
+    if (!ctx.mode.spec_verify || M < 2 || M > kSpecVerifyA16MaxRows || ctx.beta != 0.0f) {
+        launch_uncached_fallback(h, input, output, ctx);
+        return;
+    }
+    if (h.source_qtype == QType::F16 && h.source_data != nullptr && input.qtype == QType::F16 &&
+        output.qtype == QType::F16 && input.stride[0] == h.shape[1] && output.stride[0] == h.shape[0] &&
+        gemv_fp16_rows(static_cast<const half*>(h.source_data), static_cast<const half*>(input.data),
+                       static_cast<half*>(output.data), static_cast<int>(h.shape[0]),
+                       static_cast<int>(h.shape[1]), M, ctx.stream))
+        return;
+    for (int r = 0; r < M; ++r) {
+        Tensor out_r = output.slice(r, r + 1);
+        launch_uncached_fallback(h, input.slice(r, r + 1), out_r, ctx);
+    }
+}
+
 // The native NVFP4 source as an NVFP4 view (packed K / 2 bytes per row, linear micro-scales).
 static NvFP4QuantResult native_nvfp4_view(const WeightHandle& h) {
     NvFP4QuantResult nv;
@@ -692,7 +712,7 @@ bool GemmRouter::run_dense_path_(DensePath p, const WeightHandle& h, const Tenso
         case DensePath::SOURCE_GEMV:
             return source_gemv(h, input, output, ctx);
         case DensePath::UNCACHED_FALLBACK:
-            launch_uncached_fallback(h, input, output, ctx);
+            launch_uncached_fallback_rows(h, input, output, ctx, M);
             return true;
         case DensePath::GEMV_NVFP4:
             launch_gemv_nvfp4(*h.entries.nvfp4, input, output, ctx);
