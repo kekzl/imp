@@ -6,6 +6,7 @@
 
 #include "utils.h"
 #include "core/logging.h"
+#include "muse_reply.h"
 #include "tool_stream_filter.h"
 #include "stream_pipeline.h"
 #include "reasoning_split.h"
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 imp::server::StreamReasoningSplitter make_think_splitter_(const ChatRequestContext& ctx, bool use_reasoning) {
     imp::server::ThinkPhase phase;
@@ -57,9 +59,9 @@ const char* nonstream_should_stop_(ServerState& state, ServerRequest& sr,
 }
 
 bool stops_skip_reasoning_(const ChatRequestContext& ctx, const ServerState& state) {
-    return !ctx.params.stop_sequences.empty() &&
-           (ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY ||
-            ((ctx.snap.is_think_model || ctx.snap.enable_thinking) && state.default_args.reasoning_format == "deepseek"));
+    return !ctx.params.stop_sequences.empty() && (imp::server::channel_protocol(ctx.snap.tpl_family) ||
+                                                  ((ctx.snap.is_think_model || ctx.snap.enable_thinking) &&
+                                                   state.default_args.reasoning_format == "deepseek"));
 }
 
 bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerState& state,
@@ -98,6 +100,10 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     // Streaming tool-call demux (tool_stream_filter.h): pure state machine detecting ChatML/Llama3/
     // Gemma-4 open markers, parsing completed bodies, and restoring unparseable ones to content.
     imp::server::StreamToolCallFilter tool_filter(tpl_family);
+    // Muse Glimmer: headers, reasoning, content and calls from one demux; the filter above stays unused.
+    std::optional<imp::server::MuseReplyFilter> muse;
+    if (tpl_family == imp::ChatTemplateFamily::MUSE)
+        muse.emplace(*snap_tok, ctx.snap.tokens, has_tools);
     // parallel_tool_calls=false: a second streamed call was opened by the
     // filter but is being suppressed (skip its deltas/END too).
     bool stream_call_suppressed = false;
@@ -227,6 +233,87 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
                                              std::chrono::duration<double>(t_tok - t_prev_token).count());
         }
         t_prev_token = t_tok;
+    };
+
+    // Reply segments in stream order. A last text segment returns in `tail` for the normal content path
+    // (stop holdback, per-token logprobs); false = the client is gone.
+    using SegKind = imp::server::StreamToolCallFilter::Segment::Kind;
+    auto send_segments = [&](imp::server::StreamToolCallFilter::Result segs, std::string& tail) -> bool {
+        for (size_t si = 0; si < segs.size(); ++si) {
+            auto& seg = segs[si];
+            if (seg.kind == SegKind::TEXT) {
+                if (si + 1 == segs.size()) {
+                    tail = std::move(seg.text);  // trailing content
+                } else {
+                    if (!flush_buffered_content())
+                        return false;
+                    if (!send_text(seg.text))
+                        return false;
+                }
+                continue;
+            }
+            if (seg.kind == SegKind::REASONING) {
+                if (d.harmony_reasoning_on && (!flush_buffered_content() || !d.emit_reasoning(seg.text)))
+                    return false;
+                continue;
+            }
+            // parallel_tool_calls=false: stream at most one tool call.
+            // (For a streamed call the gate fires at CALL_BEGIN, so the
+            // later deltas/END of a suppressed call are skipped too.)
+            if (!ctx.params.parallel_tool_calls &&
+                ((seg.kind == SegKind::CALL && !out.tool_calls.empty()) ||
+                 (seg.kind == SegKind::CALL_BEGIN && !out.tool_calls.empty()) ||
+                 (seg.kind != SegKind::CALL && stream_call_suppressed))) {
+                if (seg.kind == SegKind::CALL_BEGIN)
+                    stream_call_suppressed = true;
+                if (seg.kind == SegKind::CALL_END)
+                    stream_call_suppressed = false;
+                continue;
+            }
+
+            if (seg.kind == SegKind::CALL_BEGIN) {
+                // A streamed call opens its dialect frame immediately; argument bytes follow as
+                // CALL_ARGS_DELTA segments while still generating - previously the whole body buffered
+                // until the
+                // close tag, producing 20-60s of zero SSE bytes on a large code-edit call.
+                ParsedToolCall tc = std::move(seg.call);
+                tc.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
+                if (!flush_buffered_content())
+                    return false;
+                out.tool_calls.push_back(std::move(tc));
+                out.tool_calls_emitted = true;
+                if (!d.on_call_begin(out.tool_calls.back()))
+                    return false;
+                continue;
+            }
+            if (seg.kind == SegKind::CALL_ARGS_DELTA) {
+                if (!d.on_call_args_delta(seg.text))
+                    return false;
+                continue;
+            }
+            if (seg.kind == SegKind::CALL_END) {
+                // Deltas already on the wire — record the full arguments
+                // for bookkeeping; the dialect closes its frame.
+                if (!out.tool_calls.empty())
+                    out.tool_calls.back().arguments = std::move(seg.call.arguments);
+                if (!d.on_call_end(out.tool_calls.empty() ? nullptr : &out.tool_calls.back()))
+                    return false;
+                continue;
+            }
+
+            // SegKind::CALL — buffered call (non-JSON layouts): the
+            // dialect emits the whole call (open + arguments + close).
+            ParsedToolCall tc = std::move(seg.call);
+            tc.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
+            restore_raw_string_params(tc, ctx.params.tools);
+            if (!flush_buffered_content())
+                return false;
+            out.tool_calls.push_back(std::move(tc));
+            out.tool_calls_emitted = true;
+            if (!d.on_call_buffered(out.tool_calls.back()))
+                return false;
+        }
+        return true;
     };
 
     auto request_start = std::chrono::steady_clock::now();
@@ -364,9 +451,10 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
         const bool hm_marker = harmony && (raw_piece == "<|channel|>" || raw_piece == "<|message|>" ||
                                            raw_piece == "<|end|>" || raw_piece == "<|return|>" ||
                                            raw_piece == "<|start|>" || raw_piece == "<|call|>");
-        if (hm_marker)
+        const bool marker = hm_marker || (muse && muse->is_marker(token));
+        if (marker)
             utf8_stitch.discard();
-        std::string piece = hm_marker ? raw_piece : utf8_stitch.feed(raw_piece);
+        std::string piece = marker ? raw_piece : utf8_stitch.feed(raw_piece);
 
         // gpt-oss Harmony channel routing. Markers arrive as atomic
         // special-token pieces.
@@ -485,79 +573,13 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
 
         // With tools present, the streaming tool-call filter returns user-visible content and completed
         // calls in stream order; content after the last call falls through to the normal emission path.
-        if (has_tools && !harmony) {
-            auto segs = tool_filter.feed(std::move(piece));
+        if ((has_tools && !harmony) || muse) {
+            auto segs = muse ? muse->feed(token, piece) : tool_filter.feed(std::move(piece));
             piece.clear();
-            using SegKind = imp::server::StreamToolCallFilter::Segment::Kind;
-            for (size_t si = 0; si < segs.size(); ++si) {
-                auto& seg = segs[si];
-                if (seg.kind == SegKind::TEXT) {
-                    if (si + 1 == segs.size()) {
-                        piece = std::move(seg.text);  // trailing content
-                    } else {
-                        if (!flush_buffered_content())
-                            return false;
-                        if (!send_text(seg.text))
-                            return false;
-                    }
-                    continue;
-                }
-                // parallel_tool_calls=false: stream at most one tool call.
-                // (For a streamed call the gate fires at CALL_BEGIN, so the
-                // later deltas/END of a suppressed call are skipped too.)
-                if (!ctx.params.parallel_tool_calls &&
-                    ((seg.kind == SegKind::CALL && !out.tool_calls.empty()) ||
-                     (seg.kind == SegKind::CALL_BEGIN && !out.tool_calls.empty()) ||
-                     (seg.kind != SegKind::CALL && stream_call_suppressed))) {
-                    if (seg.kind == SegKind::CALL_BEGIN)
-                        stream_call_suppressed = true;
-                    if (seg.kind == SegKind::CALL_END)
-                        stream_call_suppressed = false;
-                    continue;
-                }
-
-                if (seg.kind == SegKind::CALL_BEGIN) {
-                    // A streamed call opens its dialect frame immediately; argument bytes follow as
-                    // CALL_ARGS_DELTA segments while still generating - previously the whole body buffered
-                    // until the
-                    // close tag, producing 20-60s of zero SSE bytes on a large code-edit call.
-                    ParsedToolCall tc = std::move(seg.call);
-                    tc.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
-                    if (!flush_buffered_content())
-                        return false;
-                    out.tool_calls.push_back(std::move(tc));
-                    out.tool_calls_emitted = true;
-                    if (!d.on_call_begin(out.tool_calls.back()))
-                        return false;
-                    continue;
-                }
-                if (seg.kind == SegKind::CALL_ARGS_DELTA) {
-                    if (!d.on_call_args_delta(seg.text))
-                        return false;
-                    continue;
-                }
-                if (seg.kind == SegKind::CALL_END) {
-                    // Deltas already on the wire — record the full arguments
-                    // for bookkeeping; the dialect closes its frame.
-                    if (!out.tool_calls.empty())
-                        out.tool_calls.back().arguments = std::move(seg.call.arguments);
-                    if (!d.on_call_end(out.tool_calls.empty() ? nullptr : &out.tool_calls.back()))
-                        return false;
-                    continue;
-                }
-
-                // SegKind::CALL — buffered call (non-JSON layouts): the
-                // dialect emits the whole call (open + arguments + close).
-                ParsedToolCall tc = std::move(seg.call);
-                tc.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
-                restore_raw_string_params(tc, ctx.params.tools);
-                if (!flush_buffered_content())
-                    return false;
-                out.tool_calls.push_back(std::move(tc));
-                out.tool_calls_emitted = true;
-                if (!d.on_call_buffered(out.tool_calls.back()))
-                    return false;
-            }
+            if (muse)
+                out.n_reasoning_tokens = muse->reasoning_tokens();
+            if (!send_segments(std::move(segs), piece))
+                return false;
             if (piece.empty())
                 continue;
         }
@@ -627,6 +649,12 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     // after "in `/work`." shipped as "in `/wor" + call text + "k`.\n\n" (Codex, Qwen3.8-Flash-Next).
     if (!pending_text.empty() && !text_stop_matched)
         flush_text(pending_text.size());
+
+    if (muse && !text_stop_matched) {
+        std::string tail;
+        (void)send_segments(muse->finish(finish), tail);
+        utf8_buf += tail;
+    }
 
     // A buffered call the model ended at EOS without its close marker is still a call; one cut by
     // max_tokens ships with its closed parameters and finish "length" (tool_use + max_tokens, as

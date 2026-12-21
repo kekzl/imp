@@ -29,6 +29,7 @@ struct InferenceState;
 class RecurrentSnapshotStore;
 struct RecurrentSnapshotEntry;
 class Scheduler;
+class Tokenizer;
 
 // Stop vocabulary, resolved once by init_vocabulary from the tokenizer and the chat template.
 struct StopVocab {
@@ -47,6 +48,10 @@ struct StopVocab {
     // re-opens the analysis channel; forcing the whole opener commits it to the
     // answer channel so the final content is non-empty under a tight budget.
     std::vector<int32_t> harmony_force_seq;
+    // Muse Glimmer: reasoning is a message addressed to the model itself, " to=self<|message|>" up to
+    // <|eom|> (think_end_id). Empty elsewhere. harmony_force_seq then holds <|eom|> + the user message's
+    // header; harmony_reasoning stays false: a reply does not start inside reasoning.
+    std::vector<int32_t> think_open_seq;
     // Special/control tokens that must never be generated (banned_tokens.h). One engine-owned
     // device copy, uploaded once at init, serves all three graph paths (AUDIT B28).
     std::vector<int32_t> banned_ids;
@@ -65,6 +70,9 @@ struct StopVocab {
                token_is_whitespace[token];
     }
 };
+
+// Fills v's think ids from a Muse Glimmer tokenizer (stop_vocab.cpp).
+void resolve_muse_reasoning(const Tokenizer& tok, StopVocab& v);
 
 // Device copy of a request's output tokens for the eager penalty kernels: sized at KV init,
 // grown by upload_penalties when a request outgrows it.

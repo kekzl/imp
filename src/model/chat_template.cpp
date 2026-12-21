@@ -3,9 +3,10 @@
 #include "core/process_diag.h"
 #include "model/chat_data_marks.h"
 
-#include <stdexcept>
 #include <algorithm>
 #include <functional>
+#include <string_view>
+#include <utility>
 
 namespace imp {
 
@@ -31,6 +32,8 @@ const char* chat_template_family_name(ChatTemplateFamily family) {
             return "phi";
         case ChatTemplateFamily::HARMONY:
             return "harmony";
+        case ChatTemplateFamily::MUSE:
+            return "muse";
     }
     return "unknown";
 }
@@ -62,6 +65,9 @@ ChatTemplateFamily ChatTemplate::detect_family(const std::string& jinja2_str) {
                             "User"
                             "\xef\xbd\x9c"))
         return ChatTemplateFamily::DEEPSEEK_R1;
+    // Muse Glimmer: atem calls between <|eom|> / <|eot|> messages.
+    if (jinja2_str.contains("<atem:function_calls>") && jinja2_str.contains("<|eom|>"))
+        return ChatTemplateFamily::MUSE;
     // Harmony (gpt-oss): <|channel|> is unique to the format. Must be checked
     // BEFORE Phi — the Harmony template also contains the literal <|end|>.
     if (jinja2_str.contains("<|channel|>"))
@@ -100,10 +106,49 @@ static std::string strip_generation_tags(const std::string& s) {
 }
 
 // Templates that switch thinking in their own system turn, so no Qwen3 "/no_think" suffix: Bailing
-// (Ling-3.0) by "detailed thinking on/off", Gemma-4 by <|think|> (HF adds no suffix, B-178).
+// (Ling-3.0) by "detailed thinking on/off", Gemma-4 by <|think|> (HF adds no suffix, B-178), Muse by effort.
 static bool own_think_switch(ChatTemplateFamily family, const std::string& jinja_str) {
-    return family == ChatTemplateFamily::GEMMA ||
+    return family == ChatTemplateFamily::GEMMA || family == ChatTemplateFamily::MUSE ||
            (jinja_str.contains("<role>SYSTEM</role>") && jinja_str.contains("detailed thinking "));
+}
+
+bool ChatTemplate::init_harmony_(const Tokenizer& tokenizer) {
+    hm_start_id_ = tokenizer.find_token("<|start|>");
+    hm_end_id_ = tokenizer.find_token("<|end|>");
+    hm_message_id_ = tokenizer.find_token("<|message|>");
+    hm_channel_id_ = tokenizer.find_token("<|channel|>");
+    hm_return_id_ = tokenizer.find_token("<|return|>");
+    hm_call_id_ = tokenizer.find_token("<|call|>");
+    if (hm_start_id_ < 0 || hm_end_id_ < 0 || hm_message_id_ < 0 || hm_channel_id_ < 0 || hm_return_id_ < 0) {
+        IMP_LOG_WARN(
+            "Harmony template: missing tokens "
+            "(start=%d, end=%d, message=%d, channel=%d, return=%d), falling back to raw",
+            hm_start_id_, hm_end_id_, hm_message_id_, hm_channel_id_, hm_return_id_);
+        return false;
+    }
+    // Final-channel answer ends with <|return|>; tool calls end with <|call|>. <|end|> is NOT a
+    // stop token: it separates the analysis message from the final message in one assistant turn.
+    stop_token_ids_.push_back(hm_return_id_);
+    if (hm_call_id_ >= 0)
+        stop_token_ids_.push_back(hm_call_id_);
+    return true;
+}
+
+bool ChatTemplate::init_muse_(const Tokenizer& tokenizer) {
+    hm_message_id_ = tokenizer.find_token("<|message|>");
+    const int32_t start = tokenizer.find_token("<|start|>");
+    const int32_t eom = tokenizer.find_token("<|eom|>");
+    const int32_t eot = tokenizer.find_token("<|eot|>");
+    if (std::min({hm_message_id_, start, eom, eot}) < 0 || !use_jinja_) {
+        IMP_LOG_WARN(
+            "Muse template: missing tokens (start=%d, message=%d, eom=%d, eot=%d) or no Jinja "
+            "template (%d), falling back to raw",
+            start, hm_message_id_, eom, eot, use_jinja_ ? 1 : 0);
+        return false;
+    }
+    // <|eom|> ends one message and the same assistant turn goes on: never a stop token.
+    stop_token_ids_.push_back(eot);
+    return true;
 }
 
 bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, const std::string& jinja_str) {
@@ -114,6 +159,7 @@ bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, c
     tool_xml_dialect_ = false;
     own_think_switch_ = own_think_switch(family, jinja_str);
     parse_effort_spec_("");
+    renders_response_format_ = false;
 
     // Try Jinja2 rendering if template string provided
     if (!jinja_str.empty()) {
@@ -137,6 +183,7 @@ bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, c
                                 probe_render_teaches_xml_tools(tokenizer);
             // Served as /v1/models meta.reasoning_effort (model/reasoning_effort_spec.h).
             parse_effort_spec_(jinja_str);
+            renders_response_format_ = jinja_str.contains("response_format");
         } else {
             IMP_LOG_WARN("Jinja2 parse failed (%s), falling back to hardcoded template",
                          tpl->error().c_str());
@@ -281,29 +328,18 @@ bool ChatTemplate::init(ChatTemplateFamily family, const Tokenizer& tokenizer, c
             stop_token_ids_.push_back(phi_end_id_);
             break;
         }
-        case ChatTemplateFamily::HARMONY: {
-            hm_start_id_ = tokenizer.find_token("<|start|>");
-            hm_end_id_ = tokenizer.find_token("<|end|>");
-            hm_message_id_ = tokenizer.find_token("<|message|>");
-            hm_channel_id_ = tokenizer.find_token("<|channel|>");
-            hm_return_id_ = tokenizer.find_token("<|return|>");
-            hm_call_id_ = tokenizer.find_token("<|call|>");
-            if (hm_start_id_ < 0 || hm_end_id_ < 0 || hm_message_id_ < 0 || hm_channel_id_ < 0 ||
-                hm_return_id_ < 0) {
-                IMP_LOG_WARN(
-                    "Harmony template: missing tokens "
-                    "(start=%d, end=%d, message=%d, channel=%d, return=%d), falling back to raw",
-                    hm_start_id_, hm_end_id_, hm_message_id_, hm_channel_id_, hm_return_id_);
+        case ChatTemplateFamily::HARMONY:
+            if (!init_harmony_(tokenizer)) {
                 family_ = ChatTemplateFamily::RAW;
                 return false;
             }
-            // Final-channel answer ends with <|return|>; tool calls end with <|call|>. <|end|> is NOT a
-            // stop token: it separates the analysis message from the final message in one assistant turn.
-            stop_token_ids_.push_back(hm_return_id_);
-            if (hm_call_id_ >= 0)
-                stop_token_ids_.push_back(hm_call_id_);
             break;
-        }
+        case ChatTemplateFamily::MUSE:
+            if (!init_muse_(tokenizer)) {
+                family_ = ChatTemplateFamily::RAW;
+                return false;
+            }
+            break;
         default:
             break;
     }
@@ -369,7 +405,7 @@ std::vector<int32_t> ChatTemplate::apply(const Tokenizer& tok, const std::vector
                                   reasoning_effort);
         if (!tokens.empty()) {
             if (!cont)
-                harmony_open_final_(tok, tokens, suppress_thinking);
+                open_answer_(tok, tokens, suppress_thinking);
             return tokens;
         }
         IMP_LOG_WARN("Jinja2 render produced empty result, falling back to hardcoded template");
@@ -399,7 +435,7 @@ std::vector<int32_t> ChatTemplate::apply(const Tokenizer& tok, const std::vector
             return apply_phi(tok, eff_msgs);
         case ChatTemplateFamily::HARMONY: {
             auto tokens = apply_harmony(tok, eff_msgs);
-            harmony_open_final_(tok, tokens, suppress_thinking);
+            open_answer_(tok, tokens, suppress_thinking);
             return tokens;
         }
         default:
@@ -408,14 +444,16 @@ std::vector<int32_t> ChatTemplate::apply(const Tokenizer& tok, const std::vector
     return {};
 }
 
-void ChatTemplate::harmony_open_final_(const Tokenizer& tok, std::vector<int32_t>& tokens,
-                                       bool suppress_thinking) const {
-    if (family_ != ChatTemplateFamily::HARMONY || !suppress_thinking || hm_channel_id_ < 0 ||
-        hm_message_id_ < 0)
+void ChatTemplate::open_answer_(const Tokenizer& tok, std::vector<int32_t>& tokens,
+                                bool suppress_thinking) const {
+    const bool muse = family_ == ChatTemplateFamily::MUSE;
+    if ((!muse && family_ != ChatTemplateFamily::HARMONY) || !suppress_thinking || hm_message_id_ < 0 ||
+        (!muse && hm_channel_id_ < 0) || (!tokens.empty() && tokens.back() == hm_message_id_))
         return;
-    tokens.push_back(hm_channel_id_);
-    const auto fin = tok.encode("final");
-    tokens.insert(tokens.end(), fin.begin(), fin.end());
+    if (!muse)
+        tokens.push_back(hm_channel_id_);
+    const auto to = tok.encode(muse ? " to=user" : "final", /*no_prefix=*/muse);
+    tokens.insert(tokens.end(), to.begin(), to.end());
     tokens.push_back(hm_message_id_);
 }
 
@@ -423,7 +461,16 @@ void ChatTemplate::harmony_open_final_(const Tokenizer& tok, std::vector<int32_t
 // Build Jinja2 messages array from ChatMessages
 // ---------------------------------------------------------------------------
 
-static jinja::Value json_string_to_value(const std::string& json_str);
+// Message text as the Muse template renders it (its `esc` macro).
+static std::string muse_escaped(std::string s) {
+    static constexpr std::pair<std::string_view, std::string_view> kEsc[] = {{"<|", "< |"},
+                                                                             {"<image>", "< image>"},
+                                                                             {"<video>", "< video>"}};
+    for (const auto& [from, to] : kEsc)
+        for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += to.size())
+            s.replace(p, from.size(), to);
+    return s;
+}
 
 // cut_after_final_content on the mark-free text; a marked render keeps its marks, open ones closed.
 static std::string cut_final(const std::string& rendered, const std::string& final_content) {
@@ -451,212 +498,26 @@ static jinja::Value::Array build_jinja_messages(const std::vector<ChatMessage>& 
             obj.set("reasoning_content",
                     jinja::Value(mark ? mark_seg(m.reasoning_content) : m.reasoning_content));
         if (!m.tool_calls_json.empty()) {
-            jinja::Value calls = json_string_to_value(m.tool_calls_json);
+            jinja::Value calls = jinja::value_from_json(m.tool_calls_json);
             if (mark)
                 mark_tool_calls(calls);
             obj.set("tool_calls", std::move(calls));
         }
         if (!m.tool_call_id.empty())
             obj.set("tool_call_id", jinja::Value(m.tool_call_id));
+        if (!m.name.empty())
+            obj.set("name", jinja::Value(m.name));
         msg_arr.push_back(std::move(obj));
     }
     return msg_arr;
 }
 
-// ---------------------------------------------------------------------------
-// Parse a JSON string into a jinja::Value (recursive)
-// ---------------------------------------------------------------------------
-
-static jinja::Value json_string_to_value(const std::string& json_str) {
-    // Minimal JSON parser for tool parameter schemas.
-    // Handles: objects, arrays, strings, numbers, booleans, null.
-    size_t pos = 0;
-    auto skip_ws = [&]() {
-        while (pos < json_str.size() && (json_str[pos] == ' ' || json_str[pos] == '\t' ||
-                                         json_str[pos] == '\n' || json_str[pos] == '\r'))
-            pos++;
-    };
-
-    std::function<jinja::Value()> parse_value;
-    // #1607: recurses once per nesting level over a request-body string. The HTTP boundary caps
-    // the body at 100 levels; this cap guards a second caller that has no such boundary.
-    int depth = 0;
-    constexpr int kMaxDepth = 128;
-
-    auto parse_string = [&]() -> std::string {
-        if (pos >= json_str.size() || json_str[pos] != '"')
-            return "";
-        pos++;  // skip opening "
-        std::string result;
-        while (pos < json_str.size() && json_str[pos] != '"') {
-            if (json_str[pos] == '\\' && pos + 1 < json_str.size()) {
-                pos++;
-                switch (json_str[pos]) {
-                    case '"':
-                        result += '"';
-                        break;
-                    case '\\':
-                        result += '\\';
-                        break;
-                    case '/':
-                        result += '/';
-                        break;
-                    case 'n':
-                        result += '\n';
-                        break;
-                    case 't':
-                        result += '\t';
-                        break;
-                    case 'r':
-                        result += '\r';
-                        break;
-                    default:
-                        result += json_str[pos];
-                        break;
-                }
-            } else {
-                result += json_str[pos];
-            }
-            pos++;
-        }
-        if (pos < json_str.size())
-            pos++;  // skip closing "
-        return result;
-    };
-
-    auto parse_object = [&]() -> jinja::Value {
-        pos++;  // skip {
-        auto obj = jinja::Value::make_object();
-        skip_ws();
-        if (pos < json_str.size() && json_str[pos] == '}') {
-            pos++;
-            return obj;
-        }
-        while (pos < json_str.size()) {
-            skip_ws();
-            std::string key = parse_string();
-            skip_ws();
-            if (pos < json_str.size() && json_str[pos] == ':')
-                pos++;
-            skip_ws();
-            obj.set(key, parse_value());
-            skip_ws();
-            if (pos < json_str.size() && json_str[pos] == ',') {
-                pos++;
-                continue;
-            }
-            if (pos < json_str.size() && json_str[pos] == '}') {
-                pos++;
-                break;
-            }
-            break;
-        }
-        return obj;
-    };
-
-    auto parse_array = [&]() -> jinja::Value {
-        pos++;  // skip [
-        jinja::Value::Array arr;
-        skip_ws();
-        if (pos < json_str.size() && json_str[pos] == ']') {
-            pos++;
-            return jinja::Value(std::move(arr));
-        }
-        while (pos < json_str.size()) {
-            skip_ws();
-            arr.push_back(parse_value());
-            skip_ws();
-            if (pos < json_str.size() && json_str[pos] == ',') {
-                pos++;
-                continue;
-            }
-            if (pos < json_str.size() && json_str[pos] == ']') {
-                pos++;
-                break;
-            }
-            break;
-        }
-        return jinja::Value(std::move(arr));
-    };
-
-    parse_value = [&]() -> jinja::Value {
-        if (depth >= kMaxDepth)
-            return jinja::Value();
-        depth++;
-        struct Pop {
-            int& d;
-            ~Pop() { d--; }
-        } pop{depth};
-
-        skip_ws();
-        if (pos >= json_str.size())
-            return jinja::Value();
-        char c = json_str[pos];
-        if (c == '"')
-            return jinja::Value(parse_string());
-        if (c == '{')
-            return parse_object();
-        if (c == '[')
-            return parse_array();
-        if (c == 't' && json_str.compare(pos, 4, "true") == 0) {
-            pos += 4;
-            return jinja::Value(true);
-        }
-        if (c == 'f' && json_str.compare(pos, 5, "false") == 0) {
-            pos += 5;
-            return jinja::Value(false);
-        }
-        if (c == 'n' && json_str.compare(pos, 4, "null") == 0) {
-            pos += 4;
-            return jinja::Value();
-        }
-        // Number
-        size_t start = pos;
-        bool is_float = false;
-        if (c == '-')
-            pos++;
-        while (pos < json_str.size() && json_str[pos] >= '0' && json_str[pos] <= '9')
-            pos++;
-        if (pos < json_str.size() && json_str[pos] == '.') {
-            is_float = true;
-            pos++;
-        }
-        while (pos < json_str.size() && json_str[pos] >= '0' && json_str[pos] <= '9')
-            pos++;
-        if (pos < json_str.size() && (json_str[pos] == 'e' || json_str[pos] == 'E')) {
-            is_float = true;
-            pos++;
-            if (pos < json_str.size() && (json_str[pos] == '+' || json_str[pos] == '-'))
-                pos++;
-            while (pos < json_str.size() && json_str[pos] >= '0' && json_str[pos] <= '9')
-                pos++;
-        }
-        std::string num_str = json_str.substr(start, pos - start);
-        if (num_str.empty())
-            return jinja::Value();
-        // A JSON number in (INT64_MAX, UINT64_MAX] survives the roundtrip as an integer and
-        // std::stoll throws out_of_range; this file has no other catch, so it reached the request
-        // path as a 500. Fall back to the double the value already is.
-        auto as_double = [&num_str] {
-            try {
-                return jinja::Value(std::stod(num_str));
-            } catch (const std::out_of_range&) {
-                return jinja::Value();
-            }
-        };
-        if (is_float)
-            return as_double();
-        try {
-            return jinja::Value(static_cast<int64_t>(std::stoll(num_str)));
-        } catch (const std::out_of_range&) {
-            return as_double();
-        }
-    };
-
-    return parse_value();
-}
-
 void ChatTemplate::apply_template_kwargs_(jinja::Context& ctx) const {
+    if (renders_response_format_ && !response_schema_json_.empty())
+        ctx["response_format"] = jinja::Value::object(
+            {{"type", jinja::Value(std::string("json_schema"))},
+             {"json_schema",
+              jinja::Value::object({{"schema", jinja::value_from_json(response_schema_json_)}})}});
     if (template_kwargs_json_.empty())
         return;
     // imp derives these from the request itself; a kwarg must not override them.
@@ -664,7 +525,7 @@ void ChatTemplate::apply_template_kwargs_(jinja::Context& ctx) const {
         "messages",     "tools",           "tool_choice",      "add_generation_prompt",  "bos_token",
         "eos_token",    "enable_thinking", "reasoning_effort", "continue_final_message", "documents",
         "chat_template"};
-    jinja::Value kw = json_string_to_value(template_kwargs_json_);
+    jinja::Value kw = jinja::value_from_json(template_kwargs_json_);
     if (!kw.is_object())
         return;
     for (const auto& [key, value] : *kw.as_object()) {
@@ -733,7 +594,8 @@ std::string ChatTemplate::render_jinja(const Tokenizer& tok, const std::vector<C
         return {};
     }
     if (cont) {
-        rendered = cut_final(rendered, msgs.back().content);
+        rendered = cut_final(rendered, family_ == ChatTemplateFamily::MUSE ? muse_escaped(msgs.back().content)
+                                                                           : msgs.back().content);
         if (rendered.empty()) {
             IMP_LOG_WARN(
                 "Jinja2 render dropped the final assistant text; continuing after the generation prompt");
@@ -786,13 +648,12 @@ bool ChatTemplate::probe_render_teaches_xml_tools(const Tokenizer& tok) const {
     jinja::Value::Array tools_arr;
     tools_arr.push_back(jinja::Value::object({
         {"type", jinja::Value(std::string("function"))},
-        {"function",
-         jinja::Value::object({
-             {"name", jinja::Value(std::string("probe_fn"))},
-             {"description", jinja::Value(std::string("probe"))},
-             {"parameters",
-              json_string_to_value(R"({"type":"object","properties":{"p":{"type":"string"}}})")},
-         })},
+        {"function", jinja::Value::object({
+                         {"name", jinja::Value(std::string("probe_fn"))},
+                         {"description", jinja::Value(std::string("probe"))},
+                         {"parameters", jinja::value_from_json(
+                                            R"({"type":"object","properties":{"p":{"type":"string"}}})")},
+                     })},
     }));
     jinja::Context ctx;
     std::vector<ChatMessage> probe{{"user", "hi"}};
@@ -825,7 +686,7 @@ std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const st
         // Parse parameters JSON into a proper Jinja2 object so templates can
         // traverse properties, use tojson, etc.
         jinja::Value params = t.parameters_json.empty() ? jinja::Value::make_object()
-                                                        : json_string_to_value(t.parameters_json);
+                                                        : jinja::value_from_json(t.parameters_json);
 
         tools_arr.push_back(jinja::Value::object({
             {"type", jinja::Value(std::string("function"))},
@@ -866,7 +727,8 @@ std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const st
         return {};
     }
     if (cont) {
-        rendered = cut_final(rendered, msgs.back().content);
+        rendered = cut_final(rendered, family_ == ChatTemplateFamily::MUSE ? muse_escaped(msgs.back().content)
+                                                                           : msgs.back().content);
         if (rendered.empty())
             return {};  // caller falls back to the text tool prompt, whose apply() continues
     }
@@ -896,8 +758,11 @@ std::vector<int32_t> ChatTemplate::apply_with_tools(const Tokenizer& tok,
         auto tokens =
             apply_jinja_with_tools(tok, eff_msgs, tools, tool_choice, true, suppress_thinking,
                                    force_thinking, reasoning_effort);
-        if (!tokens.empty())
+        if (!tokens.empty()) {
+            if (!continuing_(eff_msgs))
+                open_answer_(tok, tokens, suppress_thinking);
             return tokens;
+        }
         IMP_LOG_WARN("Jinja2 tools render failed, caller should inject text-based tool prompt");
     }
 

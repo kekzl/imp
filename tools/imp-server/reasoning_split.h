@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <string>
 
+#include "model/chat_template.h"
 #include "stream_pipeline.h"  // imp::stream::utf8_complete_len
 
 namespace imp::server {
@@ -65,6 +66,12 @@ inline int template_thinking_switch(bool is_think_model, bool template_mentions_
     if (is_think_model || !template_mentions_thinking || harmony || !explicit_set)
         return 0;
     return explicit_on ? 1 : -1;
+}
+
+// channel_protocol: reasoning and answer are separate messages of the reply (gpt-oss Harmony, Muse
+// Glimmer), reasoning cannot be switched off and no <think> token exists.
+inline bool channel_protocol(imp::ChatTemplateFamily f) {
+    return f == imp::ChatTemplateFamily::HARMONY || f == imp::ChatTemplateFamily::MUSE;
 }
 
 // harmony_skip_analysis: gpt-oss opens the analysis channel whatever enable_thinking says; a

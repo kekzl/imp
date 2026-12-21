@@ -26,6 +26,13 @@ struct ModelConfig {
     float embed_scale = 0.0f;         // >0 = multiply embeddings by this (e.g. sqrt(d_model) for Gemma)
     float attn_scale = 0.0f;          // >0 replaces 1/sqrt(head_dim) (Granite attention_multiplier)
     float logits_scaling = 1.0f;      // Granite: logits / this; only 1.0 is served (model_limits.h)
+    float output_multiplier =
+        1.0f;  // Muse Glimmer: logits x this before the softcap, folded into the LM head scale
+    float qk_scale_factor =
+        1.0f;                    // Muse Glimmer: weightless QK-norm, Q x this (its synthesized q_norm weight)
+    float post_norm_eps = 0.0f;  // eps of post_attn_norm / post_ffn_norm; 0 = rms_norm_eps
+    float embed_rms_norm_eps =
+        0.0f;  // >0: weightless RMSNorm of the embedding rows, baked into the host table
     float norm_weight_offset = 0.0f;  // Gemma: 1.0 (norms use w+1 instead of w)
     int n_experts = 0, n_experts_active = 0, expert_d_ff = 0;
 
@@ -37,6 +44,10 @@ struct ModelConfig {
     std::vector<uint8_t> swa_layers;        // Gemma 4: 1 = SWA layer, 0 = full attention
     std::vector<uint8_t> nope_layers;       // Cohere2: 1 = no RoPE on this layer (full-attention layers)
     bool parallel_block = false;            // Cohere2: h + attn(norm(h)) + mlp(norm(h)), one shared norm
+    // eps of the attention and FFN output norms (post_attn_norm, post_ffn_norm).
+    [[nodiscard]] float output_norm_eps() const {
+        return post_norm_eps > 0.0f ? post_norm_eps : rms_norm_eps;
+    }
     [[nodiscard]] bool layer_nope(int layer) const {
         return layer >= 0 && layer < static_cast<int>(nope_layers.size()) &&
                nope_layers[static_cast<size_t>(layer)] != 0;
@@ -210,6 +221,10 @@ struct ModelConfig {
     bool rope_scaling_unhandled = false;
 
     bool is_nvfp4_prequant = false;
+    // Every quantized self_attn projection is declared W4A16_NVFP4 (hf_quant_config.json quantized_layers):
+    // its activations stay FP16 at every row count, whatever gemm.nvfp4_prompt_a16_attn / nvfp4_smallm_a4
+    // say.
+    bool nvfp4_attn_a16 = false;
     int nvfp4_group_size = 16;
     // llm-compressor NVFP4 format: weight_global_scale is a divisor, not a multiplier.
     // Reconstruction: val = fp4 * weight_scale_fp8 / weight_global_scale

@@ -175,6 +175,11 @@ constexpr ArchSpelling kSpellings[] = {
     {HF_CLASS, "Inkling2LoopForCausalLM", ModelArch::INKLING2},
     {HF_MODEL_TYPE, "inkling2_loop", ModelArch::INKLING2},
     {HF_MODEL_TYPE, "inkling2_loop_text", ModelArch::INKLING2},
+    // MUSE_GLIMMER: q/gate interleave, norms, embedding in model/muse_glimmer_tensors.cpp
+    {GGUF, "muse_glimmer", ModelArch::MUSE_GLIMMER},  // refused at load (gguf_loader.cpp)
+    {HF_CLASS, "MuseGlimmerForConditionalGeneration", ModelArch::MUSE_GLIMMER},
+    {HF_MODEL_TYPE, "muse_glimmer", ModelArch::MUSE_GLIMMER},
+    {HF_MODEL_TYPE, "muse_glimmer_text", ModelArch::MUSE_GLIMMER},
 };
 
 struct HfConfigHookRow {
@@ -203,6 +208,7 @@ constexpr HfConfigHookRow kHfConfigHooks[] = {
     {ModelArch::KIMI_LINEAR, parse_kimi_linear_config},
     {ModelArch::FLINT, parse_flint_config},
     {ModelArch::INKLING2, parse_inkling2_config},
+    {ModelArch::MUSE_GLIMMER, parse_muse_glimmer_config},
 };
 // clang-format on
 

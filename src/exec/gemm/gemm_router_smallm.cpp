@@ -99,7 +99,8 @@ void GemmRouter::allocate_smallm_scratch(cudaStream_t stream) {
         const int K = static_cast<int>(nv.K);
         // A16 (gemm.nvfp4_smallm_a4=false) runs the dequant+HMMA kernel at every shape; the ws kernel needs
         // no workspace.
-        const SmallMKernel kern = svc_.dispatch_policy().gemm.nvfp4_smallm_a4
+        const SmallMKernel kern = smallm_a4_for(h, svc_.model->config(),
+                                                svc_.dispatch_policy().gemm.nvfp4_smallm_a4)
                                       ? smallm_kernel_for(kSmallMImpl, N, K)
                                       : ((K % 128) == 0 ? SmallMKernel::kV1 : SmallMKernel::kNone);
         ws_need = std::max(ws_need, smallm_workspace_bytes(kern, N, K));
@@ -146,13 +147,13 @@ void GemmRouter::release_smallm_scratch() {
 uint8_t* GemmRouter::smallm_producer_xq_(TensorID consumer_id, int M, int K, const GemmMode& mode,
                                          cudaStream_t stream, uint8_t** scales_out, float* act_scale_out,
                                          int k_align) {
-    if (!svc_.dispatch_policy().gemm.nvfp4_smallm_a4)
-        return nullptr;
     if (M < 2 || M > 32 || K <= 0 || (K % k_align) != 0)
         return nullptr;
     if (mode.spec_verify && !verify_smallm_rows(mode, M))
         return nullptr;  // the verify consumer reads FP16 rows, nobody reads the scratch
-    if (consumer_id == kInvalidTensorID)
+    if (consumer_id == kInvalidTensorID ||
+        !smallm_a4_for(svc_.registry.handle(consumer_id), svc_.model->config(),
+                       svc_.dispatch_policy().gemm.nvfp4_smallm_a4))
         return nullptr;
     NvFP4QuantResult nv;
     if (!smallm_weight_(svc_.registry.handle(consumer_id), nv, mode.decode_rows) ||
@@ -375,8 +376,7 @@ bool GemmRouter::try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* 
     // Mirror of the single-tensor smallm eligibility in gemm_via_handle_, applied to EVERY weight,
     // plus: same K, smallm_kernel_for() on the combined N (v2 only when single-stripe), fresh outputs
     // only. Every decline is a plain false; the caller issues the single dispatches.
-    if (!svc_.dispatch_policy().gemm.nvfp4_smallm_a4 || ctx.spec_verify_small_m || ctx.beta != 0.0f ||
-        count < 2 || count > kSmallMV2MaxSiblings)
+    if (ctx.spec_verify_small_m || ctx.beta != 0.0f || count < 2 || count > kSmallMV2MaxSiblings)
         return false;
     const int M = static_cast<int>(input.shape[0]);
     // M==1 stays on the fused decode GEMVs; M>32 is prefill.
@@ -388,7 +388,9 @@ bool GemmRouter::try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* 
     for (int i = 0; i < count; ++i) {
         if (ids[i] == kInvalidTensorID || outs[i] == nullptr || outs[i]->qtype != QType::F16)
             return false;
-        if (!smallm_weight_(svc_.registry.handle(ids[i]), nv[i], ctx.mode.decode_rows))
+        if (!smallm_a4_for(svc_.registry.handle(ids[i]), svc_.model->config(),
+                           svc_.dispatch_policy().gemm.nvfp4_smallm_a4) ||
+            !smallm_weight_(svc_.registry.handle(ids[i]), nv[i], ctx.mode.decode_rows))
             return false;
         const int N = static_cast<int>(nv[i].N);
         if (i == 0)

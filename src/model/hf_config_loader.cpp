@@ -434,6 +434,26 @@ static bool modelopt_algo_is_plain_nvfp4(const std::string& algo) {
     return false;
 }
 
+// One quantized_layers entry of a MIXED_PRECISION table.
+static void count_quantized_layer(const std::string& name, const JValue& spec,
+                                  HFConfigLoader::NvFP4Config& cfg) {
+    std::string algo;
+    if (spec.type == JType::OBJECT)
+        jobj_opt_string(spec, "quant_algo", algo);
+    if (algo.contains("NVFP4")) {
+        cfg.n_nvfp4_tensors++;
+        if (name.contains(".self_attn."))
+            ++(algo.contains("A16") ? cfg.n_a16_attn_tensors : cfg.n_a4_attn_tensors);
+        // group_size rides on the NVFP4 entries, not the top level.
+        if (cfg.n_nvfp4_tensors == 1)
+            jobj_opt_int(spec, "group_size", cfg.group_size);
+    } else if (algo.contains("FP8")) {
+        cfg.n_fp8_tensors++;
+    } else {
+        cfg.n_other_tensors++;
+    }
+}
+
 bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config& cfg) {
     bool has_modelopt = file_exists_at(model_dir + "/hf_quant_config.json");
     bool has_compressor = file_exists_at(model_dir + "/recipe.yaml");
@@ -489,22 +509,8 @@ bool HFConfigLoader::load_nvfp4_config(const std::string& model_dir, NvFP4Config
                     path.c_str());
                 return not_nvfp4();
             }
-            for (const auto& [tensor_name, spec] : layers->obj) {
-                (void)tensor_name;
-                std::string ta;
-                if (spec.type == JType::OBJECT)
-                    jobj_opt_string(spec, "quant_algo", ta);
-                if (ta.contains("NVFP4")) {
-                    cfg.n_nvfp4_tensors++;
-                    // group_size rides on the NVFP4 entries, not the top level.
-                    if (cfg.n_nvfp4_tensors == 1)
-                        jobj_opt_int(spec, "group_size", cfg.group_size);
-                } else if (ta.contains("FP8")) {
-                    cfg.n_fp8_tensors++;
-                } else {
-                    cfg.n_other_tensors++;
-                }
-            }
+            for (const auto& [tensor_name, spec] : layers->obj)
+                count_quantized_layer(tensor_name, spec, cfg);
             if (cfg.n_nvfp4_tensors == 0) {
                 IMP_LOG_WARN(
                     "MIXED_PRECISION quant config names no NVFP4 tensor (fp8=%d other=%d) — "

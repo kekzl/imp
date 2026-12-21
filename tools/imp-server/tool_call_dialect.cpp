@@ -9,6 +9,7 @@ extern const ToolCallDialect kChatmlHintToolDialect;
 extern const ToolCallDialect kLlama3ToolDialect;
 extern const ToolCallDialect kGemmaToolDialect;
 extern const ToolCallDialect kHarmonyToolDialect;
+extern const ToolCallDialect kAtemToolDialect;
 
 namespace {
 
@@ -23,6 +24,7 @@ constexpr RegistryRow kRegistry[] = {
     {imp::ChatTemplateFamily::LLAMA3, &kLlama3ToolDialect},
     {imp::ChatTemplateFamily::GEMMA, &kGemmaToolDialect},
     {imp::ChatTemplateFamily::HARMONY, &kHarmonyToolDialect},
+    {imp::ChatTemplateFamily::MUSE, &kAtemToolDialect},
 };
 
 }  // namespace

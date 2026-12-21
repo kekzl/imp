@@ -2,7 +2,8 @@
 // reasoning_effort choices as a chat template's Jinja source spells them: the literal list after
 // `in` (Qwen3.8: ('xhigh', 'medium', 'low')) and default('x') or `set reasoning_effort = "x"` (gpt-oss)
 // or `reasoning_effort if reasoning_effort is not none else 'x'` (Qwen4),
-// or a name -> number map (Inkling2: effort_map = {"none": 0.0, ..., "max": 0.99}, default `else 0.9`).
+// or a name -> number map (Inkling2: effort_map = {"none": 0.0, ..., "max": 0.99}, default `else 0.9`),
+// names only when the template tests `reasoning_effort is string and reasoning_effort in` the map (Muse).
 // All outputs stay empty when the source names none; nothing is inferred from the model family.
 
 #include <algorithm>
@@ -22,13 +23,19 @@ namespace imp {
 }
 
 // levels (optional): the numbers of a name -> number map, parallel to values; empty for a plain list.
+// names_only (optional): the map takes its names and no other number.
 inline void parse_reasoning_effort_spec(const std::string& jinja_src, std::vector<std::string>& values,
-                                        std::string& default_value, std::vector<double>* levels = nullptr) {
+                                        std::string& default_value, std::vector<double>* levels = nullptr,
+                                        bool* names_only = nullptr) {
     values.clear();
     default_value.clear();
     if (levels)
         levels->clear();
+    if (names_only)
+        *names_only = false;
     std::smatch m;
+    static const std::regex default_re(
+        R"(reasoning_effort\s*\|\s*default\(\s*['"]([^'"]+)['"]|set\s+reasoning_effort\s*=\s*['"]([^'"]+)['"])");
     static const std::regex map_re(R"(effort_map\s*=\s*\{([^}]*)\})");
     if (std::regex_search(jinja_src, m, map_re)) {
         static const std::regex pair_re(R"(['"]([^'"]+)['"]\s*:\s*([0-9]*\.?[0-9]+))");
@@ -47,6 +54,11 @@ inline void parse_reasoning_effort_spec(const std::string& jinja_src, std::vecto
         if (std::regex_search(jinja_src, m, else_re) && reasoning_effort_number(m[1].str(), d))
             if (const auto at = std::find(nums.begin(), nums.end(), d); at != nums.end())
                 default_value = values[static_cast<size_t>(at - nums.begin())];
+        if (default_value.empty() && std::regex_search(jinja_src, m, default_re))
+            default_value = m[1].matched ? m[1].str() : m[2].str();
+        static const std::regex names_re(R"(reasoning_effort\s+is\s+string\s+and\s+reasoning_effort\s+in\s)");
+        if (names_only)
+            *names_only = !values.empty() && std::regex_search(jinja_src, names_re);
         if (levels)
             *levels = std::move(nums);
         if (!values.empty())
@@ -59,8 +71,6 @@ inline void parse_reasoning_effort_spec(const std::string& jinja_src, std::vecto
         for (std::sregex_iterator it(items.begin(), items.end(), item_re), end; it != end; ++it)
             values.push_back((*it)[1].str());
     }
-    static const std::regex default_re(
-        R"(reasoning_effort\s*\|\s*default\(\s*['"]([^'"]+)['"]|set\s+reasoning_effort\s*=\s*['"]([^'"]+)['"])");
     if (std::regex_search(jinja_src, m, default_re)) {
         default_value = m[1].matched ? m[1].str() : m[2].str();
         return;
@@ -76,16 +86,18 @@ inline void parse_reasoning_effort_spec(const std::string& jinja_src, std::vecto
 // map's range, else the reason. A template without a map takes any value (its own branch decides).
 inline std::string reasoning_effort_map_error(const std::string& value,
                                               const std::vector<std::string>& values,
-                                              const std::vector<double>& levels) {
+                                              const std::vector<double>& levels, bool names_only = false) {
     if (value.empty() || levels.empty() || std::find(values.begin(), values.end(), value) != values.end())
         return "";
     const auto [lo, hi] = std::minmax_element(levels.begin(), levels.end());
     double v = 0.0;
-    if (reasoning_effort_number(value, v) && v >= *lo && v <= *hi)
+    if (!names_only && reasoning_effort_number(value, v) && v >= *lo && v <= *hi)
         return "";
     std::string names;
     for (const auto& n : values)
         names += (names.empty() ? "" : ", ") + n;
+    if (names_only)
+        return "reasoning_effort '" + value + "' is not one of " + names;
     char range[64];
     std::snprintf(range, sizeof(range), "%g to %g", *lo, *hi);
     return "reasoning_effort '" + value + "' is not one of " + names + " or a number from " + range;

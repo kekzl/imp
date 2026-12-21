@@ -174,8 +174,9 @@ bool assign_post_attention_norm(const LayerCtx& c) {
     const auto& p = c.parts;
     if (c.gemma4_layout || p.size() < 5 || p[3] != "post_attention_layernorm" || p[4] != "weight")
         return false;
-    // Olmo-3 has no pre-norms: this is the attention output norm.
-    (c.arch == ModelArch::OLMO3 ? c.layer.post_attn_norm : c.layer.ffn_norm) = c.t;
+    // Olmo-3 (no pre-norms) and Muse Glimmer (sandwich): the attention output norm.
+    const bool output_norm = c.arch == ModelArch::OLMO3 || c.arch == ModelArch::MUSE_GLIMMER;
+    (output_norm ? c.layer.post_attn_norm : c.layer.ffn_norm) = c.t;
     return true;
 }
 

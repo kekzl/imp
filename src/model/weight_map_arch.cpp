@@ -14,6 +14,8 @@ void arch_prepare_tensor_map(const ModelConfig& cfg, std::unordered_map<std::str
         bailing_hybrid_prepare_tensor_map(cfg, tensors, owned);
     else if (cfg.arch == ModelArch::KIMI_LINEAR)
         kimi_linear_prepare_tensor_map(cfg, tensors, owned);
+    else if (cfg.arch == ModelArch::MUSE_GLIMMER)
+        muse_glimmer_prepare_tensor_map(cfg, tensors, owned);
 }
 
 // Arch-specific name translation before the generic matchers. false = drop the tensor as an MTP

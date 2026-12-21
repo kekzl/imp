@@ -174,8 +174,8 @@ private:
             for (const auto& [k, v] : *iterable.as_object())
                 items.push_back(node.var_name2.empty() ? Value(k) : Value::array({Value(k), v}));
         } else if (iterable.is_string()) {
-            for (char c : iterable.as_string())
-                items.emplace_back(std::string(1, c));
+            for (auto& c : utf8_chars(iterable.as_string()))
+                items.emplace_back(std::move(c));
         }
         return items;
     }
@@ -341,15 +341,32 @@ private:
         return Value();
     }
 
+    // Jinja's Undefined: an unset variable, a missing key or attribute, an index out of range. A key or
+    // variable holding none is defined.
+    bool is_undefined(const Expr& expr) {
+        if (auto* var = dynamic_cast<const VariableExpr*>(&expr))
+            return !is_defined(var->name);
+        Value obj, key;
+        if (auto* ga = dynamic_cast<const GetAttrExpr*>(&expr)) {
+            obj = eval(*ga->object);
+            key = Value(ga->attr);
+        } else if (auto* gi = dynamic_cast<const GetItemExpr*>(&expr)) {
+            obj = eval(*gi->object);
+            key = eval(*gi->key);
+        } else {
+            return false;
+        }
+        if (obj.is_object() && obj.as_object())
+            return !obj.contains(key);
+        return obj.get(key).is_none() && !(obj.is_array() && key.is_int() && obj.length() > key.as_int() &&
+                                           obj.length() >= -key.as_int());
+    }
+
     // `x is [not] defined / undefined` look at the variable, not its value: a var set to none is defined.
     std::optional<bool> definedness_test(const BinOpExpr& bin, const std::string& test) {
         if (test != "defined" && test != "undefined")
             return std::nullopt;
-        bool defined = false;
-        if (auto* var = dynamic_cast<const VariableExpr*>(bin.left.get()))
-            defined = is_defined(var->name);
-        else
-            defined = !eval(*bin.left).is_none();
+        const bool defined = !is_undefined(*bin.left);
         return test == "defined" ? defined : !defined;
     }
 
@@ -499,6 +516,10 @@ private:
         std::vector<Value> args;
         Kwargs kwargs;
         eval_args(f.args, f.kwargs, args, kwargs);
+        // default(x) replaces Undefined only: an explicit none stays none unless boolean=true.
+        if ((f.name == "default" || f.name == "d") && val.is_none() && !is_undefined(*f.value) &&
+            !param(args, kwargs, 1, "boolean", Value(false)).truthy())
+            return val;
         return apply_filter(f.name, val, args, kwargs);
     }
 
@@ -725,7 +746,7 @@ private:
             return Value(std::move(result));
         }
         if (obj.is_string()) {
-            auto& s = obj.as_string();
+            const auto s = utf8_chars(obj.as_string());
             std::string result;
             if (step > 0) {
                 for (int64_t i = start; i < stop; i += step)

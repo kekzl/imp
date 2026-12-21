@@ -3,6 +3,7 @@
 #include "model/tokenizer.h"
 #include "model/model_arch.h"
 #include "model/jinja.h"
+#include "model/special_match.h"
 #include "model/transcript_ids.h"
 #include <string>
 #include <span>
@@ -24,6 +25,7 @@ enum class ChatTemplateFamily {
     DEEPSEEK_R1,  // <｜User｜>...<｜Assistant｜>...<｜end▁of▁sentence｜>
     PHI,          // <|user|>...<|end|>...<|assistant|>
     HARMONY,      // gpt-oss: <|start|>role<|message|>...<|end|>, channels, <|return|> stop
+    MUSE,         // Muse Glimmer: <|start|>role to=recipient<|message|>...<|eom|> / <|eot|> (stop)
 };
 
 const char* chat_template_family_name(ChatTemplateFamily family);
@@ -39,6 +41,7 @@ struct ChatMessage {
     // message.tool_calls / message.tool_call_id; empty = absent.
     std::string tool_calls_json{};
     std::string tool_call_id{};
+    std::string name{};  // OpenAI tool message `name`; empty = absent
 };
 
 struct ToolFunction {
@@ -110,6 +113,12 @@ public:
     // "" when the template can render the value: a name -> number map (Inkling2) takes its names and
     // numbers in its range, every other template takes anything.
     [[nodiscard]] std::string reasoning_effort_error(const std::string& value) const;
+    // The effort to render for a request value: a template that raises outside its named levels (Muse
+    // Glimmer) gets its lowest one for "none" / "minimal" / "off"; everything else is unchanged.
+    [[nodiscard]] std::string effective_reasoning_effort(const std::string& value) const;
+    // The JSON schema of the request's response_format, for a template that renders it (Muse Glimmer).
+    // Set on the per-request snapshot copy; every other template ignores it.
+    void set_response_schema(std::string schema) { response_schema_json_ = std::move(schema); }
     // Request chat_template_kwargs (JSON object text) rendered into the Jinja context as vLLM
     // does (Qwen4 preserve_thinking). Keys imp stamps itself (messages, tools, enable_thinking,
     // reasoning_effort, ...) are skipped. Set on the per-request snapshot copy.
@@ -200,14 +209,17 @@ private:
     // Harmony tokens (gpt-oss)
     int32_t hm_start_id_ = -1;    // <|start|>
     int32_t hm_end_id_ = -1;      // <|end|>     (message separator — NOT a stop token)
-    int32_t hm_message_id_ = -1;  // <|message|>
+    int32_t hm_message_id_ = -1;  // <|message|> (Harmony and Muse)
     int32_t hm_channel_id_ = -1;  // <|channel|>
     int32_t hm_return_id_ = -1;   // <|return|>  (stop)
     int32_t hm_call_id_ = -1;     // <|call|>    (stop, tool call)
-    // suppress_thinking on Harmony: the generation prompt ends on <|channel|>final<|message|>
-    // (no analysis channel), so a whole-reply constraint lands in content.
-    void harmony_open_final_(const Tokenizer& tok, std::vector<int32_t>& tokens,
-                             bool suppress_thinking) const;
+    // suppress_thinking on a channel protocol: the generation prompt ends on the answer's opener
+    // (Harmony <|channel|>final<|message|>, Muse ` to=user<|message|>`), so a whole-reply constraint
+    // lands in content. No-op for the other families and when the opener is already there.
+    void open_answer_(const Tokenizer& tok, std::vector<int32_t>& tokens, bool suppress_thinking) const;
+    // Marker and stop ids of a channel protocol; false = tokens missing (Muse Glimmer: or no Jinja template).
+    [[nodiscard]] bool init_harmony_(const Tokenizer& tokenizer);
+    [[nodiscard]] bool init_muse_(const Tokenizer& tokenizer);
 
     // Vision tokens (Gemma-3)
     int32_t boi_id_ = -1;             // <start_of_image>
@@ -225,12 +237,15 @@ private:
     std::vector<std::string> reasoning_effort_values_;
     std::string reasoning_effort_default_;
     std::vector<double> reasoning_effort_levels_;  // numbers of a name -> number map, else empty
+    bool reasoning_effort_names_only_ = false;     // the template raises on anything but its level names
     void parse_effort_spec_(const std::string& jinja_src);
     [[nodiscard]] jinja::Value effort_value_(const std::string& effort) const;
     // Effort stamped with thinking suppressed: the template's own "off" when it lists one
     // (Qwen4 raises on enable_thinking=false with any other effort), else `effort`.
     [[nodiscard]] std::string effort_for_(const std::string& effort, bool suppress_thinking) const;
     std::string template_kwargs_json_;
+    std::string response_schema_json_;
+    bool renders_response_format_ = false;  // the Jinja source reads response_format
     void apply_template_kwargs_(jinja::Context& ctx) const;
 
     // Jinja2-based apply: render template, split on control tokens, encode
@@ -269,6 +284,7 @@ private:
     // Build control token lookup table for splitting rendered output
     void build_control_token_map(const Tokenizer& tok);
     std::vector<std::pair<std::string, int32_t>> control_tokens_;  // sorted longest-first
+    SpecialMatcher control_matcher_;                               // over control_tokens_
     std::shared_ptr<TranscriptIdStore> transcript_store_;
 
     // Template-specific apply methods

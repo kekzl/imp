@@ -498,13 +498,12 @@ void AttnLayerPass::wo_unfused() {
     } else if (ex.attn_norm_then_add_(ly, prof.sandwich_norms)) {
         // Gemma 4 sandwich norm, Olmo-3 post-norm: h = r + post_attn_norm(po).
         // Normalize attention output first, THEN add residual (HF reference order).
-        rmsnorm(po, ly.post_attn_norm, po, ex.svc_.model->config().rms_norm_eps, stream, ex.svc_.norm_w_off);
+        rmsnorm(po, ly.post_attn_norm, po, cfg.output_norm_eps(), stream, ex.svc_.norm_w_off);
         elementwise_add_store(po, r, h, stream);
     } else if (has_post_attn_norm) {
         // Sandwich norm without FP32 accumulator: h = rmsnorm(po + r)
         // Fused: 3 ops (add_store + rmsnorm + memcpy) → 1 kernel
-        add_rmsnorm_inplace(po, r, h, ly.post_attn_norm, ex.svc_.model->config().rms_norm_eps, stream,
-                            ex.svc_.norm_w_off);
+        add_rmsnorm_inplace(po, r, h, ly.post_attn_norm, cfg.output_norm_eps(), stream, ex.svc_.norm_w_off);
     } else {
         // Standard pre-norm: h = attn_out + residual. Batched decode with a dense FFN: the
         // add, the FFN residual save and the FFN norm run as one launch (#2414).
@@ -521,7 +520,7 @@ void AttnLayerPass::wo_unfused() {
 // FP32 residual += attn_out, then post_attn_norm → FP16 hidden.
 void AttnLayerPass::post_attn_fp32_accum() {
     Tensor fp32_h = ex.svc_.view_tokens(ex.svc_.fp32_hidden, n);
-    float post_eps = ex.svc_.model->config().rms_norm_eps;
+    const float post_eps = cfg.output_norm_eps();
     if (layer == 0 && debug_attn_steps) {
         IMP_LOG_DEBUG("[DEBUG_FWD] L0 fp32_accum_kernel: po=%p h=%p fp32_h=%p d=%d n=%d", po.data, h.data,
                       fp32_h.data, ex.svc_.model->config().d_model, n);
