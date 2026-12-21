@@ -60,7 +60,7 @@ TEST(BatchVerifyPredicates, OnlyALonePromptTakesTheHead) {
 // min_emit=1.60"); its response reported drafted 1138, accepted 659, almost all from batched verifies.
 TEST(BatchVerifyPredicates, EconomicsGuardCountsBatchedVerifies) {
     EXPECT_FLOAT_EQ(mtp_econ_min_emit(8, 12, -1.0f), 1.60f);
-    EXPECT_TRUE(mtp_econ_uneconomic(8, 12, 12, -1.0f)) << "the lone tail alone looks uneconomic";
+    EXPECT_TRUE(mtp_econ_uneconomic(8, 12, 12, 1.60f)) << "the lone tail alone looks uneconomic";
     MtpBind active;
     MtpBindPool pool;
     active.req = 34;
@@ -89,6 +89,15 @@ TEST(BatchVerifyPredicates, EconomicsGuardConfig) {
     EXPECT_FALSE(mtp_econ_uneconomic(8, 16, 16, 2.0f));
     EXPECT_FALSE(mtp_econ_uneconomic(7, 7, 14, -1.0f));
     EXPECT_FLOAT_EQ(mtp_econ_min_emit(10, 30, -1.0f), 2.20f);
+}
+
+// Default floor, k = 2 (1.80 per verify): stop only when the shortfall is past 1.5 * sqrt(verifies).
+TEST(BatchVerifyPredicates, EconomicsGuardWaitsOutTheNoise) {
+    EXPECT_FALSE(mtp_econ_uneconomic(8, 13, 16, -1.0f)) << "1.4 short of 14.4, noise 4.2";
+    EXPECT_TRUE(mtp_econ_uneconomic(8, 10, 16, -1.0f)) << "4.4 short";
+    EXPECT_FALSE(mtp_econ_uneconomic(100, 166, 200, -1.0f)) << "14 short, noise 15";
+    EXPECT_TRUE(mtp_econ_uneconomic(100, 164, 200, -1.0f)) << "16 short: the floor tightens with the sample";
+    EXPECT_FALSE(mtp_econ_uneconomic(8, 24, 16, -1.0f)) << "far above the floor is no shortfall";
 }
 
 // Lone chain depth: +1 on a full accept up to the ceiling, -1 on a rejection down to min(2, ceiling).

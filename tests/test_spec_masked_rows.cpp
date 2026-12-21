@@ -251,15 +251,16 @@ MaskedVerifyTally tally(int n, int K, const std::vector<double>& rows_ms, double
 }
 }  // namespace
 
-// Without mask cost the verdict is the unmasked MTP guard's, for every sample and emit rate.
+// Without mask cost the verdict is the MTP guard's at the same floor, for every sample and emit rate.
 TEST(MaskedVerifyEcon, FreeMasksReduceToTheMtpGuard) {
     for (int n : {1, 7, 8, 20}) {
         for (int K : {1, 2, 3}) {
             for (int emitted = 1; emitted <= 4 * n; emitted++) {
                 MaskedVerifyTally t = tally(n, K, std::vector<double>(K + 1, 0.0), 0, 15.0);
                 t.emitted = emitted;
-                const bool mtp = mtp_econ_uneconomic(n, emitted, static_cast<long long>(K) * n, -1.0f);
-                const float edge = static_cast<float>(n) * mtp_econ_min_emit(n, K * n, -1.0f);
+                const float floor = mtp_econ_min_emit(n, K * n, -1.0f);
+                const bool mtp = mtp_econ_uneconomic(n, emitted, static_cast<long long>(K) * n, floor);
+                const float edge = static_cast<float>(n) * floor;
                 if (std::abs(static_cast<float>(emitted) - edge) > 1e-3f) {  // < vs <= at the edge
                     EXPECT_EQ(masked_verify_uneconomic(t, -1.0f), mtp) << n << " " << K << " " << emitted;
                 }

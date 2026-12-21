@@ -38,7 +38,7 @@ inline void masked_verify_count(MaskedVerifyTally& t, const MaskedVerifyStep& s)
 }
 
 // M = clean ms per row. Eager step estimate = (wall - masked * M) / verifies / mtp_econ_min_emit + M;
-// slower than eager: wall per emitted token >= that. M = 0 reduces to mtp_econ_uneconomic.
+// slower than eager: wall per emitted token >= that. M = 0 equals mtp_econ_uneconomic at that floor.
 [[nodiscard]] constexpr bool masked_verify_uneconomic(const MaskedVerifyTally& t, float cfg_min) {
     constexpr int kSample = 8;
     const float min_emit = mtp_econ_min_emit(t.verifies, t.drafted, cfg_min);

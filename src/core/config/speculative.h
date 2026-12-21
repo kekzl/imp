@@ -132,7 +132,8 @@ struct Speculative {
     // measurement). Negative (default) = k-aware threshold 1 + f*k with f=0.40,
     // since break-even is chunk_cost(k+1 rows)/decode_cost and that ratio grows
     // with k (a fixed absolute floor is wrong for every k: a chain of k emits
-    // at most k+1/verify). Positive value = absolute floor. Separate from the
+    // at most k+1/verify), stopped once the shortfall passes 1.5 * sqrt(verifies). Positive value =
+    // absolute floor, no noise margin. Separate from the
     // hard floor in spec/spec_driver_ngram.cpp (accepted*100 < drafted*15 dooms ALL
     // speculation, n-gram included); this one only unbinds MTP.
     float mtp_econ_min_emit = -1.0f;

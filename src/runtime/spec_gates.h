@@ -156,12 +156,17 @@ constexpr int mtp_next_chain_k(int k_ran, bool full_accept, int ceiling) {
     return next > ceiling ? ceiling : (next < floor ? floor : next);
 }
 
-// Unbind MTP for the request: after 8 verifies, average emitted per verify below the break-even.
+// Unbind MTP for the request: after 8 verifies, emitted below the break-even. The k-aware default also wants
+// the shortfall past 1.5 * sqrt(verifies) (emitted per verify spreads by 0.8): 13 tokens in 8 verifies
+// stopped a Qwen4-35B-A3B chat that runs 1.83 per verify, 301 -> 317 tok/s without that stop.
 constexpr bool mtp_econ_uneconomic(int verifies, long long emitted, long long rows, float cfg_min) {
     constexpr int kSample = 8;
+    constexpr float kNoise = 1.5f;
     const float min_emit = mtp_econ_min_emit(verifies, rows, cfg_min);
-    return min_emit > 0.0f && verifies >= kSample &&
-           static_cast<float>(emitted) < static_cast<float>(verifies) * min_emit;
+    const auto n = static_cast<float>(verifies);
+    const float short_by = (n * min_emit) - static_cast<float>(emitted);
+    return min_emit > 0.0f && verifies >= kSample && short_by > 0.0f &&
+           (cfg_min >= 0.0f || short_by * short_by > kNoise * kNoise * n);
 }
 
 }  // namespace imp
