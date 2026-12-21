@@ -3,6 +3,7 @@
 #include "core/logging.h"
 #include "quant/fp8_row_quant.h"
 #include "memory/weight_snapshot.h"
+#include "model/multimodal_wrapper.h"
 
 #include <algorithm>
 #include <array>
@@ -73,6 +74,11 @@ struct Pair {
 
 bool is_grid_dtype(QType t) { return t == QType::BF16 || t == QType::F32 || t == QType::F16; }
 
+// MXFP8 vision tower (Muse Glimmer: U8 E8M0 grid): not loaded with the language model, stays as it is.
+bool is_vision_mxfp8_grid(const std::string& name, const Tensor& grid) {
+    return !is_grid_dtype(grid.qtype) && is_wrapper_vision_name(name);
+}
+
 // Every non-MTP `.weight` with a `.weight_scale_inv` beside it; `bytes` = host bytes of the results.
 std::vector<Pair> collect_pairs(std::unordered_map<std::string, Tensor>& map, size_t& bytes) {
     std::vector<Pair> pairs;
@@ -83,6 +89,8 @@ std::vector<Pair> collect_pairs(std::unordered_map<std::string, Tensor>& map, si
         if (it == map.end())
             continue;
         const Tensor& s = it->second;
+        if (is_vision_mxfp8_grid(it->first, s))
+            continue;
         if (w.qtype != QType::FP8_E4M3 || w.ndim != 2 || s.ndim != 2 || w.on_device || s.on_device ||
             !is_grid_dtype(s.qtype))
             throw std::runtime_error("FP8 block scale " + it->first +
@@ -216,7 +224,7 @@ Fp8BlockCounts convert_fp8_block_pairs(std::unordered_map<std::string, Tensor>& 
     for (const Pair& p : pairs)
         map.erase(map.find(*p.grid));  // by iterator: the key string lives in the node
     for (const auto& [name, t] : map) {
-        if (name.ends_with(kWeight + kScaleInv) && !is_mtp_name(name))
+        if (name.ends_with(kWeight + kScaleInv) && !is_mtp_name(name) && !is_vision_mxfp8_grid(name, t))
             throw std::runtime_error("FP8 block scale " + name + " has no E4M3 weight beside it");
     }
     if (!pairs.empty())

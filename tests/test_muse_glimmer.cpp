@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "core/fp_bits.h"
+#include "exec/smallm_policy.h"
 #include "model/hf_config_loader.h"
 #include "model/host_embedding.h"
 #include "model/model.h"
@@ -123,6 +124,22 @@ TEST_F(MuseGlimmerConfigTest, CountsTheAttentionActivationWidths) {
     EXPECT_EQ(q.n_nvfp4_tensors, 3);
     EXPECT_EQ(q.n_a16_attn_tensors, 2);
     EXPECT_EQ(q.n_a4_attn_tensors, 0);
+}
+
+// The declared W4A16 attention never rounds its activations to 4 bit, at any row count; the MLP does.
+TEST(MuseGlimmerRouting, DeclaredAttentionKeepsFp16Activations) {
+    imp::ModelConfig cfg;
+    imp::WeightHandle q, up;
+    q.kind = imp::TensorKind::WQ;
+    up.kind = imp::TensorKind::W_UP;
+    EXPECT_TRUE(imp::smallm_a4_for(q, cfg, true)) << "undeclared: the config key decides";
+    EXPECT_EQ(imp::prompt_a16_min_rows(q, cfg, true), 33);
+    EXPECT_EQ(imp::prompt_a16_min_rows(q, cfg, false), 0);
+    cfg.nvfp4_attn_a16 = true;
+    EXPECT_FALSE(imp::smallm_a4_for(q, cfg, true));
+    EXPECT_EQ(imp::prompt_a16_min_rows(q, cfg, false), 2) << "verify chunks of 5-32 rows";
+    EXPECT_TRUE(imp::smallm_a4_for(up, cfg, true));
+    EXPECT_EQ(imp::prompt_a16_min_rows(up, cfg, true), 0);
 }
 
 // ---- tensor-map rewrite ----

@@ -161,6 +161,24 @@ TEST(Fp8BlockWiden, Bf16ToBlockFp8ScalesPerTileAndSplitsPackedRows) {
     EXPECT_TRUE(std::equal(su.begin(), su.end(), s.begin() + 4));
 }
 
+TEST(Fp8BlockWiden, VisionMxfp8GridStaysTextOneIsRefused) {
+    std::vector<uint8_t> q(4, 0x38), e8m0(2, 127);
+    const int64_t ws[2] = {2, 2}, ss[2] = {2, 1};
+    for (const char* base : {"model.vision_tower.layers.0.attn.q_proj", "model.layers.0.self_attn.q_proj"}) {
+        std::unordered_map<std::string, imp::Tensor> map;
+        const std::string w = std::string(base) + ".weight";
+        map[w] = imp::Tensor(q.data(), imp::QType::FP8_E4M3, 2, ws, false);
+        map[w + "_scale_inv"] = imp::Tensor(e8m0.data(), imp::QType::INT8, 2, ss, false);
+        std::vector<void*> owned;
+        if (w.contains("vision")) {
+            EXPECT_EQ(imp::convert_fp8_block_pairs(map, owned).requantized, 0);
+            EXPECT_EQ(map.size(), 2u);
+        } else {
+            EXPECT_THROW((void)imp::convert_fp8_block_pairs(map, owned), std::runtime_error);
+        }
+    }
+}
+
 TEST(Fp8BlockWiden, OrphanUnexplainedAndDoubleScaledGridsAreRefused) {
     std::vector<uint8_t> q(4, 0x38);
     std::vector<float> s = {1.0f, 1.0f, 1.0f};

@@ -22,6 +22,14 @@ namespace imp {
     return policy_a4 && !attn_a16_declared(h, cfg);
 }
 
+// First row count the W4A16 prompt GEMM (gemm_nvfp4_f16_tile) serves, 0 = never. A declared W4A16 projection
+// takes it from 2 rows: spec-verify chunks the small-M block refuses would reach the 4-bit activation tile.
+[[nodiscard]] inline int prompt_a16_min_rows(const WeightHandle& h, const ModelConfig& cfg, bool policy_a16) {
+    if (attn_a16_declared(h, cfg))
+        return 2;
+    return policy_a16 && is_attn_projection(h.kind) ? 33 : 0;
+}
+
 // Which small-M NVFP4 kernel serves a weight (or a sibling set of combined N_total, all of one K) on A4
 // decode rows, by shape only: a row's bits never depend on M. impl 3: the weight-streaming kernel (ws) where
 // v2 splits K 4+ ways (+ reduce launch), cannot fuse the siblings in one stripe, or refuses K % 256 (Gemma-4

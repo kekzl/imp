@@ -344,10 +344,11 @@ static void mxfp4_prefill_gemm(const QuantScratch& qs, const WeightHandle& h, co
     }
 }
 
-// gemm.nvfp4_prompt_a16_attn: prompt rows (M>32) of an NVFP4_SFATOM attention projection read the plain
-// NVFP4 bytes (source_data + linear E4M3 source_scales, as smallm_weight_) with FP16 activations.
-static bool prompt_a16_view_ok(const WeightHandle& h, int M, bool on) {
-    return on && is_attn_projection(h.kind) && M > 32 && h.primary_tier == StorageTier::NVFP4_SFATOM &&
+// gemm.nvfp4_prompt_a16_attn: rows from min_rows (prompt_a16_min_rows) of an NVFP4_SFATOM attention
+// projection read the plain NVFP4 bytes (source_data + linear E4M3 source_scales, as smallm_weight_) with
+// FP16 activations.
+static bool prompt_a16_view_ok(const WeightHandle& h, int M, int min_rows) {
+    return min_rows > 0 && M >= min_rows && h.primary_tier == StorageTier::NVFP4_SFATOM &&
            !h.source_released && h.source_data != nullptr && h.source_scales != nullptr &&
            ((h.shape[1] * 2) % 64) == 0 && (h.shape[0] % 8) == 0;
 }
@@ -370,8 +371,8 @@ bool GemmRouter::prefill_routes_nvfp4_sfatom_(TensorID id, int M, const GemmMode
     if (h.primary_tier != StorageTier::NVFP4_SFATOM)
         return false;
     if (prompt_a16_view_ok(h, M,
-                           svc_.dispatch_policy().gemm.nvfp4_prompt_a16_attn ||
-                               attn_a16_declared(h, svc_.model->config())))
+                           prompt_a16_min_rows(h, svc_.model->config(),
+                                               svc_.dispatch_policy().gemm.nvfp4_prompt_a16_attn)))
         return false;
     // #1055: small-M verify chunks divert to the batched NVFP4 GEMV overlay
     // (native branch in gemm_via_handle_) — no SfAtom activation quant.
@@ -720,8 +721,8 @@ DenseGemmFacts GemmRouter::dense_facts_(const WeightHandle& h, const Tensor& inp
                   dp4a_dense_fits(h, ctx, f.M);
     f.prompt_a16_ok = f.in_f16 && f.out_f16 &&
                       prompt_a16_view_ok(h, f.M,
-                                         dispatch_policy().gemm.nvfp4_prompt_a16_attn ||
-                                             attn_a16_declared(h, svc_.model->config())) &&
+                                         prompt_a16_min_rows(h, svc_.model->config(),
+                                                             dispatch_policy().gemm.nvfp4_prompt_a16_attn)) &&
                       input.shape[1] == h.shape[1] * 2 && output.shape[1] == h.shape[0];
     return f;
 }
