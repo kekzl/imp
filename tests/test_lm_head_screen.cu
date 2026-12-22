@@ -44,6 +44,11 @@ int argmax_first(const std::vector<float>& y) {
     return best;
 }
 
+TEST(LmHeadScreenGate, ServesHeadsUpTo2048Wide) {
+    EXPECT_TRUE(lm_head_screen_pays(2048));   // Qwen4-35B-A3B
+    EXPECT_FALSE(lm_head_screen_pays(4096));  // Qwen3-8B
+}
+
 class LmHeadScreen : public ::testing::Test {
 protected:
     static constexpr int V = 248320, K = 2048, kTrials = 6;

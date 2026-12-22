@@ -15,6 +15,11 @@
 
 namespace imp {
 
+// Widest head the screen serves. One greedy stream, off -> on: width 2048 gains on Qwen4, LFM2.5 is neutral;
+// Qwen3-8B (4096) 295 -> 264 tok/s, Qwen3-14B (5120) 175 -> 165; five models of 2688 to 6656 gain nothing.
+constexpr int kLmHeadScreenMaxCols = 2048;
+[[nodiscard]] constexpr bool lm_head_screen_pays(int64_t cols) { return cols <= kLmHeadScreenMaxCols; }
+
 // Load time: c[r] = ||w8_r - w4_r||_2 * (1 + 1e-4) + 1e-3 * (||w8_r||_2 + ||w4_r||_2), w8 = FP8 code * row
 // scale, w4 = the NVFP4 copy (linear micro-scales). The 1e-3 term covers both kernels' FP32 rounding.
 // False (nothing launched): K % 16 or a shape mismatch.

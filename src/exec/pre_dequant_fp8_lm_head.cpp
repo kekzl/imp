@@ -145,7 +145,7 @@ void QuantPipeline::fp8_lm_head_cache_(cudaStream_t stream) {
         "FP8 LM head: [%d x %d] %s -> E4M3 per-row scales (%.1f MiB), all LM-head rows; "
         "source released after load if no path reads it",
         rows, cols, qtype_name(q), total / (1024.0 * 1024.0));
-    if (f16_src && dispatch_policy().gemm.lm_head_screen)
+    if (f16_src && dispatch_policy().gemm.lm_head_screen && lm_head_screen_pays(cols))
         if (!build_lm_head_screen(lm, *wcache_, vram_alloc_, stream))
             IMP_LOG_WARN(
                 "LM head screen: quantize, alloc or launch failed, the full FP8 head serves every row");
