@@ -2,6 +2,10 @@
 
 namespace imp {
 
+// Verify chunks up to this many rows read FP16 activations (batched GEMV) on every step, captured or
+// eager: 4-bit activation rows part from the M=1 decode by up to 8.7 nats (Qwen3.8-27B-NVFP4 json).
+inline constexpr int kSpecVerifyA16MaxRows = 4;
+
 // Per-forward GEMM mode (audit D-7): forward_logits fills it once, every GemmContext carries a copy,
 // GEMM dispatch reads it from the context instead of executor members. All false = prompt prefill.
 struct GemmMode {
@@ -14,6 +18,12 @@ struct GemmMode {
 // so they count as decode rows; M alone cannot tell a decode step from a short prefill (#1897).
 [[nodiscard]] constexpr bool gemm_decode_rows(int n, bool is_prefill, bool spec_verify_chunk) {
     return n > 1 && (!is_prefill || spec_verify_chunk);
+}
+
+// 2..kSpecVerifyA16MaxRows generated rows, verify or batched decode: the row forms with one weight pass
+// whose row r has the M = 1 step's bits.
+[[nodiscard]] constexpr bool few_step_rows(const GemmMode& m, int n) {
+    return (m.spec_verify || m.decode_rows) && n >= 2 && n <= kSpecVerifyA16MaxRows;
 }
 
 // Own FP8 x FP8 small-M GEMM rows: decode / verify rows, or any row when gemm.fp8_smallm_m1 set the

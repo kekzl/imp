@@ -14,6 +14,7 @@
 #include "test_models.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -35,6 +36,7 @@ struct GapLimit {
 };
 constexpr GapLimit kOneRow{1.0f, 0.02};
 constexpr GapLimit kFourRows{8.0f, 0.5};
+constexpr double kRowMeanNats = 0.2;
 constexpr const char* kPrompts[] = {
     "<|im_start|>user\nWhat is 17 * 23? Answer with the number and one sentence.<|im_end|>\n"
     "<|im_start|>assistant\n<think>\n",
@@ -78,14 +80,16 @@ protected:
     }
 
     // rows requests admitted before the first step. forced: teacher-force each row on these tokens and
-    // score them per step (logprobs rows never chain).
-    std::vector<std::shared_ptr<Request>> run(int rows, const std::vector<std::vector<int32_t>>* forced) {
+    // score them per step (logprobs rows never chain). Row i runs prompt first + i.
+    std::vector<std::shared_ptr<Request>> run(int rows, const std::vector<std::vector<int32_t>>* forced,
+                                              int first = 0) {
         std::vector<std::shared_ptr<Request>> reqs;
         for (int i = 0; i < rows; ++i) {
             auto req = std::make_shared<Request>();
             std::vector<int32_t> toks(4096);
             int n = 0;
-            EXPECT_EQ(imp_tokenize(model_, kPrompts[i], toks.data(), &n, static_cast<int>(toks.size())),
+            EXPECT_EQ(imp_tokenize(model_, kPrompts[first + i], toks.data(), &n,
+                                   static_cast<int>(toks.size())),
                       IMP_SUCCESS);
             toks.resize(n > 0 ? n : 0);
             req->input_tokens = std::move(toks);
@@ -96,7 +100,7 @@ protected:
                 req->logprobs = true;
                 req->top_logprobs = 1;
                 // Decode steps take forced tokens; the prefill's own sample stays token 0.
-                const auto& f = (*forced)[static_cast<size_t>(i)];
+                const auto& f = (*forced)[static_cast<size_t>(first) + static_cast<size_t>(i)];
                 if (!f.empty())
                     req->forced_decode.assign(f.begin() + 1, f.end());
             }
@@ -176,6 +180,39 @@ TEST_F(Qwen4PipelineParity, OneRowTokensAreThePerStepArgmax) {
 
 TEST_F(Qwen4PipelineParity, FourRowTokensAreThePerStepArgmax) {
     expect_pipelined_tokens_are_argmax(4, kFourRows);
+}
+
+// The same forced tokens in a batch of 2 to 4 and alone: log-probability of every token, batched vs alone.
+TEST_F(Qwen4PipelineParity, FewRowLogprobsMatchTheOneRowStep) {
+    constexpr int kRows = 4;
+    std::vector<std::vector<int32_t>> text;
+    std::vector<std::shared_ptr<Request>> alone;
+    for (int i = 0; i < kRows; ++i)
+        text.push_back(run(1, nullptr, i).front()->output_tokens);
+    for (int i = 0; i < kRows; ++i)
+        alone.push_back(run(1, &text, i).front());
+    for (int rows = 1; rows <= kRows; ++rows) {
+        const auto batch = run(rows, &text);
+        for (int i = 0; i < rows; ++i) {
+            const auto r = static_cast<size_t>(i);
+            ASSERT_EQ(batch[r]->output_logprobs.size(), alone[r]->output_logprobs.size());
+            double sum = 0.0;
+            float worst = 0.0f;
+            int equal = 0, n = 0;
+            for (size_t k = 1; k < alone[r]->output_logprobs.size(); ++k, ++n) {
+                ASSERT_EQ(batch[r]->output_logprobs[k].text, alone[r]->output_logprobs[k].text);
+                const float d = std::fabs(batch[r]->output_logprobs[k].logprob -
+                                          alone[r]->output_logprobs[k].logprob);
+                sum += d;
+                worst = std::max(worst, d);
+                equal += d == 0.0f ? 1 : 0;
+            }
+            std::printf(
+                "[qwen4-rows] %d rows, row %d: %d tokens, %d bit-equal, mean %.4f, widest %.3f nats\n", rows,
+                i, n, equal, sum / n, worst);
+            EXPECT_LT(sum / n, kRowMeanNats) << rows << " rows, row " << i;
+        }
+    }
 }
 
 }  // namespace imp

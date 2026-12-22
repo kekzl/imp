@@ -4,6 +4,23 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · Qwen4-35B-A3B-NVFP4 at 2 and 3 streams: 409 -> 481 and 558 -> 621 tok/s
+
+RTX 5090, desktop session running (1 stream 292-294 tok/s in both arms, 319 on a quiet host), `imp-server` without n-gram drafts, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill, 3 server starts per arm. main = 7f948ded5.
+
+| Streams | main | this change |
+|---|---:|---:|
+| 1 | 293.8 / 294.0 / 292.5 | 293.8 / 292.2 / 292.6, same text |
+| 2 | 409.8 / 408.5 / 407.6 | 478.1 / 481.7 / 482.4 |
+| 3 | 553.8 / 563.5 / 558.1 | 618.0 / 626.5 / 617.1 |
+| 4 | 695.0 / 684.9 / 680.0 | 699.1 / 691.1 / 694.3 |
+| 8 | 1075.5 | 1072.5 |
+| 1, `mtp_k=2` (6 requests) | 328.5-345.6, mean 339.7 | 342.9-350.2, mean 347.8, same text |
+
+A 2-row step on main spent about 1070 of 4538 us in the hyper-connection reads (norm + inject, cuBLAS down GEMM, split-K reduce, up-mix) and 992 us in five FP8 projections per GDN layer. 2 to 4 decode rows now take the row kernels MTP verify already had (`few_step_rows`, `src/exec/gemm_mode.h`): the hyper-connection reads with one weight pass at 2 and 3 rows, one GEMV over the GDN input pack, the out-projection with the residual in its epilogue, the FP16 pair GEMV. The GDN input prefetch (`gdn.l2_prefetch`) runs at 2 to 4 rows too, which MTP verify also uses.
+
+- Batched vs alone on the same 4 x 95 forced tokens (`Qwen4PipelineParity.FewRowLogprobsMatchTheOneRowStep`), mean difference in nats per row: main 0.0147 / 0.0727 / 0.0420 / 0.1303, now 0.0119 / 0.0676 / 0.0373 / 0.1594. Mean of the four 0.065 -> 0.069, widest single token 3.12 -> 5.81. The attention and expert paths still differ between one row and several.
+
 ## 2026-12-22 · MoE and Mamba2 decode at 2 to 32 streams: Nemotron-3-Nano-30B-A3B-NVFP4 2 streams 549.8 -> 710.6 tok/s
 
 RTX 5090, quiet host, `imp-server` without n-gram drafts, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill. main = e3e2c28b4.

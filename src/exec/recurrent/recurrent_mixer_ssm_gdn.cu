@@ -116,7 +116,8 @@ void GdnLayerPass::input_projection() {
     // A dropped pack (Phase 4b) is served by its FP8 sidecar, which writes F16 only.
     fused_input = (n == 1) && ly.gdn_input_packed.data && mx.svc_.gdn_fused_proj_buf.data &&
                   (!ly.gdn_input_packed.dropped_source || mx.svc_.compute_dtype == QType::F16);
-    // Verify rows (2..4) read the dropped pack's FP8 rows like the M=1 step: row r's bits equal the step's.
+    // Verify and decode rows (2..4) read the dropped pack's FP8 rows like the M=1 step: row r's bits equal
+    // the step's.
     const bool verify_packed = gdn_verify_packed_rows(ly, n, ctx.mode, mx.svc_);
     // Norm fold: only the M=1 fused NVFP4 input GEMV reads a folded `no`; if it declines, the
     // norm runs right before the fallback projections.
@@ -143,6 +144,7 @@ void GdnLayerPass::input_projection() {
         proj = Tensor(gdn_verify_packed_input(ly, no, n, n_heads, inner, conv_channels, mx.svc_, mx.gemm_,
                                               ctx, stream),
                       mx.svc_.compute_dtype, 2, proj_shape, true);
+        mx.l2pf_.fork(mx.svc_, layer, stream);
         dp4a_done = RecurrentMixer::kGdnM1Fused | RecurrentMixer::kGdnGateDone;
         gate_paired = true;
         m1_fused_input = true;  // alpha/beta already in the 4-call layout
