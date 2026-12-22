@@ -18,7 +18,8 @@ RTX 5090 under desktop load (plain Qwen4 299.3-302.1 tok/s, quiet host 317.4), `
 | the same, pp8000 tg256 | 81.51 / 81.95 | 88.06 / 87.46 | - |
 | Qwen3-14B-NVFP4, pp128 tg256 | 158.29 / 158.99 | 162.92 / 162.64 | md5 equal (server) |
 | Qwen3-8B-NVFP4, pp128 tg256, 4 runs per arm | 243.8-262.0 | 264.4-277.6 | - |
-| Qwen3.8-27B-NVFP4, pp128 tg256 | 87.72 / 87.69 | 88.15 / 87.55 | - |
+| Qwen3-8B-NVFP4, `make verify-ab`, 3 pairs vs main | - | +5.15 % (4.31-6.16) | - |
+| Qwen3.8-27B-NVFP4, pp128 tg256 | 87.47 / 88.43 | 87.66 / 88.41 | - |
 
 - Verify rows of the hyper-connections (`src/compute/gated_residual_rows.cu`): one staging of the weights serves 2..3 token rows. hc_read at 3 rows 9.90 -> 1.54 us norm + 5.61 us read, hc_up_mix 4.01 -> 3.63 us, 81 calls each per cycle.
 - PDL launch of the read (weights staged while the norm runs): 393.9 / 395.0 -> 398.1 / 397.7 tok/s.
