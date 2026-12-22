@@ -36,6 +36,7 @@ struct CliArgs : CommonArgs {
     bool temperature_set = false;
     bool top_p_set = false;
     bool top_k_set = false;
+    bool min_p_set = false;
     bool repetition_penalty_set = false;
     int seed = -1;
     float min_p = 0.0f;

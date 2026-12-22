@@ -58,7 +58,7 @@ TEST_F(GenerationConfigTest, AllSamplingFieldsAndEosArray) {
         "do_sample": true,
         "eos_token_id": [151645, 151643],
         "pad_token_id": 151643,
-        "repetition_penalty": 1.05,
+        "min_p": 0.1, "repetition_penalty": 1.05,
         "temperature": 0.7,
         "top_k": 20,
         "top_p": 0.8
@@ -71,9 +71,8 @@ TEST_F(GenerationConfigTest, AllSamplingFieldsAndEosArray) {
     EXPECT_FLOAT_EQ(cfg.top_p, 0.8f);
     EXPECT_EQ(cfg.top_k, 20);
     EXPECT_FLOAT_EQ(cfg.repetition_penalty, 1.05f);
-    ASSERT_EQ(cfg.eos_token_ids.size(), 2u);
-    EXPECT_EQ(cfg.eos_token_ids[0], 151645);
-    EXPECT_EQ(cfg.eos_token_ids[1], 151643);
+    EXPECT_FLOAT_EQ(cfg.min_p, 0.1f);
+    EXPECT_EQ(cfg.eos_token_ids, (std::vector<int32_t>{151645, 151643}));
 }
 
 // do_sample=false overrides whatever temperature was specified — author wants

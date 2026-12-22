@@ -338,7 +338,7 @@ int main(int argc, char** argv) {
     // --bench keeps max_tokens as its decode length.
     params.max_tokens = (args.max_tokens_set || args.bench) ? args.max_tokens : ctx->engine->max_seq_len();
     params.seed = args.seed;
-    params.min_p = args.min_p;
+    params.min_p = args.min_p_set ? args.min_p : sampling.min_p;
     params.typical_p = args.typical_p;
     params.repetition_penalty = args.repetition_penalty_set
                                     ? args.repetition_penalty
