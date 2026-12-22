@@ -140,7 +140,7 @@ public:
                            const GemmMode& mode, cudaStream_t stream);
     // Fused swiglu+quantize when the down projection takes the small-M
     // route (true: tile act scratch holds quantize(so), M > 32); else plain swiglu(). gelu: GeGLU,
-    // small-M rows only (K % 64: Gemma-4 shared down K 2112), else plain geglu().
+    // small-M rows only, else plain geglu().
     [[nodiscard]] bool swiglu_for_smallm_(const Tensor& go, const Tensor& uo, Tensor& so,
                                           TensorID consumer_id, int n, const GemmMode& mode,
                                           cudaStream_t stream, bool gelu = false);
@@ -148,8 +148,7 @@ public:
     // pointers when consumer_id's weight will take the small-M NVFP4 route for
     // [M,K] F16 activations and the scratch fits; nullptr otherwise (caller
     // runs unfused kernels). Never allocates while `stream` is capturing. *act_scale_out: quantize with it.
-    // k_align: K multiple the producer accepts (64 for the norms and GeGLU, 256 for SwiGLU and the FP32
-    // residual).
+    // k_align: K multiple the producer accepts (64: norms and activations, 256: the FP32 residual).
     uint8_t* smallm_producer_xq_(TensorID consumer_id, int M, int K, const GemmMode& mode,
                                  cudaStream_t stream, uint8_t** scales_out, float* act_scale_out,
                                  int k_align = 256);
