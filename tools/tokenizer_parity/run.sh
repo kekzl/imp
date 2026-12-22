@@ -33,9 +33,11 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cp "$HERE/parity.py" "$WORK/"
 docker volume create imp-tokparity-pip >/dev/null
+MOUNTS=(-v /home:/home:ro)
+[ -d /srv/models ] && MOUNTS+=(-v /srv/models:/srv/models:ro)
 
 py() {  # py <args...>: parity.py in the pinned container, models mounted read-only at their paths
-    docker run --rm -v "$WORK":/w -v imp-tokparity-pip:/root/.cache/pip -v /home:/home:ro -e EXTRA="$EXTRA" -w /w "$PY_IMG" \
+    docker run --rm -v "$WORK":/w -v imp-tokparity-pip:/root/.cache/pip "${MOUNTS[@]}" -e EXTRA="$EXTRA" -w /w "$PY_IMG" \
         bash -c "pip -q install $PY_PKGS >/dev/null 2>&1; python parity.py $*"
 }
 
@@ -45,7 +47,7 @@ docker run --rm -v "$TREE":/src -v "$HERE":/h:ro -v "$WORK":/w -w /src --entrypo
        -Wl,-rpath,/usr/local/cuda/targets/x86_64-linux/lib build-dev/libimp.a build-dev/libimp_core.a \
        \$(ls build-dev/_deps/pcre2-build/libpcre2-8.a 2>/dev/null) \
        -L/usr/local/cuda/targets/x86_64-linux/lib -lcudart /usr/local/cuda/targets/x86_64-linux/lib/stubs/libcuda.so \
-       -lcublas -lcublasLt -lculibos -lcudadevrt -lcudart_static -lrt -lpthread -ldl"
+       -lcublas -lcublasLt -ljpeg -lculibos -lcudadevrt -lcudart_static -lrt -lpthread -ldl"
 echo "tree: $TREE @ $(git -C "$TREE" rev-parse --short HEAD)"
 py corpus corpus.bin
 
@@ -53,6 +55,8 @@ for spec in "$@"; do
     model="${spec%%=*}"
     ref="${spec#*=}"
     [ "$ref" = "$spec" ] && ref="$model"
+    # Qwen4 ships its tokenizer.json one level down (imp reads the same directory).
+    [ -f "$ref/tokenizer.json" ] || [ ! -f "$ref/tokenizer-compat/tokenizer.json" ] || ref="$ref/tokenizer-compat"
     name="$(basename "$model")"
     imp_env=()
     if [ "$CHAT" = 1 ]; then
@@ -61,7 +65,7 @@ for spec in "$@"; do
     else
         py hf "$ref/tokenizer.json" > "$WORK/hf.txt" 2>"$WORK/hf.err" || { printf '%-44s ERROR hf: %s\n' "$name" "$(tail -1 "$WORK/hf.err")"; continue; }
     fi
-    docker run --rm -v "$WORK":/w -v /home:/home:ro -w /w "${imp_env[@]}" --entrypoint /w/tok_dump imp:toolchain \
+    docker run --rm -v "$WORK":/w "${MOUNTS[@]}" -w /w "${imp_env[@]}" --entrypoint /w/tok_dump imp:toolchain \
         "$model" corpus.bin > "$WORK/imp.raw" 2>&1 || { printf '%-44s ERROR imp: %s\n' "$name" "$(tail -1 "$WORK/imp.raw")"; continue; }
     grep '^@@ ' "$WORK/imp.raw" | cut -c4- > "$WORK/imp.txt" || true
     extra=""
