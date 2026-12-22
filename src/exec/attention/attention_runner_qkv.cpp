@@ -9,6 +9,8 @@ void AttnLayerPass::project_qkv() {
         project_qkv_mla();
     else
         project_qkv_dense();
+    if (n == 1)
+        ex.dense_l2pf_.fork_attention(ex.svc_, layer, stream);
 }
 
 // MLA (DeepSeek-V2/V3) materialized two-step KV projection.

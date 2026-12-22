@@ -460,6 +460,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/ssm_conv_decode_silu.cu
     src/compute/gated_residual.cu
     src/compute/gated_residual_prefill.cu
+    src/compute/gated_residual_rows.cu
     src/compute/ple.cu
     src/compute/gemma_pli.cu
     src/compute/gdn_factor.cu
@@ -659,6 +660,7 @@ set(IMP_EXEC_SOURCES
     src/exec/ffn_graph_cache.cpp
     src/exec/recurrent/recurrent_mixer_ssm_gdn.cu
     src/exec/recurrent/gdn_l2_prefetch.cpp
+    src/exec/dense_l2_prefetch.cpp
     src/exec/gdn_ragged.cpp
     src/exec/recurrent/recurrent_mixer_kda.cpp
     src/exec/recurrent/recurrent_mixer_shortconv.cpp
@@ -1340,6 +1342,8 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_attn_guard.cpp
         tests/test_mtp_kv_slots.cpp
         tests/test_spec_gates.cpp
+        # gemm.dense_l2_prefetch: range list of the side-stream L2 prefetch.
+        tests/test_l2_prefetch_ranges.cpp
         # Row 125: sampled constrained verify rows emit the eager tokens; constrainer snapshot / restore.
         tests/test_spec_masked_rows.cpp
         tests/test_constraint_snapshot.cpp

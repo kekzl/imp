@@ -72,6 +72,9 @@ struct GEMM {
     // FP16 (gemm_nvfp4_smallm, dequant+HMMA): the M=1 GEMV numerics at 2..32 rows,
     // no sibling-pair launch, no producer-fused quantize. Quality instrument (#2019).
     bool nvfp4_smallm_a4 = true;
+    // Single-row decode of dense NVFP4 layers: while attention runs, a side stream paces its output
+    // projection and the leading gate / up rows (45 MiB) into L2. Bit-identical. Off: no side stream.
+    bool dense_l2_prefetch = true;
     // Prompt rows (M>32) of NVFP4 attention projections keep FP16 activations: W4A16 decode tile
     // (gemm_nvfp4_f16_tile) instead of the NVFP4 act-quant GEMM. Flint: attention A4 adds 0.053 of the
     // 0.126 KL prefill loses to W4A16 (B-85, PERF_LOG 2026-11-18).
