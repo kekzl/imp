@@ -167,6 +167,10 @@ size_t QuantPipeline::expert_cache_ctx_slack_bytes_() const {
                            kv_ceiling_seqs(svc_.kv_ctx_batch, true);
     if (svc_.kv_ctx_batch <= 0 || svc_.kv_ctx_tokens <= 0 || need >= dflt)
         return 0;
+    // No credit for a default context the card never held: Kimi-Linear, 168 KiB per token, got 19.9 GiB and
+    // a KV pool of 256 tokens. The regrow hands out what is free once every workspace stands.
+    if (static_cast<size_t>(dflt) * kv_bytes_per_token_() > vram_planned_free_bytes() / 2)
+        return 0;
     const size_t slack = static_cast<size_t>(dflt - need) * kv_bytes_per_token_();
     IMP_LOG_INFO("Expert cache: +%.0f MiB of KV room unused at %d x %d tokens (default %lld)",
                  slack / (1024.0 * 1024.0), svc_.kv_ctx_tokens, svc_.kv_ctx_batch, dflt);
