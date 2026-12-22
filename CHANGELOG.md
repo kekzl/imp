@@ -38,6 +38,7 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 - decode: Nemotron-3-Nano-30B-A3B-NVFP4 at 2 streams 549.8 -> 710.6 tok/s (1 stream 501 -> 515, 32 streams 2840 -> 3090), LFM2.5-24B 2 streams 662 -> 787, Gemma-4-26B 399 -> 455 (#3684)
 - decode: Qwen4-35B-A3B-NVFP4 at 2 streams 409 -> 481 tok/s, 3 streams 558 -> 621, mtp_k=2 340 -> 348 (#3687)
 - decode: Nemotron-3-Nano-30B-A3B-NVFP4 at 2 streams 711 -> 752 tok/s, 3 streams 890 -> 928, 4 streams 1026 -> 1078 (#3691)
+- Merge remote-tracking branch 'origin/main' into release/v0.81.0
 
 ### Fixed
 - server: tool requests with enable_thinking=false stream from the first word (Qwen4-35B-A3B-NVFP4 tool-result turn first byte 227.1 -> 27.0 ms) (#3650)
@@ -60,6 +61,7 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 - perf: Muse-Glimmer-1.5-30B-NVFP4 decodes 98.6 tok/s on a quiet host (dense L2 prefetch off 93.4), a finer QKV grid is refuted (#3680)
 - config: speculative.token_recycling and speculative.ngram_corpus stay (their 2026-12-31 expiry would have turned the config gate red on 2027-01-01) (#3685)
 - the build has 0 compiler warnings (was 10), two tool-call tests fail on a REASONING segment instead of ignoring it (#3686)
+- release: v0.81.0
 
 ## [0.80.1] - 2026-12-13
 
