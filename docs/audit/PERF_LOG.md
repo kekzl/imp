@@ -12,6 +12,7 @@ RTX 5090 under desktop load (plain Qwen4 299.3-302.1 tok/s, quiet host 317.4), `
 |---|---:|---:|---|
 | Qwen4-35B-A3B-NVFP4, `mtp_k=2`, `ngram=false`, 2 starts per arm | 388.7 / 388.6 | 407.9 / 402.1 | md5 equal |
 | the same, 4 starts, plain beside it 299.3-301.9 | - | 401.7-405.2 | md5 equal to plain |
+| Quiet host, `mtp_k=2` on defaults, 4 starts, 2 requests per chat ([GOAL](../GOAL.md) method), plain beside it 319.0-319.1 | - | 426.3-426.7 | md5 equal to plain, 24 of 24 |
 | Qwen4-35B-A3B-NVFP4, plain, 2 starts per arm | 301.6 / 302.1 | 301.4 / 301.7 | - |
 | Muse-Glimmer-1.5-30B-NVFP4, `gemm.dense_l2_prefetch` off / on, 2 starts per arm | 86.4 / 87.3 | 92.0 / 92.6 | md5 equal per prompt date (below) |
 | the same, `imp-cli --bench` pp128 tg256 | 91.40 / 89.93 | 95.25 / 94.91 | - |
@@ -25,6 +26,7 @@ RTX 5090 under desktop load (plain Qwen4 299.3-302.1 tok/s, quiet host 317.4), `
 - PDL launch of the read (weights staged while the norm runs): 393.9 / 395.0 -> 398.1 / 397.7 tok/s.
 - Dense prefetch (`src/exec/dense_l2_prefetch.h`): 45 MiB per layer paced into L2 while attention leaves DRAM idle (Muse 35 of 205 us per layer).
 - Refuted: a second prefetch fork before QKV (Muse QKV 21.8 -> 16.9 us, the norm before it 3.6 -> 9.8 us); prefetch unpaced or at 200 ns: no gain; more than 40 % of the gate / up rows (Qwen3-8B 248.7-263.9 vs 256.2-257.3 off); the norm inside every read block (9.66 us); `mtp_k=3` 364.7 / 363.4 vs `mtp_k=2` 389.4 / 389.9.
+- Refuted on the quiet host (`mtp_k=2`, controls 425.4 / 425.7 tok/s, one start per arm): FP8 GEMV with all weight loads issued before the PDL wait on GDN out-projection 427.4, plus attention rows 428.9, plus M = 1 kernels 428.1, plus the shared-expert FP16 pair 426.1; plain decode with it 313.3 / 309.2 vs 318.5 / 318.7 and other text, although the kernels alone were bit-equal. Prefetch of `out_proj` in the scan window 421.6, plus the hc MLP weights 419.6. Expert gather with 16 or 64 flat blocks 426.5. Conv window commit inside the tile kernel 428.5.
 - Muse text hashes hold for one date: its chat template writes `Current date`, a run across midnight UTC changes the prompt (same image, 2026-12-21 vs 2026-12-22: 9f8f061b vs ecc7f70a) and the cached prefix (128 -> 32 tokens).
 
 ## 2026-12-21 · Qwen4-35B-A3B: speculative.mtp_k=2 over 24 held-out prompts (greedy 379.4 -> 400.9, sampled 303.0 -> 396.9 tok/s)
