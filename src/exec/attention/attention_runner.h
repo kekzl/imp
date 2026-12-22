@@ -10,6 +10,7 @@
 #include "core/kv_fp8_scale.h"
 #include "core/tensor.h"
 #include "core/tensor_kind.h"
+#include "exec/dense_l2_prefetch.h"
 #include "exec/exec_services.h"
 #include "exec/layer_shape.h"
 #include "memory/device_owned.h"
@@ -43,6 +44,7 @@ public:
     // Per-layer attention sub-pass (attention_runner.cpp): carves the attention views of the shared
     // workspace, then runs AttnLayerPass.
     void run_attention(int layer, const InferenceState& state, cudaStream_t stream);
+    DenseL2Prefetch& dense_l2_prefetch() { return dense_l2pf_; }
 
     // Set KV layer mapping (must be called before forward pass for hybrid models)
     // Also sizes the per-KV-layer FP8 scale vectors (scale 1.0, uncalibrated). attention_runner_kv_write.cu.
@@ -245,6 +247,7 @@ private:
     ExecSteering& steering_;
     NormFold& fold_;
     RecurrentMixer& recurrent_;
+    DenseL2Prefetch dense_l2pf_;  // gemm.dense_l2_prefetch
 
     // StreamingLLM (sinks + window). 0 = disabled.
     int streaming_n_sinks_ = 0;

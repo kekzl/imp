@@ -25,7 +25,33 @@ __global__ void l2_prefetch_kernel(const char* __restrict__ p, size_t lines, uns
     }
 }
 
+// Lane t of the grid takes every (grid threads)-th line of the concatenated ranges.
+__global__ void l2_prefetch_ranges_kernel(L2PrefetchRanges r, unsigned sleep_ns) {
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    size_t i = (static_cast<size_t>(blockIdx.x) * blockDim.x) + threadIdx.x;
+#pragma unroll  // compile-time k: a runtime index copies the list to the stack (104 B)
+    for (int k = 0; k < L2PrefetchRanges::kMax; k++) {
+        if (k >= r.n)
+            return;
+        const char* p = r.p[k];
+        const size_t lines = r.lines[k];
+        for (; i < lines; i += stride) {
+            asm volatile("prefetch.global.L2::evict_last [%0];" ::"l"(p + (i * 128)));
+            if (sleep_ns)
+                __nanosleep(sleep_ns);
+        }
+        i -= lines;
+    }
+}
+
 }  // namespace
+
+void l2_prefetch_ranges(const L2PrefetchRanges& r, int blocks, cudaStream_t stream, unsigned sleep_ns) {
+    if (r.n == 0 || blocks <= 0)
+        return;
+    l2_prefetch_ranges_kernel<<<blocks, 256, 0, stream>>>(r, sleep_ns);
+    IMP_CUDA_CHECK_LAUNCH();
+}
 
 void l2_prefetch(const void* p, size_t bytes, int blocks, cudaStream_t stream, unsigned sleep_ns) {
     if (p == nullptr || bytes == 0 || blocks <= 0)
