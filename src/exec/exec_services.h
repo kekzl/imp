@@ -98,7 +98,7 @@ struct ExecServices {
     const DeviceOwned<float>& longrope_short_freqs;
     const DeviceOwned<float>& longrope_long_freqs;
     const int& longrope_orig_max_pos;
-    const int& mla_absorb_max_seq;
+    const int& max_ctx_tokens;
     // recurrent/: row count, dump step, SSM slot map, ssm_* views, GDN workspaces
     const int& cur_n_tokens;
     const int& cur_decode_step;

@@ -3,6 +3,7 @@
 #include "model/model.h"
 #include "quant/nvfp4_gemm.h"
 #include "compute/fp4_attn_geometry.h"
+#include "compute/mla_latent_shape.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -135,10 +136,8 @@ ExecShape exec_shape_of(const Model& model) {
     s.qk_nope_head_dim = cfg.qk_nope_head_dim;
     s.v_head_dim = cfg.v_head_dim;
     s.parallel_block = cfg.parallel_block;
-    // max_batch_size, use_fp8_prefill and mla_absorb are filled by the caller: the model
-    // knows neither the batch nor the runtime config. mla_absorb matters because the
-    // absorbed latent cache is orders of magnitude larger than the MLA quartet, so the plan
-    // can treat it as neither always-on nor always-off.
+    s.mla_latent_kv = cfg.mla_latent_kv;
+    // max_batch_size and use_fp8_prefill are filled by the caller: the model knows neither.
     for_each_weight(model, [&](const Tensor& t) {
         const Dims d = weight_dims(t);
         if (d.valid())
@@ -534,7 +533,9 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
     // head_dim halves each. Was the one exec/ buffer left out of the T2 migration because it
     // grows and "a bump arena strands it"; true of intermediate takes, not of taking the
     // bound once, so it's charged here at that size (A7 step 4b.2, AUDIT B13).
-    if (shape.capture_ctx_cap > 0 && shape.kv_heads_max > 0 && shape.head_dim_max > 0) {
+    // MLA never captures a chunk (WorkspacePlanner::chunk_capture_supported).
+    if (shape.capture_ctx_cap > 0 && shape.kv_heads_max > 0 && shape.head_dim_max > 0 &&
+        shape.kv_lora_rank <= 0) {
         const size_t ctx = static_cast<size_t>(shape.capture_ctx_cap);
         out.chunk_capture = (2 * ctx * static_cast<size_t>(shape.kv_heads_max) *
                              static_cast<size_t>(shape.head_dim_max) * sizeof(uint16_t)) +
@@ -566,17 +567,14 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
         const size_t q_lora = static_cast<size_t>(std::max(shape.q_lora_rank, 0));
         out.mla_scratch += (T * 2 * q_lora) + (kTakeAlign * static_cast<size_t>(q_lora > 0));
 
-        // Absorbed-decode latent cache: sized from the FULL sequence length, NOT max_tokens
-        // (mla_absorb_max_seq_ is deliberately uncapped where max_tokens_ clamps at 4096).
-        // Charged only when the opt-in flag is on; charging it always would reserve this on
-        // every DeepSeek load.
-        if (shape.mla_absorb) {
-            const int effective = (max_seq_len > 0) ? max_seq_len : shape.max_seq_len_cfg;
-            const size_t absorb_seq = static_cast<size_t>(effective > 0 ? effective : 4096);
-            out.mla_scratch += static_cast<size_t>(shape.n_layers) * absorb_seq * kva_out * 2;
-            out.mla_scratch += static_cast<size_t>(shape.n_heads) * absorb_seq * sizeof(float);
-            out.mla_scratch += 2 * kTakeAlign;
-        }
+        if (shape.mla_latent_kv)
+            out.mla_scratch += mla_latent_scratch_bytes(std::max(shape.max_batch_size, 8),
+                                                        {.n_heads = shape.n_heads,
+                                                         .rope_dim = shape.qk_rope_head_dim,
+                                                         .nope_dim = shape.qk_nope_head_dim,
+                                                         .v_dim = shape.v_head_dim,
+                                                         .kv_lora = shape.kv_lora_rank}) +
+                               kTakeAlign;
     }
 
     // Parallel-block residual pair (take_parallel_block_buffers_): two takes, no degradation.
@@ -620,12 +618,11 @@ int exec_max_tokens(const Model& model, int max_seq_len) {
 int exec_max_weight_k(const Model& model) { return exec_max_weight_k(exec_shape_of(model)); }
 
 ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len, int max_batch_size, bool use_fp8_prefill,
-                            bool mla_absorb, int capture_ctx_cap, int kv_block_size, bool ra2_prefill,
-                            bool apa_prefill, bool apa_tile_cache) {
+                            int capture_ctx_cap, int kv_block_size, bool ra2_prefill, bool apa_prefill,
+                            bool apa_tile_cache) {
     ExecShape shape = exec_shape_of(model);
     shape.max_batch_size = max_batch_size;
     shape.use_fp8_prefill = use_fp8_prefill;
-    shape.mla_absorb = mla_absorb;
     shape.ra2_prefill = ra2_prefill;
     shape.apa_prefill = apa_prefill;
     shape.apa_tile_cache = apa_tile_cache;

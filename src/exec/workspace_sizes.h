@@ -66,15 +66,14 @@ struct ExecShape {
     int mmvq_max_expert_down_k = 0;  // max expert_down_packed shape[2], 0 when dense
     int n_experts_active = 0;        // top_k; the MoE down projection quantizes that many
     bool has_sub5bit_dense = false;  // any dense Q4_K/Q5_K weight — gates the prefill pair
-    // MLA (DeepSeek) QKV scratch, and the opt-in absorbed-decode latent cache.
-    // n_layers is only read by the absorb term, which is per-layer.
     int n_layers = 0;
+    // MLA (DeepSeek) QKV scratch and the latent-KV decode scratch.
     int kv_lora_rank = 0;  // > 0 IS the is_mla() predicate (model_config.h)
     int q_lora_rank = 0;   // > 0: q_a scratch [max_tokens, q_lora_rank] (V3, GLM)
     int qk_rope_head_dim = 0;
     int qk_nope_head_dim = 0;
     int v_head_dim = 0;
-    bool mla_absorb = false;  // dispatch_policy().attention.mla_absorb
+    bool mla_latent_kv = false;   // ModelConfig::mla_latent_kv: decode scratch
     bool ra2_prefill = false;     // dispatch_policy().attention.ra2_prefill
     bool apa_prefill = false;     // dispatch_policy().attention.apa_eps > 0
     bool apa_tile_cache = false;  // and attention.apa_tile_cache
@@ -135,9 +134,8 @@ struct ExecT2Demand {
     // DRY-penalty staging (compute/sampling_penalties.cu): max_seq_len token
     // ids + their float penalties, taken once at engine init.
     size_t dry_penalty = 0;
-    // MLA QKV scratch (kv_a + latent + k_rope + kv_b), plus the absorbed-decode
-    // latent cache and its score scratch when attention.mla_absorb is on. Zero on
-    // every non-MLA model, which is every model except DeepSeek's.
+    // MLA QKV scratch (kv_a + latent + k_rope + kv_b), plus the decode scratch
+    // of the latent KV (compute/mla_latent.h) when it is on. Zero on every non-MLA model.
     size_t mla_scratch = 0;
     // The cuBLASLt workspace and algo-selection bench scratch gemm_init() takes: a fixed
     // 96 MiB, independent of the model, since cuBLASLt's workspace is a ceiling offered to
@@ -195,13 +193,13 @@ int exec_max_tokens(const Model& model, int max_seq_len);
 // Largest logical K across the weight tensors the MMVQ / dequant paths see.
 int exec_max_weight_k(const Model& model);
 
-// The batch, the FP8 prefill decision, and attention.mla_absorb are engine/runtime-
-// config facts, not model facts, and three tenants are sized from them; the caller
+// The batch and the FP8 prefill decision are engine/runtime-
+// config facts, not model facts, and tenants are sized from them; the caller
 // passes them rather than this header reaching for a global (there is no process-global
 // RuntimeConfig, it is per-Engine by design).
 ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len, int max_batch_size, bool use_fp8_prefill,
-                            bool mla_absorb = false, int capture_ctx_cap = 0, int kv_block_size = 0,
-                            bool ra2_prefill = false, bool apa_prefill = false, bool apa_tile_cache = false);
+                            int capture_ctx_cap = 0, int kv_block_size = 0, bool ra2_prefill = false,
+                            bool apa_prefill = false, bool apa_tile_cache = false);
 ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len, int max_batch_size);
 
 // Batch defaults to 1 (i.e. the max_logit_tokens floor of 8).

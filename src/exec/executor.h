@@ -373,7 +373,7 @@ private:
     // workspace/ (WorkspacePlanner) owns the buffer behind it and fills or clears it.
     Nvfp4DequantWorkspace nvfp4_dequant_ws_;
 
-    int mla_absorb_max_seq_ = 0;  // rows of attention().mla_absorb_cache_ per layer
+    int max_ctx_tokens_ = 0;  // the served context, not clamped like max_tokens_
     // The MLA QKV quartet is the one T2 tenant with no null-tolerant consumer, so
     // an arena that cannot serve it fails the load instead of handing out a
     // pointer the KV projection will dereference (A7 step 4b.2, I6).
@@ -526,7 +526,7 @@ private:
                       longrope_short_freqs_,
                       longrope_long_freqs_,
                       longrope_orig_max_pos_,
-                      mla_absorb_max_seq_,
+                      max_ctx_tokens_,
                       cur_n_tokens_,
                       cur_decode_step_,
                       ssm_layer_map_,

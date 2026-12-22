@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include "exec/workspace_sizes.h"
+#include "compute/mla_latent_shape.h"
+#include "model/model_config.h"
 
 using namespace imp;
 
@@ -457,33 +459,34 @@ TEST(ExecT2Demand, MlaQuartetIsChargedOnlyForAnMlaShapeAndFollowsMaxTokens) {
     EXPECT_GT(exec_t2_demand(wide, 1024).mla_scratch, exec_t2_demand(s, 1024).mla_scratch * 4);
 }
 
-// The absorbed latent cache can reach a GiB and is sized from mla_absorb_max_seq_ (the FULL
-// sequence length), deliberately uncapped where max_tokens_ clamps at 4096; charging from
-// max_tokens would under-reserve 8x at a 32k context (#1103 failure class).
-TEST(ExecT2Demand, MlaAbsorbCacheIsOptInAndSizedFromTheFullSequenceNotMaxTokens) {
+// The latent KV pool needs one decode scratch, sized from the batch and never from the context.
+TEST(ExecT2Demand, MlaLatentDecodeScratchFollowsTheBatchNotTheContext) {
     ExecShape s = dense_shape();
-    s.n_heads = 16;
-    s.n_layers = 27;
+    s.n_heads = 32;
     s.kv_lora_rank = 512;
     s.qk_rope_head_dim = 64;
     s.qk_nope_head_dim = 128;
     s.v_head_dim = 128;
 
     const size_t off = exec_t2_demand(s, 32768).mla_scratch;
-    s.mla_absorb = true;
+    s.mla_latent_kv = true;
     const size_t on = exec_t2_demand(s, 32768).mla_scratch;
+    const MlaLatentShape shape{.n_heads = 32, .rope_dim = 64, .nope_dim = 128, .v_dim = 128, .kv_lora = 512};
+    EXPECT_EQ(on - off, mla_latent_scratch_bytes(8, shape) + 256);  // floor of 8 rows
+    EXPECT_LT(on - off, 16ull * 1024 * 1024);
+    EXPECT_EQ(exec_t2_demand(s, 131072).mla_scratch, on);
+}
 
-    const size_t cache = 27ull * 32768 * 576 * 2;   // n_layers x max_seq x row_w, fp16
-    const size_t scores = 16ull * 32768 * sizeof(float);
-    EXPECT_EQ(on - off, cache + scores + 2 * 256);
-    EXPECT_GT(on - off, 900ull * 1024 * 1024)
-        << "974 MiB on a 27-layer DeepSeek at ctx 32k — the one tenant here at that scale";
-
-    // max_tokens caps at 4096, so a term sized from it would be 8x too small here.
-    EXPECT_GT(on - off, 8ull * 27 * 4096 * 576 * 2 - 1);
-
-    // And it follows the context, unlike the quartet.
-    EXPECT_LT(exec_t2_demand(s, 4096).mla_scratch, on);
+// Kimi-Linear: 1 x 288 per plane instead of 32 x 192, 1/21 of the pool.
+TEST(MlaLatentKv, PoolRowIsTheLatentPlusTheRopeKey) {
+    ModelConfig c;
+    c.n_heads = c.n_kv_heads = 32;
+    c.head_dim = 192;
+    c.kv_lora_rank = 512;
+    c.qk_rope_head_dim = 64;
+    EXPECT_EQ(c.kv_pool_heads() * c.kv_pool_head_dim(), 32 * 192);
+    c.mla_latent_kv = true;
+    EXPECT_EQ(c.kv_pool_heads() * c.kv_pool_head_dim(), 288);
 }
 
 TEST(ExecT2Demand, SplitkFollowsHeadsBatchAndContextAndCapsAt128Splits) {

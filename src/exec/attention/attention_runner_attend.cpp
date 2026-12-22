@@ -19,7 +19,7 @@
 #include "compute/dispatch_record.h"  // resolved-path recording (#1205)
 #include "compute/kv_gather.h"
 #include "compute/mla_kv_assemble.h"
-#include "compute/mla_absorb.h"
+#include "exec/attention/mla_latent_kv.h"
 #include "exec/sparse_attn_select.h"
 #include "core/cuda_errors.h"
 #include "core/log_once.h"
@@ -311,19 +311,6 @@ void AttnLayerPass::prepare_attention() {
     // virtual extra softmax column. Only the cuBLAS prefill softmax and the
     // FP16 paged decode kernel understand them; prefill forces cuBLAS when sinks are present.
     attn_sinks = prof.learned_attn_sinks ? ly.attn_sinks.data : nullptr;
-
-    // MLA absorbed-decode (opt-in): populates the per-layer latent cache with
-    // this step's RMSNorm'd latent + post-RoPE decoupled key for BOTH prefill
-    // and decode, so the cache is warm before the first decode step. Single-sequence only.
-    mla_absorb_active = attention_section(ex.svc_.dispatch_policy()).mla_absorb && cfg.is_mla() &&
-                        ex.mla_absorb_cache_.data() != nullptr && state.n_sequences == 1;
-    if (mla_absorb_active) {
-        half* cache_layer = ex.mla_absorb_cache_.data() +
-                            (static_cast<size_t>(layer) * ex.mla_absorb_layer_stride_);
-        mla_latent_cache_write(ex.mla_latent_buf_.data(), static_cast<const half*>(kk.data), cache_layer,
-                               state.positions, n, nh, hd, cfg.qk_rope_head_dim, cfg.kv_lora_rank,
-                               ex.svc_.mla_absorb_max_seq, stream);
-    }
 }
 
 // Decode attention for `sub_n` one-token rows (decode_attend, executor_attention_decode.cpp): ragged

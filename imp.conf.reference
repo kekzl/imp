@@ -378,11 +378,11 @@ apa_tile_cache       = false
 # (tiled, O(n) memory) instead of the materialized cuBLAS S-matrix path.
 # -1 = auto (derived from the cuBLAS S-matrix VRAM cap).
 fmha_prefill_threshold = -1
-# MLA absorbed-decode latent KV cache (DeepSeek-V2/V3): decode stores only the
-# compressed latent + decoupled RoPE key and runs the mathematically-equivalent
-# absorbed attention (~9x smaller per-token KV). Prefill stays materialized;
-# single-sequence only (falls back to materialized otherwise). Opt-in.
-mla_absorb           = false
+# MLA models (Kimi-Linear, DeepSeek-V2, GLM-4.7-Flash, Ling-3.0): the KV pool keeps the
+# compressed latent + RoPE key per token instead of per-head K/V (Kimi-Linear 8 KiB for
+# 168 KiB per token). Decode attends over the latents, prefill expands one layer's past at a
+# time. Needs f16 KV and the 512 + 64 geometry; other models keep per-head K/V.
+mla_absorb           = true
 # Max VRAM (MiB) for the materialized cuBLAS-attention S-matrix; caps how
 # long prefill stays on the fast cuBLAS path before falling back to FMHA.
 attn_scores_mib      = 384

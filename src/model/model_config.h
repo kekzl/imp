@@ -151,6 +151,19 @@ struct ModelConfig {
     // this ratio isn't double-applied.
     float mla_mscale_num = 1.0f;
     bool is_mla() const { return kv_lora_rank > 0; }
+    // Settled at init (resolve_mla_latent_kv): the KV pool keeps [latent | RoPE key], half of it per plane.
+    bool mla_latent_kv = false;
+    // One token's row in each plane (K, V) of the KV pool.
+    int kv_pool_heads() const { return mla_latent_kv ? 1 : n_kv_heads; }
+    int kv_pool_head_dim() const {
+        if (mla_latent_kv)
+            return (kv_lora_rank + qk_rope_head_dim) / 2;
+        return head_dim > 0 ? head_dim : (n_heads > 0 ? d_model / n_heads : 0);
+    }
+    // FP16 K + V a prefill chunk expands per past token beside a latent pool (one layer at a time).
+    size_t mla_expand_bytes_per_token() const {
+        return mla_latent_kv ? size_t{4} * static_cast<size_t>(n_heads) * static_cast<size_t>(head_dim) : 0;
+    }
     int first_k_dense_replace = 0;  // layers [0, k) use dense FFN even in a MoE model
     // NoPE attention (Nemotron-H family): attention layers use NO rotary
     // embedding — position is carried by the recurrent (Mamba) layers.

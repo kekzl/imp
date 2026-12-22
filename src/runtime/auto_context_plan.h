@@ -29,17 +29,24 @@ struct KvGatherCharge {
 };
 inline constexpr size_t kKvGatherGrowStep = 64ULL << 20;
 
+// The whole context as FP16 K and V: 2 x n_kv_heads x head_dim x 2 B per token plus one grow step per plane.
+// Also what a chunk holds over an MLA latent pool, which it expands back to K and V.
+constexpr KvGatherCharge kv_gather_charge_whole(int block_size, int n_kv_heads, int head_dim) {
+    const size_t row = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim) * 2;
+    return {.keep_bytes = 2 * kKvGatherGrowStep, .per_block = 2 * static_cast<size_t>(block_size) * row};
+}
+
 // windowed (HD=256 FA2 on every attention layer, fa2_kv_window.h): window + chunk rows per plane plus the FA2
 // window state (rows rounded to 128, f32 PV bound: (hd + 8) x 4 B per row and head), whatever the context.
-// Else the whole context: 2 x n_kv_heads x head_dim x 2 B per token plus one grow step per plane.
+// Else the whole context (above).
 // Qwen4-35B-A3B: 2048 B/token next to 5760 unwindowed.
 constexpr KvGatherCharge kv_gather_charge(QType kv_dtype, int block_size, int n_kv_heads, int head_dim,
                                           bool windowed, int chunk_rows, int n_heads) {
     if (kv_dtype == QType::F16 || block_size <= 0 || n_kv_heads <= 0 || head_dim <= 0)
         return {};
-    const size_t row = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim) * 2;
     if (!windowed)
-        return {.keep_bytes = 2 * kKvGatherGrowStep, .per_block = 2 * static_cast<size_t>(block_size) * row};
+        return kv_gather_charge_whole(block_size, n_kv_heads, head_dim);
+    const size_t row = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim) * 2;
     const size_t chunk = static_cast<size_t>(std::max(chunk_rows, 0));
     const size_t rows = static_cast<size_t>(kv_window_rows(n_kv_heads, head_dim, block_size)) + chunk;
     const size_t plane = (rows * row + kKvGatherGrowStep - 1) / kKvGatherGrowStep * kKvGatherGrowStep;
@@ -48,11 +55,15 @@ constexpr KvGatherCharge kv_gather_charge(QType kv_dtype, int block_size, int n_
     return {.keep_bytes = (2 * plane) + state, .per_block = 0};
 }
 
+// An MLA latent pool beside host experts: 1 GiB with the prefill expansion on Kimi-Linear (32 KiB per token).
+inline constexpr int kLatentContextFloor = 32768;
+
 struct AutoContextInput {
     size_t free_for_kv = 0;         // install free VRAM minus the weights and the decode caches
     size_t expert_full_bytes = 0;   // device expert cache with a slot for every host expert, 0 = none
     int expert_share_pct = 0;       // share of free_for_kv the cache keeps at least
     size_t kv_bytes_per_token = 0;  // K+V data and scales over the attention layers
+    int context_floor = 0;          // context kept beside the expert cache, 0 = expert_context_floor
     double kv_use = 0.75;           // share of the KV room the context is sized to (0.75 x vram.kv_fraction)
     int model_ctx = 0;              // the checkpoint's declared context
     int arch_cap = 0;               // auto_max_seq_len_cap, 0 = kAutoMaxSeqLenCap
@@ -88,7 +99,10 @@ constexpr AutoContextPlan plan_auto_context(const AutoContextInput& in) {
         // room / 100 * (100 - pct) stays the KV side, byte for byte as before the full-coverage plan.
         const size_t pct = static_cast<size_t>(std::clamp(in.expert_share_pct, 0, 100));
         const size_t share = std::min(room - room / 100 * (100 - pct), in.expert_full_bytes);
-        const int floor_tokens = std::min(in.model_ctx, expert_context_floor(room, in.kv_bytes_per_token));
+        const int floor_tokens = std::min(in.model_ctx,
+                                          in.context_floor > 0
+                                              ? in.context_floor
+                                              : expert_context_floor(room, in.kv_bytes_per_token));
         // + one token of KV: the round trip through kv_use must not land a token below the floor.
         const size_t floor_kv = static_cast<size_t>(static_cast<double>(floor_tokens) *
                                                     static_cast<double>(in.kv_bytes_per_token) / in.kv_use) +

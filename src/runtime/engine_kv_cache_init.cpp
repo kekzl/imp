@@ -16,6 +16,7 @@
 #include "memory/library_reserve_cache.h"
 #include "memory/plan.h"
 #include "memory/ssm_state_size.h"
+#include "exec/attention/mla_latent_kv.h"
 #include "exec/expert_batch_policy.h"
 #include "runtime/plan_shadow.h"
 #include "runtime/prompt_tail.h"  // base_prefill_chunk
@@ -257,7 +258,7 @@ void load_library_reserve(const KvInitCtx& c, const std::function<uint64_t()>& f
 size_t sparse_minmax_plan_bytes(const KvInitCtx& c, int head_dim, bool swa_active) {
     const auto& at = *c.rc.attention;
     if ((at.sparse_topk_tokens > 0 || at.sparse_prefill_topk_tokens > 0) &&
-        !sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.is_mla() && at.mla_absorb,
+        !sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.mla_latent_kv,
                                c.rc.speculative->token_recycling) &&
         c.mcfg.head_dim_per_layer.empty() && !swa_active)
         return KVCache::minmax_block_bytes(c.mcfg.n_kv_heads, head_dim);
@@ -567,7 +568,7 @@ void log_kv_pool_summary(const KvInitCtx& c, const KvShape& kv, int max_blocks) 
         "(layers=%d/%d, kv_heads=%d, head_dim=%d, block_size=%d)",
         max_blocks, static_cast<double>(max_blocks) * kv.kv_bs,
         static_cast<double>(total_kv) / (1024.0 * 1024.0), dtype_name(kv_dtype), kv.n_kv_layers,
-        c.mcfg.n_layers, c.mcfg.n_kv_heads, kv.head_dim, kv.kv_bs);
+        c.mcfg.n_layers, c.mcfg.kv_pool_heads(), kv.head_dim, kv.kv_bs);
 }
 
 // Per-layer KV shape path (Gemma 4 dual attention geometry): build per-layer
@@ -601,8 +602,8 @@ std::unique_ptr<KVCache> make_kv_cache(const KvInitCtx& c, const KvShape& kv, VR
                                          blocks, kv.kv_bs, alloc, per_layer_swa,
                                          kv.swa_active ? swa_max_blocks : 0, ceiling);
     }
-    return std::make_unique<KVCache>(n_kv_layers, mcfg.n_kv_heads, kv.head_dim, c.rt.kv_cache_dtype, blocks,
-                                     kv.kv_bs, alloc, ceiling);
+    return std::make_unique<KVCache>(n_kv_layers, mcfg.kv_pool_heads(), kv.head_dim, c.rt.kv_cache_dtype,
+                                     blocks, kv.kv_bs, alloc, ceiling);
 }
 
 // #1662: a pool that does not fit is a smaller pool, not a dead process.
@@ -681,7 +682,7 @@ void enable_sparse_key_minmax(const KvInitCtx& c, KVCache& kv_cache) {
     const auto& at = *c.rc.attention;
     if (at.sparse_topk_tokens <= 0 && at.sparse_prefill_topk_tokens <= 0)
         return;
-    const char* refuse = sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.is_mla() && at.mla_absorb,
+    const char* refuse = sparse_minmax_refusal(c.rt.kv_cache_dtype, c.mcfg.mla_latent_kv,
                                                c.rc.speculative->token_recycling);
     if (refuse) {
         IMP_LOG_WARN("attention.sparse_topk_tokens=%d / sparse_prefill_topk_tokens=%d ignored: %s",
@@ -898,16 +899,14 @@ bool Engine::init_kv_cache() {
     const KvInitCtx ctx{*model_, mcfg, config_, rt_, runtime_config_};
     const InitResolveCtx ictx{*model_, config_, runtime_config_, rt_, init_plan_};
     KvShape kv;
-    kv.head_dim = mcfg.head_dim > 0 ? mcfg.head_dim : (mcfg.d_model / mcfg.n_heads);
+    kv.head_dim = mcfg.kv_pool_head_dim();
     kv.layer_map = map_kv_layers(*model_, inkling_kv_layers(ictx, executor_.get()), kv.n_kv_layers);
     const int n_kv_layers = kv.n_kv_layers;
-    const int head_dim = kv.head_dim;
 
     // Resolved in resolve_kv_block_size (init/init_resolver.cpp) before the executor sizes its
     // workspaces - anything sized there needs the real value, not kKVBlockSize.
     // Fallback keeps this function correct if that resolver was skipped.
-    if (rt_.kv_block_size <= 0)
-        rt_.kv_block_size = kKVBlockSize;
+    rt_.kv_block_size = rt_.kv_block_size > 0 ? rt_.kv_block_size : kKVBlockSize;
     const int kv_bs = rt_.kv_block_size;
     kv.kv_bs = kv_bs;
     // A decode step's table holds kv_ahead_tokens more rows (Inkling lookahead).
@@ -925,7 +924,7 @@ bool Engine::init_kv_cache() {
     kv.swa_active = swa_sizing_active_;
     kv.swa_live_tokens = swa_sizing_active_ ? swa_window_max_ + swa_slack_tokens_ + swa_burst_cap_tokens_ : 0;
     rt_.swa_shared_tokens = swa_sizing_active_ ? swa.chunk_extra_tokens : 0;
-    kv.layer_block_bytes = kv_block_bytes_layer_mean(mcfg, rt_.kv_cache_dtype, kv_bs, head_dim,
+    kv.layer_block_bytes = kv_block_bytes_layer_mean(mcfg, rt_.kv_cache_dtype, kv_bs, kv.head_dim,
                                                      kv.swa_active);
 
     // VRAM budget: KV charges the full measured cache demand, phase 3 floors at
@@ -945,7 +944,7 @@ bool Engine::init_kv_cache() {
     const size_t live_free = effective_free_vram();
     EngineConfig plan_cfg = resolved_engine_config(config_, rt_);  // the planner prices what runs (rt_)
     plan_cfg.use_cuda_graphs = rt_.cuda_graphs;
-    auto vram_budget = compute_vram_budget(*model_, plan_cfg, n_kv_layers, head_dim,
+    auto vram_budget = compute_vram_budget(*model_, plan_cfg, n_kv_layers, kv.head_dim,
                                            live_free > mtp_workspace_planned_bytes
                                                ? live_free - mtp_workspace_planned_bytes
                                                : 0,
@@ -956,7 +955,7 @@ bool Engine::init_kv_cache() {
     // lazily on each Q8_0 weight's first prefill, so uncapped the cache would
     // take whatever KV leaves free, varying per start (#1899). Set before sizing.
     mmq_q8_imma_set_plane_budget(vram_budget.imma_plane_bytes);
-    kv.minmax_bytes_per_layer = sparse_minmax_plan_bytes(ctx, head_dim, kv.swa_active);
+    kv.minmax_bytes_per_layer = sparse_minmax_plan_bytes(ctx, kv.head_dim, kv.swa_active);
 
     const size_t distributable = effective_free_vram();
     const size_t spec_decode_bytes =
@@ -1003,7 +1002,8 @@ bool Engine::init_kv_cache() {
     executor_->quant_pipeline().pre_dequant_weights(stream_, vram_budget);
     // After pre-dequant (layer-indexed weight caches are TensorID-keyed from here) and before the KV
     // map and recurrent state, which were sized over the executed layers already.
-    if (!looped_engine_expand(looped_.get(), *model_, *executor_, stream_))
+    if (!mla_latent_weights_ready(*model_) ||
+        !looped_engine_expand(looped_.get(), *model_, *executor_, stream_))
         return false;
     dequant_done_ = true;
 

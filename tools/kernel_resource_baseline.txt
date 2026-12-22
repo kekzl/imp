@@ -68,6 +68,7 @@ void imp::wdq_tile::gemm_wdq_f16_tile_kernel<imp::f16_tile::Cfg<128, 64, 3, fals
 void imp::wdq_tile::gemm_wdq_f16_tile_kernel<imp::f16_tile::Cfg<128, 64, 3, false, 0, 128>, imp::(anonymous namespace)::KqDec<false> >	sm_120a	128	16	0
 void imp::wdq_tile::gemm_wdq_f16_tile_kernel<imp::f16_tile::Cfg<128, 64, 3, false, 0, 128>, imp::(anonymous namespace)::KqDec<true> >	sm_120a	128	16	0
 void imp::fmha_sm120_fa2_kernel_2cta<128, 64, false, 64, false, false>	sm_120a	128	8	0
+imp::(anonymous namespace)::attend_split_k	sm_120a	124	16	0
 void imp::(anonymous namespace)::gemv_dp4a_rows_kernel<imp::DequantTraits<(imp::DPQTag)6>, false, 4>	sm_120a	96	16	0
 void imp::(anonymous namespace)::gemv_dp4a_rows_kernel<imp::DequantTraits<(imp::DPQTag)6>, true, 4>	sm_120a	96	16	0
 void imp::paged_attention_splitk_fp8_tile_gqa_kernel<128>	sm_120a	80	32	0

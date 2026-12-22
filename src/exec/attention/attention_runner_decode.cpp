@@ -10,21 +10,15 @@ namespace imp {
 // own (block tables, context lens, positions start at its first sequence).
 void AttnLayerPass::decode_attend(const InferenceState& sub_state, int sub_n, int row_begin, Tensor sub_q,
                                   Tensor sub_k, Tensor sub_v, Tensor sub_ao, const int* sub_block_tables) {
-    // MLA absorbed decode (opt-in attention.mla_absorb): runs the
-    // mathematically-equivalent absorbed attention directly from the latent
-    // cache (written just before this branch) - no full K/V materialization,
-    // no paged cache read. Single-token decode (n==1) only; multi-token (spec) falls through to the
-    // materialized paged path.
-    if (mla_absorb_active && sub_n == 1) {
-        decode_mla_absorbed(sub_state, sub_q, sub_ao);
-        return;
-    }
-
     // Decode: write new token's K/V to cache first
     if (rope_k_deferred) {
         decode_write_kv_rope(sub_state, sub_n, sub_k, sub_v, sub_block_tables);
     } else {
         ex.write_kv_cache(layer, sub_state, stream, row_begin, sub_n);
+    }
+    if (cfg.mla_latent_kv) {
+        decode_mla_latent(sub_state, sub_q, sub_ao, sub_block_tables);
+        return;
     }
 
     // Paged attention: Q shape depends on batch size
@@ -108,29 +102,6 @@ void AttnLayerPass::decode_attend(const InferenceState& sub_state, int sub_n, in
 
     // Clear L2 persistence hint (weights loaded next need L2 space)
     clear_l2_persist(stream);
-}
-
-void AttnLayerPass::decode_mla_absorbed(const InferenceState& sub_state, const Tensor& sub_q,
-                                        const Tensor& sub_ao) {
-    half* cache_layer = ex.mla_absorb_cache_.data() +
-                        static_cast<size_t>(layer) * ex.mla_absorb_layer_stride_;
-    // ao is [n, nh*hd]; the absorbed kernel writes nh*v_head_dim compact
-    // (same layout the paged decode kernel produces), narrowed downstream.
-    mla_absorbed_decode({.q = static_cast<const half*>(sub_q.data),
-                         .kv_b = static_cast<const half*>(ly.kv_b_proj.data),
-                         .cache = cache_layer,
-                         .out = static_cast<half*>(sub_ao.data),
-                         .scores = ex.mla_absorb_scores_.data(),
-                         .context_lens = sub_state.context_lens,
-                         .n_heads = nh,
-                         .head_dim = hd,
-                         .rope_dim = cfg.qk_rope_head_dim,
-                         .nope_dim = cfg.qk_nope_head_dim,
-                         .kv_lora_rank = cfg.kv_lora_rank,
-                         .v_head_dim = cfg.v_head_dim,
-                         .max_seq = ex.svc_.mla_absorb_max_seq,
-                         .scale = scale,
-                         .stream = stream});
 }
 
 // Fused: apply RoPE to K during KV cache write (saves 1 kernel launch)

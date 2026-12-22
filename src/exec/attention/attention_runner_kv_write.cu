@@ -2,6 +2,7 @@
 // Handles all KV cache dtype paths: TurboQuant, INT4, INT8, FP8, FP16.
 
 #include "exec/attention/attention_runner.h"
+#include "exec/attention/mla_latent_kv.h"
 #include "exec/activation_calibrator.h"
 #include "exec/gemm/gemm_router.h"
 #include "exec/inference_state.h"
@@ -221,6 +222,14 @@ void AttentionRunner::write_kv_cache(int layer, const InferenceState& state, cud
             block_tables = bt_swa_flat;
     } else if (state.block_tables_swa != nullptr && layer_swa) {
         block_tables = state.block_tables_swa;
+    }
+    if (cfg.mla_latent_kv) {
+        const auto row0 = static_cast<ptrdiff_t>(row_begin);
+        mla_latent_write(mla_latent_buf_.data() + (row0 * cfg.kv_lora_rank),
+                         mla_rope_key_ + (row0 * mla_rope_stride_), mla_rope_stride_, positions, n,
+                         /*tables_per_row=*/wr_n_seq > 1, mla_shape_of(cfg),
+                         mla_cache_view(*cache, kv_layer, block_tables, wr_max_blocks), stream);
+        return;
     }
     int nkv = 0;
     int hd = 0;
