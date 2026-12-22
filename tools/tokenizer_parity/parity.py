@@ -6,6 +6,7 @@
   parity.py chat <model_dir>                  transformers apply_chat_template ids per conversation
   parity.py compare <imp.txt> <hf.txt> [tok]  summary line; with tokenizer.json, print the diffs
 """
+import contextlib
 import hashlib
 import os
 import random
@@ -90,7 +91,8 @@ def main():
             print(" ".join(str(i) for i in tok.encode(t, add_special_tokens=False).ids))
     elif mode == "chat":
         from transformers import AutoTokenizer
-        tok = AutoTokenizer.from_pretrained(sys.argv[2])
+        with contextlib.redirect_stdout(sys.stderr):  # the custom-code prompt is not a record
+            tok = AutoTokenizer.from_pretrained(sys.argv[2])
         for c in CONVS:
             ids = tok.apply_chat_template(c, add_generation_prompt=True, tokenize=True)
             if not isinstance(ids, list):
