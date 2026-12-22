@@ -10,7 +10,9 @@ TTFT, inter-token latency and mid-stream failures are observable.
 Serves GET / from --html so the page runs same-origin, as in production.
 Prompt keywords steer a run: nothink, length, thinkonly, fail400, fail500,
 failmid (socket dropped after 12 tokens), slow (2.5 s TTFT), long, big,
-fast (3x token rate, no stall), deepthink (long reasoning, for end_thinking).
+fast (3x token rate, no stall), deepthink (long reasoning, for end_thinking), rich (every markdown
+block), clock (an HTML page for the preview), quicksort (the docs
+screenshots), spec (drafted tokens in usage), empty (no text at all).
 Naming a model with loaded=false swaps it in after --swap-delay seconds;
 --boot-delay N answers /v1/models with an empty list for N seconds;
 --answer-file / --reasoning-file replace the built-in texts (README capture).
@@ -34,7 +36,8 @@ MOCK_LAYERS = 24  # logit lens rows
 STATE = {"loaded": None, "boot_until": 0.0, "lock": threading.Lock(), "started": time.time()}
 # /metrics counters; energy integrates power (idle vs streaming) between reads.
 METRICS = {"requests": 0, "failed": 0, "prompt": 0, "completion": 0, "cached": 0, "active": 0,
-           "energy": 0.0, "energy_t": time.monotonic(), "last_ttft_ms": 0, "decoded": 0, "durations": []}
+           "energy": 0.0, "energy_t": time.monotonic(), "last_ttft_ms": 0, "decoded": 0, "durations": [],
+           "spec": {"drafted": 0, "accepted": 0, "emitted": 0, "verify_steps": 0}}
 ACTIVE = {}  # request id -> threading.Event set by end_thinking
 
 
@@ -74,6 +77,87 @@ That covers it. Tell me if you want the long version, which also handles `a < b 
 """
 
 
+RICH = """# Lists, quotes and tables
+
+1. First step, with a nested list:
+   - a bullet with `code`
+   - another one, **bold** and ~~struck~~
+2. Second step:
+
+   ```yaml
+   server:
+     port: 8080  # local only
+   ```
+
+3. Third step
+
+- [x] done item
+- [ ] open item
+
+> A quoted line that goes on
+> over two lines.
+
+> [!WARNING]
+> Force-pushing rewrites history.
+
+| Engine | Speed | Notes |
+|:--|--:|:-:|
+| imp | 400 | a \\| b |
+| other | 210 | `x | y` |
+
+Inline math $e^{i\\pi} + 1 = 0$ and a bare link https://example.com/a_b_c.
+
+```diff
+- old line
++ new line
+```
+"""
+
+SORT = """All three sort by comparison. They differ in the worst case and in the memory they need.
+
+| Algorithm | Average time | Worst case | Extra memory |
+|:--|:-:|:-:|:-:|
+| quicksort | O(n log n) | O(n²) | O(log n) |
+| mergesort | O(n log n) | O(n log n) | O(n) |
+| heapsort | O(n log n) | O(n log n) | O(1) |
+
+```python
+def quicksort(xs):
+    if len(xs) < 2:
+        return xs
+    pivot, rest = xs[0], xs[1:]
+    left = [x for x in rest if x < pivot]
+    right = [x for x in rest if x >= pivot]
+    return quicksort(left) + [pivot] + quicksort(right)
+```
+
+A random pivot makes the O(n²) case unlikely in practice.
+"""
+
+CLOCK = """Here is the page.
+
+```html
+<!doctype html>
+<title>Clock</title>
+<style>body { display: grid; place-items: center; height: 100vh; margin: 0; background: #14181d } circle { fill: #f4efe6 }</style>
+<svg viewBox="0 0 200 200" width="320">
+  <circle cx="100" cy="100" r="92"/>
+  <g id="ticks" stroke="#14181d" stroke-width="3"></g>
+  <line id="h" x1="100" y1="100" x2="100" y2="54" stroke="#14181d" stroke-width="7" stroke-linecap="round"/>
+  <line id="m" x1="100" y1="100" x2="100" y2="30" stroke="#14181d" stroke-width="4" stroke-linecap="round"/>
+</svg>
+<script>
+  for (let i = 0; i < 12; i++) ticks.innerHTML += `<line x1="100" y1="14" x2="100" y2="24" transform="rotate(${i * 30} 100 100)"/>`;
+  const now = new Date();
+  h.setAttribute("transform", `rotate(${now.getHours() * 30 + now.getMinutes() / 2} 100 100)`);
+  m.setAttribute("transform", `rotate(${now.getMinutes() * 6} 100 100)`);
+</script>
+```
+
+Press **Preview** to see it run.
+"""
+
+
 def tokenize(text):
     # ~4 chars per token, but keep whitespace attached like a BPE would.
     out, cur = [], ""
@@ -85,6 +169,14 @@ def tokenize(text):
     if cur:
         out.append(cur)
     return out
+
+
+def capabilities(model):
+    """handlers.cpp capabilities_json, cut to what the page reads. gemma: refuses the residual extensions."""
+    yes, no = {"supported": True}, {"supported": False}
+    ext = no if "gemma" in model.lower() else yes
+    return {"image_input": no if "llama" in model.lower() else yes, "thinking": no if "llama" in model.lower() else yes,
+            "imp_extensions": {"logit_lens": ext, "sae": ext, "lora": yes, "control_vector": ext, "phrase_ban": ext, "cfg": yes}}
 
 
 class H(BaseHTTPRequestHandler):
@@ -150,6 +242,9 @@ class H(BaseHTTPRequestHandler):
         for le in ("0.5", "1", "2.5", "5", "10", "30", "60", "+Inf"):
             n = len(durs) if le == "+Inf" else sum(1 for d in durs if d <= float(le))
             lines.append(('imp_request_duration_seconds_bucket{le="%s"}' % le, n))
+        for src in ("mtp", "ngram"):  # metrics_memory.cpp spec_source
+            sp = METRICS["spec"] if src == "mtp" else {"drafted": 0, "accepted": 0, "emitted": 0, "verify_steps": 0}
+            lines += [("imp_spec_%s_%s_total" % (src, k), v) for k, v in sp.items()]
         lines += [("imp_request_duration_seconds_sum", round(sum(durs), 3)), ("imp_request_duration_seconds_count", len(durs)),
                   ("imp_decode_batch_rows_total", METRICS["decoded"])]
         if not ARGS.no_power:
@@ -211,11 +306,12 @@ class H(BaseHTTPRequestHandler):
             if not self._booting():
                 for m in ARGS.models:
                     entry = {"id": m, "object": "model", "created": int(time.time()), "owned_by": "imp",
-                             "loaded": m == STATE["loaded"]}
+                             "loaded": m == STATE["loaded"], "max_model_len": 131072}
                     if m == STATE["loaded"]:
                         entry["max_model_len"] = ARGS.ctx
                         entry["meta"] = {"n_ctx_train": ARGS.ctx,
                                          "reasoning_effort": {"values": ["xhigh", "medium", "low"], "default": "xhigh"}}
+                        entry["capabilities"] = capabilities(m)  # handlers.cpp capabilities_json
                     data.append(entry)
             self._json(200, {"object": "list", "data": data})
         else:
@@ -319,6 +415,14 @@ class H(BaseHTTPRequestHandler):
                                            "images_seen": int(has_image)}, indent=1))
         elif has_image:
             content = tokenize("I see the picture you attached: a small pink imp holding a fireball. " + ANSWER[:200])
+        elif "rich" in low:
+            content = tokenize(RICH)
+        elif "quicksort" in low:
+            content = tokenize(SORT)
+        elif "clock" in low:
+            content = tokenize(CLOCK)
+        elif "empty" in low:
+            content = []
         elif "long" in low:
             content = tokenize(ANSWER * 6)
         elif "big" in low:
@@ -435,6 +539,13 @@ class H(BaseHTTPRequestHandler):
                     usage["prompt_tokens_details"] = {"cached_tokens": cached}
                 if reasoning:
                     usage["completion_tokens_details"] = {"reasoning_tokens": len(reasoning)}
+                if "spec" in low and body.get("speculative") is not False:  # handlers_internal.h add_spec_usage_
+                    steps = max(1, n_emitted // 2)
+                    sp = {"drafted": steps * 2, "accepted": n_emitted - steps, "emitted": n_emitted, "verify_steps": steps}
+                    usage.setdefault("completion_tokens_details", {}).update({"imp_spec_" + k: v for k, v in sp.items()})
+                    with STATE["lock"]:
+                        for k, v in sp.items():
+                            METRICS["spec"][k] += v
                 frame(None, usage=usage)
             data = b"data: [DONE]\n\n"
             self.wfile.write(("%x\r\n" % len(data)).encode() + data + b"\r\n0\r\n\r\n")

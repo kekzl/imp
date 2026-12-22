@@ -49,6 +49,11 @@ CASES = [
     ("6 lens tops, wire form", "[chat([answer({ lt: 6, wire: true })])]", False),
     ("9 SAE features", "[chat([answer({ sae: 9 })])]", False),
     ("9 SAE features, wire form", "[chat([answer({ sae: 9, wire: true })])]", False),
+    ("64 versions of an answer", "[chat([{ ...answer(), alts: [null, ...tops(63, () => [answer()])] }])]", True),
+    ("65 versions of an answer", "[chat([{ ...answer(), alts: [null, ...tops(64, () => [answer()])] }])]", False),
+    ("10001 messages, hidden in versions", "[chat([{ ...answer(), alts: [null, tops(10000, () => ({ role: 'user', content: 'a' }))] }])]", False),
+    ("6 top logprobs inside a version", "[chat([{ ...answer(), alts: [null, [answer({ lp: 6 })]] }])]", False),
+    ("100 versions deep", "[chat([tops(100, () => 0).reduce((m) => ({ role: 'assistant', content: 'x', alts: [null, [m]] }), answer())])]", False),
     ("malformed rows pass to sanitizeConv", "[chat([{ role: 'assistant', content: 'x', logprobs: [7, null], lens: [3], sae: ['x'] }])]",
      True),
 ]
@@ -92,6 +97,15 @@ def main():
                                                    "logprobs": [["a", -0.1, [["t", -1]] * 5]]}]}]})
         text = import_file("ok.json", ok.encode())
         check("file within the caps imports", text.startswith("Imported 1 chat"), text)
+        # Foreign keys and wrong types inside versions must not reach the page.
+        evil = json.dumps({"conversations": [{"title": "Evil", "messages": [
+            {"role": "user", "content": "hi", "images": ["https://example.com/track.png"]},
+            {"role": "assistant", "content": "<img src=x onerror=alert(1)>", "model": {"a": 1}, "cut": "<b>", "evil": 1,
+             "stats": {"tps": "9", "trace": ["x", 1]}, "alts": [7, None, "x", [], [{"role": "system", "content": "x"}]]}]}]})
+        import_file("evil.json", evil.encode())
+        got = page.evaluate("() => cur.messages[1]")
+        check("hostile fields dropped", got is not None and "evil" not in got and "model" not in got and "cut" not in got and "alts" not in got, got)
+        check("remote image dropped, markup inert", page.evaluate("() => !log.querySelector('.body img')"))
         browser.close()
     print("FAILS:", fails)
     sys.exit(1 if fails else 0)

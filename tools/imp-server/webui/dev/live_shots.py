@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docs screenshots (docs/webui*.png) against a live imp-server: one real chat, four captures.
+"""Docs screenshots (docs/webui*.png) against an imp-server or dev/mock_server.py: one chat, four captures.
 
 The page itself comes from the mounted index.html (page.route), the API from the server, so the
 captures show the working tree's UI with real numbers without restarting the server.
@@ -42,10 +42,11 @@ with sync_playwright() as p:
     page.evaluate("() => { document.getElementById('log').scrollTop = 0; }")
     time.sleep(0.4)
     page.screenshot(path=f"{OUT}/webui.png")
+    page.click("#open-panel")
     page.click("#tab-srv")
     time.sleep(3.5)
     page.screenshot(path=f"{OUT}/webui-server.png")
-    page.click("#tab-run")
+    page.click("#open-panel")
     page.emulate_media(color_scheme="light")
     time.sleep(0.4)
     page.screenshot(path=f"{OUT}/webui-light.png")
