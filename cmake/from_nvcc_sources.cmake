@@ -116,6 +116,7 @@ set(IMP_FROM_NVCC_SOURCES
     tests/test_looped_kernels.cpp
     tests/test_lora_rows.cpp
     tests/test_mla_kernels.cpp
+    tests/test_mla_latent.cpp
     tests/test_mma_peak_saturated.cpp
     tests/test_mmq_imma_gguf_smallm.cpp
     tests/test_mmq_q8_imma.cpp
