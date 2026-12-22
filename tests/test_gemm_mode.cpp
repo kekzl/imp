@@ -4,7 +4,10 @@
 #include <gtest/gtest.h>
 
 #include "exec/gemm_context.h"
+#include "exec/gemm/smallm_producers.h"
 #include "exec/gemm_mode.h"
+#include "exec/moe/moe_router_route.h"
+#include "model/model.h"
 #include "exec/quant_scratch.h"
 #include "exec/weight_caches.h"
 
@@ -107,6 +110,29 @@ TEST(GemmMode, DerivedContextsKeepTheMode) {
         EXPECT_TRUE(c.mode.decode_rows);
         EXPECT_TRUE(c.spec_verify_small_m);
     }
+}
+
+// Decode rows take the one-read router GEMV only at its widths; verify rows always need the one-row logits.
+TEST(GemmMode, RouteFewRows) {
+    const imp::GemmMode decode{.decode_rows = true}, verify{.spec_verify = true};
+    EXPECT_TRUE(imp::route_few_rows(decode, 2, 2688));
+    EXPECT_TRUE(imp::route_few_rows(decode, 4, 2048));
+    EXPECT_FALSE(imp::route_few_rows(decode, 5, 2688));
+    EXPECT_FALSE(imp::route_few_rows(decode, 1, 2688));
+    EXPECT_FALSE(imp::route_few_rows(decode, 2, 1024));
+    EXPECT_TRUE(imp::route_few_rows(verify, 2, 1024));
+    EXPECT_FALSE(imp::route_few_rows(imp::GemmMode{}, 2, 2688));  // prompt rows
+}
+
+// Gemma-4 rewrites the MoE norm buffer for the shared expert: a quantize of the first norm would be stale.
+TEST(GemmMode, MoeNormHasNoConsumerWithASecondPreNorm) {
+    imp::TransformerLayer ly;
+    ly.w_up_shared_id = 7;
+    EXPECT_EQ(imp::moe_norm_consumer(ly), 7);
+    float w = 0.0f;
+    ly.ffn_pre_norm_2.data = &w;
+    EXPECT_EQ(imp::moe_norm_consumer(ly), imp::kInvalidTensorID);
+    ly.ffn_pre_norm_2.data = nullptr;
 }
 
 }  // namespace

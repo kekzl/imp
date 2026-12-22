@@ -6,6 +6,7 @@
 // before the PDL wait. Nemotron-3-Nano decode (8 groups of 512): the legacy kernel took 2.22 us per layer.
 #include "compute/ssm.h"
 #include "compute/ssm_group_rmsnorm.h"
+#include "quant/nvfp4_pack.cuh"
 #include "core/log_once.h"
 #include "core/logging.h"
 #include "core/pdl_device.cuh"
@@ -58,11 +59,12 @@ namespace {
 
 constexpr int kRegThreads = 256;
 
-template <int E>
-__global__ void __launch_bounds__(kRegThreads) group_rmsnorm_fp16_reg_kernel(const half* x,
-                                                                             const half* __restrict__ weight,
-                                                                             half* out, int total_dim,
-                                                                             int n_groups, float eps) {
+// kQuant: each run of 16 threads also packs its rounded outputs for the small-M NVFP4 GEMM, bit-equal to
+// quantize_fp16_to_nvfp4_into on the stored row.
+template <int E, bool kQuant>
+__global__ void __launch_bounds__(kRegThreads) group_rmsnorm_fp16_reg_kernel(
+    const half* x, const half* __restrict__ weight, half* out, int total_dim, int n_groups, float eps,
+    uint8_t* __restrict__ xq_packed, uint8_t* __restrict__ xq_scales, float act_scale) {
     constexpr int kGroup = kRegThreads * E;
     constexpr int kWarps = kRegThreads / 32;
     const int t = static_cast<int>(threadIdx.x);
@@ -110,16 +112,36 @@ __global__ void __launch_bounds__(kRegThreads) group_rmsnorm_fp16_reg_kernel(con
     __syncthreads();
     const float rms = s_rms;
 #pragma unroll
-    for (int e = 0; e < E; ++e)
-        out[offset + t + (e * kRegThreads)] = __float2half(__half2float(xv[e]) * rms * __half2float(wv[e]));
+    for (int e = 0; e < E; ++e) {
+        const half r = __float2half(__half2float(xv[e]) * rms * __half2float(wv[e]));
+        const int64_t at = static_cast<int64_t>(offset) + t + (static_cast<int64_t>(e) * kRegThreads);
+        out[at] = r;
+        if constexpr (kQuant) {
+            const float v = __half2float(r);
+            float amax = fabsf(v);
+#pragma unroll
+            for (int off = 8; off > 0; off >>= 1)
+                amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+            const float odd = __shfl_xor_sync(0xffffffffu, v, 1);
+            uint8_t s8;
+            const float inv = 1.0f / (act_scale * nvfp4_encode_micro_scale(amax, act_scale, &s8));
+            if ((t & 1) == 0)
+                xq_packed[at >> 1] = nvfp4_pack_pair_hw(v * inv, odd * inv);
+            if ((t & 15) == 0)
+                xq_scales[at >> 4] = s8;
+        }
+    }
 }
 
 template <int E>
 void launch_reg(const half* x, const half* w, half* out, int n_tokens, int total_dim, int n_groups, float eps,
-                cudaStream_t stream) {
-    pdl::enable_kernel(group_rmsnorm_fp16_reg_kernel<E>);
-    pdl::launch(group_rmsnorm_fp16_reg_kernel<E>, dim3(n_tokens, n_groups), dim3(kRegThreads), size_t(0),
-                stream, x, w, out, total_dim, n_groups, eps);
+                cudaStream_t stream, uint8_t* xq_packed = nullptr, uint8_t* xq_scales = nullptr,
+                float act_scale = 1.0f) {
+    auto* const kernel = xq_packed != nullptr ? group_rmsnorm_fp16_reg_kernel<E, true>
+                                              : group_rmsnorm_fp16_reg_kernel<E, false>;
+    pdl::enable_kernel(kernel);
+    pdl::launch(kernel, dim3(n_tokens, n_groups), dim3(kRegThreads), size_t(0), stream, x, w, out, total_dim,
+                n_groups, eps, xq_packed, xq_scales, act_scale);
 }
 
 }  // namespace
@@ -168,6 +190,35 @@ void group_rmsnorm(const Tensor& x, const Tensor& weight, Tensor& out, int n_gro
         return;
     }
     IMP_CUDA_CHECK_LAUNCH();
+}
+
+bool group_rmsnorm_nvfp4(const Tensor& x, const Tensor& weight, Tensor& out, uint8_t* xq_packed,
+                         uint8_t* xq_scales, int n_groups, float eps, cudaStream_t stream, float act_scale) {
+    const int n_tokens = static_cast<int>(x.shape[0]);
+    const int total_dim = static_cast<int>(x.shape[1]);
+    if (xq_packed == nullptr || xq_scales == nullptr || n_groups <= 0 || total_dim % n_groups != 0)
+        return false;
+    const auto* xp = static_cast<const half*>(x.data);
+    const auto* wp = static_cast<const half*>(weight.data);
+    auto* op = static_cast<half*>(out.data);
+    switch (total_dim / n_groups) {
+        case 256:
+            launch_reg<1>(xp, wp, op, n_tokens, total_dim, n_groups, eps, stream, xq_packed, xq_scales,
+                          act_scale);
+            break;
+        case 512:
+            launch_reg<2>(xp, wp, op, n_tokens, total_dim, n_groups, eps, stream, xq_packed, xq_scales,
+                          act_scale);
+            break;
+        case 1024:
+            launch_reg<4>(xp, wp, op, n_tokens, total_dim, n_groups, eps, stream, xq_packed, xq_scales,
+                          act_scale);
+            break;
+        default:
+            return false;
+    }
+    IMP_CUDA_CHECK_LAUNCH();
+    return true;
 }
 
 }  // namespace imp

@@ -140,10 +140,18 @@ public:
                            const GemmMode& mode, cudaStream_t stream);
     // Fused swiglu+quantize when the down projection takes the small-M
     // route (true: tile act scratch holds quantize(so), M > 32); else plain swiglu(). gelu: GeGLU,
-    // small-M rows only (K % 64: Gemma-4 shared down K 2112), else plain geglu().
+    // small-M rows only, else plain geglu().
     [[nodiscard]] bool swiglu_for_smallm_(const Tensor& go, const Tensor& uo, Tensor& so,
                                           TensorID consumer_id, int n, const GemmMode& mode,
                                           cudaStream_t stream, bool gelu = false);
+    // Producer-fusion gate + scratch handout: returns the xq packed/scales
+    // pointers when consumer_id's weight will take the small-M NVFP4 route for
+    // [M,K] F16 activations and the scratch fits; nullptr otherwise (caller
+    // runs unfused kernels). Never allocates while `stream` is capturing. *act_scale_out: quantize with it.
+    // k_align: K multiple the producer accepts (64: norms and activations, 256: the FP32 residual).
+    uint8_t* smallm_producer_xq_(TensorID consumer_id, int M, int K, const GemmMode& mode,
+                                 cudaStream_t stream, uint8_t** scales_out, float* act_scale_out,
+                                 int k_align = 256);
 
     // ── FFN gate/up/down (gemm_router_smallm.cpp, gemm_router_dispatch.cpp) ──
     // Gate + up GEMMs (NVFP4 act-quant dedupe). SwiGLU quant epilogue: the up epilogue writes the down
@@ -241,14 +249,6 @@ private:
     // M>1 GEMM on an FP8-tier weight: FP8 x FP8 cuBLASLt, else (native) FP16 dequant scratch.
     void gemm_fp8_prefill_(const WeightHandle& h, const FP8CacheEntry& e, const Tensor& input, Tensor& output,
                            const GemmContext& ctx);
-    // Producer-fusion gate + scratch handout: returns the xq packed/scales
-    // pointers when consumer_id's weight will take the small-M NVFP4 route for
-    // [M,K] F16 activations and the scratch fits; nullptr otherwise (caller
-    // runs unfused kernels). Never allocates while `stream` is capturing. *act_scale_out: quantize with it.
-    // k_align: K multiple the producer accepts (256 for the norm producers, 64 for GeGLU).
-    uint8_t* smallm_producer_xq_(TensorID consumer_id, int M, int K, const GemmMode& mode,
-                                 cudaStream_t stream, uint8_t** scales_out, float* act_scale_out,
-                                 int k_align = 256);
     [[nodiscard]] float act_scale_of_(TensorID id) const;  // WeightHandle::act_scale, 1.0 for an invalid id
     // A producer stamped `no` for (w, n): the consumer skips its norm (and residual save).
     [[nodiscard]] bool prenorm_matches_(const Tensor& w, const Tensor& no, int n) const {

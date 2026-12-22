@@ -230,6 +230,11 @@ void ssm_scan_prefill(const SsmScanPrefillArgs& a);
 // (dim=n_groups*group_size); weight:[dim]; out same shape as x.
 void group_rmsnorm(const Tensor& x, const Tensor& weight, Tensor& out, int n_groups, float eps,
                    cudaStream_t stream);
+// group_rmsnorm + the small-M NVFP4 activation quantize of its rounded output, bit-equal to the two launches.
+// False (nothing launched) for a group size without a register form (256, 512, 1024).
+[[nodiscard]] bool group_rmsnorm_nvfp4(const Tensor& x, const Tensor& weight, Tensor& out, uint8_t* xq_packed,
+                                       uint8_t* xq_scales, int n_groups, float eps, cudaStream_t stream,
+                                       float act_scale);
 
 // Standalone SiLU: out[i] = x[i] * sigmoid(x[i])
 void silu_inplace(Tensor& x, cudaStream_t stream);

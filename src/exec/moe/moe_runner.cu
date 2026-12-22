@@ -10,10 +10,12 @@
 #include "exec/moe/moe_runner.h"
 #include "exec/activation_calibrator.h"
 #include "exec/gemm/gemm_router.h"
+#include "exec/gemm/smallm_producers.h"
 #include "exec/quant_scratch.h"
 #include "exec/weight_handle.h"
 #include "model/model.h"
 #include "exec/executor_kernels.h"
+#include "exec/moe/moe_router_route.h"
 #include "exec/moe/moe_runner_internal.h"
 #include "exec/moe/moe_runner_kernels.cuh"
 #include "exec/gemm_context.h"
@@ -215,13 +217,12 @@ void MoeRunner::moe_ffn_phase2_state_and_norm_(int layer, cudaStream_t stream, M
         rmsnorm_quantize_q8_1(static_cast<const half*>(ctx.h.data), static_cast<const half*>(norm_w.data),
                               svc_.qscratch.q8_1_buf.data(), svc_.qscratch.d8_buf.data(),
                               static_cast<half*>(ctx.no.data), ctx.d, ctx.eps, stream, svc_.norm_w_off);
-    } else {
+    } else if (ctx.gemma4_fp32_norm) {
         // Gemma-4 FP32 accum: read FP32 residual directly to avoid FP16 round-trip.
-        if (ctx.gemma4_fp32_norm) {
-            gemm_.moe_fp32_prenorm_(norm_w, ctx, prenormed, stream);
-        } else {
-            rmsnorm(ctx.h, norm_w, ctx.no, ctx.eps, stream, svc_.norm_w_off);
-        }
+        gemm_.moe_fp32_prenorm_(norm_w, ctx, prenormed, stream);
+    } else {
+        gemm_.rmsnorm_for_smallm_(ctx.h, norm_w, ctx.no, moe_norm_consumer(ly), ctx.n, ctx.eps, ctx.mode,
+                                  stream, svc_.norm_w_off);
     }
 }
 
@@ -325,7 +326,7 @@ void MoeRunner::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnCont
                                                moe_grouped_will_use_device_args_(layer, ctx)));
     route_quant_ = gate_up_q.x != nullptr ? &gate_up_q : nullptr;
     route_rows_unsorted_ = rows_unsorted;
-    route_verify_rows_ = ctx.mode.spec_verify;
+    route_few_rows_ = route_few_rows(ctx.mode, ctx.n, ctx.d);
     compute_moe_routing(layer, stream, ctx.n, ctx.d, ctx.ne, ctx.top_k, router_in, ctx.fp32_gate_logits_ready,
                         ctx.will_decode_fast, router_bias_ptr, use_sigmoid, norm_weights, ctx.routing);
     ctx.gate_up_quantized = route_quantized_;

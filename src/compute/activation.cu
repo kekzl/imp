@@ -285,8 +285,11 @@ static void dispatch_gated_activation(const Tensor& gate, const Tensor& up, Tens
 
 // Fused SwiGLU / GeGLU + NVFP4 quantize (batched-decode producer fusion for down-proj input).
 // One thread per 16-value micro-block: act(gate)*up rounded to FP16 (bit-identical to
-// swiglu_fp16_kernel / geglu_fp16_kernel), packed like quantize_nvfp4_kernel at act_scale.
-template <bool kGelu>
+// swiglu_fp16_kernel / geglu_fp16_kernel / relu_sqr_inplace_fp16_kernel, up only), packed like
+// quantize_nvfp4_kernel at act_scale.
+enum class QuantAct : uint8_t { SWIGLU, GEGLU, RELU_SQR };
+
+template <QuantAct kAct>
 __global__ void gated_fp16_nvfp4_kernel(const __half* __restrict__ gate, const __half* __restrict__ up,
                                         __half* __restrict__ out, uint8_t* __restrict__ xq_packed,
                                         uint8_t* __restrict__ xq_scales, int64_t total_mb, float act_scale) {
@@ -298,10 +301,10 @@ __global__ void gated_fp16_nvfp4_kernel(const __half* __restrict__ gate, const _
     const int64_t base = mb * 16;
 
     float4 gv[2], uv[2];
-    gv[0] = reinterpret_cast<const float4*>(gate + base)[0];
-    gv[1] = reinterpret_cast<const float4*>(gate + base)[1];
     uv[0] = reinterpret_cast<const float4*>(up + base)[0];
     uv[1] = reinterpret_cast<const float4*>(up + base)[1];
+    gv[0] = kAct == QuantAct::RELU_SQR ? uv[0] : reinterpret_cast<const float4*>(gate + base)[0];
+    gv[1] = kAct == QuantAct::RELU_SQR ? uv[1] : reinterpret_cast<const float4*>(gate + base)[1];
 
     float vals[16];
     float amax = 0.0f;
@@ -315,7 +318,11 @@ __global__ void gated_fp16_nvfp4_kernel(const __half* __restrict__ gate, const _
         for (int k = 0; k < 4; ++k) {
             const float2 gf = __half22float2(g2[k]);
             const float2 uf = __half22float2(u2[k]);
-            if constexpr (kGelu) {
+            if constexpr (kAct == QuantAct::RELU_SQR) {
+                const float r0 = fmaxf(uf.x, 0.0f);
+                const float r1 = fmaxf(uf.y, 0.0f);
+                o2[k] = __float22half2_rn(make_float2(r0 * r0, r1 * r1));
+            } else if constexpr (kAct == QuantAct::GEGLU) {
                 // geglu_fp16_kernel's expression, term for term.
                 constexpr float SQRT_2_PI = 0.7978845608028654f;
                 constexpr float COEFF = 0.044715f;
@@ -365,7 +372,7 @@ void swiglu(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream_t stre
 
 // Host dispatch for the fused gated-activation + NVFP4 kernels (see kernel comment).
 // Returns false outside the fused envelope; caller falls back to swiglu() / geglu() + GEMM's own quantize.
-template <bool kGelu>
+template <QuantAct kAct>
 static bool gated_quantize_nvfp4(const Tensor& gate, const Tensor& up, Tensor& out, uint8_t* xq_packed,
                                  uint8_t* xq_scales, cudaStream_t stream, float act_scale) {
     if (gate.qtype != QType::F16 || up.qtype != QType::F16 || out.qtype != QType::F16)
@@ -376,8 +383,8 @@ static bool gated_quantize_nvfp4(const Tensor& gate, const Tensor& up, Tensor& o
     const int64_t total_mb = n >> 4;
     const int block = 256;
     const int grid = static_cast<int>((total_mb + block - 1) / block);
-    pdl::enable_kernel(gated_fp16_nvfp4_kernel<kGelu>);
-    pdl::launch(gated_fp16_nvfp4_kernel<kGelu>, dim3(grid), dim3(block), size_t(0), stream,
+    pdl::enable_kernel(gated_fp16_nvfp4_kernel<kAct>);
+    pdl::launch(gated_fp16_nvfp4_kernel<kAct>, dim3(grid), dim3(block), size_t(0), stream,
                 static_cast<const __half*>(gate.data), static_cast<const __half*>(up.data),
                 static_cast<__half*>(out.data), xq_packed, xq_scales, total_mb, act_scale);
     IMP_CUDA_CHECK_LAUNCH();
@@ -386,12 +393,17 @@ static bool gated_quantize_nvfp4(const Tensor& gate, const Tensor& up, Tensor& o
 
 bool swiglu_quantize_nvfp4(const Tensor& gate, const Tensor& up, Tensor& out, uint8_t* xq_packed,
                            uint8_t* xq_scales, cudaStream_t stream, float act_scale) {
-    return gated_quantize_nvfp4<false>(gate, up, out, xq_packed, xq_scales, stream, act_scale);
+    return gated_quantize_nvfp4<QuantAct::SWIGLU>(gate, up, out, xq_packed, xq_scales, stream, act_scale);
 }
 
 bool geglu_quantize_nvfp4(const Tensor& gate, const Tensor& up, Tensor& out, uint8_t* xq_packed,
                           uint8_t* xq_scales, cudaStream_t stream, float act_scale) {
-    return gated_quantize_nvfp4<true>(gate, up, out, xq_packed, xq_scales, stream, act_scale);
+    return gated_quantize_nvfp4<QuantAct::GEGLU>(gate, up, out, xq_packed, xq_scales, stream, act_scale);
+}
+
+bool relu_sqr_quantize_nvfp4(Tensor& x, uint8_t* xq_packed, uint8_t* xq_scales, cudaStream_t stream,
+                             float act_scale) {
+    return gated_quantize_nvfp4<QuantAct::RELU_SQR>(x, x, x, xq_packed, xq_scales, stream, act_scale);
 }
 
 // --------------------------------------------------------------------------

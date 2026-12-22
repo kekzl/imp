@@ -99,7 +99,7 @@ __global__ void rmsnorm_fp16_rowblock_kernel(const __half* __restrict__ x, const
 // micro-scale for the small-M NVFP4 GEMM, from the ROUNDED fp16 values (bit-identity requires
 // quantizing post-rounding, since the separate quantize kernel reads the stored FP16 row).
 // Kills one quantize launch + one [M,K] FP16 re-read per consumer group (q/kv, gate/up, GDN
-// in/z). Caller guarantees d_model%256==0 (whole-warp pair activity per slice).
+// in/z). d_model % 16 == 0: both threads of a pair are active or neither is.
 // kAdd (#2414): x = a + r in FP16 (__hadd2, the add-store kernel's rounding) is stored to h and r
 // (residual save) and normalised from registers: add-store + residual copy + norm in one launch.
 template <int kVecs, bool kAdd = false>
@@ -203,8 +203,8 @@ __global__ void rmsnorm_fp16_rowblock_nvfp4_kernel(const __half* __restrict__ x,
             }
             out_vec[i] = result;
         }
-        // Pair-exchange OUTSIDE the activity guard; slices are whole-warp
-        // active (d_model % 256 == 0), so a pair is never split.
+        // Pair-exchange OUTSIDE the activity guard; the idle threads of a
+        // partial warp bring 0, and d_vec is even, so a pair is never split.
         const float mb_amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 1));
         if (active) {
             uint8_t s8;
@@ -247,7 +247,7 @@ bool rmsnorm_nvfp4(const Tensor& x, const Tensor& weight, Tensor& out, uint8_t* 
     const int rows = static_cast<int>(x.shape[0]);
     const int d_model = static_cast<int>(x.shape[1]);
     // Null weight (Qwen4Exp final norm, rows >= 2): refuse, rmsnorm() applies the identity.
-    if (weight.data == nullptr || x.qtype != QType::F16 || rows < 2 || rows > 64 || (d_model & 255) != 0 ||
+    if (weight.data == nullptr || x.qtype != QType::F16 || rows < 2 || rows > 64 || (d_model & 63) != 0 ||
         (d_model >> 3) > 1024)
         return false;
     if ((d_model >> 3) <= 512) {
@@ -274,7 +274,7 @@ bool add_rmsnorm_nvfp4(const Tensor& a, Tensor& r, Tensor& h, const Tensor& weig
     const int rows = static_cast<int>(h.shape[0]);
     const int d_model = static_cast<int>(h.shape[1]);
     if (weight.data == nullptr || h.qtype != QType::F16 || a.qtype != QType::F16 || r.qtype != QType::F16 ||
-        rows < 2 || rows > 64 || (d_model & 255) != 0 || (d_model >> 3) > 1024 || a.data == h.data ||
+        rows < 2 || rows > 64 || (d_model & 63) != 0 || (d_model >> 3) > 1024 || a.data == h.data ||
         r.data == h.data || out.data == h.data)
         return false;
     const auto* ap = static_cast<const __half*>(a.data);

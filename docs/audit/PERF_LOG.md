@@ -4,6 +4,24 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · Nemotron-3-Nano-30B-A3B-NVFP4 at 2 to 4 streams: 711 -> 752, 890 -> 928, 1026 -> 1078 tok/s
+
+RTX 5090, desktop idle, `imp-server` on defaults without n-gram drafts, N parallel greedy chats x 384 tokens, aggregate wall time, 2 starts per arm in alternation. main = 26d351e69.
+
+| Streams | main | now | |
+|---|---:|---:|---:|
+| 1 | 515.5 / 506.9 | 509.0 / 515.2 | same bytes |
+| 2 | 713.0 / 709.8 | 750.7 / 753.3 | +5.7 % |
+| 3 | 888.1 / 892.4 | 924.5 / 930.5 | +4.2 % |
+| 4 | 1025.8 / 1026.0 | 1076.4 / 1078.5 | +5.0 % |
+| 8 | 1354.3 / 1368.4 | 1375.7 / 1372.5 | inside the spread |
+
+- 2-4 decode rows with a router of K 2048, 2304 or 2688 read the FP32 gate once for all rows and get the one-row step's logits (`gemv_gate_fp32_rows`); the fused router read it per row group.
+- The NVFP4 activation quantize runs inside the launch that writes the activations: RMSNorm (K % 64, the K % 256 gate refused d_model 2688), Mamba2 group norm, squared ReLU, the shared expert's SwiGLU.
+- Gemma-4 keeps the separate quantize after the first MoE norm: it rewrites that buffer for its second pre-norm (`moe_norm_consumer`).
+- One start per arm at 1 / 2 / 4 streams: Kimi-Linear-48B-A3B 331.4 / 384.8 / 471.0 -> 330.8 / 401.0 / 477.9, Qwen4-35B-A3B 311.2 / 508.4 / 739.1 -> 311.8 / 519.1 / 736.8; Gemma-4-26B-A4B and Ling-3.0-tiny unchanged. One stream returns the same bytes on all five.
+- Checkable questions right: 8 of 8 on Nemotron, Qwen4, Gemma-4 and Ling, 7 of 8 on Kimi (the same miss as before); no repeated passage in 20 long texts.
+
 ## 2026-12-22 · Kimi-Linear-48B-A3B: the automatic plan serves 8 requests with 18748 tokens of context (was 1 and 4096)
 
 RTX 5090, desktop session running, `imp-server` on defaults without n-gram drafts, N parallel greedy chats x 384 tokens, aggregate wall time, one start per arm. main = 7f948ded5.
@@ -23,7 +41,7 @@ RTX 5090, desktop session running, `imp-server` on defaults without n-gram draft
 | expert cache credited with the KV of a 131072-token default context (19.9 GiB) that never fit: KV pool 256 tokens | no credit when that context exceeds half of the free VRAM |
 
 - KV costs 168 KiB per token here. A 50627-token context left the expert cache 433 of 768 slots per layer and 8 streams at 274.2 tok/s, so the context floor is an eighth of the room from 64 KiB per token on: 580 slots, a KV ceiling of two full contexts.
-- `runtime.max_batch_size=8` with the old 4096-token context read 323.1 / 471.9 / 656.1 / 824.0 tok/s: the longer context is paid with cache slots. `--max-seq-len 4096` gives them back.
+- `runtime.max_batch_size=8` with the old 4096-token context read 323.1 / 471.9 / 656.1 / 824.0 tok/s: the longer context is paid with cache slots. `--set runtime.max_seq_len=4096` gives them back. Desktop idle (same day, 2 starts per arm): 1 stream 330.8 / 330.7 with the automatic context, 345.2 / 315.8 with 4096 tokens; 8 streams 560.6 / 558.8 against 904.7 / 897.4.
 - A 13320-token prompt answers its question, alone and two at once; 7 of 8 checkable questions right (the miss reverses "stop" to "tops").
 - Unchanged plans: Qwen4-35B-A3B, Qwen3.8-Flash-Next.
 

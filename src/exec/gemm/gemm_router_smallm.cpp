@@ -219,7 +219,7 @@ void GemmRouter::rmsnorm_for_smallm_(const Tensor& h, const Tensor& w, Tensor& n
     const int K = static_cast<int>(h.shape[1]);
     uint8_t* xq_scales = nullptr;
     float as = 1.0f;
-    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as);
+    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as, 64);
     if (xq_packed != nullptr &&
         rmsnorm_nvfp4(h, w, no, xq_packed, xq_scales, eps, stream, weight_offset, as)) {
         svc_.smallm_xq_tag.stamp_producer(no.data, n, K, as);
@@ -244,7 +244,7 @@ bool GemmRouter::add_norm_for_smallm_(const Tensor& a, Tensor& r, Tensor& h, con
     const int K = static_cast<int>(h.shape[1]);
     uint8_t* xq_scales = nullptr;
     float as = 1.0f;
-    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as);
+    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as, 64);
     if (xq_packed == nullptr ||
         !add_rmsnorm_nvfp4(a, r, h, w, no, xq_packed, xq_scales, eps, stream, svc_.norm_w_off, as))
         return false;
@@ -287,9 +287,7 @@ bool GemmRouter::swiglu_for_smallm_(const Tensor& go, const Tensor& uo, Tensor& 
     }
     uint8_t* xq_scales = nullptr;
     float as = 1.0f;
-    // GeGLU: K % 64 (the ws kernel's K; Gemma-4 shared down K 2112).
-    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as,
-                                             gelu ? 64 : 256);
+    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as, 64);
     if (xq_packed != nullptr &&
         (gelu ? geglu_quantize_nvfp4(go, uo, so, xq_packed, xq_scales, stream, as)
               : swiglu_quantize_nvfp4(go, uo, so, xq_packed, xq_scales, stream, as))) {

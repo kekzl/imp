@@ -1,5 +1,6 @@
 #include "exec/moe/moe_router_route.h"
 
+#include "compute/gemm.h"
 #include "compute/moe_router_decode.h"
 #include "compute/moe_router_fused.h"
 #include "core/log_once.h"
@@ -42,16 +43,28 @@ bool router_decode_route(const Tensor& in, const Tensor& gate, int ne, int top_k
         IMP_LOG_INFO("decode MoE router ACTIVE (ne=%d d=%d top_k=%d)", ne, d, top_k);
     return true;
 }
+
+// Policy, or few step rows that gemv_gate_fp32_rows serves with one weight read and the one-row logits.
+bool fused_router_refused(const RouterFusedRouteArgs& ra) {
+    const bool gemv_rows = ra.few_rows && ra.gate_up_q == nullptr &&
+                           gemv_gate_rows_one_read(ra.n, static_cast<int>(ra.in->shape[1]));
+    return gemv_rows || ra.g.group_limit || (ra.g.logit_bias_profile && ra.g.logit_bias != nullptr) ||
+           debug_forward_enabled();
+}
 }  // namespace
 
+bool route_few_rows(const GemmMode& mode, int n, int d) {
+    return few_step_rows(mode, n) && (mode.spec_verify || gemv_gate_rows_one_read(n, d));
+}
+
 bool router_fused_route(const RouterFusedRouteArgs& ra) {
-    const auto& [in_p, gate_p, compute, n, ne, top_k, use_sigmoid, norm_weights, score_bias, g, buf_p, ws,
-                 ws_bytes, dec, stream] = ra;
+    const auto& [few_rows, gate_up_q, in_p, gate_p, compute, n, ne, top_k, use_sigmoid, norm_weights,
+                 score_bias, g, buf_p, ws, ws_bytes, dec, stream] = ra;
     const Tensor& in = *in_p;
     const Tensor& gate = *gate_p;
     MoeRoutingBuffers& buf = *buf_p;
     const int d = static_cast<int>(in.shape[1]);
-    if (g.group_limit || (g.logit_bias_profile && g.logit_bias != nullptr) || debug_forward_enabled())
+    if (fused_router_refused(ra))
         return false;
     if (n == 1 && compute == QType::F16 && gate.qtype == QType::F16 && buf.pool != nullptr &&
         in.stride[0] == d && gate.shape[1] == d)
