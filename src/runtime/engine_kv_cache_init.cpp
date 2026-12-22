@@ -933,6 +933,7 @@ bool Engine::init_kv_cache() {
     const auto fingerprint = [this] { return model_fingerprint(*model_); };
     load_library_reserve(ctx, fingerprint, library_reserve_key_, library_reserve_cache_path_);
 
+    const int verify_rows_floor = mtp_raise_verify_rows(runtime_config_, model_.get(), rt_.max_batch_size);
     // Reserved pool slots: mc verify W-1 + batched-verify spares (recomputed after the clamp).
     int ssm_reserved_slots = batch_verify_spare_slots(runtime_config_, model_.get(), rt_.max_batch_size);
     rt_.kv_ceiling_seqs =
@@ -968,6 +969,8 @@ bool Engine::init_kv_cache() {
     int ssm_flex_slots = 0;
     clamp_max_batch_to_plan(ictx, scheduler_.get(), probe, plan, ssm_reserved_slots, ssm_flex_slots,
                             vram_budget);
+    fit_mtp_verify_rows(ictx, spec_.mtp(), verify_rows_floor, blocks_per_seq, probe, plan,
+                        ssm_reserved_slots);
     // Mode-2 weight caches stop at the plan's grant and leave its KV pool free (vram_budget.h).
     apply_plan_to_weight_caches(vram_budget, plan, probe.distributable_bytes, mcfg.is_nvfp4_prequant);
     const int plan_blocks = kv_blocks_from_plan(resolved_engine_config(config_, rt_), plan, vram_budget);

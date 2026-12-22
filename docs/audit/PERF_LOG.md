@@ -4,6 +4,31 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · Qwen3.8-27B-NVFP4: MTP verify for up to 8 parallel requests (5 streams 404.5 -> 651-677 tok/s)
+
+RTX 5090, quiet host, `imp-server` on defaults, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill. main = 37c9811f9 (`speculative.mtp_batch_verify` 4: a fifth request turned the whole batch to plain decode).
+
+| Streams | main | this change |
+|---|---:|---:|
+| 1 | 172.2 | 172.0 / 170.6 |
+| 4 | 543.5 / 557.1 | 557.5 / 574.8 |
+| 5 | 404.5 | 650.9 / 677.1 |
+| 6 | 480.6 | 787.4 / 765.9 |
+| 7 | - | 862.3 / 855.8 |
+| 8 | 632.3 / 631.8 | 899.2 / 860.7 (earlier pair 900.9 / 835.6) |
+| 32 x 256 tokens | 1403.0 / 1307.8 | 1375.1 / 1395.1 |
+
+| Doc prompts from the prefix cache | 4 rows | auto |
+|---|---:|---:|
+| 5 chats | 373.8 | 538.7 |
+| 7 chats | 505.5 | 670.1 |
+| 1 chat x 59069 tokens, 6 requests (head window 16384 / 12288) | 155.5-157.8 | 157.3-165.5 |
+
+- Window 16384 at 7 rows, 5 / 7 doc-prompt chats: 569.2 / 735.7 tok/s, one run each.
+- Price: one spare recurrent slot and one head KV slot per row. 8 rows at window 16384: KV pool 18090 -> 16166 blocks, one 262144-token sequence needs 16384. Init therefore cuts the head window to 12288 (16539 blocks at 8 rows), then rows. All 29 slots together: 9980 -> about 9100 tokens each.
+- 16 rows: 12 streams 909.1 -> 994.1, 16 streams 1162.6 -> 1231.9 tok/s, not taken. 2 drafts instead of 3 from 4 requests up, 5 / 6 / 7 / 8 streams: 630 / 783 / 837 / 928 vs 687 / 746 / 873 / 889.
+- Qwen4-35B-A3B has no grouped verify scan (PLE layers): unchanged.
+
 ## 2026-12-22 · Dense NVFP4 batch decode: Muse-Glimmer-1.5-30B 4 streams 280.4 -> 333.3 tok/s, Qwen3-8B 1047.8 -> 1125.6 tok/s
 
 RTX 5090, quiet host, `imp-server --set speculative.ngram=false`, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill, main = 7da55f4bf.

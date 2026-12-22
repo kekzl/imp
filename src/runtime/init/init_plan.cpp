@@ -3,11 +3,13 @@
 // template and the model fingerprint. Free functions over explicit inputs (init/engine_init_plan.h).
 
 #include "runtime/init/engine_init_plan.h"
+#include "runtime/spec/mtp_drafter.h"
 #include "runtime/auto_context_plan.h"
 
 #include "core/config/attention.h"
 #include "core/config/kv_cache.h"
 #include "core/config/moe.h"
+#include "core/config/speculative.h"
 #include "core/kv_dtype.h"
 #include "core/process_diag.h"
 #include "core/logging.h"
@@ -305,6 +307,38 @@ void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, Shad
     ssm_reserved_slots = batch_verify_spare_slots(c.rc, &c.model, c.rt.max_batch_size);
     if (vram_budget.swa_max_blocks > 0 && plan.plan.kv.swa_blocks > 0)
         vram_budget.swa_max_blocks = plan.plan.kv.swa_blocks;  // the SWA group follows the clamped batch
+}
+
+void fit_mtp_verify_rows(const InitResolveCtx& c, MtpDrafter& mtp, int floor, int blocks_per_seq,
+                         ShadowPlanProbe& probe, PlanResult& plan, int& ssm_reserved_slots) {
+    if (floor <= 0)
+        return;
+    const size_t per_slot = probe.ssm_state_bytes /
+                            static_cast<size_t>(probe.max_batch_size + std::max(0, ssm_reserved_slots));
+    cfg::Speculative& spec = *c.rc.speculative;
+    const int full_window = spec.mtp_kv_window;
+    const auto short_of_context = [&] { return !plan.ok || plan.plan.kv.blocks < blocks_per_seq; };
+    if (short_of_context() && !c.rc.was_set("speculative.mtp_kv_window"))
+        spec.mtp_kv_window = std::min(full_window, kMtpAutoKvWindow);
+    const auto replan = [&] {
+        const int spares = batch_verify_spare_slots(c.rc, &c.model, c.rt.max_batch_size);
+        probe.ssm_state_bytes -= per_slot * static_cast<size_t>(ssm_reserved_slots - spares);
+        ssm_reserved_slots = spares;
+        probe.mtp_workspace_bytes = mtp.plan_workspace();
+        plan = plan_memory(shadow_plan_input(probe));
+    };
+    if (spec.mtp_kv_window != full_window)
+        replan();
+    while (spec.mtp_batch_verify > floor && short_of_context()) {
+        if (spec.mtp_batch_verify == floor + 1)
+            spec.mtp_kv_window = full_window;  // back at the floor: nothing left to pay for
+        mtp_set_verify_rows(c.rc, spec.mtp_batch_verify - 1);
+        replan();
+    }
+    IMP_LOG_INFO(
+        "speculative.mtp_batch_verify: auto -> %d requests verify together (head window %d rows, KV pool %d "
+        "blocks, one max_seq_len sequence %d)",
+        spec.mtp_batch_verify, spec.mtp_kv_window, plan.plan.kv.blocks, blocks_per_seq);
 }
 
 bool init_dspark(SpecDecoder& spec, bool offloaded, const EngineRuntimeState& rt) {

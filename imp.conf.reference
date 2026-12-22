@@ -821,6 +821,9 @@ mtp_kv_window        = 16384
 # Qwen3.8-27B-NVFP4, default server: 4 overlapping chats 83.72 -> 117.45
 # tok/s per turn, c4 337.4 -> 460.3, c32 unchanged, KV plan 4812 -> 4531 blocks.
 # 0 = plain batched decode at any batch > 1.
+# Neither this key nor mtp_history_slots set: both go up to 8 requests. While the KV pool would not hold one
+# max_seq_len sequence, mtp_kv_window (unset) drops to 12288 first, then rows go, down to 4. Qwen3.8-27B-NVFP4,
+# 5 / 8 parallel chats: 404 -> 651-677, 632 -> 836-901 tok/s.
 mtp_batch_verify     = 4
 # Drafts per bound request in that step: N = last token plus an N-token MTP
 # chain (N + 1 rows per request, N head passes), 4 at most, 1 when the factor
