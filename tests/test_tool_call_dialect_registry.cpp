@@ -92,9 +92,10 @@ TEST(ToolCallDialectRegistry, EnvelopeAndGateContract) {
     for (const Expect& e : kExpect) {
         SCOPED_TRACE(imp::chat_template_family_name(e.family));
         const ToolCallDialect& d = tool_call_dialect(e.family);
-        if (d.json_envelope_open != nullptr)
+        if (d.json_envelope_open != nullptr) {
             EXPECT_TRUE(std::string(d.json_envelope_open).starts_with(tool_call_gate(e.family).open))
                 << d.json_envelope_open;
+        }
         EXPECT_FALSE(d.forced_envelope != nullptr && d.native_token != nullptr);
     }
 }
