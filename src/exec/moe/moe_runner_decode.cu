@@ -6,6 +6,7 @@
 #include "exec/moe/moe_runner_kernels.cuh"
 #include "exec/gemm/gemm_router.h"
 #include "exec/gemm_context.h"
+#include "exec/expert_batch_policy.h"
 #include "exec/executor_debug.h"
 #include "exec/executor_helpers.h"
 #include "exec/executor_kernels.h"
@@ -26,6 +27,30 @@
 #include <vector>
 
 namespace imp {
+
+bool device_slot_rows_ok(const TransformerLayer& ly, int n, int top_k, QType compute, bool bias_glu) {
+    const bool gated = ly.expert_gate_packed.data != nullptr ||
+                       (!ly.expert_w_gate.empty() && ly.expert_w_gate[0].data != nullptr);
+    return moe_slot_rows_fit(n, top_k) && compute == QType::F16 && !bias_glu &&
+           ly.nvfp4_moe_up_ptr != nullptr && ly.nvfp4_moe_down_ptr != nullptr &&
+           (!gated || ly.nvfp4_moe_gate_ptr != nullptr);
+}
+
+// gate and up of the routed slots, slot j on input row j / top_k. n > 1: the pair launch (or two single ones)
+// instead of the fused kernel, which reads one shared row.
+static void gate_up_slots(const TransformerLayer& ly, const int32_t* idx, const half* x, half* gate, half* up,
+                          int eff, int d, int n, int top_k, cudaStream_t stream) {
+    const NvFP4MoEQuantResult &g = *ly.nvfp4_moe_gate_ptr, &u = *ly.nvfp4_moe_up_ptr;
+    if (n == 1) {
+        gemv_nvfp4_moe_gate_up_fused(g, u, idx, x, gate, up, eff, d, top_k, stream);
+        return;
+    }
+    const int nk = n * top_k;
+    if (gemv_nvfp4_moe_decode_pair(g, idx, gate, u, idx, up, x, eff, d, d, nk, stream, top_k))
+        return;
+    gemv_nvfp4_moe_decode(g, idx, x, gate, eff, d, d, nk, stream, top_k);
+    gemv_nvfp4_moe_decode(u, idx, x, up, eff, d, d, nk, stream, top_k);
+}
 
 void MoeRunner::run_moe_decode_fast(const MoeDecodeFastArgs& a) {
     const auto& [layer, stream, n, d, eff, top_k, routing_p, no_p, h_p, r_p, moe_use_fp32_residual,
@@ -51,6 +76,7 @@ void MoeRunner::run_moe_decode_fast(const MoeDecodeFastArgs& a) {
     half* act_buf = static_cast<half*>(svc_.moe.expert_swiglu.data);  // [top_k, eff]
     half* down_buf = static_cast<half*>(svc_.moe.expert_down.data);   // [top_k, d]
 
+    const int nk = n * top_k;  // n > 1: device_slot_rows_ok, slot j reads input row j / top_k
     // NVFP4 MoE sub-path: takes FP16 input directly, no Q8_1 needed
     bool use_nvfp4_moe = (ly.nvfp4_moe_up_ptr != nullptr && ly.nvfp4_moe_down_ptr != nullptr);
     if (use_nvfp4_moe && !non_gated_experts)
@@ -99,30 +125,29 @@ void MoeRunner::run_moe_decode_fast(const MoeDecodeFastArgs& a) {
                                   /*x_stride=*/eff, top_k, stream);
             moe_add_expert_bias_indexed(down_buf, ly.expert_down_bias.data, expert_indices, top_k, d, stream);
         } else if (!non_gated_experts) {
-            gemv_nvfp4_moe_gate_up_fused(*ly.nvfp4_moe_gate_ptr, *ly.nvfp4_moe_up_ptr, expert_indices,
-                                         norm_ptr, gate_buf, up_buf, eff, d, top_k, stream);
+            gate_up_slots(ly, expert_indices, norm_ptr, gate_buf, up_buf, eff, d, n, top_k, stream);
             // Computes gated activation (silu(gate)*up) ONCE per element into act_buf,
             // then a plain bandwidth-bound down GEMV, instead of the fused
             // swiglu-decode kernel recomputing silu once per OUTPUT ROW (NR=8x
             // redundant, XU-bound): turns the down projection into a memory-bound GEMV.
-            apply_expert_activation(gate_buf, up_buf, act_buf, /*non_gated=*/false, top_k, eff,
+            apply_expert_activation(gate_buf, up_buf, act_buf, /*non_gated=*/false, nk, eff,
                                     svc_.compute_dtype, cfg.ffn_activation, stream);
             gemv_nvfp4_moe_decode(*ly.nvfp4_moe_down_ptr, expert_indices, act_buf, down_buf, d, eff,
-                                  /*x_stride=*/eff, top_k, stream);
+                                  /*x_stride=*/eff, nk, stream);
         } else {
             gemv_nvfp4_moe_decode(*ly.nvfp4_moe_up_ptr, expert_indices, norm_ptr, up_buf, eff, d,
-                                  /*x_stride=*/0, top_k, stream);
-            int64_t act_shape[2] = {static_cast<int64_t>(top_k), static_cast<int64_t>(eff)};
+                                  /*x_stride=*/d, nk, stream, /*x_group=*/top_k);
+            int64_t act_shape[2] = {static_cast<int64_t>(nk), static_cast<int64_t>(eff)};
             Tensor up_t(up_buf, svc_.compute_dtype, 2, act_shape, true);
             relu_sqr_inplace(up_t, stream);
             gemv_nvfp4_moe_decode(*ly.nvfp4_moe_down_ptr, expert_indices, up_buf, down_buf, d, eff,
-                                  /*x_stride=*/eff, top_k, stream);
+                                  /*x_stride=*/eff, nk, stream);
         }
         bool has_shared_expert = (ly.w_up_shared.data != nullptr);
         const void* res_ptr = (has_shared_expert || moe_use_fp32_residual)
                                   ? nullptr
                                   : (will_skip_residual_copy ? h.data : r.data);
-        moe_weighted_sum_residual(down_buf, expert_weights, res_ptr, h.data, d, top_k, stream);
+        moe_weighted_sum_residual(down_buf, expert_weights, res_ptr, h.data, d, top_k, stream, n);
         if (!has_shared_expert && !moe_use_fp32_residual)
             residual_fused = true;
         return;

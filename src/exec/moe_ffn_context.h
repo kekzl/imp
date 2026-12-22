@@ -40,6 +40,7 @@ struct MoeFfnContext {
     bool fp32_gate_logits_ready = false;
     bool router_prenormed = false;  // fp32_post_attn_fused_ wrote the router input (moe_take_prenorm_)
     bool will_decode_fast = false;
+    bool slot_path = false;  // run_moe_decode_fast serves the call: one row, or rows of device_slot_rows_ok
     bool non_gated_experts = false;
     bool use_packed_dequant = false;
     QType up_qtype = QType::F16;

@@ -74,5 +74,17 @@ TEST(ExpertBatchPolicy, NoWarningWhenTheDeviceCacheRunsTheRows) {
     EXPECT_TRUE(host_expert_batch_warning(32, true, false, true, 17ull << 30, 768).empty());
 }
 
+// The per-slot path serves 2 rows up to 32 routed slots; one row has its own path, more rows the grouped
+// GEMM.
+TEST(ExpertBatchPolicy, SlotRowsStopAtTheSlotLimit) {
+    EXPECT_FALSE(moe_slot_rows_fit(1, 6)) << "one row: run_moe_decode_fast by itself";
+    EXPECT_TRUE(moe_slot_rows_fit(2, 6));
+    EXPECT_TRUE(moe_slot_rows_fit(5, 6)) << "30 slots";
+    EXPECT_FALSE(moe_slot_rows_fit(6, 6)) << "36 slots";
+    EXPECT_TRUE(moe_slot_rows_fit(4, 8)) << "exactly 32";
+    EXPECT_FALSE(moe_slot_rows_fit(5, 8));
+    EXPECT_FALSE(moe_slot_rows_fit(2, 0)) << "no experts";
+}
+
 }  // namespace
 }  // namespace imp

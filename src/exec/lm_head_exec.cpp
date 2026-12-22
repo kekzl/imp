@@ -204,6 +204,8 @@ void lm_head_dp4a_last_row(const LmHeadArgs& a, const Tensor& h_last, Tensor& lg
         lm_head_q8_gemv(a, h_last, static_cast<float*>(lg.data));
 }
 
+constexpr int kLmHeadGemvRows = 4;  // gemv_nvfp4_kpar_batched_fp32: rows one weight pass serves
+
 // Batched-M NVFP4 GEMV LM head for batched decode: reads the ~389 MiB
 // LM-head matrix from HBM ONCE and reuses it across all rows, replacing a
 // per-sequence M=1 GEMV loop that re-read it once per row (the #2 decode GPU consumer at
@@ -248,9 +250,10 @@ void lm_head_nvfp4_batched(GraphExecutor& ex, const LmHeadArgs& a, const NvFP4Qu
     if (!normed)
         rmsnorm(h_final, a.model.output_norm(), no_final, cfg.rms_norm_eps, stream, a.norm_w_off);
     // Tensor-core path: one NVFP4 tile GEMM (M=n, gemm_nvfp4_tile_f32) reads the
-    // LM-head weight ONCE vs ceil(n/4)x for the batched GEMV. FP32 output (samplers read
-    // float logits). Falls back to the GEMV if disabled or the kernel declines the shape.
-    if (!lm_done && lm_head_sfatom_ready && a.qs.tile_act_data.get() != nullptr &&
+    // LM-head weight ONCE vs ceil(n/4)x for the batched GEMV; up to 4 rows the GEMV reads it once too. FP32
+    // output (samplers read float logits). Falls back to the GEMV if disabled or the kernel declines the
+    // shape.
+    if (!lm_done && n > kLmHeadGemvRows && lm_head_sfatom_ready && a.qs.tile_act_data.get() != nullptr &&
         a.qs.tile_act_sf.get() != nullptr) {
         quantize_fp16_to_nvfp4_sfatom(no_final.data, a.qs.tile_act_data.get(), a.qs.tile_act_sf.get(), n,
                                       cfg.d_model, stream);

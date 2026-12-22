@@ -57,4 +57,12 @@ inline std::string host_expert_batch_warning(int max_batch, bool experts_on_host
         static_cast<double>(cache_bytes) / (1024.0 * 1024.0 * 1024.0), slots_per_layer);
 }
 
+// Resident NVFP4 experts: decode rows run one GEMV per routed (row, expert) slot up to this many slots, the
+// grouped GEMM (permute + 4-bit activations) above. 32 vs grouped: Nemotron-3-Nano (6 per row) 4 rows +4.6 %,
+// 8 rows -1.0 %; Gemma-4-26B (8 per row) 4 rows +2.4 %, 8 rows -5.4 %.
+inline constexpr int kMoeSlotRowsMaxSlots = 32;
+[[nodiscard]] constexpr bool moe_slot_rows_fit(int rows, int top_k) {
+    return rows > 1 && top_k > 0 && rows <= kMoeSlotRowsMaxSlots / top_k;
+}
+
 }  // namespace imp

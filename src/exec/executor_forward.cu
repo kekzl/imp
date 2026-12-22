@@ -64,7 +64,7 @@ namespace imp {
 
 // Quant type dispatch helpers. Shared helpers: executor_helpers.h
 // (get_kv_layer, vram_alloc, etc.). Layer methods: executor_attention.cu,
-// executor_ffn.cu, recurrent/recurrent_mixer_ssm_gdn.cu.
+// executor_ffn.cu, recurrent/recurrent_mixer_{mamba2.cpp,ssm_gdn.cu}.
 
 // Gemma 4: per-layer output scale. Multiplies all elements of `data` by the
 // scalar half stored at `scale_ptr` (device memory). Used at end of each layer
@@ -384,7 +384,7 @@ bool GraphExecutor::hc_write_defers_(const InferenceState& state, int i, int max
 
 // run_ffn: moved to executor_ffn.cu
 
-// run_ssm, run_gdn: RecurrentMixer (recurrent/recurrent_mixer_ssm_gdn.cu)
+// run_ssm, run_gdn: RecurrentMixer (recurrent/recurrent_mixer_mamba2.cpp, recurrent_mixer_ssm_gdn.cu)
 
 // ---------------------------------------------------------------------------
 // Full forward pass

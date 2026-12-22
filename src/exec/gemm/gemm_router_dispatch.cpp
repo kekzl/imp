@@ -556,15 +556,20 @@ static void launch_gemv_fp8(const WeightHandle& h, const Tensor& input, Tensor& 
         gemv_fp8(fp8_w, input, output, fp8->host_scale, ctx.stream);
 }
 
-// 2..4 verify rows, one weight pass; false (rows outside the kernel's range) declines to the next rung.
+// One weight pass for all rows: 2..4 verify rows with the M=1 GEMV's bits, else 2..32 decode rows; false
+// (shape outside the kernel's range) declines to the next rung.
 static bool launch_gemv_fp8_rows(const WeightHandle& h, const Tensor& input, Tensor& output,
                                  const GemmContext& ctx, int M) {
     const FP8CacheEntry* fp8 = h.entries.fp8;
     const int K = static_cast<int>((h.primary_tier == StorageTier::NVFP4_SFATOM) ? h.shape[1] * 2
                                                                                  : h.shape[1]);
-    return gemv_fp8_rowscale_rows(fp8->weight.data, fp8->d_row_scales, static_cast<const half*>(input.data),
-                                  static_cast<half*>(output.data), static_cast<int>(h.shape[0]), K, M,
-                                  ctx.stream);
+    const auto run = [&](auto* rows) {
+        return rows(fp8->weight.data, fp8->d_row_scales, static_cast<const half*>(input.data),
+                    static_cast<half*>(output.data), static_cast<int>(h.shape[0]), K, M, ctx.stream);
+    };
+    // K outside the decode kernel's chunking (Nemotron-3-Nano in_proj, 2688) takes the verify kernel, 2..4
+    // rows.
+    return (!ctx.mode.spec_verify && run(gemv_fp8_rowscale_f16)) || run(gemv_fp8_rowscale_rows);
 }
 
 // Spec-verify chunk (#998, #1055): one weight pass per MR <= 4 tile, beta = 1 accumulates (o / down

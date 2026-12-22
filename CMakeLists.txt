@@ -459,6 +459,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/ssm_scan_ssd.cu
     src/compute/ssm_conv_split.cu
     src/compute/ssm_conv_decode_silu.cu
+    src/compute/ssm_decode_rows.cu
     src/compute/gated_residual.cu
     src/compute/gated_residual_prefill.cu
     src/compute/gated_residual_rows.cu
@@ -660,6 +661,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_ffn_graph.cpp
     src/exec/ffn_graph_cache.cpp
     src/exec/recurrent/recurrent_mixer_ssm_gdn.cu
+    src/exec/recurrent/recurrent_mixer_mamba2.cpp
     src/exec/recurrent/gdn_l2_prefetch.cpp
     src/exec/dense_l2_prefetch.cpp
     src/exec/gdn_ragged.cpp

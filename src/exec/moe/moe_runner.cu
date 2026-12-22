@@ -314,13 +314,17 @@ void MoeRunner::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnCont
     ctx.non_gated_experts = (ly.expert_gate_packed.data == nullptr &&
                              (ly.expert_w_gate.empty() || ly.expert_w_gate[0].data == nullptr));
 
+    const bool slot_rows = device_slot_rows_ok(ly, ctx.n, ctx.top_k, svc_.compute_dtype,
+                                               prof.moe_expert_bias_glu);
+    ctx.slot_path = ctx.will_decode_fast || slot_rows;
+    const bool rows_unsorted = slot_rows || host_decode_rows_ok_(layer, ctx.n, ctx.top_k);
     // Decode rows bound for the grouped NVFP4 path: the routing permute launch also writes its gate/up input.
-    const MoeRouteQuantOut gate_up_q = gate_up_route_quant(
-        svc_, layer, ctx,
-        !host_decode_rows_ok_(layer, ctx.n, ctx.top_k) &&
-            (svc_.dev_expert_cache.stages_in_place(layer) || moe_grouped_will_use_device_args_(layer, ctx)));
+    const MoeRouteQuantOut gate_up_q =
+        gate_up_route_quant(svc_, layer, ctx,
+                            !rows_unsorted && (svc_.dev_expert_cache.stages_in_place(layer) ||
+                                               moe_grouped_will_use_device_args_(layer, ctx)));
     route_quant_ = gate_up_q.x != nullptr ? &gate_up_q : nullptr;
-    route_rows_unsorted_ = host_decode_rows_ok_(layer, ctx.n, ctx.top_k);
+    route_rows_unsorted_ = rows_unsorted;
     route_verify_rows_ = ctx.mode.spec_verify;
     compute_moe_routing(layer, stream, ctx.n, ctx.d, ctx.ne, ctx.top_k, router_in, ctx.fp32_gate_logits_ready,
                         ctx.will_decode_fast, router_bias_ptr, use_sigmoid, norm_weights, ctx.routing);
@@ -468,7 +472,7 @@ void MoeRunner::run_moe_ffn(int layer, cudaStream_t stream) {
     // Decode fast path (n=1, device-resident packed experts): skips
     // gather/scatter + D2H sync. NVFP4 and dp4a/FP16 sub-paths handled
     // internally. Always exits via moe_after_experts.
-    if (will_decode_fast) {
+    if (ctx.slot_path) {
         run_moe_decode_fast({.layer = layer,
                              .stream = stream,
                              .n = n,
