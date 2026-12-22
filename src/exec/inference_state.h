@@ -10,11 +10,9 @@
 #include <utility>
 #include <vector>
 
-namespace imp {
+#include "exec/gemm_mode.h"
 
-// Verify chunks up to this many rows read FP16 activations (batched GEMV) on every step, captured or
-// eager: 4-bit activation rows part from the M=1 decode by up to 8.7 nats (Qwen3.8-27B-NVFP4 json).
-inline constexpr int kSpecVerifyA16MaxRows = 4;
+namespace imp {
 
 // Constrained-decoding hooks referenced only by pointer here; full definitions live in
 // compute/json_constrain.h / schema_constrain.h / regex_constrain.h, included by the TUs

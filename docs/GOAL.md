@@ -77,7 +77,7 @@ Means, not ends.
 |---|---|
 | Compute | NVFP4 stays the default fast path (FP16/BF16 correctness-only). MXFP4 attention removed (#2911; REFUTED #868, +10 % NLL at 9k). FA2 prefill family carries the prefill commitment (FP8xFP8 cuBLAS prefill `NOT_SUPPORTED` on `sm_120`). Paged decode attention (FP16/FP8/INT8/INT4/NVFP4 KV) + CUDA-graph decode is the workhorse, tuned per hero head dim. Grouped-GEMM MoE prefill: gap to vLLM closed, see table above |
 | Memory & latency | Paged KV cache (block 16), LRU, prefix caching: keep, extend. NVFP4 decode KV ships, expand to prefill where quality allows; TurboQuant retired 2026-05-17, CLI flags survive as deprecated aliases. CUDA graphs everywhere on decode: done, never regress. PDL: keep aggressive. No host syncs on the decode hot path, ever, CI-enforced |
-| Speculation | n-gram, suffix, MTP (`speculative.mtp_k`, released on Qwen3.8-27B) and the DFlash2 block drafter on Qwen4-35B-A3B (`speculative.dspark_model`, greedy 264 -> 396 tok/s) and Muse-Glimmer-1.5-30B (99.1 -> 125.4); economics per model ([`LIMITATIONS.md`](LIMITATIONS.md)) |
+| Speculation | n-gram, suffix, MTP (`speculative.mtp_k`, released on Qwen3.8-27B, opt-in on Qwen4-35B-A3B: 319.0 -> 426.5 tok/s) and the DFlash2 block drafter on Qwen4-35B-A3B (`speculative.dspark_model`, greedy 264 -> 396 tok/s) and Muse-Glimmer-1.5-30B (99.1 -> 125.4); economics per model ([`LIMITATIONS.md`](LIMITATIONS.md)) |
 | Surface | OpenAI/Anthropic HTTP server first-class: chat/completions, `/v1/messages`, SSE, tool calling, logprobs, `/tokenize`. C library stable enough to embed. CLI for bench + interactive use |
 
 ## Agentic surface

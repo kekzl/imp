@@ -137,6 +137,9 @@ std::string ser_segments(const StreamToolCallFilter::Result& r) {
             case K::CALL_END:
                 o += "E" + ser_call(s.call);
                 break;
+            case K::REASONING:
+                ADD_FAILURE() << "the tool filter emits no reasoning: " << s.text;
+                break;
         }
     }
     return o;

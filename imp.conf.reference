@@ -471,7 +471,7 @@ layout_override      = ""
 # aggregate at 32 streams on Qwen3.8-27B-NVFP4 for +0.21 % PPL, and the freed
 # bytes go to the KV pool. false = FP32 state.
 state_bf16           = true
-# Single-row decode: a side stream paces the first half of the next GDN layer's
+# Decode and MTP verify at 1 to 4 rows: a side stream paces the first half of the next GDN layer's
 # FP8 input weight into L2 after this layer's input GEMV. Qwen4-35B-A3B-NVFP4
 # 1 stream greedy 306.2 -> 312.2 tok/s, bit-identical. false = no side stream.
 l2_prefetch          = true
@@ -750,12 +750,9 @@ moe                  = true
 # capture bucket 4 = one batched-GEMV weight sweep (#1055);
 # a hop drafts only a re-confirmed successor (kRecycleMinStreak, precision gate);
 # recycle_width > 1 verifies that many candidates per chunk (measured: the
-# accept lift does not pay for the bigger chunk — keep 1). EXPERIMENTAL,
-# default OFF: cold-start accept on fresh reasoning measures ~1.4
-# emitted/verify vs the ~1.5x verify break-even (2026-07-23, single
-# request; the cross-request warm table is the open question — see
-# docs/archive/PERF_AUDIT_2026_07_23.md).
-# Experimental, expires: 2026-12-31 (remove or promote by then).
+# accept lift does not pay for the bigger chunk, keep 1). Default off with a resident
+# model: fresh reasoning emits ~1.4 tokens per verify, break-even is ~1.5
+# (docs/archive/PERF_AUDIT_2026_07_23.md).
 # Under --gpu-layers it turns on with recycle_width 8 unless set here: a verify costs one
 # streamed pass there, flat to 64 rows (Qwen3-14B Q6_K --gpu-layers 0: prose 5.30 -> 7.22, code 6.85 -> 9.80 tok/s).
 token_recycling      = false
@@ -770,8 +767,8 @@ suffix               = true
 # Corpus drafting: text files under this path (a file or a directory, read
 # up to 64 MiB, binary files skipped) form one engine-wide suffix index that
 # drafts when the request's own history has no match (needs suffix = true).
-# Empty = off.
-# Experimental, expires: 2026-12-31 (remove or promote by then).
+# Empty = off. Qwen3-14B-NVFP4 with imp's src/ as corpus, 4 turns: acceptance
+# 6.2 -> 11.0 %, 162.4..162.9 -> 163.1..164.0 tok/s (#2421).
 ngram_corpus         = ""
 # DSpark / DFlash / DFlash2 block drafter checkpoint dir (deepseek-ai/dflash_qwen3_8b_block7 or
 # z-lab/Qwen3-8B-DFlash-b16 for Qwen3-8B, RadixArk/Qwen4-35B-A3B-Dflash2 for Qwen4-35B-A3B,

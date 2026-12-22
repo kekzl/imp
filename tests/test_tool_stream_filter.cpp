@@ -65,6 +65,9 @@ Collected feed_chunks(ChatTemplateFamily fam, const std::string& input,
                     out.delta_concats.push_back(out.open_deltas);
                     out.calls.push_back(std::move(seg.call));
                     break;
+                case Kind::REASONING:
+                    ADD_FAILURE() << "the tool filter emits no reasoning: " << seg.text;
+                    break;
             }
         }
         pos += n;
