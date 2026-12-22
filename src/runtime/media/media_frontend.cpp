@@ -56,7 +56,7 @@ bool MediaFrontend::init(const std::string& mmproj_path, bool lazy) {
     // A checkpoint's tower came in with the checkpoint, so there is no mmproj path to key off: its
     // presence IS the signal. A tower that fails to come up is not fatal, the text half of the
     // model works, and refusing to load entirely would be worse than "images are unavailable".
-    // Gemma-4's serves through the mmproj pipeline; what is left is Qwen3-VL's or InternVL's.
+    // Gemma-4's serves through the mmproj pipeline; what is left is Qwen3-VL's, InternVL's or Muse's.
     if (VisionModel* tower = engine_internal::init_gemma4v_vision(vision_, model, !mmproj_path.empty(),
                                                                   svc_.decode_stream)) {
         const int budget = Qwen3VLPipeline::patch_budget(*tower, svc_.rc.runtime.vision_max_patches);
@@ -65,7 +65,7 @@ bool MediaFrontend::init(const std::string& mmproj_path, bool lazy) {
         if (!qwen_vision_.init(*tower, budget, lazy)) {
             IMP_LOG_WARN("Qwen3-VL vision tower failed to initialise — continuing text-only");
         } else if (model.tokenizer()) {
-            // Splice tokens come from the family layout: InternVL 1-D positions, Qwen3-VL M-RoPE.
+            // Splice tokens come from the family layout: InternVL and Muse 1-D positions, Qwen3-VL M-RoPE.
             const VisionPromptLayout& layout = vision_prompt_layout(qwen_vision_.family());
             const std::string pad(layout.image_pad);
             qwen_image_pad_id_ = model.tokenizer()->find_token(pad);
@@ -312,21 +312,22 @@ bool MediaFrontend::encode_qwen_image_for(Request& req, cudaStream_t stream) {
 
     // EVS: every pair was encoded at full size; the pruned prompt splices only the kept rows.
     std::vector<std::vector<int32_t>> kept;
-    if (!req.qwen_video_evs.empty() && !qwen_vision_.is_internvl() &&
+    if (!req.qwen_video_evs.empty() && !qwen_vision_.plain_positions() &&
         !evs_prune_qwen_videos(qwen_vision_, req.qwen_video_evs, tokens_per_image, emb, deep, kept, stream))
         return false;
 
-    // InternVL: plain 1-D positions, so the layout is only the splice id and the count.
-    if (qwen_vision_.is_internvl()) {
+    // InternVL, Muse Glimmer: plain 1-D positions, so the layout is only the splice id and the count.
+    if (qwen_vision_.plain_positions()) {
+        const char* family = vision_family_name(qwen_vision_.family());
         const auto found = std::count(req.input_tokens.begin(), req.input_tokens.end(), qwen_image_pad_id_);
         if (found != total_tokens) {
-            IMP_LOG_ERROR("InternVL: prompt reserves %lld image tokens but %zu image(s) produced %d",
+            IMP_LOG_ERROR("%s: prompt reserves %lld image tokens but %zu image(s) produced %d", family,
                           static_cast<long long>(found), shapes.size(), total_tokens);
             return false;
         }
         req.vision_token_id = qwen_image_pad_id_;
         req.n_vision_tokens = total_tokens;
-        IMP_LOG_INFO("InternVL: %zu image(s), %d image tokens", shapes.size(), total_tokens);
+        IMP_LOG_INFO("%s: %zu image(s), %d image tokens", family, shapes.size(), total_tokens);
     } else if (!build_qwen_layout_(req, shapes, kept)) {
         return false;
     }

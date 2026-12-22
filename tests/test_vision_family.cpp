@@ -26,6 +26,7 @@ TEST(VisionFamily, RegistryMapsExactNames) {
     EXPECT_EQ(vision_family_of("qwen4_moe_vision"), VisionFamily::Qwen3VL);
     EXPECT_EQ(vision_family_of("internvl_vision"), VisionFamily::InternVL);
     EXPECT_EQ(vision_family_of("inkling2_vision"), VisionFamily::Inkling2);
+    EXPECT_EQ(vision_family_of("muse_glimmer_vision"), VisionFamily::Muse);
 
     for (const char* unknown : {"", "qwen2_vl", "siglip_vision_model", "pixtral", "gemma3", "intern_vit_6b",
                                 "internvl", "Qwen3_VL", "qwen3_vl "})

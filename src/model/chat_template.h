@@ -30,6 +30,11 @@ enum class ChatTemplateFamily {
 
 const char* chat_template_family_name(ChatTemplateFamily family);
 
+// A picture's place in ChatMessage::content for a template that renders image PARTS and escapes control
+// strings in text (Muse Glimmer): the Jinja message becomes [text, image, text, ...]. Control bytes, so no
+// chat text carries it by accident.
+inline constexpr std::string_view kTemplateImageMark = "\x1f\x1dimp-image-part\x1d\x1f";
+
 struct ChatMessage {
     std::string role;  // "system", "user", "assistant"
     std::string content;

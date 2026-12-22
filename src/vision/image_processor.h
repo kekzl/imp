@@ -136,6 +136,14 @@ struct InternVLPreprocessConfig {
                                        const InternVLPreprocessConfig& cfg, std::vector<half>& patches,
                                        std::vector<uint8_t>* resized = nullptr);
 
+// Muse Glimmer (HF MuseGlimmerImageProcessor): sides snapped to patch cells of 2 x patch_size with at most
+// max_tokens cells, the floor / ceil pair closest to the picture's aspect ratio; small pictures are not
+// scaled up. Then Pillow 8-bit Lanczos and x / 127.5 - 1.
+[[nodiscard]] SmartResize muse_smart_resize(int height, int width, int cell, int max_tokens);
+// [grid_h * grid_w, 2 * 3 * P * P] FP16, RASTER patch order, (temporal copy, channel, row, col) in a patch.
+[[nodiscard]] bool muse_patchify(const uint8_t* rgb, int width, int height, int patch_size, int max_tokens,
+                                 QwenPatches& out);
+
 // Load image from file, resize to target_size x target_size, normalize, convert to FP16 CHW.
 [[nodiscard]] bool load_and_preprocess_image(const std::string& path, int target_size, const float mean[3],
                                const float std[3], ImageData& out);

@@ -263,8 +263,9 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         send_json_error(res, 400, "invalid_request_error",
                         "This model cannot see images — it is loaded without a vision tower, so the " +
                             std::to_string(ctx.params.images.size()) +
-                            " image part(s) in this request would be ignored. Vision needs either a "
-                            "Qwen3-VL checkpoint or a GGUF started with --mmproj; a multimodal "
+                            " image part(s) in this request would be ignored. Vision needs a "
+                            "checkpoint with a supported tower (docs/MODELS.md#vision) or a GGUF started "
+                            "with --mmproj; a multimodal "
                             "SafeTensors checkpoint of any other family loads text-only (the load log "
                             "says so). Send text only, or load a model that can see.",
                         nullptr, "vision_unavailable");

@@ -73,12 +73,13 @@ std::expected<size_t, std::string> upload_vision_tower_tensors(VisionModel& mode
             ok = false;
             return;
         }
-        if (auto converted = to_fp16(t, staging); !converted) {
+        const bool keep = vision_slot_keeps_bytes(model.config, t);
+        if (auto converted = keep ? std::expected<void, std::string>{} : to_fp16(t, staging); !converted) {
             err = converted.error() + " (" + what + ")";
             ok = false;
             return;
         }
-        const size_t bytes = staging.size() * sizeof(half);
+        const size_t bytes = keep ? static_cast<size_t>(t.numel()) : staging.size() * sizeof(half);
         StableSpan<std::byte> slab = engine_arena().take_bytes(bytes);
         if (slab.empty()) {
             err = "engine arena exhausted uploading vision tower tensor '" + what +
@@ -87,7 +88,7 @@ std::expected<size_t, std::string> upload_vision_tower_tensors(VisionModel& mode
             return;
         }
         void* d = slab.data();
-        if (cudaMemcpy(d, staging.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (cudaMemcpy(d, keep ? t.data : staging.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
             err = "upload failed for vision tower tensor '" + what + "'";
             ok = false;
             return;
@@ -105,7 +106,8 @@ std::expected<size_t, std::string> upload_vision_tower_tensors(VisionModel& mode
 
     for (const auto& p : pending) {
         p.slot->data = p.device;
-        p.slot->qtype = QType::F16;
+        if (!vision_slot_keeps_bytes(model.config, *p.slot))
+            p.slot->qtype = QType::F16;
         p.slot->on_device = true;
         p.slot->compute_strides();
     }

@@ -1,5 +1,6 @@
 #include "vision/vision_family.h"
 
+#include "model/chat_template.h"
 #include "model/image_placeholders.h"
 #include "model/tokenizer.h"
 
@@ -30,6 +31,7 @@ constexpr Entry kRegistry[] = {
     {"internvl_vision", VisionFamily::InternVL},
     {"inkling2_vision", VisionFamily::Inkling2},
     {"gemma4_vision", VisionFamily::Gemma4},
+    {"muse_glimmer_vision", VisionFamily::Muse},
 };
 // clang-format on
 
@@ -52,6 +54,8 @@ const char* vision_family_name(VisionFamily f) {
             return "Inkling2";
         case VisionFamily::Gemma4:
             return "Gemma-4";
+        case VisionFamily::Muse:
+            return "Muse Glimmer";
         case VisionFamily::None:
             break;
     }
@@ -59,7 +63,8 @@ const char* vision_family_name(VisionFamily f) {
 }
 
 bool vision_family_loadable(VisionFamily f) {
-    return f == VisionFamily::Qwen3VL || f == VisionFamily::InternVL || f == VisionFamily::Gemma4;
+    return f == VisionFamily::Qwen3VL || f == VisionFamily::InternVL || f == VisionFamily::Gemma4 ||
+           f == VisionFamily::Muse;
 }
 
 namespace {
@@ -100,11 +105,26 @@ constexpr VisionPromptLayout kInkling2Layout = {
     .wrap_each_image = false,
 };
 
+// Muse Glimmer: the template writes one <|patch|> per image part and escapes "<|" in message text, so the
+// block is a mark ChatTemplate turns into an image part. MuseGlimmerProcessor: start, n x patch, end.
+constexpr VisionPromptLayout kMuseLayout = {
+    .image_block = kTemplateImageMark,
+    .video_block = "",
+    .image_pad = "<|patch|>",
+    .video_pad = "",
+    .start = "<|image_start|>",
+    .end = "<|image_end|>",
+    .wrap_each_image = false,
+    .wrap_with_own_count = true,
+};
+
 }  // namespace
 
 const VisionPromptLayout& vision_prompt_layout(VisionFamily f) {
     if (f == VisionFamily::Inkling2)
         return kInkling2Layout;
+    if (f == VisionFamily::Muse)
+        return kMuseLayout;
     return f == VisionFamily::InternVL ? kInternVLLayout : kQwen3VLLayout;
 }
 
@@ -198,6 +218,8 @@ std::expected<void, std::string> expand_vision_prompt(VisionFamily f, std::vecto
                                                   image_tokens.empty() ? 0 : image_tokens[0]);
     if (pad_id < 0)
         return std::unexpected("tokenizer has no " + std::string(l.image_pad));
+    if (l.wrap_with_own_count)
+        return expand_wrapped_image_placeholders(tokens, pad_id, find(l.start), find(l.end), image_tokens);
     auto expanded = expand_image_placeholders(tokens, pad_id, image_tokens);
     if (expanded && f == VisionFamily::Inkling2) {
         InklingPartIds ids{

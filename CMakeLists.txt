@@ -339,6 +339,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/gemm_f16_tile.cu
     src/compute/gemm_q6k_f16_tile.cu
     src/compute/gemm_mxfp4_f16_tile.cu
+    src/compute/gemm_mxfp8_f16_tile.cu
     src/compute/gemm_nvfp4_f16_tile.cu
     src/compute/gemm_grouped_nvfp4_f16_tile.cu
     src/compute/gemm_q45k_f16_tile.cu
@@ -725,6 +726,9 @@ set(IMP_VISION_SOURCES
     src/vision/internvl_vision.cpp
     src/vision/internvl_encoder_kernels.cu
     src/vision/internvl_encoder.cpp
+    src/vision/muse_vision.cpp
+    src/vision/muse_encoder_kernels.cu
+    src/vision/muse_encoder.cpp
     src/vision/qwen3vl_pipeline.cpp
     src/vision/image_processor.cpp
     src/vision/image_decode.cpp
@@ -1397,6 +1401,8 @@ if(IMP_BUILD_TESTS)
         tests/test_internvl_lm_names.cpp
         tests/test_internvl_vision.cpp
         tests/test_internvl_preprocess.cpp
+        # Muse Glimmer 1.5 vision: config, tensors, patch grid, preprocessing, prompt (no checkpoint).
+        tests/test_muse_vision_load.cpp
         tests/test_weight_map_out_norm_warn.cpp
         tests/test_mem_account_keyed.cpp
         tests/test_library_reserve_measurement.cpp
@@ -1683,6 +1689,7 @@ if(IMP_BUILD_TESTS)
         tests/test_gemm_f16_tile.cu
         tests/test_gemm_q6k_f16_tile.cu
         tests/test_gemm_mxfp4_f16_tile.cu
+        tests/test_gemm_mxfp8_f16_tile.cu
         tests/test_gemm_nvfp4_f16_tile.cu
         tests/test_gemm_q45k_f16_tile.cu
         tests/test_gemv_dp4a_multi.cpp
@@ -1939,6 +1946,8 @@ if(IMP_BUILD_TESTS)
         tests/test_mrope_decode_graph.cpp
         # Gemma-4-26B-A4B SafeTensors vision tower vs HF fp32 (tests/fixtures/gemma4v).
         tests/test_gemma4v_vision.cpp
+        # Muse Glimmer 1.5 vision tower vs the FP32 CPU reference (tests/fixtures/muse_vision).
+        tests/test_muse_vision.cpp
         tests/test_gemma4_audio_encoder.cpp
     )
 

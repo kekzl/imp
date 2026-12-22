@@ -209,9 +209,10 @@ Structured output disables thinking on its own: `json_mode`, `json_schema`, `reg
 
 ✅ on `/v1/chat/completions`, as `image_url` content parts.
 
-- Multiple images encoded in prompt order, max `--max-images-per-request` (default 8): Qwen3-VL / InternVL, the Gemma-4 SafeTensors towers (Gemma-4-26B-A4B-it-NVFP4, gemma-4-E4B-it) and the GGUF mmproj towers (Gemma-3, Gemma-4); a Gemma-4 SafeTensors tower keeps each picture's aspect ratio (768 x 768: 256 tokens, 480 x 640: 266, at most the checkpoint's `max_soft_tokens`, B-175), the GGUF mmproj towers a fixed 256.
+- Multiple images encoded in prompt order, max `--max-images-per-request` (default 8): Qwen3-VL / InternVL, the Gemma-4 SafeTensors towers (Gemma-4-26B-A4B-it-NVFP4, gemma-4-E4B-it), Muse Glimmer 1.5 and the GGUF mmproj towers (Gemma-3, Gemma-4); a Gemma-4 SafeTensors tower keeps each picture's aspect ratio (768 x 768: 256 tokens, 480 x 640: 266, at most the checkpoint's `max_soft_tokens`, B-175), the GGUF mmproj towers a fixed 256.
   - Qwen3-VL / InternVL: each picture sits where its part is in its turn, so a later screenshot leaves the earlier prompt (and its prefix cache) untouched; tool definitions render as in a text request.
   - Gemma-4 SafeTensors: the same, through the model's own chat template, each picture as HF Gemma4Processor expands it (`<|image>` + one `<|image|>` per soft token + `<image|>`, the whitespace beside it trimmed); `tools`, `enable_thinking` and `reasoning_effort` render as in a text request.
+  - Muse Glimmer 1.5: the same, through the model's own chat template, each picture as `<|image_start|>` + one `<|patch|>` per token + `<|image_end|>`; a `<|patch|>` typed into the text stays text.
   - GGUF mmproj towers: all pictures ride the first user turn, in content order; image parts outside the first user message, `tools`, `enable_thinking` or `reasoning_effort` together with images: `400`.
   - An image token typed into the text (`<image_soft_token>`, `<|image|>`) makes the placeholder count differ from the pictures: `400`. Image parts on a server without a chat template (`--chat-template none`): `400`.
 - Picture wider or taller than 16384 px: `400`.

@@ -69,6 +69,15 @@ struct VisionConfig {
     // projector LN(hidden*4) -> fc1 -> GELU(erf) -> fc2 in `merger`. LayerNorm eps per config.
     bool is_internvl = false;
     float layer_norm_eps = 1e-6f;
+
+    // Muse Glimmer 1.5 (vision/muse_vision.h): dynamic resolution, separate q/k/v with bias, 2-D RoPE,
+    // window_layers[l] = 1: attention in pos_embed_grid-sided patch windows. Merged token -> adapter
+    // fc1/fc2 (adapter_hidden_size) -> projection (out_hidden_size) -> weightless RMSNorm.
+    bool is_muse = false;
+    std::vector<uint8_t> window_layers;
+    int adapter_hidden_size = 0;
+    float projector_norm_eps = 1e-5f;
+    int max_tokens_per_image = 4096;  // processor_config.json image_processor.max_image_tokens
 };
 
 // Qwen3-VL patch merger: norm->fc1->GELU->fc2. Main merger normalises BEFORE the 2x2 concat
@@ -90,6 +99,7 @@ struct ClipBounds {
     float out_max = std::numeric_limits<float>::infinity();
 };
 enum G4vLinear : int { kG4vQ, kG4vK, kG4vV, kG4vO, kG4vGate, kG4vUp, kG4vDown, kG4vLinears };
+enum MuseLinear : int { kMuseQ, kMuseK, kMuseV, kMuseO, kMuseFc1, kMuseFc2, kMuseLinears };
 
 struct VisionLayerWeights {
     Tensor ln1_w, ln1_b;            // pre-attention LayerNorm / RMSNorm
@@ -106,6 +116,10 @@ struct VisionLayerWeights {
     std::array<ClipBounds, kG4vLinears> clip{};  // by G4vLinear, read when config.gemma4v_clipped
     // InternVL layer scale: h += ls1 * attn(...), h += ls2 * mlp(...), per channel [hidden]
     Tensor ls1, ls2;
+    // Muse, by MuseLinear: MXFP8 exponent bytes [N, K/32] (kMuseFc1: NVFP4 micro-scales [N, K/16]) and the
+    // largest exponent byte of each MXFP8 matrix (muse_scan_exponents).
+    std::array<Tensor, kMuseLinears> quant_scale;
+    std::array<int, kMuseLinears> mx_max_exp{};
 };
 
 struct VisionModel {
@@ -123,8 +137,9 @@ struct VisionModel {
     // until upload, so they live as long as the model.
     std::vector<std::vector<uint8_t>> host_owned;
 
-    // Post-encoder LayerNorm
+    // Post-encoder LayerNorm; Muse also normalises before block 0
     Tensor post_norm_w, post_norm_b;
+    Tensor pre_norm_w, pre_norm_b;
 
     // Qwen3-VL mergers: `merger` produces the image tokens the LM consumes;
     // `deepstack_mergers` are the extra taps, one per config.deepstack_indexes.

@@ -219,6 +219,7 @@ Resident: loaded during `init_features()`/warmup whenever `--mmproj` is given, o
 
 - Measured cost: +1610 MiB at `04_features` on the gemma-3-4b pair (archive A1.4).
 - `runtime.vision_max_patches` (default 4096, ~1024x1024) bounds the image-token budget every encoder workspace is sized from, a hard ceiling: an oversized image is scaled down rather than refused.
+- Muse Glimmer: tower 1650.6 MiB (checkpoint bytes, MXFP8 + NVFP4) + workspace 240.4 MiB at 4096 patches, planned at init, committed on the first picture (`vram.lazy_commit`).
 - **Kept resident by design:** lazy loading would allocate ~1.6 GiB *while serving* on the first image (an I2 violation) and would need admission control for a memory event unrelated to request size.
 
 ### A5.5 Speculative decoding
