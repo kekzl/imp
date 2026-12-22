@@ -28,9 +28,9 @@ numbers in [`BENCHMARKS.md`](BENCHMARKS.md), limitations in
 
 | axis | state | measured | ref |
 |---|---|---|---|
-| single stream vs vLLM | AHEAD. Qwen4-35B-A3B-NVFP4 decode 248.23 vs 174.35 tok/s, prefill 3789 tokens 27602.0 vs 23405.1 tok/s (imp v0.77.0, speculation off, 3 starts per arm); imp alone 300.3 tok/s since #3643 | 2026-12-05 | [`BENCHMARKS.md`](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm) |
+| single stream vs vLLM | AHEAD. Qwen4-35B-A3B-NVFP4 decode 248.23 vs 174.35 tok/s, prefill 3789 tokens 27602.0 vs 23405.1 tok/s (imp v0.77.0, speculation off, 3 starts per arm); imp alone 317.4 tok/s (2026-12-20) | 2026-12-05 | [`BENCHMARKS.md`](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm) |
 | concurrent streams vs vLLM | AHEAD on short prompts, PARITY on long: 32 x 37 tokens 1824.0 vs 1559.1 tok/s, 32 x 16000 tokens 305.0 vs 301.6 (2 trials); imp alone c=32 1118.4 -> 3070.2 tok/s since #3637 (flex slots) | 2026-12-06 | [`BENCHMARKS.md`](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm) |
-| speculation | DFlash2 drafter (`speculative.dspark_model`): 1 stream 373.1 vs 300.1 tok/s plain, 4 at once 695.2 vs 696.1 (#3649) | 2026-12-16 | [`LIMITATIONS.md`](LIMITATIONS.md) |
+| speculation | MTP (`speculative.mtp_k=2`, opt-in): 1 stream 400.9 vs 317.6 tok/s plain over 24 prompts, text equal to plain (#3674, 2026-12-21). DFlash2 drafter (`speculative.dspark_model`): 1 stream 373.1 vs 300.1 tok/s plain, 4 at once 695.2 vs 696.1 (#3649) | 2026-12-16 | [`LIMITATIONS.md`](LIMITATIONS.md) |
 
 Method: fresh server per start, alternating arms, same checkpoint on both engines; PROV and raw logs in [`BENCHMARKS.md`](BENCHMARKS.md#qwen4-35b-a3b-imp-vs-vllm). Superseded rows (Qwen3.8-27B, Qwen3-14B, 2026-09): [archive](archive/ROADMAP_LEDGER_2026_12_02.md#standing-position-and-direction-rows-superseded-2026-12-17).
 

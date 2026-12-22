@@ -273,6 +273,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("gemm.fp8_smallm_m1", cfg.gemm->fp8_smallm_m1);
     B("gemm.fp8_static_act_scale", cfg.gemm->fp8_static_act_scale);
     B("gemm.nvfp4_smallm_a4", cfg.gemm->nvfp4_smallm_a4);
+    B("gemm.dense_l2_prefetch", cfg.gemm->dense_l2_prefetch);
     B("gemm.nvfp4_prompt_a16_attn", cfg.gemm->nvfp4_prompt_a16_attn);
     B("gemm.nvfp4_prompt_a16_moe", cfg.gemm->nvfp4_prompt_a16_moe);
     S("gemm.nvfp4_gdn_proj_prefill", cfg.gemm->nvfp4_gdn_proj_prefill);
