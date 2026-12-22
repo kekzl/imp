@@ -13,6 +13,7 @@
   /* Palette: NVIDIA green acts (send, selection, links), the imp's pink is its voice (thinking, bubble),
      fireball amber is speed and heat, red is only for faults. Everything else is neutral. */
   :root {
+    color-scheme: dark;  /* native controls follow the picked theme, not the OS */
     --bg:       #111310;
     --bg-side:  #0c0e0b;
     --surface:  #1b1e19;
@@ -44,6 +45,7 @@
   }
   @media (prefers-color-scheme: light) {
     :root:not([data-theme="dark"]) {
+      color-scheme: light;
       --bg: #fcfdfb; --bg-side: #f1f4ee; --surface: #f1f4ee; --surface2: #e4e9df;
       --line: rgba(30, 50, 10, 0.11); --line2: rgba(30, 50, 10, 0.22);
       --text: #171c13; --text2: #48513f; --text3: #656e5d;
@@ -53,6 +55,7 @@
     }
   }
   :root[data-theme="light"] {
+    color-scheme: light;
     --bg: #fcfdfb; --bg-side: #f1f4ee; --surface: #f1f4ee; --surface2: #e4e9df;
     --line: rgba(30, 50, 10, 0.11); --line2: rgba(30, 50, 10, 0.22);
     --text: #171c13; --text2: #48513f; --text3: #656e5d;

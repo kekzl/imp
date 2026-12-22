@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-12-05
-commit: 83cc897b
+verified: 2026-12-22
+commit: 78fa0916
 -->
 
 # tools/imp-server - the HTTP surface
