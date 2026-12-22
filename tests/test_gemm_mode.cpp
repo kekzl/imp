@@ -35,6 +35,18 @@ TEST(GemmMode, DecodeRowsAreGeneratedRowsOnly) {
     EXPECT_TRUE(gemm_decode_rows(5, true, true));
 }
 
+TEST(GemmMode, FewStepRowsAreTwoToFourGeneratedRows) {
+    using imp::few_step_rows;
+    const GemmMode decode{.decode_rows = true}, verify{.spec_verify = true}, prompt{};
+    for (const GemmMode& m : {decode, verify}) {
+        EXPECT_FALSE(few_step_rows(m, 1));
+        EXPECT_TRUE(few_step_rows(m, 2));
+        EXPECT_TRUE(few_step_rows(m, imp::kSpecVerifyA16MaxRows));
+        EXPECT_FALSE(few_step_rows(m, imp::kSpecVerifyA16MaxRows + 1));
+    }
+    EXPECT_FALSE(few_step_rows(prompt, 2));
+}
+
 TEST(GemmMode, MakeCarriesTheModeAndGatesVerifySmallMPerSite) {
     imp::WeightCaches wc;
     imp::QuantScratch qs;

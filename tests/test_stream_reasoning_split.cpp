@@ -74,8 +74,9 @@ TEST(StreamReasoningSplit, ContinuedAnswerKeepsItsFirstSpace) {
         fresh.set_release_on_plain_text(plain_release);
         s.set_continues_content();
         EXPECT_EQ(drive(s, {" guttered", " but", " held"}).content, " guttered but held");
-        if (plain_release)
+        if (plain_release) {
             EXPECT_EQ(drive(fresh, {" guttered", " but", " held"}).content, "guttered but held");
+        }
     }
 }
 

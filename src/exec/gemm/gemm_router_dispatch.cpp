@@ -477,20 +477,21 @@ static void launch_uncached_fallback(const WeightHandle& h, const Tensor& input,
     gemm_dispatch_uncached_fallback(input, weight, output, ctx, ctx.mode.decode_rows);
 }
 
-// Spec-verify rows 2..kSpecVerifyA16MaxRows get the M = 1 call's bits per row: an F16 source through
-// gemv_fp16_rows (gemv_fp16_kernel order, one weight pass), any other source one M = 1 call per row.
+// An F16 source runs verify and decode rows (few_step_rows) through gemv_fp16_rows (gemv_fp16_kernel order,
+// one weight pass). Any other source: verify rows take one M = 1 call per row, decode rows the batched call.
 static void launch_uncached_fallback_rows(const WeightHandle& h, const Tensor& input, Tensor& output,
                                           const GemmContext& ctx, int M) {
-    if (!ctx.mode.spec_verify || M < 2 || M > kSpecVerifyA16MaxRows || ctx.beta != 0.0f) {
-        launch_uncached_fallback(h, input, output, ctx);
-        return;
-    }
-    if (h.source_qtype == QType::F16 && h.source_data != nullptr && input.qtype == QType::F16 &&
-        output.qtype == QType::F16 && input.stride[0] == h.shape[1] && output.stride[0] == h.shape[0] &&
+    if (few_step_rows(ctx.mode, M) && ctx.beta == 0.0f && h.source_qtype == QType::F16 &&
+        h.source_data != nullptr && input.qtype == QType::F16 && output.qtype == QType::F16 &&
+        input.stride[0] == h.shape[1] && output.stride[0] == h.shape[0] &&
         gemv_fp16_rows(static_cast<const half*>(h.source_data), static_cast<const half*>(input.data),
                        static_cast<half*>(output.data), static_cast<int>(h.shape[0]),
                        static_cast<int>(h.shape[1]), M, ctx.stream))
         return;
+    if (!ctx.mode.spec_verify || M < 2 || M > kSpecVerifyA16MaxRows || ctx.beta != 0.0f) {
+        launch_uncached_fallback(h, input, output, ctx);
+        return;
+    }
     for (int r = 0; r < M; ++r) {
         Tensor out_r = output.slice(r, r + 1);
         launch_uncached_fallback(h, input.slice(r, r + 1), out_r, ctx);
@@ -507,7 +508,7 @@ bool GemmRouter::try_fp16_pair_dispatch_(TensorID id_a, TensorID id_b, const Ten
                                          Tensor& out_b, const GemmContext& ctx) {
     const int M = static_cast<int>(input.shape[0]);
     if (svc_.calib || ctx.beta != 0.0f || input.qtype != QType::F16 || id_a == kInvalidTensorID ||
-        id_b == kInvalidTensorID || M < 1 || M > (ctx.mode.spec_verify ? kSpecVerifyA16MaxRows : 1))
+        id_b == kInvalidTensorID || (M != 1 && !few_step_rows(ctx.mode, M)))
         return false;
     const auto& a = svc_.registry.handle(id_a);
     const auto& b = svc_.registry.handle(id_b);

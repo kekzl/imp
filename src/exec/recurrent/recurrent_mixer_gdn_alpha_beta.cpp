@@ -451,14 +451,15 @@ void RecurrentMixer::gdn_out_residual_m1_(int layer, const TransformerLayer& ly,
     gemm_.record_dense_({ly.ssm_out_id}, DensePath::GEMV_NVFP4_RESIDUAL);
 }
 
-// Verify rows (2..4) of the FP8 M = 1 out-projection: one weight pass, each row the step's single rounding of
-// dot + h. False where the step would not take gdn_out_residual_m1_ on its FP8 arm.
+// Verify and decode rows (2..4) of the FP8 M = 1 out-projection: one weight pass, each row the step's single
+// rounding of dot + h. False where the step would not take gdn_out_residual_m1_ on its FP8 arm.
 bool RecurrentMixer::gdn_out_residual_rows_(const TransformerLayer& ly, const Tensor& y, Tensor& h, int n,
                                             const GemmMode& mode, cudaStream_t stream) {
-    if (!mode.spec_verify || n < 2 || n > kSpecVerifyA16MaxRows)
+    if (!few_step_rows(mode, n))
         return false;
     GemmMode step = mode;
     step.spec_verify = false;
+    step.decode_rows = false;
     NvFP4QuantResult w;
     Fp8M1Weight w8;
     if (!gdn_out_residual_m1_ok_(ly, 1, h, step) || nvfp4_decode_weight_(ly.ssm_out_id, w) ||
@@ -518,9 +519,9 @@ GemmContext RecurrentMixer::gdn_q8_reuse_ctx_(int layer, const Tensor& no, const
 // No adapter, no calibration, F16 compute.
 bool gdn_verify_packed_rows(const TransformerLayer& ly, int n, const GemmMode& mode,
                             const ExecServices& svc) {
-    return mode.spec_verify && n >= 2 && n <= kSpecVerifyA16MaxRows && ly.gdn_input_packed.data &&
-           ly.gdn_input_packed.dropped_source && svc.gdn_fused_proj_buf.data &&
-           svc.compute_dtype == QType::F16 && svc.lora == nullptr && !svc.calib;
+    return few_step_rows(mode, n) && ly.gdn_input_packed.data && ly.gdn_input_packed.dropped_source &&
+           svc.gdn_fused_proj_buf.data && svc.compute_dtype == QType::F16 && svc.lora == nullptr &&
+           !svc.calib;
 }
 
 // [n, proj | gate | alpha | beta] -> ssm_z_buf, ssm_dt_buf (alpha, beta) and the returned proj rows: the

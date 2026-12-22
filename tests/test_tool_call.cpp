@@ -310,8 +310,9 @@ TEST(ToolChoiceEnforcement, OnlyAKeylessSchemaBecomesTheEmptyBody) {
         EXPECT_EQ(json::parse(chatml[0].second) == p, !zero_arg) << p.dump();
         const auto l3 = collect_forced_bare_args_tool(ChatTemplateFamily::LLAMA3, tools, named_choice("t"));
         EXPECT_EQ(json::parse(l3.params) == p, !zero_arg) << p.dump();
-        if (zero_arg)
+        if (zero_arg) {
             EXPECT_EQ(json::parse(l3.params).value("additionalProperties", true), false);
+        }
     }
 }
 
