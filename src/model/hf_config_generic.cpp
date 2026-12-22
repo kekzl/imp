@@ -145,8 +145,10 @@ bool parse_rope_scaling(const JValue& eff, ModelConfig& cfg) {
         parse_longrope(*rs, cfg);
     } else if (rope_type == "llama3") {
         return parse_llama3_rope(*rs, eff, factor, cfg);
-    } else if (rope_type == "dynamic") {  // same factor as linear at runtime
-        cfg.rope_freq_scale = 1.0f / factor;
+    } else if (rope_type == "dynamic") {
+        // HF dynamic NTK rescales the base only past max_position_embeddings, the context imp serves; 1 /
+        // factor here ran every position factor times too fast.
+        cfg.rope_freq_scale = 1.0f;
     } else if (!rope_type.empty() && rope_type != "default" && rope_type != "none") {
         // An unhandled spelling (su/su_scaled, dynamic_ntk/ntk) would rotate unscaled while reporting
         // full context. "default"/"none" mean no scaling (Qwen3-VL-4B declares "default").
