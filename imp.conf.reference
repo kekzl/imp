@@ -471,7 +471,7 @@ layout_override      = ""
 # aggregate at 32 streams on Qwen3.8-27B-NVFP4 for +0.21 % PPL, and the freed
 # bytes go to the KV pool. false = FP32 state.
 state_bf16           = true
-# Single-row decode: a side stream paces the first half of the next GDN layer's
+# Decode and MTP verify at 1 to 4 rows: a side stream paces the first half of the next GDN layer's
 # FP8 input weight into L2 after this layer's input GEMV. Qwen4-35B-A3B-NVFP4
 # 1 stream greedy 306.2 -> 312.2 tok/s, bit-identical. false = no side stream.
 l2_prefetch          = true

@@ -48,11 +48,11 @@ void GraphExecutor::hc_read_(const Tensor& norm_w, const Tensor& down, const Ten
     Tensor mixed = svc_.view_tokens(hc_mixed_, n);
 
     Tensor inj = svc_.view_tokens(hc_inj_, n);
-    // Verify rows (2..4): row r's block input gets the decode step's bits.
-    if (cur_mode_.spec_verify && n >= 2 && n <= kSpecVerifyA16MaxRows) {
+    // Verify and decode rows (2..4): row r's block input gets the one-row step's bits.
+    if (few_step_rows(cur_mode_, n)) {
         if (write_first)
             hc_write_(n, stream);
-        IMP_CHECK(hc_ledger_.read(false), "gated residual: verify hc_read (n=%d) skipped a write owed", n);
+        IMP_CHECK(hc_ledger_.read(false), "gated residual: row hc_read (n=%d) skipped a write owed", n);
         Tensor no = svc_.view_tokens(norm_out_, n);
         hc_read_verify_rows(hw, norm_w, down, up, inject, normed, low, inj, h, mixed, no, hc, d,
                             cfg.rms_norm_eps, stream);

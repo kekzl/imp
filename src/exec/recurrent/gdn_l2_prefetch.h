@@ -1,8 +1,8 @@
 #pragma once
 
-// gdn.l2_prefetch (core/config/gdn.h): on single-row decode, after a GDN layer's fused FP8 input GEMV a side
-// stream paces the next GDN layer's input weight into L2; that layer's input GEMV joins it first. The last
-// GDN layer joins at once, so no fork outlives a forward (graph capture included).
+// gdn.l2_prefetch (core/config/gdn.h): on 1 to 4 decode or verify rows, after a GDN layer's FP8 pack GEMV a
+// side stream paces the next GDN layer's input weight into L2; that layer's input GEMV joins it first. The
+// last GDN layer joins at once, so no fork outlives a forward (graph capture included).
 
 #include "core/cuda_raii.h"
 #include "exec/exec_services.h"
