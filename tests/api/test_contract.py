@@ -319,6 +319,19 @@ class TestMetricsEndpoint:
         assert "imp_requests_total" in text
         assert "imp_requests_failed_total" in text
 
+    def test_probe_503_is_not_a_failed_request(self, client):
+        """Docs dashboard capture read "failed 57" beside 10 requests: /ready polls during the model load."""
+
+        def failed():
+            line = next(x for x in client.get("/metrics").text.splitlines()
+                        if x.startswith("imp_requests_failed_total "))
+            return int(line.split()[1])
+
+        before = failed()
+        for _ in range(3):
+            assert client.get("/ready").status_code in (200, 503)
+        assert failed() == before
+
     def test_metrics_has_model_loaded(self, client):
         r = client.get("/metrics")
         assert "imp_model_loaded" in r.text

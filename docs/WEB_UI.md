@@ -44,12 +44,13 @@ commit: 78fa0916
 | speed history | every answer keeps its tok/s and a trace of its token gaps; the chat's answers as a sparkline |
 | keys, themes, mobile | `?` lists the keys; dark and light; `Ctrl+B` and `Ctrl+.` fold the sidebar and the panel; drawers below 900 and 1180 px |
 
-<img src="webui.png" width="800" alt="the built-in web UI: an answer with a table and code">
+<img src="webui.png" width="800" alt="the built-in web UI: Qwen4-35B-A3B answering with a table and code">
 
 <img src="webui-light.png" width="392" alt="light theme"> <img src="webui-server.png" width="392" alt="server tab: queue, KV blocks, VRAM, GPU power and energy"> <img src="webui-mobile.png" width="180" alt="390 px phone layout">
 
-<img src="webui-dashboard.png" width="800" alt="metrics dashboard: tokens per second, requests in flight, GPU power, KV blocks, VRAM by owner and request durations">
+<img src="webui-dashboard.png" width="800" alt="metrics dashboard: tokens per second, requests in flight, GPU power, KV blocks, VRAM by owner and request durations of a Qwen4-35B-A3B server with 6 requests at once">
 
-The screenshots show the development mock (`dev/mock_server.py`): their speeds and memory figures are made up, not measured.
+[PROV: commit=0c0f349e+splitter date=2026-12-22 hw=RTX5090 model=Qwen4-35B-A3B-NVFP4 quant=NVFP4 path=server-api
+       cmd=`tools/imp-server/webui/dev/live_shots.py` n=1 note=server with `speculative.mtp_k=2`; one chat (sort table + quicksort), 451.9 tok/s; dashboard: 6 parallel essays, 966 tok/s]
 
 GPU-less development harness: `tools/imp-server/webui/dev/`.

@@ -37,6 +37,8 @@ imp::server::StreamReasoningSplitter make_think_splitter_(const ChatRequestConte
     imp::server::StreamReasoningSplitter split(phase, ctx.snap.think_start_id, ctx.snap.think_end_id,
                                                hold.limit);
     split.set_release_on_plain_text(hold.release_on_plain_text);
+    if (ctx.params.continue_final && !ctx.snap.enable_thinking)
+        split.set_continues_content();
     return split;
 }
 

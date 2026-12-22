@@ -262,7 +262,7 @@ location / {
 | how fast do tokens come out | `imp_inter_token_seconds`, **one observation per token** on a millisecond ladder (#1577). It used to be one per-request mean on the request-duration ladder, whose first bucket is 5 ms - at imp's own decode rates every observation landed in it, so `histogram_quantile` returned the bucket bounds rather than the data |
 | is the server busy or slow | `imp_queue_time_seconds` is the admission wait, prefill excluded (#1580). A rising queue time with flat request duration is load; the reverse is the model |
 | how much batching is happening | `rate(imp_decode_batch_rows_total[5m]) / rate(imp_decode_batch_steps_total[5m])`, and `imp_decode_batch_max` since start (#1580) |
-| did the server break, or refuse | `imp_requests_failed_total` is 5xx. Every refusal this server is designed to make is a **4xx**, and those are `imp_requests_rejected_total` (#1579). Two series because they want different alerts |
+| did the server break, or refuse | `imp_requests_failed_total` is 5xx, `/ready` and `/health` replies excluded. Every refusal this server is designed to make is a **4xx**, and those are `imp_requests_rejected_total` (#1579). Two series because they want different alerts |
 | how much power does the card draw | `imp_gpu_power_watts` (gauge) and `imp_gpu_energy_joules_total` (counter) for CUDA device 0, via NVML (`tools/imp-server/metrics_power.cpp`, `dlopen`, absent without `libnvidia-ml.so.1`). Energy counts from server start: the driver counter minus its value then, else power integrated every 100 ms. Energy of one request = the counter difference across it, whole card |
 
 `monitoring/grafana/dashboards/imp.json` plots the percentiles from those
