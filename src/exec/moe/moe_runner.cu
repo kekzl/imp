@@ -14,6 +14,7 @@
 #include "exec/weight_handle.h"
 #include "model/model.h"
 #include "exec/executor_kernels.h"
+#include "exec/moe/moe_router_route.h"
 #include "exec/moe/moe_runner_internal.h"
 #include "exec/moe/moe_runner_kernels.cuh"
 #include "exec/gemm_context.h"
@@ -325,7 +326,7 @@ void MoeRunner::moe_ffn_phase3_route_(int layer, cudaStream_t stream, MoeFfnCont
                                                moe_grouped_will_use_device_args_(layer, ctx)));
     route_quant_ = gate_up_q.x != nullptr ? &gate_up_q : nullptr;
     route_rows_unsorted_ = rows_unsorted;
-    route_verify_rows_ = ctx.mode.spec_verify;
+    route_few_rows_ = route_few_rows(ctx.mode, ctx.n, ctx.d);
     compute_moe_routing(layer, stream, ctx.n, ctx.d, ctx.ne, ctx.top_k, router_in, ctx.fp32_gate_logits_ready,
                         ctx.will_decode_fast, router_bias_ptr, use_sigmoid, norm_weights, ctx.routing);
     ctx.gate_up_quantized = route_quantized_;
