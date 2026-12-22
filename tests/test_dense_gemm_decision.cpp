@@ -210,6 +210,16 @@ TEST(DenseGemmDecision, VerifyRowsOnFp8RowScales) {
     f.fp8_row_scales = true;
     f.spec_verify = false;
     EXPECT_NE(select_dense_path(f), DensePath::GEMV_FP8_ROWS) << "prompt rows keep the prefill ladder";
+    f.verify_a16_rows = false;
+    f.decode_rows = true;
+    f.M = 32;
+    EXPECT_EQ(select_dense_path(f), DensePath::GEMV_FP8_ROWS) << "batch decode rows: one FP8 weight pass";
+    EXPECT_NE(select_dense_path(declined(f, {DensePath::GEMV_FP8_ROWS})), DensePath::GEMV_FP8_ROWS);
+    f.M = 33;
+    EXPECT_NE(select_dense_path(f), DensePath::GEMV_FP8_ROWS) << "above 32 rows the GEMM";
+    f.M = 8;
+    f.spec_verify = true;
+    EXPECT_NE(select_dense_path(f), DensePath::GEMV_FP8_ROWS) << "verify rows need the M = 1 bits";
 }
 
 TEST(DenseGemmDecision, SmallMChain) {
@@ -304,7 +314,7 @@ TEST(DenseGemmDecision, OnlyDeclinablePathsCanBeRefused) {
 }
 
 // Sweep of tiers x row counts x entry / gate bits x refusals: never UNSET, never a refused path,
-// never a fused / sibling exit, and every one of the 29 ladder exits is reachable.
+// never a fused / sibling exit, and every one of the 30 ladder exits is reachable.
 TEST(DenseGemmDecision, SweepNeverUnsetNorRefused) {
     const StorageTier tiers[] = {StorageTier::Undefined,    StorageTier::FP16,         StorageTier::FP8,
                                  StorageTier::NVFP4_LINEAR, StorageTier::NVFP4_SFATOM, StorageTier::MXFP4};
@@ -358,7 +368,8 @@ TEST(DenseGemmDecision, SweepNeverUnsetNorRefused) {
                             for (int guard = 0; guard < 16; ++guard) {
                                 const DensePath p = select_dense_path(f);
                                 ASSERT_NE(p, DensePath::UNSET);
-                                ASSERT_TRUE(p < DensePath::QKV_GEMV_MXFP4 || p == DensePath::GEMV_I8B32)
+                                ASSERT_TRUE(p < DensePath::QKV_GEMV_MXFP4 || p == DensePath::GEMV_I8B32 ||
+                                            p == DensePath::GEMV_FP8_ROWS)
                                     << static_cast<int>(p);
                                 ASSERT_FALSE(f.refused(p)) << static_cast<int>(p);
                                 seen.insert(p);
@@ -367,5 +378,5 @@ TEST(DenseGemmDecision, SweepNeverUnsetNorRefused) {
                                 f.decline(p);
                             }
                         }
-    EXPECT_EQ(seen.size(), 29U);
+    EXPECT_EQ(seen.size(), 30U);
 }

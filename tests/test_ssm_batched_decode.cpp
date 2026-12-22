@@ -9,6 +9,7 @@
 #include <cuda_runtime.h>
 
 #include "compute/ssm.h"
+#include "compute/ssm_decode_rows.h"
 #include "core/tensor.h"
 #include "test_cuda_skip.h"
 
@@ -241,6 +242,125 @@ TEST(SsmDecodeBatchedKernelTest, ScanRowsMatchSingleSequenceOnTheirSlotF16State)
 TEST(SsmDecodeBatchedKernelTest, ScanRowsMatchSingleSequenceOnTheirSlotF32State) {
     SKIP_IF_NO_CUDA();
     scan_rows_match(QType::F32);
+}
+
+// ssm_decode_rows reads z / x / B / C / dt in place from the projection rows; each row must carry the bits of
+// ssm_conv1d_decode_silu + ssm_scan_decode on its slot. n_seq 1 without a slot table = the one-stream step.
+void decode_rows_match(QType h_dtype, int hd, int n_seq, bool slot_table) {
+    constexpr int ss = 128, n_groups = 8, n_heads = 16;
+    const int inner = n_heads * hd, bc = n_groups * ss, ch = inner + (2 * bc), pitch = inner + ch + n_heads;
+    const size_t es = h_dtype == QType::F16 ? sizeof(half) : sizeof(float);
+    const size_t h_stride = (static_cast<size_t>(n_heads) * ss * hd * es) + 256;
+    const int64_t c_stride = (static_cast<int64_t>(ch) * 4) + 64;
+    std::vector<unsigned char> h_pool(h_stride * kSlots);
+    for (size_t i = 0; i < h_pool.size() / es; ++i) {
+        const float v = 0.5f * std::sin(0.017f * static_cast<float>(i));
+        const half hv = __float2half(v);
+        std::memcpy(h_pool.data() + (i * es), h_dtype == QType::F16 ? static_cast<const void*>(&hv) : &v, es);
+    }
+    std::vector<float> c_pool(static_cast<size_t>(c_stride) * kSlots);
+    for (size_t i = 0; i < c_pool.size(); ++i)
+        c_pool[i] = std::cos(0.013f * static_cast<float>(i));
+    std::vector<float> A(n_heads), D(n_heads), dtb(n_heads);
+    for (int h = 0; h < n_heads; ++h) {
+        A[h] = -0.2f - (0.05f * static_cast<float>(h));
+        D[h] = 0.1f * static_cast<float>(h % 5);
+        dtb[h] = 0.03f * static_cast<float>(h % 7);
+    }
+    half* d_proj = to_device(halfs(static_cast<size_t>(n_seq) * pitch, 0.031f, 0.2f));
+    half* d_w = to_device(halfs(static_cast<size_t>(ch) * 4, 0.7f, 0.4f));
+    half* d_b = to_device(halfs(ch, 0.11f, 0.3f));
+    float *d_A = to_device(A), *d_D = to_device(D), *d_dtb = to_device(dtb);
+    unsigned char *d_h = to_device(h_pool), *d_h1 = to_device(h_pool);
+    float *d_c = to_device(c_pool), *d_c1 = to_device(c_pool);
+    half* d_xbc = to_device(std::vector<half>(static_cast<size_t>(n_seq) * ch));
+    half* d_y = to_device(std::vector<half>(static_cast<size_t>(n_seq) * inner));
+    half *d_xbc1 = to_device(std::vector<half>(ch)), *d_y1 = to_device(std::vector<half>(inner));
+    int* d_slots = to_device(std::vector<int>(kSlotOf, kSlotOf + kSeq));
+
+    ASSERT_TRUE(ssm_decode_rows({.proj = d_proj,
+                                 .conv_w = d_w,
+                                 .conv_b = d_b,
+                                 .conv_pool = d_c,
+                                 .conv_slot_stride = c_stride,
+                                 .xbc = d_xbc,
+                                 .A_log = d_A,
+                                 .D = d_D,
+                                 .dt_bias = d_dtb,
+                                 .h_pool = d_h,
+                                 .h_slot_stride_bytes = h_stride,
+                                 .h_fp16 = h_dtype == QType::F16,
+                                 .y = d_y,
+                                 .seq_slots = slot_table ? d_slots : nullptr,
+                                 .n_seq = n_seq,
+                                 .n_heads = n_heads,
+                                 .head_dim = hd,
+                                 .state_size = ss,
+                                 .n_groups = n_groups,
+                                 .stream = nullptr}));
+    ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+    Tensor tw = view(d_w, QType::F16, {ch, 4}), tb = view(d_b, QType::F16, {ch});
+    Tensor tA = view(d_A, QType::F32, {n_heads}), tD = view(d_D, QType::F32, {n_heads});
+    Tensor tdtb = view(d_dtb, QType::F32, {n_heads});
+    for (int s = 0; s < n_seq; ++s) {
+        const int slot = slot_table ? kSlotOf[s] : s;
+        half* row = d_proj + (static_cast<size_t>(s) * pitch);
+        Tensor xin = view(row + inner, QType::F16, {1, ch}), xout = view(d_xbc1, QType::F16, {1, ch});
+        ASSERT_TRUE(ssm_conv1d_decode_silu(d_c1 + (slot * c_stride), xin, tw, tb, xout, 4, nullptr));
+        Tensor x1 = view(d_xbc1, QType::F16, {inner}), B1 = view(d_xbc1 + inner, QType::F16, {bc});
+        Tensor C1 = view(d_xbc1 + inner + bc, QType::F16, {bc});
+        Tensor dt1 = view(row + inner + ch, QType::F16, {n_heads}), y1 = view(d_y1, QType::F16, {inner});
+        ssm_scan_decode({.x = &x1,
+                         .B = &B1,
+                         .C = &C1,
+                         .dt = &dt1,
+                         .A_log = &tA,
+                         .D = &tD,
+                         .dt_bias = &tdtb,
+                         .h_state = d_h1 + (slot * h_stride),
+                         .y = &y1,
+                         .z = row,
+                         .n_heads = n_heads,
+                         .head_dim_ssm = hd,
+                         .state_size = ss,
+                         .n_groups = n_groups,
+                         .h_dtype = h_dtype,
+                         .stream = nullptr});
+        ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        EXPECT_EQ(std::memcmp(to_host<half>(d_y1, inner).data(),
+                              to_host<half>(d_y + (static_cast<size_t>(s) * inner), inner).data(),
+                              sizeof(half) * inner),
+                  0)
+            << "row " << s << " y";
+    }
+    // Whole pools: the served slots advanced alike, the unused ones untouched.
+    EXPECT_EQ(to_host<unsigned char>(d_h, h_pool.size()), to_host<unsigned char>(d_h1, h_pool.size()));
+    EXPECT_NE(to_host<unsigned char>(d_h, h_pool.size()), h_pool) << "no state advanced";
+    EXPECT_EQ(to_host<float>(d_c, c_pool.size()), to_host<float>(d_c1, c_pool.size()));
+    for (void* p : {static_cast<void*>(d_proj), static_cast<void*>(d_w), static_cast<void*>(d_b),
+                    static_cast<void*>(d_A), static_cast<void*>(d_D), static_cast<void*>(d_dtb),
+                    static_cast<void*>(d_h), static_cast<void*>(d_h1), static_cast<void*>(d_c),
+                    static_cast<void*>(d_c1), static_cast<void*>(d_xbc), static_cast<void*>(d_y),
+                    static_cast<void*>(d_xbc1), static_cast<void*>(d_y1), static_cast<void*>(d_slots)})
+        cudaFree(p);
+}
+
+TEST(SsmDecodeBatchedKernelTest, InPlaceRowsMatchTheOneRowKernels) {
+    SKIP_IF_NO_CUDA();
+    for (const QType t : {QType::F16, QType::F32})
+        for (const int hd : {64, 128}) {
+            SCOPED_TRACE(testing::Message() << "h_fp16 " << (t == QType::F16) << " head_dim " << hd);
+            decode_rows_match(t, hd, kSeq, /*slot_table=*/true);
+            decode_rows_match(t, hd, 1, /*slot_table=*/false);
+        }
+}
+
+TEST(SsmDecodeBatchedKernelTest, InPlaceRowsRefuseOtherShapes) {
+    SsmDecodeRowsArgs a;
+    a.n_seq = 2, a.n_heads = 16, a.head_dim = 64, a.state_size = 64, a.n_groups = 8;
+    EXPECT_FALSE(ssm_decode_rows(a)) << "state 64";
+    a.state_size = 128, a.head_dim = 32;
+    EXPECT_FALSE(ssm_decode_rows(a)) << "head_dim 32";
 }
 
 }  // namespace

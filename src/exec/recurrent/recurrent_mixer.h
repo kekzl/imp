@@ -58,8 +58,10 @@ private:
     // Per-call phases of run_gdn: a friend, not members (recurrent_mixer_gdn_pass.h).
     friend struct GdnLayerPass;
 
-    // ── Mamba2 / LFM2 (recurrent_mixer_ssm_gdn.cu, recurrent_mixer_shortconv.cpp) ──
+    // ── Mamba2 / LFM2 (recurrent_mixer_mamba2.cpp, recurrent_mixer_shortconv.cpp) ──
     void run_ssm(int layer, const InferenceState& state, cudaStream_t stream);
+    void ssm_split_conv_scan_(int layer, const InferenceState& state, const Tensor& proj, int n,
+                              cudaStream_t stream);
     // LFM2 short-conv layer.
     void run_shortconv(int layer, const InferenceState& state, cudaStream_t stream);
 

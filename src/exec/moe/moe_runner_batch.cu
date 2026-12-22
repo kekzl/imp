@@ -315,6 +315,9 @@ MoeRouteQuantOut gate_up_route_quant(const ExecServices& svc, int layer, const M
     return q;
 }
 
+// One decode row and per-slot rows read the routing in row order: no expert sort.
+static bool keeps_row_order(bool one_row, bool slot_rows) { return one_row || slot_rows; }
+
 void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
                                     const Tensor& router_in, bool fp32_gate_logits_ready,
                                     bool will_decode_fast, const void* router_bias_ptr, bool use_sigmoid,
@@ -370,7 +373,8 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
                     .dec = RouterDecodeScratch{static_cast<float*>(svc_.moe.gate_logits.data),
                                                svc_.moe.router_ticket.get()},
                     .stream = stream})) {
-        moe_topk_finish(n, ne, top_k, svc_.moe.routing_buffers, routing, stream, will_decode_fast);
+        moe_topk_finish(n, ne, top_k, svc_.moe.routing_buffers, routing, stream,
+                        keeps_row_order(will_decode_fast, unsorted));
     } else if (ne <= grp.fused_expert_cap(kMaxFusedExperts) && n == 1 && svc_.compute_dtype == QType::F16 &&
                ly.moe_gate.qtype == QType::F16 && svc_.moe.routing_buffers.pool && will_decode_fast) {
         // Fused: gate GEMV + softmax/sigmoid + top-k in one kernel

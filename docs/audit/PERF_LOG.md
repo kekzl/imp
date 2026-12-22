@@ -4,6 +4,34 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · MoE and Mamba2 decode at 2 to 32 streams: Nemotron-3-Nano-30B-A3B-NVFP4 2 streams 549.8 -> 710.6 tok/s
+
+RTX 5090, quiet host, `imp-server` without n-gram drafts, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill. main = e3e2c28b4.
+
+| Streams | Nemotron-3-Nano main | now, two runs | LFM2.5-24B-A2B main | now | Gemma-4-26B-A4B main | now |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 501.2 | 515.7 / 515.2 | 559.2 | 559.2 | 293.4 | 295.0 |
+| 2 | 549.8 | 710.6 / 710.7 | 662.2 | 786.7 | 398.9 | 454.9 |
+| 4 | 854.7 | 1032.2 / 1032.6 | 1032.9 | 1142.4 | 653.3 | 686.1 |
+| 8 | 1243.7 | 1351.2 / 1351.5 | 1537.8 | 1610.4 | 1026.2 | 1032.7 |
+| 16 | 1921.5 | 2195.8 / 2033.0 | - | - | - | - |
+| 32 | 2840.3 | 3090.2 / 3200.6 | - | - | - | - |
+
+Nemotron step at 2 streams (nsys): 3486 -> 2476 us, idle 235 -> 55 us, launches 748 -> 626.
+
+| Part | Before | After |
+|---|---|---|
+| Resident NVFP4 experts, 2 rows up to 32 routed slots | permute, 4-bit activations, grouped GEMM, scatter | the one-row GEMVs with one slot per (row, expert), FP16 activations |
+| Mamba2 split + conv + SiLU + scan | six 2D copies per layer (160 us idle per step), separate SiLU | `ssm_decode_rows`: two launches read the projection rows in place, bit-equal to the one-row kernels; also serves 1 stream |
+| F16 projections with an FP8 row-scale sidecar | cuBLAS on the F16 source | one FP8 weight pass, 2 to 32 rows |
+| NVFP4 LM head, 2 to 4 rows, d_model % 256 != 0 | tile GEMM 201.6 us | batched GEMV 122.3 us |
+
+- Slot limit: with every row count on the per-slot path Nemotron lost 1.0 % at 8 rows (48 slots) and 31.5 % at 32; Gemma-4 5.4 % at 8 (64 slots).
+- The scan's first form read the state in 32-byte pieces: 7.57 us, 32 streams 2364.9 tok/s. One warp per state chunk, full 128-byte lines: 2.71 us, 3116.5.
+- Refuted: FP16 activations on the dense small-M GEMMs of Nemotron (`gemm.nvfp4_smallm_a4=false`): 2 streams 670.3 -> 559.7 tok/s.
+- Unchanged: Qwen4-35B-A3B 311.4 / 432.2 / 739.9 / 1134.6 and Muse-Glimmer-1.5-30B 98.2 / 169.7 / 333.3 / 646.6 tok/s at 1 / 2 / 4 / 8 streams.
+- 4 parallel requests on each of the three models: 24 of 24 checkable questions right, 12 long texts without a repeated passage.
+
 ## 2026-12-22 · Qwen3.8-27B-NVFP4: MTP verify for up to 8 parallel requests (5 streams 404.5 -> 651-677 tok/s)
 
 RTX 5090, quiet host, `imp-server` on defaults, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill. main = 37c9811f9 (`speculative.mtp_batch_verify` 4: a fifth request turned the whole batch to plain decode).

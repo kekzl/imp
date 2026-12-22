@@ -189,6 +189,12 @@ namespace dense_detail {
     return DensePath::UNSET;
 }
 
+[[nodiscard]] constexpr bool fp8_rows(const DenseGemmFacts& f) {
+    const bool rows = f.spec_verify ? f.verify_a16_rows : f.decode_rows && f.M <= 32;
+    return rows && f.M >= 2 && f.beta == 0.0f && f.in_f16 && f.out_f16 && f.decode == StorageTier::FP8 &&
+           f.fp8_row_scales;
+}
+
 // The safety nets: native NVFP4 dequant, MXFP4, an SfAtom-less GGUF entry, the generic dispatch.
 [[nodiscard]] constexpr DensePath last_routes(const DenseGemmFacts& f) {
     const bool nvfp4_primary = f.primary == StorageTier::NVFP4_SFATOM ||
@@ -212,9 +218,9 @@ namespace dense_detail {
         return p;
     if (f.source_released)
         return DensePath::RELEASED_SOURCE;
-    // Verify rows on an FP8 row-scaled decode tier: row r's bits = the M=1 step's GEMV_FP8_ROWSCALE.
-    if (f.spec_verify && f.M >= 2 && f.verify_a16_rows && f.beta == 0.0f && f.in_f16 && f.out_f16 &&
-        f.decode == StorageTier::FP8 && f.fp8_row_scales && !f.refused(DensePath::GEMV_FP8_ROWS))
+    // FP8 row-scaled decode tier: verify rows with the M=1 step's bits, batch decode rows in one weight pass
+    // (half the bytes of the F16 source a cuBLAS GEMM reads).
+    if (fp8_rows(f) && !f.refused(DensePath::GEMV_FP8_ROWS))
         return DensePath::GEMV_FP8_ROWS;
     if (f.primary == StorageTier::Undefined)
         return undefined_tier(f);

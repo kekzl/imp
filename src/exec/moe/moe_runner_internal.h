@@ -129,6 +129,11 @@ inline size_t expert_stride(const Tensor& packed, QType qtype) {
 }
 
 // Does this layer's n==1 decode go to the host-resident NVFP4 slot path?
+// Decode rows (moe_slot_rows_fit) of device-resident NVFP4 experts through the n == 1 GEMVs, slot j =
+// row j / top_k: no permute, no activation quantize, same bits as each row alone.
+[[nodiscard]] bool device_slot_rows_ok(const TransformerLayer& ly, int n, int top_k, QType compute,
+                                       bool bias_glu);
+
 // ONE definition, three readers (can_decode_fast, the residual-fusion
 // pre-check, run_moe_decode_fast) that must agree exactly. Deliberately
 // does NOT look at expert_up_packed: that tensor is only stamped for
