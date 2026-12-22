@@ -1,6 +1,7 @@
 #pragma once
-// Pieces of the MTP draft step shared between mtp_forward.cu and the Qwen4Exp layer
-// (mtp_forward_qwen4exp.cu). Not part of the public draft API (mtp_forward.h).
+// Pieces of the MTP draft step shared between its TUs (mtp_forward.cpp, mtp_feed.cpp, mtp_workspace.cpp,
+// mtp_kernels.cu) and the Qwen4Exp layer (mtp_forward_qwen4exp.cu). Not part of the public draft API
+// (mtp_forward.h).
 
 #include "compute/mtp_forward.h"
 
@@ -98,6 +99,30 @@ void mtp_hc_feed_allocate(MtpDraftWorkspace& ws);
 // n rows of k/v [num_kv_heads, head_dim] into the active slot's ring at ws.mtp_pos (which stays).
 void mtp_kv_append_rows(const MtpDraftWorkspace& ws, const void* d_k, const void* d_v, int n,
                         cudaStream_t stream);
+
+// Launch wrappers of mtp_kernels.cu; FP16 buffers unless stated.
+// out[r] = a[r] | b[r]: two [n_rows, hidden_dim] into [n_rows, 2 * hidden_dim].
+void mtp_concat_rows(const void* a, const void* b, void* out, int hidden_dim, int n_rows,
+                     cudaStream_t stream);
+// y[0, n) += x[0, n).
+void mtp_add_inplace(void* y, const void* x, int n, cudaStream_t stream);
+// attn_out [n_rows, num_heads, head_dim] *= sigmoid(gate), gate = second half of each q_full head.
+void mtp_gate_attn_out(void* attn_out, const void* q_full, int num_heads, int head_dim, int n_rows,
+                       cudaStream_t stream);
+// One row without KV history: out[h] = sigmoid(gate[h]) * v[GQA group of h].
+void mtp_gated_v_broadcast(const void* q_full, const void* v, void* out, int num_heads, int num_kv_heads,
+                           int head_dim, cudaStream_t stream);
+// Argmax of ws.d_logits_f32 (f32) or ws.d_logits into device int d_out.
+void mtp_argmax_logits(const MtpDraftWorkspace& ws, bool f32, int vocab_size, int* d_out,
+                       cudaStream_t stream);
+// ws.d_b_k / d_b_v row r into the ring of slot d_slots[r] at d_pos[r].
+void mtp_kv_append_slot_rows(const MtpDraftWorkspace& ws, const int* d_slots, const int* d_pos, int n,
+                             cudaStream_t stream);
+
+// Body weight w (0 fc, 1-4 q k v o, 5-7 gate up down) applied to `in`: the NVFP4 copy at <= 32 rows, else
+// gemm.
+void mtp_body_proj(const MtpDraftWorkspace& ws, int w, const Tensor& in, const Tensor& W, Tensor& out,
+                   cudaStream_t stream);
 
 // Pinned staging + copy event of the batched head pass's tables (mtp_pass_tables.cpp); false = none.
 [[nodiscard]] bool mtp_pass_staging_create(MtpDraftWorkspace& ws);

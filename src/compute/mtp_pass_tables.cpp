@@ -1,6 +1,6 @@
 // The batched MTP head pass's tables: validated, packed into pinned staging and uploaded with one H2D
 // (mtp_head_pass_upload), and the scan nodes of its captured graph (mtp_scan_nodes_*). Host code only; the
-// feed kernels that read them live in mtp_forward.cu.
+// feed kernels that read them live in mtp_kernels.cu.
 
 #include "compute/mtp_forward.h"
 #include "compute/mtp_forward_internal.h"
