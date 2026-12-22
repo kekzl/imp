@@ -24,6 +24,10 @@ void geglu(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream_t strea
                                         uint8_t* xq_scales, cudaStream_t stream = nullptr,
                                         float act_scale = 1.0f);
 
+// relu_sqr_inplace (ssm.h) twin of swiglu_quantize_nvfp4: x = max(0, x)^2 in place, same envelope.
+[[nodiscard]] bool relu_sqr_quantize_nvfp4(Tensor& x, uint8_t* xq_packed, uint8_t* xq_scales,
+                                           cudaStream_t stream = nullptr, float act_scale = 1.0f);
+
 // gpt-oss clamped GLU (issue #547), HF GptOssExperts semantics:
 //   gate_c = min(gate, 7);  up_c = clamp(up, -7, 7)
 //   out = (up_c + 1) * gate_c * sigmoid(1.702 * gate_c)

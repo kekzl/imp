@@ -305,7 +305,7 @@ TEST(LayerNormTest, EpsilonEffect) {
 // (d_vec > 512) and both edges of the row gate.
 TEST(LayerNormTest, RMSNormRowBlockDecodeShapes) {
     constexpr float eps = 1e-5f;
-    const int shapes[][2] = {{2, 2048}, {32, 5120}, {64, 8192}};
+    const int shapes[][2] = {{2, 2048}, {32, 5120}, {64, 8192}, {2, 2688}, {5, 2112}, {3, 4160}};
     for (auto& sh : shapes) {
         const int rows = sh[0], cols = sh[1];
         std::vector<float> h_x((size_t)rows * cols), h_w(cols);
@@ -418,7 +418,7 @@ TEST(LayerNormTest, RMSNormNvfp4ProducerBitIdentity) {
         EXPECT_EQ(0, memcmp(h_rp.data(), h_fp.data(), packed_bytes))
             << "packed nibbles differ, rows=" << rows << " cols=" << cols;
 
-        // Envelope refusals: rows out of range / d not a multiple of 256.
+        // Envelope refusals: rows out of range / d not a multiple of 64.
         if (rows == 2) {
             Tensor d_x1 = make_gpu_tensor(h_x.data(), QType::F16, {1, cols});
             Tensor d_o1 = alloc_gpu_tensor(QType::F16, {1, cols});
@@ -441,7 +441,7 @@ TEST(LayerNormTest, RMSNormNvfp4ProducerBitIdentity) {
 // (h, r, FP16 out, packed nibbles, micro-scales).
 TEST(LayerNormTest, AddRMSNormNvfp4MatchesThreeLaunches) {
     constexpr float eps = 1e-6f;
-    const int shapes[][2] = {{2, 2048}, {29, 5120}, {32, 8192}};
+    const int shapes[][2] = {{2, 2048}, {29, 5120}, {32, 8192}, {4, 2688}, {3, 4160}};
     for (auto& sh : shapes) {
         const int rows = sh[0], cols = sh[1];
         std::vector<float> h_a((size_t)rows * cols), h_r(h_a.size()), h_w(cols);

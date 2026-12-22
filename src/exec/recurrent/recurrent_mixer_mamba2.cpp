@@ -2,6 +2,7 @@
 // projection.
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/gdn.h"
+#include "exec/gemm/smallm_producers.h"
 #include "exec/gemm/gemm_router.h"
 #include "exec/recurrent/recurrent_mixer.h"
 #include "exec/weight_handle.h"
@@ -178,7 +179,8 @@ void RecurrentMixer::run_ssm(int layer, const InferenceState& state, cudaStream_
 
     // 9. Group RMSNorm on y  [AFTER gating, per llama.cpp reference]
     Tensor y_buf = svc_.view_tokens(svc_.ssm_y_buf, n);
-    group_rmsnorm(y_buf, ly.ssm_norm_w, y_buf, n_groups, eps, stream);
+    group_rmsnorm_for_smallm(svc_, gemm_, y_buf, ly.ssm_norm_w, n_groups, eps, {ly.ssm_out_id, n, ctx.mode},
+                             stream);
 
     // ssm_out projection + residual.
     Tensor out_buf = svc_.view_tokens(svc_.ssm_out_buf, n);

@@ -595,6 +595,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor.cu
     src/exec/output/exec_sampler_sampling.cu
     src/exec/gemm/gemm_router_smallm.cpp
+    src/exec/gemm/smallm_producers.cpp
     src/exec/gemm/norm_fold.cu
     src/exec/executor_kernels.cu
     src/exec/executor_kv_write_kernels.cu

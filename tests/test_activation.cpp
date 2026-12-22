@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include "compute/activation.h"
+#include "compute/ssm.h"
 #include "compute/softmax.h"
 #include "quant/nvfp4_quant.h"
 #include "core/tensor.h"
@@ -513,6 +514,39 @@ TEST(SoftmaxTest, LargeRow) {
 
     free_gpu_tensor(d_x);
     free_gpu_tensor(d_out);
+}
+
+// relu_sqr_quantize_nvfp4 vs relu_sqr_inplace + quantize_fp16_to_nvfp4_into, in place: FP16 row, nibbles,
+// scales; blocks of negatives only (zero output, clamped scale) and K 3712 (Nemotron-3-Nano shared expert).
+TEST(ActivationTest, ReluSqrNvfp4ProducerBitIdentity) {
+    for (const float as : {1.0f, 0.37f}) {
+        for (const int rows : {2, 5}) {
+            const int cols = 3712;
+            const size_t n = static_cast<size_t>(rows) * cols, packed = n / 2, scales = n / 16;
+            std::vector<float> h(n);
+            for (size_t i = 0; i < n; ++i)
+                h[i] = (i / 16) % 7 == 3 ? -1.0f : (0.05f * static_cast<float>((i * 37) % 101)) - 2.5f;
+            Tensor ref = make_gpu_tensor(h.data(), QType::F16, {rows, cols});
+            Tensor fused = make_gpu_tensor(h.data(), QType::F16, {rows, cols});
+            uint8_t *q_ref = nullptr, *q_fused = nullptr;
+            ASSERT_EQ(cudaMalloc(&q_ref, packed + scales), cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&q_fused, packed + scales), cudaSuccess);
+            cudaMemset(q_fused, 0xAA, packed + scales);
+            relu_sqr_inplace(ref, nullptr);
+            quantize_fp16_to_nvfp4_into(ref.data, rows, cols, q_ref, q_ref + packed, as, nullptr);
+            ASSERT_TRUE(relu_sqr_quantize_nvfp4(fused, q_fused, q_fused + packed, nullptr, as));
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            EXPECT_EQ(read_gpu_tensor(fused), read_gpu_tensor(ref));
+            std::vector<uint8_t> a(packed + scales), b(packed + scales);
+            cudaMemcpy(a.data(), q_ref, a.size(), cudaMemcpyDeviceToHost);
+            cudaMemcpy(b.data(), q_fused, b.size(), cudaMemcpyDeviceToHost);
+            EXPECT_EQ(a, b) << "rows " << rows << " act scale " << as;
+            cudaFree(q_ref);
+            cudaFree(q_fused);
+            free_gpu_tensor(ref);
+            free_gpu_tensor(fused);
+        }
+    }
 }
 
 // Gated NVFP4 producer bit identity: swiglu_quantize_nvfp4 / geglu_quantize_nvfp4 must emit the same

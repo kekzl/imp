@@ -5,6 +5,7 @@
 #include "exec/moe/moe_runner_internal.h"
 #include "exec/moe/moe_runner_kernels.cuh"
 #include "exec/gemm/gemm_router.h"
+#include "exec/gemm/smallm_producers.h"
 #include "exec/gemm_context.h"
 #include "exec/expert_batch_policy.h"
 #include "exec/executor_debug.h"
@@ -397,7 +398,7 @@ Tensor MoeRunner::shared_expert_core_(int layer, cudaStream_t stream, int n, int
     } else {
         gemm_.gemm_via_handle_(ly.w_up_shared_id, no, sh_up, ctx);
         // Non-gated: relu^2(up) in-place [Nemotron-H uses squared ReLU]
-        relu_sqr_inplace(sh_up, stream);
+        relu_sqr_for_smallm(svc_, gemm_, sh_up, {ly.w_down_shared_id, n, ctx.mode}, stream);
     }
 
     if (layer == 0) {
