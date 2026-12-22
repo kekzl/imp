@@ -4,6 +4,25 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · Muse-Glimmer-1.5-30B-NVFP4 with its DFlash2 drafter: 99.1 -> 125.4 tok/s at 1 stream
+
+RTX 5090, `imp-server`, 12 greedy one-stream chats of up to 400 tokens, decode tok/s over all of them, `speculative.dspark_model` = the `-assistant` checkpoint (block 16, 5 layers, W4A16 NVFP4, 2735 MiB on the card).
+
+| Prompt | plain | DFlash2 |
+|---|---:|---:|
+| all 12 | 99.1 | 125.4 |
+| C++ merge with tests | 99.0 | 160.3 |
+| arithmetic, steps shown | 98.9 | 154.3 |
+| table of countries | 98.4 | 155.3 |
+| Python LRU cache | 99.0 | 147.0 |
+| short story | 99.0 | 96.6 |
+| German explanation | 99.0 | 98.5 |
+
+- Verify rows above 4 on the small-M block now run q, k, v in one launch and gate, up in one, as batched decode does: verify + propose 22.5 -> 20.4 ms at 15 drafts, 19.2 -> 17.2 ms at 7 (desktop load, plain 90.5).
+- Refuted: a shorter chunk. 3 / 5 / 7 / 8 / 15 drafts before that change 104.5 / 110.2 / 112.6 / 112.4 / 109.5 tok/s, after it 7 / 15 drafts 118.2 / 117.4, switching between 7 and 15 by the last acceptance 116.3: inside the spread.
+- The drafter against the FP32 reference: 44 of 45 ids over contexts of 24, 57 and 2500 tokens.
+- Unchanged: Qwen3.8-27B-NVFP4-QAD (MTP) 551.3 vs 550.3 tok/s at 4 streams, 8 runs per arm.
+- The text differs from plain decode (rows in a verify chunk are not bit-equal to one-row steps); 8 of 8 checkable questions right without the drafter; the 12 drafted texts hold no repeated passage (distinct 8-word runs 0.970 to 1.000).
 ## 2026-12-22 · Qwen4-35B-A3B-NVFP4 at 2 and 3 streams: 409 -> 481 and 558 -> 621 tok/s
 
 RTX 5090, desktop session running (1 stream 292-294 tok/s in both arms, 319 on a quiet host), `imp-server` without n-gram drafts, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill, 3 server starts per arm. main = 7f948ded5.

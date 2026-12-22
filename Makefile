@@ -345,6 +345,8 @@ test-e2e: build
 		-e IMP_TEST_MODEL_DFLASH=/models/Qwen3-8B-DFlash-b16 \
 		-e IMP_TEST_MODEL_DFLASH2=/models/Qwen4-35B-A3B-Dflash2 \
 		-e IMP_TEST_MODEL_DFLASH2_TARGET=/models/Qwen4-35B-A3B-NVFP4 \
+		-e IMP_TEST_MODEL_DFLASH2_NVFP4=/models/Muse-Glimmer-1.5-30B-NVFP4-assistant \
+		-e IMP_TEST_MODEL_DFLASH2_NVFP4_TARGET=/models/Muse-Glimmer-1.5-30B-NVFP4 \
 		-e IMP_TEST_MODEL_MTP_QWEN4EXP=/models/Qwen3.8-Flash-Next-NVFP4 \
 		-e IMP_MTP_MODEL=/models/Qwen3.8-27B-NVFP4-vllm \
 		$(DOCKER_IMG) test-e2e --gtest_filter="DSparkDrafterTest.*:DFlashDrafterTest.*:DFlash2DrafterTest.*:MtpGreedyIdentityTest.NgramDoesNotChangeGreedyTokensDense:MtpGreedyIdentityTest.DSparkDoesNotChangeGreedyTokens:MtpGreedyIdentityTest.DFlashDoesNotChangeGreedyTokens:MtpQwen4ExpReference.*:MtpProbe.FindsTheHeadInARealCheckpoint" \

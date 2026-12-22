@@ -11,6 +11,7 @@
 #include "memory/host_pinned.h"
 #include "memory/vram_owned.h"
 #include "model/safetensors_raw.h"
+#include "quant/nvfp4_quant.h"
 
 #include <cstring>
 #include <map>
@@ -80,6 +81,13 @@ struct DSparkDrafter::Impl {
     std::vector<RawSafeTensors> target_st;  // target shards holding embed_tokens / lm_head (DFlash)
     std::string target_path;
     const uint16_t* embed_bf16 = nullptr;  // host mmap [vocab, d]
+    // An NVFP4 matrix in a checkpoint mapping: nibbles (low = even column), E4M3 scale per 16 columns.
+    struct HostNv4 {
+        const uint8_t* w = nullptr;
+        const uint8_t* s = nullptr;
+        float scale = 1.0f;
+    };
+    HostNv4 embed_nv4;                     // the target's table when embed_bf16 is null
     std::vector<int> ctx_pos;              // position of every held context row, ascending
     size_t bytes = 0;
     VRAMAllocator* alloc = nullptr;
@@ -112,6 +120,8 @@ struct DSparkDrafter::Impl {
     void proj(const half* x, int k, const half* w16, const Fp8Mat& w8, half* y, int m, bool accumulate,
               cudaStream_t st_) const;
     std::string borrow_target_tensors(std::map<std::string, const RawTensor*>& by_name);
+    std::string upload_matrices_bf16(const std::map<std::string, const RawTensor*>& by_name);
+    [[nodiscard]] bool map_embedding(const std::map<std::string, const RawTensor*>& by_name);
     std::string upload_weights();
     std::string alloc_scratch(cudaStream_t stream);
     // The whole propose from h_params / h_anchor to h_ids, fixed pointers only: graph-capturable.
@@ -142,10 +152,36 @@ struct DSparkDrafter::Impl {
     int32_t *top_ids = nullptr, *part_ids = nullptr, *d_anchor = nullptr;
     int32_t* h_anchor_id = nullptr;  // pin_anchor_id
     PinnedBuffer pin_anchor_id;
+    bool causal = true;  // is_causal: a block row sees block keys up to its own, else the whole block
     static std::string parse_dflash2(const struct JValue& cfg, Impl& p);
     std::string upload_dflash2(const std::map<std::string, const RawTensor*>& by_name);
     std::string alloc_dflash2();
     void enqueue_propose_dflash2(cudaStream_t st_);
+
+    // ---- NVFP4 weights (dspark_drafter_nvfp4.cpp) ----
+    struct NvLayer {
+        NvFP4QuantResult q, k, v, o, gate, up, down;
+    };
+    bool nv4 = false;
+    std::vector<NvLayer> nv;
+    NvFP4QuantResult nv_fc, nv_head;  // nv_head: shared with the target or uploaded
+    char* nv_ws = nullptr;
+    [[nodiscard]] static bool is_nvfp4(const std::map<std::string, const RawTensor*>& by_name);
+    static HostNv4 host_nvfp4(const std::map<std::string, const RawTensor*>& by_name, const std::string& name,
+                              int64_t rows, int64_t k);
+    static float e4m3_value(uint8_t b);
+    static void nv_check(bool served, const char* what);
+    NvFP4QuantResult upload_nvfp4(const std::map<std::string, const RawTensor*>& by_name,
+                                  const std::string& name, int64_t rows, int64_t k);
+    std::string upload_layers_nvfp4(const std::map<std::string, const RawTensor*>& by_name);
+    // y[rows, N] = x[rows, K] W^T in FP32.
+    void nv_out32(const NvFP4QuantResult& w, const half* x, float* y, int rows, cudaStream_t st_) const;
+    void nv_kv(size_t l, const half* x, half* k, half* v, int rows, cudaStream_t st_) const;
+    void nv_qkv(size_t l, const half* x, cudaStream_t st_) const;      // into q, kb, vb
+    void nv_gate_up(size_t l, const half* x, cudaStream_t st_) const;  // into gate, up
+    void nv_logits(const half* x, cudaStream_t st_) const;
+    void embed_row(int32_t id, half* dst) const;
+
     // Rows the K / V cache keeps: the window plus one append and one block when windowed.
     void compact_window(int incoming, cudaStream_t st_);
 };
