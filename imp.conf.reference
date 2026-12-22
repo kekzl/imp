@@ -524,7 +524,8 @@ nvfp4_lm_head_cutlass = true
 # (+273 MiB at 248320 x 2048) screens the FP8 head, rows that can reach the top
 # run the FP8 head exactly: same token as the full FP8 head. Qwen4-35B-A3B-NVFP4
 # 1 stream 306.2 -> 311.0 tok/s (flat story text 302.9). Sampling, penalties,
-# logit bias, DRY, logprobs, constraints and prefill keep the full FP8 head.
+# logit bias, DRY, logprobs, constraints and prefill keep the full FP8 head, as
+# does every head wider than 2048 (Qwen3-8B 264 tok/s screened, 295 without).
 lm_head_screen = true
 # Batched-decode LM head at n <= 32 on the small-M mxf4nvf4 kernel (FP32 logits,
 # norm-fused activation quantize) ahead of the CUTLASS 128-row tile: Qwen3-14B

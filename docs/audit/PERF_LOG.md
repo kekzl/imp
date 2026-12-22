@@ -4,33 +4,53 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
-## 2026-12-22 · Kimi-Linear-48B-A3B: the KV pool keeps MLA latents, 8 streams 562 -> 742 tok/s, context 18928 -> 57487
+## 2026-12-22 · Kimi-Linear-48B-A3B: the KV pool keeps MLA latents, 8 streams 565 -> 766 tok/s, context 18716 -> 50646
 
-RTX 5090, desktop idle, `imp-server` on defaults without n-gram drafts, N parallel greedy chats x 384 tokens, aggregate wall time, 2 starts per arm in alternation. main = 5802c99cf.
+RTX 5090, desktop idle, `imp-server` on defaults without n-gram drafts, N parallel greedy chats x 384 tokens, aggregate wall time, mean of 3 starts per arm in alternation. main = 9be0cd383 (v0.81.0).
 
 | Streams | main | now | |
 |---|---:|---:|---:|
-| 1 | 327.7 / 327.3 | 341.1 / 340.0 | +4.0 % |
-| 2 | 395.1 / 395.9 | 470.4 / 470.9 | +19.0 % |
-| 4 | 482.7 / 478.4 | 588.8 / 590.6 | +22.7 % |
-| 8 | 561.7 / 567.3 | 742.5 / 739.0 | +31.2 % |
+| 1 | 334.0 | 352.4 | +5.5 % |
+| 2 | 398.8 | 477.1 | +19.6 % |
+| 4 | 482.3 | 605.4 | +25.5 % |
+| 8 | 564.5 | 765.9 | +35.7 % |
 
 | `attention.mla_absorb` | false | true |
 |---|---:|---:|
 | KV per token, Kimi-Linear (7 attention layers) | 168 KiB | 7.9 KiB |
-| automatic context (main: 18928) | 18950 | 57487 |
+| automatic context (follows free VRAM; main: 18716) | - | 50646 |
 | expert slots per layer | 587 | 641 |
-| prefill 10621 tokens | 1501 / 1688 ms | 1316 / 1305 ms |
-| decode behind 10621 tokens | 224.8 / 272.9 tok/s | 349.1 / 350.0 tok/s |
-| decode PPL, 6000 tokens prefilled in chunks of 512, 1966 scored | 24.3137 | 24.2517 |
-| Ling-3.0-tiny (bf16) decode behind 16330 tokens | 369.8 / 361.1 tok/s | 436.1 / 425.2 tok/s |
-| Ling-3.0-tiny decode PPL, 2821 scored | 24.1118 | 24.1581 |
+| prefill 10621 tokens | 1525 / 1734 ms | 1297 / 1275 ms |
+| decode behind 10621 tokens | 219.3 / 264.6 tok/s | 338.7 / 340.3 tok/s |
+| decode PPL, 6000 tokens prefilled in chunks of 512, 1966 scored | 24.3137 | 24.2574 |
+| Ling-3.0-tiny (bf16) decode behind 16330 tokens | 377.0 / 367.9 tok/s | 433.8 / 423.0 tok/s |
+| Ling-3.0-tiny decode PPL, 2821 scored | 24.1118 | 24.1368 |
 
 - A pool row is [latent 512, RoPE key 64] instead of 32 heads x 192 for K and V. Decode folds W_UK into the query and W_UV into the output (`compute/mla_latent.cu`) and skips the kv_b GEMM; a prefill chunk expands one layer's past back to K/V (24 KiB per token on Kimi, in the VRAM plan).
 - Ling-3.0-tiny at 1 / 2 / 4 / 8 streams of 384 tokens, median of 7 alternating pairs: 476.4 / 441.0 / 585.4 / 792.9 -> 475.7 / 438.8 / 572.2 / 798.4, no gain without history. A foreign compile job ran on the host; single starts fell by up to 28 % (now) and 13 % (main).
+- `attend_split_k` takes 48768 B of shared memory; the first version took 50816 and the sm_120 PTX fallback stops at 49152.
 - The chunk-capture scratch (444 MiB on Kimi) is no longer reserved for MLA models, which never capture a chunk.
-- Needles at 10 / 40 / 70 / 95 % of 13352 and 31053 tokens: 8 of 8 on Kimi, 4 of 4 at 35971 on Ling. 3-turn recall over reused prefixes, 7 sessions per model, 6 in parallel: 14 of 14. Checkable questions 7 of 8 on Kimi (the known miss), 8 of 8 on Ling.
+- Needles at 10 / 40 / 70 / 95 % of 31053 tokens: 4 of 4 on Kimi, 4 of 4 at 35971 on Ling. 3-turn recall over reused prefixes, 7 sessions per model, 6 in parallel: 14 of 14. Checkable questions 7 of 8 on Kimi (the known miss), 8 of 8 on Ling.
 - `imp-cli --perplexity` without `--perplexity-decode` runs one forward over the whole text and never reads the pool: it cannot judge this change.
+
+## 2026-12-22 · Screened LM head only up to width 2048: Qwen3-8B-NVFP4 one stream 288 -> 310 tok/s
+
+RTX 5090, `imp-server` without n-gram drafts, greedy chats x 384 tokens one after another. Host shared with other jobs (load 4 to 18), arms alternated.
+
+| Model (head width) | screen on | screen off |
+|---|---:|---:|
+| Qwen4-35B-A3B (2048) | 301.3-315.7 | 241.6-269.9 (one start, busy host) |
+| LFM2.5-24B-A2B (2048) | 551.3-552.7 | 550.3-552.2 |
+| Qwen3-30B-A3B (2048) | 384.4 | 385.5 |
+| Nemotron-3-Nano-30B-A3B (2688) | 504.3-509.3 | 505.5-508.2 |
+| Gemma-4-26B-A4B (2816) | 289.4 | 289.5 |
+| Qwen3-8B (4096) | 263.6 | 295.1 |
+| Qwen3-14B (5120) | 165.0 | 174.8 |
+| Qwen3.8-27B (5120) | 169.9 | 170.0 |
+| Muse-Glimmer-1.5-30B (6656) | 93.3 | 93.1 |
+
+- Fix: heads wider than 2048 build no screen (`lm_head_screen_pays`). Qwen3-8B, 2 starts per arm: main 284.2-292.5, now 303.9-312.1.
+- `imp-cli --bench` tg128 against the released v0.80.1 image, 5 pairs: 278.7-281.8 -> 265.0-275.3 on main 5802c99cf. The regression came with #3660 and stayed below the 8 % gate.
 
 ## 2026-12-22 · Nemotron-3-Nano-30B-A3B-NVFP4 at 2 to 4 streams: 711 -> 752, 890 -> 928, 1026 -> 1078 tok/s
 

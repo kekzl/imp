@@ -19,6 +19,7 @@ constexpr int kHeadsPerBlock = kMlaHeadsPerBlock;
 constexpr int kTile = 32;                 // keys staged in shared memory at once
 constexpr int kPitch = (kWidth / 2) + 1;  // odd: 32 lanes on 32 keys hit 32 banks
 constexpr int kPartial = kMlaPartial;
+constexpr int kStrips = kThreads / kTile;
 constexpr int kGatherRows = 16;  // rows one block copies
 
 // q [pe|nope] -> [q_nope W_UK | q_pe]: the query in the cache row's own basis.
@@ -51,13 +52,27 @@ __global__ void fold_query_k(const __half* __restrict__ q, const __half* __restr
         o[kLora + t] = __half2float(qh[t]);
 }
 
+// Strips 0-3 write their partial scores, strips 4-7 add to the same slots. Ends on a barrier.
+__device__ __forceinline__ void put_strip_scores(float (&score)[kHeadsPerBlock][kStrips / 2][kTile],
+                                                 const float (&s4)[kHeadsPerBlock], int strip, int key) {
+    if (strip < kStrips / 2)
+        for (int h = 0; h < kHeadsPerBlock; ++h)
+            score[h][strip][key] = s4[h];
+    __syncthreads();
+    if (strip >= kStrips / 2)
+        for (int h = 0; h < kHeadsPerBlock; ++h)
+            score[h][strip - (kStrips / 2)][key] += s4[h];
+    __syncthreads();
+}
+
 // One split of the context for four heads: online softmax over tiles of kTile keys.
 __global__ void __launch_bounds__(kThreads) attend_split_k(
     const float* __restrict__ q, const __half2* __restrict__ kc, const __half2* __restrict__ vc,
     const int* __restrict__ tables, const int* __restrict__ ctx_lens, float* __restrict__ part, int n_heads,
     int max_blocks, int block_size, int splits, float scale) {
     __shared__ __half2 keys[kTile][kPitch];
-    __shared__ float score[kHeadsPerBlock][kThreads / kTile][kTile];
+    // Two strips share a slot: 48768 B of shared memory, the sm_120 PTX fallback allows 49152.
+    __shared__ float score[kHeadsPerBlock][kStrips / 2][kTile];
     __shared__ float prob[kHeadsPerBlock][kTile];
     __shared__ float qs[kHeadsPerBlock][kWidth];
     const int row = blockIdx.z, h0 = blockIdx.y * kHeadsPerBlock, sp = blockIdx.x, t = threadIdx.x;
@@ -119,16 +134,13 @@ __global__ void __launch_bounds__(kThreads) attend_split_k(
                 }
             }
         }
-#pragma unroll
-        for (int h = 0; h < kHeadsPerBlock; ++h)
-            score[h][strip][key] = s4[h];
-        __syncthreads();
+        put_strip_scores(score, s4, strip, key);
         // 128 threads sum the strips of one (head, key).
         if (t < kHeadsPerBlock * kTile) {
             const int h = t / kTile;
             float s = 0.0f;
 #pragma unroll
-            for (int i = 0; i < kThreads / kTile; ++i)
+            for (int i = 0; i < kStrips / 2; ++i)
                 s += score[h][i][key];
             prob[h][key] = key < n ? s * scale : -1e30f;
         }
