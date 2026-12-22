@@ -84,7 +84,7 @@ imp is built for models in **SafeTensors** format (NVFP4 or FP8). Which models w
 
 ## Using it
 
-- **In the browser:** <http://localhost:8080>, a built-in chat with saved conversations and live speed.<br><img src="docs/webui.png" width="720" alt="the built-in web UI: Qwen3.8-Flash-Next answering with a table and code">
+- **In the browser:** <http://localhost:8080>, a built-in chat with saved conversations and live speed.<br><img src="docs/webui.png" width="720" alt="the built-in web UI: Qwen4-35B-A3B answering with a table and code">
 - **Your apps and coding agents** (Claude Code, Codex, any OpenAI app): set the base URL to **`http://localhost:8080/v1`**.
 - **Tool calls, JSON output, thinking models, streaming:** [`docs/API.md`](docs/API.md).
 - **Something went wrong?** [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md), or open an issue with the server log.

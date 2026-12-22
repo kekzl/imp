@@ -127,6 +127,9 @@ public:
     // off paid that whole 8-token hold (~85ms, Qwen3.8-27B) for no benefit, so this can release early.
     void set_release_on_plain_text(bool on) { release_on_plain_text_ = on; }
 
+    // continue_final_message: the reply goes on inside the client's text, so its first space is content.
+    void set_continues_content() { content_started_ = true; }
+
     // could_open_marker: true while `buf` (leading whitespace ignored) is empty or a prefix of
     // "<think>"/"</think>" (still undecided); false once a real word proves the answer started.
     static bool could_open_marker(const std::string& buf) {

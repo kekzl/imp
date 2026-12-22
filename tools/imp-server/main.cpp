@@ -597,8 +597,10 @@ static int run_server(int argc, char** argv) {
             if (!cid.empty())
                 res.set_header("X-Request-Id", sanitize_for_echo(cid, 128));
         }
+        // A probe's 503 while the model loads is its answer, not a failed request.
+        const bool probe = req.path == "/ready" || req.path == "/health";
         if (res.status >= 500)
-            state.metrics.requests_failed++;
+            state.metrics.requests_failed += probe ? 0 : 1;
         // 4xx is where this server puts every refusal it is designed to make (tools/imp-server/CLAUDE.md);
         // counting only 5xx left that whole surface invisible (#1579). Separate series: "the server
         // broke" and "the server refused" want different alerts.

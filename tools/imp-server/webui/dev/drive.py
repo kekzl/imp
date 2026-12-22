@@ -11,7 +11,7 @@ image carries the browsers; the package itself is pip-installed in the container
         bash -c 'pip install -q playwright==1.55.0 && python drive.py chat http://localhost:9099/'
 
 scenarios: chat, length, errors, stop, live (mid-stream captures), narrow,
-swap, system, reload, actions, dashboard, boot (needs a mock started with --boot-delay),
+swap (model menu), system, reload, actions, dashboard, boot (needs a mock started with --boot-delay),
 features (every redesign feature, results in "checks"), shots (review captures).
 usage: python drive.py <scenario> [url]
 Exit code 0 = scenario finished, 1 = driver failure (timeout, missing element).
@@ -40,7 +40,7 @@ STATE_JS = """() => ({
   turns: [...document.querySelectorAll(".turn")].map((t) => ({
     cls: t.className,
     text: t.querySelector(".body")?.textContent.slice(0, 80),
-    note: t.querySelector(".note, .turn-note, .stats")?.textContent,
+    note: t.querySelector(".note, .act-stats")?.textContent,
   })),
   faults: [...document.querySelectorAll(".fault")].map((f) => f.textContent),
   stripNote: document.getElementById("strip-note")?.textContent,
@@ -68,8 +68,12 @@ def send(page, text):
 
 def open_tab(page, name):
     """The right panel is tabbed (run, set, srv); inputs on a hidden tab cannot be filled."""
-    page.evaluate('() => { if (innerWidth <= 900) document.getElementById("open-panel")?.click(); }')
+    if not page.is_visible("#panel") or page.evaluate('() => document.getElementById("panel").inert'):
+        page.click("#open-panel")
+        sleep(250)
     page.click("#tab-" + name)
+    if name == "set":
+        page.evaluate('() => { document.getElementById("more-sampling").open = true; }')
 
 
 def wait_idle(page, timeout=30000):
@@ -195,10 +199,9 @@ def run(pw):
 
     if SCENARIO == "swap":
         def s1():
-            sel = page.query_selector("select#model, #model select, #model-select")
-            out["hasSelect"] = sel is not None
-            if sel:
-                sel.select_option(index=1)
+            page.click("#model")
+            out["choices"] = page.locator(".menu button").count()
+            page.locator(".menu button").nth(1).click()
 
         step("01-pick", s1)
         step("02-swapped", lambda: answer_and_settle("nothink hello new model", timeout=40000, settle=300))
@@ -300,7 +303,7 @@ def features(page, out, bodies, step, answer_and_settle):
     checks["highlight"] = q('() => !!document.querySelector(".turn.is-model pre .tk-k")')
     checks["thinkPane"] = q('() => !!document.querySelector(".turn.is-model details.think")')
     checks["energyFoot"] = q(
-        '() => /J, \\d+ W avg/.test(document.querySelector(".turn.is-model .stats")?.textContent || "")'
+        '() => /\\d J/.test(document.querySelector(".turn.is-model .act-stats")?.textContent || "")'
     )
     checks["energyRun"] = q('() => document.getElementById("m-energy").textContent')
     checks["speedPoints"] = q('() => document.querySelectorAll("#speed .hit").length')
@@ -346,7 +349,7 @@ def features(page, out, bodies, step, answer_and_settle):
     )
     checks["branchNewChat"] = q('() => document.querySelectorAll("#convs li").length') == src["convs"] + 1
     checks["branchLabel"] = q(
-        '() => /branched at token 6/.test(document.querySelector(".turn.is-model:last-of-type .role")?.textContent || "")'
+        '() => /branched at token 6/.test(document.querySelector(".turn.is-model:last-of-type .who-name")?.textContent || "")'
     )
     checks["branchContinues"] = q(
         '(w) => { const b = document.querySelector(".turn.is-model:last-of-type > .body").textContent;'
@@ -514,7 +517,7 @@ def features(page, out, bodies, step, answer_and_settle):
     def s12():
         page.keyboard.press("Escape")
         page.click("#log")
-        page.keyboard.press("Control+k")
+        page.keyboard.press("Control+Shift+O")
         sleep(150)
         answer_and_settle("nothink second conversation about kittens")
         page.fill("#conv-search", "kittens")
@@ -526,7 +529,8 @@ def features(page, out, bodies, step, answer_and_settle):
     page.fill("#conv-search", "")
     checks["convTotal"] = q(count_convs)
     with page.expect_download() as dl:
-        page.click("#export-json")
+        page.click("#convs li.on .conv-more, #convs li[aria-current] .conv-more")
+        page.click(".menu >> text=JSON")
     d = dl.value
     checks["exportName"] = d.suggested_filename
     with open(d.path(), encoding="utf-8") as f:
@@ -539,7 +543,8 @@ def features(page, out, bodies, step, answer_and_settle):
     sleep(300)
     checks["imported"] = q('() => [...document.querySelectorAll("#convs .t")].some((t) => t.textContent === "Imported copy")')
     with page.expect_download() as dm:
-        page.click("#export-md")
+        page.click("#convs .conv-more >> nth=0")
+        page.click(".menu >> text=Markdown")
     checks["exportMd"] = dm.value.suggested_filename
 
     def s13():

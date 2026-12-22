@@ -65,6 +65,20 @@ TEST(StreamReasoningSplit, OpenerInOutputRoutesToReasoning) {
     EXPECT_EQ(r.content, "the answer");
 }
 
+// "The flame" + " guttered" (continue_final_message): the first space belongs to the client's sentence; a
+// fresh answer still drops its leading whitespace.
+TEST(StreamReasoningSplit, ContinuedAnswerKeepsItsFirstSpace) {
+    for (const bool plain_release : {false, true}) {
+        StreamReasoningSplitter s(ThinkPhase::SCAN, -1, -1), fresh(ThinkPhase::SCAN, -1, -1);
+        s.set_release_on_plain_text(plain_release);
+        fresh.set_release_on_plain_text(plain_release);
+        s.set_continues_content();
+        EXPECT_EQ(drive(s, {" guttered", " but", " held"}).content, " guttered but held");
+        if (plain_release)
+            EXPECT_EQ(drive(fresh, {" guttered", " but", " held"}).content, "guttered but held");
+    }
+}
+
 // Thinking off, answer starts with an emoji: its first byte-fallback token decodes to bytes the
 // UTF-8 stitch holds, so the splitter sees "" first. Read as an empty special token it routed the
 // whole answer to reasoning (Qwen3.8-27B, 39 of 39 tokens, content empty).

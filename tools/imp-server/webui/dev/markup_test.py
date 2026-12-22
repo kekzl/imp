@@ -33,7 +33,7 @@ CASES = [
     ("heading", "## Title\nbody", lambda o: "<h4>Title</h4>" in o),
     ("headings right above a table stay outside it",
      "### 11. Fazit\n#### 11.1 Ab wann?\n| Kriterium | Wert |\n|---|---|\n| Strompreis | 30 ct |",
-     lambda o: "<h4>11.1 Ab wann?</h4><table>" in o
+     lambda o: "<h6>11.1 Ab wann?</h6><table>" in o
      and "<thead><tr><th>Kriterium</th><th>Wert</th></tr></thead>" in o),
     ("rule", "a\n\n---\n\nb", lambda o: "<hr>" in o and "---" not in o),
     ("star rule", "a\n\n***\n\nb", lambda o: "<hr>" in o),
@@ -58,6 +58,24 @@ CASES = [
     ("highlight string with lt", '```python\ns = "a < b"\n```',
      lambda o: '<span class="tk-s">"a &lt; b"</span>' in o),
     ("plain fence not highlighted", "```\nif x\n```", lambda o: "tk-" not in o),
+    ("table, one-dash rule and alignment", "| A | B | C |\n|:-|-:|:-:|\n| 1 | 2 | 3 |",
+     lambda o: '<th class="ar">B</th><th class="ac">C</th>' in o),
+    ("table cell with an escaped pipe", "| A | B |\n|---|---|\n| a \\| b | `x | y` |", lambda o: "a | b" in o),
+    ("bullet list", "- one\n- two", lambda o: re.search(r"<ul[^>]*><li[^>]*>one</li><li[^>]*>two</li></ul>", o)),
+    ("nested list", "1. a\n   - b\n   - c\n2. d", lambda o: o.count("<ol") == 1 and o.count("<ul") == 1 and o.count("<li") == 4),
+    ("list keeps its first number", "3. c\n4. d", lambda o: 'start="3"' in o),
+    ("fence inside a list item", "1. a\n\n   ```py\n   x = 1\n   ```\n\n2. b", lambda o: o.count("<ol") == 1 and "<pre" in o),
+    ("task list", "- [x] done\n- [ ] open", lambda o: o.count("<li") == 2 and "[x]" not in o and "[ ]" not in o),
+    ("quote", "> a\n> b\n\nc", lambda o: o.count("<blockquote") == 1 and "&gt;" not in o),
+    ("alert", "> [!WARNING]\n> careful", lambda o: "Warning" in o and "[!" not in o),
+    ("bare link without the full stop", "see https://example.com/a_b_c.", lambda o: '"https://example.com/a_b_c"' in o and "<em>" not in o),
+    ("longer fence holds a shorter one", "````md\n```js\n1\n```\n````", lambda o: o.count("<pre") == 1 and "```js" in re.sub("<[^>]+>", "", o)),
+    ("html in list, quote, table, heading escaped",
+     "- <img src=x onerror=alert(1)>\n\n> <img src=x>\n\n# <img src=x>\n\n| <img src=x> |\n|---|\n| <img src=x> |",
+     lambda o: "<img" not in o and o.count("&lt;img") == 5),
+    ("fence language cannot break out", "```\"><img/src=x>\nx\n```", lambda o: "<img" not in o),
+    ("bare link cannot break out", 'https://a.com/"onmouseover="alert(1)', lambda o: not re.search(r"<a [^>]*onmouseover", o)),
+    ("link text escaped", "[<b>x</b>](https://a.com)", lambda o: "<b>" not in o),
 ]
 
 
