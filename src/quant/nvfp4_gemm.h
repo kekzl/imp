@@ -99,6 +99,10 @@ struct SmallMV2Sibling {
 size_t gemm_nvfp4_smallm_multi_workspace_bytes(int n_total);
 [[nodiscard]] bool gemm_nvfp4_smallm_multi(const SmallMV2Sibling* t, int count, const half* x, int M, int K,
                                            void* d_workspace, cudaStream_t stream);
+// One weight, FP32 output (W4A16): residual streams and features past the FP16 range. K % 128 == 0, M <= 32;
+// d_workspace: gemm_nvfp4_smallm_multi_workspace_bytes(N_out).
+[[nodiscard]] bool gemm_nvfp4_smallm_f32(const NvFP4QuantResult& W, const half* x, float* y, int M, int N_out,
+                                         int K, void* d_workspace, cudaStream_t stream);
 [[nodiscard]] bool gemm_nvfp4_smallm_v2_multi_a4(const SmallMV2Sibling* t, int count, const NvFP4QuantResult& Xq, int M,
                                    int K, cudaStream_t stream);
 [[nodiscard]] bool gemm_nvfp4_smallm_v2_pair_a4(const NvFP4QuantResult& W1, const NvFP4QuantResult& W2,

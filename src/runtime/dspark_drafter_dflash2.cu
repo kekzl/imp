@@ -1,6 +1,7 @@
-// DFlash2 block drafter (architectures DFlash2DraftModel, e.g. RadixArk/Qwen4-35B-A3B-Dflash2): causal
-// sliding-window layers, a grouped dynamic 2-tap conv around every sublayer, and a rank-`selector_rank`
-// chain selector over the top-16 logits of each row. Reference: SGLang srt/models/dflash.py (c19e9c7d).
+// DFlash2 block drafter (architectures DFlash2DraftModel, e.g. RadixArk/Qwen4-35B-A3B-Dflash2):
+// sliding-window layers (is_causal false: every block row sees the whole block), a grouped dynamic 2-tap conv
+// around every sublayer, and a rank-`selector_rank` chain selector over the top-16 logits of each row.
+// Reference: SGLang srt/models/dflash.py (c19e9c7d).
 
 #include "runtime/dspark_drafter_impl.h"
 
@@ -48,14 +49,16 @@ std::string DSparkDrafter::Impl::parse_dflash2(const JValue& cfg, Impl& p) {
     const int sw = flag(cfg, "use_sliding_window") ? static_cast<int>(num_or(cfg, "sliding_window", 0)) : 0;
     p.window = sw > 1 ? sw - 1 : 0;  // the window counts the query row itself
     if (const JValue* m = jobj_find(*sub, "attention_mode");
-        !m || m->type != JType::STRING || m->str_val != "gqa")
+        m && (m->type != JType::STRING || m->str_val != "gqa"))
         return "DFlash2: only attention_mode gqa is served";
-    if (!flag(cfg, "is_causal") || static_cast<int>(num_or(*sub, "conv_kernel_size", 0)) != kDflash2Taps ||
+    // is_causal wins; without it a sliding layer is causal (SGLang _get_dflash_layer_attention_params).
+    p.causal = jobj_find(cfg, "is_causal") ? flag(cfg, "is_causal") : p.window > 0;
+    if (static_cast<int>(num_or(*sub, "conv_kernel_size", 0)) != kDflash2Taps ||
         static_cast<int>(num_or(*sub, "selector_top_k", 0)) != kDflash2TopK || p.conv_group <= 0 ||
         p.d % p.conv_group || p.sel_rank <= 0 || p.sel_rank > kDflash2MaxRank ||
-        num_or(*sub, "output_multiplier", 1.0) != 1.0 || p.block > 8)
-        return "DFlash2: needs is_causal, conv_kernel_size 2, selector_top_k 16, selector_rank <= 256, "
-               "output_multiplier 1 and block_size <= 8";
+        num_or(*sub, "output_multiplier", 1.0) != 1.0)
+        return "DFlash2: needs conv_kernel_size 2, selector_top_k 16, selector_rank <= 256 "
+               "and output_multiplier 1";
     return "";
 }
 
@@ -165,9 +168,13 @@ void DSparkDrafter::Impl::enqueue_propose_dflash2(cudaStream_t st_) {
         rms_norm_rows(h32, L.in_norm, nullptr, xn, b, d, eps, st_);
         gemm(xt, dspark_t2(ca.proj, coef_cols, d), ct, 1.0f, 0.0f, st_);
         dflash2_conv_in(xn, coef, ca.base, u, b, d, conv_group, st_);
-        proj(u, d, L.wq, L.q8, q, qd, false, st_);
-        gemm(ut, dspark_t2(L.wk, kvd, d), kt, 1.0f, 0.0f, st_);
-        gemm(ut, dspark_t2(L.wv, kvd, d), vt, 1.0f, 0.0f, st_);
+        if (nv4) {
+            nv_qkv(l, u, st_);
+        } else {
+            proj(u, d, L.wq, L.q8, q, qd, false, st_);
+            gemm(ut, dspark_t2(L.wk, kvd, d), kt, 1.0f, 0.0f, st_);
+            gemm(ut, dspark_t2(L.wv, kvd, d), vt, 1.0f, 0.0f, st_);
+        }
         head_norm_rope(q, b, qd, nh, L.qn, st_);
         head_norm_rope(kb, b, kvd, nkv, L.kn, st_);
         dspark_store_rows(L.k_cache, kb, d_row, kvd, kv_elems, st_);
@@ -185,23 +192,36 @@ void DSparkDrafter::Impl::enqueue_propose_dflash2(cudaStream_t st_) {
                                                  .scale = scale,
                                                  .stream = st_,
                                                  .d_first = d_first,
-                                                 .causal = true}));
-        gemm(dspark_t2(o, b, qd), dspark_t2(L.wo, d, qd), ft, 1.0f, 0.0f, st_);
+                                                 .causal = causal}));
+        if (nv4)
+            nv_out32(nv[l].o, o, f32, b, st_);
+        else
+            gemm(dspark_t2(o, b, qd), dspark_t2(L.wo, d, qd), ft, 1.0f, 0.0f, st_);
         dflash2_conv_out(f32, coef, ca.base + (static_cast<size_t>(kDflash2Taps) * d), h32, b, d, conv_group,
                          st_);
         // MLP sublayer.
         rms_norm_rows(h32, L.post_norm, nullptr, xn, b, d, eps, st_);
         gemm(xt, dspark_t2(cm.proj, coef_cols, d), ct, 1.0f, 0.0f, st_);
         dflash2_conv_in(xn, coef, cm.base, u, b, d, conv_group, st_);
-        proj(u, d, L.gate, L.gate8, gate, ff, false, st_);
-        proj(u, d, L.up, L.up8, up, ff, false, st_);
+        if (nv4) {
+            nv_gate_up(l, u, st_);
+        } else {
+            proj(u, d, L.gate, L.gate8, gate, ff, false, st_);
+            proj(u, d, L.up, L.up8, up, ff, false, st_);
+        }
         swiglu(gt, upt, at, st_);
-        gemm(at, dspark_t2(L.down, d, ff), ft, 1.0f, 0.0f, st_);
+        if (nv4)
+            nv_out32(nv[l].down, act, f32, b, st_);
+        else
+            gemm(at, dspark_t2(L.down, d, ff), ft, 1.0f, 0.0f, st_);
         dflash2_conv_out(f32, coef, cm.base + (static_cast<size_t>(kDflash2Taps) * d), h32, b, d, conv_group,
                          st_);
     }
     rms_norm_rows(h32, norm, nullptr, xn, b, d, eps, st_);
-    proj(xn, d, lm_head, head8, logits, vocab, false, st_);
+    if (nv4)
+        nv_logits(xn, st_);
+    else
+        proj(xn, d, lm_head, head8, logits, vocab, false, st_);
     dflash2_topk(logits, b, vocab, top_vals, top_ids, part_vals, part_ids, st_);
     Tensor pt = dspark_t2(hs_proj, b, sel_rank);
     gemm(xt, dspark_t2(sel_proj, sel_rank, d), pt, 1.0f, 0.0f, st_);

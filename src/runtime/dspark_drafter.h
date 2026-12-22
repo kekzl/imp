@@ -11,21 +11,26 @@
 namespace imp {
 
 class VRAMAllocator;
+struct NvFP4QuantResult;
 
 struct DSparkOptions {
     bool fp8 = true;    // q / o / gate / up / down / lm_head as per-row E4M3 (half the propose bytes)
     bool graph = true;  // propose replays one CUDA graph, captured on the second call
     // Target checkpoint (.safetensors file or directory): embed_tokens / lm_head when the drafter ships none.
     std::string target_path;
+    // Resident NVFP4 target head an NVFP4 drafter shares (null: uploaded from target_path). tensor_scale
+    // gives plain logits: no output multiplier, the selector adds its scores to them.
+    const NvFP4QuantResult* target_head = nullptr;
 };
 
 // DSpark / DFlash block drafter: 5 Qwen3 layers draft a block in one pass from the target's hidden states
 // at target_layer_ids (concatenated, fc + hidden_norm). Three checkpoint layouts; DFlash2
-// (RadixArk/Qwen4-35B-A3B-Dflash2: causal, 2047-key window, conv, top-16 selector) in
-// dspark_drafter_dflash2.cu; DSpark (deepseek-ai/dflash_qwen3_8b_block7, markov_rank 0): all block_size rows
-// draft, own embed / lm_head; DFlash (z-lab/Qwen3-8B-DFlash-b16, architectures DFlashDraftModel): rows 1..
-// draft, dflash_config holds mask id + layers, embed / lm_head come from the target. Reference forward:
-// tools/analysis/dspark_reference.py. Batch 1, one sequence; FP16 weights converted from the BF16 checkpoint.
+// (RadixArk/Qwen4-35B-A3B-Dflash2, meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant: 2047-key window, conv,
+// top-16 selector) in dspark_drafter_dflash2.cu, its NVFP4 weights in dspark_drafter_nvfp4.cpp; DSpark
+// (deepseek-ai/dflash_qwen3_8b_block7, markov_rank 0): all block_size rows draft, own embed / lm_head; DFlash
+// (z-lab/Qwen3-8B-DFlash-b16, architectures DFlashDraftModel): rows 1.. draft, dflash_config holds mask id +
+// layers, embed / lm_head come from the target. Reference forward: tools/analysis/dspark_reference.py. Batch
+// 1, one sequence; FP16 weights converted from the BF16 checkpoint.
 class DSparkDrafter {
 public:
     DSparkDrafter();
