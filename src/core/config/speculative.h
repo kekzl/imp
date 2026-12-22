@@ -95,6 +95,8 @@ struct Speculative {
     // forward verifies every bound request's MTP draft (2 rows per request, one spare recurrent slot
     // per row, 79.5 MiB each on Qwen3.8-27B); a bigger batch decodes plain. 0 = off.
     // Qwen3.8-27B-NVFP4, 4 overlapping chats: 83.72 -> 117.45 tok/s per turn, c32 unchanged.
+    // Neither this key nor mtp_history_slots set: init raises both to 8 and, while the KV pool would not hold
+    // one max_seq_len sequence, cuts mtp_kv_window to 12288, then rows, down to these defaults.
     int mtp_batch_verify = 4;
     // Drafts per bound request in that step (N + 1 rows, N head passes): 4 at most, 1 when the factor
     // rows do not fit. Unset, it follows mtp_k down (a row past the drafted depth is a pad);

@@ -209,6 +209,18 @@ struct RuntimeConfig;
 class Model;
 // Reserved recurrent slots the bound batched verify adds to the pool: its rows x spares per row.
 int batch_verify_spare_slots(const RuntimeConfig& cfg, const Model* model, int max_batch_size);
+// Requests that verify their MTP draft together when neither speculative.mtp_batch_verify nor
+// mtp_history_slots is set: the config default is the floor; init raises to kMtpAutoVerifyRows and steps back
+// while the KV pool would not hold one max_seq_len sequence. False = the keys are set, or the model has no
+// grouped verify.
+inline constexpr int kMtpAutoVerifyRows = 8;
+// Head window that pays for the 8th row at 262144 context on 32 GB (Qwen3.8-27B-NVFP4: 8 streams 614 -> 897
+// tok/s).
+inline constexpr int kMtpAutoKvWindow = 12288;
+[[nodiscard]] bool mtp_verify_rows_auto(const RuntimeConfig& cfg, const Model* model, int max_batch_size);
+void mtp_set_verify_rows(RuntimeConfig& cfg, int rows);
+// Raises them; returns the configured rows (the floor to step back to), 0 = left alone.
+[[nodiscard]] int mtp_raise_verify_rows(RuntimeConfig& cfg, const Model* model, int max_batch_size);
 // speculative.mtp_batch_verify: the most decoding requests whose bound members verify their MTP draft in one
 // batched step (slot-swapping spares, one per row), 0 = never. Off without a
 // loaded head or the carry (one binding), on a model without the grouped verify scan, at batch 1.

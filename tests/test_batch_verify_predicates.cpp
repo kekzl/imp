@@ -209,6 +209,38 @@ TEST(BatchVerifyPredicates, GapBindPicksTheLruSlotForANewChatOverASharedPrompt) 
     EXPECT_EQ(mtp_pick_slot({}, x, 30), -1) << "no free slot";
 }
 
+// Unset keys: init raises the rows (kMtpAutoVerifyRows) and steps back for the context; a set key, a batch no
+// wider than the default, a model without the grouped verify or a missing head keep the configured width.
+TEST(BatchVerifyPredicates, UnsetVerifyRowsAreRaisedTogetherWithTheirSlots) {
+    Model m;
+    m.config_.ssm_inner_size = 6144;
+    m.mtp_ = std::make_unique<MtpHead>();
+    m.mtp_->loaded = true;
+    RuntimeConfig cfg;
+    EXPECT_TRUE(mtp_verify_rows_auto(cfg, &m, 29));
+    EXPECT_FALSE(mtp_verify_rows_auto(cfg, &m, 4)) << "nothing above the default to raise to";
+    Model dense;
+    dense.mtp_ = std::make_unique<MtpHead>();
+    dense.mtp_->loaded = true;
+    EXPECT_FALSE(mtp_verify_rows_auto(cfg, &dense, 29)) << "no grouped verify";
+    EXPECT_EQ(mtp_raise_verify_rows(cfg, &dense, 29), 0);
+    EXPECT_EQ(mtp_raise_verify_rows(cfg, &m, 29), 4) << "the floor";
+    EXPECT_EQ(mtp_bound_verify_rows(cfg, &m, 29), 8);
+    EXPECT_EQ(batch_verify_spare_slots(cfg, &m, 29), 8);
+    EXPECT_EQ(mtp_bind_cap(cfg), 8) << "a row verifies only while bound to a head slot";
+    for (const char* key : {"speculative.mtp_batch_verify=4", "speculative.mtp_history_slots=4"}) {
+        RuntimeConfig set;
+        ASSERT_TRUE(set.apply_overrides({key}).empty());
+        EXPECT_FALSE(mtp_verify_rows_auto(set, &m, 29)) << key;
+    }
+    cfg = RuntimeConfig{};
+    cfg.speculative->mtp_k = 0;
+    EXPECT_FALSE(mtp_verify_rows_auto(cfg, &m, 29)) << "no drafts, no spares";
+    cfg = RuntimeConfig{};
+    m.mtp_->loaded = false;
+    EXPECT_FALSE(mtp_verify_rows_auto(cfg, &m, 29)) << "no head";
+}
+
 // speculative.mtp_batch_verify: two to four chats decoding on a default Qwen3.8-27B server verify their bound
 // drafts in one step; the head keeps its history slots and the carry, one slot-swapping spare per row.
 TEST(BatchVerifyPredicates, BoundVerifyKeepsTheHistorySlotsAndOneSparePerRow) {

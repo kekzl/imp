@@ -59,6 +59,26 @@ int mtp_bound_verify_rows(const RuntimeConfig& cfg, const Model* model, int max_
     return rows >= 2 ? rows : 0;
 }
 
+bool mtp_verify_rows_auto(const RuntimeConfig& cfg, const Model* model, int max_batch_size) {
+    return !cfg.was_set("speculative.mtp_batch_verify") && !cfg.was_set("speculative.mtp_history_slots") &&
+           max_batch_size > cfg.speculative->mtp_batch_verify &&
+           mtp_bound_verify_rows(cfg, model, max_batch_size) > 0;
+}
+
+void mtp_set_verify_rows(RuntimeConfig& cfg, int rows) {
+    cfg.speculative->mtp_batch_verify = rows;
+    cfg.speculative->mtp_history_slots =
+        rows;  // a request verifies with the others only while bound to a slot
+}
+
+int mtp_raise_verify_rows(RuntimeConfig& cfg, const Model* model, int max_batch_size) {
+    if (!mtp_verify_rows_auto(cfg, model, max_batch_size))
+        return 0;
+    const int floor = cfg.speculative->mtp_batch_verify;
+    mtp_set_verify_rows(cfg, std::min(kMtpAutoVerifyRows, max_batch_size));
+    return floor;
+}
+
 void mtp_verify_depth_follows_k(RuntimeConfig& cfg) {
     if (cfg.speculative->mtp_k <= 0)
         return;

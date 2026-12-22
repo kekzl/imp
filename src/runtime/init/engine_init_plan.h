@@ -15,6 +15,8 @@
 
 namespace imp {
 
+class MtpDrafter;
+
 struct RuntimeConfig;
 struct ShadowPlanProbe;  // runtime/plan_shadow.h
 struct PlanResult;       // memory/plan.h
@@ -72,6 +74,11 @@ void resolve_max_batch_size(const InitResolveCtx& c, Scheduler* scheduler);
 void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, ShadowPlanProbe& probe,
                              PlanResult& plan, int& ssm_reserved_slots, int& ssm_flex_slots,
                              VRAMBudget& vram_budget);
+// Raised MTP verify rows (mtp_verify_rows_auto) give way while the plan's KV pool does not hold one
+// max_seq_len sequence, the context comes first: an unset head window shrinks to kMtpAutoKvWindow, then rows
+// go, down to `floor` (0 = not raised). A row costs a spare recurrent slot and a head KV slot.
+void fit_mtp_verify_rows(const InitResolveCtx& c, MtpDrafter& mtp, int floor, int blocks_per_seq,
+                         ShadowPlanProbe& probe, PlanResult& plan, int& ssm_reserved_slots);
 // DSpark (spec/spec_dspark.cpp) drafts for one bound sequence at a time: loads it before the KV pool and the
 // decode graphs are sized; the batch is not clamped. false = the load failed.
 [[nodiscard]] bool init_dspark(SpecDecoder& spec, bool offloaded, const EngineRuntimeState& rt);
