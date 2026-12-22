@@ -287,9 +287,7 @@ bool GemmRouter::swiglu_for_smallm_(const Tensor& go, const Tensor& uo, Tensor& 
     }
     uint8_t* xq_scales = nullptr;
     float as = 1.0f;
-    // GeGLU: K % 64 (the ws kernel's K; Gemma-4 shared down K 2112).
-    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as,
-                                             gelu ? 64 : 256);
+    uint8_t* xq_packed = smallm_producer_xq_(consumer_id, n, K, mode, stream, &xq_scales, &as, 64);
     if (xq_packed != nullptr &&
         (gelu ? geglu_quantize_nvfp4(go, uo, so, xq_packed, xq_scales, stream, as)
               : swiglu_quantize_nvfp4(go, uo, so, xq_packed, xq_scales, stream, as))) {
