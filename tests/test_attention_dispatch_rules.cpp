@@ -94,8 +94,9 @@ TEST(KvWindowPlan, WindowsCoverTheContextOnTileBounds) {
                 EXPECT_EQ(w[i].base, expect_base);
                 EXPECT_EQ(w[i].base % kFa2KvTileRows, 0);
                 EXPECT_GT(w[i].end, w[i].base);
-                if (i + 1 < w.size())
+                if (i + 1 < w.size()) {
                     EXPECT_EQ(w[i].end - w[i].base, kW);
+                }
                 longest = std::max(longest, w[i].end - w[i].base);
                 expect_base = w[i].end;
             }

@@ -301,8 +301,9 @@ void check_ple_verify_slabs(int kRows, int kCount) {
     }
     for (int k = 0; k < kCount; k++) {
         EXPECT_EQ(snap[k], ref[k + 1]) << "snapshot after row " << k + 1;
-        if (k > 0)
+        if (k > 0) {
             EXPECT_NE(snap[k], snap[k - 1]) << "control: slabs " << k - 1 << " and " << k << " differ";
+        }
     }
     EXPECT_EQ(snap[kCount], std::vector<uint16_t>(st_elems, 0)) << "a slab past snap_count was written";
     EXPECT_NE(ref[0], ref[kCount]) << "control: the full commit moved past the last slab";
