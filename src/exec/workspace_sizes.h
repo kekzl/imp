@@ -51,6 +51,7 @@ struct ExecShape {
     // (N, logical K) of every weight the MMVQ / dequant paths can see. Logical
     // K means NVFP4's packed byte dim already doubled.
     std::vector<std::pair<int64_t, int64_t>> weights;
+    int64_t qkv_rows = 0;  // largest sum of a layer's NVFP4 q, k, v rows (gemm_nvfp4_smallm_multi)
     // Raw facts for the dp4a input-staging cluster (q8_1+d8, FFN block mask, Q4_K/Q5_K
     // prefill pair). Deliberately NOT derived from `weights`: the site scans a narrower list
     // and reads shape[1]/shape[2] raw (no NVFP4 doubling, no output_proj, no gdn_gate), so

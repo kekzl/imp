@@ -30,6 +30,13 @@ namespace imp {
     return policy_a16 && is_attn_projection(h.kind) ? 33 : 0;
 }
 
+// The plain-NVFP4 weight the small-M GEMM reads for `h`: the native
+// NVFP4_SFATOM source, or on decode rows (#1897) the NVFP4 decode overlay
+// of a dequantable GGUF source. False when neither exists; prompt rows on
+// a GGUF source keep the full-precision dequant route. Single gate shared
+// by the dispatch block, sibling-pair dispatch and producer fusion.
+[[nodiscard]] bool smallm_weight(const WeightHandle& h, NvFP4QuantResult& out, bool decode_rows);
+
 // Which small-M NVFP4 kernel serves a weight (or a sibling set of combined N_total, all of one K) on A4
 // decode rows, by shape only: a row's bits never depend on M. impl 3: the weight-streaming kernel (ws) where
 // v2 splits K 4+ ways (+ reduce launch), cannot fuse the siblings in one stripe, or refuses K % 256 (Gemma-4

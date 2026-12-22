@@ -101,12 +101,6 @@ public:
     // Grow the small-M GEMM workspace to `need` bytes; a no-op while
     // `stream` is capturing (twin of ensure_smallm_xq_).
     void ensure_smallm_ws_(size_t need, cudaStream_t stream);
-    // The plain-NVFP4 weight the small-M GEMM reads for `h`: the native
-    // NVFP4_SFATOM source, or on decode rows (#1897) the NVFP4 decode overlay
-    // of a dequantable GGUF source. False when neither exists; prompt rows on
-    // a GGUF source keep the full-precision dequant route. Single gate shared
-    // by the dispatch block, sibling-pair dispatch and producer fusion.
-    [[nodiscard]] bool smallm_weight_(const WeightHandle& h, NvFP4QuantResult& out, bool decode_rows) const;
     // Sibling-pair small-M dispatch: two weights consuming the SAME input,
     // both routing to the smallm v2 kernel, run as one launch
     // (gemm_nvfp4_smallm_v2_pair_a4). False (and no-op) when either weight
@@ -122,6 +116,8 @@ public:
     // stride N.
     [[nodiscard]] bool try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* outs, int count,
                                                   const Tensor& input, const GemmContext& ctx);
+    [[nodiscard]] bool try_smallm_a16_multi_(const TensorID* ids, Tensor* const* outs, int count,
+                                             const Tensor& input, const GemmContext& ctx);
 
     // ── Producer fusions: norm / residual / activation + quantize ─────
     // Fused rmsnorm+quantize when the consumer takes the small-M route; falls

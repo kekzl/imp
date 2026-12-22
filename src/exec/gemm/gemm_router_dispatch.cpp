@@ -345,7 +345,7 @@ static void mxfp4_prefill_gemm(const QuantScratch& qs, const WeightHandle& h, co
 }
 
 // gemm.nvfp4_prompt_a16_attn: rows from min_rows (prompt_a16_min_rows) of an NVFP4_SFATOM attention
-// projection read the plain NVFP4 bytes (source_data + linear E4M3 source_scales, as smallm_weight_) with
+// projection read the plain NVFP4 bytes (source_data + linear E4M3 source_scales, as smallm_weight) with
 // FP16 activations.
 static bool prompt_a16_view_ok(const WeightHandle& h, int M, int min_rows) {
     return min_rows > 0 && M >= min_rows && h.primary_tier == StorageTier::NVFP4_SFATOM &&
@@ -712,7 +712,7 @@ DenseGemmFacts GemmRouter::dense_facts_(const WeightHandle& h, const Tensor& inp
     f.nvfp4_copy_ok = f.M > 32 && f.has_nvfp4_prefill && f.beta == 0.0f && f.in_f16 && f.out_f16 &&
                       nvfp4_prefill_copy_routes(h, f.M, ctx.mode.spec_verify, svc_.qscratch);
     f.source_gemv_ok = source_gemv_ready(h, input, output, ctx);
-    if (NvFP4QuantResult nv; f.M <= 32 && smallm_weight_(h, nv, ctx.mode.decode_rows)) {
+    if (NvFP4QuantResult nv; f.M <= 32 && smallm_weight(h, nv, ctx.mode.decode_rows)) {
         f.smallm_weight = true;
         f.smallm_k = static_cast<int>(nv.K);
     }
@@ -770,7 +770,7 @@ bool GemmRouter::run_dense_path_(DensePath p, const WeightHandle& h, const Tenso
         case DensePath::SMALLM_A16:
         case DensePath::SMALLM_A4: {
             NvFP4QuantResult nv;
-            if (!smallm_weight_(h, nv, ctx.mode.decode_rows))
+            if (!smallm_weight(h, nv, ctx.mode.decode_rows))
                 return false;
             return p == DensePath::SMALLM_A16 ? launch_smallm_a16(*this, nv, input, output, ctx, M)
                                               : launch_smallm_a4(*this, h, nv, input, output, ctx, M);

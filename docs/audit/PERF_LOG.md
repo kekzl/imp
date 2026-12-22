@@ -4,6 +4,29 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · Dense NVFP4 batch decode: Muse-Glimmer-1.5-30B 4 streams 280.4 -> 333.3 tok/s, Qwen3-8B 1047.8 -> 1125.6 tok/s
+
+RTX 5090, quiet host, `imp-server --set speculative.ngram=false`, N parallel greedy chats x 384 tokens `ignore_eos`, aggregate wall time with prefill, main = 7da55f4bf.
+
+| Muse-Glimmer-1.5-30B-NVFP4, streams | main (2 starts) | this change (2 starts) |
+|---|---:|---:|
+| 1 | 98.4 / 98.4 | 95.6 (first start after a build) / 98.3 |
+| 2 | 142.6 / 142.7 | 168.9 / 169.7 |
+| 4 | 280.6 / 280.4 | 331.4 / 333.3 |
+| 8 | 545.4 / 545.4 | 641.9 / 645.2 |
+
+| `gemm.dense_l2_prefetch` off / on, streams | 2 | 4 | 8 | 16 | 32 |
+|---|---:|---:|---:|---:|---:|
+| Muse-Glimmer-1.5-30B-NVFP4 | - | 318.8 / 332.7 | - | 1054.5 / 1098.8 | 1962.8 / 2037.0 |
+| Qwen3-8B-NVFP4 | 539.1 / 575.7 | 1047.8 / 1125.6 | 2021.9 / 2145.8 | 3878.1 / 3951.7 | 6698.7 / 6708.0 |
+| Qwen3-14B-NVFP4 | 335.5 / 347.8 | 659.2 / 687.0 | 1298.4 / 1346.9 | - | - |
+| Qwen3.8-27B-NVFP4-QAD | 290.7 / 309.0 | 556.9 / 577.0 | 632.1 / 629.1 | 1165.4 / 1163.1 | - |
+
+- Cause (nsys, 4 streams, 14.08 ms per step): W4A16 q, k, v ran as three split-K launches, 37.5 + 14.2 + 14.4 us per layer (k and v 24 blocks each) for 32.6 MB, 20 us at 1628 GB/s. One launch over all rows (`gemm_nvfp4_smallm_multi`): 278.8 -> 311.9 tok/s with 3 K splits, 318.5 with 6.
+- The prefetch ran for one row only; now for 1 to 32 decode rows. Text equal off / on on Qwen3-8B and Qwen3-14B at 2, 4 and 8 streams.
+- With the prefetch, K splits 3 / 4 / 6 / 8: 325.5 / 330.0 / 332.7 / 333.7. The output projection on 6 splits instead of 3: 335.1, not taken (other models' bits). Prefetch pace 200 / 300 / 400 / 500 ns: 317.2 / 332.7 / 332.7 / 332.8; 25 / 45 / 60 MiB: 320.1 / 332.7 / 333.7.
+- Qwen3.8-27B loses 0.2-1.0 % at 8 and 16 streams (2 starts per arm).
+
 ## 2026-12-22 · Qwen4-35B-A3B mtp_k=2 388.7 -> 402-408 tok/s, Muse-Glimmer-1.5-30B 86.9 -> 92.3 tok/s (bit-identical)
 
 RTX 5090 under desktop load (plain Qwen4 299.3-302.1 tok/s, quiet host 317.4), `imp-server`, 1 greedy stream, 3 chats x 512 tokens `ignore_eos`, arms alternated per start, main = 78fa0916d.

@@ -53,7 +53,7 @@ SmallMKernel sibling_kernel(int impl, const SmallMV2Sibling* sib, int count, int
 
 }  // namespace
 
-bool GemmRouter::smallm_weight_(const WeightHandle& h, NvFP4QuantResult& out, bool decode_rows) const {
+bool smallm_weight(const WeightHandle& h, NvFP4QuantResult& out, bool decode_rows) {
     if (h.source_data == nullptr)
         return false;
     if (dequant_gpu_supported(h.source_qtype)) {
@@ -83,6 +83,31 @@ bool GemmRouter::smallm_weight_(const WeightHandle& h, NvFP4QuantResult& out, bo
     return true;
 }
 
+// An attention projection whose small-M rows keep FP16 activations and whose K the dequant kernel tiles.
+static bool smallm_a16_attn(const ExecServices& svc, TensorID id, NvFP4QuantResult& nv, bool decode_rows) {
+    if (id == kInvalidTensorID)
+        return false;
+    const WeightHandle& h = svc.registry.handle(id);
+    return is_attn_projection(h.kind) &&
+           !smallm_a4_for(h, svc.model->config(), svc.dispatch_policy().gemm.nvfp4_smallm_a4) &&
+           smallm_weight(h, nv, decode_rows) && (nv.K % 128) == 0;
+}
+
+// Workspace of the largest q + k + v launch over the layers, 0 = none.
+static size_t smallm_a16_qkv_bytes(const ExecServices& svc) {
+    int64_t most = 0;
+    for (int l = 0; l < svc.model->config().n_layers; ++l) {
+        const TransformerLayer& ly = svc.model->layer(l);
+        int64_t rows = 0;
+        for (const TensorID id : {ly.wq_id, ly.wk_id, ly.wv_id}) {
+            NvFP4QuantResult nv;
+            rows += smallm_a16_attn(svc, id, nv, /*decode_rows=*/true) ? nv.N : 0;
+        }
+        most = std::max(most, rows);
+    }
+    return gemm_nvfp4_smallm_multi_workspace_bytes(static_cast<int>(most));
+}
+
 void GemmRouter::allocate_smallm_scratch(cudaStream_t stream) {
     // Size for decode rows: that is when the GGUF overlay arm is live.
     size_t ws_need = 0;
@@ -93,7 +118,7 @@ void GemmRouter::allocate_smallm_scratch(cudaStream_t stream) {
         NvFP4QuantResult nv;
         // The LM head has its own batched paths (lm_head_exec.cpp) and
         // would dominate the workspace (vocab x 32 floats).
-        if (h.kind == TensorKind::LM_HEAD || !smallm_weight_(h, nv, /*decode_rows=*/true))
+        if (h.kind == TensorKind::LM_HEAD || !smallm_weight(h, nv, /*decode_rows=*/true))
             continue;
         const int N = static_cast<int>(nv.N);
         const int K = static_cast<int>(nv.K);
@@ -107,6 +132,7 @@ void GemmRouter::allocate_smallm_scratch(cudaStream_t stream) {
         xq_need = std::max(xq_need, ((size_t)32 * (K / 2)) + ((size_t)32 * (K / 16)));
         ++n_weights;
     }
+    ws_need = std::max(ws_need, smallm_a16_qkv_bytes(svc_));
     ws_need = std::max<size_t>(ws_need, 256);  // a non-empty take keeps the arena path when ws needs none
     if (n_weights == 0 || smallm_ws_bytes_ >= ws_need)
         return;
@@ -156,7 +182,7 @@ uint8_t* GemmRouter::smallm_producer_xq_(TensorID consumer_id, int M, int K, con
                        svc_.dispatch_policy().gemm.nvfp4_smallm_a4))
         return nullptr;
     NvFP4QuantResult nv;
-    if (!smallm_weight_(svc_.registry.handle(consumer_id), nv, mode.decode_rows) ||
+    if (!smallm_weight(svc_.registry.handle(consumer_id), nv, mode.decode_rows) ||
         static_cast<int>(nv.K) != K ||
         smallm_kernel_for(kSmallMImpl, static_cast<int>(nv.N), K) == SmallMKernel::kNone)
         return nullptr;
@@ -371,6 +397,34 @@ bool GemmRouter::try_smallm_pair_dispatch_(TensorID id_a, TensorID id_b, const T
     return try_smallm_multi_dispatch_(ids, outs, 2, input, ctx);
 }
 
+// W4A16 q|k|v on the FP16 activation in one launch. Attention only: allocate_smallm_scratch plans the
+// workspace for a layer's q + k + v rows.
+bool GemmRouter::try_smallm_a16_multi_(const TensorID* ids, Tensor* const* outs, int count,
+                                       const Tensor& input, const GemmContext& ctx) {
+    if (ctx.spec_verify_small_m || ctx.beta != 0.0f || count > kSmallMV2MaxSiblings ||
+        input.qtype != QType::F16)
+        return false;
+    const int M = static_cast<int>(input.shape[0]);
+    const int K = static_cast<int>(input.shape[1]);
+    NvFP4QuantResult nv[kSmallMV2MaxSiblings];
+    SmallMV2Sibling sib[kSmallMV2MaxSiblings];
+    int rows = 0;
+    for (int i = 0; i < count; ++i) {
+        if (outs[i] == nullptr || outs[i]->qtype != QType::F16 ||
+            !smallm_a16_attn(svc_, ids[i], nv[i], ctx.mode.decode_rows) || nv[i].K != K ||
+            outs[i]->shape[1] != nv[i].N)
+            return false;
+        sib[i] = {&nv[i], static_cast<half*>(outs[i]->data), static_cast<int>(nv[i].N)};
+        rows += sib[i].N;
+    }
+    const size_t need = gemm_nvfp4_smallm_multi_workspace_bytes(rows);
+    ensure_smallm_ws_(need, ctx.stream);
+    return smallm_ws_bytes_ >= need &&
+           record_dense_if_(gemm_nvfp4_smallm_multi(sib, count, static_cast<const half*>(input.data), M, K,
+                                                    smallm_ws_.get(), ctx.stream),
+                            ids, count, DensePath::SMALLM_MULTI_A16);
+}
+
 bool GemmRouter::try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* outs, int count,
                                             const Tensor& input, const GemmContext& ctx) {
     // Mirror of the single-tensor smallm eligibility in gemm_via_handle_, applied to EVERY weight,
@@ -390,7 +444,7 @@ bool GemmRouter::try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* 
             return false;
         if (!smallm_a4_for(svc_.registry.handle(ids[i]), svc_.model->config(),
                            svc_.dispatch_policy().gemm.nvfp4_smallm_a4) ||
-            !smallm_weight_(svc_.registry.handle(ids[i]), nv[i], ctx.mode.decode_rows))
+            !smallm_weight(svc_.registry.handle(ids[i]), nv[i], ctx.mode.decode_rows))
             return false;
         const int N = static_cast<int>(nv[i].N);
         if (i == 0)
