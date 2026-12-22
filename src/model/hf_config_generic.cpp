@@ -39,19 +39,31 @@ const JValue* rope_scaling_object(const JValue& eff) {
     return nullptr;
 }
 
+// original_max_position_embeddings of the scaling object, else of the config root (Phi-3, Phi-4-mini), else
+// `other`.
+int original_context(const JValue& rs, const JValue& eff, int other) {
+    int v = 0;
+    if (!jobj_get_int(rs, "original_max_position_embeddings", v) || v <= 0)
+        jobj_opt_int(eff, "original_max_position_embeddings", v);
+    return v > 0 ? v : other;
+}
+
 // YaRN: factor, beta, original context, mscale + mscale_all_dim (cos/sin factor ratio) and
 // Ministral 3 llama_4_scaling_beta (query temperature past original_max_position_embeddings).
-void parse_yarn(const JValue& rs, float factor, ModelConfig& cfg) {
+void parse_yarn(const JValue& rs, const JValue& eff, float factor, ModelConfig& cfg) {
     cfg.rope_freq_scale = factor;
     jobj_opt_float(rs, "attn_factor", cfg.yarn_attn_factor);
     jobj_opt_float(rs, "beta_fast", cfg.yarn_beta_fast);
     jobj_opt_float(rs, "beta_slow", cfg.yarn_beta_slow);
-    jobj_opt_int(rs, "original_max_position_embeddings", cfg.rope_n_ctx_orig);
+    cfg.rope_n_ctx_orig = original_context(rs, eff, cfg.rope_n_ctx_orig);
     cfg.yarn_ext_factor = 1.0f;
     float mscale = 0.0f, mscale_all_dim = 0.0f;
     jobj_opt_float(rs, "mscale", mscale);
     jobj_opt_float(rs, "mscale_all_dim", mscale_all_dim);
     set_yarn_mscale_ratio(cfg, mscale, mscale_all_dim);
+    float attention_factor = 0.0f;  // explicit: replaces the 1 + 0.1 ln f the kernel applies itself
+    if (jobj_get_float(rs, "attention_factor", attention_factor) && attention_factor > 0.0f && factor > 1.0f)
+        cfg.yarn_attn_factor = attention_factor / (1.0f + (0.1f * std::log(factor)));
     jobj_opt_float(rs, "llama_4_scaling_beta", cfg.attn_temp_scale);
     cfg.attn_temp_floor = cfg.rope_n_ctx_orig;
 }
@@ -64,11 +76,29 @@ void append_floats(const JValue* arr, std::vector<float>& out) {
         out.push_back(static_cast<float>(v.num_val));
 }
 
-// LongRoPE: per-dimension frequency scaling factors.
-void parse_longrope(const JValue& rs, ModelConfig& cfg) {
-    jobj_opt_int(rs, "original_max_position_embeddings", cfg.rope_scaling_orig_max_pos);
+// "su": the spelling of the first Phi-3 exports.
+bool is_longrope(const std::string& type) {
+    return type == "longrope" || type == "long_rope" || type == "su";
+}
+
+// LongRoPE (HF _compute_longrope_parameters): per-dimension factors, and cos/sin times attention_factor,
+// default sqrt(1 + ln f / ln original context) with f = max / original context (Phi-4-mini: 1.190). False =
+// no factor lists.
+bool parse_longrope(const JValue& rs, const JValue& eff, ModelConfig& cfg) {
     append_floats(jobj_find(rs, "short_factor"), cfg.rope_short_factor);
     append_floats(jobj_find(rs, "long_factor"), cfg.rope_long_factor);
+    if (cfg.rope_short_factor.empty() || cfg.rope_long_factor.empty())
+        return false;
+    cfg.rope_scaling_orig_max_pos = original_context(rs, eff, cfg.max_seq_len);
+    float factor = 0.0f, attention_factor = 0.0f;
+    const auto orig = static_cast<float>(cfg.rope_scaling_orig_max_pos);
+    if (!jobj_get_float(rs, "factor", factor) && orig > 0.0f)
+        factor = static_cast<float>(cfg.max_seq_len) / orig;
+    if (!jobj_get_float(rs, "attention_factor", attention_factor) && factor > 1.0f && orig > 1.0f)
+        attention_factor = std::sqrt(1.0f + (std::log(factor) / std::log(orig)));
+    if (attention_factor > 0.0f)
+        cfg.yarn_attn_factor = attention_factor;
+    return true;
 }
 
 // Llama-3.x per-frequency RoPE scaling reuses LongRoPE infra: one factor per rope-pair so
@@ -140,9 +170,10 @@ bool parse_rope_scaling(const JValue& eff, ModelConfig& cfg) {
     if (rope_type == "linear") {
         cfg.rope_freq_scale = factor;
     } else if (rope_type == "yarn") {
-        parse_yarn(*rs, factor, cfg);
-    } else if (rope_type == "longrope" || rope_type == "long_rope") {
-        parse_longrope(*rs, cfg);
+        parse_yarn(*rs, eff, factor, cfg);
+    } else if (is_longrope(rope_type) && parse_longrope(*rs, eff, cfg)) {
+        IMP_LOG_INFO("LongRoPE: original context %d, cos/sin factor %.4f", cfg.rope_scaling_orig_max_pos,
+                     cfg.yarn_attn_factor);
     } else if (rope_type == "llama3") {
         return parse_llama3_rope(*rs, eff, factor, cfg);
     } else if (rope_type == "dynamic") {
@@ -150,8 +181,9 @@ bool parse_rope_scaling(const JValue& eff, ModelConfig& cfg) {
         // factor here ran every position factor times too fast.
         cfg.rope_freq_scale = 1.0f;
     } else if (!rope_type.empty() && rope_type != "default" && rope_type != "none") {
-        // An unhandled spelling (su/su_scaled, dynamic_ntk/ntk) would rotate unscaled while reporting
-        // full context. "default"/"none" mean no scaling (Qwen3-VL-4B declares "default").
+        // An unhandled spelling (longrope or su without factor lists, su_scaled, dynamic_ntk/ntk) would
+        // rotate unscaled while reporting full context. "default"/"none" mean no scaling (Qwen3-VL-4B
+        // declares "default").
         cfg.rope_scaling_unhandled = true;
         IMP_LOG_WARN(
             "rope_scaling type \"%s\" is not one of linear/yarn/longrope/llama3/dynamic: "
