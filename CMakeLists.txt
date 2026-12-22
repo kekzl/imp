@@ -1401,8 +1401,6 @@ if(IMP_BUILD_TESTS)
         tests/test_internvl_lm_names.cpp
         tests/test_internvl_vision.cpp
         tests/test_internvl_preprocess.cpp
-        # Muse Glimmer 1.5 vision: config, tensors, patch grid, preprocessing, prompt (no checkpoint).
-        tests/test_muse_vision_load.cpp
         tests/test_weight_map_out_norm_warn.cpp
         tests/test_mem_account_keyed.cpp
         tests/test_library_reserve_measurement.cpp
@@ -1630,6 +1628,8 @@ if(IMP_BUILD_TESTS)
         tests/test_kimi_chat_template.cpp
         tests/test_inkling_chat_template.cpp
         tests/test_muse_glimmer_text.cpp
+        # Muse Glimmer 1.5 vision: config, tensors, patch grid, preprocessing, prompt (no checkpoint).
+        tests/test_muse_vision_load.cpp
         tests/test_inkling_draft_policy.cpp
         tests/test_jinja.cpp
         tests/test_jinja_undefined.cpp
