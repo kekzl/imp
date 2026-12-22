@@ -545,6 +545,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/spec/spec_verify_capture.cpp
     src/runtime/dspark_drafter.cu
     src/runtime/dspark_drafter_dflash2.cu
+    src/runtime/dspark_drafter_nvfp4.cpp
     src/compute/dspark_attention.cu
     src/compute/dflash2_ops.cu
     src/runtime/spec/spec_dspark.cpp

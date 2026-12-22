@@ -20,12 +20,23 @@ import torch
 from safetensors import safe_open
 
 
+E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0])
+
+
 def load(path, names=None):
+    """Tensors as FP32; an NVFP4 weight (U8 [n, k / 2], low nibble = even column) decoded with its two scales."""
     out = {}
     with safe_open(path, "pt") as f:
-        for k in f.keys():
-            if names is None or k in names:
-                out[k] = f.get_tensor(k).float()
+        keys = set(f.keys())
+        for k in keys:
+            if k.endswith(("weight_scale", "weight_scale_2")) or (names is not None and k not in names):
+                continue
+            t = f.get_tensor(k)
+            if t.dtype == torch.uint8 and k + "_scale" in keys:
+                v = E2M1[torch.stack([t & 15, t >> 4], -1).flatten(1).long()]
+                s = f.get_tensor(k + "_scale").float() * f.get_tensor(k + "_scale_2").float()
+                t = v * s.repeat_interleave(16, 1)
+            out[k] = t.float()
     return out
 
 
@@ -97,7 +108,7 @@ class Draft:
         return k0 * x + k1 * prev
 
     def block2(self, emb, pos):
-        """DFlash2: causal block over the last sliding_window - 1 ctx rows; conv_out(f(conv_in(norm(h))))."""
+        """DFlash2: block (causal unless is_causal is false) over the last sliding_window - 1 ctx rows; conv_out(f(conv_in(norm(h))))."""
         c, w = self.c, self.w
         hd, nh, nkv, eps = c["head_dim"], c["num_attention_heads"], c["num_key_value_heads"], c["rms_norm_eps"]
         theta, b = c["rope_parameters"]["rope_theta"], emb.shape[0]
@@ -120,8 +131,9 @@ class Draft:
             g = nh // nkv
             kk, vv = torch.cat([kc, k]).repeat_interleave(g, 1), torch.cat([vc, v]).repeat_interleave(g, 1)
             s = torch.einsum("qhd,khd->hqk", q, kk) / math.sqrt(hd)
-            keys = torch.arange(n_ctx + b)[None, :]
-            s = s.masked_fill((keys > n_ctx + torch.arange(b)[:, None])[None], float("-inf"))
+            if c.get("is_causal", True):
+                keys = torch.arange(n_ctx + b)[None, :]
+                s = s.masked_fill((keys > n_ctx + torch.arange(b)[:, None])[None], float("-inf"))
             a = torch.einsum("hqk,khd->qhd", s.softmax(-1), vv).reshape(-1, nh * hd)
             h = h + self.conv(a @ w[p + "self_attn.o_proj.weight"].T, ca, w[p + "attention_conv.base_kernel"], 1)
             x = rms(h, w[p + "post_attention_layernorm.weight"], eps)
@@ -162,7 +174,7 @@ def main():
     n_ctx = int(sys.argv[4]) if len(sys.argv) > 4 else 24
     cfg = json.load(open(f"{ddir}/config.json"))
     arch = cfg.get("architectures", [""])[0]
-    dflash2 = arch == "DFlash2DraftModel"  # causal, conv, selector
+    dflash2 = arch == "DFlash2DraftModel"  # conv, selector
     dflash = arch == "DFlashDraftModel" or dflash2  # rows 1.. draft, dflash_config
     cfg.update(cfg.get("dflash_config", {}))
     cfg.setdefault("rope_parameters", {"rope_theta": cfg.get("rope_theta", 1e6)})
