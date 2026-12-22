@@ -207,7 +207,7 @@ static_assert(imp::GreedyArgmaxArgs{}.h_row_hist == nullptr &&
 
 // B-133 slice 9: same rule; the structs without old defaults are pinned as aggregates only.
 #include "compute/attention_cublas.h"
-#include "compute/mla_absorb.h"
+#include "compute/mla_latent.h"
 #include "exec/decode_pipeline_advance.h"
 #include "exec/moe/moe_decode_args.h"
 #include "exec/moe/moe_router_route.h"
@@ -244,7 +244,7 @@ static_assert(imp::MtpWorkspaceAllocateArgs{}.num_heads == 0 &&
 static_assert(imp::MtpWorkspaceAllocateArgs{}.n_kv_slots == 1 &&
               imp::MtpWorkspaceAllocateArgs{}.hc_count == 0 &&
               imp::MtpWorkspaceAllocateArgs{}.hc_lowrank == 0);
-static_assert(imp::MlaAbsorbedDecodeArgs{}.stream == nullptr);
+static_assert(imp::MlaLatentDecodeArgs{}.stream == nullptr);
 // attention_cublas_prefill{,_sliced}: no softcap, square path, default stream, no window, no sinks.
 static_assert(imp::AttnCublasPrefillArgs{}.softcap == 0.0f && imp::AttnCublasPrefillArgs{}.q_offset == 0 &&
               imp::AttnCublasPrefillArgs{}.stream == nullptr &&

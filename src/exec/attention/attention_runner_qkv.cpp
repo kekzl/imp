@@ -51,6 +51,7 @@ void AttnLayerPass::project_qkv_mla() {
     ex.mla_q_projection_(ly, no, qv, n, eps, ctx);
     mla_reorder_q(static_cast<half*>(qv.data), n, nh, nope_dim, rope_dim, stream);
 
+    const bool latent_rows = mla_rows_read_latents(cfg, state);
     // kv_a scratch is pre-allocated (mla_*_buf_), NOT cudaMallocAsync'd here:
     // stream-ordered alloc/free is rejected inside CUDA-graph capture (decode loop), silently falling
     // back to eager and degenerating.
@@ -65,8 +66,7 @@ void AttnLayerPass::project_qkv_mla() {
         // assembly reads k_rope in place; n > 1 extracts both with strided copies first (two memcpy
         // nodes per layer, which also cut the decode graph's PDL chain).
         void* latent_buf = ex.mla_latent_buf_.data();
-        const void* k_rope_buf = static_cast<const char*>(kv_a_buf) +
-                                 (static_cast<size_t>(kv_lora_rank) * sizeof(half));
+        void* k_rope_buf = static_cast<char*>(kv_a_buf) + (static_cast<size_t>(kv_lora_rank) * sizeof(half));
         int64_t lat_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(kv_lora_rank)};
         Tensor lat(latent_buf, QType::F16, 2, lat_shape, true);
         if (n == 1) {
@@ -77,8 +77,10 @@ void AttnLayerPass::project_qkv_mla() {
                                                  kv_a_buf, static_cast<size_t>(kva_out) * sizeof(half),
                                                  static_cast<size_t>(kv_lora_rank) * sizeof(half),
                                                  static_cast<size_t>(n), cudaMemcpyDeviceToDevice, stream));
-            void* k_rope_dst = ex.mla_k_rope_buf_.data();
-            IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(k_rope_dst, static_cast<size_t>(rope_dim) * sizeof(half),
+            // Latent rows: RoPE strides K by the head width.
+            void* k_rope_dst = latent_rows ? kk.data : static_cast<void*>(ex.mla_k_rope_buf_.data());
+            const size_t k_rope_cols = latent_rows ? hd : rope_dim;
+            IMP_CUDA_CHECK_LOG(cudaMemcpy2DAsync(k_rope_dst, k_rope_cols * sizeof(half),
                                                  static_cast<const char*>(kv_a_buf) +
                                                      static_cast<size_t>(kv_lora_rank) * sizeof(half),
                                                  static_cast<size_t>(kva_out) * sizeof(half),
@@ -86,6 +88,15 @@ void AttnLayerPass::project_qkv_mla() {
                                                  static_cast<size_t>(n), cudaMemcpyDeviceToDevice, stream));
             k_rope_buf = k_rope_dst;
             rmsnorm(lat, ly.kv_a_layernorm, lat, eps, stream);
+        }
+
+        if (latent_rows) {
+            nkv = 1;
+            int64_t key_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(hd)};
+            kk = Tensor(k_rope_buf, QType::F16, 2, key_shape, true);
+            ex.mla_rope_key_ = static_cast<const half*>(kk.data);
+            ex.mla_rope_stride_ = hd;
+            return;
         }
 
         // 7. kv_b = latent @ kv_b_proj^T   [n, kvb_out]
@@ -105,6 +116,8 @@ void AttnLayerPass::project_qkv_mla() {
         mla_assemble_kv(static_cast<const half*>(kv_b_buf), static_cast<const half*>(k_rope_buf),
                         static_cast<half*>(kk.data), static_cast<half*>(vv.data), n, nh, nope_dim,
                         v_head_dim_mla, rope_dim, stream, v_dst_hd);
+        ex.mla_rope_key_ = static_cast<const half*>(kk.data);  // head 0, rotated by qk_norm_rope
+        ex.mla_rope_stride_ = nh * hd;
     }
     // No cudaFree: mla_*_buf_ are persistent workspace (graph-safe).
 }

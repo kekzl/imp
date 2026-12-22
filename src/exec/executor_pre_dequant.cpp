@@ -107,8 +107,8 @@ size_t QuantPipeline::kv_bytes_per_token_() const {
     size_t elems = 0;  // K + V elements per token over the attention layers
     for (int i = 0; i < cfg.n_layers; ++i)
         if (svc_.model->layer(i).wq.data != nullptr && svc_.model->layer(i).gdn_gate.data == nullptr)
-            elems += 2ULL * (cfg.n_kv_heads > 0 ? cfg.n_kv_heads : cfg.n_heads) *
-                     (cfg.head_dim > 0 ? cfg.head_dim : cfg.d_model / std::max(cfg.n_heads, 1));
+            elems += 2ULL * static_cast<size_t>(cfg.kv_pool_heads() > 0 ? cfg.kv_pool_heads() : cfg.n_heads) *
+                     static_cast<size_t>(cfg.kv_pool_head_dim());
     return kv_data_bytes(svc_.kv_plan_dtype, elems);
 }
 
@@ -130,7 +130,9 @@ size_t QuantPipeline::expert_cache_free_slack_bytes_() const {
                       kv_bytes_per_token_();
     const size_t state = ssm_pool_bytes_ / static_cast<size_t>(svc_.kv_ctx_batch) * (svc_.kv_ctx_batch - 1);
     const size_t tail = std::max(kExpertRegrowTail, library_reserve_pending_);
-    const size_t keep = kv + state + (svc_.vram ? svc_.vram->headroom() : 0) + tail;
+    const size_t expand = static_cast<size_t>(keep_tokens) *
+                          svc_.model->config().mla_expand_bytes_per_token();
+    const size_t keep = kv + expand + state + (svc_.vram ? svc_.vram->headroom() : 0) + tail;
     return free_mem > keep ? free_mem - keep : 0;
 }
 

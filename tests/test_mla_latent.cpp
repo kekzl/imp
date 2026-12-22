@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -160,6 +161,22 @@ TEST(MlaLatentKernel, DecodeMatchesTheMaterializedReference) {
                   cudaSuccess);
         EXPECT_LT(rel_err(c, got), 1e-3) << c.rows << " rows, " << c.max_ctx << " tokens";
     }
+}
+
+// What a prefill chunk reads back is the bits the write stored, also from the middle of a block.
+TEST(MlaLatentKernel, GatherReturnsTheWrittenRows) {
+    SKIP_IF_NO_CUDA();
+    const Case c({77});
+    const Loaded g(c);
+    constexpr int kFirst = 21;
+    const int n = 77 - kFirst;
+    const Gpu<half> lat(static_cast<size_t>(n) * 512), rope(static_cast<size_t>(n) * 64);
+    imp::mla_latent_gather(g.a.cache, kFirst, n, lat.p, rope.p, kShape, nullptr);
+    std::vector<half> l(static_cast<size_t>(n) * 512), r(static_cast<size_t>(n) * 64);
+    ASSERT_EQ(cudaMemcpy(l.data(), lat.p, l.size() * sizeof(half), cudaMemcpyDeviceToHost), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(r.data(), rope.p, r.size() * sizeof(half), cudaMemcpyDeviceToHost), cudaSuccess);
+    EXPECT_EQ(std::memcmp(l.data(), c.latent.data() + (kFirst * 512), l.size() * sizeof(half)), 0);
+    EXPECT_EQ(std::memcmp(r.data(), c.rope.data() + (kFirst * 64), r.size() * sizeof(half)), 0);
 }
 
 TEST(MlaLatentKernel, OtherGeometriesAreRefused) {

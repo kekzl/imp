@@ -2,6 +2,7 @@
 
 // Layer-shape predicates on a TransformerLayer's weights, shared by GraphExecutor and its components.
 
+#include "compute/mla_latent_shape.h"
 #include "model/model_config.h"
 
 namespace imp {
@@ -11,6 +12,14 @@ namespace imp {
     return ly.attn_norm.data == nullptr && ly.ffn_norm.data == nullptr && ly.post_attn_norm.data != nullptr &&
            ly.post_ffn_norm.data != nullptr;
 }
+[[nodiscard]] inline MlaLatentShape mla_shape_of(const ModelConfig& cfg) {
+    return {.n_heads = cfg.n_heads,
+            .rope_dim = cfg.qk_rope_head_dim,
+            .nope_dim = cfg.qk_nope_head_dim,
+            .v_dim = cfg.v_head_dim,
+            .kv_lora = cfg.kv_lora_rank};
+}
+
 // post_attn_norm applied to the attention output (Gemma sandwich, Olmo-3), not as the FFN input norm.
 [[nodiscard]] inline bool attn_post_norm(const TransformerLayer& ly) {
     return ly.post_attn_norm.data != nullptr && (ly.ffn_norm.data != nullptr || post_norm_only(ly));

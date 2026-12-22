@@ -9,19 +9,17 @@ namespace {
 
 // NOLINTBEGIN(bugprone-implicit-widening-of-multiplication-result): in-block offsets below 1024
 
-constexpr int kLora = 512;
-constexpr int kRope = 64;
+constexpr int kLora = kMlaLora;
+constexpr int kRope = kMlaRope;
 constexpr int kWidth = kLora + kRope;
 constexpr int kHalf = kWidth / 2;
-constexpr int kThreads = 256;
-constexpr int kInFlight = 32;  // weight loads one thread issues before the first use
-constexpr int kHeadsPerBlock = 4;
+constexpr int kThreads = kMlaThreads;
+constexpr int kInFlight = kMlaInFlight;
+constexpr int kHeadsPerBlock = kMlaHeadsPerBlock;
 constexpr int kTile = 32;                 // keys staged in shared memory at once
 constexpr int kPitch = (kWidth / 2) + 1;  // odd: 32 lanes on 32 keys hit 32 banks
-constexpr int kSplitTokens = 128;  // context one block walks before the next split is worth a launch slot
-constexpr int kMaxSplits = 64;
-constexpr int kMaxAttnBlocks = 680;  // 4 per SM
-constexpr int kPartial = kLora + 2;  // weighted latent sum, max score, denominator
+constexpr int kPartial = kMlaPartial;
+constexpr int kGatherRows = 16;  // rows one block copies
 
 // q [pe|nope] -> [q_nope W_UK | q_pe]: the query in the cache row's own basis.
 __global__ void fold_query_k(const __half* __restrict__ q, const __half* __restrict__ kv_b,
@@ -242,7 +240,10 @@ __global__ void write_k(const __half* __restrict__ latent, const __half* __restr
     const int row = blockIdx.x;
     const int pos = positions[row];
     const int* bt = tables + (per_row ? static_cast<size_t>(row) * max_blocks : 0);
-    const size_t slot = (static_cast<size_t>(bt[pos / block_size]) * block_size) + (pos % block_size);
+    const int block = bt[pos / block_size];
+    if (block < 0)
+        return;
+    const size_t slot = (static_cast<size_t>(block) * block_size) + (pos % block_size);
     for (int i = threadIdx.x; i < kWidth; i += blockDim.x) {
         const __half x = i < kLora ? latent[(static_cast<size_t>(row) * kLora) + i]
                                    : rope_key[(static_cast<size_t>(row) * rope_stride) + i - kLora];
@@ -250,29 +251,29 @@ __global__ void write_k(const __half* __restrict__ latent, const __half* __restr
     }
 }
 
+__global__ void gather_k(const __half* __restrict__ kc, const __half* __restrict__ vc,
+                         const int* __restrict__ table, int block_size, int first, int n,
+                         __half* __restrict__ latent, __half* __restrict__ rope_key) {
+    // 144 threads x 4 halfs = one row over both planes.
+    const int t = threadIdx.x;
+    for (int i = 0; i < kGatherRows; ++i) {
+        const int row = (blockIdx.x * kGatherRows) + i;
+        if (row >= n)
+            return;
+        const int pos = first + row;
+        const size_t slot = (static_cast<size_t>(table[pos / block_size]) * block_size) + (pos % block_size);
+        const int at = t * 4;  // of kWidth
+        const auto* src = reinterpret_cast<const uint2*>((at < kHalf ? kc : vc) + (slot * kHalf) +
+                                                         (at % kHalf));
+        __half* dst = at < kLora ? latent + (static_cast<size_t>(row) * kLora) + at
+                                 : rope_key + (static_cast<size_t>(row) * kRope) + at - kLora;
+        *reinterpret_cast<uint2*>(dst) = *src;
+    }
+}
+
 // NOLINTEND(bugprone-implicit-widening-of-multiplication-result)
 
 }  // namespace
-
-bool mla_latent_supported(const MlaLatentShape& s) {
-    return s.kv_lora == kLora && s.rope_dim == kRope && s.n_heads > 0 && s.n_heads % kHeadsPerBlock == 0 &&
-           s.nope_dim > 0 && s.nope_dim <= 256 && s.nope_dim % kInFlight == 0 && s.v_dim >= 64 &&
-           s.v_dim <= kThreads && kThreads % s.v_dim == 0;
-}
-
-int mla_latent_splits(int rows, int max_context) {
-    const int want = (max_context + kSplitTokens - 1) / kSplitTokens;
-    const int room = kMaxAttnBlocks / (std::max(rows, 1) * 8);  // 8 blocks of 4 heads per row at 32 heads
-    return std::clamp(want, 1, std::clamp(room, 1, kMaxSplits));
-}
-
-size_t mla_latent_scratch_bytes(int rows, const MlaLatentShape& s) {
-    size_t most = 0;
-    for (int r = 1; r <= rows; ++r)
-        most = std::max(most, static_cast<size_t>(r) * s.n_heads *
-                                  (kWidth + (static_cast<size_t>(mla_latent_splits(r, 1 << 30)) * kPartial)));
-    return most * sizeof(float);
-}
 
 void mla_latent_write(const half* latent, const half* rope_key, int rope_stride, const int* positions, int n,
                       bool tables_per_row, const MlaLatentShape& s, const MlaLatentCacheView& c,
@@ -283,6 +284,16 @@ void mla_latent_write(const half* latent, const half* rope_key, int rope_stride,
                                    reinterpret_cast<const __half*>(rope_key), rope_stride, positions,
                                    reinterpret_cast<__half*>(c.k), reinterpret_cast<__half*>(c.v),
                                    c.block_tables, c.max_blocks, c.block_size, tables_per_row ? 1 : 0);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
+void mla_latent_gather(const MlaLatentCacheView& c, int first, int n, half* latent, half* rope_key,
+                       const MlaLatentShape& s, cudaStream_t stream) {
+    if (n <= 0 || !mla_latent_supported(s))
+        return;
+    gather_k<<<(n + kGatherRows - 1) / kGatherRows, kWidth / 4, 0, stream>>>(
+        reinterpret_cast<const __half*>(c.k), reinterpret_cast<const __half*>(c.v), c.block_tables,
+        c.block_size, first, n, reinterpret_cast<__half*>(latent), reinterpret_cast<__half*>(rope_key));
     IMP_CUDA_CHECK_LAUNCH();
 }
 

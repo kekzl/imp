@@ -2,6 +2,7 @@
 #include "core/config/attention.h"
 #include "memory/device_alloc_all.h"
 #include "exec/attention/attention_runner.h"
+#include "exec/attention/mla_latent_kv.h"
 #include <stdexcept>
 #include "lora/lora_adapter.h"
 #include "exec/executor_kernels.h"

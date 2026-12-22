@@ -117,14 +117,11 @@ public:
     StableSpan<half> par_in_buf_;      // [max_tokens, d_model] FP16, parallel_block only: layer input
     StableSpan<half> par_attn_buf_;    // [max_tokens, d_model] FP16, parallel_block only: input + attn
 
-    // MLA absorbed-decode latent KV cache (opt-in attention.mla_absorb).
-    // Per-layer slice [max_seq, kv_lora_rank+qk_rope_head_dim] FP16: cols
-    // [0:kv_lora_rank] = RMSNorm'd latent, rest = post-RoPE decoupled key.
-    // Allocated only when mla_absorb is set, model is_mla(), every layer's kv_b_proj is FP16. Single-sequence
-    // only.
-    StableSpan<half> mla_absorb_cache_;    // [n_layers, max_seq, kv_lora+rope]
-    StableSpan<float> mla_absorb_scores_;  // [n_heads, max_seq] decode scratch
-    size_t mla_absorb_layer_stride_ = 0;   // halfs per layer = max_seq*(kv_lora+rope)
+    // MLA latent KV (ModelConfig::mla_latent_kv): scratch of mla_latent_decode, and the post-RoPE keys of
+    // this layer's rows (set by project_qkv_mla: the latent rows are mla_latent_buf_).
+    StableSpan<std::byte> mla_decode_scratch_;
+    const half* mla_rope_key_ = nullptr;
+    int mla_rope_stride_ = 0;  // halfs
 
     // cuBLAS attention S-matrix workspace (separately allocated, not part of shared workspace).
     // [n_heads, max_tokens, max_tokens] FP16 — used only during prefill.

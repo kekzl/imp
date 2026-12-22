@@ -5,6 +5,7 @@
 #include "runtime/init/engine_init_plan.h"
 
 #include "compute/attention_paged.h"
+#include "compute/mla_latent_shape.h"
 #include "core/config/attention.h"
 #include "core/config/gdn.h"
 #include "core/config/gemm.h"
@@ -392,6 +393,39 @@ void kv_fp8_deterministic_gemm(const InitResolveCtx& c) {
 }
 
 // KV cache dtype policy + FP8 KV NaN-bug deterministic-cuBLAS workaround +
+// attention.mla_absorb: the KV pool of an MLA model keeps the latent instead of per-head K/V (Kimi-Linear 8
+// instead of 168 KiB per token). Final before the auto batch and context, which price the pool row.
+void resolve_mla_latent_kv(const InitResolveCtx& c) {
+    ModelConfig& mcfg = c.model.config_;
+    mcfg.mla_latent_kv = false;
+    if (!mcfg.is_mla() || !c.rc.attention->mla_absorb)
+        return;
+    const char* refuse = nullptr;
+    if (c.rt.kv_cache_dtype != QType::F16)
+        refuse = "KV dtype (needs f16)";
+    else if (!mla_latent_supported({.n_heads = mcfg.n_heads,
+                                    .rope_dim = mcfg.qk_rope_head_dim,
+                                    .nope_dim = mcfg.qk_nope_head_dim,
+                                    .v_dim = mcfg.v_head_dim,
+                                    .kv_lora = mcfg.kv_lora_rank}) ||
+             mcfg.head_dim != mcfg.qk_rope_head_dim + mcfg.qk_nope_head_dim)
+        refuse = "head geometry";
+    for (int i = 0; i < mcfg.n_layers && refuse == nullptr; ++i) {
+        // NVFP4 (INT8 on the wire until Phase 0 promotes it) and bf16 are FP16 once loaded.
+        const Tensor& w = c.model.layer(i).kv_b_proj;
+        const bool nvfp4 = w.qtype == QType::NVFP4 || (mcfg.is_nvfp4_prequant && w.qtype == QType::INT8);
+        if (w.data != nullptr && w.qtype != QType::F16 && w.qtype != QType::BF16 && !nvfp4)
+            refuse = "kv_b_proj is not fp16, bf16 or nvfp4";
+    }
+    if (refuse != nullptr) {
+        IMP_LOG_INFO("attention.mla_absorb: off, %s; the KV pool keeps per-head K/V", refuse);
+        return;
+    }
+    mcfg.mla_latent_kv = true;
+    IMP_LOG_INFO("attention.mla_absorb: KV pool row %d values per token and layer (per-head K/V: %d)",
+                 mcfg.kv_lora_rank + mcfg.qk_rope_head_dim, 2 * mcfg.n_heads * mcfg.head_dim);
+}
+
 // max_batch_size auto-sizing. Default FP16 (safe); FP8/NVFP4/MXFP4-KV are
 // opt-in.
 void resolve_kv_dtype_policy(const InitResolveCtx& c, Scheduler* scheduler) {
@@ -400,6 +434,7 @@ void resolve_kv_dtype_policy(const InitResolveCtx& c, Scheduler* scheduler) {
     kv_dtype_kernel_fallbacks(c, warn_kv_dtype_pin(c, kv_cli_pin));
     log_kv_dtype(c);
     kv_fp8_deterministic_gemm(c);
+    resolve_mla_latent_kv(c);
     resolve_max_batch_size(c, scheduler);
 }
 
@@ -730,7 +765,7 @@ void resolve_sparse_attention(const InitResolveCtx& c) {
     apply_offload_recycling_default(c.rc, c.config.gpu_layers);
     const auto& mcfg = c.model.config();
     auto& acfg = *c.rc.attention;
-    const char* refuse = sparse_minmax_refusal(c.rt.kv_cache_dtype, mcfg.is_mla() && acfg.mla_absorb,
+    const char* refuse = sparse_minmax_refusal(c.rt.kv_cache_dtype, mcfg.mla_latent_kv,
                                                c.rc.speculative->token_recycling);
     if (!refuse && !mcfg.head_dim_per_layer.empty())
         refuse = "per-layer KV geometry";
@@ -781,7 +816,7 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
         int model_ctx = mcfg.max_seq_len;  // from GGUF metadata
         // Pre-upload: the capacity is the install snapshot (0 if the query failed: sized as none).
         const size_t free_vram = vram_free_at_install_bytes();
-        int head_dim = mcfg.head_dim > 0 ? mcfg.head_dim : (mcfg.d_model / mcfg.n_heads);
+        const int head_dim = mcfg.kv_pool_head_dim();
         // Hybrid models (Qwen3.5/3.6 GDN, Nemotron-H Mamba2) populate
         // n_kv_heads_per_layer with zeros for non-attention layers, which
         // hold no KV. Counting only nonzero entries avoids a 4-9x
@@ -820,7 +855,7 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
         }
         // kv_data_bytes(), not dtype_size(): the latter is 0 for NVFP4/MXFP4_KV and let
         // max_by_vram fall through to the cap.
-        size_t per_tok_elems = static_cast<size_t>(mcfg.n_kv_heads) * head_dim * kv_layer_count *
+        size_t per_tok_elems = static_cast<size_t>(mcfg.kv_pool_heads()) * head_dim * kv_layer_count *
                                2;  // K+V, per KV head, attention layers only
         // Per-layer geometry (Gemma-4: 25 windowed layers 8 x 256, 5 global 2 x 512) as the pool lays it
         // out (kv_cache.cu); the widest shape on every layer read 491520 B/token for 225280 and an auto
@@ -830,8 +865,9 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
             per_layer > 0)
             per_tok_elems = per_layer;
         // Scales too: the pool spends them per block (NVFP4 5120 + 640 B/token on Qwen4-35B-A3B).
-        const size_t kv_bytes_per_token = kv_data_bytes(c.rt.kv_cache_dtype, per_tok_elems) +
-                                          kv_scale_bytes(c.rt.kv_cache_dtype, per_tok_elems, head_dim);
+        size_t kv_bytes_per_token = kv_data_bytes(c.rt.kv_cache_dtype, per_tok_elems) +
+                                    kv_scale_bytes(c.rt.kv_cache_dtype, per_tok_elems, head_dim);
+        kv_bytes_per_token += mcfg.mla_expand_bytes_per_token();
         // The budget planner downstream targets kv_fraction (default 1.0) of
         // free VRAM for KV. Cap the auto-detect at 0.75x that so it doesn't
         // undershoot what the planner can afford and stays tracking a tuned
@@ -871,13 +907,15 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
         // bound it, so this only raises the ceiling for models that declare
         // (and can hold) more than 64K.
         const int arch_cap = auto_max_seq_len_cap(mcfg.arch);
-        const AutoContextPlan ctx = plan_auto_context({.free_for_kv = free_for_kv,
-                                                       .expert_full_bytes = expert_full,
-                                                       .expert_share_pct = kExpertCacheAutoPctHostResident,
-                                                       .kv_bytes_per_token = kv_bytes_per_token,
-                                                       .kv_use = 0.75 * kv_fraction,
-                                                       .model_ctx = model_ctx,
-                                                       .arch_cap = arch_cap});
+        const AutoContextPlan ctx = plan_auto_context(
+            {.free_for_kv = free_for_kv,
+             .expert_full_bytes = expert_full,
+             .expert_share_pct = kExpertCacheAutoPctHostResident,
+             .kv_bytes_per_token = kv_bytes_per_token,
+             .context_floor = mcfg.mla_latent_kv ? kLatentContextFloor : 0,
+             .kv_use = 0.75 * kv_fraction,
+             .model_ctx = model_ctx,
+             .arch_cap = arch_cap});
         c.rt.max_seq_len = ctx.max_seq_len;
         const std::string auto_cap = arch_cap == kModelWindowAutoCap
                                          ? std::string("model")

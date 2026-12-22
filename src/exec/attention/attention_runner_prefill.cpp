@@ -106,6 +106,11 @@ void AttnLayerPass::prefill_attend_seq(int seq_n, int q_offset, int row_begin, T
 void AttnLayerPass::prefill_chunked(int seq_n, int q_offset, int row_begin, Tensor& seq_q, Tensor& seq_k,
                                     Tensor& seq_v, Tensor& seq_ao, const int* seq_block_tables,
                                     const int* bt_flat, const int* bt_swa_flat, const int* seq_positions) {
+    if (cfg.mla_latent_kv) {
+        prefill_chunked_latent(seq_n, q_offset, row_begin, seq_q, seq_k, seq_v, seq_ao, seq_block_tables,
+                               bt_flat, seq_positions);
+        return;
+    }
     KVCache* cache = state.kv_cache;
     check_chunk_kv_dtype();
     int kv_layer = get_kv_layer(ex.kv_layer_map_, layer);

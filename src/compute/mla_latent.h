@@ -3,23 +3,14 @@
 // halves (K region, V region) of a KVCache with 1 KV head and head_dim (kv_lora + rope) / 2. W_UK folds
 // into the query, W_UV into the output, so the result equals attention over the materialized K/V.
 
+#include "compute/mla_latent_shape.h"
+
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cstddef>
 
 namespace imp {
-
-struct MlaLatentShape {
-    int n_heads = 0;
-    int rope_dim = 0;
-    int nope_dim = 0;
-    int v_dim = 0;
-    int kv_lora = 0;
-};
-
-// The kernels are compiled for the DeepSeek geometry: latent 512, rope 64, heads in fours.
-[[nodiscard]] bool mla_latent_supported(const MlaLatentShape& s);
 
 struct MlaLatentCacheView {
     half* k = nullptr;                  // [blocks, block_size, width / 2]
@@ -48,8 +39,9 @@ struct MlaLatentDecodeArgs {
     cudaStream_t stream = nullptr;
 };
 
-[[nodiscard]] int mla_latent_splits(int rows, int max_context);
-[[nodiscard]] size_t mla_latent_scratch_bytes(int rows, const MlaLatentShape& s);
+// Past rows of one sequence back into flat latent [n, kv_lora] and post-RoPE keys [n, rope_dim].
+void mla_latent_gather(const MlaLatentCacheView& c, int first, int n, half* latent, half* rope_key,
+                       const MlaLatentShape& s, cudaStream_t stream);
 void mla_latent_decode(const MlaLatentDecodeArgs& a, const MlaLatentShape& s);
 
 }  // namespace imp

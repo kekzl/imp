@@ -101,57 +101,15 @@ bool take_mla_quartet(const ModelConfig& cfg, int max_tokens, StableSpan<half>& 
     return mla_ok;
 }
 
-// Phase 3 absorbed-decode latent KV cache (attention.mla_absorb): every layer's kv_b_proj FP16, else
-// warn and keep the materialized path.
-void take_mla_absorb_cache(const Model& model, int mla_absorb_max_seq, size_t& mla_absorb_layer_stride,
-                           StableSpan<half>& mla_absorb_cache, StableSpan<float>& mla_absorb_scores) {
-    const auto& cfg = model.config();
-    bool all_fp16 = true;
-    for (int li = 0; li < cfg.n_layers; li++) {
-        const auto& L = model.layer(li);
-        if (L.kv_b_proj.data == nullptr || L.kv_b_proj.qtype != QType::F16) {
-            all_fp16 = false;
-            break;
-        }
-    }
-    if (!all_fp16) {
-        IMP_LOG_WARN(
-            "attention.mla_absorb: kv_b_proj is not FP16 on all layers — "
-            "absorbed decode disabled, using materialized MLA path.");
-    } else {
-        const size_t row_w = static_cast<size_t>(cfg.kv_lora_rank) +
-                             static_cast<size_t>(cfg.qk_rope_head_dim);
-        mla_absorb_layer_stride = static_cast<size_t>(mla_absorb_max_seq) * row_w;
-        size_t cache_bytes = static_cast<size_t>(cfg.n_layers) * mla_absorb_layer_stride * sizeof(half);
-        size_t scores_bytes = static_cast<size_t>(cfg.n_heads) * mla_absorb_max_seq * sizeof(float);
-        // Same tier, opposite contract to the quartet above: both consumers null-check and take
-        // the materialized path, so this one degrades rather than failing the load. Charged only
-        // when mla_absorb is set; n_layers x full max_seq wide, ~1 GiB at ctx 32k.
-        StableSpan<std::byte> cache_slab = engine_arena().take_bytes(cache_bytes);
-        StableSpan<std::byte> scores_slab = engine_arena().take_bytes(scores_bytes);
-        if (cache_slab.empty() || scores_slab.empty()) {
-            IMP_LOG_ERROR(
-                "attention.mla_absorb: latent cache (%.1f MiB) unavailable from "
-                "the T2 arena — falling back to materialized.",
-                cache_bytes / (1024.0 * 1024.0));
-            mla_absorb_cache = {};
-            mla_absorb_scores = {};
-            return;
-        }
-        mla_absorb_cache = cache_slab.as<half>();
-        mla_absorb_scores = scores_slab.as<float>();
-        // VRAM comparison vs the materialized per-token KV footprint.
-        const size_t mat_per_tok = static_cast<size_t>(cfg.n_heads) *
-                                   ((cfg.qk_rope_head_dim + cfg.qk_nope_head_dim) /*K hd*/ +
-                                    (cfg.qk_rope_head_dim + cfg.qk_nope_head_dim) /*V padded to hd*/);
-        const size_t lat_per_tok = row_w;
-        IMP_LOG_INFO(
-            "MLA absorbed latent cache: %.1f MiB (n_layers=%d, max_seq=%d, "
-            "row=%zu halfs). Per-token: latent %zu vs materialized %zu halfs "
-            "(%.1fx smaller).",
-            cache_bytes / (1024.0 * 1024.0), cfg.n_layers, mla_absorb_max_seq, row_w, lat_per_tok,
-            mat_per_tok, static_cast<double>(mat_per_tok) / static_cast<double>(lat_per_tok));
-    }
+// Decode scratch of the latent KV. false = no degraded path: the pool holds latents only.
+bool take_mla_decode_scratch(const Model& model, int max_rows, StableSpan<std::byte>& scratch) {
+    const size_t bytes = mla_latent_scratch_bytes(max_rows, mla_shape_of(model.config()));
+    StableSpan<std::byte> slab = engine_arena().take_bytes(bytes);
+    scratch = slab;
+    if (scratch.empty())
+        IMP_LOG_ERROR("MLA latent decode scratch (%.1f MiB) unavailable from the T2 arena",
+                      bytes / (1024.0 * 1024.0));
+    return !scratch.empty();
 }
 
 // On-the-fly weight dequant scratch (exec/weight_dequant.h, #2563). SafeTensors F16/NVFP4 models skip it.
@@ -346,7 +304,7 @@ void take_splitk_scratch(QuantScratch& qscratch, const ModelConfig& cfg, int max
 // Sparse decode attention scratch (attention.sparse_topk_tokens).
 // Scores row capacity is the max-context block count so a captured graph
 // stays in-bounds while the context grows during replay.
-void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscratch, int mla_absorb_max_seq,
+void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscratch, int served_ctx,
                                 int max_tokens, int kv_block_size, int max_logit_tokens) {
     const auto& acfg = policy.attention;
     if (acfg.sparse_topk_tokens <= 0)
@@ -354,7 +312,7 @@ void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscr
     // Scores row capacity must cover the max context, not max_tokens_ (the per-forward chunk
     // cap): sizing from max_tokens_ silently disables the feature past 4k context (dispatch
     // gate checks max_blocks_per_seq against this capacity).
-    const int max_ctx_tokens = (mla_absorb_max_seq > 0) ? mla_absorb_max_seq : max_tokens;
+    const int max_ctx_tokens = (served_ctx > 0) ? served_ctx : max_tokens;
     // +16: spec verify row tables carry 16 slack blocks past the context ceiling
     // (spec/spec_verify_capture.cpp table_cap "+16"); dispatch gate compares stride against this.
     // Every token->block conversion must use the cache's real block size, not kKVBlockSize:
@@ -1170,11 +1128,11 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         }
         IMP_LOG_INFO("MLA QKV scratch: kv_a+latent+k_rope+kv_b for max_tokens=%d (graph-safe)", max_tokens_);
 
-        // Phase 3 absorbed-decode latent KV cache, opt-in via attention.mla_absorb. Requires
-        // every layer's kv_b_proj FP16 (absorbed path slices W_UK/W_UV from it); else skip+warn.
-        if (dispatch_policy().attention.mla_absorb && mla_absorb_max_seq_ > 0)
-            take_mla_absorb_cache(*model_, mla_absorb_max_seq_, attention_.mla_absorb_layer_stride_,
-                                  attention_.mla_absorb_cache_, attention_.mla_absorb_scores_);
+        if (cfg.mla_latent_kv &&
+            !take_mla_decode_scratch(*model_, max_logit_tokens_, attention_.mla_decode_scratch_)) {
+            mla_scratch_unservable_ = true;
+            return;
+        }
     }
 
     alloc_dequant_scratch(*model_, vram_alloc_, qscratch_);
@@ -1183,7 +1141,7 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
 
     alloc_mmvq_scratch(*model_, qscratch_, max_tokens_, max_logit_tokens_);
     take_splitk_scratch(qscratch_, cfg, max_tokens_, kv_block_size_, max_logit_tokens_);
-    take_sparse_decode_scratch(dispatch_policy(), qscratch_, mla_absorb_max_seq_, max_tokens_, kv_block_size_,
+    take_sparse_decode_scratch(dispatch_policy(), qscratch_, max_ctx_tokens_, max_tokens_, kv_block_size_,
                                max_logit_tokens_);
 
     attention_.allocate_sparse_prefill_scratch_();  // attention.sparse_prefill_topk_tokens
@@ -1368,8 +1326,7 @@ void GraphExecutor::free_buffers() {
     attention_.mla_q_a_buf_ = {};
     attention_.par_in_buf_ = {};
     attention_.par_attn_buf_ = {};
-    attention_.mla_absorb_cache_ = {};
-    attention_.mla_absorb_scores_ = {};
+    attention_.mla_decode_scratch_ = {};
     sampler_.release_sample_buffers();
     attention_.attn_scores_buf_.reset();
     attention_.attn_scores_buf_size_ = 0;

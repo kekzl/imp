@@ -27,10 +27,9 @@ struct Attention {
     // Per-layer FP4 tile cache across prefill chunks: a chunk quantizes only its new keys. T2 arena
     // n_layers x 72*hd B per 64 tokens per kv head at max_seq_len (Llama-3.2-3B 108k: 3.7 GiB). Opt-in.
     bool apa_tile_cache = false;
-    // MLA absorbed-decode latent KV (DeepSeek-V2/V3). Off = materialized Stage A
-    // (full per-head K/V reconstructed at projection, standard paged attention).
-    // On: stores only the compressed latent + decoupled RoPE key, single-sequence only.
-    bool mla_absorb = false;
+    // MLA models: the KV pool keeps [latent | RoPE key] per token (compute/mla_latent.h). Off, or refused by
+    // resolve_mla_latent_kv: per-head K/V reconstructed at projection.
+    bool mla_absorb = true;
     // Max VRAM (MiB) for the materialized cuBLAS-attention S-matrix; caps
     // prefill context on the fast path before falling back to FMHA (auto
     // fmha_prefill_threshold = cap+1). Auto-shrinks if the alloc fails. Default 384.

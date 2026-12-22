@@ -680,7 +680,7 @@ size_t kv_block_bytes_per_layer(QType kv_dtype, int block_size, int n_kv_heads, 
 
 size_t kv_block_bytes_layer_mean(const ModelConfig& mcfg, QType kv_dtype, int block_size, int head_dim,
                                  bool swa_sizing) {
-    const size_t max_shape = kv_block_bytes_per_layer(kv_dtype, block_size, mcfg.n_kv_heads, head_dim);
+    const size_t max_shape = kv_block_bytes_per_layer(kv_dtype, block_size, mcfg.kv_pool_heads(), head_dim);
     const int n = mcfg.n_layers;
     if (swa_sizing || n <= 0 || static_cast<int>(mcfg.head_dim_per_layer.size()) != n ||
         kv_dtype == QType::INT8 || kv_dtype == QType::INT4)
@@ -706,13 +706,12 @@ size_t kv_block_bytes_layer_mean(const ModelConfig& mcfg, QType kv_dtype, int bl
     return std::min(max_shape, (sum + owners - 1) / owners);
 }
 
-const char* sparse_minmax_refusal(QType kv_dtype, bool mla_absorb, bool token_recycling) {
+const char* sparse_minmax_refusal(QType kv_dtype, bool mla_latent_kv, bool token_recycling) {
     // NVFP4 unpacks nibbles + UE4M3 scale into the metadata write (#1818).
     if (kv_dtype != QType::F16 && kv_dtype != QType::FP8_E4M3 && kv_dtype != QType::NVFP4)
         return "KV dtype (needs f16, fp8 or nvfp4)";
-    // Absorbed MLA decode reads mla_absorb_cache_, not the paged keys the metadata covers.
-    if (mla_absorb)
-        return "attention.mla_absorb (absorbed MLA decode bypasses the paged keys)";
+    if (mla_latent_kv)
+        return "attention.mla_absorb (the KV pool holds latents, no keys to summarize)";
     // copy_blocks_device does not copy metadata.
     if (token_recycling)
         return "speculative.token_recycling";

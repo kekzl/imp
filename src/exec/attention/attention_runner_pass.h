@@ -23,6 +23,8 @@
 #include "model/model.h"
 #include "exec/gemm_context.h"
 
+#include <stdexcept>
+
 namespace imp {
 
 struct AttnLayerPass {
@@ -82,7 +84,6 @@ struct AttnLayerPass {
     bool rope_k_deferred = false;
     float scale = 0.0f;
     const void* attn_sinks = nullptr;
-    bool mla_absorb_active = false;
 
     void run();
 
@@ -134,7 +135,8 @@ struct AttnLayerPass {
     // Decode attention (attention_runner_decode.cpp).
     void decode_attend(const InferenceState& sub_state, int sub_n, int row_begin, Tensor sub_q, Tensor sub_k,
                        Tensor sub_v, Tensor sub_ao, const int* sub_block_tables);
-    void decode_mla_absorbed(const InferenceState& sub_state, const Tensor& sub_q, const Tensor& sub_ao);
+    void decode_mla_latent(const InferenceState& sub_state, const Tensor& sub_q, const Tensor& sub_ao,
+                           const int* sub_block_tables);
     void decode_write_kv_rope(const InferenceState& sub_state, int sub_n, const Tensor& sub_k,
                               const Tensor& sub_v, const int* sub_block_tables);
     void decode_sparse_select(const InferenceState& sub_state, int sub_n, int n_seq, const Tensor& q4,
@@ -147,6 +149,10 @@ struct AttnLayerPass {
     void prefill_attend_seq(int seq_n, int q_offset, int row_begin, Tensor seq_q, Tensor seq_k, Tensor seq_v,
                             Tensor seq_ao, const int* seq_block_tables, const int* bt_flat,
                             const int* bt_swa_flat, const int* seq_positions);
+    void prefill_chunked_latent(int seq_n, int q_offset, int row_begin, const Tensor& seq_q,
+                                const Tensor& seq_k, const Tensor& seq_v, Tensor& seq_ao,
+                                const int* seq_block_tables, const int* bt_flat, const int* seq_positions);
+    void expand_latent_past(int past, const int* seq_block_tables, half* k_full, half* v_full);
     void prefill_chunked(int seq_n, int q_offset, int row_begin, Tensor& seq_q, Tensor& seq_k, Tensor& seq_v,
                          Tensor& seq_ao, const int* seq_block_tables, const int* bt_flat,
                          const int* bt_swa_flat, const int* seq_positions);
@@ -180,5 +186,11 @@ struct AttnLayerPass {
     void debug_fp32_accum_pre(const Tensor& fp32_h);
     void epilogue();
 };
+
+// The append offsets both buffers by q_offset rows; null is UB (#2288).
+inline void require_chunk_kv(const half* k, const half* v) {
+    if (k == nullptr || v == nullptr)
+        throw std::runtime_error("chunked_prefill: K/V gather buffer allocation failed");
+}
 
 }  // namespace imp

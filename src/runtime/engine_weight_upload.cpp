@@ -97,7 +97,6 @@ UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, co
     const auto& mcfg = model.config();
     UploadReserve r;
     r.fixed_bytes = workspace_bytes + (256ULL << 20);
-    int head_dim_est = mcfg.head_dim > 0 ? mcfg.head_dim : (mcfg.d_model / mcfg.n_heads);
     int est_bs = cfg.kv_block_size.value_or(0) > 0 ? *cfg.kv_block_size : kKVBlockSize;
     int blocks_per_seq = (cfg.max_seq_len + est_bs - 1) / est_bs;
     int n_attn = 0;
@@ -109,7 +108,8 @@ UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, co
     // Packing- and scale-aware K+V per-layer block bytes (#942): raw dtype_size()
     // is 0 for NVFP4/MXFP4_KV and zeroed the KV headroom.
     r.kv_bytes_per_seq = static_cast<size_t>(blocks_per_seq) * n_attn *
-                         kv_block_bytes_per_layer(cfg.kv_cache_dtype, est_bs, mcfg.n_kv_heads, head_dim_est);
+                         kv_block_bytes_per_layer(cfg.kv_cache_dtype, est_bs, mcfg.kv_pool_heads(),
+                                                  mcfg.kv_pool_head_dim());
     const size_t total_vram = vram_budget_total_bytes();  // 0 on a failed query: no KV cap
     // MoE > 16 experts: all-GPU experts (decode fast path, graph capture) win over a big KV reserve.
     r.kv_cap_bytes = total_vram / ((mcfg.n_experts > 16) ? 10 : 5);

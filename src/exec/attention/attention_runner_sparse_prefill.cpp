@@ -30,7 +30,7 @@ void AttentionRunner::allocate_sparse_prefill_scratch_() {
     const auto& acfg = attention_section(svc_.dispatch_policy());
     if (acfg.sparse_prefill_topk_tokens <= 0)
         return;
-    const int max_ctx_tokens = (svc_.mla_absorb_max_seq > 0) ? svc_.mla_absorb_max_seq : svc_.max_tokens;
+    const int max_ctx_tokens = (svc_.max_ctx_tokens > 0) ? svc_.max_ctx_tokens : svc_.max_tokens;
     const SparseGeometry geo = sparse_geometry(acfg.sparse_prefill_topk_tokens, cfg::kSparseSinkTokens,
                                                cfg::kSparsePrefillRecentTokens, 0, max_ctx_tokens,
                                                svc_.kv_block_size);

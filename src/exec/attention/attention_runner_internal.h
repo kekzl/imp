@@ -339,10 +339,4 @@ static void chunk_kv_split(cudaError_t err, half* kv, size_t kv_bytes, half** k,
     *v = kv + v_elems;
 }
 
-// The append offsets both buffers by q_offset rows; null is UB (#2288).
-static void require_chunk_kv(const half* k, const half* v) {
-    if (k == nullptr || v == nullptr)
-        throw std::runtime_error("chunked_prefill: K/V gather buffer allocation failed");
-}
-
 }  // namespace imp

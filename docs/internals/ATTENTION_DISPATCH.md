@@ -84,9 +84,11 @@ The decode dispatch (`src/exec/attention/attention_runner_decode.cpp`) is one if
 
 ## MLA (Multi-head Latent Attention)
 
-DeepSeek-V2/V3 checkpoints take a different route (missing from this doc until the 2026-08-02 audit).
+DeepSeek-V2/V3, GLM-4.7-Flash, Ling-3.0 and Kimi-Linear (`ModelProfile::AttnVariant::MLA`) take a different route.
 
-- `ModelProfile::AttnVariant::MLA` marks them; the compressed KV latent is expanded by `src/compute/mla_kv_assemble.cu` before the assembled K/V reach the gate above, so an MLA layer looks to the dispatch like a normal attention layer with the assembled shapes.
+- `attention.mla_absorb` (default on): with f16 KV, latent 512 + RoPE key 64 and FP16-served `kv_b` (`resolve_mla_latent_kv`), the KV pool stores one 576-value row per token. Decode rows run `src/compute/mla_latent.cu` over the latents, no K/V is built.
+- A prefill chunk writes its latents, expands the layer's past with `kv_b` and `src/compute/mla_kv_assemble.cu` (`prefill_chunked_latent`), then goes through the gate above like a normal attention layer with the assembled shapes.
+- Off or refused (logged at init): per-head K/V in the pool, both paths see assembled shapes.
 - No standard RoPE on the latent path; the YaRN `mscale` ratio bug fixed 2026-07-07 lived here.
 
 ## Sliding-window mask and soft-cap

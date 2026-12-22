@@ -67,8 +67,8 @@ int weight_tier(size_t approx_weight_bytes) {
 // recurrent state.
 size_t auto_batch_slot_bytes(const InitResolveCtx& c, int ref_ctx_tokens) {
     const auto& mcfg = c.model.config();
-    int nkv = mcfg.n_kv_heads > 0 ? mcfg.n_kv_heads : 1;
-    int hd = mcfg.head_dim > 0 ? mcfg.head_dim : (mcfg.n_heads > 0 ? mcfg.d_model / mcfg.n_heads : 128);
+    const int nkv = std::max(mcfg.kv_pool_heads(), 1);
+    const int hd = mcfg.kv_pool_head_dim() > 0 ? mcfg.kv_pool_head_dim() : 128;
     // Attention layers only: hybrids populate n_kv_heads_per_layer
     // with zeros on recurrent layers, which hold no KV. Counting all
     // layers overestimates per-token KV cost and undersizes the
@@ -369,8 +369,11 @@ void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, KVCache*
     // A full-length prompt also needs its chunked-prefill K/V gather beside the pool: Qwen4-35B-A3B
     // advertised 522656 from 32666 reachable blocks, growth stopped at 29045 under a 522068-token prompt.
     const bool windowed = kv_gather_windowed(model, rc, kv->head_dim());
-    const KvGatherCharge g = kv_gather_charge(kv->qtype(), kv->block_size(), kv->n_kv_heads(), kv->head_dim(),
-                                              windowed, chunk_rows, model.config().n_heads);
+    const ModelConfig& mc = model.config();
+    const KvGatherCharge g = mc.mla_latent_kv
+                                 ? kv_gather_charge_whole(kv->block_size(), mc.n_heads, mc.head_dim)
+                                 : kv_gather_charge(kv->qtype(), kv->block_size(), kv->n_kv_heads(),
+                                                    kv->head_dim(), windowed, chunk_rows, mc.n_heads);
     const int reach_blocks = kv->growth().reachable_blocks(g.keep_bytes, g.per_block);
     const int reach = reach_blocks * kv->block_size();
     // Growth keeps the gather for the advertised context free, or a lazy SSM slot loses it later.

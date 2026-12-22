@@ -455,9 +455,8 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
                                            : cfg::kSpecCaptureCtxCap)
                                     : 0;
         const auto d = exec_t2_demand(*model_, rt_.max_seq_len, rt_.max_batch_size,
-                                      fp8_act_scratch_needed(*model_, rt_.use_fp8_prefill),
-                                      runtime_config_.attention->mla_absorb, capture_cap, rt_.kv_block_size,
-                                      runtime_config_.attention->ra2_prefill,
+                                      fp8_act_scratch_needed(*model_, rt_.use_fp8_prefill), capture_cap,
+                                      rt_.kv_block_size, runtime_config_.attention->ra2_prefill,
                                       engine_internal::apa_eps_for(*model_,
                                                                    runtime_config_.attention->apa_eps) > 0.0f,
                                       runtime_config_.attention->apa_tile_cache);

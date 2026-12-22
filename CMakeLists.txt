@@ -389,7 +389,6 @@ set(IMP_COMPUTE_SOURCES
     src/compute/ssm_group_rmsnorm.cu
     src/compute/fp32_residual_norm.cu
     src/compute/mla_kv_assemble.cu
-    src/compute/mla_absorb.cu
     src/compute/mla_latent.cu
     src/compute/activation.cu
     src/compute/embedding.cu
@@ -638,6 +637,7 @@ set(IMP_EXEC_SOURCES
     src/exec/executor_workspace_config.cpp
     src/exec/attention/attention_runner.cpp
     src/exec/attention/attention_runner_attend.cpp
+    src/exec/attention/attention_runner_mla.cpp
     src/exec/attention/attention_runner_helpers.cpp
     src/exec/attention/vision_bidir_rerun.cpp
     src/exec/executor_forward.cu
