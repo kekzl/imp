@@ -79,6 +79,16 @@ TEST(JsonUnreadKeys, MarkReadCoversTheSubtree) {
     EXPECT_TRUE(imp::unread_key_lines("f.json", "root", root).empty());
 }
 
+TEST(JsonUnreadKeys, ContextAndRouterKeysMatter) {
+    EXPECT_TRUE(imp::unread_line_matters("m/config.json [root]: 2 keys not read: dtype, model_max_length"));
+    EXPECT_TRUE(imp::unread_line_matters("m/config.json [text_config]: 1 keys not read: norm_topk_prob"));
+    EXPECT_FALSE(
+        imp::unread_line_matters("m/config.json [root]: 2 keys not read: dtype, use_sliding_window"));
+    EXPECT_FALSE(imp::unread_line_matters("m/config.json [vision_config]: 1 keys not read: rope_parameters"));
+    EXPECT_FALSE(
+        imp::unread_line_matters("m/tokenizer_config.json [root]: 1 keys not read: model_max_length"));
+}
+
 TEST(JsonUnreadKeys, NamesCappedAt64) {
     std::string text = "{";
     for (int i = 0; i < 70; ++i)

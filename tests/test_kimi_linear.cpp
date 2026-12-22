@@ -103,6 +103,15 @@ TEST(KimiLinearConfig, MapsKdaMlaNopeAndRouter) {
     EXPECT_EQ(cfg.d_ff, 9216);
 }
 
+// The arch row defaults to renormalised router weights; the file's explicit false wins.
+TEST(KimiLinearConfig, DeclaredFalseBeatsTheArchDefault) {
+    ModelConfig cfg;
+    ASSERT_TRUE(load_json(patched("\"moe_renormalize\": true", "\"moe_renormalize\": false"), cfg));
+    cfg.arch = ModelArch::KIMI_LINEAR;
+    apply_arch_defaults(cfg);
+    EXPECT_FALSE(cfg.expert_weights_norm);
+}
+
 TEST(KimiLinearConfig, RefusesWhatTheScansCannotServe) {
     ModelConfig cfg;
     EXPECT_FALSE(load_json(patched("\"head_dim\": 128,", "\"head_dim\": 64,"), cfg)) << "KDA head_dim 64";

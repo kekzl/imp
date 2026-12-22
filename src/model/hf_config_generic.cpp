@@ -214,6 +214,9 @@ bool parse_hf_core_dims(const JValue& eff, ModelConfig& cfg) {
     jobj_opt_int(eff, "num_hidden_layers", cfg.n_layers);
     jobj_opt_int(eff, "vocab_size", cfg.vocab_size);
     jobj_opt_int(eff, "max_position_embeddings", cfg.max_seq_len);
+    for (const char* key : {"norm_topk_prob", "moe_renormalize"})
+        if (const JValue* v = jobj_find(eff, key); v && v->type == JType::NUMBER && v->num_val == 0.0)
+            cfg.expert_weights_norm_off = true;
     jobj_opt_int(eff, "head_dim", cfg.head_dim);
     // KV heads: default to n_heads (MHA) if not specified
     if (!jobj_get_int(eff, "num_key_value_heads", cfg.n_kv_heads))

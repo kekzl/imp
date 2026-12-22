@@ -109,7 +109,10 @@ void jobj_mark_read(const JValue& obj, const std::string& key);
 [[nodiscard]] std::vector<std::string> unread_key_lines(const std::string& path, const std::string& section,
                                                         const JValue& obj);
 
-// Logs unread_key_lines at INFO; a line already logged since the last model load is skipped.
+// Logs unread_key_lines at INFO (WARN when unread_line_matters); a line already logged since the last model
+// load is skipped. An unread key of a language config that changes the output or the context: such a line
+// logs as WARN.
+[[nodiscard]] bool unread_line_matters(const std::string& line);
 void log_unread_keys(const std::string& path, const std::string& section, const JValue& obj);
 
 // Typed field accessors. Return false (and leave `out` untouched) on missing
