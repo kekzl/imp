@@ -182,6 +182,7 @@ CliArgs parse_args(int argc, char** argv) {
             args.seed = cli_int(arg, argv[++i]);
         } else if (std::strcmp(arg, "--min-p") == 0 && i + 1 < argc) {
             args.min_p = cli_float(arg, argv[++i]);
+            args.min_p_set = true;
         } else if (std::strcmp(arg, "--typical-p") == 0 && i + 1 < argc) {
             args.typical_p = cli_float(arg, argv[++i]);
         } else if (std::strcmp(arg, "--repeat-penalty") == 0 && i + 1 < argc) {

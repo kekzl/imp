@@ -503,7 +503,7 @@ void apply_arch_defaults(ModelConfig& cfg) {
     if (e.moe_sigmoid_gating)
         cfg.moe_sigmoid_gating = true;
     if (e.expert_weights_norm)
-        cfg.expert_weights_norm = true;
+        cfg.expert_weights_norm = !cfg.expert_weights_norm_off;
 
     // Nemotron-H attention is NoPE: the Mamba layers carry position, attention layers are
     // trained WITHOUT rotary embeddings. HF config still ships rope_theta/partial_rotary_factor

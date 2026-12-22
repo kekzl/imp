@@ -4,6 +4,29 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · Kimi-Linear-48B-A3B: the automatic plan serves 8 requests with 18748 tokens of context (was 1 and 4096)
+
+RTX 5090, desktop session running, `imp-server` on defaults without n-gram drafts, N parallel greedy chats x 384 tokens, aggregate wall time, one start per arm. main = 7f948ded5.
+
+| Streams | main (batch 1, 4096 tokens) | now (batch 8, 18748 tokens) |
+|---|---:|---:|
+| 1 | 303.6 | 273.1 |
+| 2 | 355.9 | 373.3 |
+| 4 | 357.9 | 455.7 |
+| 8 | 363.4 | 525.1 |
+
+| Cause | Fix |
+|---|---|
+| `model_max_length` unread, the context fell back to 4096 | read for `kimi_linear` |
+| KV priced on 27 layers, 7 hold KV (KDA layers have none); Ling-3.0 the same, 24 for 6 | `n_kv_heads_per_layer` 0 on KDA layers |
+| the resolver expected every expert on the card, the upload left all 26 MoE layers on the host: no host-expert batch | the estimate charges the experts' scales, 10 % overhead and 1.5 GiB of reserve |
+| expert cache credited with the KV of a 131072-token default context (19.9 GiB) that never fit: KV pool 256 tokens | no credit when that context exceeds half of the free VRAM |
+
+- KV costs 168 KiB per token here. A 50627-token context left the expert cache 433 of 768 slots per layer and 8 streams at 274.2 tok/s, so the context floor is an eighth of the room from 64 KiB per token on: 580 slots, a KV ceiling of two full contexts.
+- `runtime.max_batch_size=8` with the old 4096-token context read 323.1 / 471.9 / 656.1 / 824.0 tok/s: the longer context is paid with cache slots. `--max-seq-len 4096` gives them back.
+- A 13320-token prompt answers its question, alone and two at once; 7 of 8 checkable questions right (the miss reverses "stop" to "tops").
+- Unchanged plans: Qwen4-35B-A3B, Qwen3.8-Flash-Next.
+
 ## 2026-12-22 · Muse-Glimmer-1.5-30B-NVFP4 with its DFlash2 drafter: 99.1 -> 125.4 tok/s at 1 stream
 
 RTX 5090, `imp-server`, 12 greedy one-stream chats of up to 400 tokens, decode tok/s over all of them, `speculative.dspark_model` = the `-assistant` checkpoint (block 16, 5 layers, W4A16 NVFP4, 2735 MiB on the card).

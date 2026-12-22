@@ -32,6 +32,13 @@ bool read_layer_list(const JValue& lac, const char* key, int n_layers, std::vect
     return true;
 }
 
+// KDA layers hold no KV: without the zeros the context and batch planners priced 27 KV layers for 7.
+void set_kv_layers(const std::vector<uint8_t>& full, ModelConfig& cfg) {
+    cfg.n_kv_heads_per_layer.clear();
+    for (const uint8_t f : full)
+        cfg.n_kv_heads_per_layer.push_back(f ? cfg.n_kv_heads : 0);
+}
+
 }  // namespace
 
 // Kimi-Linear (KimiLinearForCausalLM, model_type kimi_linear). Layer i is KDA when i + 1 is in
@@ -69,6 +76,8 @@ bool parse_kimi_linear_config(const JValue& root, const JValue& eff, ModelConfig
             return false;
         }
     }
+    set_kv_layers(full, cfg);
+    jobj_opt_int(eff, "model_max_length", cfg.max_seq_len);  // no max_position_embeddings in this config
     int moe_layer_freq = 1;
     jobj_opt_int(eff, "moe_layer_freq", moe_layer_freq);
     if (moe_layer_freq != 1) {

@@ -77,6 +77,8 @@ __device__ __forceinline__ void rope_angle(const MRopeParams& mrope, const int* 
         // longrope_inv_freqs[i] = theta^(-2i/hd) / freq_divisor[i], ready to use directly.
         double angle = static_cast<double>(pos) * static_cast<double>(longrope_inv_freqs[pair_idx]);
         rope_sincos(angle, &sin_val, &cos_val);
+        cos_val *= attn_factor;
+        sin_val *= attn_factor;
     } else if (ext_factor != 0.0f) {
         // YaRN: per-dimension frequency blending. theta_extrap is double for the same reason as
         // the linear branch: at the context limit position*frequency does not survive float (#1630).
@@ -327,6 +329,8 @@ __global__ void qknorm_rope_fused_fp16_kernel(
                 // Pre-computed effective frequencies (see gguf_loader.cpp rope_freqs conversion)
                 double angle = (double)pos * (double)longrope_inv_freqs[pair];
                 rope_sincos(angle, &sin_val, &cos_val);
+                cos_val *= attn_factor;
+                sin_val *= attn_factor;
             } else if (ext_factor != 0.0f) {
                 double theta_extrap = (double)pos /
                                       pow((double)theta, (2.0 * pair) / (double)(2 * rope_pairs));
@@ -389,6 +393,8 @@ __global__ void qknorm_rope_fused_fp16_kernel(
                 // Pre-computed effective frequencies (see gguf_loader.cpp rope_freqs conversion)
                 double angle = (double)pos * (double)longrope_inv_freqs[pair];
                 rope_sincos(angle, &sin_val, &cos_val);
+                cos_val *= attn_factor;
+                sin_val *= attn_factor;
             } else if (ext_factor != 0.0f) {
                 double theta_extrap = (double)pos /
                                       pow((double)theta, (2.0 * pair) / (double)(2 * rope_pairs));

@@ -47,6 +47,11 @@ bool parse_bailing_hybrid_config(const JValue& root, const JValue& eff, ModelCon
     }
     if (!parse_deepseek_config(root, eff, cfg))
         return false;
+    if (group > 0) {  // KDA layers hold no KV
+        cfg.n_kv_heads_per_layer.clear();
+        for (int i = 0; i < cfg.n_layers; ++i)
+            cfg.n_kv_heads_per_layer.push_back((i + 1) % group == 0 ? cfg.n_kv_heads : 0);
+    }
     IMP_LOG_INFO(
         "  Ling-3.0: KDA %d heads x %d (conv %d, lower bound %.1f), MLA every %d layers, %d shared expert(s)",
         cfg.n_heads, kda_head_dim, cfg.ssm_conv_kernel, cfg.kda_lower_bound, group, n_shared);

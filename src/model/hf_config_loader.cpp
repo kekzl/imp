@@ -210,6 +210,7 @@ bool HFConfigLoader::load_generation_config(const std::string& model_dir, Genera
     jobj_opt_float(root, "temperature", cfg.temperature);
     jobj_opt_float(root, "top_p", cfg.top_p);
     jobj_opt_int(root, "top_k", cfg.top_k);
+    jobj_opt_float(root, "min_p", cfg.min_p);
     jobj_opt_float(root, "repetition_penalty", cfg.repetition_penalty);
 
     // do_sample=false → force greedy. Authors set this when they want

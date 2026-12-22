@@ -62,6 +62,15 @@ TEST(SamplingDefaultsParity, RepetitionPenaltyFollowsGenerationConfig) {
     EXPECT_FLOAT_EQ(server_defaults(ModelArch::QWEN3, gen, body).repetition_penalty, 1.2f);
 }
 
+TEST(SamplingDefaultsParity, MinPFollowsGenerationConfig) {
+    EXPECT_FLOAT_EQ(server_defaults(ModelArch::QWEN3, {}).min_p, 0.0f);
+    HFConfigLoader::GenerationConfig gen;
+    gen.min_p = 0.15f;
+    EXPECT_FLOAT_EQ(server_defaults(ModelArch::QWEN3, gen).min_p, 0.15f);
+    const nlohmann::ordered_json off = {{"min_p", 0.0}};
+    EXPECT_FLOAT_EQ(server_defaults(ModelArch::QWEN3, gen, off).min_p, 0.0f);
+}
+
 TEST(SamplingDefaultsParity, ExplicitRequestFieldsWin) {
     const nlohmann::ordered_json body = {{"temperature", 0.0}, {"top_p", 1.0}, {"top_k", 3}};
     const SamplingFields f = server_defaults(ModelArch::QWEN3, {}, body);
