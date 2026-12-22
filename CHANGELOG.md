@@ -4,6 +4,63 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-22
+
+### Added
+- server: tool requests keep the thinking default as vLLM does, only a forced call turns it off (Qwen4-35B-A3B-NVFP4 two-sentence question with tools: answered instead of a web_search call, first byte 116.0 -> 20.4 ms) (#3652)
+- diagnostics: decode_logits_verify runs teacher-forced rows through the speculative verify, so decode_gate.sh scores MTP rows against plain (Qwen4-35B-A3B-NVFP4 mtp_k=2 39 of 39 rows bit-equal to plain, 1 of 39 before #3672) (#3673)
+- model: Muse Glimmer 1.5 text model with chat and tool calls (Muse-Glimmer-1.5-30B-NVFP4 PPL 5.9329 vs 5.8755 in the CPU reference, 91.5 tok/s) (#3677)
+- webui: new chat UI with kept answer versions, message queue, search across chats, file attachments, HTML preview and speculation readouts; a continued streamed answer keeps its first space (#3679)
+- vision: Muse-Glimmer-1.5-30B reads images (sight check 8/8, mean row cosine 0.9969-0.9999 vs the FP32 reference on 5 pictures) (#3681)
+- spec: Muse-Glimmer-1.5-30B drafts with its DFlash2 checkpoint, 99.1 -> 125.4 tok/s over 12 chats (code 160, prose unchanged) (#3688)
+
+### Changed
+- deps: Bump the github-actions group with 3 updates (#3645)
+- deps: Bump the docker-compose group with 2 updates (#3646)
+- CUDA 13.5.0 -> 13.5.1 (nvcc V13.5.37 -> V13.5.79, cuBLASLt 13.10.0.20 -> 13.11.0.59; decode 289.1 tok/s vs baseline 283.6, register pins unchanged) (#3647)
+- spec: DFlash2 drafts beside other requests, no batch-1 clamp (Qwen4-35B-A3B-NVFP4 1 stream 355.9 -> 373.1 tok/s, c4 unchanged) (#3649)
+- vision: Qwen3-VL-family image encoder runs attention as one f32-accumulated FA2 call (Qwen4-35B-A3B-NVFP4 1440x900 image TTFT 143.7 -> 111.3 ms, 768x768 75.3 -> 59.2 ms) (#3654)
+- vision: Qwen image patchify through a per-channel lookup table and FA2 at head width 80 (Qwen4-35B-A3B-NVFP4 1440x900 image TTFT 117.3 -> 96.7 ms, 768x768 63.2 -> 54.4 ms) (#3655)
+- qwen4: MoE resolve by rank, GDN input L2 prefetch and a screened exact FP8 LM head (Qwen4-35B-A3B-NVFP4 1 stream 299.2 -> 317.4 tok/s, bit-identical) (#3660)
+- mtp: the verify step reads per-row-scaled FP8 weights once for 2-4 rows and the MTP router runs on 32 blocks (Qwen4-35B-A3B-NVFP4 mtp_k=2 293.7 -> 344.1 tok/s, bit-identical) (#3662)
+- memory: the expert-cache regrow takes a shortfall to full coverage from its tail margin (Qwen4-35B-A3B-NVFP4 mtp_k=2 346.0 -> 361.9 tok/s, 754 -> 768 slots, bit-identical) (#3663)
+- moe: host-expert decode rows route without the sort, permute and imbalance launches (Qwen4-35B-A3B-NVFP4 mtp_k=2 363.5 -> 373.7 tok/s, bit-identical) (#3664)
+- mtp: the lone verify's adaptive chain depth stops shedding at 2 drafts (Qwen4-35B-A3B-NVFP4 mtp_k=3 365.9 -> 404.8 tok/s) (#3665)
+- deps: Bump the github-actions group with 3 updates (#3666)
+- deps: Bump the docker-compose group with 2 updates (#3667)
+- hc: spec-verify hc_read, up-mix and PLE projections run the M=1 step's kernels per row, each row bit-identical (Qwen4-35B-A3B-NVFP4 mtp_k=2 cycle 6.28 -> 6.14 ms) (#3670)
+- gdn: spec-verify rows take the FP8 input pack and the fused out-projection residual of the M=1 step, each row bit-identical (Qwen4-35B-A3B-NVFP4 mtp_k=2 cycle 6.28 -> 6.21 ms) (#3668)
+- mtp: the verify cycle drops its state copies, the top-k launch and the draft wait (Qwen4-35B-A3B-NVFP4 mtp_k=2 351.1 -> 374.6 tok/s over 20 prompts, bit-identical) (#3675)
+- mtp: Qwen4-35B-A3B with speculative.mtp_k=2 drafts sampled requests and stops only past noise (24 chats x 512 tokens: greedy 379.4 -> 400.9, sampled 303.0 -> 396.9 tok/s, greedy text equal to plain) (#3674)
+- decode: Qwen4-35B-A3B mtp_k=2 reads the hyper-connection weights once for all verify rows (426.5 tok/s on a quiet host, plain 319.1), dense NVFP4 layers prefetch into L2 (Muse-Glimmer-1.5-30B 86.9 -> 92.3 tok/s), bit-identical (#3678)
+- decode: dense NVFP4 batches decode faster (Muse-Glimmer-1.5-30B 4 streams 280.4 -> 333.3 tok/s, Qwen3-8B 1047.8 -> 1125.6), W4A16 q, k, v in one launch, L2 prefetch for 2 to 32 rows (#3682)
+- mtp: Qwen3.8-27B verifies MTP drafts for up to 8 parallel requests, was 4 (5 streams 404.5 -> 651 tok/s, 8 streams 632 -> 836) (#3683)
+- decode: Nemotron-3-Nano-30B-A3B-NVFP4 at 2 streams 549.8 -> 710.6 tok/s (1 stream 501 -> 515, 32 streams 2840 -> 3090), LFM2.5-24B 2 streams 662 -> 787, Gemma-4-26B 399 -> 455 (#3684)
+- decode: Qwen4-35B-A3B-NVFP4 at 2 streams 409 -> 481 tok/s, 3 streams 558 -> 621, mtp_k=2 340 -> 348 (#3687)
+- decode: Nemotron-3-Nano-30B-A3B-NVFP4 at 2 streams 711 -> 752 tok/s, 3 streams 890 -> 928, 4 streams 1026 -> 1078 (#3691)
+
+### Fixed
+- server: tool requests with enable_thinking=false stream from the first word (Qwen4-35B-A3B-NVFP4 tool-result turn first byte 227.1 -> 27.0 ms) (#3650)
+- runtime: one-row decode on PLE n-gram models no longer pipelines on stale n-gram rows (Qwen4-35B-A3B-NVFP4 greedy pipelined vs per-step: 3 of 3 thinking replies differed, now 0; 296.3 tok/s, was 295.2) (#3651)
+- memory: the PLE device n-gram copy pins its 19.1 GiB in 64 MiB chunks and server_bench waits for /ready (Qwen4-35B-A3B-NVFP4 c8 x 128 over 6 starts 581.49-850.50 -> 1094.02-1102.26 tok/s, flip burst 466.7 -> 817.2) (#3659)
+- loader: a dropped PLE n-gram shard logs as read by NGramTable, not "MTP/vision-only and unused"; the MTP sweep waits for /ready (Qwen4-35B-A3B-NVFP4 2026-12-07 MTP head k=1 acceptance 83.1 %, 285 vs 318 tok/s plain) (#3661)
+- moe: spec-verify router and F16 shared-expert rows equal the M=1 step bitwise in one weight pass (Qwen4-35B-A3B-NVFP4 mtp_k=2 cycle 6.28 -> 6.28 ms) (#3669)
+- spec: MTP verify rows take the batch-1 step's attention split plan and round the BF16 GDN state per row (Qwen4-35B-A3B-NVFP4 mtp_k=2 greedy == plain md5, 3 prompts x 512 tokens) (#3672)
+- plan: Kimi-Linear-48B-A3B serves 8 requests with 18748 tokens of context (was 1 and 4096), 8 streams 363 -> 525 tok/s (#3689)
+- tools: tokenizer parity check builds again and reads /srv/models, Qwen4 and Ling-3.0 (#3690)
+
+### Internal
+- Build, PTX fallback and Sanitizers run on the CUDA 13.5.1 imp-ci image (nvcc V13.5.79, cuBLASLt 13.11.0.59, digest 4cb16c36) (#3648)
+- verify: verify-fast checks Qwen4 answers and decode paths (the #3601 one-row bug and a stale pipeline token feed both red, main green) (#3653)
+- stale Qwen4 rows corrected, Qwen3.8-era standing position and two done plans archived (ROADMAP standing position 2026-09 -> 2026-12-05/06, 24 drifted citations fixed) (#3656)
+- goal: north star moves from Qwen3-14B Q6_K (GGUF legacy, 149.47 tok/s) to Qwen4-35B-A3B-NVFP4 1-stream decode (300.3 tok/s, target 400) (#3657)
+- perf: verify-north-star gates Qwen4-35B-A3B-NVFP4 (tg128 290.04, pp512 21928.18 tok/s; was Qwen3-14B-NVFP4 tg128 170.88) (#3658)
+- gpu-gates: local GPU gates post commit status gpu-gates on the PR head, CI posts it for non-GPU diffs (#3671)
+- agents: stale paths, config keys and gate rules in 16 agent files match the tree (PTX survey on CUDA 13.5.1: 0 of 247 rows flipped) (#3676)
+- perf: Muse-Glimmer-1.5-30B-NVFP4 decodes 98.6 tok/s on a quiet host (dense L2 prefetch off 93.4), a finer QKV grid is refuted (#3680)
+- config: speculative.token_recycling and speculative.ngram_corpus stay (their 2026-12-31 expiry would have turned the config gate red on 2027-01-01) (#3685)
+- the build has 0 compiler warnings (was 10), two tool-call tests fail on a REASONING segment instead of ignoring it (#3686)
+
 ## [0.80.1] - 2026-12-13
 
 ### Changed
