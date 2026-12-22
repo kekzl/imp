@@ -152,6 +152,9 @@ def main() -> int:
     ap.add_argument("--no-system", action="store_true",
                     help="omit the system message (the default sends one, because "
                          "that is the request shape #1246 broke on)")
+    ap.add_argument("--reasoning-tokens", type=int, default=0,
+                    help="added to every max_tokens, for a model whose reasoning cannot be "
+                         "turned off (Muse Glimmer)")
     ap.add_argument("--save-dir", help="also write the generated PNGs here")
     args = ap.parse_args()
 
@@ -172,7 +175,7 @@ def main() -> int:
     describe = "Describe exactly what is in this image."
     probes = [images[truth.index(c)] for c in (COUNTS[0], COUNTS[-1])]
     system = None if args.no_system else DEFAULT_SYSTEM
-    answers = [ask(args.url, args.model, describe, img, 48, args.timeout, system)
+    answers = [ask(args.url, args.model, describe, img, 48 + args.reasoning_tokens, args.timeout, system)
                for img in probes]
     for count, answer in zip((COUNTS[0], COUNTS[-1]), answers):
         print(f"   {count} circle(s): {answer[:100]!r}")
@@ -185,7 +188,7 @@ def main() -> int:
                 "Answer with a single digit and nothing else.")
     correct, guesses = 0, []
     for i, (t, img) in enumerate(zip(truth, images)):
-        reply = ask(args.url, args.model, question, img, 8, args.timeout, system)
+        reply = ask(args.url, args.model, question, img, 8 + args.reasoning_tokens, args.timeout, system)
         got = first_int(reply)
         guesses.append(got)
         ok = got == t

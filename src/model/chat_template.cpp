@@ -480,6 +480,24 @@ static std::string cut_final(const std::string& rendered, const std::string& fin
     return cut.empty() ? cut : cut_marked(rendered, cut.size());
 }
 
+// Content as the template gets it: a string, or OpenAI-style parts when it holds kTemplateImageMark.
+static jinja::Value content_value(std::string_view content) {
+    if (!content.contains(kTemplateImageMark))
+        return jinja::Value(std::string(content));
+    jinja::Value::Array parts;
+    while (true) {
+        const size_t at = content.find(kTemplateImageMark);
+        if (at != 0 && !content.empty())
+            parts.push_back(
+                jinja::Value::object({{"type", jinja::Value(std::string("text"))},
+                                      {"text", jinja::Value(std::string(content.substr(0, at)))}}));
+        if (at == std::string_view::npos)
+            return jinja::Value(std::move(parts));
+        parts.push_back(jinja::Value::object({{"type", jinja::Value(std::string("image"))}}));
+        content.remove_prefix(at + kTemplateImageMark.size());
+    }
+}
+
 // Inside a DataMarkScope (apply_jinja on a plain-data tokenizer) message data carries data marks.
 static jinja::Value::Array build_jinja_messages(const std::vector<ChatMessage>& msgs,
                                                 bool suppress_thinking) {
@@ -492,7 +510,7 @@ static jinja::Value::Array build_jinja_messages(const std::vector<ChatMessage>& 
         }
         auto obj = jinja::Value::object({
             {"role", jinja::Value(m.role)},
-            {"content", jinja::Value(content)},
+            {"content", content_value(content)},
         });
         if (!m.reasoning_content.empty())
             obj.set("reasoning_content",

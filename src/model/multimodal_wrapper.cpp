@@ -4,6 +4,7 @@
 #include "model/model.h"
 #include "vision/gemma4v_vision_load.h"
 #include "vision/internvl_vision.h"
+#include "vision/muse_vision.h"
 #include "vision/qwen3vl_vision_config.h"
 #include "vision/qwen3vl_vision_load.h"
 #include "vision/vision_family.h"
@@ -79,6 +80,7 @@ void load_vision_tower_config(const JValue& root, std::unique_ptr<VisionModel>* 
     if (vision_family_loadable(family) && out_vision_tower) {
         const auto parsed_cfg = family == VisionFamily::InternVL ? parse_internvl_vision_config(root)
                                 : family == VisionFamily::Gemma4 ? parse_gemma4v_vision_config(root)
+                                : family == VisionFamily::Muse   ? parse_muse_vision_config(root)
                                                                  : parse_qwen3vl_vision_config(*vc);
         if (parsed_cfg) {
             *out_vision_tower = std::make_unique<VisionModel>();
@@ -113,16 +115,34 @@ void load_vision_tower_config(const JValue& root, std::unique_ptr<VisionModel>* 
             vision_type.empty() ? "?" : vision_type.c_str());
 }
 
-// Gemma-4: processor_config.json (image geometry, pixel affine) beside config.json, then the tensors.
-static void load_gemma4v_tower_weights(const std::unordered_map<std::string, Tensor>& tensors, Model& model) {
-    VisionModel& tower = *model.vision_tower;
+// processor_config.json beside config.json: its path, and whether it parsed into `proc`.
+static std::pair<std::string, bool> read_processor_config(const Model& model, JValue& proc) {
     namespace fs = std::filesystem;
     const fs::path src(model.source_path());
     std::error_code ec;
     const std::string dir = fs::is_directory(src, ec) ? src.string() : src.parent_path().string();
     const std::string path = dir + "/processor_config.json";
+    return {path, fs::exists(path, ec) && parse_json_file(path, proc)};
+}
+
+// Muse Glimmer: processor_config.json when present, then the tensors.
+static std::expected<int, std::string> load_muse_tower(const std::unordered_map<std::string, Tensor>& tensors,
+                                                       Model& model) {
     JValue proc;
-    const bool have = fs::exists(path, ec) && parse_json_file(path, proc);
+    const auto [path, have] = read_processor_config(model, proc);
+    if (const JValue* ip = have ? jobj_find(proc, "image_processor") : nullptr) {
+        if (auto ok = apply_muse_processor_config(*ip, model.vision_tower->config); !ok)
+            return std::unexpected(ok.error());
+        log_unread_keys(path, "image_processor", *ip);
+    }
+    return load_muse_vision_tensors(tensors, *model.vision_tower);
+}
+
+// Gemma-4: processor_config.json (image geometry, pixel affine) beside config.json, then the tensors.
+static void load_gemma4v_tower_weights(const std::unordered_map<std::string, Tensor>& tensors, Model& model) {
+    VisionModel& tower = *model.vision_tower;
+    JValue proc;
+    const auto [path, have] = read_processor_config(model, proc);
     const JValue* ip = have ? jobj_find(proc, "image_processor") : nullptr;
     if (!have)
         IMP_LOG_WARN(
@@ -161,11 +181,12 @@ void load_vision_tower_weights(const std::unordered_map<std::string, Tensor>& te
         load_gemma4v_tower_weights(tensors, model);
         return;
     }
-    if (tower.config.is_internvl) {
-        const auto used = load_internvl_vision_tensors(tensors, tower);
+    if (tower.config.is_internvl || tower.config.is_muse) {
+        const auto used = tower.config.is_muse ? load_muse_tower(tensors, model)
+                                               : load_internvl_vision_tensors(tensors, tower);
         if (used) {
-            IMP_LOG_INFO("Vision tower (InternVL): %d tensors assigned (%zu blocks)", *used,
-                         tower.layers.size());
+            IMP_LOG_INFO("Vision tower (%s): %d tensors assigned (%zu blocks)",
+                         tower.config.is_muse ? "Muse Glimmer" : "InternVL", *used, tower.layers.size());
             return;
         }
         IMP_LOG_WARN("Vision tower incomplete (%s), continuing text-only", used.error().c_str());

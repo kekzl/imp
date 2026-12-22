@@ -8,6 +8,7 @@
 #include "memory/span.h"
 #include "vision/image_processor.h"  // QwenPatches
 #include "vision/internvl_encoder.h"
+#include "vision/muse_encoder.h"
 #include "vision/qwen3vl_encoder.h"
 #include "vision/vision_family.h"
 #include "vision/vision_model.h"
@@ -68,8 +69,13 @@ public:
     [[nodiscard]] bool is_internvl() const { return tower_ && tower_->config.is_internvl; }
     // Prompt layout family; no tower reports None (Qwen3-VL layout, nothing rendered).
     [[nodiscard]] VisionFamily family() const {
-        return !tower_ ? VisionFamily::None : is_internvl() ? VisionFamily::InternVL : VisionFamily::Qwen3VL;
+        return !tower_                  ? VisionFamily::None
+               : is_internvl()          ? VisionFamily::InternVL
+               : tower_->config.is_muse ? VisionFamily::Muse
+                                        : VisionFamily::Qwen3VL;
     }
+    // The LM counts image tokens like text (InternVL, Muse Glimmer): no M-RoPE positions.
+    [[nodiscard]] bool plain_positions() const { return is_internvl() || family() == VisionFamily::Muse; }
     int max_patches() const { return max_patches_; }
     // Largest image, in pixels, this pipeline's patch budget allows.
     int64_t max_pixels() const;
@@ -106,6 +112,8 @@ public:
 private:
     [[nodiscard]] bool encode_rgb(const uint8_t* rgb, int width, int height, Qwen3VLImage& out, cudaStream_t stream);
     [[nodiscard]] bool encode_patches(const QwenPatches& patches, Qwen3VLImage& out, cudaStream_t stream);
+    [[nodiscard]] bool patchify_rgb(const uint8_t* rgb, int width, int height, QwenPatches& out) const;
+    [[nodiscard]] bool encode_muse(const QwenPatches& patches, Qwen3VLImage& out, cudaStream_t stream);
     QwenPatchifyConfig patchify_config() const;
     void free_buffers();
     [[nodiscard]] bool build_();
@@ -115,6 +123,7 @@ private:
     size_t taken_bytes_ = 0;
     std::unique_ptr<Qwen3VLEncoder> encoder_;
     std::unique_ptr<InternVLEncoder> internvl_encoder_;  // InternVL towers: fixed 448 tile
+    std::unique_ptr<MuseVisionEncoder> muse_encoder_;    // Muse Glimmer towers
     int max_patches_ = 0;
     // Whether THIS pipeline uploaded the tower, and so has to invalidate it.
     bool uploaded_tower_ = false;

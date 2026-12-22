@@ -107,17 +107,17 @@ __global__ void gelu_erf_kernel(half* __restrict__ x, int64_t n) {
 __global__ void split_qkv_rope_kernel(const half* __restrict__ qkv, const int32_t* __restrict__ row_id,
                                       const int32_t* __restrict__ col_id, half* __restrict__ q,
                                       half* __restrict__ k, half* __restrict__ v, int heads, int head_dim,
-                                      int width, float theta) {
+                                      int width, float theta, QkvLayout layout) {
     const int head = blockIdx.y;
     const int token = blockIdx.x;
-    const int hidden = heads * head_dim;
+    const int64_t part = layout.part_stride;
     const int half_rot = head_dim / 2;  // rotated pair distance
     const int quarter = half_rot / 2;   // where the row axis hands over to the column axis
-    const int64_t src = (static_cast<int64_t>(token) * 3 * hidden) + (static_cast<int64_t>(head) * head_dim);
+    const int64_t src = (token * layout.token_stride) + (static_cast<int64_t>(head) * head_dim);
     const int64_t dst = ((static_cast<int64_t>(token) * heads) + head) * width;
 
     for (int j = threadIdx.x; j < head_dim; j += blockDim.x)
-        v[dst + j] = qkv[src + (static_cast<int64_t>(2) * hidden) + j];
+        v[dst + j] = qkv[src + (2 * part) + j];
     for (int j = head_dim + threadIdx.x; j < width; j += blockDim.x) {
         q[dst + j] = __float2half(0.0f);
         k[dst + j] = __float2half(0.0f);
@@ -141,8 +141,8 @@ __global__ void split_qkv_rope_kernel(const half* __restrict__ qkv, const int32_
         q[dst + j] = __float2half((q0 * cs) - (q1 * sn));
         q[dst + j + half_rot] = __float2half((q1 * cs) + (q0 * sn));
 
-        const float k0 = __half2float(qkv[src + hidden + j]);
-        const float k1 = __half2float(qkv[src + hidden + j + half_rot]);
+        const float k0 = __half2float(qkv[src + part + j]);
+        const float k1 = __half2float(qkv[src + part + j + half_rot]);
         k[dst + j] = __float2half((k0 * cs) - (k1 * sn));
         k[dst + j + half_rot] = __float2half((k1 * cs) + (k0 * sn));
     }
@@ -252,9 +252,13 @@ void launch_qwen3vl_gelu_erf(half* x, int64_t n, cudaStream_t stream) {
 
 void launch_qwen3vl_split_qkv_rope(const half* qkv, const int32_t* row, const int32_t* col, half* q, half* k,
                                    half* v, int tokens, int heads, int head_dim, int width, float theta,
-                                   cudaStream_t stream) {
+                                   cudaStream_t stream, QkvLayout layout) {
     dim3 grid(tokens, heads);
-    split_qkv_rope_kernel<<<grid, 64, 0, stream>>>(qkv, row, col, q, k, v, heads, head_dim, width, theta);
+    if (layout.token_stride == 0)
+        layout = {.token_stride = int64_t{3} * heads * head_dim,
+                  .part_stride = int64_t{1} * heads * head_dim};
+    split_qkv_rope_kernel<<<grid, 64, 0, stream>>>(qkv, row, col, q, k, v, heads, head_dim, width, theta,
+                                                   layout);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

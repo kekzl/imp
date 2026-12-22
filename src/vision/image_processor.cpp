@@ -8,8 +8,13 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <climits>
 #include <cmath>
+#include <limits>
+#include <numbers>
+#include <span>
+#include <utility>
 
 namespace imp {
 
@@ -308,7 +313,7 @@ bool qwen_patchify_encoded_video(std::span<const std::span<const uint8_t>> frame
 
 namespace {
 
-// Pillow ImagingResample, BICUBIC (a = -0.5), 8 bpc: separable, horizontal pass first, the
+// Pillow ImagingResample, BICUBIC (a = -0.5) or LANCZOS, 8 bpc: separable, horizontal pass first, the
 // intermediate rounded and clamped to u8, 22-bit fixed-point weights. torchvision's uint8
 // antialiased bicubic (what GotOcr2 runs) is a port of the same code; a float resampler differs
 // by up to 18/255 at hard edges because it never clamps the intermediate.
@@ -328,12 +333,27 @@ double bicubic_filter(double x) {
     return 0.0;
 }
 
-ResampleTaps resample_taps(int in_size, int out_size) {
+double lanczos_filter(double x) {
+    const auto sinc = [](double v) {
+        v *= std::numbers::pi;
+        return v == 0.0 ? 1.0 : std::sin(v) / v;
+    };
+    return -3.0 <= x && x < 3.0 ? sinc(x) * sinc(x / 3.0) : 0.0;
+}
+
+struct ResampleFilter {
+    double (*fn)(double);
+    double support;
+};
+constexpr ResampleFilter kBicubic{bicubic_filter, 2.0};
+constexpr ResampleFilter kLanczos{lanczos_filter, 3.0};
+
+ResampleTaps resample_taps(int in_size, int out_size, const ResampleFilter& filter) {
     constexpr int kPrecisionBits = 32 - 8 - 2;
     ResampleTaps t;
     const double scale = static_cast<double>(in_size) / out_size;
     const double filterscale = std::max(scale, 1.0);
-    const double support = 2.0 * filterscale;
+    const double support = filter.support * filterscale;
     t.ksize = (static_cast<int>(std::ceil(support)) * 2) + 1;
     t.start.resize(static_cast<size_t>(out_size));
     t.count.resize(static_cast<size_t>(out_size));
@@ -348,7 +368,7 @@ ResampleTaps resample_taps(int in_size, int out_size) {
         const int xmax = std::min(static_cast<int>(center + support + 0.5), in_size) - xmin;
         double ww = 0.0;
         for (int x = 0; x < xmax; ++x) {
-            k[x] = bicubic_filter((x + xmin - center + 0.5) / filterscale);
+            k[x] = filter.fn((x + xmin - center + 0.5) / filterscale);
             ww += k[x];
         }
         for (int x = 0; x < xmax; ++x) {
@@ -369,10 +389,11 @@ uint8_t clip8(int64_t ss) {
 }
 
 // [h, w, 3] u8 -> [oh, ow, 3] u8.
-void pil_resize_bicubic_u8(const uint8_t* in, int w, int h, uint8_t* out, int ow, int oh) {
+void pil_resize_u8(const uint8_t* in, int w, int h, uint8_t* out, int ow, int oh,
+                   const ResampleFilter& filter) {
     constexpr int kPrecisionBits = 32 - 8 - 2;
     const int64_t half = int64_t{1} << (kPrecisionBits - 1);
-    const ResampleTaps th = resample_taps(w, ow), tv = resample_taps(h, oh);
+    const ResampleTaps th = resample_taps(w, ow, filter), tv = resample_taps(h, oh, filter);
     std::vector<uint8_t> mid(static_cast<size_t>(h) * ow * 3);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < ow; ++x)
@@ -406,7 +427,7 @@ bool internvl_preprocess(const uint8_t* rgb, int width, int height, const Intern
     if (!rgb || width <= 0 || height <= 0 || S <= 0 || P <= 0 || S % P != 0)
         return false;
     std::vector<uint8_t> tile(static_cast<size_t>(S) * S * 3);
-    pil_resize_bicubic_u8(rgb, width, height, tile.data(), S, S);
+    pil_resize_u8(rgb, width, height, tile.data(), S, S, kBicubic);
     const int side = S / P, features = 3 * P * P;
     patches.assign(static_cast<size_t>(side) * side * features, __float2half(0.0f));
     for (int pi = 0; pi < side * side; ++pi)
@@ -422,6 +443,103 @@ bool internvl_preprocess(const uint8_t* rgb, int width, int height, const Intern
                 }
     if (resized)
         *resized = std::move(tile);
+    return true;
+}
+
+namespace {
+
+// Iteration order of CPython's set() over the reference's candidate grids: min() keeps the first of equals,
+// and for a square picture (floor, floor) and (ceil, ceil) are equal. Tuple hash = xxHash of the two ints, a
+// set of up to 4 entries is an 8-slot table with perturbed probing. Slot -> grid, {-1, -1} = empty.
+std::array<std::pair<int64_t, int64_t>, 8> python_set_order(
+    std::span<const std::pair<int64_t, int64_t>> grids) {
+    constexpr uint64_t kP1 = 11400714785074694791ULL, kP2 = 14029467366897019727ULL,
+                       kP5 = 2870177450012600261ULL;
+    std::array<std::pair<int64_t, int64_t>, 8> slots;
+    slots.fill({-1, -1});
+    for (const auto& g : grids) {
+        uint64_t h = kP5;
+        for (const int64_t v : {g.first, g.second})
+            h = std::rotl(h + (static_cast<uint64_t>(v) * kP2), 31) * kP1;
+        h += 2 ^ (kP5 ^ 3527539ULL);
+        size_t i = h & 7;
+        for (uint64_t perturb = h; slots[i].first >= 0 && slots[i] != g;) {
+            perturb >>= 5;
+            i = ((i * 5) + 1 + perturb) & 7;
+        }
+        slots[i] = g;
+    }
+    return slots;
+}
+
+}  // namespace
+
+SmartResize muse_smart_resize(int height, int width, int cell, int max_tokens) {
+    if (height <= 0 || width <= 0 || cell <= 0 || max_tokens <= 0)
+        return {};
+    double h = static_cast<double>(height) / cell, w = static_cast<double>(width) / cell;
+    if (h * w > max_tokens) {
+        const double ratio = w / h;
+        h = std::sqrt(max_tokens / ratio);
+        w = h * ratio;
+    }
+    const double want = static_cast<double>(height) / width;
+    double best = std::numeric_limits<double>::infinity();
+    int64_t gh = 0, gw = 0;
+    const auto lo_h = static_cast<int64_t>(std::floor(h)), hi_h = static_cast<int64_t>(std::ceil(h)),
+               lo_w = static_cast<int64_t>(std::floor(w)), hi_w = static_cast<int64_t>(std::ceil(w));
+    const std::array<std::pair<int64_t, int64_t>, 4> grids = {
+        {{lo_h, lo_w}, {lo_h, hi_w}, {hi_h, lo_w}, {hi_h, hi_w}}};
+    for (const auto& [ch, cw] : python_set_order(grids)) {
+        if (ch < 1 || cw < 1 || ch * cw > max_tokens)
+            continue;
+        const double off = std::fabs((static_cast<double>(ch) / static_cast<double>(cw)) - want);
+        if (off < best) {
+            best = off;
+            gh = ch;
+            gw = cw;
+        }
+    }
+    if (gh == 0) {  // a sliver past max_tokens : 1: the reference's fallback, held to the budget
+        gh = std::clamp<int64_t>(std::llrint(h), 1, max_tokens);
+        gw = std::clamp<int64_t>(std::llrint(w), 1, max_tokens / gh);
+    }
+    return {.height = static_cast<int>(gh * cell), .width = static_cast<int>(gw * cell), .ok = true};
+}
+
+bool muse_patchify(const uint8_t* rgb, int width, int height, int patch_size, int max_tokens,
+                   QwenPatches& out) {
+    const int P = patch_size;
+    const SmartResize rs = muse_smart_resize(height, width, 2 * P, max_tokens);
+    if (!rgb || !rs.ok)
+        return false;
+    std::vector<uint8_t> px(static_cast<size_t>(rs.height) * rs.width * 3);
+    if (rs.height == height && rs.width == width)
+        std::copy_n(rgb, px.size(), px.data());
+    else
+        pil_resize_u8(rgb, width, height, px.data(), rs.width, rs.height, kLanczos);
+    out.grid_h = rs.height / P;
+    out.grid_w = rs.width / P;
+    out.tokens = out.grid_h * out.grid_w;
+    out.features = 2 * 3 * P * P;
+    out.data.resize(static_cast<size_t>(out.tokens) * out.features);
+    std::array<half, 256> lut;
+    for (int v = 0; v < 256; ++v)
+        lut[static_cast<size_t>(v)] = __float2half(((static_cast<float>(v) / 255.0f) - 0.5f) / 0.5f);
+    const size_t still = static_cast<size_t>(3) * P * P;
+    for (int t = 0; t < out.tokens; ++t) {
+        half* dst = out.data.data() + (static_cast<size_t>(t) * out.features);
+        half* at = dst;
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < P; ++y) {
+                const size_t row = (static_cast<size_t>(t / out.grid_w) * P) + y;
+                const uint8_t* src = px.data() +
+                                     (((row * rs.width) + (static_cast<size_t>(t % out.grid_w) * P)) * 3) + c;
+                for (int x = 0; x < P; ++x)
+                    *at++ = lut[src[static_cast<size_t>(x) * 3]];
+            }
+        std::copy_n(dst, still, dst + still);  // a still image fills both temporal slots
+    }
     return true;
 }
 
@@ -441,7 +559,7 @@ bool gemma4v_preprocess(const uint8_t* rgb, int width, int height, const Gemma4v
         normalize_to_chw(rgb, width, height, cfg.mean, cfg.std, out);
     } else {
         std::vector<uint8_t> resized(static_cast<size_t>(g->px_h) * g->px_w * 3);
-        pil_resize_bicubic_u8(rgb, width, height, resized.data(), g->px_w, g->px_h);
+        pil_resize_u8(rgb, width, height, resized.data(), g->px_w, g->px_h, kBicubic);
         normalize_to_chw(resized.data(), g->px_w, g->px_h, cfg.mean, cfg.std, out);
     }
     out.grid_h = out.height / cfg.patch;

@@ -23,6 +23,7 @@ enum class VisionFamily {
     InternVL,  // internvl_vision (InternVL3.5)
     Inkling2,  // inkling2_vision: own encoder (vision/inkling_vision.h), not the Qwen3-VL pipeline
     Gemma4,    // gemma4_vision: the gemma4v encoder behind the mmproj pipeline (vision/gemma4v_vision_load.h)
+    Muse,      // muse_glimmer_vision (Muse Glimmer 1.5): vision/muse_encoder.h behind the Qwen3-VL pipeline
 };
 
 VisionFamily vision_family_of(std::string_view vision_model_type);
@@ -44,6 +45,8 @@ struct VisionPromptLayout {
     // true: each image_pad -> start + n x image_pad + end, n = first image's count (InternVL).
     // false: the k-th image_pad -> counts[k] x image_pad inside the block's own markers.
     bool wrap_each_image = false;
+    // true: like wrap_each_image, but each image with its own count (Muse Glimmer).
+    bool wrap_with_own_count = false;
     // Non-empty: a video renders as one image block per frame behind "<label><i>: " (InternVL,
     // HF replace_video_token), its frames encoded as images.
     std::string_view frame_label{};

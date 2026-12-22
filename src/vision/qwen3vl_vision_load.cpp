@@ -1,5 +1,6 @@
 #include "vision/qwen3vl_vision_load.h"
 #include "vision/internvl_vision.h"
+#include "vision/muse_vision.h"
 
 #include "core/logging.h"
 #include "vision/qwen3vl_vision_map.h"
@@ -264,12 +265,18 @@ std::expected<Qwen3VLVisionLoadStats, Qwen3VLVisionLoadError> load_qwen3vl_visio
     return stats;
 }
 
+bool vision_slot_keeps_bytes(const VisionConfig& cfg, const Tensor& t) {
+    return cfg.is_muse && (t.qtype == QType::FP8_E4M3 || t.qtype == QType::INT8);
+}
+
 size_t qwen3vl_vision_tower_device_bytes(VisionModel& model) {
     size_t total = 0;
-    // sizeof(half): the upload runs every slot through to_fp16() regardless of the
-    // source qtype, so the device figure is numel * 2 and not the host size.
-    qwen3vl_visit_vision_tensors(
-        model, [&](Tensor& t, const std::string&) { total += static_cast<size_t>(t.numel()) * sizeof(uint16_t); });
+    // The upload runs every float slot through to_fp16(), so the device figure is numel * 2 and not the
+    // host size; Muse's quantized slots keep their byte per element.
+    qwen3vl_visit_vision_tensors(model, [&](Tensor& t, const std::string&) {
+        total += static_cast<size_t>(t.numel()) *
+                 (vision_slot_keeps_bytes(model.config, t) ? 1 : sizeof(uint16_t));
+    });
     return total;
 }
 
@@ -277,6 +284,10 @@ void qwen3vl_visit_vision_tensors(VisionModel& model,
                                   const std::function<void(Tensor&, const std::string&)>& fn) {
     if (model.config.is_internvl) {  // one visitor per family; upload/bytes/release share this entry
         internvl_visit_vision_tensors(model, fn);
+        return;
+    }
+    if (model.config.is_muse) {
+        muse_visit_vision_tensors(model, fn);
         return;
     }
     fn(model.patch_embd_w, "patch_embed.proj.weight");

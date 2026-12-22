@@ -34,6 +34,7 @@ Qwen3VLPipeline::~Qwen3VLPipeline() { free_buffers(); }
 void Qwen3VLPipeline::free_buffers() {
     encoder_.reset();
     internvl_encoder_.reset();
+    muse_encoder_.reset();
     // The tower's blocks live in the T2 arena and are not in allocs_; releasing its slots here
     // keeps a tower that outlives the arena from being read. allocs_ still holds this
     // pipeline's own scratch, sized from max_patches so it cannot be pre-charged to the arena
@@ -51,7 +52,8 @@ void Qwen3VLPipeline::free_buffers() {
 
 size_t Qwen3VLPipeline::taken_bytes() const {
     return taken_bytes_ + (encoder_ ? encoder_->taken_bytes() : 0) +
-           (internvl_encoder_ ? internvl_encoder_->taken_bytes() : 0);
+           (internvl_encoder_ ? internvl_encoder_->taken_bytes() : 0) +
+           (muse_encoder_ ? muse_encoder_->taken_bytes() : 0);
 }
 
 size_t qwen3vl_vision_arena_bytes(VisionModel& tower, int configured_max_patches) {
@@ -80,8 +82,9 @@ size_t Qwen3VLPipeline::demand_bytes(const VisionModel& tower, int max_patches) 
     size_t total = static_cast<size_t>(max_patches) * features * sizeof(half);  // patches
     total += emb;                                                              // out
     total += emb * c.deepstack_indexes.size();                                 // deepstack taps
-    return total +
-           (c.is_internvl ? InternVLEncoder::demand_bytes(c) : Qwen3VLEncoder::demand_bytes(c, max_patches));
+    return total + (c.is_internvl ? InternVLEncoder::demand_bytes(c)
+                    : c.is_muse   ? MuseVisionEncoder::demand_bytes(c, max_patches)
+                                  : Qwen3VLEncoder::demand_bytes(c, max_patches));
 }
 
 int64_t Qwen3VLPipeline::max_pixels() const {
@@ -94,8 +97,9 @@ int64_t Qwen3VLPipeline::max_pixels() const {
 bool Qwen3VLPipeline::init(VisionModel& tower, int max_patches, bool lazy) {
     free_buffers();
     const VisionConfig& c = tower.config;
-    if (!c.is_qwen3vl && !c.is_internvl) {
-        IMP_LOG_ERROR("Qwen3-VL pipeline: the tower is neither a Qwen3-VL nor an InternVL vision model");
+    if (!c.is_qwen3vl && !c.is_internvl && !c.is_muse) {
+        IMP_LOG_ERROR(
+            "Qwen3-VL pipeline: the tower is not a Qwen3-VL, InternVL or Muse Glimmer vision model");
         return false;
     }
     if (c.is_internvl && max_patches != c.num_patches) {
@@ -127,7 +131,7 @@ bool Qwen3VLPipeline::init(VisionModel& tower, int max_patches, bool lazy) {
 
 bool Qwen3VLPipeline::ensure_ready_() {
     std::lock_guard<std::mutex> lock(ready_mu_);
-    if (encoder_ || internvl_encoder_)
+    if (encoder_ || internvl_encoder_ || muse_encoder_)
         return true;
     if (!configured_ || !tower_)
         return false;
@@ -146,6 +150,8 @@ bool Qwen3VLPipeline::build_() {
     // Idempotent: a tower already on the device (a second pipeline over the same
     // model) is left alone rather than uploaded twice.
     if (!tower.patch_embd_w.on_device) {
+        if (c.is_muse)
+            muse_scan_exponents(tower);
         const auto uploaded = qwen3vl_upload_vision_tower(tower);
         if (!uploaded) {
             IMP_LOG_ERROR("Qwen3-VL pipeline: %s", uploaded.error().c_str());
@@ -155,9 +161,10 @@ bool Qwen3VLPipeline::build_() {
         uploaded_tower_ = true;
     }
 
-    const bool encoder_ok = c.is_internvl
-                                ? (internvl_encoder_ = std::make_unique<InternVLEncoder>())->init(tower)
-                                : (encoder_ = std::make_unique<Qwen3VLEncoder>())->init(tower, max_patches);
+    const bool encoder_ok =
+        c.is_internvl ? (internvl_encoder_ = std::make_unique<InternVLEncoder>())->init(tower)
+        : c.is_muse   ? (muse_encoder_ = std::make_unique<MuseVisionEncoder>())->init(tower, max_patches)
+                      : (encoder_ = std::make_unique<Qwen3VLEncoder>())->init(tower, max_patches);
     if (!encoder_ok) {
         free_buffers();
         return false;
@@ -230,6 +237,23 @@ int Qwen3VLPipeline::deepstack_taps() const {
     return tower_ ? static_cast<int>(tower_->config.deepstack_indexes.size()) : 0;
 }
 
+// Resize, normalise and patchify for the tower's family.
+bool Qwen3VLPipeline::patchify_rgb(const uint8_t* rgb, int width, int height, QwenPatches& out) const {
+    const VisionConfig& c = tower_->config;
+    if (c.is_internvl) {
+        if (!internvl_preprocess(rgb, width, height, internvl_pp_config(c), out.data))
+            return false;
+        out.grid_h = out.grid_w = c.pos_embed_grid;
+        out.tokens = c.num_patches;
+        out.features = 3 * c.patch_size * c.patch_size;
+        return true;
+    }
+    if (c.is_muse)
+        return muse_patchify(rgb, width, height, c.patch_size,
+                             std::min(max_patches_ / 4, c.max_tokens_per_image), out);
+    return qwen_patchify(rgb, width, height, patchify_config(), out);
+}
+
 bool Qwen3VLPipeline::preprocess(std::span<const uint8_t> data, QwenPatches& out) const {
     if (!tower_)
         return false;
@@ -238,18 +262,7 @@ bool Qwen3VLPipeline::preprocess(std::span<const uint8_t> data, QwenPatches& out
         IMP_LOG_ERROR("Qwen3-VL pipeline: could not decode a %zu-byte image", data.size());
         return false;
     }
-    if (tower_->config.is_internvl) {
-        const VisionConfig& c = tower_->config;
-        if (!internvl_preprocess(img.rgb.data(), img.width, img.height, internvl_pp_config(c), out.data)) {
-            IMP_LOG_ERROR("InternVL pipeline: could not preprocess a %dx%d image", img.width, img.height);
-            return false;
-        }
-        out.grid_h = out.grid_w = c.pos_embed_grid;
-        out.tokens = c.num_patches;
-        out.features = 3 * c.patch_size * c.patch_size;
-        return true;
-    }
-    const bool ok = qwen_patchify(img.rgb.data(), img.width, img.height, patchify_config(), out);
+    const bool ok = patchify_rgb(img.rgb.data(), img.width, img.height, out);
     if (!ok)
         IMP_LOG_ERROR("Qwen3-VL pipeline: could not patchify a %dx%d image", img.width, img.height);
     return ok;
@@ -258,7 +271,7 @@ bool Qwen3VLPipeline::preprocess(std::span<const uint8_t> data, QwenPatches& out
 bool Qwen3VLPipeline::preprocess_video(std::span<const std::span<const uint8_t>> frames,
                                        std::vector<QwenPatches>& out) const {
     out.clear();
-    if (!tower_ || frames.empty() || tower_->config.is_internvl)  // InternVL video: image path
+    if (!tower_ || frames.empty() || plain_positions())  // InternVL video: image path; Muse: images only
         return false;
     QwenPatchifyConfig cfg = qwen_video_patchify_config();
     const QwenPatchifyConfig img = patchify_config();
@@ -301,17 +314,7 @@ bool Qwen3VLPipeline::encode_rgb(const uint8_t* rgb, int width, int height, Qwen
         return false;
     }
     QwenPatches patches;
-    if (tower_->config.is_internvl) {
-        const VisionConfig& c = tower_->config;
-        const InternVLPreprocessConfig pc = internvl_pp_config(c);
-        if (!internvl_preprocess(rgb, width, height, pc, patches.data))
-            return false;
-        patches.grid_h = patches.grid_w = c.pos_embed_grid;
-        patches.tokens = c.num_patches;
-        patches.features = 3 * c.patch_size * c.patch_size;
-        return encode_patches(patches, out, stream);
-    }
-    if (!qwen_patchify(rgb, width, height, patchify_config(), patches)) {
+    if (!patchify_rgb(rgb, width, height, patches)) {
         IMP_LOG_ERROR("Qwen3-VL pipeline: could not patchify a %dx%d image", width, height);
         return false;
     }
@@ -349,6 +352,8 @@ bool Qwen3VLPipeline::encode_patches(const QwenPatches& patches, Qwen3VLImage& o
         out.d_deepstack.clear();
         return true;
     }
+    if (c.is_muse)
+        return encode_muse(patches, out, stream);
     const auto built = qwen3vl_build_vision_grid(patches.grid_h, patches.grid_w, c.merge_size,
                                                  c.pos_embed_grid);
     if (!built) {
@@ -373,6 +378,24 @@ bool Qwen3VLPipeline::encode_patches(const QwenPatches& patches, Qwen3VLImage& o
     out.tokens = patches.tokens / unit;
     out.d_embeddings = d_out_.data();
     out.d_deepstack.assign(deep.begin(), deep.end());
+    return true;
+}
+
+bool Qwen3VLPipeline::encode_muse(const QwenPatches& patches, Qwen3VLImage& out, cudaStream_t stream) {
+    const auto grid = muse_build_vision_grid(patches.grid_h, patches.grid_w, tower_->config.pos_embed_grid);
+    if (!grid) {
+        IMP_LOG_ERROR("Muse vision: %s", grid.error().c_str());
+        return false;
+    }
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_patches_.data(), patches.data.data(),
+                                       patches.data.size() * sizeof(half), cudaMemcpyHostToDevice, stream));
+    if (!muse_encoder_->encode(d_patches_.data(), *grid, d_out_.data(), stream))
+        return false;
+    out.grid_rows = patches.grid_h / 2;
+    out.grid_cols = patches.grid_w / 2;
+    out.tokens = patches.tokens / 4;
+    out.d_embeddings = d_out_.data();
+    out.d_deepstack.clear();
     return true;
 }
 

@@ -70,6 +70,12 @@ std::vector<uint8_t> fold_video_pads(std::vector<int32_t>& tokens, int32_t image
     std::vector<int32_t>& tokens, int32_t context_id, int32_t start_id, int32_t end_id, int n_images,
     int tokens_per_image);
 
+// The k-th pad_id the template rendered becomes start_id + counts[k] x pad_id + end_id (Muse Glimmer
+// images). Refuses when the prompt's pad_id count differs from counts.size(); tokens untouched on refusal.
+[[nodiscard]] std::expected<void, std::string> expand_wrapped_image_placeholders(
+    std::vector<int32_t>& tokens, int32_t pad_id, int32_t start_id, int32_t end_id,
+    const std::vector<int>& counts);
+
 // Gemma-4 audio (HF Gemma4Processor.replace_audio_token): the k-th audio_id the template rendered
 // becomes boa_id + counts[k] x audio_id + eoa_id. Refuses when the prompt's audio_id count differs
 // from counts.size() (a literal placeholder typed by the user, or a lost clip); tokens untouched on refusal.

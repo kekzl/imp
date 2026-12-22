@@ -42,6 +42,10 @@ struct Qwen3VLVisionLoadError {
 void qwen3vl_visit_vision_tensors(VisionModel& model,
                                   const std::function<void(Tensor&, const std::string&)>& fn);
 
+// True for a quantized slot (Muse MXFP8 / NVFP4 bytes) the upload copies as stored; every other slot
+// becomes FP16.
+[[nodiscard]] bool vision_slot_keeps_bytes(const VisionConfig& cfg, const Tensor& t);
+
 // Device bytes the tower will occupy once uploaded, walking the same list as
 // qwen3vl_visit_vision_tensors (for the same drift-proofing) and reading shapes only,
 // never data - answerable BEFORE upload, letting the engine arena be sized at open time,

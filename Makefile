@@ -419,6 +419,9 @@ test-vision: build
 		-e IMP_TEST_GEMMA4V_REF_DIR=/src/tests/fixtures/gemma4v_e4b $(DOCKER_IMG) test-e2e --gtest_filter="Gemma4vVisionSafeTensors.*"
 	$(GPU_LOCKED) bash tools/gemma4v_fixture/gemma4v_e2e.sh $(DOCKER_IMG)
 	IMP_E2E_MODEL=gemma-4-E4B-it $(GPU_LOCKED) bash tools/gemma4v_fixture/gemma4v_e2e.sh $(DOCKER_IMG)
+	@# Muse-Glimmer-1.5-30B: MXFP8 + NVFP4 tower vs the FP32 CPU reference (tests/fixtures/muse_vision).
+	$(GPU_DOCKER) -v $(HOME)/models:/models -v $(PWD)/tests/fixtures:/src/tests/fixtures \
+		-e IMP_TEST_MODEL_MUSE_GLIMMER=/models/Muse-Glimmer-1.5-30B-NVFP4 $(DOCKER_IMG) test-e2e --gtest_filter="MuseVision.*"
 
 # Full benchmark suite: all baseline models (requires GPU to be free)
 bench: build check-gpu

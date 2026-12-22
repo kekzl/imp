@@ -75,7 +75,7 @@ One row per directory under `src/`; `tools/check_arch_map.py` fails on a directo
 |---|---|
 | `src/api/` | the C ABI of `include/imp/`: entry points, admission, suspend, token and vision calls |
 | `src/runtime/` | `Engine`: init, scheduler, prefill and decode steps, speculation, CUDA graph capture, `RuntimeConfig` |
-| `src/vision/` | image towers and projectors (SigLIP/gemma4v, Qwen3-VL, InternVL, Inkling2 ViT) that write LM-ready embeddings |
+| `src/vision/` | image towers and projectors (SigLIP/gemma4v, Qwen3-VL, InternVL, Muse Glimmer, Inkling2 ViT) that write LM-ready embeddings |
 | `src/audio/` | Gemma-4 audio input: WAV decode (`audio_wav.cpp`), log-mel features (`audio_features.cpp`), Conformer encoder on the GPU (`gemma4_audio_encoder.cpp`, `gemma4_audio_kernels.cu`), `AudioPipeline` (`audio_pipeline.cpp`) from bytes to embeddings |
 | `src/exec/` | `GraphExecutor`: the forward pass per layer, attention and FFN dispatch, pre-dequant caches, workspaces; the Inkling forward and draft |
 | `src/lora/` | activation-path adapters, no weight patching: PEFT LoRA deltas per projection (`lora_adapter.cpp`) and control vectors added after a layer (`control_vector.cpp`); set through `ExecSteering::set_lora` / `set_control_vector` (`GraphExecutor::steering()`) |
