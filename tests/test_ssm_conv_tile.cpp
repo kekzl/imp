@@ -145,11 +145,12 @@ TEST(SsmConvTile, BitIdenticalSevenSnapshotSlabs) {
                 const float* w = o.snap.data() + (((static_cast<size_t>(k) * kCh) + ch) * kK);
                 ASSERT_EQ(w[kK - 1], __half2float(x[(static_cast<size_t>(kSnap + k - 1) * kCh) + ch]))
                     << "slab " << k << " channel " << ch << " rows_only " << rows_only;
-                if (k > 0)
+                if (k > 0) {
                     ASSERT_EQ(std::memcmp(w, w - (static_cast<size_t>(kCh) * kK) + 1,
                                           (kK - 1) * sizeof(float)),
                               0)
                         << "slab " << k << " channel " << ch << " rows_only " << rows_only;
+                }
             }
     }
 }
