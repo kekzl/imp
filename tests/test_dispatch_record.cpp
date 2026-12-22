@@ -119,7 +119,7 @@ TEST(DispatchPaths, EveryDensePathHasADistinctName) {
             EXPECT_NE(s, name) << "duplicate dense path name: " << name;
         seen.emplace_back(name);
     }
-    EXPECT_EQ(seen.size(), 56u) << "UNSET + 30 ladder exits + 25 fused / sibling exits: DensePath gained or "
+    EXPECT_EQ(seen.size(), 57u) << "UNSET + 30 ladder exits + 26 fused / sibling exits: DensePath gained or "
                                    "lost an exit, update its recording site and this count";
 }
 

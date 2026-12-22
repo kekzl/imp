@@ -107,6 +107,7 @@ enum class DensePath : unsigned char {
     FP16_PAIR_BATCHED,        // gemm_kv_batched / gemm_pair_batched on a fused FP16 copy, M > 1
     SMALLM_MULTI_WS,          // gemm_nvfp4_smallm_ws_multi, sibling launch, M 2..32
     SMALLM_MULTI_V2,          // gemm_nvfp4_smallm_v2_multi_a4, sibling launch, M 2..32
+    SMALLM_MULTI_A16,         // gemm_nvfp4_smallm_multi, W4A16 sibling launch, M 2..32
     FP8_SMALLM_MULTI,         // gemm_fp8_smallm_multi, FP8 sibling launch
     FP8_SMALLM,               // gemm_fp8x8_: gemm_fp8_smallm
     FP8_TILE,                 // gemm_fp8x8_: gemm_fp8_tile

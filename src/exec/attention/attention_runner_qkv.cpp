@@ -9,7 +9,7 @@ void AttnLayerPass::project_qkv() {
         project_qkv_mla();
     else
         project_qkv_dense();
-    if (n == 1)
+    if (n == 1 || (n <= 32 && ctx.mode.decode_rows))
         ex.dense_l2pf_.fork_attention(ex.svc_, layer, stream);
 }
 
@@ -324,7 +324,8 @@ void AttnLayerPass::qkv_per_weight(const NvFP4NormFoldIn& m1_fold) {
     if (n > 1 && ly.wv.data != nullptr) {
         const TensorID qkv_ids[3] = {ly.wq_id, ly.wk_id, ly.wv_id};
         Tensor* qkv_outs[3] = {&q_target, &kk, &vv};
-        qkv_multi = ex.gemm_.try_smallm_multi_dispatch_(qkv_ids, qkv_outs, 3, no, ctx);
+        qkv_multi = ex.gemm_.try_smallm_multi_dispatch_(qkv_ids, qkv_outs, 3, no, ctx) ||
+                    ex.gemm_.try_smallm_a16_multi_(qkv_ids, qkv_outs, 3, no, ctx);
     } else if (n > 1 && ly.wk.data != nullptr) {
         // K=V layer (Gemma-4 global attention): q|k as one launch, v copied from k below.
         qkv_multi = ex.gemm_.try_smallm_pair_dispatch_(ly.wq_id, ly.wk_id, no, q_target, kk, ctx);

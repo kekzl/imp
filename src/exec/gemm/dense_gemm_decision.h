@@ -50,7 +50,7 @@ struct DenseGemmFacts {
     bool mxfp8_copy_ok = false;   // mxfp8_prefill_copy_ok
     bool nvfp4_copy_ok = false;   // nvfp4_prefill_copy_routes, F16 in / out, beta 0
     bool source_gemv_ok = false;  // source_gemv preconditions (scratch, quantized source, stride)
-    bool smallm_weight = false;   // GemmRouter::smallm_weight_
+    bool smallm_weight = false;   // smallm_weight() (smallm_policy.h)
     int smallm_k = 0;             // K of that NVFP4 view
     bool smallm_a4 = true;        // gemm.nvfp4_smallm_a4
     bool dp4a_fits = false;       // q8_1 / d8 prefill scratch and smem fit M x K

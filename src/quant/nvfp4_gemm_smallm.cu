@@ -13,6 +13,7 @@
 #include "quant/fp8_utils.cuh"
 #include "core/logging.h"
 
+#include <algorithm>
 #include <cuda_fp16.h>
 #include <mma.h>
 
@@ -45,6 +46,8 @@ constexpr int kSplitK = 3;      // grid.y: K-range splits. 160 blocks starved
                                 // 170 SMs at 8.4% occupancy (ncu 2026-08-25);
                                 // 640 fill them. Deterministic two-kernel
                                 // reduction, not atomics.
+// Sibling launch. Muse-Glimmer-1.5-30B, 4 streams: 3 / 4 / 6 / 8 splits 325.5 / 330.0 / 332.7 / 333.7 tok/s.
+constexpr int kMultiSplitK = 6;
 
 // smem: x tile 32*136*2=8.5 KiB, w tile 32*136*2=8.5 KiB, output staging 32*32*2=2 KiB
 // (~19 KiB, 2+ blocks/SM). kAQuant: A side reads PACKED NVFP4 activations (+ linear
@@ -52,14 +55,14 @@ constexpr int kSplitK = 3;      // grid.y: K-range splits. 160 blocks starved
 // traced to L2 (every block re-reads the 327 KiB x tile and the GDN scan evicts it, 45.8 us
 // real-step vs 23.9 isolated); packed x is ~92 KiB, small enough to survive without an
 // access-policy window.
+// CTA of row tile n_base and K split blockIdx.y; partials go to column col0 + n of planes [kSmM, ws_cols].
 template <bool kAQuant>
-__global__ void __launch_bounds__(kThreads) gemm_nvfp4_smallm_kernel(
+__device__ __forceinline__ void smallm_v1_cta_body(
     const uint8_t* __restrict__ packed_data, const uint8_t* __restrict__ micro_scales, float tensor_scale,
-    const half* __restrict__ x, const uint8_t* __restrict__ xq_packed,
-    const uint8_t* __restrict__ xq_scales, float x_ts, float* __restrict__ ws_partials, int M, int N_out,
-    int K) {
-    const int n_base = blockIdx.x * kNR;
+    const half* __restrict__ x, const uint8_t* __restrict__ xq_packed, const uint8_t* __restrict__ xq_scales,
+    float x_ts, float* __restrict__ ws_partials, int M, int N_out, int K, int n_base, int col0, int ws_cols) {
     const int split = blockIdx.y;
+    const int splits = gridDim.y;
     const int tid = threadIdx.x;
     const int warp = tid / 32;
 
@@ -77,7 +80,7 @@ __global__ void __launch_bounds__(kThreads) gemm_nvfp4_smallm_kernel(
     wmma::fill_fragment(acc, 0.0f);
 
     const int n_tiles = K / kKT;
-    const int per_split = (n_tiles + kSplitK - 1) / kSplitK;
+    const int per_split = (n_tiles + splits - 1) / splits;
     const int kt0 = split * per_split;
     const int kt1 = min(n_tiles, kt0 + per_split);
     // Register prefetch for the NEXT tile (v4 double buffering).
@@ -224,20 +227,67 @@ __global__ void __launch_bounds__(kThreads) gemm_nvfp4_smallm_kernel(
         // Streaming stores: each partial is written once and read once by the reduce kernel;
         // letting it age normally in L2 knocks out sets the weight stream needs (split-K
         // bimodality: identical configs read 26 vs 63 us depending on where cudaMalloc landed ws).
-        float* plane = ws_partials + ((size_t)split * kSmM * N_out);
+        float* plane = ws_partials + ((size_t)split * kSmM * ws_cols);
         for (int i = tid; i < kSmM * kNR; i += kThreads) {
             const int m = i / kNR;
             const int n = i % kNR;
             const int gn = n_base + n;
             if (gn < N_out)
-                __stcs(&plane[((int64_t)m * N_out) + gn], s_acc[m][n]);
+                __stcs(&plane[((int64_t)m * ws_cols) + col0 + gn], s_acc[m][n]);
         }
     }
     (void)s_out;
 }
 
+template <bool kAQuant>
+__global__ void __launch_bounds__(kThreads) gemm_nvfp4_smallm_kernel(
+    const uint8_t* __restrict__ packed_data, const uint8_t* __restrict__ micro_scales, float tensor_scale,
+    const half* __restrict__ x, const uint8_t* __restrict__ xq_packed, const uint8_t* __restrict__ xq_scales,
+    float x_ts, float* __restrict__ ws_partials, int M, int N_out, int K) {
+    smallm_v1_cta_body<kAQuant>(packed_data, micro_scales, tensor_scale, x, xq_packed, xq_scales, x_ts,
+                                ws_partials, M, N_out, K, blockIdx.x * kNR, /*col0=*/0, /*ws_cols=*/N_out);
+}
+
+// Siblings on one FP16 activation (q|k|v): grid.x walks their row tiles back to back, planes are
+// [kSmM, sum N]. end[i]: inclusive prefix sums of N; an unused third sibling repeats the second.
+struct SmallMA16MultiArgs {
+    const uint8_t* w[kSmallMV2MaxSiblings];
+    const uint8_t* s[kSmallMV2MaxSiblings];
+    half* y[kSmallMV2MaxSiblings];
+    float ts[kSmallMV2MaxSiblings];
+    int end[kSmallMV2MaxSiblings];
+};
+
+__global__ void __launch_bounds__(kThreads) gemm_nvfp4_smallm_a16_multi_kernel(
+    SmallMA16MultiArgs a, const half* __restrict__ x, float* __restrict__ ws_partials, int M, int K) {
+    const int col = blockIdx.x * kNR;
+    const bool t1 = col >= a.end[0], t2 = col >= a.end[1];
+    const int col0 = t2 ? a.end[1] : (t1 ? a.end[0] : 0);
+    const int N = (t2 ? a.end[2] : (t1 ? a.end[1] : a.end[0])) - col0;
+    smallm_v1_cta_body<false>(t2 ? a.w[2] : (t1 ? a.w[1] : a.w[0]), t2 ? a.s[2] : (t1 ? a.s[1] : a.s[0]),
+                              t2 ? a.ts[2] : (t1 ? a.ts[1] : a.ts[0]), x, nullptr, nullptr, 1.0f, ws_partials,
+                              M, N, K, col - col0, col0, /*ws_cols=*/a.end[2]);
+}
+
 // Reduce the kSplitK partial planes into the FP16 output. kAcc adds onto
 // the existing y (the o_proj/down residual-add call sites use beta=1).
+__global__ void smallm_splitk_reduce_multi_kernel(SmallMA16MultiArgs a, const float* __restrict__ ws_partials,
+                                                  int M) {
+    const int cols = a.end[2];
+    const int i = (blockIdx.x * blockDim.x) + threadIdx.x;
+    if (i >= M * cols)
+        return;
+    const int m = i / cols, c = i % cols;
+    float acc = 0.0f;
+#pragma unroll
+    for (int sp = 0; sp < kMultiSplitK; ++sp)
+        acc += __ldcs(&ws_partials[((size_t)sp * kSmM * cols) + ((int64_t)m * cols) + c]);
+    const bool t1 = c >= a.end[0], t2 = c >= a.end[1];
+    const int col0 = t2 ? a.end[1] : (t1 ? a.end[0] : 0);
+    const int N = (t2 ? a.end[2] : (t1 ? a.end[1] : a.end[0])) - col0;
+    (t2 ? a.y[2] : (t1 ? a.y[1] : a.y[0]))[((int64_t)m * N) + (c - col0)] = __float2half(acc);
+}
+
 template <bool kAcc>
 __global__ void smallm_splitk_reduce_kernel(const float* __restrict__ ws_partials,
                                             half* __restrict__ y, int M, int N_out) {
@@ -256,6 +306,10 @@ __global__ void smallm_splitk_reduce_kernel(const float* __restrict__ ws_partial
 
 size_t gemm_nvfp4_smallm_workspace_bytes(int N_out) {
     return (size_t)kSplitK * kSmM * N_out * sizeof(float);
+}
+
+size_t gemm_nvfp4_smallm_multi_workspace_bytes(int n_total) {
+    return (size_t)kMultiSplitK * kSmM * n_total * sizeof(float);
 }
 
 // y[m, n] = W[n, :] @ x[m, :], W plain NVFP4, x FP16 [M, K] row-major,
@@ -279,6 +333,34 @@ bool gemm_nvfp4_smallm(const NvFP4QuantResult& W, const half* x, half* y, int M,
     else
         smallm_splitk_reduce_kernel<false><<<(total + 255) / 256, 256, 0, stream>>>(
             static_cast<const float*>(d_workspace), y, M, N_out);
+    IMP_CUDA_CHECK_LAUNCH();
+    return true;
+}
+
+// q|k|v in one launch, kMultiSplitK partial planes. N % 32 == 0; d_workspace:
+// gemm_nvfp4_smallm_multi_workspace_bytes(sum N).
+bool gemm_nvfp4_smallm_multi(const SmallMV2Sibling* t, int count, const half* x, int M, int K,
+                             void* d_workspace, cudaStream_t stream) {
+    if (M <= 0 || M > kSmM || (K % kKT) != 0 || count < 2 || count > kSmallMV2MaxSiblings || !d_workspace)
+        return false;
+    SmallMA16MultiArgs a{};
+    int cols = 0;
+    for (int i = 0; i < kSmallMV2MaxSiblings; ++i) {
+        const SmallMV2Sibling& s = t[std::min(i, count - 1)];
+        if (s.N <= 0 || s.N % kNR != 0 || !s.y || !s.w->packed_data || !s.w->micro_scales)
+            return false;
+        cols += i < count ? s.N : 0;
+        a.w[i] = reinterpret_cast<const uint8_t*>(s.w->packed_data);
+        a.s[i] = reinterpret_cast<const uint8_t*>(s.w->micro_scales);
+        a.ts[i] = s.w->tensor_scale;
+        a.y[i] = s.y;
+        a.end[i] = cols;
+    }
+    auto* ws = static_cast<float*>(d_workspace);
+    gemm_nvfp4_smallm_a16_multi_kernel<<<dim3(cols / kNR, kMultiSplitK), kThreads, 0, stream>>>(a, x, ws, M,
+                                                                                                K);
+    IMP_CUDA_CHECK_LAUNCH();
+    smallm_splitk_reduce_multi_kernel<<<((M * cols) + 255) / 256, 256, 0, stream>>>(a, ws, M);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }

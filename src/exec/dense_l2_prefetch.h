@@ -1,6 +1,6 @@
 #pragma once
 
-// gemm.dense_l2_prefetch (core/config/gemm.h): single-row decode of dense NVFP4 layers. DRAM idles while
+// gemm.dense_l2_prefetch (core/config/gemm.h): decode of dense NVFP4 layers, 1 to 32 rows. DRAM idles while
 // attention and the norms run; a side stream reads the next GEMV weights into L2 meanwhile.
 
 #include "core/cuda_raii.h"

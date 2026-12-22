@@ -94,6 +94,11 @@ struct SmallMV2Sibling {
     half* y;
     int N;
 };
+// W4A16 siblings (q|k|v) on one FP16 activation, beta 0, in one launch.
+// N % 32 == 0, K % 128 == 0, M <= 32; d_workspace: gemm_nvfp4_smallm_multi_workspace_bytes(sum of N).
+size_t gemm_nvfp4_smallm_multi_workspace_bytes(int n_total);
+[[nodiscard]] bool gemm_nvfp4_smallm_multi(const SmallMV2Sibling* t, int count, const half* x, int M, int K,
+                                           void* d_workspace, cudaStream_t stream);
 [[nodiscard]] bool gemm_nvfp4_smallm_v2_multi_a4(const SmallMV2Sibling* t, int count, const NvFP4QuantResult& Xq, int M,
                                    int K, cudaStream_t stream);
 [[nodiscard]] bool gemm_nvfp4_smallm_v2_pair_a4(const NvFP4QuantResult& W1, const NvFP4QuantResult& W2,

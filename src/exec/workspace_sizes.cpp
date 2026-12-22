@@ -43,6 +43,14 @@ Dims weight_dims(const Tensor& t) {
     return {t.shape[0], t.shape[1] * (packed ? 2 : 1)};
 }
 
+// NVFP4 rows of a layer's q + k + v, the W4A16 sibling launch.
+int64_t nvfp4_qkv_rows(const TransformerLayer& L) {
+    int64_t rows = 0;
+    for (const auto* w : {&L.wq, &L.wk, &L.wv})
+        rows += w->data && w->ndim == 2 && w->qtype == QType::NVFP4 ? w->shape[0] : 0;
+    return rows;
+}
+
 // The tensor set the MMVQ / NVFP4-dequant paths can see. Deliberately the same
 // list compute_native_cache_demand() scans (runtime/vram_budget.cpp), so the
 // two cannot drift apart on a model where one of them matters.
@@ -141,6 +149,7 @@ ExecShape exec_shape_of(const Model& model) {
     // above on purpose — see the ExecShape comment.
     for (int i = 0; i < model.n_layers(); ++i) {
         const auto& L = model.layer(i);
+        s.qkv_rows = std::max(s.qkv_rows, nvfp4_qkv_rows(L));
         for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down,
                               &L.w_gate_shared, &L.w_up_shared, &L.w_down_shared, &L.ssm_in,
                               &L.ssm_out}) {
@@ -411,7 +420,7 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
     // picks v2 per shape, gemm.nvfp4_smallm_a4=false runs v1. The ws kernel (impl 3, the only one at
     // K % 128 == 64) needs the activation only; gemm/gemm_router_smallm.cpp takes >= 256 workspace bytes.
     {
-        size_t ws = 0;
+        size_t ws = gemm_nvfp4_smallm_multi_workspace_bytes(static_cast<int>(shape.qkv_rows));
         int64_t k_max = 0;
         for (const auto& [n, k] : shape.weights) {
             if (n <= 0 || k <= 0 || (k % 64) != 0 || n == shape.vocab_size)

@@ -8,6 +8,7 @@
 #include <cuda_runtime.h>
 #include <cmath>
 #include <random>
+#include <string>
 #include <vector>
 #include <algorithm>
 
@@ -98,6 +99,74 @@ TEST_F(NvFP4SmallMTest, MatchesHostReference) {
     cudaFree(d_w);
     cudaFree(d_x);
     cudaFree(d_y);
+}
+
+// The q|k|v launch against one gemm_nvfp4_smallm per weight. K 384 = 3 tiles: both split one tile per CTA
+// and add the same partials, so the bits are equal; K 2304 fills all six splits and sums in another order.
+TEST_F(NvFP4SmallMTest, SiblingLaunchMatchesSingles) {
+    const int rows[3] = {160, 32, 64};
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    const auto device = [](size_t halves) {
+        void* p = nullptr;
+        EXPECT_EQ(cudaMalloc(&p, halves * sizeof(__half)), cudaSuccess);
+        return static_cast<half*>(p);
+    };
+    const auto noise = [&](size_t n) {
+        std::vector<__half> h(n);
+        for (auto& v : h)
+            v = __float2half(dist(rng));
+        half* d = device(n);
+        EXPECT_EQ(cudaMemcpy(d, h.data(), n * sizeof(__half), cudaMemcpyHostToDevice), cudaSuccess);
+        return d;
+    };
+    for (const int K : {384, 2304})
+        for (const int count : {2, 3})
+            for (const int M : {2, 19, 32}) {
+                SCOPED_TRACE("K=" + std::to_string(K) + " count=" + std::to_string(count) +
+                             " M=" + std::to_string(M));
+                half* x = noise(static_cast<size_t>(M) * K);
+                imp::NvFP4Owned q[3];
+                half *y[3] = {}, *want[3] = {}, *w[3] = {};
+                imp::SmallMV2Sibling sib[3];
+                int total = 0;
+                for (int i = 0; i < count; ++i) {
+                    w[i] = noise(static_cast<size_t>(rows[i]) * K);
+                    int64_t shape[2] = {rows[i], K};
+                    imp::quantize_fp16_to_nvfp4(imp::Tensor(w[i], imp::QType::F16, 2, shape, true), q[i],
+                                                nullptr);
+                    q[i].tensor_scale *= static_cast<float>(1 << i);  // one scale per weight
+                    y[i] = device(static_cast<size_t>(M) * rows[i]);
+                    want[i] = device(static_cast<size_t>(M) * rows[i]);
+                    sib[i] = {&q[i], y[i], rows[i]};
+                    total += rows[i];
+                }
+                void* ws = nullptr;
+                ASSERT_EQ(cudaMalloc(&ws, imp::gemm_nvfp4_smallm_multi_workspace_bytes(total)), cudaSuccess);
+                ASSERT_TRUE(imp::gemm_nvfp4_smallm_multi(sib, count, x, M, K, ws, nullptr));
+                ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+                for (int i = 0; i < count; ++i) {
+                    ASSERT_TRUE(imp::gemm_nvfp4_smallm(q[i], x, want[i], M, rows[i], K, ws, nullptr));
+                    ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+                    const size_t n = static_cast<size_t>(M) * rows[i];
+                    std::vector<__half> a(n), b(n);
+                    ASSERT_EQ(cudaMemcpy(a.data(), y[i], n * 2, cudaMemcpyDeviceToHost), cudaSuccess);
+                    ASSERT_EQ(cudaMemcpy(b.data(), want[i], n * 2, cudaMemcpyDeviceToHost), cudaSuccess);
+                    double worst = 0.0, size = 0.0;
+                    for (size_t j = 0; j < n; ++j) {
+                        const double g = __half2float(a[j]), r = __half2float(b[j]);
+                        worst = std::max(worst, std::abs(g - r));
+                        size = std::max(size, std::abs(r));
+                    }
+                    EXPECT_GT(size, 1.0) << "weight " << i;
+                    EXPECT_LE(worst, K == 384 ? 0.0 : size * 2e-3) << "weight " << i;
+                }
+                cudaFree(ws);
+                cudaFree(x);
+                for (int i = 0; i < count; ++i)
+                    for (half* p : {w[i], y[i], want[i]})
+                        cudaFree(p);
+            }
 }
 
 TEST_F(NvFP4SmallMTest, A4MatchesHostReference) {

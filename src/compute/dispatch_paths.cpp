@@ -141,6 +141,7 @@ const char* dense_path_name(DensePath p) {
         "fp16_pair_batched",
         "smallm_multi_ws",
         "smallm_multi_v2",
+        "smallm_multi_a16",
         "fp8_smallm_multi",
         "fp8_smallm",
         "fp8_tile",
