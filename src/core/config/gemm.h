@@ -43,7 +43,8 @@ struct GEMM {
     bool nvfp4_lm_head_cutlass = true;
     // Plain greedy single-row decode: an NVFP4 copy of the F16 head (+273 MiB at 248320 x 2048) screens the
     // FP8 head, rows that can reach the top run it exactly: same token. Qwen4-35B-A3B-NVFP4 1 stream 306.2 ->
-    // 311.0 tok/s (flat story text 302.9). Off: the full FP8 head every step.
+    // 311.0 tok/s (flat story text 302.9). Heads
+    // wider than 2048 (kLmHeadScreenMaxCols) and off: the full FP8 head every step.
     bool lm_head_screen = true;
     // Batched-decode LM head at n<=32 on the small-M mxf4nvf4 kernel (FP32
     // logits, final-norm-fused activation quantize) ahead of the own

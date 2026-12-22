@@ -4,6 +4,25 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-22 · Screened LM head only up to width 2048: Qwen3-8B-NVFP4 one stream 288 -> 310 tok/s
+
+RTX 5090, `imp-server` without n-gram drafts, greedy chats x 384 tokens one after another. Host shared with other jobs (load 4 to 18), arms alternated.
+
+| Model (head width) | screen on | screen off |
+|---|---:|---:|
+| Qwen4-35B-A3B (2048) | 301.3-315.7 | 241.6-269.9 (one start, busy host) |
+| LFM2.5-24B-A2B (2048) | 551.3-552.7 | 550.3-552.2 |
+| Qwen3-30B-A3B (2048) | 384.4 | 385.5 |
+| Nemotron-3-Nano-30B-A3B (2688) | 504.3-509.3 | 505.5-508.2 |
+| Gemma-4-26B-A4B (2816) | 289.4 | 289.5 |
+| Qwen3-8B (4096) | 263.6 | 295.1 |
+| Qwen3-14B (5120) | 165.0 | 174.8 |
+| Qwen3.8-27B (5120) | 169.9 | 170.0 |
+| Muse-Glimmer-1.5-30B (6656) | 93.3 | 93.1 |
+
+- Fix: heads wider than 2048 build no screen (`lm_head_screen_pays`). Qwen3-8B, 2 starts per arm: main 284.2-292.5, now 303.9-312.1.
+- `imp-cli --bench` tg128 against the released v0.80.1 image, 5 pairs: 278.7-281.8 -> 265.0-275.3 on main 5802c99cf. The regression came with #3660 and stayed below the 8 % gate.
+
 ## 2026-12-22 · Nemotron-3-Nano-30B-A3B-NVFP4 at 2 to 4 streams: 711 -> 752, 890 -> 928, 1026 -> 1078 tok/s
 
 RTX 5090, desktop idle, `imp-server` on defaults without n-gram drafts, N parallel greedy chats x 384 tokens, aggregate wall time, 2 starts per arm in alternation. main = 26d351e69.
