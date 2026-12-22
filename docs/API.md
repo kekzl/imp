@@ -76,6 +76,7 @@ identical request returns different output than against the OpenAI API.
 | `temperature` | model default: `generation_config.json`, else the arch preset (0.6; 1.0 on gpt_oss, qwen4exp), as `imp-cli` (#2462) | 1.0 | send `"temperature": 1.0` |
 | `top_p` | model default (0.95; 0.9 on gemma4, 1.0 on gpt_oss) | 1.0 | send `"top_p": 1.0` |
 | `top_k` | model default (20 on the Qwen and gemma4 presets, else 0 = 50) | (no field) | send `"top_k": 999999` (see below) |
+| `min_p` | model default (`generation_config.json`, else 0) | (no field) | nothing to send |
 | `repetition_penalty` | model default (`generation_config.json`, else 1.0; 1.05 on Gemma-4 channel models) | (no field) | nothing to send |
 
 Two of these do not switch off the way the field name suggests:

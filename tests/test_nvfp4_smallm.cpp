@@ -217,4 +217,57 @@ TEST_F(NvFP4SmallMTest, A4MatchesHostReference) {
     cudaFree(d_ws);
 }
 
+// FP32 output, more K splits: the FP16 kernel's values, and no overflow past 65504.
+TEST_F(NvFP4SmallMTest, Fp32OutputMatchesFp16AndKeepsLargeSums) {
+    constexpr int M = 19, N = 160, K = 2304;
+    std::vector<__half> hw(static_cast<size_t>(N) * K), hx(static_cast<size_t>(M) * K);
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    for (auto& v : hw)
+        v = __float2half(dist(rng));
+    for (auto& v : hx)
+        v = __float2half(dist(rng));
+    void *w = nullptr, *x = nullptr, *y16 = nullptr, *y32 = nullptr, *ws = nullptr;
+    ASSERT_EQ(cudaMalloc(&w, hw.size() * 2), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&x, hx.size() * 2), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&y16, static_cast<size_t>(M) * N * 2), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&y32, static_cast<size_t>(M) * N * 4), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&ws, imp::gemm_nvfp4_smallm_multi_workspace_bytes(N)), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(w, hw.data(), hw.size() * 2, cudaMemcpyHostToDevice), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(x, hx.data(), hx.size() * 2, cudaMemcpyHostToDevice), cudaSuccess);
+    int64_t shape[2] = {N, K};
+    imp::NvFP4Owned q;
+    imp::quantize_fp16_to_nvfp4(imp::Tensor(w, imp::QType::F16, 2, shape, true), q, nullptr);
+    ASSERT_TRUE(
+        imp::gemm_nvfp4_smallm(q, static_cast<half*>(x), static_cast<half*>(y16), M, N, K, ws, nullptr));
+    const auto f32 = [&] {
+        EXPECT_TRUE(imp::gemm_nvfp4_smallm_f32(q, static_cast<half*>(x), static_cast<float*>(y32), M, N, K,
+                                               ws, nullptr));
+        std::vector<float> out(static_cast<size_t>(M) * N);
+        EXPECT_EQ(cudaMemcpy(out.data(), y32, out.size() * 4, cudaMemcpyDeviceToHost), cudaSuccess);
+        return out;
+    };
+    const std::vector<float> a = f32();
+    std::vector<__half> b(a.size());
+    ASSERT_EQ(cudaMemcpy(b.data(), y16, b.size() * 2, cudaMemcpyDeviceToHost), cudaSuccess);
+    q.tensor_scale *= 64.0f;  // the largest sum passes 65504 only with the second factor on x
+    for (auto& v : hx)
+        v = __float2half(__half2float(v) * 1024.0f);
+    ASSERT_EQ(cudaMemcpy(x, hx.data(), hx.size() * 2, cudaMemcpyHostToDevice), cudaSuccess);
+    const std::vector<float> big = f32();
+    float size = 0.0f, worst = 0.0f, worst_big = 0.0f, size_big = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) {
+        size = std::max(size, std::abs(a[i]));
+        worst = std::max(worst, std::abs(a[i] - __half2float(b[i])));
+        size_big = std::max(size_big, std::abs(big[i]));
+        worst_big = std::max(worst_big, std::abs((big[i] / 65536.0f) - a[i]));
+    }
+    EXPECT_GT(size, 1.0f);
+    EXPECT_LE(worst, size * 2e-3f);
+    EXPECT_GT(size_big, 65504.0f);
+    EXPECT_LE(worst_big, size * 2e-3f);
+    for (void* p : {w, x, y16, y32, ws})
+        cudaFree(p);
+}
+
 }  // namespace

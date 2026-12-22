@@ -299,6 +299,14 @@ TEST(RuntimeConfigTest, ExpertRegrowTakesTheTailMarginForFullCoverage) {
     EXPECT_EQ(expert_regrow_target(kFull, 4096 * kMiB, kFull, true, kReserve), kFull);
 }
 
+// Kimi-Linear, 168 KiB of KV per token: the context floor is an eighth of the room, not 262144 tokens.
+TEST(RuntimeConfigTest, DearKvLowersTheExpertCacheContextFloor) {
+    constexpr size_t kGiB = 1ULL << 30;
+    EXPECT_EQ(expert_context_floor(24 * kGiB, 5760), kExpertCacheContextFloor);
+    EXPECT_EQ(expert_context_floor(24 * kGiB, 172032), 18724);
+    EXPECT_EQ(expert_context_floor(8 * kGiB, 172032), 16384);
+}
+
 TEST(RuntimeConfigTest, AutoContextCappedFamiliesUnchanged) {
     constexpr size_t kMiB = 1ULL << 20, kKvTok = 5760;
     for (const int cap : {0, kLongContextAutoCap})
@@ -688,6 +696,16 @@ TEST(ResolverEstimates, LoadedExpertBytesDecideHostResidency) {
     EXPECT_EQ(imp::estimated_host_expert_layers(c, 0, free, experts), 0);
     EXPECT_EQ(imp::estimated_host_expert_layers(c, 0, free, 66000ull << 20), 52);  // Flash-Next class
     EXPECT_EQ(imp::estimated_host_expert_layers(c, 4, free, experts), 4);          // moe.force_host_experts
+    // Kimi-Linear on 32 GB: 1.6 + 21.9 GiB fit 30 GiB free, with scales, overhead and reserve they do not.
+    imp::ModelConfig k;
+    k.n_layers = 27;
+    k.d_model = 2304;
+    k.n_experts = 256;
+    k.expert_d_ff = 1024;
+    EXPECT_EQ(imp::estimated_host_expert_layers(k, 0, 30000ull << 20, 22464ull << 20), 0);
+    k.is_nvfp4_prequant = true;
+    EXPECT_EQ(imp::estimated_host_expert_layers(k, 0, 30000ull << 20, 22464ull << 20), 27);
+    EXPECT_EQ(imp::estimated_host_expert_layers(k, 0, 46000ull << 20, 22464ull << 20), 0);  // 48 GB card
     EXPECT_LT(imp::approx_weight_footprint_bytes(c, 0, experts), free);
     EXPECT_EQ(imp::approx_weight_footprint_bytes(c, 52, experts),
               imp::approx_weight_footprint_bytes(c, 52, 0));

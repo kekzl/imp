@@ -395,12 +395,18 @@ bool GemmRouter::try_smallm_pair_dispatch_(TensorID id_a, TensorID id_b, const T
     return try_smallm_multi_dispatch_(ids, outs, 2, input, ctx);
 }
 
+// Verify rows off the small-M block (up to kSpecVerifyA16MaxRows): their single GEMMs keep the one-row step's
+// bits.
+static bool verify_rows_apart(const GemmContext& ctx, int M) {
+    return ctx.spec_verify_small_m && !verify_smallm_rows(ctx.mode, M);
+}
+
 // W4A16 q|k|v on the FP16 activation in one launch. Attention only: allocate_smallm_scratch plans the
 // workspace for a layer's q + k + v rows.
 bool GemmRouter::try_smallm_a16_multi_(const TensorID* ids, Tensor* const* outs, int count,
                                        const Tensor& input, const GemmContext& ctx) {
-    if (ctx.spec_verify_small_m || ctx.beta != 0.0f || count > kSmallMV2MaxSiblings ||
-        input.qtype != QType::F16)
+    if (verify_rows_apart(ctx, static_cast<int>(input.shape[0])) || ctx.beta != 0.0f ||
+        count > kSmallMV2MaxSiblings || input.qtype != QType::F16)
         return false;
     const int M = static_cast<int>(input.shape[0]);
     const int K = static_cast<int>(input.shape[1]);
@@ -428,7 +434,8 @@ bool GemmRouter::try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* 
     // Mirror of the single-tensor smallm eligibility in gemm_via_handle_, applied to EVERY weight,
     // plus: same K, smallm_kernel_for() on the combined N (v2 only when single-stripe), fresh outputs
     // only. Every decline is a plain false; the caller issues the single dispatches.
-    if (ctx.spec_verify_small_m || ctx.beta != 0.0f || count < 2 || count > kSmallMV2MaxSiblings)
+    if (verify_rows_apart(ctx, static_cast<int>(input.shape[0])) || ctx.beta != 0.0f || count < 2 ||
+        count > kSmallMV2MaxSiblings)
         return false;
     const int M = static_cast<int>(input.shape[0]);
     // M==1 stays on the fused decode GEMVs; M>32 is prefill.

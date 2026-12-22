@@ -167,7 +167,8 @@ void AttnLayerPass::split_output_gate() {
 
 // Fused K-RoPE-into-KV-write is declined for: YaRN (#547, gpt-oss) - the
 // fused kernels know only theta+1/scale, no ramp/attn_factor, so decode-
-// written K would go plain-RoPE and degenerate from token 2; MLA - fused
+// written K would go plain-RoPE and degenerate from token 2; LongRoPE with a
+// cos/sin factor, for the same reason; MLA - fused
 // kernel doesn't support asymmetric K/V head dims (hd=192, vhd=128);
 // M-RoPE active - the fused kernels take one position array per axis-blind rotation, which would
 // silently misrotate image tokens.
@@ -175,7 +176,7 @@ bool AttnLayerPass::can_fuse_rope_kv(bool layer_rope) const {
     const bool mrope_active = state.mrope.positions != nullptr || state.mrope.pos_delta != nullptr;
     return (!state.is_prefill && n == 1 && qv.qtype == QType::F16 && state.kv_cache &&
             state.kv_cache->qtype() == QType::F16 && layer_rope && cfg.yarn_ext_factor <= 0.0f &&
-            !cfg.is_mla() && !mrope_active);
+            !cfg.is_mla() && !mrope_active && cfg.yarn_attn_factor == 1.0f);
 }
 
 // Per-layer rope_dim. Gemma 4: both SWA and global layers rotate the full

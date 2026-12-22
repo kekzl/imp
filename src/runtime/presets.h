@@ -11,6 +11,7 @@ struct SamplingDefaults {
     float temperature = 0.6f;
     float top_p = 0.95f;
     int top_k = 0;
+    float min_p = 0.0f;               // generation_config.json only, as below
     float repetition_penalty = 1.0f;  // generation_config.json only; no arch preset sets one
 };
 

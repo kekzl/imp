@@ -72,14 +72,17 @@ TEST(KimiLinearConfig, MapsKdaMlaNopeAndRouter) {
     // Layer partition: 1-based lists -> 0-based masks; MLA layers are NoPE.
     ASSERT_EQ(cfg.kda_layers.size(), 27u);
     ASSERT_EQ(cfg.nope_layers.size(), 27u);
+    ASSERT_EQ(cfg.n_kv_heads_per_layer.size(), 27u);  // planners price KV on the MLA layers only
     int n_kda = 0;
     for (int i = 0; i < 27; ++i) {
         const bool mla = std::find(std::begin(kMlaLayers), std::end(kMlaLayers), i) != std::end(kMlaLayers);
         EXPECT_EQ(cfg.kda_layers[static_cast<size_t>(i)] != 0, !mla) << "layer " << i;
         EXPECT_EQ(cfg.layer_nope(i), mla) << "layer " << i;
+        EXPECT_EQ(cfg.n_kv_heads_per_layer[static_cast<size_t>(i)], mla ? 32 : 0) << "layer " << i;
         n_kda += cfg.kda_layers[static_cast<size_t>(i)];
     }
     EXPECT_EQ(n_kda, 20);
+    EXPECT_EQ(cfg.max_seq_len, 1048576);  // model_max_length
     // MLA without q_lora: qk 128 + 64, v 128, kv_lora 512.
     EXPECT_EQ(cfg.kv_lora_rank, 512);
     EXPECT_EQ(cfg.q_lora_rank, 0);
@@ -98,6 +101,15 @@ TEST(KimiLinearConfig, MapsKdaMlaNopeAndRouter) {
     EXPECT_EQ(cfg.expert_shared_d_ff, 1024);
     EXPECT_EQ(cfg.first_k_dense_replace, 1);
     EXPECT_EQ(cfg.d_ff, 9216);
+}
+
+// The arch row defaults to renormalised router weights; the file's explicit false wins.
+TEST(KimiLinearConfig, DeclaredFalseBeatsTheArchDefault) {
+    ModelConfig cfg;
+    ASSERT_TRUE(load_json(patched("\"moe_renormalize\": true", "\"moe_renormalize\": false"), cfg));
+    cfg.arch = ModelArch::KIMI_LINEAR;
+    apply_arch_defaults(cfg);
+    EXPECT_FALSE(cfg.expert_weights_norm);
 }
 
 TEST(KimiLinearConfig, RefusesWhatTheScansCannotServe) {

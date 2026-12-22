@@ -302,6 +302,18 @@ __global__ void smallm_splitk_reduce_kernel(const float* __restrict__ ws_partial
     y[((int64_t)m * N_out) + n] = __float2half(acc);
 }
 
+__global__ void smallm_splitk_reduce_f32_kernel(const float* __restrict__ ws_partials, float* __restrict__ y,
+                                                int M, int N_out) {
+    const int i = static_cast<int>((blockIdx.x * blockDim.x) + threadIdx.x);
+    if (i >= M * N_out)
+        return;
+    float acc = 0.0f;
+#pragma unroll
+    for (int sp = 0; sp < kMultiSplitK; ++sp)
+        acc += __ldcs(&ws_partials[(static_cast<size_t>(sp) * kSmM * N_out) + i]);
+    y[i] = acc;
+}
+
 }  // namespace
 
 size_t gemm_nvfp4_smallm_workspace_bytes(int N_out) {
@@ -361,6 +373,20 @@ bool gemm_nvfp4_smallm_multi(const SmallMV2Sibling* t, int count, const half* x,
                                                                                                 K);
     IMP_CUDA_CHECK_LAUNCH();
     smallm_splitk_reduce_multi_kernel<<<((M * cols) + 255) / 256, 256, 0, stream>>>(a, ws, M);
+    IMP_CUDA_CHECK_LAUNCH();
+    return true;
+}
+
+bool gemm_nvfp4_smallm_f32(const NvFP4QuantResult& W, const half* x, float* y, int M, int N_out, int K,
+                           void* d_workspace, cudaStream_t stream) {
+    if (M <= 0 || M > kSmM || (K % kKT) != 0 || !W.packed_data || !W.micro_scales || !d_workspace)
+        return false;
+    auto* ws = static_cast<float*>(d_workspace);
+    gemm_nvfp4_smallm_kernel<false><<<dim3((N_out + kNR - 1) / kNR, kMultiSplitK), kThreads, 0, stream>>>(
+        static_cast<const uint8_t*>(W.packed_data), static_cast<const uint8_t*>(W.micro_scales),
+        W.tensor_scale, x, nullptr, nullptr, 1.0f, ws, M, N_out, K);
+    IMP_CUDA_CHECK_LAUNCH();
+    smallm_splitk_reduce_f32_kernel<<<((M * N_out) + 255) / 256, 256, 0, stream>>>(ws, y, M, N_out);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
 }

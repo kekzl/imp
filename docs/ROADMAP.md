@@ -22,7 +22,7 @@ numbers in [`BENCHMARKS.md`](BENCHMARKS.md), limitations in
 |---|---|
 | Goal | fastest local engine for AI agent workloads on consumer Blackwell |
 | Workload | 20k-100k+ tokens per session, context accumulates, streams run in parallel |
-| Working regime | aggregate throughput at tens of concurrent streams; batch=1 is settled |
+| Working regime | single stream first ([`GOAL.md`](GOAL.md)); aggregate throughput at tens of concurrent streams second, never bought with single-stream speed |
 
 ## Standing position
 

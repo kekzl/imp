@@ -77,7 +77,13 @@ size_t approx_weight_footprint_bytes(const ModelConfig& mcfg, int host_expert_la
 int estimated_host_expert_layers(const ModelConfig& mcfg, int forced, size_t free_vram, size_t expert_bytes) {
     if (forced > 0 || mcfg.n_experts <= 0)
         return std::max(0, std::min(forced, mcfg.n_layers));
-    return approx_weight_footprint_bytes(mcfg, 0, expert_bytes) > free_vram ? mcfg.n_layers : 0;
+    size_t need = approx_weight_footprint_bytes(mcfg, 0, expert_bytes);
+    // NVFP4: the placement also charges the experts' SfAtom scales (1/9 of the FP4 data plus scales), 10 % of
+    // free VRAM and its reserve (workspace, snapshots, one sequence of KV: 1.5 GiB at the least). Kimi-Linear
+    // on 32 GB was planned on the card, placed on the host and got batch 1.
+    if (mcfg.is_nvfp4_prequant)
+        need += (expert_bytes / 9) + (free_vram / 10) + (size_t{3} << 29);
+    return need > free_vram ? mcfg.n_layers : 0;
 }
 
 // K+V elements per token with per-layer geometry (head_dim_per_layer set), 0 = uniform model. Skips

@@ -12,6 +12,7 @@ struct GenerationConfig {
     float temperature = -1.0f;
     float top_p = -1.0f;
     int top_k = -1;
+    float min_p = -1.0f;
     float repetition_penalty = -1.0f;
     std::vector<int32_t> eos_token_ids;
 };

@@ -185,6 +185,8 @@ struct ModelConfig {
     int expert_shared_d_ff = 0;         // 3712
     float expert_weights_scale = 1.0f;  // 2.5
     bool expert_weights_norm = false;
+    bool expert_weights_norm_off =
+        false;                         // config.json says false: beats the arch default (apply_arch_defaults)
     bool moe_sigmoid_gating = false;   // Nemotron-H uses sigmoid instead of softmax
     // Group-limited routing (DeepSeek-V3 / Ling n_group, topk_group): 1 / 0 = ungrouped.
     int moe_n_group = 1;

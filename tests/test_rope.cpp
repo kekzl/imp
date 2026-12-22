@@ -807,6 +807,49 @@ TEST(RoPETest, MtpMropeMatchesMainYarn) {
     cudaFree(k_plain);
 }
 
+// LongRoPE's cos/sin factor (Phi-4-mini 1.19): f times the factor-1 rotation, and only f.
+TEST(RoPETest, LongRopeAppliesTheAttentionFactor) {
+    constexpr int kHeads = 2, kDim = 64;
+    constexpr int64_t kN = static_cast<int64_t>(kHeads) * kDim;
+    std::vector<__half> in(kN);
+    for (int64_t i = 0; i < kN; i++)
+        in[i] = __float2half(0.25f + (0.01f * static_cast<float>(i)));
+    std::vector<float> freqs(kDim / 2);
+    for (int p = 0; p < kDim / 2; p++)
+        freqs[p] = std::pow(1e4f, -2.0f * static_cast<float>(p) / kDim) / 1.3f;
+    const int pos = 77;
+    int* d_pos = to_device(&pos, 1);
+    float* d_freqs = to_device(freqs.data(), kDim / 2);
+    std::vector<__half> out[2];
+    for (const int a : {0, 1}) {
+        __half* q = to_device(in.data(), kN);
+        __half* k = to_device(in.data(), kN);
+        Tensor Q = make_device_tensor(q, QType::F16, 1, 1, kHeads, kDim);
+        Tensor K = make_device_tensor(k, QType::F16, 1, 1, kHeads, kDim);
+        rope_forward({.Q = &Q,
+                      .K = &K,
+                      .positions = d_pos,
+                      .head_dim = kDim,
+                      .theta = 1e4f,
+                      .scaling = 1.0f,
+                      .rope_dim = kDim,
+                      .neox = true,
+                      .ext_factor = 0.0f,
+                      .attn_factor = a == 0 ? 1.0f : 1.19f,
+                      .corr_dims = nullptr,
+                      .stream = nullptr,
+                      .longrope_inv_freqs = d_freqs});
+        CUDA_CHECK(cudaDeviceSynchronize());
+        out[a] = to_host(q, kN);
+        cudaFree(q);
+        cudaFree(k);
+    }
+    for (int64_t i = 0; i < kN; i++)
+        EXPECT_NEAR(__half2float(out[1][i]), 1.19f * __half2float(out[0][i]), 3e-3f) << i;
+    cudaFree(d_pos);
+    cudaFree(d_freqs);
+}
+
 }  // namespace
 }  // namespace imp
 

@@ -66,6 +66,17 @@ struct AutoContextPlan {
     bool expert_cache_full = false;
 };
 
+// kExpertCacheContextFloor; with KV from 64 KiB per token on what an eighth of the room holds, 16384 at the
+// least. Kimi-Linear, 168 KiB: a 50627-token context left the cache 433 of 768 slots, 8 streams 274 tok/s,
+// 18748 tokens 525.
+constexpr int expert_context_floor(size_t room, size_t kv_bytes_per_token) {
+    constexpr size_t kLeast = 16384;
+    if (kv_bytes_per_token < (size_t{64} << 10))
+        return kExpertCacheContextFloor;
+    return static_cast<int>(std::min(static_cast<size_t>(kExpertCacheContextFloor),
+                                     std::max(kLeast, room / 8 / kv_bytes_per_token)));
+}
+
 // Full-coverage expert cache first while kExpertCacheContextFloor (or the model window, if smaller) fits
 // beside it; else the cache gives way down to its share. Families capped at <= the floor resolve as before.
 constexpr AutoContextPlan plan_auto_context(const AutoContextInput& in) {
@@ -77,7 +88,7 @@ constexpr AutoContextPlan plan_auto_context(const AutoContextInput& in) {
         // room / 100 * (100 - pct) stays the KV side, byte for byte as before the full-coverage plan.
         const size_t pct = static_cast<size_t>(std::clamp(in.expert_share_pct, 0, 100));
         const size_t share = std::min(room - room / 100 * (100 - pct), in.expert_full_bytes);
-        const int floor_tokens = std::min(in.model_ctx, kExpertCacheContextFloor);
+        const int floor_tokens = std::min(in.model_ctx, expert_context_floor(room, in.kv_bytes_per_token));
         // + one token of KV: the round trip through kv_use must not land a token below the floor.
         const size_t floor_kv = static_cast<size_t>(static_cast<double>(floor_tokens) *
                                                     static_cast<double>(in.kv_bytes_per_token) / in.kv_use) +

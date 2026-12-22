@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <vector>
 
@@ -279,6 +280,58 @@ TEST(DFlash2DrafterTest, BlockMatchesReference) {
     EXPECT_EQ(g.propose(785, 24, stream), eager) << "graph replay";
     EXPECT_EQ(g.graph_replays(), 1);
     cudaFree(feat);
+    cudaStreamDestroy(stream);
+}
+
+// NVFP4 DFlash2 (meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant): block 16, is_causal false, W4A16 weights,
+// embedding and head from the NVFP4 target. Reference: dspark_reference.py <drafter> <target> out.json <ctx>.
+TEST(DFlash2DrafterTest, Nvfp4NonCausalBlockMatchesReference) {
+    const std::string dir = env_or("IMP_TEST_MODEL_DFLASH2_NVFP4",
+                                   "/models/Muse-Glimmer-1.5-30B-NVFP4-assistant");
+    const std::string target = env_or("IMP_TEST_MODEL_DFLASH2_NVFP4_TARGET",
+                                      "/models/Muse-Glimmer-1.5-30B-NVFP4");
+    if (!std::filesystem::exists(dir + "/model.safetensors") || !std::filesystem::exists(target))
+        GTEST_SKIP() << "no NVFP4 DFlash2 drafter at " << dir << " or target at " << target;
+    cudaStream_t stream = nullptr;
+    ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
+    imp::VRAMAllocator va;
+    ASSERT_TRUE(va.init());
+    imp::DSparkDrafter dr;
+    const std::string err = dr.load(va, dir, 6656, 52, 1 << 20, stream,
+                                    {.graph = true, .target_path = target});
+    ASSERT_TRUE(err.empty()) << err;
+    ASSERT_EQ(dr.block_size(), 16);
+    ASSERT_EQ(dr.draft_len(), 15);
+    const std::vector<DFlash2Case> cases = {
+        {24, 24, {2491, 38, 34110, 72, 328, 26436, 328, 4296, 220, 107528, 328, 14569, 37058, 7682, 8437}},
+        {57, 57, {277, 704, 27879, 109387, 328, 41, 481, 923, 26, 33, 25, 28, 26, 430, 2330}},
+        {2500,
+         1000,
+         {6497, 111917, 571, 198, 1303, 18001, 183277, 52943, 87172, 27325, 118686, 74778, 194601, 40305,
+          46557}}};
+    int same = 0;
+    for (const DFlash2Case& c : cases) {
+        dr.reset();
+        const std::vector<half> host = features(c.ctx, dr.feature_dim());
+        half* feat = nullptr;
+        ASSERT_EQ(cudaMalloc(&feat, host.size() * sizeof(half)), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(feat, host.data(), host.size() * sizeof(half), cudaMemcpyHostToDevice),
+                  cudaSuccess);
+        for (int r = 0; r < c.ctx; r += c.chunk)
+            dr.append_ctx(feat + (static_cast<size_t>(r) * dr.feature_dim()), dr.feature_dim(),
+                          std::min(c.chunk, c.ctx - r), r, stream);
+        const std::vector<int32_t> ids = dr.propose(785, c.ctx, stream);
+        ASSERT_EQ(ids.size(), c.ids.size()) << "ctx " << c.ctx;
+        int hits = 0;
+        for (size_t i = 0; i < ids.size(); ++i)
+            hits += ids[i] == c.ids[i] ? 1 : 0;
+        std::printf("ctx %d: %d of 15 reference ids\n", c.ctx, hits);
+        same += hits;
+        EXPECT_EQ(dr.propose(785, c.ctx, stream), ids) << "graph replay, ctx " << c.ctx;
+        cudaFree(feat);
+    }
+    EXPECT_GE(same, 43) << "of 45 over 3 contexts (measured 44)";
+    EXPECT_GT(dr.graph_replays(), 0);
     cudaStreamDestroy(stream);
 }
 

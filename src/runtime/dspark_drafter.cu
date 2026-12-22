@@ -25,6 +25,7 @@
 #include <initializer_list>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace imp {
 
@@ -163,7 +164,7 @@ std::string parse_dspark_config(const JValue& cfg, int& d, int& n_layers, int& n
     nkv = static_cast<int>(json_num(cfg, "num_key_value_heads", 0));
     ff = static_cast<int>(json_num(cfg, "intermediate_size", 0));
     vocab = static_cast<int>(json_num(cfg, "vocab_size", 0));
-    block = static_cast<int>(json_num(cfg, "block_size", 0));
+    block = static_cast<int>(json_num(cfg, "block_size", json_num(lay, "block_size", 0)));
     mask_id = static_cast<int>(json_num(lay, "mask_token_id", -1));
     eps = static_cast<float>(json_num(cfg, "rms_norm_eps", 1e-6));
     double theta = json_num(cfg, "rope_theta", 1e6);
@@ -280,11 +281,12 @@ std::string DSparkDrafter::Impl::borrow_target_tensors(std::map<std::string, con
     }
     for (const RawSafeTensors& t : target_st)
         for (const RawTensor& rt : t.tensors()) {
-            if (rt.name == "lm_head.weight")
-                by_name.emplace("lm_head.weight", &rt);
-            else if (rt.name == "model.embed_tokens.weight" ||
-                     rt.name == "model.language_model.embed_tokens.weight")
-                by_name.emplace("embed_tokens.weight", &rt);
+            // An NVFP4 target adds .weight_scale and .weight_scale_2.
+            for (const auto& [from, to] :
+                 {std::pair{"lm_head.", "lm_head."}, std::pair{"model.embed_tokens.", "embed_tokens."},
+                  std::pair{"model.language_model.embed_tokens.", "embed_tokens."}})
+                if (rt.name.starts_with(from))
+                    by_name.emplace(to + rt.name.substr(std::strlen(from)), &rt);
         }
     if (!by_name.contains("lm_head.weight") && by_name.contains("embed_tokens.weight"))
         by_name.emplace("lm_head.weight", by_name.at("embed_tokens.weight"));
@@ -293,19 +295,11 @@ std::string DSparkDrafter::Impl::borrow_target_tensors(std::map<std::string, con
     return "";
 }
 
-std::string DSparkDrafter::Impl::upload_weights() {
-    std::map<std::string, const RawTensor*> by_name;
-    for (const RawTensor& rt : st.tensors())
-        by_name[rt.name] = &rt;
-    if (!by_name.contains("lm_head.weight") || !by_name.contains("embed_tokens.weight"))
-        if (std::string err = borrow_target_tensors(by_name); !err.empty())
-            return err;
+// BF16 checkpoint matrices, FP16 or per-row FP8 on the device. FP8: propose-only matrices (q, o, gate, up,
+// down, lm_head) keep no FP16 copy; k / v also feed append_ctx's up-to-1024-row GEMMs and stay FP16.
+std::string DSparkDrafter::Impl::upload_matrices_bf16(
+    const std::map<std::string, const RawTensor*>& by_name) {
     const int64_t qd = static_cast<int64_t>(nh) * kHeadDim, kvd = kv_dim(), dd = d;
-    fc = upload(by_name, "fc.weight", dd * static_cast<int64_t>(layer_ids.size()) * dd);
-    hidden_norm = upload(by_name, "hidden_norm.weight", dd);
-    norm = upload(by_name, "norm.weight", dd);
-    // FP8: propose-only matrices (q, o, gate, up, down, lm_head) keep no FP16 copy; k / v also feed
-    // append_ctx's up-to-1024-row GEMMs and stay FP16.
     constexpr int64_t kStageElems = int64_t{32} << 20;  // 64 MiB FP16 staging, freed after load
     VramOwned<char> stage_buf;
     half* stage = nullptr;
@@ -326,36 +320,69 @@ std::string DSparkDrafter::Impl::upload_weights() {
             w16 = upload(by_name, name, rows * k);
         return w16 != nullptr || w8.w != nullptr;
     };
-    if (!mat("lm_head.weight", vocab, dd, lm_head, head8, fp8) || !all_set({fc, hidden_norm, norm}))
-        return "fc / hidden_norm / norm / lm_head missing, not BF16, or mis-shaped";
-    layers.resize(static_cast<size_t>(n_layers));
-    for (int l = 0; l < n_layers; ++l) {
-        auto& L = layers[static_cast<size_t>(l)];
+    fc = upload(by_name, "fc.weight", dd * static_cast<int64_t>(layer_ids.size()) * dd);
+    if (!mat("lm_head.weight", vocab, dd, lm_head, head8, fp8) || !fc)
+        return "fc / lm_head missing, not BF16, or mis-shaped";
+    for (size_t l = 0; l < layers.size(); ++l) {
+        Layer& L = layers[l];
         const std::string pre = "layers." + std::to_string(l) + ".";
-        L.in_norm = upload(by_name, pre + "input_layernorm.weight", dd);
-        L.post_norm = upload(by_name, pre + "post_attention_layernorm.weight", dd);
         L.wk = upload(by_name, pre + "self_attn.k_proj.weight", kvd * dd);
         L.wv = upload(by_name, pre + "self_attn.v_proj.weight", kvd * dd);
-        L.qn = upload(by_name, pre + "self_attn.q_norm.weight", kHeadDim);
-        L.kn = upload(by_name, pre + "self_attn.k_norm.weight", kHeadDim);
         const bool mats = mat(pre + "self_attn.q_proj.weight", qd, dd, L.wq, L.q8, fp8) &&
                           mat(pre + "self_attn.o_proj.weight", dd, qd, L.wo, L.o8, out8) &&
                           mat(pre + "mlp.gate_proj.weight", ff, dd, L.gate, L.gate8, fp8) &&
                           mat(pre + "mlp.up_proj.weight", ff, dd, L.up, L.up8, fp8) &&
                           mat(pre + "mlp.down_proj.weight", dd, ff, L.down, L.down8, out8);
-        L.k_cache = dev<half>(static_cast<size_t>(cap) * kvd);
-        L.v_cache = dev<half>(static_cast<size_t>(cap) * kvd);
-        if (!mats || !all_set({L.in_norm, L.post_norm, L.wk, L.wv, L.qn, L.kn, L.k_cache, L.v_cache}))
-            return "layer " + std::to_string(l) + ": tensor missing / mis-shaped, or out of VRAM";
+        if (!mats || !L.wk || !L.wv)
+            return pre + "matrix missing, not BF16, mis-shaped, or out of VRAM";
+    }
+    return "";
+}
+
+// The host-side embedding table: BF16 or NVFP4 rows in the checkpoint mapping (embed_row).
+bool DSparkDrafter::Impl::map_embedding(const std::map<std::string, const RawTensor*>& by_name) {
+    const auto it = by_name.find("embed_tokens.weight");
+    if (it == by_name.end())
+        return false;
+    if (it->second->dtype == "BF16" && it->second->numel() == static_cast<int64_t>(vocab) * d)
+        embed_bf16 = static_cast<const uint16_t*>(it->second->data);
+    else
+        embed_nv4 = host_nvfp4(by_name, "embed_tokens.weight", vocab, d);
+    return embed_bf16 || embed_nv4.w;
+}
+
+std::string DSparkDrafter::Impl::upload_weights() {
+    std::map<std::string, const RawTensor*> by_name;
+    for (const RawTensor& rt : st.tensors())
+        by_name[rt.name] = &rt;
+    if (!by_name.contains("lm_head.weight") || !by_name.contains("embed_tokens.weight"))
+        if (std::string err = borrow_target_tensors(by_name); !err.empty())
+            return err;
+    nv4 = dflash2 && is_nvfp4(by_name);
+    fp8 = fp8 && !nv4;
+    layers.resize(static_cast<size_t>(n_layers));
+    if (std::string err = nv4 ? upload_layers_nvfp4(by_name) : upload_matrices_bf16(by_name); !err.empty())
+        return err;
+    const size_t cache_elems = static_cast<size_t>(cap) * kv_dim();
+    hidden_norm = upload(by_name, "hidden_norm.weight", d);
+    norm = upload(by_name, "norm.weight", d);
+    if (!all_set({hidden_norm, norm}))
+        return "hidden_norm / norm missing, not BF16, or mis-shaped";
+    for (size_t l = 0; l < layers.size(); ++l) {
+        Layer& L = layers[l];
+        const std::string pre = "layers." + std::to_string(l) + ".";
+        L.in_norm = upload(by_name, pre + "input_layernorm.weight", d);
+        L.post_norm = upload(by_name, pre + "post_attention_layernorm.weight", d);
+        L.qn = upload(by_name, pre + "self_attn.q_norm.weight", kHeadDim);
+        L.kn = upload(by_name, pre + "self_attn.k_norm.weight", kHeadDim);
+        L.k_cache = dev<half>(cache_elems);
+        L.v_cache = dev<half>(cache_elems);
+        if (!all_set({L.in_norm, L.post_norm, L.qn, L.kn, L.k_cache, L.v_cache}))
+            return pre + "norm missing / mis-shaped, or out of VRAM";
     }
     if (std::string err = upload_dflash2(by_name); !err.empty())
         return err;
-    auto eit = by_name.find("embed_tokens.weight");
-    if (eit == by_name.end() || eit->second->dtype != "BF16" ||
-        eit->second->numel() != static_cast<int64_t>(vocab) * d)
-        return "embed_tokens missing or mis-shaped";
-    embed_bf16 = static_cast<const uint16_t*>(eit->second->data);
-    return "";
+    return map_embedding(by_name) ? "" : "embed_tokens missing, neither BF16 nor NVFP4, or mis-shaped";
 }
 
 std::string DSparkDrafter::Impl::alloc_scratch(cudaStream_t stream) {
@@ -390,8 +417,7 @@ std::string DSparkDrafter::Impl::alloc_scratch(cudaStream_t stream) {
     h_params = pin_params.as<int>();
     if (!all_set({h_anchor, h_ids, h_params}))
         return "pinned host scratch allocation failed";
-    for (int i = 0; i < d; ++i)
-        h_anchor[i] = bf16_to_half(embed_bf16[(static_cast<int64_t>(mask_id) * d) + i]);
+    embed_row(mask_id, h_anchor);
     if (cudaMemcpyAsync(mask_emb, h_anchor, d * sizeof(half), cudaMemcpyHostToDevice, stream) !=
             cudaSuccess ||
         cudaStreamSynchronize(stream) != cudaSuccess)
@@ -408,6 +434,8 @@ std::string DSparkDrafter::load(VRAMAllocator& alloc, const std::string& dir, in
     p->graph = opt.graph;
     p->stream = stream;
     p->target_path = opt.target_path;
+    if (opt.target_head)
+        p->nv_head = *opt.target_head;
     std::ifstream cf(dir + "/config.json");
     if (!cf)
         return "no " + dir + "/config.json";
@@ -480,17 +508,25 @@ void DSparkDrafter::append_ctx(const half* feat, int ld, int n, int pos0, cudaSt
     // fc in FP32 out, then hidden_norm to FP16: Qwen3-8B residual features reach 7096 and the z-lab b16 fc
     // (absmax 6.56) overflowed an FP16 fc output (48 of 65536 inf on a 16-row prompt, every draft NaN).
     Tensor tt = t2(P.t32, n, P.d, QType::F32);
-    gemm(t2(const_cast<half*>(feat), n, ld), t2(P.fc, P.d, ld), tt, 1.0f, 0.0f, stream);
+    if (P.nv4)
+        P.nv_out32(P.nv_fc, feat, P.t32, n, stream);
+    else
+        gemm(t2(const_cast<half*>(feat), n, ld), t2(P.fc, P.d, ld), tt, 1.0f, 0.0f, stream);
     Tensor tn = t2(P.tn, n, P.d);
     rms_norm_rows(P.t32, P.hidden_norm, nullptr, P.tn, n, P.d, P.eps,
                   stream);  // compute/rms_norm_rows.h (D-14)
-    for (auto& L : P.layers) {
+    for (size_t l = 0; l < P.layers.size(); ++l) {
+        const auto& L = P.layers[l];
         half* k = L.k_cache + (static_cast<size_t>(row0) * kvd);
         half* v = L.v_cache + (static_cast<size_t>(row0) * kvd);
         Tensor kt = t2(k, n, kvd);
         Tensor vt = t2(v, n, kvd);
-        gemm(tn, t2(L.wk, kvd, P.d), kt, 1.0f, 0.0f, stream);
-        gemm(tn, t2(L.wv, kvd, P.d), vt, 1.0f, 0.0f, stream);
+        if (P.nv4) {
+            P.nv_kv(l, P.tn, k, v, n, stream);
+        } else {
+            gemm(tn, t2(L.wk, kvd, P.d), kt, 1.0f, 0.0f, stream);
+            gemm(tn, t2(L.wv, kvd, P.d), vt, 1.0f, 0.0f, stream);
+        }
         P.head_norm_rope(k, n, kvd, P.nkv, L.kn, stream);
     }
     for (int i = 0; i < n; ++i)
@@ -598,8 +634,7 @@ std::vector<int32_t> DSparkDrafter::propose(int32_t anchor, int pos, cudaStream_
     if (anchor < 0 || anchor >= P.vocab || n_ctx + P.block > P.cap)
         return out;
     // The previous propose synced: the pinned inputs are free to overwrite.
-    for (int i = 0; i < P.d; ++i)
-        P.h_anchor[i] = bf16_to_half(P.embed_bf16[(static_cast<int64_t>(anchor) * P.d) + i]);
+    P.embed_row(anchor, P.h_anchor);
     P.h_params[0] = pos;
     P.h_params[1] = n_ctx;
     // Windowed: the launch's key 0 and its context key count (dspark_attention d_first / d_ctx).

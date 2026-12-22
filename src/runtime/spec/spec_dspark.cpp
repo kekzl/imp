@@ -11,6 +11,7 @@
 #include "exec/executor.h"
 #include "model/model.h"
 #include "runtime/dspark_drafter.h"
+#include "quant/nvfp4_quant.h"
 #include "runtime/request.h"
 
 #include <cuda_fp16.h>
@@ -39,7 +40,12 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     }
     auto dr = std::make_unique<DSparkDrafter>();
     const int max_ctx = svc_.rt.max_seq_len > 0 ? svc_.rt.max_seq_len : mc.max_seq_len;
-    const DSparkOptions opt{.graph = svc_.rt.cuda_graphs, .target_path = svc_.model->source_path()};
+    NvFP4QuantResult head;  // Muse Glimmer folds output_multiplier into the resident head's scale
+    const bool shared = svc_.executor->quant_pipeline().lm_head_nvfp4_view(head);
+    head.tensor_scale /= mc.output_multiplier;
+    const DSparkOptions opt{.graph = svc_.rt.cuda_graphs,
+                            .target_path = svc_.model->source_path(),
+                            .target_head = shared ? &head : nullptr};
     if (std::string err = dr->load(svc_.vram, dir, mc.d_model, mc.n_layers, max_ctx, svc_.decode_stream, opt);
         !err.empty()) {
         IMP_LOG_ERROR("speculative.dspark_model %s: %s", dir.c_str(), err.c_str());

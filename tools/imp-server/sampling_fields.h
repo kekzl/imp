@@ -31,7 +31,7 @@ struct SamplingFields {
     bool ignore_eos = false;    // vLLM-style: run to max_tokens, never stop on EOS (benchmarks)
     bool cache_prompt = false;  // pin the prompt's KV blocks (llama.cpp field, Anthropic cache_control)
     std::string session_id;     // agent session (#2407): pins the prompt blocks across turns
-    bool temperature_explicit = false, top_p_explicit = false, top_k_explicit = false,
+    bool temperature_explicit = false, top_p_explicit = false, top_k_explicit = false, min_p_explicit = false,
          rep_pen_explicit = false;
 
     // #2462: the loaded model's defaults (imp::resolve_sampling_defaults, as imp-cli) replace the
@@ -43,6 +43,8 @@ struct SamplingFields {
             top_p = d.top_p;
         if (!top_k_explicit)
             top_k = d.top_k;
+        if (!min_p_explicit)
+            min_p = d.min_p;
         if (!rep_pen_explicit)
             repetition_penalty = d.repetition_penalty;
     }
@@ -152,6 +154,7 @@ inline void parse_sampling_fields(const nlohmann::ordered_json& body, float defa
     out.temperature_explicit = body.contains("temperature");
     out.top_p_explicit = body.contains("top_p");
     out.top_k_explicit = body.contains("top_k");
+    out.min_p_explicit = body.contains("min_p");
     out.rep_pen_explicit = body.contains("repetition_penalty");
 }
 

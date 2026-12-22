@@ -375,6 +375,23 @@ std::vector<std::string> unread_key_lines(const std::string& path, const std::st
     return out;
 }
 
+bool unread_line_matters(const std::string& line) {
+    if (line.find("tokenizer_config.json") != std::string::npos || line.find("vision") != std::string::npos ||
+        line.find("audio") != std::string::npos)
+        return false;
+    const size_t at = line.find(" keys not read: ");
+    if (at == std::string::npos)
+        return false;
+    const std::string names = ", " + line.substr(at + 16) + ",";
+    for (const char* key :
+         {"model_max_length", "max_position_embeddings", "max_sequence_length", "norm_topk_prob",
+          "moe_renormalize", "sliding_window", "rope_theta", "rope_scaling", "rope_parameters", "layer_types",
+          "attn_logit_softcapping", "final_logit_softcapping"})
+        if (names.find(", " + std::string(key) + ",") != std::string::npos)
+            return true;
+    return false;
+}
+
 void log_unread_keys(const std::string& path, const std::string& section, const JValue& obj) {
     for (const std::string& line : unread_key_lines(path, section, obj)) {
         {
@@ -382,7 +399,10 @@ void log_unread_keys(const std::string& path, const std::string& section, const 
             if (!g_unread_logged.insert(line).second)
                 continue;
         }
-        IMP_LOG_INFO("%s", line.c_str());
+        if (unread_line_matters(line))
+            IMP_LOG_WARN("%s", line.c_str());
+        else
+            IMP_LOG_INFO("%s", line.c_str());
     }
 }
 

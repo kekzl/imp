@@ -52,8 +52,9 @@ struct Speculative {
     // "" = off.
     std::string ngram_corpus;
     // DSpark / DFlash / DFlash2 block drafter checkpoint directory (deepseek-ai/dflash_qwen3_8b_block7,
-    // z-lab/Qwen3-8B-DFlash-b16, RadixArk/Qwen4-35B-A3B-Dflash2: 7 drafts, embed / lm_head from the target):
-    // drafts from the target's hidden states for one request while it decodes alone; the batch stays.
+    // z-lab/Qwen3-8B-DFlash-b16, RadixArk/Qwen4-35B-A3B-Dflash2: 7 drafts,
+    // Muse-Glimmer-1.5-30B-NVFP4-assistant: 15; embed / lm_head from the target): drafts from the target's
+    // hidden states for one request while it decodes alone; the batch stays.
     // "" = off.
     std::string dspark_model;
     // Longer suffix matches trade draft frequency for precision, and precision
