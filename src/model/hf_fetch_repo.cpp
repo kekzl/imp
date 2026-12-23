@@ -39,6 +39,11 @@ std::string join_names(const std::vector<std::string>& names, size_t limit = 20)
 }
 
 bool is_safetensors_set_member(const std::string& name) {
+    // The loader reads these from a subfolder: Qwen4's only tokenizer.json and chat template, and the
+    // pooling mode of an embedding model.
+    if (name == "tokenizer-compat/tokenizer.json" || name == "tokenizer-compat/tokenizer_config.json" ||
+        name == "tokenizer-compat/chat_template.jinja" || name == "1_Pooling/config.json")
+        return true;
     if (name.contains('/'))
         return false;
     return ends_with(name, ".safetensors") || ends_with(name, ".json") || ends_with(name, ".jinja") ||

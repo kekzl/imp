@@ -15,8 +15,8 @@ namespace {
 // gets the ratio yarn_get_mscale(factor,mscale)/yarn_get_mscale(factor,mscale_all_dim).
 // For V2-Lite both are 0.707 so the rope ratio is exactly 1.0; V3 may differ.
 void parse_mla_mscale(const JValue& eff, ModelConfig& cfg) {
-    const JValue* rs = jobj_find(eff, "rope_scaling");
-    if (!rs || rs->type != JType::OBJECT)
+    const JValue* rs = rope_scaling_object(eff);
+    if (!rs)
         return;
     float mscale = 1.0f, mscale_all_dim = 1.0f;
     bool has_mscale = jobj_get_float(*rs, "mscale", mscale);

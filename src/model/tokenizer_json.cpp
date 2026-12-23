@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -156,7 +157,10 @@ bool apply_pretok_step(const JValue& pt, const std::string& step_type, std::stri
     if (step_type == "Metaspace") {
         type = "spm";
         const JValue* prefix = jobj_find(pt, "add_prefix_space");
-        if (prefix && prefix->type == JType::NUMBER)
+        std::string scheme;  // newer spelling: "always", "first", "never"
+        if (jobj_get_string(pt, "prepend_scheme", scheme))
+            add_space_prefix = scheme != "never";
+        else if (prefix && prefix->type == JType::NUMBER)
             add_space_prefix = (prefix->num_val != 0.0);
         return true;
     }
@@ -208,6 +212,41 @@ bool normalizer_replaces_space_with_metaspace(const JValue& root) {
     return from == " " && to == "\xe2\x96\x81";
 }
 
+// encode_spm merges by token score. A BPE vocab carries none: the merge rank is the score, as in the
+// SentencePiece model these files were converted from. All 0, pairs merged left to right.
+std::vector<float> merge_rank_scores(size_t vocab_size,
+                                     const std::unordered_map<std::string, int>& merge_ranks,
+                                     const std::unordered_map<std::string, int32_t>& token_to_id) {
+    std::vector<float> scores(vocab_size, std::numeric_limits<float>::lowest());
+    for (const auto& [key, rank] : merge_ranks) {
+        const size_t sp = key.find(' ');
+        if (sp == std::string::npos)
+            continue;
+        if (const auto it = token_to_id.find(key.substr(0, sp) + key.substr(sp + 1));
+            it != token_to_id.end()) {
+            float& score = scores[static_cast<size_t>(it->second)];
+            score = std::max(score, -static_cast<float>(rank));
+        }
+    }
+    return scores;
+}
+
+// Llama-2 / Mistral-7B-v0.1 layout: no pre_tokenizer, normalizer Sequence[Prepend "▁", Replace " " -> "▁"].
+bool normalizer_prepends_metaspace(const JValue& root) {
+    const JValue* norm = jobj_find(root, "normalizer");
+    const JValue* steps = norm && norm->type == JType::OBJECT ? jobj_find(*norm, "normalizers") : nullptr;
+    if (!steps || steps->type != JType::ARRAY)
+        return false;
+    bool prepends = false;
+    for (const auto& step : steps->arr) {
+        std::string type, text;
+        if (step.type == JType::OBJECT && jobj_get_string(step, "type", type) && type == "Prepend" &&
+            jobj_get_string(step, "prepend", text) && text == "\xe2\x96\x81")
+            prepends = true;
+    }
+    return prepends;
+}
+
 // Unigram model.vocab as an array of [token, score], index = id.
 void read_unigram_vocab(const JValue& uni_vocab, std::vector<std::string>& vocab, std::vector<float>& scores,
                         std::unordered_map<std::string, int32_t>& token_to_id) {
@@ -225,6 +264,20 @@ void read_unigram_vocab(const JValue& uni_vocab, std::vector<std::string>& vocab
         }
     }
     IMP_LOG_INFO("tokenizer.json: loaded %zu Unigram vocab entries", uni_vocab.arr.size());
+}
+
+// BPE whose normalizer writes U+2581: Gemma-4 (Replace only) or Llama-2 (Prepend + Replace, no
+// pre_tokenizer).
+void apply_metaspace_normalizer(const JValue& root, std::string& type, bool& add_space_prefix,
+                                bool& prefix_every_piece) {
+    if (type != "gpt2" && normalizer_replaces_space_with_metaspace(root)) {
+        type = "gemma4";
+        add_space_prefix = false;
+    } else if (type == "gpt2" && normalizer_prepends_metaspace(root)) {
+        type = "spm";
+        add_space_prefix = true;
+        prefix_every_piece = true;  // a normalizer runs on each text between special tokens
+    }
 }
 
 }  // namespace
@@ -285,9 +338,10 @@ bool Tokenizer::load(const std::string& path) {
     const JValue* pre_tok = jobj_find(root, "pre_tokenizer");
     apply_pre_tokenizer_type(pre_tok, model_type, type_, add_space_prefix_);
 
-    if (model_type == "BPE" && type_ != "gpt2" && normalizer_replaces_space_with_metaspace(root)) {
-        type_ = "gemma4";
-        add_space_prefix_ = false;
+    if (model_type == "BPE") {
+        apply_metaspace_normalizer(root, type_, add_space_prefix_, prefix_every_piece_);
+        if (type_ == "spm")
+            scores_ = merge_rank_scores(vocab_.size(), merge_ranks_, token_to_id_);
     }
 
     // For Unigram models, populate scores from model.vocab (array of [token, score])

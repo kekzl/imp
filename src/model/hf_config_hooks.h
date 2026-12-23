@@ -20,6 +20,8 @@ using HfConfigHook = bool (*)(const JValue& root, const JValue& eff, ModelConfig
 // Arch-independent parsers (hf_config_generic.cpp), in load_config order.
 [[nodiscard]] bool parse_hf_core_dims(const JValue& eff, ModelConfig& cfg);
 [[nodiscard]] bool parse_hf_rope(const JValue& eff, ModelConfig& cfg);
+// `rope_scaling`, else a `rope_parameters` that names a type; nullptr without either.
+[[nodiscard]] const JValue* rope_scaling_object(const JValue& eff);
 void parse_hf_ffn(const JValue& root, const JValue& eff, ModelConfig& cfg);
 void parse_hf_moe(const JValue& eff, ModelConfig& cfg);
 void parse_hf_tristate_flags(const JValue& root, const JValue& eff, ModelConfig& cfg);

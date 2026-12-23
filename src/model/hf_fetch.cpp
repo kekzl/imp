@@ -21,7 +21,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* kCompleteMarker = ".imp_fetch_complete";
+// New name = the file selection grew: a snapshot with the old marker is listed again and completed.
+constexpr const char* kCompleteMarker = ".imp_fetch_complete_v2";
+constexpr const char* kOldCompleteMarker = ".imp_fetch_complete";
 constexpr size_t kMaxErrorBody = 4096;
 constexpr size_t kMaxApiBody = size_t{64} << 20;
 
@@ -342,7 +344,8 @@ std::string sha256_file(const std::string& path) {
 namespace {
 
 // Offline first: a completed fetch of this selection answers with no network request.
-std::string cached_path(const std::string& repo_dir, const std::string& rev, const std::string& file) {
+std::string cached_path(const std::string& repo_dir, const std::string& rev, const std::string& file,
+                        const char* complete_marker = kCompleteMarker) {
     const std::string commit = is_commit_sha(rev) ? rev : read_first_line(repo_dir + "/refs/" + rev);
     if (!is_commit_sha(commit))
         return "";
@@ -351,8 +354,8 @@ std::string cached_path(const std::string& repo_dir, const std::string& rev, con
     if (!file.empty()) {
         if (fs::is_regular_file(snap + "/" + file))
             hit = snap + "/" + file;
-    } else if (fs::is_regular_file(snap + "/" + kCompleteMarker)) {
-        const std::string rel = read_first_line(snap + "/" + kCompleteMarker);
+    } else if (fs::is_regular_file(snap + "/" + complete_marker)) {
+        const std::string rel = read_first_line(snap + "/" + complete_marker);
         hit = (rel.empty() || rel == ".") ? snap : snap + "/" + rel;
     }
     return (!hit.empty() && fs::exists(hit)) ? hit : "";
@@ -462,8 +465,18 @@ FetchResult fetch(const HfUri& uri, const FetchOptions& opt) {
     RepoInfo info;
     std::vector<RepoFile> files;
     std::string load_rel;
-    if (!plan_fetch(uri, opt, rev, info, files, load_rel, r.error))
+    if (!plan_fetch(uri, opt, rev, info, files, load_rel, r.error)) {
+        const std::string old = cached_path(repo_dir, rev, uri.file, kOldCompleteMarker);
+        if (old.empty())
+            return r;
+        IMP_LOG_WARN(
+            "hf-fetch: %s; using the older download %s, which may lack tokenizer-compat/ or 1_Pooling/",
+            r.error.c_str(), old.c_str());
+        r = FetchResult{};
+        r.ok = r.cache_hit = true;
+        r.path = old;
         return r;
+    }
 
     const std::string snap = repo_dir + "/snapshots/" + info.commit;
     std::error_code ec;

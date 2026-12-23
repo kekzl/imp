@@ -21,6 +21,12 @@ std::optional<int> parse_args(int argc, char** argv, Options& opt) {
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : std::string(); };
+        // "" means "off" for these four: `--calib "$UNSET"` exported without calibration, exit 0.
+        const bool needs_value = a == "--calib" || a == "--gptq" || a == "--fp8-keep" || a == "--fp8-score";
+        if (needs_value && (i + 1 >= argc || argv[i + 1][0] == '\0')) {
+            fprintf(stderr, "imp-quantize: %s needs a value\n", a.c_str());
+            return imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);
+        }
         if (a == "--model")
             opt.in_dir = next();
         else if (a == "--out")

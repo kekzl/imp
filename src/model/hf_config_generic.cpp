@@ -27,6 +27,8 @@ void parse_granite_multipliers(const JValue& eff, ModelConfig& cfg) {
     set_granite_multipliers(cfg, attn, emb, res, logits);
 }
 
+}  // namespace
+
 // RoPE scaling block: `rope_scaling`, else transformers 5 `rope_parameters` when it names a type
 // (Ministral 3 carries YaRN only there; a theta-only rope_parameters is not a scaling block).
 const JValue* rope_scaling_object(const JValue& eff) {
@@ -38,6 +40,8 @@ const JValue* rope_scaling_object(const JValue& eff) {
         return rp;
     return nullptr;
 }
+
+namespace {
 
 // original_max_position_embeddings of the scaling object, else of the config root (Phi-3, Phi-4-mini), else
 // `other`.

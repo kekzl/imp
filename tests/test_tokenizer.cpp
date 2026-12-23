@@ -1027,7 +1027,7 @@ TEST(TokenizerNormalizer, Gemma4JsonIsTheGemma4Tokenizer) {
     };
     Tokenizer gemma = load("\xe2\x96\x81");
     EXPECT_EQ(gemma.type(), "gemma4");
-    EXPECT_FALSE(gemma.add_space_prefix());
+    EXPECT_EQ(gemma.encode("a"), (std::vector<int32_t>{0}));  // no U+2581 in front
     EXPECT_NE(load("x").type(), "gemma4");
 }
 

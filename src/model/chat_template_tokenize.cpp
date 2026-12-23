@@ -143,7 +143,7 @@ std::vector<int32_t> ChatTemplate::tokenize_rendered(const Tokenizer& tok, const
         }
         std::string segment = rendered.substr(pos, seg_end - pos);
         if (!segment.empty()) {
-            auto ids = tok.encode(segment, true);  // no_prefix=true for template segments
+            auto ids = tok.encode(segment, /*no_prefix=*/!tok.prefix_every_piece());
             result.insert(result.end(), ids.begin(), ids.end());
         }
         pos = next;
