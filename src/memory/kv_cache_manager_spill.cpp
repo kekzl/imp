@@ -24,8 +24,8 @@ bool KVCacheManager::enable_host_spill(size_t budget_bytes, bool auto_sized) {
                        ? p
                        : nullptr;
         });
-        if (!spill->enabled() || !spill_stream_.create())
-            why = "pinned alloc or stream create failed";
+        if (!spill->enabled() || !spill_stream_.create() || !compute_idle_.create())
+            why = "pinned alloc, stream or event create failed";
     }
     if (why) {
         // An auto-sized tier that cannot run is not a misconfiguration.
@@ -59,6 +59,13 @@ void KVCacheManager::spill_block_(int block_id, size_t hash) {
         host_spill_->abandon(key);
 }
 
+bool KVCacheManager::order_restores_after_compute_() {
+    if (spill_restores_pending_ || !compute_stream_)
+        return true;  // ordered by the first restore of this admission
+    return cudaEventRecord(compute_idle_.get(), compute_stream_) == cudaSuccess &&
+           cudaStreamWaitEvent(spill_stream_, compute_idle_.get(), 0) == cudaSuccess;
+}
+
 bool KVCacheManager::restore_spilled_(size_t hash, const KvChainLink* link, int block_id) {
     size_t key = 0;
     if (link != nullptr)
@@ -68,6 +75,11 @@ bool KVCacheManager::restore_spilled_(size_t hash, const KvChainLink* link, int 
     const void* src = host_spill_->find(key);
     if (!src)
         return false;
+    if (!order_restores_after_compute_()) {
+        IMP_LOG_ERROR("KV host spill: cannot order the restore behind the compute stream, block %d",
+                      block_id);
+        return false;
+    }
     // Pending even on failure: flush_spill_restores_ must retire the copies that did enqueue.
     spill_restores_pending_ = true;
     if (!kv_block_from_host(*cache_, src, block_id, spill_stream_)) {
