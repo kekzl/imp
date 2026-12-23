@@ -4,7 +4,6 @@
 
 #include "compute/l2_prefetch.h"
 #include "core/dispatch_policy.h"
-#include "core/logging.h"
 #include "exec/weight_caches.h"
 #include "exec/weight_handle.h"
 #include "model/model.h"
@@ -48,25 +47,7 @@ size_t add_rows(L2PrefetchRanges& r, const WeightRegistry& reg, TensorID id, siz
 
 }  // namespace
 
-bool DenseL2Prefetch::ready_() {
-    if (failed_)
-        return false;
-    if (side_ && forked_ && done_)
-        return true;
-    if (!side_.create() || !forked_.create() || !done_.create()) {
-        IMP_LOG_WARN("gemm.dense_l2_prefetch: side stream setup failed, no prefetch");
-        failed_ = true;
-        return false;
-    }
-    return true;
-}
-
-void DenseL2Prefetch::join(cudaStream_t stream) {
-    if (!pending_)
-        return;
-    IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(stream, done_, 0));
-    pending_ = false;
-}
+void DenseL2Prefetch::join(cudaStream_t stream) { side_.join(stream); }
 
 void DenseL2Prefetch::fork_attention(const ExecServices& svc, int layer, cudaStream_t stream) {
     join(stream);
@@ -78,13 +59,10 @@ void DenseL2Prefetch::fork_attention(const ExecServices& svc, int layer, cudaStr
     left -= add_rows(r, svc.registry, ly.wo_id, left, 100);
     const size_t gate = add_rows(r, svc.registry, ly.w_gate_id, left / 2, kLeadPercent);
     const size_t up = add_rows(r, svc.registry, ly.w_up_id, left / 2, kLeadPercent);
-    if (gate == 0 || up == 0 || !ready_())
+    if (gate == 0 || up == 0 || !side_.begin(stream, "gemm.dense_l2_prefetch"))
         return;
-    IMP_CUDA_CHECK_LOG(cudaEventRecord(forked_, stream));
-    IMP_CUDA_CHECK_LOG(cudaStreamWaitEvent(side_, forked_, 0));
-    l2_prefetch_ranges(r, kBlocks, side_, kSleepNs);
-    IMP_CUDA_CHECK_LOG(cudaEventRecord(done_, side_));
-    pending_ = true;
+    l2_prefetch_ranges(r, kBlocks, side_.stream(), kSleepNs);
+    side_.end();
 }
 
 }  // namespace imp

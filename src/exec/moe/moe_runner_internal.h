@@ -27,12 +27,6 @@ struct MoeRouteQuantOut;  // compute/moe_route_quant.h
 [[nodiscard]] MoeRouteQuantOut gate_up_route_quant(const ExecServices& svc, int layer,
                                                    const MoeFfnContext& ctx, bool grouped_rows);
 
-// Several MoE prefill paths read routing metadata on the host (D2H+sync)
-// to size per-expert GEMMs. Under an active stream capture that sync fails
-// SILENTLY, the host reads uninitialized offsets, and the recorded graph
-// launches expert GEMMs with garbage geometry -> misaligned address at
-// launch (#855 class, root-caused on Nemotron-H NVFP4 in #847). Only the
-// grouped NVFP4 device-args path records cleanly; every host-args path must fail the capture loudly (#858).
 // moe_gather into ws.gathered unless ctx.moe_gather_done: a path that reads it after moe_skip_gather_ skipped
 // it.
 inline void moe_gather_if_skipped(MoEWorkspace& ws, QType dt, MoeFfnContext& ctx, cudaStream_t stream) {
@@ -44,6 +38,12 @@ inline void moe_gather_if_skipped(MoEWorkspace& ws, QType dt, MoeFfnContext& ctx
     ctx.moe_gather_done = true;
 }
 
+// Several MoE prefill paths read routing metadata on the host (D2H+sync)
+// to size per-expert GEMMs. Under an active stream capture that sync fails
+// SILENTLY, the host reads uninitialized offsets, and the recorded graph
+// launches expert GEMMs with garbage geometry -> misaligned address at
+// launch (#855 class, root-caused on Nemotron-H NVFP4 in #847). Only the
+// grouped NVFP4 device-args path records cleanly; every host-args path must fail the capture loudly (#858).
 inline void moe_host_args_capture_guard(cudaStream_t stream) {
     cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(stream, &st) == cudaSuccess && st != cudaStreamCaptureStatusNone)
@@ -128,12 +128,12 @@ inline size_t expert_stride(const Tensor& packed, QType qtype) {
             cache.slots_per_layer_ >= kExpertProjCount * top_k);
 }
 
-// Does this layer's n==1 decode go to the host-resident NVFP4 slot path?
 // Decode rows (moe_slot_rows_fit) of device-resident NVFP4 experts through the n == 1 GEMVs, slot j =
 // row j / top_k: no permute, no activation quantize, same bits as each row alone.
 [[nodiscard]] bool device_slot_rows_ok(const TransformerLayer& ly, int n, int top_k, QType compute,
                                        bool bias_glu);
 
+// Does this layer's n==1 decode go to the host-resident NVFP4 slot path?
 // ONE definition, three readers (can_decode_fast, the residual-fusion
 // pre-check, run_moe_decode_fast) that must agree exactly. Deliberately
 // does NOT look at expert_up_packed: that tensor is only stamped for

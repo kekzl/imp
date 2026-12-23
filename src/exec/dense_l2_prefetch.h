@@ -3,9 +3,9 @@
 // gemm.dense_l2_prefetch (core/config/gemm.h): decode of dense NVFP4 layers, 1 to 32 rows. DRAM idles while
 // attention and the norms run; a side stream reads the next GEMV weights into L2 meanwhile.
 
-#include "core/cuda_raii.h"
 #include "core/tensor_kind.h"
 #include "exec/exec_services.h"
+#include "exec/l2_side_stream.h"
 
 #include <cuda_runtime.h>
 
@@ -29,13 +29,8 @@ private:
     // Per line round of 4096 lanes. Muse-Glimmer-1.5-30B 1 stream, 256 tokens: off 92.0, unpaced and 200
     // ns 91.7, 300 ns 95.7-96.7, 400 ns 94.8 tok/s.
     static constexpr unsigned kSleepNs = 300;
-    [[nodiscard]] bool ready_();
 
-    CudaStream side_;
-    CudaEvent forked_;
-    CudaEvent done_;
-    bool pending_ = false;
-    bool failed_ = false;
+    L2SideStream side_;
 };
 
 }  // namespace imp

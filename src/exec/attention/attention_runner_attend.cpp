@@ -5,6 +5,7 @@
 #include "core/dispatch_policy_fwd.h"
 #include "core/config/attention.h"
 #include "memory/device_alloc_all.h"
+#include "exec/workspace.h"
 #include "exec/attention/attention_runner.h"
 #include <stdexcept>
 #include "exec/executor_kernels.h"
@@ -154,6 +155,13 @@ void AttnLayerPass::split_output_gate() {
             throw std::runtime_error(
                 "attention output gate has no buffer: no recurrent layer ran before the first attention "
                 "layer, so the SSM z buffer it borrows was never carved (exec_ssm_z_cols())");
+        // Workspace::compute_shared_sizes charges these rows; a carve past the charge writes a foreign
+        // buffer.
+        IMP_CHECK(ex.svc_.facts.has_ssm ||
+                      static_cast<char*>(gate_rows) + (static_cast<size_t>(n) * q_actual_dim * es_q) <=
+                          static_cast<char*>(ex.svc_.ws.shared()) + ex.svc_.ws.shared_size(),
+                  "attention output gate: %d rows x %d end past the %zu-byte shared workspace", n,
+                  static_cast<int>(q_actual_dim), ex.svc_.ws.shared_size());
         int64_t gate_shape[2] = {static_cast<int64_t>(n), static_cast<int64_t>(q_actual_dim)};
         attn_gate_buf = Tensor(gate_rows, ex.svc_.compute_dtype, 2, gate_shape, true);
 

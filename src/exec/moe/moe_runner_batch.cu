@@ -22,7 +22,6 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cmath>
-#include <utility>
 #include <vector>
 
 namespace imp {
@@ -315,18 +314,93 @@ MoeRouteQuantOut gate_up_route_quant(const ExecServices& svc, int layer, const M
     return q;
 }
 
+// diagnostics.moe_expert_hist: per layer and expert, how often routing picked it.
+static void record_expert_hist(const ExecServices& svc, int layer, int n, int ne, int top_k,
+                               const MoeRoutingOwned& routing, cudaStream_t stream) {
+    if (svc.dispatch_policy().diagnostics.moe_expert_hist.empty())
+        return;
+    if (svc.moe.expert_hist.get() == nullptr) {
+        const int n_layers = svc.model->config().n_layers;
+        size_t bytes = static_cast<size_t>(n_layers) * ne * sizeof(unsigned int);
+        // vram_alloc, not cudaMalloc: I1 (docs/internals/MEMORY.md) keeps
+        // direct CUDA allocation out of everything but src/memory/, against
+        // a list that only shrinks. A diagnostic is no reason to grow it.
+        svc.moe.expert_hist = DeviceOwned<unsigned int>::allocate(svc.vram, bytes, "moe_expert_hist");
+        if (svc.moe.expert_hist.get() != nullptr) {
+            IMP_CUDA_CHECK_LOG(cudaMemsetAsync(svc.moe.expert_hist.get(), 0, bytes, stream));
+            svc.moe.hist_layers = n_layers;
+            svc.moe.hist_experts = ne;
+            svc.moe.hist_top_k = top_k;
+            IMP_LOG_INFO("moe expert histogram: recording %d layers x %d experts -> %s", n_layers, ne,
+                         svc.dispatch_policy().diagnostics.moe_expert_hist.c_str());
+        } else {
+            IMP_LOG_WARN("moe expert histogram: allocation failed - not recording");
+        }
+    }
+    // ne can differ per layer in principle; a mismatch would alias buckets,
+    // so refuse rather than record something that reads plausible.
+    if (svc.moe.expert_hist.get() != nullptr && ne == svc.moe.hist_experts && layer < svc.moe.hist_layers) {
+        int n_dec = n * top_k;
+        int threads = 256;
+        int blocks = (n_dec + threads - 1) / threads;
+        moe_expert_hist_kernel<<<blocks, threads, 0, stream>>>(static_cast<const int32_t*>(
+                                                                   routing.expert_indices.data),
+                                                               svc.moe.expert_hist.get(), n_dec, ne, layer);
+        IMP_CUDA_CHECK_LAUNCH();
+    }
+}
+
+// diagnostics.moe_expert_trace, decode rows only: a prefill call would append n * top_k ids behind one
+// record header, which the reader cannot split.
+static void record_expert_trace(const ExecServices& svc, int layer, int n, int top_k,
+                                const MoeRoutingOwned& routing, cudaStream_t stream) {
+    if (n != 1 || svc.dispatch_policy().diagnostics.moe_expert_trace.empty())
+        return;
+    if (svc.moe.expert_trace.get() == nullptr) {
+        // 8M ints ~= 32 MiB: 512 tokens x 48 layers x (1+8) is 221k, so this
+        // holds a very long run before the capacity guard bites.
+        svc.moe.trace_capacity = 8u << 20;
+        // One allocation: capacity ints of records, then capacity floats of routing
+        // weights (records * top_k < capacity, so every record's weights fit).
+        svc.moe.expert_trace = DeviceOwned<int>::allocate(
+            svc.vram, svc.moe.trace_capacity * (sizeof(int) + sizeof(float)), "moe_expert_trace");
+        svc.moe.trace_cursor = DeviceOwned<unsigned int>::allocate(svc.vram, sizeof(unsigned int),
+                                                                   "moe_trace_cursor");
+        if (svc.moe.expert_trace.get() != nullptr && svc.moe.trace_cursor.get() != nullptr) {
+            svc.moe.trace_weights = reinterpret_cast<float*>(svc.moe.expert_trace.get() +
+                                                             svc.moe.trace_capacity);
+            IMP_CUDA_CHECK_LOG(cudaMemsetAsync(svc.moe.trace_cursor.get(), 0, sizeof(unsigned int), stream));
+            svc.moe.trace_top_k = top_k;
+            IMP_LOG_INFO("moe expert trace: recording -> %s",
+                         svc.dispatch_policy().diagnostics.moe_expert_trace.c_str());
+        } else {
+            svc.moe.expert_trace.reset();
+            svc.moe.trace_cursor.reset();
+            IMP_LOG_WARN("moe expert trace: allocation failed - not recording");
+        }
+    }
+    if (svc.moe.expert_trace.get() != nullptr && top_k == svc.moe.trace_top_k) {
+        moe_expert_trace_kernel<<<1, 32, 0, stream>>>(
+            static_cast<const int32_t*>(routing.expert_indices.data),
+            static_cast<const float*>(routing.expert_weights.data), svc.moe.expert_trace.get(),
+            svc.moe.trace_weights, svc.moe.trace_cursor.get(),
+            static_cast<unsigned long long>(svc.moe.trace_capacity), top_k, layer);
+        IMP_CUDA_CHECK_LAUNCH();
+    }
+}
+
 // One decode row and per-slot rows read the routing in row order: no expert sort.
 static bool keeps_row_order(bool one_row, bool slot_rows) { return one_row || slot_rows; }
 
-void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
+bool MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
                                     const Tensor& router_in, bool fp32_gate_logits_ready,
                                     bool will_decode_fast, const void* router_bias_ptr, bool use_sigmoid,
-                                    bool norm_weights, MoeRoutingOwned& routing) {
+                                    bool norm_weights, MoeRoutingOwned& routing, const RouteRows& rows) {
     const auto& cfg = svc_.model->config();
     const auto& ly = svc_.model->layer(layer);
     const MoeGroupLimit grp{cfg.moe_n_group, cfg.moe_topk_group};
-    const bool unsorted = std::exchange(route_rows_unsorted_, false);  // phase 3, this call only
-    const bool few_rows = std::exchange(route_few_rows_, false);       // phase 3, this call only
+    const MoeRouteQuantOut* const gate_up_q = rows.gate_up_q;
+    const bool unsorted = rows.unsorted;
 
     auto run_topk = [&](const Tensor& logits_f32) {
         // gpt-oss (#547): router bias is a true LINEAR bias on the logits, added
@@ -348,15 +422,13 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
     // hide DRAM latency across warps. A real speedup needs K split across
     // several warps per row, an algorithm change.
     constexpr int kMaxFusedExperts = 8;
-    const MoeRouteQuantOut* gate_up_q = std::exchange(route_quant_, nullptr);  // phase 3, this call only
-    bool& quantized = route_quantized_;  // route_rows_fused wrote the gate/up input (gate_up_q)
-    quantized = false;
+    bool quantized = false;  // route_rows_fused wrote the gate/up input (gate_up_q)
 
     if (fp32_gate_logits_ready) {
         Tensor gate_logits_f32 = slice_rows(svc_.moe.gate_logits, n);
         run_topk(gate_logits_f32);
     } else if (router_fused_route(
-                   {.few_rows = few_rows,
+                   {.few_rows = rows.few_rows,
                     .gate_up_q = gate_up_q,
                     .in = &router_in,
                     .gate = &ly.moe_gate,
@@ -390,7 +462,7 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
         // Decode rows: router GEMM, fp16 top-k, permute + imbalance (+ gate/up quantize when quantized).
     } else {
         Tensor gate_logits_f32 = slice_rows(svc_.moe.gate_logits, n);
-        router_logits_unfused(svc_, ly.moe_gate, router_in, n, ne, d, few_rows,
+        router_logits_unfused(svc_, ly.moe_gate, router_in, n, ne, d, rows.few_rows,
                               static_cast<float*>(gate_logits_f32.data), stream);
 
         if (debug_forward_enabled() && layer == 0)
@@ -402,80 +474,9 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
     if (!quantized && !unsorted)
         record_moe_imbalance(svc_, layer, n, ne, routing, stream);
 
-    // Expert-activation histogram hooked HERE, at the end of the routing
-    // funnel, not inside run_topk: the fused gate+top-k decode branch above
-    // never calls run_topk, so a hook there would silently miss every single-token decode.
-    if (!svc_.dispatch_policy().diagnostics.moe_expert_hist.empty()) {
-        if (svc_.moe.expert_hist.get() == nullptr) {
-            int n_layers = cfg.n_layers;
-            size_t bytes = static_cast<size_t>(n_layers) * ne * sizeof(unsigned int);
-            // vram_alloc, not cudaMalloc: I1 (docs/internals/MEMORY.md) keeps
-            // direct CUDA allocation out of everything but src/memory/, against
-            // a list that only shrinks. A diagnostic is no reason to grow it.
-            svc_.moe.expert_hist = DeviceOwned<unsigned int>::allocate(svc_.vram, bytes, "moe_expert_hist");
-            if (svc_.moe.expert_hist.get() != nullptr) {
-                IMP_CUDA_CHECK_LOG(cudaMemsetAsync(svc_.moe.expert_hist.get(), 0, bytes, stream));
-                svc_.moe.hist_layers = n_layers;
-                svc_.moe.hist_experts = ne;
-                svc_.moe.hist_top_k = top_k;
-                IMP_LOG_INFO("moe expert histogram: recording %d layers x %d experts -> %s", n_layers, ne,
-                             svc_.dispatch_policy().diagnostics.moe_expert_hist.c_str());
-            } else {
-                IMP_LOG_WARN("moe expert histogram: allocation failed - not recording");
-            }
-        }
-        // ne can differ per layer in principle; a mismatch would alias buckets,
-        // so refuse rather than record something that reads plausible.
-        if (svc_.moe.expert_hist.get() != nullptr && ne == svc_.moe.hist_experts &&
-            layer < svc_.moe.hist_layers) {
-            int n_dec = n * top_k;
-            int threads = 256;
-            int blocks = (n_dec + threads - 1) / threads;
-            moe_expert_hist_kernel<<<blocks, threads, 0, stream>>>(static_cast<const int32_t*>(
-                                                                       routing.expert_indices.data),
-                                                                   svc_.moe.expert_hist.get(), n_dec, ne,
-                                                                   layer);
-            IMP_CUDA_CHECK_LAUNCH();
-        }
-    }
-
-    // Per-token expert trace, decode only: a prefill call routes n tokens at
-    // once and would append n*top_k behind a single record header, which the
-    // reader cannot split back apart. The per-token stream is what the cache is judged on anyway.
-    if (n == 1 && !svc_.dispatch_policy().diagnostics.moe_expert_trace.empty()) {
-        if (svc_.moe.expert_trace.get() == nullptr) {
-            // 8M ints ~= 32 MiB: 512 tokens x 48 layers x (1+8) is 221k, so this
-            // holds a very long run before the capacity guard bites.
-            svc_.moe.trace_capacity = 8u << 20;
-            // One allocation: capacity ints of records, then capacity floats of routing
-            // weights (records * top_k < capacity, so every record's weights fit).
-            svc_.moe.expert_trace = DeviceOwned<int>::allocate(
-                svc_.vram, svc_.moe.trace_capacity * (sizeof(int) + sizeof(float)), "moe_expert_trace");
-            svc_.moe.trace_cursor = DeviceOwned<unsigned int>::allocate(svc_.vram, sizeof(unsigned int),
-                                                                        "moe_trace_cursor");
-            if (svc_.moe.expert_trace.get() != nullptr && svc_.moe.trace_cursor.get() != nullptr) {
-                svc_.moe.trace_weights = reinterpret_cast<float*>(svc_.moe.expert_trace.get() +
-                                                                  svc_.moe.trace_capacity);
-                IMP_CUDA_CHECK_LOG(
-                    cudaMemsetAsync(svc_.moe.trace_cursor.get(), 0, sizeof(unsigned int), stream));
-                svc_.moe.trace_top_k = top_k;
-                IMP_LOG_INFO("moe expert trace: recording -> %s",
-                             svc_.dispatch_policy().diagnostics.moe_expert_trace.c_str());
-            } else {
-                svc_.moe.expert_trace.reset();
-                svc_.moe.trace_cursor.reset();
-                IMP_LOG_WARN("moe expert trace: allocation failed - not recording");
-            }
-        }
-        if (svc_.moe.expert_trace.get() != nullptr && top_k == svc_.moe.trace_top_k) {
-            moe_expert_trace_kernel<<<1, 32, 0, stream>>>(
-                static_cast<const int32_t*>(routing.expert_indices.data),
-                static_cast<const float*>(routing.expert_weights.data), svc_.moe.expert_trace.get(),
-                svc_.moe.trace_weights, svc_.moe.trace_cursor.get(),
-                static_cast<unsigned long long>(svc_.moe.trace_capacity), top_k, layer);
-            IMP_CUDA_CHECK_LAUNCH();
-        }
-    }
+    // Here, at the end of the funnel: the fused gate + top-k branch never calls run_topk.
+    record_expert_hist(svc_, layer, n, ne, top_k, routing, stream);
+    record_expert_trace(svc_, layer, n, top_k, routing, stream);
 
     // Per-expert weight scaling (Nemotron: scale = 2.5). A row routed by the resolve kernel (pending_route_)
     // gets it there.
@@ -501,6 +502,7 @@ void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d
             static_cast<const half*>(ly.expert_down_scale.data), static_cast<int>(n_weights));
         IMP_CUDA_CHECK_LAUNCH();
     }
+    return quantized;
 }
 
 }  // namespace imp

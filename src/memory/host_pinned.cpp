@@ -122,10 +122,8 @@ public:
                 chunks_.erase(it);
             }
         }
-        for (const auto& [off, len] : chunks) {
-            (void)len;
-            IMP_CUDA_CHECK_LOG(cudaHostUnregister(static_cast<char*>(host) + off));
-        }
+        for (const auto& chunk : chunks)
+            IMP_CUDA_CHECK_LOG(cudaHostUnregister(static_cast<char*>(host) + chunk.first));
         std::free(host);
     }
     void remember(void* host, std::vector<std::pair<size_t, size_t>> chunks) {

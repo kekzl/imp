@@ -4,8 +4,8 @@
 // side stream paces the next GDN layer's input weight into L2; that layer's input GEMV joins it first. The
 // last GDN layer joins at once, so no fork outlives a forward (graph capture included).
 
-#include "core/cuda_raii.h"
 #include "exec/exec_services.h"
+#include "exec/l2_side_stream.h"
 
 #include <cuda_runtime.h>
 
@@ -26,13 +26,8 @@ private:
     // pacing lags the step (154-247).
     static constexpr unsigned kSleepNs = 400;
     static constexpr int kPercent = 50;  // of the weight's leading bytes
-    [[nodiscard]] bool ready_();
 
-    CudaStream side_;
-    CudaEvent forked_;
-    CudaEvent done_;
-    bool pending_ = false;
-    bool failed_ = false;
+    L2SideStream side_;
 };
 
 }  // namespace imp

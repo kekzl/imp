@@ -18,7 +18,7 @@ namespace {
 constexpr int kThreads = 128;
 constexpr int kTileT = 16;  // tokens per thread
 
-// The original kernel's snapshot rows for one channel (rare: snap_count tokens per launch at most).
+// The snapshot rows for one channel (rare: snap_count tokens per launch at most).
 // Slab k, k * snap2_off bytes behind conv_snap, takes the window at snap_n + k rows.
 __device__ __forceinline__ void conv_snap_row(const ConvTileArgs& a, const half* x_in, float* conv_snap,
                                               int token, int ch, int real_n, int snap_n, int kernel_size) {
@@ -188,26 +188,11 @@ __global__ void ssm_conv1d_prefill_f32_silu_kernel(
         // Fused SiLU + FP32 output
         x_out_f32[(static_cast<int64_t>(token) * channels) + ch] = sum / (1.0f + expf(-sum));
 
-        // Conv window commit is ssm_conv1d_commit_kernel, launched after this grid. Same window
-        // at snap_n rows; its leading values come from the state BEFORE this chunk and must be
-        // read from the caller's pre-chunk copy, not conv_state: the commit above writes
-        // conv_state from a different block and nothing orders the two. Reading the live buffer
-        // here silently picks up whichever block ran first, dropping draft acceptance with no
-        // error anywhere.
-        const int slab = token - (snap_n - 1);
-        const bool later = snap2_off != 0 && snap_n > 0 && slab > 0 && slab < snap_count;
-        if (conv_snap && conv_prev && ((slab == 0 && snap_n != real_n) || later)) {
-            const int rows = token + 1;  // window as of this many rows
-            const float* src_state = conv_prev + (static_cast<int64_t>(ch) * kernel_size);
-            float* snap = reinterpret_cast<float*>(reinterpret_cast<char*>(conv_snap) +
-                                                   (later ? slab * snap2_off : int64_t(0))) +
-                          (static_cast<int64_t>(ch) * kernel_size);
-            for (int k = 0; k < kernel_size; k++) {
-                int src_t = rows - kernel_size + k;
-                snap[k] = (src_t >= 0) ? __half2float(x_in[(src_t * channels) + ch])
-                                       : src_state[src_t + kernel_size];
-            }
-        }
+        // The window at snap_n rows comes from conv_prev, the pre-chunk copy: ssm_conv1d_commit_kernel
+        // writes conv_state and nothing orders the two.
+        conv_snap_row(
+            {.channels = channels, .conv_prev = conv_prev, .snap2_off = snap2_off, .snap_count = snap_count},
+            x_in, conv_snap, token, ch, real_n, snap_n, kernel_size);
     }
 }
 

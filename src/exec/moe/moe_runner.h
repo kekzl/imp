@@ -134,12 +134,20 @@ private:
     // Computes MoE routing: gate logits (FP32 router fast-path for Gemma-4
     // already done by caller, signaled via fp32_gate_logits_ready) + topk
     // gating + per-expert weight scaling (Nemotron, Gemma-4). Caller passes
-    // pre-normalized router_in if !fp32_gate_logits_ready. Decode rows of the grouped NVFP4 path: the permute
-    // launch also writes route_quant_'s gate/up quantize (moe_route_quant.h) and sets route_quantized_.
-    void compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
-                             const Tensor& router_in, bool fp32_gate_logits_ready, bool will_decode_fast,
-                             const void* router_bias_ptr, bool use_sigmoid, bool norm_weights,
-                             MoeRoutingOwned& routing);
+    // pre-normalized router_in if !fp32_gate_logits_ready.
+    // Returns true when the permute launch also wrote rows.gate_up_q (moe_route_quant.h).
+    struct RouteRows {
+        const MoeRouteQuantOut* gate_up_q = nullptr;  // gate/up quantize of grouped NVFP4 decode rows
+        // Host-expert decode rows read only expert_indices / weights (2-8 rows, spec verify): no sort,
+        // permute or moe_imbalance_kernel (3.3 us per layer).
+        bool unsorted = false;
+        bool few_rows = false;  // route_few_rows()
+    };
+    [[nodiscard]] bool compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k,
+                                           const Tensor& router_in, bool fp32_gate_logits_ready,
+                                           bool will_decode_fast, const void* router_bias_ptr,
+                                           bool use_sigmoid, bool norm_weights, MoeRoutingOwned& routing,
+                                           const RouteRows& rows);
     // Top-k of the router logits; a softmax decode row bound for stage_dev_experts_ launches nothing:
     // the resolve kernel routes it (pending_route_, consumed there).
     void run_topk_or_defer_(int layer, const Tensor& logits, int top_k, bool sigmoid, bool normalize,
@@ -300,14 +308,6 @@ private:
         VramOwned<char> pf_x;  // [d_model] FP16, hc-norm router input (Qwen4Exp)
     } gather_overlap_;
     DevRouteTopk pending_route_{};
-    // Phase 3 -> compute_moe_routing: the gate/up quantize of the grouped NVFP4 decode rows (null = none);
-    // route_quantized_ = the permute launch wrote it (phase 3 copies it into MoeFfnContext).
-    const MoeRouteQuantOut* route_quant_ = nullptr;
-    bool route_quantized_ = false;
-    // Phase 3, this call only: host-expert decode rows read only expert_indices / weights (2-8 rows, spec
-    // verify), so the top-k skips the sort, the permute and moe_imbalance_kernel (3.3 us per layer).
-    bool route_rows_unsorted_ = false;
-    bool route_few_rows_ = false;  // phase 3 -> compute_moe_routing: route_few_rows()
 };
 
 }  // namespace imp

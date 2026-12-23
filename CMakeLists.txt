@@ -40,10 +40,10 @@ add_library(imp_warnings INTERFACE)
 # -Wshadow: 0 g++ findings across first-party host TUs (DISPATCH_cleanup B8); nvcc TUs excluded.
 target_compile_options(imp_warnings INTERFACE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-Wshadow>)
-# #2211: a dropped [[nodiscard]] status is a build error. nvcc front end: diag 2809.
+# Build errors: a dropped [[nodiscard]] status (#2211; nvcc diag 2809), a missing return (nvcc diag 940).
 target_compile_options(imp_warnings INTERFACE
-    $<$<COMPILE_LANGUAGE:CXX>:-Werror=unused-result>
-    $<$<COMPILE_LANGUAGE:CUDA>:--diag-error=2809>)
+    $<$<COMPILE_LANGUAGE:CXX>:-Werror=unused-result;-Werror=return-type>
+    $<$<COMPILE_LANGUAGE:CUDA>:--diag-error=2809,940>)
 # #2315: -Wunused-* is 0 across all first-party host TUs; errors keep it there.
 target_compile_options(imp_warnings INTERFACE
     $<$<COMPILE_LANGUAGE:CXX>:-Werror=unused-parameter;-Werror=unused-variable;-Werror=unused-but-set-variable;-Werror=unused-but-set-parameter;-Werror=unused-function;-Werror=unused-local-typedefs;-Werror=unused-value;-Werror=unused-label>)

@@ -1,7 +1,8 @@
-// moe_gate_topk_fused: the multi-block gate GEMV (buffers.gate_logits set) gives the same expert ids and
-// weight bits as the single-block phase 1, at the Qwen4-35B-A3B MTP router shape (256 x 2048, top-8,
-// softmax) and with sigmoid + score bias. Mutant: a perturbed x must change the routing.
+// moe_gate_topk_fused gives the expert ids and weight bits of gemv_gate_fp32 + moe_topk_gating, at the
+// Qwen4-35B-A3B MTP router shape (256 x 2048, top-8, softmax) and with sigmoid + score bias. Mutant: a
+// perturbed x must change the routing.
 
+#include "compute/gemm.h"
 #include "compute/moe_routing.h"
 
 #include <gtest/gtest.h>
@@ -50,6 +51,7 @@ protected:
         ASSERT_EQ(cudaMalloc(&d_w_, w.size() * sizeof(half)), cudaSuccess);
         ASSERT_EQ(cudaMalloc(&d_x_, D * sizeof(half)), cudaSuccess);
         ASSERT_EQ(cudaMalloc(&d_b_, E * sizeof(half)), cudaSuccess);
+        ASSERT_EQ(cudaMalloc(&d_logits_, E * sizeof(float)), cudaSuccess);
         cudaMemcpy(d_w_, w.data(), w.size() * sizeof(half), cudaMemcpyHostToDevice);
         cudaMemcpy(d_b_, b.data(), E * sizeof(half), cudaMemcpyHostToDevice);
     }
@@ -57,6 +59,7 @@ protected:
         cudaFree(d_w_);
         cudaFree(d_x_);
         cudaFree(d_b_);
+        cudaFree(d_logits_);
     }
     void set_x(uint32_t seed) {
         std::vector<half> x(D);
@@ -64,14 +67,17 @@ protected:
             x[i] = __float2half(unit(static_cast<uint32_t>(i), seed));
         cudaMemcpy(d_x_, x.data(), D * sizeof(half), cudaMemcpyHostToDevice);
     }
-    Out run(bool multi_block, bool sigmoid) {
-        float* keep = buf_.gate_logits;
-        if (!multi_block)
-            buf_.gate_logits = nullptr;
+    Out run(bool fused, bool sigmoid) {
         MoeRoutingResult r{};
-        moe_gate_topk_fused(d_w_, d_x_, E, D, TOPK, buf_, r, nullptr, sigmoid, true,
-                            sigmoid ? d_b_ : nullptr);
-        buf_.gate_logits = keep;
+        if (fused) {
+            moe_gate_topk_fused(d_w_, d_x_, E, D, TOPK, buf_, r, nullptr, sigmoid, true,
+                                sigmoid ? d_b_ : nullptr);
+        } else {
+            gemv_gate_fp32(d_w_, d_x_, d_logits_, E, D, nullptr, /*reference=*/true);
+            int64_t shape[2] = {1, E};
+            moe_topk_gating(Tensor(d_logits_, QType::F32, 2, shape, true), TOPK, buf_, r, nullptr, sigmoid,
+                            true, sigmoid ? d_b_ : nullptr, /*skip_sorting=*/true);
+        }
         EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
         Out o{std::vector<int32_t>(TOPK), std::vector<uint32_t>(TOPK)};
         cudaMemcpy(o.ids.data(), buf_.expert_indices, TOPK * sizeof(int32_t), cudaMemcpyDeviceToHost);
@@ -80,9 +86,10 @@ protected:
     }
     MoeRoutingBuffers buf_;
     half *d_w_ = nullptr, *d_x_ = nullptr, *d_b_ = nullptr;
+    float* d_logits_ = nullptr;
 };
 
-TEST_F(MoeGateTopkFused, MultiBlockLogitsGiveTheSameIdsAndWeightBits) {
+TEST_F(MoeGateTopkFused, MatchesGateGemvPlusTopkBitForBit) {
     for (uint32_t seed = 1; seed <= 16; ++seed) {
         set_x(seed);
         for (bool sigmoid : {false, true}) {

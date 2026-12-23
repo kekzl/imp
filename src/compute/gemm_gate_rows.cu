@@ -16,7 +16,6 @@ constexpr int kGateRowsThreads = 64;
 
 // n rows (<= kGateRowsMax) on one weight read: row r adds in gemv_gate_fp32_reg_kernel's per-lane order,
 // so each row's logits equal the n = 1 launch bit for bit (spec verify rows vs the decode step).
-constexpr int kGateRowsMax = 4;
 template <int kNI, int R>
 __global__ void __launch_bounds__(kGateRowsThreads) gemv_gate_fp32_rows_reg_kernel(const half* __restrict__ W,
                                                                                    const half* __restrict__ X,
@@ -83,7 +82,7 @@ static void launch_gate_rows_reg(const half* W, const half* X, float* Y, int M, 
 }
 
 void gemv_gate_fp32_rows(const half* W, const half* X, float* Y, int n, int M, int K, cudaStream_t stream) {
-    if (n >= 2 && n <= kGateRowsMax && K % 64 == 0) {
+    if (gemv_gate_rows_one_read(n, K)) {
         switch (K / 64) {
             case 32:
                 launch_gate_rows_reg<32>(W, X, Y, M, n, stream);
@@ -95,7 +94,8 @@ void gemv_gate_fp32_rows(const half* W, const half* X, float* Y, int n, int M, i
                 launch_gate_rows_reg<42>(W, X, Y, M, n, stream);
                 return;
             default:
-                break;
+                IMP_CHECK(false, "gemv_gate_fp32_rows: width %d passed gemv_gate_rows_one_read, no kernel",
+                          K);
         }
     }
     for (int r = 0; r < n; ++r)
