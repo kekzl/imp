@@ -78,7 +78,7 @@ constexpr bool mtp_bind_has_gap(int offset, int keep_pairs, bool ring_lost) {
     return offset > 0 && (ring_lost || keep_pairs < offset);
 }
 
-// sizeof(block_q8_1) (compute/gemm.h, static_assert in mtp_forward.cu).
+// sizeof(block_q8_1) (compute/gemm.h, static_assert in mtp_workspace.cpp).
 constexpr size_t kMtpQ8_1BlockBytes = 48;
 
 // Every input mtp_workspace_allocate sizes from, plus the two scratches enable adds after it.

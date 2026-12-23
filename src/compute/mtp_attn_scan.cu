@@ -1,5 +1,5 @@
 // MTP KV-cache softmax attention (draft path): one CTA per (query row, head), split-K for one row over
-// long contexts. Split from mtp_forward.cu.
+// long contexts. Split from the MTP kernels (mtp_kernels.cu).
 
 #include "compute/mtp_forward_internal.h"
 #include "core/logging.h"

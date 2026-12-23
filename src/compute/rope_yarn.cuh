@@ -1,7 +1,7 @@
 #pragma once
 // Shared YaRN RoPE device helpers: single source of truth for the frequency ramp +
 // blending math used by both the main forward (rope.cu) and the MTP mrope kernel
-// (mtp_forward.cu), so the two paths cannot drift (#897, #880).
+// (mtp_kernels.cu), so the two paths cannot drift (#897, #880).
 
 #include <cuda_runtime.h>
 
