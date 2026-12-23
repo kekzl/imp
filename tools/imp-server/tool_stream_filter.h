@@ -110,7 +110,8 @@ public:
                     if (!gemma_body_ && !parse_calls_ && stream_state_ != StreamState::REJECTED)
                         pump_streaming_(r);
 
-                    size_t close_pos = body_buf_.find(close_tag_);
+                    const ChatmlBodyEnd end = body_end_();
+                    const size_t close_pos = end.pos;
                     if (close_pos == std::string::npos)
                         return r;  // still collecting the body
 
@@ -151,15 +152,16 @@ public:
                         } else if (parsed) {
                             seg.kind = Segment::Kind::CALL;
                             r.push_back(std::move(seg));
-                        } else {
+                        } else if (!(body.empty() && (end.drift || after_drift_))) {
                             // Neither JSON nor a known fallback layout — restore
                             // the raw text (markers included) instead of dropping.
-                            append_text(r, open_text_ +
-                                               body_buf_.substr(0, close_pos + close_tag_.size()));
+                            // A blank body beside a drifted tag is only that tag.
+                            append_text(r, open_text_ + body_buf_.substr(0, end.next));
                         }
                     }
 
-                    piece = body_buf_.substr(close_pos + close_tag_.size());
+                    piece = body_buf_.substr(end.next);
+                    after_drift_ = end.drift;
                     body_buf_.clear();
                     open_text_.clear();
                     fn_name_.clear();
@@ -183,7 +185,8 @@ public:
     std::string finish() const {
         if (call_open())
             return std::string();
-        return tag_buf_ + open_text_ + body_buf_;
+        // An open tag that stood for a close tag is no text.
+        return tag_buf_ + (after_drift_ ? std::string() : open_text_) + body_buf_;
     }
 
     // finish_unclosed_call(): the call a stream left open at its end. "stop" (EOS) parses it whole,
@@ -260,6 +263,21 @@ private:
     // swallowing the cosmetic remainder), REJECTED (not a streamable JSON layout, buffer as before).
     enum class StreamState { PROBE, ARGS, TAIL, REJECTED };
 
+    ChatmlBodyEnd body_end_() {
+        if (close_tag_ == "</tool_call>") {
+            // The arguments are complete: an open tag ends the call even if the wrapper's '}' is missing.
+            if (stream_state_ == StreamState::TAIL) {
+                const size_t open = body_buf_.find("<tool_call>", args_end_);
+                if (open < body_buf_.find(close_tag_, args_end_))
+                    return {open, open, true};
+            }
+            if (stream_state_ != StreamState::ARGS)
+                return find_chatml_body_end(body_buf_, 0, drift_scanned_);
+        }
+        const size_t close = body_buf_.find(close_tag_);
+        return {close, close == std::string::npos ? close : close + close_tag_.size(), false};
+    }
+
     static void append_text(Result& r, std::string text) {
         if (text.empty())
             return;
@@ -274,6 +292,7 @@ private:
 
     void reset_streaming_() {
         stream_state_ = StreamState::PROBE;
+        drift_scanned_ = 0;
         args_emitted_ = 0;
         args_end_ = std::string::npos;
         depth_ = 0;
@@ -481,6 +500,8 @@ private:
     decltype(ToolTagScan::parse_body) parse_body_ = nullptr;  // BODY: dialect body parser
     decltype(ToolTagScan::parse_calls) parse_calls_ = nullptr;  // BODY: several calls in one body
     bool trim_ws_ = false;   // CONTENT: skip leading ws (right after a call)
+    bool after_drift_ = false;  // the last body ended at an open tag, which is held in open_text_
+    size_t drift_scanned_ = 0;  // find_chatml_body_end
 
     // Incremental-argument streaming state (BODY sub-state).
     StreamState stream_state_ = StreamState::PROBE;

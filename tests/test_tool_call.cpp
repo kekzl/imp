@@ -470,8 +470,9 @@ TEST(ToolCallChatML, DriftMissingCloseTagStillParses) {
         "<tool_call>{\"name\": \"a\", \"arguments\": {}}<tool_call>{\"name\": \"b\", "
         "\"arguments\": {}}</tool_call>";
     auto [content, calls] = parse_tool_calls_chatml(text, id);
-    EXPECT_GE(calls.size(), 1u);
+    ASSERT_EQ(calls.size(), 2u);
     EXPECT_EQ(calls[0].name, "a");
+    EXPECT_EQ(calls[1].name, "b");
 }
 
 // ---------------------------------------------------------------------------

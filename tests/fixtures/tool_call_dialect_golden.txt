@@ -49,13 +49,13 @@ scan|raw|s4|@43|k=2 cl=21 bs=32 close=</tool_call> gemma=0 fn=
 scan|raw|s4|@64|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|raw|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|raw|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
-parse|raw|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-parse|raw|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-stream|raw|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|raw|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|raw|s5|seed1|h=40c12b3fd26ab9d3
-stream|raw|s5|seed2|h=83a61f4eb082a9ab
-stream|raw|s5|seed3|h=2ed6e6485f376d3f
+parse|raw|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+parse|raw|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+stream|raw|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|raw|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|raw|s5|seed1|h=9f11a1bb35159b2f
+stream|raw|s5|seed2|h=126fafa73461ea91
+stream|raw|s5|seed3|h=e4ce119f3dfa6bf8
 scan|raw|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|raw|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|raw|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
@@ -619,13 +619,13 @@ scan|chatml|s4|@43|k=2 cl=21 bs=32 close=</tool_call> gemma=0 fn=
 scan|chatml|s4|@64|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|chatml|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|chatml|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
-parse|chatml|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-parse|chatml|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-stream|chatml|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|chatml|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|chatml|s5|seed1|h=40c12b3fd26ab9d3
-stream|chatml|s5|seed2|h=83a61f4eb082a9ab
-stream|chatml|s5|seed3|h=2ed6e6485f376d3f
+parse|chatml|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+parse|chatml|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+stream|chatml|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|chatml|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|chatml|s5|seed1|h=9f11a1bb35159b2f
+stream|chatml|s5|seed2|h=126fafa73461ea91
+stream|chatml|s5|seed3|h=e4ce119f3dfa6bf8
 scan|chatml|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|chatml|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|chatml|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
@@ -1189,13 +1189,13 @@ scan|llama2|s4|@43|k=2 cl=21 bs=32 close=</tool_call> gemma=0 fn=
 scan|llama2|s4|@64|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|llama2|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|llama2|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
-parse|llama2|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-parse|llama2|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-stream|llama2|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|llama2|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|llama2|s5|seed1|h=40c12b3fd26ab9d3
-stream|llama2|s5|seed2|h=83a61f4eb082a9ab
-stream|llama2|s5|seed3|h=2ed6e6485f376d3f
+parse|llama2|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+parse|llama2|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+stream|llama2|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|llama2|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|llama2|s5|seed1|h=9f11a1bb35159b2f
+stream|llama2|s5|seed2|h=126fafa73461ea91
+stream|llama2|s5|seed3|h=e4ce119f3dfa6bf8
 scan|llama2|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|llama2|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|llama2|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
@@ -1759,13 +1759,13 @@ scan|mistral_v3|s4|@43|k=2 cl=21 bs=32 close=</tool_call> gemma=0 fn=
 scan|mistral_v3|s4|@64|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|mistral_v3|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|mistral_v3|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
-parse|mistral_v3|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-parse|mistral_v3|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-stream|mistral_v3|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|mistral_v3|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|mistral_v3|s5|seed1|h=40c12b3fd26ab9d3
-stream|mistral_v3|s5|seed2|h=83a61f4eb082a9ab
-stream|mistral_v3|s5|seed3|h=2ed6e6485f376d3f
+parse|mistral_v3|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+parse|mistral_v3|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+stream|mistral_v3|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|mistral_v3|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|mistral_v3|s5|seed1|h=9f11a1bb35159b2f
+stream|mistral_v3|s5|seed2|h=126fafa73461ea91
+stream|mistral_v3|s5|seed3|h=e4ce119f3dfa6bf8
 scan|mistral_v3|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|mistral_v3|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|mistral_v3|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
@@ -2899,13 +2899,13 @@ scan|nemotron|s4|@43|k=2 cl=21 bs=32 close=</tool_call> gemma=0 fn=
 scan|nemotron|s4|@64|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|nemotron|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|nemotron|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
-parse|nemotron|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-parse|nemotron|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-stream|nemotron|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|nemotron|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|nemotron|s5|seed1|h=40c12b3fd26ab9d3
-stream|nemotron|s5|seed2|h=83a61f4eb082a9ab
-stream|nemotron|s5|seed3|h=2ed6e6485f376d3f
+parse|nemotron|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+parse|nemotron|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+stream|nemotron|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|nemotron|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|nemotron|s5|seed1|h=9f11a1bb35159b2f
+stream|nemotron|s5|seed2|h=126fafa73461ea91
+stream|nemotron|s5|seed3|h=e4ce119f3dfa6bf8
 scan|nemotron|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|nemotron|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|nemotron|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
@@ -3471,11 +3471,11 @@ scan|gemma|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|gemma|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
 parse|gemma|s5|known=0|content=<tool_call>{"name":"a","arguments":{}}<tool_call>{"name":"b","arguments":{"x":[1,2]}}</tool_call>|calls=
 parse|gemma|s5|known=1|content=<tool_call>{"name":"a","arguments":{}}<tool_call>{"name":"b","arguments":{"x":[1,2]}}</tool_call>|calls=
-stream|gemma|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|gemma|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|gemma|s5|seed1|h=40c12b3fd26ab9d3
-stream|gemma|s5|seed2|h=83a61f4eb082a9ab
-stream|gemma|s5|seed3|h=2ed6e6485f376d3f
+stream|gemma|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|gemma|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|gemma|s5|seed1|h=9f11a1bb35159b2f
+stream|gemma|s5|seed2|h=126fafa73461ea91
+stream|gemma|s5|seed3|h=e4ce119f3dfa6bf8
 scan|gemma|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|gemma|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|gemma|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
@@ -4039,13 +4039,13 @@ scan|deepseek_r1|s4|@43|k=2 cl=21 bs=32 close=</tool_call> gemma=0 fn=
 scan|deepseek_r1|s4|@64|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|deepseek_r1|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|deepseek_r1|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
-parse|deepseek_r1|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-parse|deepseek_r1|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-stream|deepseek_r1|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|deepseek_r1|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|deepseek_r1|s5|seed1|h=40c12b3fd26ab9d3
-stream|deepseek_r1|s5|seed2|h=83a61f4eb082a9ab
-stream|deepseek_r1|s5|seed3|h=2ed6e6485f376d3f
+parse|deepseek_r1|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+parse|deepseek_r1|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+stream|deepseek_r1|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|deepseek_r1|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|deepseek_r1|s5|seed1|h=9f11a1bb35159b2f
+stream|deepseek_r1|s5|seed2|h=126fafa73461ea91
+stream|deepseek_r1|s5|seed3|h=e4ce119f3dfa6bf8
 scan|deepseek_r1|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|deepseek_r1|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|deepseek_r1|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
@@ -4609,13 +4609,13 @@ scan|phi|s4|@43|k=2 cl=21 bs=32 close=</tool_call> gemma=0 fn=
 scan|phi|s4|@64|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|phi|s4|@112|k=0 cl=0 bs=0 close= gemma=0 fn=
 scan|phi|s4|@133|k=0 cl=0 bs=0 close= gemma=0 fn=
-parse|phi|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-parse|phi|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}
-stream|phi|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
-stream|phi|s5|bytes|h=550a9c609bf7ee44|tail= mid=0 open=0 streamed= finish=
-stream|phi|s5|seed1|h=40c12b3fd26ab9d3
-stream|phi|s5|seed2|h=83a61f4eb082a9ab
-stream|phi|s5|seed3|h=2ed6e6485f376d3f
+parse|phi|s5|known=0|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+parse|phi|s5|known=1|content=|calls={id=call_imp_0 name=a args={} valid=1 err= raw=[]}{id=call_imp_1 name=b args={"x":[1,2]} valid=1 err= raw=[]}
+stream|phi|s5|whole|[B{id= name=a args= valid=1 err= raw=[]}D({})E{id= name=a args={} valid=1 err= raw=[]}B{id= name=b args= valid=1 err= raw=[]}D({"x":[1,2]})E{id= name=b args={"x":[1,2]} valid=1 err= raw=[]}] mid=0 open=0 streamed= finish=
+stream|phi|s5|bytes|h=a25cb25880c840cc|tail= mid=0 open=0 streamed= finish=
+stream|phi|s5|seed1|h=9f11a1bb35159b2f
+stream|phi|s5|seed2|h=126fafa73461ea91
+stream|phi|s5|seed3|h=e4ce119f3dfa6bf8
 scan|phi|s5|@0|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|phi|s5|@38|k=2 cl=0 bs=11 close=</tool_call> gemma=0 fn=
 scan|phi|s5|@85|k=0 cl=0 bs=0 close= gemma=0 fn=
