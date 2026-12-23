@@ -669,3 +669,62 @@ TEST(ToolStreamFilterCohere, ActionArrayYieldsOneCallPerElement) {
         EXPECT_EQ(c.n_streamed_calls, 0) << "array bodies are buffered";
     }
 }
+
+// ── <tool_call> inside, instead of and before </tool_call> ───────────────────
+namespace {
+struct DelimiterCase {
+    const char* what;
+    std::string text;
+    std::vector<std::pair<std::string, std::string>> calls;  // name, one argument value ("" = none)
+    std::string stream_rest;                                 // visible text of the stream
+};
+std::vector<DelimiterCase> delimiter_cases() {
+    const std::string a = R"({"name": "a", "arguments": {"x": "1"}})",
+                      b = R"({"name": "b", "arguments": {"x": "2"}})";
+    const std::string xa = "\n<function=a>\n<parameter=x>\n1\n</parameter>\n</function>\n";
+    const std::string xb = "\n<function=b>\n<parameter=x>\n2\n</parameter>\n</function>\n";
+    const std::string o = "<tool_call>", c = "</tool_call>";
+    return {
+        {"json quotes the tag",
+         o + R"({"name": "a", "arguments": {"x": "use <tool_call> here"}})" + c + o + b + c,
+         {{"a", "use <tool_call> here"}, {"b", "2"}},
+         ""},
+        {"xml quotes the tag",
+         o + "\n<function=a>\n<parameter=x>\nuse <tool_call> here\n</parameter>\n</function>\n" + c,
+         {{"a", "use <tool_call> here"}},
+         ""},
+        {"json: open tag for the close tag", o + a + o + b + c, {{"a", "1"}, {"b", "2"}}, ""},
+        {"xml: open tag for the close tag", o + xa + o + xb + c, {{"a", "1"}, {"b", "2"}}, ""},
+        {"open tag for the close tag, then a call",
+         o + xa + o + "\n" + o + xb + c,
+         {{"a", "1"}, {"b", "2"}},
+         ""},
+        {"open tag for the last close tag", o + a + o, {{"a", "1"}}, ""},
+        {"xml: open tag for the last close tag", o + xa + o + "\n", {{"a", "1"}}, "\n"},
+        {"two open tags", o + "\n" + o + a + c, {{"a", "1"}}, ""},
+    };
+}
+std::vector<std::pair<std::string, std::string>> flat(const std::vector<ParsedToolCall>& calls) {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& c : calls) {
+        const json args = json::parse(c.arguments);
+        out.emplace_back(c.name, args.contains("x") ? (args["x"].is_string() ? args["x"].get<std::string>()
+                                                                             : args["x"].dump())
+                                                    : "");
+    }
+    return out;
+}
+}  // namespace
+
+TEST(ToolCallDelimiters, StreamAndWholeTextFindTheSameCalls) {
+    for (const auto& t : delimiter_cases()) {
+        std::atomic<int> id(0);
+        EXPECT_EQ(flat(parse_tool_calls_chatml(t.text, id).second), t.calls) << "whole text: " << t.what;
+        for (const std::vector<size_t>& chunks : {std::vector<size_t>{1}, {3, 7, 2}, {t.text.size()}}) {
+            const Collected s = feed_chunks(ChatTemplateFamily::CHATML, t.text, chunks);
+            EXPECT_EQ(flat(s.calls), t.calls) << "stream, first chunk " << chunks[0] << ": " << t.what;
+            EXPECT_EQ(s.content + s.leftover, t.stream_rest)
+                << "stream, first chunk " << chunks[0] << ": " << t.what;
+        }
+    }
+}

@@ -106,6 +106,17 @@ ForcedToolEnvelope collect_forced_bare_args_tool(imp::ChatTemplateFamily family,
 std::string unbuildable_tool_constraint(const std::vector<std::pair<std::string, std::string>>& tools,
                                         bool xml, bool bare_args);
 
+// Where the ChatML call body starting at `start` ends, for the stream and the whole-text parser alike.
+// Models drift and write <tool_call> for </tool_call>, and an argument may quote <tool_call>: a second open
+// tag ends the body when the body before it is a whole call, or when the body up to </tool_call> is none.
+struct ChatmlBodyEnd {
+    size_t pos = std::string::npos;   // npos: still open
+    size_t next = std::string::npos;  // where the text goes on; an open tag belongs to the next call
+    bool drift = false;               // ended by an open tag behind a whole (or blank) body
+};
+// scanned: open tags before it are known to be argument text (a stream keeps it between feeds).
+ChatmlBodyEnd find_chatml_body_end(const std::string& text, size_t start, size_t& scanned);
+
 std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_chatml(
     const std::string& text, std::atomic<int>& next_tool_call_id);
 

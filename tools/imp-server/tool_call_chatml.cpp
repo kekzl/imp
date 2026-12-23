@@ -1,6 +1,7 @@
 #include "tool_call_dialect.h"
 #include "utils.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -199,6 +200,40 @@ bool parse_cohere_action_calls(const std::string& body, std::vector<ParsedToolCa
     return true;
 }
 
+namespace {
+constexpr const char* kOpenTag = "<tool_call>";
+constexpr size_t kOpenTagLen = 11;
+constexpr const char* kCloseTag = "</tool_call>";
+constexpr size_t kCloseTagLen = 12;
+
+// text[a, b) is a whole call or blank: valid JSON, an XML or GLM body behind its last close tag, a bare name.
+bool chatml_body_whole(const std::string& text, size_t a, size_t b) {
+    std::string body = text.substr(a, b - a);
+    body.erase(body.find_last_not_of("\n\r\t ") + 1);
+    body.erase(0, body.find_first_not_of("\n\r\t "));
+    if (body.starts_with('{') || body.starts_with('['))
+        return !parse_bounded(body).is_discarded();
+    return !body.contains('<') || body.ends_with("</function>") || body.ends_with("</parameter>") ||
+           body.ends_with("</arg_value>");
+}
+}  // namespace
+
+ChatmlBodyEnd find_chatml_body_end(const std::string& text, size_t start, size_t& scanned) {
+    const size_t close = text.find(kCloseTag, start);
+    for (size_t open = text.find(kOpenTag, std::max(start, scanned)); open < close;
+         open = text.find(kOpenTag, scanned)) {
+        if (chatml_body_whole(text, start, open))
+            return {open, open, true};
+        scanned = open + kOpenTagLen;
+    }
+    if (close == std::string::npos)
+        return {};
+    const size_t first_open = text.find(kOpenTag, start);
+    if (first_open < close && !chatml_body_whole(text, start, close))
+        return {first_open, first_open, false};
+    return {close, close + kCloseTagLen, false};
+}
+
 std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_chatml(
     const std::string& text, std::atomic<int>& next_tool_call_id) {
     std::vector<ParsedToolCall> calls;
@@ -226,21 +261,12 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_chatml(
             break;
         start += 11;  // skip "<tool_call>"
 
-        // Locate the closing tag. Some models (Qwen3.6) drift and emit a second
-        // opening <tool_call> instead of </tool_call>; treat either as the
-        // body delimiter so we still parse the call rather than dropping it.
-        size_t end_proper = text.find("</tool_call>", start);
-        size_t end_drift = text.find("<tool_call>", start);
-        size_t end = end_proper;
-        size_t skip_len = 12;  // "</tool_call>"
-        if (end_proper == std::string::npos || (end_drift != std::string::npos && end_drift < end_proper)) {
-            end = end_drift;
-            skip_len = 11;
-        }
-        if (end == std::string::npos)
+        size_t scanned = start;
+        const ChatmlBodyEnd end = find_chatml_body_end(text, start, scanned);
+        if (end.pos == std::string::npos)
             break;
 
-        std::string body = text.substr(start, end - start);
+        std::string body = text.substr(start, end.pos - start);
         // Trim whitespace
         auto bs = body.find_first_not_of("\n\r\t ");
         auto be = body.find_last_not_of("\n\r\t ");
@@ -261,7 +287,7 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_chatml(
             calls.push_back(std::move(tc));
         }
 
-        pos = end + skip_len;
+        pos = end.next;
     }
 
     return {content, calls};
