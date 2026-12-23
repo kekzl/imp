@@ -26,7 +26,7 @@ Status vocabulary as in [`AUDIT_ARCH_2026_11_24.md`](AUDIT_ARCH_2026_11_24.md).
 | P-8 | `released_source_gemm_` loops over rows where only one row can arrive | FIXED |
 | P-9 | `prefill_chunked_latent` repeats the tail of `prefill_chunked` | REFUTED: three shared calls; window, capture replay and gather differ |
 | P-10 | the conv snapshot block pasted twice in `ssm_conv_tile.cu` | FIXED: `conv_snap_row` |
-| P-11 | `workspace_sizes.cpp` re-derives sizes the carvers know | SUSPECTED, not re-read |
+| P-11 | `workspace_sizes.cpp` re-derives sizes the carvers know | CONFIRMED and FIXED (B-188): plan and executor read `workspace_rows`; dp4a, split-K, MLA and FP8 formulas have one definition. Kimi-Linear with host experts: 277.5 MiB high-water in a 282.1 MiB arena with 40.5 MiB still promised, now 405.3 MiB reserved |
 | P-12 | a non-void function without `return` in a `.cu` built without a message (met while writing P-6) | FIXED: nvcc `--diag-error=940`, g++ `-Werror=return-type`; a mutant without the return fails the build |
 
 ## 3. Control plane

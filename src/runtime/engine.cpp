@@ -36,8 +36,6 @@
 #include "model/gguf_loader.h"
 #include "model/chat_template.h"
 #include "model/image_placeholders.h"
-#include "compute/attention_apa.h"
-#include "compute/attention_ra2.h"
 #include "compute/gemm.h"
 #include "compute/mmq_q8_imma.h"
 #include "compute/gemm_capture_fp16_sm120.h"
@@ -446,20 +444,9 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // everything allocated later, notably the pre-dequant cache build (AUDIT
     // B23). Sized from exact per-tenant demand; the constant is only a floor for tenants not yet migrated.
     {
-        // capture_ctx_cap mirrors spec/spec_verify_capture.cpp: the chunk-capture
-        // scratch is sized from min(the configured cap, max_seq_len), and is
-        // charged only when speculation can actually take that path.
-        const int capture_cap = runtime_config_.speculative->capture
-                                    ? (rt_.max_seq_len > 0
-                                           ? std::min(cfg::kSpecCaptureCtxCap, rt_.max_seq_len)
-                                           : cfg::kSpecCaptureCtxCap)
-                                    : 0;
-        const auto d = exec_t2_demand(*model_, rt_.max_seq_len, rt_.max_batch_size,
-                                      fp8_act_scratch_needed(*model_, rt_.use_fp8_prefill), capture_cap,
-                                      rt_.kv_block_size, runtime_config_.attention->ra2_prefill,
-                                      engine_internal::apa_eps_for(*model_,
-                                                                   runtime_config_.attention->apa_eps) > 0.0f,
-                                      runtime_config_.attention->apa_tile_cache);
+        const auto d = exec_t2_demand(*model_,
+                                      engine_internal::exec_plan_inputs(*model_, runtime_config_, rt_,
+                                                                        serial_.max_chunk_size()));
         // A checkpoint's tower (Qwen3-VL, InternVL, Gemma-4) is engine-lifetime and an arena tenant but
         // uploads during warmup, so its demand must be read off the model's shapes here. Gemma's mmproj tower
         // stays outside the arena for now (docs/audit/SETTLED.md F-12).
@@ -491,9 +478,6 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
         const MemError arena_err = engine_arena_open(arena_lazy ? *vmm_backend() : cuda_malloc_backend(), cap,
                                                      arena_lazy);
         if (arena_err == MemError::Ok) {
-            attention_ra2_set_workspace_bound(d.ra2_scratch);
-            attention_apa_set_workspace_bound(d.apa_scratch);
-            attention_apa_set_kv_states(model_->config_.n_layers, model_->config_.n_kv_heads, d.apa_kv_cap);
             IMP_LOG_INFO("engine arena demand: %s + vision %.1f + batchpool %.2f MiB -> %.1f MiB reserved",
                          d.describe().c_str(), vision_bytes / (1024.0 * 1024.0),
                          batch_pool_bytes / (1024.0 * 1024.0), cap / (1024.0 * 1024.0));
@@ -527,7 +511,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // bound now rather than letting the GEMM climb a staircase of takes later,
     // each intermediate one stranded in a bump arena with no free.
     {
-        const auto imma = exec_imma_scratch_shape(*model_, rt_.max_seq_len);
+        const auto imma = exec_imma_scratch_shape(*model_, rt_.max_seq_len, serial_.chunk_size());
         mmq_q8_imma_preallocate(imma.rows, imma.k);
     }
     if (model_->profile().is_moe) {
@@ -573,6 +557,9 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     if (!init_weights()) {
         return false;
     }
+    // The placement is final: the prefill attention slabs are taken at the rows one chunk really has.
+    engine_internal::set_prefill_attention_bounds(
+        *model_, engine_internal::exec_plan_inputs(*model_, runtime_config_, rt_, serial_.chunk_size()));
     MemAccount::instance().checkpoint("02_weights+decode_cache");
     // Before the KV init: the recurrent snapshot host tier follows the spill budget.
     const bool spill_auto = apply_host_spill_auto(runtime_config_, rt_.use_prefix_caching,

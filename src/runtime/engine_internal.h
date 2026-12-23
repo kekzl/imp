@@ -16,6 +16,7 @@
 #include "model/model.h"
 #include "runtime/batch.h"
 #include "exec/executor.h"
+#include "exec/workspace_sizes.h"
 #include "runtime/kv_fp8_scale_init.h"  // kv_cache.fp8_scale (warmup calibration)
 #include "core/logging.h"
 
@@ -27,6 +28,10 @@
 #include <memory>
 #include <optional>
 #include <vector>
+
+namespace imp {
+struct EngineRuntimeState;  // runtime/engine_config.h
+}  // namespace imp
 
 namespace imp::engine_internal {
 
@@ -143,6 +148,13 @@ inline void drop_vision_tower_if_disabled(Model& model, bool no_vision) {
 inline float apa_eps_for(const Model& model, float apa_eps) {
     return model.config().arch == ModelArch::INKLING2 ? 0.0f : apa_eps;
 }
+
+// The T2 arena plan's inputs beside the model, at `prefill_chunk` rows per chunk
+// (engine_workspace_warmup.cpp).
+ExecPlanInputs exec_plan_inputs(const Model& model, const RuntimeConfig& rc, const EngineRuntimeState& rt,
+                                int prefill_chunk);
+// RA2 / APA take their arena slab once, at these sizes.
+void set_prefill_attention_bounds(const Model& model, const ExecPlanInputs& in);
 
 // Arena bytes the Gemma-4 audio tower + clip scratch take (0 without a tower); uploaded at warmup.
 inline size_t audio_arena_bytes(Model& model) {

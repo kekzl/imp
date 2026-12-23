@@ -8,6 +8,9 @@
 // covers only the two tenants whose formulas are exact today, the arena keeps a floor
 // for the rest.
 
+#include "compute/mla_latent_shape.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -18,13 +21,15 @@ namespace imp {
 
 class Model;
 struct EngineConfig;
+struct ModelConfig;
 
 // The shape facts the two functions below actually consume, extracted for CPU-lane
 // testability. A wrong number here is the #1103 failure class (under-reservation),
 // which is not something to leave to review.
 struct ExecShape {
     int max_seq_len_cfg = 0;
-    bool is_ssm = false;
+    bool hybrid_rows_cap = false;  // exec_hybrid_rows_cap
+    int prefill_chunk = 0;         // largest prefill chunk the load can reach (forward_rows)
     bool is_moe = false;
     int n_experts = 0;
     int expert_d_ff = 0;
@@ -35,15 +40,11 @@ struct ExecShape {
     // sampling scratch out as ~115 MiB when it is ~1 MiB (AUDIT B52/B53).
     int max_batch_size = 1;
     int vocab_size = 0;  // penalty count scratch (sampling_penalties.cu)
-    // Shape inputs for the FP8 activation reduction scratch. Mirrors the max_dim ladder in
-    // executor_workspace_buffers.cu, replicated rather than approximated: a demand function
-    // that merely resembles the site is a plan that fits by luck.
     bool use_fp8_prefill = false;
+    int fp8_act_max_dim = 0;  // exec_fp8_act_max_dim
     int n_heads = 0;
     int head_dim = 0;
     int ssm_inner_size = 0;
-    int ssm_conv_channels = 0;
-    int ssm_dt_rank = 0;
     // Columns the Qwen3.5-style attention output gate writes. The gate half of a fused
     // q_proj is split into a buffer BORROWED from the SSM z buffer, so the two sizings are
     // coupled. 0 when the model has no gate (no layer's q_proj wider than n_heads*head_dim).
@@ -184,26 +185,54 @@ struct ExecT2Demand {
     std::string describe() const;
 };
 
-// max_tokens as GraphExecutor computes it: min(max_seq_len, 4096), then capped to 2048
-// for SSM+MoE hybrids. Replicates the AS-BUILT condition, which reads has_gdn_ before
-// it's assigned and fires only for SSM+MoE, never pure GDN (AUDIT B18); replicating the
-// intended condition instead would under-reserve the arena by 2x.
-int exec_max_tokens(const Model& model, int max_seq_len);
+// Engine / runtime-config facts the demand depends on beside the model; filled by the caller.
+struct ExecPlanInputs {
+    int max_seq_len = 0;
+    int prefill_chunk = 0;  // ExecShape::prefill_chunk
+    int max_batch_size = 1;
+    bool use_fp8_prefill = false;
+    int capture_ctx_cap = 0;
+    int kv_block_size = 0;
+    bool ra2_prefill = false;
+    bool apa_prefill = false;
+    bool apa_tile_cache = false;
+};
+ExecT2Demand exec_t2_demand(const Model& model, const ExecPlanInputs& in);
 
-// Largest logical K across the weight tensors the MMVQ / dequant paths see.
-int exec_max_weight_k(const Model& model);
+// SSM/GDN + MoE: the forward rows stop at hybrid_forward_rows_cap (exec/forward_rows.h).
+[[nodiscard]] bool exec_hybrid_rows_cap(const ModelConfig& cfg);
 
-// The batch and the FP8 prefill decision are engine/runtime-
-// config facts, not model facts, and tenants are sized from them; the caller
-// passes them rather than this header reaching for a global (there is no process-global
-// RuntimeConfig, it is per-Engine by design).
-ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len, int max_batch_size, bool use_fp8_prefill,
-                            int capture_ctx_cap = 0, int kv_block_size = 0, bool ra2_prefill = false,
-                            bool apa_prefill = false, bool apa_tile_cache = false);
-ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len, int max_batch_size);
+// Widest activation an FP8 GEMM quantizes: d_model, d_ff, attention heads, SSM/GDN projections.
+int exec_fp8_act_max_dim(const ModelConfig& cfg);
 
-// Batch defaults to 1 (i.e. the max_logit_tokens floor of 8).
-ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len);
+// Largest K the dp4a scratch quantizes (raw shape, no NVFP4 doubling) and the K of the packed MoE down stack.
+struct MmvqDims {
+    int max_k = 0;
+    int expert_down_k = 0;
+    // Q8_1 blocks per row: the down projection quantizes top_k expert activations contiguously.
+    int max_blocks(int n_experts_active) const {
+        return std::max(max_k / 32, n_experts_active * (expert_down_k / 32));
+    }
+};
+MmvqDims exec_mmvq_dims(const Model& model);
+
+// A dense Q4_K / Q5_K weight exists: the only ones the dp4a prefill GEMM serves, up to kDp4aDenseMaxM rows
+// (its 16-row tile re-reads the weight per 16 rows).
+[[nodiscard]] bool exec_has_sub5bit_dense(const Model& model);
+inline constexpr int kDp4aDenseMaxM = 64;
+// Rows of the dp4a decode scratch: one batched verify LM head, 16 at most.
+constexpr int exec_mmvq_rows(int max_batch) { return std::min(std::max(max_batch, 8), 16); }
+
+// Split-K paged attention partials: batch x heads x splits x (2 + head_dim) floats, splits = context blocks,
+// 128 at most.
+size_t exec_splitk_bytes(int batch, int n_heads, int head_dim, int tokens, int kv_block_size);
+
+// Columns of the MLA QKV scratch buffers, each [max_tokens, cols] FP16.
+struct MlaScratchCols {
+    size_t kv_a = 0, latent = 0, k_rope = 0, kv_b = 0, q_a = 0;
+    size_t total() const { return kv_a + latent + k_rope + kv_b + q_a; }
+};
+MlaScratchCols exec_mla_scratch_cols(const MlaLatentShape& s, int q_lora_rank);
 
 // The FP8 activation scratch is needed: the FP8 prefill cache, or native FP8 prefill with a
 // dense projection stored FP8 E4M3 on disk (Modelopt FP8 / MIXED_PRECISION).
@@ -214,6 +243,7 @@ ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len);
 // arithmetic depends on is in ExecShape, so these run in the CPU lane.
 ExecShape exec_shape_of(const Model& model);
 
+// workspace_rows (exec/forward_rows.h) of the shape: the row count GraphExecutor allocates for.
 int exec_max_tokens(const ExecShape& shape, int max_seq_len);
 int exec_max_weight_k(const ExecShape& shape);
 ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len);
@@ -266,6 +296,6 @@ struct ImmaScratchShape {
     bool valid() const { return rows > 0 && k > 0; }
 };
 ImmaScratchShape exec_imma_scratch_shape(const ExecShape& shape, int max_seq_len);
-ImmaScratchShape exec_imma_scratch_shape(const Model& model, int max_seq_len);
+ImmaScratchShape exec_imma_scratch_shape(const Model& model, int max_seq_len, int prefill_chunk);
 
 }  // namespace imp

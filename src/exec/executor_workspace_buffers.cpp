@@ -71,8 +71,7 @@ bool take_mla_quartet(const ModelConfig& cfg, int max_tokens, StableSpan<half>& 
                       StableSpan<half>& latent, StableSpan<half>& k_rope, StableSpan<half>& kv_b,
                       StableSpan<half>& q_a) {
     const size_t T = static_cast<size_t>(max_tokens);
-    const size_t kva_out = static_cast<size_t>(cfg.kv_lora_rank) + static_cast<size_t>(cfg.qk_rope_head_dim);
-    const size_t kvb_out = static_cast<size_t>(cfg.n_heads) * (cfg.qk_nope_head_dim + cfg.v_head_dim);
+    const MlaScratchCols cols = exec_mla_scratch_cols(mla_shape_of(cfg), cfg.q_lora_rank);
     // T2 quartet (A7 step 4b.2, charged as mla_scratch): no degradation contract, both
     // consumers dereference it unconditionally, so a null would fault mid-kernel. Load fails
     // instead: a typed refusal, not a downgrade or crash (MEMORY.md B5.2).
@@ -92,12 +91,12 @@ bool take_mla_quartet(const ModelConfig& cfg, int max_tokens, StableSpan<half>& 
         }
         *p = slab.as<half>();
     };
-    alloc(&kv_a, kva_out, "kv_a");
-    alloc(&latent, static_cast<size_t>(cfg.kv_lora_rank), "latent");
-    alloc(&k_rope, static_cast<size_t>(cfg.qk_rope_head_dim), "k_rope");
-    alloc(&kv_b, kvb_out, "kv_b");
-    if (cfg.q_lora_rank > 0)
-        alloc(&q_a, static_cast<size_t>(cfg.q_lora_rank), "q_a");
+    alloc(&kv_a, cols.kv_a, "kv_a");
+    alloc(&latent, cols.latent, "latent");
+    alloc(&k_rope, cols.k_rope, "k_rope");
+    alloc(&kv_b, cols.kv_b, "kv_b");
+    if (cols.q_a > 0)
+        alloc(&q_a, cols.q_a, "q_a");
     return mla_ok;
 }
 
@@ -132,48 +131,9 @@ void alloc_dequant_scratch(const Model& model, VRAMAllocator* vram_alloc, QuantS
     }
 }
 
-// Largest dense K and the MoE down projection's Q8_1 block count (top_k expert activations).
-struct MmvqDims {
-    int max_k = 0;
-    int max_moe_down_blocks = 0;
-};
-MmvqDims scan_mmvq_dims(const Model& model) {
-    const auto& cfg = model.config();
-    int max_k = 0;
-    int max_moe_down_blocks = 0;
-    for (int i = 0; i < cfg.n_layers; i++) {
-        const auto& L = model.layer(i);
-        for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared,
-                              &L.w_up_shared, &L.w_down_shared, &L.ssm_in, &L.ssm_out, &L.gdn_gate}) {
-            if (w->data && w->ndim >= 2) {
-                max_k = std::max(max_k, static_cast<int>(w->shape[1]));
-            }
-        }
-        // MoE expert weight inner dims
-        if (L.expert_up_packed.data && L.expert_up_packed.ndim >= 3) {
-            max_k = std::max(max_k, static_cast<int>(L.expert_up_packed.shape[2]));
-        }
-        if (L.expert_down_packed.data && L.expert_down_packed.ndim >= 3) {
-            int down_k = static_cast<int>(L.expert_down_packed.shape[2]);
-            max_k = std::max(max_k, down_k);
-            // MoE down projection quantizes top_k expert activations contiguously
-            max_moe_down_blocks = std::max(max_moe_down_blocks, cfg.n_experts_active * (down_k / 32));
-        }
-        if (L.expert_gate_packed.data && L.expert_gate_packed.ndim >= 3) {
-            max_k = std::max(max_k, static_cast<int>(L.expert_gate_packed.shape[2]));
-        }
-    }
-    return {max_k, max_moe_down_blocks};
-}
-
-void take_mmvq_scratch(QuantScratch& qscratch, int max_blocks, const MmvqDims& dims, int max_logit_tokens) {
-    const int max_k = dims.max_k;
-    const int max_moe_down_blocks = dims.max_moe_down_blocks;
+void take_mmvq_scratch(QuantScratch& qscratch, int max_blocks, int max_k, int max_logit_tokens) {
     qscratch.q8_1_max_blocks = max_blocks;
-    // Rows: the batched verify LM head quantizes one chunk batch
-    // (max_logit_tokens_, floor 8) at a time; cap the multiplier so
-    // large-batch servers don't inflate this K-sized scratch.
-    qscratch.q8_1_rows = std::min(std::max(max_logit_tokens, 8), 16);
+    qscratch.q8_1_rows = exec_mmvq_rows(max_logit_tokens);
     size_t q8_1_sz = static_cast<size_t>(qscratch.q8_1_max_blocks) * qscratch.q8_1_rows * sizeof(block_q8_1);
     size_t d8_sz = static_cast<size_t>(qscratch.q8_1_max_blocks) * qscratch.q8_1_rows * sizeof(float);
     // T2 (A7 step 4b.2): engine-persistent, sized once from max K and batch, reused every
@@ -189,34 +149,12 @@ void take_mmvq_scratch(QuantScratch& qscratch, int max_blocks, const MmvqDims& d
     } else {
         qscratch.q8_1_buf = q8_slab.as<block_q8_1>();
         qscratch.d8_buf = d8_slab.as<float>();
-        IMP_LOG_INFO(
-            "MMVQ scratch buffers: %.2f KiB (q8_1) + %.2f KiB (d8), max_blocks=%d (max_k=%d, "
-            "moe_down=%d)",
-            q8_1_sz / 1024.0, d8_sz / 1024.0, max_blocks, max_k, max_moe_down_blocks);
+        IMP_LOG_INFO("MMVQ scratch buffers: %.2f KiB (q8_1) + %.2f KiB (d8), max_blocks=%d (max_k=%d)",
+                     q8_1_sz / 1024.0, d8_sz / 1024.0, max_blocks, max_k);
     }
-}
-
-// Sub-5-bit dense weights (Q4_K, Q5_K): the only ones the dp4a prefill GEMM serves.
-bool has_sub5bit_dense_weights(const Model& model) {
-    const auto& cfg = model.config();
-    bool has_sub5bit_dense = false;
-    for (int i = 0; i < cfg.n_layers && !has_sub5bit_dense; i++) {
-        const auto& L = model.layer(i);
-        for (const auto* w : {&L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared, &L.w_up_shared,
-                              &L.w_down_shared, &L.wq, &L.wk, &L.wv, &L.wo}) {
-            if (w->data && (w->qtype == QType::Q4_K || w->qtype == QType::Q5_K)) {
-                has_sub5bit_dense = true;
-                break;
-            }
-        }
-    }
-    return has_sub5bit_dense;
 }
 
 void take_dp4a_prefill_scratch(QuantScratch& qscratch, int max_tokens, int max_k) {
-    // dp4a dense prefill only activates at M ≤ 64 (weight-stationary
-    // TILE_M=16 re-reads weight ceil(M/16) times — only wins at small M).
-    constexpr int kDp4aDenseMaxM = 64;
     int dp4a_m = std::min(max_tokens, kDp4aDenseMaxM);
     int prefill_max_blocks = dp4a_m * (max_k / 32);
     size_t q8_sz = static_cast<size_t>(prefill_max_blocks) * sizeof(block_q8_1);
@@ -248,11 +186,11 @@ void take_dp4a_prefill_scratch(QuantScratch& qscratch, int max_tokens, int max_k
 //   1. Dense GEMV: max_k / 32 blocks (one input vector)
 //   2. MoE down projection: top_k * expert_d_ff / 32 blocks (per-expert quantized activations)
 void alloc_mmvq_scratch(const Model& model, QuantScratch& qscratch, int max_tokens, int max_logit_tokens) {
-    const MmvqDims dims = scan_mmvq_dims(model);
+    const MmvqDims dims = exec_mmvq_dims(model);
     const int max_k = dims.max_k;
-    int max_blocks = std::max(max_k / 32, dims.max_moe_down_blocks);
+    const int max_blocks = dims.max_blocks(model.config().n_experts_active);
     if (max_blocks > 0)
-        take_mmvq_scratch(qscratch, max_blocks, dims, max_logit_tokens);
+        take_mmvq_scratch(qscratch, max_blocks, max_k, max_logit_tokens);
 
     // Pre-warm the file-scope MMVQ Q8_1 quantization scratch used by the
     // ggml_mmvq_q*_kernel hot-path (gemm_kernel_gguf.cpp). Every GGUF strategy is
@@ -264,7 +202,7 @@ void alloc_mmvq_scratch(const Model& model, QuantScratch& qscratch, int max_toke
     // dp4a prefill scratch: enables direct Q4_K/Q5_K → dp4a GEMM for M>1
     // without the FP16 weight cache intermediate. Only allocated when the
     // model has sub-5-bit dense weights that benefit (Q4_K, Q5_K).
-    if (max_blocks > 0 && max_tokens > 1 && has_sub5bit_dense_weights(model))
+    if (max_blocks > 0 && max_tokens > 1 && exec_has_sub5bit_dense(model))
         take_dp4a_prefill_scratch(qscratch, max_tokens, max_k);
 }
 
@@ -278,11 +216,7 @@ void take_splitk_scratch(QuantScratch& qscratch, const ModelConfig& cfg, int max
     // runs grid.y = n_kv_heads and recovers parallelism via split count (paged_attention_decode_fp8).
     // Charged from the resolved block size (set_kv_block_size); kKVBlockSize sizes the wrong
     // geometry for n_kv_heads <= 4 models under kv_cache.block_size (B-7).
-    int max_context_blocks = (max_tokens + kv_block_size - 1) / kv_block_size;
-    int max_splits = std::min(128, std::max(1, max_context_blocks));
-    int partial_stride = 2 + hd;
-    int max_batch = max_logit_tokens;  // = max_batch_size
-    size_t sz = static_cast<size_t>(max_batch) * nh * max_splits * partial_stride * sizeof(float);
+    const size_t sz = exec_splitk_bytes(max_logit_tokens, nh, hd, max_tokens, kv_block_size);
     // T2 (A7 step 4b.2), charged as splitk_scratch: engine-persistent, sized from shape +
     // batch + context. PagedDecodeTensorArgs::splitk null means "no split-K"; the
     // kernel re-checks size before use, so a closed arena only costs the split path.
@@ -948,29 +882,10 @@ void alloc_moe_router_ws(MoEWorkspace& moe, VRAMAllocator* vram_alloc, const Mod
     }
 }
 
-// Widest activation an FP8 GEMM quantizes: d_model, d_ff, attention heads, SSM/GDN projections.
-int fp8_act_max_dim(const ModelConfig& cfg) {
-    int max_dim = cfg.d_model;
-    if (cfg.d_ff > 0)
-        max_dim = std::max(max_dim, cfg.d_ff);
-    max_dim = std::max(max_dim,
-                       cfg.n_heads * (cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads)));
-    // SSM dimensions
-    if (cfg.ssm_inner_size > 0) {
-        int conv_ch = cfg.ssm_conv_channels();
-        int ssm_in_dim = cfg.ssm_proj_dim();
-        int gdn_fused_total = conv_ch + cfg.ssm_inner_size + (2 * cfg.ssm_dt_rank);
-        max_dim = std::max(max_dim, ssm_in_dim);
-        max_dim = std::max(max_dim, gdn_fused_total);
-        max_dim = std::max(max_dim, cfg.ssm_inner_size);
-    }
-    return max_dim;
-}
-
 // FP8 activation scratch buffers (FP8 prefill weight cache, native FP8 checkpoint weights)
 void alloc_fp8_act_scratch(QuantScratch& qscratch, VRAMAllocator* vram_alloc, const ModelConfig& cfg,
                            int max_tokens) {
-    const int max_dim = fp8_act_max_dim(cfg);
+    const int max_dim = exec_fp8_act_max_dim(cfg);
     qscratch.fp8_act_size = static_cast<size_t>(max_tokens) * max_dim;
     qscratch.fp8_act = DeviceOwned<void>::allocate(vram_alloc, qscratch.fp8_act_size, "fp8_activation");
     if (!qscratch.fp8_act.get()) {

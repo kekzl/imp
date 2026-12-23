@@ -133,6 +133,9 @@ public:
     // config prefill_chunk_size by arch + KV dtype: -1 -> 2048 if chunked prefill is supported, else 0;
     // 0 -> 0 (single chunk); > 0 -> that value if supported, else 0 with WARN.
     [[nodiscard]] int chunk_size() const;
+    // Largest chunk_size() this load can reach, for the arena opened before the upload: a default chunk on a
+    // MoE model rises to kHostExpertPrefillChunk when the upload leaves experts on the host.
+    [[nodiscard]] int max_chunk_size() const;
     // The mmproj image soft token on a ModelConfig::vision_bidir_sliding model with its tower, else -1.
     [[nodiscard]] int32_t bidir_image_token() const;
     // What StopAndSnapshot's prefix-snapshot decisions read: chunking, the C-API picture, the prefill grid.

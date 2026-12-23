@@ -22,4 +22,10 @@ inline constexpr int kHostExpertPrefillChunk = kMaxForwardRows;
 // SSM/GDN hybrids bound the workspace at 2048 rows unless the prefill chunk asks for more.
 constexpr int hybrid_forward_rows_cap(int prefill_chunk) { return std::max(2048, prefill_chunk); }
 
+// Rows the executor sizes its workspaces for, and the T2 plan its tenants (exec/workspace_sizes.h).
+constexpr int workspace_rows(int seq_len, int prefill_chunk, bool hybrid) {
+    const int rows = forward_rows(seq_len, prefill_chunk);
+    return hybrid ? std::min(rows, hybrid_forward_rows_cap(prefill_chunk)) : rows;
+}
+
 }  // namespace imp

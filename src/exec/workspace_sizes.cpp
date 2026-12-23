@@ -1,9 +1,10 @@
 #include "exec/workspace_sizes.h"
 
+#include "exec/forward_rows.h"
+#include "memory/graph_slots.h"  // kGraphSlotSampleScratchBytes
 #include "model/model.h"
 #include "quant/nvfp4_gemm.h"
 #include "compute/fp4_attn_geometry.h"
-#include "compute/mla_latent_shape.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -105,7 +106,8 @@ ExecShape exec_shape_of(const Model& model) {
     const auto& prof = model.profile();
     ExecShape s;
     s.max_seq_len_cfg = cfg.max_seq_len;
-    s.is_ssm = prof.is_ssm;
+    s.hybrid_rows_cap = exec_hybrid_rows_cap(cfg);
+    s.fp8_act_max_dim = exec_fp8_act_max_dim(cfg);
     s.is_moe = prof.is_moe;
     s.n_experts = cfg.n_experts;
     s.expert_d_ff = cfg.expert_d_ff;
@@ -115,8 +117,6 @@ ExecShape exec_shape_of(const Model& model) {
     s.n_heads = cfg.n_heads;
     s.head_dim = cfg.head_dim;
     s.ssm_inner_size = cfg.ssm_inner_size;
-    s.ssm_conv_channels = cfg.ssm_inner_size > 0 ? cfg.ssm_conv_channels() : 0;
-    s.ssm_dt_rank = cfg.ssm_dt_rank;
     s.attn_gate_cols = exec_attn_gate_cols(model);
     s.n_experts_active = cfg.n_experts_active;
     s.n_layers = cfg.n_layers;
@@ -143,22 +143,13 @@ ExecShape exec_shape_of(const Model& model) {
         if (d.valid())
             s.weights.emplace_back(d.n, d.k);
     });
-    // The dp4a scratch's own scan (executor_workspace_buffers.cu): a narrower
-    // tensor list, shape[1]/shape[2] read RAW. Kept separate from `weights`
-    // above on purpose — see the ExecShape comment.
+    const MmvqDims mmvq = exec_mmvq_dims(model);
+    s.mmvq_max_k = mmvq.max_k;
+    s.mmvq_max_expert_down_k = mmvq.expert_down_k;
+    s.has_sub5bit_dense = exec_has_sub5bit_dense(model);
     for (int i = 0; i < model.n_layers(); ++i) {
         const auto& L = model.layer(i);
         s.qkv_rows = std::max(s.qkv_rows, nvfp4_qkv_rows(L));
-        for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down,
-                              &L.w_gate_shared, &L.w_up_shared, &L.w_down_shared, &L.ssm_in,
-                              &L.ssm_out}) {
-            if (w->data && w->ndim >= 2)
-                s.mmvq_max_k = std::max(s.mmvq_max_k, static_cast<int>(w->shape[1]));
-        }
-        for (const auto* w : {&L.expert_up_packed, &L.expert_down_packed, &L.expert_gate_packed}) {
-            if (w->data && w->ndim >= 3)
-                s.mmvq_max_k = std::max(s.mmvq_max_k, static_cast<int>(w->shape[2]));
-        }
         // IMMA prefill routes (gemm/gemm_router_dispatch.cpp): dense takes Q8_0 only, the MoE batch
         // path takes the GGUF expert stacks. Scanned here rather than reusing mmvq_max_k because
         // that merges dense and expert Ks into one number, and this term needs them apart.
@@ -173,32 +164,71 @@ ExecShape exec_shape_of(const Model& model) {
                  w->qtype == QType::Q5_K || w->qtype == QType::Q5_1))
                 s.imma_expert_max_k = std::max(s.imma_expert_max_k, static_cast<int>(w->shape[2]));
         }
-        if (L.expert_down_packed.data && L.expert_down_packed.ndim >= 3) {
-            s.mmvq_max_expert_down_k =
-                std::max(s.mmvq_max_expert_down_k, static_cast<int>(L.expert_down_packed.shape[2]));
-        }
-        for (const auto* w : {&L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared, &L.w_up_shared,
-                              &L.w_down_shared, &L.wq, &L.wk, &L.wv, &L.wo}) {
-            if (w->data && (w->qtype == QType::Q4_K || w->qtype == QType::Q5_K))
-                s.has_sub5bit_dense = true;
-        }
     }
     return s;
 }
 
 // ── pure core ────────────────────────────────────────────────────────
 
+bool exec_hybrid_rows_cap(const ModelConfig& cfg) {
+    return cfg.ssm_inner_size > 0 && cfg.n_experts > 0 && cfg.n_experts_active > 0;
+}
+
 int exec_max_tokens(const ExecShape& shape, int max_seq_len) {
-    int effective = (max_seq_len > 0) ? max_seq_len : shape.max_seq_len_cfg;
-    int t = std::min(effective, 4096);
-    if (t <= 0)
-        t = 4096;
-    // AS-BUILT condition, not the intended one — executor_workspace.cu reads
-    // has_gdn_ before it is assigned, so this fires for SSM+MoE only. Matching
-    // the intent here would under-reserve by 2x on those models (AUDIT B18).
-    if (shape.is_ssm && shape.is_moe)
-        t = std::min(t, 2048);
-    return t;
+    return workspace_rows(max_seq_len > 0 ? max_seq_len : shape.max_seq_len_cfg, shape.prefill_chunk,
+                          shape.hybrid_rows_cap);
+}
+
+int exec_fp8_act_max_dim(const ModelConfig& cfg) {
+    const int hd = cfg.head_dim > 0 ? cfg.head_dim : (cfg.n_heads > 0 ? cfg.d_model / cfg.n_heads : 0);
+    int max_dim = std::max({cfg.d_model, cfg.d_ff, cfg.n_heads * hd});
+    if (cfg.ssm_inner_size > 0)
+        max_dim = std::max({max_dim, cfg.ssm_proj_dim(), cfg.ssm_inner_size,
+                            cfg.ssm_conv_channels() + cfg.ssm_inner_size + (2 * cfg.ssm_dt_rank)});
+    return max_dim;
+}
+
+MmvqDims exec_mmvq_dims(const Model& model) {
+    MmvqDims dims;
+    for (int i = 0; i < model.n_layers(); i++) {
+        const auto& L = model.layer(i);
+        for (const auto* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared,
+                              &L.w_up_shared, &L.w_down_shared, &L.ssm_in, &L.ssm_out, &L.gdn_gate})
+            if (w->data && w->ndim >= 2)
+                dims.max_k = std::max(dims.max_k, static_cast<int>(w->shape[1]));
+        for (const auto* w : {&L.expert_up_packed, &L.expert_down_packed, &L.expert_gate_packed})
+            if (w->data && w->ndim >= 3)
+                dims.max_k = std::max(dims.max_k, static_cast<int>(w->shape[2]));
+        if (L.expert_down_packed.data && L.expert_down_packed.ndim >= 3)
+            dims.expert_down_k = std::max(dims.expert_down_k,
+                                          static_cast<int>(L.expert_down_packed.shape[2]));
+    }
+    return dims;
+}
+
+bool exec_has_sub5bit_dense(const Model& model) {
+    for (int i = 0; i < model.n_layers(); i++) {
+        const auto& L = model.layer(i);
+        for (const auto* w : {&L.w_gate, &L.w_up, &L.w_down, &L.w_gate_shared, &L.w_up_shared,
+                              &L.w_down_shared, &L.wq, &L.wk, &L.wv, &L.wo})
+            if (w->data && (w->qtype == QType::Q4_K || w->qtype == QType::Q5_K))
+                return true;
+    }
+    return false;
+}
+
+size_t exec_splitk_bytes(int batch, int n_heads, int head_dim, int tokens, int kv_block_size) {
+    const int splits = std::clamp((tokens + kv_block_size - 1) / kv_block_size, 1, 128);
+    return static_cast<size_t>(batch) * n_heads * splits * (2 + head_dim) * sizeof(float);
+}
+
+MlaScratchCols exec_mla_scratch_cols(const MlaLatentShape& s, int q_lora_rank) {
+    const size_t lora = static_cast<size_t>(s.kv_lora), rope = static_cast<size_t>(s.rope_dim);
+    return {.kv_a = lora + rope,
+            .latent = lora,
+            .k_rope = rope,
+            .kv_b = static_cast<size_t>(s.n_heads) * (s.nope_dim + s.v_dim),
+            .q_a = static_cast<size_t>(std::max(q_lora_rank, 0))};
 }
 
 int exec_max_weight_k(const ExecShape& shape) {
@@ -291,8 +321,10 @@ ImmaScratchShape exec_imma_scratch_shape(const ExecShape& shape, int max_seq_len
     return best;
 }
 
-ImmaScratchShape exec_imma_scratch_shape(const Model& model, int max_seq_len) {
-    return exec_imma_scratch_shape(exec_shape_of(model), max_seq_len);
+ImmaScratchShape exec_imma_scratch_shape(const Model& model, int max_seq_len, int prefill_chunk) {
+    ExecShape shape = exec_shape_of(model);
+    shape.prefill_chunk = prefill_chunk;
+    return exec_imma_scratch_shape(shape, max_seq_len);
 }
 
 size_t exec_ra2_workspace_bytes(int sq, int skv, int nh, int nkv, int hd) {
@@ -378,7 +410,7 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
     // gemm_scratch.cpp: per_call = ceil(K/32) * 36 for the one row MMVQ serves (m_is_one), need = 2x.
     out.mmvq_scratch = ((static_cast<size_t>(max_k) + 31) / 32) * 36 * 2;
 
-    // executor_workspace_buffers.cu: the largest dequant target at or below the
+    // executor_workspace_buffers.cpp: the largest dequant target at or below the
     // 512 MiB cap. Targets above the cap are served by the uncapturable path,
     // so they must NOT raise the reservation.
     constexpr size_t kCap = 512ULL * 1024 * 1024;
@@ -435,10 +467,8 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
     // Sampling result scratch: two parities of max_logit_tokens slots, each
     // SAMPLE_SCRATCH_BYTES. max_logit_tokens is max(max_batch_size, 8), the BATCH not the
     // context (AUDIT B53).
-    constexpr size_t kSampleScratchBytes =
-        sizeof(int32_t) + (64 * ((2 * sizeof(float)) + (128 * (sizeof(float) + sizeof(int32_t)))));
     const int logit_tokens = std::max(shape.max_batch_size, 8);
-    out.sample_scratch = 2ull * static_cast<size_t>(logit_tokens) * kSampleScratchBytes;
+    out.sample_scratch = 2ull * static_cast<size_t>(logit_tokens) * kGraphSlotSampleScratchBytes;
     // History-sized penalties: one 16-bit count per vocab entry per row
     // (sampling_preallocate_penalty_counts), 9.3 MiB at 32 rows x 151936.
     if (shape.vocab_size > 0)
@@ -462,47 +492,25 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
                          + (11 * kTakeAlign);            // per-take 256 B alignment
     }
 
-    // dp4a input staging, all three tenants of one sizing family. max_blocks = max(max_k/32,
-    // top_k * down_k/32): the MoE down projection quantizes top_k expert activations
-    // contiguously, which is what lets the second term exceed the first.
+    // dp4a input staging, all three tenants of one sizing family.
     {
-        const int moe_down_blocks =
-            shape.n_experts_active * (shape.mmvq_max_expert_down_k / 32);
-        const int max_blocks = std::max(shape.mmvq_max_k / 32, moe_down_blocks);
+        const MmvqDims dims{.max_k = shape.mmvq_max_k, .expert_down_k = shape.mmvq_max_expert_down_k};
+        const int max_blocks = dims.max_blocks(shape.n_experts_active);
         if (max_blocks > 0) {
-            // Rows: min(max(max_logit_tokens, 8), 16). The batch, capped at 16 so
-            // a large-batch server does not inflate this K-sized scratch.
-            const size_t rows =
-                static_cast<size_t>(std::min(std::max(shape.max_batch_size, 8), 16));
-            out.quant_scratch = static_cast<size_t>(max_blocks) * rows *
-                                (kExecBlockQ81Bytes + sizeof(float));
-            // dp4a dense prefill pair. Gated on a Q4_K/Q5_K dense weight existing
-            // at all, and sized from kDp4aDenseMaxM=64 — the M above which the
-            // weight-stationary tile stops winning and the path is not taken.
-            if (shape.has_sub5bit_dense && t > 1) {
-                const size_t prefill_blocks = static_cast<size_t>(std::min(t, 64)) *
-                                              (static_cast<size_t>(shape.mmvq_max_k) / 32);
-                out.quant_scratch += prefill_blocks * (kExecBlockQ81Bytes + sizeof(float));
-            }
-            out.quant_scratch += 5 * kTakeAlign;  // per-take 256 B alignment
+            size_t blocks = static_cast<size_t>(max_blocks) * exec_mmvq_rows(shape.max_batch_size);
+            if (shape.has_sub5bit_dense && t > 1)
+                blocks += static_cast<size_t>(std::min(t, kDp4aDenseMaxM)) * (dims.max_k / 32);
+            out.quant_scratch = (blocks * (kExecBlockQ81Bytes + sizeof(float))) + (5 * kTakeAlign);
         }
     }
 
-    // Split-K paged attention partials (executor_workspace_buffers.cu). Splits
-    // scale with the context in KV blocks and cap at 128; the batch dimension is
-    // max_logit_tokens, not max_batch_size, so it inherits the floor of 8.
+    // The batch is max_logit_tokens, not max_batch_size: it inherits the floor of 8.
     if (shape.n_heads > 0) {
         const int hd = shape.head_dim > 0 ? shape.head_dim : (shape.d_model / shape.n_heads);
-        const int kv_bs = shape.kv_block_size > 0 ? shape.kv_block_size : 16;
-        const int ctx_blocks = (t + kv_bs - 1) / kv_bs;
-        const int splits = std::min(128, std::max(1, ctx_blocks));
-        const int stride = 2 + hd;
-        const int batch = std::max(shape.max_batch_size, 8);
-        if (hd > 0) {
-            out.splitk_scratch = (static_cast<size_t>(batch) * shape.n_heads * splits * stride *
-                                  sizeof(float)) +
-                                 256;
-        }
+        if (hd > 0)
+            out.splitk_scratch = exec_splitk_bytes(std::max(shape.max_batch_size, 8), shape.n_heads, hd, t,
+                                                   shape.kv_block_size > 0 ? shape.kv_block_size : 16) +
+                                 kTakeAlign;
     }
 
     // DRY-penalty staging: one slot per token of advertised context, the bound
@@ -554,52 +562,26 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
     // other tenant here, has NO degradation contract: executor_attention_qkv.cu dereferences
     // all four unconditionally, so a short arena fails the load instead of handing out null.
     if (shape.kv_lora_rank > 0) {
-        const size_t T = static_cast<size_t>(t);
-        const size_t kva_out = static_cast<size_t>(shape.kv_lora_rank) +
-                               static_cast<size_t>(shape.qk_rope_head_dim);
-        const size_t kvb_out =
-            static_cast<size_t>(shape.n_heads) * (shape.qk_nope_head_dim + shape.v_head_dim);
-        out.mla_scratch = T * 2 *
-                          (kva_out + static_cast<size_t>(shape.kv_lora_rank) +
-                           static_cast<size_t>(shape.qk_rope_head_dim) + kvb_out);
-        out.mla_scratch += 4 * kTakeAlign;  // four takes
-        // q_lora q_a take (V3, GLM); q_lora_rank 0 adds nothing.
-        const size_t q_lora = static_cast<size_t>(std::max(shape.q_lora_rank, 0));
-        out.mla_scratch += (T * 2 * q_lora) + (kTakeAlign * static_cast<size_t>(q_lora > 0));
+        const MlaLatentShape mla{.n_heads = shape.n_heads,
+                                 .rope_dim = shape.qk_rope_head_dim,
+                                 .nope_dim = shape.qk_nope_head_dim,
+                                 .v_dim = shape.v_head_dim,
+                                 .kv_lora = shape.kv_lora_rank};
+        const MlaScratchCols cols = exec_mla_scratch_cols(mla, shape.q_lora_rank);
+        out.mla_scratch = (static_cast<size_t>(t) * 2 * cols.total()) + ((cols.q_a > 0 ? 5 : 4) * kTakeAlign);
 
         if (shape.mla_latent_kv)
-            out.mla_scratch += mla_latent_scratch_bytes(std::max(shape.max_batch_size, 8),
-                                                        {.n_heads = shape.n_heads,
-                                                         .rope_dim = shape.qk_rope_head_dim,
-                                                         .nope_dim = shape.qk_nope_head_dim,
-                                                         .v_dim = shape.v_head_dim,
-                                                         .kv_lora = shape.kv_lora_rank}) +
-                               kTakeAlign;
+            out.mla_scratch += mla_latent_scratch_bytes(std::max(shape.max_batch_size, 8), mla) + kTakeAlign;
     }
 
     // Parallel-block residual pair (take_parallel_block_buffers_): two takes, no degradation.
     out.parallel_block = static_cast<size_t>(shape.parallel_block) * 2 *
                          ((static_cast<size_t>(t) * static_cast<size_t>(shape.d_model) * 2) + kTakeAlign);
 
-    // FP8 activation reduction scratch. Mirrors the max_dim ladder and the grid
-    // arithmetic in executor_workspace_buffers.cu exactly: kElemsPerThread=4,
-    // kBlockSize=256, plus the act-scale and absmax scalars.
-    if (shape.use_fp8_prefill && shape.d_model > 0) {
-        int max_dim = shape.d_model;
-        if (shape.d_ff > 0)
-            max_dim = std::max(max_dim, shape.d_ff);
-        const int hd = shape.head_dim > 0
-                           ? shape.head_dim
-                           : (shape.n_heads > 0 ? shape.d_model / shape.n_heads : 0);
-        max_dim = std::max(max_dim, shape.n_heads * hd);
-        if (shape.ssm_inner_size > 0) {
-            max_dim = std::max(max_dim, shape.ssm_inner_size + shape.ssm_conv_channels +
-                                            shape.ssm_dt_rank);
-            max_dim = std::max(max_dim,
-                               shape.ssm_conv_channels + shape.ssm_inner_size + (2 * shape.ssm_dt_rank));
-            max_dim = std::max(max_dim, shape.ssm_inner_size);
-        }
-        const size_t act = static_cast<size_t>(t) * static_cast<size_t>(max_dim);
+    // FP8 activation reduction scratch: kElemsPerThread=4, kBlockSize=256, plus the act-scale and absmax
+    // scalars.
+    if (shape.use_fp8_prefill && shape.fp8_act_max_dim > 0) {
+        const size_t act = static_cast<size_t>(t) * static_cast<size_t>(shape.fp8_act_max_dim);
         const size_t grid = (((act + 3) / 4) + 255) / 256;
         // + one per-token dynamic act scale per row (qscratch_.d_act_row_scales).
         out.fp8_reduction = (grid * sizeof(float)) + (2 * sizeof(float)) +
@@ -611,32 +593,17 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
 
 // ── Model overloads ──────────────────────────────────────────────────
 
-int exec_max_tokens(const Model& model, int max_seq_len) {
-    return exec_max_tokens(exec_shape_of(model), max_seq_len);
-}
-
-int exec_max_weight_k(const Model& model) { return exec_max_weight_k(exec_shape_of(model)); }
-
-ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len, int max_batch_size, bool use_fp8_prefill,
-                            int capture_ctx_cap, int kv_block_size, bool ra2_prefill, bool apa_prefill,
-                            bool apa_tile_cache) {
+ExecT2Demand exec_t2_demand(const Model& model, const ExecPlanInputs& in) {
     ExecShape shape = exec_shape_of(model);
-    shape.max_batch_size = max_batch_size;
-    shape.use_fp8_prefill = use_fp8_prefill;
-    shape.ra2_prefill = ra2_prefill;
-    shape.apa_prefill = apa_prefill;
-    shape.apa_tile_cache = apa_tile_cache;
-    shape.capture_ctx_cap = capture_ctx_cap;
-    shape.kv_block_size = kv_block_size;
-    return exec_t2_demand(shape, max_seq_len);
-}
-
-ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len, int max_batch_size) {
-    return exec_t2_demand(model, max_seq_len, max_batch_size, false);
-}
-
-ExecT2Demand exec_t2_demand(const Model& model, int max_seq_len) {
-    return exec_t2_demand(model, max_seq_len, 1, false);
+    shape.prefill_chunk = in.prefill_chunk;
+    shape.max_batch_size = in.max_batch_size;
+    shape.use_fp8_prefill = in.use_fp8_prefill;
+    shape.capture_ctx_cap = in.capture_ctx_cap;
+    shape.kv_block_size = in.kv_block_size;
+    shape.ra2_prefill = in.ra2_prefill;
+    shape.apa_prefill = in.apa_prefill;
+    shape.apa_tile_cache = in.apa_tile_cache;
+    return exec_t2_demand(shape, in.max_seq_len);
 }
 
 bool fp8_act_scratch_needed(const Model& model, bool use_fp8_prefill) {
