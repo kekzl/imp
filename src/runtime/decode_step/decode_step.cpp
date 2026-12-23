@@ -420,6 +420,16 @@ bool DecodeStep::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>
 // block for a live row. Cancels the row, returns false (the caller skips it).
 bool DecodeStep::decode_kv_exhausted_(std::shared_ptr<Request>& req, int blocks_needed, int blocks_have,
                                       int ctx_len) {
+    // A guidance pair never waits half swapped: the partner idles on its blocks, so the swap-in may never
+    // fit and holds all admission. The shadow ends, its owner goes on unguided (cfg_pair_rows).
+    if (const auto shadow = RequestSteering::cfg_live_shadow(req)) {
+        IMP_LOG_WARN("cfg: KV pool dry at decode, shadow req %d ends and frees %zu blocks", shadow->id,
+                     svc_.kv_manager->block_table(shadow->id).size());
+        shadow->cancel_reason = CancelReason::KvCapacity;
+        teardown_.cancel_sequence(shadow);
+        shadow->status = RequestStatus::CANCELLED;
+        return false;
+    }
     // Admission reserved an expected length (#2486): overrun swaps to host, not cancel.
     if (kv_pressure_.swap_out(*req))
         return false;

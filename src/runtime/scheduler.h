@@ -93,6 +93,7 @@ private:
     [[nodiscard]] bool kv_cancel_now_(Request& req, int blocks_needed, int cap, int flex_held) const;
     // Idle pool, prompt fits the pool but not the allocatable blocks: release idle pins.
     void release_idle_pins_if_blocked_(int blocks_needed);
+    void yield_parked_shadow_(bool swap_waits, uint64_t now) const;
     // Swap SWAPPED requests back in, oldest first; true while one still waits.
     [[nodiscard]] bool swap_in_waiting_();
     [[nodiscard]] bool swap_in_without_pins_(Request& r);
@@ -103,6 +104,8 @@ private:
     void record_finished_();
     // Admission's decode promise for req (#1635), held until its blocks are written.
     void hold_decode_reservation_(const Request& req);
+    void reserve_decode_(const Request& req);
+    [[nodiscard]] bool take_prompt_blocks_(Request& req, int blocks_needed);
 
     int max_batch_size_;
     bool pending_dirty_ = false;

@@ -92,6 +92,8 @@ public:
         std::vector<std::shared_ptr<Request>> schedule, end;
     };
     [[nodiscard]] std::shared_ptr<Request> cfg_admit(std::shared_ptr<Request> req);
+    // The shadow still running in req's guidance pair (req itself when it is the shadow), else null.
+    [[nodiscard]] static std::shared_ptr<Request> cfg_live_shadow(const std::shared_ptr<Request>& req);
     void cfg_hold(std::shared_ptr<Request> owner);
     [[nodiscard]] CfgTick cfg_tick();
     void cfg_pair_rows(std::vector<std::shared_ptr<Request>>& rows);
