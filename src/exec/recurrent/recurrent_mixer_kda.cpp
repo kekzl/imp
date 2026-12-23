@@ -40,6 +40,11 @@ void RecurrentMixer::run_recurrent_mixer_(int layer, const InferenceState& state
         run_gdn(layer, state, stream);
 }
 
+bool RecurrentMixer::writes_later_snapshots(const Model& model) {
+    const ModelConfig& cfg = model.config();
+    return model.profile().is_gdn && cfg.ssm_state_size > 0 && !cfg.gdn_kda;
+}
+
 bool RecurrentMixer::prefill_snapshot_in_pass_ok() const {
     const Model& model = *svc_.model;
     const ModelConfig& cfg = model.config();

@@ -7,14 +7,12 @@
 
 #include "compute/activation.h"
 #include "compute/dflash2_ops.h"
-#include "compute/dspark_attention.h"
 #include "compute/gemm.h"
 #include "compute/rms_norm_rows.h"
 #include "core/logging.h"
 #include "model/json_util.h"
 
 #include <algorithm>
-#include <cmath>
 
 namespace imp {
 
@@ -129,17 +127,9 @@ void DSparkDrafter::Impl::enqueue_propose_dflash2(cudaStream_t st_) {
     const int qd = nh * kHeadDim;
     const int kvd = kv_dim();
     const int coef_cols = 2 * kDflash2Taps * (d / conv_group);
-    const int* d_row = d_params + 1;    // cache row of the block's first K / V row
-    const int* d_first = d_params + 2;  // the launch's key 0
-    const int* d_ctx = d_params + 3;    // context keys in the launch
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_params, h_params, 4 * sizeof(int), cudaMemcpyHostToDevice, st_));
+    enqueue_block_inputs(st_);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_anchor, h_anchor_id, sizeof(int32_t), cudaMemcpyHostToDevice, st_));
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h, h_anchor, d * sizeof(half), cudaMemcpyHostToDevice, st_));
-    for (int r = 1; r < b; ++r)
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h + (static_cast<size_t>(r) * d), mask_emb, d * sizeof(half),
-                                           cudaMemcpyDeviceToDevice, st_));
     dflash2_widen(h, h32, b * d, st_);
-    dspark_iota_dev(d_pos, d_params, b, st_);
     Tensor xt = dspark_t2(xn, b, d);
     Tensor ut = dspark_t2(u, b, d);
     Tensor ct = dspark_t2(coef, b, coef_cols);
@@ -149,8 +139,6 @@ void DSparkDrafter::Impl::enqueue_propose_dflash2(cudaStream_t st_) {
     Tensor at = dspark_t2(act, b, ff);
     Tensor kt = dspark_t2(kb, b, kvd);
     Tensor vt = dspark_t2(vb, b, kvd);
-    const float scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
-    const int kv_elems = b * kvd;
     for (size_t l = 0; l < layers.size(); ++l) {
         Layer& L = layers[l];
         const Conv& ca = attn_conv[l];
@@ -166,24 +154,7 @@ void DSparkDrafter::Impl::enqueue_propose_dflash2(cudaStream_t st_) {
             gemm(ut, dspark_t2(L.wk, kvd, d), kt, 1.0f, 0.0f, st_);
             gemm(ut, dspark_t2(L.wv, kvd, d), vt, 1.0f, 0.0f, st_);
         }
-        head_norm_rope(q, b, qd, nh, L.qn, st_);
-        head_norm_rope(kb, b, kvd, nkv, L.kn, st_);
-        dspark_store_rows(L.k_cache, kb, d_row, kvd, kv_elems, st_);
-        dspark_store_rows(L.v_cache, vb, d_row, kvd, kv_elems, st_);
-        IMP_CUDA_CHECK_LOG(dspark_attention_dev({.q = q,
-                                                 .k = L.k_cache,
-                                                 .v = L.v_cache,
-                                                 .o = o,
-                                                 .work = s,
-                                                 .rows = b,
-                                                 .n_heads = nh,
-                                                 .n_kv_heads = nkv,
-                                                 .d_ctx = d_ctx,
-                                                 .max_kv_len = cap,
-                                                 .scale = scale,
-                                                 .stream = st_,
-                                                 .d_first = d_first,
-                                                 .causal = causal}));
+        store_and_attend(L, st_);
         if (nv4)
             nv_out32(nv[l].o, o, f32, b, st_);
         else

@@ -103,14 +103,38 @@ __global__ void dspark_argmax_rows_kernel(const half* __restrict__ logits, int v
 
 }  // namespace
 
-void dspark_store_rows(half* dst, const half* src, const int* row0, int row_elems, int n, cudaStream_t st) {
-    dspark_store_rows_kernel<<<(n + 255) / 256, 256, 0, st>>>(dst, src, row0, row_elems, n);
+void DSparkDrafter::Impl::enqueue_block_inputs(cudaStream_t st_) {
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_params, h_params, 4 * sizeof(int), cudaMemcpyHostToDevice, st_));
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h, h_anchor, d * sizeof(half), cudaMemcpyHostToDevice, st_));
+    for (int r = 1; r < block; ++r)
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h + (static_cast<size_t>(r) * d), mask_emb, d * sizeof(half),
+                                           cudaMemcpyDeviceToDevice, st_));
+    dspark_iota_dev_kernel<<<1, 32, 0, st_>>>(d_pos, d_params, block);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
-void dspark_iota_dev(int* out, const int* base, int n, cudaStream_t st) {
-    dspark_iota_dev_kernel<<<1, 32, 0, st>>>(out, base, n);
-    IMP_CUDA_CHECK_LAUNCH();
+void DSparkDrafter::Impl::store_and_attend(const Layer& L, cudaStream_t st_) {
+    const int kvd = kv_dim(), n = block * kvd;
+    head_norm_rope(q, block, nh * kHeadDim, nh, L.qn, st_);
+    head_norm_rope(kb, block, kvd, nkv, L.kn, st_);
+    for (const auto& [cache, rows] : {std::pair{L.k_cache, kb}, std::pair{L.v_cache, vb}}) {
+        dspark_store_rows_kernel<<<(n + 255) / 256, 256, 0, st_>>>(cache, rows, d_params + 1, kvd, n);
+        IMP_CUDA_CHECK_LAUNCH();
+    }
+    IMP_CUDA_CHECK_LOG(dspark_attention_dev({.q = q,
+                                             .k = L.k_cache,
+                                             .v = L.v_cache,
+                                             .o = o,
+                                             .work = s,
+                                             .rows = block,
+                                             .n_heads = nh,
+                                             .n_kv_heads = nkv,
+                                             .d_ctx = d_params + 3,
+                                             .max_kv_len = cap,
+                                             .scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim)),
+                                             .stream = st_,
+                                             .d_first = d_params + 2,
+                                             .causal = causal}));
 }
 
 void DSparkDrafter::Impl::upload_positions(int pos0, int n, cudaStream_t st_) const {
@@ -532,13 +556,7 @@ void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
     const int b = block;
     const int qd = nh * kHeadDim;
     const int kvd = kv_dim();
-    const int* d_ctx = d_params + 1;
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_params, h_params, 4 * sizeof(int), cudaMemcpyHostToDevice, st_));
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h, h_anchor, d * sizeof(half), cudaMemcpyHostToDevice, st_));
-    for (int r = 1; r < b; ++r)
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h + (static_cast<size_t>(r) * d), mask_emb, d * sizeof(half),
-                                           cudaMemcpyDeviceToDevice, st_));
-    dspark_iota_dev(d_pos, d_params, b, st_);
+    enqueue_block_inputs(st_);
     const int64_t dshape[1] = {d};
     Tensor ht = t2(h, b, d);
     Tensor xt = t2(xn, b, d);
@@ -547,29 +565,12 @@ void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
     Tensor at = t2(act, b, ff);
     Tensor kt = t2(kb, b, kvd);
     Tensor vt = t2(vb, b, kvd);
-    const float scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
-    const int kv_elems = b * kvd;
     for (auto& L : layers) {
         rmsnorm(ht, Tensor(L.in_norm, QType::F16, 1, dshape, true), xt, eps, st_);
         proj(xn, d, L.wq, L.q8, q, qd, false, st_);
         gemm(xt, t2(L.wk, kvd, d), kt, 1.0f, 0.0f, st_);
         gemm(xt, t2(L.wv, kvd, d), vt, 1.0f, 0.0f, st_);
-        head_norm_rope(q, b, qd, nh, L.qn, st_);
-        head_norm_rope(kb, b, kvd, nkv, L.kn, st_);
-        dspark_store_rows(L.k_cache, kb, d_ctx, kvd, kv_elems, st_);
-        dspark_store_rows(L.v_cache, vb, d_ctx, kvd, kv_elems, st_);
-        IMP_CUDA_CHECK_LOG(dspark_attention_dev({.q = q,
-                                                 .k = L.k_cache,
-                                                 .v = L.v_cache,
-                                                 .o = o,
-                                                 .work = s,
-                                                 .rows = b,
-                                                 .n_heads = nh,
-                                                 .n_kv_heads = nkv,
-                                                 .d_ctx = d_ctx,
-                                                 .max_kv_len = cap,
-                                                 .scale = scale,
-                                                 .stream = st_}));
+        store_and_attend(L, st_);
         proj(o, qd, L.wo, L.o8, h, d, true, st_);
         rmsnorm(ht, Tensor(L.post_norm, QType::F16, 1, dshape, true), xt, eps, st_);
         proj(xn, d, L.gate, L.gate8, gate, ff, false, st_);

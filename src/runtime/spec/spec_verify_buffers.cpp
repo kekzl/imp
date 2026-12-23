@@ -6,6 +6,7 @@
 #include "core/config/diagnostics.h"
 #include "core/config/speculative.h"
 #include "core/logging.h"
+#include "exec/recurrent/recurrent_mixer.h"  // writes_later_snapshots
 #include "memory/ssm_state.h"
 #include "memory/vram_allocator.h"
 #include "model/model.h"
@@ -163,14 +164,11 @@ bool SpecVerifier::ensure_state_scratch() {
     return true;
 }
 
-// GDN conv + fused scan and the PLE conv (n-gram table) write later snapshot rows; Mamba2 and KDA do not.
-// The block drafter (speculative.dspark_model) gets one slab per partial acceptance, kSpecBlockSnapSlabs.
+// Slab k holds the state after chunk row k. The block drafter (speculative.dspark_model) gets one slab per
+// partial acceptance, kSpecBlockSnapSlabs.
 int SpecVerifier::snap_rows() const {
     const Model* model = svc_.model.get();
-    if (!model)
-        return 1;
-    const auto& mcfg = model->config();
-    if (!model->profile().is_gdn || mcfg.ssm_state_size <= 0 || mcfg.gdn_kda)
+    if (!model || !RecurrentMixer::writes_later_snapshots(*model))
         return 1;
     return svc_.rc.speculative->dspark_model.empty() ? 2 : cfg::kSpecBlockSnapSlabs;
 }

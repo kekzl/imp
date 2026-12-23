@@ -31,10 +31,6 @@ inline Tensor dspark_t2(void* p, int64_t rows, int64_t cols, QType q = QType::F1
     return Tensor(p, q, 2, s, true);
 }
 
-// dst[*row0 * row_elems + i] = src[i]; out[i] = *base + i (i < n <= 32). Defined in dspark_drafter.cu.
-void dspark_store_rows(half* dst, const half* src, const int* row0, int row_elems, int n, cudaStream_t st);
-void dspark_iota_dev(int* out, const int* base, int n, cudaStream_t st);
-
 struct DSparkDrafter::Impl {
     // Per-row E4M3 weight [rows, K] + FP32 row scales; w == nullptr: the FP16 copy serves.
     struct Fp8Mat {
@@ -57,7 +53,7 @@ struct DSparkDrafter::Impl {
     cudaGraphExec_t exec = nullptr;
     uint64_t exec_epoch = 0;  // graph_epoch() before the capture (I3)
     int replays = 0;
-    int* d_params = nullptr;            // [pos, ctx rows] for the propose
+    int* d_params = nullptr;  // [pos, cache row of the block, first key, context keys] of the propose
     int* h_params = nullptr;            // pin_params
     half *kb = nullptr, *vb = nullptr;  // [block, kv_dim] before the cache row store
     std::vector<int> layer_ids;
@@ -121,6 +117,10 @@ struct DSparkDrafter::Impl {
     [[nodiscard]] bool map_embedding(const std::map<std::string, const RawTensor*>& by_name);
     std::string upload_weights();
     std::string alloc_scratch(cudaStream_t stream);
+    // d_params, h = [anchor | mask x (block - 1)] and d_pos from the pinned inputs.
+    void enqueue_block_inputs(cudaStream_t st_);
+    // q, kb, vb of one layer: norm + RoPE, K / V rows into the cache, attention over window + block into o.
+    void store_and_attend(const Layer& L, cudaStream_t st_);
     // The whole propose from h_params / h_anchor to h_ids, fixed pointers only: graph-capturable.
     void enqueue_propose(cudaStream_t st_);
     void launch_propose(cudaStream_t st_);
@@ -149,7 +149,8 @@ struct DSparkDrafter::Impl {
     int32_t *top_ids = nullptr, *part_ids = nullptr, *d_anchor = nullptr;
     int32_t* h_anchor_id = nullptr;  // pin_anchor_id
     PinnedBuffer pin_anchor_id;
-    bool causal = true;  // is_causal: a block row sees block keys up to its own, else the whole block
+    bool causal =
+        false;  // DFlash2 is_causal: a block row sees block keys up to its own, else the whole block
     static std::string parse_dflash2(const struct JValue& cfg, Impl& p);
     std::string upload_dflash2(const std::map<std::string, const RawTensor*>& by_name);
     std::string alloc_dflash2();

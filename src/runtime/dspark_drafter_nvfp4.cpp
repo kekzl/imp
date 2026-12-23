@@ -4,6 +4,7 @@
 
 #include "runtime/dspark_drafter_impl.h"
 
+#include "model/host_embedding.h"  // nvfp4_row_to_float
 #include "quant/nvfp4_gemm.h"
 
 #include <algorithm>
@@ -151,15 +152,11 @@ void DSparkDrafter::Impl::embed_row(int32_t id, half* dst) const {
             dst[i] = dspark_bf16_to_half(embed_bf16[(static_cast<int64_t>(id) * d) + i]);
         return;
     }
-    static constexpr std::array<float, 8> kE2M1 = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
-    const uint8_t* nibbles = embed_nv4.w + (static_cast<int64_t>(id) * (d / 2));
-    const uint8_t* scales = embed_nv4.s + (static_cast<int64_t>(id) * (d / kGroup));
-    for (int i = 0; i < d; ++i) {
-        const int nib = (nibbles[i / 2] >> ((i & 1) * 4)) & 15;
-        const float v = kE2M1[static_cast<size_t>(nib & 7)] * e4m3_to_float(scales[i / kGroup]) *
-                        embed_nv4.scale;
-        dst[i] = __float2half((nib & 8) != 0 ? -v : v);
-    }
+    std::vector<float> row(static_cast<size_t>(d));
+    nvfp4_row_to_float(embed_nv4.w + (static_cast<int64_t>(id) * (d / 2)),
+                       embed_nv4.s + (static_cast<int64_t>(id) * (d / kGroup)), embed_nv4.scale, d,
+                       row.data());
+    std::transform(row.begin(), row.end(), dst, [](float v) { return __float2half(v); });
 }
 
 }  // namespace imp
