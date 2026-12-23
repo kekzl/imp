@@ -781,7 +781,7 @@ else
         pass "Qwen4 mtp_k=2 == default (20 prompts x 256 greedy, md5)"
     else
         fail "Qwen4 mtp_k=2 != default (see /tmp/imp_verify_qwen4_mtp.log)"
-        grep -E '^FAIL' /tmp/imp_verify_qwen4_mtp.log | head -4
+        head -120 /tmp/imp_verify_qwen4_mtp.log  # the container and its /tmp are gone after the run
     fi
 fi
 

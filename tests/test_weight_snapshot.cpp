@@ -136,7 +136,25 @@ TEST(WeightUploadLogTest, DataOutsideAllocationsSkipsRecord) {
     EXPECT_TRUE(log.records().empty());
 }
 
-TEST(WeightUploadLogTest, SameKeyReplaces) {
+// 3 MTP modules shared one key: a warm start gave all 3 the last one's weights (accepted drafts 62.7 % -> 1.2
+// %).
+TEST(WeightUploadLogTest, KeyOfTwoLiveTensorsIsNotCached) {
+    FakeAllocs f;
+    WeightUploadLog log;
+    log.note_alloc(f.a1, sizeof(f.a1));
+    log.note_alloc(f.a2, sizeof(f.a2));
+    int64_t shape[4] = {4, 4, 0, 0};
+    for (uint8_t* p : {f.a1, f.a2, f.a1}) {
+        const Tensor post(p, QType::F16, 2, shape, true);
+        const void* const allocs[] = {p};
+        log.record("mtp.hc_norm", allocs, 1, post, QType::F16, 16, 32);
+    }
+    ASSERT_EQ(log.records().size(), 1u);
+    EXPECT_TRUE(log.records()[0].dead);
+    EXPECT_EQ(log.live_bytes(), 0u);
+}
+
+TEST(WeightUploadLogTest, SameKeyReplacesADroppedTensor) {
     FakeAllocs f;
     WeightUploadLog log;
     log.note_alloc(f.a1, sizeof(f.a1));
@@ -147,6 +165,7 @@ TEST(WeightUploadLogTest, SameKeyReplaces) {
     const void* const allocs1[] = {f.a1};
     const void* const allocs2[] = {f.a2};
     log.record("L0.wq", allocs1, 1, post1, QType::F16, 16, 32);
+    log.evict_ptr(f.a1);
     log.record("L0.wq", allocs2, 1, post2, QType::F16, 16, 32);
     ASSERT_EQ(log.records().size(), 1u);
     EXPECT_EQ(log.records()[0].allocs[0].ptr, static_cast<void*>(f.a2));

@@ -78,6 +78,7 @@ struct WeightUploadRecord {
     size_t src_nbytes = 0;
     // Source dropped by the pipeline (release_gpu_allocation) — not capturable.
     bool dead = false;
+    bool shared_key = false;  // two live tensors came under this key: never cached
     // Heuristic in record(): single alloc, same qtype, same byte count, no scales sidecar
     // (MXFP4 excluded, its split reorder keeps size+qtype). True means device bytes are a
     // verbatim h2d copy. Only gates warm-cache persistence: a false negative just re-uploads cold.

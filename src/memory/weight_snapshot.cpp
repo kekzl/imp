@@ -85,6 +85,15 @@ void WeightUploadLog::record(const char* key, const void* const* allocs, size_t 
 
     auto it = by_key_.find(rec.key);
     if (it != by_key_.end()) {
+        WeightUploadRecord& prev = records_[it->second];
+        if (prev.shared_key)
+            return;
+        if (!prev.dead && prev.allocs[0].ptr != rec.allocs[0].ptr) {
+            // Two live tensors under one key: a restore would give both the last one's bytes.
+            IMP_LOG_WARN("weight cache: key '%s' names two tensors, both stay out of the cache", key);
+            prev.dead = prev.shared_key = true;
+            return;
+        }
         records_[it->second] = std::move(rec);  // re-upload of the same slot: replace
     } else {
         by_key_.emplace(rec.key, records_.size());

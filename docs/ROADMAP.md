@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-212), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-214), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -86,6 +86,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-209 | conversions that lost data: a stop string inside a tool argument dropped the call (non-stream), a line starting with "Human" ended think-model replies, `/v1/responses` passed content-part tool outputs as JSON text and echoed fixed tool fields, `reasoning_content` beside content parts was dropped | DONE | `AnswerOutsideCalls`, `push_tool_output`, `implicit_stops`; `AnswerOutsideCalls.*`, `ResponsesTransform.ToolOutputParts*`, `AssistantHistory.*` |
 | B-210 | GPU gates with a wrong verdict: alloc-interpose and the Qwen4 answer gate passed on a server that answered nothing; a game started mid-run turned the rows beside it red; an idle desktop above 3000 MiB failed the I2 row; `verify-ab` compared a branch behind main with the newer main; a `Dockerfile` change selected no gate | DONE | `require_served`, `stop_if_busy` (status `error`, "not measured"), `require_free_gpu.sh` in `check_alloc_interpose.sh`; `tests/test_gate_liveness.sh` (5 of 7 fail on the old scripts), `tests/test_gpu_gates.sh` |
 | B-211 | prefix-cache reuse: a host-tier restore did not wait for a cancelled prefill chunk still writing the same blocks (wrong KV, kept under the prompt's hash); blocks a live request holds counted as reclaimable after a session closed; `cache_control` pinned an unfindable duplicate | DONE | `order_restores_after_compute_`, `findable_blocks_`; `KVHostSpillGpuTest.RestoreWaits*` (3 of 3 dtypes red before), `KVSessionPins.ClosedSession*`, `PinOfADuplicate*` |
+| B-213 | warm weight cache gave the Qwen4 MTP head wrong weights from the second start on: 3 hyper-connection modules (and all Nemotron MTP experts) shared one key, 62.7 % -> 1.2 % of the drafts accepted, then drafting switched itself off | DONE | one key per tensor, a key of two live tensors is not cached, cache version 2; `WeightUploadLogTest.KeyOfTwoLiveTensors*`; `qwen4_mtp_equal_gate.sh` wants 40 % accepted |
 
 ## Not gaps
 
