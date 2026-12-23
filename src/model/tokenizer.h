@@ -55,7 +55,7 @@ public:
 
     // Control SentencePiece leading-space prefix (▁)
     void set_add_space_prefix(bool add) { add_space_prefix_ = add; }
-    [[nodiscard]] bool add_space_prefix() const { return add_space_prefix_; }
+    [[nodiscard]] bool prefix_every_piece() const { return prefix_every_piece_; }
 
     // Pre-tokenizer type from GGUF metadata (e.g. "default", "llama3", "deepseek-llm").
     // "deepseek-r1-qwen": tokenizer.json regex and NFC equal Qwen2's, stored as "qwen2" (#2270).
@@ -221,6 +221,7 @@ private:
     bool ignore_merges_ = false;  // BPE ignore_merges: a pre-token found whole in the vocab skips BPE
     std::vector<std::string> pre_tokenize_(const std::string& bpe_text) const;
     bool add_bos_ = true;
+    bool prefix_every_piece_ = false;        // ▁ also after a special token (Prepend normalizer)
     bool add_space_prefix_ = true;           // SentencePiece ▁ prefix (false for Gemma)
     bool use_default_system_prompt_ = true;  // false → skip template's hardcoded default system
     bool plain_message_data_ = false;        // set_plain_message_data

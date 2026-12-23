@@ -534,7 +534,7 @@ std::vector<int32_t> Tokenizer::encode_spm(const std::string& text, bool no_pref
             for (const auto& p : pieces) {
                 if (p.special_id >= 0) {
                     out.push_back(p.special_id);
-                    first = false;
+                    first = prefix_every_piece_;
                     continue;
                 }
                 if (p.text.empty())

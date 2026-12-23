@@ -315,6 +315,27 @@ TEST(HfFetchSelect, SafetensorsRepoTakesWeightsConfigTokenizer) {
     EXPECT_NE(err.find("pytorch_model.bin"), std::string::npos) << err;
 }
 
+// Qwen4-35B-A3B-NVFP4 keeps tokenizer.json and the chat template only in tokenizer-compat/.
+TEST(HfFetchSelect, SubfolderFilesTheLoaderReadsAreTaken) {
+    std::vector<RepoFile> out;
+    std::string rel, err;
+    ASSERT_TRUE(
+        select_files(info_of({"config.json", "model.safetensors", "tiktoken.model",
+                              "tokenizer-compat/tokenizer.json", "tokenizer-compat/tokenizer_config.json",
+                              "tokenizer-compat/chat_template.jinja", "tokenizer-compat/vocab.json",
+                              "1_Pooling/config.json", "onnx/config.json"}),
+                     "", out, rel, err))
+        << err;
+    std::vector<std::string> names;
+    for (const auto& f : out)
+        names.push_back(f.name);
+    EXPECT_EQ(names,
+              (std::vector<std::string>{"config.json", "model.safetensors", "tiktoken.model",
+                                        "tokenizer-compat/tokenizer.json",
+                                        "tokenizer-compat/tokenizer_config.json",
+                                        "tokenizer-compat/chat_template.jinja", "1_Pooling/config.json"}));
+}
+
 TEST(HfFetchSha, KnownVectors) {
     const std::string p = fs::temp_directory_path() / ("imp_hf_sha_vec_" + std::to_string(::getpid()));
     spit(p, "");

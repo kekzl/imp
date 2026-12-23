@@ -52,6 +52,17 @@ TEST(QuantizePolicy, RefusesMlaLatentProjectionsAndTheRouter) {
     EXPECT_FALSE(quantizes(tensor("model.language_model.layers.0.router.proj.weight", {128, 2816})));
 }
 
+// The loaders read these as F16/BF16/F32; as NVFP4 the export lost its image or audio input.
+TEST(QuantizePolicy, RefusesMultimodalProjectorsAndTheAudioTower) {
+    EXPECT_FALSE(quantizes(tensor("model.embed_vision.embedding_projection.weight", {2816, 1152})));
+    EXPECT_FALSE(quantizes(tensor("model.embed_audio.embedding_projection.weight", {2048, 1536})));
+    EXPECT_FALSE(quantizes(
+        tensor("model.audio_tower.layers.0.feed_forward1.ffw_layer_1.linear.weight", {4096, 1024})));
+    EXPECT_FALSE(quantizes(tensor("multi_modal_projector.linear_1.weight", {2048, 4096})));
+    EXPECT_FALSE(quantizes(tensor("model.vision_adapter.fc1.weight", {4096, 6144})));
+    EXPECT_FALSE(quantizes(tensor("model.vision_projection.weight", {6656, 4096})));
+}
+
 // `_gate.weight` is not `.gate.weight`: the [1, hidden] shared-expert gate passed the router
 // suffix test and was written as NVFP4, which the loader uploads as F32.
 TEST(QuantizePolicy, RefusesTheSharedExpertGate) {

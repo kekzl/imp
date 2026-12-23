@@ -41,6 +41,16 @@ fs::path scratch_dir(const char* stem) {
 
 void touch(const fs::path& p) { std::ofstream(p) << "x"; }
 
+// `--calib "$CAL"` with CAL unset ran a full export without calibration, exit 0.
+TEST(QuantizeOptions, AnEmptyFileOrPatternValueIsRefused) {
+    const int invalid = imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);
+    for (const char* flag : {"--calib", "--gptq", "--fp8-keep", "--fp8-score"}) {
+        Options opt;
+        EXPECT_EQ(parse({"--model", "m", "--out", "o", flag}, opt), std::optional<int>(invalid)) << flag;
+        EXPECT_EQ(parse({"--model", "m", flag, "", "--out", "o"}, opt), std::optional<int>(invalid)) << flag;
+    }
+}
+
 // Q-12: std::stof threw on "x" (terminate) and took -20 / nan, failing in Cholesky after the load.
 TEST(QuantizeOptions, GptqDampRefusesNonNumbersAndNonPositive) {
     const int invalid = imp::tools::exit_code_for(IMP_ERROR_INVALID_ARG);

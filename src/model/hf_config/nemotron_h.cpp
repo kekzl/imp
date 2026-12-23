@@ -11,9 +11,22 @@ namespace {
 
 // hybrid_override_pattern: one char per layer. M=Mamba2 (no attention), E=MoE expert FFN
 // (no attention), *=Attention layer.
-void parse_hybrid_pattern(const JValue& eff, ModelConfig& cfg) {
+// transformers 5 writes the same as a list, `layers_block_type`: "mamba", "moe", "attention".
+std::string hybrid_pattern(const JValue& eff) {
     std::string pat;
-    if (!jobj_get_string(eff, "hybrid_override_pattern", pat) || pat.empty())
+    if (jobj_get_string(eff, "hybrid_override_pattern", pat) && !pat.empty())
+        return pat;
+    const JValue* list = jobj_find(eff, "layers_block_type");
+    if (!list || list->type != JType::ARRAY)
+        return "";
+    for (const JValue& kind : list->arr)
+        pat += kind.str_val == "attention" ? '*' : kind.str_val == "moe" ? 'E' : 'M';
+    return pat;
+}
+
+void parse_hybrid_pattern(const JValue& eff, ModelConfig& cfg) {
+    const std::string pat = hybrid_pattern(eff);
+    if (pat.empty())
         return;
     cfg.n_kv_heads_per_layer.clear();
     cfg.n_kv_heads_per_layer.reserve(pat.size());

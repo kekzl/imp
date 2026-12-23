@@ -188,6 +188,14 @@ inline CompiledIgnoreEntry compile_ignore_entry(std::string_view raw) {
         why_not = "vision tower (upload path takes source precision only)";
         return true;
     }
+    // The names of is_wrapper_vision_name / is_wrapper_audio_name outside the tower itself.
+    for (const std::string_view part : {"embed_vision.", "vision_adapter.", "vision_projection.",
+                                        "multi_modal_projector.", "embed_audio.", "audio_tower."}) {
+        if (name.contains(part)) {
+            why_not = "vision or audio projector / audio tower (upload path takes source precision only)";
+            return true;
+        }
+    }
     if (starts_with_(name, "mtp.")) {
         why_not = "MTP draft head (its loader reads the weight by name, without scales)";
         return true;
