@@ -144,7 +144,7 @@ uint16_t JsonGrammar::compute_allowed_mask() const {
                 break;
             case JsonState::IN_STRING_ESCAPE:
                 escape_mask = CAT_STRING_CHAR;  // finish the escape, then close the string
-                escape_cost = 2;
+                escape_cost = 1 + escape.max_left();
                 break;
             case JsonState::AFTER_KEY:
                 escape_mask = CAT_COLON;  // ':' then a value
@@ -248,7 +248,7 @@ uint16_t JsonGrammar::compute_allowed_mask() const {
             break;
 
         case JsonState::IN_STRING_ESCAPE:
-            // After backslash: any char (escape sequence)
+            // After backslash: advance_char decides which chars complete an escape
             mask |= CAT_STRING_CHAR | CAT_QUOTE;
             break;
 
@@ -457,6 +457,7 @@ bool JsonGrammar::advance_char(char c) {
         case JsonState::IN_STRING:
             if (c == '\\') {
                 current_state = JsonState::IN_STRING_ESCAPE;
+                escape.begin();
             } else if (c == '"') {
                 // End of string — pop to parent state
                 if (!state_stack.empty()) {
@@ -476,12 +477,7 @@ bool JsonGrammar::advance_char(char c) {
             break;
 
         case JsonState::IN_STRING_ESCAPE:
-            // Back to IN_STRING — but `\` + raw control char is not a legal
-            // escape sequence (the escape char itself must be printable).
-            if (static_cast<unsigned char>(c) < 0x20)
-                return false;
-            current_state = JsonState::IN_STRING;
-            break;
+            return advance_escape(c);
 
         case JsonState::IN_NUMBER: {
             // RFC 8259 number grammar. The old test accepted every one of
@@ -562,6 +558,10 @@ bool JsonConstrainer::sim_token_valid(const std::string& text) {
             break;
         }
     }
+    // Budget spent inside a string: a token carrying a quote must end it, `\"` does not.
+    if (saved.force_close_active && saved.current_state == JsonState::IN_STRING &&
+        (g_.current_state == JsonState::IN_STRING || g_.current_state == JsonState::IN_STRING_ESCAPE))
+        ok = false;
     g_ = saved;
     return ok;
 }
@@ -601,8 +601,7 @@ size_t JsonConstrainer::build_token_allow(uint16_t mask, int n_classified) {
         for (size_t i = 0; i < token_texts_.size(); i++)
             token_needs_sim_[i] = string_token_needs_simulation(token_texts_[i]);
     }
-    const bool in_string = g_.current_state == JsonState::IN_STRING ||
-                           g_.current_state == JsonState::IN_STRING_ESCAPE;
+    const bool in_string = g_.current_state == JsonState::IN_STRING;
     bool first_ok[256];
     int n_first = 0;
     for (int c = 0; c < 256; c++) {

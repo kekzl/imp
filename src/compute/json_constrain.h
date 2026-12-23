@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compute/json_escape.h"
 #include "compute/constrain_device_buffers.h"
 
 #include "compute/preamble_gate.h"
@@ -79,6 +80,7 @@ struct JsonGrammar {
     bool num_exp_sign_ok = false;
     bool num_need_digit = false;
     int remaining_budget = -1;                // see JsonConstrainer::set_remaining_budget
+    JsonEscape escape;                        // IN_STRING_ESCAPE
     mutable bool force_close_active = false;  // last compute_allowed_mask() narrowed
     std::string partial_literal;              // partial "true"/"false"/"null"
     std::string target_literal;               // full expected literal
@@ -88,6 +90,13 @@ struct JsonGrammar {
     uint16_t compute_allowed_mask() const;
     // Advance by one character; false = not a legal continuation.
     [[nodiscard]] bool advance_char(char c);
+    // IN_STRING_ESCAPE: one character of the escape.
+    [[nodiscard]] bool advance_escape(char c) {
+        const bool ok = escape.step(c);
+        if (ok && escape.done())
+            current_state = JsonState::IN_STRING;
+        return ok;
+    }
     // Seed the number sub-state on entry: a bare '-' still owes its first digit.
     void enter_number(char c);
     // True once the document is complete.
