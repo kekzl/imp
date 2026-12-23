@@ -31,6 +31,16 @@ inline size_t transcript_tail_key(size_t full_chain_key, std::span<const int32_t
            (static_cast<size_t>(tail.size()) * 0x9E3779B97F4A7C15ULL);
 }
 
+// Chained hash of the first n_blocks blocks from `salt` on (Request::prefix_salt), as the KV blocks key.
+inline size_t block_chain_key(std::span<const int32_t> tokens, int n_blocks, int block_size, size_t salt) {
+    size_t key = salt;
+    for (int b = 0; b < n_blocks; ++b)
+        key = KVCacheManager::compute_block_hash(tokens.subspan(static_cast<size_t>(b) * block_size,
+                                                                block_size),
+                                                 key);
+    return key;
+}
+
 inline size_t transcript_snapshot_key(std::span<const int32_t> tokens, int block_size) {
     if (block_size <= 0)
         return 0;
@@ -38,10 +48,7 @@ inline size_t transcript_snapshot_key(std::span<const int32_t> tokens, int block
     const int full = n / block_size;
     if (full == 0)
         return 0;
-    size_t key = 0;
-    for (int b = 0; b < full; ++b)
-        key = KVCacheManager::compute_block_hash(
-            tokens.subspan(static_cast<size_t>(b) * block_size, block_size), key);
+    size_t key = block_chain_key(tokens, full, block_size, /*salt=*/0);
     if (n > full * block_size)
         key = transcript_tail_key(key, tokens.subspan(static_cast<size_t>(full) * block_size));
     return key;

@@ -23,7 +23,9 @@ void free_factored_rows(BatchVerifyState& bv);
 
 // Group g folds its first fold[g] of the step's `levels` rows and taps (the matched drafts, 0 = none) into
 // live[g], which holds the 1-row state. Queued on `stream` behind the forward that wrote them.
-void bound_verify_factor_row_fold(const ModelConfig& mc, SSMState& ssm, BatchVerifyState& bv, int levels,
-                                  const int* live, const int* fold, int n_groups, cudaStream_t stream);
+// True = kernels were enqueued; the pinned list is theirs until the stream passed them.
+[[nodiscard]] bool bound_verify_factor_row_fold(const ModelConfig& mc, SSMState& ssm, BatchVerifyState& bv,
+                                                int levels, const int* live, const int* fold, int n_groups,
+                                                cudaStream_t stream);
 
 }  // namespace imp

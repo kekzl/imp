@@ -674,7 +674,7 @@ bool SpecVerifyDriver::batch_argmax_(Batch& b, cudaStream_t stream) {
     return true;
 }
 
-bool SpecVerifyDriver::batch_accept(Batch& b, int g) {
+bool SpecVerifyDriver::batch_accept(Batch& b, int g, cudaStream_t stream) {
     auto& req = b.reqs[g];
     const int nd = b.n_draft[g];
     const int32_t* dr = b.draft.data() + (static_cast<size_t>(g) * b.depth);
@@ -697,7 +697,27 @@ bool SpecVerifyDriver::batch_accept(Batch& b, int g) {
     b.acc = spec_accept_rows(h_am + (static_cast<size_t>(b.rows) * g), dr, nd, nd + 1,
                              req->think_budget > 0.0f, req->in_think_block, stop_.think_tokens_left(*req),
                              emit, [&](int) { return stop_mask_unchanged(*req, think_end, chunk_mask); });
+    if (finish)
+        settle_slot_at_stop_(b, g, stream);
     return finish;
+}
+
+// The finish saves the transcript state before batch_settle and batch_end: the request's slot must cover the
+// emitted rows now. The live slot holds row 1, the spare all rows; in between the factor rows fold.
+void SpecVerifyDriver::settle_slot_at_stop_(Batch& b, int g, cudaStream_t stream) {
+    auto& req = b.reqs[g];
+    const int slot = bound_verify_stop_slot(b.acc.emitted, b.depth);
+    if (slot >= 0) {
+        adopt_slot_(req->id, slot, b.live[g], b.spare[g]);
+        return;
+    }
+    std::vector<int> fold(b.n, 0);
+    fold[g] = b.acc.emitted - 1;
+    if (bound_verify_factor_row_fold(svc_.model->config(), *svc_.ssm_state, spec_.verifier().bv(),
+                                     b.depth - 1, b.live.data(), fold.data(), b.n, stream))
+        IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));  // batch_end rewrites the pinned fold list
+    else
+        req->recurrent_slab_ahead = true;
 }
 
 void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
@@ -761,8 +781,9 @@ void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
 void SpecVerifyDriver::batch_end(Batch& b, cudaStream_t stream) {
     BatchVerifyState& bv = spec_.verifier().bv();
     const int N = b.n, D = b.depth, T = b.rows;
-    bound_verify_factor_row_fold(svc_.model->config(), *svc_.ssm_state, bv, D - 1, b.live.data(),
-                                 b.fold_of.data(), N, stream);
+    // Nothing to wait for: the next verify syncs this stream before it rewrites the pinned list.
+    (void)bound_verify_factor_row_fold(svc_.model->config(), *svc_.ssm_state, bv, D - 1, b.live.data(),
+                                       b.fold_of.data(), N, stream);
 
     // MTP: feed every bound request's emitted pairs and draft its next token
     // in one head pass (the chunk's hidden rows are still in place).

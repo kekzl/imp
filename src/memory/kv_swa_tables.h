@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/cuda_raii.h"
 #include "memory/kv_cache.h"
 #include "memory/kv_seq_blocks.h"
 #include <cuda_runtime_api.h>
@@ -49,6 +50,9 @@ public:
     // Fixed slab size (bytes) of one snapshot; 0 until enabled.
     size_t snapshot_bytes() const { return snap_bytes_; }
     int first_live_block(int upto_tokens) const;
+    // The staging descs and the caller's slab have one owner at a time: call after the last read of the slab
+    // is enqueued; the next pack or restore host-waits on it before it rewrites either (as #548).
+    void fence_snapshot(cudaStream_t stream);
     // Pack seq's live window blocks at exactly upto_tokens into slab
     // (device, >= snapshot_bytes()). False if a needed block is a hole.
     [[nodiscard]] bool snapshot_pack(int seq_id, int upto_tokens, void* slab, cudaStream_t stream);
@@ -90,6 +94,8 @@ private:
     KVCache::CopyDesc* h_descs_ = nullptr;  // pinned staging
     KVCache::CopyDesc* d_descs_ = nullptr;
     int desc_cap_ = 0;
+    CudaEvent staging_ev_;  // recorded behind the last user of the descs and the slab
+    bool staging_busy_ = false;
 };
 
 }  // namespace imp

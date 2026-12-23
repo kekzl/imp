@@ -65,7 +65,14 @@ public:
     // enqueue into the other slot-parity half) is enqueued BEFORE step N's tokens are read back;
     // the host event-waits on step N's gather only and does its bookkeeping while the GPU runs N+1.
     struct BatchedPipeline {
-        bool in_flight = false, draining_release = false;  // draining: finish spans include the final token
+        // final_forwarded: a step after the row's last token was enqueued, so that token has a KV row and a
+        // state. False = the chain ended with this row (drain, prefill arrived): nothing ever forwarded it.
+        struct Deferred {
+            std::shared_ptr<Request> req;
+            bool final_forwarded = false;
+        };
+        bool in_flight = false;
+        bool release_includes_final = false;               // the running release's Deferred::final_forwarded
         int parity = 0;                                    // slot-set parity of the IN-FLIGHT step
         int n = 0;
         int graph_idx = -1;
@@ -76,7 +83,7 @@ public:
         // their KV must stay allocated until that step's writes completed
         // (the chained forward writes their next KV slot), so free_sequence
         // et al. are deferred to the drain (finish_request_release_).
-        std::vector<std::shared_ptr<Request>> deferred_release;
+        std::vector<Deferred> deferred_release;
         // #1003: chained steps since the last spec-yield probe: the chain
         // breaks every N steps so the plain path's round-robin verify can run.
         int steps_since_spec_yield = 0;
@@ -171,7 +178,7 @@ public:
                                        bool prefill_empty) const;
     // Collect the in-flight step and distribute its tokens (rows no longer DECODING have their
     // token discarded). Marks newly stopped rows FINISHED with deferred KV release.
-    void collect_in_flight();
+    void collect_in_flight(bool successor_enqueued);
     [[nodiscard]] bool any_row_decoding() const;
     // Nothing in flight any more: the per-step path sees every token it forced.
     void stop_chain();

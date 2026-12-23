@@ -305,6 +305,13 @@ inline constexpr int kMtpBoundVerifyRowTile = 8;
 [[nodiscard]] constexpr int bound_verify_kept_slot(int matched, int depth) {
     return matched >= depth ? 1 : 0;
 }
+// The slot whose state covers `emitted` rows of a chunk that ended on a stop: 0 live (1 row), 1 spare (all
+// depth + 1 rows), -1 neither: the live slot needs emitted - 1 rows folded first.
+[[nodiscard]] constexpr int bound_verify_stop_slot(int emitted, int depth) {
+    if (emitted <= 1)
+        return 0;
+    return emitted > depth ? 1 : -1;
+}
 // Factor rows and conv taps a partial accept folds into the live slot (1 row -> 1 + matched rows): the
 // matched drafts, 0 on a full accept (the spare), a reject or a finished request.
 [[nodiscard]] constexpr int bound_verify_factor_row_folds(bool factor_row, bool done, int matched,

@@ -10,7 +10,9 @@
 
 #include <gtest/gtest.h>
 
+#include <numeric>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -267,4 +269,16 @@ TEST(GraphEligibility, GpuLayersDemotesGraphs) {
     EXPECT_TRUE(layer_offload_blocks_graphs(36));  // manager exists, plan inactive: still no capture
     EXPECT_STREQ(graph_demotion_reason_name(GraphDemotionReason::LayerOffload), "layer_offload");
     EXPECT_FALSE(graph_demotion_is_mid_run(GraphDemotionReason::LayerOffload));
+}
+
+// The SWA window and the KV blocks of one prompt key under the same salt: an adapter's window never
+// restores under the base model.
+TEST(SnapshotBoundary, BlockChainKeyCarriesTheSalt) {
+    std::vector<int32_t> toks(40);
+    std::iota(toks.begin(), toks.end(), 1);
+    const std::span<const int32_t> t(toks);
+    const size_t first = KVCacheManager::compute_block_hash(t.subspan(0, 16), /*parent_hash=*/7);
+    EXPECT_EQ(block_chain_key(t, 2, 16, /*salt=*/7),
+              KVCacheManager::compute_block_hash(t.subspan(16, 16), first));
+    EXPECT_NE(block_chain_key(t, 2, 16, 7), block_chain_key(t, 2, 16, 0));
 }

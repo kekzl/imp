@@ -146,6 +146,49 @@ TEST_F(CancelLifecycleTest, IdlePinsGoBeforeTheContextOfALongAnswer) {
     EXPECT_EQ(engine->kv_manager()->pins().num_pinned_blocks(), 0);
 }
 
+// Two pipelined rows, a third prompt arrives while row A's last token is in flight: the drain collects that
+// token and no step forwards it. The transcript ends on a block boundary, so the last block has an unwritten
+// row and must not enter the prefix cache.
+TEST_F(CancelLifecycleTest, ADrainedFinalTokenIsNotPublishedAsCachedKv) {
+    RuntimeConfig rc;
+    EXPECT_TRUE(
+        rc.apply_overrides({"speculative.ngram=false", "speculative.suffix=false", "speculative.mtp_k=0"})
+            .empty());
+    set_pending_runtime_config(rc);
+    ImpConfig cfg = imp_config_default();
+    cfg.max_seq_len = 2048;
+    cfg.max_batch_size = 4;
+    cfg.enable_cuda_graphs = 1;
+    cfg.use_prefix_caching = 1;
+    ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    Engine* engine = ctx_->engine.get();
+    const int bs = engine->kv_manager()->kv_cache()->block_size();
+
+    auto a = make_req(0), b = make_req(400), c = make_req(4);
+    b->input_tokens[1]++;  // three prompts, no shared block
+    c->input_tokens[1] += 2;
+    const int prompt = static_cast<int>(a->input_tokens.size());
+    a->max_tokens = (((prompt + 40) / bs) + 1) * bs - prompt;
+    engine->add_request(a);
+    engine->add_request(b);
+    for (int i = 0; i < 400 && static_cast<int>(a->output_tokens.size()) < a->max_tokens - 1; ++i)
+        (void)engine->step();
+    ASSERT_EQ(static_cast<int>(a->output_tokens.size()), a->max_tokens - 1);
+    ASSERT_EQ(a->status, RequestStatus::DECODING);
+    engine->add_request(c);
+    (void)engine->step();
+    ASSERT_EQ(a->status, RequestStatus::FINISHED) << "the last token was not in flight: no drain under test";
+    ASSERT_FALSE(a->release_pending);
+
+    std::vector<int32_t> transcript(a->input_tokens);
+    transcript.insert(transcript.end(), a->output_tokens.begin(), a->output_tokens.end());
+    ASSERT_EQ(transcript.size() % bs, 0u);
+    std::vector<size_t> hashes;
+    EXPECT_EQ(engine->kv_manager()->longest_cached_prefix_blocks(transcript, hashes),
+              static_cast<int>(transcript.size()) / bs - 1)
+        << "the final token has no KV row, its block is not reusable";
+}
+
 // C-5 + C-4: Wait collects the burst before KV and tables go. Mutants: drop the
 // graph_.abandon_loop() call in cancel_request (burst still holds the id), or the
 // release_request_tables_ call (block table still allocated).
