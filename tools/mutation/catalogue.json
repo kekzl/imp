@@ -592,8 +592,8 @@
    "file": "src/model/model_limits.h",
    "desc": "head_dim ceiling removed: a config.json head_dim of 2^31-1 sizes two 8.6 GiB rope tables before any check (AUDIT_ARCH_2026 F1-10).",
    "focus": "test-core",
-   "find": "    if (cfg.head_dim < 0 || cfg.head_dim > kMaxHeadDim)",
-   "replace": "    if (false)  // [MUTANT] head_dim ceiling removed"
+   "find": "        {\"declared head_dim\", cfg.head_dim, kMaxHeadDim},",
+   "replace": "        // [MUTANT] head_dim ceiling removed"
   },
   {
    "id": "M66",

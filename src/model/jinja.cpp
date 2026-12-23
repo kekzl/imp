@@ -132,18 +132,6 @@ private:
 
     void set_var(const std::string& name, Value val) { scopes_.back()[name] = std::move(val); }
 
-    // Set in nearest scope where name exists, or current scope
-    void set_var_update(const std::string& name, Value val) {
-        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            auto found = it->find(name);
-            if (found != it->end()) {
-                found->second = std::move(val);
-                return;
-            }
-        }
-        scopes_.back()[name] = std::move(val);
-    }
-
     void render_node(const Node& node, std::string& out) {
         if (loop_ctl_ != 0)
             return;
@@ -234,9 +222,12 @@ private:
         }
         for (int64_t i = 0; i < static_cast<int64_t>(items.size()); i++) {
             count_iteration();
+            push_scope();  // one scope per iteration: a set in the body ends with it
             set_var("loop", loop_object(items, i));
             bind_loop_vars(node, items[static_cast<size_t>(i)]);
-            if (!render_loop_body_(node.body, out))
+            const bool go_on = render_loop_body_(node.body, out);
+            pop_scope();
+            if (!go_on)
                 break;
         }
         pop_scope();
@@ -280,7 +271,7 @@ private:
                 if (ns.is_object())
                     ns.set(node.attr_name, Value(std::move(captured)));
             } else {
-                set_var_update(node.var_name, Value(std::move(captured)));
+                set_var(node.var_name, Value(std::move(captured)));
             }
             return;
         }
@@ -296,7 +287,7 @@ private:
                 // shared_ptr — mutation visible everywhere
             }
         } else {
-            set_var_update(node.var_name, std::move(val));
+            set_var(node.var_name, std::move(val));
         }
     }
 

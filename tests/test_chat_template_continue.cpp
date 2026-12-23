@@ -104,12 +104,23 @@ TEST(ChatTemplateContinue, HardcodedFamilyAppendsAfterGenerationPrompt) {
     EXPECT_EQ(tpl.apply(tok, prefilled("The answer is")), expect);
 }
 
+// The text is also part of the end marker: the cut landed inside it ("...<|im_end|><" or "<|im").
+TEST(ChatTemplateContinue, TextThatIsInTheEndMarkerIsCutAfterTheText) {
+    for (const char* prefix : {"<", "im", "end", "|", ">", "assistant"}) {
+        EXPECT_EQ(render_continued(qwen38_golden::k_chat_template_jinja, prefix),
+                  kQwen38Head + std::string(prefix));
+        EXPECT_EQ(render_continued(chat_goldens::k_chatml_template, prefix),
+                  kQwen3Head + std::string(prefix));
+    }
+}
+
 TEST(ChatTemplateContinue, CutRule) {
-    EXPECT_EQ(ChatTemplate::cut_after_final_content("a X b X<e>", "X"), "a X b X");
-    EXPECT_EQ(ChatTemplate::cut_after_final_content("a X <e>", " X "), "a X ");
-    EXPECT_EQ(ChatTemplate::cut_after_final_content("a X<e>", "X\n"), "a X");
-    EXPECT_EQ(ChatTemplate::cut_after_final_content("a b<e>", "X"), "");
-    EXPECT_EQ(ChatTemplate::cut_after_final_content("a b<e>", " \n"), "");
+    const std::string tag = ChatTemplate::tag_final_content({{"assistant", ""}}).back().content;
+    EXPECT_EQ(ChatTemplate::cut_at_final_tag("a X b X " + tag + "<e>"), "a X b X ")
+        << "verbatim keeps the space";
+    EXPECT_EQ(ChatTemplate::cut_at_final_tag("a X \n" + tag.substr(0, tag.size() - 1) + "<e>"), "a X")
+        << "trimmed";
+    EXPECT_EQ(ChatTemplate::cut_at_final_tag("a b<e>"), "");
 }
 
 }  // namespace

@@ -2,43 +2,40 @@
 
 #include "model/chat_template.h"
 
+#include <string_view>
+#include <utility>
+
 namespace imp {
 
 namespace {
 
 constexpr const char* kSpace = " \t\n\r\f\v";
 
-std::string lstrip(const std::string& s) {
-    const size_t b = s.find_first_not_of(kSpace);
-    return b == std::string::npos ? std::string() : s.substr(b);
-}
+// Behind the final text during the render, as HF does. The trailing space tells a template that trims.
+constexpr std::string_view kFinalTag = "IMP_CONTINUE_FINAL_MESSAGE ";
 
-std::string strip(const std::string& s) {
-    const std::string l = lstrip(s);
-    const size_t e = l.find_last_not_of(kSpace);
-    return e == std::string::npos ? std::string() : l.substr(0, e + 1);
-}
+bool blank(const std::string& s) { return s.find_first_not_of(kSpace) == std::string::npos; }
 
 }  // namespace
 
-std::string ChatTemplate::cut_after_final_content(const std::string& rendered,
-                                                  const std::string& final_content) {
-    const std::string stripped = strip(final_content);
-    if (stripped.empty())
-        return {};
-    const size_t pos = rendered.rfind(stripped);
+std::vector<ChatMessage> ChatTemplate::tag_final_content(std::vector<ChatMessage> msgs) {
+    msgs.back().content += kFinalTag;
+    return msgs;
+}
+
+std::string ChatTemplate::cut_at_final_tag(const std::string& rendered) {
+    const size_t pos = rendered.rfind(kFinalTag.substr(0, kFinalTag.size() - 1));
     if (pos == std::string::npos)
         return {};
-    // Verbatim (trailing whitespace kept by the template): keep it; trimmed: stop at the text.
-    const std::string lstripped = lstrip(final_content);
-    if (rendered.compare(pos, lstripped.size(), lstripped) == 0)
-        return rendered.substr(0, pos + lstripped.size());
-    return rendered.substr(0, pos + stripped.size());
+    std::string head = rendered.substr(0, pos);
+    if (rendered.compare(pos, kFinalTag.size(), kFinalTag) != 0)
+        head.erase(head.find_last_not_of(kSpace) + 1);  // the template trims: so does the prefill
+    return head;
 }
 
 bool ChatTemplate::continuing_(const std::vector<ChatMessage>& msgs) const {
     return continue_final_ && !msgs.empty() && msgs.back().role == "assistant" &&
-           msgs.back().tool_calls_json.empty() && !strip(msgs.back().content).empty();
+           msgs.back().tool_calls_json.empty() && !blank(msgs.back().content);
 }
 
 std::vector<int32_t> ChatTemplate::continue_after_history_(

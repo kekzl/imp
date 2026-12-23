@@ -199,6 +199,15 @@ static Tokenizer make_gpt2_tokenizer() {
     return tok;
 }
 
+// An added token is plain text, not byte-encoded: its spaces and newlines decoded to NUL bytes.
+TEST(TokenizerGPT2, AddedTokenTextDecodesVerbatim) {
+    Tokenizer tok;
+    ASSERT_TRUE(tok.load_vocab({"\u0120hi", "<tool call>", "\n\n", "\u00c3\u00a9"}, {0, 0, 0, 0}, -1, -1));
+    tok.set_type("gpt2");
+    EXPECT_EQ(tok.decode({0, 1, 2, 3}), " hi<tool call>\n\n\xc3\xa9");
+    EXPECT_EQ(tok.decode_token(1), "<tool call>");
+}
+
 // ---- SPM Tokenizer Tests ----
 
 TEST(TokenizerSPMTest, LoadVocab) {
