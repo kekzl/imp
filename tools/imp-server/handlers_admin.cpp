@@ -10,6 +10,7 @@
 #include "utils.h"
 #include "runtime/config.h"
 
+#include <thread>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -265,6 +266,26 @@ bool idle_unload_tick(ServerState& state) {
     printf("[idle-unload] suspended after %d s idle\n", ttl_s);
     fflush(stdout);
     return true;
+}
+
+// In-flight generations get server.model_swap_drain_ms from the signal on, then end "cancelled" (E-6).
+void shutdown_drain_watch(ServerState& state, const std::atomic<bool>& served) {
+    const auto wait_until = [&served](auto done) {
+        while (!served.load(std::memory_order_relaxed) && !done())
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return !served.load(std::memory_order_relaxed);
+    };
+    if (!wait_until([] { return g_draining.load(std::memory_order_relaxed); }))
+        return;
+    const int drain_ms = state.runtime_config.server.model_swap_drain_ms;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(drain_ms);
+    if (!wait_until([deadline] { return std::chrono::steady_clock::now() >= deadline; }))
+        return;
+    std::unique_lock<std::timed_mutex> lock(state.mtx, std::chrono::seconds(5));
+    if (lock.owns_lock() && state.batching) {
+        fprintf(stderr, "shutdown: in-flight requests did not drain within %d ms, cancelling\n", drain_ms);
+        state.batching->cancel_all();
+    }
 }
 
 void handle_suspend(const httplib::Request& /*req*/, httplib::Response& res, ServerState& state) {

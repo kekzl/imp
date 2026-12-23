@@ -5,6 +5,7 @@
 // decoder stack; shared prefix lets prefix-cache turn N documents into 1 prefill + N tails.
 
 #include "handlers.h"
+#include "prefill_wait.h"
 #include "handlers_internal.h"
 #include "utils.h"
 
@@ -150,7 +151,7 @@ void handle_rerank(const httplib::Request& req, httplib::Response& res, ServerSt
 
     // Submit every (query, document) pair while the lock is held, so submission
     // order is queue order and the shared prefix lands in the cache once.
-    std::vector<std::shared_ptr<ServerRequest>> submitted;
+    SubmittedRequests submitted;
     int total_prompt_tokens = 0;
     const int tok_cap = std::max(state.max_seq_len, 262144);
     for (const auto& doc : documents) {
@@ -187,9 +188,9 @@ void handle_rerank(const httplib::Request& req, httplib::Response& res, ServerSt
         r->status = imp::RequestStatus::PENDING;
         auto sr = std::make_shared<ServerRequest>();
         sr->request = r;
-        state.batching->submit(sr);
-        submitted.push_back(std::move(sr));
+        submitted.reqs.push_back(std::move(sr));
     }
+    state.batching->submit_all(submitted.reqs);
     lock.unlock();
 
     struct Scored {
@@ -197,23 +198,12 @@ void handle_rerank(const httplib::Request& req, httplib::Response& res, ServerSt
         double score;
     };
     std::vector<Scored> scored;
-    scored.reserve(submitted.size());
-    for (size_t i = 0; i < submitted.size(); i++) {
-        auto& sr = submitted[i];
-        bool finished = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
-        while (!finished) {
-            std::unique_lock<std::mutex> ql(sr->token_mutex);
-            if (!sr->token_cv.wait_until(ql, deadline, [&] { return !sr->token_queue.empty(); })) {
-                sr->cancelled = true;
-                send_json_error(res, 503, "server_error", "Rerank request timed out");
-                return;
-            }
-            while (!sr->token_queue.empty()) {
-                if (sr->token_queue.front().is_last)
-                    finished = true;
-                sr->token_queue.pop_front();
-            }
+    scored.reserve(submitted.reqs.size());
+    for (size_t i = 0; i < submitted.reqs.size(); i++) {
+        auto& sr = submitted.reqs[i];
+        if (await_last_event(*sr, req.is_connection_closed) != PrefillWait::Done) {
+            send_json_error(res, 503, "server_error", "Rerank request timed out");
+            return;
         }
         auto& rr = sr->request;
         if (rr->status != imp::RequestStatus::FINISHED || rr->score_out.size() != 2) {

@@ -148,7 +148,9 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
     }
     // #1537: name why an MTP head this checkpoint ships was declined at load (mtp_k=auto is a
     // per-server regime decision) - a container operator never sees the startup log.
-    if (state.model && state.model->model && state.model->model->mtp_head_available_unloaded_) {
+    // From the atomics: a swap frees the model while this probe runs without the lock.
+    if (loaded && state.mtp_head_present.load(std::memory_order_relaxed) &&
+        !state.mtp_head_loaded.load(std::memory_order_relaxed)) {
         body["mtp_head_available"] = true;
         const char* declined = state.mtp_auto_declined.load(std::memory_order_relaxed);
         body["mtp_head_hint"] =
@@ -179,9 +181,12 @@ void handle_health(const httplib::Request& /*req*/, httplib::Response& res, Serv
 // (AUDIT_ARCH_2026 E-5). No mutex: the swap holds it for the whole load, when this must answer.
 void handle_ready(const httplib::Request& /*req*/, httplib::Response& res, ServerState& state) {
     const char* code = nullptr;
+    // A swap or suspend destroys the worker object: read it under a lease only, null while one is pending.
+    const auto lease = state.swapping.load() ? nullptr : acquire_model_lease(state.lifetime);
+    const BatchingEngine* worker = lease ? state.batching.get() : nullptr;
     if (g_draining.load(std::memory_order_relaxed))
         code = "draining";
-    else if (state.batching && state.batching->faulted())
+    else if (worker && worker->faulted())
         code = "engine_faulted";  // process-wide CUDA context, a swap does not clear it
     else if (state.swapping.load())
         code = "swapping";
@@ -191,7 +196,7 @@ void handle_ready(const httplib::Request& /*req*/, httplib::Response& res, Serve
             code = "suspended";
     } else if (!state.model_status_snapshot().loaded)
         code = "no_model";
-    else if (state.batching && state.batching->warming())
+    else if (worker && worker->warming())
         code = "warming";  // PLE device n-gram copy, then its flip and graph prewarm (Engine::warming)
     json body = {{"ready", code == nullptr},
                  {"model_loaded", state.model_status_snapshot().loaded},
@@ -808,6 +813,8 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
     state.mtp_head_present.store(state.mtp_head_loaded.load(std::memory_order_relaxed) ||
                                      state.model->model->mtp_head_available_unloaded_,
                                  std::memory_order_relaxed);
+    // idle_unload_tick() turns itself off for a model that cannot be suspended, not for its successors.
+    state.idle_unload_seconds.store(state.default_args.idle_unload_seconds);
     state.caps_bits.store(state.ctx ? state.ctx->engine->capabilities().bits() : 0u,
                           std::memory_order_relaxed);
     state.vision_ok.store(state.ctx && state.ctx->engine->media().has_vision(), std::memory_order_relaxed);

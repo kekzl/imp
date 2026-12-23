@@ -5,6 +5,7 @@
 #include "runtime/engine.h"
 #include "exec/executor.h"
 #include "handlers.h"
+#include "prefill_wait.h"
 #include "handlers_internal.h"
 #include "utils.h"
 #include "tool_call.h"
@@ -613,9 +614,9 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
             return json(v);
         };
 
-        // Tokenize + submit every input while the lock is held (submission
-        // order == queue order), then release and await completions.
-        std::vector<std::shared_ptr<ServerRequest>> submitted;
+        // Tokenize every input, then submit all at once while the lock is held: a refused input leaves
+        // none of its siblings running.
+        SubmittedRequests submitted;
         int total_prompt_tokens = 0;
         const int tok_cap = std::max(state.max_seq_len, 262144);
         for (const auto& text : inputs) {
@@ -658,30 +659,17 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
             embed_req->status = imp::RequestStatus::PENDING;
             auto sr = std::make_shared<ServerRequest>();
             sr->request = embed_req;
-            state.batching->submit(sr);
-            submitted.push_back(std::move(sr));
+            submitted.reqs.push_back(std::move(sr));
         }
+        state.batching->submit_all(submitted.reqs);
         lock.unlock();
 
         json data = json::array();
-        for (size_t i = 0; i < submitted.size(); i++) {
-            auto& sr = submitted[i];
-            bool finished = false;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
-            while (!finished) {
-                std::unique_lock<std::mutex> ql(sr->token_mutex);
-                if (!sr->token_cv.wait_until(ql, deadline,
-                                             [&] { return !sr->token_queue.empty(); })) {
-                    sr->cancelled = true;
-                    send_json_error(res, 503, "server_error", "Embedding request timed out");
-                    return;
-                }
-                while (!sr->token_queue.empty()) {
-                    auto ev = sr->token_queue.front();
-                    sr->token_queue.pop_front();
-                    if (ev.is_last)
-                        finished = true;
-                }
+        for (size_t i = 0; i < submitted.reqs.size(); i++) {
+            auto& sr = submitted.reqs[i];
+            if (await_last_event(*sr, req.is_connection_closed) != PrefillWait::Done) {
+                send_json_error(res, 503, "server_error", "Embedding request timed out");
+                return;
             }
             auto& ereq = sr->request;
             if (ereq->status != imp::RequestStatus::FINISHED || ereq->embedding_out.empty()) {

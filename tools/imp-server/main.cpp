@@ -685,6 +685,9 @@ static int run_server(int argc, char** argv) {
     // 0 - a supervisor restarting on non-zero never restarted a server that failed to listen (#1584).
     // g_server (nulled by the signal handler) distinguishes "asked to stop" from "could not serve".
     int exit_status = 0;
+    // listen_after_bind() returns once every handler has: only a second thread can bound that wait.
+    std::atomic<bool> served{false};
+    std::thread drain_watch([&state, &served] { shutdown_drain_watch(state, served); });
     if (!svr.listen_after_bind()) {
         if (!g_server.load(std::memory_order_relaxed)) {
             // Server was nulled by signal — clean shutdown
@@ -696,14 +699,14 @@ static int run_server(int argc, char** argv) {
 
     g_server.store(nullptr, std::memory_order_relaxed);
     g_draining.store(true, std::memory_order_relaxed);
+    served.store(true, std::memory_order_relaxed);
+    drain_watch.join();
     idle_stop.store(true, std::memory_order_relaxed);
     if (idle_thread.joinable())
         idle_thread.join();
     if (state.batching) {
-        // Drains in-flight generations before engine teardown (stop() would cancel them) - same
-        // contract/budget as a model swap. A drain that exhausts its budget falls through to cancel
-        // (AUDIT_ARCH_2026 E-6); docker-compose.yml's stop_grace_period must cover this so
-        // `docker stop` doesn't SIGKILL a draining server.
+        // No handler is left here (shutdown_drain_watch bounded them); this parks the worker for teardown.
+        // docker-compose.yml's stop_grace_period must cover both, or `docker stop` SIGKILLs the drain.
         {
             std::unique_lock<std::timed_mutex> lock(state.mtx, std::chrono::seconds(5));
             if (lock.owns_lock()) {

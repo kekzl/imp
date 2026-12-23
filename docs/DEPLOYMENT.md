@@ -242,7 +242,7 @@ location / {
 | `POST /admin/suspend` | park the weights in host RAM (`[suspend] device_reset`, default on: also `cudaDeviceReset()` so `nvidia-smi` reads ~0 MiB) and free the GPU. Inference answers 503, `/health` reports `"suspended": true` at 200. Fails cleanly (507) when host `MemAvailable` is below snapshot size + `[suspend] host_ram_headroom_mb`. Models whose device buffers are transformed in place after upload (native MXFP4 GGUF, gpt-oss, Gemma-4 fused-expert split) are refused with 501 |
 | `POST /admin/resume` | restore from RAM (no mmap re-read, no requantization), serving again in seconds. Sessions/KV do not survive; only weights stay warm |
 
-**Shutdown** (SIGTERM/SIGINT): the listener stops, requests already accepted answer 503, `/ready` reports `draining`, and in-flight generations get `server.model_swap_drain_ms` (60 s default) to finish before teardown.
+**Shutdown** (SIGTERM/SIGINT): the listener stops, requests already accepted answer 503, `/ready` reports `draining`, and in-flight generations get `server.model_swap_drain_ms` (60 s default) to finish; what still runs then is cancelled and the client gets the text so far.
 
 - `docker-compose.yml` sets `stop_grace_period: 75s` to cover that; a bare `docker stop` (10 s default) kills a draining server.
 - While a swap or `/admin/suspend` holds the engine lock, inference answers 503 (`overloaded_error`) within 250 ms rather than parking a worker thread.

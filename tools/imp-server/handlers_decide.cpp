@@ -4,6 +4,7 @@
 
 #include "candidate_tokens.h"
 #include "handlers.h"
+#include "prefill_wait.h"
 #include "handlers_internal.h"
 #include "runtime/snapshot_boundary.h"
 #include "score_waves.h"
@@ -117,21 +118,11 @@ bool submit_all(ServerState& state, const std::vector<std::shared_ptr<ServerRequ
 }
 
 // Waits for the finish event and reads the candidate logits into `out`.
-bool collect_one(ServerRequest& sr, size_t n_ids, httplib::Response& res, ScoreOut& out) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
-    bool finished = false;
-    while (!finished) {
-        std::unique_lock<std::mutex> ql(sr.token_mutex);
-        if (!sr.token_cv.wait_until(ql, deadline, [&] { return !sr.token_queue.empty(); })) {
-            sr.cancelled = true;
-            send_json_error(res, 503, "server_error", "Scoring request timed out");
-            return false;
-        }
-        while (!sr.token_queue.empty()) {
-            if (sr.token_queue.front().is_last)
-                finished = true;
-            sr.token_queue.pop_front();
-        }
+bool collect_one(ServerRequest& sr, size_t n_ids, const httplib::Request& req, httplib::Response& res,
+                 ScoreOut& out) {
+    if (await_last_event(sr, req.is_connection_closed) != PrefillWait::Done) {
+        send_json_error(res, 503, "server_error", "Scoring request timed out");
+        return false;
     }
     const auto& rr = sr.request;
     if (rr->status != imp::RequestStatus::FINISHED || rr->score_out.size() != n_ids) {
@@ -148,28 +139,25 @@ bool collect_one(ServerRequest& sr, size_t n_ids, httplib::Response& res, ScoreO
 
 // One wave: every job submitted at once, then all collected (score_waves.h).
 bool run_wave(ServerState& state, const std::vector<ScoreJob>& jobs, const std::vector<size_t>& wave,
-              ScoreMode mode, httplib::Response& res, std::vector<ScoreOut>& out) {
-    std::vector<std::shared_ptr<ServerRequest>> submitted;
-    submitted.reserve(wave.size());
+              ScoreMode mode, const httplib::Request& req, httplib::Response& res,
+              std::vector<ScoreOut>& out) {
+    SubmittedRequests submitted;
+    submitted.reqs.reserve(wave.size());
     for (const size_t i : wave)
-        submitted.push_back(make_score_request(jobs[i], mode == ScoreMode::Direct));
-    if (!submit_all(state, submitted, res))
+        submitted.reqs.push_back(make_score_request(jobs[i], mode == ScoreMode::Direct));
+    if (!submit_all(state, submitted.reqs, res))
         return false;
-    for (size_t k = 0; k < wave.size(); k++) {
-        if (!collect_one(*submitted[k], jobs[wave[k]].ids.size(), res, out[wave[k]])) {
-            for (size_t j = k + 1; j < submitted.size(); j++)
-                submitted[j]->cancelled = true;
+    for (size_t k = 0; k < wave.size(); k++)
+        if (!collect_one(*submitted.reqs[k], jobs[wave[k]].ids.size(), req, res, out[wave[k]]))
             return false;
-        }
-    }
     return true;
 }
 
-bool run_jobs(ServerState& state, const std::vector<ScoreJob>& jobs, ScoreMode mode, httplib::Response& res,
-              std::vector<ScoreOut>& out) {
+bool run_jobs(ServerState& state, const std::vector<ScoreJob>& jobs, ScoreMode mode,
+              const httplib::Request& req, httplib::Response& res, std::vector<ScoreOut>& out) {
     out.assign(jobs.size(), {});
     for (const auto& wave : imp::server::score_waves(mode, jobs.size()))
-        if (!run_wave(state, jobs, wave, mode, res, out))
+        if (!run_wave(state, jobs, wave, mode, req, res, out))
             return false;
     return true;
 }
@@ -311,7 +299,7 @@ void handle_decide(const httplib::Request& req, httplib::Response& res, ServerSt
             requested_model = state.model_name;
         if (!ensure_model_loaded(state, requested_model, res))
             return;
-        lease = lease_model_locked(state, res);
+        lease = lease_generator_locked(state, res);
         if (!lease)
             return;
         if (!state.have_template || state.chat_tpl.is_raw() || !state.tok) {
@@ -368,7 +356,7 @@ void handle_decide(const httplib::Request& req, httplib::Response& res, ServerSt
 
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<ScoreOut> outs;
-    if (!run_jobs(state, jobs, mode, res, outs))
+    if (!run_jobs(state, jobs, mode, req, res, outs))
         return;
     record_metrics(state, t0, total_prompt_tokens);
 
@@ -470,7 +458,7 @@ void handle_score(const httplib::Request& req, httplib::Response& res, ServerSta
             requested_model = state.model_name;
         if (!ensure_model_loaded(state, requested_model, res))
             return;
-        lease = lease_model_locked(state, res);
+        lease = lease_generator_locked(state, res);
         if (!lease)
             return;
         if (!state.tok) {
@@ -523,7 +511,7 @@ void handle_score(const httplib::Request& req, httplib::Response& res, ServerSta
 
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<ScoreOut> outs;
-    if (!run_jobs(state, {job}, mode, res, outs))
+    if (!run_jobs(state, {job}, mode, req, res, outs))
         return;
     record_metrics(state, t0, static_cast<int>(job.tokens.size()));
 

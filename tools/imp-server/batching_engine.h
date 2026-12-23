@@ -265,6 +265,8 @@ public:
 
     // POST /v1/sessions/{id}/close (#2407). Thread-safe: the worker releases the pin before its next step.
     void close_session(std::string session_id);
+    // Shutdown past its drain budget: every request, queued ones as they are admitted, ends "cancelled".
+    void cancel_all() { cancel_all_.store(true, std::memory_order_release); }
 
     // POST /v1/requests/{id}/end_thinking (#2420). Thread-safe, idempotent. NotFound: no pending or
     // running request carries `id`. Ending: flag set (also before admission). AlreadyClosed: not in a
@@ -347,6 +349,9 @@ private:
     std::vector<std::string> session_closes_;
     std::chrono::steady_clock::time_point next_session_sweep_{};
     void apply_session_ops_(imp::KVCacheManager* kv, int ttl_s);
+    // Cancels what its handler left, or everything after cancel_all(). False = the engine threw.
+    [[nodiscard]] bool cancel_left_requests_();
+    std::atomic<bool> cancel_all_{false};
 
     // public id -> request (#2420). Weak: a finished request expires; retire_ids_ drops it at finish.
     std::mutex ids_mutex_;
