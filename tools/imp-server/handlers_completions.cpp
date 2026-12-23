@@ -6,6 +6,7 @@
 #include "request_field_types.h"
 #include "utils.h"
 #include "completion_prompt.h"
+#include "completion_text.h"
 #include "prompt_logprobs.h"
 #include "fim_request.h"
 #include "completions_params.h"
@@ -72,6 +73,7 @@ struct CompletionCtx {
     int64_t created;
     int n_prompt_tokens;
     int32_t snap_channel_open_id;
+    int32_t snap_channel_close_id;
     size_t max_stop_len;
     bool echo;
     bool include_usage;
@@ -102,7 +104,9 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
     const bool echo = c.echo;
     const bool include_usage = c.include_usage;
     const bool req_logprobs = c.req_logprobs;
-    const bool snap_is_think_model = c.snap_is_think_model;
+    const bool strip_think = c.snap_is_think_model && state.default_args.reasoning_format != "none";
+    const int32_t channel_open_id = c.snap_channel_open_id;
+    const int32_t channel_close_id = c.snap_channel_close_id;
     const bool ignore_eos = c.ignore_eos;
     const bool infill = c.infill;
     res.set_header("Cache-Control", "no-cache");
@@ -111,8 +115,8 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
     res.set_chunked_content_provider(
         "text/event-stream",
         [&state, server_req, comp_id, created, n_prompt_tokens, t_start, stop_sequences, max_stop_len,
-         ignore_eos, echo, prompt, include_usage, snap_tok, snap_model_name, snap_is_think_model,
-         req_logprobs, infill, lease = c.lease,
+         ignore_eos, echo, prompt, include_usage, snap_tok, snap_model_name, strip_think, channel_open_id,
+         channel_close_id, req_logprobs, infill, lease = c.lease,
          log = c.log](size_t /*offset*/, httplib::DataSink& sink) -> bool {
             (void)lease;  // held, not read: snap_tok stays valid while this provider lives
             const ServerRequestLeave leave(*server_req);
@@ -130,23 +134,12 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
             std::string pending_text;
             bool text_stop_matched = false;
 
-            // think_strip starts false for /v1/completions (no chat template -> no injected <think>) so a
-            // raw prompt streams incrementally instead of buffering for a </think> that never comes (#760).
-            // Flips true only if a real <think> opener appears within kThinkScanLimit tokens.
-            bool think_strip = (snap_is_think_model && state.default_args.reasoning_format != "none");
-            bool think_confirmed = false;
-            std::string think_buf;
-            int think_tokens = 0;
-            const int kThinkScanLimit = 8;
+            imp::server::CompletionText visible(strip_think, channel_open_id, channel_close_id);
 
             // #1589: emit one SSE chunk per token when logprobs are requested - a chunk carrying two tokens
             // has nowhere to put two offsets.
             imp::stream::TokenSpans pending_spans;
             imp::stream::TokenSpans utf8_spans;
-            // think_buf must track spans the same way pending_spans does: a completion shorter than the
-            // 8-token think-scan window never leaves the buffer mid-loop, so attribution must flush at end.
-            imp::stream::TokenSpans think_spans;
-            std::vector<imp::stream::TokenSpans::Emit> carried_spans;
             size_t completion_offset = 0;  // byte offset of the next token in the completion
 
             auto emit_completion_piece = [&](const std::string& piece_text, int token_index) {
@@ -265,66 +258,11 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
                 n_output_tokens++;
                 std::string piece = snap_tok->decode_token(token);
 
-                // Strip <think>...</think> block for text completions
-                if (think_strip) {
-                    think_buf += piece;
-                    think_spans.append(piece.size(), n_output_tokens - 1);
-                    think_tokens++;
-
-                    if (!think_confirmed) {
-                        if (think_buf.contains("<think>"))
-                            think_confirmed = true;
-                        else if (think_tokens == 1 && piece.empty())
-                            think_confirmed = true;
-                    }
-
-                    auto end_pos = think_buf.find("</think>");
-                    if (end_pos != std::string::npos) {
-                        think_strip = false;
-                        std::string after = think_buf.substr(end_pos + 8);
-                        think_buf.clear();
-                        // Everything before </think> is dropped, so its
-                        // attribution goes with it; what follows belongs to
-                        // the token that closed the block.
-                        think_spans.clear();
-                        auto start = after.find_first_not_of("\n\r\t ");
-                        piece = (start != std::string::npos) ? after.substr(start) : "";
-                        if (piece.empty())
-                            continue;
-                    } else if (think_confirmed) {
-                        continue;
-                    } else if (think_tokens < kThinkScanLimit &&
-                               think_buf.find_first_not_of("\n\r\t ") == std::string::npos) {
-                        // Whitespace streams now, the scan for a <think> opener goes on: holding it cost the
-                        // first token one decode step (Qwen4-35B-A3B "\n\n": TTFT 19.8-20.6 -> 16.0-16.6 ms).
-                        piece = think_buf;
-                        think_buf.clear();
-                        carried_spans = think_spans.flush(piece.size());
-                        think_spans.clear();
-                    } else if (think_tokens < kThinkScanLimit &&
-                               imp::server::StreamReasoningSplitter::could_open_marker(think_buf)) {
-                        // Hold only while the text could still be the
-                        // start of a marker; a first word releases it
-                        // (the same trade as the chat stream's SCAN).
-                        continue;
-                    } else {
-                        think_strip = false;
-                        piece = think_buf;
-                        think_buf.clear();
-                        carried_spans = think_spans.flush(piece.size());
-                        think_spans.clear();
-                    }
-                }
-
+                const auto vis = visible.feed(std::move(piece), token, static_cast<int>(evt.pos));
                 if (stop_sequences.empty()) {
-                    utf8_buf += piece;
-                    if (carried_spans.empty()) {
-                        utf8_spans.append(piece.size(), n_output_tokens - 1);
-                    } else {
-                        for (const auto& e : carried_spans)
-                            utf8_spans.append(e.length, e.token_index);
-                        carried_spans.clear();
-                    }
+                    utf8_buf += vis.text;
+                    for (const auto& e : vis.spans)
+                        utf8_spans.append(e.length, e.token_index);
                     size_t complete = utf8_complete_len(utf8_buf);
                     if (complete > 0) {
                         for (const auto& e : utf8_spans.flush(complete)) {
@@ -334,14 +272,9 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
                         utf8_buf = utf8_buf.substr(complete);
                     }
                 } else {
-                    pending_text += piece;
-                    if (carried_spans.empty()) {
-                        pending_spans.append(piece.size(), n_output_tokens - 1);
-                    } else {
-                        for (const auto& e : carried_spans)
-                            pending_spans.append(e.length, e.token_index);
-                        carried_spans.clear();
-                    }
+                    pending_text += vis.text;
+                    for (const auto& e : vis.spans)
+                        pending_spans.append(e.length, e.token_index);
                     auto d = imp::stream::holdback_decision(pending_text, max_stop_len, stop_sequences);
                     if (!flush_text(d.flush_len))
                         return false;
@@ -357,25 +290,10 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
                     break;
             }
 
-            // Flush think buffer: strip think blocks and emit remaining content
-            if (!think_buf.empty()) {
-                const size_t before = think_buf.size();
-                strip_think_block(think_buf);
-                if (!think_buf.empty()) {
-                    // Carry attribution across only when the strip changed nothing: once bytes are removed
-                    // the
-                    // recorded offsets no longer match the string, and a wrong index is worse than none.
-                    if (think_buf.size() == before) {
-                        for (const auto& e : think_spans.flush(before))
-                            utf8_spans.append(e.length, e.token_index);
-                    } else {
-                        utf8_spans.append(think_buf.size(), -1);
-                    }
-                    utf8_buf += think_buf;
-                }
-                think_spans.clear();
-                think_buf.clear();
-            }
+            const auto held = visible.finish();
+            utf8_buf += held.text;
+            for (const auto& e : held.spans)
+                utf8_spans.append(e.length, e.token_index);
 
             // Flush remaining buffers
             if (!utf8_buf.empty() && !text_stop_matched) {
@@ -452,21 +370,23 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
     const auto t_start = c.t_start;
     const int64_t created = c.created;
     const int n_prompt_tokens = c.n_prompt_tokens;
-    const int32_t snap_channel_open_id = c.snap_channel_open_id;
     const bool echo = c.echo;
     const bool req_logprobs = c.req_logprobs;
-    const bool snap_is_think_model = c.snap_is_think_model;
     const bool ignore_eos = c.ignore_eos;
     int n_eos_counted = 0;
     // Non-streaming
     auto active_req = server_req->request;
     const ServerRequestLeave leave(*server_req);
-    std::vector<int32_t> output_ids;
+    std::vector<size_t> output_pos;  // of the visible tokens
     const char* finish = nullptr;
-    std::string output_text;
+    std::string text;
+    imp::server::CompletionText visible(c.snap_is_think_model &&
+                                            state.default_args.reasoning_format != "none",
+                                        c.snap_channel_open_id, c.snap_channel_close_id);
 
     auto ns_comp_start = std::chrono::steady_clock::now();
     double ttft_ms = -1.0;
+    bool stopped = false;
     auto t_prev_token = t_start;  // last delivered token (ITL)
     for (;;) {
         finish = nonstream_should_stop_(state, *server_req, ns_comp_start, c.client_gone);
@@ -513,14 +433,14 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
             continue;
         }
 
-        output_ids.push_back(token);
+        output_pos.push_back(evt.pos);
+        text += visible.feed(snap_tok->decode_token(token), token, static_cast<int>(evt.pos)).text;
 
         if (!stop_sequences.empty()) {
-            output_text += snap_tok->decode_token(token);
             // The streaming matcher's rule: earliest occurrence, empty stops skipped.
-            if (const auto d = imp::stream::holdback_decision(output_text, 0, stop_sequences);
-                d.complete_match) {
-                output_text.resize(d.flush_len);
+            if (const auto d = imp::stream::holdback_decision(text, 0, stop_sequences); d.complete_match) {
+                stopped = true;
+                text.resize(d.flush_len);
                 finish = "stop";
                 server_req->end_answered();
                 break;
@@ -535,21 +455,23 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
         finish = "length";
 
     // Same answer as /v1/chat/completions: refusal 503, failed step 500, not 200 with finish "length".
+    const int n_output_tokens = static_cast<int>(output_pos.size()) + n_eos_counted;
     if (const EngineFinishError err = engine_finish_error_(state, active_req.get(), finish); err.status) {
         send_engine_finish_error_(res, err);
+        // Counted and logged as the stream does after its error frame.
+        const double err_ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::high_resolution_clock::now() - t_start)
+                                  .count();
+        state.metrics.record_completion("/v1/completions", err_ms, ttft_ms, n_prompt_tokens, n_output_tokens,
+                                        std::max(0, active_req->cached_tokens));
+        log_completion_(state, *c.log, comp_id, snap_model_name, /*stream=*/false, err_ms, ttft_ms,
+                        n_prompt_tokens, n_output_tokens, openai_finish_reason(finish), err.envelope,
+                        *server_req);
         return;
     }
 
-    int n_output_tokens = static_cast<int>(output_ids.size()) + n_eos_counted;
-    std::string text = !stop_sequences.empty() ? output_text : snap_tok->decode(output_ids);
-
-    // Strip <think>...</think> for text completions (no reasoning_content field)
-    if (snap_is_think_model && state.default_args.reasoning_format != "none") {
-        strip_think_block(text);
-    }
-    if (snap_channel_open_id >= 0) {
-        strip_channel_headers(text);
-    }
+    if (!stopped)
+        text += visible.finish().text;
 
     // Prepend prompt if echo requested
     if (echo)
@@ -565,9 +487,9 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
     // #1589: build the Completions logprobs shape here (not the Chat shape) - an OpenAI SDK reading
     // `.logprobs.tokens` on /v1/completions cannot see the Chat object.
     json logprobs_obj = nullptr;
-    const DeliveredExtras extras = server_req->delivered_extras(output_ids.size());
+    const DeliveredExtras extras = server_req->delivered_extras(output_pos);
     if (req_logprobs && active_req) {
-        logprobs_obj = completions_logprobs_json(extras.lps, output_ids.size(), text);
+        logprobs_obj = completions_logprobs_json(extras.lps, output_pos.size(), text);
     }
 
     json choice = {{"index", 0}, {"text", text}, {"finish_reason", openai_finish_reason(finish)}};
@@ -576,7 +498,7 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
     }
     const auto token_text = [snap_tok](int32_t id) { return snap_tok->decode_token(id); };
     if (active_req && !attach_prompt_logprobs(choice, c.plp, *active_req, extras.lps, token_text,
-                                              output_ids.size(), text)) {
+                                              output_pos.size(), text)) {
         send_json_error(res, 500, "server_error",
                         "prompt logprobs incomplete: not every prompt token was scored");
         return;
@@ -625,6 +547,7 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
     std::string snap_model_name;
     bool snap_is_think_model;
     int32_t snap_channel_open_id;
+    int32_t snap_channel_close_id;
     int snap_max_seq_len;
     {
         std::lock_guard<std::timed_mutex> lock(state.mtx);
@@ -640,6 +563,7 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
         snap_is_think_model = state.is_think_model;
         p.apply_model_defaults(state.sampling_defaults);
         snap_channel_open_id = state.channel_open_id;
+        snap_channel_close_id = state.channel_close_id;
         snap_max_seq_len = state.max_seq_len;
     }
     if (const std::string err = logit_bias_vocab_error(p.logit_bias, snap_tok->vocab_size()); !err.empty()) {
@@ -767,6 +691,7 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
                              created,
                              n_prompt_tokens,
                              snap_channel_open_id,
+                             snap_channel_close_id,
                              max_stop_len,
                              p.echo,
                              p.include_usage,
