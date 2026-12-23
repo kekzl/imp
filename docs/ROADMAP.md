@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-190), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-191), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -64,6 +64,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-187 | `SpecVerifier::snap_rows` away from the snapshot writers; DSpark / DFlash2 block inputs and NVFP4 embedding decode built twice | DONE | [`AUDIT_DEBT_2026_12_23.md`](audit/AUDIT_DEBT_2026_12_23.md) C-4, C-5 |
 | B-188 | T2 arena planned at 2048 forward rows (hybrids) / 4096 while the executor allocates for the prefill chunk, up to 8192 with host experts: Kimi-Linear took 152 MiB of MLA scratch against 42 planned | DONE | [`AUDIT_DEBT_2026_12_23.md`](audit/AUDIT_DEBT_2026_12_23.md) P-11 |
 | B-189 | the expert placement ignored the block drafter that loads after it: Qwen4-35B-A3B + DFlash2 at `max_seq_len` 8192 on 32 GB kept 313 MiB for KV and admitted no request | DONE | `drafter_reserve_bytes` in `memory/upload_reserve.h` |
+| B-190 | the expert cache is sized before the SfAtom scales of the experts already on the card: Kimi-Linear with `moe.force_host_experts=8` at 16384 tokens kept 682 MiB, a 16-block KV pool, and admitted no request; the arena plan reserved a dequant workspace for the LM head, which never uses one | DONE | `resident_expert_sf_bytes` in `exec/executor_workspace_buffers.cpp`, `exec/dequant_cap.h` |
 
 ## Not gaps
 

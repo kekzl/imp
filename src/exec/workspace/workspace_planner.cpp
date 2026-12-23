@@ -134,7 +134,7 @@ bool WorkspacePlanner::allocate_nvfp4_dequant_workspace() {
     // (N x K x 2 bytes). Weights above kCap (512 MiB) get no workspace; track the covered
     // maximum separately so one oversized tensor doesn't disable the workspace for every
     // other weight (#855).
-    constexpr size_t kCap = 512ULL * 1024 * 1024;  // 512 MiB
+    constexpr size_t kCap = kNvfp4DequantCapBytes;
     size_t max_bytes = 0;                          // largest ELIGIBLE dequant target
     size_t covered_bytes = 0;                      // largest target we will actually cover
     size_t lm_head_bytes = 0;                      // the excluded plane, for the log

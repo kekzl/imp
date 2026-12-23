@@ -1,4 +1,5 @@
 #include "exec/workspace_sizes.h"
+#include "exec/dequant_cap.h"
 
 #include "exec/forward_rows.h"
 #include "memory/graph_slots.h"  // kGraphSlotSampleScratchBytes
@@ -413,17 +414,18 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
     // executor_workspace_buffers.cpp: the largest dequant target at or below the
     // 512 MiB cap. Targets above the cap are served by the uncapturable path,
     // so they must NOT raise the reservation.
-    constexpr size_t kCap = 512ULL * 1024 * 1024;
     size_t covered = 0;
     auto consider = [&](int64_t n, int64_t k) {
         if (n <= 0 || k <= 0)
             return;
         const size_t bytes = static_cast<size_t>(n) * static_cast<size_t>(k) * 2;
-        if (bytes <= kCap)
+        if (bytes <= kNvfp4DequantCapBytes)
             covered = std::max(covered, bytes);
     };
+    // The LM head never dequantizes (exec/dequant_cap.h), as in WorkspacePlanner.
     for (const auto& [n, k] : shape.weights)
-        consider(n, k);
+        if (n != shape.vocab_size)
+            consider(n, k);
 
     // Config-derived shapes: this runs BEFORE weight upload, and some checkpoints don't
     // carry their final layout yet. gpt-oss forced this: its experts arrive as a 4D

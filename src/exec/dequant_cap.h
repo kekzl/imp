@@ -11,6 +11,10 @@
 
 namespace imp {
 
+// The cap itself: WorkspacePlanner allocates up to it, the arena plan (workspace_sizes.cpp) reserves up to
+// it.
+inline constexpr size_t kNvfp4DequantCapBytes = size_t{512} << 20;
+
 struct DequantCapInputs {
     size_t max_eligible_bytes = 0;  // largest plane that CAN take the M>1 fallback
     size_t max_excluded_bytes = 0;  // largest plane that cannot (the LM head), for the log

@@ -103,6 +103,18 @@ TEST(ExecT2Demand, TargetsAboveTheCapDoNotRaiseTheReservation) {
     EXPECT_EQ(d.nvfp4_dequant, 32 * kMiB) << "the 2 GiB target must be ignored, not clamped to 512";
 }
 
+// The allocator skips the LM head (exec/dequant_cap.h); a reservation for it is VRAM the KV pool never gets.
+TEST(ExecT2Demand, LmHeadReservesNoDequantWorkspace) {
+    ExecShape s = dense_shape();
+    s.d_ff = 0;
+    s.vocab_size = 32768;
+    s.weights = {{4096, 4096}, {32768, 4096}};
+    EXPECT_EQ(exec_t2_demand(s, 1024).nvfp4_dequant, 32 * kMiB);
+    s.vocab_size = 0;
+    EXPECT_EQ(exec_t2_demand(s, 1024).nvfp4_dequant, 256 * kMiB)
+        << "a dense weight of that shape still counts";
+}
+
 TEST(ExecT2Demand, PicksTheLargestTargetThatStillFitsTheCap) {
     ExecShape s = dense_shape();
     s.weights = {{1024, 1024}, {4096, 4096}, {2048, 2048}};
