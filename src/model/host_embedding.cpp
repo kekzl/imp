@@ -31,23 +31,17 @@ void convert_range(const void* src, QType q, size_t lo, size_t hi, uint16_t* dst
     }
 }
 
-// Rows [lo, hi) of an NVFP4 table: code * E4M3 group scale * tensor scale, then the RMS norm in FP32.
+// Rows [lo, hi) of an NVFP4 table, then the RMS norm in FP32.
 void nvfp4_rows_to_fp16(const Tensor& emb, float rms_eps, int64_t lo, int64_t hi, uint16_t* dst) {
-    static constexpr float kFp4[16] = {0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
-                                       -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
     const int64_t packed = emb.shape[1], k = 2 * packed;
     std::vector<float> x(static_cast<size_t>(k));
     for (int64_t r = lo; r < hi; ++r) {
-        const uint8_t* c = static_cast<const uint8_t*>(emb.data) + (r * packed);
-        const uint8_t* s = static_cast<const uint8_t*>(emb.scales) + (r * (packed / 8));
+        nvfp4_row_to_float(static_cast<const uint8_t*>(emb.data) + (r * packed),
+                           static_cast<const uint8_t*>(emb.scales) + (r * (packed / 8)), emb.tensor_scale, k,
+                           x.data());
         double ssq = 0.0;
-        for (int64_t b = 0; b < packed; ++b) {
-            const float scale = e4m3_to_float(s[b / 8]) * emb.tensor_scale;
-            const float even = kFp4[c[b] & 0xF] * scale, odd = kFp4[c[b] >> 4] * scale;
-            x[static_cast<size_t>(2 * b)] = even;
-            x[static_cast<size_t>((2 * b) + 1)] = odd;
-            ssq += (static_cast<double>(even) * even) + (static_cast<double>(odd) * odd);
-        }
+        for (const float v : x)
+            ssq += static_cast<double>(v) * v;
         const double ms = ssq / static_cast<double>(k);
         const float inv = rms_eps > 0.0f ? static_cast<float>(1.0 / std::sqrt(ms + rms_eps)) : 1.0f;
         for (int64_t i = 0; i < k; ++i)
@@ -56,6 +50,17 @@ void nvfp4_rows_to_fp16(const Tensor& emb, float rms_eps, int64_t lo, int64_t hi
 }
 
 }  // namespace
+
+void nvfp4_row_to_float(const uint8_t* packed, const uint8_t* scales, float tensor_scale, int64_t k,
+                        float* out) {
+    static constexpr float kFp4[16] = {0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
+                                       -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
+    for (int64_t b = 0; b < k / 2; ++b) {
+        const float scale = e4m3_to_float(scales[b / 8]) * tensor_scale;
+        out[2 * b] = kFp4[packed[b] & 0xF] * scale;
+        out[(2 * b) + 1] = kFp4[packed[b] >> 4] * scale;
+    }
+}
 
 bool host_embedding_supported(QType q) {
     return q == QType::F32 || q == QType::F16 || q == QType::BF16 || q == QType::Q8_0 || q == QType::Q6_K;

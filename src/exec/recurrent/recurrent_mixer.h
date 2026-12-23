@@ -53,6 +53,9 @@ public:
     // InferenceState::prefill_snap_slab is served: every recurrent layer is GDN on a non-reference scan (no
     // Mamba2, LFM2 or KDA layer), no looped pass.
     [[nodiscard]] bool prefill_snapshot_in_pass_ok() const;
+    // InferenceState::spec_snap2_off is served (snapshot slabs past the first): the GDN conv and scan write
+    // them (and the PLE conv beside), Mamba2, LFM2 and KDA write slab 0 only.
+    [[nodiscard]] static bool writes_later_snapshots(const Model& model);
 
 private:
     // Per-call phases of run_gdn: a friend, not members (recurrent_mixer_gdn_pass.h).
