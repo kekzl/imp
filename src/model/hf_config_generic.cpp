@@ -101,6 +101,18 @@ bool parse_longrope(const JValue& rs, const JValue& eff, ModelConfig& cfg) {
     return true;
 }
 
+// The rotary tables read one factor per rope pair from both lists.
+bool longrope_lists_fit(const ModelConfig& cfg) {
+    const int head = cfg.head_dim > 0 ? cfg.head_dim : (cfg.n_heads > 0 ? cfg.d_model / cfg.n_heads : 0);
+    const auto pairs = static_cast<size_t>((cfg.rope_dim > 0 ? cfg.rope_dim : head) / 2);
+    if (cfg.rope_short_factor.size() == pairs && cfg.rope_long_factor.size() == pairs)
+        return true;
+    IMP_LOG_ERROR(
+        "config.json: LongRoPE needs %zu short and long factors (one per rope pair), got %zu and %zu", pairs,
+        cfg.rope_short_factor.size(), cfg.rope_long_factor.size());
+    return false;
+}
+
 // Llama-3.x per-frequency RoPE scaling reuses LongRoPE infra: one factor per rope-pair so
 // freqs[i] = base_freq[i]/factor[i], matching the HF algorithm. Independent of sequence
 // length, so short and long arrays carry identical values.
@@ -172,6 +184,8 @@ bool parse_rope_scaling(const JValue& eff, ModelConfig& cfg) {
     } else if (rope_type == "yarn") {
         parse_yarn(*rs, eff, factor, cfg);
     } else if (is_longrope(rope_type) && parse_longrope(*rs, eff, cfg)) {
+        if (!longrope_lists_fit(cfg))
+            return false;
         IMP_LOG_INFO("LongRoPE: original context %d, cos/sin factor %.4f", cfg.rope_scaling_orig_max_pos,
                      cfg.yarn_attn_factor);
     } else if (rope_type == "llama3") {
@@ -295,6 +309,8 @@ bool parse_hf_rope(const JValue& eff, ModelConfig& cfg) {
 
 void parse_hf_ffn(const JValue& root, const JValue& eff, ModelConfig& cfg) {
     jobj_opt_int(eff, "sliding_window", cfg.sliding_window);
+    if (!jobj_flag_or(eff, "use_sliding_window", true))  // Qwen2/3 exports name a window they do not use
+        cfg.sliding_window = 0;
     // Softcapping (Gemma-2/3); Gemma 4 also carries final_logit_softcapping on the root.
     jobj_opt_float(eff, "attn_logit_softcapping", cfg.attn_logit_softcap);
     jobj_opt_float(eff, "final_logit_softcapping", cfg.final_logit_softcap);

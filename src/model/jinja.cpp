@@ -44,6 +44,7 @@ public:
     // The largest real template loops over messages (< 10 000, the server's
     // cap) times a handful of tools.
     static constexpr int64_t kMaxLoopIterations = int64_t{1} << 20;
+    static constexpr uint64_t kMaxRepeatBytes = uint64_t{1} << 28;  // one 'text' * n or [items] * n
 
     explicit Evaluator(const Context& ctx) {
         // Push root scope
@@ -258,6 +259,17 @@ private:
         }
     }
 
+    // Would storing `v` in `target` close a cycle? Printing or comparing one never ends.
+    static bool reaches(const Value& v, const ObjectMap* target) {
+        if (v.is_array())
+            return std::ranges::any_of(v.as_array(), [&](const Value& x) { return reaches(x, target); });
+        if (!v.is_object() || !v.as_object())
+            return false;
+        return v.as_object().get() == target || std::ranges::any_of(*v.as_object(), [&](const auto& kv) {
+                   return reaches(kv.second, target);
+               });
+    }
+
     void render_set(const SetNode& node) {
         if (node.is_block) {
             std::string captured;
@@ -277,6 +289,9 @@ private:
             // namespace set: ns.attr = val
             Value ns = lookup(node.var_name);
             if (ns.is_object()) {
+                if (reaches(val, ns.as_object().get()))
+                    throw EvalBudgetExceeded("'" + node.var_name + "." + node.attr_name +
+                                             "' contains itself");
                 ns.set(node.attr_name, std::move(val));
                 // shared_ptr — mutation visible everywhere
             }
@@ -397,6 +412,8 @@ private:
                 const int64_t r = right.as_int();
                 if (r == 0)
                     return Value(int64_t{0});
+                if (r == -1)  // INT64_MIN / -1 traps
+                    return Value(static_cast<int64_t>(uint64_t{0} - static_cast<uint64_t>(left.as_int())));
                 const int64_t q = left.as_int() / r;
                 return Value((left.as_int() % r != 0 && ((left.as_int() < 0) != (r < 0))) ? q - 1 : q);
             }
@@ -415,7 +432,7 @@ private:
         if (op == "%") {
             if (ints) {
                 const int64_t r = right.as_int();
-                return r == 0 ? Value(int64_t{0}) : Value(((left.as_int() % r) + r) % r);
+                return r == 0 || r == -1 ? Value(int64_t{0}) : Value(((left.as_int() % r) + r) % r);
             }
             const double d = right.to_number();
             return d == 0.0 ? Value(0.0) : Value(left.to_number() - (d * std::floor(left.to_number() / d)));
@@ -426,6 +443,11 @@ private:
     // 'ab' * 3, [1] * 2, 3 * 4
     static Value multiply(const Value& left, const Value& right) {
         auto repeat = [](const Value& seq, int64_t n) {
+            const uint64_t unit = seq.is_string() ? seq.as_string().size()
+                                                  : seq.as_array().size() * sizeof(Value);
+            if (n > 0 && unit > kMaxRepeatBytes / static_cast<uint64_t>(n))
+                throw EvalBudgetExceeded("a repeated value exceeds " + std::to_string(kMaxRepeatBytes) +
+                                         " bytes");
             if (seq.is_string()) {
                 std::string s;
                 for (int64_t k = 0; k < n; k++)

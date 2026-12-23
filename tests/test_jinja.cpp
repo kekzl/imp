@@ -104,6 +104,24 @@ TEST(JinjaTest, TildeConcat) {
     EXPECT_EQ(tpl.render({}), "hello world");
 }
 
+// Three ways a template took the process down: a stack overflow, a trap and an unbounded allocation.
+TEST(JinjaTest, SelfReferenceIntMinDivisionAndHugeRepeatDoNotCrash) {
+    for (const char* src : {"{% set ns = namespace() %}{% set ns.a = ns %}{{ ns }}",
+                            "{% set a = namespace() %}{% set b = namespace() %}{% set a.b = [b] %}"
+                            "{% set b.a = a %}{{ a }}",
+                            "{{ 'aa' * 100000000000 }}"}) {
+        Template tpl;
+        ASSERT_TRUE(tpl.parse(src)) << src;
+        EXPECT_EQ(tpl.render({}), "") << src;
+        EXPECT_FALSE(tpl.error().empty()) << src;
+    }
+    Template tpl;
+    ASSERT_TRUE(tpl.parse(
+        "{% set m = -9223372036854775807 - 1 %}{{ m % -1 }} {{ 7 // -1 }} {{ 7 % -1 }}"
+        "{% set q = m // -1 %}{% set ns = namespace(x=1) %}{% set ns.y = {'k': [1]} %} {{ ns.y.k[0] }}"));
+    EXPECT_EQ(tpl.render({}), "0 -7 0 1");
+}
+
 TEST(JinjaTest, IntArithmetic) {
     Template tpl;
     ASSERT_TRUE(tpl.parse("{{ 2 + 3 }}"));

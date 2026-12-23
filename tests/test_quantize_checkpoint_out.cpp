@@ -42,6 +42,13 @@ TEST(QuantizeCheckpointOut, ParsesFormatNames) {
 
 // ---- tensor names --------------------------------------------------------
 
+TEST(QuantizeCheckpointOut, OnlyThePlainFileNameLoadsWithoutAnIndex) {
+    EXPECT_FALSE(needs_shard_index({"in/model.safetensors"}));
+    EXPECT_TRUE(needs_shard_index({"in/model-00001-of-00001.safetensors"}));
+    EXPECT_TRUE(
+        needs_shard_index({"in/model-00001-of-00002.safetensors", "in/model-00002-of-00002.safetensors"}));
+}
+
 TEST(QuantizeCheckpointOut, TensorNamesPerFormat) {
     const auto mo = quant_tensor_names("model.layers.0.self_attn.q_proj", OutputFormat::Modelopt);
     EXPECT_EQ(mo.packed, "model.layers.0.self_attn.q_proj.weight");
