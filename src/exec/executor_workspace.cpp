@@ -436,6 +436,14 @@ size_t Workspace::workspace_estimate(bool include_attn_scores) const {
 // Unified workspace allocation
 // ---------------------------------------------------------------------------
 
+void Workspace::check_shared_carve(const char* end, const char* phase) const {
+    const size_t used = static_cast<size_t>(end - static_cast<const char*>(shared_workspace_.get()));
+    if (used > shared_workspace_size_)
+        throw std::runtime_error(std::string("shared workspace: the ") + phase + " phase carves " +
+                                 std::to_string(used) + " bytes of " +
+                                 std::to_string(shared_workspace_size_));
+}
+
 void Workspace::compute_shared_sizes(int max_tokens) {
     const auto& cfg = model_->config();
     int d = cfg.d_model;

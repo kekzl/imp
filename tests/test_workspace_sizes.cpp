@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include "exec/workspace.h"
 #include "exec/workspace_sizes.h"
 #include "compute/mla_latent_shape.h"
 #include "model/model_config.h"
@@ -220,8 +221,30 @@ TEST(ExecT2Demand, TotalIsTheSumOfEveryTenant) {
                              d.moe_arrays + d.fp8_reduction + d.quant_scratch + d.splitk_scratch +
                              d.mla_scratch + d.dry_penalty + d.cublas_workspace + d.grouped_staging +
                              d.imma_scratch + d.chunk_capture + d.smallm_scratch + d.parallel_block +
-                             d.ra2_scratch + d.apa_scratch + d.apa_kv_states);
+                             d.ra2_scratch + d.apa_scratch + d.apa_kv_states + d.sparse_scratch);
     EXPECT_GT(d.total(), 0u);
+}
+
+// The sparse attention takes (0.88 MiB at 32768 tokens) were served from the arena's slack, uncharged.
+TEST(ExecT2Demand, SparseScratchCoversBothTakesAndIsZeroWhenOff) {
+    ExecShape s = dense_shape();
+    s.kv_block_size = 16;
+    EXPECT_EQ(exec_t2_demand(s, 32768).sparse_scratch, 0u) << "both keys off";
+    s.sparse_topk_tokens = 4096;
+    // 33 rows x (2064 score blocks + 768 table blocks + 1 length) x 4 B, 3 takes.
+    EXPECT_EQ(exec_t2_demand(s, 32768).sparse_scratch, 33ull * (2064 + 768 + 1) * 4 + 3 * 256);
+    s.sparse_topk_tokens = 0;
+    s.sparse_prefill_topk_tokens = 4096;
+    // (64 score rows + aggregate + table) x 2064 blocks x 4 B + 2 ints, 4 takes.
+    EXPECT_EQ(exec_t2_demand(s, 32768).sparse_scratch, (66ull * 2064 * 4) + 8 + 4 * 256);
+}
+
+// A phase that carves past the shared allocation throws; exactly at its end is fine.
+TEST(WorkspaceCarve, PastTheSharedAllocationThrows) {
+    const Workspace ws;  // nothing allocated: 0 bytes
+    const char* base = static_cast<const char*>(ws.shared());
+    EXPECT_NO_THROW(ws.check_shared_carve(base, "ffn"));
+    EXPECT_THROW(ws.check_shared_carve(base + 1, "ffn"), std::runtime_error);
 }
 
 // ra2::carve for B = 1: 4096 queries x 24 heads, 32768 keys x 8 kv heads, hd 128 (17424 B per 64-token tile).

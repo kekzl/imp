@@ -22,7 +22,6 @@
 namespace imp {
 
 namespace {
-constexpr int kPrefillRows = 64;  // kMaxPrefillRows in sparse_attn_select.cu
 FallbackSite s_fb_sparse_prefill{"sparse_prefill_scratch"};
 }  // namespace
 
@@ -35,19 +34,17 @@ void AttentionRunner::allocate_sparse_prefill_scratch_() {
                                                cfg::kSparsePrefillRecentTokens, 0, max_ctx_tokens,
                                                svc_.kv_block_size);
     const int cap = geo.max_ctx_blocks;
-    StableSpan<std::byte> sc = engine_arena().take_bytes((size_t)kPrefillRows * cap * sizeof(float));
-    StableSpan<std::byte> agg = engine_arena().take_bytes((size_t)cap * sizeof(float));
-    StableSpan<std::byte> tbl = engine_arena().take_bytes((size_t)cap * sizeof(int));
-    StableSpan<std::byte> ctx = engine_arena().take_bytes(2 *
-                                                          sizeof(int));  // [past len in, selected len out]
+    const SparsePrefillScratch sz = sparse_prefill_scratch(geo);
+    StableSpan<std::byte> sc = engine_arena().take_bytes(sz.scores);
+    StableSpan<std::byte> agg = engine_arena().take_bytes(sz.agg);
+    StableSpan<std::byte> tbl = engine_arena().take_bytes(sz.table);
+    StableSpan<std::byte> ctx = engine_arena().take_bytes(sz.ctx);
     if (sc.empty() || agg.empty() || tbl.empty() || ctx.empty()) {
         IMP_FALLBACK_WARN(
             s_fb_sparse_prefill,
             "sparse prefill scratch (%.2f MiB) not taken from the T2 arena: sparse prefill off, "
             "dense prefill attention instead",
-            static_cast<double>((static_cast<size_t>(kPrefillRows + 1) * cap * sizeof(float)) +
-                                (static_cast<size_t>(cap) * sizeof(int)) + (2 * sizeof(int))) /
-                (1024.0 * 1024.0));
+            static_cast<double>(sz.total()) / (1024.0 * 1024.0));
         return;
     }
     svc_.qscratch.sp_prefill_scores = sc.as<float>();
@@ -58,7 +55,7 @@ void AttentionRunner::allocate_sparse_prefill_scratch_() {
     svc_.qscratch.sp_prefill_sink_blocks = geo.sink_blocks;
     svc_.qscratch.sp_prefill_recent_blocks = geo.recent_blocks;
     svc_.qscratch.sp_prefill_cap_blocks = cap;
-    static_assert(cfg::kSparsePrefillRows >= 1 && cfg::kSparsePrefillRows <= kPrefillRows);
+    static_assert(cfg::kSparsePrefillRows >= 1 && cfg::kSparsePrefillRows <= kSparsePrefillMaxRows);
     svc_.qscratch.sp_prefill_rows = cfg::kSparsePrefillRows;
     IMP_LOG_INFO(
         "Sparse prefill attention: budget %d blocks (%d tokens), sink %d + recent %d blocks, "

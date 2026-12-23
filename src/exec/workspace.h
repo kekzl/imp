@@ -97,6 +97,9 @@ public:
     // Persistent + shared bytes currently held; resident before the KV plan reads free VRAM (#2365).
     size_t allocated_bytes() const { return persistent_workspace_size_ + shared_workspace_size_; }
     int shared_max_tokens() const { return shared_workspace_max_tokens_; }
+    // End of a phase's carve inside shared(): past the allocation (compute_shared_sizes and a configure_*
+    // drifted, #1282) it throws instead of writing over the neighbour.
+    void check_shared_carve(const char* end, const char* phase) const;
     // The process graph epoch (core/graph_epoch.h), bumped whenever shared_workspace_ is
     // (re)allocated or freed: every graph runner compares it before replay (I3).
     static uint64_t generation() { return graph_epoch(); }

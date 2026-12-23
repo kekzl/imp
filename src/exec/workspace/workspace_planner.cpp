@@ -47,6 +47,7 @@ void WorkspacePlanner::configure_ffn_workspace(int max_tokens) {
                                             align256(static_cast<size_t>(max_tokens) * ff * es));
     svc_.ffn_out = make_workspace_tensor(ptr, dt, max_tokens, d,
                                          align256(static_cast<size_t>(max_tokens) * d * es));
+    svc_.ws.check_shared_carve(ptr, "ffn");
 }
 
 void WorkspacePlanner::configure_moe_workspace(int max_tokens) {
@@ -78,6 +79,7 @@ void WorkspacePlanner::configure_moe_workspace(int max_tokens) {
                                             align256(static_cast<size_t>(expanded) * d * es));
     moe.scatter_out = make_workspace_tensor(ptr, QType::F32, max_tokens, d,
                                             align256(static_cast<size_t>(max_tokens) * d * sizeof(float)));
+    svc_.ws.check_shared_carve(ptr, "moe");
 }
 
 void WorkspacePlanner::configure_ssm_workspace(int max_tokens) {
@@ -122,6 +124,7 @@ void WorkspacePlanner::configure_ssm_workspace(int max_tokens) {
     size_t fused_bytes = has_gdn ? align256(static_cast<size_t>(max_tokens) * fused_total_out * es)
                                  : align256(0);
     svc_.gdn_fused_proj_buf = make_workspace_tensor(ptr, dt, max_tokens, fused_total_out, fused_bytes);
+    svc_.ws.check_shared_carve(ptr, "ssm");
 }
 
 // ---------------------------------------------------------------------------

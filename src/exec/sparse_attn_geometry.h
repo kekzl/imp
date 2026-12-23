@@ -6,6 +6,7 @@
 // budgets silently doubled. Host-only, dependency-free, testable at both block sizes.
 
 #include <algorithm>
+#include <cstddef>
 
 namespace imp {
 
@@ -41,6 +42,37 @@ inline SparseGeometry sparse_geometry(int topk_tokens, int sink_tokens, int rece
     // up to that length.
     g.engage_blocks = std::min(g.max_ctx_blocks, std::max(g.budget_blocks, up(min_ctx)));
     return g;
+}
+
+// Bytes of the sparse decode scratch: taken from the T2 arena (take_sparse_decode_scratch), charged by
+// exec_t2_demand. Rows cover batched decode and the 33-row verify chunk (spec/spec_verify_capture.cpp).
+struct SparseDecodeScratch {
+    int rows = 0;
+    size_t scores = 0, tables = 0, ctx = 0;
+    [[nodiscard]] size_t total() const { return scores + tables + ctx; }
+};
+inline SparseDecodeScratch sparse_decode_scratch(const SparseGeometry& g, int max_logit_tokens) {
+    SparseDecodeScratch s;
+    s.rows = std::max(max_logit_tokens, 33);
+    const size_t rows = static_cast<size_t>(s.rows);
+    s.scores = rows * static_cast<size_t>(g.max_ctx_blocks) * sizeof(float);
+    s.tables = rows * static_cast<size_t>(g.engage_blocks) * sizeof(int);
+    s.ctx = rows * sizeof(int);
+    return s;
+}
+
+// The sparse prefill scratch (AttentionRunner::allocate_sparse_prefill_scratch_), charged the same way.
+inline constexpr int kSparsePrefillMaxRows = 64;  // kMaxPrefillRows in sparse_attn_select.cu
+struct SparsePrefillScratch {
+    size_t scores = 0, agg = 0, table = 0, ctx = 0;
+    [[nodiscard]] size_t total() const { return scores + agg + table + ctx; }
+};
+inline SparsePrefillScratch sparse_prefill_scratch(const SparseGeometry& g) {
+    const size_t cap = static_cast<size_t>(g.max_ctx_blocks);
+    return {.scores = kSparsePrefillMaxRows * cap * sizeof(float),
+            .agg = cap * sizeof(float),
+            .table = cap * sizeof(int),
+            .ctx = 2 * sizeof(int)};  // [past len in, selected len out]
 }
 
 }  // namespace imp
