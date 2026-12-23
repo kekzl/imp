@@ -20,7 +20,7 @@ struct MoePrefillWorkspace {
     // try_run_moe_grouped_nvfp4_prefill_ returns false (whole-function LEGACY) unless the
     // grouped NVFP4 GEMM serves the layer shapes AND packed/scale workspace + per-expert NVFP4
     // tier coverage are all present. Collapses gemm_grouped_nvfp4_moe_supports() +
-    // grouped_packed/sf + covers_ids(), checked before device-args, gating it too.
+    // grouped_packed/sf + experts_all_sfatom(), checked before device-args, gating it too.
     bool grouped_available = false;
     bool device_args_ready = false;  // grouped NVFP4 device-args buffers all populated
     bool grouped_ready = false;      // host-args grouped path can run this layer

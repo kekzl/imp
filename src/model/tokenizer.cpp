@@ -4,6 +4,7 @@
 #include "model/special_match.h"
 #include "model/tokenizer_special.h"
 #include "model/tokenizer_regex.h"
+#include "core/utf8.h"
 #include "model/unicode_class.h"
 #include <algorithm>
 #include <cassert>
@@ -34,21 +35,7 @@ int Tokenizer::utf8_char_len(uint8_t c) {
 
 static std::string codepoint_to_utf8(uint32_t cp) {
     std::string s;
-    if (cp < 0x80) {
-        s += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        s += static_cast<char>(0xC0 | (cp >> 6));
-        s += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        s += static_cast<char>(0xE0 | (cp >> 12));
-        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        s += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp <= 0x10FFFF) {
-        s += static_cast<char>(0xF0 | (cp >> 18));
-        s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        s += static_cast<char>(0x80 | (cp & 0x3F));
-    }
+    unicode::append_utf8(s, cp);
     return s;
 }
 

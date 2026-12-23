@@ -1,6 +1,7 @@
 #include "model/json_util.h"
 #include "core/cuda_static_reset.h"
 #include "core/logging.h"
+#include "core/utf8.h"
 
 #include <algorithm>
 #include <charconv>
@@ -73,24 +74,6 @@ uint32_t JsonParser::parse_u4() {
         v = (v << 4) | d;
     }
     return v;
-}
-
-void JsonParser::append_codepoint_utf8(std::string& s, uint32_t cp) {
-    if (cp < 0x80) {
-        s += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        s += static_cast<char>(0xC0 | (cp >> 6));
-        s += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        s += static_cast<char>(0xE0 | (cp >> 12));
-        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        s += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x110000) {
-        s += static_cast<char>(0xF0 | (cp >> 18));
-        s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        s += static_cast<char>(0x80 | (cp & 0x3F));
-    }
 }
 
 JValue JsonParser::parse() {
@@ -182,7 +165,7 @@ std::string JsonParser::parse_string_raw() {
                             }
                         }
                     }
-                    append_codepoint_utf8(s, cp);
+                    unicode::append_utf8(s, cp);
                     break;
                 }
                 default:

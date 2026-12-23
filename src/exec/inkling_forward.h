@@ -287,7 +287,6 @@ struct InklingRuntime {
     std::vector<int> peer_pos;
     std::vector<int32_t> peer_ids;
     bool batch_rows = true;  // tests: false = one run() per decode row
-    long batched_steps = 0;  // decode calls that ran as one call over several sequences
     // The two row arrays of a call packed on the device ([2][rows_cap]) and their host copy.
     VramOwned<int32_t> d_rows;
     int rows_cap = 0;

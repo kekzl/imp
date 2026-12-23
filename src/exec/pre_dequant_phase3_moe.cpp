@@ -158,7 +158,7 @@ void QuantPipeline::gpt_oss_convert_moe_experts_(const ModelConfig& cfg, Nvfp4De
         // gpt_oss_convert_experts_to_nvfp4 allocates with raw cudaMalloc: no tag names these bytes.
         wcache_->nvfp4_moe_bytes += moe_result_bytes(g) + moe_result_bytes(u) + moe_result_bytes(d);
 
-        // Per-expert NVFP4_SFATOM registration (#547 prefill): without it, covers_ids() rejects
+        // Per-expert NVFP4_SFATOM registration (#547 prefill): without it, experts_all_sfatom() rejects
         // the grouped NVFP4 path and prefill falls to the dequant->FP16->cuBLASLt batch
         // fallback. Mirrors cache_moe_native_nvfp4's re-stamp block: shared SfAtom buffer per
         // projection + per-expert Tensor slices so Phase 4's register_tensor() sees NVFP4_SFATOM-tier
@@ -248,33 +248,13 @@ void QuantPipeline::nvfp4_decode_cache_moe_experts_(const ModelConfig& cfg,
         // Capped at 1 GiB so this can only RELEASE budget vs the previous behavior; floored at
         // 256 MiB for workspace/scratch room. moe.reserve_mib overrides for manual tuning
         // (128-4096 MiB).
-        int n_attn_layers = 0;
-        for (int i = 0; i < cfg.n_layers; i++) {
-            if (model_->layer(i).wq.data != nullptr &&
-                model_->layer(i).gdn_gate.data == nullptr)
-                n_attn_layers++;
-        }
-        if (n_attn_layers == 0)
-            n_attn_layers = cfg.n_layers;
-        int hd = cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads);
-        int kv_heads = cfg.n_kv_heads > 0 ? cfg.n_kv_heads : cfg.n_heads;
-        // 16K tokens × n_attn × 2 (K+V) × kv_heads × hd × FP16
-        constexpr int kKvFloorTokens = 16384;
-        size_t per_token_kv = static_cast<size_t>(n_attn_layers) * 2 *
-                              static_cast<size_t>(kv_heads) * static_cast<size_t>(hd) * 2;
-        size_t kv_reserve = static_cast<size_t>(kKvFloorTokens) * per_token_kv;
-        constexpr size_t kWorkspaceSafety = 256ULL * 1024 * 1024;
-        constexpr size_t kReserveCap = 1024ULL * 1024 * 1024;
-        constexpr size_t kReserveFloor = 256ULL * 1024 * 1024;
-        size_t kMoeReserve = std::clamp(kv_reserve + kWorkspaceSafety, kReserveFloor, kReserveCap);
+        size_t kMoeReserve = pre_dequant_internal::mode2_kv_reserve_bytes(*model_, cfg);
         {
             const int v = dispatch_policy().moe.reserve_mib;
             if (v >= 128 && v <= 4096)
                 kMoeReserve = static_cast<size_t>(v) * 1024ULL * 1024ULL;
         }
-        IMP_LOG_DEBUG("MoE reserve: %.0f MiB (n_attn=%d, kv_heads=%d, hd=%d → %.0f MiB KV at 16K + 256 MiB workspace)",
-                      kMoeReserve / (1024.0 * 1024.0), n_attn_layers, kv_heads, hd,
-                      kv_reserve / (1024.0 * 1024.0));
+        IMP_LOG_DEBUG("MoE reserve: %.0f MiB", kMoeReserve / (1024.0 * 1024.0));
         // The runtime headroom must cover what the KV sizing subtracts, not just what the
         // runtime touches: init_kv_cache computes its pool from (free -
         // vram_allocator_headroom(total)), so reserving less than that headroom here leaves a
@@ -696,7 +676,7 @@ bool QuantPipeline::cache_moe_native_nvfp4_(Tensor& packed, std::vector<Tensor>&
         // dequant->FP16->cuBLASLt. The cleanup loop above nulled experts[e].data (per-expert
         // source freed); the executor needs valid slice pointers for register_tensor() and the
         // wcache_->nvfp4_sfatom lookup. Without this, expert_*_ids[e] = kInvalidTensorID and
-        // covers_ids() rejects the fast path.
+        // experts_all_sfatom() rejects the fast path.
         size_t sf_per_expert = nvfp4_sfatom_size(static_cast<int>(N), static_cast<int>(K));
         size_t sfatom_total = static_cast<size_t>(ne) * sf_per_expert;
         auto sfatom_own = (sfatom_total <= moe_logical_avail)

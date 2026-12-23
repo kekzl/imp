@@ -411,7 +411,7 @@ float* MoeRunner::stage_alpha_row_(int layer, cudaStream_t stream) {
 // carry the grouped NVFP4 path. Staged once per MoE call, carried on ctx, so a
 // legacy fallback doesn't re-transfer the same bytes. The staged weights
 // live in the staging buffer, not the registry, which is why the grouped-path
-// entry predicate (covers_ids) cannot see them.
+// entry predicate (experts_all_sfatom) cannot see them.
 bool MoeRunner::stage_layer_for_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx) {
     // Chunked buffer: the grouped NVFP4 dispatch stages expert blocks itself (stage_nvfp4_block_).
     if (svc_.moe.layer_stage_slots == 2) {

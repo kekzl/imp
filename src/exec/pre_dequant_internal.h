@@ -21,6 +21,7 @@
 #include "core/config/lm_head_mode.h"
 #include "quant/dequant_gpu.h"
 
+#include <algorithm>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
@@ -128,6 +129,22 @@ struct Fp8CacheBuffers {
     if (is_gdn_hybrid)
         return true;  // decided by the callers' gemm.nvfp4_lm_head_gdn gate
     return is_dense && d_model <= 4096;
+}
+
+// Mode-2 decode caches: VRAM left for the KV pool sized after them. 16384 tokens of FP16 KV over the
+// attention layers plus 256 MiB of workspace, within [256 MiB, 1 GiB]. Callers add their own floors or
+// overrides.
+[[nodiscard]] inline size_t mode2_kv_reserve_bytes(const Model& m, const ModelConfig& cfg) {
+    int n_attn = 0;
+    for (int i = 0; i < cfg.n_layers; i++)
+        if (m.layer(i).wq.data != nullptr && m.layer(i).gdn_gate.data == nullptr)
+            n_attn++;
+    if (n_attn == 0)
+        n_attn = cfg.n_layers;
+    const size_t hd = cfg.head_dim > 0 ? cfg.head_dim : cfg.d_model / cfg.n_heads;
+    const size_t kv_heads = cfg.n_kv_heads > 0 ? cfg.n_kv_heads : cfg.n_heads;
+    const size_t per_token = static_cast<size_t>(n_attn) * 2 * kv_heads * hd * 2;  // K + V, FP16
+    return std::clamp((size_t{16384} * per_token) + (size_t{256} << 20), size_t{256} << 20, size_t{1} << 30);
 }
 
 // Any MoE layer whose packed experts stay on the host (the expert cache then gets freed VRAM).

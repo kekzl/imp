@@ -43,27 +43,6 @@ Buffer Buffer::device(size_t nbytes) {
     return buf;
 }
 
-Buffer Buffer::host(size_t nbytes) {
-    Buffer buf;
-    buf.size_ = nbytes;
-    if (nbytes > 0) {
-        buf.data_ = std::malloc(nbytes);
-        if (!buf.data_)
-            throw std::bad_alloc();
-    }
-    return buf;
-}
-
-void Buffer::zero() {
-    if (!data_ || size_ == 0)
-        return;
-    if (on_device_) {
-        check_cuda(cudaMemset(data_, 0, size_), "cudaMemset");
-    } else {
-        std::memset(data_, 0, size_);
-    }
-}
-
 void* Buffer::release() {
     void* p = data_;
     data_ = nullptr;

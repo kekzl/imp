@@ -85,7 +85,6 @@ private:
     [[nodiscard]] bool expect(char c);
     static int hex_digit(char c);
     uint32_t parse_u4();
-    static void append_codepoint_utf8(std::string& s, uint32_t cp);
 
     JValue parse_value();
     JValue parse_string_value();

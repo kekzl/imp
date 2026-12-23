@@ -1186,6 +1186,6 @@ bool gemm_nvfp4_cublaslt(const void* a_data, const void* a_sf, const void* w_dat
 
 // dtype GEMV kernels (fp8/q6k/q8_0) + gemv_fp8 live in gemm_gemv_dtype.cu. MoE
 // gate/decode/gate-up-fused GEMV kernels live in gemm_moe_gemv.cu. gemm_kv_batched /
-// gemm_pair_batched / gemm_cublaslt_fp8_probe live in gemm_batched.cu.
+// gemm_pair_batched live in gemm_batched.cu.
 
 }  // namespace imp

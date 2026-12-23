@@ -75,7 +75,6 @@ private:
         int ne = 0;
     };
     std::map<uint32_t, ExpertEntry> expert_entries_;  // same key as entries_
-    size_t skipped_non_fp16_ = 0;
     VRAMAllocator* alloc_ = nullptr;
 };
 
