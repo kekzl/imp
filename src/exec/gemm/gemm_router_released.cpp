@@ -27,7 +27,7 @@ void GemmRouter::released_source_gemm_(const WeightHandle& h, const Tensor& inpu
     if (M <= 32 && ctx.beta == 0.0f && output.qtype == QType::F16 && input.qtype == QType::F16) {
         const FP8CacheEntry* e = h.entries.fp8 != nullptr ? h.entries.fp8 : h.entries.released_fp8;
         const int64_t K = input.shape[1], N = output.shape[1];
-        // Decode and spec verify (M <= 8): the M=1 GEMV per row, same bits as decode. Batch decode and
+        // Spec verify (M <= 4): the M=1 GEMV's bits per row. Batch decode and
         // short prefill: one weight pass for all M rows.
         if (e && e->d_row_scales && M > 1 && !(ctx.mode.spec_verify && M <= kSpecVerifyA16MaxRows) &&
             gemv_fp8_rowscale_f16(e->weight.data, e->d_row_scales, static_cast<const half*>(input.data),
@@ -39,14 +39,10 @@ void GemmRouter::released_source_gemm_(const WeightHandle& h, const Tensor& inpu
                                        static_cast<half*>(output.data), static_cast<int>(N),
                                        static_cast<int>(K), M, ctx.stream))
                 return;  // 2-4 rows: one weight pass, the M=1 GEMV's bits per row
-            for (int r = 0; r < M; ++r) {
-                const int64_t xs[2] = {1, K}, ys[2] = {1, N};
-                const Tensor x(static_cast<char*>(input.data) + (r * K * sizeof(half)), QType::F16, 2, xs,
-                               true);
-                Tensor y(static_cast<char*>(output.data) + (r * N * sizeof(half)), QType::F16, 2, ys, true);
-                gemv_fp8_rowscale(e->weight, x, y, e->d_row_scales, ctx.stream);
+            if (M == 1) {
+                gemv_fp8_rowscale(e->weight, input, output, e->d_row_scales, ctx.stream);
+                return;
             }
-            return;
         }
     }
     const size_t bytes = static_cast<size_t>(h.shape[0]) * h.shape[1] * sizeof(half);

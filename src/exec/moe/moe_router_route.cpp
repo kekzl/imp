@@ -54,6 +54,7 @@ bool fused_router_refused(const RouterFusedRouteArgs& ra) {
 }  // namespace
 
 bool route_few_rows(const GemmMode& mode, int n, int d) {
+    static_assert(kSpecVerifyA16MaxRows <= kGateRowsMax);
     return few_step_rows(mode, n) && (mode.spec_verify || gemv_gate_rows_one_read(n, d));
 }
 

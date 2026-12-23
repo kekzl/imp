@@ -19,12 +19,7 @@
 
 namespace imp {
 
-// Fused gate GEMV + softmax/sigmoid + top-k (decode M=1): avoids intermediate FP32 logits
-// buffer + 1 kernel launch. 1 block x 256 threads (8 warps); each warp computes
-// ceil(n_experts/8) dot products into shared logits, then all threads cooperate on
-// softmax/sigmoid + top-k (same algorithm as topk_gating_kernel).
-
-// One warp per expert: phase 1 of gemv_gate_topk_fused_kernel verbatim, logits to global.
+// One warp per expert: gate logits of one decode row, FP32 to global.
 __global__ void gate_logits_warp_kernel(const half* __restrict__ W_gate, const half* __restrict__ x,
                                         int n_experts, int d_model, float* __restrict__ logits) {
     const int e = (blockIdx.x * (blockDim.x / WARP_SIZE)) + (threadIdx.x / WARP_SIZE);
@@ -46,178 +41,6 @@ __global__ void gate_logits_warp_kernel(const half* __restrict__ W_gate, const h
         sum += __shfl_down_sync(0xFFFFFFFF, sum, off);
     if (lane_id == 0)
         logits[e] = sum;
-}
-
-__global__ void gemv_gate_topk_fused_kernel(const half* __restrict__ W_gate,  // [n_experts, d_model] FP16
-                                            const half* __restrict__ x,       // [d_model] FP16 input
-                                            int n_experts, int d_model, int top_k,
-                                            int32_t* __restrict__ expert_indices,  // [top_k] output
-                                            float* __restrict__ expert_weights,    // [top_k] output
-                                            bool use_sigmoid, bool normalize_weights,
-                                            const half* __restrict__ score_bias) {
-    const int tid = threadIdx.x;
-    constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
-    const int warp_id = tid / WARP_SIZE;
-    const int lane_id = tid % WARP_SIZE;
-
-    // Shared memory layout:
-    //   s_logits[n_experts]       — gate logit / probability values
-    //   s_sel_probs[n_experts]    — biased selection probs (only if score_bias)
-    //   s_topk_val[top_k]        — selected top-k values
-    //   s_topk_idx[top_k]        — selected top-k indices
-    //   s_warp_max[NUM_WARPS]    — warp reduction scratch
-    //   s_warp_argmax[NUM_WARPS] — warp reduction scratch
-    extern __shared__ char smem_raw[];
-    float* s_logits = reinterpret_cast<float*>(smem_raw);
-    float* s_sel_probs = s_logits + (score_bias ? n_experts : 0);
-    float* s_topk_val = s_logits + (score_bias ? 2 * n_experts : n_experts);
-    int32_t* s_topk_idx = reinterpret_cast<int32_t*>(s_topk_val + top_k);
-    float* s_warp_scratch = reinterpret_cast<float*>(s_topk_idx + top_k);
-    int* s_warp_argmax = reinterpret_cast<int*>(s_warp_scratch + NUM_WARPS);
-
-    // ---- Phase 1: Gate GEMV — compute dot(W_gate[e], x) for all experts ----
-    const int K2 = d_model / 2;
-    const half2* x2 = reinterpret_cast<const half2*>(x);
-
-    for (int e = warp_id; e < n_experts; e += NUM_WARPS) {
-        const half2* W2 = reinterpret_cast<const half2*>(W_gate + (static_cast<size_t>(e) * d_model));
-        float sum = 0.0f;
-
-        for (int i = lane_id; i < K2; i += WARP_SIZE) {
-            half2 w = W2[i];
-            half2 v = x2[i];
-            sum += __half2float(w.x) * __half2float(v.x);
-            sum += __half2float(w.y) * __half2float(v.y);
-        }
-
-// Warp shuffle reduction
-#pragma unroll
-        for (int off = WARP_SIZE / 2; off > 0; off >>= 1)
-            sum += __shfl_down_sync(0xFFFFFFFF, sum, off);
-
-        if (lane_id == 0)
-            s_logits[e] = sum;
-    }
-    __syncthreads();
-
-    // ---- Phase 2: Softmax or sigmoid ----
-    if (use_sigmoid) {
-        for (int i = tid; i < n_experts; i += blockDim.x) {
-            float p = 1.0f / (1.0f + expf(-s_logits[i]));
-            s_logits[i] = p;  // overwrite logit with prob
-            if (score_bias) {
-                s_sel_probs[i] = p + __half2float(score_bias[i]);
-            }
-        }
-    } else {
-        // Softmax: find max
-        float local_max = -FLT_MAX;
-        for (int i = tid; i < n_experts; i += blockDim.x) {
-            local_max = fmaxf(local_max, s_logits[i]);
-        }
-        local_max = warp_reduce_max(local_max);
-        if (lane_id == 0)
-            s_warp_scratch[warp_id] = local_max;
-        __syncthreads();
-        if (warp_id == 0) {
-            float val = (lane_id < NUM_WARPS) ? s_warp_scratch[lane_id] : -FLT_MAX;
-            val = warp_reduce_max(val);
-            if (lane_id == 0)
-                s_warp_scratch[0] = val;
-        }
-        __syncthreads();
-        float gmax = s_warp_scratch[0];
-        // Same barrier as topk_gating_kernel: slot 0 is rewritten with a partial sum below.
-        __syncthreads();
-
-        // Compute exp and sum
-        float local_sum = 0.0f;
-        for (int i = tid; i < n_experts; i += blockDim.x) {
-            local_sum += expf(s_logits[i] - gmax);
-        }
-        local_sum = warp_reduce_sum(local_sum);
-        if (lane_id == 0)
-            s_warp_scratch[warp_id] = local_sum;
-        __syncthreads();
-        if (warp_id == 0) {
-            float val = (lane_id < NUM_WARPS) ? s_warp_scratch[lane_id] : 0.0f;
-            val = warp_reduce_sum(val);
-            if (lane_id == 0)
-                s_warp_scratch[0] = val;
-        }
-        __syncthreads();
-        float inv_sum = 1.0f / s_warp_scratch[0];
-
-        // Normalize
-        for (int i = tid; i < n_experts; i += blockDim.x) {
-            s_logits[i] = expf(s_logits[i] - gmax) * inv_sum;
-        }
-    }
-    __syncthreads();
-
-    // ---- Phase 3: Top-k selection (same algorithm as topk_gating_kernel) ----
-    {
-        const float* sel = score_bias ? s_sel_probs : s_logits;
-        float my_vals[kTopkSlotsPerThread];
-        topk_load_slots(sel, n_experts, tid, my_vals);
-
-        for (int k = 0; k < top_k; k++) {
-            float wmax;
-            int widx;
-            topk_owned_argmax(my_vals, tid, wmax, widx);
-#pragma unroll
-            for (int off = WARP_SIZE / 2; off > 0; off >>= 1) {
-                float other_val = __shfl_xor_sync(0xFFFFFFFF, wmax, off);
-                int other_idx = __shfl_xor_sync(0xFFFFFFFF, widx, off);
-                if (other_val > wmax) {
-                    wmax = other_val;
-                    widx = other_idx;
-                }
-            }
-
-            if (lane_id == 0) {
-                s_warp_scratch[warp_id] = wmax;
-                s_warp_argmax[warp_id] = widx;
-            }
-            __syncthreads();
-
-            if (warp_id == 0) {
-                float v = (lane_id < NUM_WARPS) ? s_warp_scratch[lane_id] : -FLT_MAX;
-                int ix = (lane_id < NUM_WARPS) ? s_warp_argmax[lane_id] : -1;
-#pragma unroll
-                for (int off = WARP_SIZE / 2; off > 0; off >>= 1) {
-                    float ov = __shfl_xor_sync(0xFFFFFFFF, v, off);
-                    int oi = __shfl_xor_sync(0xFFFFFFFF, ix, off);
-                    if (ov > v) {
-                        v = ov;
-                        ix = oi;
-                    }
-                }
-                if (lane_id == 0) {
-                    s_topk_idx[k] = ix;
-                    s_topk_val[k] = score_bias ? s_logits[ix] : v;
-                }
-            }
-            __syncthreads();
-
-            topk_clear_slot(my_vals, s_topk_idx[k], tid);
-        }
-
-        // Thread 0: normalize weights and write output
-        if (tid == 0) {
-            float multiplier = 1.0f;
-            if (normalize_weights) {
-                float norm = 0.0f;
-                for (int j = 0; j < top_k; ++j)
-                    norm += s_topk_val[j];
-                multiplier = (norm > 0.0f) ? (1.0f / norm) : 1.0f;
-            }
-            for (int j = 0; j < top_k; ++j) {
-                expert_indices[j] = s_topk_idx[j];
-                expert_weights[j] = s_topk_val[j] * multiplier;
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -477,43 +300,27 @@ void moe_topk_finish(int n_tokens, int n_experts, int top_k, MoeRoutingBuffers& 
 void moe_gate_topk_fused(const void* W_gate, const void* x, int n_experts, int d_model, int top_k,
                          MoeRoutingBuffers& buffers, MoeRoutingResult& result, cudaStream_t stream,
                          bool use_sigmoid, bool normalize_weights, const void* score_bias) {
-    // Shared memory: logits + optional sel_probs + topk_val + topk_idx
-    //                + warp scratch (float[8] + int[8])
+    // One warp per expert over several blocks: one block reading 256 x 2048 halves took 93 us (Qwen4-35B-A3B
+    // MTP head).
     constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
-    int probs_arrays = score_bias ? 2 : 1;
-    size_t smem = (static_cast<size_t>(n_experts) * probs_arrays * sizeof(float)) +
-                  (static_cast<size_t>(top_k) * sizeof(float)) +
-                  (static_cast<size_t>(top_k) * sizeof(int32_t)) + (NUM_WARPS * sizeof(float)) +
-                  (NUM_WARPS * sizeof(int));
-
-    // Multi-block gate GEMV (one warp per expert, the fused phase-1 loop) + the gating kernel: one block
-    // reading 256 x 2048 halves took 93 us (Qwen4-35B-A3B MTP head). Same ids and weight bits (test).
-    if (buffers.gate_logits != nullptr && n_experts <= buffers.max_experts) {
-        gate_logits_warp_kernel<<<(n_experts + NUM_WARPS - 1) / NUM_WARPS, BLOCK_SIZE, 0, stream>>>(
-            static_cast<const half*>(W_gate), static_cast<const half*>(x), n_experts, d_model,
-            buffers.gate_logits);
-        IMP_CUDA_CHECK_LAUNCH();
-        topk_gating_launch({buffers.gate_logits,
-                            false,
-                            1,
-                            n_experts,
-                            top_k,
-                            buffers.expert_indices,
-                            buffers.expert_weights,
-                            use_sigmoid,
-                            normalize_weights,
-                            score_bias,
-                            {}},
-                           stream);
-    } else {
-        gemv_gate_topk_fused_kernel<<<1, BLOCK_SIZE, smem, stream>>>(static_cast<const half*>(W_gate),
-                                                                     static_cast<const half*>(x), n_experts,
-                                                                     d_model, top_k, buffers.expert_indices,
-                                                                     buffers.expert_weights, use_sigmoid,
-                                                                     normalize_weights,
-                                                                     static_cast<const half*>(score_bias));
-        IMP_CUDA_CHECK_LAUNCH();
-    }
+    IMP_CHECK(buffers.gate_logits != nullptr && n_experts <= buffers.max_experts,
+              "moe_gate_topk_fused: %d experts, routing buffers hold %d", n_experts, buffers.max_experts);
+    gate_logits_warp_kernel<<<(n_experts + NUM_WARPS - 1) / NUM_WARPS, BLOCK_SIZE, 0, stream>>>(
+        static_cast<const half*>(W_gate), static_cast<const half*>(x), n_experts, d_model,
+        buffers.gate_logits);
+    IMP_CUDA_CHECK_LAUNCH();
+    topk_gating_launch({buffers.gate_logits,
+                        false,
+                        1,
+                        n_experts,
+                        top_k,
+                        buffers.expert_indices,
+                        buffers.expert_weights,
+                        use_sigmoid,
+                        normalize_weights,
+                        score_bias,
+                        {}},
+                       stream);
     // Fill result struct (no ownership — memory belongs to buffers)
     result.expert_indices = make_tensor_2d(buffers.expert_indices, QType::INT32, 1, top_k, true);
     result.expert_weights = make_tensor_2d(buffers.expert_weights, QType::F32, 1, top_k, true);

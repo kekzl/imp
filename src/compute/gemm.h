@@ -119,9 +119,11 @@ void gemv_q8_0(const void* W, const half* x, half* y, int M, int K, cudaStream_t
 // Designed for MoE gate logits (small M, large K). Replaces cuBLAS + FP16→FP32 cast.
 void gemv_gate_fp32(const half* W, const half* x, float* y, int M, int K, cudaStream_t stream = nullptr,
                     bool reference = false);
+// Most rows of one gemv_gate_fp32_rows launch.
+inline constexpr int kGateRowsMax = 4;
 // True when gemv_gate_fp32_rows serves (n, K) with one weight read; else it launches once per row.
 [[nodiscard]] constexpr bool gemv_gate_rows_one_read(int n, int K) {
-    return n >= 2 && n <= 4 && (K == 2048 || K == 2304 || K == 2688);
+    return n >= 2 && n <= kGateRowsMax && (K == 2048 || K == 2304 || K == 2688);
 }
 // n rows: each row bit-identical to gemv_gate_fp32 on that row (spec verify vs the decode step).
 void gemv_gate_fp32_rows(const half* W, const half* X, float* Y, int n, int M, int K,

@@ -6,6 +6,7 @@
 // FP16 ulp of a |logit| < 16. imp stores the same intermediates in FP16 but accumulates in a
 // different order; 4x covers that. Argmax must match (reference top1-top2 >= 0.40 on both steps).
 #include "compute/mtp_forward.h"
+#include "core/process_diag.h"
 #include "model/model.h"
 
 #include <cuda_fp16.h>
@@ -283,6 +284,13 @@ TEST(MtpQwen4ExpReference, BatchedFeedWritesThePerPairKvRows) {
     const std::string dir = "/models/Qwen4-35B-A3B-NVFP4";
     if (!fs::exists(dir + "/model.safetensors.index.json"))
         GTEST_SKIP() << "Qwen4-35B-A3B-NVFP4 not present at " << dir;
+    // kLimit is the FP32-accumulate rounding; an engine run earlier in this process leaves FP16 accumulate
+    // on.
+    struct AccPin {
+        bool prev = imp::process_diag_cublas_fp16_acc();
+        AccPin() { imp::process_diag_set_cublas_fp16_acc(false); }
+        ~AccPin() { imp::process_diag_set_cublas_fp16_acc(prev); }
+    } const acc_pin;
     Checkpoint ck(dir);
     std::unordered_map<std::string, imp::Tensor> tm;
     size_t bytes = 0;

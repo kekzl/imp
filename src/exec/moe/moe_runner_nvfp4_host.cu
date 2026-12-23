@@ -649,7 +649,6 @@ void MoeRunner::run_moe_decode_nvfp4_host(const MoeDecodeNvfp4HostArgs& a) {
 
 // Rows a verify step may run through the per-row n == 1 path: MTP k <= 7. Past it the
 // per-row launches (7 per row per layer) cost more than they save; the staged path takes over.
-
 bool MoeRunner::host_decode_rows_ok_(int layer, int n, int top_k) const {
     return n > 1 && n <= kHostDecodeRowsMax && svc_.compute_dtype == QType::F16 &&
            !svc_.model->profile().moe_expert_bias_glu &&

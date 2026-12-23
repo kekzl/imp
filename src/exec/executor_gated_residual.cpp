@@ -11,27 +11,20 @@
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/executor_helpers.h"
+#include "exec/gemm_mode.h"
 
 namespace imp {
 
 namespace {
-// Verify rows (2..4): row r gets its n = 1 hc_read + up-mix bits, from one launch per kernel (grid y = row),
-// else the n = 1 kernels per row.
+// Verify rows (2..4): row r gets its n = 1 hc_read + up-mix bits, from one launch per kernel (grid y = row).
 void hc_read_verify_rows(const Tensor& hw, const Tensor& norm_w, const Tensor& down, const Tensor& up,
                          const Tensor* inject, Tensor& normed, Tensor& low, Tensor& inj, Tensor& h,
                          Tensor& mixed, Tensor& no, int hc, int d, float eps, cudaStream_t stream) {
-    if (hc_read_decode_rows(hw, norm_w, down, inject, normed, low, inj, hc, d, eps, stream, &up) &&
-        hc_up_mix_decode_rows(low, up, normed, h, hc, d, stream, &mixed, &no))
-        return;
-    for (int r = 0; r < static_cast<int>(hw.shape[0]); ++r) {
-        Tensor hw_r = hw.slice(r, r + 1), normed_r = normed.slice(r, r + 1), low_r = low.slice(r, r + 1);
-        Tensor inj_r = inj.slice(r, r + 1), h_r = h.slice(r, r + 1), mixed_r = mixed.slice(r, r + 1);
-        Tensor no_r = no.slice(r, r + 1);
-        IMP_CHECK(hc_read_decode(hw_r, norm_w, down, inject, normed_r, low_r, inj_r, hc, d, eps, stream,
-                                 &up) &&
-                      hc_up_mix_decode(low_r, up, normed_r, h_r, hc, d, stream, &mixed_r, &no_r),
-                  "gated residual: verify row %d declined the n = 1 hc kernels", r);
-    }
+    static_assert(kSpecVerifyA16MaxRows <= kHcDecodeRowsMax);
+    IMP_CHECK(hc_read_decode_rows(hw, norm_w, down, inject, normed, low, inj, hc, d, eps, stream, &up) &&
+                  hc_up_mix_decode_rows(low, up, normed, h, hc, d, stream, &mixed, &no),
+              "gated residual: the hc row kernels declined %lld rows (hc=%d d=%d)",
+              static_cast<long long>(hw.shape[0]), hc, d);
 }
 }  // namespace
 

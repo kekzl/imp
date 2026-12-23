@@ -13,6 +13,7 @@
 #include "quant/fp8_quant.h"
 #include "quant/nvfp4_owned.h"
 #include "compute/lm_head_screen.h"
+#include "exec/pre_dequant_internal.h"
 #include "exec/weight_caches.h"
 #include "memory/device_owned.h"
 
@@ -24,9 +25,6 @@
 namespace imp {
 
 static FallbackSite s_fb_fp8_lm_head{"fp8_lm_head"};
-
-// pre_dequant_phase3_nvfp4_decode.cpp
-bool quantize_head_nvfp4(const Tensor& lm, NvFP4Owned& out, const char* pass, cudaStream_t stream);
 
 namespace {
 

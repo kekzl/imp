@@ -97,7 +97,6 @@ skip_dirs = ["apa"]
 "src/compute/json_schema.cpp::void skip_value()" = 27
 "src/compute/mmq_q8_imma.cu::__global__ void __launch_bounds__(kThreads) mmq_imma_kernel(const int8_t* __restrict__ X_s8, const __half* __restrict__ x_scale, const float* __restrict__ x_rowsum, const int8_t* __restrict__ W_s8, const __half* __restrict__ w_sc, __half* __restrict__ out, int M, int N, int K, const int32_t* __restrict__ expert_offsets, size_t w_stride, size_t wsc_stride, float* __restrict__ split_out = nullptr, int ks_per_split = 0)" = 34
 "src/compute/mmq_q8_imma.cu::bool gemm_common(const void* w_blocks, int qkind , const __half* x_f16, __half* out_f16, int M, int N, int K, cudaStream_t stream, float beta, const int32_t* d_offsets, int h_max_rows, int expanded, int ne, int rows_hint = 0, bool allow_splitk = true)" = 35
-"src/compute/moe_routing.cu::__global__ void gemv_gate_topk_fused_kernel(const half* __restrict__ W_gate, const half* __restrict__ x, int n_experts, int d_model, int top_k, int32_t* __restrict__ expert_indices, float* __restrict__ expert_weights, bool use_sigmoid, bool normalize_weights, const half* __restrict__ score_bias)" = 38
 "src/compute/mtp_forward.cpp::bool mtp_draft_step(const MtpDraftStepArgs& a)" = 50
 "src/compute/mtp_workspace.cpp::bool mtp_workspace_allocate(const MtpWorkspaceAllocateArgs& a)" = 36
 "src/compute/regex_nfa.cpp::bool RegexNfa::parse_repeat(Frag& out)" = 32
@@ -109,7 +108,6 @@ skip_dirs = ["apa"]
 "src/exec/executor.cu::int32_t GraphExecutor::forward(const InferenceState& state, cudaStream_t stream)" = 41
 "src/exec/gemm/gemm_router_smallm.cpp::bool GemmRouter::try_smallm_multi_dispatch_(const TensorID* ids, Tensor* const* outs, int count, const Tensor& input, const GemmContext& ctx)" = 28
 "src/exec/moe/moe_runner.cu::void MoeRunner::run_moe_ffn(int layer, cudaStream_t stream)" = 41
-"src/exec/moe/moe_runner_batch.cu::void MoeRunner::compute_moe_routing(int layer, cudaStream_t stream, int n, int d, int ne, int top_k, const Tensor& router_in, bool fp32_gate_logits_ready, bool will_decode_fast, const void* router_bias_ptr, bool use_sigmoid, bool norm_weights, MoeRoutingOwned& routing)" = 34
 "src/exec/moe/moe_runner_decode.cu::void MoeRunner::run_moe_decode_fast(const MoeDecodeFastArgs& a)" = 56
 "src/exec/moe/moe_runner_grouped.cpp::bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t stream, MoeFfnContext& ctx)" = 71
 "src/exec/moe/moe_runner_legacy.cpp::void MoeRunner::run_moe_legacy_fallback_(int layer, cudaStream_t stream, MoeFfnContext& ctx)" = 83

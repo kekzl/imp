@@ -27,6 +27,12 @@
 #include <cstddef>
 #include <unordered_map>
 
+namespace imp {
+// FP16 [rows, cols] device head -> NVFP4 with its own tensor scale; false = scratch alloc failed.
+[[nodiscard]] bool quantize_head_nvfp4(const Tensor& lm, NvFP4Owned& out, const char* pass,
+                                       cudaStream_t stream);
+}  // namespace imp
+
 namespace imp::pre_dequant_internal {
 
 // FP8 cache buffers: scale scratch (block maxes [max_grid], absmax, scales [n]) all or none, then the

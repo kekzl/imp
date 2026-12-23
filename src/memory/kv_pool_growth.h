@@ -40,9 +40,6 @@ struct KvGrowthView {
     bool accounting_only = false;
 };
 
-// Growth of a growable KV pool: when to commit more blocks and how many, the VMM commit and
-// zeroing of the K/V, scale and key min/max planes, the grow-ahead worker and idle release.
-// KVCache owns the layout, the regions and the id space and hands over a KvGrowthView.
 // Blocks growth may commit: base plus what spare VRAM above the headroom holds after `keep` (the prefill
 // gather the auto context promised) stays free. Pure.
 [[nodiscard]] constexpr size_t growth_affordable_blocks(size_t base, size_t spare, size_t keep,
@@ -50,6 +47,9 @@ struct KvGrowthView {
     return per_block == 0 ? base : base + ((spare > keep ? spare - keep : 0) / per_block);
 }
 
+// Growth of a growable KV pool: when to commit more blocks and how many, the VMM commit and
+// zeroing of the K/V, scale and key min/max planes, the grow-ahead worker and idle release.
+// KVCache owns the layout, the regions and the id space and hands over a KvGrowthView.
 class KVPoolGrowth {
 public:
     KVPoolGrowth() = default;
