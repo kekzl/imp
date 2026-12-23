@@ -176,7 +176,7 @@ StepTiming g_step_timing;
 void execute_step_graph(CudaGraphRunner& runner, cudaStream_t stream, int graph_idx, int bucket,
                         InferenceState& state, DecodeAttnPlan& step1_plan) {
     if (graph_idx == 0)
-        state.max_context_len = decode_attn_capture_ctx(bucket, state.max_context_len);
+        state.max_context_len = decode_attn_plan_ctx(bucket);
     const int captures = runner.capture_count();
     (void)runner.execute(stream);  // false only without a decode fn; failures fall back to eager inside
     if (graph_idx == 0 && runner.capture_count() != captures)

@@ -902,6 +902,11 @@ static void launch_paged_decode_mha(const Tensor& Q, const Tensor& K_cache, cons
 // ---------------------------------------------------------------------------
 // Host launcher
 // ---------------------------------------------------------------------------
+// The split kernels exist per templated head_dim with a symmetric V; anything else takes the generic kernel.
+static bool splitk_served(int head_dim, int vhd, int num_ctx_blocks) {
+    return vhd == head_dim && num_ctx_blocks >= 4 && paged_attention_serves_head_dim(QType::F16, head_dim);
+}
+
 void paged_attention_decode(const PagedDecodeTensorArgs& a) {
     const Tensor& Q = *a.Q;
     const Tensor& K_cache = *a.K_cache;
@@ -973,14 +978,13 @@ void paged_attention_decode(const PagedDecodeTensorArgs& a) {
     // not batch * n_heads. Qwen3.8-Flash-Next (24/2 heads) at 16 rows: 32 CTAs, 1.04 ms per call.
     const bool gqa_fallback = mt_hpc == 0 && n_q_per_kv_mt > 1 && n_q_per_kv_mt <= MAX_Q_PER_KV;
     int num_splits = 1;
-    const bool is_mla_asymmetric = (vhd != head_dim);
 
     // Flash-decode split-K: parallelizes KV sequence across CTAs, each processing a KV-block chunk
     // independently (per-warp online softmax), merged by a lightweight Phase 2 reduce. Splits
     // aggressively even when SMs aren't underutilized - beneficial for batch=1 long-context decode.
     int num_ctx_blocks = (max_context_len + block_size - 1) / block_size;
     static int num_sms = kpar_n_sms();  // cached SM count query
-    if (!is_mla_asymmetric && num_ctx_blocks >= 4 && splitk.ptr != nullptr) {
+    if (splitk.ptr != nullptr && splitk_served(head_dim, vhd, num_ctx_blocks)) {
         // Flash-decode heuristic: split when SMs are underutilized AND
         // each split gets enough KV blocks to amortize the merge overhead.
         // The Phase 2 merge kernel costs ~5µs — need ≥4 KV blocks/split to break even.
