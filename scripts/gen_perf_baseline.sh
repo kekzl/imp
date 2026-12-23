@@ -18,6 +18,10 @@ COOLDOWN_SEC=15
 # set 512 when regenerating tests/perf_baseline_chunked.json).
 CHUNK_SIZE="${IMP_BASELINE_CHUNK_SIZE:-0}"
 
+# Not in the repo (.gitignore), so a fresh worktree has none: stop before the minutes of benches.
+PPL_CORPUS="tools/analysis/ppl_corpus_45k.txt"
+[ -r "$PPL_CORPUS" ] || { echo "gen_perf_baseline: $PPL_CORPUS missing, copy it from the main checkout" >&2; exit 1; }
+
 echo "Generating performance baseline..."
 echo "Model: $MODEL"
 echo "Trials: $N_TRIALS × $REPS reps, $COOLDOWN_SEC s cooldown between trials"
@@ -136,11 +140,12 @@ own_peak=$($CLI --model "$MODEL" --bench --bench-pp 128 --bench-reps 1 --max-tok
            | grep -oP 'own_peak=\K[0-9]+' | tail -1)
 own_peak=${own_peak:-0}
 
-# Server gate pin (roadmap row 44): median of 3 runs of scripts/server_bench.sh, 8 clients x 128 tokens.
-srv_tps=$(for _ in 1 2 3; do bash scripts/server_bench.sh imp-server "$MODEL" 8 128 | cut -d" " -f1; done | sort -n | sed -n 2p)
+# Server gate pin (roadmap row 44): median of 9 runs of scripts/server_bench.sh, 8 clients x 128 tokens
+# (a dip of the host outlasts 3: 1774.70 against 2128.90-2146.75 a minute later).
+srv_tps=$(for _ in 1 2 3 4 5 6 7 8 9; do bash scripts/server_bench.sh imp-server "$MODEL" 8 128 | cut -d" " -f1; done | sort -n | sed -n 5p)
 srv_tps=${srv_tps:-0}
 # PPL drift gate pin (roadmap row 45): deterministic teacher-forced PPL, bit-stable run to run.
-ppl=$($CLI --model "$MODEL" --perplexity tools/analysis/ppl_corpus_45k.txt --set runtime.deterministic=true 2>&1 \
+ppl=$($CLI --model "$MODEL" --perplexity "$PPL_CORPUS" --set runtime.deterministic=true 2>&1 \
       | grep -oP '^perplexity: \K[0-9.]+' | tail -1)
 ppl=${ppl:-0}
 
@@ -198,6 +203,7 @@ if [ -f "$OUTPUT" ] && jq -e . "$OUTPUT" >/dev/null 2>&1; then
         | .thresholds += ($p.thresholds // {})
         | if $p.metrics.memory_mb.own_peak_note then .metrics.memory_mb.own_peak_note = $p.metrics.memory_mb.own_peak_note else . end
         | if $p._thresholds_note then ._thresholds_note = $p._thresholds_note else . end
+        | if $p._ppl_note then ._ppl_note = $p._ppl_note else . end
         | if $p.extra_models then .extra_models = $p.extra_models else . end
     ' "$FRESH" > "$FRESH.merged" && mv "$FRESH.merged" "$FRESH"
 fi

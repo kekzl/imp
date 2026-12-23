@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-215), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-216), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -89,6 +89,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-212 | published checkpoint layouts read or written wrongly: `hf://` skipped `tokenizer-compat/` (Qwen4 got the Kimi split and no chat template) and `1_Pooling/`; BPE with U+2581 (Llama-2, Mistral) merged left to right; DeepSeek `mscale` in `rope_parameters` and Nemotron-H `layers_block_type` ignored; `imp-quantize` compressed vision/audio projectors and ran without calibration on an empty `--calib` | DONE | `HfFetchSelect.Subfolder*`, `TokenizerNormalizer.MetaspaceBpe*`, 2 `hf_config_golden` fixtures, `QuantizePolicy.RefusesMultimodal*`, `QuantizeOptions.AnEmptyFile*` |
 | B-213 | warm weight cache gave the Qwen4 MTP head wrong weights from the second start on: 3 hyper-connection modules (and all Nemotron MTP experts) shared one key, 62.7 % -> 1.2 % of the drafts accepted, then drafting switched itself off | DONE | one key per tensor, a key of two live tensors is not cached, cache version 2; `WeightUploadLogTest.KeyOfTwoLiveTensors*`; `qwen4_mtp_equal_gate.sh` wants 40 % accepted |
 | B-214 | greedy text of a recurrent model depended on free VRAM at start: the batch-1 decode graph baked its attention split plan from the context where the prewarm ended, which moves with the number of recurrent slots that commit (Qwen4: 13 of 20 answers differ at 24 instead of 32 slots; the MTP gate failed once in 48 runs with the same 13) | DONE | one plan (1025 tokens) for every context up to 2048; answers at 4, 24, 32 slots and with MTP 20 of 20 equal; `DecodeGraphCtx.CapturePlanFollowsTheBucketNotTheRequest` |
+| B-215 | performance pins five weeks old: a 12 % slower Inkling decode and a 16 % slower Qwen3-8B decode still passed `verify-fast`; the server throughput gate judged one 480 ms run (1747-2147 tok/s on unchanged code) | DONE | re-pinned on a939c50b (tg128 283.59 -> 311.41, Inkling 403.05 -> 437.46, server c8 1914.02 -> 2137.79); `scripts/server_tps_gate.sh` repeats a slow run up to 3 times; `gen_perf_baseline.sh` stops at once without its PPL corpus |
 
 ## Not gaps
 

@@ -724,17 +724,10 @@ else
         skip "server gate (imp-server or model missing)"
     else
         model_gate_ran
-        read -r SRV_TPS SRV_MAX_MS < <(bash scripts/server_bench.sh "$SRV_BIN" "$SRV_MODEL_PATH" 8 128 || true)
-        if [ -z "${SRV_TPS:-}" ]; then
-            fail "server gate: scripts/server_bench.sh returned no number"
+        if bash scripts/server_tps_gate.sh "$SRV_BIN" "$SRV_MODEL_PATH" "$BASELINE"; then
+            pass "server throughput within ${SRV_THR}% of baseline"
         else
-            DELTA=$(awk -v a="$SRV_TPS" -v b="$BL_SRV" 'BEGIN{printf "%.2f", (a-b)/b*100}')
-            echo "  server c8 = $SRV_TPS tok/s, slowest request $SRV_MAX_MS ms  (baseline $BL_SRV, delta ${DELTA}%)"
-            if awk -v d="$DELTA" -v t="$SRV_THR" 'BEGIN{exit !(d < -t)}'; then
-                fail "server throughput regressed more than ${SRV_THR}%"
-            else
-                pass "server throughput within ${SRV_THR}% of baseline"
-            fi
+            fail "server throughput: no run within ${SRV_THR}% of baseline"
         fi
     fi
 fi

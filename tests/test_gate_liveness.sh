@@ -66,5 +66,14 @@ answers() { bash scripts/qwen4_answer_gate.sh "$T/server" "$T/models/M" > "$T/ou
 MODE=dead answers; expect "answer gate: empty replies fail" 1 $? "4 failure(s)"
 MODE=ok answers; expect "answer gate: right answers pass" 0 $? "0 failure(s)"
 
+# server_tps_gate.sh: the stub bench prints one line of $T/tps per run.
+printf '%s\n' '#!/bin/bash' 'head -1 "$STUB/tps"; sed -i 1d "$STUB/tps"' > "$T/bench"
+echo '{"metrics":{"server":{"agg_tps_c8":2000}},"thresholds":{"server_regression_pct":8}}' > "$T/base.json"
+tps() { printf '%s\n' "$@" > "$T/tps"; IMP_SERVER_BENCH="$T/bench" IMP_SERVER_BENCH_PAUSE=0 bash scripts/server_tps_gate.sh s m "$T/base.json" > "$T/out" 2>&1; }
+tps "1990 480"; expect "server tps: a run in range passes" 0 $? "run 1"
+tps "1700 600" "1990 480"; expect "server tps: one slow run is repeated" 0 $? "run 2"
+tps "1830 520" "1835 520" "1820 520"; expect "server tps: 8.25 % slower in all 3 runs fails" 1 $? "run 3"
+tps ""; expect "server tps: no number fails" 1 $? "returned no number"
+
 echo "test_gate_liveness: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
