@@ -81,7 +81,7 @@ TEST(TracingTest, HigherVersionParsesByTheVersion00Layout) {
 
 // AUDIT_UNCOVERED O-2: a stream that ended on an engine fault after its 200 exports status ERROR.
 TEST(TracingTest, EngineFaultFinishMarksTheRootSpanError) {
-    for (const char* finish : {"capacity", "internal_error", "stop"}) {
+    for (const char* finish : {"capacity", "internal_error", "image_encode_failed", "stop"}) {
         RequestSpan r = sample_request();
         r.finish_reason = finish;
         const json root = json::parse(otlp_json(spans_for_request(r), "imp-server",

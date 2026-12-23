@@ -51,5 +51,5 @@ nlohmann::ordered_json echo_completions_logprobs_json(const std::vector<int32_t>
 // Writes choice["prompt_logprobs"] (vLLM) and/or choice["logprobs"] (echo shape) from req.prompt_lp.
 // false = the engine did not score every prompt row: the caller answers 500, never a partial list.
 bool attach_prompt_logprobs(nlohmann::ordered_json& choice, const PromptLogprobsRequest& plp,
-                            const imp::Request& req, const TokenTextFn& text, size_t out_limit,
-                            const std::string& full_text);
+                            const imp::Request& req, const std::vector<imp::TokenLogprobInfo>& out,
+                            const TokenTextFn& text, size_t out_limit, const std::string& full_text);

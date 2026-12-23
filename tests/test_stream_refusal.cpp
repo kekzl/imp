@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 
 namespace {
 
@@ -157,4 +158,88 @@ TEST(OpenAIStreamError, ErrorFrameThenDoneAndNoFinishReason) {
     const json frame = json::parse(wire.substr(6, wire.size() - 6 - tail.size()));
     EXPECT_EQ(frame, err.envelope);
     EXPECT_EQ(wire.find("finish_reason"), std::string::npos);
+}
+
+TEST(EngineFinishError, WorkerRefusalsAreErrorsNotAnEmptyAnswer) {
+    ServerState st;
+    for (const auto& [finish, status, code] :
+         {std::tuple{"lora_unavailable", 404, "lora_not_found"},
+          std::tuple{"control_vector_unavailable", 404, "control_vector_not_loaded"},
+          std::tuple{"image_encode_failed", 500, "image_encode_failed"},
+          std::tuple{"audio_encode_failed", 500, "audio_encode_failed"}}) {
+        const EngineFinishError err = engine_finish_error_(st, nullptr, finish);
+        ASSERT_EQ(err.status, status) << finish;
+        EXPECT_EQ(err.envelope["error"]["code"], code);
+    }
+}
+
+// A handler that leaves before the engine's last token tells the worker, on every exit.
+TEST(ServerRequestLeaves, UnreadTailIsCancelled) {
+    auto sr = make_sr();
+    sr->push_token(1, /*is_last=*/false, nullptr);
+    {
+        const ServerRequestLeave leave(*sr);
+        TokenEvent e{};
+        ASSERT_TRUE(sr->pop_token(e, 0));
+    }
+    EXPECT_TRUE(sr->is_cancelled());
+}
+
+TEST(ServerRequestLeaves, ReadToTheEndOrAnsweredIsNotCancelled) {
+    auto done = make_sr();
+    done->push_finish("stop");
+    auto stopped = make_sr();
+    {
+        const ServerRequestLeave a(*done), b(*stopped);
+        TokenEvent e{};
+        ASSERT_TRUE(done->pop_token(e, 0));
+        stopped->end_answered();
+    }
+    EXPECT_FALSE(done->is_cancelled());
+    EXPECT_FALSE(stopped->is_cancelled());
+    EXPECT_TRUE(stopped->answered.load());
+}
+
+// Called once per worker step until the row ends: the budget must not move with the output.
+TEST(ServerRequestLeaves, AnsweredRowEndsAtItsNextToken) {
+    imp::Request r;
+    r.max_tokens = 4096;
+    r.output_tokens = {1, 2, 3};
+    finish_answered(r);
+    EXPECT_EQ(r.max_tokens, 4);
+    r.output_tokens.push_back(4);
+    finish_answered(r);
+    EXPECT_EQ(r.max_tokens, 4);
+    EXPECT_TRUE(r.recurrent_slab_ahead);  // the state holds tokens the client never got
+}
+
+TEST(BatchingEngineFault, QueuedRequestsAreAnsweredAtOnce) {
+    BatchingEngine be;
+    auto waiting = make_sr();
+    auto late = make_sr();
+    be.submit(waiting);
+    be.fault_and_refuse_pending();
+    be.submit(late);
+    for (const auto& sr : {waiting, late}) {
+        TokenEvent e{};
+        ASSERT_TRUE(sr->pop_token(e, 0));
+        EXPECT_STREQ(e.finish_reason, "internal_error");
+    }
+    EXPECT_TRUE(be.faulted());
+    EXPECT_EQ(be.queue_depth(), 0);
+}
+
+// The non-stream body is built from the worker's copies: Request's own vectors grow under the handler.
+TEST(DeliveredExtras, HoldTheDeliveredPositionsOnly) {
+    auto sr = make_sr();
+    for (size_t i = 0; i < 3; ++i) {
+        auto ex = std::make_shared<TokenExtras>();
+        ex->lp.logprob = -static_cast<float>(i);
+        sr->push_token(static_cast<int32_t>(i), false, nullptr, i, ex);
+    }
+    sr->request->output_logprobs.assign(9, {});
+    const DeliveredExtras got = sr->delivered_extras(2);
+    ASSERT_EQ(got.lps.size(), 2u);
+    EXPECT_EQ(got.lps[1].logprob, -1.0f);
+    EXPECT_EQ(sr->delivered_extras(9).lps.size(), 3u);
 }

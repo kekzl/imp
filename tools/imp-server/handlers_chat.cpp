@@ -131,6 +131,23 @@ EngineFinishError engine_finish_error_(const ServerState& state, const imp::Requ
                        {"type", "internal_error"},
                        {"code", faulted ? "engine_faulted" : "engine_step_failed"}}}}};
     }
+    // Refused by the worker at admission, no token was generated.
+    const auto refused = [&](int status, const char* message, const char* type, const char* code) {
+        return EngineFinishError{status,
+                                 json{{"error", {{"message", message}, {"type", type}, {"code", code}}}}};
+    };
+    if (std::strcmp(finish, "lora_unavailable") == 0)
+        return refused(404, "The LoRA adapter of this request is not loaded any more.",
+                       "invalid_request_error", "lora_not_found");
+    if (std::strcmp(finish, "control_vector_unavailable") == 0)
+        return refused(404, "The control vector of this request is not loaded any more.",
+                       "invalid_request_error", "control_vector_not_loaded");
+    if (std::strcmp(finish, "image_encode_failed") == 0)
+        return refused(500, "An image of this request could not be encoded; see the engine log.",
+                       "internal_error", "image_encode_failed");
+    if (std::strcmp(finish, "audio_encode_failed") == 0)
+        return refused(500, "An audio clip of this request could not be encoded; see the engine log.",
+                       "internal_error", "audio_encode_failed");
     return {};
 }
 

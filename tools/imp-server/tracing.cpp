@@ -6,10 +6,12 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <iterator>
 #include <random>
+#include <string_view>
 
 using json = nlohmann::ordered_json;
 
@@ -136,7 +138,13 @@ std::vector<OtlpSpan> spans_for_request(const RequestSpan& r, const std::string&
     if (!r.finish_reason.empty())  // semconv: string[] (one per choice)
         root.str_array_attrs.push_back({"gen_ai.response.finish_reasons", {r.finish_reason}});
     // A stream that ended on an engine fault after its 200: KV drop "capacity", failed step "internal_error".
-    if (r.finish_reason == "capacity" || r.finish_reason == "internal_error") {
+    static constexpr std::array<std::string_view, 6> kFaults = {"capacity",
+                                                                "internal_error",
+                                                                "lora_unavailable",
+                                                                "control_vector_unavailable",
+                                                                "image_encode_failed",
+                                                                "audio_encode_failed"};
+    if (std::ranges::find(kFaults, r.finish_reason) != kFaults.end()) {
         root.status_code = 2;
         root.str_attrs.emplace_back("error.type", r.finish_reason);
     }

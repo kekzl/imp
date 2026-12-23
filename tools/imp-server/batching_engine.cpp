@@ -51,13 +51,7 @@ void BatchingEngine::stop() {
     running_.store(false);
 
     // Cancel any remaining pending requests
-    {
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        for (auto& sr : pending_queue_) {
-            sr->push_finish("cancelled");
-        }
-        pending_queue_.clear();
-    }
+    refuse_pending_("cancelled");
 
     // Cancel active requests
     for (auto& sr : active_requests_) {
@@ -93,39 +87,48 @@ void BatchingEngine::resume() {
     queue_cv_.notify_all();
 }
 
-void BatchingEngine::submit(std::shared_ptr<ServerRequest> req) {
-    req->t_submit = std::chrono::steady_clock::now();
-    // After a device fault the worker is gone and nothing would ever pop this
-    // request: finish it now so the handler answers 500 instead of parking on
-    // the queue until the client gives up (AUDIT_ARCH_2026 D-1).
-    if (faulted_.load(std::memory_order_relaxed) || stop_requested_.load(std::memory_order_relaxed)) {
-        req->push_finish("internal_error");
-        return;
-    }
-    register_ids_(req);
-    {
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        pending_queue_.push_back(std::move(req));
-    }
-    queue_cv_.notify_one();
-}
+void BatchingEngine::submit(std::shared_ptr<ServerRequest> req) { submit_all({std::move(req)}); }
 
 void BatchingEngine::submit_all(const std::vector<std::shared_ptr<ServerRequest>>& reqs) {
     const auto now = std::chrono::steady_clock::now();
-    for (const auto& r : reqs)
+    for (const auto& r : reqs) {
         r->t_submit = now;
-    if (faulted_.load(std::memory_order_relaxed) || stop_requested_.load(std::memory_order_relaxed)) {
-        for (const auto& r : reqs)
-            r->push_finish("internal_error");
-        return;
-    }
-    for (const auto& r : reqs)
         register_ids_(r);
+    }
+    enqueue_(reqs);
+}
+
+// After a device fault or stop() nothing pops the queue: answer now, not at --request-timeout. The flags are
+// read under queue_mutex_, which refuse_pending_ takes after they are set, so no request slips in between.
+void BatchingEngine::enqueue_(const std::vector<std::shared_ptr<ServerRequest>>& reqs) {
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        pending_queue_.insert(pending_queue_.end(), reqs.begin(), reqs.end());
+        if (!faulted_.load(std::memory_order_relaxed) && !stop_requested_.load(std::memory_order_relaxed)) {
+            pending_queue_.insert(pending_queue_.end(), reqs.begin(), reqs.end());
+            queue_cv_.notify_one();
+            return;
+        }
     }
-    queue_cv_.notify_one();
+    for (const auto& r : reqs)
+        r->push_finish("internal_error");
+}
+
+void BatchingEngine::refuse_pending_(const char* reason) {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    for (auto& sr : pending_queue_)
+        sr->push_finish(reason);
+    pending_queue_.clear();
+}
+
+void BatchingEngine::fault_and_refuse_pending() {
+    faulted_.store(true, std::memory_order_relaxed);
+    stop_requested_.store(true, std::memory_order_relaxed);
+    refuse_pending_("internal_error");
+}
+
+void finish_answered(imp::Request& r) {
+    r.max_tokens = std::min(r.max_tokens, static_cast<int>(r.output_tokens.size()) + 1);
+    r.recurrent_slab_ahead = true;
 }
 
 void BatchingEngine::register_ids_(const std::shared_ptr<ServerRequest>& sr) {
@@ -307,8 +310,7 @@ void BatchingEngine::fail_active_requests_(const std::string& why, cudaError_t o
             "BatchingEngine: CUDA context poisoned (%s / %s / %s) - stopping the worker; "
             "the server must be restarted.",
             cudaGetErrorString(observed), cudaGetErrorString(sync_err), cudaGetErrorString(sticky));
-        faulted_.store(true, std::memory_order_relaxed);
-        stop_requested_.store(true, std::memory_order_relaxed);
+        fault_and_refuse_pending();
     }
     // Reset engine-level transient state so the next request starts clean.
     engine->invalidate_graphs();
@@ -496,6 +498,8 @@ void BatchingEngine::worker_loop() {
         for (auto& sr : active_requests_) {
             if (!sr->request->end_thinking && sr->end_thinking.load(std::memory_order_acquire))
                 sr->request->end_thinking = true;
+            if (sr->answered.load(std::memory_order_acquire))
+                finish_answered(*sr->request);
         }
 
         {
