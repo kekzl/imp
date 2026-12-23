@@ -92,6 +92,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         const bool stops_skip_reasoning = stops_skip_reasoning_(ctx, state);
         auto stop_split = make_think_splitter_(ctx, /*use_reasoning=*/stops_skip_reasoning);
         std::string stop_content;  // answer text seen so far, when stops_skip_reasoning
+        imp::server::AnswerOutsideCalls answer(ctx.params.has_tools, ctx.snap.tpl_family);
         auto channels = make_channel_splitter_(ctx, state);
         imp::server::ChannelSplitter::Result channel_text;  // Gemma-4 reply, split per token
         std::optional<imp::server::MuseReply> muse;  // the streaming path's demux, fed per token
@@ -202,16 +203,16 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
                 else if (stops_skip_reasoning)
                     stop_content += stop_split.feed(piece, token).content;
                 // Earliest occurrence and which entry matched (#1550), the streaming path's matcher.
-                const auto hd = imp::stream::holdback_decision(stops_skip_reasoning ? stop_content
-                                                                                    : output_text,
+                const auto hd = imp::stream::holdback_decision(answer.outside_calls(stops_skip_reasoning
+                                                                                        ? stop_content
+                                                                                        : output_text),
                                                                0, ctx.params.stop_sequences);
                 if (hd.complete_match) {
                     matched_stop = ctx.params.stop_sequences[static_cast<size_t>(hd.matched_index)];
                     if (!stops_skip_reasoning)
-                        output_text.resize(hd.flush_len);
+                        answer.cut_at(output_text, matched_stop);
                     finish = "stop";
                     server_req->end_answered();
-                    g_shim_stop_sequence = matched_stop;
                     break;
                 }
             }
@@ -224,14 +225,15 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         // SCAN never decided (a short reply with tools): its text is the answer and met no stop check yet.
         if (stops_skip_reasoning && matched_stop.empty() && !muse && !channels.splits() &&
             ctx.snap.tpl_family != imp::ChatTemplateFamily::HARMONY) {
-            const auto hd = imp::stream::holdback_decision(stop_content + stop_split.finish().content, 0,
-                                                           ctx.params.stop_sequences);
+            const auto hd = imp::stream::holdback_decision(answer.outside_calls(stop_content +
+                                                                                stop_split.finish().content),
+                                                           0, ctx.params.stop_sequences);
             if (hd.complete_match) {
                 matched_stop = ctx.params.stop_sequences[static_cast<size_t>(hd.matched_index)];
-                g_shim_stop_sequence = matched_stop;
                 finish = "stop";
             }
         }
+        g_shim_stop_sequence = ctx.params.implicit_stops ? std::string() : matched_stop;
 
         if (!finish)
             finish = "length";
@@ -305,7 +307,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
             strip_channel_headers(content);
         }
         if (stops_skip_reasoning && !matched_stop.empty())
-            content.resize(std::min(content.size(), content.find(matched_stop)));
+            answer.cut_at(content, matched_stop);
 
         // completion_tokens_details.reasoning_tokens: streaming has reported this since #1593; without
         // it here the same request answered different numbers depending on transport, and non-stream

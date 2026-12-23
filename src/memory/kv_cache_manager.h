@@ -172,6 +172,9 @@ public:
     // layers or the key min/max pool, or when the pinned alloc fails. auto_sized: the budget came from
     // kv_cache.host_spill_mb=auto, a tier that cannot run logs INFO instead of WARN.
     [[nodiscard]] bool enable_host_spill(size_t budget_bytes, bool auto_sized = false);
+    // Stream of the forwards that write KV. A restore waits for its queued work: a cancelled prefill frees
+    // its blocks while its last chunk may still write them.
+    void set_compute_stream(cudaStream_t stream) { compute_stream_ = stream; }
     const KVHostSpill* host_spill() const { return host_spill_.get(); }
 
     // SWA-aware sizing and SWA window snapshots (kv_cache.swa_sizing): the second positional
@@ -261,6 +264,11 @@ private:
     std::unique_ptr<KVCache> cache_;
     std::unique_ptr<KVHostSpill> host_spill_;
     CudaStream spill_stream_;
+    cudaStream_t compute_stream_ = nullptr;
+    CudaEvent compute_idle_;  // compute_stream_ position the restores of one admission wait for
+    [[nodiscard]] bool order_restores_after_compute_();
+    // seq_id's table for pinning: an unhashed duplicate is replaced by the cached block a lookup finds.
+    [[nodiscard]] std::vector<int> findable_blocks_(int seq_id) const;
 
     // seq_id -> ordered list of block ids.
     std::unordered_map<int, SeqBlocks> seq_blocks_;

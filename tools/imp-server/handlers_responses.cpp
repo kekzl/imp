@@ -80,23 +80,37 @@ struct RspStoreCtx {
     bool store = false;
     std::string previous_response_id;
     json input_items;
+    json request_echo;  // the request's tool fields, which every response object repeats
 };
+
+json tool_fields_echo(const json& body) {
+    const auto field = [&](const char* key, json fallback) {
+        const auto it = body.find(key);
+        return it == body.end() || it->is_null() ? fallback : *it;
+    };
+    return {{"parallel_tool_calls", field("parallel_tool_calls", true)},
+            {"tool_choice", field("tool_choice", "auto")},
+            {"tools", field("tools", json::array())}};
+}
 
 void annotate_store_fields(json& response, const RspStoreCtx& sc) {
     response["store"] = sc.store;
     response["previous_response_id"] =
         sc.previous_response_id.empty() ? json(nullptr) : json(sc.previous_response_id);
+    response.update(sc.request_echo);
 }
 
 // Skeleton `response` object used by response.created/in_progress/completed.
 json response_skeleton(const std::string& response_id, const std::string& model,
                        const char* status, const RspStoreCtx& sc) {
-    json r = {{"id", response_id},        {"object", "response"},
+    json r = {{"id", response_id},
+              {"object", "response"},
               {"created_at", static_cast<int64_t>(time(nullptr))},
-              {"model", model},           {"status", status},
-              {"error", nullptr},         {"incomplete_details", nullptr},
-              {"output", json::array()},  {"parallel_tool_calls", true},
-              {"tool_choice", "auto"},    {"tools", json::array()}};
+              {"model", model},
+              {"status", status},
+              {"error", nullptr},
+              {"incomplete_details", nullptr},
+              {"output", json::array()}};
     annotate_store_fields(r, sc);
     return r;
 }
@@ -476,6 +490,8 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
     RspStoreCtx store_ctx;
     if (!resolve_store_fields(body, state, res, store_ctx))
         return;
+
+    store_ctx.request_echo = tool_fields_echo(body);
 
     const std::string req_model = body.value("model", "");
     const bool want_stream = body.value("stream", false);

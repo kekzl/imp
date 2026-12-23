@@ -555,6 +555,22 @@ ParsedChat parse_chat(ServerState& state, const nlohmann::ordered_json& body) {
     return out;
 }
 
+TEST(AssistantHistory, ReasoningSurvivesContentParts) {
+    auto state = std::make_unique<ServerState>();
+    const ParsedChat p = parse_chat(
+        *state, {{"model", "m"},
+                 {"messages",
+                  {{{"role", "user"}, {"content", "hi"}},
+                   {{"role", "assistant"},
+                    {"reasoning_content", "because"},
+                    {"content", nlohmann::ordered_json::array({{{"type", "text"}, {"text", "yes"}}})}},
+                   {{"role", "user"}, {"content", "why"}}}}});
+    ASSERT_TRUE(p.ok) << p.body;
+    ASSERT_EQ(p.msgs.size(), 3u);
+    EXPECT_EQ(p.msgs[1].content, "yes");
+    EXPECT_EQ(p.msgs[1].reasoning_content, "because");
+}
+
 // The audit body: an assistant turn whose tool_calls arguments string holds 200000 balanced levels.
 // json::parse accepted it and dump() recursed once per level (stack overflow, process gone).
 nlohmann::ordered_json deep_arguments_body() {

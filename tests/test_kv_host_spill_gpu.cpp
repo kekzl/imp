@@ -5,8 +5,11 @@
 
 #include "memory/kv_cache_manager.h"
 
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <numeric>
+#include <thread>
 #include <vector>
 
 namespace imp {
@@ -71,6 +74,49 @@ TEST_P(KVHostSpillGpuTest, ReclaimedPrefixRestoresBitExact) {
 
     ASSERT_EQ(mgr.allocate_blocks_with_prefix(2, a), 2) << "A's 2 blocks come back as reused";
     EXPECT_EQ(mgr.host_spill()->restores(), 2u);
+    const std::vector<int> back = mgr.block_table(2);
+    EXPECT_EQ(read_block(*c, back[0]), want0);
+    EXPECT_EQ(read_block(*c, back[1]), want1);
+}
+
+// A cancelled prefill frees its blocks while its last chunk is still queued on the compute stream. The
+// restore into those blocks must land after that write.
+TEST_P(KVHostSpillGpuTest, RestoreWaitsForTheForwardThatStillWritesTheBlock) {
+    auto cache = std::make_unique<KVCache>(2, 2, 64, GetParam(), 4);
+    KVCache* c = cache.get();
+    KVCacheManager mgr(std::move(cache));
+    mgr.set_prefix_caching_enabled(true);
+    ASSERT_TRUE(mgr.enable_host_spill(8 * kv_host_block_bytes(*c)));
+    CudaStream compute;
+    ASSERT_TRUE(compute.create());
+    mgr.set_compute_stream(compute.get());
+    const int bs = c->block_size();
+
+    const auto a = tokens(2 * bs, 1000);
+    ASSERT_EQ(mgr.allocate_blocks_with_prefix(0, a), 0);
+    const std::vector<int> a_blocks = mgr.block_table(0);
+    fill_block(*c, a_blocks[0], 11);
+    fill_block(*c, a_blocks[1], 22);
+    const auto want0 = read_block(*c, a_blocks[0]), want1 = read_block(*c, a_blocks[1]);
+    mgr.register_block_hashes(0, a);
+    mgr.free_sequence(0);
+
+    ASSERT_EQ(mgr.allocate_blocks_with_prefix(1, tokens(4 * bs, 5000)), 0);  // A goes to the host
+    // Pinned: a pageable copy would make the host wait for the stream and hide the race.
+    void* junk = nullptr;
+    ASSERT_EQ(cudaHostAlloc(&junk, kv_host_block_bytes(*c), cudaHostAllocDefault), cudaSuccess);
+    std::memset(junk, 0x5a, kv_host_block_bytes(*c));
+    ASSERT_EQ(cudaLaunchHostFunc(
+                  compute.get(), [](void*) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); },
+                  nullptr),
+              cudaSuccess);
+    for (int b : mgr.block_table(1))
+        ASSERT_TRUE(kv_block_from_host(*c, junk, b, compute.get()));
+    mgr.free_sequence(1);  // the cancel
+
+    ASSERT_EQ(mgr.allocate_blocks_with_prefix(2, a), 2);
+    ASSERT_EQ(cudaStreamSynchronize(compute.get()), cudaSuccess);
+    EXPECT_EQ(cudaFreeHost(junk), cudaSuccess);
     const std::vector<int> back = mgr.block_table(2);
     EXPECT_EQ(read_block(*c, back[0]), want0);
     EXPECT_EQ(read_block(*c, back[1]), want1);

@@ -568,7 +568,7 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
                     text_parts += imp::server::kVisionPartMark;
                 }
             }
-            ctx.params.chat_msgs.push_back({role, text_parts});
+            ctx.params.chat_msgs.push_back({role, text_parts, prior_reasoning(msg)});
         } else {
             std::string content;
             if (msg.contains("content") && !msg["content"].is_null()) {
