@@ -28,6 +28,7 @@
 #include "core/logging.h"
 #include "exec/sparse_attn_geometry.h"
 #include "memory/kv_cache.h"
+#include "model/host_expert_fit.h"
 #include "memory/vram_allocator.h"
 #include "memory/engine_arena.h"
 #include "exec/workspace_sizes.h"
@@ -488,16 +489,29 @@ MoeHostPlan plan_moe_host(const Model& model, const MoeStagingScan& scan) {
     return plan;
 }
 
-// Expert LRU cache budget. ctx_slack: QuantPipeline::expert_cache_ctx_slack_bytes_, called only on
-// the automatic share with host NVFP4 experts, as before.
+// SfAtom scales phase 3 builds after the expert cache for the experts already on the card. Non-zero only when
+// a model is split: Kimi-Linear with 8 of 26 layers on the host, 2013 MiB the cache share took from the KV
+// pool.
+size_t resident_expert_sf_bytes(const Model& model, const std::vector<bool>& host_layers) {
+    size_t bytes = 0;
+    for (int i = 0; i < model.n_layers(); ++i)
+        if (!host_layers[static_cast<size_t>(i)])
+            bytes += layer_nvfp4_expert_sf_bytes(model.layer(i));
+    return bytes;
+}
+
+// Expert LRU cache budget. resident_sf: resident_expert_sf_bytes, still to be allocated. ctx_slack:
+// QuantPipeline::expert_cache_ctx_slack_bytes_, called only on the automatic share with host NVFP4 experts,
+// as before.
 template <class CtxSlackFn>
-size_t expert_cache_budget(const DispatchPolicy& policy, bool nvfp4_host_experts, size_t stage_reserve,
-                           const CtxSlackFn& ctx_slack) {
+size_t expert_cache_budget(const DispatchPolicy& policy, bool nvfp4_host_experts, size_t resident_sf,
+                           size_t stage_reserve, const CtxSlackFn& ctx_slack) {
     // Budget: proportional to free VRAM (15%) instead of flat cap.
     // KV cache + weight caches (FP8/NVFP4) need the remaining VRAM,
     // so expert cache must not over-commit.
     // imp's own books, not the device (I4): identical on identical starts.
-    const size_t free_mem = vram_planned_free_bytes();
+    const size_t planned_free = vram_planned_free_bytes();
+    const size_t free_mem = planned_free > resident_sf ? planned_free - resident_sf : 0;
     vram_i4_probe("expert_cache_budget");
     size_t safety = 128 << 20;  // 128 MiB reserve
     size_t budget = (free_mem > safety) ? free_mem - safety : 0;
@@ -1105,11 +1119,14 @@ void GraphExecutor::allocate_auxiliary_buffers(bool skip_batch_dequant) {
         if (scan.max_expert_raw > 0) {
             const MoeHostPlan plan = plan_moe_host(*model_, scan);
             if (plan.has_host_experts && !dispatch_policy().moe.no_expert_cache) {
-                size_t budget =
-                    expert_cache_budget(dispatch_policy(), scan.nvfp4_host_experts, plan.stage_reserve,
-                                        [this] { return quant_pipeline_.expert_cache_ctx_slack_bytes_(); });
-                const auto& mcfg = model_->config();
                 expert_cache_layers_ = quant_pipeline_.host_expert_layers_();
+                const size_t resident_sf = scan.nvfp4_host_experts
+                                               ? resident_expert_sf_bytes(*model_, expert_cache_layers_)
+                                               : 0;
+                size_t budget = expert_cache_budget(
+                    dispatch_policy(), scan.nvfp4_host_experts, resident_sf, plan.stage_reserve,
+                    [this] { return quant_pipeline_.expert_cache_ctx_slack_bytes_(); });
+                const auto& mcfg = model_->config();
                 budget = std::min(budget, quant_pipeline_.expert_cache_full_bytes_(scan.max_expert_raw));
                 if (init_expert_cache(dispatch_policy(), expert_cache_, moe_, vram_alloc_, mcfg,
                                       scan.max_expert_raw, budget, scan.nvfp4_host_experts,
