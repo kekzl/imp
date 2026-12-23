@@ -53,6 +53,39 @@ json content_to_chat(const json& content) {
     return has_image ? parts : json(text);
 }
 
+bool is_content_parts(const json& out) {
+    return out.is_array() && !out.empty() && std::ranges::all_of(out, [](const json& p) {
+               const std::string type = p.is_object() && p.contains("type") && p["type"].is_string()
+                                            ? p["type"].get<std::string>()
+                                            : std::string();
+               return type == "input_text" || type == "output_text" || type == "text" ||
+                      type == "input_image";
+           });
+}
+
+// A call's output: a string, content parts, or a shape of the client's own (kept as JSON text). A tool
+// message carries text only, so pictures follow in a user message, as on /v1/messages.
+void push_tool_output(const json& out, const std::string& call_id, json& messages) {
+    json content = is_content_parts(out) ? content_to_chat(out)
+                                         : json(out.is_string() ? out.get<std::string>() : out.dump());
+    json images = json::array();
+    if (content.is_array()) {
+        std::string text;
+        for (auto& part : content) {
+            if (part["type"] == "text")
+                text += part["text"].get<std::string>();
+            else
+                images.push_back(std::move(part));
+        }
+        text += (text.empty() ? "" : "\n") + ("[" + std::to_string(images.size())) +
+                " image(s) from this tool result follow in the next user message]";
+        content = std::move(text);
+    }
+    messages.push_back({{"role", "tool"}, {"tool_call_id", call_id}, {"content", std::move(content)}});
+    if (!images.empty())
+        messages.push_back({{"role", "user"}, {"content", std::move(images)}});
+}
+
 // Chat function names of the two client tools with their own item types.
 constexpr const char* kLocalShellTool = "shell";
 constexpr const char* kToolSearchTool = "tool_search";
@@ -240,12 +273,8 @@ bool tool_item_to_message(const std::string& type, const json& item, json& messa
     }
     if (type == "function_call_output" || type == "custom_tool_call_output" ||
         type == "local_shell_call_output") {
-        json out = item.value("output", json());
-        std::string out_text = out.is_string() ? out.get<std::string>() : out.dump();
         // local_shell_call_output names its call by `id` in the API reference.
-        messages.push_back({{"role", "tool"},
-                            {"tool_call_id", item.value("call_id", item.value("id", ""))},
-                            {"content", out_text}});
+        push_tool_output(item.value("output", json()), item.value("call_id", item.value("id", "")), messages);
         return true;
     }
     if (type == "tool_search_output") {

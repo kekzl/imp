@@ -58,6 +58,33 @@ TEST(ResponsesTransform, ItemArrayWithToolRoundTrip) {
     EXPECT_EQ(oai["messages"][2]["content"], "sunny");
 }
 
+// A tool output of content parts is its text, not the JSON of the list; pictures follow as a user turn.
+TEST(ResponsesTransform, ToolOutputPartsBecomeTextAndImages) {
+    const auto messages = [](json output) {
+        return responses_to_openai_body(
+            {{"model", "m"},
+             {"input",
+              json::array({{{"type", "function_call"}, {"call_id", "c"}, {"name", "f"}, {"arguments", "{}"}},
+                           {{"type", "function_call_output"},
+                            {"call_id", "c"},
+                            {"output", std::move(output)}}})}})["messages"];
+    };
+    const json text = messages(json::array({{{"type", "input_text"}, {"text", "sunny"}}}));
+    ASSERT_EQ(text.size(), 2u);
+    EXPECT_EQ(text[1]["content"], "sunny");
+
+    const json shot = messages(
+        json::array({{{"type", "input_text"}, {"text", "shot"}},
+                     {{"type", "input_image"}, {"image_url", "data:image/png;base64,QQ"}}}));
+    ASSERT_EQ(shot.size(), 3u) << shot.dump();
+    EXPECT_EQ(shot[1]["content"], "shot\n[1 image(s) from this tool result follow in the next user message]");
+    EXPECT_EQ(shot[2]["role"], "user");
+    EXPECT_EQ(shot[2]["content"][0]["image_url"]["url"], "data:image/png;base64,QQ");
+
+    // A list of the client's own is still passed on as it is.
+    EXPECT_EQ(messages(json::array({1, 2}))[1]["content"], "[1,2]");
+}
+
 TEST(ResponsesTransform, FlatToolsBecomeNested) {
     json body = {{"model", "m"},
                  {"input", "x"},
