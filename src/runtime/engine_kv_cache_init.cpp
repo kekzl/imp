@@ -701,12 +701,9 @@ void enable_prefix_caching(const KvInitCtx& c, KVCacheManager& kvm) {
     if (!c.rt.use_prefix_caching)
         return;
     kvm.set_prefix_caching_enabled(true);
-    // cache_control/cache_prompt pin budget: percent of the pool,
-    // floor of 1 block when enabled at all.
-    int pin_pct = std::clamp(c.ec.prefix_pin_budget_pct.value_or(kPrefixPinBudgetPctDefault), 0, 100);
-    int pin_budget = pin_pct > 0 ? std::max(1, kvm.kv_cache()->total_blocks() * pin_pct / 100) : 0;
-    kvm.pins().set_pin_budget_blocks(pin_budget);
-    IMP_LOG_INFO("Prefix caching enabled (pin budget %d blocks)", pin_budget);
+    const int pin_pct = c.ec.prefix_pin_budget_pct.value_or(kPrefixPinBudgetPctDefault);
+    kvm.set_pin_budget_pct(pin_pct);
+    IMP_LOG_INFO("Prefix caching enabled (pin budget %d %% of the pool)", pin_pct);
 }
 
 // The Engine members the recurrent-state phase builds.

@@ -711,11 +711,25 @@ BlockRef KVCacheManager::acquire_block_with_eviction_() {
 
 // ─── Prefix block pinning (KvPinSet holds the overlay) ───────────
 
+void KVCacheManager::set_pin_budget_pct(int pct) {
+    pin_budget_pct_ = std::clamp(pct, 0, 100);
+    refresh_pin_budget_();
+}
+
+void KVCacheManager::refresh_pin_budget_() {
+    if (pin_budget_pct_ < 0)
+        return;
+    const int64_t share = static_cast<int64_t>(cache_->total_blocks()) * pin_budget_pct_ / 100;
+    pins_.set_pin_budget_blocks(pin_budget_pct_ > 0 ? std::max(1, static_cast<int>(share)) : 0);
+}
+
 void KVCacheManager::pin_prefix(int seq_id, int num_blocks) {
+    refresh_pin_budget_();
     pins_.pin(seq_id, block_table(seq_id), num_blocks);
 }
 
 void KVCacheManager::pin_session(const std::string& session_id, int seq_id, int num_blocks, int64_t now_ms) {
+    refresh_pin_budget_();
     pins_.pin_session(session_id, block_table(seq_id), num_blocks, now_ms);
 }
 

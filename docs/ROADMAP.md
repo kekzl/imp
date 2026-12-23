@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-193), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-194), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -67,6 +67,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-190 | the expert cache is sized before the SfAtom scales of the experts already on the card: Kimi-Linear with `moe.force_host_experts=8` at 16384 tokens kept 682 MiB, a 16-block KV pool, and admitted no request; the arena plan reserved a dequant workspace for the LM head, which never uses one | DONE | `resident_expert_sf_bytes` in `exec/executor_workspace_buffers.cpp`, `exec/dequant_cap.h` |
 | B-191 | server rules written twice: the completions stop matcher, `n` limits (validator 1..4 against `--max-n` 8), three Anthropic error envelopes, `prediction` parsing; `max_completion_tokens` dropped on `/v1/messages` | DONE | `tests/test_server_request_limits.cpp` `OneRulePerField` |
 | B-192 | exec leftovers: the mode-2 KV reserve and the SfAtom coverage test written twice, five UTF-8 encoders, 3 functions and 8 fields or constants without a reader | DONE | `mode2_kv_reserve_bytes`, `experts_all_sfatom`, `unicode::append_utf8` |
+| B-193 | KV blocks held by nobody that runs: a prefill that aborts after admission kept its blocks and decode reservation for the life of the engine; idle pins (session, `cache_control`) cancelled the only running answer on a full pool and blocked a swapped request; the pin budget was a share of the startup commit, not of the grown pool; the C API refused after 8 rounds what the scheduler waits 10 s for | DONE | `Outcome::CancelSequence` on every abort, `release_idle_pins` before eviction, swap and cancel, `set_pin_budget_pct`, `Scheduler::kv_growth_awaited`; tests `AbortedPrefillReleasesItsAdmissionBlocks`, `IdlePinsGoBeforeTheContextOfALongAnswer`, `IdlePinsYieldToASwappedRequestWhenNothingRuns` |
 
 ## Not gaps
 

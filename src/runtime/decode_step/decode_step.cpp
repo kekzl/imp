@@ -99,6 +99,9 @@ bool DecodeStep::prepare_kv(std::shared_ptr<Request>& req, int kv_bs) {
                 new_block = svc_.kv_manager->append_block(req->id);
             }
         }
+        // An idle pin is an eviction hint: it goes before live context is evicted, swapped or cancelled.
+        if (new_block < 0 && svc_.kv_manager->release_idle_pins() > 0)
+            new_block = svc_.kv_manager->append_block(req->id);
         // A step that crosses a block boundary on a full pool (a speculative verify can fill it to the
         // last row) reaches here before the valve below ran: arm it and evict first, cancel only
         // if that frees nothing (int17: 24-block FP8 pool, ctx 385, cancelled with the valve unarmed).

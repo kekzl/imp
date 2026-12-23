@@ -215,5 +215,47 @@ TEST(KVSessionPins, PinNeverKeepsAFittingPromptOutOfAnIdlePool) {
     EXPECT_EQ(mgr->pins().num_sessions(), 0);
 }
 
+// 16 blocks, 4 pinned by an idle session, a swapped request needs 13: no live sequence can free the
+// rest, so the pins go. With another request running they stay, its end frees blocks.
+TEST(KVSessionPins, IdlePinsYieldToASwappedRequestWhenNothingRuns) {
+    for (const bool other_runs : {false, true}) {
+        auto mgr = MakeManager(16);
+        mgr->set_prefix_caching_enabled(true);
+        SessionTurn(mgr.get(), 0, "A", 4, 100, 0);
+        ASSERT_EQ(mgr->pins().num_pinned_blocks(), 4);
+        Scheduler sched(4);
+        sched.set_kv_manager(mgr.get());
+        sched.set_swap_in(
+            [&](Request& r) { return mgr->can_allocate(13) && mgr->allocate_blocks(r.id, 13); });
+        std::vector<std::shared_ptr<Request>> reqs, prefill, decode;
+        for (int id = 1; id <= (other_runs ? 2 : 1); ++id) {
+            reqs.push_back(std::make_shared<Request>());
+            reqs.back()->id = id;
+            reqs.back()->input_tokens = Tokens(1, 500 * id);
+            reqs.back()->max_tokens = 1;
+            sched.add_request(reqs.back());
+        }
+        sched.schedule(prefill, decode);
+        ASSERT_EQ(prefill.size(), reqs.size());
+        mgr->free_sequence(1);
+        reqs[0]->status = RequestStatus::SWAPPED;
+        sched.schedule(prefill, decode);
+        EXPECT_EQ(sched.swapped_count(), other_runs ? 1 : 0);
+        EXPECT_EQ(mgr->pins().num_sessions(), other_runs ? 1 : 0);
+    }
+}
+
+// The budget is a share of the pool, never of what set_pin_budget_blocks held before; 0 = no pins.
+TEST(KVSessionPins, BudgetPercentIsTakenOfThePool) {
+    for (const auto& [pct, pinned] : std::vector<std::pair<int, int>>{{0, 0}, {1, 1}, {25, 4}, {100, 8}}) {
+        auto mgr = MakeManager(16);
+        mgr->set_prefix_caching_enabled(true);
+        mgr->set_pin_budget_pct(pct);
+        mgr->pins().set_pin_budget_blocks(2);  // stale: as computed for an 8-block commit
+        SessionTurn(mgr.get(), 0, "A", 8, 100, 0);
+        EXPECT_EQ(mgr->pins().num_pinned_blocks(), pinned) << pct << " %";
+    }
+}
+
 }  // namespace
 }  // namespace imp

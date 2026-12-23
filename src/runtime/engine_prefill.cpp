@@ -220,8 +220,6 @@ bool Engine::prefill_outcome_(std::shared_ptr<Request>& req, SerialPrefill::Outc
             teardown_.cancel_sequence(req);
             req->status = RequestStatus::CANCELLED;
             return false;
-        case Outcome::Cancelled:
-            break;
     }
     return false;
 }
