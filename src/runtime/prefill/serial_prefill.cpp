@@ -126,6 +126,12 @@ bool SerialPrefill::chunked_supported() const {
     return true;
 }
 
+int SerialPrefill::max_chunk_size() const {
+    const bool defaulted = config_.prefill_chunk_size < 0 && svc_.rc.runtime.prefill_chunk_size < 0;
+    const int chunk = chunk_size();
+    return defaulted && chunk > 0 && svc_.model->config().n_experts > 0 ? kHostExpertPrefillChunk : chunk;
+}
+
 int SerialPrefill::chunk_size() const {
     int explicit_val = config_.prefill_chunk_size;
     // #1645: the EngineConfig field is set by the CLI flag and the per-request

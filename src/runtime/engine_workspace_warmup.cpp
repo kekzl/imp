@@ -15,8 +15,10 @@
 #include "runtime/engine.h"
 #include "runtime/config.h"
 #include "core/config/attention.h"
+#include "core/config/speculative.h"
 #include "runtime/engine_internal.h"
 #include "compute/attention_apa.h"
+#include "compute/attention_ra2.h"
 #include "compute/sampling.h"
 #include "compute/mmq_q8_imma.h"  // mmq_q8_imma_plane_bytes_used
 #include "memory/engine_arena.h"
@@ -35,6 +37,30 @@
 #include <vector>
 
 namespace imp {
+
+ExecPlanInputs engine_internal::exec_plan_inputs(const Model& model, const RuntimeConfig& rc,
+                                                 const EngineRuntimeState& rt, int prefill_chunk) {
+    // Chunk-capture scratch: min(cap, max_seq_len) as in spec/spec_verify_capture.cpp, 0 without speculation.
+    int capture_cap = rc.speculative->capture ? cfg::kSpecCaptureCtxCap : 0;
+    if (rt.max_seq_len > 0)
+        capture_cap = std::min(capture_cap, rt.max_seq_len);
+    return {.max_seq_len = rt.max_seq_len,
+            .prefill_chunk = prefill_chunk,
+            .max_batch_size = rt.max_batch_size,
+            .use_fp8_prefill = fp8_act_scratch_needed(model, rt.use_fp8_prefill),
+            .capture_ctx_cap = capture_cap,
+            .kv_block_size = rt.kv_block_size,
+            .ra2_prefill = rc.attention->ra2_prefill,
+            .apa_prefill = apa_eps_for(model, rc.attention->apa_eps) > 0.0f,
+            .apa_tile_cache = rc.attention->apa_tile_cache};
+}
+
+void engine_internal::set_prefill_attention_bounds(const Model& model, const ExecPlanInputs& in) {
+    const ExecT2Demand d = exec_t2_demand(model, in);
+    attention_ra2_set_workspace_bound(d.ra2_scratch);
+    attention_apa_set_workspace_bound(d.apa_scratch);
+    attention_apa_set_kv_states(model.config().n_layers, model.config().n_kv_heads, d.apa_kv_cap);
+}
 
 namespace {
 // One staggered dummy batch over n decode rows (Engine::prewarm_graphs_). The anchor goes FIRST so its

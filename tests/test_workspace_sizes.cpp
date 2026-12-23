@@ -41,22 +41,31 @@ TEST(ExecMaxTokens, FallsBackToTheConfigWhenNoOverrideIsGiven) {
     EXPECT_EQ(exec_max_tokens(s, 0), 4096) << "a zero on both sides must not size the arena at 0";
 }
 
-// AUDIT B18: executor_workspace.cu reads has_gdn_ before assignment, so the 2048 cap fires
-// for SSM+MoE and never for pure GDN. Pins the AS-BUILT behavior deliberately: fixing it to
-// the intended condition would reserve at T=2048 while the executor allocates at T=4096 - a
-// 2x under-reservation, exactly the bug this file exists to prevent.
-TEST(ExecMaxTokens, ReplicatesTheAsBuiltGdnCapAndNotTheIntendedOne) {
-    ExecShape ssm_moe = dense_shape();
-    ssm_moe.is_ssm = true;
-    ssm_moe.is_moe = true;
-    EXPECT_EQ(exec_max_tokens(ssm_moe, 4096), 2048) << "SSM+MoE is the case that fires";
+// The plan's rows are the executor's (workspace_rows): Kimi-Linear with its experts on the host prefills in
+// 8192-row chunks, the plan charged 2048 (MLA scratch 42 MiB for 152 MiB taken, B-188).
+TEST(ExecMaxTokens, FollowsThePrefillChunkOnHybridsAndDenseModels) {
+    for (const bool hybrid : {false, true}) {
+        ExecShape s = dense_shape();
+        s.hybrid_rows_cap = hybrid;
+        EXPECT_EQ(exec_max_tokens(s, 131072), hybrid ? 2048 : 4096) << "no chunking";
+        for (const int chunk : {2048, 8192}) {
+            s.prefill_chunk = chunk;
+            EXPECT_EQ(exec_max_tokens(s, 131072), chunk) << "hybrid " << hybrid;
+            EXPECT_EQ(exec_max_tokens(s, 1000), 1000);
+        }
+    }
+}
 
-    ExecShape gdn_only = dense_shape();
-    gdn_only.is_ssm = true;
-    gdn_only.is_moe = false;
-    EXPECT_EQ(exec_max_tokens(gdn_only, 4096), 4096)
-        << "pure GDN must NOT be capped — the executor allocates at 4096 there, and reserving "
-           "2048 would under-provision by 2x (AUDIT B18)";
+TEST(ExecT2Demand, MlaScratchCoversAnEightThousandRowChunk) {
+    ExecShape s = dense_shape();
+    s.hybrid_rows_cap = true;
+    s.n_heads = 32;
+    s.kv_lora_rank = 512;
+    s.qk_rope_head_dim = 64;
+    s.qk_nope_head_dim = 128;
+    s.v_head_dim = 128;
+    s.prefill_chunk = 8192;
+    EXPECT_EQ(exec_t2_demand(s, 16384).mla_scratch, 8192ull * 2 * (576 + 512 + 64 + 8192) + 4 * 256);
 }
 
 TEST(ExecMaxWeightK, TakesTheLargestLogicalK) {
@@ -161,6 +170,7 @@ TEST(ExecT2Demand, Fp8ReductionIsChargedOnlyWhenFp8PrefillIsOn) {
     EXPECT_EQ(exec_t2_demand(s, 1024).fp8_reduction, 0u) << "off by default, as on sm_120";
 
     s.use_fp8_prefill = true;
+    s.fp8_act_max_dim = 12288;
     const size_t on = exec_t2_demand(s, 1024).fp8_reduction;
     EXPECT_GT(on, 0u);
 
@@ -575,7 +585,6 @@ ExecShape gated_hybrid_shape() {
     s.max_seq_len_cfg = 4096;
     s.d_model = 2048;
     s.d_ff = 6144;
-    s.is_ssm = true;
     s.n_heads = 16;
     s.head_dim = 256;         // gate needs 16 * 256 = 4096 columns
     s.ssm_inner_size = 4096;  // what every staged checkpoint happens to have

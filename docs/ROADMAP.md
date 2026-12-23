@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-188), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-189), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -62,6 +62,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-33 | MaxL1 carveout on MoE NVFP4 decode GEMVs | BLOCKED: the KPAR path runs only at K/16 > 512, no local model reaches it | [`DISPATCH_CLEANUP.md`](archive/audit/DISPATCH_CLEANUP.md) "2026-10-17 C-017 / C-018", row `open` |
 | B-186 | `MtpQwen4ExpReference.BatchedFeedWritesThePerPairKvRows` failed after the other MTP tests of one process (4.05e-03, limit 1.95e-03) | DONE 2026-12-23: an engine leaves `process_diag_cublas_fp16_acc` on, the test judged FP16-accumulate GEMMs by the FP32 rounding; it pins FP32 accumulate now: 9.02e-04 under the same filter | [`AUDIT_DEBT_2026_12_23.md`](audit/AUDIT_DEBT_2026_12_23.md) M-3 |
 | B-187 | `SpecVerifier::snap_rows` away from the snapshot writers; DSpark / DFlash2 block inputs and NVFP4 embedding decode built twice | OPEN | [`AUDIT_DEBT_2026_12_23.md`](audit/AUDIT_DEBT_2026_12_23.md) C-4, C-5 |
+| B-188 | T2 arena planned at 2048 forward rows (hybrids) / 4096 while the executor allocates for the prefill chunk, up to 8192 with host experts: Kimi-Linear took 152 MiB of MLA scratch against 42 planned | DONE | [`AUDIT_DEBT_2026_12_23.md`](audit/AUDIT_DEBT_2026_12_23.md) P-11 |
 
 ## Not gaps
 

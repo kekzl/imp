@@ -194,27 +194,15 @@ bool GraphExecutor::init(const Model& model, QType compute_dtype, bool use_pdl, 
 
     // Use engine-provided max_seq_len if given, otherwise fall back to model config.
     int effective_seq_len = (max_seq_len > 0) ? max_seq_len : cfg.max_seq_len;
-    max_tokens_ = forward_rows(effective_seq_len, prefill_chunk_);
     // Full sequence-length capacity for the MLA absorbed latent KV cache
     // (Phase 3). Unlike max_tokens_ (per-forward, capped at 4096), this is the
     // max cached context the latent cache must hold.
     max_ctx_tokens_ = (effective_seq_len > 0) ? effective_seq_len : 4096;
 
-    // Caps max_tokens for hybrid MoE+SSM/GDN models to bound workspace VRAM:
-    // SSM state + cuBLAS S-matrix + workspace can exhaust 32 GB at
-    // max_seq_len. Chunked-prefill on hybrids is supported (uniform attention
-    // shapes across layers), but the cap keeps single-chunk prefills cheap;
-    // longer prompts fall into the chunked path via effective_chunk. Default 2048; a larger
-    // prefill chunk (8192 with host-resident experts) lifts it.
-    hybrid_rows_cap_ = facts_.has_ssm && (facts_.has_moe || facts_.has_gdn);
-    if (hybrid_rows_cap_) {
-        const int capped = hybrid_forward_rows_cap(prefill_chunk_);
-        if (max_tokens_ > capped) {
-            IMP_LOG_INFO("executor_workspace.cu:%d: Capping max_tokens %d → %d for SSM/GDN hybrid", __LINE__,
-                         max_tokens_, capped);
-            max_tokens_ = capped;
-        }
-    }
+    // Hybrids (SSM/GDN + MoE) stop at 2048 rows unless the prefill chunk asks for more: SSM state + cuBLAS
+    // S-matrix + workspace can exhaust 32 GB at max_seq_len. Longer prompts take the chunked path.
+    hybrid_rows_cap_ = exec_hybrid_rows_cap(cfg);
+    max_tokens_ = workspace_rows(effective_seq_len, prefill_chunk_, hybrid_rows_cap_);
 
     // Logits buffer holds only tokens needing an LM head projection: prefill 1
     // (last token), decode n_sequences, eval/verify processed in batches of
@@ -319,9 +307,7 @@ void GraphExecutor::raise_prefill_chunk(int n) {
     if (!initialized_ || n <= prefill_chunk_)
         return;
     prefill_chunk_ = n;
-    int rows = forward_rows(kv_ctx_tokens_, prefill_chunk_);
-    if (hybrid_rows_cap_)
-        rows = std::min(rows, hybrid_forward_rows_cap(prefill_chunk_));
+    const int rows = workspace_rows(kv_ctx_tokens_, prefill_chunk_, hybrid_rows_cap_);
     if (rows <= max_tokens_)
         return;
     IMP_LOG_INFO("GraphExecutor: prefill chunk %d, max_tokens %d -> %d (workspaces not allocated yet)", n,
