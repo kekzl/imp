@@ -431,7 +431,8 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
             IMP_LOG_INFO("[%s] %d prompt + %d completion tokens, %.1f ms (ttft=%.1f ms, queue=%.1f ms)",
                          comp_id.c_str(), n_prompt_tokens, n_output_tokens, ms, ttft_ms,
                          server_req->queue_ms.load(std::memory_order_relaxed));
-            state.metrics.record_completion("/v1/completions", ms, ttft_ms, n_prompt_tokens, n_output_tokens);
+            state.metrics.record_completion("/v1/completions", ms, ttft_ms, n_prompt_tokens, n_output_tokens,
+                                            std::max(0, server_req->request->cached_tokens));
             log_completion_(state, *log, comp_id, snap_model_name, /*stream=*/true, ms, ttft_ms,
                             n_prompt_tokens, n_output_tokens, openai_finish_reason(finish), json(),
                             *server_req);
@@ -558,7 +559,8 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
     double ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
     IMP_LOG_INFO("[%s] %d prompt + %d completion tokens, %.1f ms", comp_id.c_str(), n_prompt_tokens,
                  n_output_tokens, ms);
-    state.metrics.record_completion("/v1/completions", ms, ttft_ms, n_prompt_tokens, n_output_tokens);
+    state.metrics.record_completion("/v1/completions", ms, ttft_ms, n_prompt_tokens, n_output_tokens,
+                                    std::max(0, server_req->request->cached_tokens));
 
     // #1589: build the Completions logprobs shape here (not the Chat shape) - an OpenAI SDK reading
     // `.logprobs.tokens` on /v1/completions cannot see the Chat object.

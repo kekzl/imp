@@ -65,6 +65,8 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         const bool stops_skip_reasoning = stops_skip_reasoning_(ctx, state);
         auto stop_split = make_think_splitter_(ctx, /*use_reasoning=*/stops_skip_reasoning);
         std::string stop_content;  // answer text seen so far, when stops_skip_reasoning
+        auto channels = make_channel_splitter_(ctx, state);
+        imp::server::ChannelSplitter::Result channel_text;  // Gemma-4 reply, split per token
         std::optional<imp::server::MuseReply> muse;  // the streaming path's demux, fed per token
         if (ctx.snap.tpl_family == imp::ChatTemplateFamily::MUSE)
             muse.emplace(*ctx.snap.tok, saved_tokens, ctx.params.has_tools);
@@ -140,18 +142,23 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
                 // (#1580).
                 const double q = server_req->queue_ms.load(std::memory_order_relaxed);
                 if (q >= 0.0)
-                    state.metrics.queue_time.observe(q / 1000.0);
+                    state.metrics.record_queue_wait(ctx.log_endpoint, q / 1000.0);
             } else if (!output_ids.empty()) {
                 // ITL was observed on the streaming path only (#1577); this loop adds it for non-streaming
                 // too.
                 // Per completion: the first token of a second (n>1) completion is not a gap.
-                state.metrics.inter_token.observe(
-                    std::chrono::duration<double>(t_tok - t_prev_token).count());
+                state.metrics.record_inter_token(ctx.log_endpoint,
+                                                 std::chrono::duration<double>(t_tok - t_prev_token).count());
             }
             t_prev_token = t_tok;
             output_ids.push_back(token);
             if (muse)
                 muse->feed(token, ctx.snap.tok->decode_token(token));
+            if (channels.splits()) {
+                auto ch = channels.feed(ctx.snap.tok->decode_token(token), token);
+                channel_text.content += ch.content;
+                channel_text.reasoning += ch.reasoning;
+            }
 
             // Check text-level stop sequences
             if (!ctx.params.stop_sequences.empty()) {
@@ -160,6 +167,8 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
                 output_text += piece;
                 if (muse)
                     stop_content = muse->content;
+                else if (channels.splits())
+                    stop_content = channel_text.content;
                 else if (stops_skip_reasoning && ctx.snap.tpl_family == imp::ChatTemplateFamily::HARMONY)
                     stop_content = split_harmony_channels(output_text, ctx.snap.suppress_thinking).content;
                 else if (stops_skip_reasoning)
@@ -182,6 +191,18 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
             // Break after processing the last non-EOS token
             if (finish)
                 break;
+        }
+
+        // SCAN never decided (a short reply with tools): its text is the answer and met no stop check yet.
+        if (stops_skip_reasoning && matched_stop.empty() && !muse && !channels.splits() &&
+            ctx.snap.tpl_family != imp::ChatTemplateFamily::HARMONY) {
+            const auto hd = imp::stream::holdback_decision(stop_content + stop_split.finish().content, 0,
+                                                           ctx.params.stop_sequences);
+            if (hd.complete_match) {
+                matched_stop = ctx.params.stop_sequences[static_cast<size_t>(hd.matched_index)];
+                g_shim_stop_sequence = matched_stop;
+                finish = "stop";
+            }
         }
 
         if (!finish)
@@ -242,35 +263,32 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         } else if (ctx.snap.is_think_model && state.default_args.reasoning_format != "none") {
             strip_think_block(content);
         }
+        if (channels.splits()) {
+            content = std::move(channel_text.content);
+            reasoning_content = std::move(channel_text.reasoning);
+            for (std::string* s : {&content, &reasoning_content}) {
+                drop_incomplete_utf8_tail(*s);
+                s->resize(s->find_last_not_of("\n\r\t ") + 1);
+            }
+        } else if (channels.active()) {
+            strip_channel_headers(content);
+        }
         if (stops_skip_reasoning && !matched_stop.empty())
             content.resize(std::min(content.size(), content.find(matched_stop)));
-
-        // Gemma-4 channel headers "<|channel>NAME[<channel|>]..." wrap both CoT and answer: "thought"
-        // goes to reasoning_content, "final" stays in content. Falls back to strip-only for
-        // reasoning_format=none.
-        if (ctx.snap.channel_open_id >= 0) {
-            if (state.default_args.reasoning_format == "none") {
-                strip_channel_headers(content);
-            } else {
-                auto segs = split_channel_segments(content);
-                if (!segs.reasoning.empty() && reasoning_content.empty()) {
-                    reasoning_content = std::move(segs.reasoning);
-                }
-                content = std::move(segs.content);
-            }
-        }
 
         // completion_tokens_details.reasoning_tokens: streaming has reported this since #1593; without
         // it here the same request answered different numbers depending on transport, and non-stream
         // /v1/responses always said 0. Counting rule lives in utils.h.
         total_reasoning_tokens +=
             muse ? muse->filter.reasoning_tokens()
-                 : nonstream_reasoning_tokens(output_ids, ctx.snap.think_start_id, ctx.snap.think_end_id,
-                                              active_req && active_req->started_in_think,
-                                              reasoning_content.size(), [&ctx](int32_t id) {
-                                                  return ctx.snap.tok ? ctx.snap.tok->decode_token(id).size()
-                                                                      : 0u;
-                                              });
+            : channels.splits()
+                ? channels.reasoning_tokens()
+                : nonstream_reasoning_tokens(output_ids, ctx.snap.think_start_id, ctx.snap.think_end_id,
+                                             active_req && active_req->started_in_think,
+                                             reasoning_content.size(), [&ctx](int32_t id) {
+                                                 return ctx.snap.tok ? ctx.snap.tok->decode_token(id).size()
+                                                                     : 0u;
+                                             });
 
         // Build logprobs object if requested
         // Chat shape here; /v1/completions builds the other one (#1589). Both
