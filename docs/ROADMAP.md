@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-194), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-195), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -68,6 +68,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-191 | server rules written twice: the completions stop matcher, `n` limits (validator 1..4 against `--max-n` 8), three Anthropic error envelopes, `prediction` parsing; `max_completion_tokens` dropped on `/v1/messages` | DONE | `tests/test_server_request_limits.cpp` `OneRulePerField` |
 | B-192 | exec leftovers: the mode-2 KV reserve and the SfAtom coverage test written twice, five UTF-8 encoders, 3 functions and 8 fields or constants without a reader | DONE | `mode2_kv_reserve_bytes`, `experts_all_sfatom`, `unicode::append_utf8` |
 | B-193 | KV blocks held by nobody that runs: a prefill that aborts after admission kept its blocks and decode reservation for the life of the engine; idle pins (session, `cache_control`) cancelled the only running answer on a full pool and blocked a swapped request; the pin budget was a share of the startup commit, not of the grown pool; the C API refused after 8 rounds what the scheduler waits 10 s for | DONE | `Outcome::CancelSequence` on every abort, `release_idle_pins` before eviction, swap and cancel, `set_pin_budget_pct`, `Scheduler::kv_growth_awaited`; tests `AbortedPrefillReleasesItsAdmissionBlocks`, `IdlePinsGoBeforeTheContextOfALongAnswer`, `IdlePinsYieldToASwappedRequestWhenNothingRuns` |
+| B-194 | `imp.conf.reference` and `imp.conf.example` set `moe.expert_cache_budget_pct = 15`, the code default is 0 (auto, 55 % on host-resident NVFP4 experts); `docs/CONFIG.md` gave `vram.kv_fraction` 0.8 instead of 1.0; 9 key descriptions behind the code | DONE | test `ConfigBindings.ReferenceFileHoldsTheDefaults`: loading the reference changes no field |
 
 ## Not gaps
 

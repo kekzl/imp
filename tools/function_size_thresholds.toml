@@ -28,7 +28,7 @@
 # THRESHOLDS from the measured distribution over 5830 top-level functions:
 # p50=10, p90=50, p95=82, p99=199, max=1223.
 #   warn = 200  — the top ~1 % (57 functions). A smell, never blocking.
-#   hard = 500  — the top 0.2 % (12 functions), all listed below with a reason.
+#   hard = 500  — the top 0.2 % (12 functions then); 0 on 2026-12-23, [allow] is empty.
 # Not reverse-fit: at hard=600 the list would be 8 and would drop
 # handle_completions and load_config, which are conflations rather than one long
 # sequence, and those are the two the next split should take.

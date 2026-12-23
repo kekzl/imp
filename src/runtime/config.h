@@ -188,8 +188,8 @@ struct RuntimeConfig {
         int reserve_floor_pct = 0;
         // Fixed CUDA/cuBLASLt charge on the first forward pass, MiB;
         // not a workspace imp allocates, so the budget pass cannot otherwise
-        // see it (docs/internals/MEMORY.md A1.5). 16-973 MiB measured 2026-10-31 (1536 default), invariant
-        // to batch/context on this target.
+        // see it (docs/internals/MEMORY.md A1.5). 16-973 MiB measured 2026-10-31 (default 896 native Linux,
+        // 1536 WSL2), invariant to batch/context on this target.
         //   -1 = built-in measured constant (default)
         //    0 = charge nothing (driver/toolkit where it does not apply)
         //   >0 = measured value for THIS host, MiB
@@ -266,17 +266,15 @@ struct RuntimeConfig {
 
     struct WarmCache {
         // On-disk warm weight cache: persists TRANSFORMED weight uploads
-        // (BF16->FP16 conversions, dequants, split layouts) next to the
-        // model so later boots skip re-converting. Raw-from-source uploads
+        // (BF16->FP16 conversions, dequants, split layouts) under `dir`
+        // so later boots skip re-converting. Raw-from-source uploads
         // are never stored, so size is near-zero for raw GGUF/NVFP4-prequant
         // and ~model-size only for BF16-dense. Guarded by a format version
         // and a content fingerprint; any mismatch is a normal cold load.
         bool enabled = true;
-        // Where to store cache files. Empty = next to the model
-        // ("<file>.impwcache" / "<dir>/.imp_warm_cache"). Point at a writable
-        // volume when the model dir is read-only for the serving user (the
-        // prebuilt container runs as uid 1001); files are then named
-        // "<model-basename>-<path-hash>.impwcache" inside it.
+        // Where to store cache files. Empty = $XDG_CACHE_HOME/imp/warm, else
+        // ~/.cache/imp/warm: model mounts are often read-only for the serving
+        // user. Files are named "<model-basename>-<path-hash>.impwcache".
         std::string dir;
     } warm_cache;
 

@@ -22,8 +22,8 @@ struct GEMM {
     bool nvfp4_decode_all = false;
     // Quantize a native-precision LM head to an NVFP4 decode cache ("auto"|"on"
     // |"off", legacy bool accepted). GDN/SSM-hybrid models also get it while
-    // nvfp4_lm_head_gdn = true (default, below). auto = ON for native BF16/F16
-    // heads and small dense GGUF heads (d_model<=4096); off for larger/MoE GGUF heads.
+    // nvfp4_lm_head_gdn = true (default, below). auto = per-row FP8 head for native
+    // BF16/F16 heads, NVFP4 for small dense GGUF heads (d_model<=4096); off for larger/MoE GGUF heads.
     // "fp8" = per-row FP8 E4M3 head instead of NVFP4 (F16 or GGUF source, GDN included, #2156).
     std::string nvfp4_lm_head = "auto";
     // FP16-accumulate cuBLAS prefill GEMMs (CUBLAS_COMPUTE_16F): sm_120 runs
