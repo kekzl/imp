@@ -1,14 +1,9 @@
 # tools/check_sync_device_writes.py (#2275): synchronous legacy-stream device writes, one line per site.
 # <path> <key> <init|debug|offline|synced>  # reason. Serving-path writes use *Async on the consumer stream.
 src/compute/constrain_device_buffers.h cudaMemcpy(d_token_categories_.get() synced  # cudaStreamSynchronize(nullptr) right after
-src/compute/gemm_batched.cpp cudaMemcpy(d_sa offline  # gemm_cublaslt_fp8_probe, no caller
-src/compute/gemm_batched.cpp cudaMemcpy(d_sb offline  # gemm_cublaslt_fp8_probe, no caller
-src/compute/gemm_batched.cpp cudaMemset(d_a offline  # gemm_cublaslt_fp8_probe, no caller
-src/compute/gemm_batched.cpp cudaMemset(d_b offline  # gemm_cublaslt_fp8_probe, no caller
 src/compute/mtp_workspace.cpp cudaMemset(ws.d_slot_hi init  # MTP workspace allocate (engine init), before the warmup device syncs
 src/compute/sampling_penalties_history.cu cudaMemset(slab.data() init  # preallocated at engine init, before the warmup device syncs
 src/exec/steering/lora_batch_device.cpp cudaMemcpy(d_table_.get() synced  # LoRA load/unload only: cudaDeviceSynchronize right before, pageable copy complete on return
-src/memory/buffer.cpp cudaMemset(data_ offline  # Buffer::zero, no caller
 src/exec/attention/attention_runner_qsa.cpp cudaMemcpy(d_bt debug  # attention.qsa_debug comparison rows
 src/exec/attention/attention_runner_qsa.cpp cudaMemcpy(d_ctx debug  # attention.qsa_debug comparison rows
 src/exec/executor_workspace_buffers.cpp cudaMemset(gdn_ws.ab_prefill.get() init  # executor init, before the warmup device syncs

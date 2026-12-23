@@ -376,28 +376,16 @@ bool MoeRunner::try_run_moe_grouped_nvfp4_prefill_(int layer, cudaStream_t strea
     bool& non_gated_experts = ctx.non_gated_experts;
     MoeRoutingResult& routing = ctx.routing;
 
-    auto covers_ids = [&](const std::vector<TensorID>& ids) {
-        if (static_cast<int>(ids.size()) < ctx.ne)
-            return false;
-        for (int e = 0; e < ctx.ne; ++e) {
-            if (ids[e] == kInvalidTensorID)
-                return false;
-            if (svc_.registry.handle(ids[e]).primary_tier != StorageTier::NVFP4_SFATOM)
-                return false;
-        }
-        return true;
-    };
     // Grouped NVFP4 path predicate.
     // Observations for the routing-model replay are filled in
     // as the chain is walked; a tier the chain never reaches keeps its false
     // (see verify_against_moe_routing_model's KNOWN LIMIT). Host-resident
-    // NVFP4 experts: staging the layer here is why `covers_ids` cannot see these weights.
+    // NVFP4 experts: staging the layer here is why `experts_all_sfatom` cannot see these weights.
     const bool staged_covers = stage_layer_for_prefill_(layer, stream, ctx);
 
     MoePrefillWorkspace obs{};
     obs.staged_blocks = ctx.staged_blocks;
-    const bool ids_cover = covers_ids(ly.expert_up_ids) && covers_ids(ly.expert_down_ids) &&
-                           (ctx.non_gated_experts || covers_ids(ly.expert_gate_ids));
+    const bool ids_cover = experts_all_sfatom(svc_, layer, ctx);
     obs.grouped_available = gemm_grouped_nvfp4_moe_supports(ne, d, eff) && svc_.moe.grouped_packed.get() &&
                             svc_.moe.grouped_sf.get() && (staged_covers || ids_cover);
     if (!obs.grouped_available) {

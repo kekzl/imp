@@ -1,5 +1,6 @@
 #include "compute/json_schema.h"
 #include "core/logging.h"
+#include "core/utf8.h"
 #include <cstring>
 #include <cctype>
 #include <cstdlib>
@@ -116,26 +117,9 @@ private:
         return true;
     }
 
-    // A lone surrogate is not a legal codepoint; JSON allows one to appear and
-    // the standard replacement character is what every other decoder emits.
-    static void append_utf8(std::string& s, uint32_t cp) {
-        if (cp >= 0xD800 && cp <= 0xDFFF)
-            cp = 0xFFFD;
-        if (cp < 0x80) {
-            s += static_cast<char>(cp);
-        } else if (cp < 0x800) {
-            s += static_cast<char>(0xC0 | (cp >> 6));
-            s += static_cast<char>(0x80 | (cp & 0x3F));
-        } else if (cp < 0x10000) {
-            s += static_cast<char>(0xE0 | (cp >> 12));
-            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            s += static_cast<char>(0x80 | (cp & 0x3F));
-        } else {
-            s += static_cast<char>(0xF0 | (cp >> 18));
-            s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            s += static_cast<char>(0x80 | (cp & 0x3F));
-        }
+    // A lone surrogate is not a legal codepoint; every other decoder emits U+FFFD for it.
+    static void append_codepoint(std::string& s, uint32_t cp) {
+        unicode::append_utf8(s, cp >= 0xD800 && cp <= 0xDFFF ? 0xFFFD : cp);
     }
 
     std::string parse_string() {
@@ -194,7 +178,7 @@ private:
                                 }
                             }
                         }
-                        append_utf8(s, cp);
+                        append_codepoint(s, cp);
                         break;
                     }
                     default:

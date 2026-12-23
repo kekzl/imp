@@ -19,7 +19,6 @@ public:
 
     // Factory methods
     static Buffer device(size_t nbytes);
-    static Buffer host(size_t nbytes);
     // Device-or-pageable buffer only; pinned host memory has its own owner
     // (memory/host_pinned.h, T5b), not a second wrapper around this one.
 
@@ -33,8 +32,6 @@ public:
         return static_cast<T*>(data_);
     }
 
-    // Memset
-    void zero();
 
     // Release ownership (caller takes responsibility for freeing)
     void* release();

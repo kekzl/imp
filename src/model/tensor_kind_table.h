@@ -9,7 +9,6 @@ namespace imp {
 struct KindCapabilities {
     TierMask supported;
     StorageTier required_floor;
-    bool fusable;
 };
 
 const KindCapabilities& capabilities_of(TensorKind k);

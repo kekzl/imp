@@ -322,24 +322,7 @@ void QuantPipeline::pre_dequant_phase3_nvfp4_decode_(
     // uses: a KV-headroom estimate at 16K tokens plus a 256 MiB workspace cushion, clamped
     // to [256 MiB, 1 GiB].
     if (wcache_->nvfp4_decode_mode == 2) {
-        int n_attn_layers = 0;
-        for (int i = 0; i < cfg.n_layers; i++) {
-            if (model_->layer(i).wq.data != nullptr &&
-                model_->layer(i).gdn_gate.data == nullptr)
-                n_attn_layers++;
-        }
-        if (n_attn_layers == 0)
-            n_attn_layers = cfg.n_layers;
-        int hd = cfg.head_dim > 0 ? cfg.head_dim : (cfg.d_model / cfg.n_heads);
-        int kv_heads = cfg.n_kv_heads > 0 ? cfg.n_kv_heads : cfg.n_heads;
-        constexpr int kKvFloorTokens = 16384;
-        size_t per_token_kv = static_cast<size_t>(n_attn_layers) * 2 *
-                              static_cast<size_t>(kv_heads) * static_cast<size_t>(hd) * 2;
-        size_t kv_reserve = static_cast<size_t>(kKvFloorTokens) * per_token_kv;
-        constexpr size_t kWorkspaceSafety = 256ULL * 1024 * 1024;
-        constexpr size_t kReserveCap = 1024ULL * 1024 * 1024;
-        constexpr size_t kReserveFloor = 256ULL * 1024 * 1024;
-        dctx.safety_reserve = std::clamp(kv_reserve + kWorkspaceSafety, kReserveFloor, kReserveCap);
+        dctx.safety_reserve = pre_dequant_internal::mode2_kv_reserve_bytes(*model_, cfg);
         // GGUF with a plan: the capped 16K estimate refused Devstral-24B decode_all a 13.9k prompt.
         dctx.safety_reserve = std::max(dctx.safety_reserve,
                                        planned_post_cache_reserve(budget, vram_budget_total_bytes()));

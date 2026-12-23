@@ -59,10 +59,6 @@ void gemm_cublaslt(const Tensor& A, const Tensor& B, Tensor& C, float alpha = 1.
                                        const void* w_sf, float alpha, void* d_fp16, int M, int N, int K,
                                        cudaStream_t stream);
 
-// Probe whether cuBLASLt supports FP8 E4M3 GEMM on this GPU/driver.
-// Runs a tiny 8×64×8 FP8 matmul and returns true if cublasLtMatmul succeeds.
-[[nodiscard]] bool gemm_cublaslt_fp8_probe();
-
 // Small batch GEMV for batch_size 1-4
 void gemv(const Tensor& A, const Tensor& x, Tensor& y, cudaStream_t stream = nullptr);
 

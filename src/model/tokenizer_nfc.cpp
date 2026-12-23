@@ -1,6 +1,7 @@
 // NFC for Tokenizer::encode (called only under an NFC normalizer, tokenizer.cpp): UAX #15
 // canonical decomposition, canonical ordering, canonical composition. Data: unicode_nfc_data.cpp.
 #include "model/tokenizer.h"
+#include "core/utf8.h"
 #include "model/unicode_class.h"
 
 #include <algorithm>
@@ -67,24 +68,6 @@ uint32_t compose_pair(uint32_t a, uint32_t b) {
     }();
     auto it = pairs->find(static_cast<uint64_t>(a) << 21 | b);
     return it == pairs->end() ? 0 : it->second;
-}
-
-void append_utf8(std::string& out, uint32_t cp) {
-    if (cp < 0x80) {
-        out += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        out += static_cast<char>(0xE0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        out += static_cast<char>(0xF0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    }
 }
 
 }  // namespace
@@ -154,7 +137,7 @@ std::string nfc_normalize(const std::string& text) {
         if (u.raw)
             result += static_cast<char>(u.cp);
         else
-            append_utf8(result, u.cp);
+            unicode::append_utf8(result, u.cp);
     }
     return result;
 }

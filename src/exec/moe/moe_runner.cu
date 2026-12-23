@@ -411,28 +411,20 @@ bool MoeRunner::moe_grouped_will_use_device_args_(int layer, const MoeFfnContext
         return false;
     if (!svc_.moe.grouped_sfa_ptrs.data() || svc_.moe.grouped_sfa_ptrs_count < ctx.ne)
         return false;
-    // All expert tensors must be NVFP4_SFATOM — covers_ids() in the inner
-    // function. Mirrored here to avoid the upstream skip-gather firing when
-    // the inner path would refuse to take this layer.
-    const auto& ly = svc_.model->layer(layer);
-    auto covers_ids = [&](const std::vector<TensorID>& ids) {
-        if (static_cast<int>(ids.size()) < ctx.ne)
-            return false;
-        for (int e = 0; e < ctx.ne; ++e) {
-            if (ids[e] == kInvalidTensorID)
-                return false;
-            if (svc_.registry.handle(ids[e]).primary_tier != StorageTier::NVFP4_SFATOM)
-                return false;
-        }
-        return true;
+    return experts_all_sfatom(svc_, layer, ctx);
+}
+
+bool experts_all_sfatom(const ExecServices& svc, int layer, const MoeFfnContext& ctx) {
+    const auto covers = [&](const std::vector<TensorID>& ids) {
+        return static_cast<int>(ids.size()) >= ctx.ne &&
+               std::all_of(ids.begin(), ids.begin() + ctx.ne, [&](TensorID id) {
+                   return id != kInvalidTensorID &&
+                          svc.registry.handle(id).primary_tier == StorageTier::NVFP4_SFATOM;
+               });
     };
-    if (!covers_ids(ly.expert_up_ids))
-        return false;
-    if (!covers_ids(ly.expert_down_ids))
-        return false;
-    if (!ctx.non_gated_experts && !covers_ids(ly.expert_gate_ids))
-        return false;
-    return true;
+    const auto& ly = svc.model->layer(layer);
+    return covers(ly.expert_up_ids) && covers(ly.expert_down_ids) &&
+           (ctx.non_gated_experts || covers(ly.expert_gate_ids));
 }
 
 void MoeRunner::run_moe_ffn(int layer, cudaStream_t stream) {

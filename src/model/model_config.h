@@ -462,7 +462,6 @@ struct TransformerLayer {
     // MLA WeightRegistry indices
     TensorID kv_a_proj_id = kInvalidTensorID;
     TensorID q_a_proj_id = kInvalidTensorID;
-    TensorID kv_a_norm_id = kInvalidTensorID;
     TensorID kv_b_proj_id = kInvalidTensorID;
     TensorID w_gate_id = kInvalidTensorID;
     TensorID w_up_id = kInvalidTensorID;
@@ -497,8 +496,6 @@ struct TransformerLayer {
     std::vector<TensorID> expert_up_ids;
     std::vector<TensorID> expert_down_ids;
     // Router and shared-expert gate projections
-    TensorID moe_gate_id = kInvalidTensorID;
-    TensorID shared_expert_gate_id = kInvalidTensorID;
 
     // Borrowed pointers into wcache_.nvfp4_moe (packed 3D expert NVFP4 cache).
     // Set by pre_dequant_weights when the packed expert tensors are NVFP4-cached.

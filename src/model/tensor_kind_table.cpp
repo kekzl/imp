@@ -20,14 +20,14 @@ constexpr TierMask FP16_ONLY = mask(StorageTier::FP16);
 constexpr TierMask FP32_ONLY = mask(StorageTier::FP32);
 constexpr TierMask FP16_OR_FP32 = mask(StorageTier::FP16) | mask(StorageTier::FP32);
 
-constexpr KindCapabilities build(TierMask s, StorageTier f, bool fus = false) { return {s, f, fus}; }
+constexpr KindCapabilities build(TierMask s, StorageTier f) { return {s, f}; }
 
 constexpr std::array<KindCapabilities, std::to_underlying(TensorKind::COUNT)> kKindTable = [] {
     std::array<KindCapabilities, std::to_underlying(TensorKind::COUNT)> t{};
     t[std::to_underlying(TensorKind::UNKNOWN)] = build(FP16_ONLY, StorageTier::FP16);
     t[std::to_underlying(TensorKind::WQ)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
-    t[std::to_underlying(TensorKind::WK)] = build(ALL_QUANT, StorageTier::FP8, true);
-    t[std::to_underlying(TensorKind::WV)] = build(ALL_QUANT, StorageTier::FP8, true);
+    t[std::to_underlying(TensorKind::WK)] = build(ALL_QUANT, StorageTier::FP8);
+    t[std::to_underlying(TensorKind::WV)] = build(ALL_QUANT, StorageTier::FP8);
     t[std::to_underlying(TensorKind::WO)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
     t[std::to_underlying(TensorKind::QKV_FUSED)] = build(NO_MXFP4, StorageTier::FP8);
     // MLA (DeepSeek-V2/V3) latent projections.
@@ -37,11 +37,11 @@ constexpr std::array<KindCapabilities, std::to_underlying(TensorKind::COUNT)> kK
     t[std::to_underlying(TensorKind::KV_A_NORM)] = build(FP32_ONLY, StorageTier::FP32);
     // kv_b_proj is a standard up-proj → mirror WO.
     t[std::to_underlying(TensorKind::KV_B_PROJ)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
-    t[std::to_underlying(TensorKind::W_GATE)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR, true);
-    t[std::to_underlying(TensorKind::W_UP)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR, true);
+    t[std::to_underlying(TensorKind::W_GATE)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
+    t[std::to_underlying(TensorKind::W_UP)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
     t[std::to_underlying(TensorKind::W_DOWN)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
-    t[std::to_underlying(TensorKind::EXPERT_GATE)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR, true);
-    t[std::to_underlying(TensorKind::EXPERT_UP)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR, true);
+    t[std::to_underlying(TensorKind::EXPERT_GATE)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
+    t[std::to_underlying(TensorKind::EXPERT_UP)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
     t[std::to_underlying(TensorKind::EXPERT_DOWN)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);
     t[std::to_underlying(TensorKind::FUSED_KV)] = build(NO_MXFP4, StorageTier::FP8);
     t[std::to_underlying(TensorKind::FUSED_GATE_UP)] = build(ALL_QUANT, StorageTier::NVFP4_LINEAR);

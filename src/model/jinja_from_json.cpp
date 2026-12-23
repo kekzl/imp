@@ -1,5 +1,6 @@
 // JSON text -> jinja::Value: request tool schemas, prior tool calls, chat_template_kwargs, response_format.
 #include "model/jinja.h"
+#include "core/utf8.h"
 
 #include <algorithm>
 #include <charconv>
@@ -21,24 +22,6 @@ int32_t hex4(const std::string& s, size_t at) {
     return r.ec == std::errc() && r.ptr == s.data() + at + 4 ? static_cast<int32_t>(v) : -1;
 }
 
-void append_utf8(std::string& out, uint32_t cp) {
-    if (cp < 0x80) {
-        out += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        out += static_cast<char>(0xE0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        out += static_cast<char>(0xF0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    }
-}
-
 // \uXXXX with s[pos] == 'u', a surrogate pair as one code point, a lone surrogate as U+FFFD.
 // Returns the position of the escape's last byte.
 size_t append_u_escape(const std::string& s, size_t pos, std::string& out) {
@@ -48,16 +31,16 @@ size_t append_u_escape(const std::string& s, size_t pos, std::string& out) {
         return pos;
     }
     if (hi < 0xD800 || hi > 0xDFFF) {
-        append_utf8(out, static_cast<uint32_t>(hi));
+        unicode::append_utf8(out, static_cast<uint32_t>(hi));
         return pos + 4;
     }
     const int32_t lo = hi < 0xDC00 && s.compare(pos + 5, 2, "\\u") == 0 ? hex4(s, pos + 7) : -1;
     if (lo < 0xDC00 || lo > 0xDFFF) {
-        append_utf8(out, 0xFFFD);
+        unicode::append_utf8(out, 0xFFFD);
         return pos + 4;
     }
-    append_utf8(out, 0x10000U + ((static_cast<uint32_t>(hi) - 0xD800U) << 10) +
-                         (static_cast<uint32_t>(lo) - 0xDC00U));
+    unicode::append_utf8(out, 0x10000U + ((static_cast<uint32_t>(hi) - 0xD800U) << 10) +
+                                  (static_cast<uint32_t>(lo) - 0xDC00U));
     return pos + 10;
 }
 

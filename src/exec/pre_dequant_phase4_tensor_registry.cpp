@@ -114,7 +114,7 @@ void QuantPipeline::pre_dequant_phase4_tensor_registry_(
         // MLA (DeepSeek-V2/V3) latent projections. register_tensor returns
         // kInvalidTensorID for null tensors, so non-MLA models leave these unset.
         L.kv_a_proj_id = register_tensor(L.kv_a_proj, TensorKind::KV_A_PROJ);
-        L.kv_a_norm_id = register_tensor(L.kv_a_layernorm, TensorKind::KV_A_NORM);
+        (void)register_tensor(L.kv_a_layernorm, TensorKind::KV_A_NORM);
         L.kv_b_proj_id = register_tensor(L.kv_b_proj, TensorKind::KV_B_PROJ);
         L.q_a_proj_id = register_tensor(L.q_a_proj, TensorKind::KV_A_PROJ);  // q_lora down-proj
         L.w_gate_id = register_tensor(L.w_gate, TensorKind::W_GATE);
@@ -151,8 +151,8 @@ void QuantPipeline::pre_dequant_phase4_tensor_registry_(
             L.expert_up_ids[e] = register_tensor(L.expert_w_up[e], TensorKind::EXPERT_UP);
         for (int e = 0; e < ne_down; ++e)
             L.expert_down_ids[e] = register_tensor(L.expert_w_down[e], TensorKind::EXPERT_DOWN);
-        L.moe_gate_id = register_tensor(L.moe_gate, TensorKind::ROUTER);
-        L.shared_expert_gate_id = register_tensor(L.shared_expert_gate_inp, TensorKind::SHARED_EXPERT_GATE);
+        (void)register_tensor(L.moe_gate, TensorKind::ROUTER);
+        (void)register_tensor(L.shared_expert_gate_inp, TensorKind::SHARED_EXPERT_GATE);
 
         // Borrow nvfp4_moe pointers for packed 3D expert NVFP4 cache (Task 3.4)
         {

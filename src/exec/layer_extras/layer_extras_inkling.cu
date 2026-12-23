@@ -213,10 +213,8 @@ bool InklingRuntime::decode(half* h, size_t ld, const int* tables, int stride, c
     bool ok = true;
     // A row its slot's stored lookahead call serves is a copy; one row left runs (and may draft) alone.
     const auto flush = [&] {
-        if (peer_f.size() > 1 &&
-            slots.front()->run_peers(peer_h, peer_f, peer_ids.data(), peer_pos.data(), s)) {
-            ++batched_steps;
-        } else {
+        if (peer_f.size() <= 1 ||
+            !slots.front()->run_peers(peer_h, peer_f, peer_ids.data(), peer_pos.data(), s)) {
             for (size_t r = 0; ok && r < peer_f.size(); ++r)
                 ok = peer_f[r]->run(peer_h[r], 1, peer_pos[r], s, &peer_ids[r]);
         }

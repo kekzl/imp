@@ -80,11 +80,8 @@ ActivationCalibrator::~ActivationCalibrator() {
 void ActivationCalibrator::accumulate_experts(int layer, TensorKind kind, const Tensor& input,
                                               const int32_t* d_offsets, int ne, cudaStream_t stream) {
     if (!alloc_ || input.qtype != QType::F16 || !input.on_device || input.ndim != 2 || layer < 0 ||
-        !d_offsets || ne <= 0) {
-        if (alloc_ && input.qtype != QType::F16)
-            skipped_non_fp16_++;
+        !d_offsets || ne <= 0)
         return;
-    }
     const int64_t K = input.shape[1];
     if (input.shape[0] <= 0 || K <= 0)
         return;
@@ -125,11 +122,8 @@ void ActivationCalibrator::accumulate_experts(int layer, TensorKind kind, const 
 }
 
 void ActivationCalibrator::accumulate(int layer, TensorKind kind, const Tensor& input, cudaStream_t stream) {
-    if (!alloc_ || input.qtype != QType::F16 || !input.on_device || input.ndim != 2 || layer < 0) {
-        if (alloc_ && input.qtype != QType::F16)
-            skipped_non_fp16_++;
+    if (!alloc_ || input.qtype != QType::F16 || !input.on_device || input.ndim != 2 || layer < 0)
         return;
-    }
     const int64_t rows = input.shape[0];
     const int64_t K = input.shape[1];
     if (rows <= 0 || K <= 0)

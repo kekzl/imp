@@ -1,5 +1,7 @@
 #include "model/tokenizer.h"
 #include "model/tokenizer_regex.h"
+#include "core/utf8.h"
+#include "model/unicode_class.h"
 #include <gtest/gtest.h>
 
 #include <cstdio>
@@ -1031,3 +1033,16 @@ TEST(TokenizerNormalizer, Gemma4JsonIsTheGemma4Tokenizer) {
 
 }  // namespace
 }  // namespace imp
+
+// One encoder for the tokenizer, NFC, JSON and Jinja (core/utf8.h).
+TEST(Utf8Append, InvertsDecodeAtEveryLengthBoundary) {
+    for (uint32_t cp :
+         {0x0u, 0x7Fu, 0x80u, 0x7FFu, 0x800u, 0xFFFDu, 0xFFFFu, 0x10000u, 0x10FFFFu, 0x1FFFFFu}) {
+        std::string s;
+        imp::unicode::append_utf8(s, cp);
+        size_t len = 0;
+        EXPECT_EQ(imp::unicode::decode_utf8_at(s, 0, &len), cp);
+        EXPECT_EQ(len, s.size());
+        EXPECT_EQ(s.size(), cp < 0x80 ? 1u : cp < 0x800 ? 2u : cp < 0x10000 ? 3u : 4u);
+    }
+}

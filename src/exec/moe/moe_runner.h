@@ -310,4 +310,7 @@ private:
     DevRouteTopk pending_route_{};
 };
 
+// Every expert of the layer has SfAtom tile weights: the grouped NVFP4 path can take it unstaged.
+[[nodiscard]] bool experts_all_sfatom(const ExecServices& svc, int layer, const MoeFfnContext& ctx);
+
 }  // namespace imp
