@@ -169,7 +169,7 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
         log_ignored_body_keys(body, BodyDialect::Chat, req.path);
 
     // Validate sampling parameters
-    if (!validate_sampling_params(body, res))
+    if (!validate_sampling_params(body, res, state.max_n))
         return false;
 
     // Extract parameters
@@ -211,15 +211,6 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
     ctx.params.max_tokens = parse_max_tokens_field(body, state.default_max_tokens);
     ctx.params.n_completions = body.value("n", 1);
     ctx.params.n_completions = std::max(ctx.params.n_completions, 1);
-    // Each n is a full independent generation, run sequentially, but the whole request still counts
-    // as ONE against --rate-limit and --max-concurrent. max_tokens is clamped to context; n was not
-    // clamped at all before (#1616).
-    if (state.max_n > 0 && ctx.params.n_completions > state.max_n) {
-        send_json_error(res, 400, "invalid_request_error",
-                        "\"n\" is " + std::to_string(ctx.params.n_completions) +
-                            ", above the server limit of " + std::to_string(state.max_n) + " (--max-n)");
-        return false;
-    }
 
     // Streaming with n > 1 is not supported
     if (ctx.params.stream && ctx.params.n_completions > 1) {
@@ -401,23 +392,7 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
         ctx.params.spec_mtp_k = sp.mtp_k;
     }
 
-    // OpenAI Predicted Outputs: {"prediction":{"type":"content","content": string | [{"type":"text",...}]}}.
-    // The text only speeds up verify-accept, never changes output - unknown shapes are ignored, not rejected.
-    if (body.contains("prediction") && body["prediction"].is_object()) {
-        const auto& pred = body["prediction"];
-        if (pred.value("type", "content") == "content" && pred.contains("content")) {
-            const auto& content = pred["content"];
-            if (content.is_string()) {
-                ctx.params.prediction_text = content.get<std::string>();
-            } else if (content.is_array()) {
-                for (const auto& part : content) {
-                    if (part.is_object() && part.value("type", "text") == "text" && part.contains("text") &&
-                        part["text"].is_string())
-                        ctx.params.prediction_text += part["text"].get<std::string>();
-                }
-            }
-        }
-    }
+    ctx.params.prediction_text = parse_prediction_text(body);
 
     // Parse tool calling parameters
     ctx.params.tools = body.value("tools", json::array());

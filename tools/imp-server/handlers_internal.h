@@ -424,7 +424,8 @@ private:
     int waited_ms_ = 0;
     int readers_left_ = 0;
 };
-bool validate_sampling_params(const json& body, httplib::Response& res);
+// max_n: --max-n, the only cap on `n` (0 = none).
+bool validate_sampling_params(const json& body, httplib::Response& res, int max_n);
 
 // Rejects a constraint imp cannot compile with 400 instead of answering
 // unconstrained (#1256). Called from validate_sampling_params.

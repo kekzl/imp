@@ -28,11 +28,11 @@ bool parse_completions_request_params(const httplib::Request& req, httplib::Resp
     log_ignored_body_keys(body, infill ? BodyDialect::Infill : BodyDialect::Completions, req.path);
 
     // Validate sampling parameters
-    if (!validate_sampling_params(body, res))
+    if (!validate_sampling_params(body, res, state.max_n))
         return false;
 
     // /v1/completions does not implement multi-choice generation. Reject n>1
-    // explicitly instead of validating n in [1,4] and then silently returning a
+    // explicitly instead of validating n and then silently returning a
     // single choice (only the chat endpoint honors n, via n_completions).
     if (body.value("n", 1) > 1) {
         send_json_error(res, 400, "invalid_request_error",
@@ -138,16 +138,8 @@ bool parse_completions_request_params(const httplib::Request& req, httplib::Resp
         out.spec_override = sp.spec_override;
         out.spec_mtp_k = sp.mtp_k;
     }
-    // Predicted Outputs (string-content form) on the completions route: the
-    // prediction only seeds the n-gram draft corpus, output is unchanged.
-    if (body.contains("prediction") && body["prediction"].is_object()) {
-        const auto& pred = body["prediction"];
-        if (pred.value("type", "content") == "content" && pred.contains("content") &&
-            pred["content"].is_string()) {
-            out.has_prediction = true;
-            out.prediction_text = pred["content"].get<std::string>();
-        }
-    }
+    out.prediction_text = parse_prediction_text(body);
+    out.has_prediction = !out.prediction_text.empty();
 
     return true;
 }

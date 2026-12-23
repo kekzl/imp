@@ -173,10 +173,10 @@ void map_anthropic_effort_(ServerState& state, const json& anth_body, json& oai_
 void handle_count_tokens(const httplib::Request& req, httplib::Response& res, ServerState& state) {
     namespace anth = imp_server::anthropic;
 
-    auto send_anthropic_error = [&](int status, const char* type, const std::string& message) {
-        res.status = status;
-        json err = {{"type", "error"}, {"error", {{"type", type}, {"message", message}}}};
-        res.set_content(dump_safe(err), "application/json");
+    const std::string request_id = make_request_id(state);
+    res.set_header("request-id", request_id);
+    auto refuse = [&](const std::string& message) {
+        send_anthropic_error(res, 400, "invalid_request_error", message, request_id);
     };
 
     // #1607: bound the nesting before any recursive parser sees it.
@@ -188,11 +188,11 @@ void handle_count_tokens(const httplib::Request& req, httplib::Response& res, Se
         anth_body = json::parse(req.body);
         drop_null_fields(anth_body);
     } catch (const std::exception& e) {
-        send_anthropic_error(400, "invalid_request_error", std::string("Invalid JSON: ") + e.what());
+        refuse(std::string("Invalid JSON: ") + e.what());
         return;
     }
     if (!anth_body.is_object()) {
-        send_anthropic_error(400, "invalid_request_error", "Request body must be a JSON object");
+        refuse("Request body must be a JSON object");
         return;
     }
 
@@ -200,13 +200,12 @@ void handle_count_tokens(const httplib::Request& req, httplib::Response& res, Se
     try {
         oai_body = anth::anthropic_to_openai_body(anth_body);
     } catch (const RouteUnsupported& e) {
-        ::send_anthropic_error(res, 400, "invalid_request_error", e.what(), {}, e.field,
-                               "unsupported_feature");
+        send_anthropic_error(res, 400, "invalid_request_error", e.what(), request_id, e.field,
+                             "unsupported_feature");
         return;
     } catch (const std::exception& e) {
         const std::string field = wrong_field_type_message(req.body);
-        send_anthropic_error(400, "invalid_request_error",
-                             field.empty() ? std::string("Failed to transform Anthropic body: ") + e.what() : field);
+        refuse(field.empty() ? std::string("Failed to transform Anthropic body: ") + e.what() : field);
         return;
     }
     map_anthropic_effort_(state, anth_body, oai_body);
@@ -235,17 +234,7 @@ void handle_count_tokens(const httplib::Request& req, httplib::Response& res, Se
                             "application/json");
             return;
         }
-        res.status = shim_res.status >= 400 ? shim_res.status : 400;
-        json parsed;
-        try {
-            parsed = json::parse(shim_res.body);
-        } catch (...) {
-            parsed = {{"error", {{"message", shim_res.body}, {"type", "invalid_request_error"}}}};
-        }
-        json out = {{"type", "error"},
-                    {"error", parsed.value("error", json{{"type", "invalid_request_error"},
-                                                         {"message", "bad request"}})}};
-        res.set_content(dump_safe(out), "application/json");
+        forward_as_anthropic_error(shim_res, res, request_id);
         return;
     }
 

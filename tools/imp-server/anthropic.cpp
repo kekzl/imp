@@ -402,12 +402,11 @@ json anthropic_to_openai_body(const json& anth) {
     // prefer to pass the user's intent through.
     if (anth.contains("max_tokens"))
         oai["max_tokens"] = anth["max_tokens"];
+    else if (anth.contains("max_completion_tokens"))  // OpenAI spelling; max_tokens wins on this route
+        oai["max_completion_tokens"] = anth["max_completion_tokens"];
     // Sampling fields (temperature ... cache_prompt), speculative, logit_bias, imp extensions (lora, ...):
     // kSamplingKeys rows with kViaMessages. thinking and cache_control below overwrite their fields.
     pass_sampling_keys(anth, kViaMessages, oai);
-    if (anth.contains("metadata") && anth["metadata"].is_object() && anth["metadata"].contains("user_id")) {
-        oai["user"] = anth["metadata"]["user_id"];
-    }
     if (anth.contains("stop_sequences"))
         oai["stop"] = anth["stop_sequences"];
 

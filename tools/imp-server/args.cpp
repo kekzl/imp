@@ -71,7 +71,7 @@ void print_server_usage(const char* prog) {
             "                         (default: none, same-origin only)\n"
             "  --allowed-hosts <list> Comma-separated Host names accepted besides loopback and the bind\n"
             "                         address, '*' = any (default: loopback bind = loopback only, else any)\n"
-            "  --max-n <n>            Cap on `n` completions per request (default 8, 0=unlimited)\n"
+            "  --max-n <n>            Cap on `n` completions per request (default 4, 0=unlimited)\n"
             "  --max-batch-items <n>  Cap on rerank documents / embeddings input (default 512)\n"
             "  --max-logit-bias <n>   Cap on logit_bias entries per request (default 1024)\n"
             "  --max-images-per-request <n>  Cap on image parts per request, and on video parts (default 8,\n"

@@ -793,3 +793,69 @@ TEST(ExtremeFloats, VideoFrameTimesMustBeFinite) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// B-191: one rule per field across the endpoints
+// ---------------------------------------------------------------------------
+
+TEST(OneRulePerField, MaxNIsTheOnlyCapOnN) {
+    auto state = std::make_unique<ServerState>();
+    auto parse_n = [&](int cap, int n) {
+        state->max_n = cap;
+        return parse_chat_raw(*state,
+                              std::string("{\"model\":\"m\",") + kMsgs + ",\"n\":" + std::to_string(n) + "}");
+    };
+    EXPECT_TRUE(parse_n(2, 2).ok);
+    EXPECT_NE(parse_n(2, 3).body.find("must be between 1 and 2."), std::string::npos);
+    EXPECT_TRUE(parse_n(8, 8).ok) << "--max-n above 4 had no effect";
+    EXPECT_TRUE(parse_n(0, 100).ok) << "0 = unlimited";
+    EXPECT_EQ(parse_n(0, 0).status, 400);
+}
+
+TEST(OneRulePerField, PredictionReadsStringsAndTextParts) {
+    using J = nlohmann::ordered_json;
+    auto text = [](const char* prediction) {
+        return parse_prediction_text(J::parse(std::string("{\"prediction\":") + prediction + "}"));
+    };
+    EXPECT_EQ(text(R"({"type":"content","content":"ab"})"), "ab");
+    EXPECT_EQ(text(R"({"content":[{"type":"text","text":"a"},{"type":"image"},{"type":"text","text":"b"}]})"),
+              "ab");
+    EXPECT_EQ(text(R"({"type":"other","content":"ab"})"), "");
+    EXPECT_EQ(text(R"("ab")"), "");
+}
+
+TEST(OneRulePerField, AnthropicEnvelopeTranslatesTypeAndRepeatsTheRequestId) {
+    httplib::Response res;
+    send_json_error(res, 503, "server_error", "suspended", "model", "engine_suspended");
+    res.set_header("Retry-After", "5");
+    forward_as_anthropic_error(res, res, "req_imp_1");  // the streaming route rewrites its own answer
+    const auto body = nlohmann::ordered_json::parse(res.body);
+    EXPECT_EQ(res.status, 503);
+    EXPECT_EQ(body["type"], "error");
+    EXPECT_EQ(body["error"]["type"], "api_error");
+    EXPECT_EQ(body["error"]["message"], "suspended");
+    EXPECT_EQ(body["error"]["code"], "engine_suspended");
+    EXPECT_EQ(body["request_id"], "req_imp_1");
+    EXPECT_EQ(res.get_header_value_count("Retry-After"), 1u);
+}
+
+TEST(OneRulePerField, CountTokensErrorsCarryTheRequestIdOnce) {
+    auto state = std::make_unique<ServerState>();
+    httplib::Request req;
+    req.path = "/v1/messages/count_tokens";
+    req.body = "[1]";
+    httplib::Response res;
+    handle_count_tokens(req, res, *state);
+    const auto body = nlohmann::ordered_json::parse(res.body);
+    EXPECT_EQ(res.status, 400);
+    EXPECT_EQ(res.get_header_value_count("request-id"), 1u);
+    EXPECT_EQ(body["request_id"], res.get_header_value("request-id"));
+}
+
+TEST(OneRulePerField, MessagesForwardsMaxCompletionTokensUnlessMaxTokensIsSet) {
+    using J = nlohmann::ordered_json;
+    J body = {{"model", "m"}, {"messages", J::array()}, {"max_completion_tokens", 7}};
+    EXPECT_EQ(parse_max_tokens_field(imp_server::anthropic::anthropic_to_openai_body(body), -1), 7);
+    body["max_tokens"] = 5;
+    EXPECT_EQ(parse_max_tokens_field(imp_server::anthropic::anthropic_to_openai_body(body), -1), 5);
+}

@@ -245,16 +245,13 @@ public:
         return config_.initial_context_len + config_.max_steps;
     }
 
-    // Synchronize and return all generated tokens.
-    std::vector<int32_t> wait_and_get_tokens(cudaStream_t stream);
-
     // Poll for new tokens without blocking (for streaming).
     // Appends new tokens to out_tokens. Returns count of new tokens.
     int poll_new_tokens(std::vector<int32_t>& out_tokens);
 
     // Non-blocking burst-completion check: true once the device loop publishes its done flag
     // (the kernel stop path is the only loop exit), then drains the epilogue and clears the
-    // launched flag. Stream errors surface like wait_and_get_tokens (F-A17); tokens already read
+    // launched flag. Stream errors are logged (F-A17); tokens already read
     // via poll_new_tokens stand. Deliberately NOT cudaStreamQuery-based: it reports the stream
     // idle while a conditional WHILE graph is still iterating.
     [[nodiscard]] bool try_finish_burst(cudaStream_t stream);
