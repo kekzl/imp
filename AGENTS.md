@@ -60,7 +60,7 @@ Rules with no other home:
   (e.g. NVFP4 MoE atomic-scatter); commit a conflated/unsound golden.
 
 ### benchmark-runner
-- **Scope:** `scripts/bench_gate.sh`, `scripts/gen_perf_baseline.sh`, the `scripts/verify.sh` gates,
+- **Scope:** `scripts/gen_perf_baseline.sh`, the `scripts/verify.sh` gates,
   `tools/imp-bench/`, `tests/perf_baseline*.json`.
 - **Allowed tools:** bash (benchmark), edit (baselines + bench scripts).
 - **MUST:** warm the clocks, run >=3 trials single-session, enforce the 8%/8%/10% gate, sample
