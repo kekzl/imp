@@ -13,7 +13,9 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace imp::wupload::detail {
@@ -278,20 +280,24 @@ static bool upload_mtp_weights(MtpHead& head, const UploadCtx& ctx) {
     // applies 1 + W itself). The QSA indexer stays on the host (dense draft attention).
     ok &= up(head.fc_embedding, "fc_embedding");
     ok &= up(head.fc_hidden, "fc_hidden");
-    for (MtpHyperConnection* hc : {&head.attn_hc, &head.mlp_hc, &head.final_mixer}) {
-        ok &= up(hc->norm, "hc_norm");
-        ok &= up(hc->mix_down, "hc_mix_down");
-        ok &= up(hc->mix_up, "hc_mix_up");
-        ok &= up(hc->block_inject, "hc_block_inject");
+    // Every name is the tensor's key in the warm weight cache: one per tensor.
+    const auto up_as = [&](Tensor& t, const std::string& name) { return up(t, name.c_str()); };
+    for (const auto& [hc, prefix] :
+         {std::pair{&head.attn_hc, std::string("attn_hc_")}, std::pair{&head.mlp_hc, std::string("mlp_hc_")},
+          std::pair{&head.final_mixer, std::string("final_mixer_")}}) {
+        ok &= up_as(hc->norm, prefix + "norm");
+        ok &= up_as(hc->mix_down, prefix + "mix_down");
+        ok &= up_as(hc->mix_up, prefix + "mix_up");
+        ok &= up_as(hc->block_inject, prefix + "block_inject");
     }
     // Nemotron layout: per-expert 2-D weights instead of the packed pair above.
     // Left on the host these would be read as device pointers by the draft
     // forward, so they upload here with everything else.
     ok &= up(head.router_score_bias, "router_score_bias");
     for (size_t e = 0; e < head.experts_up.size() && ok; ++e)
-        ok &= up(head.experts_up[e], "mtp_expert_up");
+        ok &= up_as(head.experts_up[e], "expert_up." + std::to_string(e));
     for (size_t e = 0; e < head.experts_down.size() && ok; ++e)
-        ok &= up(head.experts_down[e], "mtp_expert_down");
+        ok &= up_as(head.experts_down[e], "expert_down." + std::to_string(e));
 
     // Restacks per-expert weights into one contiguous slab each so the decode GEMV can address
     // an expert by device-side id; without this the draft has to copy routing D2H and loop on
