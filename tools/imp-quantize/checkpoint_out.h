@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -165,6 +166,9 @@ std::string json_escape(const std::string& s);
 // A sharded checkpoint is only loadable with an index, and the index cannot be
 // copied from the source: quantizing one weight turns it into three tensors, so
 // the name->shard map has to be rebuilt from what was actually written.
+// Without an index the loader opens model.safetensors and nothing else.
+[[nodiscard]] bool needs_shard_index(const std::vector<std::filesystem::path>& shards);
+
 [[nodiscard]] std::expected<void, std::string> write_shard_index(
     const std::string& out_dir, const std::vector<std::pair<std::string, std::string>>& tensor_to_shard,
     size_t total_bytes);

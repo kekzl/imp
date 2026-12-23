@@ -226,6 +226,19 @@ TEST(NvFP4MergedScaleProvenance, WeightMapRecordsTheFusedSplit) {
     EXPECT_TRUE(L.gate_up_split_from_fused);
 }
 
+// The split cuts by the config's row counts: a weight or scale of another shape is not cut at all.
+TEST(NvFP4MergedScaleProvenance, FusedTensorsOfAnotherShapeAreNotSplit) {
+    FusedSplitFixture f;
+    f.add("model.layers.0.self_attn.q_proj.weight", 64, 32);
+    f.add("model.layers.0.self_attn.qkv_proj.weight_scale", 1, 2);
+    f.add("model.layers.0.self_attn.qkv_proj.weight", 0, 32);
+    f.add("model.layers.0.mlp.gate_up_proj.weight", 0, 32);
+    f.apply();
+    EXPECT_FALSE(f.model.layers_[0].qkv_split_from_fused);
+    EXPECT_FALSE(f.model.layers_[0].gate_up_split_from_fused);
+    EXPECT_FALSE(f.model.nvfp4_scratch_.contains("L0.wk"));
+}
+
 TEST(NvFP4MergedScaleProvenance, SeparateTensorsRecordNoSplit) {
     FusedSplitFixture f;
     f.add("model.layers.0.self_attn.q_proj.weight", 64, 32);

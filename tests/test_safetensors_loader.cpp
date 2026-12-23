@@ -481,6 +481,35 @@ std::pair<std::unique_ptr<Model>, std::string> load_capturing(const std::filesys
     return {std::move(model), std::move(log)};
 }
 
+// A shard cut short by an interrupted download used to load without the tensors past its end.
+TEST(SafeTensorsIncomplete, TruncatedFileAndEmptyLayerAreRefused) {
+    const auto names = [](int layer) {
+        return AwqTensor{"model.layers." + std::to_string(layer) + ".self_attn.q_proj.weight",
+                         "F16",
+                         {32, 32},
+                         2048};
+    };
+    const AwqTensor emb{"model.embed_tokens.weight", "F16", {8, 32}, 512};
+
+    auto cut = write_awq_checkpoint("cut", "{}", {emb, names(0)});
+    std::filesystem::resize_file(cut / "model.safetensors",
+                                 std::filesystem::file_size(cut / "model.safetensors") - 100);
+    auto [cut_model, cut_log] = load_capturing(cut);
+    EXPECT_EQ(cut_model, nullptr);
+    EXPECT_NE(cut_log.find("1 tensors do not fit the file"), std::string::npos) << cut_log;
+
+    auto stray = write_awq_checkpoint("stray", "{}", {emb, names(0), names(9)});
+    auto [stray_model, stray_log] = load_capturing(stray);
+    EXPECT_EQ(stray_model, nullptr);
+    EXPECT_NE(stray_log.find("layer 1 of 10 has no weights"), std::string::npos) << stray_log;
+
+    auto whole = write_awq_checkpoint("whole", "{}", {emb, names(0)});
+    auto [whole_model, whole_log] = load_capturing(whole);
+    EXPECT_EQ(whole_log.find("has no weights"), std::string::npos) << whole_log;
+    for (const auto& d : {cut, stray, whole})
+        std::filesystem::remove_all(d);
+}
+
 // #2196: every AWQ variant without a dequant stays refused, with the detected config in the log.
 TEST(SafeTensorsAwq, UnsupportedVariantsAreRefusedWithTheDetectedConfig) {
     const struct {

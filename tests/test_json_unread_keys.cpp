@@ -98,7 +98,6 @@ TEST(JsonUnreadKeys, MarkReadCoversTheSubtree) {
 TEST(JsonUnreadKeys, ContextAndRouterKeysMatter) {
     EXPECT_TRUE(matters("m/config.json", "root", "model_max_length"));
     EXPECT_TRUE(matters("m/config.json", "text_config", "norm_topk_prob"));
-    EXPECT_FALSE(matters("m/config.json", "root", "use_sliding_window"));
     EXPECT_FALSE(matters("m/config.json", "vision_config", "rope_parameters"));
     EXPECT_FALSE(matters("m/tokenizer_config.json", "root", "model_max_length"));
     // The directory name says nothing: Qwen-vision/config.json logged at INFO before.

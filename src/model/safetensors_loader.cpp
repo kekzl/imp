@@ -1,4 +1,5 @@
 #include "model/safetensors_loader.h"
+#include "model/safetensors_drop_report.h"
 #include "model/model_limits.h"
 #include "model/model_arch.h"
 #include "model/mxfp8_widen.h"
@@ -441,13 +442,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
     // Counters for malformed-entry diagnostics (F5). Each silent skip is
     // counted; a per-shard summary is logged at end of load_shard so users
     // can see which checkpoints have structural issues.
-    int n_dropped_no_dtype = 0;
-    int n_dropped_no_shape = 0;
-    int n_dropped_too_many_dims = 0;
-    int n_dropped_no_offsets = 0;
-    int n_dropped_offset_validation = 0;
-    int n_dropped_dtype_unsupported = 0;
-    int n_dropped_bad_shape = 0;
+    SafetensorsDrops dropped;
     auto warn_drop = [&](const char* tensor_name, const char* reason) {
         IMP_LOG_WARN("SafeTensors %s: dropping tensor '%s' — %s", path.c_str(), tensor_name, reason);
     };
@@ -492,7 +487,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
 
         const JValue* dtype_val = jobj_find(tensor_meta, "dtype");
         if (!dtype_val || dtype_val->type != JType::STRING) {
-            n_dropped_no_dtype++;
+            dropped.no_dtype++;
             warn_drop(tensor_name.c_str(), "missing or non-string 'dtype' field");
             continue;
         }
@@ -501,7 +496,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
         // drop here and never reaches a lenient validation branch below.
         const SafeTensorsDtype* dt = safetensors_dtype_entry(dtype_val->str_val);
         if (!dt || !dt->servable) {
-            n_dropped_dtype_unsupported++;
+            dropped.dtype_unsupported++;
             std::string reason = dt ? ("dtype '" + dtype_val->str_val +
                                        "' has no equal-width engine type, refusing to re-type it")
                                     : ("unknown SafeTensors dtype '" + dtype_val->str_val + "'");
@@ -513,7 +508,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
 
         const JValue* shape_val = jobj_find(tensor_meta, "shape");
         if (!shape_val || shape_val->type != JType::ARRAY) {
-            n_dropped_no_shape++;
+            dropped.no_shape++;
             warn_drop(tensor_name.c_str(), "missing or non-array 'shape' field");
             continue;
         }
@@ -524,7 +519,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
         // #1605: dims are JSON doubles narrowed to int64 (same guard as gguf_tensor_byte_size()).
         uint64_t nelem = 1;
         if (!safetensors_internal::validate_shape(shape_val->arr, &nelem, nullptr)) {
-            n_dropped_bad_shape++;
+            dropped.bad_shape++;
             warn_drop(tensor_name.c_str(), "negative or overflowing shape dimension");
             continue;
         }
@@ -546,7 +541,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
                 tail *= udim;
             }
             if (tail_overflow) {
-                n_dropped_bad_shape++;
+                dropped.bad_shape++;
                 warn_drop(tensor_name.c_str(), "trailing shape dims overflow when flattened");
                 continue;
             }
@@ -564,7 +559,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
 
         const JValue* offsets_val = jobj_find(tensor_meta, "data_offsets");
         if (!offsets_val || offsets_val->type != JType::ARRAY || offsets_val->arr.size() != 2) {
-            n_dropped_no_offsets++;
+            dropped.no_offsets++;
             warn_drop(tensor_name.c_str(), "missing or malformed 'data_offsets' field");
             continue;
         }
@@ -577,7 +572,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
         // one never checked offset_start and its own check summed two file-controlled uint64s,
         // wrapping for offset_end >= 2^64 - tensor_data_offset (validate_header_size now rejects that).
         if (nelem != 0 && dt->wire_bytes > UINT64_MAX / nelem) {
-            n_dropped_bad_shape++;
+            dropped.bad_shape++;
             warn_drop(tensor_name.c_str(), "shape times dtype width overflows");
             continue;
         }
@@ -585,7 +580,7 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
         std::string vt_err;
         if (!safetensors_internal::validate_tensor_offsets(offset_start, offset_end, expected_nbytes,
                                                            tensor_data_offset, file_size, &vt_err)) {
-            n_dropped_offset_validation++;
+            dropped.outside_file++;
             warn_drop(tensor_name.c_str(), vt_err.c_str());
             continue;
         }
@@ -609,17 +604,8 @@ static bool load_shard(const std::string& path, std::unordered_map<std::string, 
                       (unsigned long)offset_end);
     }
 
-    int n_total_dropped = n_dropped_no_dtype + n_dropped_no_shape + n_dropped_too_many_dims +
-                          n_dropped_no_offsets + n_dropped_offset_validation + n_dropped_dtype_unsupported +
-                          n_dropped_bad_shape;
-    if (n_total_dropped > 0) {
-        IMP_LOG_WARN(
-            "SafeTensors %s: dropped %d malformed tensors (no_dtype=%d no_shape=%d "
-            "too_many_dims=%d no_offsets=%d offset_validation=%d dtype_unsupported=%d bad_shape=%d)",
-            path.c_str(), n_total_dropped, n_dropped_no_dtype, n_dropped_no_shape, n_dropped_too_many_dims,
-            n_dropped_no_offsets, n_dropped_offset_validation, n_dropped_dtype_unsupported,
-            n_dropped_bad_shape);
-    }
+    if (!report_dropped(path, file_size, dropped))
+        return false;
     if (sparse) {
         IMP_LOG_INFO("SafeTensors %s: sparse map, %d unused tensors skipped, WILLNEED on %zu of %zu MiB",
                      path.c_str(), n_sparse_unused, sparse_willneed_bytes >> 20, file_size >> 20);
@@ -1364,6 +1350,8 @@ std::unique_ptr<Model> load_safetensors(const std::string& path, bool load_mtp_h
     WeightMap wmap(cfg.arch);
     if (!apply_weights_unless(inkling, wmap, *model, tensor_map))
         return nullptr;  // logged by apply_weights
+    if (wmap.has_empty_layer(model->config_.n_layers))
+        return nullptr;  // logged
     install_gemma4_rope_freqs(*model, cfg);
     if (!open_ple_ngram_tables(*model, model_dir) || !check_qwen4_declared(*model))
         return nullptr;

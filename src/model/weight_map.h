@@ -28,11 +28,14 @@ public:
 
     // Valid after apply_weights(); all zero before it.
     const SkipStats& skip_stats() const { return skip_stats_; }
+    // Logs and returns true when a layer got no tensor: it would match no mixer and be skipped.
+    [[nodiscard]] bool has_empty_layer(int n_layers) const;
 
 private:
     ModelArch arch_;
     std::unordered_map<std::string, std::string> name_map_;
     SkipStats skip_stats_{};
+    int first_empty_layer_ = -1;
 };
 
 }  // namespace imp

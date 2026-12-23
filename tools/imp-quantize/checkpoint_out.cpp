@@ -565,6 +565,10 @@ std::expected<void, std::string> write_recipe_yaml(const std::string& out_dir,
     return {};
 }
 
+bool needs_shard_index(const std::vector<std::filesystem::path>& shards) {
+    return shards.size() > 1 || (shards.size() == 1 && shards[0].filename() != "model.safetensors");
+}
+
 std::expected<void, std::string> write_shard_index(
     const std::string& out_dir, const std::vector<std::pair<std::string, std::string>>& tensor_to_shard,
     size_t total_bytes) {

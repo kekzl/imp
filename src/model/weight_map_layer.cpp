@@ -101,8 +101,15 @@ struct QkvRows {
     int kv_rows;
 };
 QkvRows qkv_rows(const ModelConfig& mc) {
+    if (mc.n_heads <= 0)
+        return {0, 0};
     int hd = mc.head_dim > 0 ? mc.head_dim : (mc.d_model / mc.n_heads);
     return {mc.n_heads * hd, mc.n_kv_heads * hd};
+}
+
+// A fused weight or its group scale is cut by row counts from the config: both must agree first.
+bool is_fused_qkv(const Tensor& t, const QkvRows& r) {
+    return t.ndim == 2 && r.q_rows > 0 && r.kv_rows > 0 && t.shape[0] == r.q_rows + (2 * r.kv_rows);
 }
 
 constexpr Slot kAttnProj[] = {{"q_proj", &L::wq}, {"k_proj", &L::wk}, {"v_proj", &L::wv}, {"o_proj", &L::wo}};
@@ -121,10 +128,11 @@ constexpr ExpertSlot kMixtralExperts[] = {{"w1", &L::expert_w_gate},
 bool split_fused_qkv(const LayerCtx& c) {
     const Tensor& t = c.t;
     TransformerLayer& layer = c.layer;
-    const auto [q_rows, kv_rows] = qkv_rows(c.model.config_);
-    size_t row_bytes = t.nbytes() / static_cast<size_t>(t.shape[0]);
-    if (t.shape[0] != q_rows + (2 * kv_rows))
+    const QkvRows rows = qkv_rows(c.model.config_);
+    if (!is_fused_qkv(t, rows))
         return false;
+    const auto [q_rows, kv_rows] = rows;
+    size_t row_bytes = t.nbytes() / static_cast<size_t>(t.shape[0]);
     layer.wq = t;
     layer.wq.shape[0] = q_rows;
     layer.wk = t;
@@ -243,6 +251,8 @@ bool assign_gemma4_layer(const LayerCtx& c) {
 bool split_fused_gate_up(const LayerCtx& c) {
     const Tensor& t = c.t;
     TransformerLayer& layer = c.layer;
+    if (t.ndim != 2 || t.shape[0] < 2 || t.shape[0] % 2 != 0)
+        return false;
     int64_t half_rows = t.shape[0] / 2;
     int64_t cols = t.shape[1];
     size_t row_bytes = t.nbytes() / static_cast<size_t>(t.shape[0]);
@@ -292,7 +302,14 @@ void route_fused_qkv_scale(const LayerCtx& c, const std::string& kind) {
         route_nvfp4_scale(c.model, c.key_prefix + "wv", kind, t);
         return;
     }
-    const auto [q_rows, kv_rows] = qkv_rows(c.model.config_);
+    const QkvRows rows = qkv_rows(c.model.config_);
+    if (!is_fused_qkv(t, rows)) {
+        IMP_LOG_WARN("%sqkv_proj.weight_scale has %lld rows, the config needs %d: scale dropped",
+                     c.key_prefix.c_str(), static_cast<long long>(t.shape[0]),
+                     rows.q_rows + (2 * rows.kv_rows));
+        return;
+    }
+    const auto [q_rows, kv_rows] = rows;
     size_t srow = static_cast<size_t>(t.shape[1]);  // UE4M3: 1 byte/group
     Tensor sq = t, sk = t, sv = t;
     sq.shape[0] = q_rows;

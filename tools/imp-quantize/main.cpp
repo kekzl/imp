@@ -775,9 +775,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "%s\n", declared.error().c_str());
             return 1;
         }
-        // Single-shard checkpoints load off model.safetensors directly; sharded
-        // ones need the index, and it must describe the tensors we wrote.
-        if (shards.size() > 1) {
+        if (quantize::needs_shard_index(shards)) {
             const auto indexed = quantize::write_shard_index(opt.out_dir, tensor_to_shard, bytes_out);
             if (!indexed) {
                 fprintf(stderr, "%s\n", indexed.error().c_str());

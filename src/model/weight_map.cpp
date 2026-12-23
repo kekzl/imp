@@ -257,7 +257,14 @@ struct ApplyTally {
     // aren't greppable (Gemma-4-12B lost 1 audio + 10 vision tensors as "skipped 11"). Counted
     // per class here, named in the summary.
     WeightMap::SkipStats stats{};
+    std::vector<bool> layer_filled;  // by layer index: at least one tensor assigned
 
+    void layer_assigned(int layer) {
+        ++assigned;
+        if (static_cast<size_t>(layer) >= layer_filled.size())
+            layer_filled.resize(static_cast<size_t>(layer) + 1);
+        layer_filled[static_cast<size_t>(layer)] = true;
+    }
     void skip(NameFate fate) {
         ++skipped;
         if (fate == NameFate::Vision)
@@ -448,7 +455,7 @@ bool assign_layer_weight(const ApplyFlags& f, Model& model, const std::string& n
                                           layer.kv_ckpt_v_scale);
     if (matched) {
         IMP_LOG_DEBUG("  assigned: %s -> layer %d", name.c_str(), layer_idx);
-        ++tally.assigned;
+        tally.layer_assigned(layer_idx);
     } else {
         weight_map_report::name("unrecognised layer weight", name, tally.stats.unrecognised);
         tally.unrecognised();
@@ -615,6 +622,10 @@ bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string
 
     tally.stats.total = tally.skipped;
     skip_stats_ = tally.stats;
+    tally.layer_filled.resize(model.layers_.size());
+    const auto gap = std::ranges::find(tally.layer_filled, false);
+    first_empty_layer_ = gap == tally.layer_filled.end() ? -1
+                                                         : static_cast<int>(gap - tally.layer_filled.begin());
     log_apply_summary(arch_, model, tally);
 
     // Vision tower, when the config loader recognised one: same shard map as the LM, own mapper.
@@ -637,6 +648,14 @@ bool WeightMap::apply_weights(Model& model, const std::unordered_map<std::string
 
     warn_missing_essentials(model);
     return true;
+}
+
+bool WeightMap::has_empty_layer(int n_layers) const {
+    if (first_empty_layer_ >= 0)
+        IMP_LOG_ERROR(
+            "SafeTensors: layer %d of %d has no weights: incomplete checkpoint or a stray layer name",
+            first_empty_layer_, n_layers);
+    return first_empty_layer_ >= 0;
 }
 
 }  // namespace imp
