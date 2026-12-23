@@ -442,10 +442,11 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
         shim_req.headers.erase("content-length");
 
         ChatRequestContext ctx;
-        g_in_anthropic_shim = true;  // suppress inner request-log (we log here)
-        bool ok = parse_chat_request_params(shim_req, res, state, ctx) &&
-                  snapshot_state_and_tokenize_(res, state, ctx);
-        g_in_anthropic_shim = false;
+        const bool ok = [&] {
+            const ShimScope shim;  // suppress the inner request log
+            return parse_chat_request_params(shim_req, res, state, ctx) &&
+                   snapshot_state_and_tokenize_(res, state, ctx);
+        }();
         if (!ok) {
             forward_as_anthropic_error(res, res, request_id);
             return;
@@ -515,9 +516,10 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
     shim_req.headers.erase("content-length");
 
     httplib::Response shim_res;
-    g_in_anthropic_shim = true;
-    handle_chat_completions(shim_req, shim_res, state);
-    g_in_anthropic_shim = false;
+    {
+        const ShimScope shim;
+        handle_chat_completions(shim_req, shim_res, state);
+    }
 
     // httplib::Response defaults status to -1 (auto-promotes to 200 only at send time): any other
     // non-200 status set by the inner handle_chat_completions shim is a real error to forward.

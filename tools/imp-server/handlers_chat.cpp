@@ -236,10 +236,11 @@ void handle_count_tokens(const httplib::Request& req, httplib::Response& res, Se
 
     ChatRequestContext ctx;
     httplib::Response shim_res;
-    g_in_anthropic_shim = true;  // suppress inner request-log entries
-    bool ok = parse_chat_request_params(shim_req, shim_res, state, ctx) &&
-              snapshot_state_and_tokenize_(shim_res, state, ctx);
-    g_in_anthropic_shim = false;
+    const bool ok = [&] {
+        const ShimScope shim;  // suppress the inner request log
+        return parse_chat_request_params(shim_req, shim_res, state, ctx) &&
+               snapshot_state_and_tokenize_(shim_res, state, ctx);
+    }();
 
     if (!ok) {
         // Tokenization itself may have succeeded with only a post-tokenize

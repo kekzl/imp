@@ -5,6 +5,7 @@
 
 #include "handlers.h"
 #include "logit_bias.h"
+#include "channel_split.h"
 #include "reasoning_split.h"
 #include "sampling_fields.h"
 #include "spec_usage_keys.h"
@@ -365,6 +366,15 @@ inline nlohmann::ordered_json prompt_tokens_details_(const std::shared_ptr<imp::
 // handle_chat_completions, suppressing the inner request-log entry so the call logs once.
 extern thread_local bool g_in_anthropic_shim;
 
+// Sets it for a scope: a throw out of the inner handler (a bad_alloc, a parser) must not leave the thread
+// silent.
+struct ShimScope {
+    ShimScope() { g_in_anthropic_shim = true; }
+    ~ShimScope() { g_in_anthropic_shim = false; }
+    ShimScope(const ShimScope&) = delete;
+    ShimScope& operator=(const ShimScope&) = delete;
+};
+
 // Set by the non-streaming path to the stop sequence that ended the
 // generation, empty otherwise. Read by the Anthropic shim, which cannot
 // recover it from the OpenAI body (#1550).
@@ -510,6 +520,7 @@ bool answer_refusal_before_stream_(httplib::Response& res, const ServerState& st
 // The reasoning/content splitter both transports run (stream_driver.cpp). use_reasoning allows
 // SCAN (the model decides); ctx.snap.enable_thinking starts in REASONING.
 imp::server::StreamReasoningSplitter make_think_splitter_(const ChatRequestContext& ctx, bool use_reasoning);
+imp::server::ChannelSplitter make_channel_splitter_(const ChatRequestContext& ctx, const ServerState& state);
 // Non-streaming stop sequences match the answer only when the request has stops and a reasoning
 // split applies: Harmony (final channel) or deepseek (that splitter).
 bool stops_skip_reasoning_(const ChatRequestContext& ctx, const ServerState& state);

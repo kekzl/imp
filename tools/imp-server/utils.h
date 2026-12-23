@@ -326,9 +326,6 @@ using imp::extract_reasoning;  // src/model/think_split.h, shared with imp-cli (
 // and both-tags emission variants.
 void strip_channel_headers(std::string& text);
 
-// Channel-aware split: parses Gemma-4 "<|channel>NAME[<channel|>]BODY..." segments into
-// reasoning ("thought" channel) and content ("final" channel plus any pre-channel text), each
-// trimmed, markers stripped.
 // HarmonyToolCall: one Harmony tool call (<|channel|>commentary to=functions.NAME
 // ...<|message|>{args}<|call|>); only split_harmony_channels() fills it.
 struct HarmonyToolCall {
@@ -337,15 +334,14 @@ struct HarmonyToolCall {
 };
 
 struct ChannelSegments {
-    std::string reasoning;  // "thought" channel(s)
-    std::string content;    // "final" channel(s) + un-channeled text
+    std::string reasoning;  // analysis / commentary
+    std::string content;    // final
     std::string other;      // any unrecognised channel name (debug)
     // Harmony only: bodies addressed to a function recipient. These used to
     // land in `other`, which nothing reads, so a gpt-oss tool call was
     // silently dropped and the response carried an empty content (#1716).
     std::vector<HarmonyToolCall> tool_calls;
 };
-ChannelSegments split_channel_segments(const std::string& text);
 
 // split_harmony_channels (gpt-oss): parses "<|channel|>NAME<|message|>BODY<|end|>" blocks (and
 // the <|start|>role plumbing between them) into reasoning (analysis/commentary) vs content

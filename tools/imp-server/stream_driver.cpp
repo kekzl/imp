@@ -42,6 +42,14 @@ imp::server::StreamReasoningSplitter make_think_splitter_(const ChatRequestConte
     return split;
 }
 
+imp::server::ChannelSplitter make_channel_splitter_(const ChatRequestContext& ctx, const ServerState& state) {
+    const int32_t tool_open = ctx.params.has_tools && ctx.snap.channel_open_id >= 0
+                                  ? ctx.snap.tok->find_token("<|tool_call>")
+                                  : -1;
+    return {ctx.snap.channel_open_id, ctx.snap.channel_close_id, tool_open,
+            state.default_args.reasoning_format != "none"};
+}
+
 const char* nonstream_should_stop_(ServerState& state, ServerRequest& sr,
                                    std::chrono::steady_clock::time_point start,
                                    const std::function<bool()>& client_gone) {
@@ -61,9 +69,11 @@ const char* nonstream_should_stop_(ServerState& state, ServerRequest& sr,
 }
 
 bool stops_skip_reasoning_(const ChatRequestContext& ctx, const ServerState& state) {
-    return !ctx.params.stop_sequences.empty() && (imp::server::channel_protocol(ctx.snap.tpl_family) ||
-                                                  ((ctx.snap.is_think_model || ctx.snap.enable_thinking) &&
-                                                   state.default_args.reasoning_format == "deepseek"));
+    return !ctx.params.stop_sequences.empty() &&
+           (imp::server::channel_protocol(ctx.snap.tpl_family) ||
+            (ctx.snap.channel_open_id >= 0 && state.default_args.reasoning_format != "none") ||
+            ((ctx.snap.is_think_model || ctx.snap.enable_thinking) &&
+             state.default_args.reasoning_format == "deepseek"));
 }
 
 bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerState& state,
@@ -125,9 +135,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     Utf8Stitch utf8_stitch;
     OutputMarkerState marker_state;
 
-    // Gemma-4 channel filter state: when we see <|channel> or <channel|>,
-    // skip tokens until the next newline (the channel header).
-    bool channel_header_active = false;
+    imp::server::ChannelSplitter channels = make_channel_splitter_(ctx, state);
 
     // gpt-oss Harmony streaming filter: routes analysis/commentary channels to the reasoning sink,
     // final to content, stripping control markers and <|start|>role plumbing. hm_buf holds the
@@ -522,6 +530,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
             if (!hm_in_msg)  // role text / inter-block plumbing
                 continue;
             if (hm_call_open || hm_channel != "final") {
+                out.n_reasoning_tokens += !hm_call_open && d.harmony_reasoning_on ? 1 : 0;
                 hm_buf += piece;
                 if (!hm_flush(/*force=*/false))
                     return false;
@@ -531,24 +540,16 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
             // per-token logprobs apply (both skipped Harmony: stop never matched, logprobs empty).
         }
 
-        // Gemma-4 channel filter strips "<|channel>NAME\n" headers; `<channel|>` is a channel-switch
-        // marker - strip the token but do NOT scan-until-newline after it, since some quants (Q5_K_M)
-        // emit the answer directly with no following newline.
-        if (ctx.snap.channel_open_id >= 0) {
-            if (channel_header_active) {
-                if (token == ctx.snap.channel_newline_id || (!piece.empty() && piece.back() == '\n')) {
-                    channel_header_active = false;
-                }
+        // Gemma-4 channels: the thought is reasoning, header and markers go.
+        if (channels.active()) {
+            auto ch = channels.feed(std::move(piece), token);
+            if (channels.splits())
+                out.n_reasoning_tokens = channels.reasoning_tokens();
+            if (!ch.reasoning.empty() && !d.emit_reasoning(ch.reasoning))
+                return false;
+            if (ch.content.empty())
                 continue;
-            }
-            if (token == ctx.snap.channel_open_id) {
-                channel_header_active = true;
-                continue;
-            }
-            if (token == ctx.snap.channel_close_id) {
-                // Drop just the marker; the next token is body.
-                continue;
-            }
+            piece = std::move(ch.content);
         }
 
         // Reasoning/content demux (DeepSeek <think>): routes reasoning to the dialect's reasoning sink,
@@ -644,9 +645,21 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     // reasoning_truncated: max_tokens exhausted while still reasoning, no content produced
     // (finish=="length" only - a model that hit EOS naturally mid-think already delivered its
     // reasoning). The chat dialect surfaces a notice on this flag.
-    out.reasoning_truncated = think_active && think_split.phase() == imp::server::ThinkPhase::REASONING &&
+    const bool still_reasoning = channels.in_reasoning() ||
+                                 (think_active && think_split.phase() == imp::server::ThinkPhase::REASONING);
+    out.reasoning_truncated = still_reasoning && !(channels.active() && out.content_emitted) &&
                               utf8_buf.empty() && think_tail.empty() && pending_text.empty() && finish &&
                               std::strcmp(finish, "length") == 0;
+
+    // SCAN never decided (a short reply with tools): its text is the answer and met no stop check yet.
+    if (!think_tail.empty() && !stop_sequences.empty() && !text_stop_matched && !tool_filter.mid_tool()) {
+        const auto hd = imp::stream::holdback_decision(think_tail, 0, stop_sequences);
+        if (hd.complete_match) {
+            think_tail.resize(hd.flush_len);
+            out.stop_sequence = stop_sequences[static_cast<size_t>(hd.matched_index)];
+            finish = "stop";
+        }
+    }
 
     // Held bytes leave in stream order: the stop holdback (oldest), then the tool filter's unclosed
     // call text, then the splitter tail (newest). The holdback went last before: an unclosed call

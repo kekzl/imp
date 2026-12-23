@@ -506,10 +506,11 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
         shim_req.headers.erase("content-length");
 
         ChatRequestContext ctx;
-        g_in_anthropic_shim = true;  // suppress inner request-log (we log here)
-        bool ok = parse_chat_request_params(shim_req, res, state, ctx) &&
-                  snapshot_state_and_tokenize_(res, state, ctx);
-        g_in_anthropic_shim = false;
+        const bool ok = [&] {
+            const ShimScope shim;  // suppress the inner request log
+            return parse_chat_request_params(shim_req, res, state, ctx) &&
+                   snapshot_state_and_tokenize_(res, state, ctx);
+        }();
         if (!ok)
             return;  // parse/snapshot set an OpenAI-shaped error (same envelope)
         ctx.queued_lease = admit_queued_tokens(req.path, res, state.queued_tokens, ctx.snap.n_prompt_tokens,
@@ -565,9 +566,10 @@ void handle_responses(const httplib::Request& req, httplib::Response& res, Serve
     shim_req.headers.erase("content-length");
 
     httplib::Response shim_res;
-    g_in_anthropic_shim = true;
-    handle_chat_completions(shim_req, shim_res, state);
-    g_in_anthropic_shim = false;
+    {
+        const ShimScope shim;
+        handle_chat_completions(shim_req, shim_res, state);
+    }
 
     if (shim_res.status >= 400) {
         // Same error envelope — forward as-is.

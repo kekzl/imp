@@ -2,13 +2,14 @@
 // exercised indirectly via degen_suite against a live server, where the NUL-leak (#510) and
 // think-leak classes lived. Pins pure text-level contracts on CPU: sse_chunk byte-compatible
 // with SSEChunkWriter's hot-path envelope, json_escape_into, no NUL byte ever reaches a delta,
-// extract_reasoning, strip_think_block/strip_channel_headers/split_channel_segments.
+// extract_reasoning, strip_think_block/strip_channel_headers/ChannelSplitter.
 
 #include <gtest/gtest.h>
 
 #include <string>
 #include <vector>
 
+#include "channel_split.h"    // tools/imp-server/channel_split.h
 #include "utils.h"            // tools/imp-server/utils.h
 #include <httplib.h>          // httplib::DataSink (bind_sink)
 #include "client_error_log.h"  // tools/imp-server/client_error_log.h
@@ -213,31 +214,76 @@ TEST(ExtractReasoning, ForcedCloseThenModelCloseAgainLeavesNoMarker) {
 // Gemma-4 channel split
 // ---------------------------------------------------------------------------
 
-TEST(ChannelSplit, ThoughtAndFinalSeparate) {
-    auto seg = split_channel_segments("<|channel>thought\nlet me think...\n<|channel>final\nParis.");
-    EXPECT_NE(seg.reasoning.find("let me think..."), std::string::npos);
-    EXPECT_NE(seg.content.find("Paris."), std::string::npos);
-    EXPECT_EQ(seg.content.find("let me think"), std::string::npos);
-    EXPECT_TRUE(seg.other.empty());
+// Gemma-4 channels, fed per token as both server paths do. 100 = <|channel>, 101 = <channel|>, 102 =
+// <|tool_call>.
+struct ChannelRun {
+    std::string content, reasoning;
+    int reasoning_tokens = 0;
+    bool in_reasoning = false;
+};
+static ChannelRun run_channels(const std::vector<std::string>& pieces, bool split = true) {
+    imp::server::ChannelSplitter ch(100, 101, 102, split);
+    ChannelRun out;
+    for (const auto& p : pieces) {
+        const int32_t id = p == "<|channel>" ? 100 : p == "<channel|>" ? 101 : p == "<|tool_call>" ? 102 : 7;
+        auto r = ch.feed(p, id);
+        out.content += r.content;
+        out.reasoning += r.reasoning;
+    }
+    out.reasoning_tokens = ch.reasoning_tokens();
+    out.in_reasoning = ch.in_reasoning();
+    return out;
 }
 
-TEST(ChannelSplit, PreChannelTextIsContent) {
-    auto seg = split_channel_segments("hello there");
-    EXPECT_EQ(seg.reasoning, "");
-    EXPECT_NE(seg.content.find("hello there"), std::string::npos);
+TEST(ChannelSplit, ThoughtIsReasoningAndTheCloserOpensTheAnswer) {
+    const auto r = run_channels(
+        {"<|channel>", "thought", "\n", "let me", " think", "<channel|>", "\n", "Paris."});
+    EXPECT_EQ(r.reasoning, "let me think");
+    EXPECT_EQ(r.content, "Paris.");
+    EXPECT_EQ(r.reasoning_tokens, 2);
+    EXPECT_FALSE(r.in_reasoning);
 }
 
-TEST(ChannelSplit, UnknownChannelGoesToOther) {
-    auto seg = split_channel_segments("<|channel>commentary\nmeta text\n<|channel>final\nanswer");
-    EXPECT_NE(seg.other.find("meta text"), std::string::npos);
-    EXPECT_NE(seg.content.find("answer"), std::string::npos);
-    EXPECT_EQ(seg.content.find("meta text"), std::string::npos);
+TEST(ChannelSplit, FinalChannelIsContentAndAnalysisIsReasoning) {
+    const auto r = run_channels({"<|channel>", "analysis\n", "deep dive", "<|channel>", "final", "\n", "ok"});
+    EXPECT_EQ(r.reasoning, "deep dive");
+    EXPECT_EQ(r.content, "ok");
 }
 
-TEST(ChannelSplit, AnalysisCountsAsReasoning) {
-    auto seg = split_channel_segments("<|channel>analysis\ndeep dive\n<|channel>final\nok");
-    EXPECT_NE(seg.reasoning.find("deep dive"), std::string::npos);
-    EXPECT_NE(seg.content.find("ok"), std::string::npos);
+// Q5_K_M closes the header without a newline: the old stream filter skipped on to the next newline.
+TEST(ChannelSplit, HeaderWithoutNewlineKeepsTheAnswer) {
+    const auto r = run_channels({"<|channel>", "thought", "<channel|>", "391", " is it\n", "bye"});
+    EXPECT_EQ(r.reasoning, "");
+    EXPECT_EQ(r.content, "391 is it\nbye");
+}
+
+TEST(ChannelSplit, PlainTextPassesUnchanged) {
+    EXPECT_EQ(run_channels({" hello", " there\n"}).content, " hello there\n");
+}
+
+TEST(ChannelSplit, UnknownChannelIsDropped) {
+    const auto r = run_channels(
+        {"<|channel>", "commentary", "\n", "meta", "<|channel>", "final", "\n", "answer"});
+    EXPECT_EQ(r.content, "answer");
+    EXPECT_EQ(r.reasoning, "");
+}
+
+TEST(ChannelSplit, ACutThoughtStaysOpen) {
+    const auto r = run_channels({"<|channel>", "thought", "\n", "hmm"});
+    EXPECT_TRUE(r.in_reasoning);
+    EXPECT_EQ(r.content, "");
+}
+
+TEST(ChannelSplit, AToolCallEndsAnUnclosedThought) {
+    const auto r = run_channels({"<|channel>", "thought", "\n", "call it", "<|tool_call>", "call:f{}"});
+    EXPECT_EQ(r.reasoning, "call it");
+    EXPECT_EQ(r.content, "<|tool_call>call:f{}");
+}
+
+TEST(ChannelSplit, ReasoningFormatNoneKeepsEveryBody) {
+    const auto r = run_channels({"<|channel>", "thought", "\n", "a ", "<channel|>", "b"}, /*split=*/false);
+    EXPECT_EQ(r.content, "a b");
+    EXPECT_EQ(r.reasoning, "");
 }
 
 TEST(StripChannelHeaders, HeadersGoneBodyStays) {
