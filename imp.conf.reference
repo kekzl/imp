@@ -29,7 +29,7 @@ deterministic_gemm   = false
 # Legacy env: IMP_DETERMINISTIC=1. Costs a little throughput; off by default.
 deterministic        = false
 # CUDA Graph capture: "auto" picks per-model based on architecture support;
-# "always" forces capture (fails for MoE with D2H routing); "never" disables.
+# "always" is read as "auto"; "never" disables.
 cuda_graphs          = "auto"
 # Capture prefill into a CUDA graph too (default ON since 2026-05-17).
 # Auto-disabled when the model's prefill path is uncapturable.
@@ -53,7 +53,7 @@ prefill_snapshot_in_pass = true
 # CLI flag and a per-request "max_batch_size" override take precedence.
 max_batch_size       = 0
 # Prefill chunk size. -1 = per-arch default (2048 where chunked prefill is
-# supported, 0 otherwise), 0 = no chunking. Sets the TTFT/ITL trade for every
+# supported, 8192 with host-resident experts, 0 otherwise), 0 = no chunking. Sets the TTFT/ITL trade for every
 # prefill: chunked prefill re-reads every weight once per chunk, so 512-token
 # chunks cost NVFP4-MoE -43 % prefill at pp4096 against 2048. A --prefill-chunk
 # CLI value wins over this. Had no key at all until #1645, while the cap below
@@ -431,15 +431,15 @@ expert_cache_debug_parity = false
 # cache holds, and on the host-offload path that is the dominant lever:
 # Qwen3-30B-A3B-Q4_K_M, all experts host-resident, 256 cold decode tokens —
 #   5%  ->  24 slots/layer, 36.6% hit, 10.51 tok/s
-#  15%  ->  73            , 74.1%    , 20.99   (default)
+#  15%  ->  73            , 74.1%    , 20.99
 #  30%  -> 146            , 89.4%    , 30.51
 #  50%  -> 244            , 96.2%    , 51.86
-# Raise it when the KV pool and weight caches do not need the room; the
-# default stays conservative because they usually do.
-# Auto (0) on host-resident NVFP4 experts also takes the KV room a runtime.max_seq_len x
+# 0 = auto (default): 55 % with host-resident NVFP4 experts, 15 % otherwise. A fixed 15 left Flash-Next
+# 0 usable slots and refused the load.
+# Auto on host-resident NVFP4 experts also takes the KV room a runtime.max_seq_len x
 # max_batch_size below the default context leaves unused: Flash-Next at 32768 x 1 +2304 MiB,
 # 386 -> 441 slots/layer, tg512 88.3 -> 92.6 tok/s.
-expert_cache_budget_pct = 15
+expert_cache_budget_pct = 0
 # Per-process MoE workspace reserve override in MiB (0 = computed default).
 reserve_mib          = 0
 # Pin host-resident experts in page-locked memory. Decode is unaffected (cache
@@ -514,7 +514,7 @@ fp8_smallm_m1 = true
 # FP8 x FP8 activations quantize with the checkpoint's static input_scale. false (or a checkpoint
 # without one): per-token dynamic scales on the own GEMMs, a row never depends on its batch neighbours.
 fp8_static_act_scale = true
-# Batched-decode (n>1) LM head via a single CUTLASS NVFP4 GEMM instead of the
+# Batched-decode (n>1) LM head via a single NVFP4 tile GEMM instead of the
 # FP16-activation batched-M GEMV: reads the LM-head weight once per batch but
 # forces NVFP4 activations on the final logits. +8% aggregate concurrent decode
 # @16; PPL +1.9-2.1% on MoE/hybrid, +0.2-0.5% (noise-level) on dense. Default ON
@@ -528,11 +528,11 @@ nvfp4_lm_head_cutlass = true
 # does every head wider than 2048 (Qwen3-8B 264 tok/s screened, 295 without).
 lm_head_screen = true
 # Batched-decode LM head at n <= 32 on the small-M mxf4nvf4 kernel (FP32 logits,
-# norm-fused activation quantize) ahead of the CUTLASS 128-row tile: Qwen3-14B
-# at 32 streams 365 us per step on CUTLASS against a 268 us weight floor.
+# norm-fused activation quantize) ahead of the 128-row tile GEMM: Qwen3-14B
+# at 32 streams 365 us per step on that tile (CUTLASS then) against a 268 us weight floor.
 nvfp4_lm_head_smallm = true
 # NVFP4 prefill copies of the full-precision GDN projections ("false", "all",
-# or a comma list of in|gate|out): rows M>32 run the CUTLASS W4A4 GEMM instead
+# or a comma list of in|gate|out): rows M>32 run the own W4A4 tile GEMM instead
 # of cuBLAS FP16 (~320 TFLOPS on sm_120). Decode and M<=32 keep FP16 / the FP8
 # sidecar. Default "in": pp4096 +7.7% (Qwen3.6-35B) / +12.3% (Qwen3.8-27B) for
 # PPL +0.68% / +0.56%. gate +0.60%, out +1.98%, all +4.25% PPL stay opt-in.
@@ -691,8 +691,7 @@ otlp_service_name = "imp-server"
 
 [warm_cache]
 # On-disk warm weight cache: the first fully-cold model load persists its
-# converted weight buffers next to the model (".impwcache" / ".imp_warm_cache");
-# later boots restore them and skip the conversion work. Raw quant payloads are
+# converted weight buffers under `dir` below (".impwcache" files); later boots restore them and skip the conversion work. Raw quant payloads are
 # never duplicated (the model file already holds them), so the cache is tiny
 # for GGUF quants / NVFP4 SafeTensors and ~model-size only for BF16-dense
 # checkpoints. Stale caches (model file changed) are ignored automatically.
@@ -723,14 +722,15 @@ mmproj               = ""
 # n-gram (prompt-lookup) speculative decoding: drafts come from suffix
 # matches against the request's own prompt+output — no draft model. Greedy
 # verify accepts the longest matching prefix, so output stays a faithful
-# greedy decode. Batch-1, greedy sampling, non-recurrent models only
-# (SSM/GDN hybrids gate off automatically — their state cannot rewind);
+# greedy decode. Batch-1; sampled requests: `sampled` below. GDN/SSM hybrids verify from a state
+# snapshot (`hybrid`), except LFM2 and Kimi-Linear, which write none;
 # disables the async decode graph loop while on. Wins on repetition-heavy
 # (agent/code/RAG) workloads; ~neutral on free-form prose. Default-ON.
 ngram                = true
 # Sampled requests (temperature > 0) speculate too: each verify row draws with the eager seed and a
-# draft token is kept while the draw equals it (exact for one token per row). Dense models only: MoE
-# and GDN-hybrid verify chunks shift the distribution (docs/LIMITATIONS.md). false = greedy only.
+# draft token is kept while the draw equals it (exact for one token per row). Dense models and GDN
+# hybrids; most MoE models are refused, their verify chunks shift the distribution (docs/LIMITATIONS.md).
+# false = greedy only.
 sampled              = true
 # Sampled constrained requests (json_schema, json_object, regex, grammar, enforced tool calls)
 # speculate too: each verify row is masked in the FSM state after the drafts before it, then drawn as

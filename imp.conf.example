@@ -56,8 +56,8 @@
 # ngram                = true
 
 [moe]
-# Share of free VRAM (percent, 1..90) the expert LRU cache may claim.
-# expert_cache_budget_pct = 15
+# Share of free VRAM (percent, 1..90) the expert LRU cache may claim, 0 = auto (55 host-resident NVFP4, else 15).
+# expert_cache_budget_pct = 0
 # Host expert tier cap in MiB: 0 = auto from host RAM, -1 = off.
 # host_expert_pool_mib = 0
 # Pin host-resident experts in page-locked memory (prefill transfers only).

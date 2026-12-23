@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -50,12 +51,14 @@ const T* unboxed(const cfg::SectionBox<T>* s) {
 
 struct KeyField {
     std::string key;
+    std::string reference;  // as written in imp.conf.reference
     std::string (*get)(const RuntimeConfig&);
     std::vector<std::string> (*candidates)(const RuntimeConfig&);
 };
 
-#define IMP_CONFIG_KEY(section, name)                                                                    \
-    KeyField{#section "." #name, [](const RuntimeConfig& c) { return show(unboxed(&c.section)->name); }, \
+#define IMP_CONFIG_KEY(section, name, value)                                         \
+    KeyField{#section "." #name, value,                                              \
+             [](const RuntimeConfig& c) { return show(unboxed(&c.section)->name); }, \
              [](const RuntimeConfig& c) { return probes(unboxed(&c.section)->name); }},
 const std::vector<KeyField> kKeys = {
 #include "config_example_keys.inc"
@@ -104,6 +107,28 @@ TEST(ConfigBindings, EveryExampleKeyMovesOnlyItsOwnField) {
         bound += moved;
     }
     std::printf("ConfigBindings: %zu of %zu example keys move their own field\n", bound, kKeys.size());
+}
+
+// The reference is a file of defaults: loading it changes no field. 2026-12-23: it set
+// moe.expert_cache_budget_pct to 15 while the default is 0 (auto, 55 % on host-resident experts).
+TEST(ConfigBindings, ReferenceFileHoldsTheDefaults) {
+    const std::string path = ::testing::TempDir() + "imp_conf_reference_values.conf";
+    {
+        std::ofstream out(path);
+        std::string section;
+        for (const KeyField& k : kKeys) {
+            const size_t dot = k.key.find('.');
+            if (k.key.substr(0, dot) != section)
+                out << "[" << (section = k.key.substr(0, dot)) << "]\n";
+            out << k.key.substr(dot + 1) << " =" << k.reference << "\n";
+        }
+    }
+    RuntimeConfig loaded;
+    ASSERT_TRUE(loaded.load_from_file(path));
+    std::remove(path.c_str());
+    const auto want = snapshot(RuntimeConfig{});
+    for (const auto& [key, value] : snapshot(loaded))
+        EXPECT_EQ(value, want.at(key)) << key << ": imp.conf.reference differs from the code default";
 }
 
 }  // namespace
