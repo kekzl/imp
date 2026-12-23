@@ -10,6 +10,7 @@
 #include "runtime/config.h"
 #include "core/dispatch_policy.h"
 #include "runtime/vram_budget.h"
+#include "core/config/speculative.h"
 #include "core/cuda_raii.h"
 #include "core/logging.h"
 #include "exec/expert_batch_policy.h"
@@ -90,6 +91,18 @@ void retain_async_pool_memory() {
     }
 }
 
+// The block drafter loads after the upload: a MoE placement that does not charge it keeps every expert on the
+// card and leaves the KV pool nothing. Dense weights have no such choice, 0.
+size_t drafter_reserve(const Model& model, const RuntimeConfig& rc, size_t state_bytes_per_slot) {
+    const auto& mcfg = model.config();
+    const std::string& dir = rc.speculative->dspark_model;
+    if (dir.empty() || mcfg.n_experts <= 0)
+        return 0;
+    return drafter_reserve_bytes(model_source_bytes(dir), static_cast<size_t>(mcfg.vocab_size) * mcfg.d_model,
+                                 state_bytes_per_slot, cfg::kSpecBlockSnapSlabs,
+                                 vram_allocator_headroom(vram_budget_total_bytes()));
+}
+
 // The weight-upload reserve as a function of max_batch_size (memory/upload_reserve.h):
 // workspace + capped KV + SSM/GDN state slots + recurrent snapshot store + 256 MiB safety.
 UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, const RuntimeConfig& rc,
@@ -113,8 +126,10 @@ UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, co
     const size_t total_vram = vram_budget_total_bytes();  // 0 on a failed query: no KV cap
     // MoE > 16 experts: all-GPU experts (decode fast path, graph capture) win over a big KV reserve.
     r.kv_cap_bytes = total_vram / ((mcfg.n_experts > 16) ? 10 : 5);
-    if (mcfg.ssm_inner_size <= 0)
+    if (mcfg.ssm_inner_size <= 0) {
+        r.fixed_bytes += drafter_reserve(model, rc, 0);
         return r;
+    }
     int n_ssm = 0;
     for (int i = 0; i < model.executed_layers(); i++)
         if (model.executed_layer(i).ssm_in.data != nullptr)
@@ -133,6 +148,7 @@ UploadReserve upload_reserve_for(const Model& model, const EngineConfig& cfg, co
     // Recurrent-snapshot store (hybrid prefix caching): pre-allocated eagerly at KV-cache init.
     if (cfg.use_prefix_caching || rc.server.prefix_cache)
         r.fixed_bytes += static_cast<size_t>(std::max(rc.server.recurrent_snapshot_mb, 0)) << 20;
+    r.fixed_bytes += drafter_reserve(model, rc, r.state_bytes_per_slot);
     return r;
 }
 
