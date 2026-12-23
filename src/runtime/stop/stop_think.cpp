@@ -176,8 +176,10 @@ void StopAndSnapshot::fill_sampling_params(Request& req, InferenceState& state) 
     state.dry_base = req.dry_base;
     state.dry_allowed_length = req.dry_allowed_length;
     state.dry_penalty_last_n = req.dry_penalty_last_n;
-    if (req.dry_multiplier > 0.0f && !req.output_tokens.empty())
-        state.host_penalty_tokens = req.output_tokens.data();
+    // Unconditional: a batched row starts as a copy of row 0's state.
+    const bool dry = req.dry_multiplier > 0.0f && !req.output_tokens.empty();
+    state.host_penalty_tokens = dry ? req.output_tokens.data() : nullptr;
+    state.n_host_penalty_tokens = dry ? static_cast<int>(req.output_tokens.size()) : 0;
     state.mirostat = req.mirostat;
     state.mirostat_tau = req.mirostat_tau;
     state.mirostat_eta = req.mirostat_eta;

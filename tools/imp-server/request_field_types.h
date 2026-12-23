@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -124,6 +125,26 @@ inline std::string out_of_range_message(const nlohmann::ordered_json& body) {
         return buf;
     }
     return "";
+}
+
+// A constraint or stop field of the wrong type used to be skipped: 200 and unconstrained text. "" or the 400.
+inline std::string constraint_type_message(const nlohmann::ordered_json& body) {
+    const auto wrong = [&](const char* key, const char* want, auto ok) -> std::string {
+        const auto it = body.find(key);
+        if (it == body.end() || it->is_null() || ok(*it))
+            return "";
+        return std::string("\"") + key + "\" must be " + want + ", got " + it->type_name();
+    };
+    const auto is_string = [](const auto& v) { return v.is_string(); };
+    if (std::string m = wrong("response_format", "an object", [](const auto& v) { return v.is_object(); });
+        !m.empty())
+        return m;
+    for (const char* key : {"guided_regex", "grammar", "guided_grammar"})
+        if (std::string m = wrong(key, "a string", is_string); !m.empty())
+            return m;
+    return wrong("stop", "a string or an array of strings", [&](const auto& v) {
+        return v.is_string() || (v.is_array() && std::all_of(v.begin(), v.end(), is_string));
+    });
 }
 
 // Integer request field in [lo, hi] (S-15): get<int>() on 1e10 is UB (float-cast-overflow), on

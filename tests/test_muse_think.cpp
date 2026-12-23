@@ -145,3 +145,22 @@ TEST(MuseThink, ProtocolMarkersAreSampleable) {
     EXPECT_TRUE(has(mf::kBos));
     EXPECT_TRUE(has(200018)) << "<|finetune_right_pad|>";
 }
+
+// The sampler's DRY history: no other penalty is needed, and a row copied from one with DRY starts clean.
+TEST(FillSamplingParams, DryHasItsOwnHistoryLength) {
+    Policy p;
+    p.req.dry_multiplier = 0.8f;
+    imp::InferenceState st;
+    p.stop.fill_sampling_params(p.req, st);
+    EXPECT_FALSE(st.dry_active());
+    p.req.output_tokens = {5, 6, 5, 6};
+    p.stop.fill_sampling_params(p.req, st);
+    EXPECT_TRUE(st.dry_active());
+    EXPECT_EQ(st.n_host_penalty_tokens, 4);
+    EXPECT_EQ(st.n_penalty_tokens, 0);
+    imp::Request plain;
+    plain.output_tokens = {1};
+    p.stop.fill_sampling_params(plain, st);
+    EXPECT_FALSE(st.dry_active());
+    EXPECT_EQ(st.host_penalty_tokens, nullptr);
+}

@@ -738,10 +738,8 @@
    }
   },
   "top_k=2.7": {
-   "params": {
-    "top_k": 2,
-    "top_k_explicit": true
-   }
+   "status": 400,
+   "error": "\"top_k\" must be an integer"
   },
   "top_k=65": {
    "params": {
@@ -762,10 +760,8 @@
    }
   },
   "top_k=4294967297": {
-   "params": {
-    "top_k": 1,
-    "top_k_explicit": true
-   }
+   "status": 400,
+   "error": "\"top_k\" must be at most 2147483647"
   },
   "top_k=\"x\"": {
    "status": 400,
@@ -816,13 +812,11 @@
    }
   },
   "seed=-2147483648": {
-   "params": {
-    "seed": -2147483648
-   }
+   "params": {}
   },
   "seed=4294967297": {
    "params": {
-    "seed": 1
+    "seed": 3
    }
   },
   "seed=\"x\"": {
@@ -830,9 +824,8 @@
    "error": "\"seed\" must be a number, got string"
   },
   "seed=false": {
-   "params": {
-    "seed": 0
-   }
+   "status": 400,
+   "error": "\"seed\" must be a number, got boolean"
   },
   "priority=0": {
    "params": {}
@@ -858,9 +851,8 @@
    }
   },
   "priority=2.7": {
-   "params": {
-    "priority": 2
-   }
+   "status": 400,
+   "error": "\"priority\" must be an integer"
   },
   "priority=65": {
    "params": {
@@ -878,9 +870,8 @@
    }
   },
   "priority=4294967297": {
-   "params": {
-    "priority": 1
-   }
+   "status": 400,
+   "error": "\"priority\" must be at most 2147483647"
   },
   "priority=\"x\"": {
    "status": 400,
@@ -913,9 +904,8 @@
    }
   },
   "repeat_last_n=2.7": {
-   "params": {
-    "repeat_last_n": 2
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be an integer"
   },
   "repeat_last_n=65": {
    "params": {
@@ -933,9 +923,8 @@
    }
   },
   "repeat_last_n=4294967297": {
-   "params": {
-    "repeat_last_n": 1
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be at most 2147483647"
   },
   "repeat_last_n=\"x\"": {
    "status": 400,
@@ -970,7 +959,8 @@
    }
   },
   "dry_allowed_length=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be an integer"
   },
   "dry_allowed_length=65": {
    "params": {
@@ -988,9 +978,8 @@
    }
   },
   "dry_allowed_length=4294967297": {
-   "params": {
-    "dry_allowed_length": 1
-   }
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be at most 2147483647"
   },
   "dry_allowed_length=\"x\"": {
    "status": 400,
@@ -1025,9 +1014,8 @@
    }
   },
   "dry_penalty_last_n=2.7": {
-   "params": {
-    "dry_penalty_last_n": 2
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be an integer"
   },
   "dry_penalty_last_n=65": {
    "params": {
@@ -1045,9 +1033,8 @@
    }
   },
   "dry_penalty_last_n=4294967297": {
-   "params": {
-    "dry_penalty_last_n": 1
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be at most 2147483647"
   },
   "dry_penalty_last_n=\"x\"": {
    "status": 400,
@@ -1060,49 +1047,40 @@
    "params": {}
   },
   "mirostat=1": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-1": {
-   "params": {
-    "mirostat": -1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=3": {
-   "params": {
-    "mirostat": 3
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=7": {
-   "params": {
-    "mirostat": 7
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2.7": {
-   "params": {
-    "mirostat": 2
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be an integer"
   },
   "mirostat=65": {
-   "params": {
-    "mirostat": 65
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2147483647": {
-   "params": {
-    "mirostat": 2147483647
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-2147483648": {
-   "params": {
-    "mirostat": -2147483648
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=4294967297": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be at most 2147483647"
   },
   "mirostat=\"x\"": {
    "status": 400,
@@ -1412,9 +1390,8 @@
    }
   },
   "thinking_token_budget=2.7": {
-   "params": {
-    "thinking_token_budget": 2
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be an integer"
   },
   "thinking_token_budget=65": {
    "params": {
@@ -1432,9 +1409,8 @@
    }
   },
   "thinking_token_budget=4294967297": {
-   "params": {
-    "thinking_token_budget": 1
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be at most 2147483647"
   },
   "thinking_token_budget=\"x\"": {
    "status": 400,
@@ -1537,7 +1513,8 @@
    }
   },
   "{\"stop\":5}": {
-   "params": {}
+   "status": 400,
+   "error": "\"stop\" must be a string or an array of strings, got number"
   },
   "{\"stop_sequences\":[\"a\",\"bcd\"]}": {
    "params": {}
@@ -2460,10 +2437,8 @@
    }
   },
   "top_k=2.7": {
-   "params": {
-    "top_k": 2,
-    "top_k_explicit": true
-   }
+   "status": 400,
+   "error": "\"top_k\" must be an integer"
   },
   "top_k=65": {
    "params": {
@@ -2484,10 +2459,8 @@
    }
   },
   "top_k=4294967297": {
-   "params": {
-    "top_k": 1,
-    "top_k_explicit": true
-   }
+   "status": 400,
+   "error": "\"top_k\" must be at most 2147483647"
   },
   "top_k=\"x\"": {
    "status": 400,
@@ -2538,13 +2511,11 @@
    }
   },
   "seed=-2147483648": {
-   "params": {
-    "seed": -2147483648
-   }
+   "params": {}
   },
   "seed=4294967297": {
    "params": {
-    "seed": 1
+    "seed": 3
    }
   },
   "seed=\"x\"": {
@@ -2552,9 +2523,8 @@
    "error": "\"seed\" must be a number, got string"
   },
   "seed=false": {
-   "params": {
-    "seed": 0
-   }
+   "status": 400,
+   "error": "\"seed\" must be a number, got boolean"
   },
   "priority=0": {
    "params": {}
@@ -2580,9 +2550,8 @@
    }
   },
   "priority=2.7": {
-   "params": {
-    "priority": 2
-   }
+   "status": 400,
+   "error": "\"priority\" must be an integer"
   },
   "priority=65": {
    "params": {
@@ -2600,9 +2569,8 @@
    }
   },
   "priority=4294967297": {
-   "params": {
-    "priority": 1
-   }
+   "status": 400,
+   "error": "\"priority\" must be at most 2147483647"
   },
   "priority=\"x\"": {
    "status": 400,
@@ -2635,9 +2603,8 @@
    }
   },
   "repeat_last_n=2.7": {
-   "params": {
-    "repeat_last_n": 2
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be an integer"
   },
   "repeat_last_n=65": {
    "params": {
@@ -2655,9 +2622,8 @@
    }
   },
   "repeat_last_n=4294967297": {
-   "params": {
-    "repeat_last_n": 1
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be at most 2147483647"
   },
   "repeat_last_n=\"x\"": {
    "status": 400,
@@ -2692,7 +2658,8 @@
    }
   },
   "dry_allowed_length=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be an integer"
   },
   "dry_allowed_length=65": {
    "params": {
@@ -2710,9 +2677,8 @@
    }
   },
   "dry_allowed_length=4294967297": {
-   "params": {
-    "dry_allowed_length": 1
-   }
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be at most 2147483647"
   },
   "dry_allowed_length=\"x\"": {
    "status": 400,
@@ -2747,9 +2713,8 @@
    }
   },
   "dry_penalty_last_n=2.7": {
-   "params": {
-    "dry_penalty_last_n": 2
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be an integer"
   },
   "dry_penalty_last_n=65": {
    "params": {
@@ -2767,9 +2732,8 @@
    }
   },
   "dry_penalty_last_n=4294967297": {
-   "params": {
-    "dry_penalty_last_n": 1
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be at most 2147483647"
   },
   "dry_penalty_last_n=\"x\"": {
    "status": 400,
@@ -2782,49 +2746,40 @@
    "params": {}
   },
   "mirostat=1": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-1": {
-   "params": {
-    "mirostat": -1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=3": {
-   "params": {
-    "mirostat": 3
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=7": {
-   "params": {
-    "mirostat": 7
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2.7": {
-   "params": {
-    "mirostat": 2
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be an integer"
   },
   "mirostat=65": {
-   "params": {
-    "mirostat": 65
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2147483647": {
-   "params": {
-    "mirostat": 2147483647
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-2147483648": {
-   "params": {
-    "mirostat": -2147483648
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=4294967297": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be at most 2147483647"
   },
   "mirostat=\"x\"": {
    "status": 400,
@@ -3105,9 +3060,8 @@
    }
   },
   "thinking_token_budget=2.7": {
-   "params": {
-    "thinking_token_budget": 2
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be an integer"
   },
   "thinking_token_budget=65": {
    "params": {
@@ -3125,9 +3079,8 @@
    }
   },
   "thinking_token_budget=4294967297": {
-   "params": {
-    "thinking_token_budget": 1
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be at most 2147483647"
   },
   "thinking_token_budget=\"x\"": {
    "status": 400,
@@ -4142,10 +4095,8 @@
    }
   },
   "top_k=2.7": {
-   "params": {
-    "top_k": 2,
-    "top_k_explicit": true
-   }
+   "status": 400,
+   "error": "\"top_k\" must be an integer"
   },
   "top_k=65": {
    "params": {
@@ -4166,10 +4117,8 @@
    }
   },
   "top_k=4294967297": {
-   "params": {
-    "top_k": 1,
-    "top_k_explicit": true
-   }
+   "status": 400,
+   "error": "\"top_k\" must be at most 2147483647"
   },
   "top_k=\"x\"": {
    "status": 400,
@@ -4220,13 +4169,11 @@
    }
   },
   "seed=-2147483648": {
-   "params": {
-    "seed": -2147483648
-   }
+   "params": {}
   },
   "seed=4294967297": {
    "params": {
-    "seed": 1
+    "seed": 3
    }
   },
   "seed=\"x\"": {
@@ -4234,9 +4181,8 @@
    "error": "\"seed\" must be a number, got string"
   },
   "seed=false": {
-   "params": {
-    "seed": 0
-   }
+   "status": 400,
+   "error": "\"seed\" must be a number, got boolean"
   },
   "priority=0": {
    "params": {}
@@ -4262,9 +4208,8 @@
    }
   },
   "priority=2.7": {
-   "params": {
-    "priority": 2
-   }
+   "status": 400,
+   "error": "\"priority\" must be an integer"
   },
   "priority=65": {
    "params": {
@@ -4282,9 +4227,8 @@
    }
   },
   "priority=4294967297": {
-   "params": {
-    "priority": 1
-   }
+   "status": 400,
+   "error": "\"priority\" must be at most 2147483647"
   },
   "priority=\"x\"": {
    "status": 400,
@@ -4317,9 +4261,8 @@
    }
   },
   "repeat_last_n=2.7": {
-   "params": {
-    "repeat_last_n": 2
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be an integer"
   },
   "repeat_last_n=65": {
    "params": {
@@ -4337,9 +4280,8 @@
    }
   },
   "repeat_last_n=4294967297": {
-   "params": {
-    "repeat_last_n": 1
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be at most 2147483647"
   },
   "repeat_last_n=\"x\"": {
    "status": 400,
@@ -4374,7 +4316,8 @@
    }
   },
   "dry_allowed_length=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be an integer"
   },
   "dry_allowed_length=65": {
    "params": {
@@ -4392,9 +4335,8 @@
    }
   },
   "dry_allowed_length=4294967297": {
-   "params": {
-    "dry_allowed_length": 1
-   }
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be at most 2147483647"
   },
   "dry_allowed_length=\"x\"": {
    "status": 400,
@@ -4429,9 +4371,8 @@
    }
   },
   "dry_penalty_last_n=2.7": {
-   "params": {
-    "dry_penalty_last_n": 2
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be an integer"
   },
   "dry_penalty_last_n=65": {
    "params": {
@@ -4449,9 +4390,8 @@
    }
   },
   "dry_penalty_last_n=4294967297": {
-   "params": {
-    "dry_penalty_last_n": 1
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be at most 2147483647"
   },
   "dry_penalty_last_n=\"x\"": {
    "status": 400,
@@ -4464,49 +4404,40 @@
    "params": {}
   },
   "mirostat=1": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-1": {
-   "params": {
-    "mirostat": -1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=3": {
-   "params": {
-    "mirostat": 3
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=7": {
-   "params": {
-    "mirostat": 7
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2.7": {
-   "params": {
-    "mirostat": 2
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be an integer"
   },
   "mirostat=65": {
-   "params": {
-    "mirostat": 65
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2147483647": {
-   "params": {
-    "mirostat": 2147483647
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-2147483648": {
-   "params": {
-    "mirostat": -2147483648
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=4294967297": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be at most 2147483647"
   },
   "mirostat=\"x\"": {
    "status": 400,
@@ -4787,9 +4718,8 @@
    }
   },
   "thinking_token_budget=2.7": {
-   "params": {
-    "thinking_token_budget": 2
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be an integer"
   },
   "thinking_token_budget=65": {
    "params": {
@@ -4807,9 +4737,8 @@
    }
   },
   "thinking_token_budget=4294967297": {
-   "params": {
-    "thinking_token_budget": 1
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be at most 2147483647"
   },
   "thinking_token_budget=\"x\"": {
    "status": 400,
@@ -5778,9 +5707,8 @@
    }
   },
   "top_k=2.7": {
-   "params": {
-    "top_k": 2
-   }
+   "status": 400,
+   "error": "\"top_k\" must be an integer"
   },
   "top_k=65": {
    "params": {
@@ -5798,9 +5726,8 @@
    }
   },
   "top_k=4294967297": {
-   "params": {
-    "top_k": 1
-   }
+   "status": 400,
+   "error": "\"top_k\" must be at most 2147483647"
   },
   "top_k=\"x\"": {
    "status": 400,
@@ -5850,13 +5777,11 @@
    }
   },
   "seed=-2147483648": {
-   "params": {
-    "seed": -2147483648
-   }
+   "params": {}
   },
   "seed=4294967297": {
    "params": {
-    "seed": 1
+    "seed": 3
    }
   },
   "seed=\"x\"": {
@@ -5864,9 +5789,8 @@
    "error": "\"seed\" must be a number, got string"
   },
   "seed=false": {
-   "params": {
-    "seed": 0
-   }
+   "status": 400,
+   "error": "\"seed\" must be a number, got boolean"
   },
   "priority=0": {
    "params": {}
@@ -5892,9 +5816,8 @@
    }
   },
   "priority=2.7": {
-   "params": {
-    "priority": 2
-   }
+   "status": 400,
+   "error": "\"priority\" must be an integer"
   },
   "priority=65": {
    "params": {
@@ -5912,9 +5835,8 @@
    }
   },
   "priority=4294967297": {
-   "params": {
-    "priority": 1
-   }
+   "status": 400,
+   "error": "\"priority\" must be at most 2147483647"
   },
   "priority=\"x\"": {
    "status": 400,
@@ -5947,9 +5869,8 @@
    }
   },
   "repeat_last_n=2.7": {
-   "params": {
-    "repeat_last_n": 2
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be an integer"
   },
   "repeat_last_n=65": {
    "params": {
@@ -5967,9 +5888,8 @@
    }
   },
   "repeat_last_n=4294967297": {
-   "params": {
-    "repeat_last_n": 1
-   }
+   "status": 400,
+   "error": "\"repeat_last_n\" must be at most 2147483647"
   },
   "repeat_last_n=\"x\"": {
    "status": 400,
@@ -6004,7 +5924,8 @@
    }
   },
   "dry_allowed_length=2.7": {
-   "params": {}
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be an integer"
   },
   "dry_allowed_length=65": {
    "params": {
@@ -6022,9 +5943,8 @@
    }
   },
   "dry_allowed_length=4294967297": {
-   "params": {
-    "dry_allowed_length": 1
-   }
+   "status": 400,
+   "error": "\"dry_allowed_length\" must be at most 2147483647"
   },
   "dry_allowed_length=\"x\"": {
    "status": 400,
@@ -6059,9 +5979,8 @@
    }
   },
   "dry_penalty_last_n=2.7": {
-   "params": {
-    "dry_penalty_last_n": 2
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be an integer"
   },
   "dry_penalty_last_n=65": {
    "params": {
@@ -6079,9 +5998,8 @@
    }
   },
   "dry_penalty_last_n=4294967297": {
-   "params": {
-    "dry_penalty_last_n": 1
-   }
+   "status": 400,
+   "error": "\"dry_penalty_last_n\" must be at most 2147483647"
   },
   "dry_penalty_last_n=\"x\"": {
    "status": 400,
@@ -6094,49 +6012,40 @@
    "params": {}
   },
   "mirostat=1": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-1": {
-   "params": {
-    "mirostat": -1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=3": {
-   "params": {
-    "mirostat": 3
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=7": {
-   "params": {
-    "mirostat": 7
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2.7": {
-   "params": {
-    "mirostat": 2
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be an integer"
   },
   "mirostat=65": {
-   "params": {
-    "mirostat": 65
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=2147483647": {
-   "params": {
-    "mirostat": 2147483647
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=-2147483648": {
-   "params": {
-    "mirostat": -2147483648
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)"
   },
   "mirostat=4294967297": {
-   "params": {
-    "mirostat": 1
-   }
+   "status": 400,
+   "error": "\"mirostat\" must be at most 2147483647"
   },
   "mirostat=\"x\"": {
    "status": 400,
@@ -6442,9 +6351,8 @@
    }
   },
   "thinking_token_budget=2.7": {
-   "params": {
-    "thinking_token_budget": 2
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be an integer"
   },
   "thinking_token_budget=65": {
    "params": {
@@ -6462,9 +6370,8 @@
    }
   },
   "thinking_token_budget=4294967297": {
-   "params": {
-    "thinking_token_budget": 1
-   }
+   "status": 400,
+   "error": "\"thinking_token_budget\" must be at most 2147483647"
   },
   "thinking_token_budget=\"x\"": {
    "status": 400,
@@ -6573,7 +6480,8 @@
    }
   },
   "{\"stop\":5}": {
-   "params": {}
+   "status": 400,
+   "error": "\"stop\" must be a string or an array of strings, got number"
   },
   "{\"stop_sequences\":[\"a\",\"bcd\"]}": {
    "params": {}

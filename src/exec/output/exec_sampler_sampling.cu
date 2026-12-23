@@ -42,8 +42,8 @@ std::vector<int32_t> ExecSampler::sample_from_logits(const Tensor& logits, const
             apply_penalties(lp, vocab, pen_ptr, pen_n, st.repetition_penalty, st.frequency_penalty,
                             st.presence_penalty, stream);
         }
-        if (st.dry_multiplier > 0.0f && st.host_penalty_tokens != nullptr && st.n_penalty_tokens > 0) {
-            apply_dry_penalty(lp, vocab, st.host_penalty_tokens, st.n_penalty_tokens, st.dry_multiplier,
+        if (st.dry_active()) {
+            apply_dry_penalty(lp, vocab, st.host_penalty_tokens, st.n_host_penalty_tokens, st.dry_multiplier,
                               st.dry_base, st.dry_allowed_length, st.dry_penalty_last_n, stream);
         }
         if (st.n_logit_bias > 0 && st.logit_bias != nullptr)
@@ -226,9 +226,10 @@ void ExecSampler::apply_row_filters_(float* lp, int vocab, const InferenceState&
         apply_penalties(lp, vocab, pen_ptr, pen_n, state.repetition_penalty, state.frequency_penalty,
                         state.presence_penalty, stream);
     }
-    if (state.dry_multiplier > 0.0f && state.host_penalty_tokens != nullptr && state.n_penalty_tokens > 0) {
-        apply_dry_penalty(lp, vocab, state.host_penalty_tokens, state.n_penalty_tokens, state.dry_multiplier,
-                          state.dry_base, state.dry_allowed_length, state.dry_penalty_last_n, stream);
+    if (state.dry_active()) {
+        apply_dry_penalty(lp, vocab, state.host_penalty_tokens, state.n_host_penalty_tokens,
+                          state.dry_multiplier, state.dry_base, state.dry_allowed_length,
+                          state.dry_penalty_last_n, stream);
     }
     // Bans special tokens; the list is engine-static, so the device copy is
     // cached instead of re-allocated/re-uploaded per row per step (was 16
@@ -321,12 +322,11 @@ bool ExecSampler::sample_single_from_logits_async(const Tensor& logits, const In
     // typical-p) keeps the whole chain inline, since per-row order (penalties first) must hold.
     const bool ban_present = state.banned_tokens != nullptr && state.n_banned_tokens > 0;
     const int32_t* d_ban = ban_present ? banned_cache_(state, stream) : nullptr;
-    const bool tail_empty = !(state.dry_multiplier > 0.0f && state.host_penalty_tokens != nullptr &&
-                              state.n_penalty_tokens > 0) &&
-                            (!ban_present || d_ban != nullptr) && state.force_token < 0 &&
-                            state.grammar_constrainer == nullptr && state.regex_constrainer == nullptr &&
-                            state.schema_constrainer == nullptr && state.json_constrainer == nullptr &&
-                            state.min_p <= 0.0f && !(state.typical_p > 0.0f && state.typical_p < 1.0f);
+    const bool tail_empty = !state.dry_active() && (!ban_present || d_ban != nullptr) &&
+                            state.force_token < 0 && state.grammar_constrainer == nullptr &&
+                            state.regex_constrainer == nullptr && state.schema_constrainer == nullptr &&
+                            state.json_constrainer == nullptr && state.min_p <= 0.0f &&
+                            !(state.typical_p > 0.0f && state.typical_p < 1.0f);
     const bool pen_active = state.penalty_tokens != nullptr && state.n_penalty_tokens > 0 &&
                             (state.repetition_penalty != 1.0f || state.frequency_penalty != 0.0f ||
                              state.presence_penalty != 0.0f);
