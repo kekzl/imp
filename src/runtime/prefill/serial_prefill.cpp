@@ -359,9 +359,8 @@ SerialPrefill::Outcome SerialPrefill::allocate_kv(Request& req, const SnapshotIn
         prefix_reused = kv.allocate_blocks_with_prefix(req.id, req.key_tokens(), max_reuse, req.prefix_salt,
                                                        restore_chain_of(req.recurrent_restore));
         if (prefix_reused < 0) {
-            // KV exhausted even after cached-block reclamation. The old fallback
-            // evicted live sequences (every lru_order_ entry is live; no
-            // recompute path) → silent corruption. Reject-newest instead.
+            // KV exhausted even after cached-block reclamation. Reject-newest:
+            // a live sequence has no recompute path, evicting one corrupts it.
             return Outcome::KvRefused;
         }
 

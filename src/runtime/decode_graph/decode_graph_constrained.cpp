@@ -205,7 +205,6 @@ int DecodeGraphRunner::step_constrained(std::shared_ptr<Request>& finished) {
     stop_.track_think_state(*req, token);
     if (req->constraints)
         req->constraints->update(token);
-    svc_.kv_manager->touch(req->id);
 
     bool done = stop_.should_stop(*req, token) ||
                 static_cast<int>(req->output_tokens.size()) >= req->max_tokens;

@@ -180,7 +180,6 @@ void Engine::step_prefill(cudaStream_t stream) {
         } else {
             step_prefill_one(req, effective_chunk, stream);
         }
-        kv_manager_->touch(req->id);
         ran++;
         sched_prefill_last_id_ = req->id;
         served.push_back(req.get());

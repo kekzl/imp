@@ -59,22 +59,9 @@ public:
     // Number of free blocks in the underlying cache.
     int num_free_blocks() const;
 
-    // ── LRU eviction ─────────────────────────────────────────────────
-
-    // Move a sequence to the most-recently-used position (tail of list).
-    void touch(int seq_id);
-
-    // Evict the least-recently-used sequence, freeing its blocks. Returns the evicted
-    // seq_id, or -1. WARNING: every lru_order_ entry is a LIVE sequence and imp has no
-    // recompute path, so the engine must NOT use this under KV pressure (it reject-newests
-    // instead). Manager primitive only.
-    int evict_lru();
-
     // Check whether num_blocks blocks are available: free pool plus reclaimable cached
     // blocks, minus what live sequences have already been promised (set_decode_reservation).
-    // Used to also count live LRU sequences' blocks on the assumption evict_lru() could hand
-    // them back; it cannot (no recompute path), so that counted memory that will never be
-    // freed (#1635).
+    // Live sequences' blocks never count: there is no recompute path (#1635).
     [[nodiscard]] bool can_allocate(int num_blocks) const;
 
     // Promise total_blocks (prompt + decode) to a sequence at admission. The unwritten part
@@ -281,12 +268,6 @@ private:
     // seq_id -> reference on the cached partial block its transcript restore clones from
     // (hold_cached_block); dropped by release_held_block / free_sequence.
     std::unordered_map<int, BlockRef> held_blocks_;
-
-    // ── LRU tracking ─────────────────────────────────────────────────
-    // Doubly-linked list of seq_ids; most recently used at the *tail*.
-    std::list<int> lru_order_;
-    // O(1) lookup from seq_id to its position in lru_order_.
-    std::unordered_map<int, std::list<int>::iterator> lru_map_;
 
     // ── Content-addressed prefix caching ─────────────────────────────
     bool prefix_caching_enabled_ = false;

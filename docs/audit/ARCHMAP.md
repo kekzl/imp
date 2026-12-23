@@ -99,7 +99,7 @@ N httplib handler threads ──submit()──▶ pending_queue_ (queue_mutex_)
 
 ```
 step() ─▶ step_decode() ─▶ [spec-ngram gate?] ─▶ build batch from sched_decode_batch_
-        ├─ per seq: append_block if needed  (evict_lru under pressure — F-A1 guarded)
+        ├─ per seq: append_block if needed  (reclaims cached blocks only, else reject-newest: F-A1)
         ├─ step_decode_forward(valid_decode)
         │     └─ GraphExecutor::forward_logits  (CUDA-graph replay; bucketed by
         │        n_sequences-1 and pow2 max_blocks_per_seq)
@@ -156,8 +156,8 @@ is speculation. Steady-state decode is allocation-free — measured, since #1107
 - **KV blocks** — owned by `KVCacheManager`/`KVCache`; a `SequenceState` *borrows*
   via the `seq_id` block table. `free_sequence` is refcount-correct, idempotent,
   keeps pinned/prefix-cached blocks alive, handles `-1` StreamingLLM sentinels, and
-  is called on completion, cancellation, and error. `lru_order_` holds **only live
-  sequences** (finished ones are removed) — the fact underlying F-A1/F-A1b.
+  is called on completion, cancellation, and error. Every tracked sequence is live,
+  so none is evicted under pressure (F-A1/F-A1b).
 - **Device resources** — `core/cuda_raii.h` wrappers are move-only; a handful of
   managers still create streams/events raw with manual dtor cleanup (pass-1 C1;
   F-A13 fixed the weight-upload one; LayerOffload/ExpertLRUCache/GreenCtx parked).

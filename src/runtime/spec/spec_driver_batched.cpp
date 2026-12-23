@@ -752,7 +752,6 @@ void SpecVerifyDriver::batch_settle(Batch& b, int g, cudaStream_t stream) {
         else
             hs.synced = -1;
     }
-    kvm.touch(req->id);
     kvm.rollback(req->id, b.p0[g] + 1 + matched);
     // State after 1 + matched rows: the live slot holds row 1 (in-place snapshot), the spare all T rows;
     // taking the spare swaps it with the live slot.

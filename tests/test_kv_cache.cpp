@@ -235,33 +235,6 @@ TEST(KVCacheManagerTest, ManagerFreeSequence) {
     EXPECT_TRUE(mgr->block_table(0).empty());
 }
 
-// 17. ManagerLRUEviction
-TEST(KVCacheManagerTest, ManagerLRUEviction) {
-    auto mgr = MakeManager(8);
-
-    // Fill the entire pool across three sequences.
-    (void)mgr->allocate_blocks(0, 3);  // seq 0: 3 blocks  (LRU order: 0)
-    (void)mgr->allocate_blocks(1, 3);  // seq 1: 3 blocks  (LRU order: 0, 1)
-    (void)mgr->allocate_blocks(2, 2);  // seq 2: 2 blocks  (LRU order: 0, 1, 2)
-    EXPECT_EQ(mgr->num_free_blocks(), 0);
-
-    // Touch seq 0, moving it to MRU. LRU order is now: 1, 2, 0.
-    mgr->touch(0);
-
-    // Evict the LRU sequence -- should evict seq 1 (the oldest untouched).
-    int victim = mgr->evict_lru();
-    EXPECT_EQ(victim, 1);
-
-    // Seq 1 should be gone, its 3 blocks freed.
-    EXPECT_TRUE(mgr->block_table(1).empty());
-    EXPECT_EQ(mgr->num_free_blocks(), 3);
-    EXPECT_EQ(mgr->num_active_sequences(), 2);
-
-    // Seq 0 and seq 2 should still be intact.
-    EXPECT_EQ(static_cast<int>(mgr->block_table(0).size()), 3);
-    EXPECT_EQ(static_cast<int>(mgr->block_table(2).size()), 2);
-}
-
 // Regression (audit F-A1/F-A1b): allocation under full-KV pressure must NEVER evict a live
 // sequence - imp has no recompute-on-resume path, so freeing one would corrupt it
 // (use-after-free once it runs). append_block/allocate_blocks reclaim only cached (finished)
@@ -283,9 +256,7 @@ TEST(KVCacheManagerTest, AllocationNeverEvictsLiveSequenceUnderPressure) {
     EXPECT_EQ(static_cast<int>(mgr->block_table(1).size()), 3);
 }
 
-// #1635 changed the contract: a LIVE sequence's blocks are not a memory source. can_allocate()
-// used to sum the LRU list assuming evict_lru() could reclaim them, but evict_lru() has no
-// production caller (freeing a live sequence's KV corrupts it).
+// A LIVE sequence's blocks are not a memory source, freeing one corrupts it (#1635).
 TEST(KVCacheManagerTest, ManagerCanAllocate) {
     auto mgr = MakeManager(8);
 
@@ -541,42 +512,6 @@ TEST(KVCacheManagerTest, PrefixCachingWithPartialLastBlock) {
 // ============================================================================
 // Prefix block pinning tests
 // ============================================================================
-
-// 27. PinnedBlocksSurviveEviction
-TEST(KVCacheManagerTest, PinnedBlocksSurviveEviction) {
-    auto mgr = MakeManager(8);
-
-    // Seq 0: 3 blocks, seq 1: 3 blocks, seq 2: 2 blocks.
-    (void)mgr->allocate_blocks(0, 3);
-    (void)mgr->allocate_blocks(1, 3);
-    (void)mgr->allocate_blocks(2, 2);
-    EXPECT_EQ(mgr->num_free_blocks(), 0);
-
-    // Pin seq 0's first 2 blocks.
-    mgr->pin_prefix(0, 2);
-    EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
-
-    // Evict LRU — seq 0 is at the front of LRU but it's pinned.
-    // So seq 1 should be evicted instead.
-    int victim = mgr->evict_lru();
-    EXPECT_EQ(victim, 1);
-    EXPECT_EQ(mgr->num_free_blocks(), 3);
-
-    // Seq 0 should still be intact.
-    EXPECT_EQ(static_cast<int>(mgr->block_table(0).size()), 3);
-
-    // Evict again — seq 2 should be evicted (seq 0 is still pinned).
-    victim = mgr->evict_lru();
-    EXPECT_EQ(victim, 2);
-    EXPECT_EQ(mgr->num_free_blocks(), 5);
-
-    // Evict again — only seq 0 remains but it's pinned. Should return -1.
-    victim = mgr->evict_lru();
-    EXPECT_EQ(victim, -1);
-
-    mgr->pins().unpin_prefix(0);
-    mgr->free_sequence(0);
-}
 
 // 28. PinnedBlocksSurviveFreeSequence
 TEST(KVCacheManagerTest, PinnedBlocksSurviveFreeSequence) {
@@ -969,35 +904,6 @@ TEST(KVCacheManagerTest, AllocateFreeAllocate) {
     EXPECT_EQ(mgr->num_free_blocks(), 0);
 
     mgr->free_sequence(1);
-}
-
-// 41. EvictionUnderPressure — third sequence triggers eviction of oldest unused
-TEST(KVCacheManagerTest, EvictionUnderPressure) {
-    // Pool fits only 2 sequences worth of blocks (4 + 4 = 8).
-    auto mgr = MakeManager(8);
-
-    (void)mgr->allocate_blocks(0, 4);
-    (void)mgr->allocate_blocks(1, 4);
-    EXPECT_EQ(mgr->num_free_blocks(), 0);
-
-    // Touch seq 1 so seq 0 remains LRU.
-    mgr->touch(1);
-
-    // Evict LRU to make room, then allocate third sequence.
-    int victim = mgr->evict_lru();
-    EXPECT_EQ(victim, 0);
-    EXPECT_EQ(mgr->num_free_blocks(), 4);
-
-    bool ok = mgr->allocate_blocks(2, 4);
-    EXPECT_TRUE(ok);
-    EXPECT_EQ(static_cast<int>(mgr->block_table(2).size()), 4);
-
-    // Seq 0 should be gone, seq 1 and seq 2 should be active.
-    EXPECT_TRUE(mgr->block_table(0).empty());
-    EXPECT_EQ(mgr->num_active_sequences(), 2);
-
-    mgr->free_sequence(1);
-    mgr->free_sequence(2);
 }
 
 // 42. ZeroBlocks — allocating 0 blocks is a no-op, no crash
