@@ -13,11 +13,21 @@ namespace imp {
 
 // Fixed and batch-shaped charges of the upload reserve.
 struct UploadReserve {
-    size_t fixed_bytes = 0;           // workspace + recurrent snapshot store + safety
+    size_t fixed_bytes = 0;           // workspace + recurrent snapshot store + block drafter + safety
     size_t kv_bytes_per_seq = 0;      // one sequence at max_seq_len
     size_t kv_cap_bytes = 0;          // total VRAM / 5 (MoE > 16 experts: / 10)
     size_t state_bytes_per_slot = 0;  // SSM/GDN state slot, 0 without recurrent layers
 };
+
+// What a block drafter (speculative.dspark_model) takes after the expert placement: its weights, the FP8 LM
+// head it copies from the target, the verify scratch (one state + `snap_slabs`), and the allocator headroom
+// no allocation may enter. Qwen4-35B-A3B + DFlash2 at 8192 tokens kept 313 MiB without it: no request
+// admitted.
+inline size_t drafter_reserve_bytes(size_t drafter_file_bytes, size_t target_head_elems,
+                                    size_t state_bytes_per_slot, int snap_slabs, size_t allocator_headroom) {
+    return drafter_file_bytes + target_head_elems +
+           (state_bytes_per_slot * (1 + static_cast<size_t>(snap_slabs))) + allocator_headroom;
+}
 
 // Engine -> upload: the reserve and the configured batch; upload -> Engine: the batch Pass 1 fits.
 struct UploadBatchFit {

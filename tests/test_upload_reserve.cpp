@@ -140,3 +140,15 @@ TEST(UploadReserve, MoeMtpHeadFollowsTheDeviceExperts) {
     EXPECT_FALSE(mtp_head_joins_pass1(256));
     EXPECT_TRUE(mtp_head_joins_pass1(0));
 }
+
+// Qwen4-35B-A3B-NVFP4 + DFlash2 on 32 GB at max_seq_len 8192: 16.88 GiB of experts fit 21.74 GiB minus 10 %
+// and the 627.62 MiB reserve, then the drafter (1143 MiB) left the KV pool 313 MiB, below the allocator
+// headroom.
+TEST(UploadReserve, BlockDrafterMovesQwen4ExpertsToTheHost) {
+    const size_t free_bytes = mib(21.74 * 1024), experts = mib(16.88 * 1024), base = mib(627.62);
+    const size_t budget = free_bytes - (free_bytes / 10);
+    ASSERT_GT(budget - base, experts) << "without the drafter they stay on the card";
+    const size_t drafter = drafter_reserve_bytes(790326352, 248320ull * 2048, mib(33.9), 7, mib(1287));
+    EXPECT_GT(drafter, mib(1143 + 271 + 1287)) << "covers what the load log shows it taking";
+    EXPECT_LT(budget - base - drafter, experts);
+}
