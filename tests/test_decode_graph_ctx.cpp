@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -84,31 +85,28 @@ TEST(DecodeGraphCtx, BatchKeyOfRequestsMatchesIds) {
 TEST(DecodeGraphCtx, VerifyRowPlanFollowsTheStepCapture) {
     EXPECT_EQ(decode_attn_row_plan_ctx({}, 300), 300)
         << "no capture: the eager step plans on its live context";
-    const DecodeAttnPlan prewarm{.bucket = 1024, .baked_ctx = 1009};
-    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 31), 1009);
-    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 1024), 1009);
+    const DecodeAttnPlan prewarm{.bucket = 1024, .baked_ctx = decode_attn_plan_ctx(1024)};
+    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 31), 1025);
+    EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 1024), 1025);
     EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 1025), 1025) << "past the bucket: where decoding re-captures";
     EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 1500), 1025);
     EXPECT_EQ(decode_attn_row_plan_ctx(prewarm, 3000), 2049);
-    EXPECT_EQ(decode_attn_plan_ctx(129), 129);
-    EXPECT_EQ(decode_attn_plan_ctx(256), 129);
-    EXPECT_EQ(decode_attn_plan_ctx(257), 257);
-    for (int c = 3; c <= 4096; ++c)
-        EXPECT_EQ(decode_attn_plan_ctx(c), (decode_graph_bucket_pow2(c) / 2) + 1) << c;
+    for (int c = 1; c <= 8192; ++c)
+        EXPECT_EQ(decode_attn_plan_ctx(c), std::max(1025, (decode_graph_bucket_pow2(c) / 2) + 1)) << c;
 }
 
 // A chat that crossed 2048 in verifies leaves the plan plain decode leaves (Qwen4, 2024 + 300 tokens, then a
 // 1841-token chat: text differed from plain).
 TEST(DecodeGraphCtx, VerifyPastTheBucketRaisesThePlanLikeTheStep) {
-    const DecodeAttnPlan fresh{.bucket = 2048, .baked_ctx = 1257};
-    EXPECT_EQ(decode_attn_plan_raised(fresh, 2048).baked_ctx, 1257);
+    const DecodeAttnPlan fresh{.bucket = 2048, .baked_ctx = decode_attn_plan_ctx(2048)};
+    EXPECT_EQ(decode_attn_plan_raised(fresh, 2048).baked_ctx, 1025);
     for (int c : {2049, 2324, 4096, 4097, 20000}) {
         const DecodeAttnPlan p = decode_attn_plan_raised(fresh, c);
         int high_water = 2048;
         uint64_t key = 0;
         ASSERT_TRUE(decode_graph_ctx_recapture(high_water, key, c, 1, false));
         EXPECT_EQ(p.bucket, high_water) << c;
-        EXPECT_EQ(p.baked_ctx, decode_attn_capture_ctx(high_water, c)) << c;
+        EXPECT_EQ(p.baked_ctx, decode_attn_plan_ctx(high_water)) << c;
     }
     EXPECT_EQ(decode_attn_plan_raised({}, 5000).baked_ctx, 0) << "no capture yet: rows plan on their context";
     EXPECT_EQ(decode_graph_step_ctx({.bucket = 4096, .baked_ctx = 2049}, 0, 46, false), 4096);
@@ -118,15 +116,16 @@ TEST(DecodeGraphCtx, VerifyPastTheBucketRaisesThePlanLikeTheStep) {
 
 // The capture bakes its bucket's plan whatever request it runs at: a 56-token chat after a 19k one.
 TEST(DecodeGraphCtx, CapturePlanFollowsTheBucketNotTheRequest) {
-    EXPECT_EQ(decode_attn_capture_ctx(64, 46), 46);
-    EXPECT_EQ(decode_attn_capture_ctx(2048, 46), 46) << "a fresh server's first chat";
-    EXPECT_EQ(decode_attn_capture_ctx(4096, 46), 2049);
+    // The prewarm reaches batch 1 at 1000 + about 3 tokens per committed slot, on either side of 1024.
+    for (int slots = 1; slots <= 32; ++slots)
+        EXPECT_EQ(decode_attn_plan_ctx(decode_graph_bucket_pow2(1000 + (3 * slots))), 1025) << slots;
+    EXPECT_EQ(decode_attn_plan_ctx(4096), 2049);
     int high_water = 0;
     uint64_t key = 0;
     ASSERT_TRUE(decode_graph_ctx_recapture(high_water, key, 19187, 1, false));
     ASSERT_FALSE(decode_graph_ctx_recapture(high_water, key, 56, 2, false));
-    const DecodeAttnPlan p{.bucket = high_water, .baked_ctx = decode_attn_capture_ctx(high_water, 56)};
+    const DecodeAttnPlan p{.bucket = high_water, .baked_ctx = decode_attn_plan_ctx(high_water)};
     EXPECT_EQ(p.baked_ctx, 16385);
     for (int c : {2049, 4097, 6500, 32768, 40000})
-        EXPECT_EQ(decode_attn_capture_ctx(decode_graph_bucket_pow2(c), c), decode_attn_plan_ctx(c)) << c;
+        EXPECT_EQ(decode_attn_plan_ctx(decode_graph_bucket_pow2(c)), decode_attn_plan_ctx(c)) << c;
 }

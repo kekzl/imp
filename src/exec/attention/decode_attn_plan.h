@@ -11,21 +11,14 @@ struct DecodeAttnPlan {
     int baked_ctx = 0;  // max_context_len that capture baked
 };
 
-// 2^k + 1 for a context in (2^k, 2^(k+1)]: where a decoding run crosses into the bucket and re-captures.
+// 2^k + 1 for a context in (2^k, 2^(k+1)], 1025 for every context up to 2048. One plan there: the live
+// context of the prewarm capture moved with the number of recurrent slots that commit, so free VRAM at
+// start changed greedy text (Qwen4-35B-A3B-NVFP4, 24 instead of 32 slots: 13 of 20 answers).
 constexpr int decode_attn_plan_ctx(int ctx) {
-    if (ctx <= 2)
-        return ctx;
-    int b = 1;
+    int b = 1024;
     while (b * 2 < ctx)
         b <<= 1;
     return b + 1;
-}
-
-// The plan a batch-1 capture at `ctx` bakes: the live context up to bucket 2048 (where the prewarm anchor
-// leaves a fresh server), past it the bucket's: 4 splits baked at 56 tokens under bucket 32768 made
-// Qwen4-35B-A3B-NVFP4 verifies at 6.5k tokens take 12.3 instead of 6.1 ms.
-constexpr int decode_attn_capture_ctx(int bucket, int ctx) {
-    return bucket <= 2048 ? ctx : decode_attn_plan_ctx(bucket);
 }
 
 // The plan a one-token row at `ctx` gets from the batch-1 step: the live context without a capture (eager),
