@@ -95,16 +95,16 @@ bool bound_verify_factor_row_alloc(const ModelConfig& mc, SSMState* ssm, VRAMAll
     return true;
 }
 
-void bound_verify_factor_row_fold(const ModelConfig& mc, SSMState& ssm, BatchVerifyState& bv, int levels,
+bool bound_verify_factor_row_fold(const ModelConfig& mc, SSMState& ssm, BatchVerifyState& bv, int levels,
                                   const int* live, const int* fold, int n_groups, cudaStream_t stream) {
     if (!bv.factor_row || !bv.d_fac || levels <= 0 || levels > bv.fac_levels)
-        return;
+        return false;
     // Three lists of n (bound_verify_fold_lists). Pinned twin: untouched until the next verify, which syncs
     // this stream first.
     auto* h_list = static_cast<int32_t*>(bv.h_clear.data());
     const int n = bound_verify_fold_lists(levels, live, fold, n_groups, h_list);
     if (n == 0)
-        return;
+        return false;
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(bv.d_clear.get(), h_list, 3ull * n * sizeof(int32_t),
                                        cudaMemcpyHostToDevice, stream));
     const int* d_live = bv.d_clear.get();
@@ -121,6 +121,7 @@ void bound_verify_factor_row_fold(const ModelConfig& mc, SSMState& ssm, BatchVer
     gdn_factor_fold(ssm.h_state(0, 0), ssm.h_dtype() == QType::BF16, slot_stride, layer_stride,
                     bv.d_fac.get(), bv.fac_layer_stride, layers, d_live, d_row, n, heads, mc.ssm_state_size,
                     mc.ssm_inner_size / heads, bv.fac_stride, stream, d_count);
+    return true;
 }
 
 }  // namespace imp

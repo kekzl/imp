@@ -453,7 +453,7 @@ void DecodeStep::decode_append_row_(std::shared_ptr<Request>& req, int32_t next_
             // but defer the KV/slot release to the pipeline drain.
             req->status = RequestStatus::FINISHED;
             req->release_pending = true;
-            graph_.pipe().deferred_release.push_back(req);
+            graph_.pipe().deferred_release.push_back({req, /*final_forwarded=*/true});
         } else {
             teardown_.finish(req);
         }

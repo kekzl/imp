@@ -455,7 +455,7 @@ bool DecodeGraphRunner::chain_continues(const std::vector<std::shared_ptr<Reques
     return batch_eligible(bd.rows);
 }
 
-void DecodeGraphRunner::collect_in_flight() {
+void DecodeGraphRunner::collect_in_flight(bool successor_enqueued) {
     auto& bd = pipe_;
     const int32_t* toks = svc_.executor->sampler().wait_gathered_tokens(bd.parity);
     if (!toks)
@@ -473,7 +473,7 @@ void DecodeGraphRunner::collect_in_flight() {
             // KV slot — defer the release until no step references it.
             req->status = RequestStatus::FINISHED;
             req->release_pending = true;
-            bd.deferred_release.push_back(req);
+            bd.deferred_release.push_back({req, successor_enqueued});
         }
         svc_.kv_manager->touch(req->id);
     }

@@ -43,7 +43,7 @@ void DecodeStep::step_decode_pipeline_(cudaStream_t stream) {
 
     // Collect + process the in-flight step (event wait ≈ 0 in steady state —
     // it finished while the host was in the scheduler/server since last step).
-    graph_.collect_in_flight();
+    graph_.collect_in_flight(/*successor_enqueued=*/chained);
 
     if (chained) {
         bd.parity = next_parity;
@@ -66,21 +66,20 @@ void DecodeStep::step_decode_pipeline_(cudaStream_t stream) {
 
 void DecodeStep::pipeline_run_deferred_releases_() {
     auto& bd = graph_.pipe();
-    // The chained step forwarded each row's final token: KV row and recurrent
-    // state cover it, so the finish-time hashes and the transcript snapshot
-    // must too (RequestTeardown::release reads this flag).
-    bd.draining_release = true;
-    for (auto& req : bd.deferred_release) {
-        teardown_.release(req);
-        req->release_pending = false;  // the server delivers the finish from here
+    // RequestTeardown::release reads the flag: the finish-time hashes and the transcript snapshot
+    // cover the final token only when a chained step forwarded it.
+    for (auto& d : bd.deferred_release) {
+        bd.release_includes_final = d.final_forwarded;
+        teardown_.release(d.req);
+        d.req->release_pending = false;  // the server delivers the finish from here
     }
-    bd.draining_release = false;
+    bd.release_includes_final = false;
     bd.deferred_release.clear();
 }
 
 void DecodeStep::drain_pipeline() {
     if (graph_.pipe().in_flight) {
-        graph_.collect_in_flight();
+        graph_.collect_in_flight(/*successor_enqueued=*/false);
         graph_.stop_chain();
     }
     pipeline_run_deferred_releases_();

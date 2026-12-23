@@ -351,8 +351,8 @@ void SerialPrefill::mid_chunk_(Request& req, Chunk& c, InferenceState& state,
     // recurrent state / SWA window now, before the next chunk advances it.
     if (c.snap_end > 0 && req.prefill_offset == c.snap_end) {
         stop_.maybe_save_recurrent_snapshot(req, c.snap_end, pf_stream);
-        stop_.maybe_save_swa_snapshot_span(req.id, req.key_tokens(), pf_stream, /*hard_sync=*/false,
-                                           kMinPromptChunkRows);
+        stop_.maybe_save_swa_snapshot_span(req.id, req.key_tokens(), req.prefix_salt, pf_stream,
+                                           /*hard_sync=*/false, kMinPromptChunkRows);
     }
     if (c.snap_stage)
         stop_.commit_staged_recurrent_snapshot(req, c.snap_end, std::move(c.snap_stage), pf_stream);

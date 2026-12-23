@@ -165,8 +165,9 @@ public:
     int swa_prefix_reuse_limit(Request& req, const SnapshotInputs& in);
     // Next hybrid/SWA save position, 0 = none.
     int snapshot_end(const Request& req, int offset, const SnapshotInputs& in) const;
-    void maybe_save_swa_snapshot_span(int seq_id, std::span<const int32_t> tokens, cudaStream_t stream,
-                                      bool hard_sync, int tail_rows = 1);
+    // salt: Request::prefix_salt, or an adapter's window restores under the base model.
+    void maybe_save_swa_snapshot_span(int seq_id, std::span<const int32_t> tokens, size_t salt,
+                                      cudaStream_t stream, bool hard_sync, int tail_rows = 1);
     std::unique_ptr<RecurrentSnapshotStore>& swa_snapshots() noexcept { return swa_snapshots_; }
     VramOwned<char>& swa_snap_slab() noexcept { return swa_snap_slab_; }
 

@@ -270,4 +270,19 @@ TEST_F(VmmBackendTest, WindowedLayersMakeAGrownPoolCheaper) {
     EXPECT_EQ(count_mismatches(kv.k_ptr(0, 23), kv.block_bytes(), 0x2D), 0u);
 }
 
+// A window id is live as soon as the pool opens, whatever the global blocks have grown to: 25 sequences on
+// one shared prefix hold 25 windows and hardly any global block.
+TEST_F(VmmBackendTest, EveryWindowBlockIsBackedBeforeAnyGrowth) {
+    const std::vector<int> nkv(4, 8), hd(4, 128);
+    KVCache kv(/*n_layers=*/4, nkv, hd, QType::F16, /*max_blocks=*/8, /*block_size=*/16,
+               /*alloc=*/nullptr, {0, 1, 0, 1}, /*swa_max_blocks=*/600, /*ceiling=*/1024);
+    ASSERT_EQ(kv.total_blocks(), 8);
+    EXPECT_EQ(count_mismatches(kv.v_ptr(3, 599), kv.block_bytes(), 0x00), 0u) << "handed out clean";
+    write_pattern(kv.k_ptr(1, 599), kv.block_bytes(), 0x5E);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure()) << "window block 599 is not backed";
+    ASSERT_GE(kv.growth().try_grow_to(64), 64);
+    EXPECT_EQ(count_mismatches(kv.k_ptr(1, 599), kv.block_bytes(), 0x5E), 0u)
+        << "growth zeroed a live window";
+}
+
 }  // namespace

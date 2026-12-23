@@ -66,7 +66,8 @@ struct StWriter {
 
 // Build a PEFT adapter dir targeting q_proj/v_proj of layers 0..2.
 // zero_B=true → mathematically a no-op adapter.
-std::string make_adapter(int d_model, int kv_rows, bool zero_B, const char* dirname) {
+// q_rows: q_proj output width, d_model when 0 (heads x head_dim differs on Flint).
+std::string make_adapter(int d_model, int kv_rows, bool zero_B, const char* dirname, int q_rows = 0) {
     const int r = 8;
     std::string dir = std::string(testing::TempDir()) + dirname;
     std::filesystem::create_directories(dir);
@@ -84,7 +85,7 @@ std::string make_adapter(int d_model, int kv_rows, bool zero_B, const char* dirn
         w.add(key, r, d_model, /*ramp=*/true);
         snprintf(key, sizeof(key), "base_model.model.model.layers.%d.self_attn.q_proj.lora_B.weight",
                  layer);
-        w.add(key, d_model, r, /*ramp=*/!zero_B);
+        w.add(key, q_rows > 0 ? q_rows : d_model, r, /*ramp=*/!zero_B);
         snprintf(key, sizeof(key), "base_model.model.model.layers.%d.self_attn.v_proj.lora_A.weight",
                  layer);
         w.add(key, r, d_model, /*ramp=*/true);
@@ -301,12 +302,15 @@ TEST(LoraHotSwap, AdapterIsAPrefixCacheKeyAndAnAdmissionBarrier) {
     ImpContext ctx = nullptr;
     ASSERT_EQ(imp_context_create(model, &config, &ctx), IMP_SUCCESS);
     const int d_model = imp_model_d_model(model);
-    const int kv_rows = 1024;
+    const auto& mc = model->model->config();
+    const int kv_rows = mc.n_kv_heads * mc.head_dim, q_rows = mc.n_heads * mc.head_dim;
     int32_t a = 0, b = 0;
-    ASSERT_EQ(imp_lora_load(ctx, make_adapter(d_model, kv_rows, /*zero_B=*/true, "imp_lora_key_a").c_str(),
+    ASSERT_EQ(imp_lora_load(ctx,
+                            make_adapter(d_model, kv_rows, /*zero_B=*/true, "imp_lora_key_a", q_rows).c_str(),
                             &a),
               IMP_SUCCESS);
-    ASSERT_EQ(imp_lora_load(ctx, make_adapter(d_model, kv_rows, /*zero_B=*/true, "imp_lora_key_b").c_str(),
+    ASSERT_EQ(imp_lora_load(ctx,
+                            make_adapter(d_model, kv_rows, /*zero_B=*/true, "imp_lora_key_b", q_rows).c_str(),
                             &b),
               IMP_SUCCESS);
     ASSERT_NE(a, b);
@@ -315,7 +319,7 @@ TEST(LoraHotSwap, AdapterIsAPrefixCacheKeyAndAnAdmissionBarrier) {
     BatchingEngine be;
     be.start(ctx);
     std::string prompt;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 8; i++)  // past kSnapshotMinPromptTokens: a windowed model saves its window there
         prompt +=
             "The three primary colors are red, blue, and yellow. Mixing two primary colors "
             "produces a secondary color: red and blue make purple, blue and yellow make green, "

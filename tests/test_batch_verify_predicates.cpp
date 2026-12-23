@@ -373,6 +373,11 @@ TEST(BatchVerifyPredicates, AcceptedDraftsPickTheSlotHoldingTheirState) {
     EXPECT_EQ(bound_verify_factor_row_folds(true, false, 4, 4), 0);
     EXPECT_EQ(bound_verify_kept_slot(3, 4), 0);
     EXPECT_EQ(bound_verify_kept_slot(4, 4), 1);
+    // A stop after an accepted draft: the live slot (row 1) covers 1 emitted row, the spare all of them.
+    EXPECT_EQ(bound_verify_stop_slot(1, 2), 0);
+    EXPECT_EQ(bound_verify_stop_slot(2, 2), -1) << "neither slot: fold first";
+    EXPECT_EQ(bound_verify_stop_slot(3, 2), 1);
+    EXPECT_EQ(bound_verify_stop_slot(2, 1), 1);
     EXPECT_EQ(bound_verify_factor_row_folds(true, true, 1, 2), 0)
         << "a finished request keeps its slot as is";
     EXPECT_EQ(bound_verify_factor_row_folds(false, false, 1, 2), 0);

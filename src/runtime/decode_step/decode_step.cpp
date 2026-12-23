@@ -408,7 +408,7 @@ bool DecodeStep::step_spec_verify_batched_(std::vector<std::shared_ptr<Request>>
     if (!spec_verify_.batch_begin(b, batch, runtime_config_.speculative->mtp_batch_verify_k, stream))
         return false;
     for (int g = 0; g < b.n; ++g) {
-        if (spec_verify_.batch_accept(b, g))
+        if (spec_verify_.batch_accept(b, g, stream))
             teardown_.finish(b.reqs[g]);
         spec_verify_.batch_settle(b, g, stream);
     }

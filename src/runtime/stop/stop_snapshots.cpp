@@ -185,12 +185,7 @@ void StopAndSnapshot::maybe_save_transcript_snapshot(const Request& req, std::sp
 
 // Key of the prompt-boundary snapshot: the chained hash of the prompt's first snap_end / bs blocks.
 static size_t prompt_snapshot_key(const Request& req, int snap_end, int bs) {
-    size_t key = 0;
-    for (int b = 0; b < snap_end / bs; ++b) {
-        key = KVCacheManager::compute_block_hash(req.key_tokens().subspan(static_cast<size_t>(b) * bs, bs),
-                                                 key);
-    }
-    return key;
+    return block_chain_key(req.key_tokens(), snap_end / bs, bs, /*salt=*/0);
 }
 
 std::shared_ptr<RecurrentSnapshotEntry> StopAndSnapshot::stage_recurrent_snapshot(const Request& req,
@@ -292,7 +287,7 @@ int StopAndSnapshot::swa_prefix_reuse_limit(Request& req, const SnapshotInputs& 
     const int bs = svc_.kv_cache ? svc_.kv_cache->block_size() : kKVBlockSize;
     const int total = static_cast<int>(req.input_tokens.size());
     std::vector<size_t> hashes;
-    int cached = svc_.kv_manager->longest_cached_prefix_blocks(req.key_tokens(), hashes);
+    int cached = svc_.kv_manager->longest_cached_prefix_blocks(req.key_tokens(), hashes, req.prefix_salt);
     // The re-prefilled tail is a prompt chunk: >= kMinPromptChunkRows rows (#2562).
     int max_b = std::min(cached, prompt_reuse_cap_blocks(total, bs));
     for (int b = max_b; b >= 1; --b) {
@@ -329,7 +324,7 @@ int StopAndSnapshot::snapshot_end(const Request& req, int offset, const Snapshot
 // Called at the prefill snapshot boundary (tokens = prompt) and at request
 // finish (prompt + generated-minus-final, same span finish_request_release_ uses): the finish save lets the
 // NEXT agent turn reuse the whole transcript.
-void StopAndSnapshot::maybe_save_swa_snapshot_span(int seq_id, std::span<const int32_t> tokens,
+void StopAndSnapshot::maybe_save_swa_snapshot_span(int seq_id, std::span<const int32_t> tokens, size_t salt,
                                                    cudaStream_t stream, bool hard_sync, int tail_rows) {
     if (!swa_snapshots_ || !swa_snapshots_->enabled() || !swa_snap_slab_)
         return;
@@ -343,16 +338,15 @@ void StopAndSnapshot::maybe_save_swa_snapshot_span(int seq_id, std::span<const i
     const int snap_end = snapshot_boundary(static_cast<int>(tokens.size()), bs, /*min_tokens=*/0, tail_rows);
     if (snap_end <= 0)
         return;
-    size_t key = 0;
-    for (int b = 0; b < snap_end / bs; ++b) {
-        key = KVCacheManager::compute_block_hash(tokens.subspan(static_cast<size_t>(b) * bs, bs), key);
-    }
+    const size_t key = block_chain_key(tokens, snap_end / bs, bs, salt);
     if (swa_snapshots_->contains(key))
         return;  // identical prefix already snapshotted (e.g. it was just restored)
     const auto t0 = std::chrono::steady_clock::now();
     if (!svc_.kv_manager->swa().snapshot_pack(seq_id, snap_end, swa_snap_slab_.get(), stream))
         return;  // read-relevant window not fully resident
-    if (swa_snapshots_->save(key, snap_end, swa_snap_slab_.get(), stream)) {
+    const bool saved = swa_snapshots_->save(key, snap_end, swa_snap_slab_.get(), stream);
+    svc_.kv_manager->swa().fence_snapshot(stream);  // the save reads the staging slab
+    if (saved) {
         const auto t1 = std::chrono::steady_clock::now();
         // Sync policy:
         //  - prefill-boundary save (hard_sync=false): NO sync needed. SWA blocks

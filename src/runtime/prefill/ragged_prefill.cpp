@@ -426,8 +426,8 @@ bool RaggedPrefill::finish_row(Wave& w, int s, const Tensor& logits, cudaStream_
                   static_cast<int>(req->input_tokens.size()));
     if (g.snap_end > 0 && req->prefill_offset == g.snap_end) {
         stop_.maybe_save_recurrent_snapshot(*req, g.snap_end, stream);
-        stop_.maybe_save_swa_snapshot_span(req->id, req->key_tokens(), stream, /*hard_sync=*/false,
-                                           kMinPromptChunkRows);
+        stop_.maybe_save_swa_snapshot_span(req->id, req->key_tokens(), req->prefix_salt, stream,
+                                           /*hard_sync=*/false, kMinPromptChunkRows);
     }
     return g.is_last && last_row_(*req, logits.slice(s, s + 1), stream);
 }

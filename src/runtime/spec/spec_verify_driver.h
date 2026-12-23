@@ -145,7 +145,7 @@ public:
     [[nodiscard]] bool batch_begin(Batch& b, std::vector<std::shared_ptr<Request>>& batch,
                                    int& mtp_batch_verify_k, cudaStream_t stream);
     // Group g's accept loop. true = hard stop: the caller finishes b.reqs[g], then batch_settle(b, g).
-    [[nodiscard]] bool batch_accept(Batch& b, int g);
+    [[nodiscard]] bool batch_accept(Batch& b, int g, cudaStream_t stream);
     void batch_settle(Batch& b, int g, cudaStream_t stream);
     // Factor-row fold, MTP head pass, price log, stats.
     void batch_end(Batch& b, cudaStream_t stream);
@@ -163,6 +163,7 @@ private:
     [[nodiscard]] bool batch_decline_(Batch& b, const char* why);
     // A verify left the state after 1 + matched rows in `slot` (role 0 = the live slot already).
     void adopt_slot_(int req_id, int role, int live, int slot);
+    void settle_slot_at_stop_(Batch& b, int g, cudaStream_t stream);
 
     EngineServices svc_;
     StopAndSnapshot& stop_;                 // stop, think state, recurrent slots, banned / stop masks

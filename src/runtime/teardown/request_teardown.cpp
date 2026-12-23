@@ -126,9 +126,9 @@ void RequestTeardown::release(std::shared_ptr<Request>& req) {
         // into a prefix-cache hit instead of a full re-prefill. runtime.deterministic: prompt only, the
         // reply's KV and state came from the decode kernels and a hit on them differs from a prefill.
         if (req->output_tokens.size() > 1 && !svc_.rc.runtime.deterministic) {
-            // Pipelined rows (drain): the chained step forwarded the final token
-            // too, so its KV row and state are there and the span includes it.
-            const size_t keep = graph_.pipe().draining_release ? 0 : 1;
+            // Pipelined rows: a chained step forwarded the final token too, so its KV row and state
+            // are there and the span includes it.
+            const size_t keep = graph_.pipe().release_includes_final ? 0 : 1;
             // Cache keys of the forwarded span (pictures keyed by content, Request::key_tokens).
             const auto keys = req->key_tokens();
             std::vector<int32_t> forwarded;
@@ -140,7 +140,8 @@ void RequestTeardown::release(std::shared_ptr<Request>& req) {
             // generated blocks are unusable under SWA sizing (reuse limit stops
             // at the last snapshot boundary). Must run before free_sequence
             // recycles the blocks; hard_sync because they're re-allocatable the moment it returns.
-            stop_.maybe_save_swa_snapshot_span(req->id, forwarded, svc_.decode_stream, /*hard_sync=*/true);
+            stop_.maybe_save_swa_snapshot_span(req->id, forwarded, req->prefix_salt, svc_.decode_stream,
+                                               /*hard_sync=*/true);
             // Hybrid twin: the recurrent state over the same span, so the next
             // turn restores at the end of this reply instead of at the prompt boundary.
             stop_.maybe_save_transcript_snapshot(*req, forwarded, svc_.decode_stream,

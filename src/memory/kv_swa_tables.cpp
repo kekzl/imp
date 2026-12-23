@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cuda_runtime.h>
+#include <utility>
 
 namespace imp {
 
@@ -192,6 +193,8 @@ bool KvSwaTables::snapshot_copy_(int seq_id, int upto_tokens, void* slab, bool t
     if (it == seq_swa_blocks_.end() || static_cast<int>(it->second.size()) < end_b)
         return false;
     const auto& swa = it->second;
+    if (std::exchange(staging_busy_, false))
+        IMP_CUDA_CHECK_LOG(cudaEventSynchronize(staging_ev_));
     // Generation-end saves pack at the block-FLOOR of the live context, so the lowest slack
     // blocks may already be trimmed. Restore-time queries at positions >= upto never read
     // below floor((upto - window)/bs); keep one extra boundary block (#963) and zero-fill
@@ -248,7 +251,17 @@ bool KvSwaTables::snapshot_copy_(int seq_id, int upto_tokens, void* slab, bool t
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_descs_, h_descs_, static_cast<size_t>(n) * sizeof(KVCache::CopyDesc),
                                        cudaMemcpyHostToDevice, stream));
     KVCache::batched_copy_device(d_descs_, n, stream);
+    fence_snapshot(stream);
     return true;
+}
+
+void KvSwaTables::fence_snapshot(cudaStream_t stream) {
+    if ((staging_ev_.get() || staging_ev_.create()) && cudaEventRecord(staging_ev_, stream) == cudaSuccess) {
+        staging_busy_ = true;
+        return;
+    }
+    IMP_CUDA_CHECK_LOG(cudaStreamSynchronize(stream));
+    staging_busy_ = false;
 }
 
 bool KvSwaTables::snapshot_pack(int seq_id, int upto_tokens, void* slab, cudaStream_t stream) {

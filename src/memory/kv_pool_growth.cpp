@@ -45,10 +45,9 @@ int KVPoolGrowth::commit_blocks(int blocks) {
         const size_t bb = ly.block_bytes;
         if (bb == 0)
             continue;  // a non-attention layer in a hybrid holds no KV
-        // A sliding-window layer's region is smaller than `blocks` implies, so this commits past
-        // it into the next layer's range: deliberate, since that range belongs to the same
-        // reservation and is wanted anyway; the tail is clamped to the reservation.
-        const size_t want = static_cast<size_t>(blocks) * bb;
+        // A windowed layer's id space opens whole (open_swa_group_), so its region commits whole on the
+        // first call: shared prefixes share global blocks, never windows, so window ids can outrun `blocks`.
+        const size_t want = (ly.swa ? ly.capacity : static_cast<size_t>(blocks)) * bb;
         if (be->commit_range(region, ly.k_off, want) != MemError::Ok ||
             be->commit_range(region, ly.v_off, want) != MemError::Ok) {
             // Stop at the first layer that cannot be backed. Blocks are only
@@ -84,17 +83,13 @@ int KVPoolGrowth::commit_blocks(int blocks) {
         const size_t bb = ly.block_bytes;
         if (bb == 0)
             continue;
-        // Clamp to THIS layer's region: the commit loop above deliberately over-commits past a
-        // sliding-window layer (same reservation, wanted anyway), but this loop had the same
-        // arithmetic with no clamp, so on a pool with windowed layers it wrote past the end of
-        // the reservation (illegal memory access, sticky, took the whole test binary down). For
-        // a windowed layer that is NOT last, the same overrun also zeroes the next layer's live KV.
-        const size_t hi = std::min(static_cast<size_t>(blocks), ly.capacity);
-        if (hi <= static_cast<size_t>(first_new))
+        // Clamped to THIS layer's region: past it lies the next layer's live KV, or unmapped memory.
+        const size_t hi = ly.swa ? ly.capacity : std::min(static_cast<size_t>(blocks), ly.capacity);
+        const size_t lo = ly.swa && first_new > 0 ? hi : static_cast<size_t>(first_new);
+        if (hi <= lo)
             continue;  // this layer's region is already fully zeroed
-        const size_t bytes = (hi - static_cast<size_t>(first_new)) * bb;
-        zero_(base + ly.k_off + (static_cast<size_t>(first_new) * bb), bytes);
-        zero_(base + ly.v_off + (static_cast<size_t>(first_new) * bb), bytes);
+        zero_(base + ly.k_off + (lo * bb), (hi - lo) * bb);
+        zero_(base + ly.v_off + (lo * bb), (hi - lo) * bb);
     }
     // The memsets above run on the LEGACY DEFAULT STREAM (the worker's own stream under
     // grow-ahead); the engine decodes on a cudaStreamNonBlocking stream with no ordering
