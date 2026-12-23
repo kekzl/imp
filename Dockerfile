@@ -73,6 +73,9 @@ FROM toolchain AS lint
 COPY scripts/install_llvm.sh /tmp/install_llvm.sh
 RUN bash /tmp/install_llvm.sh clang-format clang-tidy clangd \
     && rm -rf /var/lib/apt/lists/* /tmp/install_llvm.sh
+# jq: tests/test_gate_liveness.sh runs GPU gate scripts against stubs.
+RUN rm -f /etc/apt/sources.list.d/cuda*.list && apt-get update \
+    && apt-get install -y --no-install-recommends jq curl && rm -rf /var/lib/apt/lists/*
 
 FROM toolchain AS builder
 

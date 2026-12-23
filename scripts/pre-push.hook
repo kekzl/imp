@@ -11,8 +11,8 @@ URL="$2"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1
 
-SOURCE_RE='^(src/|include/|tools/|tests/|scripts/|CMakeLists\.txt|cmake/|.*\.cmake$)'
-PERF_RE='^(src/(compute|exec|quant|runtime|model)/|.*\.(cu|cuh)$|cmake/|CMakeLists\.txt|tests/perf_baseline)'
+SOURCE_RE='^(src/|include/|tools/|tests/|scripts/|CMakeLists\.txt|cmake/|.*\.cmake$|Dockerfile$)'
+PERF_RE='^(src/(compute|exec|quant|runtime|model)/|.*\.(cu|cuh)$|cmake/|CMakeLists\.txt|Dockerfile$|tests/perf_baseline)'
 
 # stdin lines: <local_ref> <local_sha> <remote_ref> <remote_sha>
 NEEDS_VERIFY=0

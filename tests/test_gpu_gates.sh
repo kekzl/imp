@@ -18,11 +18,11 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 export STUB="$T/s"
 mkdir -p "$T/bin" "$STUB"
 # make: logs its args, fails when they contain $FAIL_TARGET. gh: logs, answers pr view / pr list.
-printf '#!/bin/bash\necho "$*" >> "$STUB/make"\ncase " $* " in *" ${FAIL_TARGET:-none} "*) exit 1;; esac\nexit 0\n' > "$T/bin/make"
+printf '#!/bin/bash\necho "$*" >> "$STUB/make"\necho "$AB_BASE_REF" > "$STUB/base"\ncase " $* " in *" ${FAIL_TARGET:-none} "*) exit 1;; esac\nexit 0\n' > "$T/bin/make"
 printf '#!/bin/bash\necho "$*" >> "$STUB/gh"\ncase "$1 $2" in "pr view") cat "$STUB/pr_head";; "pr list") echo 7;; esac\nexit 0\n' > "$T/bin/gh"
 printf '#!/bin/bash\nexit 0\n' > "$T/bin/nvidia-smi"
 chmod +x "$T/bin/"*
-export PATH="$T/bin:$PATH" TMPDIR="$T"
+export PATH="$T/bin:$PATH" TMPDIR="$T" GPU_GATES_SETTLE_S=0
 
 R="$T/repo"
 git init -q -b main "$R"
@@ -30,7 +30,8 @@ cd "$R" || exit 1
 git config user.email t@t; git config user.name t
 mkdir -p scripts docs src/model src/exec
 cp "$SRC/scripts/gpu_gates.sh" "$SRC/scripts/pre-push.hook" "$SRC/scripts/verify_touches.sh" scripts/
-printf '#!/bin/bash\necho "free $*" >> "$STUB/lock"\n' > scripts/require_free_gpu.sh
+# Refuses from call number $BUSY_FROM on.
+printf '#!/bin/bash\necho "free $*" >> "$STUB/lock"\n[ "$(grep -c "^free" "$STUB/lock")" -lt "${BUSY_FROM:-99}" ]\n' > scripts/require_free_gpu.sh
 printf '#!/bin/bash\necho "$*" >> "$STUB/lock"\n' > scripts/gpu_lock.sh
 printf '#!/bin/bash\n# calls smoke_test.sh\n' > scripts/verify.sh
 printf 'project(t)\n' > CMakeLists.txt
@@ -83,6 +84,7 @@ sel() { printf '%s\n' "$@" | bash scripts/gpu_gates.sh --select | cut -f1 | xarg
 check "--select: tests/CLAUDE.md + tools/x.py -> none" '[ -z "$(sel tests/CLAUDE.md tools/x.py)" ]'
 check "--select: scripts/x.sh verify.sh never calls -> none" '[ -z "$(sel scripts/x.sh)" ]'
 check "--select: scripts/smoke_test.sh verify.sh calls -> gated" '[ "$(sel scripts/smoke_test.sh)" = "verify-fast test-gpu" ]'
+check "--select: Dockerfile (CUDA base image, compiler) -> gated" '[ "$(sel Dockerfile)" = "verify-fast test-gpu" ]'
 check "--select: .github/workflows/ci.yml -> none" '[ -z "$(sel .github/workflows/ci.yml)" ]'
 
 # --- real runs against the stubs -------------------------------------------
@@ -100,6 +102,21 @@ check "verify-ab rc 1: exit 1, failure posted with verify-ab=1" \
 check "verify-ab rc 1: success never posted" '! grep -q "state=success" "$STUB/gh"'
 FAIL_TARGET=test-gpu run cmake cmake
 check "test-gpu rc 1: success never posted" '[ $rc -eq 1 ] && ! grep -q "state=success" "$STUB/gh"'
+
+# Calls: 1 start, 2 after verify-fast, 3 after verify-ab, 4 after test-gpu.
+BUSY_FROM=2 run exec exec
+check "busy after verify-fast: exit 3, error posted, no later gate" \
+    '[ $rc -eq 3 ] && grep -q "state=error -f context=gpu-gates -f description=not measured: GPU busy after verify-fast; verify-fast=0" "$STUB/gh" && [ "$(wc -l < "$STUB/make")" -eq 1 ]'
+check "busy after verify-fast: no success, lock released" \
+    '! grep -q "state=success" "$STUB/gh" && grep -q "^release --pid" "$STUB/lock"'
+BUSY_FROM=4 run exec exec
+check "busy after the last gate: error, not success" \
+    '[ $rc -eq 3 ] && grep -q "state=error" "$STUB/gh" && ! grep -q "state=success" "$STUB/gh"'
+
+git switch -q main; git commit -q --allow-empty -m newer; git update-ref refs/remotes/origin/main main
+run exec exec
+check "branch behind main: verify-ab compares with the branch's base" \
+    '[ $rc -eq 0 ] && [ "$(cat "$STUB/base")" = "$(git merge-base main exec)" ] && [ "$(cat "$STUB/base")" != "$(git rev-parse main)" ]'
 
 run docs docs
 check "docs-only run: success 'no GPU-relevant paths', no make, no lock" \

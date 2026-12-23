@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# A server that answers nothing must not pass a gate: scripts/check_alloc_interpose.sh and
+# scripts/qwen4_answer_gate.sh against curl/docker/nvidia-smi stubs. No Docker, no GPU.
+# Wired into scripts/ci_static_gates.sh (group gpulock).
+set -uo pipefail
+
+cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
+command -v jq >/dev/null || { echo "test_gate_liveness: jq missing" >&2; exit 1; }
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+PASS=0 FAIL=0
+expect() {  # expect <name> <want rc> <got rc> <text that must be in the output>
+    if [ "$3" -eq "$2" ] && grep -q -- "$4" "$T/out"; then
+        PASS=$((PASS + 1)); echo "  ok    $1"
+    else
+        FAIL=$((FAIL + 1)); echo "  FAIL  $1 (rc $3, want $2)"; tail -4 "$T/out"
+    fi
+}
+
+export STUB="$T"
+mkdir -p "$T/bin" "$T/models/M"
+# curl: /ready and /v1/models always answer. Chat: MODE=dead empty body, 503 error body, ok a right answer.
+cat > "$T/bin/curl" <<'STUB_END'
+#!/bin/bash
+case "$*" in
+    */ready*) exit 0 ;;
+    */v1/models*) echo '{"data":[{"id":"M"}]}'; exit 0 ;;
+esac
+case "$MODE" in
+    dead) exit 52 ;;
+    503) echo '{"error":{"message":"no room"}}' ;;
+    ok) case "$*" in
+            *get_weather*) echo '{"choices":[{"message":{"content":"","tool_calls":[{"function":{"name":"get_weather","arguments":"{\"city\":\"Hamburg\",\"unit\":\"celsius\"}"}}]}}],"usage":{"completion_tokens":9}}' ;;
+            *) echo '{"choices":[{"message":{"content":"17 * 23 is 391."}}],"usage":{"completion_tokens":9}}' ;;
+        esac ;;
+esac
+STUB_END
+cat > "$T/bin/docker" <<'STUB_END'
+#!/bin/bash
+case "$1" in
+    ps) echo interpose ;;
+    logs) printf '%s\n' 'MTP spec-decode enabled' 'Ragged prefill: 4 seqs' 'ConstrainedPipeline: launched' \
+              '[alloc-interpose] steady state clean' ;;
+esac
+STUB_END
+cat > "$T/bin/nvidia-smi" <<'STUB_END'
+#!/bin/bash
+r="${GPU:-1500, 5}"
+case "$*" in *utilization*) echo "$r" ;; *) echo "${r%%,*}" ;; esac
+STUB_END
+printf '#!/bin/bash\nexec sleep 60\n' > "$T/server"
+chmod +x "$T/bin/"* "$T/server"
+export PATH="$T/bin:$PATH" IMP_GPU_SAMPLES=1 IMP_GPU_LOCK="$T/lock" IMP_GPU_LOCK_LEGACY="$T/legacy"
+
+interpose() {  # phase A only: phase B pins 3 allocations, the stub log is clean
+    BIN="$T/server" MODELS_DIR="$T/models" INTERPOSE_MODEL=/models/M INTERPOSE_PHASES=A \
+        bash scripts/check_alloc_interpose.sh > "$T/out" 2>&1
+}
+MODE=503 interpose; expect "interpose: 20 refused requests are not a clean run" 1 $? "0 of 20 requests were answered"
+MODE=dead interpose; expect "interpose: 20 empty replies are not a clean run" 1 $? "0 of 20 requests were answered"
+MODE=ok interpose; expect "interpose: 20 answers and no allocation pass" 0 $? "PASS(A)"
+MODE=ok GPU="3120, 8" interpose; expect "interpose: an idle desktop at 3120 MiB does not refuse" 0 $? "PASS(A)"
+MODE=ok GPU="6640, 81" interpose; expect "interpose: a game refuses" 1 $? "computing on the card"
+
+answers() { bash scripts/qwen4_answer_gate.sh "$T/server" "$T/models/M" > "$T/out" 2>&1; }
+MODE=dead answers; expect "answer gate: empty replies fail" 1 $? "4 failure(s)"
+MODE=ok answers; expect "answer gate: right answers pass" 0 $? "0 failure(s)"
+
+echo "test_gate_liveness: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

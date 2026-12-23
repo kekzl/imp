@@ -31,11 +31,13 @@ MATH_REQ='{"messages":[{"role":"user","content":"What is 17 * 23? Answer with th
 WANT_CALL='{"name":"get_weather","args":{"city":"Hamburg","unit":"celsius"}}'
 
 ask() {  # request json -> {call, content}
-    local body
+    local body reply
     body=$(jq -c --arg m "$M" '. + {model:$m,temperature:0}' <<<"$1")
-    curl -s -m 300 "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" |
-        jq -c '.choices[0].message // {} | {call: ((.tool_calls // [])[0].function // {} |
-               {name, args: (.arguments // "null" | fromjson? // "unparsed")}), content: (.content // "")}'
+    reply=$(curl -s -m 300 "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d "$body")
+    # jq prints nothing for an empty body: a dead server would leave no wrong answer to find.
+    jq -e . >/dev/null 2>&1 <<<"$reply" || reply='{}'
+    jq -c '.choices[0].message // {} | {call: ((.tool_calls // [])[0].function // {} |
+               {name, args: (.arguments // "null" | fromjson? // "unparsed")}), content: (.content // "")}' <<<"$reply"
 }
 asks() {  # request json, count -> one reply per line, all sent at once
     local d i pids=()
