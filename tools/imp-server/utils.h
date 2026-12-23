@@ -163,6 +163,12 @@ void send_anthropic_error(httplib::Response& res, int status, const char* type, 
                           const std::string& request_id = {}, const char* param = nullptr,
                           const char* code = nullptr);
 
+// An OpenAI-dialect error answer as the Anthropic envelope: type translated (#1556, capacity_error and
+// server_error are not Anthropic types), code/param kept, status and Retry-After carried over.
+// src may be res itself (a refusal written straight into the answer).
+void forward_as_anthropic_error(const httplib::Response& src, httplib::Response& res,
+                                const std::string& request_id);
+
 // anthropic_error_type_for: translates an OpenAI-dialect error.type to Anthropic's, since the
 // non-streaming /v1/messages path forwards the OpenAI handler's type verbatim otherwise (#1556).
 // Unrecognized types fall back on status: 5xx -> api_error, else invalid_request_error.
@@ -355,6 +361,9 @@ ChannelSegments split_harmony_channels(const std::string& text, bool starts_in_f
 // pool growth plan in multiples of it, as they did with the old fixed 8192 default.
 inline constexpr int kAutoMaxTokensPlan = 8192;
 int parse_max_tokens_field(const json& body, int def);
+// OpenAI Predicted Outputs: {"prediction":{"type":"content","content": string | [{"type":"text",...}]}}.
+// The text only seeds the n-gram draft corpus, never changes output: unknown shapes give "", not a 400.
+std::string parse_prediction_text(const json& body);
 
 // Parse the OpenAI "stop" field (string or array of strings) into `out`,
 // keeping at most `cap` entries. Returns true iff entries were dropped.

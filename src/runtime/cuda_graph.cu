@@ -767,30 +767,6 @@ bool CudaGraphConditionalRunner::rearm(int32_t first_token, int position, int co
     return true;
 }
 
-std::vector<int32_t> CudaGraphConditionalRunner::wait_and_get_tokens(cudaStream_t stream) {
-    if (!launched_)
-        return {};
-
-    cudaError_t sync_err = cudaStreamSynchronize(stream);
-    launched_ = false;
-    // F-A17: a swallowed sync error here means the mapped step-counter / ring buffer below hold
-    // stale or garbage data, so surface it instead of emitting bogus tokens. Returning empty
-    // lets the worker's step() error path handle it (F-A3 poison check) rather than
-    // misattributing the failure to a later checked call.
-    if (sync_err != cudaSuccess) {
-        IMP_LOG_ERROR("AsyncGraphLoop: stream sync failed (%s) — discarding burst",
-                      cudaGetErrorString(sync_err));
-        return {};
-    }
-
-    int total_steps = *h_step_counter_;
-    std::vector<int32_t> tokens(total_steps);
-    for (int i = 0; i < total_steps; i++) {
-        tokens[i] = h_ring_buffer_[i];
-    }
-    return tokens;
-}
-
 int CudaGraphConditionalRunner::poll_new_tokens(std::vector<int32_t>& out_tokens) {
     // Use atomic acquire load on step counter: ensures all prior GPU writes to the ring buffer
     // are visible before we read the counter value. Critical on WSL2, where mapped pinned
@@ -813,8 +789,8 @@ bool CudaGraphConditionalRunner::try_finish_burst(cudaStream_t stream) {
     // only loop exit and publishes the flag behind a system fence.
     if (!h_burst_done_ || __atomic_load_n(h_burst_done_, __ATOMIC_ACQUIRE) == 0)
         return false;
-    // Loop broke: drain the graph epilogue (near-instant) and surface errors
-    // with the same contract as wait_and_get_tokens (F-A17).
+    // Loop broke: drain the graph epilogue (near-instant). A swallowed sync error would leave the caller
+    // trusting a stale step counter, so it is logged (F-A17).
     cudaError_t sync_err = cudaStreamSynchronize(stream);
     launched_ = false;
     if (sync_err != cudaSuccess) {

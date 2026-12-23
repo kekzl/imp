@@ -71,7 +71,6 @@ struct CompletionCtx {
     std::chrono::high_resolution_clock::time_point t_start;
     int64_t created;
     int n_prompt_tokens;
-    int remaining;
     int32_t snap_channel_open_id;
     size_t max_stop_len;
     bool echo;
@@ -514,16 +513,10 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
 
         if (!stop_sequences.empty()) {
             output_text += snap_tok->decode_token(token);
-            bool stop_found = false;
-            for (const auto& stop : stop_sequences) {
-                auto pos = output_text.find(stop);
-                if (pos != std::string::npos) {
-                    output_text = output_text.substr(0, pos);
-                    stop_found = true;
-                    break;
-                }
-            }
-            if (stop_found) {
+            // The streaming matcher's rule: earliest occurrence, empty stops skipped.
+            if (const auto d = imp::stream::holdback_decision(output_text, 0, stop_sequences);
+                d.complete_match) {
+                output_text.resize(d.flush_len);
                 finish = "stop";
                 break;
             }
@@ -697,12 +690,10 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
     }
 
     if (n_prompt_tokens >= snap_max_seq_len) {
-        res.status = 400;
-        json error = {{"error",
-                       {{"message", "Prompt exceeds context window (" + std::to_string(n_prompt_tokens) +
-                                        " tokens >= " + std::to_string(snap_max_seq_len) + " max)"},
-                        {"type", "invalid_request_error"}}}};
-        res.set_content(dump_safe(error), "application/json");
+        send_json_error(res, 400, "invalid_request_error",
+                        "Prompt exceeds context window (" + std::to_string(n_prompt_tokens) +
+                            " tokens >= " + std::to_string(snap_max_seq_len) + " max)",
+                        "prompt", "context_length_exceeded");
         return;
     }
     auto queued_lease = admit_queued_tokens(req.path, res, state.queued_tokens, n_prompt_tokens,
@@ -768,7 +759,6 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
                              t_start,
                              created,
                              n_prompt_tokens,
-                             remaining,
                              snap_channel_open_id,
                              max_stop_len,
                              p.echo,

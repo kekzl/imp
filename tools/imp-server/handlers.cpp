@@ -944,7 +944,7 @@ bool RequestLogger::open(const std::string& path) {
 }
 
 // Validate common sampling parameters. Returns false and sets error response if invalid.
-bool validate_sampling_params(const json& body, httplib::Response& res) {
+bool validate_sampling_params(const json& body, httplib::Response& res, int max_n) {
     // messages must be an array (for chat completions)
     if (body.contains("messages") && !body["messages"].is_null() && !body["messages"].is_array()) {
         res.status = 400;
@@ -991,7 +991,9 @@ bool validate_sampling_params(const json& body, httplib::Response& res) {
             return false;
         }
     }
-    if (const std::string msg = int_field_message(body, "n", 1, 4, "\"n\" must be between 1 and 4.");
+    const std::string n_range = max_n > 0 ? "\"n\" must be between 1 and " + std::to_string(max_n) + "." : "";
+    if (const std::string msg = int_field_message(body, "n", 1, max_n > 0 ? max_n : kIntMax,
+                                                  n_range.empty() ? nullptr : n_range.c_str());
         !msg.empty()) {
         send_json_error(res, 400, "invalid_request_error", msg);
         return false;
@@ -1013,4 +1015,3 @@ bool validate_sampling_params(const json& body, httplib::Response& res) {
 
     return true;
 }
-

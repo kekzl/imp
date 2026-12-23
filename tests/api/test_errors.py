@@ -390,7 +390,7 @@ class TestCompletionsEndpoint:
 @pytest.mark.nomodel
 class TestPerRequestCaps:
     """The per-request work caps (#1616, #1617, --max-images-per-request) had
-    no test in any lane (AUDIT_ARCH_2026 F2-5). Defaults: n 8, messages 10000,
+    no test in any lane (AUDIT_ARCH_2026 F2-5). Defaults: n 4, messages 10000,
     logit_bias 1024, images 8, rerank documents 512. Every check runs before
     the server looks for a model, so the model-less lane sees the 400.
     """
@@ -402,7 +402,7 @@ class TestPerRequestCaps:
             "n": 1000,
         })
         assert r.status_code == 400
-        assert '"n"' in r.json()["error"]["message"]
+        assert '"n" must be between 1 and' in r.json()["error"]["message"]
 
     def test_messages_above_cap(self, client, model):
         r = client.post("/v1/chat/completions", json={

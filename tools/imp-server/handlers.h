@@ -335,7 +335,7 @@ struct ServerState {
     int max_input_tokens = 0;  // reject prompts longer than this many tokens (0=disabled)
     // --max-queued-tokens (#2408): prompt tokens admitted and not yet prefilled (0=off).
     int64_t max_queued_tokens = 0;
-    int max_n = 8;             // cap on `n` completions (0=unlimited)
+    int max_n = 4;              // cap on `n` completions (0=unlimited)
     int max_batch_items = 512;  // cap on rerank documents / embeddings input (0=unlimited)
     int max_logit_bias = 1024;  // cap on logit_bias entries (0=unlimited)
     int max_images = 8;         // cap on image parts per request (0=unlimited)
@@ -407,7 +407,6 @@ std::string make_completion_id(ServerState& state);
 std::string make_request_id(ServerState& state);
 int64_t unix_timestamp();
 
-std::vector<std::pair<std::string, std::string>> scan_gguf_files(const std::string& dir);
 std::string find_model_path(const ServerState& state, const std::string& name);
 
 // resolve_max_batch_size: --max-batch > [runtime] max_batch_size (imp.conf) > 0 (auto). One

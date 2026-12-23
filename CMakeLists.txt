@@ -1003,6 +1003,7 @@ if(IMP_BUILD_SERVER)
     imp_server_objects(imp_server_core
         tools/imp-server/args.cpp
         tools/imp-server/utils.cpp
+        tools/imp-server/error_envelope.cpp
         tools/imp-server/logit_lens_json.cpp
         tools/imp-server/chat_extensions.cpp
         tools/imp-server/prompt_logprobs.cpp

@@ -69,30 +69,6 @@ inline std::string anth_delta_prefix(int block_index, const char* type, const ch
 // content_block_start before deltas and a content_block_stop after.
 enum class AnthBlock { NONE, THINKING, TEXT, TOOL_USE };
 
-// An OpenAI-dialect error answer as the Anthropic envelope: type translated (#1556, capacity_error and
-// server_error are not Anthropic types), code/param kept, status and Retry-After carried over.
-void forward_as_anthropic_error_(const httplib::Response& src, httplib::Response& res,
-                                 const std::string& request_id) {
-    json inner;
-    try {
-        inner = json::parse(src.body).value("error", json::object());
-    } catch (...) {
-        inner = json::object();
-    }
-    const std::string msg = inner.value("message", src.body.empty() ? "unknown" : src.body);
-    const std::string oai_type = inner.value("type", "");
-    json e = {{"type", anthropic_error_type_for(oai_type, src.status)}, {"message", msg}};
-    if (inner.contains("code") && !inner["code"].is_null())
-        e["code"] = inner["code"];
-    if (inner.contains("param") && !inner["param"].is_null())
-        e["param"] = inner["param"];
-    json out = {{"type", "error"}, {"error", std::move(e)}, {"request_id", request_id}};
-    res.status = src.status;
-    if (src.has_header("Retry-After"))
-        res.set_header("Retry-After", src.get_header_value("Retry-After"));
-    res.set_content(dump_safe(out), "application/json");
-}
-
 }  // anonymous namespace
 
 // Anthropic dialect adapter: reasoning -> thinking_delta, content -> text_delta, tool call ->
@@ -471,21 +447,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
                   snapshot_state_and_tokenize_(res, state, ctx);
         g_in_anthropic_shim = false;
         if (!ok) {
-            // parse/snapshot set an OpenAI-shaped error on res; re-wrap as
-            // an Anthropic error envelope.
-            json parsed;
-            try {
-                parsed = json::parse(res.body);
-            } catch (...) {
-                parsed = {{"error", {{"message", res.body}, {"type", "invalid_request_error"}}}};
-            }
-            json out = {{"type", "error"},
-                        {"error", parsed.value("error",
-                                               json{{"type", "invalid_request_error"}, {"message", "bad request"}})}};
-            // A 5xx from the snapshot (swap pending, drain timeout) carries an Anthropic type (#1556).
-            if (res.status >= 500 && out["error"].is_object())
-                out["error"]["type"] = anthropic_error_type_for(out["error"].value("type", ""), res.status);
-            res.set_content(dump_safe(out), "application/json");
+            forward_as_anthropic_error(res, res, request_id);
             return;
         }
         ctx.queued_lease = admit_queued_tokens(req.path, res, state.queued_tokens, ctx.snap.n_prompt_tokens,
@@ -525,7 +487,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
         if (httplib::Response refusal; answer_refusal_before_stream_(refusal, state, *server_req, [&req] {
                 return req.is_connection_closed();
             })) {
-            forward_as_anthropic_error_(refusal, res, request_id);
+            forward_as_anthropic_error(refusal, res, request_id);
             return;
         }
 
@@ -561,7 +523,7 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
     // non-200 status set by the inner handle_chat_completions shim is a real error to forward.
     const bool is_error = shim_res.status >= 400;
     if (is_error) {
-        forward_as_anthropic_error_(shim_res, res, request_id);
+        forward_as_anthropic_error(shim_res, res, request_id);
         return;
     }
 
