@@ -490,6 +490,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/engine_config.cpp
     src/runtime/spec_trace.cpp
     src/runtime/graph_eligibility.cpp
+    src/runtime/cfg_guidance.cpp
     src/runtime/scheduler.cpp
     src/runtime/request.cpp
     src/runtime/batch.cpp

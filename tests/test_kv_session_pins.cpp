@@ -245,6 +245,37 @@ TEST(KVSessionPins, IdlePinsYieldToASwappedRequestWhenNothingRuns) {
     }
 }
 
+// Seq 5 reuses session A's 8 pinned blocks, then evicts its middle: a pinned block stays allocated, bound
+// and in the table, so A's next turn still hits all 8.
+TEST(KVSessionPins, MiddleEvictionLeavesAnotherOwnersPins) {
+    auto mgr = MakeManager(32);
+    mgr->set_prefix_caching_enabled(true);
+    mgr->pins().set_pin_budget_blocks(16);
+    SessionTurn(mgr.get(), 0, "A", 8, 100, 0);
+    const auto longer = Tokens(20, 100);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(5, longer), 8);
+    mgr->register_block_hashes(5, longer);
+    // 20 blocks: sink 0, window 15..19, middle 1..14, of which 1..7 are pinned.
+    EXPECT_EQ(mgr->evict_middle_blocks(5, /*n_sink_tokens=*/4, /*n_window_tokens=*/64), 7);
+    EXPECT_GE(mgr->block_table(5)[7], 0);
+    EXPECT_EQ(mgr->block_table(5)[8], -1);
+    mgr->free_sequence(5);
+    EXPECT_EQ(mgr->allocate_blocks_with_prefix(6, Tokens(8, 100)), 8);
+}
+
+// A hole ends the chain: its hash must not be bound to block -1, where no later sequence could bind it.
+TEST(KVSessionPins, AnEvictedMiddleLeavesTheTranscriptCacheable) {
+    auto mgr = MakeManager(64);
+    mgr->set_prefix_caching_enabled(true);
+    const auto text = Tokens(20, 100);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(0, text), 0);
+    ASSERT_EQ(mgr->evict_middle_blocks(0, /*n_sink_tokens=*/4, /*n_window_tokens=*/64), 14);
+    mgr->register_block_hashes(0, text);
+    mgr->free_sequence(0);
+    EXPECT_EQ(SessionTurn(mgr.get(), 1, nullptr, 20, 100, 1), 1);  // the sink block
+    EXPECT_EQ(SessionTurn(mgr.get(), 2, nullptr, 20, 100, 2), 20);
+}
+
 // The budget is a share of the pool, never of what set_pin_budget_blocks held before; 0 = no pins.
 TEST(KVSessionPins, BudgetPercentIsTakenOfThePool) {
     for (const auto& [pct, pinned] : std::vector<std::pair<int, int>>{{0, 0}, {1, 1}, {25, 4}, {100, 8}}) {

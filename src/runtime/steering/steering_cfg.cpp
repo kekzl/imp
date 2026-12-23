@@ -9,10 +9,12 @@
 #include "runtime/engine.h"
 #include "memory/vram_allocator.h"
 #include "runtime/cfg_guidance.h"
+#include "runtime/config.h"
 #include "runtime/request.h"
 #include "compute/cfg_combine.h"
 #include "core/logging.h"
 #include "exec/executor.h"
+#include "exec/expert_batch_policy.h"
 #include "memory/kv_cache_manager.h"
 #include "model/model.h"
 
@@ -37,8 +39,11 @@ std::shared_ptr<Request> cfg_partner(const Request& r) {
 }  // namespace
 
 std::shared_ptr<Request> RequestSteering::cfg_admit(std::shared_ptr<Request> req) {
-    if (req->cfg && req->cfg->shadow && !svc_.caps.cfg) {
-        IMP_LOG_WARN("cfg: req %d runs unguided, the model cannot decode the pair in one step", req->id);
+    if (req->cfg && req->cfg->shadow &&
+        (!svc_.caps.cfg || admitted_batch(svc_.rt.max_batch_size, svc_.rc.runtime.max_batch_size) == 1)) {
+        IMP_LOG_WARN("cfg: req %d runs unguided, %s", req->id,
+                     svc_.caps.cfg ? "the pair needs runtime.max_batch_size >= 2"
+                                   : "the model cannot decode the pair in one step");
         req->cfg.reset();
     }
     if (!req->cfg || !req->cfg->shadow)  // plain request, or a shadow
@@ -53,6 +58,13 @@ std::shared_ptr<Request> RequestSteering::cfg_admit(std::shared_ptr<Request> req
     shadow->trace_id = req->trace_id.empty() ? std::string() : req->trace_id + "-cfg";
     cfg_shadows_.push_back(shadow);
     return shadow;  // prefills now; the owner joins once the shadow's logits are saved
+}
+
+std::shared_ptr<Request> RequestSteering::cfg_live_shadow(const std::shared_ptr<Request>& req) {
+    if (!req->cfg)
+        return nullptr;
+    const auto& shadow = req->cfg->shadow ? req->cfg->shadow : req;
+    return cfg_done(*shadow) ? nullptr : shadow;
 }
 
 void RequestSteering::cfg_hold(std::shared_ptr<Request> owner) { cfg_held_.push_back(std::move(owner)); }
@@ -90,7 +102,7 @@ RequestSteering::CfgTick RequestSteering::cfg_tick() {
         if (cfg_done(*shadow))
             return true;
         const auto owner = shadow->cfg->owner.lock();
-        if (owner && !cfg_done(*owner))
+        if (owner && !cfg_done(*owner) && !shadow->cfg->yield)
             return false;
         out.end.push_back(shadow);
         return true;

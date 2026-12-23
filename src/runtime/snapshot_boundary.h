@@ -22,7 +22,7 @@ namespace imp {
 
 // Key of the transcript snapshot a hybrid request saves at finish: the state after
 // exactly tokens.size() forwarded tokens (prompt + generated minus the final sample).
-// Full blocks chain like the KV prefix hashes (parent 0, same as the prefill-boundary
+// Full blocks chain like the KV prefix hashes (parent = salt, same as the prefill-boundary
 // snapshot, so an aligned transcript dedups against it); a partial tail block chains
 // on top with its length mixed in, so a tail of m tokens never keys like a full block
 // or like a tail of another length. 0 for fewer than one full block.
@@ -41,14 +41,14 @@ inline size_t block_chain_key(std::span<const int32_t> tokens, int n_blocks, int
     return key;
 }
 
-inline size_t transcript_snapshot_key(std::span<const int32_t> tokens, int block_size) {
+inline size_t transcript_snapshot_key(std::span<const int32_t> tokens, int block_size, size_t salt) {
     if (block_size <= 0)
         return 0;
     const int n = static_cast<int>(tokens.size());
     const int full = n / block_size;
     if (full == 0)
         return 0;
-    size_t key = block_chain_key(tokens, full, block_size, /*salt=*/0);
+    size_t key = block_chain_key(tokens, full, block_size, salt);
     if (n > full * block_size)
         key = transcript_tail_key(key, tokens.subspan(static_cast<size_t>(full) * block_size));
     return key;

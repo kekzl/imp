@@ -1,4 +1,5 @@
 #include "runtime/scheduler.h"
+#include "runtime/cfg_guidance.h"
 #include "runtime/graph_eligibility.h"
 #include "runtime/prompt_tail.h"
 #include "memory/kv_cache_manager.h"
@@ -79,7 +80,8 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
     // comes back first and holds the queue: new admissions would take the blocks it waits for.
     kv_adopt_grown(kv_manager_);
     flex_round_begin_();
-    if (!swap_in_waiting_()) {
+    const bool swap_waits = swap_in_waiting_();
+    if (!swap_waits) {
         auto it = pending_.begin();
         while (it != pending_.end() && static_cast<int>(active_.size()) < max_batch_size_) {
             auto& req = *it;
@@ -89,6 +91,13 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
             // the aged head holds the queue; infeasible still cancels, unaged still yields to what fits.
             const bool aged = now - req->enqueued_round >= static_cast<uint64_t>(kAgingRounds);
 
+            // A guidance pair is admitted in two rounds: its owner's seat stays free meanwhile.
+            if (!cfg_seat_free(active_, *req, max_batch_size_)) {
+                if (aged)
+                    break;
+                ++it;
+                continue;
+            }
             // Before any KV is taken: a seat the engine cannot back right now
             // (lazy recurrent slot) ends the round for everyone behind too.
             if (admission_gate_ && !admission_gate_()) {
@@ -98,7 +107,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                 // still gets no slab, so the next round asks the same question forever
                 // while the engine logs "SSM state: slot N not committed" per attempt.
                 // Same verdict as the KV-capacity path below: cancel, do not hold.
-                if (aged && active_.empty()) {
+                if (aged && cfg_nothing_runs(active_) && !cfg_parked_shadow(active_)) {
                     IMP_LOG_ERROR(
                         "Scheduler: request %d cannot be admitted - the recurrent state slab "
                         "cannot be committed above the allocator headroom and no other request "
@@ -123,7 +132,8 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                 // NOW, so an all-fits batch can still run the pool dry mid-generation.
                 // Clamped to the pool: a cache too small for prompt+max_tokens (16-block
                 // floor) degrades to prompt-only admission instead of queuing forever.
-                const int decode_blocks = ((reserve_decode_tokens(*req) + bs - 1) / bs) + 1;
+                const int rows = cfg_reserved_rows(*req);
+                const int decode_blocks = rows * (((reserve_decode_tokens(*req) + bs - 1) / bs) + 1);
                 const int pool_blocks = kv_manager_->kv_cache()->total_blocks();
                 int admit_blocks = std::min(blocks_needed + decode_blocks,
                                             std::max(blocks_needed, pool_blocks));
@@ -140,7 +150,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                 release_idle_pins_if_blocked_(blocks_needed);
                 // The clamp above still asks for the WHOLE pool; with nothing running no block comes back,
                 // so a prompt that fits admits on the prompt alone instead of queueing forever.
-                if (active_.empty() && !kv_manager_->can_allocate(admit_blocks) &&
+                if (cfg_nothing_runs(active_) && !kv_manager_->can_allocate(admit_blocks) &&
                     kv_manager_->can_allocate(blocks_needed))
                     admit_blocks = blocks_needed;
                 const int flex_held = flex_reclaim_for_(admit_blocks);
@@ -180,81 +190,11 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
                     ++it;
                     continue;
                 }
-                // Reserve blocks, using prefix caching when enabled. An image request
-                // participates only through its content hash (every image token shares
-                // one id, so two different pictures would otherwise share a prefix); no
-                // hash means excluded, degrading to "no reuse" rather than "the previous picture".
-                const bool cacheable = req->prefix_reuse_allowed();
-                if (kv_manager_->prefix_caching_enabled() && cacheable) {
-                    // Hybrid models cap reuse at the recurrent-snapshot
-                    // boundary (and attach the snapshot to the request).
-                    int max_reuse = prefix_reuse_limit_ ? prefix_reuse_limit_(*req) : -1;
-                    const bool snapshot_cap = max_reuse >= 0;
-                    // Attention-only: leave >= kMinPromptChunkRows rows to re-prefill,
-                    // blocks past the cap are allocated fresh, never rewritten shared.
-                    if (!snapshot_cap)
-                        max_reuse = prompt_reuse_cap_blocks(static_cast<int>(req->input_tokens.size()), bs);
-                    int reused = kv_manager_->allocate_blocks_with_prefix(req->id, req->key_tokens(),
-                                                                          max_reuse, req->prefix_salt,
-                                                                          restore_chain_of(
-                                                                              req->recurrent_restore));
-                    if (reused < 0) {
-                        if (aged)
-                            break;
-                        ++it;
-                        continue;
-                    }
-                    if (snapshot_cap && reused != max_reuse) {
-                        // Defensive: the snapshot boundary was probed moments ago, so this
-                        // should not happen. Restore position no longer matches the reused
-                        // KV prefix: release everything (a full prefill must not rewrite shared blocks) and fall back to plain allocation.
-                        IMP_LOG_WARN(
-                            "Scheduler: hybrid prefix reuse mismatch (reused=%d, snapshot=%d "
-                            "blocks) — full prefill for req %d",
-                            reused, max_reuse, req->id);
-                        req->recurrent_restore.reset();
-                        kv_manager_->free_sequence(req->id);
-                        if (!kv_manager_->allocate_blocks(req->id, blocks_needed)) {
-                            if (aged)
-                                break;
-                            ++it;
-                            continue;
-                        }
-                        reused = 0;
-                    }
-                    // Skip prefill for tokens covered by reused blocks.
-                    if (reused > 0) {
-                        int skip = reused * bs;
-                        int total = static_cast<int>(req->input_tokens.size());
-                        if (skip >= total)
-                            skip = (total / bs) * bs;
-                        if (skip >= total)
-                            // Full prefix hit: still forward the last token (model needs
-                            // logits for the next position). Re-prefill rewrites KV at
-                            // total-1, possibly in a SHARED (ref>=2) block with no
-                            // copy-on-write (F-A10); safe only because a prefix hit requires
-                            // byte-identical tokens+positions and quantizing identical FP16
-                            // is deterministic. A future input-dependent re-quant needs COW here first.
-                            skip = total - 1;
-                        // A transcript snapshot ends inside the block after the reused
-                        // ones: continue there, the engine clones its tail block.
-                        if (req->recurrent_restore) {
-                            const int n = req->recurrent_restore->n_tokens;
-                            if (n > skip && n < total && n / bs == reused)
-                                skip = n;
-                        }
-                        req->prefill_offset = skip;
-                        // Reporting: usage prompt_tokens_details / Anthropic
-                        // cache_read_input_tokens read this off the request.
-                        req->cached_tokens = skip;
-                    }
-                } else {
-                    if (!kv_manager_->allocate_blocks(req->id, blocks_needed)) {
-                        if (aged)
-                            break;
-                        ++it;
-                        continue;
-                    }
+                if (!take_prompt_blocks_(*req, blocks_needed)) {
+                    if (aged)
+                        break;
+                    ++it;
+                    continue;
                 }
                 // The next grow-ahead step covers a request this size.
                 kv_manager_->kv_cache()->growth().note_admitted(admit_blocks);
@@ -271,6 +211,7 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
         }
         flex_round_end_(it == pending_.end());
     }
+    yield_parked_shadow_(swap_waits, now);
 
     // 3. Re-schedule incomplete PREFILLING requests (chunked prefill), skipping
     //    ones already in prefill_batch. `>= 0`, not `> 0` (#1643): a request
@@ -307,6 +248,80 @@ void Scheduler::flex_round_begin_() {
     starved_now_ = false;
     if (flex_reclaim_ && active_.empty())
         (void)flex_reclaim_();
+}
+
+// The prompt's KV blocks, through the prefix cache where the request allows it (sets the prefill offset).
+// False = the pool is short and req holds nothing.
+bool Scheduler::take_prompt_blocks_(Request& req, int blocks_needed) {
+    const int bs = kv_manager_->kv_cache()->block_size();
+    // Reserve blocks, using prefix caching when enabled. An image request
+    // participates only through its content hash (every image token shares
+    // one id, so two different pictures would otherwise share a prefix); no
+    // hash means excluded, degrading to "no reuse" rather than "the previous picture".
+    const bool cacheable = req.prefix_reuse_allowed();
+    if (kv_manager_->prefix_caching_enabled() && cacheable) {
+        // Hybrid models cap reuse at the recurrent-snapshot
+        // boundary (and attach the snapshot to the request).
+        int max_reuse = prefix_reuse_limit_ ? prefix_reuse_limit_(req) : -1;
+        const bool snapshot_cap = max_reuse >= 0;
+        // Attention-only: leave >= kMinPromptChunkRows rows to re-prefill,
+        // blocks past the cap are allocated fresh, never rewritten shared.
+        if (!snapshot_cap)
+            max_reuse = prompt_reuse_cap_blocks(static_cast<int>(req.input_tokens.size()), bs);
+        int reused = kv_manager_->allocate_blocks_with_prefix(req.id, req.key_tokens(), max_reuse,
+                                                              req.prefix_salt,
+                                                              restore_chain_of(req.recurrent_restore));
+        if (reused < 0) {
+            return false;
+        }
+        if (snapshot_cap && reused != max_reuse) {
+            // Defensive: the snapshot boundary was probed moments ago, so this
+            // should not happen. Restore position no longer matches the reused
+            // KV prefix: release everything (a full prefill must not rewrite shared blocks) and fall back to
+            // plain allocation.
+            IMP_LOG_WARN(
+                "Scheduler: hybrid prefix reuse mismatch (reused=%d, snapshot=%d "
+                "blocks) — full prefill for req %d",
+                reused, max_reuse, req.id);
+            req.recurrent_restore.reset();
+            kv_manager_->free_sequence(req.id);
+            if (!kv_manager_->allocate_blocks(req.id, blocks_needed)) {
+                return false;
+            }
+            reused = 0;
+        }
+        // Skip prefill for tokens covered by reused blocks.
+        if (reused > 0) {
+            int skip = reused * bs;
+            int total = static_cast<int>(req.input_tokens.size());
+            if (skip >= total)
+                skip = (total / bs) * bs;
+            if (skip >= total)
+                // Full prefix hit: still forward the last token (model needs
+                // logits for the next position). Re-prefill rewrites KV at
+                // total-1, possibly in a SHARED (ref>=2) block with no
+                // copy-on-write (F-A10); safe only because a prefix hit requires
+                // byte-identical tokens+positions and quantizing identical FP16
+                // is deterministic. A future input-dependent re-quant needs COW here first.
+                skip = total - 1;
+            // A transcript snapshot ends inside the block after the reused
+            // ones: continue there, the engine clones its tail block.
+            if (req.recurrent_restore) {
+                const int n = req.recurrent_restore->n_tokens;
+                if (n > skip && n < total && n / bs == reused)
+                    skip = n;
+            }
+            req.prefill_offset = skip;
+            // Reporting: usage prompt_tokens_details / Anthropic
+            // cache_read_input_tokens read this off the request.
+            req.cached_tokens = skip;
+        }
+    } else {
+        if (!kv_manager_->allocate_blocks(req.id, blocks_needed)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Short of blocks: free flex recurrent slots go back first and the pool grows into what they held.
@@ -355,9 +370,23 @@ bool Scheduler::kv_cancel_now_(Request& req, int blocks_needed, int cap, int fle
 // A pin is an eviction hint, not a reservation: on an idle pool only the session TTL freed it, so a
 // fitting 209k-token prompt waited 600 s per turn (Flash-Next, 13843 blocks, 1018 pinned).
 void Scheduler::release_idle_pins_if_blocked_(int blocks_needed) {
-    if (active_.empty() && !kv_manager_->can_allocate(blocks_needed) &&
+    if (cfg_nothing_runs(active_) && !kv_manager_->can_allocate(blocks_needed) &&
         blocks_needed <= kv_manager_->kv_cache()->total_blocks())
         (void)kv_manager_->release_idle_pins();
+}
+
+// Only parked shadows are left and what waits does not fit beside them: one gives its blocks back, its
+// owner runs unguided.
+void Scheduler::yield_parked_shadow_(bool swap_waits, uint64_t now) const {
+    const bool aged = std::ranges::any_of(pending_, [now](const auto& r) {
+        return now - r->enqueued_round >= static_cast<uint64_t>(kAgingRounds);
+    });
+    if ((!swap_waits && !aged) || !cfg_nothing_runs(active_))
+        return;
+    if (const Request* shadow = cfg_parked_shadow(active_); shadow && !shadow->cfg->yield) {
+        IMP_LOG_WARN("cfg: shadow req %d yields, no other request can run beside its KV blocks", shadow->id);
+        shadow->cfg->yield = true;
+    }
 }
 
 bool Scheduler::has_pending() const { return !pending_.empty(); }
@@ -391,8 +420,14 @@ void Scheduler::record_finished_() {
 }
 
 void Scheduler::hold_decode_reservation_(const Request& req) {
-    if (!kv_manager_)
+    if (!kv_manager_ || cfg_reserved_rows(req) == 0)
         return;
+    if (cfg_reserved_rows(req) == 2)
+        reserve_decode_(*req.cfg->shadow);
+    reserve_decode_(req);
+}
+
+void Scheduler::reserve_decode_(const Request& req) {
     // Hold the promise, do not just test it: without this the next request is admitted against
     // blocks this one has not written yet (#1635). Decays as blocks are appended, dropped by
     // free_sequence().
@@ -421,10 +456,7 @@ bool Scheduler::kv_growth_awaited(const Request& r, std::chrono::steady_clock::t
 // Nothing runs that could free blocks: idle pins would hold the swapped request (and the queue behind it)
 // until the session TTL, cache_control pins for good.
 bool Scheduler::swap_in_without_pins_(Request& r) {
-    const bool running = std::ranges::any_of(active_, [](const auto& a) {
-        return a->status == RequestStatus::PREFILLING || a->status == RequestStatus::DECODING;
-    });
-    return !running && kv_manager_->release_idle_pins() > 0 && swap_in_(r);
+    return cfg_nothing_runs(active_) && kv_manager_->release_idle_pins() > 0 && swap_in_(r);
 }
 
 bool Scheduler::swap_in_waiting_() {

@@ -71,7 +71,7 @@ int StopAndSnapshot::hybrid_prefix_reuse_limit(Request& req, const SnapshotInput
     const int total = static_cast<int>(req.input_tokens.size());
     std::vector<size_t> hashes;
     int cached = 0;  // through host-tier blocks too: a snapshot chain may restore them (#2203)
-    const int on_device = kv.longest_cached_prefix_blocks(req.key_tokens(), hashes, 0, &cached);
+    const int on_device = kv.longest_cached_prefix_blocks(req.key_tokens(), hashes, req.prefix_salt, &cached);
     // The re-prefilled tail is a prompt chunk: >= kMinPromptChunkRows rows (#2560).
     const int cap = prompt_reuse_cap_blocks(total, bs);
     int max_b = std::min(cached, cap);
@@ -160,7 +160,7 @@ void StopAndSnapshot::maybe_save_transcript_snapshot(const Request& req, std::sp
     // its whole 247-token transcript on turn 2 (cached 0) under the 256 floor.
     if (n < bs)
         return;
-    const size_t key = transcript_snapshot_key(forwarded, bs);
+    const size_t key = transcript_snapshot_key(forwarded, bs, req.prefix_salt);
     if (key == 0 || snapshot_still_paired(snaps, kv, key, n))
         return;  // same transcript already stored (e.g. restored at exactly this position)
     auto it = svc_.recurrent_slot_of.find(req.id);
@@ -185,7 +185,7 @@ void StopAndSnapshot::maybe_save_transcript_snapshot(const Request& req, std::sp
 
 // Key of the prompt-boundary snapshot: the chained hash of the prompt's first snap_end / bs blocks.
 static size_t prompt_snapshot_key(const Request& req, int snap_end, int bs) {
-    return block_chain_key(req.key_tokens(), snap_end / bs, bs, /*salt=*/0);
+    return block_chain_key(req.key_tokens(), snap_end / bs, bs, req.prefix_salt);
 }
 
 std::shared_ptr<RecurrentSnapshotEntry> StopAndSnapshot::stage_recurrent_snapshot(const Request& req,

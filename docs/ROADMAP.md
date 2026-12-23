@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-201), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-202), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -75,6 +75,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-198 | `KVCacheManager` kept an LRU list of live sequences, updated at 6 places per step or token, and nothing outside the unit tests evicted from it (freeing a live sequence corrupts it, #1635); `touch` after a finish could also re-add a dead id | DONE | `evict_lru`, `touch`, `lru_order_`, `lru_map_`, `KvPinSet::has_owner` and their 3 tests removed; pressure still rejects the newest (`AllocationNeverEvictsLiveSequenceUnderPressure`) |
 | B-199 | Gemma-4 streamed its thought channel as the answer (non-streaming split it), `stop` matched inside the thought and left the answer empty, and `stop` was ignored in a short reply with tools (the thinking scan held it to the end) | DONE | one `ChannelSplitter` for both paths; stream equals non-stream in 6 of 6 request shapes on Gemma-4-26B-A4B; a held tail meets the stop check. Harmony streams count reasoning tokens (no checkpoint here, not run) |
 | B-200 | streaming and non-streaming disagreed outside chat text: `/v1/completions` matched `stop` in the think block (empty answer) and streamed Gemma-4 channel markers; non-stream logprobs shifted by one per EOS under `ignore_eos`; `reasoning_format none` split reasoning on a stream only; streams of `/v1/messages` and `/v1/responses` lacked the `imp_spec_*` usage keys; a non-stream engine error was neither counted nor logged | DONE | `CompletionText` for both transports, `TokenEvent::pos` keys the logprobs, `account_failed_`. Open: a request timeout is an error event on the `/v1/messages` stream, a 200 with `max_tokens` without it |
+| B-201 | a guidance pair (`cfg_scale`) could block all admission: the shadow reserved the pool or the last seat its owner needed; a hybrid restored another adapter's KV and recurrent state from the host tier; StreamingLLM eviction freed blocks another owner pinned and bound hashes to block -1 | DONE | `cfg_guidance.cpp` (seat and reservation of the pair, a parked shadow yields), snapshot keys carry `prefix_salt`, a chain link must name the block's own hash. A pair member is no longer swapped out: the shadow ends, its owner goes on unguided |
 
 ## Not gaps
 

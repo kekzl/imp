@@ -4,6 +4,7 @@
 
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
+#include "runtime/cfg_guidance.h"
 #include "runtime/decode_length_estimate.h"
 #include "runtime/request.h"
 #include "runtime/scheduler.h"
@@ -123,6 +124,80 @@ TEST(KvAdmission, SwappedRequestComesBackFirstAndHoldsTheQueue) {
     ASSERT_EQ(prefill.size(), 1u);
     EXPECT_EQ(prefill[0], fresh);
     EXPECT_GT(mgr->outstanding_reserved_blocks(), 0) << "swap-in re-sets the decode reservation";
+}
+
+// A guidance pair (cfg_scale) as Engine admits it: the shadow first, the owner once it prefilled.
+struct Pair {
+    std::shared_ptr<Request> owner, shadow;
+    Pair(int id, int prompt, int max_tokens)
+        : owner(make_req(id, prompt, max_tokens)), shadow(make_req(id + 1, prompt, max_tokens + 8)) {
+        owner->cfg = std::make_shared<CfgState>();
+        owner->cfg->shadow = shadow;
+        shadow->cfg = std::make_shared<CfgState>();
+        shadow->cfg->owner = owner;
+    }
+};
+
+struct PairSched {
+    std::unique_ptr<KVCacheManager> mgr;
+    Scheduler sched;
+    std::vector<std::shared_ptr<Request>> prefill, decode;
+    PairSched(int blocks, int seats) : mgr(make_mgr(blocks)), sched(seats) {
+        sched.set_kv_manager(mgr.get());
+        sched.set_admission_decode_mode(-1);
+    }
+    // One round; what it admits has prefilled when it returns.
+    size_t round() {
+        sched.schedule(prefill, decode);
+        for (const auto& r : prefill) {
+            r->prefill_offset = static_cast<int>(r->input_tokens.size());
+            r->status = RequestStatus::DECODING;
+        }
+        return prefill.size();
+    }
+};
+
+// 48 blocks, 900 tokens to generate: the shadow reserved the pool and its owner waited for good.
+TEST(KvAdmission, AParkedShadowDoesNotKeepItsOwnerOut) {
+    PairSched s(48, 4);
+    Pair p(0, 32, 900);
+    s.sched.add_request(p.shadow);
+    ASSERT_EQ(s.round(), 1u);
+    EXPECT_EQ(s.mgr->outstanding_reserved_blocks(), 0) << "a parked shadow holds its prompt only";
+    s.sched.add_request(p.owner);
+    EXPECT_EQ(s.round(), 1u);
+    EXPECT_EQ(p.owner->status, RequestStatus::DECODING);
+    EXPECT_GT(s.mgr->outstanding_reserved_blocks(), 0);
+}
+
+// Two pairs, two seats: two shadows took both and no owner got in.
+TEST(KvAdmission, AShadowTakesTheSeatOfItsOwnerToo) {
+    PairSched s(2000, 2);
+    Pair a(0, 32, 64), b(2, 32, 64);
+    s.sched.add_request(a.shadow);
+    s.sched.add_request(b.shadow);
+    ASSERT_EQ(s.round(), 1u);
+    s.sched.add_request(make_req(9, 16, 64));
+    EXPECT_EQ(s.round(), 0u) << "the free seat belongs to the first owner";
+    s.sched.add_request(a.owner);
+    EXPECT_EQ(s.round(), 1u);
+    EXPECT_EQ(a.owner->status, RequestStatus::DECODING);
+}
+
+// The owner's prompt does not fit beside its shadow's: the shadow is asked to end, then the owner fits.
+TEST(KvAdmission, AParkedShadowYieldsWhenNothingElseCanRun) {
+    PairSched s(16, 4);
+    Pair p(0, 160, 16);  // 10 blocks each
+    s.sched.add_request(p.shadow);
+    ASSERT_EQ(s.round(), 1u);
+    s.sched.add_request(p.owner);
+    for (int i = 0; i < 200 && !p.shadow->cfg->yield; ++i)
+        ASSERT_EQ(s.round(), 0u);
+    ASSERT_TRUE(p.shadow->cfg->yield);
+    s.mgr->free_sequence(p.shadow->id);  // RequestSteering::cfg_tick -> RequestTeardown::finish
+    p.shadow->status = RequestStatus::FINISHED;
+    EXPECT_EQ(s.round(), 1u);
+    EXPECT_EQ(p.owner->status, RequestStatus::DECODING);
 }
 
 TEST(KvAdmission, FinishedRequestsFeedTheEstimate) {

@@ -359,8 +359,9 @@ int KVCacheManager::allocate_blocks_with_prefix(int seq_id, std::span<const int3
                 continue;
             }
             // A chain continues only through the host slot holding its own binding's KV, and only
-            // where no other forward's block holds the hash; anything else would pair foreign KV.
-            if (link != nullptr && !host_holds_(*link))
+            // where no other forward's block holds the hash; anything else would pair foreign KV. A link of
+            // another hash is another salt's block: its KV would be published under this request's key.
+            if (link != nullptr && (link->hash != block_hash || !host_holds_(*link)))
                 reuse_open = false;
 
             // No device hit (or reuse closed) — allocate a fresh block.
@@ -435,8 +436,11 @@ void KVCacheManager::register_block_hashes(int seq_id, std::span<const int32_t> 
         if (block_tokens < cache_->block_size())
             break;  // Only full blocks are cacheable.
 
-        // Skip recomputation if hash was already computed during allocate_blocks_with_prefix
         int block_id = blocks.id_at(static_cast<size_t>(b));
+        // StreamingLLM hole: bound to -1 the hash could never be served nor bound again.
+        if (block_id < 0)
+            break;
+        // Skip recomputation if hash was already computed during allocate_blocks_with_prefix
         if (b < static_cast<int>(hashes.size()) && hashes[b] != 0) {
             size_t existing_hash = hashes[b];
             if (!bindings_.contains(existing_hash)) {
@@ -733,6 +737,10 @@ int KVCacheManager::evict_middle_blocks(int seq_id, int n_sink_tokens, int n_win
         int bid = blocks.id_at(static_cast<size_t>(i));
         if (bid < 0)
             continue;  // already evicted
+        // Another owner's pin (a cache_control prefix this sequence reuses): freed, the pin would stay on
+        // the id and hold whatever sequence gets the block next.
+        if (pins_.contains(bid))
+            continue;
         // Drop from prefix-hash table — chain is broken anyway.
         bindings_.erase_primary_of(bid);
         // Dropping the reference frees the block; the SLOT stays, as a hole,
@@ -751,7 +759,7 @@ int KVCacheManager::evict_middle_blocks(int seq_id, int n_sink_tokens, int n_win
             // Clear hash entry for window blocks too: their original hash
             // chained through the now-freed middle.
             int bid = blocks.id_at(static_cast<size_t>(i));
-            if (bid >= 0)
+            if (bid >= 0 && !pins_.contains(bid))
                 bindings_.erase_primary_of(bid);
             hashes[i] = 0;
         }

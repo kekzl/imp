@@ -287,6 +287,17 @@ TEST_P(KVHostSpillGpuTest, ChainRestoresItsOwnSlotNotTheNewest) {
     EXPECT_EQ(read_block(*f.c, back[1]), f.want1);
 }
 
+// The same tokens under another salt (LoRA, steering): the chain's KV is another forward's, on the host too.
+TEST_P(KVHostSpillGpuTest, AChainOfAnotherSaltIsNotRestored) {
+    auto f = spilled_chain(GetParam(), 6, 4);
+    ASSERT_TRUE(f.mgr->host_spill()->holds(f.chain[0])) << "precondition: A sits in the host tier";
+    EXPECT_EQ(f.mgr->allocate_blocks_with_prefix(2, f.a, 2, /*salt*/ 99, f.chain), 0);
+    EXPECT_EQ(f.mgr->host_spill()->restores(), 0u);
+    f.mgr->free_sequence(2);
+    EXPECT_EQ(f.mgr->allocate_blocks_with_prefix(3, f.a, 2, 0, f.chain), 2)
+        << "control: the chain's own salt";
+}
+
 // A restored shadow that is reclaimed goes back to the host tier (2-slot tier, A's slots replaced).
 TEST_P(KVHostSpillGpuTest, ReclaimedShadowGoesBackToTheHostTier) {
     auto f = spilled_chain(GetParam(), 8, 2);
