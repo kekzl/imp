@@ -624,3 +624,20 @@ TEST(ToolChoice, ToolsOfANonFunctionTypeAreRejected) {
     EXPECT_NE(res.body.find("custom"), std::string::npos);
     EXPECT_TRUE(tc_ok(json{{"tools", json::array({tool("f")})}})) << "function tools without tool_choice";
 }
+
+TEST(RequestFields, WrongTypesAndRangesAreRefusedNotSkipped) {
+    const auto status = [](const char* text) {
+        httplib::Response res;
+        return validate_sampling_params(json::parse(text), res, 4) ? 200 : res.status;
+    };
+    for (const char* bad :
+         {R"({"response_format":"json_object"})", R"({"guided_regex":5})", R"({"grammar":{}})",
+          R"({"guided_grammar":[]})", R"({"stop":5})", R"({"stop":["a",5]})", R"({"mirostat":1})",
+          R"({"priority":2147483648})", R"({"top_k":1e10})"})
+        EXPECT_EQ(status(bad), 400) << bad;
+    for (const char* ok :
+         {R"({"response_format":{"type":"json_object"},"stop":"x"})", R"({"stop":["a","b"]})",
+          R"({"stop":null})", R"({"stop":[]})", R"({"mirostat":2})", R"({"mirostat":0})",
+          R"({"seed":3000000000})", R"({"top_p":0})", R"({"priority":-3,"top_k":-1,"repeat_last_n":-1})"})
+        EXPECT_EQ(status(ok), 200) << ok;
+}

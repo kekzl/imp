@@ -168,8 +168,8 @@ int32_t GraphExecutor::forward(const InferenceState& state, cudaStream_t stream)
                         state.frequency_penalty, state.presence_penalty, stream);
     }
 
-    if (state.dry_multiplier > 0.0f && state.host_penalty_tokens != nullptr && state.n_penalty_tokens > 0) {
-        apply_dry_penalty(logits_ptr, vocab_size, state.host_penalty_tokens, state.n_penalty_tokens,
+    if (state.dry_active()) {
+        apply_dry_penalty(logits_ptr, vocab_size, state.host_penalty_tokens, state.n_host_penalty_tokens,
                           state.dry_multiplier, state.dry_base, state.dry_allowed_length,
                           state.dry_penalty_last_n, stream);
     }

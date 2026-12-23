@@ -9,10 +9,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 
@@ -61,7 +63,7 @@ struct SamplingFields {
     void apply_to(imp::Request& r) const {
         r.temperature = temperature;
         r.top_p = top_p;
-        r.top_k = top_k;
+        r.top_k = top_p == 0.0f ? 1 : top_k;  // the smallest nucleus is the top token
         r.priority = priority;
         r.min_p = min_p;
         r.typical_p = typical_p;
@@ -76,6 +78,7 @@ struct SamplingFields {
         r.mirostat = mirostat;
         r.mirostat_tau = mirostat_tau;
         r.mirostat_eta = mirostat_eta;
+        r.mirostat_mu = mirostat == 2 ? 2.0f * mirostat_tau : 0.0f;
         r.ignore_eos = ignore_eos;
         r.think_budget = think_budget;
         r.think_budget_tokens = thinking_token_budget > 0 ? thinking_token_budget : 0;
@@ -136,6 +139,24 @@ inline constexpr SamplingKey kSamplingKeys[] = {
 
 // Same contract as body.value(key, default): absent keeps the default, a wrong JSON type throws
 // json::type_error (the route's handler maps it to a 400).
+// Any integer names one of the 2^31 seeds the sampler has; negative = unseeded. Seeds from 2^31 up wrapped
+// to a negative int, which reads as unseeded.
+inline int fold_seed(const nlohmann::ordered_json& v) {
+    if (v.is_number_integer() && !v.is_number_unsigned() && v.get<int64_t>() < 0)
+        return -1;
+    const uint64_t u = v.is_number_integer() ? v.get<uint64_t>()
+                                             : static_cast<uint64_t>(std::clamp(v.get<double>(), 0.0, 1e18));
+    if (v.is_number_float() && v.get<double>() < 0.0)
+        return -1;
+    return static_cast<int>((u ^ (u >> 31) ^ (u >> 62)) & 0x7fffffffu);
+}
+// The seed of completion `idx` of an n > 1 request.
+[[nodiscard]] inline int completion_seed(int seed, int idx) {
+    return seed < 0
+               ? -1
+               : static_cast<int>((static_cast<unsigned>(seed) + static_cast<unsigned>(idx)) & 0x7fffffffu);
+}
+
 inline void parse_sampling_fields(const nlohmann::ordered_json& body, float default_think_budget,
                                   SamplingFields& out) {
     out = SamplingFields{};
@@ -144,6 +165,10 @@ inline void parse_sampling_fields(const nlohmann::ordered_json& body, float defa
         const auto it = body.find(k.key);
         if (it == body.end())
             continue;
+        if (std::string_view(k.key) == "seed") {
+            out.seed = fold_seed(*it);
+            continue;
+        }
         std::visit(
             [&](auto m) {
                 if constexpr (!std::is_same_v<decltype(m), std::monostate>)

@@ -184,6 +184,10 @@ struct InferenceState {
     int dry_allowed_length = 2;
     int dry_penalty_last_n = 0;                    // 0 = full history
     const int32_t* host_penalty_tokens = nullptr;  // HOST pointer for DRY scanning
+    int n_host_penalty_tokens = 0;                 // its length: DRY runs without any other penalty
+    [[nodiscard]] bool dry_active() const {
+        return dry_multiplier > 0.0f && host_penalty_tokens != nullptr && n_host_penalty_tokens > 0;
+    }
 
     // Mirostat v2 adaptive entropy sampling
     int mirostat = 0;                  // 0=off, 2=Mirostat v2

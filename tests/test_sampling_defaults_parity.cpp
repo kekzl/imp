@@ -80,3 +80,41 @@ TEST(SamplingDefaultsParity, ExplicitRequestFieldsWin) {
 }
 
 }  // namespace
+
+imp::Request request_of(const nlohmann::ordered_json& body) {
+    SamplingFields f;
+    parse_sampling_fields(body, 0.0f, f);
+    imp::Request r;
+    f.apply_to(r);
+    r.seed = completion_seed(f.seed, 0);
+    return r;
+}
+
+TEST(SamplingFields, EveryNonNegativeSeedIsASeed) {
+    const auto seed = [](const char* text) { return request_of(nlohmann::ordered_json::parse(text)).seed; };
+    EXPECT_EQ(seed(R"({"seed":0})"), 0);
+    EXPECT_EQ(seed(R"({"seed":2147483647})"), 2147483647);
+    EXPECT_EQ(seed(R"({"seed":-1})"), -1);
+    EXPECT_EQ(seed(R"({"seed":-7})"), -1);
+    EXPECT_EQ(seed(R"({})"), -1);
+    for (const char* big : {R"({"seed":2147483648})", R"({"seed":3000000000})", R"({"seed":4294967297})",
+                            R"({"seed":18446744073709551615})", R"({"seed":1e300})"}) {
+        EXPECT_GE(seed(big), 0) << big;
+        EXPECT_EQ(seed(big), seed(big));
+    }
+    EXPECT_NE(seed(R"({"seed":4294967297})"), 1);
+    EXPECT_THROW(seed(R"({"seed":"x"})"), nlohmann::json::type_error);
+    EXPECT_EQ(completion_seed(5, 2), 7);
+    EXPECT_EQ(completion_seed(2147483647, 1), 0);
+    EXPECT_EQ(completion_seed(-1, 3), -1);
+}
+
+TEST(SamplingFields, MirostatStartsAtTwiceTau) {
+    EXPECT_EQ(request_of({{"mirostat", 2}, {"mirostat_tau", 4.0}}).mirostat_mu, 8.0f);
+    EXPECT_EQ(request_of({{"mirostat", 0}}).mirostat_mu, 0.0f);
+}
+
+TEST(SamplingFields, AnEmptyNucleusIsTheTopToken) {
+    EXPECT_EQ(request_of({{"top_p", 0}, {"top_k", 50}}).top_k, 1);
+    EXPECT_EQ(request_of({{"top_p", 0.1}, {"top_k", 50}}).top_k, 50);
+}
