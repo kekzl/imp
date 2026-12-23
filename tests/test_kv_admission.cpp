@@ -146,5 +146,15 @@ TEST(KvAdmission, FinishedRequestsFeedTheEstimate) {
     EXPECT_EQ(sched.reserve_decode_tokens(*make_req(99, 16, 8192)), 400);
 }
 
+TEST(KvAdmission, GrowthIsAwaitedOnlyInsideTheWindow) {
+    const auto now = std::chrono::steady_clock::now();
+    Request r;
+    EXPECT_FALSE(Scheduler::kv_growth_awaited(r, now)) << "never left short";
+    r.kv_short_since = now - std::chrono::milliseconds(Scheduler::kKvGrowWaitMs - 1);
+    EXPECT_TRUE(Scheduler::kv_growth_awaited(r, now));
+    r.kv_short_since = now - std::chrono::milliseconds(Scheduler::kKvGrowWaitMs);
+    EXPECT_FALSE(Scheduler::kv_growth_awaited(r, now));
+}
+
 }  // namespace
 }  // namespace imp

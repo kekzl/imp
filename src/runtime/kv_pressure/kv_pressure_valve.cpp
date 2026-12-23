@@ -46,6 +46,11 @@ KvPressure::ValveAction KvPressure::valve_check(Scheduler& sched, bool auto_demo
             reclaimable = kv_manager->num_reclaimable_cached_blocks();
             pool_total = kv_cache->total_blocks();
         }
+        if (valve_armed(st.free_blocks, reclaimable, pool_total, unmet, st.active_sequences) &&
+            kv_manager->release_idle_pins() > 0) {
+            st = kv_manager->stats();
+            reclaimable = kv_manager->num_reclaimable_cached_blocks();
+        }
         if (valve_armed(st.free_blocks, reclaimable, pool_total, unmet, st.active_sequences)) {
             rt_.streaming_kv = true;
             counters_.auto_enables.fetch_add(1, std::memory_order_relaxed);

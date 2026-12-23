@@ -164,6 +164,9 @@ public:
     // Unpins every owner without a live sequence (sessions, finished cache_control prompts); sink pins
     // of live sequences stay. Returns blocks made reclaimable. Admission's last resort on an idle pool.
     int release_idle_pins();
+    // server.prefix_pin_budget_pct: share of the pool as committed when a pin is taken, so it follows the
+    // pool growth. 0 = no pins, else at least 1 block. Unset: the KvPinSet budget stays as it is.
+    void set_pin_budget_pct(int pct);
     // Unpin, budget, sessions and pin counts.
     KvPinSet& pins() { return pins_; }
 
@@ -319,6 +322,8 @@ private:
     // seq_id -> total blocks promised at admission (prompt + max_tokens).
     // Only the part not yet held counts against can_allocate().
     std::unordered_map<int, int> decode_reservations_;
+    int pin_budget_pct_ = -1;  // set_pin_budget_pct; -1 = unset
+    void refresh_pin_budget_();
 
     // Incrementally maintained count of reclaimable cached blocks
     // (cached_blocks_lru_.size() minus pinned cached blocks).

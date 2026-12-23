@@ -40,7 +40,6 @@ public:
     // What Engine does after a phase, in the order the inline code had.
     enum class Outcome {
         Continue,        // go on (after the last phase: Engine trims the SWA window)
-        Cancelled,       // req.status = CANCELLED already, nothing to release
         CancelSequence,  // Engine: RequestTeardown::cancel_sequence, then CANCELLED
         KvRefused,  // Engine: kv_pressure_rejections_ + 1, CancelReason::KvCapacity, then as CancelSequence
         Finish,     // Engine: RequestTeardown::finish, then trims the SWA window

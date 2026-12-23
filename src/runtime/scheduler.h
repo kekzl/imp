@@ -3,6 +3,7 @@
 #include "runtime/decode_length_estimate.h"
 #include "runtime/flex_reclaim.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <vector>
 #include <deque>
@@ -33,6 +34,9 @@ public:
                                                       long long waited_ms) {
         return blocks_needed > cap && blocks_needed <= ceiling && waited_ms < kKvGrowWaitMs;
     }
+
+    // True while a request left short by kv_short_wait may still get its blocks from a growing pool.
+    [[nodiscard]] static bool kv_growth_awaited(const Request& r, std::chrono::steady_clock::time_point now);
 
     // Schedule next batch: returns requests for prefill and decode
     void schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
@@ -91,6 +95,7 @@ private:
     void release_idle_pins_if_blocked_(int blocks_needed);
     // Swap SWAPPED requests back in, oldest first; true while one still waits.
     [[nodiscard]] bool swap_in_waiting_();
+    [[nodiscard]] bool swap_in_without_pins_(Request& r);
     void flex_round_begin_();
     [[nodiscard]] int flex_reclaim_for_(int admit_blocks);
     void flex_round_end_(bool all_asked);

@@ -413,13 +413,27 @@ int Scheduler::swapped_count() const {
         std::ranges::count_if(active_, [](const auto& r) { return r->status == RequestStatus::SWAPPED; }));
 }
 
+bool Scheduler::kv_growth_awaited(const Request& r, std::chrono::steady_clock::time_point now) {
+    return r.kv_short_since != std::chrono::steady_clock::time_point{} &&
+           now - r.kv_short_since < std::chrono::milliseconds(kKvGrowWaitMs);
+}
+
+// Nothing runs that could free blocks: idle pins would hold the swapped request (and the queue behind it)
+// until the session TTL, cache_control pins for good.
+bool Scheduler::swap_in_without_pins_(Request& r) {
+    const bool running = std::ranges::any_of(active_, [](const auto& a) {
+        return a->status == RequestStatus::PREFILLING || a->status == RequestStatus::DECODING;
+    });
+    return !running && kv_manager_->release_idle_pins() > 0 && swap_in_(r);
+}
+
 bool Scheduler::swap_in_waiting_() {
     bool waiting = false;
     for (auto& r : active_) {
         if (r->status != RequestStatus::SWAPPED)
             continue;
         // FIFO in admission order: nothing jumps an older swapped request.
-        if (waiting || !swap_in_ || !kv_manager_ || !swap_in_(*r)) {
+        if (waiting || !swap_in_ || !kv_manager_ || !(swap_in_(*r) || swap_in_without_pins_(*r))) {
             waiting = true;
             continue;
         }

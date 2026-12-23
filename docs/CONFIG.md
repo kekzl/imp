@@ -63,7 +63,7 @@ Keys most often touched, with defaults (`src/runtime/config.h`, `src/core/config
 | `attention.apa_min_kv` | `8192` | APA serves chunks with `kv_len >= apa_min_kv` and >= 256 rows; FA2 (RA2 when `ra2_prefill`) below. With `ra2_prefill`, 40960 is the measured split |
 | `attention.apa_tile_cache` | `false` | per-layer FP4 tiles reused across prefill chunks of one request; T2 arena n_layers x 72*hd B per 64 tokens per kv head at max_seq_len (Llama-3.2-3B at 108k: 3.7 GiB) |
 | `server.prefix_pin_budget_pct` | `25` | share of the KV pool (0-100) that `cache_control` / `cache_prompt` pins and `session_id` pins may hold together; over budget the oldest pin is released; `0` = no pins of either kind (StreamingLLM sink blocks stay pinned) |
-| `server.session_ttl_s` | `600` | a `session_id` prefix pin is released after this many idle seconds; `0` = only `POST /v1/sessions/{id}/close` or the pin budget release it ([API_FEATURES.md](API_FEATURES.md#agent-sessions-session_id)) |
+| `server.session_ttl_s` | `600` | a `session_id` prefix pin is released after this many idle seconds; `0` = only `POST /v1/sessions/{id}/close`, the pin budget or a full pool release it ([API_FEATURES.md](API_FEATURES.md#agent-sessions-session_id)) |
 | `server.model_swap` | `true` | a request naming another model in the directory swaps to it |
 | `server.model_swap_drain_ms` | `60000` | drain budget for in-flight requests during a swap/suspend/shutdown |
 | `server.otlp_endpoint` | `""` (off) | OTLP/HTTP traces URL |

@@ -68,8 +68,11 @@ void Engine::step_prefill_ragged_(std::vector<std::shared_ptr<Request>>& reqs, i
     const SnapshotInputs snap_in = serial_.snapshot_inputs();
     for (auto& req : reqs) {
         RaggedPrefill::Chunk c;
-        if (!ragged_.plan_chunk(w, *req, snap_in, c))
+        if (!ragged_.plan_chunk(w, *req, snap_in, c)) {
+            if (req->status == RequestStatus::CANCELLED)
+                teardown_.cancel_sequence(req);  // admission already took its KV blocks
             continue;
+        }
         if (!prefill_outcome_(req, serial_.allocate_kv(*req, snap_in, kv_bs, c.total, c.eff, c.offset,
                                                        c.chunk_len, c.is_last, c.ctx_len, stream)))
             continue;  // cancelled; req->status already set

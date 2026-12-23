@@ -211,10 +211,10 @@ SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effecti
             "chunked prefill not supported. Cancelling request %d.",
             c.total, c.eff, req.id);
         req.status = RequestStatus::CANCELLED;
-        return Outcome::Cancelled;
+        return Outcome::CancelSequence;
     }
     if (!servable_(req, c))
-        return Outcome::Cancelled;
+        return Outcome::CancelSequence;
 
     c.chunk_len = c.total - offset;
     c.is_last = true;
@@ -237,7 +237,7 @@ SerialPrefill::Outcome SerialPrefill::plan(Request& req, int offset, int effecti
     }
     if (const int32_t img = bidir_image_token();
         img >= 0 && !image_safe_chunk(req, img, offset, c.eff, c.chunk_len, c.is_last))
-        return Outcome::Cancelled;
+        return Outcome::CancelSequence;
 
     c.ctx_len = offset + c.chunk_len;
     svc_.executor->workspace().arena().resize_workspace(c.chunk_len, stream);
@@ -362,8 +362,7 @@ SerialPrefill::Outcome SerialPrefill::allocate_kv(Request& req, const SnapshotIn
             // KV exhausted even after cached-block reclamation. The old fallback
             // evicted live sequences (every lru_order_ entry is live; no
             // recompute path) → silent corruption. Reject-newest instead.
-            req.status = RequestStatus::CANCELLED;
-            return Outcome::Cancelled;
+            return Outcome::KvRefused;
         }
 
         if (prefix_reused > 0) {
@@ -397,7 +396,7 @@ SerialPrefill::Outcome SerialPrefill::allocate_kv(Request& req, const SnapshotIn
                 if (const int32_t img = bidir_image_token();
                     img >= 0 &&
                     !image_safe_chunk(req, img, offset, effective_chunk, chunk_len, is_last_chunk))
-                    return Outcome::Cancelled;
+                    return Outcome::CancelSequence;
                 ctx_len = offset + chunk_len;
                 svc_.executor->workspace().arena().resize_workspace(chunk_len, pf_stream);
             }

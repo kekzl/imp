@@ -28,12 +28,6 @@ void Engine::apply_measured_library_reserve_() {
         (void)kv_cache_raw_->probe_residency();
     }
     const int commit_after = kv_cache_raw_->growth().try_grow_to(r.commit_blocks);
-    if (rt_.use_prefix_caching) {
-        const int pin_cfg = config_.prefix_pin_budget_pct.value_or(kPrefixPinBudgetPctDefault);
-        const int pin_pct = std::clamp(pin_cfg, 0, 100);
-        if (pin_pct > 0)
-            kv_manager_->pins().set_pin_budget_blocks(std::max(1, commit_after * pin_pct / 100));
-    }
     IMP_LOG_INFO(
         "library reserve: applied this start's %.0f MiB measurement in place of the %.0f MiB charge: "
         "KV plan %d -> %d blocks, committed %d -> %d (target %d), ceiling %d -> %d",

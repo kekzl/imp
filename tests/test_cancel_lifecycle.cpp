@@ -95,6 +95,57 @@ protected:
 
 }  // namespace
 
+// A prefill that aborts after admission holds the prompt's KV blocks and its decode reservation. Here a
+// picture on a text model (no tower): nobody else may cancel it later, the prefill itself releases.
+TEST_F(CancelLifecycleTest, AbortedPrefillReleasesItsAdmissionBlocks) {
+    Engine* engine = create(/*max_batch=*/1, /*graphs=*/false);
+    ASSERT_NE(engine, nullptr);
+    auto req = make_req(/*max_tokens=*/64);
+    req->qwen_patches.push_back(nullptr);
+    engine->add_request(req);
+    for (int i = 0; i < 8 && req->status != RequestStatus::CANCELLED; ++i)
+        (void)engine->step();
+    ASSERT_EQ(req->status, RequestStatus::CANCELLED) << "the abort under test did not happen";
+    EXPECT_TRUE(engine->kv_manager()->block_table(req->id).empty()) << "KV blocks outlived the abort";
+    EXPECT_EQ(engine->kv_manager()->outstanding_reserved_blocks(), 0) << "decode reservation outlived it";
+}
+
+// 48-block pool, 12 blocks pinned by a finished session, one answer that needs 42: the pins go, the live
+// context stays whole. Before: StreamingLLM armed at 2 free blocks, then the answer was cancelled.
+TEST_F(CancelLifecycleTest, IdlePinsGoBeforeTheContextOfALongAnswer) {
+    RuntimeConfig rc;
+    EXPECT_TRUE(rc.apply_overrides({"speculative.ngram=false", "speculative.suffix=false",
+                                    "speculative.mtp_k=0", "kv_cache.growable=false"})
+                    .empty());
+    set_pending_runtime_config(rc);
+    ImpConfig cfg = imp_config_default();
+    cfg.max_seq_len = 768;
+    cfg.max_batch_size = 1;
+    cfg.kv_cache_max_blocks = 48;
+    cfg.use_prefix_caching = 1;
+    ASSERT_EQ(imp_context_create(model_, &cfg, &ctx_), IMP_SUCCESS);
+    Engine* engine = ctx_->engine.get();
+    ASSERT_EQ(engine->kv_manager()->kv_cache()->total_blocks(), 48);
+    const auto run = [&](const std::shared_ptr<Request>& r) {
+        engine->add_request(r);
+        for (int i = 0;
+             i < 2000 && r->status != RequestStatus::FINISHED && r->status != RequestStatus::CANCELLED; ++i)
+            (void)engine->step();
+        return r->status;
+    };
+    auto session = make_req(/*max_tokens=*/2);
+    session->input_tokens.resize(12 * 16 + 1, session->input_tokens[1]);
+    session->session_id = "A";
+    ASSERT_EQ(run(session), RequestStatus::FINISHED);
+    ASSERT_EQ(engine->kv_manager()->pins().num_pinned_blocks(), 12);
+
+    auto longer = make_req(/*max_tokens=*/650);
+    ASSERT_EQ(run(longer), RequestStatus::FINISHED);
+    EXPECT_EQ(longer->output_tokens.size(), 650u);
+    EXPECT_EQ(longer->evicted_kv_tokens, 0) << "live context evicted while idle pins held blocks";
+    EXPECT_EQ(engine->kv_manager()->pins().num_pinned_blocks(), 0);
+}
+
 // C-5 + C-4: Wait collects the burst before KV and tables go. Mutants: drop the
 // graph_.abandon_loop() call in cancel_request (burst still holds the id), or the
 // release_request_tables_ call (block table still allocated).

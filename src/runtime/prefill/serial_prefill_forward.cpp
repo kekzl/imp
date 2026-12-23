@@ -146,10 +146,8 @@ void SerialPrefill::bind_request_vision_(const Request& req, int offset, Inferen
 
 SerialPrefill::Outcome SerialPrefill::build_state_(std::shared_ptr<Request>& req, const Chunk& c,
                                                    InferenceState& state, cudaStream_t pf_stream) {
-    if (!media_ready_(*req, c.offset, pf_stream)) {
-        req->status = RequestStatus::CANCELLED;
-        return Outcome::Cancelled;
-    }
+    if (!media_ready_(*req, c.offset, pf_stream))
+        return Outcome::CancelSequence;
     const int offset = c.offset;
 
     // Build InferenceState
