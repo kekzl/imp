@@ -146,10 +146,12 @@ void BatchingEngine::register_ids_(const std::shared_ptr<ServerRequest>& sr) {
         if (id.empty())
             continue;
         // A live owner keeps its id (S-10): a second request sending the same X-Request-Id must not
-        // take over the end_thinking mapping. A finished or expired owner is replaced.
+        // take over the end_thinking mapping. An owner nobody reads any more is replaced: with n > 1 the
+        // next completion starts while the answered one still runs to its next token.
         auto& slot = by_public_id_[id];
         const auto owner = slot.lock();
-        if (!owner || owner->think_phase.load(std::memory_order_acquire) == ServerRequest::kThinkDone)
+        if (!owner || owner->think_phase.load(std::memory_order_acquire) == ServerRequest::kThinkDone ||
+            owner->answered.load(std::memory_order_acquire) || owner->is_cancelled())
             slot = sr;
     }
 }
@@ -212,6 +214,8 @@ void BatchingEngine::apply_session_ops_(imp::KVCacheManager* kv, int ttl_s) {
         std::lock_guard<std::mutex> lock(session_mutex_);
         closes.swap(session_closes_);
     }
+    if (kv == nullptr)  // encoder-only model: no KV, no pins
+        return;
     for (const auto& id : closes)
         (void)kv->pins().close_session(id);
     const auto now = std::chrono::steady_clock::now();
@@ -284,7 +288,36 @@ std::string poll_engine_background(imp::Engine& engine) {
     }
     return {};
 }
+
+// An engine call outside step(): a throw (VRAM short for an image, a device fault) is that call's failure.
+// Uncaught on the worker thread it ends the process.
+template <class Fn>
+bool engine_call_ok(const char* what, const Fn& fn) {
+    try {
+        return fn();
+    } catch (const std::exception& e) {
+        IMP_LOG_ERROR("BatchingEngine: %s threw %s", what, e.what());
+    } catch (...) {
+        IMP_LOG_ERROR("BatchingEngine: %s threw a non-std exception", what);
+    }
+    return false;
+}
 }  // namespace
+
+bool BatchingEngine::cancel_left_requests_() {
+    const bool all = cancel_all_.load(std::memory_order_acquire);
+    return engine_call_ok("cancel_request", [&] {
+        for (auto& sr : active_requests_) {
+            if (all)
+                sr->cancel();
+            if (sr->is_cancelled() && sr->request->status != imp::RequestStatus::FINISHED &&
+                sr->request->status != imp::RequestStatus::CANCELLED &&
+                !ctx_->engine->cancel_request(sr->request))
+                sr->request->status = imp::RequestStatus::CANCELLED;  // the engine holds nothing for it
+        }
+        return true;
+    });
+}
 
 void BatchingEngine::fail_active_requests_(const std::string& why, cudaError_t observed) {
     imp::Engine* engine = ctx_->engine.get();
@@ -400,7 +433,8 @@ void BatchingEngine::worker_loop() {
                     if (gate == imp::LoraGate::kWait)
                         break;
                     if (gate == imp::LoraGate::kRefuse ||
-                        (gate == imp::LoraGate::kSwitch && !engine->lora_set(want_lora))) {
+                        (gate == imp::LoraGate::kSwitch &&
+                         !engine_call_ok("lora_set", [&] { return engine->lora_set(want_lora); }))) {
                         auto sr = std::move(pending_queue_.front());
                         pending_queue_.pop_front();
                         sr->request->status = imp::RequestStatus::CANCELLED;
@@ -414,7 +448,9 @@ void BatchingEngine::worker_loop() {
                          want_req.cvec_scale != engine->steering().active_control_vector_scale())) {
                         if (!active_requests_.empty())
                             break;
-                        if (!engine->control_vector_set(want_req.cvec_id, want_req.cvec_scale)) {
+                        if (!engine_call_ok("control_vector_set", [&] {
+                                return engine->control_vector_set(want_req.cvec_id, want_req.cvec_scale);
+                            })) {
                             auto sr = std::move(pending_queue_.front());
                             pending_queue_.pop_front();
                             sr->request->status = imp::RequestStatus::CANCELLED;
@@ -430,13 +466,17 @@ void BatchingEngine::worker_loop() {
                     // workspace, must not run concurrently with step()). Result lands in request->vision_emb;
                     // the
                     // request then batches with text like any other, no engine pause.
-                    if (!sr->request->images.empty() && !engine->media().encode_image_for(*sr->request)) {
+                    if (!sr->request->images.empty() && !engine_call_ok("image encode", [&] {
+                            return engine->media().encode_image_for(*sr->request);
+                        })) {
                         sr->request->status = imp::RequestStatus::CANCELLED;
                         sr->push_finish("image_encode_failed");
                         continue;
                     }
                     // Audio clips: same worker, same splice buffer (vision_emb at the audio token).
-                    if (!sr->request->audios.empty() && !engine->media().encode_audio_for(*sr->request)) {
+                    if (!sr->request->audios.empty() && !engine_call_ok("audio encode", [&] {
+                            return engine->media().encode_audio_for(*sr->request);
+                        })) {
                         sr->request->status = imp::RequestStatus::CANCELLED;
                         sr->push_finish("audio_encode_failed");
                         continue;
@@ -485,10 +525,9 @@ void BatchingEngine::worker_loop() {
         // Cancelled requests before stepping, through the engine's 1 cancel entry point: it collects
         // every lane that still writes the sequence's KV (pipelined step, graph burst, constrained
         // forward) before the blocks and the slot go. A request that finished in that collect stays FINISHED.
-        for (auto& sr : active_requests_) {
-            if (sr->is_cancelled() && sr->request->status != imp::RequestStatus::FINISHED &&
-                sr->request->status != imp::RequestStatus::CANCELLED && !engine->cancel_request(sr->request))
-                sr->request->status = imp::RequestStatus::CANCELLED;  // the engine holds nothing for it
+        if (!cancel_left_requests_()) {
+            fail_active_requests_("cancelling a request threw", cudaSuccess);
+            continue;
         }
 
         // Run one engine step. Wrapped in try/catch: a bug in any model/quant/cuda path that throws

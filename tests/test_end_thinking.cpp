@@ -90,3 +90,17 @@ TEST(EndThinkingRegistry, ALiveIdIsNotTakenOverByASecondRequest) {
     EXPECT_EQ(be.end_thinking("shared-trace"), ET::Ending);
     EXPECT_TRUE(next->end_thinking.load());
 }
+
+// n > 1 with a matched `stop`: completion 0 is answered but still live when completion 1 takes the same ids.
+TEST(EndThinkingRegistry, AnAnsweredOrCancelledOwnerIsReplaced) {
+    for (const bool cancelled : {false, true}) {
+        BatchingEngine be;
+        auto first = make_sr({"chatcmpl-1"}), second = make_sr({"chatcmpl-1"});
+        be.submit(first);
+        cancelled ? first->cancel() : first->end_answered();
+        be.submit(second);
+        EXPECT_EQ(be.end_thinking("chatcmpl-1"), ET::Ending);
+        EXPECT_TRUE(second->end_thinking.load());
+        EXPECT_FALSE(first->end_thinking.load());
+    }
+}

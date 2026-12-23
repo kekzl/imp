@@ -1602,7 +1602,8 @@ if(IMP_BUILD_TESTS)
             # CLI and server sampling defaults agree per arch (#2462).
             tests/test_sampling_defaults_parity.cpp
             # POST /v1/requests/{id}/end_thinking id registry on a never-started BatchingEngine (#2420).
-            tests/test_end_thinking.cpp)
+            tests/test_end_thinking.cpp
+            tests/test_prefill_wait.cpp)
         target_include_directories(test-core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools/imp-server
                                                      ${CMAKE_CURRENT_SOURCE_DIR}/tools)
         # Server TUs come from the shared OBJECT libraries (#2498).

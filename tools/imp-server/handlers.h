@@ -494,6 +494,8 @@ bool resume_if_idle_locked(ServerState& state, httplib::Response& res);
 // --idle-unload-seconds timer tick (#2199): suspends when no request arrived for N s and the
 // engine is empty. Never blocks on state.mtx. Returns true when it suspended.
 bool idle_unload_tick(ServerState& state);
+// Runs beside the listener: ends the in-flight requests once the shutdown drain budget is spent.
+void shutdown_drain_watch(ServerState& state, const std::atomic<bool>& served);
 
 // POST /admin/lora/load {"path", "name"?} -> {"id", "name", "path"};
 // POST /admin/lora/unload {"id"} or {"name"}. Both drain in-flight work first (#2199).

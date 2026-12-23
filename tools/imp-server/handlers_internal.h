@@ -395,6 +395,8 @@ void send_model_busy(httplib::Response& res, const std::string& message);
 // Caller holds state.mtx. A lease on the loaded model, or null with the 503 set on `res` while a
 // swap/suspend is pending. Take it with every snapshot of state.tok / state.model / state.ctx.
 std::shared_ptr<ModelLease> lease_model_locked(ServerState& state, httplib::Response& res);
+// The same for a route that decodes or scores: 400 for an encoder-only model, which has no scheduler or KV.
+std::shared_ptr<ModelLease> lease_generator_locked(ServerState& state, httplib::Response& res);
 // Takes state.mtx itself: idle resume, then the lease and the model pointer it pins (tokenize routes).
 std::shared_ptr<ModelLease> lease_model_snapshot(ServerState& state, httplib::Response& res, ImpModel& model,
                                                  int* max_seq_len = nullptr);

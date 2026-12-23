@@ -555,7 +555,7 @@ void completions_impl_(const httplib::Request& req, httplib::Response& res, Serv
             requested_model = state.model_name;
         if (!ensure_model_loaded(state, requested_model, res))
             return;
-        lease = lease_model_locked(state, res);
+        lease = lease_generator_locked(state, res);
         if (!lease)
             return;
         snap_tok = state.tok;

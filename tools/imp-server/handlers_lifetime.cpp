@@ -6,6 +6,7 @@
 #include "handlers_internal.h"
 #include "utils.h"
 #include "runtime/config.h"
+#include "runtime/engine.h"
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,17 @@ std::shared_ptr<ModelLease> lease_model_locked(ServerState& state, httplib::Resp
     if (!lease)
         send_model_busy(res, "Server busy (model swap or suspend in progress), retry shortly");
     return lease;
+}
+
+std::shared_ptr<ModelLease> lease_generator_locked(ServerState& state, httplib::Response& res) {
+    if (state.ctx && state.ctx->engine && state.ctx->engine->output().is_encoder_model()) {
+        send_json_error(res, 400, "invalid_request_error",
+                        "The loaded model (" + state.model_name +
+                            ") is an embedding encoder and generates no text: use /v1/embeddings",
+                        "model", "unsupported_model");
+        return nullptr;
+    }
+    return lease_model_locked(state, res);
 }
 
 std::shared_ptr<ModelLease> lease_model_snapshot(ServerState& state, httplib::Response& res, ImpModel& model,
