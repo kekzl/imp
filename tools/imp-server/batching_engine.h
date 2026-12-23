@@ -29,6 +29,7 @@ struct TokenEvent {
     int32_t token_id;
     bool is_last;               // true if this is the final delivery (request done)
     const char* finish_reason;  // non-null on last token: "stop", "length", "cancelled"
+    size_t pos = 0;             // output position: the key of its logprob data (extras_at)
 };
 
 // Per-token logprob side data, copied by the worker when it delivers the token: a handler thread
@@ -103,7 +104,7 @@ struct ServerRequest {
                 extras.resize(pos + 1);
             extras[pos] = std::move(ex);
         }
-        token_queue.push_back({token_id, is_last, reason});
+        token_queue.push_back({token_id, is_last, reason, pos});
         token_cv.notify_one();
     }
 
@@ -113,11 +114,14 @@ struct ServerRequest {
         return pos < extras.size() ? extras[pos] : nullptr;
     }
 
-    // extras_at for positions [0, limit), copied: what a non-stream body is built from.
-    DeliveredExtras delivered_extras(size_t limit) {
+    // extras_at for the positions of the visible tokens (ascending), copied: what a non-stream body is built
+    // from. EOS and stop tokens hold positions too, so a token count is no substitute.
+    DeliveredExtras delivered_extras(const std::vector<size_t>& positions) {
         DeliveredExtras out;
         std::lock_guard<std::mutex> lock(token_mutex);
-        for (size_t i = 0; i < std::min(limit, extras.size()); ++i) {
+        for (const size_t i : positions) {
+            if (i >= extras.size())
+                break;
             const TokenExtras ex = extras[i] ? *extras[i] : TokenExtras{};
             out.lps.push_back(ex.lp);
             out.lens.push_back(ex.lens);

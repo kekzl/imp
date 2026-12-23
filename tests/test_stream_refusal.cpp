@@ -238,8 +238,8 @@ TEST(DeliveredExtras, HoldTheDeliveredPositionsOnly) {
         sr->push_token(static_cast<int32_t>(i), false, nullptr, i, ex);
     }
     sr->request->output_logprobs.assign(9, {});
-    const DeliveredExtras got = sr->delivered_extras(2);
+    const DeliveredExtras got = sr->delivered_extras({0, 1});
     ASSERT_EQ(got.lps.size(), 2u);
     EXPECT_EQ(got.lps[1].logprob, -1.0f);
-    EXPECT_EQ(sr->delivered_extras(9).lps.size(), 3u);
+    EXPECT_EQ(sr->delivered_extras({0, 1, 2, 3, 8}).lps.size(), 3u);
 }

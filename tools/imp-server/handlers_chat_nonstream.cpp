@@ -22,6 +22,32 @@
 #include <string>
 #include <vector>
 
+namespace {
+
+// A reply that ended in an engine error counts and logs like a streamed one. A shim request is logged here
+// too (its outer handler only forwards the error), with the translated body.
+void account_failed_(ServerState& state, ChatRequestContext& ctx, const ServerRequest& sr,
+                     const std::string& comp_id, const char* finish, const EngineFinishError& err,
+                     int n_output_tokens, double ttft_ms) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() -
+                                                                ctx.t_start)
+                          .count();
+    const int cached = sr.request ? std::max(0, sr.request->cached_tokens) : 0;
+    state.metrics.record_completion(ctx.log_endpoint, ms, ttft_ms, ctx.snap.n_prompt_tokens, n_output_tokens,
+                                    cached);
+    ctx.trace.model = ctx.snap.model_name;
+    ctx.trace.stream = false;
+    ctx.trace.queue_ms = sr.queue_ms.load(std::memory_order_relaxed);
+    ctx.trace.cached_tokens = cached;
+    if (sr.request)
+        ctx.trace.set_spec(sr.request->spec_drafted, sr.request->spec_accepted, sr.request->spec_verifies);
+    log_request_jsonl(state, /*skip=*/false, ctx.t_log_start, comp_id, ctx.log_endpoint, ctx.log_client_ip,
+                      ctx.log_raw_body, ms, ctx.snap.n_prompt_tokens, n_output_tokens, finish, err.envelope,
+                      ctx.log_client_request_id, &ctx.trace);
+}
+
+}  // namespace
+
 // Runs n_completions independent generations sequentially via the batching engine, then sends
 // one JSON response with the combined choices array.
 void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRequestContext& ctx,
@@ -51,6 +77,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         auto active_req = server_req->request;
         const ServerRequestLeave leave(*server_req);
         std::vector<int32_t> output_ids;
+        std::vector<size_t> output_pos;  // of output_ids, for their logprobs
         int n_eos_counted = 0;  // EOS / stop tokens counted under ignore_eos
         const char* finish = nullptr;
         std::string output_text;  // accumulated output for stop matching
@@ -98,7 +125,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
             // ignore_eos (vLLM semantics): EOS and stop tokens count as
             // output tokens and carry no text; only max_tokens ends the
             // request.
-            if (ctx.params.ignore_eos && is_structural_stop) {
+            if (ctx.params.ignore_eos && is_structural_stop && !think_opener_kept_(state, ctx, token)) {
                 n_eos_counted++;
                 if (evt.is_last) {
                     finish = evt.finish_reason ? evt.finish_reason : "length";
@@ -152,6 +179,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
             }
             t_prev_token = t_tok;
             output_ids.push_back(token);
+            output_pos.push_back(evt.pos);
             if (muse)
                 muse->feed(token, ctx.snap.tok->decode_token(token));
             if (channels.splits()) {
@@ -212,6 +240,9 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         // as "the model chose to say nothing". Same envelope as the streamed refusal (engine_finish_error_).
         if (const EngineFinishError err = engine_finish_error_(state, active_req.get(), finish); err.status) {
             send_engine_finish_error_(res, err);
+            account_failed_(state, ctx, *server_req, comp_id, finish, err,
+                            total_output_tokens + static_cast<int>(output_ids.size()) + n_eos_counted,
+                            ttft_ms);
             return;
         }
 
@@ -295,7 +326,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         // come out of utils.cpp now, so the two cannot drift apart again.
         json logprobs_obj = nullptr;
         if (ctx.params.req_logprobs && active_req) {
-            const DeliveredExtras ex = server_req->delivered_extras(output_ids.size());
+            const DeliveredExtras ex = server_req->delivered_extras(output_pos);
             logprobs_obj = chat_logprobs_json(ex.lps, output_ids.size(),
                                               ctx.params.logit_lens > 0 ? &ex.lens : nullptr,
                                               ctx.params.sae_features > 0 ? &ex.sae : nullptr);

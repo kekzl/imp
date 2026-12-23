@@ -6,6 +6,7 @@
 #include "handlers_internal.h"
 #include "request_field_types.h"
 #include "ignored_body_keys.h"
+#include "spec_usage_keys.h"
 #include "stream_driver.h"
 #include "utils.h"
 #include "tool_call.h"
@@ -421,6 +422,13 @@ static bool run_responses_stream_(httplib::DataSink& sink, ChatRequestContext& c
                          {"total_tokens", n_prompt_tokens + lres.n_output_tokens},
                          {"input_tokens_details", std::move(in_details)},
                          {"output_tokens_details", {{"reasoning_tokens", lres.n_reasoning_tokens}}}};
+    json spec = json::object();
+    add_spec_usage_(spec, active_req);
+    if (spec.contains("completion_tokens_details"))
+        imp_server::copy_spec_usage_keys(spec["completion_tokens_details"],
+                                         response["usage"]["output_tokens_details"]);
+    if (reasoning_finish_detail(lres.tool_calls_emitted, !lres.content_emitted, lres.n_reasoning_tokens > 0))
+        state.metrics.requests_reasoning_exhausted++;
     const char* const final_event = incomplete ? "response.incomplete" : "response.completed";
     if (store_ctx.store) {
         // Stored: emit a copy, keep `response` for the store.

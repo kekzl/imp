@@ -126,7 +126,8 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     // (Nemotron: template-injected "<think>" as plain text, no special token).
     const bool use_reasoning = (state.default_args.reasoning_format == "deepseek" &&
                                 (ctx.snap.is_think_model || enable_thinking));
-    const bool think_active = use_reasoning || enable_thinking;
+    // reasoning_format none: the raw text, as non-streaming (vLLM without a reasoning parser).
+    const bool think_active = use_reasoning;
     imp::server::StreamReasoningSplitter think_split = make_think_splitter_(ctx, use_reasoning);
 
     // Rejoins characters the tokenizer split across two tokens, before any
@@ -592,7 +593,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
         if (stop_sequences.empty()) {
             // No stop sequences: stream directly (with UTF-8 buffering).
             utf8_buf += piece;
-            utf8_spans.append(piece.size(), out.n_output_tokens - 1);
+            utf8_spans.append(piece.size(), static_cast<int>(evt.pos));
             size_t complete = utf8_complete_len(utf8_buf);
             if (complete > 0) {
                 for (const auto& e : utf8_spans.flush(complete)) {
@@ -606,7 +607,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
             // pipeline (stream_pipeline.h). It returns the safe-to-emit prefix
             // and whether a complete stop sequence is present.
             pending_text += piece;
-            pending_spans.append(piece.size(), out.n_output_tokens - 1);
+            pending_spans.append(piece.size(), static_cast<int>(evt.pos));
             auto hd = imp::stream::holdback_decision(pending_text, max_stop_len, stop_sequences);
             if (!flush_text(hd.flush_len))
                 return false;

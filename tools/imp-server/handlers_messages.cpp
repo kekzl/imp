@@ -3,6 +3,7 @@
 
 #include "handlers.h"
 #include "handlers_internal.h"
+#include "spec_usage_keys.h"
 #include "stream_driver.h"
 #include "utils.h"
 #include "tool_call.h"
@@ -289,6 +290,13 @@ bool run_anthropic_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, Ser
             delta_usage["cache_creation_input_tokens"] = split.cache_creation;
         }
     }
+    // Same keys as the non-streaming body (openai_to_anthropic_response).
+    json spec = json::object();
+    add_spec_usage_(spec, active_req);
+    if (spec.contains("completion_tokens_details"))
+        imp_server::copy_spec_usage_keys(spec["completion_tokens_details"], delta_usage);
+    if (active_req && active_req->evicted_kv_tokens > 0)
+        delta_usage["imp_evicted_tokens"] = active_req->evicted_kv_tokens;
     // The exhaustion detail rides in the same delta as stop_reason, which keeps
     // its Anthropic enum (client compatibility). Same condition and same value
     // as the OpenAI dialect's `imp_finish_detail` on the final chunk.
