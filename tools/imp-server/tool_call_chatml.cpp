@@ -253,11 +253,11 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_chatml(
         std::vector<ParsedToolCall> action;
         if (!body.empty() && body[0] == '[' && parse_cohere_action_calls(body, action)) {
             for (auto& a : action) {
-                a.id = "call_imp_" + std::to_string(next_tool_call_id.fetch_add(1));
+                a.id = next_call_id(next_tool_call_id);
                 calls.push_back(std::move(a));
             }
         } else if (parse_stream_tool_body(body, /*gemma_body=*/false, /*fn_name=*/"", tc)) {
-            tc.id = "call_imp_" + std::to_string(next_tool_call_id.fetch_add(1));
+            tc.id = next_call_id(next_tool_call_id);
             calls.push_back(std::move(tc));
         }
 

@@ -95,6 +95,10 @@ struct ChatRequestParams : SamplingFields {
     // response_format {"type":"grammar","grammar":...}, llama.cpp's top-level
     // "grammar", or vLLM's guided_grammar.
     std::string grammar;
+    // The decode FSM masks from the first token to the last.
+    [[nodiscard]] bool constrains_whole_reply() const {
+        return json_mode || !json_schema_str.empty() || !regex_pattern.empty() || !grammar.empty();
+    }
     // Tools
     nlohmann::ordered_json tools;
     nlohmann::ordered_json tool_choice;
@@ -232,9 +236,8 @@ struct ChatRequestContext {
 // gpt-oss, Muse: a whole-reply constraint starts in the answer's channel (harmony_skip_analysis).
 inline bool harmony_final_only(const ChatRequestContext& ctx) {
     const auto& p = ctx.params;
-    return imp::server::harmony_skip_analysis(imp::server::channel_protocol(ctx.snap.tpl_family), p.json_mode,
-                                              p.has_tools, !p.json_schema_str.empty(),
-                                              !p.regex_pattern.empty(), !p.grammar.empty());
+    return imp::server::harmony_skip_analysis(imp::server::channel_protocol(ctx.snap.tpl_family),
+                                              p.constrains_whole_reply(), p.has_tools);
 }
 
 // cache_creation_input_tokens (Anthropic): full prompt blocks newly written

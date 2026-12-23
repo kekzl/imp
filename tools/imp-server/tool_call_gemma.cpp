@@ -234,7 +234,7 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_gemma(
         // Expect "call:NAME{...}" — shared single-call body parser.
         ParsedToolCall tc;
         if (parse_gemma_tool_call_body(text.substr(start, end - start), tc)) {
-            tc.id = "call_imp_" + std::to_string(next_tool_call_id.fetch_add(1));
+            tc.id = next_call_id(next_tool_call_id);
             calls.push_back(std::move(tc));
         }
 

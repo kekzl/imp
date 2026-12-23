@@ -62,6 +62,8 @@ public:
         bool draft_from_prediction = false;
         std::chrono::steady_clock::time_point t0;
         Chunk ch;
+        bool decode_attn_route = false;  // decode_attn_route_ok, set by plan_
+        bool attn_rows_route = false;    // attn_rows_route_ok, set by plan_
         bool swa_table = false;  // SWA sizing with a live SWA table: the chunk uploads it
         bool hybrid = false;
         int rec_slot = -1;

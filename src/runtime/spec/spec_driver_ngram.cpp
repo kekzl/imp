@@ -127,14 +127,6 @@ int stage_eager_replay_kv_len(int* d_ctx_len, int p0, int chunk_pad, int matched
 // step_spec_verify_ phases in call order. File-static in this TU (SETTLED S-32: a second TU pays the
 // per-TU compile floor); private Engine calls stay in the caller or arrive as lambdas.
 
-bool cuda_ok(cudaError_t err, const char* op) {
-    if (err != cudaSuccess) {
-        IMP_LOG_ERROR("spec-ngram: %s failed: %s", op, cudaGetErrorString(err));
-        return false;
-    }
-    return true;
-}
-
 // Suffix index: input ++ prediction indexed at first use, output
 // tokens appended incrementally (every emit path lands in
 // output_tokens, so loop-burst tokens are picked up here too).
@@ -344,22 +336,25 @@ void stage_chunk(int32_t* h_stage, int cap, const VerifyChunk& ch, const std::ve
 bool upload_chunk(int32_t* d_stage, const int32_t* h_stage, int cap, int* d_bt, const std::vector<int>& bt,
                   std::vector<int>& bt_sent, int* d_bt_swa, const std::vector<int>& swa_bt, bool swa_table,
                   cudaStream_t stream) {
-    if (!cuda_ok(cudaMemcpyAsync(d_stage, h_stage, ((3ull * cap) + 4) * sizeof(int32_t),
-                                 cudaMemcpyHostToDevice, stream),
-                 "stage H2D"))
+    if (!spec_cuda_ok("spec-ngram",
+                      cudaMemcpyAsync(d_stage, h_stage, ((3ull * cap) + 4) * sizeof(int32_t),
+                                      cudaMemcpyHostToDevice, stream),
+                      "stage H2D"))
         return false;
     if (bt_sent != bt) {
         bt_sent.clear();
-        if (!cuda_ok(cudaMemcpyAsync(d_bt, bt.data(), bt.size() * sizeof(int), cudaMemcpyHostToDevice,
-                                     stream),
-                     "block table H2D"))
+        if (!spec_cuda_ok("spec-ngram",
+                          cudaMemcpyAsync(d_bt, bt.data(), bt.size() * sizeof(int), cudaMemcpyHostToDevice,
+                                          stream),
+                          "block table H2D"))
             return false;
         bt_sent = bt;
     }
-    return !(swa_table &&
-             !cuda_ok(cudaMemcpyAsync(d_bt_swa, swa_bt.data(), static_cast<int>(swa_bt.size()) * sizeof(int),
-                                      cudaMemcpyHostToDevice, stream),
-                      "swa block table H2D"));
+    return !(swa_table && !spec_cuda_ok("spec-ngram",
+                                        cudaMemcpyAsync(d_bt_swa, swa_bt.data(),
+                                                        static_cast<int>(swa_bt.size()) * sizeof(int),
+                                                        cudaMemcpyHostToDevice, stream),
+                                        "swa block table H2D"));
 }
 
 // Seed each candidate's private partial block with the committed
@@ -458,10 +453,11 @@ bool verify_argmax(GraphExecutor& ex, const Request& req, int chunk_len, int32_t
     const size_t d2h_ints = recycle_m > 0 ? static_cast<size_t>(chunk_cap) +
                                                 (static_cast<size_t>(chunk_len) * recycle_m)
                                           : static_cast<size_t>(chunk_len);
-    return cuda_ok(cudaMemcpyAsync(h_argmax, d_argmax, d2h_ints * sizeof(int32_t), cudaMemcpyDeviceToHost,
-                                   stream),
-                   "argmax D2H") &&
-           cuda_ok(cudaStreamSynchronize(stream), "verify sync");
+    return spec_cuda_ok("spec-ngram",
+                        cudaMemcpyAsync(h_argmax, d_argmax, d2h_ints * sizeof(int32_t),
+                                        cudaMemcpyDeviceToHost, stream),
+                        "argmax D2H") &&
+           spec_cuda_ok("spec-ngram", cudaStreamSynchronize(stream), "verify sync");
 }
 
 // diagnostics.decode_logits_verify: a teacher-forced request's chunk rows decide the forced tokens, so the
@@ -603,8 +599,10 @@ void restore_hybrid_after_accept(bool hybrid, SSMState* ssm, int rec_slot, void*
             // device the real one. Eager here costs more: the difference is
             // launch pacing, not work. kv_len stays p0 + chunk_pad (spec_replay_kv_len).
             const int real_rows = matched + 1;
-            if (cuda_ok(cudaMemcpyAsync(d_chunk_len, &real_rows, sizeof(int), cudaMemcpyHostToDevice, stream),
-                        "replay chunk len H2D")) {
+            if (spec_cuda_ok("spec-ngram",
+                             cudaMemcpyAsync(d_chunk_len, &real_rows, sizeof(int), cudaMemcpyHostToDevice,
+                                             stream),
+                             "replay chunk len H2D")) {
                 state.n_tokens = ch.chunk_pad;
                 replayed = std::forward<CapturedFwd>(captured)(state, replay_logits);
             }
@@ -837,12 +835,12 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     // below.
     const int bucket = ver.capture_bucket(ch.chunk_len);
     ch.capture_on = !svc_.swa_sizing_active && ver.capture_ready(ch.p0 + bucket, bucket);
-    // A captured verify bakes each attention row's split plan: rows with two step plans run eager.
-    const bool rows_route = attn_rows_route_ok(*svc_.model,
-                                               decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
-                                                                    svc_.swa_sizing_active),
-                                               ch.mc_on, svc_.swa_sizing_active);
-    if (ch.capture_on && rows_route &&
+    st.decode_attn_route = decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
+                                                svc_.swa_sizing_active);
+    st.attn_rows_route = attn_rows_route_ok(*svc_.model, st.decode_attn_route, ch.mc_on,
+                                            svc_.swa_sizing_active);
+    // A captured verify bakes the split plan of each attention row: rows with two step plans run eager.
+    if (ch.capture_on && st.attn_rows_route &&
         decode_attn_row_plan_ctx(graph_.step1_attn_plan, ch.p0 + 1) !=
             decode_attn_row_plan_ctx(graph_.step1_attn_plan, ch.p0 + bucket))
         ch.capture_on = false;
@@ -885,10 +883,6 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
     // ~nothing extra while the graph still swallows the eager launch count.
     // MoE/hybrid keep the FA2 chunk path (deep drafts amortize it; the
     // hybrid scan needs the chunk-forward semantics).
-    const bool decode_attn_route = decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
-                                                        svc_.swa_sizing_active);
-    const bool attn_rows_route = attn_rows_route_ok(*svc_.model, decode_attn_route, ch.mc_on,
-                                                    svc_.swa_sizing_active);
     // Forward the chunk through the standard continuation-prefill path.
     // Capture mode pins the workspace layout to the largest bucket so every
     // bucket's graph bakes the same activation-tensor carve.
@@ -910,8 +904,8 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
                             vb.d_past_len,
                             vb.d_chunk_len};
     fill_verify_state(state, ch, svc_.kv_cache, dev, !svc_.rc.diagnostics->spec_capture_fidelity, ctx_tier);
-    if (decode_attn_route || attn_rows_route)
-        bind_decode_attn_route(state, ch, block_table, vb, ctx_tier, stream, attn_rows_route,
+    if (st.decode_attn_route || st.attn_rows_route)
+        bind_decode_attn_route(state, ch, block_table, vb, ctx_tier, stream, st.attn_rows_route,
                                graph_.step1_attn_plan);
     // Declines after the KV growth: trim back to p0 (t0 not forwarded yet), count the miss.
     const auto decline = [&] {
@@ -935,9 +929,10 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
             return decline();
         st.rec_slot = stop_.decode_slot(req.id);
         if (!ver.take_prev_state(req.id, st.rec_slot, req.context_len()) &&
-            !cuda_ok(cudaMemcpyAsync(vb.state_scratch.get(), ssm.seq_base(st.rec_slot), ssm.per_seq_bytes(),
-                                     cudaMemcpyDeviceToDevice, stream),
-                     "state snapshot D2D"))
+            !spec_cuda_ok("spec-ngram",
+                          cudaMemcpyAsync(vb.state_scratch.get(), ssm.seq_base(st.rec_slot),
+                                          ssm.per_seq_bytes(), cudaMemcpyDeviceToDevice, stream),
+                          "state snapshot D2D"))
             return decline();
         (void)stop_.fill_recurrent_state(req, state, /*reset=*/false, stream);  // reset=false cannot fail
         arm_first_row_snapshot(state, vb.state_snap.get(), vb.d_snap_n, vb.state_scratch.get(), ch,

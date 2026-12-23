@@ -3,6 +3,7 @@
 // vision tower and draft model. Every miss sets ok = false and says which tensor.
 
 #include "compute/inkling_ops.h"
+#include "core/fp_bits.h"  // bf16_to_float
 #include "core/logging.h"
 #include "core/tensor.h"
 #include "memory/vram_owned.h"
@@ -18,13 +19,6 @@
 #include <vector>
 
 namespace imp {
-
-inline float bf16_to_float(uint16_t b) {
-    const uint32_t u = static_cast<uint32_t>(b) << 16;
-    float f;
-    std::memcpy(&f, &u, sizeof f);
-    return f;
-}
 
 struct Bf16Loader {
     std::unordered_map<std::string, Tensor> t;

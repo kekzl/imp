@@ -52,9 +52,9 @@ std::string forced_params_schema(const json& fn) {
 
 // "call_imp_7" and its Anthropic form "toolu_7" name the same emitted call.
 std::string call_id_key(const std::string& id) {
-    for (const char* p : {"call_imp_", "toolu_"})
+    for (const std::string_view p : {kCallIdPrefix, std::string_view("toolu_")})
         if (id.starts_with(p))
-            return id.substr(std::strlen(p));
+            return id.substr(p.size());
     return id;
 }
 

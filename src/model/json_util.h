@@ -103,17 +103,29 @@ const JValue* jobj_find(const JValue& obj, const std::string& key);
 // Marks `key` and its whole subtree read: another loader parses that part of the same file.
 void jobj_mark_read(const JValue& obj, const std::string& key);
 
+struct UnreadKeys {
+    std::string line;
+    bool matters = false;  // a key of a language config that changes the output or the context
+};
+
 // One line per object with N >= 1: "<path> [<section>]: N keys not read: a, b". The first is `obj`
 // itself; then each nested object with >= 1 key read and >= 1 not read ("<section>.<key>").
 // Section "root" drops its prefix. Arrays are not descended; at most 64 names per line.
-[[nodiscard]] std::vector<std::string> unread_key_lines(const std::string& path, const std::string& section,
-                                                        const JValue& obj);
+[[nodiscard]] std::vector<UnreadKeys> unread_keys(const std::string& path, const std::string& section,
+                                                  const JValue& obj);
 
-// Logs unread_key_lines at INFO (WARN when unread_line_matters); a line already logged since the last model
-// load is skipped. An unread key of a language config that changes the output or the context: such a line
-// logs as WARN.
-[[nodiscard]] bool unread_line_matters(const std::string& line);
+// Logs unread_keys at INFO, WARN when one matters; a line already logged since the last model load is
+// skipped.
 void log_unread_keys(const std::string& path, const std::string& section, const JValue& obj);
+
+// The field as T, else `fallback`: absent or another type. JSON true / false parse as NUMBER 1 / 0.
+template <typename T>
+[[nodiscard]] T jobj_num_or(const JValue& obj, const std::string& key, T fallback) {
+    const JValue* v = jobj_find(obj, key);
+    return v && v->type == JType::NUMBER ? static_cast<T>(v->num_val) : fallback;
+}
+[[nodiscard]] bool jobj_flag_or(const JValue& obj, const std::string& key, bool fallback);
+[[nodiscard]] std::string jobj_string_or_empty(const JValue& obj, const std::string& key);
 
 // Typed field accessors. Return false (and leave `out` untouched) on missing
 // key or wrong type.

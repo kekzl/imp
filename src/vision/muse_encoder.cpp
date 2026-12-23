@@ -26,25 +26,7 @@ const half* hp(const Tensor& t) { return static_cast<const half*>(t.data); }
 
 // C[M, N] = A[M, K] W[N, K]^T, FP16 weights (adapter, projection, patch embedding), FP32 accumulation.
 void dense(const half* A, const half* W, half* C, int M, int N, int K, cudaStream_t stream) {
-    const float one = 1.0f, zero = 0.0f;
-    IMP_CUBLAS_CHECK_LOG(lt_gemm_ex({.transa = CUBLAS_OP_T,
-                                     .transb = CUBLAS_OP_N,
-                                     .m = N,
-                                     .n = M,
-                                     .k = K,
-                                     .alpha = &one,
-                                     .A = W,
-                                     .a_type = CUDA_R_16F,
-                                     .lda = K,
-                                     .B = A,
-                                     .b_type = CUDA_R_16F,
-                                     .ldb = K,
-                                     .beta = &zero,
-                                     .C = C,
-                                     .c_type = CUDA_R_16F,
-                                     .ldc = N,
-                                     .compute = CUBLAS_COMPUTE_32F,
-                                     .stream = stream}));
+    IMP_CUBLAS_CHECK_LOG(lt_gemm_rows({.A = A, .W = W, .C = C, .M = M, .N = N, .K = K, .stream = stream}));
 }
 
 // The bytes one buffer set takes: init() and demand_bytes() walk the same list.

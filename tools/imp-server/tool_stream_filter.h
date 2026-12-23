@@ -534,7 +534,7 @@ inline TurnToolCalls parse_tool_calls_at_finish(imp::ChatTemplateFamily family, 
     ParsedToolCall tc;
     if (!harmony && std::string_view(finish ? finish : "") == "length" &&
         truncated_tool_call(family, text, pre, tc)) {
-        tc.id = "call_imp_" + std::to_string(next_id.fetch_add(1));
+        tc.id = next_call_id(next_id);
         calls.push_back(std::move(tc));
     }
     return {std::move(pre), std::move(calls), finish};

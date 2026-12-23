@@ -60,6 +60,40 @@ struct LtGemmArgs {
     return lt_gemm_strided_batched(lt_gemm_ex_args(a), loc);
 }
 
+// C[M, N] = alpha * A[M, K] @ W[N, K]^T + beta * C, row-major, FP16 operands, C FP16 or FP32. FP32
+// accumulation: a 4096-term FFN sum overflows FP16.
+struct LtGemmRowsArgs {
+    const void* A = nullptr;
+    const void* W = nullptr;
+    void* C = nullptr;
+    int M = 0;
+    int N = 0;
+    int K = 0;
+    cudaStream_t stream = nullptr;
+    float alpha = 1.0f;
+    float beta = 0.0f;
+    cudaDataType_t c_type = CUDA_R_16F;
+};
+[[nodiscard]] inline cublasStatus_t lt_gemm_rows(
+    const LtGemmRowsArgs& a, const std::source_location& loc = std::source_location::current()) {
+    return lt_gemm_ex({.transa = CUBLAS_OP_T,
+                       .transb = CUBLAS_OP_N,
+                       .m = a.N,
+                       .n = a.M,
+                       .k = a.K,
+                       .alpha = &a.alpha,
+                       .A = a.W,
+                       .lda = a.K,
+                       .B = a.A,
+                       .ldb = a.K,
+                       .beta = &a.beta,
+                       .C = a.C,
+                       .c_type = a.c_type,
+                       .ldc = a.N,
+                       .stream = a.stream},
+                      loc);
+}
+
 // Arguments of lt_gemm_batched (audit D-11), the old parameter list in order. Pointer-array batch:
 // a / b / c are device arrays of batch matrix pointers.
 struct LtGemmBatchedArgs {

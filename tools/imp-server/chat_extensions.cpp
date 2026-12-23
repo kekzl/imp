@@ -136,8 +136,7 @@ ExtensionError extension_error(const ChatRequestContext& ctx) {
     if (p.banned_strings.empty() && p.banned_regex.empty())
         return {};
     const char* field = p.banned_strings.empty() ? "banned_regex" : "banned_strings";
-    if (p.json_mode || !p.json_schema_str.empty() || !p.regex_pattern.empty() || !p.grammar.empty() ||
-        !p.tool_constraint_tools.empty() || p.mirostat != 0)
+    if (p.constrains_whole_reply() || !p.tool_constraint_tools.empty() || p.mirostat != 0)
         return {
             "\"" + std::string(field) +
                 "\" cannot be combined with constrained output, enforced tool calls or mirostat: their state "

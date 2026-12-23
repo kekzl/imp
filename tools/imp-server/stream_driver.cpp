@@ -279,7 +279,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
                 // until the
                 // close tag, producing 20-60s of zero SSE bytes on a large code-edit call.
                 ParsedToolCall tc = std::move(seg.call);
-                tc.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
+                tc.id = next_call_id(state.next_tool_call_id);
                 if (!flush_buffered_content())
                     return false;
                 out.tool_calls.push_back(std::move(tc));
@@ -306,7 +306,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
             // SegKind::CALL — buffered call (non-JSON layouts): the
             // dialect emits the whole call (open + arguments + close).
             ParsedToolCall tc = std::move(seg.call);
-            tc.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
+            tc.id = next_call_id(state.next_tool_call_id);
             restore_raw_string_params(tc, ctx.params.tools);
             if (!flush_buffered_content())
                 return false;
@@ -494,7 +494,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
                     if (!hm_recipient.empty()) {
                         ParsedToolCall tc;
                         tc.name = hm_recipient;
-                        tc.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
+                        tc.id = next_call_id(state.next_tool_call_id);
                         if (!flush_buffered_content())
                             return false;
                         out.tool_calls.push_back(std::move(tc));
@@ -665,7 +665,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
     if (has_tools && tool_filter.mid_tool() && !text_stop_matched &&
         (ctx.params.parallel_tool_calls || out.tool_calls.empty()) &&
         tool_filter.finish_unclosed_call(finish, eos_call)) {
-        eos_call.id = "call_imp_" + std::to_string(state.next_tool_call_id.fetch_add(1));
+        eos_call.id = next_call_id(state.next_tool_call_id);
         restore_raw_string_params(eos_call, ctx.params.tools);
         flush_buffered_content();
         out.tool_calls.push_back(std::move(eos_call));
