@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-208), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-211), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -81,6 +81,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-204 | JSON output could hold no escape: the mask refused every token with a `\` and no quote, so a string never contained a line break, a tab or a backslash; `maxLength`, `pattern`, `enum` and keys were matched on the raw bytes, so `\"` closed the string (invalid JSON) and lengths counted bytes | DONE | `JsonEscape` in `json_escape.h`, used by both grammars; reference `nlohmann::json` in `test_json_string_escapes.cpp` |
 | B-205 | a `<tool_call>` quoted inside an argument cut the call on the non-stream path (not on the stream), and a call closed with a second `<tool_call>` lost the call after it on both | DONE | `find_chatml_body_end`, one rule for `parse_tool_calls_chatml` and `StreamToolCallFilter`; `ToolCallDelimiters` in `test_tool_stream_filter.cpp` |
 | B-207 | Qwen4 loaded with ~29.0 GiB free or less kept 3.3 GiB of duplicate F16 weights (their 32 MiB rebuild scratch was refused at 93 MiB free) and then admitted no request | DONE | Phase 4b releases the LM head source first, scratch without the headroom check; `Qwen4PipelineParity.*`: main 3 of 9 loads stuck, now 0 of 9 at 28065-29185 MiB free |
+| B-210 | GPU gates with a wrong verdict: alloc-interpose and the Qwen4 answer gate passed on a server that answered nothing; a game started mid-run turned the rows beside it red; an idle desktop above 3000 MiB failed the I2 row; `verify-ab` compared a branch behind main with the newer main; a `Dockerfile` change selected no gate | DONE | `require_served`, `stop_if_busy` (status `error`, "not measured"), `require_free_gpu.sh` in `check_alloc_interpose.sh`; `tests/test_gate_liveness.sh` (5 of 7 fail on the old scripts), `tests/test_gpu_gates.sh` |
 
 ## Not gaps
 

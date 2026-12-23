@@ -18,10 +18,11 @@ URL="http://127.0.0.1:$PORT"
 [ -x "$BIN" ] || { echo "FATAL: $BIN not built. Run: make check-alloc-interpose" >&2; exit 1; }
 [ -d "$MODELS_DIR/$M" ] || { echo "FATAL: model not readable: $MODELS_DIR/$M" >&2; exit 1; }
 
-used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits)
-[ "$used" -le 3000 ] || { echo "FATAL: $used MiB already held on the GPU" >&2; exit 1; }
+"$(dirname "$0")/require_free_gpu.sh" "alloc-interpose" || exit 1
 
-trap 'docker rm -f interpose >/dev/null 2>&1' EXIT
+REPLIES=$(mktemp -d /tmp/interpose.replies.XXXXXX)
+
+trap 'docker rm -f interpose >/dev/null 2>&1; rm -rf "$REPLIES"' EXIT
 
 # start_server <extra --set args...>: boots the interposer binary, waits on
 # /ready (200 only once the model is loaded; /health is 200 before that).
@@ -41,8 +42,23 @@ start_server() {
         echo "FATAL: server never became ready" >&2; docker logs interpose 2>&1 | tail -20 >&2; exit 1; }
 }
 
-chat() {  # chat <json body>
-    curl -s "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d "$1" >/dev/null
+chat() {  # chat <json body>, @- = stdin
+    curl -s "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d "$1" \
+        > "$(mktemp "$REPLIES/XXXXXX")"
+}
+
+# require_served <phase> <n>: a server that refuses every request allocates nothing and reads clean.
+require_served() {
+    local f served=0
+    for f in "$REPLIES"/*; do
+        [ -f "$f" ] && jq -e '(.usage.completion_tokens // 0) > 0' "$f" >/dev/null 2>&1 && served=$((served + 1))
+    done
+    if [ "$served" -ne "$2" ]; then
+        echo "FATAL($1): $served of $2 requests were answered, the run measured nothing" >&2
+        head -c 300 -q "$REPLIES"/* 2>/dev/null | head -5 >&2
+        exit 1
+    fi
+    rm -f "$REPLIES"/*
 }
 
 # stop_server <log>: clean shutdown, the report is a static destructor and
@@ -123,6 +139,7 @@ for round in 1 2 3 4 5; do
     wait
 done
 stop_server "$LOG_A"
+require_served A 20
 # Liveness, before any verdict: without an armed MTP head the run cannot reach
 # the MTP chain it is looking for, and a clean result means nothing.
 if ! grep -q 'MTP spec-decode enabled' "$LOG_A"; then
@@ -145,13 +162,14 @@ long=$(seq 1 150 | sed 's/^/Fact number & about the system under test is recorde
 for slot in 1 2 3 4; do
     jq -cn --arg m "$M" --arg p "$long Summarise the above in one sentence ($slot)." \
         '{model:$m,messages:[{role:"user",content:$p}],max_tokens:48,temperature:0}' |
-        curl -s "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d @- >/dev/null &
+        chat @- &
 done
 wait
 for i in 1 2 3; do
     chat "{\"model\":\"$M\",\"messages\":[{\"role\":\"user\",\"content\":\"Return a JSON object with the keys name and age for person $i.\"}],\"max_tokens\":48,\"temperature\":0,\"response_format\":{\"type\":\"json_object\"}}"
 done
 stop_server "$LOG_B"
+require_served B 7
 if ! grep -qE 'Ragged prefill: [2-9] seqs' "$LOG_B"; then
     echo "FATAL(B): no ragged prefill wave with 2+ members in the log, so the run did" >&2
     echo "       not exercise engine_prefill_ragged.cpp. Check runtime.prefill_batch"  >&2

@@ -130,6 +130,20 @@ bash "$ROOT/scripts/gpu_lock.sh" acquire --pid $$ "gpu_gates ${SHA:0:8}" >/dev/n
 # shellcheck disable=SC2064 # expand ROOT and $$ now
 trap "bash '$ROOT/scripts/gpu_lock.sh' release --pid $$ >/dev/null" EXIT
 
+# A game or job that starts mid-run: the rows beside it judge the host. Post error (not measured), never
+# success, and start no further row.
+stop_if_busy() {  # stop_if_busy <when>
+    sleep "${GPU_GATES_SETTLE_S:-3}"  # the utilization reading trails the row that just ended
+    "$ROOT/scripts/require_free_gpu.sh" "gpu_gates ($1)" && return 0
+    [ -z "$(tree_problem)" ] || die "GPU busy $1 and the tree moved, nothing posted (logs $LOGDIR)"
+    post_status error "not measured: GPU busy $1;${DESC:- no gate finished}"
+    echo "gpu_gates: stopped, logs $LOGDIR" >&2
+    exit 3
+}
+
+# The branch's own base: newer main commits are not this diff's delta.
+export AB_BASE_REF="${AB_BASE_REF:-$BASE}"
+
 DESC="" FAILED=0
 for r in "${ROWS[@]}"; do
     name="${r%%$'\t'*}" cmd="${r#*$'\t'}"
@@ -139,6 +153,7 @@ for r in "${ROWS[@]}"; do
     echo "$rc" > "$LOGDIR/$name.rc"
     DESC="$DESC $name=$rc"
     [ "$rc" -eq 0 ] || FAILED=$((FAILED + 1))
+    stop_if_busy "after $name"  # also the check before the next row
 done
 DESC="${DESC# }"
 

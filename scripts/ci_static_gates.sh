@@ -113,6 +113,12 @@ if want gpulock; then
     run "image_tag.sh tag/tree/check"            bash tests/test_image_tag.sh
     run "verify-ab resolves base sha once"       bash tests/test_verify_ab_sha_once.sh
     run "gpu_gates.sh gate choice, no success on rc!=0" bash tests/test_gpu_gates.sh
+    # The CI image has no jq: this row blocks in the hooks (lint image).
+    if command -v jq >/dev/null; then
+        run "GPU gates: a silent server never passes" bash tests/test_gate_liveness.sh
+    else
+        echo "  skip  GPU gates: a silent server never passes (no jq)"
+    fi
 fi
 
 # Nothing throws across the C ABI: every `ImpError imp_*()` body in src/api/
