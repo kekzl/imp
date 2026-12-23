@@ -76,7 +76,9 @@ struct SchemaFrame {
     // Active NFA state set for the regex over chars emitted so far in the
     // current string value; refreshed as characters are consumed.
     std::vector<int> regex_states;
-    int string_len = 0;  // number of content chars emitted in the current string
+    int string_len = 0;           // code points in the current string, an escape counts one
+    JsonEscape escape;            // STRING_ESCAPE
+    bool pattern_escape = false;  // STRING_PATTERN: a '\\' was consumed
 
     // Literal tracking
     std::string literal_target;  // "true", "false", "null"

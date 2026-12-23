@@ -488,7 +488,6 @@ TEST(TokenCategory, NonAsciiCountsAsStringContent) {
     EXPECT_FALSE(classify_token("\x01") & CAT_STRING_CHAR) << "control char accepted";
     EXPECT_FALSE(classify_token("\n") & CAT_STRING_CHAR) << "raw newline accepted";
     EXPECT_FALSE(classify_token("\"") & CAT_STRING_CHAR) << "bare quote accepted";
-    EXPECT_FALSE(classify_token("\\") & CAT_STRING_CHAR) << "bare backslash accepted";
     EXPECT_FALSE(classify_token("ab\nc") & CAT_STRING_CHAR) << "embedded newline accepted";
 }
 

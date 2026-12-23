@@ -70,10 +70,11 @@ static inline uint16_t classify_token(const std::string& text) {
             cat |= CAT_NUMBER_CONT | CAT_STRING_CHAR;
         if (first == ' ' || first == '\t' || first == '\n' || first == '\r')
             cat |= CAT_WHITESPACE;
-        // General string chars: anything not a control char, quote, or backslash. The cast to
+        // General string chars: anything not a control char or quote. '\' opens an escape, which the
+        // per-token simulation judges. The cast to
         // unsigned char is load-bearing - plain `char` is signed, so UTF-8 continuation bytes
         // (0x80-0xFF) read negative and fail the test, dropping umlauts (#1197).
-        if (static_cast<unsigned char>(first) >= 32 && first != '"' && first != '\\')
+        if (static_cast<unsigned char>(first) >= 32 && first != '"')
             cat |= CAT_STRING_CHAR;
         // Literal continuation characters
         if (std::strchr("ruealskl", first))
@@ -84,7 +85,7 @@ static inline uint16_t classify_token(const std::string& text) {
         for (char c : text) {
             if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
                 is_ws = false;
-            if (static_cast<unsigned char>(c) < 32 || c == '"' || c == '\\')
+            if (static_cast<unsigned char>(c) < 32 || c == '"')
                 is_str = false;  // signed char: see the single-char path (#1197)
             if (!std::strchr("0123456789.-+eE", c))
                 is_num = false;

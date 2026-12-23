@@ -1588,6 +1588,7 @@ if(IMP_BUILD_TESTS)
             # Listed unconditionally (not inside the IMP_BUILD_SERVER block) so -DIMP_BUILD_SERVER=OFF
             # (make asan) still compiles test-core, even though both files use nlohmann as oracle.
             tests/test_json_constrain_property.cpp
+            tests/test_json_string_escapes.cpp
             tests/test_schema_constrain_property.cpp
             tests/test_schema_keywords.cpp
             tests/test_json_number_bounds.cpp

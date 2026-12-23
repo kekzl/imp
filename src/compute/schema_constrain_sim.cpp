@@ -68,6 +68,7 @@ inline bool string_start(SchemaFrame& f, char c) {
             f.node->max_length >= 0) {
             f.phase = SchemaPhase::STRING_PATTERN;
             f.string_len = 0;
+            f.pattern_escape = false;
             if (f.node->pattern_nfa && f.node->pattern_nfa->compiled())
                 f.regex_states = f.node->pattern_nfa->start_set();
             else
@@ -94,6 +95,7 @@ inline bool string_value_step(std::vector<SchemaFrame>& stk, char c) {
     SchemaFrame& f = stk.back();
     if (c == '\\') {
         f.phase = SchemaPhase::STRING_ESCAPE;
+        f.escape.begin();
         return true;
     }
     if (c == '"') {
@@ -110,9 +112,10 @@ inline bool string_value_step(std::vector<SchemaFrame>& stk, char c) {
 }
 
 inline bool string_escape_step(SchemaFrame& f, char c) {
-    if (static_cast<unsigned char>(c) < 0x20)
-        return false;  // `\` + raw control char is not a legal escape
-    f.phase = SchemaPhase::STRING_VALUE;
+    if (!f.escape.step(c))
+        return false;
+    if (f.escape.done())
+        f.phase = SchemaPhase::STRING_VALUE;
     return true;
 }
 
@@ -344,42 +347,54 @@ bool SchemaConstrainer::sim_object_open(std::vector<SchemaFrame>& stk, char c, b
     return false;
 }
 
+namespace {
+// Keys and enum values are matched in the spelling they have between the quotes (json_escaped).
+bool spelled_starts_with(const std::string& value, const std::string& prefix) {
+    return json_needs_escape(value) ? json_escaped(value).starts_with(prefix) : value.starts_with(prefix);
+}
+bool spelled_as(const std::string& value, const std::string& text) {
+    return json_needs_escape(value) ? json_escaped(value) == text : value == text;
+}
+}  // namespace
+
 bool SchemaConstrainer::sim_object_key(SchemaFrame& f, char c) const {
-    if (c == '"') {
-        // Close the key only if it is a complete, not-yet-emitted property.
-        bool complete = false;
-        if (f.node) {
-            for (auto& [name, _] : f.node->properties) {
-                if (f.node->type == SchemaType::TOOL_CALL && !tool_call_key_available(name, f.emitted_keys))
-                    continue;
-                if (!f.emitted_keys.contains(name) && name == f.key_buffer) {
-                    complete = true;
-                    break;
-                }
-            }
+    // The quote after an open '\' is content: some declared key spells it.
+    auto declared = [&](const std::string& text, bool whole) -> const std::string* {
+        if (!f.node)
+            return nullptr;
+        for (auto& [name, _] : f.node->properties) {
+            if (f.emitted_keys.contains(name) ||
+                (f.node->type == SchemaType::TOOL_CALL && !tool_call_key_available(name, f.emitted_keys)))
+                continue;
+            if (whole ? spelled_as(name, text) : spelled_starts_with(name, text))
+                return &name;
         }
+        return nullptr;
+    };
+    if (c == '"' && !declared(f.key_buffer + c, false)) {
+        // Close the key only if it is a complete, not-yet-emitted property.
+        const std::string* name = declared(f.key_buffer, true);
         // An undeclared key: legal iff the object takes additional
         // properties, non-empty, and not already emitted (a duplicate
         // key is a desync whatever the schema says).
-        if (!complete && object_allows_additional(f.node) && !f.key_buffer.empty() &&
-            !f.emitted_keys.contains(f.key_buffer))
-            complete = true;
-        if (!complete)
+        if (!name && object_allows_additional(f.node) && !f.key_buffer.empty() &&
+            !f.key_buffer.contains('\\') && !f.emitted_keys.contains(f.key_buffer))
+            name = &f.key_buffer;
+        if (!name)
             return false;
-        f.current_key = f.key_buffer;
+        f.current_key = *name;
         f.emitted_keys.insert(f.current_key);
         f.phase = SchemaPhase::OBJECT_AFTER_KEY;
         return true;
     }
-    // No escapes in keys (#850): accepting '\' and dropping it let the NEXT char match the
-    // property prefix while the emitted text still carried the escape - `{"\number_x":5}`
-    // passed the mask. Property names match on raw chars (escapes never decoded), so no
-    // legal key needs one.
-    if (c == '\\')
+    if (static_cast<unsigned char>(c) < 0x20)
         return false;
-    if (!f.node || !is_valid_key_prefix(f.node, f.key_buffer + c, f.emitted_keys))
+    // An escape only where a declared key spells it (#850: `{"\number_x":5}` passed as number_x), so an
+    // undeclared key has none.
+    const std::string next = f.key_buffer + c;
+    if (!declared(next, false) && (!object_allows_additional(f.node) || next.contains('\\')))
         return false;
-    f.key_buffer += c;
+    f.key_buffer = next;
     return true;
 }
 
@@ -514,6 +529,36 @@ bool SchemaConstrainer::sim_array_after_item(std::vector<SchemaFrame>& stk, char
 
 bool SchemaConstrainer::sim_string_pattern(std::vector<SchemaFrame>& stk, char c) const {
     SchemaFrame& f = stk.back();
+    const bool has_nfa = f.node && f.node->pattern_nfa && f.node->pattern_nfa->compiled();
+    // One content byte: counts a code point at its first byte, walks the pattern.
+    auto content = [&](char b, bool commit) {
+        const bool starts = (b & 0xC0) != 0x80;
+        if (starts && f.node && f.node->max_length >= 0 && f.string_len + 1 > f.node->max_length)
+            return false;
+        if (has_nfa) {
+            std::vector<int> next = f.node->pattern_nfa->step(f.regex_states, static_cast<unsigned char>(b));
+            if (next.empty())
+                return false;  // pattern prefix died
+            if (commit)
+                f.regex_states = std::move(next);
+        }
+        if (commit)
+            f.string_len += starts;
+        return true;
+    };
+    if (f.pattern_escape) {
+        // Short escapes only: \uXXXX could die on the pattern after its last digit.
+        const int b = json_short_escape(c);
+        if (b < 0 || !content(static_cast<char>(b), true))
+            return false;
+        f.pattern_escape = false;
+        return true;
+    }
+    if (c == '\\') {
+        for (const char* e = "\"\\/bfnrt"; *e; e++)
+            f.pattern_escape |= content(static_cast<char>(json_short_escape(*e)), false);
+        return f.pattern_escape;
+    }
     if (c == '"') {
         if (!can_close_string(f, f.regex_states, f.string_len))
             return false;
@@ -523,38 +568,37 @@ bool SchemaConstrainer::sim_string_pattern(std::vector<SchemaFrame>& stk, char c
     }
     if (static_cast<unsigned char>(c) < 0x20)
         return false;  // raw control char - see STRING_VALUE
-    if (f.node && f.node->max_length >= 0 && f.string_len + 1 > f.node->max_length)
-        return false;
-    if (f.node && f.node->pattern_nfa && f.node->pattern_nfa->compiled()) {
-        std::vector<int> next = f.node->pattern_nfa->step(f.regex_states, static_cast<unsigned char>(c));
-        if (next.empty())
-            return false;  // pattern prefix died
-        f.regex_states = std::move(next);
-    }
-    f.string_len++;
-    return true;
+    return content(c, true);
 }
 
 bool SchemaConstrainer::sim_enum_value(std::vector<SchemaFrame>& stk, char c) const {
     SchemaFrame& f = stk.back();
+    if (!f.node)
+        return false;
+    const auto& vals = f.node->enum_values;
+    const std::string next = f.enum_buffer + c;
+    if (std::any_of(vals.begin(), vals.end(),
+                    [&](const std::string& v) { return spelled_starts_with(v, next); })) {
+        f.enum_buffer = next;  // a '"' after an open '\' lands here too
+        return true;
+    }
     if (c == '"') {
-        if (!enum_exact(f))
+        const auto it = std::find_if(vals.begin(), vals.end(),
+                                     [&](const std::string& v) { return spelled_as(v, f.enum_buffer); });
+        if (it == vals.end())
             return false;  // close only on an exact enum value
         // TOOL_CALL name binding (#1002): the completed "name" enum
         // selects which parameter schema "arguments" resolves to.
         if (stk.size() >= 2) {
             SchemaFrame& parent = stk[stk.size() - 2];
             if (parent.node && parent.node->type == SchemaType::TOOL_CALL && parent.current_key == "name")
-                parent.chosen_tool = f.enum_buffer;
+                parent.chosen_tool = *it;
         }
         stk.pop_back();
         sim_fixup_parent(stk);
         return true;
     }
-    if (!f.node || !is_valid_enum_prefix(f.node->enum_values, f.enum_buffer + c))
-        return false;
-    f.enum_buffer += c;
-    return true;
+    return false;
 }
 
 bool SchemaConstrainer::sim_envelope_open(std::vector<SchemaFrame>& stk, char c, bool space) const {

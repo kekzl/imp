@@ -13,10 +13,16 @@ namespace {
 // Bytes a plain token (no '"', '\\', control byte) may add with no simulation; -1 = simulate it.
 // Free string: any. min/maxLength string without a pattern: the length budget, as sim_string_pattern
 // counts it (simulating that vocab cost 15 ms per step on Qwen3.8, row 125).
+// maxLength counts UTF-8 code points, not bytes.
+uint8_t fits_budget(const std::string& s, long long budget) {
+    return static_cast<long long>(s.size()) <= budget ||
+           std::count_if(s.begin(), s.end(), [](char c) { return (c & 0xC0) != 0x80; }) <= budget;
+}
+
 long long plain_token_budget(const SchemaFrame& f, bool free_string) {
     if (free_string)
         return LLONG_MAX;
-    if (f.phase != SchemaPhase::STRING_PATTERN || !f.node ||
+    if (f.phase != SchemaPhase::STRING_PATTERN || !f.node || f.pattern_escape ||
         (f.node->pattern_nfa && f.node->pattern_nfa->compiled()))
         return -1;
     return f.node->max_length >= 0 ? f.node->max_length - f.string_len : LLONG_MAX;
@@ -161,7 +167,7 @@ void SchemaConstrainer::compute_token_allow_mask(uint16_t cat_mask) {
             continue;
         }
         if (plain_budget >= 0 && !text.empty() && token_plain_[i]) {
-            token_allow_[i] = static_cast<uint8_t>(static_cast<long long>(text.size()) <= plain_budget);
+            token_allow_[i] = fits_budget(text, plain_budget);
             continue;
         }
         token_allow_[i] = legal(text) ? 1 : 0;
