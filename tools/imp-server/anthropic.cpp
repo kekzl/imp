@@ -1,6 +1,7 @@
 // Anthropic Messages API (/v1/messages) transforms.
 // See anthropic.h for the public surface.
 
+#include "tool_call.h"  // kCallIdPrefix
 #include "anthropic.h"
 #include "sampling_fields.h"
 #include "spec_usage_keys.h"
@@ -584,11 +585,10 @@ std::string make_message_id(uint64_t counter) {
 std::string tool_call_id_to_anthropic(const std::string& openai_id) {
     // OpenAI-style id from imp: "call_imp_<counter>". Rewrite to Anthropic's
     // "toolu_..." prefix so well-behaved Anthropic clients accept it.
-    constexpr const char* kSrcPrefix = "call_imp_";
     if (openai_id.starts_with("toolu_"))
         return openai_id;  // already OK
-    if (openai_id.starts_with(kSrcPrefix)) {
-        return std::string("toolu_") + openai_id.substr(std::char_traits<char>::length(kSrcPrefix));
+    if (openai_id.starts_with(kCallIdPrefix)) {
+        return std::string("toolu_") + openai_id.substr(kCallIdPrefix.size());
     }
     return std::string("toolu_") + openai_id;
 }

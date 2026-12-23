@@ -583,7 +583,10 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/cuda_graph_capture.cpp
     src/runtime/cuda_graph.cu
     src/runtime/presets.cpp
-    src/compute/mtp_forward.cu
+    src/compute/mtp_kernels.cu
+    src/compute/mtp_forward.cpp
+    src/compute/mtp_feed.cpp
+    src/compute/mtp_workspace.cpp
     src/compute/mtp_pass_tables.cpp
     src/compute/mtp_attn_scan.cu
     src/compute/mtp_forward_qwen4exp.cu

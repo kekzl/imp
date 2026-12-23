@@ -190,6 +190,8 @@ if want kernels; then
         echo "  (skipped: no libimp.a — run 'make dev' or 'make build' first)"
     elif ! command -v cuobjdump >/dev/null 2>&1 && ! docker image inspect "${DEV_IMG:-imp:toolchain}" >/dev/null 2>&1; then
         echo "  (skipped: no cuobjdump and no ${DEV_IMG:-imp:toolchain} image)"
+    elif [ -n "$(find src tests -name '*.cu*' -newer "$KRES_LIB" -print -quit)" ]; then
+        echo "  (skipped: $KRES_LIB is older than a kernel source - run 'make dev' or 'make build')"
     else
         run "registers + local frame vs the pin" make -s kernel-resources
     fi

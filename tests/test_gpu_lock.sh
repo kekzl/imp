@@ -156,10 +156,11 @@ else
     check "repo record with dead pid: skill acquire takes it (exit $rc)" \
         '[ "$rc" = 0 ] && grep -q "^holder=s2$" "$T/lock" && ! grep -q "^pid=" "$T/lock"'
     sk release s2 >/dev/null
-    sk acquire s3 p 0 1 fragen >/dev/null
+    sk acquire s3 p 1 1 fragen >/dev/null  # the skill refuses 0 minutes: age the record instead
+    sed -i "s/^started_epoch=.*/started_epoch=$(($(date +%s) - 120))/" "$T/lock"
     sleeper
     out=$(as /wt/r acquire --pid "$LAST" "after expiry" 2>&1); rc=$?
-    check "skill record with expected_minutes=0: repo acquire passes (exit $rc)" \
+    check "skill record past its expected_minutes: repo acquire passes (exit $rc)" \
         '[ "$rc" = 0 ] && grep -q "^worktree=/wt/r$" "$T/lock" && grep -q "cleared stale" <<<"$out"'
     as /wt/r release >/dev/null
 

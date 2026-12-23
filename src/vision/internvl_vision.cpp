@@ -30,22 +30,11 @@ std::optional<int> get_square(const JValue& v, const char* key) {
     return std::nullopt;
 }
 
-// JSON true/false parse as NUMBER 1/0 (json_util.cpp parse_bool).
-bool flag(const JValue& v, const char* key, bool fallback) {
-    const JValue* f = jobj_find(v, key);
-    return f && f->type == JType::NUMBER ? f->num_val != 0.0 : fallback;
-}
-
-std::string str(const JValue& v, const char* key) {
-    std::string s;
-    jobj_opt_string(v, key, s);
-    return s;
-}
-
 // What the encoder does not implement, or "" when the config is inside its envelope.
 std::string unsupported_features(const JValue& root, const JValue& vc) {
-    if (flag(vc, "use_qk_norm", false) || str(vc, "norm_type") != "layer_norm" ||
-        !flag(vc, "use_absolute_position_embeddings", true) || str(vc, "hidden_act") != "gelu")
+    if (jobj_flag_or(vc, "use_qk_norm", false) || jobj_string_or_empty(vc, "norm_type") != "layer_norm" ||
+        !jobj_flag_or(vc, "use_absolute_position_embeddings", true) ||
+        jobj_string_or_empty(vc, "hidden_act") != "gelu")
         return "InternVL vision_config: only layer_norm, gelu, no qk norm, absolute position embeddings are "
                "implemented";
     const JValue* ds = jobj_find(root, "downsample_ratio");

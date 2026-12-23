@@ -28,6 +28,8 @@ struct VerifyDevPtrs {
     int* chunk_len;
 };
 
+// false + "<tag>: <op> failed: ..." at ERROR.
+[[nodiscard]] bool spec_cuda_ok(const char* tag, cudaError_t err, const char* op);
 [[nodiscard]] bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing);
 [[nodiscard]] bool attn_rows_route_ok(const Model& model, bool decode_attn_route, bool mc_on,
                                       bool swa_sizing);

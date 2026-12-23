@@ -139,11 +139,6 @@ bool all_set(std::initializer_list<const void*> ptrs) {
     return std::all_of(ptrs.begin(), ptrs.end(), [](const void* q) { return q != nullptr; });
 }
 
-double json_num(const JValue& obj, const char* key, double dflt) {
-    const JValue* v = jobj_find(obj, key);
-    return (v && v->type == JType::NUMBER) ? v->num_val : dflt;
-}
-
 // architectures[0] == "DFlashDraftModel": the z-lab layout (rows 1.. draft, dflash_config sub-object).
 bool is_dflash_layout(const JValue& cfg) {
     const JValue* a = jobj_find(cfg, "architectures");
@@ -158,26 +153,26 @@ std::string parse_dspark_config(const JValue& cfg, int& d, int& n_layers, int& n
     // DFlash keeps mask_token_id / target_layer_ids in dflash_config; DSpark at the top level.
     const JValue* sub = jobj_find(cfg, "dflash_config");
     const JValue& lay = (sub && sub->type == JType::OBJECT) ? *sub : cfg;
-    d = static_cast<int>(json_num(cfg, "hidden_size", 0));
-    n_layers = static_cast<int>(json_num(cfg, "num_hidden_layers", 0));
-    nh = static_cast<int>(json_num(cfg, "num_attention_heads", 0));
-    nkv = static_cast<int>(json_num(cfg, "num_key_value_heads", 0));
-    ff = static_cast<int>(json_num(cfg, "intermediate_size", 0));
-    vocab = static_cast<int>(json_num(cfg, "vocab_size", 0));
-    block = static_cast<int>(json_num(cfg, "block_size", json_num(lay, "block_size", 0)));
-    mask_id = static_cast<int>(json_num(lay, "mask_token_id", -1));
-    eps = static_cast<float>(json_num(cfg, "rms_norm_eps", 1e-6));
-    double theta = json_num(cfg, "rope_theta", 1e6);
+    d = jobj_num_or<int>(cfg, "hidden_size", 0);
+    n_layers = jobj_num_or<int>(cfg, "num_hidden_layers", 0);
+    nh = jobj_num_or<int>(cfg, "num_attention_heads", 0);
+    nkv = jobj_num_or<int>(cfg, "num_key_value_heads", 0);
+    ff = jobj_num_or<int>(cfg, "intermediate_size", 0);
+    vocab = jobj_num_or<int>(cfg, "vocab_size", 0);
+    block = jobj_num_or<int>(cfg, "block_size", jobj_num_or<int>(lay, "block_size", 0));
+    mask_id = jobj_num_or<int>(lay, "mask_token_id", -1);
+    eps = static_cast<float>(jobj_num_or<double>(cfg, "rms_norm_eps", 1e-6));
+    double theta = jobj_num_or<double>(cfg, "rope_theta", 1e6);
     if (const JValue* rp = jobj_find(cfg, "rope_parameters"); rp && rp->type == JType::OBJECT)
-        theta = json_num(*rp, "rope_theta", theta);
+        theta = jobj_num_or<double>(*rp, "rope_theta", theta);
     log2_theta = static_cast<float>(std::log2(theta));
     if (const JValue* v = jobj_find(lay, "target_layer_ids"); v && v->type == JType::ARRAY)
         for (const JValue& e : v->arr)
             ids.push_back(static_cast<int>(e.num_val));
-    if (json_num(cfg, "markov_rank", 0) != 0)
+    if (jobj_num_or<double>(cfg, "markov_rank", 0) != 0)
         return "markov_rank != 0 (DSpark Markov head) is not supported";
-    if (static_cast<int>(json_num(cfg, "head_dim", kHeadDim)) != kHeadDim || nh <= 0 || nkv <= 0 ||
-        nh % nkv || nh / nkv > 8)
+    if (jobj_num_or<int>(cfg, "head_dim", kHeadDim) != kHeadDim || nh <= 0 || nkv <= 0 || nh % nkv ||
+        nh / nkv > 8)
         return "needs head_dim 128 and n_heads a multiple of n_kv_heads";
     if (block < 2 || block > kDSparkMaxRows || mask_id < 0 || mask_id >= vocab || ids.empty())
         return "block_size / mask_token_id / target_layer_ids missing or out of range";
@@ -543,8 +538,7 @@ void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
     for (int r = 1; r < b; ++r)
         IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h + (static_cast<size_t>(r) * d), mask_emb, d * sizeof(half),
                                            cudaMemcpyDeviceToDevice, st_));
-    dspark_iota_dev_kernel<<<1, 32, 0, st_>>>(d_pos, d_params, b);
-    IMP_CUDA_CHECK_LAUNCH();
+    dspark_iota_dev(d_pos, d_params, b, st_);
     const int64_t dshape[1] = {d};
     Tensor ht = t2(h, b, d);
     Tensor xt = t2(xn, b, d);
@@ -562,12 +556,8 @@ void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
         gemm(xt, t2(L.wv, kvd, d), vt, 1.0f, 0.0f, st_);
         head_norm_rope(q, b, qd, nh, L.qn, st_);
         head_norm_rope(kb, b, kvd, nkv, L.kn, st_);
-        dspark_store_rows_kernel<<<(kv_elems + 255) / 256, 256, 0, st_>>>(L.k_cache, kb, d_ctx, kvd,
-                                                                          kv_elems);
-        IMP_CUDA_CHECK_LAUNCH();
-        dspark_store_rows_kernel<<<(kv_elems + 255) / 256, 256, 0, st_>>>(L.v_cache, vb, d_ctx, kvd,
-                                                                          kv_elems);
-        IMP_CUDA_CHECK_LAUNCH();
+        dspark_store_rows(L.k_cache, kb, d_ctx, kvd, kv_elems, st_);
+        dspark_store_rows(L.v_cache, vb, d_ctx, kvd, kv_elems, st_);
         IMP_CUDA_CHECK_LOG(dspark_attention_dev({.q = q,
                                                  .k = L.k_cache,
                                                  .v = L.v_cache,

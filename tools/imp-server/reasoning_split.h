@@ -20,13 +20,12 @@ namespace imp::server {
 // open <think> (no closing) -> ON; closed block (<think>+</think>) -> OFF (#934, e.g. Qwen3.5-4B
 // pre-closes despite mentioning enable_thinking); neither -> keep current. Explicit caller
 // enable_thinking is left untouched either way.
-// structured_output_excludes_thinking: true when the reply is constrained end-to-end (json_mode,
-// json_schema - #1431 added it, regex, grammar, or a call the decode FSM forces from the first token:
+// structured_output_excludes_thinking: true when the reply is constrained end-to-end (whole_reply =
+// ChatRequestParams::constrains_whole_reply(), #1431, or a call the decode FSM forces from the first token:
 // tool_choice required / a named function), leaving no room for a reasoning preamble. tool_choice auto
 // keeps the template's thinking default, as vLLM does (Qwen4-35B-A3B thought with tools there, not here).
-inline bool structured_output_excludes_thinking(bool json_mode, bool tools_force_call, bool has_json_schema,
-                                                bool has_regex, bool has_grammar) {
-    return json_mode || tools_force_call || has_json_schema || has_regex || has_grammar;
+inline bool structured_output_excludes_thinking(bool whole_reply, bool tools_force_call) {
+    return whole_reply || tools_force_call;
 }
 
 // tools_force_call: the request's tool constraint (collect_tool_enforcement_) forces a call. A strict
@@ -77,9 +76,8 @@ inline bool channel_protocol(imp::ChatTemplateFamily f) {
 // harmony_skip_analysis: gpt-oss opens the analysis channel whatever enable_thinking says; a
 // constraint over the whole reply must start in the final channel, or the constrained text has no
 // channel and content comes back empty. Tools excluded: Harmony calls ride the commentary channel.
-inline bool harmony_skip_analysis(bool harmony, bool json_mode, bool has_tools, bool has_json_schema,
-                                  bool has_regex, bool has_grammar) {
-    return harmony && !has_tools && (json_mode || has_json_schema || has_regex || has_grammar);
+inline bool harmony_skip_analysis(bool harmony, bool whole_reply, bool has_tools) {
+    return harmony && whole_reply && !has_tools;
 }
 
 inline bool reconcile_thinking_with_prompt_tail(bool current, bool explicit_set,

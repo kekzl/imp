@@ -96,15 +96,21 @@ using imp::server::structured_output_excludes_thinking;
 // </think> is a multi-token BPE sequence: the gate held the mask open for a reasoning block
 // that never closed in the text the splitter reads. Each flag pinned separately.
 TEST(StructuredOutputThinking, EveryWholeReplyConstraintExcludesThinking) {
-    EXPECT_TRUE(structured_output_excludes_thinking(true, false, false, false, false));   // json_mode
-    EXPECT_TRUE(structured_output_excludes_thinking(false, true, false, false, false));   // forced call
-    EXPECT_TRUE(structured_output_excludes_thinking(false, false, true, false, false));   // json_schema
-    EXPECT_TRUE(structured_output_excludes_thinking(false, false, false, true, false));   // regex
-    EXPECT_TRUE(structured_output_excludes_thinking(false, false, false, false, true));   // grammar
+    EXPECT_FALSE(ChatRequestParams{}.constrains_whole_reply());
+    ChatRequestParams p[4];
+    p[0].json_mode = true;
+    p[1].json_schema_str = "{}";
+    p[2].regex_pattern = "a+";
+    p[3].grammar = "root ::= \"a\"";
+    for (const ChatRequestParams& q : p) {
+        EXPECT_TRUE(q.constrains_whole_reply());
+        EXPECT_TRUE(structured_output_excludes_thinking(q.constrains_whole_reply(), false));
+    }
+    EXPECT_TRUE(structured_output_excludes_thinking(false, /*forced call=*/true));
 }
 
 TEST(StructuredOutputThinking, AnUnconstrainedRequestMayStillThink) {
-    EXPECT_FALSE(structured_output_excludes_thinking(false, false, false, false, false));
+    EXPECT_FALSE(structured_output_excludes_thinking(false, false));
 }
 
 // tool_choice auto keeps the thinking default, as vLLM does: only a call the FSM forces from the first
@@ -115,8 +121,7 @@ TEST(StructuredOutputThinking, OnlyAForcedToolCallExcludesThinking) {
     EXPECT_TRUE(tools_force_call(true, true, /*constraint_optional=*/false));                  // required
     EXPECT_FALSE(tools_force_call(true, true, /*constraint_optional=*/true));                  // strict auto
     EXPECT_FALSE(tools_force_call(/*has_tools=*/false, false, false));
-    EXPECT_FALSE(structured_output_excludes_thinking(false, tools_force_call(true, false, false), false,
-                                                     false, false));
+    EXPECT_FALSE(structured_output_excludes_thinking(false, tools_force_call(true, false, false)));
 }
 
 // Not stamping != stamping false: unstamped, a template uses its own default (Qwen3.8's is
@@ -156,15 +161,12 @@ TEST(StructuredOutputThinking, TemplateSwitchReachesNonThinkTokenTemplates) {
 // with no channel header landed nowhere and content came back empty (degen_suite constrained 4/4).
 TEST(StructuredOutputThinking, HarmonyConstraintSkipsTheAnalysisChannel) {
     using imp::server::harmony_skip_analysis;
-    EXPECT_TRUE(harmony_skip_analysis(true, /*json_mode=*/true, false, false, false, false));
-    EXPECT_TRUE(harmony_skip_analysis(true, false, false, /*schema=*/true, false, false));
-    EXPECT_TRUE(harmony_skip_analysis(true, false, false, false, /*regex=*/true, false));
-    EXPECT_TRUE(harmony_skip_analysis(true, false, false, false, false, /*grammar=*/true));
+    EXPECT_TRUE(harmony_skip_analysis(true, /*whole_reply=*/true, false));
     // Tool calls ride the commentary channel; an unconstrained reply keeps its reasoning.
-    EXPECT_FALSE(harmony_skip_analysis(true, true, /*has_tools=*/true, false, false, false));
-    EXPECT_FALSE(harmony_skip_analysis(true, false, false, false, false, false));
+    EXPECT_FALSE(harmony_skip_analysis(true, true, /*has_tools=*/true));
+    EXPECT_FALSE(harmony_skip_analysis(true, false, false));
     // Not Harmony: the <think> families go through should_stamp_thinking_off.
-    EXPECT_FALSE(harmony_skip_analysis(false, true, false, false, false, false));
+    EXPECT_FALSE(harmony_skip_analysis(false, true, false));
 }
 
 // Thinking off keeps <think> as a provisional stop id; Flint opens with it anyway. The non-stream reply

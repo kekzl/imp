@@ -27,12 +27,6 @@ std::optional<int> get_pos_int(const JValue& o, const char* key) {
     return static_cast<int>(v->as_int());
 }
 
-// Bools parse as NUMBER 0/1; absent = `def`.
-bool get_bool(const JValue& o, const char* key, bool def) {
-    const JValue* v = jobj_find(o, key);
-    return (v && v->type == JType::NUMBER) ? v->num_val != 0.0 : def;
-}
-
 int32_t get_id(const JValue& o, const char* key) {
     const JValue* v = jobj_find(o, key);
     return (v && v->type == JType::NUMBER && v->num_val >= 0) ? static_cast<int32_t>(v->as_int()) : -1;
@@ -193,9 +187,9 @@ std::expected<VisionConfig, std::string> parse_gemma4v_vision_config(const JValu
     jobj_opt_string(*vc, "hidden_activation", act);
     if (act != "gelu_pytorch_tanh")
         return std::unexpected("vision_config: hidden_activation '" + act + "' (the encoder runs tanh GELU)");
-    if (get_bool(*vc, "attention_bias", false))
+    if (jobj_flag_or(*vc, "attention_bias", false))
         return std::unexpected("vision_config: attention_bias (the gemma4v encoder has no q/k/v/o bias)");
-    c.gemma4v_clipped = get_bool(*vc, "use_clipped_linears", false);
+    c.gemma4v_clipped = jobj_flag_or(*vc, "use_clipped_linears", false);
     float eps = 1e-6f;
     jobj_opt_float(*vc, "rms_norm_eps", eps);
     if (std::fabs(eps - 1e-6f) > 1e-9f)
@@ -212,7 +206,7 @@ std::expected<VisionConfig, std::string> parse_gemma4v_vision_config(const JValu
             return std::unexpected("vision_config: rope_type '" + type +
                                    "' (the encoder runs 2-D axial RoPE)");
     }
-    c.gemma4v_standardize = get_bool(*vc, "standardize", false);
+    c.gemma4v_standardize = jobj_flag_or(*vc, "standardize", false);
     c.is_gemma4v = true;
     c.pos_embed_grid = pos_size;
     // Pixels: HF Gemma4ImageProcessor class defaults until the processor config says otherwise.
@@ -249,16 +243,16 @@ std::expected<void, std::string> apply_gemma4v_processor_config(const JValue* ip
         if (const auto s = get_pos_int(*ip, "image_seq_length"); s && *s != max_soft)
             return std::unexpected("processor_config.json: image_seq_length " + std::to_string(*s) +
                                    " != max_soft_tokens " + std::to_string(max_soft));
-        if (!get_bool(*ip, "do_resize", true))
+        if (!jobj_flag_or(*ip, "do_resize", true))
             return std::unexpected("processor_config.json: do_resize false (unbounded patch count)");
-        (void)get_bool(*ip, "do_convert_rgb", true);  // imp decodes to RGB either way
+        (void)jobj_flag_or(*ip, "do_convert_rgb", true);  // imp decodes to RGB either way
         int resample = 3;
         jobj_opt_int(*ip, "resample", resample);
         if (resample != 3)
             IMP_LOG_WARN("Gemma-4 vision: processor resample %d, imp resizes with PIL bicubic", resample);
-        do_rescale = get_bool(*ip, "do_rescale", true);
+        do_rescale = jobj_flag_or(*ip, "do_rescale", true);
         jobj_opt_float(*ip, "rescale_factor", rescale);
-        do_normalize = get_bool(*ip, "do_normalize", false);
+        do_normalize = jobj_flag_or(*ip, "do_normalize", false);
         (void)get_triple(*ip, "image_mean", mean);
         (void)get_triple(*ip, "image_std", stdv);
     }

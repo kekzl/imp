@@ -4,6 +4,9 @@
 # keeps the nvcc rounding. A listed file that no longer exists fails the configure.
 set(IMP_FROM_NVCC_SOURCES
     src/compute/moe_decode_select.cpp
+    src/compute/mtp_feed.cpp
+    src/compute/mtp_forward.cpp
+    src/compute/mtp_workspace.cpp
     src/exec/activation_calibrator_hessian.cpp
     src/exec/attention/attention_runner.cpp
     src/exec/attention/attention_runner_attend.cpp

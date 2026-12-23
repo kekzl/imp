@@ -2,8 +2,11 @@
 #include "core/cuda_static_reset.h"
 #include "core/logging.h"
 
+#include <algorithm>
 #include <charconv>
+#include <iterator>
 #include <mutex>
+#include <string_view>
 #include <unordered_set>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -319,16 +322,45 @@ void mark_subtree_read(const JValue& v) {
         mark_subtree_read(e);
 }
 
+// Unread keys that change the output or the context of a language model.
+bool key_matters(std::string_view key) {
+    static constexpr std::string_view kKeys[] = {"model_max_length",
+                                                 "max_position_embeddings",
+                                                 "max_sequence_length",
+                                                 "norm_topk_prob",
+                                                 "moe_renormalize",
+                                                 "sliding_window",
+                                                 "rope_theta",
+                                                 "rope_scaling",
+                                                 "rope_parameters",
+                                                 "layer_types",
+                                                 "attn_logit_softcapping",
+                                                 "final_logit_softcapping"};
+    return std::find(std::begin(kKeys), std::end(kKeys), key) != std::end(kKeys);
+}
+
+// Judged on the file name and the section: a model directory may be called anything.
+bool is_language_section(std::string_view path, std::string_view section) {
+    const std::string_view file = path.substr(path.find_last_of("/") + 1);
+    for (const std::string_view tower : {"vision", "audio"})
+        if (file.contains(tower) || section.contains(tower))
+            return false;
+    return file != "tokenizer_config.json";
+}
+
 void collect_unread_lines(const std::string& path, const std::string& section, const JValue& obj, bool top,
-                          std::vector<std::string>& out) {
+                          std::vector<UnreadKeys>& out) {
     constexpr size_t kMaxNames = 64;
+    const bool language = is_language_section(path, section);
     std::string names;
+    bool matters = false;
     size_t n_unread = 0, n_read = 0;
     for (const auto& m : obj.obj) {
         if (m.value.read) {
             ++n_read;
             continue;
         }
+        matters = matters || (language && key_matters(m.key));
         if (n_unread < kMaxNames)
             names += (n_unread == 0 ? ": " : ", ") + m.key;
         ++n_unread;
@@ -338,7 +370,8 @@ void collect_unread_lines(const std::string& path, const std::string& section, c
     // A nested object nobody looked into (a tensor map walked by iteration) is not a section;
     // a fully read object prints nothing (special_tokens_map.json "0 keys not read": 5 of 8 heroes).
     if (n_unread > 0 && (top || n_read > 0))
-        out.push_back(path + " [" + section + "]: " + std::to_string(n_unread) + " keys not read" + names);
+        out.push_back(
+            {path + " [" + section + "]: " + std::to_string(n_unread) + " keys not read" + names, matters});
     if (!top && n_read == 0)
         return;
     for (const auto& m : obj.obj)
@@ -368,42 +401,35 @@ void jobj_mark_read(const JValue& obj, const std::string& key) {
     }
 }
 
-std::vector<std::string> unread_key_lines(const std::string& path, const std::string& section,
-                                          const JValue& obj) {
-    std::vector<std::string> out;
+std::vector<UnreadKeys> unread_keys(const std::string& path, const std::string& section, const JValue& obj) {
+    std::vector<UnreadKeys> out;
     collect_unread_lines(path, section, obj, true, out);
     return out;
 }
 
-bool unread_line_matters(const std::string& line) {
-    if (line.find("tokenizer_config.json") != std::string::npos || line.find("vision") != std::string::npos ||
-        line.find("audio") != std::string::npos)
-        return false;
-    const size_t at = line.find(" keys not read: ");
-    if (at == std::string::npos)
-        return false;
-    const std::string names = ", " + line.substr(at + 16) + ",";
-    for (const char* key :
-         {"model_max_length", "max_position_embeddings", "max_sequence_length", "norm_topk_prob",
-          "moe_renormalize", "sliding_window", "rope_theta", "rope_scaling", "rope_parameters", "layer_types",
-          "attn_logit_softcapping", "final_logit_softcapping"})
-        if (names.find(", " + std::string(key) + ",") != std::string::npos)
-            return true;
-    return false;
-}
-
 void log_unread_keys(const std::string& path, const std::string& section, const JValue& obj) {
-    for (const std::string& line : unread_key_lines(path, section, obj)) {
+    for (const auto& [line, matters] : unread_keys(path, section, obj)) {
         {
             const std::lock_guard<std::mutex> lk(g_unread_mu);
             if (!g_unread_logged.insert(line).second)
                 continue;
         }
-        if (unread_line_matters(line))
+        if (matters)
             IMP_LOG_WARN("%s", line.c_str());
         else
             IMP_LOG_INFO("%s", line.c_str());
     }
+}
+
+bool jobj_flag_or(const JValue& obj, const std::string& key, bool fallback) {
+    const JValue* v = jobj_find(obj, key);
+    return v && v->type == JType::NUMBER ? v->num_val != 0.0 : fallback;
+}
+
+std::string jobj_string_or_empty(const JValue& obj, const std::string& key) {
+    std::string s;
+    (void)jobj_get_string(obj, key, s);
+    return s;
 }
 
 bool jobj_get_float(const JValue& obj, const std::string& key, float& out) {

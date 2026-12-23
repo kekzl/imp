@@ -392,7 +392,6 @@ void kv_fp8_deterministic_gemm(const InitResolveCtx& c) {
     }
 }
 
-// KV cache dtype policy + FP8 KV NaN-bug deterministic-cuBLAS workaround +
 // attention.mla_absorb: the KV pool of an MLA model keeps the latent instead of per-head K/V (Kimi-Linear 8
 // instead of 168 KiB per token). Final before the auto batch and context, which price the pool row.
 void resolve_mla_latent_kv(const InitResolveCtx& c) {
@@ -426,6 +425,7 @@ void resolve_mla_latent_kv(const InitResolveCtx& c) {
                  mcfg.kv_lora_rank + mcfg.qk_rope_head_dim, 2 * mcfg.n_heads * mcfg.head_dim);
 }
 
+// KV cache dtype policy + FP8 KV NaN-bug deterministic-cuBLAS workaround +
 // max_batch_size auto-sizing. Default FP16 (safe); FP8/NVFP4/MXFP4-KV are
 // opt-in.
 void resolve_kv_dtype_policy(const InitResolveCtx& c, Scheduler* scheduler) {

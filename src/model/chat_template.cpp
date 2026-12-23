@@ -473,7 +473,9 @@ static std::string muse_escaped(std::string s) {
 }
 
 // cut_after_final_content on the mark-free text; a marked render keeps its marks, open ones closed.
-static std::string cut_final(const std::string& rendered, const std::string& final_content) {
+static std::string cut_final(const std::string& rendered, ChatTemplateFamily family,
+                             const std::string& content) {
+    const std::string final_content = family == ChatTemplateFamily::MUSE ? muse_escaped(content) : content;
     if (!DataMarkScope::active())
         return ChatTemplate::cut_after_final_content(rendered, final_content);
     const std::string cut = ChatTemplate::cut_after_final_content(strip_data_marks(rendered), final_content);
@@ -612,8 +614,7 @@ std::string ChatTemplate::render_jinja(const Tokenizer& tok, const std::vector<C
         return {};
     }
     if (cont) {
-        rendered = cut_final(rendered, family_ == ChatTemplateFamily::MUSE ? muse_escaped(msgs.back().content)
-                                                                           : msgs.back().content);
+        rendered = cut_final(rendered, family_, msgs.back().content);
         if (rendered.empty()) {
             IMP_LOG_WARN(
                 "Jinja2 render dropped the final assistant text; continuing after the generation prompt");
@@ -745,8 +746,7 @@ std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const st
         return {};
     }
     if (cont) {
-        rendered = cut_final(rendered, family_ == ChatTemplateFamily::MUSE ? muse_escaped(msgs.back().content)
-                                                                           : msgs.back().content);
+        rendered = cut_final(rendered, family_, msgs.back().content);
         if (rendered.empty())
             return {};  // caller falls back to the text tool prompt, whose apply() continues
     }

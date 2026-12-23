@@ -68,7 +68,7 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_llama3(
                     ParsedToolCall tc;
                     tc.name = cand;
                     tc.arguments = dump_safe(j[key]);
-                    tc.id = "call_imp_" + std::to_string(next_tool_call_id.fetch_add(1));
+                    tc.id = next_call_id(next_tool_call_id);
                     calls.push_back(std::move(tc));
                     return {std::string(), calls};
                 }
@@ -114,7 +114,7 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_tool_calls_llama3(
         // (name from the open tag, body is the bare JSON args). id on success.
         ParsedToolCall tc;
         if (parse_stream_tool_body(body, /*gemma_body=*/false, /*fn_name=*/name, tc)) {
-            tc.id = "call_imp_" + std::to_string(next_tool_call_id.fetch_add(1));
+            tc.id = next_call_id(next_tool_call_id);
             calls.push_back(std::move(tc));
         }
 

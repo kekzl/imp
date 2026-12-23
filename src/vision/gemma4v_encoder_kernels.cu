@@ -83,26 +83,8 @@ __global__ void clamp32_kernel(float* __restrict__ x, int64_t n, float lo, float
 }  // namespace
 
 void g4v_gemm_f32out(const half* A, const half* B, float* C, int M, int N, int K, cudaStream_t stream) {
-    const float f_alpha = 1.0f, f_beta = 0.0f;
-    // cuBLAS is column-major: C^T [N, M] = B [N, K] @ A^T [K, M].
-    IMP_CUBLAS_CHECK_LOG(lt_gemm_ex({.transa = CUBLAS_OP_T,
-                                     .transb = CUBLAS_OP_N,
-                                     .m = N,
-                                     .n = M,
-                                     .k = K,
-                                     .alpha = &f_alpha,
-                                     .A = B,
-                                     .a_type = CUDA_R_16F,
-                                     .lda = K,
-                                     .B = A,
-                                     .b_type = CUDA_R_16F,
-                                     .ldb = K,
-                                     .beta = &f_beta,
-                                     .C = C,
-                                     .c_type = CUDA_R_32F,
-                                     .ldc = N,
-                                     .compute = CUBLAS_COMPUTE_32F,
-                                     .stream = stream}));
+    IMP_CUBLAS_CHECK_LOG(lt_gemm_rows(
+        {.A = A, .W = B, .C = C, .M = M, .N = N, .K = K, .stream = stream, .c_type = CUDA_R_32F}));
 }
 
 void g4v_rmsnorm_f32in(const float* x, const half* w, half* out, int rows, int D, float eps,

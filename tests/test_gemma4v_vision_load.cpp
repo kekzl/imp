@@ -79,11 +79,11 @@ TEST(Gemma4vVisionConfig, Parses26bAndLeavesOnlyIrrelevantKeysUnread) {
     EXPECT_EQ(c->eoi_token_id, 258882);
     EXPECT_EQ(c->num_image_tokens, 280);  // provisional: vision_soft_tokens_per_image
     EXPECT_EQ(c->image_size, 0);
-    const auto lines = unread_key_lines("config.json", "root", root);
+    const auto lines = unread_keys("config.json", "root", root);
     std::string vision_line;
     for (const auto& l : lines)
-        if (l.contains("[vision_config]"))
-            vision_line = l;
+        if (l.line.contains("[vision_config]"))
+            vision_line = l.line;
     EXPECT_EQ(
         vision_line,
         "config.json [vision_config]: 16 keys not read: _name_or_path, architectures, attention_dropout, "
@@ -155,7 +155,7 @@ TEST(Gemma4vProcessorConfig, SquareGeometryAndPixelAffine) {
         EXPECT_NEAR(c->image_mean[ch], 0.5f, 1e-6f);
         EXPECT_NEAR(c->image_std[ch], 0.5f, 1e-6f);
     }
-    EXPECT_TRUE(unread_key_lines("p.json", "image_processor", ip).empty());  // every key read: no line
+    EXPECT_TRUE(unread_keys("p.json", "image_processor", ip).empty());  // every key read: no line
 
     // 70 soft tokens: floor(sqrt(70)) = 8 cells a side -> 384 px, 64 tokens.
     auto c70 = parse_gemma4v_vision_config(parse(k26bConfig));
