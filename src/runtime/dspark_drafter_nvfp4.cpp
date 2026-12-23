@@ -156,17 +156,10 @@ void DSparkDrafter::Impl::embed_row(int32_t id, half* dst) const {
     const uint8_t* scales = embed_nv4.s + (static_cast<int64_t>(id) * (d / kGroup));
     for (int i = 0; i < d; ++i) {
         const int nib = (nibbles[i / 2] >> ((i & 1) * 4)) & 15;
-        const float v = kE2M1[static_cast<size_t>(nib & 7)] * e4m3_value(scales[i / kGroup]) *
+        const float v = kE2M1[static_cast<size_t>(nib & 7)] * e4m3_to_float(scales[i / kGroup]) *
                         embed_nv4.scale;
         dst[i] = __float2half((nib & 8) != 0 ? -v : v);
     }
-}
-
-float DSparkDrafter::Impl::e4m3_value(uint8_t b) {
-    const int e = (b >> 3) & 15, m = b & 7;
-    const float v = e == 0 ? std::ldexp(static_cast<float>(m), -9)
-                           : std::ldexp(1.0f + (static_cast<float>(m) / 8.0f), e - 7);
-    return (b & 0x80) != 0 ? -v : v;
 }
 
 }  // namespace imp

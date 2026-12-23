@@ -288,8 +288,8 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // Called after ensure_model_loaded (#1002): the request may have auto-loaded or switched the
     // model, so the grammar must derive from the template that actually renders this prompt, not
     // the parse-time family guess.
-    const bool whole_reply = ctx.params.json_mode || !ctx.params.json_schema_str.empty() ||
-                             !ctx.params.regex_pattern.empty() || !ctx.params.grammar.empty();
+    // Before collect_tool_enforcement_, which may put a forced call into regex_pattern.
+    const bool whole_reply = ctx.params.constrains_whole_reply();
     collect_tool_enforcement_(ctx);
     if (const std::string why = channel_constraint_error_(ctx, whole_reply); !why.empty()) {
         send_json_error(res, 400, "invalid_request_error", why,
@@ -415,10 +415,9 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     const bool forced_call = imp::server::tools_force_call(ctx.params.has_tools,
                                                            !ctx.params.tool_constraint_tools.empty(),
                                                            ctx.params.tool_constraint_optional);
-    const bool thinking_default = ctx.snap.is_think_model && template_think_evidence &&
-                                  !imp::server::structured_output_excludes_thinking(
-                                      ctx.params.json_mode, forced_call, !ctx.params.json_schema_str.empty(),
-                                      !ctx.params.regex_pattern.empty(), !ctx.params.grammar.empty());
+    const bool thinking_default =
+        ctx.snap.is_think_model && template_think_evidence &&
+        !imp::server::structured_output_excludes_thinking(ctx.params.constrains_whole_reply(), forced_call);
     // vLLM: reasoning_effort "none" stamps enable_thinking=false when the request sets neither; not an
     // explicit off below, so what the model reasons anyway still comes back (Anthropic disabled).
     const bool effort_none = ctx.params.reasoning_effort == "none";
@@ -440,8 +439,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // no JSON in 5/10 json_object and 8/10 json_schema replies. Their template gets thinking off too.
     if (!ctx.snap.is_think_model && ctx.snap.have_template && ctx.snap.chat_tpl.mentions_thinking() &&
         !(ctx.params.enable_thinking_set && ctx.params.enable_thinking_requested) &&
-        (ctx.params.json_mode || !ctx.params.json_schema_str.empty() || !ctx.params.regex_pattern.empty() ||
-         !ctx.params.grammar.empty()))
+        ctx.params.constrains_whole_reply())
         ctx.snap.suppress_thinking = true;
     // B-178: Gemma-4 with tools rendered thinking on for enable_thinking:false (377 tokens both arms).
     const int tpl_switch = imp::server::template_thinking_switch(

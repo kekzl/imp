@@ -15,6 +15,7 @@
 // batch_settle.
 
 #include "runtime/spec/spec_verify_driver.h"
+#include "runtime/spec/spec_verify_state.h"  // spec_cuda_ok
 #include "core/log_once.h"
 #include "core/logging.h"
 #include "exec/executor.h"
@@ -147,14 +148,6 @@ void log_step_price(int n, int rows_per_req, double fwd_ms, double head_ms, long
 void stage_group_tables(int32_t* tab, int table_cap, int T, int g, const std::vector<int>& bt) {
     for (int j = 0; j < T; ++j)
         std::copy(bt.begin(), bt.end(), tab + (((static_cast<size_t>(T) * g) + j) * table_cap));
-}
-
-bool batch_cuda_ok(cudaError_t err, const char* op) {
-    if (err != cudaSuccess) {
-        IMP_LOG_ERROR("spec-batch: %s failed: %s", op, cudaGetErrorString(err));
-        return false;
-    }
-    return true;
 }
 
 // Group KV up to blocks_needed, growing the pool toward its ceiling on exhaustion. false = exhausted, or
@@ -517,13 +510,15 @@ bool SpecVerifyDriver::batch_stage_(Batch& b, cudaStream_t stream) {
     h_misc[0] = T;  // real rows per group
     h_misc[1] = 1;  // snapshot row (live slot, in place)
     const size_t stage_ints = batch_verify_stage_ints(cap_rows, cap_seq);
-    if (!batch_cuda_ok(cudaMemcpyAsync(bv.d_stage.get(), h, stage_ints * sizeof(int32_t),
-                                       cudaMemcpyHostToDevice, stream),
-                       "stage H2D") ||
-        !batch_cuda_ok(cudaMemcpyAsync(bv.d_row_tables.get(), h_tab,
-                                       static_cast<size_t>(T) * N * table_cap * sizeof(int32_t),
-                                       cudaMemcpyHostToDevice, stream),
-                       "row tables H2D")) {
+    if (!spec_cuda_ok("spec-batch",
+                      cudaMemcpyAsync(bv.d_stage.get(), h, stage_ints * sizeof(int32_t),
+                                      cudaMemcpyHostToDevice, stream),
+                      "stage H2D") ||
+        !spec_cuda_ok("spec-batch",
+                      cudaMemcpyAsync(bv.d_row_tables.get(), h_tab,
+                                      static_cast<size_t>(T) * N * table_cap * sizeof(int32_t),
+                                      cudaMemcpyHostToDevice, stream),
+                      "row tables H2D")) {
         rollback_groups(kvm, b, N);
         return false;
     }
@@ -533,10 +528,11 @@ bool SpecVerifyDriver::batch_stage_(Batch& b, cudaStream_t stream) {
         if (b.pen_slot[g] < 0)
             continue;
         int32_t* base = pen_.d.get() + (static_cast<size_t>(b.pen_slot[g]) * pen_.cap);
-        if (!batch_cuda_ok(cudaMemcpyAsync(base + b.pen_need[g], h_tok + (static_cast<size_t>(T) * g) + 1,
-                                           static_cast<size_t>(D) * sizeof(int32_t), cudaMemcpyHostToDevice,
-                                           stream),
-                           "penalty draft H2D")) {
+        if (!spec_cuda_ok("spec-batch",
+                          cudaMemcpyAsync(base + b.pen_need[g], h_tok + (static_cast<size_t>(T) * g) + 1,
+                                          static_cast<size_t>(D) * sizeof(int32_t), cudaMemcpyHostToDevice,
+                                          stream),
+                          "penalty draft H2D")) {
             rollback_groups(kvm, b, N);
             return false;
         }
@@ -658,10 +654,11 @@ bool SpecVerifyDriver::batch_argmax_(Batch& b, cudaStream_t stream) {
                                     .h_row_pens = b.any_pen ? b.pen_v.data() : nullptr});
     ex.sampler().set_verify_sampling(nullptr);
     int32_t* h_am = bv.h_argmax.as<int32_t>();
-    if (!batch_cuda_ok(cudaMemcpyAsync(h_am, bv.d_argmax.get(), static_cast<size_t>(n_rows) * sizeof(int32_t),
-                                       cudaMemcpyDeviceToHost, stream),
-                       "argmax D2H") ||
-        !batch_cuda_ok(cudaStreamSynchronize(stream), "verify sync")) {
+    if (!spec_cuda_ok("spec-batch",
+                      cudaMemcpyAsync(h_am, bv.d_argmax.get(), static_cast<size_t>(n_rows) * sizeof(int32_t),
+                                      cudaMemcpyDeviceToHost, stream),
+                      "argmax D2H") ||
+        !spec_cuda_ok("spec-batch", cudaStreamSynchronize(stream), "verify sync")) {
         // The forward ran: every live slot already holds the post-t0 state and
         // no token can be emitted for it. A failed D2H on this stream is a
         // dead context; say so rather than pretend the step never happened.

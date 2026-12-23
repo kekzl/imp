@@ -22,16 +22,6 @@ namespace {
 
 constexpr int kHeadDim = kDsparkHeadDim;
 
-double num_or(const JValue& obj, const char* key, double dflt) {
-    const JValue* v = jobj_find(obj, key);
-    return (v && v->type == JType::NUMBER) ? v->num_val : dflt;
-}
-
-bool flag(const JValue& obj, const char* key) {
-    const JValue* v = jobj_find(obj, key);
-    return v && v->type == JType::NUMBER && v->num_val != 0.0;  // the parser stores true as 1
-}
-
 }  // namespace
 
 // "" for another layout or a DFlash2 config this file serves; a reason otherwise.
@@ -44,19 +34,20 @@ std::string DSparkDrafter::Impl::parse_dflash2(const JValue& cfg, Impl& p) {
     if (!sub || sub->type != JType::OBJECT)
         return "DFlash2DraftModel without dflash_config";
     p.dflash2 = true;
-    p.conv_group = static_cast<int>(num_or(*sub, "conv_group_size", 0));
-    p.sel_rank = static_cast<int>(num_or(*sub, "selector_rank", 0));
-    const int sw = flag(cfg, "use_sliding_window") ? static_cast<int>(num_or(cfg, "sliding_window", 0)) : 0;
+    p.conv_group = jobj_num_or<int>(*sub, "conv_group_size", 0);
+    p.sel_rank = jobj_num_or<int>(*sub, "selector_rank", 0);
+    const int sw = jobj_flag_or(cfg, "use_sliding_window", false) ? jobj_num_or<int>(cfg, "sliding_window", 0)
+                                                                  : 0;
     p.window = sw > 1 ? sw - 1 : 0;  // the window counts the query row itself
     if (const JValue* m = jobj_find(*sub, "attention_mode");
         m && (m->type != JType::STRING || m->str_val != "gqa"))
         return "DFlash2: only attention_mode gqa is served";
     // is_causal wins; without it a sliding layer is causal (SGLang _get_dflash_layer_attention_params).
-    p.causal = jobj_find(cfg, "is_causal") ? flag(cfg, "is_causal") : p.window > 0;
-    if (static_cast<int>(num_or(*sub, "conv_kernel_size", 0)) != kDflash2Taps ||
-        static_cast<int>(num_or(*sub, "selector_top_k", 0)) != kDflash2TopK || p.conv_group <= 0 ||
+    p.causal = jobj_find(cfg, "is_causal") ? jobj_flag_or(cfg, "is_causal", false) : p.window > 0;
+    if (jobj_num_or<int>(*sub, "conv_kernel_size", 0) != kDflash2Taps ||
+        jobj_num_or<int>(*sub, "selector_top_k", 0) != kDflash2TopK || p.conv_group <= 0 ||
         p.d % p.conv_group || p.sel_rank <= 0 || p.sel_rank > kDflash2MaxRank ||
-        num_or(*sub, "output_multiplier", 1.0) != 1.0)
+        jobj_num_or<double>(*sub, "output_multiplier", 1.0) != 1.0)
         return "DFlash2: needs conv_kernel_size 2, selector_top_k 16, selector_rank <= 256 "
                "and output_multiplier 1";
     return "";

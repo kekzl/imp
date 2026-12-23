@@ -7,10 +7,16 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 using json = nlohmann::ordered_json;
+
+inline constexpr std::string_view kCallIdPrefix = "call_imp_";
+inline std::string next_call_id(std::atomic<int>& next_id) {
+    return std::string(kCallIdPrefix) + std::to_string(next_id.fetch_add(1));
+}
 
 struct ParsedToolCall {
     std::string id;         // "call_imp_0", "call_imp_1", ...

@@ -303,9 +303,6 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
     kv_grow_ahead_tick(kv_manager_);
 }
 
-// True = the prompt cannot be held: over the grown pool and over its ceiling, or still short after
-// kKvGrowWaitMs. Under the ceiling free VRAM is short now, not for good: the request stays pending (the
-// growth is retried every round); logged once per request.
 void Scheduler::flex_round_begin_() {
     starved_now_ = false;
     if (flex_reclaim_ && active_.empty())
@@ -329,6 +326,9 @@ int Scheduler::flex_reclaim_for_(int admit_blocks) {
 // head, full batch) before every pending request was asked again.
 void Scheduler::flex_round_end_(bool all_asked) { kv_starved_ = starved_now_ || (kv_starved_ && !all_asked); }
 
+// True = the prompt cannot be held: over the grown pool and over its ceiling, or still short after
+// kKvGrowWaitMs. Under the ceiling free VRAM is short now, not for good: the request stays pending (the
+// growth is retried every round); logged once per request.
 bool Scheduler::kv_cancel_now_(Request& req, int blocks_needed, int cap, int flex_held) const {
     if (blocks_needed <= cap)
         return false;

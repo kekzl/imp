@@ -15,22 +15,6 @@ constexpr std::string_view kTower = "model.vision_tower.";
 constexpr std::string_view kAdapter = "model.vision_adapter.";
 constexpr std::string_view kProjection = "model.vision_projection.";
 
-int int_or(const JValue& v, const char* key, int fallback) {
-    const JValue* f = jobj_find(v, key);
-    return f && f->type == JType::NUMBER ? static_cast<int>(f->as_int()) : fallback;
-}
-
-double num_or(const JValue& v, const char* key, double fallback) {
-    const JValue* f = jobj_find(v, key);
-    return f && f->type == JType::NUMBER ? f->num_val : fallback;
-}
-
-std::string str(const JValue& v, const char* key) {
-    std::string s;
-    jobj_opt_string(v, key, s);
-    return s;
-}
-
 // layer_types -> 1 per windowed layer; empty = a type this build does not know, or a wrong count.
 std::vector<uint8_t> window_layers(const JValue& vc, int depth) {
     const JValue* lt = jobj_find(vc, "layer_types");
@@ -46,16 +30,17 @@ std::vector<uint8_t> window_layers(const JValue& vc, int depth) {
 }
 
 std::string unsupported_features(const JValue& root, const JValue& vc) {
-    if (str(vc, "hidden_act") != "gelu" || str(root, "projector_hidden_act") != "gelu")
+    if (jobj_string_or_empty(vc, "hidden_act") != "gelu" ||
+        jobj_string_or_empty(root, "projector_hidden_act") != "gelu")
         return "hidden_act and projector_hidden_act must be gelu";
-    if (num_or(vc, "use_ij_pos_encoding", 0) == 0)
+    if (jobj_num_or<double>(vc, "use_ij_pos_encoding", 0) == 0)
         return "use_ij_pos_encoding false (Muse Glimmer 1.0) samples the position table column-major, not "
                "implemented";
-    if (int_or(vc, "patch_temporal", 0) != 2 || int_or(vc, "merge_size", 0) != 2)
+    if (jobj_num_or<int>(vc, "patch_temporal", 0) != 2 || jobj_num_or<int>(vc, "merge_size", 0) != 2)
         return "patch_temporal and merge_size must be 2";
-    const int side = int_or(vc, "pos_emb_height", 0);
-    if (side <= 0 || side % 2 != 0 || int_or(vc, "pos_emb_width", 0) != side ||
-        int_or(vc, "max_position_embeddings", side * side) != side * side)
+    const int side = jobj_num_or<int>(vc, "pos_emb_height", 0);
+    if (side <= 0 || side % 2 != 0 || jobj_num_or<int>(vc, "pos_emb_width", 0) != side ||
+        jobj_num_or<int>(vc, "max_position_embeddings", side * side) != side * side)
         return "the position table must be square with an even side";
     return {};
 }
@@ -69,13 +54,13 @@ std::expected<VisionConfig, std::string> parse_muse_vision_config(const JValue& 
         return std::unexpected("vision_config and text_config objects required");
     VisionConfig c;
     c.is_muse = true;
-    c.hidden_size = int_or(*vc, "hidden_size", 0);
-    c.num_heads = int_or(*vc, "num_attention_heads", 0);
-    c.intermediate_size = int_or(*vc, "intermediate_size", 0);
-    c.num_layers = int_or(*vc, "num_hidden_layers", 0);
-    c.patch_size = int_or(*vc, "patch_size", 0);
-    c.adapter_hidden_size = int_or(root, "projector_hidden_size", 0);
-    c.out_hidden_size = int_or(*tc, "hidden_size", 0);
+    c.hidden_size = jobj_num_or<int>(*vc, "hidden_size", 0);
+    c.num_heads = jobj_num_or<int>(*vc, "num_attention_heads", 0);
+    c.intermediate_size = jobj_num_or<int>(*vc, "intermediate_size", 0);
+    c.num_layers = jobj_num_or<int>(*vc, "num_hidden_layers", 0);
+    c.patch_size = jobj_num_or<int>(*vc, "patch_size", 0);
+    c.adapter_hidden_size = jobj_num_or<int>(root, "projector_hidden_size", 0);
+    c.out_hidden_size = jobj_num_or<int>(*tc, "hidden_size", 0);
     for (const int v : {c.hidden_size, c.num_heads, c.intermediate_size, c.num_layers, c.patch_size,
                         c.adapter_hidden_size, c.out_hidden_size})
         if (v <= 0)
@@ -88,17 +73,17 @@ std::expected<VisionConfig, std::string> parse_muse_vision_config(const JValue& 
     if (c.num_heads < 1 || c.hidden_size % c.num_heads != 0 || c.hidden_size % 64 != 0 ||
         c.intermediate_size % 64 != 0 || c.hidden_size / c.num_heads % 4 != 0)
         return std::unexpected("hidden_size and intermediate_size must be multiples of 64, head_dim of 4");
-    if (int_or(root, "out_hidden_size", 4 * c.hidden_size) != 4 * c.hidden_size)
+    if (jobj_num_or<int>(root, "out_hidden_size", 4 * c.hidden_size) != 4 * c.hidden_size)
         return std::unexpected("out_hidden_size must be 4 x vision hidden_size");
     c.head_dim = c.hidden_size / c.num_heads;
     c.merge_size = c.temporal_patch_size = 2;
-    c.pos_embed_grid = int_or(*vc, "pos_emb_height", 0);
+    c.pos_embed_grid = jobj_num_or<int>(*vc, "pos_emb_height", 0);
     c.n_merge = 1;
-    c.layer_norm_eps = static_cast<float>(num_or(*vc, "layer_norm_eps", 1e-5));
-    c.projector_norm_eps = static_cast<float>(num_or(*tc, "rms_norm_eps", 1e-5));
+    c.layer_norm_eps = static_cast<float>(jobj_num_or<double>(*vc, "layer_norm_eps", 1e-5));
+    c.projector_norm_eps = static_cast<float>(jobj_num_or<double>(*tc, "rms_norm_eps", 1e-5));
     const JValue* rope = jobj_find(*vc, "rope_parameters");
     c.rope_theta = rope && rope->type == JType::OBJECT
-                       ? static_cast<float>(num_or(*rope, "rope_theta", 10000.0))
+                       ? static_cast<float>(jobj_num_or<double>(*rope, "rope_theta", 10000.0))
                        : 10000.0f;
     c.window_layers = window_layers(*vc, c.num_layers);
     if (c.window_layers.empty())
@@ -107,11 +92,11 @@ std::expected<VisionConfig, std::string> parse_muse_vision_config(const JValue& 
 }
 
 std::expected<void, std::string> apply_muse_processor_config(const JValue& ip, VisionConfig& cfg) {
-    if (int_or(ip, "patch_size", cfg.patch_size) != cfg.patch_size ||
-        int_or(ip, "merge_size", cfg.merge_size) != cfg.merge_size ||
-        int_or(ip, "temporal_patch_size", cfg.temporal_patch_size) != cfg.temporal_patch_size)
+    if (jobj_num_or<int>(ip, "patch_size", cfg.patch_size) != cfg.patch_size ||
+        jobj_num_or<int>(ip, "merge_size", cfg.merge_size) != cfg.merge_size ||
+        jobj_num_or<int>(ip, "temporal_patch_size", cfg.temporal_patch_size) != cfg.temporal_patch_size)
         return std::unexpected("image_processor patch geometry differs from vision_config");
-    if (int_or(ip, "resample", 1) != 1)
+    if (jobj_num_or<int>(ip, "resample", 1) != 1)
         return std::unexpected("image_processor resample must be 1 (Lanczos)");
     for (const char* key : {"image_mean", "image_std"}) {
         const JValue* a = jobj_find(ip, key);
@@ -119,7 +104,7 @@ std::expected<void, std::string> apply_muse_processor_config(const JValue& ip, V
                   std::ranges::any_of(a->arr, [](const JValue& x) { return x.num_val != 0.5; })))
             return std::unexpected(std::string("image_processor ") + key + " must be 0.5");
     }
-    cfg.max_tokens_per_image = int_or(ip, "max_image_tokens", cfg.max_tokens_per_image);
+    cfg.max_tokens_per_image = jobj_num_or<int>(ip, "max_image_tokens", cfg.max_tokens_per_image);
     return cfg.max_tokens_per_image > 0
                ? std::expected<void, std::string>{}
                : std::unexpected(std::string("image_processor max_image_tokens <= 0"));

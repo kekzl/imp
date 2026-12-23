@@ -21,26 +21,8 @@ constexpr float kVisionRopeTheta = 10000.0f;
 // checkpoint as [out, in], which is exactly B.
 void gemm_nt(const half* A, const half* B, half* C, int M, int N, int K, float alpha, float beta,
              cudaStream_t stream) {
-    // FP32 accumulation: the FFN down-projection sums 4096 terms, and FP16
-    // accumulation overflows there for high-magnitude tokens.
-    IMP_CUBLAS_CHECK_LOG(lt_gemm_ex({.transa = CUBLAS_OP_T,
-                                     .transb = CUBLAS_OP_N,
-                                     .m = N,
-                                     .n = M,
-                                     .k = K,
-                                     .alpha = &alpha,
-                                     .A = B,
-                                     .a_type = CUDA_R_16F,
-                                     .lda = K,
-                                     .B = A,
-                                     .b_type = CUDA_R_16F,
-                                     .ldb = K,
-                                     .beta = &beta,
-                                     .C = C,
-                                     .c_type = CUDA_R_16F,
-                                     .ldc = N,
-                                     .compute = CUBLAS_COMPUTE_32F,
-                                     .stream = stream}));
+    IMP_CUBLAS_CHECK_LOG(lt_gemm_rows(
+        {.A = A, .W = B, .C = C, .M = M, .N = N, .K = K, .stream = stream, .alpha = alpha, .beta = beta}));
 }
 
 }  // namespace

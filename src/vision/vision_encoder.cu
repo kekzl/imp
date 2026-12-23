@@ -23,32 +23,8 @@ namespace imp {
 // A: [M, K], B: [N, K], C: [M, N]  (row-major)
 static void vision_gemm(const half* A, const half* B, half* C, int M, int N, int K, float alpha, float beta,
                         cudaStream_t stream) {
-    // FP32 accumulation (FP16 in/out): the FFN down-projection sums thousands of terms; FP16
-    // accumulation overflows for high-magnitude tokens (inf, then RMSNorm turns inf*0 into
-    // NaN). alpha/beta must be float for COMPUTE_32F.
-    float f_alpha = alpha;
-    float f_beta = beta;
-
-    // cuBLAS uses column-major, so we compute C^T = B @ A^T
-    // C^T [N, M] = B [N, K] @ A^T [K, M]
-    IMP_CUBLAS_CHECK_LOG(lt_gemm_ex({.transa = CUBLAS_OP_T,  // A^T
-                                     .transb = CUBLAS_OP_N,  // B
-                                     .m = N,                 // m, n, k in col-major terms
-                                     .n = M,
-                                     .k = K,
-                                     .alpha = &f_alpha,
-                                     .A = B,  // B [N, K] col-major stride = K
-                                     .a_type = CUDA_R_16F,
-                                     .lda = K,
-                                     .B = A,  // A [M, K] col-major stride = K
-                                     .b_type = CUDA_R_16F,
-                                     .ldb = K,
-                                     .beta = &f_beta,
-                                     .C = C,  // C [M, N] col-major stride = N
-                                     .c_type = CUDA_R_16F,
-                                     .ldc = N,
-                                     .compute = CUBLAS_COMPUTE_32F,
-                                     .stream = stream}));
+    IMP_CUBLAS_CHECK_LOG(lt_gemm_rows(
+        {.A = A, .W = B, .C = C, .M = M, .N = N, .K = K, .stream = stream, .alpha = alpha, .beta = beta}));
 }
 
 // ======================================================================

@@ -342,15 +342,13 @@ bool SpecVerifier::capture_into(SpecVerifyGraph& slot, InferenceState& state, Te
     return true;
 }
 
-namespace {
-bool bind_h2d_ok(cudaError_t err, const char* op) {
+bool spec_cuda_ok(const char* tag, cudaError_t err, const char* op) {
     if (err != cudaSuccess) {
-        IMP_LOG_ERROR("spec-ngram: %s failed: %s", op, cudaGetErrorString(err));
+        IMP_LOG_ERROR("%s: %s failed: %s", tag, op, cudaGetErrorString(err));
         return false;
     }
     return true;
 }
-}  // namespace
 
 // Dense, non-MoE, non-MLA, no SWA sizing: the chunk rows can ride the batched-decode attention (#964).
 bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing) {
@@ -432,10 +430,11 @@ void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk
     if (!sent) {
         vb.row_tables_rows = 0;
         const size_t pitch = static_cast<size_t>(row_cap) * sizeof(int32_t);
-        sent = bind_h2d_ok(cudaMemcpy2DAsync(d_row_tables, pitch, h_row_tables, pitch,
-                                             block_table.size() * sizeof(int32_t), ch.chunk_pad,
-                                             cudaMemcpyHostToDevice, stream),
-                           "row block tables H2D");
+        sent = spec_cuda_ok("spec-ngram",
+                            cudaMemcpy2DAsync(d_row_tables, pitch, h_row_tables, pitch,
+                                              block_table.size() * sizeof(int32_t), ch.chunk_pad,
+                                              cudaMemcpyHostToDevice, stream),
+                            "row block tables H2D");
         if (sent && !ch.mc_on) {
             vb.row_tables_rows = ch.chunk_pad;
             vb.row_tables_ints = block_table.size();

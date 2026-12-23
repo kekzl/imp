@@ -13,6 +13,22 @@ using imp::JValue;
 
 namespace {
 
+std::vector<std::string> unread_key_lines(const std::string& path, const std::string& section,
+                                          const JValue& obj) {
+    std::vector<std::string> lines;
+    for (imp::UnreadKeys& u : imp::unread_keys(path, section, obj))
+        lines.push_back(std::move(u.line));
+    return lines;
+}
+
+// One unread key beside a read one.
+bool matters(const std::string& path, const std::string& section, const std::string& key) {
+    const JValue root = JsonParser("{\"read\": 1, \"" + key + "\": 2}").parse();
+    (void)imp::jobj_find(root, "read");
+    const auto unread = imp::unread_keys(path, section, root);
+    return unread.size() == 1 && unread[0].matters;
+}
+
 JValue parse(std::string_view text) {
     JsonParser p(text);
     JValue v = p.parse();
@@ -25,7 +41,7 @@ TEST(JsonUnreadKeys, ReportsTheTwoKeysNotRead) {
     int a = 0, c = 0;
     imp::jobj_opt_int(root, "a", a);
     imp::jobj_opt_int(root, "c", c);
-    EXPECT_EQ(imp::unread_key_lines("f.json", "root", root),
+    EXPECT_EQ(unread_key_lines("f.json", "root", root),
               std::vector<std::string>{"f.json [root]: 2 keys not read: b, d"});
 }
 
@@ -33,14 +49,14 @@ TEST(JsonUnreadKeys, ReportsTheTwoKeysNotRead) {
 TEST(JsonUnreadKeys, AllReadPrintsNothing) {
     const JValue root = parse(R"({"a": 1})");
     (void)imp::jobj_find(root, "a");
-    EXPECT_TRUE(imp::unread_key_lines("f.json", "root", root).empty());
+    EXPECT_TRUE(unread_key_lines("f.json", "root", root).empty());
 
     const JValue nested = parse(R"({"a": 1, "cfg": {"p": 1, "q": 2}})");
     (void)imp::jobj_find(nested, "a");
     const JValue* cfg = imp::jobj_find(nested, "cfg");
     ASSERT_NE(cfg, nullptr);
     (void)imp::jobj_find(*cfg, "p");
-    EXPECT_EQ(imp::unread_key_lines("f.json", "root", nested),
+    EXPECT_EQ(unread_key_lines("f.json", "root", nested),
               std::vector<std::string>{"f.json [cfg]: 1 keys not read: q"});
 }
 
@@ -62,9 +78,9 @@ TEST(JsonUnreadKeys, NestedSectionAndUnopenedObject) {
         "f.json [cfg]: 1 keys not read: q",
         "f.json [cfg.deep]: 1 keys not read: v",
     };
-    EXPECT_EQ(imp::unread_key_lines("f.json", "root", root), want);
+    EXPECT_EQ(unread_key_lines("f.json", "root", root), want);
     // A non-root section prefixes its children.
-    EXPECT_EQ(imp::unread_key_lines("f.json", "text_config", *cfg),
+    EXPECT_EQ(unread_key_lines("f.json", "text_config", *cfg),
               (std::vector<std::string>{"f.json [text_config]: 1 keys not read: q",
                                         "f.json [text_config.deep]: 1 keys not read: v"}));
 }
@@ -76,17 +92,17 @@ TEST(JsonUnreadKeys, MarkReadCoversTheSubtree) {
     ASSERT_NE(owned, nullptr);
     (void)imp::jobj_find(*owned, "p");
     imp::jobj_mark_read(root, "owned");
-    EXPECT_TRUE(imp::unread_key_lines("f.json", "root", root).empty());
+    EXPECT_TRUE(unread_key_lines("f.json", "root", root).empty());
 }
 
 TEST(JsonUnreadKeys, ContextAndRouterKeysMatter) {
-    EXPECT_TRUE(imp::unread_line_matters("m/config.json [root]: 2 keys not read: dtype, model_max_length"));
-    EXPECT_TRUE(imp::unread_line_matters("m/config.json [text_config]: 1 keys not read: norm_topk_prob"));
-    EXPECT_FALSE(
-        imp::unread_line_matters("m/config.json [root]: 2 keys not read: dtype, use_sliding_window"));
-    EXPECT_FALSE(imp::unread_line_matters("m/config.json [vision_config]: 1 keys not read: rope_parameters"));
-    EXPECT_FALSE(
-        imp::unread_line_matters("m/tokenizer_config.json [root]: 1 keys not read: model_max_length"));
+    EXPECT_TRUE(matters("m/config.json", "root", "model_max_length"));
+    EXPECT_TRUE(matters("m/config.json", "text_config", "norm_topk_prob"));
+    EXPECT_FALSE(matters("m/config.json", "root", "use_sliding_window"));
+    EXPECT_FALSE(matters("m/config.json", "vision_config", "rope_parameters"));
+    EXPECT_FALSE(matters("m/tokenizer_config.json", "root", "model_max_length"));
+    // The directory name says nothing: Qwen-vision/config.json logged at INFO before.
+    EXPECT_TRUE(matters("models/my-vision-audio-model/config.json", "root", "rope_scaling"));
 }
 
 TEST(JsonUnreadKeys, NamesCappedAt64) {
@@ -95,7 +111,7 @@ TEST(JsonUnreadKeys, NamesCappedAt64) {
         text += (i ? ",\"k" : "\"k") + std::to_string(i) + "\": 0";
     text += "}";
     const JValue root = parse(text);
-    const std::vector<std::string> lines = imp::unread_key_lines("f.json", "root", root);
+    const std::vector<std::string> lines = unread_key_lines("f.json", "root", root);
     ASSERT_EQ(lines.size(), 1u);
     EXPECT_TRUE(lines[0].starts_with("f.json [root]: 70 keys not read: k0, k1,")) << lines[0];
     EXPECT_TRUE(lines[0].ends_with(", k63, +6 more")) << lines[0];

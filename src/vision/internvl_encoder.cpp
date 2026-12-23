@@ -21,26 +21,9 @@ constexpr int kAttnChunk = 512;  // query rows per score pass; scores are the on
 // is written into C first and accumulated with beta = 1, so the output is rounded to FP16 once,
 // not twice (GEMM, then bias add): the per-stage bound against HF FP32 is 1e-3 relL2.
 void linear(const half* A, const half* W, half* C, int M, int N, int K, const half* b, cudaStream_t stream) {
-    const float one = 1.0f;
     launch_internvl_fill_rows(C, b, M, N, stream);
-    IMP_CUBLAS_CHECK_LOG(lt_gemm_ex({.transa = CUBLAS_OP_T,
-                                     .transb = CUBLAS_OP_N,
-                                     .m = N,
-                                     .n = M,
-                                     .k = K,
-                                     .alpha = &one,
-                                     .A = W,
-                                     .a_type = CUDA_R_16F,
-                                     .lda = K,
-                                     .B = A,
-                                     .b_type = CUDA_R_16F,
-                                     .ldb = K,
-                                     .beta = &one,
-                                     .C = C,
-                                     .c_type = CUDA_R_16F,
-                                     .ldc = N,
-                                     .compute = CUBLAS_COMPUTE_32F,
-                                     .stream = stream}));
+    IMP_CUBLAS_CHECK_LOG(
+        lt_gemm_rows({.A = A, .W = W, .C = C, .M = M, .N = N, .K = K, .stream = stream, .beta = 1.0f}));
 }
 
 const half* hp(const Tensor& t) { return static_cast<const half*>(t.data); }

@@ -183,7 +183,7 @@ void MuseReply::feed(int32_t token, const std::string& raw_piece) {
 
 TurnToolCalls MuseReply::take_calls(const std::string& text, const char* finish, std::atomic<int>& next_id) {
     for (auto& c : calls)
-        c.id = "call_imp_" + std::to_string(next_id.fetch_add(1));
+        c.id = next_call_id(next_id);
     const bool stopped = !calls.empty() && std::string_view(finish ? finish : "") == "stop";
     return {text, std::move(calls), stopped ? "tool_calls" : finish};
 }

@@ -124,8 +124,6 @@ public:
         return active_json_ || active_schema_ || active_regex_ || active_grammar_;
     }
     bool has_json() const noexcept { return active_json_; }
-    bool has_regex() const noexcept { return active_regex_; }
-    bool has_grammar() const noexcept { return active_grammar_; }
 
     // Schema string of the cached (initialized) schema constrainer — lets the
     // engine's manager pool prefer an instance that already classified this

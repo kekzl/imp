@@ -13,6 +13,8 @@
 #include "model/safetensors_raw.h"
 #include "quant/nvfp4_quant.h"
 
+#include "core/fp_bits.h"  // bf16_to_float, e4m3_to_float
+
 #include <cstring>
 #include <map>
 #include <string>
@@ -22,12 +24,7 @@ namespace imp {
 
 constexpr int kDsparkHeadDim = kHeadNormRopeDim;  // the norm + RoPE kernel's pair layout (64 threads x 2)
 
-inline half dspark_bf16_to_half(uint16_t b) {
-    uint32_t u = static_cast<uint32_t>(b) << 16;
-    float f = 0.0f;
-    std::memcpy(&f, &u, sizeof(f));
-    return __float2half(f);
-}
+inline half dspark_bf16_to_half(uint16_t b) { return __float2half(bf16_to_float(b)); }
 
 inline Tensor dspark_t2(void* p, int64_t rows, int64_t cols, QType q = QType::F16) {
     const int64_t s[2] = {rows, cols};
@@ -169,7 +166,6 @@ struct DSparkDrafter::Impl {
     [[nodiscard]] static bool is_nvfp4(const std::map<std::string, const RawTensor*>& by_name);
     static HostNv4 host_nvfp4(const std::map<std::string, const RawTensor*>& by_name, const std::string& name,
                               int64_t rows, int64_t k);
-    static float e4m3_value(uint8_t b);
     static void nv_check(bool served, const char* what);
     NvFP4QuantResult upload_nvfp4(const std::map<std::string, const RawTensor*>& by_name,
                                   const std::string& name, int64_t rows, int64_t k);

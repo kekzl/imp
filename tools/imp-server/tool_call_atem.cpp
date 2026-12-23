@@ -130,7 +130,7 @@ std::pair<std::string, std::vector<ParsedToolCall>> parse_atem(const std::string
     if (calls.empty())
         return {text, {}};
     for (auto& c : calls)
-        c.id = "call_imp_" + std::to_string(next_id.fetch_add(1));
+        c.id = next_call_id(next_id);
     const size_t b = content.find_first_not_of("\n\r\t ");
     const size_t e = content.find_last_not_of("\n\r\t ");
     return {b == std::string::npos ? std::string() : content.substr(b, e - b + 1), std::move(calls)};
