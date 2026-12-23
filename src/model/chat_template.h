@@ -163,9 +163,11 @@ public:
     // Jinja renders without the generation prompt and cuts after its text; hardcoded families
     // render the history with the generation prompt and append the text. Per-request copies only.
     void set_continue_final(bool on) { continue_final_ = on; }
-    // `rendered` up to the end of `final_content` (HF transformers rule: last occurrence of the
-    // stripped text, keeping its leading-space-stripped form when verbatim). Empty if absent.
-    static std::string cut_after_final_content(const std::string& rendered, const std::string& final_content);
+    // The render gets `msgs` with a tag behind the final text and is cut at that tag (HF transformers
+    // rule): a search for the text itself found a prefix like "<" or "im" in the end marker behind it.
+    // Trailing whitespace stays unless the template trims. Empty when the template dropped the text.
+    static std::vector<ChatMessage> tag_final_content(std::vector<ChatMessage> msgs);
+    static std::string cut_at_final_tag(const std::string& rendered);
 
     // Special token accessors (for banned token list)
     int32_t im_start_id() const { return im_start_id_; }

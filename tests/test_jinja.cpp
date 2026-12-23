@@ -303,6 +303,22 @@ TEST(JinjaTest, SetVariable) {
     EXPECT_EQ(tpl.render({}), "hello");
 }
 
+// Jinja2: a set in a loop body ends with the iteration, only a namespace carries over.
+TEST(JinjaTest, SetInALoopStaysInTheIteration) {
+    auto run = [](const char* src) {
+        Template t;
+        EXPECT_TRUE(t.parse(src));
+        return t.render({});
+    };
+    EXPECT_EQ(run("{% set x = 1 %}{% for i in [1, 2] %}{% set x = 5 %}{{ x }}{% endfor %}{{ x }}"), "551");
+    EXPECT_EQ(run("{% for i in [1, 2] %}{{ seen is defined }}{% set seen = 1 %};{% endfor %}"),
+              "False;False;");
+    EXPECT_EQ(run("{% set x %}a{% endset %}{% for i in [1] %}{% set x %}b{% endset %}{% endfor %}{{ x }}"),
+              "a");
+    EXPECT_EQ(run("{% for i in [1, 2] %}{% if i == 1 %}{% set y = 7 %}{% endif %}{{ y }};{% endfor %}"),
+              "7;;");
+}
+
 TEST(JinjaTest, NamespaceSet) {
     Template tpl;
     ASSERT_TRUE(

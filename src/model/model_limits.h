@@ -48,27 +48,28 @@ inline bool validate_declared_dimensions(const ModelConfig& cfg, std::string* er
                    std::to_string(limit) + " (broken or hostile checkpoint)";
         return false;
     };
-    if (cfg.n_layers < 0 || cfg.n_layers > kMaxModelLayers)
-        return fail("declared layer count", cfg.n_layers, kMaxModelLayers);
-    if (cfg.n_experts < 0 || cfg.n_experts > kMaxModelExperts)
-        return fail("declared expert count", cfg.n_experts, kMaxModelExperts);
-    // 0 is "not declared, infer later" for every field below.
-    if (cfg.n_heads < 0 || cfg.n_heads > kMaxHeads)
-        return fail("declared head count", cfg.n_heads, kMaxHeads);
-    if (cfg.n_kv_heads < 0 || cfg.n_kv_heads > kMaxHeads)
-        return fail("declared KV head count", cfg.n_kv_heads, kMaxHeads);
-    if (cfg.head_dim < 0 || cfg.head_dim > kMaxHeadDim)
-        return fail("declared head_dim", cfg.head_dim, kMaxHeadDim);
-    if (cfg.rope_dim < 0 || cfg.rope_dim > kMaxHeadDim)
-        return fail("declared rope_dim", cfg.rope_dim, kMaxHeadDim);
-    if (cfg.d_model < 0 || cfg.d_model > kMaxModelDim)
-        return fail("declared hidden size", cfg.d_model, kMaxModelDim);
-    if (cfg.d_ff < 0 || cfg.d_ff > kMaxFfnDim)
-        return fail("declared intermediate size", cfg.d_ff, kMaxFfnDim);
-    if (cfg.expert_d_ff < 0 || cfg.expert_d_ff > kMaxFfnDim)
-        return fail("declared expert intermediate size", cfg.expert_d_ff, kMaxFfnDim);
-    if (cfg.vocab_size < 0 || cfg.vocab_size > kMaxVocabSize)
-        return fail("declared vocab size", cfg.vocab_size, kMaxVocabSize);
+    struct Bound {
+        const char* what;
+        int got;
+        int limit;
+    };
+    // 0 is "not declared, infer later" for every field but the layer and expert counts.
+    const Bound bounds[] = {
+        {"declared layer count", cfg.n_layers, kMaxModelLayers},
+        {"declared expert count", cfg.n_experts, kMaxModelExperts},
+        {"declared active expert count", cfg.n_experts > 0 ? cfg.n_experts_active : 0, cfg.n_experts},
+        {"declared head count", cfg.n_heads, kMaxHeads},
+        {"declared KV head count", cfg.n_kv_heads, kMaxHeads},
+        {"declared head_dim", cfg.head_dim, kMaxHeadDim},
+        {"declared rope_dim", cfg.rope_dim, kMaxHeadDim},
+        {"declared hidden size", cfg.d_model, kMaxModelDim},
+        {"declared intermediate size", cfg.d_ff, kMaxFfnDim},
+        {"declared expert intermediate size", cfg.expert_d_ff, kMaxFfnDim},
+        {"declared vocab size", cfg.vocab_size, kMaxVocabSize},
+    };
+    for (const Bound& b : bounds)
+        if (b.got < 0 || b.got > b.limit)
+            return fail(b.what, b.got, b.limit);
     // Granite 3.x logits_scaling (e.g. 8.0): no logit divide on the output path, refused rather than
     // served with every logit scaled wrong. Granite 4.2 declares 1.0.
     if (cfg.logits_scaling != 1.0f) {
