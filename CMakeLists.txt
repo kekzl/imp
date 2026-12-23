@@ -433,6 +433,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/gbnf_parser.cpp
     src/compute/json_constrain.cu
     src/compute/json_schema.cpp
+    src/compute/json_schema_tools.cpp
     src/compute/json_number_bounds.cpp
     src/compute/regex_nfa.cpp
     src/compute/schema_constrain.cu

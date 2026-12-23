@@ -69,10 +69,10 @@ bool validate_constraints(const json& body, httplib::Response& res) {
     }
 
     if (!grammar.empty()) {
-        std::vector<imp::GbnfRule> rules;
-        int32_t root = -1;
+        // compile, not parse_gbnf: the left-recursion check is the compiler's.
+        imp::GbnfGrammar probe;
         std::string err;
-        if (!imp::parse_gbnf(grammar, rules, root, &err))
+        if (!probe.compile(grammar, &err))
             return reject("the GBNF grammar cannot be enforced as a constraint: " + err);
     }
 

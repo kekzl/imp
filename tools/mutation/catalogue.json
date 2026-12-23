@@ -502,7 +502,7 @@
    "file": "src/compute/gbnf_grammar.cpp",
    "desc": "GBNF stack-depth cap removed, so a deeply nested grammar can overflow the stack.",
    "focus": "test-core",
-   "find": "        if (static_cast<size_t>(depth) >= kMaxStackDepth)",
+   "find": "        if (!tail && static_cast<size_t>(depth) >= kMaxStackDepth)",
    "replace": "        if (false)  // [MUTANT] depth cap removed"
   },
   {

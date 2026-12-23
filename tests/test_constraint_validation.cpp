@@ -148,6 +148,73 @@ TEST(ConstraintValidation, SchemaRejectionNamesTheReason) {
     EXPECT_NE(msg.find("uniqueItems"), std::string::npos) << "got: " << msg;
 }
 
+// The FSM entered the anyOf again without reading a character until the worker's stack was gone.
+TEST(ConstraintValidation, AnAnyOfThatLeadsBackToItselfIsRejected) {
+    const auto refused = [](const char* s) { return rejection_message(schema_body(json::parse(s))); };
+    EXPECT_NE(refused(R"({"anyOf":[{"$ref":"#"},{"type":"null"}]})").find("refers back"), std::string::npos);
+    EXPECT_NE(refused(R"({"type":"object","properties":{"v":{"$ref":"#/$defs/A"}},"$defs":{
+        "A":{"anyOf":[{"$ref":"#/$defs/B"},{"type":"null"}]},"B":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"string"}]}}})")
+                  .find("refers back"),
+              std::string::npos);
+    // A recursion that passes through an object or array reads input on the way.
+    EXPECT_TRUE(accepts(schema_body(json::parse(
+        R"({"anyOf":[{"type":"null"},{"type":"object","properties":{"next":{"$ref":"#"}},"required":["next"]}]})"))));
+}
+
+TEST(ConstraintValidation, SchemaExpansionIsBounded) {
+    // 40 defs, each anyOf of the next one twice: 2^40 alternatives.
+    json defs = json::object();
+    for (int i = 0; i < 40; ++i) {
+        const json next = {{"$ref", "#/$defs/D" + std::to_string(i + 1)}};
+        defs["D" + std::to_string(i)] = {{"anyOf", {next, next}}};
+    }
+    defs["D40"] = {{"type", "null"}};
+    EXPECT_NE(rejection_message(schema_body({{"$ref", "#/$defs/D0"}, {"$defs", defs}})).find("alternatives"),
+              std::string::npos);
+    // 40 nested nullable arrays: one copy per type and level was 3^40 nodes; now it is linear.
+    json list = {{"type", "string"}}, flagged = list;
+    for (int i = 0; i < 40; ++i) {
+        list = {{"type", {"array", "null"}}, {"items", list}};
+        flagged = {{"type", "array"}, {"nullable", true}, {"items", flagged}};
+    }
+    EXPECT_TRUE(accepts(schema_body(list)));
+    EXPECT_TRUE(accepts(schema_body(flagged)));
+    // Each level copies its base into 4 `required` alternatives: 4^12.
+    json deep = {{"type", "string"}};
+    for (int i = 0; i < 12; ++i) {
+        const json alt = {{"required", {"a"}}};
+        deep = {{"type", "object"}, {"properties", {{"a", deep}}}, {"anyOf", {alt, alt, alt, alt}}};
+    }
+    EXPECT_NE(rejection_message(schema_body(deep)).find("nodes"), std::string::npos);
+}
+
+// Each of these was answered with 200 and the named part of the schema not applied.
+TEST(ConstraintValidation, KeywordsTheParserWouldDropAreRejected) {
+    const auto refused = [](const char* s) { return rejection_message(schema_body(json::parse(s))); };
+    EXPECT_NE(refused(R"({"$defs":{"A":{"type":"object","properties":{"x":{"type":"string"}}}},
+        "allOf":[{"$ref":"#/$defs/A"}],"required":["x"]})"),
+              "");
+    EXPECT_NE(refused(R"({"$defs":{"A":{"type":"string"}},"$ref":"#/$defs/A","maxLength":3})").find("$ref"),
+              std::string::npos);
+    EXPECT_NE(refused(R"({"anyOf":[{"type":"string"}],"oneOf":[{"type":"null"}]})").find("oneOf"),
+              std::string::npos);
+    EXPECT_NE(refused(R"({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],
+        "anyOf":[{"properties":{"a":{"type":"string"}}},{"properties":{"b":{"type":"string"}}}]})")
+                  .find("anyOf"),
+              std::string::npos);
+    EXPECT_NE(
+        refused(R"({"type":"object","properties":{"a":{"type":"string"}},"required":["a","b"]})").find("'b'"),
+        std::string::npos);
+    // `type` beside $ref only restates the target, in either order.
+    EXPECT_TRUE(accepts(schema_body(json::parse(
+        R"({"$defs":{"A":{"type":"object","properties":{"x":{"type":"string"}}}},"$ref":"#/$defs/A","type":"object"})"))));
+}
+
+TEST(ConstraintValidation, LeftRecursiveGrammarIsRejected) {
+    EXPECT_NE(rejection_message(grammar_body("root ::= root \"a\" | \"b\"")).find("left recursion"),
+              std::string::npos);
+}
+
 // A pattern the regex engine cannot compile left the string free and answered 200.
 TEST(ConstraintValidation, UncompilableSchemaPatternIsRejectedWithItsPattern) {
     const auto with_pattern = [](const std::string& pat) {

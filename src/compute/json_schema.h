@@ -180,6 +180,7 @@ struct SchemaNode {
 
     // Deep copy
     std::unique_ptr<SchemaNode> clone() const;
+    std::unique_ptr<SchemaNode> clone_leaf() const;  // without properties, items, anyOf, defs
 };
 
 // Calls fn on every child schema of `node` (properties, items, prefixItems, anyOf,
@@ -201,6 +202,11 @@ template <typename Node, typename Fn>
             return false;
     return true;
 }
+
+// Bounds on what a request's schema may grow into (a 1 KB body reached 3^25 nodes): nodes copied by anyOf
+// inheritance, and anyOf alternatives alive on a value's first character. Past them: 400.
+inline constexpr size_t kMaxSchemaClonedNodes = 65536;
+inline constexpr size_t kMaxSchemaAlternatives = 1024;
 
 // Parses a JSON Schema string into a SchemaNode tree. Supports $defs/definitions +
 // "$ref": "#/$defs/<name>" | "#/definitions/<name>" | "#", including recursive and
