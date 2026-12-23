@@ -61,6 +61,16 @@ TEST(GbnfGrammarTest, DeepSelfRecursionStaysBounded) {
     EXPECT_TRUE(m.would_accept("x"));
 }
 
+// `X*` is right-recursive: a stack level per repetition ended every repetition after 126 characters.
+TEST(GbnfGrammarTest, ARepetitionHasNoLengthLimit) {
+    const std::string text(5000, 'a');
+    EXPECT_TRUE(make("root ::= [a-z]+").would_accept(text));
+    EXPECT_TRUE(make("root ::= \"x\" [a-z]*").would_accept("x" + text));
+    GbnfMatcher str = make("root ::= \"{\" s \"}\"\ns ::= \"\\\"\" [^\"]* \"\\\"\"\n");
+    EXPECT_TRUE(str.would_accept("{\"" + text + "\"}"));
+    EXPECT_FALSE(str.would_accept("{\"" + text + "}\"x")) << "the closing quote still returns to the caller";
+}
+
 // -----------------------------------------------------------------------------
 // Refusals: a grammar we cannot enforce must be rejected, never approximated.
 // -----------------------------------------------------------------------------

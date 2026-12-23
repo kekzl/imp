@@ -235,12 +235,16 @@ void GbnfGrammar::expand(int32_t stack, GbnfStackSet& out) const {
             out.push_back(s);  // waiting for input
             continue;
         }
-        if (static_cast<size_t>(depth) >= kMaxStackDepth)
+        // A rule reference that ends its alternative returns straight to the caller's caller: `X*` compiles
+        // to `S ::= | X S`, and one level per repetition ended every repetition after 126.
+        const bool tail = p.idx + 1 == static_cast<int32_t>(alt.items.size());
+        if (!tail && static_cast<size_t>(depth) >= kMaxStackDepth)
             continue;  // pathological nesting: drop this continuation
+        const int32_t ret = tail ? parent : s;
         const size_t n_alts = rules_[static_cast<size_t>(item.rule)].alts.size();
         const int32_t target = item.rule;
         for (size_t a = 0; a < n_alts; a++)
-            work_.push_back(intern(GbnfPos{target, static_cast<int32_t>(a), 0}, s));
+            work_.push_back(intern(GbnfPos{target, static_cast<int32_t>(a), 0}, ret));
     }
 }
 

@@ -5,9 +5,10 @@
 #include <cctype>
 #include <cstdlib>
 #include <algorithm>
-#include <map>
 #include <set>
 #include <sstream>
+#include <unordered_map>
+#include <utility>
 
 namespace imp {
 
@@ -15,6 +16,15 @@ namespace imp {
 // numbers, booleans, null. No comments, no trailing commas.
 
 namespace {
+
+size_t count_schema_nodes(const SchemaNode* node) {
+    size_t n = 1;
+    (void)for_each_schema_child(node, [&n](const SchemaNode* child) {
+        n += count_schema_nodes(child);
+        return true;
+    });
+    return n;
+}
 
 class SchemaParser {
 public:
@@ -53,6 +63,7 @@ private:
     // text and the parser is recursive descent, so nesting depth maps 1:1 onto
     // stack frames (#1609). Real schemas nest a handful deep.
     int depth_ = 0;
+    size_t cloned_nodes_ = 0;
     static constexpr int kMaxSchemaDepth = 64;
 
     // Scope-bound depth counter: every early return out of
@@ -624,6 +635,8 @@ private:
             parse_additional(node);
         } else if (key == "anyOf" || key == "oneOf") {
             // oneOf reads as anyOf: exclusivity is not enforced (disjoint unions are the common case).
+            if (!node.any_of.empty())
+                fail("anyOf and oneOf on one schema are not enforceable together");
             parse_schema_list(node.any_of);
         } else if (key == "allOf") {
             parse_schema_list(st.all_of);
@@ -635,11 +648,19 @@ private:
         return true;
     }
 
+    // What a $ref cannot carry along: the FSM follows the reference and never sees the node again.
+    static bool has_assertion_beside_ref(const SchemaNode& n) {
+        return !n.properties.empty() || !n.required.empty() || n.has_enum() || !n.any_of.empty() || n.items ||
+               !n.prefix_items.empty() || !n.pattern.empty() || n.min_length >= 0 || n.max_length >= 0 ||
+               n.min_items >= 0 || n.max_items >= 0 || n.min_properties >= 0 || n.max_properties >= 0 ||
+               n.additional_schema || n.bounds.active();
+    }
+
     // allOf members fold into the node: one $ref, `{}`, a bare required list, or object schemas
     // whose properties merge. Anything else is a 400 (an intersection the FSM cannot express).
     void merge_all_of(SchemaNode& node, ObjectState& st) {
         const bool lone_ref = st.all_of.size() == 1 && st.all_of[0]->type == SchemaType::REF;
-        if (lone_ref && !st.has_type && node.properties.empty()) {
+        if (lone_ref && !st.has_type && !has_assertion_beside_ref(node)) {
             node.type = SchemaType::REF;  // Pydantic {"allOf": [{"$ref": ...}], "description": ...}
             node.ref_name = st.all_of[0]->ref_name;
             st.has_type = true;
@@ -681,17 +702,30 @@ private:
 
     // A type array, or OpenAPI nullable: the node becomes anyOf over one copy per type.
     void expand_types(SchemaNode& node, const ObjectState& st) {
+        if (st.types.size() > 1 && !node.any_of.empty()) {
+            fail("anyOf beside a list of types is not enforceable");
+            return;
+        }
         std::vector<std::unique_ptr<SchemaNode>> alts;
-        for (const SchemaType t : st.types) {
-            auto alt = node.clone();
+        // Children move to the one type that reads them. A copy per type grew 3x per level: 25 nested
+        // ["array","null"] in a 1 KB body were 3^25 nodes.
+        for (const SchemaType t : st.types.size() > 1 ? st.types : std::vector<SchemaType>{}) {
+            auto alt = node.clone_leaf();
             alt->type = t;
-            if (t == SchemaType::OBJECT && alt->properties.empty() && !st.saw_additional_properties)
-                alt->additional_properties = true;
+            if (t == SchemaType::OBJECT) {
+                alt->additional_properties = node.additional_properties ||
+                                             (node.properties.empty() && !st.saw_additional_properties);
+                alt->properties = std::exchange(node.properties, {});
+                alt->additional_schema = std::move(node.additional_schema);
+            } else if (t == SchemaType::ARRAY) {
+                alt->items = std::move(node.items);
+                alt->prefix_items = std::exchange(node.prefix_items, {});
+            }
             alts.push_back(std::move(alt));
         }
         if (st.nullable) {
             if (alts.empty())
-                alts.push_back(node.clone());
+                alts.push_back(std::make_unique<SchemaNode>(std::exchange(node, SchemaNode{})));
             alts.push_back(std::make_unique<SchemaNode>());
             alts.back()->type = SchemaType::NULL_TYPE;
         }
@@ -701,13 +735,23 @@ private:
 
     // anyOf beside a type or properties: an alternative that only adds `required` inherits that
     // base (anyOf [A, B] next to base reads as anyOf [base + A, base + B]).
-    static void finish_any_of(SchemaNode& node, const ObjectState& st) {
+    void finish_any_of(SchemaNode& node, const ObjectState& st) {
         const bool has_base = st.has_type || !node.properties.empty();
-        for (auto& alt : node.any_of) {
-            if (!has_base || alt->type != SchemaType::ANY)
+        const bool object_base = !node.properties.empty() || !node.required.empty();
+        std::vector<std::unique_ptr<SchemaNode>> alts = std::exchange(node.any_of, {});
+        const size_t base_nodes = count_schema_nodes(&node);
+        for (auto& alt : alts) {
+            if (!has_base || alt->type != SchemaType::ANY) {
+                if (object_base)
+                    fail("anyOf beside properties or required: an alternative may only add 'required'");
                 continue;
+            }
+            cloned_nodes_ += base_nodes;
+            if (cloned_nodes_ > kMaxSchemaClonedNodes) {
+                fail("schema expands to more than " + std::to_string(kMaxSchemaClonedNodes) + " nodes");
+                return;
+            }
             auto merged = node.clone();
-            merged->any_of.clear();
             for (const auto& req : alt->required)
                 merged->required.push_back(req);
             if (merged->type == SchemaType::OBJECT && merged->properties.empty() &&
@@ -715,6 +759,7 @@ private:
                 merged->additional_properties = true;  // #1729, as finish_node applies it
             alt = std::move(merged);
         }
+        node.any_of = std::move(alts);
         node.type = SchemaType::ANY_OF;
     }
 
@@ -723,6 +768,13 @@ private:
             node.bounds.lo_excl = true;
         if (st.draft4_excl_hi && node.bounds.has_hi)
             node.bounds.hi_excl = true;
+        if (!node.ref_name.empty()) {
+            // `type` beside $ref restates the target's; it overwrote the reference when it came second.
+            if (has_assertion_beside_ref(node) || !st.all_of.empty())
+                fail("keywords beside $ref '" + node.ref_name + "' are not enforceable");
+            node.type = SchemaType::REF;
+            st.types.clear();
+        }
         if (!st.all_of.empty())
             merge_all_of(node, st);
         // Enum takes precedence over a co-declared "type" (JSON key order is not
@@ -890,6 +942,52 @@ const std::string* first_unenforced_pattern(const SchemaNode* node) {
     return hit;
 }
 
+// First-character branches of a node: anyOf alternatives through every $ref and nested anyOf, none of which
+// consumes input. 0 = one of them leads back to itself (the FSM recursed until the stack overflowed);
+// saturates past kMaxSchemaAlternatives. `memo` holds finished nodes, 0 while a node is open.
+static size_t count_alternatives(const SchemaNode* root, const SchemaNode* node,
+                                 std::unordered_map<const SchemaNode*, size_t>& memo) {
+    node = resolve_schema_ref(root, node);
+    if (!node || node->type != SchemaType::ANY_OF)
+        return 1;
+    if (const auto [it, fresh] = memo.try_emplace(node, 0); !fresh)
+        return it->second;
+    size_t sum = 0;
+    for (const auto& alt : node->any_of) {
+        const size_t n = count_alternatives(root, alt.get(), memo);
+        if (n == 0)
+            return 0;
+        sum = std::min(sum + n, kMaxSchemaAlternatives + 1);
+    }
+    return memo[node] = std::max<size_t>(sum, 1);
+}
+
+// What the FSM cannot run although every node parsed; empty = fine.
+static std::string unrunnable_reason(const SchemaNode* root, const SchemaNode* node,
+                                     std::unordered_map<const SchemaNode*, size_t>& memo) {
+    if (!node)
+        return {};
+    if (node->type == SchemaType::ANY_OF) {
+        const size_t n = count_alternatives(root, node, memo);
+        if (n == 0)
+            return "an anyOf alternative refers back to the anyOf itself";
+        if (n > kMaxSchemaAlternatives)
+            return "anyOf expands to more than " + std::to_string(kMaxSchemaAlternatives) + " alternatives";
+    }
+    // Never written and never optional: the object could not close, EOS cut the document there.
+    if (node->type == SchemaType::OBJECT && !node->additional_properties)
+        for (const auto& req : node->required)
+            if (std::ranges::none_of(node->properties, [&](const auto& p) { return p.first == req; }))
+                return "required property '" + req +
+                       "' is neither declared nor allowed by additionalProperties";
+    std::string why;
+    (void)for_each_schema_child(node, [&](const SchemaNode* child) {
+        why = unrunnable_reason(root, child, memo);
+        return why.empty();
+    });
+    return why;
+}
+
 std::unique_ptr<SchemaNode> parse_json_schema(const std::string& json, std::string* error) {
     auto refuse = [error](const std::string& why) -> std::unique_ptr<SchemaNode> {
         IMP_LOG_ERROR("Failed to parse JSON schema: %s", why.c_str());
@@ -913,11 +1011,14 @@ std::unique_ptr<SchemaNode> parse_json_schema(const std::string& json, std::stri
     std::string bad_ref;
     if (!validate_refs(root.get(), root.get(), &bad_ref))
         return refuse("unresolvable $ref '" + bad_ref + "'");
+    std::unordered_map<const SchemaNode*, size_t> memo;
+    if (const std::string why = unrunnable_reason(root.get(), root.get(), memo); !why.empty())
+        return refuse(why);
     compile_patterns(root.get());
     return root;
 }
 
-std::unique_ptr<SchemaNode> SchemaNode::clone() const {
+std::unique_ptr<SchemaNode> SchemaNode::clone_leaf() const {
     auto c = std::make_unique<SchemaNode>();
     c->type = type;
     c->additional_properties = additional_properties;
@@ -935,6 +1036,11 @@ std::unique_ptr<SchemaNode> SchemaNode::clone() const {
     c->max_properties = max_properties;
     c->bounds = bounds;
     c->ref_name = ref_name;
+    return c;
+}
+
+std::unique_ptr<SchemaNode> SchemaNode::clone() const {
+    auto c = clone_leaf();
     for (auto& [name, def] : defs)
         c->defs.emplace_back(name, def->clone());
     for (auto& [name, prop] : properties)
@@ -948,130 +1054,6 @@ std::unique_ptr<SchemaNode> SchemaNode::clone() const {
     for (auto& sub : any_of)
         c->any_of.push_back(sub->clone());
     return c;
-}
-
-// Rewrite every REF in the subtree whose ref_name is a key in `rename` to the
-// mapped name. Used to namespace a tool's hoisted $defs (#1002 stage 2).
-static void rewrite_refs(SchemaNode* node, const std::map<std::string, std::string>& rename) {
-    if (!node)
-        return;
-    if (node->type == SchemaType::REF) {
-        auto it = rename.find(node->ref_name);
-        if (it != rename.end())
-            node->ref_name = it->second;
-    }
-    (void)for_each_schema_child(node, [&rename](SchemaNode* child) {
-        rewrite_refs(child, rename);
-        return true;
-    });
-}
-
-// Shared per-tool loop: parses each tool's schema, hoists its $defs into
-// root->defs under "<tool>/<def>", returns false if any tool is unenforceable.
-// xml: names/keys are UNQUOTED in tags, so enum params or '<','>','\n' have no XML form.
-static bool xml_tag_name_ok(const std::string& s) {
-    return s.find_first_of("<>\n") == std::string::npos;
-}
-
-// Can a tool's resolved parameter schema bind an arguments body in this dialect?
-// #1729: a free-form object (no properties, free keys) only in JSON: XML renders keys as tags. A
-// zero-arg tool (additionalProperties false) is `{}` / `<function=NAME>\n</function>` in both;
-// declining it dropped tool_choice "required" with get_time to the prompt hint on Qwen4 (0/12).
-static bool tool_params_enforceable(const SchemaNode* res, bool xml) {
-    if (res && res->type == SchemaType::ENUM)
-        return !xml && res->has_enum();
-    return res && res->type == SchemaType::OBJECT &&
-           (!res->properties.empty() || !res->additional_properties || !xml);
-}
-
-static bool collect_tool_defs(const std::vector<std::pair<std::string, std::string>>& tools,
-                              SchemaNode* root, std::vector<std::string>& names, bool xml) {
-    for (auto& [name, params_json] : tools) {
-        if (name.empty())
-            return false;
-        if (xml && !xml_tag_name_ok(name))
-            return false;
-        auto params = parse_json_schema(params_json);
-        const SchemaNode* res = params ? resolve_schema_ref(params.get(), params.get()) : nullptr;
-        if (!tool_params_enforceable(res, xml))
-            return false;
-        if (xml) {
-            for (auto& [key, _] : res->properties)
-                if (!xml_tag_name_ok(key))
-                    return false;
-        }
-        // #1002 stage 2: hoist per-tool $defs into TOOL_CALL root (schema_constrain.cu
-        // resolves REFs only there). "<tool>/<def>" keys contain '/', which no other
-        // name can, so they never collide; "#" self-refs rewrite to the tool name.
-        if (!params->defs.empty()) {
-            std::map<std::string, std::string> rename;
-            rename["#"] = name;
-            for (auto& [def_name, def_schema] : params->defs)
-                rename[def_name] = std::string(name).append("/").append(def_name);
-            rewrite_refs(params.get(), rename);  // recurses into params->defs too
-            for (auto& [def_name, def_schema] : params->defs)
-                root->defs.emplace_back(std::string(name).append("/").append(def_name),
-                                        std::move(def_schema));
-            params->defs.clear();
-        }
-        names.push_back(name);
-        root->defs.emplace_back(name, std::move(params));
-    }
-    return true;
-}
-
-std::unique_ptr<SchemaNode> build_tool_call_schema(
-    const std::vector<std::pair<std::string, std::string>>& tools) {
-    if (tools.empty())
-        return nullptr;
-
-    auto root = std::make_unique<SchemaNode>();
-    root->type = SchemaType::TOOL_CALL;
-    root->required = {"name", "arguments"};
-    root->additional_properties = false;
-
-    std::vector<std::string> names;
-    if (!collect_tool_defs(tools, root.get(), names, /*xml=*/false))
-        return nullptr;
-
-    auto name_enum = std::make_unique<SchemaNode>();
-    name_enum->type = SchemaType::ENUM;
-    name_enum->enum_values = std::move(names);
-
-    root->properties.emplace_back("name", std::move(name_enum));
-    // "arguments" placeholder — resolved dynamically against defs via the
-    // frame's chosen_tool (schema_constrain.cu, SchemaType::TOOL_CALL).
-    auto args_placeholder = std::make_unique<SchemaNode>();
-    args_placeholder->type = SchemaType::OBJECT;
-    root->properties.emplace_back("arguments", std::move(args_placeholder));
-    return root;
-}
-
-std::unique_ptr<SchemaNode> build_xml_tool_call_schema(
-    const std::vector<std::pair<std::string, std::string>>& tools) {
-    if (tools.empty())
-        return nullptr;
-
-    auto root = std::make_unique<SchemaNode>();
-    root->type = SchemaType::XML_TOOL_CALL;
-    root->additional_properties = false;
-
-    std::vector<std::string> names;
-    if (!collect_tool_defs(tools, root.get(), names, /*xml=*/true))
-        return nullptr;
-
-    // The tool name lives in the <function=NAME> tag — an unquoted enum on the
-    // root itself; parameter keys/required come from defs[chosen_tool].
-    root->enum_values = std::move(names);
-    return root;
-}
-
-std::unique_ptr<SchemaNode> build_bare_args_schema(const std::string& params) {
-    auto parsed = parse_json_schema(params);
-    // The XML-body gate: an object with properties or a zero-arg `{}`; no free-form object, no enum.
-    if (!parsed || !tool_params_enforceable(resolve_schema_ref(parsed.get(), parsed.get()), /*xml=*/true))
-        return nullptr;
-    return parsed;
 }
 
 }  // namespace imp
