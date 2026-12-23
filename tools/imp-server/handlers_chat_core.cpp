@@ -702,7 +702,7 @@ std::shared_ptr<imp::Request> build_imp_request_(const ChatRequestContext& ctx,
     req->max_tokens = ctx.params.max_tokens;
     req->plan_tokens = ctx.params.plan_tokens;
     ctx.params.apply_to(*req);
-    req->seed = (ctx.params.seed != -1) ? ctx.params.seed + completion_idx : -1;
+    req->seed = completion_seed(ctx.params.seed, completion_idx);
     req->pin_kv_prefix_tokens = ctx.snap.pin_prefix_tokens;
     // Per-request speculation: the override, the MTP depth, and the reason a
     // decline happened, resolved by the same pure rule the engine uses

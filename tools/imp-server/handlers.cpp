@@ -1006,6 +1006,25 @@ bool validate_sampling_params(const json& body, httplib::Response& res, int max_
         return false;
     }
 
+    if (const std::string wrong = constraint_type_message(body); !wrong.empty()) {
+        send_json_error(res, 400, "invalid_request_error", wrong);
+        return false;
+    }
+    // The int fields of SamplingFields; a seed may be any integer (fold_seed).
+    for (const auto& k : kSamplingKeys) {
+        if (!std::holds_alternative<int SamplingFields::*>(k.member) || std::string_view(k.key) == "seed")
+            continue;
+        if (const std::string msg = int_field_message(body, k.key, std::numeric_limits<int>::min(), kIntMax);
+            !msg.empty()) {
+            send_json_error(res, 400, "invalid_request_error", msg);
+            return false;
+        }
+    }
+    if (const auto m = body.find("mirostat"); m != body.end() && m->is_number() && *m != 0 && *m != 2) {
+        send_json_error(res, 400, "invalid_request_error", "\"mirostat\" must be 0 (off) or 2 (Mirostat v2)");
+        return false;
+    }
+
     if (const std::string range = out_of_range_message(body); !range.empty()) {
         send_json_error(res, 400, "invalid_request_error", range);
         return false;
