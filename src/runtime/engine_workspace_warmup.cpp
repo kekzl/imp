@@ -52,7 +52,9 @@ ExecPlanInputs engine_internal::exec_plan_inputs(const Model& model, const Runti
             .kv_block_size = rt.kv_block_size,
             .ra2_prefill = rc.attention->ra2_prefill,
             .apa_prefill = apa_eps_for(model, rc.attention->apa_eps) > 0.0f,
-            .apa_tile_cache = rc.attention->apa_tile_cache};
+            .apa_tile_cache = rc.attention->apa_tile_cache,
+            .sparse_topk_tokens = rc.attention->sparse_topk_tokens,
+            .sparse_prefill_topk_tokens = rc.attention->sparse_prefill_topk_tokens};
 }
 
 void engine_internal::set_prefill_attention_bounds(const Model& model, const ExecPlanInputs& in) {

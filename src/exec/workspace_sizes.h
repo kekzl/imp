@@ -78,6 +78,8 @@ struct ExecShape {
     bool ra2_prefill = false;     // dispatch_policy().attention.ra2_prefill
     bool apa_prefill = false;     // dispatch_policy().attention.apa_eps > 0
     bool apa_tile_cache = false;  // and attention.apa_tile_cache
+    int sparse_topk_tokens = 0;   // attention.sparse_topk_tokens, 0 = off
+    int sparse_prefill_topk_tokens = 0;  // attention.sparse_prefill_topk_tokens, 0 = off
     bool parallel_block = false;  // Cohere2: two [max_tokens, d_model] FP16 residual copies
     // Chunk-capture K/V scratch: the site takes the MAX over per-layer arrays rather than
     // config scalars (hybrids have layers with different kv-head counts), so carry both
@@ -170,13 +172,15 @@ struct ExecT2Demand {
     size_t apa_scratch = 0;
     // APA per-layer tile caches (KvState) for chunked prefill: n_layers x kv_state_bytes at max_seq_len.
     size_t apa_kv_states = 0;
+    // Sparse decode + sparse prefill attention scratch (exec/sparse_attn_geometry.h): rows x context blocks.
+    size_t sparse_scratch = 0;
     int apa_kv_cap = 0;  // tokens per KvState (the effective max_seq_len), for attention_apa_set_kv_states
 
     size_t total() const {
         return mmvq_scratch + nvfp4_dequant + sample_scratch + penalty_counts + moe_arrays + fp8_reduction +
                quant_scratch + splitk_scratch + mla_scratch + dry_penalty + cublas_workspace +
                grouped_staging + imma_scratch + chunk_capture + smallm_scratch + parallel_block +
-               ra2_scratch + apa_scratch + apa_kv_states;
+               ra2_scratch + apa_scratch + apa_kv_states + sparse_scratch;
     }
 
     // "mmvq 21.1 + nvfp4 192.0 + sample 1.0 + moe 0.00 MiB". Lives here rather
@@ -196,6 +200,8 @@ struct ExecPlanInputs {
     bool ra2_prefill = false;
     bool apa_prefill = false;
     bool apa_tile_cache = false;
+    int sparse_topk_tokens = 0;          // attention.sparse_topk_tokens, 0 = off
+    int sparse_prefill_topk_tokens = 0;  // attention.sparse_prefill_topk_tokens, 0 = off
 };
 ExecT2Demand exec_t2_demand(const Model& model, const ExecPlanInputs& in);
 

@@ -201,6 +201,7 @@ void AttentionRunner::configure_attn_workspace(int max_tokens) {
                                       align256(static_cast<size_t>(max_tokens) * nh * hd * es));
     proj_out_ = make_workspace_tensor(ptr, svc_.compute_dtype, max_tokens, d,
                                       align256(static_cast<size_t>(max_tokens) * d * es));
+    svc_.ws.check_shared_carve(ptr, "attention");
 }
 
 bool AttentionRunner::ensure_chunk_capture_scratch(int ctx_capacity) {

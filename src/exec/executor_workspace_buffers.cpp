@@ -271,21 +271,15 @@ void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscr
     // identity copy up to that length.
     const int engage_blocks = geo.engage_blocks;
     const int table_blocks = engage_blocks;
-    // Row capacity covers batched decode AND spec verify chunks: chunk rows are sequences,
-    // up to the 33-row chunk cap (spec/spec_verify_capture.cpp chunk_cap = max(bucket_max, k+1, 33)).
-    // Sizing from max_batch alone starves any chunk wider than the batch.
-    const int max_batch = std::max(max_logit_tokens, 33);
-    const size_t scores_sz = (size_t)max_batch * max_ctx_blocks * sizeof(float);
-    const size_t bt_sz = (size_t)max_batch * table_blocks * sizeof(int);
-    const size_t ctx_sz = (size_t)max_batch * sizeof(int);
-    StableSpan<std::byte> scores_slab = engine_arena().take_bytes(scores_sz);
-    StableSpan<std::byte> bt_slab = engine_arena().take_bytes(bt_sz);
-    StableSpan<std::byte> ctx_slab = engine_arena().take_bytes(ctx_sz);
+    const SparseDecodeScratch sz = sparse_decode_scratch(geo, max_logit_tokens);
+    StableSpan<std::byte> scores_slab = engine_arena().take_bytes(sz.scores);
+    StableSpan<std::byte> bt_slab = engine_arena().take_bytes(sz.tables);
+    StableSpan<std::byte> ctx_slab = engine_arena().take_bytes(sz.ctx);
     if (scores_slab.empty() || bt_slab.empty() || ctx_slab.empty()) {
         IMP_LOG_WARN(
             "sparse decode attention scratch unavailable from the T2 arena "
             "(%.1f KiB) - feature disabled",
-            (scores_sz + bt_sz + ctx_sz) / 1024.0);
+            sz.total() / 1024.0);
     } else {
         qscratch.sparse_scores = scores_slab.as<float>();
         qscratch.sparse_block_tables = bt_slab.as<int>();
@@ -296,12 +290,12 @@ void take_sparse_decode_scratch(const DispatchPolicy& policy, QuantScratch& qscr
         qscratch.sparse_engage_blocks = engage_blocks;
         qscratch.sparse_table_blocks = table_blocks;
         qscratch.sparse_max_ctx_blocks = max_ctx_blocks;
-        qscratch.sparse_max_rows = max_batch;
+        qscratch.sparse_max_rows = sz.rows;
         IMP_LOG_INFO(
             "Sparse decode attention: budget %d blocks (%d tokens), sink %d + "
             "recent %d blocks, engage above %d tokens, score mean+std, scratch %.1f KiB",
             budget_blocks, budget_blocks * kv_bs, sink_blocks, recent_blocks, engage_blocks * kv_bs,
-            (scores_sz + bt_sz + ctx_sz) / 1024.0);
+            sz.total() / 1024.0);
     }
 }
 

@@ -1,4 +1,7 @@
 #include "exec/workspace_sizes.h"
+
+#include "core/config/attention.h"
+#include "exec/sparse_attn_geometry.h"
 #include "exec/dequant_cap.h"
 
 #include "exec/forward_rows.h"
@@ -91,12 +94,12 @@ std::string ExecT2Demand::describe() const {
         buf, sizeof(buf),
         "mmvq %.1f + nvfp4 %.1f + sample %.1f + pen %.1f + moe %.2f + fp8red %.2f + quant %.2f "
         "+ splitk %.2f + mla %.1f + dry %.2f + cublas %.1f + grpstage %.2f + imma %.1f + chunkcap %.1f "
-        "+ smallm %.2f + par %.2f + ra2 %.1f + apa %.1f + apakv %.1f MiB",
+        "+ smallm %.2f + par %.2f + ra2 %.1f + apa %.1f + apakv %.1f + sparse %.2f MiB",
         mmvq_scratch / kMiB, nvfp4_dequant / kMiB, sample_scratch / kMiB, penalty_counts / kMiB,
         moe_arrays / kMiB, fp8_reduction / kMiB, quant_scratch / kMiB, splitk_scratch / kMiB,
         mla_scratch / kMiB, dry_penalty / kMiB, cublas_workspace / kMiB, grouped_staging / kMiB,
         imma_scratch / kMiB, chunk_capture / kMiB, smallm_scratch / kMiB, parallel_block / kMiB,
-        ra2_scratch / kMiB, apa_scratch / kMiB, apa_kv_states / kMiB);
+        ra2_scratch / kMiB, apa_scratch / kMiB, apa_kv_states / kMiB, sparse_scratch / kMiB);
     return buf;
 }
 
@@ -401,6 +404,23 @@ static size_t ra2_scratch_demand(const ExecShape& shape, int t, int max_seq_len)
            kTakeAlign;
 }
 
+// Sparse attention scratch, the two takes in allocate_auxiliary_buffers: 3 + 4 slabs.
+static size_t sparse_scratch_demand(const ExecShape& shape, int ctx, int logit_tokens) {
+    const int kv_bs = shape.kv_block_size > 0 ? shape.kv_block_size : 16;
+    size_t bytes = 0;
+    if (shape.sparse_topk_tokens > 0) {
+        const SparseGeometry g = sparse_geometry(shape.sparse_topk_tokens, cfg::kSparseSinkTokens,
+                                                 cfg::kSparseRecentTokens, cfg::kSparseMinCtx, ctx, kv_bs);
+        bytes += sparse_decode_scratch(g, logit_tokens).total() + (3 * kTakeAlign);
+    }
+    if (shape.sparse_prefill_topk_tokens > 0) {
+        const SparseGeometry g = sparse_geometry(shape.sparse_prefill_topk_tokens, cfg::kSparseSinkTokens,
+                                                 cfg::kSparsePrefillRecentTokens, 0, ctx, kv_bs);
+        bytes += sparse_prefill_scratch(g).total() + (4 * kTakeAlign);
+    }
+    return bytes;
+}
+
 ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
     ExecT2Demand out;
     const int t = exec_max_tokens(shape, max_seq_len);
@@ -590,6 +610,8 @@ ExecT2Demand exec_t2_demand(const ExecShape& shape, int max_seq_len) {
                             (static_cast<size_t>(t) * sizeof(float)) + (4 * kTakeAlign);
     }
 
+    out.sparse_scratch = sparse_scratch_demand(shape, max_seq_len > 0 ? max_seq_len : t, logit_tokens);
+
     return out;
 }
 
@@ -605,6 +627,8 @@ ExecT2Demand exec_t2_demand(const Model& model, const ExecPlanInputs& in) {
     shape.ra2_prefill = in.ra2_prefill;
     shape.apa_prefill = in.apa_prefill;
     shape.apa_tile_cache = in.apa_tile_cache;
+    shape.sparse_topk_tokens = in.sparse_topk_tokens;
+    shape.sparse_prefill_topk_tokens = in.sparse_prefill_topk_tokens;
     return exec_t2_demand(shape, in.max_seq_len);
 }
 
