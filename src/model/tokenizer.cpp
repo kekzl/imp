@@ -7,6 +7,7 @@
 #include "core/utf8.h"
 #include "model/unicode_class.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <climits>
@@ -308,18 +309,14 @@ static const uint32_t BYTE_TO_CODEPOINT[256] = {
     255,
 };
 
-// Reverse mapping: codepoint -> byte value (built once)
-static uint8_t CODEPOINT_TO_BYTE[324];
-static bool CODEPOINT_TABLE_INIT = false;
-
-static void init_codepoint_table() {
-    if (CODEPOINT_TABLE_INIT)
-        return;
-    for (int b = 0; b < 256; b++) {
-        CODEPOINT_TO_BYTE[BYTE_TO_CODEPOINT[b]] = static_cast<uint8_t>(b);
-    }
-    CODEPOINT_TABLE_INIT = true;
-}
+// Reverse mapping: codepoint -> byte value, -1 where no byte maps (a space, a newline).
+static const std::array<int16_t, 324> CODEPOINT_TO_BYTE = [] {
+    std::array<int16_t, 324> t{};
+    t.fill(-1);
+    for (int b = 0; b < 256; b++)
+        t[BYTE_TO_CODEPOINT[b]] = static_cast<int16_t>(b);
+    return t;
+}();
 
 // Convert a single byte to its GPT2 Unicode character (UTF-8 encoded)
 static std::string byte_to_gpt2(uint8_t byte) { return codepoint_to_utf8(BYTE_TO_CODEPOINT[byte]); }
@@ -328,7 +325,6 @@ std::string gpt2_byte_piece(uint8_t byte) { return byte_to_gpt2(byte); }
 // Convert a UTF-8 character (from GPT2 encoding) back to the original byte
 // Returns -1 if not a valid GPT2 byte-encoded character
 static int gpt2_to_byte(const char* s, int len) {
-    init_codepoint_table();
     uint32_t cp = 0;
     if (len == 1) {
         cp = static_cast<uint8_t>(s[0]);
@@ -1206,7 +1202,6 @@ std::string Tokenizer::decode_spm_token(int32_t token) const {
 // ---- Decode (GPT2 byte-level) ----
 
 std::string Tokenizer::decode_gpt2(const std::vector<int32_t>& tokens) const {
-    init_codepoint_table();
     std::string result;
     for (int32_t tok : tokens) {
         result += decode_gpt2_token(tok);
@@ -1228,12 +1223,9 @@ std::string Tokenizer::decode_gpt2_token(int32_t token) const {
             len = 1;
 
         int byte_val = gpt2_to_byte(piece.data() + i, len);
-        if (byte_val >= 0) {
-            decoded += static_cast<char>(byte_val);
-        } else {
-            // Not a GPT2 byte-encoded char, pass through
-            decoded += piece.substr(i, len);
-        }
+        if (byte_val < 0)
+            return piece;  // an added token is plain text: HF's ByteLevel decoder keeps the whole piece
+        decoded += static_cast<char>(byte_val);
         i += len;
     }
 

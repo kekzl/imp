@@ -184,6 +184,21 @@ TEST(CheckpointLimits, DeclaredDimensionsAreRefusedNotClamped) {
 // #1612 - shard names out of index.json are paths
 // ---------------------------------------------------------------------------
 
+TEST(CheckpointLimits, MoreActiveThanDeclaredExpertsAreRefused) {
+    ModelConfig cfg;
+    std::string err;
+    cfg.n_experts = 8;
+    for (const int k : {0, 2, 8}) {
+        cfg.n_experts_active = k;
+        EXPECT_TRUE(validate_declared_dimensions(cfg, &err)) << k << ": " << err;
+    }
+    for (const int k : {-1, 9, 1 << 30}) {
+        cfg.n_experts_active = k;
+        EXPECT_FALSE(validate_declared_dimensions(cfg, &err)) << k;
+        EXPECT_NE(err.find("active expert count"), std::string::npos) << err;
+    }
+}
+
 TEST(CheckpointLimits, ShardNameMustBeABareFilename) {
     EXPECT_TRUE(safetensors_shard_name_is_safe("model-00001-of-00008.safetensors"));
 

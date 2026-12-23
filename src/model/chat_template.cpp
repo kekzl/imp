@@ -461,24 +461,11 @@ void ChatTemplate::open_answer_(const Tokenizer& tok, std::vector<int32_t>& toke
 // Build Jinja2 messages array from ChatMessages
 // ---------------------------------------------------------------------------
 
-// Message text as the Muse template renders it (its `esc` macro).
-static std::string muse_escaped(std::string s) {
-    static constexpr std::pair<std::string_view, std::string_view> kEsc[] = {{"<|", "< |"},
-                                                                             {"<image>", "< image>"},
-                                                                             {"<video>", "< video>"}};
-    for (const auto& [from, to] : kEsc)
-        for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += to.size())
-            s.replace(p, from.size(), to);
-    return s;
-}
-
-// cut_after_final_content on the mark-free text; a marked render keeps its marks, open ones closed.
-static std::string cut_final(const std::string& rendered, ChatTemplateFamily family,
-                             const std::string& content) {
-    const std::string final_content = family == ChatTemplateFamily::MUSE ? muse_escaped(content) : content;
+// cut_at_final_tag on the mark-free text; a marked render keeps its marks, open ones closed.
+static std::string cut_final(const std::string& rendered) {
     if (!DataMarkScope::active())
-        return ChatTemplate::cut_after_final_content(rendered, final_content);
-    const std::string cut = ChatTemplate::cut_after_final_content(strip_data_marks(rendered), final_content);
+        return ChatTemplate::cut_at_final_tag(rendered);
+    const std::string cut = ChatTemplate::cut_at_final_tag(strip_data_marks(rendered));
     return cut.empty() ? cut : cut_marked(rendered, cut.size());
 }
 
@@ -586,7 +573,8 @@ std::string ChatTemplate::render_jinja(const Tokenizer& tok, const std::vector<C
 
     // Build Jinja2 context
     jinja::Context ctx;
-    ctx["messages"] = jinja::Value(build_jinja_messages(msgs, suppress_thinking && !own_think_switch_));
+    ctx["messages"] = jinja::Value(
+        build_jinja_messages(cont ? tag_final_content(msgs) : msgs, suppress_thinking && !own_think_switch_));
     // HF apply_chat_template passes tools=None: `tools is defined` holds without tools (#2269).
     ctx["tools"] = jinja::Value();
     ctx["add_generation_prompt"] = jinja::Value(add_generation_prompt && !cont);
@@ -614,7 +602,7 @@ std::string ChatTemplate::render_jinja(const Tokenizer& tok, const std::vector<C
         return {};
     }
     if (cont) {
-        rendered = cut_final(rendered, family_, msgs.back().content);
+        rendered = cut_final(rendered);
         if (rendered.empty()) {
             IMP_LOG_WARN(
                 "Jinja2 render dropped the final assistant text; continuing after the generation prompt");
@@ -718,11 +706,12 @@ std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const st
     }
 
     // Build context
+    const bool cont = continuing_(msgs);
     jinja::Context ctx;
-    ctx["messages"] = jinja::Value(build_jinja_messages(msgs, suppress_thinking && !own_think_switch_));
+    ctx["messages"] = jinja::Value(
+        build_jinja_messages(cont ? tag_final_content(msgs) : msgs, suppress_thinking && !own_think_switch_));
     ctx["tools"] = jinja::Value(std::move(tools_arr));
     ctx["tool_choice"] = jinja::Value(tool_choice);
-    const bool cont = continuing_(msgs);
     ctx["add_generation_prompt"] = jinja::Value(add_generation_prompt && !cont);
     // Same defaults rationale as apply_jinja, tools-aware path. Default enable_thinking=true
     // when tools are present: Gemma-4 emits tool_calls via a thought-channel decision, and the
@@ -746,7 +735,7 @@ std::string ChatTemplate::render_jinja_with_tools(const Tokenizer& tok, const st
         return {};
     }
     if (cont) {
-        rendered = cut_final(rendered, family_, msgs.back().content);
+        rendered = cut_final(rendered);
         if (rendered.empty())
             return {};  // caller falls back to the text tool prompt, whose apply() continues
     }
