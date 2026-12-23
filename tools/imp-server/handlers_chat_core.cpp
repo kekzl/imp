@@ -480,11 +480,12 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         ids.erase(std::remove(ids.begin(), ids.end(), ctx.snap.think_start_id), ids.end());
     }
 
-    // Injects an implicit stop on hallucinated turn boundaries ("Human\n") that thinking models emit
-    // at high temperature, only when the caller supplied no stop sequences. Skipped under ignore_eos
-    // (a benchmark run past EOS would stop early).
+    // Injects an implicit stop on hallucinated turn boundaries that thinking models emit at high
+    // temperature (the whole marker: "\nHuman" alone cut "Human rights ..."), only when the caller supplied
+    // no stop sequences. Skipped under ignore_eos (a benchmark run past EOS would stop early).
     if (ctx.snap.is_think_model && ctx.params.stop_sequences.empty() && !ctx.params.ignore_eos) {
-        ctx.params.stop_sequences.emplace_back("\nHuman");
+        ctx.params.stop_sequences = {"\nHuman:", "\nHuman\n"};
+        ctx.params.implicit_stops = true;
     }
 
     // force_thinking stamps enable_thinking=true into the Jinja render so a template defaulting to a

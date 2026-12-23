@@ -85,6 +85,7 @@ struct ChatRequestParams : SamplingFields {
     bool continue_final = false;
     // Stop sequences
     std::vector<std::string> stop_sequences;
+    bool implicit_stops = false;  // stop_sequences are the server's turn markers, not the client's
     size_t max_stop_len = 0;
     // Logit bias / format
     std::vector<std::pair<int32_t, float>> logit_bias;

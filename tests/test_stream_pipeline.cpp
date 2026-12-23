@@ -114,18 +114,18 @@ TEST(Holdback, HoldsBackPotentialPartialPrefix) {
     EXPECT_EQ(d.flush_len, 5u);  // emits "hello", holds "ST"
 }
 
-// The implicit "\nHuman" stop of think models held the last 5 bytes of every reply, so the
+// The implicit "\nHuman:" stop of think models held the last 5 bytes of every reply, so the
 // first content delta ("Based") waited one decode step for the next token (Qwen4: +5-16 ms).
 TEST(Holdback, TailThatCannotStartAStopFlushesWhole) {
-    auto d = holdback_decision("Based", 6, {"\nHuman"});
+    auto d = holdback_decision("Based", 7, {"\nHuman:"});
     EXPECT_FALSE(d.complete_match);
     EXPECT_EQ(d.flush_len, 5u);
 }
 
 TEST(Holdback, HoldsOnlyTheLongestStopPrefixTail) {
-    auto d = holdback_decision("Done.\nHu", 6, {"\nHuman"});
+    auto d = holdback_decision("Done.\nHu", 7, {"\nHuman:"});
     EXPECT_EQ(d.flush_len, 5u);  // holds "\nHu"
-    auto d2 = holdback_decision("a\nb", 6, {"\nHuman"});
+    auto d2 = holdback_decision("a\nb", 7, {"\nHuman:"});
     EXPECT_EQ(d2.flush_len, 3u);  // "\nb" is no prefix: nothing held
     auto d3 = holdback_decision("xSTOPS", 5, {"STOP", "STOPS!"});
     EXPECT_TRUE(d3.complete_match);  // a complete stop wins over a longer pending one
@@ -134,9 +134,9 @@ TEST(Holdback, HoldsOnlyTheLongestStopPrefixTail) {
 
 TEST(Holdback, StopSplitAcrossPiecesStillStops) {
     StreamSim sim;
-    const std::vector<std::string> stops = {"\nHuman"};
+    const std::vector<std::string> stops = {"\nHuman:"};
     for (const char* p : {"Hi", " there", "\n", "Hu", "man", ": more"})
-        sim.feed(p, 6, stops);
+        sim.feed(p, 7, stops);
     sim.finish();
     EXPECT_TRUE(sim.stopped);
     EXPECT_EQ(sim.emitted, "Hi there");
@@ -144,12 +144,12 @@ TEST(Holdback, StopSplitAcrossPiecesStillStops) {
 
 TEST(Holdback, FalseStopPrefixIsReleasedOnTheNextPiece) {
     StreamSim sim;
-    const std::vector<std::string> stops = {"\nHuman"};
-    sim.feed("Line one", 6, stops);
+    const std::vector<std::string> stops = {"\nHuman:"};
+    sim.feed("Line one", 7, stops);
     EXPECT_EQ(sim.emitted, "Line one");
-    sim.feed("\nHu", 6, stops);
+    sim.feed("\nHu", 7, stops);
     EXPECT_EQ(sim.emitted, "Line one");
-    sim.feed("go", 6, stops);
+    sim.feed("go", 7, stops);
     EXPECT_EQ(sim.emitted, "Line one\nHugo");
     EXPECT_FALSE(sim.stopped);
 }
@@ -280,7 +280,7 @@ TEST(StreamEquality, WithStopMatchesNonStreamTruncation) {
     // (handlers.cpp: output_text.substr(0, pos)). The streamed concatenation
     // must equal that same truncation.
     std::vector<std::string> pieces = {"answer: 42", "\nHuman: more"};
-    std::vector<std::string> stops = {"\nHuman"};
+    std::vector<std::string> stops = {"\nHuman:"};
     size_t msl = stops[0].size();
 
     // Non-stream reference: build full text, cut at first stop.

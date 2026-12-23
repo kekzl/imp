@@ -561,4 +561,38 @@ inline TurnToolCalls parse_tool_calls_at_finish(imp::ChatTemplateFamily family, 
     return {std::move(pre), std::move(calls), finish};
 }
 
+// Stop matching for a reply built whole: like the stream, it sees the answer without its tool calls.
+// Harmony and Muse carry calls outside the answer text, which passes unchanged there.
+class AnswerOutsideCalls {
+public:
+    AnswerOutsideCalls(bool has_tools, imp::ChatTemplateFamily family)
+        : active_(has_tools && family != imp::ChatTemplateFamily::HARMONY &&
+                  family != imp::ChatTemplateFamily::MUSE),
+          filter_(family) {}
+
+    // `answer` is the text so far and only ever grows.
+    const std::string& outside_calls(const std::string& answer) {
+        if (!active_)
+            return answer;  // NOLINT(bugprone-return-const-ref-from-parameter): used at once
+        if (answer.size() > seen_)
+            for (auto& seg : filter_.feed(answer.substr(seen_)))
+                if (seg.kind == StreamToolCallFilter::Segment::Kind::TEXT)
+                    text_ += seg.text;
+        seen_ = std::max(seen_, answer.size());
+        return text_;
+    }
+
+    // Ends `text` before the stop that was just matched. With tools that is its last occurrence: an
+    // earlier one is an argument of a call.
+    void cut_at(std::string& text, const std::string& stop) const {
+        text.resize(std::min(text.size(), active_ ? text.rfind(stop) : text.find(stop)));
+    }
+
+private:
+    bool active_;
+    StreamToolCallFilter filter_;
+    size_t seen_ = 0;
+    std::string text_;
+};
+
 }  // namespace imp::server

@@ -728,3 +728,29 @@ TEST(ToolCallDelimiters, StreamAndWholeTextFindTheSameCalls) {
         }
     }
 }
+
+// A stop string inside a call's arguments does not end a reply built whole: the stream never saw it there.
+TEST(AnswerOutsideCalls, StopInsideACallIsIgnoredAndTheTextAfterItIsCut) {
+    const std::string call =
+        "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"q\": \"a END b\"}}\n</tool_call>";
+    const std::string reply = "Look. " + call + " done END rest";
+    for (size_t step : {size_t{1}, size_t{7}, reply.size()}) {
+        imp::server::AnswerOutsideCalls answer(/*has_tools=*/true, ChatTemplateFamily::CHATML);
+        std::string raw;
+        bool matched = false;
+        for (size_t at = 0; at < reply.size() && !matched; at += step) {
+            raw += reply.substr(at, step);
+            matched = imp::stream::holdback_decision(answer.outside_calls(raw), 0, {"END"}).complete_match;
+            if (matched)
+                EXPECT_GT(raw.size(), reply.rfind("END")) << step;
+        }
+        ASSERT_TRUE(matched) << step;
+        answer.cut_at(raw, "END");
+        EXPECT_EQ(raw, "Look. " + call + " done ") << step;
+    }
+    imp::server::AnswerOutsideCalls plain(/*has_tools=*/false, ChatTemplateFamily::CHATML);
+    EXPECT_EQ(plain.outside_calls(call), call);
+    std::string text = "a END b END";
+    plain.cut_at(text, "END");
+    EXPECT_EQ(text, "a ");
+}

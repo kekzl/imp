@@ -202,7 +202,7 @@ class TestStreamingToolCalls:
         assert "path" in args and "content" in args
 
     def test_text_before_a_call_streams_whole(self, model, is_mock):
-        """#2807: on a think model the server's "\\nHuman" stop held the last 5 bytes of the
+        """#2807: on a think model the server's "\\nHuman:" stop held the last 5 bytes of the
         text before a call, and they never went out ("/work." streamed as "/wo")."""
         if is_mock:
             pytest.skip("mock server does not implement streaming tool calls")

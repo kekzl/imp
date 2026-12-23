@@ -256,10 +256,11 @@ bool run_anthropic_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, Ser
     // Close any block still open.
     stop_block();
 
+    const std::string client_stop = ctx.params.implicit_stops ? std::string() : res.stop_sequence;
     // Map finish_reason -> Anthropic stop_reason, through the same function the
     // non-streaming builder uses. This copy passed "capacity" through verbatim
     // (#1552) and could not report a stop-sequence match (#1550).
-    const std::string stop_reason = anth::anthropic_stop_reason(res.finish, !res.stop_sequence.empty());
+    const std::string stop_reason = anth::anthropic_stop_reason(res.finish, !client_stop.empty());
 
     // #1553: a fault that ends the stream emits an `error` event, not a fake completed turn - a
     // server timeout used to arrive as stop_reason "max_tokens" (indistinguishable from budget
@@ -301,7 +302,7 @@ bool run_anthropic_stream_(httplib::DataSink& sink, ChatRequestContext& ctx, Ser
     // its Anthropic enum (client compatibility). Same condition and same value
     // as the OpenAI dialect's `imp_finish_detail` on the final chunk.
     json delta = {{"stop_reason", stop_reason},
-                  {"stop_sequence", res.stop_sequence.empty() ? json(nullptr) : json(res.stop_sequence)}};
+                  {"stop_sequence", client_stop.empty() ? json(nullptr) : json(client_stop)}};
     attach_reasoning_finish_detail(delta, res.tool_calls_emitted, !res.content_emitted,
                                    res.n_reasoning_tokens > 0);
     if (delta.contains("imp_finish_detail"))
