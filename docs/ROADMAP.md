@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-211), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-212), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -84,6 +84,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-207 | Qwen4 loaded with ~29.0 GiB free or less kept 3.3 GiB of duplicate F16 weights (their 32 MiB rebuild scratch was refused at 93 MiB free) and then admitted no request | DONE | Phase 4b releases the LM head source first, scratch without the headroom check; `Qwen4PipelineParity.*`: main 3 of 9 loads stuck, now 0 of 9 at 28065-29185 MiB free |
 | B-209 | conversions that lost data: a stop string inside a tool argument dropped the call (non-stream), a line starting with "Human" ended think-model replies, `/v1/responses` passed content-part tool outputs as JSON text and echoed fixed tool fields, `reasoning_content` beside content parts was dropped | DONE | `AnswerOutsideCalls`, `push_tool_output`, `implicit_stops`; `AnswerOutsideCalls.*`, `ResponsesTransform.ToolOutputParts*`, `AssistantHistory.*` |
 | B-210 | GPU gates with a wrong verdict: alloc-interpose and the Qwen4 answer gate passed on a server that answered nothing; a game started mid-run turned the rows beside it red; an idle desktop above 3000 MiB failed the I2 row; `verify-ab` compared a branch behind main with the newer main; a `Dockerfile` change selected no gate | DONE | `require_served`, `stop_if_busy` (status `error`, "not measured"), `require_free_gpu.sh` in `check_alloc_interpose.sh`; `tests/test_gate_liveness.sh` (5 of 7 fail on the old scripts), `tests/test_gpu_gates.sh` |
+| B-211 | prefix-cache reuse: a host-tier restore did not wait for a cancelled prefill chunk still writing the same blocks (wrong KV, kept under the prompt's hash); blocks a live request holds counted as reclaimable after a session closed; `cache_control` pinned an unfindable duplicate | DONE | `order_restores_after_compute_`, `findable_blocks_`; `KVHostSpillGpuTest.RestoreWaits*` (3 of 3 dtypes red before), `KVSessionPins.ClosedSession*`, `PinOfADuplicate*` |
 
 ## Not gaps
 

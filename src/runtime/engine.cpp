@@ -570,6 +570,7 @@ bool Engine::init(std::shared_ptr<Model> model, const EngineConfig& config) {
     // Optional tier: false = off (budget 0, or logged with the reason); serving runs without it.
     (void)kv_manager_->enable_host_spill(
         static_cast<size_t>(std::max(0, runtime_config_.kv_cache->host_spill_mb)) << 20, spill_auto);
+    kv_manager_->set_compute_stream(stream_);
     kv_pressure_.wire(scheduler_.get());
     executor_->set_ffn_graphs_enabled(rt_.cuda_graphs);
     serial_.graphs().set_short_max(runtime_config_.runtime.prefill_graph_prewarm);

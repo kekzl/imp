@@ -71,6 +71,42 @@ TEST(KVSessionPins, EvictionTakesUnpinnedLruFirst) {
     EXPECT_EQ(mgr->pins().num_pinned_blocks(), 2);
 }
 
+// Seq 5 still reads the session's 4 blocks when the session closes: they are not reclaimable. Counted as
+// such, the next admission emptied the whole prefix cache and still found no block.
+TEST(KVSessionPins, ClosedSessionDoesNotOfferBlocksALiveRequestHolds) {
+    auto mgr = MakeManager(8);
+    mgr->set_prefix_caching_enabled(true);
+    mgr->pins().set_pin_budget_blocks(4);
+    SessionTurn(mgr.get(), 0, "A", 4, 100, 0);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(5, Tokens(4, 100)), 4);
+    ASSERT_EQ(SessionTurn(mgr.get(), 1, "A", 4, 100, 1), 4);
+    ASSERT_EQ(mgr->allocate_blocks_with_prefix(6, Tokens(4, 1000)), 0);
+    mgr->pins().close_session("A");
+    EXPECT_EQ(mgr->num_reclaimable_cached_blocks(), 0);
+    EXPECT_FALSE(mgr->can_allocate(1));
+    mgr->register_block_hashes(5, Tokens(4, 100));
+    mgr->free_sequence(5);
+    EXPECT_EQ(mgr->num_reclaimable_cached_blocks(), 4) << "the last holder hands them to the cache";
+}
+
+// Two requests compute the same prompt at once: only the first copy is findable, so both pins hold it.
+TEST(KVSessionPins, PinOfADuplicateHoldsTheFindableCopy) {
+    auto mgr = MakeManager(16);
+    mgr->set_prefix_caching_enabled(true);
+    mgr->pins().set_pin_budget_blocks(4);
+    const auto prompt = Tokens(4, 100);
+    for (int seq : {0, 1})
+        ASSERT_EQ(mgr->allocate_blocks_with_prefix(seq, prompt), 0);
+    for (int seq : {0, 1})
+        mgr->register_block_hashes(seq, prompt);
+    for (int seq : {0, 1}) {
+        mgr->pin_prefix(seq, 4);
+        mgr->free_sequence(seq);
+    }
+    ASSERT_EQ(SessionTurn(mgr.get(), 2, nullptr, 12, 5000, 0), 0);
+    EXPECT_EQ(mgr->allocate_blocks_with_prefix(3, prompt), 4);
+}
+
 TEST(KVSessionPins, NextTurnReplacesThePin) {
     auto mgr = MakeManager(16);
     mgr->set_prefix_caching_enabled(true);

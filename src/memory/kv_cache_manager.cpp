@@ -142,7 +142,9 @@ void KVCacheManager::free_sequence(int seq_id) {
             // Pinned blocks: keep alive with ref_count=1, add to cached LRU
             // so num_cached_blocks() reports them, but do NOT count as
             // reclaimable (pinned blocks cannot be evicted until unpinned).
-            if (!cached_blocks_map_.contains(block_id)) {
+            // Shared with a live sequence: this reference drops, the last holder moves its own. Listed
+            // here it would count as reclaimable at unpin, and reclaiming it frees nothing.
+            if (!cached_blocks_map_.contains(block_id) && cache_->ref_count(block_id) == 1) {
                 // The cache does not own this block yet: MOVE this sequence's
                 // reference into it. Same refcount as before, now held by an
                 // owner rather than retained by an omitted free.
@@ -670,14 +672,29 @@ void KVCacheManager::refresh_pin_budget_() {
     pins_.set_pin_budget_blocks(pin_budget_pct_ > 0 ? std::max(1, static_cast<int>(share)) : 0);
 }
 
+std::vector<int> KVCacheManager::findable_blocks_(int seq_id) const {
+    std::vector<int> blocks = block_table(seq_id);
+    const auto it = seq_block_hashes_.find(seq_id);
+    if (it == seq_block_hashes_.end())
+        return blocks;
+    for (size_t i = 0; i < std::min(blocks.size(), it->second.size()); ++i) {
+        if (blocks[i] < 0 || bindings_.has_binding(blocks[i]))
+            continue;
+        const int primary = bindings_.primary(it->second[i]);
+        if (primary >= 0 && cache_->ref_count(primary) > 0)
+            blocks[i] = primary;
+    }
+    return blocks;
+}
+
 void KVCacheManager::pin_prefix(int seq_id, int num_blocks) {
     refresh_pin_budget_();
-    pins_.pin(seq_id, block_table(seq_id), num_blocks);
+    pins_.pin(seq_id, findable_blocks_(seq_id), num_blocks);
 }
 
 void KVCacheManager::pin_session(const std::string& session_id, int seq_id, int num_blocks, int64_t now_ms) {
     refresh_pin_budget_();
-    pins_.pin_session(session_id, block_table(seq_id), num_blocks, now_ms);
+    pins_.pin_session(session_id, findable_blocks_(seq_id), num_blocks, now_ms);
 }
 
 int KVCacheManager::release_idle_pins() {
