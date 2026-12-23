@@ -475,7 +475,6 @@ void DecodeGraphRunner::collect_in_flight(bool successor_enqueued) {
             req->release_pending = true;
             bd.deferred_release.push_back({req, successor_enqueued});
         }
-        svc_.kv_manager->touch(req->id);
     }
 }
 

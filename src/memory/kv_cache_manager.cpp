@@ -89,12 +89,6 @@ bool KVCacheManager::allocate_blocks(int seq_id, int num_blocks) {
         blocks.push(std::move(ref));
     }
 
-    // Make sure the sequence is tracked in the LRU list.
-    if (!lru_map_.contains(seq_id)) {
-        lru_order_.push_back(seq_id);
-        lru_map_[seq_id] = std::prev(lru_order_.end());
-    }
-
     return true;
 }
 
@@ -189,13 +183,6 @@ void KVCacheManager::free_sequence(int seq_id) {
 
     // SWA table: free every live SWA-group block (never hashed/pinned/shared).
     swa_.release(seq_id);
-
-    // Remove from LRU tracking.
-    auto lru_it = lru_map_.find(seq_id);
-    if (lru_it != lru_map_.end()) {
-        lru_order_.erase(lru_it->second);
-        lru_map_.erase(lru_it);
-    }
 }
 
 const std::vector<int>& KVCacheManager::block_table(int seq_id) const {
@@ -207,41 +194,6 @@ const std::vector<int>& KVCacheManager::block_table(int seq_id) const {
 }
 
 int KVCacheManager::num_free_blocks() const { return cache_->num_free_blocks(); }
-
-// ─── LRU eviction ────────────────────────────────────────────────────
-
-void KVCacheManager::touch(int seq_id) {
-    auto it = lru_map_.find(seq_id);
-    if (it == lru_map_.end()) {
-        // Sequence is not tracked yet -- add it at the tail.
-        lru_order_.push_back(seq_id);
-        lru_map_[seq_id] = std::prev(lru_order_.end());
-        return;
-    }
-    // Splice to the tail (most recently used).
-    lru_order_.splice(lru_order_.end(), lru_order_, it->second);
-}
-
-int KVCacheManager::evict_lru() {
-    if (lru_order_.empty())
-        return -1;
-
-    // Skip pinned sequences, find the first unpinned LRU victim. Every lru_order_ entry is
-    // LIVE (free_sequence removes finished ones) and imp has no recompute-on-resume path, so
-    // freeing a live sequence's KV here corrupts it. The engine no longer calls this to make
-    // room under KV pressure (it reject-newests instead); kept as a manager primitive + unit
-    // test. Do NOT reintroduce engine-side eviction of live sequences without a
-    // preempt-and-recompute path.
-    for (auto it = lru_order_.begin(); it != lru_order_.end(); ++it) {
-        int candidate = *it;
-        if (pins_.has_owner(candidate))
-            continue;
-        free_sequence(candidate);  // also removes from lru_order_ / lru_map_
-        return candidate;
-    }
-
-    return -1;  // All sequences are pinned.
-}
 
 void KVCacheManager::set_decode_reservation(int seq_id, int total_blocks) {
     if (total_blocks <= 0) {
@@ -267,11 +219,8 @@ bool KVCacheManager::can_allocate(int num_blocks) const {
         return true;
 
     // Free pool + reclaimable cached blocks (O(1) via counter), minus what running
-    // sequences have already been promised and not yet written. Deliberately no second
-    // source: the old slow path also added live LRU sequences' blocks, which evict_lru()
-    // would have to free, but evict_lru() has no production caller (freeing a live
-    // sequence's KV corrupts it, no recompute path). That predicate answered "there is room"
-    // with memory that never comes back (#1635).
+    // sequences have already been promised and not yet written. Live sequences
+    // are no source: freeing one corrupts it, there is no recompute path (#1635).
     const int available = cache_->num_free_blocks() + reclaimable_cached_count_ -
                           outstanding_reserved_blocks();
     return available >= num_blocks;
@@ -454,12 +403,6 @@ int KVCacheManager::allocate_blocks_with_prefix(int seq_id, std::span<const int3
                 hashes.push_back(0);  // Partial block, not cacheable.
             }
         }
-    }
-
-    // Track in LRU.
-    if (!lru_map_.contains(seq_id)) {
-        lru_order_.push_back(seq_id);
-        lru_map_[seq_id] = std::prev(lru_order_.end());
     }
 
     if (reused_blocks > 0) {
@@ -706,7 +649,7 @@ BlockRef KVCacheManager::acquire_block_with_eviction_() {
         if (ref)
             return ref;
     }
-    return BlockRef();  // Caller should try evict_lru() if needed.
+    return BlockRef();
 }
 
 // ─── Prefix block pinning (KvPinSet holds the overlay) ───────────

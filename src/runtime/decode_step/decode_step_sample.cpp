@@ -458,8 +458,6 @@ void DecodeStep::decode_append_row_(std::shared_ptr<Request>& req, int32_t next_
             teardown_.finish(req);
         }
     }
-
-    svc_.kv_manager->touch(req->id);
 }
 
 bool DecodeStep::phrase_after_append_(Request& req, cudaStream_t stream) {

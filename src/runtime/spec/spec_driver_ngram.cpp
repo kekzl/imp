@@ -112,12 +112,6 @@ void settle_slab_at_stop(Request& req, const InferenceState& state, SSMState* ss
         req.recurrent_slab_ahead = true;
 }
 
-// A finished request's sequence is freed: touch() would re-add a dead id to the LRU.
-void touch_if_live(KVCacheManager& kv, const Request& req) {
-    if (req.status != RequestStatus::FINISHED)
-        kv.touch(req.id);
-}
-
 // Eager hybrid replay: stage kv_len = p0 + 1 + matched (spec_replay_kv_len) and return it.
 int stage_eager_replay_kv_len(int* d_ctx_len, int p0, int chunk_pad, int matched, cudaStream_t stream) {
     const int kv_len = spec_replay_kv_len(/*graph_replay=*/false, p0, chunk_pad, matched);
@@ -1075,7 +1069,6 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     const auto [matched, emitted] = st.acc;
     // Row j ran at context p0 + 1 + j and gave token j.
     graph_.step1_attn_plan = decode_attn_plan_raised(graph_.step1_attn_plan, ch.p0 + emitted);
-    touch_if_live(kvm, *req);
 
     commit_mc_winner(svc_.kv_cache, kvm, ch, st.mc_row0, matched, *req, other_stream_may_reuse, stream);
 

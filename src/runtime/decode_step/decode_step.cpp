@@ -425,8 +425,8 @@ bool DecodeStep::decode_kv_exhausted_(std::shared_ptr<Request>& req, int blocks_
         return false;
     // KV exhausted: append_block already reclaimed cached blocks, so
     // the free pool AND all reclaimable cached blocks are empty.
-    // Reject-newest, not LRU eviction: every lru_order_ entry is LIVE
-    // and imp has no recompute path, so evicting one (a current-batch
+    // Reject-newest: every other sequence is LIVE and imp has no
+    // recompute path, so evicting one (a current-batch
     // member, or a still-active sequence beyond max_batch_size) is a
     // use-after-free once it runs. Cancel THIS sequence and leave the
     // others' KV intact; StreamingLLM auto-enable (above) already

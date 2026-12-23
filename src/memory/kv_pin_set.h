@@ -22,8 +22,8 @@ public:
     using OnChange = std::function<void(int block_id, bool pinned)>;
     explicit KvPinSet(OnChange on_change) : on_change_(std::move(on_change)) {}
 
-    // Pin table[0, num_blocks) as owner (holes skipped): never freed by evict_lru(),
-    // reclaim_cached_block(), or free_sequence(). After free_sequence(), pinned blocks stay
+    // Pin table[0, num_blocks) as owner (holes skipped): never freed by reclaim_cached_block()
+    // or free_sequence(). After free_sequence(), pinned blocks stay
     // in the cache pool with ref_count=1 for reuse. Re-pinning the same owner replaces its
     // previous pin set; when a pin budget is set, the oldest pin owners are unpinned (FIFO)
     // until the new pin fits, degrading their blocks to normal cached blocks.
@@ -38,7 +38,6 @@ public:
     void release_owner(int owner);
 
     [[nodiscard]] bool contains(int block_id) const { return pinned_blocks_.contains(block_id); }
-    [[nodiscard]] bool has_owner(int owner) const { return owner_blocks_.contains(owner); }
     [[nodiscard]] int owned_blocks(int owner) const {
         auto it = owner_blocks_.find(owner);
         return it == owner_blocks_.end() ? 0 : static_cast<int>(it->second.size());
