@@ -36,5 +36,5 @@ Status vocabulary as in [`AUDIT_ARCH_2026_11_24.md`](AUDIT_ARCH_2026_11_24.md).
 | C-1 | the unread-key WARN re-parses the printed line: a model directory named `*vision*` or `*audio*` lost it | FIXED (#3696) |
 | C-2 | copies: whole-reply constraint 5x, encoder GEMM literal 6x, JSON field helpers 9x, `call_imp_` writers 12x, E4M3 / BF16 widening, `cuda_ok` 3x, verify attention route 2x | FIXED (#3696) |
 | C-3 | `lm_head_argmax_only` decided by two predicates (`decode_step_forward.cpp`, `forward_decode_async`) | REFUTED: the burst body applies bans and penalties only and checks exactly those |
-| C-4 | `SpecVerifier::snap_rows` repeats which recurrent mixers write later snapshot rows, away from the writers | CONFIRMED, B-187 |
-| C-5 | the DSpark and DFlash2 drafters each build block inputs and store-and-attend; the NVFP4 embedding row decoder exists twice | CONFIRMED-BY-READER, B-187 |
+| C-4 | `SpecVerifier::snap_rows` repeats which recurrent mixers write later snapshot rows, away from the writers | FIXED (B-187): `RecurrentMixer::writes_later_snapshots`, beside the mixer dispatch |
+| C-5 | the DSpark and DFlash2 drafters each build block inputs and store-and-attend; the NVFP4 embedding row decoder exists twice | FIXED (B-187): `enqueue_block_inputs`, `store_and_attend`, `nvfp4_row_to_float` |

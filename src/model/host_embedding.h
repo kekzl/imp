@@ -16,6 +16,10 @@ namespace imp {
 // FP16 bit patterns of n source elements (F32, F16 or BF16), split over `threads` workers.
 void embedding_to_fp16(const void* src, QType q, size_t n, uint16_t* dst, unsigned threads);
 
+// One NVFP4 row: k FP4 codes (low nibble = even column) * E4M3 scale per 16 columns * tensor_scale, FP32.
+void nvfp4_row_to_float(const uint8_t* packed, const uint8_t* scales, float tensor_scale, int64_t k,
+                        float* out);
+
 // NVFP4 table (packed [n, k/2] FP4, low nibble = even column; emb.scales E4M3 [n, k/16]; emb.tensor_scale) ->
 // FP16 [n, k]. rms_eps > 0: every row divided by sqrt(mean(x^2) + rms_eps) before the rounding.
 void nvfp4_embedding_to_fp16(const Tensor& emb, float rms_eps, uint16_t* dst, unsigned threads);
