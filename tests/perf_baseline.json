@@ -3,28 +3,28 @@
   "model": "Qwen3-8B-NVFP4-cortecs",
   "gpu": "NVIDIA GeForce RTX 5090",
   "cuda": "13.5",
-  "commit": "c1be4366+streamk-off",
+  "commit": "a939c50b",
   "vram_total_mb": 32607,
-  "timestamp": "2026-11-14T23:04:21Z",
+  "timestamp": "2026-12-23T21:02:45Z",
   "methodology": "median of 5 trials × 5 reps, 15s cooldown between trials (cuBLAS algo drift resistant); tg128 from the pp512 run (gate-matched, chunk=0); speculative.ngram=false",
   "reps": 5,
   "n_trials": 5,
   "metrics": {
     "prefill_tps": {
-      "pp128": 23539.4,
-      "pp512": 48138.68,
-      "pp4096": 49105.1
+      "pp128": 24405.01,
+      "pp512": 49532.17,
+      "pp4096": 50026.86
     },
     "decode_tps": {
-      "tg128": 283.59
+      "tg128": 311.41
     },
     "memory_mb": {
-      "model_weights": 4960,
-      "own_peak_mb": 6140,
+      "model_weights": 4964,
+      "own_peak_mb": 6112,
       "own_peak_note": "peak device memory this PROCESS allocates after engine init (vram_own_peak_bytes), measured by the verify.sh peak-VRAM gate with --bench-pp 128 --bench-reps 1 --max-tokens 8 --mem-report. Excludes the CUDA primary context (~1680 MiB here) and any neighbour process, so unlike device peak_used it does not move for reasons unrelated to the change under test. Byte-identical across repeat runs."
     },
     "server": {
-      "agg_tps_c8": 1914.02
+      "agg_tps_c8": 2137.79
     },
     "quality": {
       "ppl_corpus_45k": 11.2352
@@ -41,27 +41,27 @@
   },
   "_thresholds_note": "Throughput thresholds were 3%/5% until 2026-08-13 and sat below this host's own between-session movement: the same tree reads 287.63 one day and 276.92 the next at healthy clocks (six quiet runs spanned 278.59-289.77), while three processes within one session agree to 0.16%. Desktop use costs a few percent more. 8% still catches what the gate exists for - the split-K mutation M29 measured -36%. own_peak_mb is byte-identical across repeat runs, so its 10% stays. paired_decode_regression_pct (make verify-ab, scripts/verify_ab.sh, AUDIT_ARCH_2026 H-3) judges the mean paired tg128 delta of this tree against origin/main built into imp:ab-<sha>, alternating pairs in one session, so the between-session movement above cancels. Measured 2026-09-05 on one tree built twice (eb00defe), 6 gate runs x 3 pairs: paired means +0.20 / +0.05 / -0.17 / -0.05 / -0.03 / -0.13 %, single pairs -0.78..+0.48 %, absolute 292.27-295.00 vs 291.72-293.85 tok/s (0.9 % / 0.7 % spread). 2 % is 10x the largest mean and 0 of 6 runs red; it resolves what 8 % cannot (-7.3 % shipped at +0.33 % single-arm, #1270). The single-arm 8 % stays as the coarse net. Rationale: docs/BENCHMARKING.md.",
   "_ppl_note": "ppl_corpus_45k 11.2949 -> 11.2587 on 2026-11-02: gemm.nvfp4_static_act_scale (checkpoint input_global_scale). APA vs this baseline (verify.sh APA gate, not deterministic) reproduces to 4 digits: main 11.2856 vs 11.2949 (-0.08 %), now 11.2357 vs 11.2587 (-0.204 %); apa_ppl_pct 0.2 (implicit) -> 0.25. 11.2587 -> 11.2352 on 2026-11-03: NVFP4 act block scales under 2^-9 clamp to 2^-9 on the prompt path too (were 0); APA 11.2181 vs 11.2352 (-0.152 %).",
-  "_note": "Re-pin 2026-11-15 on c1be4366+streamk-off for gemm.nvfp4_prompt_streamk auto = off on dense NVFP4 (prefix-cache resend bit-equal): pp128 24779.14 -> 23539.4, pp512 50374.39 -> 48138.68, pp4096 50318.99 -> 49105.1, tg128 282.84 -> 283.59, server c8 1899.81 -> 1914.02; the paired A/B on this tree puts the stream-K share at pp512 -2.7 % (docs/DETERMINISM.md), the rest is drift since eb11fbd1. Re-pin 2026-11-03 on eb11fbd1 for gemm.swiglu_quant_epilogue (#3024): pp128 23237.96 -> 24779.14, pp512 45852.06 -> 50374.39, pp4096 44933.37 -> 50318.99, tg128 281.35 -> 282.84, server c8 1855.07 -> 1899.81; first pass pp512 50435.57, pp4096 50325.24, tg128 282.81. Re-pin 2026-10-31 on f26bad0b after CUTLASS (#2931-#2943), cuSOLVER (#2949) and cuBLAS v2 (#2950) left the build: tg128 274.93 -> 281.35, pp128 19210.34 -> 23237.96, pp512 41930.89 -> 45852.06, pp4096 44478.41 -> 44933.37, own_peak 6214 -> 6140 MiB. Second cold-median pass 281.27 / 45752.52; live clocks SM 2843 MHz avg, mem 13801 MHz.",
   "extra_models": {
     "Inkling-2-Mini": {
       "set": [
         "runtime.max_seq_len=81920",
         "runtime.deterministic=true"
       ],
-      "commit": "63ebac13",
-      "timestamp": "2026-11-27T18:20:35Z",
-      "_note": "Re-pin 2026-11-27 on main 63ebac13 (image imp:g4-main, tree 19721159), 3 runs of scripts/inkling_perf.sh at load 2.64 / 3.81 / 3.01, clocks SM 2737-2765 / mem 13801 MHz, median of the run medians: tg128 386.82 -> 403.05 (runs 403.05 / 400.65 / 408.44), pp512 6291.27 -> 6674.69 (6657.97 / 6674.69 / 6679.13). Why: main read +3.6 to +5.6 % tg128 and +5.8 to +6.2 % pp512 above the 70848eb5 row (#3358); 13 commits since (170 src files, none on an Inkling path), drift and those commits not separated. Mutant tg128 x 1.10 = 443.36: make verify-inkling read 411.33 (-7.22 %) and passed; of the 4 run medians 2 fall past -8 %: the 8 % threshold resolves +10 % only half the time. Threshold 8 -> 5 % (decode and prefill) 2026-11-27 in .thresholds of this row: 3 runs on imp:g6a at 1-min load 0.65-1.30 read tg128 -1.92 / -1.97 / +0.36 %, stored x 1.10 (443.36) -8.19 / -9.61 / -9.60 % (red 3 of 3).",
+      "commit": "a939c50b",
+      "timestamp": "2026-12-23T20:58:53Z",
+      "_note": "Re-pin 2026-12-23 on main a939c50b (image tree 23580007), 3 runs of scripts/inkling_perf.sh, median of the run medians: tg128 403.05 -> 437.46 (437.24 / 437.57 / 437.46), pp512 6674.69 -> 7797.04 (7790.77 / 7797.04 / 7809.84). At the old pin a 12 % slower decode still passed the 5 % gate.",
       "methodology": "scripts/inkling_perf.sh (make verify-inkling): median of 3 imp-cli --bench processes, pp512 + tg128 in one process, chunk 0, speculative.ngram=false, lookahead on; runtime.deterministic because the lookahead acceptance follows a non-deterministic token stream: tg128 spread 7.99 % and 23.99 % without it, 1.55 % with it (2026-11-27, 3 processes each)",
       "decode_tps": {
-        "tg128": 403.05
+        "tg128": 437.46
       },
       "prefill_tps": {
-        "pp512": 6674.69
+        "pp512": 7797.04
       },
       "thresholds": {
         "decode_regression_pct": 5,
         "prefill_regression_pct": 5
       }
     }
-  }
+  },
+  "_note": "Re-pin 2026-12-23 on main a939c50b (image tree 23580007), the 2026-11-14 pins had fallen behind: pp128 23539.4 -> 24405.01, pp512 48138.68 -> 49532.17, pp4096 49105.1 -> 50026.86, tg128 283.59 -> 311.41, server c8 1914.02 -> 2137.79 (median of 9 separate runs, 2128.90-2146.75; the script read 1774.70 in a host dip). 9 verify-fast runs on 2026-12-23 read tg128 309.17-311.37, a tenth 295.95."
 }

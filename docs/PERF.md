@@ -52,13 +52,13 @@ because CI has no GPU runner.
 <!-- PERF:BEGIN -->
 | metric | value | threshold |
 |---|---|---|
-| decode tg128 | **283.59 tok/s** | 8 % |
-| prefill pp128 | 23539.4 tok/s | 8 % |
-| prefill pp512 | **48138.68 tok/s** | 8 % |
-| prefill pp4096 | 49105.1 tok/s | 8 % |
-| peak VRAM (own) | 6140 MiB | 10 % |
+| decode tg128 | **311.41 tok/s** | 8 % |
+| prefill pp128 | 24405.01 tok/s | 8 % |
+| prefill pp512 | **49532.17 tok/s** | 8 % |
+| prefill pp4096 | 50026.86 tok/s | 8 % |
+| peak VRAM (own) | 6112 MiB | 10 % |
 
-[PROV: commit=c1be4366+streamk-off date=2026-11-14 hw=RTX5090 model=Qwen3-8B-NVFP4-cortecs quant=NVFP4
+[PROV: commit=a939c50b date=2026-12-23 hw=RTX5090 model=Qwen3-8B-NVFP4-cortecs quant=NVFP4
        cuda=13.5 path=gguf-dp4a cmd=`make verify-fast` n=5x5]
 <!-- PERF:END -->
 
