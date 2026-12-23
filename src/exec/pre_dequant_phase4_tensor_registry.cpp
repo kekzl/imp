@@ -572,8 +572,9 @@ bool QuantPipeline::ensure_released_scratch_(size_t bytes) {
     if (wcache_->released_f16_scratch.bytes() < bytes) {
         const void* const before = wcache_->released_f16_scratch.get();
         wcache_->released_f16_scratch.reset();
-        wcache_->released_f16_scratch = DeviceOwned<void>::allocate(vram_alloc_, bytes,
-                                                                    "released_f16_scratch");
+        wcache_->released_f16_scratch =
+            DeviceOwned<void>::allocate(vram_alloc_, bytes, "released_f16_scratch",
+                                        /*force=*/true);  // frees more than it takes
         // I3: released_source_gemm_ bakes it into captured forwards; grows only in Phase 4b (load).
         (void)bump_graph_epoch_if_moved(before, wcache_->released_f16_scratch.get());
     }
@@ -672,6 +673,14 @@ void QuantPipeline::pre_dequant_phase4b_drop_redundant_sources_(
         try_mark(L.ssm_in, L.ssm_in_id);
         try_mark(L.ssm_out, L.ssm_out_id);
     }
+    // Before the GDN sources: their rebuild scratch needs free VRAM (Qwen4, 93 MiB free: 3.3 GiB stayed).
+    if (mut_model->out_proj_id != kInvalidTensorID)
+        try_mark(mut_model->out_proj_, mut_model->out_proj_id);
+    if (mut_model->tok_emb_id != kInvalidTensorID)
+        try_mark(mut_model->tok_emb_, mut_model->tok_emb_id);
+
+    release_lm_head_source_(stream, free_source);
+
     // GDN bytes no path reads any more:
     // - the F16 input pack: only n == 1 reads it, through its FP8 row-scale sidecar (decode tier FP8);
     // - with host-resident experts or GDN fp8rows, the F16 ssm_in / gdn_gate / ssm_out: M > 32 takes an NVFP4
@@ -756,13 +765,6 @@ void QuantPipeline::pre_dequant_phase4b_drop_redundant_sources_(
             wcache_->dropped_attn_bytes / (1024.0 * 1024.0), released / (1024.0 * 1024.0),
             wcache_->dropped_released_bytes / (1024.0 * 1024.0));
     }
-    if (mut_model->out_proj_id != kInvalidTensorID)
-        try_mark(mut_model->out_proj_, mut_model->out_proj_id);
-    if (mut_model->tok_emb_id != kInvalidTensorID)
-        try_mark(mut_model->tok_emb_, mut_model->tok_emb_id);
-
-    release_lm_head_source_(stream, free_source);
-
     if (marked_count > 0) {
         // Source tensors are now freed (their .data is dangling). release_gpu_-
         // allocation() above already flagged the model as sources-consumed so a
