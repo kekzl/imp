@@ -493,7 +493,8 @@ std::shared_ptr<imp::Request> build_imp_request_(const ChatRequestContext& ctx,
 void send_capacity_error_(httplib::Response& res, const ServerState& state, bool recurrent);
 json capacity_error_envelope_(const ServerState& state, bool recurrent);
 // The one answer for an engine finish that is a refusal or a fault, on every transport (non-stream body,
-// pre-commit stream refusal, streamed error frame): "capacity" 503 capacity_error, "internal_error" 500.
+// pre-commit stream refusal, streamed error frame): "capacity" 503 capacity_error, "internal_error" and a
+// failed image or audio encode 500, an adapter or control vector unloaded while the request waited 404.
 struct EngineFinishError {
     int status = 0;  // 0 = the finish is not an error
     json envelope;   // {"error": {...}}, the OpenAI-dialect body

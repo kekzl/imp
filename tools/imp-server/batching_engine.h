@@ -7,6 +7,7 @@
 #include <optional>
 #include <cuda_runtime_api.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <string>
@@ -38,6 +39,13 @@ struct TokenExtras {
     std::vector<imp::LogitLensLayer> lens;
     std::optional<imp::SaeTokenInfo> sae;  // row 116
 };
+// The delivered logprob data of the first `limit` output positions, in the shape the builders in utils.h
+// take.
+struct DeliveredExtras {
+    std::vector<imp::TokenLogprobInfo> lps;
+    std::vector<std::vector<imp::LogitLensLayer>> lens;
+    std::vector<imp::SaeTokenInfo> sae;
+};
 // The worker's copy of output position i, null without logprobs or before the entry exists.
 std::shared_ptr<const TokenExtras> token_extras(const imp::Request& r, size_t i);
 
@@ -53,6 +61,7 @@ struct ServerRequest {
     std::deque<TokenEvent> token_queue;
     std::vector<std::shared_ptr<const TokenExtras>> extras;  // by output position, token_mutex
     std::atomic<bool> cancelled{false};  // set by HTTP handler to cancel
+    std::atomic<bool> answered{false};   // a `stop` string matched: the worker ends the row (finish_answered)
 
     // Track how many output tokens we have already delivered
     size_t notified_count = 0;
@@ -104,6 +113,19 @@ struct ServerRequest {
         return pos < extras.size() ? extras[pos] : nullptr;
     }
 
+    // extras_at for positions [0, limit), copied: what a non-stream body is built from.
+    DeliveredExtras delivered_extras(size_t limit) {
+        DeliveredExtras out;
+        std::lock_guard<std::mutex> lock(token_mutex);
+        for (size_t i = 0; i < std::min(limit, extras.size()); ++i) {
+            const TokenExtras ex = extras[i] ? *extras[i] : TokenExtras{};
+            out.lps.push_back(ex.lp);
+            out.lens.push_back(ex.lens);
+            out.sae.push_back(ex.sae.value_or(imp::SaeTokenInfo{}));
+        }
+        return out;
+    }
+
     // Push a completion event with no token (called from worker thread)
     void push_finish(const char* reason) {
         think_phase.store(kThinkDone, std::memory_order_release);
@@ -122,6 +144,7 @@ struct ServerRequest {
         }
         out = token_queue.front();
         token_queue.pop_front();
+        ended_ = ended_ || out.is_last;
         return true;
     }
 
@@ -159,9 +182,33 @@ struct ServerRequest {
 
     bool is_cancelled() const { return cancelled.load(std::memory_order_acquire); }
 
+    // The handler has its whole answer before the engine's last token (a `stop` string matched).
+    void end_answered() { answered.store(true, std::memory_order_release); }
+
+    // Handler exit: without the engine's last event nobody reads this request any more.
+    void leave() {
+        std::lock_guard<std::mutex> lock(token_mutex);
+        if (!ended_ && !answered.load(std::memory_order_acquire))
+            cancel();
+    }
+
 private:
     bool admitted_ = false;  // token_mutex
+    bool ended_ = false;     // token_mutex: the is_last event was popped
 };
+
+// Calls leave() on every exit of a token loop, the `return false` after a failed write included.
+struct ServerRequestLeave {
+    ServerRequest& sr;
+    explicit ServerRequestLeave(ServerRequest& r) : sr(r) {}
+    ~ServerRequestLeave() { sr.leave(); }
+    ServerRequestLeave(const ServerRequestLeave&) = delete;
+    ServerRequestLeave& operator=(const ServerRequestLeave&) = delete;
+};
+
+// Worker: an answered request ends at its next token through the normal finish (KV published, pins kept).
+// Its recurrent state is past the client's text, so no transcript snapshot is taken from it.
+void finish_answered(imp::Request& r);
 
 // Continuous batching engine running inference in a background thread: HTTP handlers submit
 // ServerRequest objects, the worker thread runs the engine step loop, processing multiple
@@ -231,6 +278,8 @@ public:
     // unhealthy so an orchestrator can restart the process, instead of answering "ok" while every
     // request fails with internal_error.
     bool faulted() const { return faulted_.load(std::memory_order_relaxed); }
+    // Sets faulted_ and answers every queued request internal_error: no worker is left to pop them.
+    void fault_and_refuse_pending();
     // Engine::warming(): a PLE device n-gram copy or its flip/prewarm is pending; /ready answers 503.
     bool warming() const { return warming_.load(std::memory_order_relaxed); }
 
@@ -240,6 +289,10 @@ private:
     // an unrecoverable class, sets faulted_ and stops the worker (#874, AUDIT_ARCH_2026 D-1).
     // `observed` is the error the caller already holds (cudaSuccess when the trigger was a host throw).
     void fail_active_requests_(const std::string& why, cudaError_t observed);
+
+    void refuse_pending_(const char* reason);
+    // Queues `reqs` unless the worker is gone (checked under queue_mutex_), else answers internal_error.
+    void enqueue_(const std::vector<std::shared_ptr<ServerRequest>>& reqs);
 
     ImpContext ctx_ = nullptr;  // non-owning
 

@@ -49,6 +49,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         }
 
         auto active_req = server_req->request;
+        const ServerRequestLeave leave(*server_req);
         std::vector<int32_t> output_ids;
         int n_eos_counted = 0;  // EOS / stop tokens counted under ignore_eos
         const char* finish = nullptr;
@@ -172,6 +173,7 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
                     if (!stops_skip_reasoning)
                         output_text.resize(hd.flush_len);
                     finish = "stop";
+                    server_req->end_answered();
                     g_shim_stop_sequence = matched_stop;
                     break;
                 }
@@ -275,10 +277,10 @@ void nonstream_chat_response_(httplib::Response& res, ServerState& state, ChatRe
         // come out of utils.cpp now, so the two cannot drift apart again.
         json logprobs_obj = nullptr;
         if (ctx.params.req_logprobs && active_req) {
-            logprobs_obj = chat_logprobs_json(active_req->output_logprobs, output_ids.size(),
-                                              ctx.params.logit_lens > 0 ? &active_req->output_lens : nullptr,
-                                              ctx.params.sae_features > 0 ? &active_req->output_sae
-                                                                          : nullptr);
+            const DeliveredExtras ex = server_req->delivered_extras(output_ids.size());
+            logprobs_obj = chat_logprobs_json(ex.lps, output_ids.size(),
+                                              ctx.params.logit_lens > 0 ? &ex.lens : nullptr,
+                                              ctx.params.sae_features > 0 ? &ex.sae : nullptr);
         }
 
         // Tool-call parsing runs even on finish=length: a complete tool_call then budget exhaustion, or a

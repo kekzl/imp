@@ -115,6 +115,7 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
          req_logprobs, infill, lease = c.lease,
          log = c.log](size_t /*offset*/, httplib::DataSink& sink) -> bool {
             (void)lease;  // held, not read: snap_tok stays valid while this provider lives
+            const ServerRequestLeave leave(*server_req);
             int n_output_tokens = 0;
             const char* finish = nullptr;
 
@@ -346,6 +347,7 @@ void stream_completion_response_(httplib::Response& res, ServerState& state, con
                         return false;
                     if (d.complete_match) {
                         text_stop_matched = true;
+                        server_req->end_answered();
                         finish = "stop";
                         break;
                     }
@@ -457,6 +459,7 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
     int n_eos_counted = 0;
     // Non-streaming
     auto active_req = server_req->request;
+    const ServerRequestLeave leave(*server_req);
     std::vector<int32_t> output_ids;
     const char* finish = nullptr;
     std::string output_text;
@@ -518,6 +521,7 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
                 d.complete_match) {
                 output_text.resize(d.flush_len);
                 finish = "stop";
+                server_req->end_answered();
                 break;
             }
         }
@@ -559,8 +563,9 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
     // #1589: build the Completions logprobs shape here (not the Chat shape) - an OpenAI SDK reading
     // `.logprobs.tokens` on /v1/completions cannot see the Chat object.
     json logprobs_obj = nullptr;
+    const DeliveredExtras extras = server_req->delivered_extras(output_ids.size());
     if (req_logprobs && active_req) {
-        logprobs_obj = completions_logprobs_json(active_req->output_logprobs, output_ids.size(), text);
+        logprobs_obj = completions_logprobs_json(extras.lps, output_ids.size(), text);
     }
 
     json choice = {{"index", 0}, {"text", text}, {"finish_reason", openai_finish_reason(finish)}};
@@ -568,8 +573,8 @@ void nonstream_completion_response_(httplib::Response& res, ServerState& state, 
         choice["logprobs"] = logprobs_obj;
     }
     const auto token_text = [snap_tok](int32_t id) { return snap_tok->decode_token(id); };
-    if (active_req &&
-        !attach_prompt_logprobs(choice, c.plp, *active_req, token_text, output_ids.size(), text)) {
+    if (active_req && !attach_prompt_logprobs(choice, c.plp, *active_req, extras.lps, token_text,
+                                              output_ids.size(), text)) {
         send_json_error(res, 500, "server_error",
                         "prompt logprobs incomplete: not every prompt token was scored");
         return;

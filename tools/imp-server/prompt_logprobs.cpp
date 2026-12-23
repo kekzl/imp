@@ -154,7 +154,8 @@ json echo_completions_logprobs_json(const std::vector<int32_t>& prompt, const im
 }
 
 bool attach_prompt_logprobs(json& choice, const PromptLogprobsRequest& plp, const imp::Request& req,
-                            const TokenTextFn& text, size_t out_limit, const std::string& full_text) {
+                            const std::vector<imp::TokenLogprobInfo>& out, const TokenTextFn& text,
+                            size_t out_limit, const std::string& full_text) {
     if (plp.engine_top_n < 0)
         return true;
     if (!prompt_logprobs_complete(req.prompt_lp, req.input_tokens.size()))
@@ -164,6 +165,6 @@ bool attach_prompt_logprobs(json& choice, const PromptLogprobsRequest& plp, cons
                                                               plp.prompt_logprobs, text);
     if (plp.echo_logprobs)
         choice["logprobs"] = echo_completions_logprobs_json(req.input_tokens, req.prompt_lp, plp.echo_top,
-                                                            text, req.output_logprobs, out_limit, full_text);
+                                                            text, out, out_limit, full_text);
     return true;
 }

@@ -183,18 +183,18 @@ TEST(PromptLogprobsAssembly, AttachRefusesAPartialResult) {
     plp.prompt_logprobs = 2;
     plp.engine_top_n = 2;
     json choice = json::object();
-    ASSERT_TRUE(attach_prompt_logprobs(choice, plp, req, token_text, 0, "Hello world"));
+    ASSERT_TRUE(attach_prompt_logprobs(choice, plp, req, {}, token_text, 0, "Hello world"));
     EXPECT_EQ(choice["prompt_logprobs"].size(), 3u);
     EXPECT_FALSE(choice.contains("logprobs"));
 
     req.prompt_lp.rows = 1;
     json partial = json::object();
-    EXPECT_FALSE(attach_prompt_logprobs(partial, plp, req, token_text, 0, "Hello world"));
+    EXPECT_FALSE(attach_prompt_logprobs(partial, plp, req, {}, token_text, 0, "Hello world"));
     EXPECT_FALSE(partial.contains("prompt_logprobs"));
 
     PromptLogprobsRequest off;
     json untouched = json::object();
-    EXPECT_TRUE(attach_prompt_logprobs(untouched, off, req, token_text, 0, ""));
+    EXPECT_TRUE(attach_prompt_logprobs(untouched, off, req, {}, token_text, 0, ""));
     EXPECT_TRUE(untouched.empty());
 }
 

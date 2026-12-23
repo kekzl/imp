@@ -69,6 +69,7 @@ bool stops_skip_reasoning_(const ChatRequestContext& ctx, const ServerState& sta
 bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerState& state,
                       const std::shared_ptr<ServerRequest>& server_req, StreamDialect& d,
                       StreamLoopResult& out) {
+    const ServerRequestLeave leave(*server_req);
     const auto& stop_sequences = ctx.params.stop_sequences;
     // max_stop_len must come from the FINAL stop list, not ctx.params.max_stop_len: the snapshot
     // phase can inject server-side stops (e.g. the "\nHuman" guard) after parsing computed it. A
@@ -610,6 +611,7 @@ bool run_stream_loop_(httplib::DataSink& sink, ChatRequestContext& ctx, ServerSt
                 return false;
             if (hd.complete_match) {
                 text_stop_matched = true;
+                server_req->end_answered();
                 if (hd.matched_index >= 0 && static_cast<size_t>(hd.matched_index) < stop_sequences.size())
                     out.stop_sequence = stop_sequences[hd.matched_index];
                 finish = "stop";
