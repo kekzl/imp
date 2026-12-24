@@ -301,10 +301,10 @@ void QuantPipeline::pre_dequant_phase2b_fp8_ssm_sidecar_(const ModelConfig& cfg,
     // Selection and byte charge: exec/fp8_decode_sidecar.h.
     const auto& gp = dispatch_policy().gemm;
     const auto& prof = model_->profile();
-    const Fp8SidecarScope scope = fp8_sidecar_scope(gp.fp8_attn_proj, prof.fp8_attn_proj_full,
-                                                    gp.fp8_ffn_proj, prof.fp8_ffn_proj_auto, gp.i8_attn_proj,
-                                                    prof.i8_attn_proj_auto, gp.i8_ffn_proj,
-                                                    prof.i8_ffn_proj_auto);
+    Fp8SidecarScope scope = fp8_sidecar_scope(gp.fp8_attn_proj, prof.fp8_attn_proj_full, gp.fp8_ffn_proj,
+                                              prof.fp8_ffn_proj_auto, gp.i8_attn_proj, prof.i8_attn_proj_auto,
+                                              gp.i8_ffn_proj, prof.i8_ffn_proj_auto);
+    scope.ssm = gp.fp8_ssm_proj;
     pre_dequant_phase2b_i8b32_attn_(cfg, scope, stream);
     const bool attn_on = scope.attn_qo || scope.attn_kv;
     const Fp8SidecarPlan plan = plan_fp8_sidecar(
@@ -372,7 +372,7 @@ void QuantPipeline::pre_dequant_phase2b_fp8_ssm_sidecar_(const ModelConfig& cfg,
     IMP_LOG_INFO(
         "fp8 decode sidecar: %zu projections%s%s%s (%.1f MiB, %zu per-row scales; "
         "full-precision source retained for prefill)",
-        entries.size(), " [ssm]", attn_on ? " [attn]" : "", scope.ffn ? " [ffn]" : "",
+        entries.size(), scope.ssm ? " [ssm]" : "", attn_on ? " [attn]" : "", scope.ffn ? " [ffn]" : "",
         total_bytes / (1024.0 * 1024.0), total_rows);
 }
 

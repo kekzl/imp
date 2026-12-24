@@ -2,7 +2,7 @@
 
 // Phase-2b FP8 E4M3 decode sidecar: which full-precision weights get a per-row-scale copy that the
 // M = 1 decode GEMV reads (gemv_fp8_rowscale), and the bytes it charges. Pure, so the unit lane pins
-// the route selection (gemm.fp8_attn_proj, gemm.fp8_ffn_proj) and the VRAM charge without a GPU.
+// the route selection (gemm.fp8_ssm_proj, fp8_attn_proj, fp8_ffn_proj) and the VRAM charge without a GPU.
 
 #include "model/model_config.h"
 
@@ -20,6 +20,7 @@ struct Fp8SidecarScope {
     bool ffn = false;      // dense FFN: w_gate / w_up / w_down and the shared-expert trio (gemm.fp8_ffn_proj)
     bool attn_i8 = false;  // q / k / v / o on the I8B32 copy instead (gemm.i8_attn_proj): no FP8 attention
     bool ffn_i8 = false;   // the FFN trio on the I8B32 copy instead (gemm.i8_ffn_proj): no FP8 FFN
+    bool ssm = true;       // GDN / Mamba in, gate, out (gemm.fp8_ssm_proj)
 };
 
 // attn_proj: "auto" (profile decides), "qo", "on", "off". ffn_proj, i8_proj: "auto" (profile decides), "on",
@@ -41,14 +42,16 @@ struct Fp8SidecarScope {
             .ffn_i8 = ffn_i8};
 }
 
-// Candidates of one layer, nullptr = not a target. SSM rows are always candidates: at decode the fused
+// Candidates of one layer, nullptr = not a target. SSM rows (s.ssm): at decode the fused
 // GDN input pack replaces ssm_in where it exists; without a pack ssm_in and gdn_gate run separately.
 [[nodiscard]] inline std::array<const Tensor*, 13> fp8_sidecar_candidates(const TransformerLayer& L,
                                                                           const Fp8SidecarScope& s) {
     const bool pack = L.gdn_input_packed.data != nullptr;
-    return {pack ? &L.gdn_input_packed : &L.ssm_in,
-            pack ? nullptr : &L.gdn_gate,
-            &L.ssm_out,
+    return {!s.ssm ? nullptr
+            : pack ? &L.gdn_input_packed
+                   : &L.ssm_in,
+            !s.ssm || pack ? nullptr : &L.gdn_gate,
+            s.ssm ? &L.ssm_out : nullptr,
             s.attn_qo ? &L.wq : nullptr,
             s.attn_kv ? &L.wk : nullptr,
             s.attn_kv ? &L.wv : nullptr,
