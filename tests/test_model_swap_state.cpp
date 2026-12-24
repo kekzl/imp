@@ -59,6 +59,21 @@ imp::Tokenizer vocab_tokenizer(const std::vector<std::string>& tokens) {
 
 }  // namespace
 
+// A worker needs a moment to park even when idle: 0 ms made every adapter load a 503 and stopped a --lora
+// start.
+TEST(ModelSwapState, ParkBudgetNeverFallsBelowOneSecond) {
+    LoadedServer s("park_budget");
+    int& drain_ms = s.state->runtime_config.server.model_swap_drain_ms;
+    for (int configured : {0, 5, -1}) {
+        drain_ms = configured;
+        EXPECT_EQ(drain_park_budget_ms(*s.state), 1000) << configured;
+    }
+    drain_ms = 60000;
+    EXPECT_EQ(drain_park_budget_ms(*s.state), 60000);
+    EXPECT_EQ(drain_park_budget_ms(*s.state, /*waited_ms=*/15000), 45000);
+    EXPECT_EQ(drain_park_budget_ms(*s.state, /*waited_ms=*/60000), 1000);
+}
+
 TEST(ModelSwapState, SwapWhileAHandlerHoldsALeaseAnswers503AndFreesNothing) {
     LoadedServer srv("swap");
     ServerState& st = *srv.state;

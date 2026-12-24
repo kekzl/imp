@@ -394,6 +394,12 @@ struct ServerState {
 
 // Graceful shutdown
 extern std::atomic<httplib::Server*> g_server;
+// BatchingEngine::pause budgets. Even an idle worker needs a moment to wake and park, so 0 ms never succeeds:
+// draining requests gets server.model_swap_drain_ms minus the time already waited, at least 1 s.
+int drain_park_budget_ms(const ServerState& state, int waited_ms = 0);
+// No request in flight (start-up, resume): only the worker's current background tick (Qwen4 warm-up) to end.
+inline constexpr int kIdleParkBudgetMs = 60000;
+
 // g_draining: set by the signal handler before the listener stops. Already-accepted requests get
 // 503 instead of being served into teardown; main() then drains in-flight work
 // (server.model_swap_drain_ms) before stopping the batching engine (AUDIT_ARCH_2026 E-6).
