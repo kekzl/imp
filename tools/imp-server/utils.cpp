@@ -142,6 +142,21 @@ bool prompt_within_input_budget(httplib::Response& res, size_t bytes, int max_in
     return false;
 }
 
+bool tokens_within_limits(httplib::Response& res, int n_tokens, int max_input_tokens, int max_seq_len,
+                          const char* param) {
+    std::string message;
+    if (max_input_tokens > 0 && n_tokens > max_input_tokens)
+        message = "Input exceeds --max-input-tokens (" + std::to_string(n_tokens) + " > " +
+                  std::to_string(max_input_tokens) + ")";
+    else if (max_seq_len > 0 && n_tokens > max_seq_len)
+        message = "Input exceeds the model context (" + std::to_string(n_tokens) + " tokens, " +
+                  std::to_string(max_seq_len) + " max)";
+    if (message.empty())
+        return true;
+    send_json_error(res, 400, "invalid_request_error", message, param, "context_length_exceeded");
+    return false;
+}
+
 int servable_context_tokens(int planned_max_seq_len, long long kv_capacity_tokens) {
     if (kv_capacity_tokens <= 0 || kv_capacity_tokens >= planned_max_seq_len)
         return planned_max_seq_len;
