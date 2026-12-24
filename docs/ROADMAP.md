@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-220), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-221), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -94,6 +94,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-217 | `scripts/verify.sh` dropped 3 of its variables at the container re-exec (`IMP_VERIFY_SKIP_QWEN4=1` still ran the Qwen4 gates); `scripts/bench_gate.sh` had no caller and skipped every SafeTensors model | DONE | the 3 are forwarded, `tests/test_gate_liveness.sh` fails on a variable that is read but not forwarded; `bench_gate.sh` removed |
 | B-218 | `scripts/bench_competitive.sh` could not start vLLM beside a desktop with 2600 MiB (it asked for 92 % of the card), and `RELEASE_BAR=1` passed with 0 models compared | DONE | vLLM gets 88 % (`VLLM_GPU_UTIL`), a taken `PORT` is refused at start, the root error is printed, 0 comparisons fail (`tests/test_gate_liveness.sh`) |
 | B-219 | the FP8 LM head needed a model width that is a multiple of 256: Nemotron-3-Nano (2688) and gpt-oss (2880) fell back to a 4-bit head, Nemotron PPL 45k 9.3138 against 8.8826 / 8.9286 on vLLM | DONE | widths from 256 up in steps of 64 (`fp8_head_cols_ok`): Nemotron PPL 45k 9.3138 -> 8.9414, decode path 9.2423 -> 8.8750 |
+| B-220 | the FP8 decode copies of the recurrent projections (Nemotron-3-Nano: 12, Qwen4-35B-A3B: `[ssm]` part of 100) had no config key, so decode at checkpoint precision could not be measured with a released build | DONE | `gemm.fp8_ssm_proj` (default true) |
 
 ## Not gaps
 

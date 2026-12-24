@@ -646,6 +646,13 @@ TEST(ConfigBadValue, TriStateKeyKeepsItsThreeSpellings) {
     EXPECT_EQ(cfg.apply_overrides({"gemm.cublas_fp16_acc=sometimes"}).size(), 1u);
 }
 
+TEST(ConfigBadValue, Fp8SsmProjDefaultsOnAndTurnsOff) {
+    imp::RuntimeConfig cfg;
+    EXPECT_TRUE(cfg.gemm->fp8_ssm_proj);
+    EXPECT_TRUE(cfg.apply_overrides({"gemm.fp8_ssm_proj=false"}).empty());
+    EXPECT_FALSE(cfg.gemm->fp8_ssm_proj);
+}
+
 // B-141: gemm.fp8_ffn_proj defaults to "auto" (Gemma-4 NVFP4 on) and keeps --set =off as the opt-out;
 // the bool spellings of the former bool key map to on / off.
 TEST(ConfigBadValue, Fp8FfnProjIsTriStateWithAutoDefault) {

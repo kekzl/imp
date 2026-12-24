@@ -556,6 +556,10 @@ mxfp8_gdn_proj_prefill = "auto"
 # same MXFP8 tile GEMM; the F16 source stays for decode rows. Qwen4-35B-A3B: 120
 # copies of 1 MiB plus scales. auto|off = cuBLAS FP16; on = the copies.
 mxfp8_shared_ffn_prefill = "auto"
+# FP8 E4M3 decode sidecar (one scale per row, decode only) of the 16-bit recurrent
+# projections: GDN and Mamba input, gate and output. false = decode reads the 16-bit
+# source, twice the bytes, and mxfp8_gdn_proj_prefill = "auto" has no rows to serve.
+fp8_ssm_proj         = true
 # FP8 E4M3 decode sidecar for FULL-PRECISION attention projections, same
 # per-row-scale mechanism as the GDN/SSM FP8 decode sidecar, decode-only (#984).
 # "auto" = full q/k/v/o on gpt-oss and Qwen4Exp (Flash-Next: decode +4.4 %, decode-path

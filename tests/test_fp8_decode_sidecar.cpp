@@ -188,3 +188,21 @@ TEST(Fp8DecodeSidecar, I8FfnTakesTheFfnAwayFromFp8) {
     layers = {gemma4_like_layer(0x10000, /*shared=*/true)};  // shared-expert slots count as the FFN
     EXPECT_EQ(plan_i8b32_sidecar(1, at, ffn_only, none, &scale_bytes).bytes, kGateUpBytes);
 }
+
+// gemm.fp8_ssm_proj=false: no recurrent projection is planned, attention and FFN keep their own keys.
+TEST(Fp8DecodeSidecar, SsmFlagDropsOnlyTheRecurrentProjections) {
+    std::vector<TransformerLayer> layers = {gemma4_like_layer(0x10000)};
+    layers[0].ssm_in = f16(0x20000, 512, 256);
+    layers[0].gdn_gate = f16(0x30000, 256, 256);
+    layers[0].ssm_out = f16(0x40000, 256, 512);
+    Fp8SidecarScope s = fp8_sidecar_scope("off", false, "off", false);
+    EXPECT_TRUE(s.ssm) << "default on";
+    EXPECT_EQ(plan_for(layers, s).entries.size(), 3u);
+    layers[0].gdn_input_packed = f16(0x50000, 768, 256);  // the pack replaces in and gate
+    EXPECT_EQ(plan_for(layers, s).entries.size(), 2u);
+    s.ssm = false;
+    EXPECT_TRUE(plan_for(layers, s).entries.empty());
+    s = fp8_sidecar_scope("on", false, "on", false);
+    s.ssm = false;
+    EXPECT_EQ(plan_for(layers, s).bytes, kAttnBytes + kFfnBytes);
+}

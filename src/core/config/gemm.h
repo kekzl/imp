@@ -106,6 +106,9 @@ struct GEMM {
     // MXFP8 copies of the shared-expert gate/up/down for prompt rows (M > 32) on the same tile GEMM; the F16
     // source stays for decode. "auto" = off; "on" = copies (Qwen4-35B-A3B: 120 x 1 MiB + scales).
     std::string mxfp8_shared_ffn_prefill = "auto";
+    // FP8 decode sidecar (per-row scales, M=1) of the 16-bit recurrent projections (GDN, Mamba: in, gate,
+    // out). false = the 16-bit source at decode, 2x the bytes.
+    bool fp8_ssm_proj = true;
     // FP8 decode sidecar for full-precision attention projections (wq/wk/wv/wo),
     // same per-row-scale mechanism as the GDN/SSM FP8 decode sidecar, decode-only (M=1).
     // "auto" = on for gpt-oss and Qwen4Exp (dense BF16 weights get no NVFP4 decode
