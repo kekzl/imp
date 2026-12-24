@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-224), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-225), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -98,6 +98,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-221 | a compressed-tensors checkpoint that declares 16-bit activations (`input_activations: null`, Qwen3.8-27B) had its prompts read at W4A4 without a word in the log | DONE | `warn_declared_a16` (`src/model/llm_compressor_loader.cpp`), `LlmCompressorFormatDetect.DetectsCompressedTensorsFromConfigJson` |
 | B-222 | adapters, control vectors and the SAE were loaded at startup and on resume while the batching worker already ran: its idle tick steps the engine when the PLE table lands (Qwen4), so 2 threads used one engine | DONE | worker parked as in `POST /admin/lora/load`: `resume_locked` (`tools/imp-server/handlers_admin.cpp`), `attach_startup_adapters` (`tools/imp-server/main.cpp`); found by reading, never seen in a run |
 | B-223 | values accepted and then ignored: a `strict: true` tool under `tool_choice: auto` whose schema cannot be constrained ran unconstrained with 200; `ImpConfig.temperature`, `top_p`, `top_k`, `max_tokens` reached nothing | DONE | 400 via `unenforceable_strict_tool` (`tools/imp-server/tool_call.cpp`); `imp_default_params` (`src/api/imp_api.cpp`) is what a call without params runs with |
+| B-224 | XML tool dialect (Qwen3.6, Qwen4): one non-strict tool next to a `strict: true` one left the strict one unconstrained too | DONE | `bind_loose_tools_xml` (`tools/imp-server/tool_call.cpp`); open: a non-strict tool without declared keys |
 
 ## Not gaps
 

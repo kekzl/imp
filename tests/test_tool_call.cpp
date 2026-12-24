@@ -861,6 +861,40 @@ TEST(StrictToolConstraint, UnbindableStrictSchemaIsNamed) {
             EXPECT_EQ(named(p, true, xml), "") << p;
 }
 
+// B-224: on the XML dialect one loose tool left the strict ones unconstrained too (the set did not build).
+TEST(StrictToolConstraint, LooseToolKeepsTheStrictOneBoundOnXml) {
+    auto set_with = [](const char* loose_params) {
+        json tools = mixed_tools(/*write*/ true, /*bash*/ false);
+        tools.erase(1);
+        json fn = {{"name", "loose"}};
+        if (loose_params)
+            fn["parameters"] = json::parse(loose_params);
+        tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        auto set = collect_strict_tool_constraint(ChatTemplateFamily::CHATML, tools, "auto");
+        const std::string strict_schema = set.at(0).second;
+        bind_loose_tools_xml(set, tools);
+        EXPECT_EQ(set.at(0).second, strict_schema);
+        return set;
+    };
+    const auto keyed = set_with(
+        R"({"type":"object","properties":{"cmd":{"type":"string","enum":["a"]},"n":{"type":"integer"}},"required":["cmd"]})");
+    EXPECT_EQ(unbuildable_tool_constraint(keyed, true, false), "");
+    const json p = json::parse(keyed.at(1).second);
+    EXPECT_EQ(p["properties"].size(), 2u);
+    EXPECT_FALSE(p.contains("required"));  // loose: keys only, no value and no presence rule
+    EXPECT_FALSE(p["properties"]["cmd"].contains("enum"));
+    for (const char* zero_arg :
+         {static_cast<const char*>(nullptr), "null", R"({"type":"object","properties":{}})"})
+        EXPECT_EQ(unbuildable_tool_constraint(set_with(zero_arg), true, false), "");
+    // Undeclared keys have no tag to bind: the set stays a hint, no 400.
+    for (const char* open :
+         {R"({"type":"object"})", R"({"type":"object","properties":{},"additionalProperties":true})"}) {
+        const auto set = set_with(open);
+        EXPECT_EQ(unbuildable_tool_constraint(set, true, false), "loose") << open;
+        EXPECT_EQ(unenforceable_strict_tool(set, true), "") << open;
+    }
+}
+
 TEST(StrictToolConstraint, NoToolAsksForStrictSoNothingIsEnforced) {
     // Negative control: without a single strict:true the caller never asked
     // for constrained decoding, and the prompt hint stays the mechanism.

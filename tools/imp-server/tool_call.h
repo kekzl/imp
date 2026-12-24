@@ -91,9 +91,14 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     imp::ChatTemplateFamily family, const json& tools, const json& tool_choice);
 
 // First strict tool of that set whose own schema this server cannot bind, "" = none (B-223: such a tool ran
-// unconstrained with 200). A loose tool is never named: on XML it still turns the whole set into a hint.
+// unconstrained with 200). A loose tool is never named.
 std::string unenforceable_strict_tool(const std::vector<std::pair<std::string, std::string>>& tools,
                                       bool xml);
+
+// XML dialect (Qwen3.6, Qwen4): writes keys as tags, so "any JSON object" binds nothing there and one loose
+// tool freed the strict ones (B-224). A tool of the set that declares its keys enters with those keys, raw
+// values and none required; one that declares none (bare {"type":"object"}) stays, the set is a hint then.
+void bind_loose_tools_xml(std::vector<std::pair<std::string, std::string>>& set, const json& tools);
 
 // collect_forced_bare_args_tool (#1002, #2279): the envelope carries the name (Llama3
 // <function=NAME>, Harmony to=functions.NAME, Gemma-4 <|tool_call>call:NAME), so a forced single
