@@ -168,7 +168,7 @@ Not amortised away by concurrency (head read whole once per token, ~11% of the b
 Modelopt / llm-compressor put `lm_head` in `ignore` for W4A4, no other engine has this option.
 
 `auto` serves the head as per-row FP8 E4M3 (#2156, default since #2166; `on` keeps NVFP4): 1.78x the
-NVFP4 head bytes, FP16 activations on every row count (decode, batch, `--perplexity`), numbers from #2176:
+NVFP4 head bytes, FP16 activations on every row count (decode, batch, `--perplexity`); model widths from 256 up in steps of 64, numbers from #2176:
 
 | Model | PPL 45k NVFP4 | PPL 45k FP8 | tg128 |
 |---|---:|---:|---:|
