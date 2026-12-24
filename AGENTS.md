@@ -1,7 +1,7 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-12-21
+verified: 2026-12-24
 commit: b0b3b678
 -->
 
@@ -46,9 +46,9 @@ Rules with no other home:
 ### kernel-optimizer
 - **Scope:** `src/compute/**` and `src/quant/**` only.
 - **Allowed tools:** edit (those dirs), bash (build, benchmark).
-- **MUST:** run a **before/after benchmark in the same session** for any perf-affecting change (warm clocks,
-  >=3 trials, decode `tg128`); coherence-check after hot-path edits; stay single-arch.
-- **MAY NOT:** edit the build system, public API, or runtime orchestration; commit a perf change without an
+- **MUST:** measure only when the user asks for it: then a **before/after benchmark in the same session** (warm clocks,
+  >=3 trials, decode `tg128`). Without one, the PR says "speed not measured"; coherence-check after hot-path edits; stay single-arch.
+- **MAY NOT:** edit the build system, public API, or runtime orchestration; claim a speed-up without an
   in-session A/B; insert temperature cooldown waits (water-cooled GPU, no throttle).
 
 ### test-writer
@@ -63,7 +63,7 @@ Rules with no other home:
 - **Scope:** `scripts/gen_perf_baseline.sh`, the `scripts/verify.sh` gates,
   `tools/imp-bench/`, `tests/perf_baseline*.json`.
 - **Allowed tools:** bash (benchmark), edit (baselines + bench scripts).
-- **MUST:** warm the clocks, run >=3 trials single-session, enforce the 8%/8%/10% gate, sample
+- **MUST:** run only when the user asks or for a release; warm the clocks, run >=3 trials single-session, enforce the 8%/8%/10% gate, sample
   `nvidia-smi` clocks during the run to rule out depressed host state.
 - **MAY NOT:** compare across sessions/days as if equal; refresh a baseline silently (must be stated in the PR).
 
