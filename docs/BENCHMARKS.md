@@ -37,20 +37,21 @@ greedy answers that fall into a loop let the n-gram drafter accept everything (Q
 
 | Model | imp default | imp spec-off | vLLM 0.31.0 | imp lead (spec-off) |
 |---|---:|---:|---:|---:|
-| Qwen3-8B NVFP4 (cortecs) | 306.9 | **273.9** | 186.5 | +46.9 % |
-| Qwen3-8B FP8 | 2415.2 (loop) | **173.6** | 112.0 | +55.0 % |
-| Qwen3-14B NVFP4 | 170.2 | **169.2** | 128.8 | +31.4 % |
-| Qwen3-Coder-30B-A3B NVFP4 | 392.6 | **357.6** | 220.6 | +62.1 % |
-| Qwen3.6-35B-A3B NVFP4 | 329.4 | **334.1** | 183.9 | +81.7 % |
-| Gemma-4-26B-A4B NVFP4 | 411.1 | **211.3** | 154.3 | +36.9 % |
-| Nemotron-3-Nano-30B-A3B NVFP4 | 617.6 | **414.5** | engine init fails | - |
-| Qwen3.8-27B NVFP4 (vllm export) | 99.4 | **96.4** | 70.7 | +36.4 % |
+| Qwen3-8B NVFP4 (cortecs) | 592.7 | **312.8** | 201.1 | +55.5 % |
+| Qwen3-8B FP8 | 2781.6 (loop) | **189.6** | 145.8 | +30.0 % |
+| Qwen3-14B NVFP4 | 176.3 | **176.7** | 133.9 | +32.0 % |
+| Qwen3-Coder-30B-A3B NVFP4 | 380.4 | **388.2** | 211.1 | +83.9 % |
+| Gemma-4-26B-A4B NVFP4 | 331.1 | **279.2** | 180.8 | +54.4 % |
+| Nemotron-3-Nano-30B-A3B NVFP4 | 585.0 | **512.9** | 290.5 | +76.6 % |
+| Qwen3.8-27B NVFP4 (vllm export) | 236.4 | **94.9** | 66.0 | +43.8 % |
+| Qwen4-35B-A3B NVFP4 | 248.8 | **260.8** | 156.0 | +67.2 % |
+| Qwen3.6-35B-A3B NVFP4 (2026-10-30) | 329.4 | **334.1** | 183.9 | +81.7 % |
 
-[PROV: commit=cff927db date=2026-10-30 hw=RTX5090 model=per-row quant=per-row cuda=13.4.3
-       path=server-api cmd=`RELEASE_BAR=1 bash scripts/bench_competitive.sh` n=3 waves x 1 run per arm
-       harness_md5=b531179dfc496b75ccdb2a7f5fbda93b note=vllm/vllm-openai v0.31.0 sha256 c1c9f6fd;
-       that run gated the default column, the lead column is recomputed from its TSV on spec-off;
-       gpt-oss-20b not contested (SafeTensors not staged); Gemma row 2026-11-17 imp:m3147 9d86b19a, Modelopt 2026-11 revision, was 428.0 / 274.4 / 222.6]
+[PROV: commit=f3bf761b date=2026-12-24 hw=RTX5090 model=per-row quant=per-row cuda=13.5.1
+       path=server-api cmd=`PORT=18196 RELEASE_BAR=1 bash scripts/bench_competitive.sh` n=3 waves x 1 run per arm
+       harness_md5=a0fadfb523201a3a9a0966e1d06948fb note=vllm/vllm-openai v0.31.0 sha256 c1c9f6fd, Qwen4 row the qwen4 tag 63a160da, vLLM at 88 % of the card;
+       host 1-min load 1.0 after the first row, 6.3 when the Nemotron row started (foreign build), so later rows may read low;
+       gpt-oss-20b not contested (SafeTensors not staged); the Qwen3.6 row is commit cff927db, not in this sweep]
 
 ## Feature validations (decode)
 

@@ -84,5 +84,28 @@ done
 echo "not forwarded:${missing:- none}" > "$T/out"
 expect "verify.sh forwards every variable it reads" 0 "$([ -z "$missing" ]; echo $?)" "none"
 
+# bench_competitive.sh: vLLM that starts on no model leaves nothing compared; that is not a passed release bar.
+B="$T/bc"; mkdir -p "$B/bin"
+cat > "$B/bin/docker" <<'STUB_END'
+#!/bin/bash
+case "$*" in
+    "run -d"*vllm/*) echo vllm > "$BC/arm" ;;
+    "run -d"*) echo imp > "$BC/arm" ;;
+    "run --rm"*) if [ "$(cat "$BC/arm")" = vllm ]; then echo "MEDIAN 100"; else echo "MEDIAN 200"; fi ;;
+    logs*) echo "ValueError: Free memory on device"; seq 30 ;;
+esac
+STUB_END
+printf '%s\n' '#!/bin/bash' '[ "$(cat "$BC/arm")" != vllm ] || [ "$VLLM" = ok ]' > "$B/bin/curl"
+printf '%s\n' '#!/bin/bash' 'echo 500' > "$B/bin/nvidia-smi"
+printf '%s\n' '#!/bin/bash' > "$B/bin/sleep"
+chmod +x "$B"/bin/*
+while IFS= read -r m; do mkdir -p "$B/models/$m"; echo '{}' > "$B/models/$m/config.json"; done \
+    < <(awk -F'\t' 'NF>=3 && $3=="hero" {print $2}' scripts/bench_competitive.sh)
+bar() { BC="$B" VLLM=$1 PATH="$B/bin:$PATH" TMPDIR="$T" PORT=1 IMP_BENCH_MAX_LOAD=99999 IMP_BENCH_FROZEN=1 IMP_BENCH_REPO="$PWD" \
+    MODELS_DIR="$B/models" OUT="$B/out.tsv" RELEASE_BAR=1 bash scripts/bench_competitive.sh > "$T/out" 2>&1; }
+bar ok; expect "release bar: imp ahead of vLLM on every model passes" 0 $? "RELEASE BAR: 8/"
+bar dead; expect "release bar: vLLM that never started is not a pass" 1 $? "nothing was compared"
+expect "release bar: vLLM's root error is shown" 0 0 "ValueError: Free memory"
+
 echo "test_gate_liveness: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

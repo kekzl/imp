@@ -28,6 +28,9 @@ CLIENT_IMAGE="${CLIENT_IMAGE:-imp:toolchain}"
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 OUT="${OUT:-/tmp/bench_competitive.tsv}"
 PORT="${PORT:-8096}"
+# vLLM reserves this share of the card or refuses to start: 0.92 needs a desktop below ~2 GiB,
+# check_gpu allows 3000 MiB.
+VLLM_GPU_UTIL="${VLLM_GPU_UTIL:-0.88}"
 WAVES="${WAVES:-3}"
 TOOLS="${IMP_BENCH_REPO:-$(cd "$(dirname "$0")/.." && pwd)}/tools/analysis"
 
@@ -57,6 +60,10 @@ RELEASE_BAR=${RELEASE_BAR:-0}      # 1 = evaluate GOAL.md's hero bar and exit no
 HERO_LEAD_PCT=${HERO_LEAD_PCT:-5}  # GOAL.md release bar 2: decode must lead by at least this much
 
 check_gpu() {
+    if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+        echo "FATAL: port $PORT is in use, set PORT=" >&2
+        exit 1
+    fi
     local used
     used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits)
     if [ "$used" -gt 3000 ]; then
@@ -84,18 +91,21 @@ wait_healthy() {  # $1 = seconds
         [ -n "$(docker ps -q -f name=bench_competitive)" ] || break
     done
     echo "server not healthy:" >&2
-    docker logs bench_competitive 2>&1 | tail -20 >&2
+    docker logs bench_competitive >"$OUT.arm.log" 2>&1 || true
+    tail -20 "$OUT.arm.log" >&2
+    # vLLM prints its root error far above the last lines.
+    grep -E '[A-Za-z]+Error: ' "$OUT.arm.log" | head -3 >&2 || true
     return 1
 }
 
 # $1 = arm (imp|imp_spec_off|vllm), $2 = model dir name, $3 = vLLM flavour (base|qwen4).
 # Prints the median tok/s or nothing.
 serve_tg() {
-    local vimg="$VLLM_IMAGE" venv=() vargs=()
+    local vimg="$VLLM_IMAGE" venv=() vargs=(--gpu-memory-utilization "$VLLM_GPU_UTIL")
     if [ "${3:-base}" = qwen4 ]; then
         vimg="$VLLM_QWEN4_IMAGE"
         venv=(-e VLLM_USE_RUST_FRONTEND=1)
-        vargs=(--trust-remote-code --kv-cache-dtype nvfp4 --gpu-memory-utilization 0.92)
+        vargs+=(--trust-remote-code --kv-cache-dtype nvfp4)
     fi
     docker rm -f bench_competitive >/dev/null 2>&1 || true
     local common=(-d --name bench_competitive --gpus all -v "$MODELS_DIR":/models:ro -p "$PORT:$PORT")
@@ -189,6 +199,10 @@ N_HERO_MATRIX=$(awk -F'\t' '$3=="hero" {n++} END {print n+0}' <<< "$MATRIX")
 N_UNCONTESTABLE=$(awk 'NF {n++} END {print n+0}' <<< "$UNCONTESTED")
 N_VLLM_FAILED=$(awk -F'\t' 'NR>1 && $5=="hero" && $4=="FAILED" {n++} END {print n+0}' "$OUT")
 N_CONTESTED=$(awk -F'\t' 'NR>1 && $5=="hero" && $4 ~ /^[0-9.]+$/ {n++} END {print n+0}' "$OUT")
+if [ "$N_CONTESTED" -eq 0 ]; then
+    echo "FAIL: release bar 2, vLLM produced no number on any hero, nothing was compared" >&2
+    exit 1
+fi
 echo "RELEASE BAR: ${N_CONTESTED}/$(( N_HERO_MATRIX + N_UNCONTESTABLE )) heroes contested, all above +${HERO_LEAD_PCT}%;"
 echo "             ${N_VLLM_FAILED} not served by vLLM, ${N_UNCONTESTABLE} not staged (listed above)."
 echo "             This is NOT a statement about the heroes it could not measure."
