@@ -4,6 +4,22 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-24
+
+### Added
+- quant: gemm.fp8_ssm_proj=false decodes the 16-bit recurrent weights at checkpoint precision (Nemotron-3-Nano perplexity 8.8750 -> 8.8388, Qwen4-35B 4.4384 -> 4.4118 with the other copies off) (#3732)
+
+### Fixed
+- bench: the vLLM release bar fails when vLLM never started (it passed with 0 models compared), and vLLM starts beside a 2.6 GiB desktop (#3730)
+- quant: Nemotron-3-Nano serves an 8-bit instead of a 4-bit LM head (perplexity 9.31 -> 8.94, vLLM 8.88 to 8.93), Gemma-4-26B decodes 2 % faster (#3731)
+- loader: a checkpoint that declares 16-bit activations (Qwen3.8-27B) logs a warning that prompts run at 4-bit ones (perplexity 4.5392, vLLM 4.4739) (#3735)
+- server: --lora, --control-vector, --sae and /admin/resume load adapters with the worker parked, 2 threads no longer share the engine (Qwen4 warm-up) (#3736)
+- api: a strict tool whose schema imp cannot enforce is a 400 instead of running unconstrained, and the 4 sampling values of ImpConfig apply to C API calls without params (#3737)
+
+### Internal
+- bench: imp's lead over vLLM without its reduced-precision decode copies: 11 to 54 % instead of 29 to 85 % (8 models), and the 1.5 % prompt perplexity gap of Qwen3.8-27B (#3733)
+- gates: the required GPU gate no longer compares speed (opt-in with --perf), 5 unreferenced acceptance scripts removed (#3734)
+
 ## [0.82.0] - 2026-12-24
 
 ### Changed
