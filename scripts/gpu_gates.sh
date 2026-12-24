@@ -2,7 +2,8 @@
 # Local GPU gates on a PR head, then commit status "gpu-gates" on that sha (CI has no GPU runner).
 # Gate choice = scripts/pre-push.hook's own filters (SOURCE_RE, PERF_RE, drop list, kernel paths),
 # read out of the hook, not copied. GPU access as hook_gpu: require_free_gpu.sh, gpu_lock.sh.
-# Usage: gpu_gates.sh [--dry-run] <pr-number|branch>   run in a clean worktree checked out at the head
+# Speed is not gated here: --perf adds the perf gate / verify-ab rows, a release always measures.
+# Usage: gpu_gates.sh [--perf] [--dry-run] <pr-number|branch>   run in a clean worktree checked out at the head
 #        gpu_gates.sh --select < changed-files            gate<TAB>command lines, none = no GPU gate (CI)
 # Exit: 0 success posted, 1 failure posted or GPU refused, 2 usage / tree refused.
 set -uo pipefail
@@ -21,7 +22,8 @@ for v in SOURCE_RE PERF_RE DROP_RE KERNEL_RE; do
     [ -n "${!v}" ] || die "$v not found in $HOOK_FILE (hook changed its form?)"
 done
 
-# stdin: changed paths. stdout: gate<TAB>command, the commands pre-push.hook would run.
+PERF=0
+# stdin: changed paths. stdout: gate<TAB>command. With PERF=1 the commands pre-push.hook would run.
 select_gates() {
     local files perf=0 kernel=0
     files="$(grep -vE "$DROP_RE" || true)"
@@ -33,7 +35,7 @@ select_gates() {
         esac
     done)"
     grep -qE "$SOURCE_RE" <<<"$files" || return 0
-    grep -qE "$PERF_RE" <<<"$files" && perf=1
+    [ "$PERF" -eq 1 ] && grep -qE "$PERF_RE" <<<"$files" && perf=1
     grep -qE "$KERNEL_RE" <<<"$files" && kernel=1
     if [ "$perf" -eq 1 ] && [ "$kernel" -eq 1 ]; then
         printf 'verify-fast\tIMP_VERIFY_SKIP_PERF=1 make -s verify-fast\n'
@@ -47,12 +49,13 @@ select_gates() {
 }
 
 DRY=0
+if [ "${1:-}" = --perf ]; then PERF=1; shift; fi
 case "${1:-}" in
     --select) select_gates; exit 0 ;;
     --dry-run) DRY=1; shift ;;
-    -h | --help | "") sed -n '2,7p' "$0"; exit 2 ;;
+    -h | --help | "") sed -n '2,8p' "$0"; exit 2 ;;
 esac
-ARG="${1:?usage: gpu_gates.sh [--dry-run] <pr-number|branch>}"
+ARG="${1:?usage: gpu_gates.sh [--perf] [--dry-run] <pr-number|branch>}"
 G=(git -C "$ROOT")
 
 PR=""
