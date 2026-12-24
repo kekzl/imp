@@ -75,5 +75,14 @@ tps "1700 600" "1990 480"; expect "server tps: one slow run is repeated" 0 $? "r
 tps "1830 520" "1835 520" "1820 520"; expect "server tps: 8.25 % slower in all 3 runs fails" 1 $? "run 3"
 tps ""; expect "server tps: no number fails" 1 $? "returned no number"
 
+# verify.sh re-execs in a container: a variable it reads but does not forward is silently ignored there.
+# IMP_VERIFY_SKIP_INTERPOSE is read on the host only.
+missing=""
+for v in $(grep -oE '\$\{IMP_VERIFY_[A-Z0-9_]+' scripts/verify.sh | tr -d '${' | sort -u); do
+    [ "$v" = IMP_VERIFY_SKIP_INTERPOSE ] || grep -qE -- "^ +-e $v(=| )" scripts/verify.sh || missing+=" $v"
+done
+echo "not forwarded:${missing:- none}" > "$T/out"
+expect "verify.sh forwards every variable it reads" 0 "$([ -z "$missing" ]; echo $?)" "none"
+
 echo "test_gate_liveness: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

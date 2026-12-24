@@ -1,8 +1,8 @@
 #pragma once
 
 // The --json documents imp-cli emits (#1583). Separate from main.cpp (which sits at the
-// 800-line hard-review threshold). Key names here are a contract scripts/gen_perf_baseline.sh,
-// scripts/verify.sh and scripts/bench_gate.sh read; each writer uses imp_tools::json_emit(),
+// 800-line hard-review threshold). Key names here are a contract scripts/gen_perf_baseline.sh
+// and scripts/verify.sh read; each writer uses imp_tools::json_emit(),
 // a no-op unless json_stdout_reserve() ran.
 
 #include <string>

@@ -8,7 +8,7 @@
 # 2 smoke, ~5min).
 # Env: IMP_VERIFY_BIN, IMP_VERIFY_TESTS, IMP_VERIFY_MODELS, IMP_VERIFY_MODEL_STORE, IMP_VERIFY_BASELINE,
 # IMP_VERIFY_CHUNK_SIZE (0=single-chunk), IMP_VERIFY_SKIP_BUILD=1, IMP_VERIFY_SKIP_INKLING=1,
-# IMP_VERIFY_SKIP_INTERPOSE=1 (I2 row), IMP_VERIFY_SKIP_QWEN4=1, IMP_VERIFY_QWEN4_MODEL, IMP_VERIFY_SKIP_PERF=1
+# IMP_VERIFY_SKIP_INTERPOSE=1 (I2 row), IMP_VERIFY_SKIP_QWEN4=1, IMP_VERIFY_QWEN4_MODEL, IMP_VERIFY_GRAPHS_MODEL, IMP_VERIFY_SKIP_PERF=1
 # (stale baseline; refresh via gen_perf_baseline.sh), IMP_VERIFY_TRIALS=3 (processes the perf
 # gate medians over), IMP_VERIFY_IN_DOCKER=1 (internal re-exec sentinel, do not set manually).
 # Auto-Docker fallback: re-execs inside the worktree image (scripts/image_tag.sh) when cmake is
@@ -71,6 +71,9 @@ if ! command -v cmake >/dev/null 2>&1 && [ "${IMP_VERIFY_IN_DOCKER:-0}" != "1" ]
         -e IMP_VERIFY_SKIP_SERVER="${IMP_VERIFY_SKIP_SERVER:-0}" \
         -e IMP_VERIFY_SKIP_DRIFT="${IMP_VERIFY_SKIP_DRIFT:-0}" \
         -e IMP_VERIFY_SKIP_INKLING="${IMP_VERIFY_SKIP_INKLING:-0}" \
+        -e IMP_VERIFY_SKIP_QWEN4="${IMP_VERIFY_SKIP_QWEN4:-0}" \
+        -e IMP_VERIFY_QWEN4_MODEL="${IMP_VERIFY_QWEN4_MODEL:-}" \
+        -e IMP_VERIFY_GRAPHS_MODEL="${IMP_VERIFY_GRAPHS_MODEL:-}" \
         -e IMP_VERIFY_INTERPOSE_RESULT \
         -e IMP_VERIFY_BASELINE="${IMP_VERIFY_BASELINE:-tests/perf_baseline.json}" \
         -e IMP_VERIFY_CHUNK_SIZE="${IMP_VERIFY_CHUNK_SIZE:-0}" \

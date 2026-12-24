@@ -60,18 +60,7 @@ Chasing "more context at good speed" on Qwen3.8-27B-NVFP4 produced four confiden
 
 ## The gate
 
-- Canonical baseline: **`tests/perf_baseline.json`**, thresholds **8 % decode / 8 % prefill** and **10 % peak VRAM**. One file, **two scripts that are not interchangeable** (#1625):
-
-| | `scripts/verify.sh` | `scripts/bench_gate.sh` |
-|---|---|---|
-| driven by | `make verify`, `make verify-fast`, the pre-push hook | by hand only (its caller, the dormant CI `Test` job, was removed 2026-11-25) |
-| trials | 3 independent processes, median | 1 process, 3 internal reps |
-| VRAM gate | yes | no |
-| speculation | off | off since #1625; **was on**, so it measured a quantity the pin does not describe |
-
-Both pass `--set speculative.ngram=false` now, which `tests/perf_baseline.json` states in its own `methodology` field.
-
-- Until #1625 only `verify.sh` did, while the two were documented as one gate.
+- Canonical baseline: **`tests/perf_baseline.json`**, thresholds **8 % decode / 8 % prefill** and **10 % peak VRAM**. Read by `scripts/verify.sh` (`make verify`, `make verify-fast`, the pre-push hook): median of 3 processes, `--set speculative.ngram=false` as the file's `methodology` field states.
 - A decode delta worse than -8 % **fails**; a prefill delta worse than -8 % warns (cuBLAS variance).
 - Inkling-2-Mini runs its own forward (B-111) and has its own row, `.extra_models["Inkling-2-Mini"]`: `make verify-inkling` runs `scripts/inkling_perf.sh` after the serve smoke (the gate bench plus the row's `set` flags, 3 processes, median) at the row's own `thresholds`, 5 % decode and prefill (run medians 400.65-411.33 tok/s, spread 2.7 %; at 8 % a stored tg128 x 1.10 passed in 2 of 4 runs), other models keep the top-level 8 %. `verify.sh` does not read the row.
   [PROV: commit=63ebac13 (re-pin), 8cbf382b (#3377) date=2026-11-27 hw=RTX5090 model=Inkling-2-Mini quant=vendor NVFP4/MXFP8 experts, BF16 rest cuda=unknown path=lookahead on, runtime.deterministic cmd=`make verify-inkling` (`scripts/inkling_perf.sh`) n=3 processes per run note=`.extra_models["Inkling-2-Mini"]._note` in `tests/perf_baseline.json`, #3377 commit body]

@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-217), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-218), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -91,6 +91,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-214 | greedy text of a recurrent model depended on free VRAM at start: the batch-1 decode graph baked its attention split plan from the context where the prewarm ended, which moves with the number of recurrent slots that commit (Qwen4: 13 of 20 answers differ at 24 instead of 32 slots; the MTP gate failed once in 48 runs with the same 13) | DONE | one plan (1025 tokens) for every context up to 2048; answers at 4, 24, 32 slots and with MTP 20 of 20 equal; `DecodeGraphCtx.CapturePlanFollowsTheBucketNotTheRequest` |
 | B-215 | performance pins five weeks old: a 12 % slower Inkling decode and a 16 % slower Qwen3-8B decode still passed `verify-fast`; the server throughput gate judged one 480 ms run (1747-2147 tok/s on unchanged code) | DONE | re-pinned on a939c50b (tg128 283.59 -> 311.41, Inkling 403.05 -> 437.46, server c8 1914.02 -> 2137.79); `scripts/server_tps_gate.sh` repeats a slow run up to 3 times; `gen_perf_baseline.sh` stops at once without its PPL corpus |
 | B-216 | four leftovers of the template and tokenizer audit: an assistant prefill that is part of the end marker (`<`, `im`) was cut inside it, `{% set %}` in a Jinja loop leaked out of the iteration, spaces in added tokens of a byte-level BPE decoded to NUL, `num_experts_per_tok` above the expert count loaded | DONE | `ChatTemplateContinue.TextThatIsInTheEndMarker*`, `JinjaTest.SetInALoop*`, `TokenizerGPT2.AddedTokenText*`, `CheckpointLimits.MoreActive*` |
+| B-217 | `scripts/verify.sh` dropped 3 of its variables at the container re-exec (`IMP_VERIFY_SKIP_QWEN4=1` still ran the Qwen4 gates); `scripts/bench_gate.sh` had no caller and skipped every SafeTensors model | DONE | the 3 are forwarded, `tests/test_gate_liveness.sh` fails on a variable that is read but not forwarded; `bench_gate.sh` removed |
 
 ## Not gaps
 

@@ -103,7 +103,7 @@ if [ -x "$TOUCHES" ]; then
             exit 1
         fi
     done
-    for f in scripts/ci_static_gates.sh scripts/check-release.sh scripts/bench_gate.sh; do
+    for f in scripts/ci_static_gates.sh scripts/check-release.sh; do
         if "$TOUCHES" "$f" >/dev/null 2>&1; then
             echo "check_precommit_filter: pre-push would gate '$f' on the GPU, but verify.sh" >&2
             echo "  never runs it. Either a call was added (then say so here) or the test is wrong." >&2

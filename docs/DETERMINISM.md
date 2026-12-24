@@ -22,7 +22,7 @@ documented limits (tracked in issue #554).
 
 `deterministic_gemm`'s decode cost sits below this host's noise floor.
 
-- `bench_gate.sh` method: discarded warm-up run, `CUBLAS_WORKSPACE_CONFIG=:4096:8`, `--prefill-chunk-size 0`.
+- Method: discarded warm-up run, `CUBLAS_WORKSPACE_CONFIG=:4096:8`, `--prefill-chunk-size 0`.
 - 4 alternating pairs on Qwen3-4B-IQ4_NL, `tg128` tok/s off/on: 295.99/285.80, 268.77/280.03, 278.02/281.24, 266.91/271.08 [PROV: hw=RTX5090 model=Qwen3-4B-IQ4_NL].
 - Medians 273.4 off / 280.6 on, separated by less than the off arm's own spread (10.9 %).
 - Prefill is deliberately not quoted: [`internals/BENCHMARKING.md`](internals/BENCHMARKING.md) rules it out as an A/B signal, and split-k reduction is where a cost would be most plausible.
