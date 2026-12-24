@@ -50,6 +50,18 @@ std::string forced_params_schema(const json& fn) {
                                                          : dump_safe(fn["parameters"]);
 }
 
+// Any JSON object binds: no `parameters`, or an object schema without keys that is not closed.
+bool open_object_params(const json& fn) {
+    if (classify_tool_params(fn) == ToolParams::kNone)
+        return !fn.contains("parameters") || !fn["parameters"].is_object() ||
+               fn["parameters"].value("additionalProperties", json(true)) != false;
+    if (!fn["parameters"].is_object() || fn["parameters"].value("additionalProperties", json()) != true)
+        return false;
+    json open = fn;
+    open["parameters"].erase("additionalProperties");
+    return classify_tool_params(open) == ToolParams::kNone;
+}
+
 // "call_imp_7" and its Anthropic form "toolu_7" name the same emitted call.
 std::string call_id_key(const std::string& id) {
     for (const std::string_view p : {kCallIdPrefix, std::string_view("toolu_")})
@@ -276,22 +288,25 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
         std::string name = fn.value("name", "");
         if (name.empty())
             return {};  // an unnameable tool cannot enter the enum
-        const bool strict = fn.value("strict", false);
-        const ToolParams params = classify_tool_params(fn);
+        const bool strict = fn.value("strict", json()) == true;  // null = not strict (OpenAI)
         any_strict = any_strict || strict;
-        // A strict tool closed to keys (additionalProperties false) is `{}`, which binds on XML too; a bare
-        // {"type":"object"} stays any JSON object (#1597: a free-text bash tool), JSON dialect only.
-        const bool closed = params == ToolParams::kNone && fn.contains("parameters") &&
-                            fn["parameters"].value("additionalProperties", true) == false;
-        out.emplace_back(std::move(name), !strict                        ? std::string(kFreeFormParams)
-                                          : closed                       ? std::string(kNoArgsParams)
-                                          : params == ToolParams::kProps ? dump_safe(fn["parameters"])
-                                                                         : std::string(kFreeFormParams));
+        // A strict tool closed to keys is `{}`, which binds on XML too; a bare {"type":"object"} stays any
+        // JSON object (#1597: a free-text bash tool), JSON dialect only. Everything else keeps its schema.
+        out.emplace_back(std::move(name), !strict || open_object_params(fn) ? std::string(kFreeFormParams)
+                                                                            : forced_params_schema(fn));
     }
     // No tool asked for enforcement: the prompt hint is what the caller wanted.
     if (!any_strict)
         return {};
     return out;
+}
+
+std::string unenforceable_strict_tool(const std::vector<std::pair<std::string, std::string>>& tools,
+                                      bool xml) {
+    for (const auto& t : tools)
+        if (t.second != kFreeFormParams && !unbuildable_tool_constraint({t}, xml, false).empty())
+            return t.first;
+    return {};
 }
 
 std::vector<std::string> tool_names_from_request(const json& tools) {

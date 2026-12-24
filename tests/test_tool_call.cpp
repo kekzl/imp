@@ -833,6 +833,34 @@ TEST(StrictToolConstraint, StrictToolWithFreeFormParamsIsStillCallable) {
     EXPECT_TRUE(json::parse(out[1].second).value("additionalProperties", false));
 }
 
+// B-223: a strict tool whose own schema cannot be bound ran unconstrained with 200; the server refuses it
+// now.
+TEST(StrictToolConstraint, UnbindableStrictSchemaIsNamed) {
+    auto named = [](const char* params, json strict, bool xml) {
+        json tools = mixed_tools(/*write*/ true, /*bash*/ false);
+        json fn = {{"name", "t"}, {"parameters", json::parse(params)}, {"strict", std::move(strict)}};
+        tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        return unenforceable_strict_tool(collect_strict_tool_constraint(ChatTemplateFamily::CHATML, tools,
+                                                                        "auto"),
+                                         xml);
+    };
+    const char* bad_ref = R"({"type":"object","properties":{"a":{"$ref":"#/$defs/Missing"}}})";
+    const char* any_of = R"({"anyOf":[{"type":"object","properties":{"a":{"type":"string"}}}]})";
+    const char* nl_key = R"({"type":"object","properties":{"a\nb":{"type":"string"}}})";
+    for (const char* p : {bad_ref, any_of}) {
+        EXPECT_EQ(named(p, true, false), "t") << p;
+        EXPECT_EQ(named(p, true, true), "t") << p;
+        EXPECT_EQ(named(p, false, false), "") << p;  // not strict: never refused
+        EXPECT_EQ(named(p, nullptr, false), "") << p;
+    }
+    EXPECT_EQ(named(nl_key, true, false), "");
+    EXPECT_EQ(named(nl_key, true, true), "t");
+    // Nothing to guarantee: any JSON object. A loose neighbour (bash) is no reason either, on XML included.
+    for (const char* p : {"null", R"({"type":"object"})", R"({"type":"object","additionalProperties":true})"})
+        for (bool xml : {false, true})
+            EXPECT_EQ(named(p, true, xml), "") << p;
+}
+
 TEST(StrictToolConstraint, NoToolAsksForStrictSoNothingIsEnforced) {
     // Negative control: without a single strict:true the caller never asked
     // for constrained decoding, and the prompt hint stays the mechanism.

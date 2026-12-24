@@ -89,6 +89,9 @@ On every other family (measurement: 10 requests @ temperature 0.7 with one `get_
 
 Opt-in: a tool with `strict: true` (OpenAI `function.strict`, Anthropic tool `strict` on `/v1/messages`) under `auto` on a `<tool_call>` family constrains the call body once the model opens `<tool_call>` (`collect_strict_tool_constraint`, `tools/imp-server/tool_call.cpp`).
 
+- A strict tool whose schema cannot be constrained is a 400 (`param: tools`).
+- On an XML dialect (Qwen3.6, Qwen4) one non-strict tool in the list still leaves the whole set unconstrained.
+
 **gpt-oss calls tools** (#1716). Envelope: channel with recipient, not tag:
 
 ```

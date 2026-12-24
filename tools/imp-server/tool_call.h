@@ -85,10 +85,15 @@ std::vector<std::pair<std::string, std::string>> collect_tool_constraint(imp::Ch
                                                                          const json& tool_choice);
 
 // collect_strict_tool_constraint (#1002): strict optional tool calling - collects (name, schema)
-// for ALL callable tools only when the model is free to choose AND every tool declares
-// strict:true with enforceable params. Non-empty only on ChatML; the envelope itself isn't forced.
+// for ALL callable tools when the model is free to choose and at least 1 tool declares strict:true; a loose
+// tool enters with any JSON object. Non-empty only on ChatML; the envelope itself isn't forced.
 std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     imp::ChatTemplateFamily family, const json& tools, const json& tool_choice);
+
+// First strict tool of that set whose own schema this server cannot bind, "" = none (B-223: such a tool ran
+// unconstrained with 200). A loose tool is never named: on XML it still turns the whole set into a hint.
+std::string unenforceable_strict_tool(const std::vector<std::pair<std::string, std::string>>& tools,
+                                      bool xml);
 
 // collect_forced_bare_args_tool (#1002, #2279): the envelope carries the name (Llama3
 // <function=NAME>, Harmony to=functions.NAME, Gemma-4 <|tool_call>call:NAME), so a forced single

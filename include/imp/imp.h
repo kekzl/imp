@@ -136,6 +136,9 @@ typedef struct {
 
 ImpGenerateParams imp_generate_params_default(void);
 
+// params == NULL in any call below: the defaults above with ImpConfig's temperature, top_p, top_k and
+// max_tokens (imp_context_create). Passed params always win as a whole.
+
 // Callback for streaming token output. Return 0 to continue, non-zero to stop.
 typedef int (*ImpTokenCallback)(const char* text, size_t len, void* user_data);
 
@@ -153,14 +156,14 @@ ImpError imp_tokenize(ImpModel model, const char* text, int32_t* tokens, int* n_
 ImpError imp_detokenize(ImpModel model, const int32_t* tokens, int n_tokens, char* output_buf,
                         size_t output_buf_size);
 
-// Prefill samples the FIRST output token; without params it uses Request defaults (top_p=1,
-// top_k=0), ignoring caller sampling. Quantized MoE models with noisy logit tails (Gemma-4-NVFP4,
-// Qwen3-Coder-NVFP4) can degenerate on that token. Use imp_prefill_with_params instead.
+// Prefill samples the FIRST output token, without params with ImpConfig's temperature / top_p / top_k.
+// Quantized MoE models with noisy logit tails (Gemma-4-NVFP4, Qwen3-Coder-NVFP4) can degenerate on that
+// token. Use imp_prefill_with_params instead.
 ImpError imp_prefill(ImpContext ctx, const int32_t* tokens, int n_tokens);
 
 // Applies caller sampling params to the first-token sample at end of the last prefill chunk.
 // Strongly preferred over imp_prefill for non-default temperature/top_p/top_k.
-// params may be NULL (degrades to imp_prefill semantics).
+// params may be NULL (= imp_prefill).
 ImpError imp_prefill_with_params(ImpContext ctx, const int32_t* tokens, int n_tokens,
                                  const ImpGenerateParams* params);
 

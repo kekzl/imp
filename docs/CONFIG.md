@@ -286,6 +286,8 @@ imp_context_free(ctx);
 imp_model_free(model);
 ```
 
+`params == NULL` runs with `cfg.temperature`, `top_p`, `top_k` and `max_tokens`; passed params win as a whole.
+
 Token-level control: `imp_prefill` / `imp_decode_step`. Vision: `imp_set_image` (NULL clears it), `imp_add_image` for further pictures on the Qwen3-VL tower.
 
 ## Project structure
