@@ -48,6 +48,7 @@ class ApiGenerateParityTest : public ::testing::Test {
         ImpConfig config = imp_config_default();
         config.max_seq_len = 2048;
         config.max_batch_size = 1;
+        config.max_tokens = 12;  // only a call without params sees it
 
         ImpError err = imp_context_create(model_, &config, &ctx_);
         if (err != IMP_SUCCESS) {
@@ -82,6 +83,17 @@ TEST_F(ApiGenerateParityTest, GenerateProducesNonEmptyOutput) {
     EXPECT_GT(n, 0u) << "imp_generate returned 0 bytes — wrapper may have dropped "
                         "the prefill-sampled first token or terminated early";
     EXPECT_LT(n, sizeof(buf)) << "output exceeded buffer";
+}
+
+// params == NULL runs with ImpConfig's sampling (B-223): 12 tokens, not the 256 of the params default.
+TEST_F(ApiGenerateParityTest, NullParamsTakeTheConfigSampling) {
+    int count = 0;
+    auto cb = +[](const char*, size_t, void* user_data) -> int {
+        ++*static_cast<int*>(user_data);
+        return 0;
+    };
+    ASSERT_EQ(imp_generate_streaming(ctx_, "Count from 1 to 100.", nullptr, cb, &count), IMP_SUCCESS);
+    EXPECT_EQ(count, 12);
 }
 
 // Streaming and non-streaming must emit the same callback count as final detokenised chars,

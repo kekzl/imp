@@ -27,6 +27,22 @@ TEST(CApiContract, NullArgumentsAreInvalidArg) {
     EXPECT_EQ(tok, 7);
 }
 
+// ImpConfig's 4 sampling fields reached nothing until B-223: they are what a call without params runs with.
+TEST(CApiContract, ConfigSamplingIsTheDefaultOfACallWithoutParams) {
+    ImpConfig cfg = imp_config_default();
+    cfg.temperature = 0.25f;
+    cfg.top_p = 0.5f;
+    cfg.top_k = 7;
+    cfg.max_tokens = 3;
+    const ImpGenerateParams p = imp_default_params(cfg);
+    EXPECT_FLOAT_EQ(p.temperature, 0.25f);
+    EXPECT_FLOAT_EQ(p.top_p, 0.5f);
+    EXPECT_EQ(p.top_k, 7);
+    EXPECT_EQ(p.max_tokens, 3);
+    EXPECT_EQ(p.apply_chat_template, imp_generate_params_default().apply_chat_template);
+    EXPECT_FLOAT_EQ(p.repetition_penalty, 1.0f);
+}
+
 // #2199: the unload entry point refuses a null context like its load/set siblings.
 TEST(CApiContract, LoraUnloadWithoutContextIsInvalidArg) {
     EXPECT_EQ(imp_lora_unload(nullptr, 1), IMP_ERROR_INVALID_ARG);

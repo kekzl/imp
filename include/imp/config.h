@@ -20,7 +20,7 @@ typedef struct {
     int max_seq_len;
     ImpDType compute_dtype;  // FP16, BF16, or FP8_E4M3
 
-    // Sampling defaults
+    // Sampling of a call that passes no ImpGenerateParams (NULL, imp_prefill)
     float temperature;
     float top_p;
     int top_k;

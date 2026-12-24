@@ -64,7 +64,13 @@ struct ImpContext_T {
 
     // First token the last prefill sampled, -1 before any (imp_prefill_token, #2251).
     int32_t prefill_token = -1;
+
+    // What a call without params (NULL, imp_prefill) runs with: imp_default_params of the ImpConfig.
+    ImpGenerateParams default_params = imp_generate_params_default();
 };
+
+// imp_generate_params_default() with ImpConfig's temperature, top_p, top_k and max_tokens.
+ImpGenerateParams imp_default_params(const ImpConfig& config);
 
 // Steps until the request leaves PREFILLING; still PENDING after 8 rounds = cancelled, KvCapacity.
 void imp_prefill_until_admitted(ImpContext ctx, imp::Request& req, int n_tokens);

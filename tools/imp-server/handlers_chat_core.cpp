@@ -338,6 +338,19 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
             return false;
         }
     }
+    if (ctx.params.tool_constraint_optional) {
+        const std::string bad = unenforceable_strict_tool(ctx.params.tool_constraint_tools,
+                                                          ctx.params.tool_constraint_xml);
+        if (!bad.empty()) {
+            send_json_error(res, 400, "invalid_request_error",
+                            "\"strict\": true cannot be enforced: the parameters of tool \"" + bad +
+                                "\" are not a JSON Schema this server can constrain (or the name / a key "
+                                "cannot be written in this model's tool-call syntax). Fix the schema or drop "
+                                "\"strict\".",
+                            "tools");
+            return false;
+        }
+    }
 
     // Channel models (Gemma-4) degenerate more easily on casual prompts under default sampling;
     // tighten the default when the caller doesn't specify a sampler param. Other models keep the

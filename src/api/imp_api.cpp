@@ -125,6 +125,15 @@ ImpGenerateParams imp_generate_params_default(void) {
     return params;
 }
 
+ImpGenerateParams imp_default_params(const ImpConfig& config) {
+    ImpGenerateParams params = imp_generate_params_default();
+    params.temperature = config.temperature;
+    params.top_p = config.top_p;
+    params.top_k = config.top_k;
+    params.max_tokens = config.max_tokens;
+    return params;
+}
+
 // --- Version ---
 
 // Single-sourced from the CMake project version (-DIMP_VERSION_STRING=...).
@@ -424,9 +433,6 @@ ImpError imp_context_create(ImpModel model, const ImpConfig* config, ImpContext*
         // ImpConfig has no "unset" (ABI): its defaults, budget 0 and pin 25 %, still mean "take imp.conf".
         if (config->vram_budget_mb > 0)
             ecfg.vram_budget_mb = config->vram_budget_mb;
-        ecfg.temperature = config->temperature;
-        ecfg.top_p = config->top_p;
-        ecfg.top_k = config->top_k;
         ecfg.prefill_chunk_size = config->prefill_chunk_size;
         ecfg.use_fp8_prefill = (config->use_fp8_prefill != 0);
         ecfg.use_nvfp4_decode = config->use_nvfp4_decode;
@@ -460,6 +466,7 @@ ImpError imp_context_create(ImpModel model, const ImpConfig* config, ImpContext*
         ctx->model_handle = model;
         ctx->engine = std::move(engine);
         ctx->active_request = nullptr;
+        ctx->default_params = imp_default_params(*config);
 
         g_live_contexts.fetch_add(1, std::memory_order_release);
         *out_ctx = ctx;
@@ -607,9 +614,11 @@ static ImpError generate_via_prefill_decode_loop(ImpContext ctx, const char* pro
 
 ImpError imp_generate_streaming(ImpContext ctx, const char* prompt, const ImpGenerateParams* params,
                                 ImpTokenCallback cb, void* user_data) {
-    if (!ctx || !prompt || !params || !cb) {
+    if (!ctx || !prompt || !cb) {
         return IMP_ERROR_INVALID_ARG;
     }
+    if (!params)
+        params = &ctx->default_params;
     if (!ctx->engine) {
         return IMP_ERROR_INTERNAL;
     }
@@ -637,9 +646,11 @@ ImpError imp_generate_streaming(ImpContext ctx, const char* prompt, const ImpGen
 
 ImpError imp_generate(ImpContext ctx, const char* prompt, const ImpGenerateParams* params, char* output_buf,
                       size_t output_buf_size, size_t* output_len) {
-    if (!ctx || !prompt || !params || !output_buf || output_buf_size == 0) {
+    if (!ctx || !prompt || !output_buf || output_buf_size == 0) {
         return IMP_ERROR_INVALID_ARG;
     }
+    if (!params)
+        params = &ctx->default_params;
 
     if (!ctx->engine) {
         return IMP_ERROR_INTERNAL;
@@ -695,6 +706,8 @@ ImpError imp_prefill_with_params(ImpContext ctx, const int32_t* tokens, int n_to
     if (!ctx || !tokens || n_tokens <= 0) {
         return IMP_ERROR_INVALID_ARG;
     }
+    if (!params)
+        params = &ctx->default_params;
 
     if (!ctx->engine) {
         return IMP_ERROR_INTERNAL;
@@ -714,34 +727,13 @@ ImpError imp_prefill_with_params(ImpContext ctx, const int32_t* tokens, int n_to
         // Create a request with the input tokens
         auto req = std::make_shared<imp::Request>();
         req->input_tokens.assign(tokens, tokens + n_tokens);
-        req->max_tokens = 4096;  // Large default; decode_step controls actual stopping
         // Apply caller sampling params to the prefill last-chunk sampler too, else
         // noisy-logit-tail quants (Gemma-4-NVFP4) can sample garbage on token #0
         // and never recover, even at temperature 0.7 with correct config defaults.
-        if (params) {
-            req->temperature = params->temperature;
-            req->top_p = params->top_p;
-            req->top_k = params->top_k;
-            req->seed = params->seed;
-            req->min_p = params->min_p;
-            req->typical_p = params->typical_p;
-            req->repetition_penalty = params->repetition_penalty;
-            req->frequency_penalty = params->frequency_penalty;
-            req->presence_penalty = params->presence_penalty;
-            req->repeat_last_n = params->repeat_last_n;
-            req->dry_multiplier = params->dry_multiplier;
-            req->dry_base = params->dry_base;
-            req->dry_allowed_length = params->dry_allowed_length;
-            req->dry_penalty_last_n = params->dry_penalty_last_n;
-            req->mirostat = params->mirostat;
-            req->mirostat_tau = params->mirostat_tau;
-            req->mirostat_eta = params->mirostat_eta;
-            if (params->mirostat == 2 && req->mirostat_mu == 0.0f)
-                req->mirostat_mu = 2.0f * params->mirostat_tau;
-        }
+        apply_sampling_params(*req, params);
+        req->max_tokens = 4096;  // Large default; decode_step controls actual stopping
         // The constraint FSM is prepared at admission: json_mode set only by decode_step left it unbuilt.
-        if (params)
-            req->json_mode = (params->json_mode != 0);
+        req->json_mode = (params->json_mode != 0);
         req->ignore_eos = true;  // Don't stop during prefill — decode_step controls stopping
         req->status = imp::RequestStatus::PENDING;
 
@@ -781,8 +773,8 @@ ImpError imp_prefill_with_params(ImpContext ctx, const int32_t* tokens, int n_to
     }
 }
 
-// Legacy entry point: no caller-supplied sampling, first-token sample uses
-// Request defaults (top_p=1, top_k=0). Kept for ABI; new callers should use
+// Legacy entry point: no caller-supplied sampling, the first token is sampled with
+// ImpConfig's values. Kept for ABI; new callers should use
 // imp_prefill_with_params with the same params passed to imp_decode_step.
 ImpError imp_prefill(ImpContext ctx, const int32_t* tokens, int n_tokens) {
     return imp_prefill_with_params(ctx, tokens, n_tokens, nullptr);
@@ -862,9 +854,11 @@ ImpError imp_calibration_write(ImpContext ctx, const char* path) {
 }
 
 ImpError imp_decode_step(ImpContext ctx, const ImpGenerateParams* params, int32_t* out_token) {
-    if (!ctx || !params || !out_token) {
+    if (!ctx || !out_token) {
         return IMP_ERROR_INVALID_ARG;
     }
+    if (!params)
+        params = &ctx->default_params;
 
     *out_token = 0;
 

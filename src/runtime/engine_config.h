@@ -38,12 +38,6 @@ struct EngineConfig {
     bool use_pdl = true;
     QType compute_dtype = QType::F16;
 
-    // Default sampling parameters
-    float temperature = 1.0f;
-    float top_p = 1.0f;
-    int top_k = 0;
-    int seed = -1;
-
     // KV cache dtype: FP16 (default) or FP8_E4M3 for ~50% KV VRAM savings
     QType kv_cache_dtype = QType::F16;
 
