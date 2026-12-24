@@ -64,19 +64,25 @@ run docs --dry-run docs
 check "docs-only: no gate, would post 'no GPU-relevant paths'" \
     '[ "$(gates)" = none ] && grep -q "state=success -f context=gpu-gates -f \"description=no GPU-relevant paths\"" "$T/out"'
 run model --dry-run model
-check "src/model: verify-fast (perf on) + test-gpu ($(gates))" \
-    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: make -s verify-fast$" "$T/out"'
+check "src/model: verify-fast (perf off) + test-gpu ($(gates))" \
+    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
 run exec --dry-run exec
-check "src/exec: verify-fast (perf off) + verify-ab + test-gpu ($(gates))" \
+check "src/exec: no speed row without --perf ($(gates))" \
+    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
+run model --perf --dry-run model
+check "--perf src/model: verify-fast (perf on) + test-gpu ($(gates))" \
+    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: make -s verify-fast$" "$T/out"'
+run exec --perf --dry-run exec
+check "--perf src/exec: verify-fast (perf off) + verify-ab + test-gpu ($(gates))" \
     '[ "$(gates)" = "verify-fast verify-ab test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
-run cmake --dry-run cmake
-check "CMakeLists.txt: verify-fast (perf on) + test-gpu ($(gates))" \
+run cmake --perf --dry-run cmake
+check "--perf CMakeLists.txt: verify-fast (perf on) + test-gpu ($(gates))" \
     '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: make -s verify-fast$" "$T/out"'
 check "dry-run: prints the gh api status call" \
     'grep -q "gh api repos/{owner}/{repo}/statuses/$(git rev-parse cmake) -f state=success|failure -f context=gpu-gates" "$T/out"'
 check "dry-runs: no make, no gh, no lock call" '[ ! -e "$STUB/make" ] && [ ! -e "$STUB/gh" ] && [ ! -e "$STUB/lock" ]'
 echo "$(git rev-parse exec)" > "$STUB/pr_head"
-run exec --dry-run 7
+run exec --perf --dry-run 7
 check "PR number resolves the head via gh pr view ($(gates))" '[ "$(gates)" = "verify-fast verify-ab test-gpu" ]'
 
 # --- --select (the CI job's path): the hook's drop list and verify_touches apply ---
@@ -96,7 +102,7 @@ check "all gates 0: free check, lock acquire and release" \
     'grep -q "^free gpu_gates" "$STUB/lock" && grep -q "^acquire --pid" "$STUB/lock" && grep -q "^release --pid" "$STUB/lock"'
 check "all gates 0: log tails commented on PR 7" 'grep -q "^pr comment 7 --body-file" "$STUB/gh"'
 
-FAIL_TARGET=verify-ab run exec exec
+FAIL_TARGET=verify-ab run exec --perf exec
 check "verify-ab rc 1: exit 1, failure posted with verify-ab=1" \
     '[ $rc -eq 1 ] && grep -q "state=failure -f context=gpu-gates -f description=verify-fast=0 verify-ab=1 test-gpu=0" "$STUB/gh"'
 check "verify-ab rc 1: success never posted" '! grep -q "state=success" "$STUB/gh"'
@@ -104,17 +110,17 @@ FAIL_TARGET=test-gpu run cmake cmake
 check "test-gpu rc 1: success never posted" '[ $rc -eq 1 ] && ! grep -q "state=success" "$STUB/gh"'
 
 # Calls: 1 start, 2 after verify-fast, 3 after verify-ab, 4 after test-gpu.
-BUSY_FROM=2 run exec exec
+BUSY_FROM=2 run exec --perf exec
 check "busy after verify-fast: exit 3, error posted, no later gate" \
     '[ $rc -eq 3 ] && grep -q "state=error -f context=gpu-gates -f description=not measured: GPU busy after verify-fast; verify-fast=0" "$STUB/gh" && [ "$(wc -l < "$STUB/make")" -eq 1 ]'
 check "busy after verify-fast: no success, lock released" \
     '! grep -q "state=success" "$STUB/gh" && grep -q "^release --pid" "$STUB/lock"'
-BUSY_FROM=4 run exec exec
+BUSY_FROM=4 run exec --perf exec
 check "busy after the last gate: error, not success" \
     '[ $rc -eq 3 ] && grep -q "state=error" "$STUB/gh" && ! grep -q "state=success" "$STUB/gh"'
 
 git switch -q main; git commit -q --allow-empty -m newer; git update-ref refs/remotes/origin/main main
-run exec exec
+run exec --perf exec
 check "branch behind main: verify-ab compares with the branch's base" \
     '[ $rc -eq 0 ] && [ "$(cat "$STUB/base")" = "$(git merge-base main exec)" ] && [ "$(cat "$STUB/base")" != "$(git rev-parse main)" ]'
 

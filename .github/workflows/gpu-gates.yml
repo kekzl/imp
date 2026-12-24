@@ -4,7 +4,7 @@ name: GPU gates
 # would GPU-gate, scripts/gpu_gates.sh posts it from the local host after the gates pass, and
 # this job posts nothing. For any other diff (docs, workflows, .py, Dependabot action bumps) this
 # job posts success, so no PR waits on a status nobody owes. Selection: `gpu_gates.sh --select`,
-# the hook's own SOURCE_RE / PERF_RE / drop list.
+# the hook's own SOURCE_RE / drop list; speed is gated only with --perf and at a release.
 on:
   pull_request:
     branches: [main]
