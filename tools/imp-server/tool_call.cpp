@@ -301,6 +301,30 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     return out;
 }
 
+void bind_loose_tools_xml(std::vector<std::pair<std::string, std::string>>& set, const json& tools) {
+    for (const auto& tool : tools) {
+        if (!tool.contains("function"))
+            continue;
+        const json& fn = tool["function"];
+        const auto it = std::ranges::find(set, fn.value("name", ""),
+                                          &std::pair<std::string, std::string>::first);
+        if (it == set.end() || it->second != kFreeFormParams)
+            continue;
+        if (!fn.contains("parameters") || fn["parameters"].is_null()) {
+            it->second = kNoArgsParams;
+            continue;
+        }
+        const json& p = fn["parameters"];
+        if (!p.is_object() || !p.contains("properties") || !p["properties"].is_object() ||
+            p.value("additionalProperties", json(false)) != false)
+            continue;  // keys not declared: no XML form
+        json open = json::parse(kNoArgsParams);
+        for (const auto& [key, value] : p["properties"].items())
+            open["properties"][key] = {{"type", "string"}};
+        it->second = dump_safe(open);
+    }
+}
+
 std::string unenforceable_strict_tool(const std::vector<std::pair<std::string, std::string>>& tools,
                                       bool xml) {
     for (const auto& t : tools)

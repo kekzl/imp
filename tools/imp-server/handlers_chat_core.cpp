@@ -138,8 +138,11 @@ static void collect_tool_enforcement_(ChatRequestContext& ctx) {
     // (<function=NAME><parameter=KEY>, raw-text values): flag it so the engine builds the XML FSM,
     // not the JSON one, which masks newlines and mangles multi-line arguments.
     if (!ctx.params.tool_constraint_tools.empty() && dialect.xml_body && ctx.snap.have_template &&
-        ctx.snap.chat_tpl.tool_xml_dialect())
+        ctx.snap.chat_tpl.tool_xml_dialect()) {
         ctx.params.tool_constraint_xml = true;
+        if (ctx.params.tool_constraint_optional)
+            bind_loose_tools_xml(ctx.params.tool_constraint_tools, ctx.params.tools);
+    }
     // Llama3 / Harmony forced function: the envelope names the function, the bare
     // parameter schema is constrained between its literals (#1002, #2279). Only when the ChatML
     // paths above found nothing (different family).
