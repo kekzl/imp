@@ -156,6 +156,13 @@ int resume_locked(ServerState& state, json& body) {
                                std::chrono::steady_clock::now() - t0)
                                .count();
 
+    // The new worker already runs and its idle tick steps the engine (Engine::poll_background): park it.
+    const bool attach = !state.loras.empty() || !state.control_vectors.empty() || !state.sae_path.empty();
+    if (attach && state.batching && !state.batching->pause(state.runtime_config.server.model_swap_drain_ms)) {
+        body = admin_error("resume failed: the engine did not park for the adapter load, still suspended",
+                           "server_error");
+        return 500;
+    }
     // Re-load every registered adapter (--lora and /admin/lora/load); server ids stay stable.
     for (auto it = state.loras.begin(); it != state.loras.end();) {
         int32_t engine_id = 0;
@@ -187,6 +194,8 @@ int resume_locked(ServerState& state, json& body) {
         }
         state.sae_width.store(width, std::memory_order_relaxed);
     }
+    if (attach && state.batching)
+        state.batching->resume();
 
     const int warm_hits = imp_weights_snapshot_hits(state.weight_snapshot);
     imp_weights_snapshot_free(state.weight_snapshot);
