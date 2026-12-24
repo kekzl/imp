@@ -53,6 +53,63 @@ static bool is_rate_limited_endpoint(const std::string& path) {
     return true;
 }
 
+// --lora, --control-vector, --sae: attached once to the loaded model. False = refused, message on stderr.
+static bool attach_startup_adapters(ServerState& state, const ServerArgs& args) {
+    // --lora NAME=PATH: load PEFT adapters once; requests select by name.
+    // An adapter needs its base model resident, so this combination is refused
+    // at startup rather than silently dropping the adapters.
+    if (!args.loras.empty() && !state.model_loaded()) {
+        fprintf(stderr, "Error: --lora requires --model (adapters attach to a loaded base model)\n");
+        return false;
+    }
+    // The worker already runs and its idle tick steps the engine: parked while adapters attach.
+    const bool attach = !args.loras.empty() || !args.control_vectors.empty() || !args.sae_dir.empty();
+    if (attach && state.batching && !state.batching->pause(state.runtime_config.server.model_swap_drain_ms)) {
+        fprintf(stderr, "Error: the engine did not park for the adapter load\n");
+        return false;
+    }
+    for (const auto& [name, path] : args.loras) {
+        int32_t id = 0;
+        if (imp_lora_load(state.ctx, path.c_str(), &id) != IMP_SUCCESS) {
+            fprintf(stderr, "Failed to load LoRA adapter '%s' from %s\n", name.c_str(), path.c_str());
+            return false;
+        }
+        const int32_t server_id = state.next_lora_id++;
+        state.loras[name] = ServerState::LoraEntry{server_id, id, path};
+        printf("LoRA adapter loaded: %s (id=%d) from %s\n", name.c_str(), server_id, path.c_str());
+    }
+
+    // --control-vector NAME=PATH: llama.cpp cvector GGUF, selected per request by name.
+    if (!args.control_vectors.empty() && !state.model_loaded()) {
+        fprintf(stderr, "Error: --control-vector requires --model (vectors are shaped for one model)\n");
+        return false;
+    }
+    for (const auto& [name, path] : args.control_vectors) {
+        int32_t id = 0;
+        if (imp_control_vector_load(state.ctx, path.c_str(), &id) != IMP_SUCCESS) {
+            fprintf(stderr, "Failed to load control vector '%s' from %s\n", name.c_str(), path.c_str());
+            return false;
+        }
+        state.control_vectors[name] = ServerState::ControlVectorEntry{id, path};
+        printf("Control vector loaded: %s (id=%d) from %s\n", name.c_str(), id, path.c_str());
+    }
+
+    // --sae DIR (row 116): one SAE for the loaded model.
+    if (!args.sae_dir.empty()) {
+        int32_t width = 0;
+        if (!state.model_loaded() || imp_sae_load(state.ctx, args.sae_dir.c_str(), &width) != IMP_SUCCESS) {
+            fprintf(stderr, "Error: --sae %s needs --model and an SAE shaped for it\n", args.sae_dir.c_str());
+            return false;
+        }
+        state.sae_path = args.sae_dir;
+        state.sae_width.store(width, std::memory_order_relaxed);
+        printf("SAE loaded: %s (%d features)\n", args.sae_dir.c_str(), width);
+    }
+    if (attach && state.batching)
+        state.batching->resume();
+    return true;
+}
+
 static int run_server(int argc, char** argv) {
     ServerArgs args = parse_server_args(argc, argv);
 
@@ -149,50 +206,8 @@ static int run_server(int argc, char** argv) {
         }
     }
 
-    // --lora NAME=PATH: load PEFT adapters once; requests select by name.
-    // An adapter needs its base model resident, so this combination is refused
-    // at startup rather than silently dropping the adapters.
-    if (!args.loras.empty() && !state.model_loaded()) {
-        fprintf(stderr, "Error: --lora requires --model (adapters attach to a loaded base model)\n");
+    if (!attach_startup_adapters(state, args))
         return 1;
-    }
-    for (const auto& [name, path] : args.loras) {
-        int32_t id = 0;
-        if (imp_lora_load(state.ctx, path.c_str(), &id) != IMP_SUCCESS) {
-            fprintf(stderr, "Failed to load LoRA adapter '%s' from %s\n", name.c_str(), path.c_str());
-            return 1;
-        }
-        const int32_t server_id = state.next_lora_id++;
-        state.loras[name] = ServerState::LoraEntry{server_id, id, path};
-        printf("LoRA adapter loaded: %s (id=%d) from %s\n", name.c_str(), server_id, path.c_str());
-    }
-
-    // --control-vector NAME=PATH: llama.cpp cvector GGUF, selected per request by name.
-    if (!args.control_vectors.empty() && !state.model_loaded()) {
-        fprintf(stderr, "Error: --control-vector requires --model (vectors are shaped for one model)\n");
-        return 1;
-    }
-    for (const auto& [name, path] : args.control_vectors) {
-        int32_t id = 0;
-        if (imp_control_vector_load(state.ctx, path.c_str(), &id) != IMP_SUCCESS) {
-            fprintf(stderr, "Failed to load control vector '%s' from %s\n", name.c_str(), path.c_str());
-            return 1;
-        }
-        state.control_vectors[name] = ServerState::ControlVectorEntry{id, path};
-        printf("Control vector loaded: %s (id=%d) from %s\n", name.c_str(), id, path.c_str());
-    }
-
-    // --sae DIR (row 116): one SAE for the loaded model.
-    if (!args.sae_dir.empty()) {
-        int32_t width = 0;
-        if (!state.model_loaded() || imp_sae_load(state.ctx, args.sae_dir.c_str(), &width) != IMP_SUCCESS) {
-            fprintf(stderr, "Error: --sae %s needs --model and an SAE shaped for it\n", args.sae_dir.c_str());
-            return 1;
-        }
-        state.sae_path = args.sae_dir;
-        state.sae_width.store(width, std::memory_order_relaxed);
-        printf("SAE loaded: %s (%d features)\n", args.sae_dir.c_str(), width);
-    }
 
     // (svr was created + bound to the port above, before the model load.)
 
