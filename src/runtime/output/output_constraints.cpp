@@ -4,6 +4,7 @@
 #include "runtime/output/output_capture.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/request.h"
+#include "core/logging.h"
 #include "model/model.h"
 
 #include <string>
@@ -43,6 +44,10 @@ void OutputCapture::ensure_constraints(const std::shared_ptr<Request>& req) {
                                                        req->tool_constraint_parallel,
                                                        req->tool_constraint_bare_args,
                                                        req->tool_constraint_xml);
+    if (enforced && req->tool_constraint_optional && (req->json_mode || !req->json_schema.empty()) &&
+        !req->constraints->prepare_answer(req->json_mode, req->json_schema, svc_.model->tokenizer(),
+                                          req->tool_gate, /*thinking_open=*/req->in_think_block))
+        IMP_LOG_ERROR("req %d: response schema not enforced beside the strict tool", req->id);
     if (!enforced && regex_enforced)
         enforced = req->constraints->prepare_regex(req->regex_pattern, svc_.model->tokenizer(),
                                                    /*thinking_open=*/req->in_think_block);

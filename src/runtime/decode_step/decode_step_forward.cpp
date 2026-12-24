@@ -13,6 +13,7 @@
 #include "memory/ssm_state.h"
 #include "model/model.h"
 #include "runtime/config.h"
+#include "runtime/constraint_binding.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/decode_graph_ctx.h"
 #include "runtime/engine_internal.h"
@@ -151,12 +152,8 @@ void DecodeStep::decode_build_inference_state_(GPUBatch& gpu_batch,
     // constraints stay enforced at batch>1.
     for (auto& r : valid_decode)
         output_.ensure_constraints(r);
-    if (valid_decode.size() == 1 && valid_decode[0]->constraints) {
-        state.schema_constrainer = valid_decode[0]->constraints->schema_constrainer();
-        state.json_constrainer = valid_decode[0]->constraints->json_constrainer();
-        state.regex_constrainer = valid_decode[0]->constraints->regex_constrainer();
-        state.grammar_constrainer = valid_decode[0]->constraints->grammar_constrainer();
-    }
+    if (valid_decode.size() == 1 && valid_decode[0]->constraints)
+        bind_constrainers(state, valid_decode[0]->constraints.get());
 }
 
 namespace {

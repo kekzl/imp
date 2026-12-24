@@ -10,6 +10,7 @@
 #include "vision_inline.h"
 
 #include <algorithm>
+#include <mutex>
 #include <tuple>
 #include "model/image_placeholders.h"
 #include "utils.h"
@@ -113,6 +114,17 @@ static bool native_tool_token_(const ChatRequestContext& ctx) {
 static void collect_tool_enforcement_(ChatRequestContext& ctx) {
     if (!ctx.params.has_tools)
         return;
+    const bool free_choice = parse_tool_choice(ctx.params.tool_choice).kind == ToolChoice::Kind::kAuto;
+    if (free_choice && (!ctx.params.regex_pattern.empty() || !ctx.params.grammar.empty())) {
+        // The pattern masks from the first token (as vLLM): no call fits unless it spells one.
+        static std::once_flag once;
+        std::call_once(once, [] {
+            IMP_LOG_WARN(
+                "tools beside a regex / grammar: the whole reply follows the pattern, so the model "
+                "can call a tool only if the pattern allows it (logged once)");
+        });
+        return;
+    }
     const ToolCallDialect& dialect = tool_call_dialect(ctx.snap.tpl_family);
     // tool_choice=required / forced function on a JSON-envelope dialect (ChatML <tool_call>).
     // Empty result = prompt-hint fallback.
@@ -142,6 +154,18 @@ static void collect_tool_enforcement_(ChatRequestContext& ctx) {
         ctx.params.tool_constraint_xml = true;
         if (ctx.params.tool_constraint_optional)
             bind_loose_tools_xml(ctx.params.tool_constraint_tools, ctx.params.tools);
+    }
+    if (strict_tool_under_auto(ctx.params.tools, ctx.params.tool_choice) &&
+        (!ctx.params.tool_constraint_optional ||
+         !unbuildable_tool_constraint(ctx.params.tool_constraint_tools, ctx.params.tool_constraint_xml, false)
+              .empty())) {
+        static std::once_flag once;
+        std::call_once(once, [&] {
+            IMP_LOG_WARN("\"strict\": true is not enforced for this request: %s (logged once)",
+                         ctx.params.tool_constraint_optional
+                             ? "a non-strict tool without declared parameters is in the list"
+                             : "this model's tool-call syntax is constrained only when a call is forced");
+        });
     }
     // Llama3 / Harmony forced function: the envelope names the function, the bare
     // parameter schema is constrained between its literals (#1002, #2279). Only when the ChatML

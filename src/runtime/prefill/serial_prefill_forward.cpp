@@ -6,6 +6,7 @@
 #include "runtime/prompt_tail.h"
 #include "runtime/engine_internal.h"
 #include "runtime/config.h"
+#include "runtime/constraint_binding.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/media/media_frontend.h"
 #include "runtime/output/output_capture.h"
@@ -179,12 +180,8 @@ SerialPrefill::Outcome SerialPrefill::build_state_(std::shared_ptr<Request>& req
     // <think> (e.g. /no_think), the preamble gate must enforce immediately instead of absorbing prose until
     // the budget.
     output_.ensure_constraints(req);
-    if (req->constraints) {
-        state.json_constrainer = req->constraints->json_constrainer();
-        state.regex_constrainer = req->constraints->regex_constrainer();
-        state.grammar_constrainer = req->constraints->grammar_constrainer();
-        state.schema_constrainer = req->constraints->schema_constrainer();
-    }
+    if (req->constraints)
+        bind_constrainers(state, req->constraints.get());
 
     // Penalties
     stop_.upload_penalties(*req, state, pf_stream);

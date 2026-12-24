@@ -301,6 +301,13 @@ std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     return out;
 }
 
+bool strict_tool_under_auto(const json& tools, const json& tool_choice) {
+    return parse_tool_choice(tool_choice).kind == ToolChoice::Kind::kAuto &&
+           std::ranges::any_of(tools, [](const json& t) {
+               return t.contains("function") && t["function"].value("strict", json()) == true;
+           });
+}
+
 void bind_loose_tools_xml(std::vector<std::pair<std::string, std::string>>& set, const json& tools) {
     for (const auto& tool : tools) {
         if (!tool.contains("function"))

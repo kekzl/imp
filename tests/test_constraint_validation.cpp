@@ -105,6 +105,15 @@ TEST(ConstraintValidation, AllGrammarSpellingsAreValidated) {
     EXPECT_FALSE(accepts(json{{"guided_grammar", "root ::= <<<"}})) << "vLLM spelling";
 }
 
+// B-225: the engine kept one (regex > grammar > JSON) and dropped the other with 200.
+TEST(ConstraintValidation, TwoWholeReplyConstraintsAreRefused) {
+    const json object = {{"type", "json_object"}};
+    EXPECT_FALSE(accepts(json{{"response_format", object}, {"guided_regex", "a+"}}));
+    EXPECT_FALSE(accepts(json{{"response_format", object}, {"grammar", "root ::= \"a\""}}));
+    EXPECT_FALSE(accepts(json{{"guided_regex", "a+"}, {"guided_grammar", "root ::= \"a\""}}));
+    EXPECT_TRUE(accepts(json{{"response_format", {{"type", "text"}}}, {"guided_regex", "a+"}}));
+}
+
 // Wrong JSON types must not be read as a constraint — and must not crash.
 TEST(ConstraintValidation, NonStringConstraintFieldsAreIgnored) {
     EXPECT_TRUE(accepts(json{{"guided_regex", 42}}));

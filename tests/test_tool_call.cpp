@@ -910,6 +910,14 @@ TEST(StrictToolConstraint, NonChatMLFamilyStillOptsOut) {
     EXPECT_TRUE(out.empty());
 }
 
+TEST(StrictToolConstraint, StrictUnderAutoIsSeenOnEveryFamily) {
+    const json strict = mixed_tools(/*write*/ true, /*bash*/ false);
+    EXPECT_TRUE(strict_tool_under_auto(strict, "auto"));
+    EXPECT_TRUE(strict_tool_under_auto(strict, json()));
+    EXPECT_FALSE(strict_tool_under_auto(strict, "required"));  // forced calls have their own check
+    EXPECT_FALSE(strict_tool_under_auto(mixed_tools(false, false), "auto"));
+}
+
 TEST(StrictToolConstraint, UnnamedToolRefusesTheWholeSet) {
     // Negative control: a tool with no name cannot enter the name enum, and a
     // partial enum would forbid a tool the caller offered.

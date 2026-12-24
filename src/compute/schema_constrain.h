@@ -267,6 +267,8 @@ public:
         std::vector<SchemaFrame> stack;
         PreambleGate preamble;
     };
+    [[nodiscard]] bool answer_started() const noexcept { return preamble_.answer_started(); }
+    [[nodiscard]] bool in_tool_args() const noexcept { return preamble_.in_tool_args(); }
     Snapshot snapshot() const { return {stack_, preamble_}; }
     void restore(const Snapshot& s) {
         stack_ = s.stack;

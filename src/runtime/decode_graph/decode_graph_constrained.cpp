@@ -10,6 +10,7 @@
 #include "exec/executor.h"
 #include "memory/device_alloc_all.h"
 #include "memory/kv_cache_manager.h"
+#include "runtime/constraint_binding.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "runtime/lora/lora_rows_bind.h"
@@ -113,10 +114,7 @@ bool DecodeGraphRunner::launch_constrained(const std::shared_ptr<Request>& req, 
     st.presence_penalty = req->presence_penalty;
     st.repeat_last_n = req->repeat_last_n;
     // Constraint hooks: the request's manager was prepared at admission.
-    st.schema_constrainer = req->constraints ? req->constraints->schema_constrainer() : nullptr;
-    st.json_constrainer = req->constraints ? req->constraints->json_constrainer() : nullptr;
-    st.regex_constrainer = req->constraints ? req->constraints->regex_constrainer() : nullptr;
-    st.grammar_constrainer = req->constraints ? req->constraints->grammar_constrainer() : nullptr;
+    bind_constrainers(st, req->constraints.get());
 
     p.runner.set_decode_fn(
         [this](cudaStream_t s) { svc_.executor->forward_logits(cpipe_.state, cpipe_.logits, s); });
@@ -157,6 +155,7 @@ int DecodeGraphRunner::step_constrained(std::shared_ptr<Request>& finished) {
     // 1. Mask + sample this tick's logits from the in-flight forward. Mask is
     //    host-computed from FSM state, uploaded stream-ordered behind the logits' producer.
     p.state.seed = engine_internal::compute_step_seed(*req);
+    bind_constrainers(p.state, req->constraints.get());
     // Remaining output allowance for the force-close mask (#1104): the
     // pipeline keeps its own InferenceState, so it must be refreshed per tick.
     p.state.constrain_remaining_tokens = req->max_tokens - static_cast<int>(req->output_tokens.size());

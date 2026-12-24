@@ -179,6 +179,8 @@ public:
     // there produced a silently UNCONSTRAINED reply instead of a refused one.
     bool has_device_allow_list() const { return dev_.has_token_allow(); }
 
+    [[nodiscard]] bool answer_started() const noexcept { return preamble_.answer_started(); }
+
     // FSM state as a value (grammar + preamble gate), no device buffers or caches (sampled verify, row 125).
     struct Snapshot {
         JsonGrammar g;

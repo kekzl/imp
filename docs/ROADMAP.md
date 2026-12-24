@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-225), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-226), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -99,6 +99,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-222 | adapters, control vectors and the SAE were loaded at startup and on resume while the batching worker already ran: its idle tick steps the engine when the PLE table lands (Qwen4), so 2 threads used one engine | DONE | worker parked as in `POST /admin/lora/load`: `resume_locked` (`tools/imp-server/handlers_admin.cpp`), `attach_startup_adapters` (`tools/imp-server/main.cpp`); found by reading, never seen in a run |
 | B-223 | values accepted and then ignored: a `strict: true` tool under `tool_choice: auto` whose schema cannot be constrained ran unconstrained with 200; `ImpConfig.temperature`, `top_p`, `top_k`, `max_tokens` reached nothing | DONE | 400 via `unenforceable_strict_tool` (`tools/imp-server/tool_call.cpp`); `imp_default_params` (`src/api/imp_api.cpp`) is what a call without params runs with |
 | B-224 | XML tool dialect (Qwen3.6, Qwen4): one non-strict tool next to a `strict: true` one left the strict one unconstrained too | DONE | `bind_loose_tools_xml` (`tools/imp-server/tool_call.cpp`); open: a non-strict tool without declared keys |
+| B-225 | constraints accepted and then dropped with 200: `response_format` JSON beside a `strict: true` tool, the second of two whole-reply constraints, `strict` on families without a `<tool_call>` wrapper | DONE | `ConstraintManager::prepare_answer` enforces both; `validate_constraints` refuses two; one WARN for the rest; open: with tools offered a reply may end inside the free text before the JSON (`PreambleGate`, 512 tokens, #840) |
 
 ## Not gaps
 

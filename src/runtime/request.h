@@ -329,7 +329,8 @@ struct Request {
     // Constrain the whole output to this GBNF grammar (empty = disabled).
     // Same deal one step up the Chomsky hierarchy: a grammar can balance
     // brackets and nest, which no regex can. Engine precedence is
-    // tool-call > regex > grammar > json.
+    // tool-call > regex > grammar > json; an optional tool call and json are both enforced (B-225), the
+    // server refuses the other pairs.
     std::string grammar;
     // Per-request constraint FSM (JsonConstrainer/SchemaConstrainer wrapper), owned by the
     // request so concurrent prefills/finishes of OTHER requests cannot clobber state and batched

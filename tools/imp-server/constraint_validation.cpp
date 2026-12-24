@@ -30,9 +30,11 @@ bool validate_constraints(const json& body, httplib::Response& res) {
     // Every spelling the parameter parser accepts, so validation cannot be
     // sidestepped by using the vLLM/llama.cpp aliases.
     std::string pattern, grammar, schema;
+    bool json_format = false;
     if (body.contains("response_format") && body["response_format"].is_object()) {
         const auto& rf = body["response_format"];
         const std::string fmt = rf.value("type", "text");
+        json_format = fmt == "json_object" || fmt == "json_schema";
         if (fmt == "json_schema" && rf.contains("json_schema") && rf["json_schema"].is_object()) {
             const auto& js = rf["json_schema"];
             if (js.contains("schema") && js["schema"].is_object())
@@ -56,6 +58,12 @@ bool validate_constraints(const json& body, httplib::Response& res) {
         grammar = body["grammar"].get<std::string>();
     if (grammar.empty() && body.contains("guided_grammar") && body["guided_grammar"].is_string())
         grammar = body["guided_grammar"].get<std::string>();
+
+    // One reply has one format; the engine would keep regex > grammar > JSON and drop the rest (B-225).
+    if (int{json_format} + int{!pattern.empty()} + int{!grammar.empty()} > 1)
+        return reject(
+            "\"response_format\", \"guided_regex\" and \"grammar\" each constrain the whole reply: "
+            "send one of them.");
 
     if (!pattern.empty()) {
         // Pattern-only init: no tokenizer needed, so this runs before a model
