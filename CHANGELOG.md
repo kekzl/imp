@@ -4,6 +4,49 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-24
+
+### Changed
+- kv: Kimi-Linear-48B-A3B-NVFP4 keeps MLA latents in the KV pool, 8 streams 565 -> 766 tok/s, context 18716 -> 50646 tokens (#3692)
+- mtp: mtp_forward.cu (1471 code lines) splits into mtp_kernels.cu and three host files, two duplicate kernels gone (#3695)
+- server,model: 11 copied helpers have one definition, a model directory named *vision* or *audio* no longer hides unread-key warnings (#3696)
+- exec,compute: router kernel only its test ran is gone, one side stream serves both L2 prefetches, the attention output gate is bounds-checked (#3697)
+- spec: DSpark and DFlash2 share one block-input and one store-and-attend path, tokens equal to main on 2 drafters (#3699)
+- exec: one mode-2 KV reserve, one SfAtom coverage test and one UTF-8 encoder instead of 2, 2 and 5, dead code out (-196 lines) (#3703)
+- kv: remove the LRU list of live sequences (evict_lru had no caller outside 3 unit tests, 6 places kept the list current) (#3709)
+
+### Fixed
+- exec: the engine arena is planned for the prefill chunk the executor runs, Kimi-Linear reserves 405 instead of 282 MiB (#3698)
+- vram: the expert placement charges the block drafter, Qwen4-35B-A3B + DFlash2 at 8192 tokens serves instead of refusing every request (#3700)
+- vram: the expert cache leaves room for the resident experts' SfAtom scales, Kimi-Linear with a split placement serves at 324 tok/s instead of refusing (#3701)
+- server: "stop": "" no longer ends /v1/completions after 1 token, and 6 rules written twice across the endpoints are one (#3702)
+- kv: an aborted prefill gives its KV blocks back, and idle pins no longer cancel the only running answer on a full pool (#3704)
+- config: imp.conf.reference no longer sets moe.expert_cache_budget_pct to 15 (default 0 = auto, 55 % on host-resident experts), and a test holds all its values to the defaults (#3705)
+- exec: the engine arena plans the sparse attention scratch (0.49 MiB at 16384 tokens), and a phase that carves past the shared workspace throws instead of overwriting (#3706)
+- server: a matched stop string ends the row in the engine (0.11 s instead of up to 26 s of decoding nobody reads), and requests queued at a device fault are answered at once (#3707)
+- spec: a stop inside an accepted MTP draft saves the state of its last token, not of an earlier row (next turn off in 10 of 24 cases, now 1), and 4 more prefix-cache entries match their tokens (#3708)
+- server: Gemma-4 streams its thought as reasoning instead of as the answer (1136 of 1136 characters), and stop sequences cut the answer only, also in short replies with tools (#3710)
+- server: stop strings on /v1/completions skip the think block (35 tokens and an empty text became the answer), and 5 more stream vs non-stream differences are gone (#3711)
+- kv: cfg_scale requests no longer block the server (6 requests on 2 seats: no answer in 40 s, now 0.4 s), and a hybrid no longer restores another LoRA adapter's state (992 tokens) (#3712)
+- server: a 60-byte JSON schema no longer crashes the server (anyOf that refers to itself, exit 139), and GBNF repetitions run past 126 characters (#3713)
+- server: an embedding encoder (nomic-bert) no longer crashes the server at load or on a chat request, and shutdown keeps its drain budget (3.5 s instead of 31 s at 3 s) (#3714)
+- server: JSON output can hold line breaks, tabs and backslashes (code in a JSON string ended after its first line), and enum, pattern and maxLength no longer produce invalid JSON (#3715)
+- server: a tool argument may quote <tool_call> (the non-stream reply lost the call), and a call closed with a second <tool_call> no longer loses the next one (1 of 2 calls) (#3716)
+- memory: Qwen4 serves requests when the desktop holds ~3 GiB of VRAM (3 of 9 loads kept 3.3 GiB of duplicate weights and admitted none) (#3718)
+- server: DRY works without another penalty (it changed 0 characters before), seeds from 2^31 up repeat, and 8 kinds of wrong request fields answer 400 instead of being skipped (#3717)
+- gates: a server that answers no request no longer passes two GPU gates (0 of 20 requests read as clean), and a game started mid-run stops the run as "not measured" (#3719)
+- server: a stop string inside a tool argument no longer loses the call, "Human rights" at a line start no longer ends the reply, and /v1/responses reads tool outputs given as content parts (#3720)
+- memory: a prompt cancelled while it is read no longer overwrites another chat's restored prefix (the host-tier restore did not wait for the GPU), and cache pins hold the copy a lookup finds (#3721)
+- model: a truncated or contradictory checkpoint is refused at load (it answered with garbage or killed the process), and an unused sliding window no longer cuts the context (#3722)
+- model: Qwen4 MTP keeps its speed after the first start (the warm weight cache restored 7 wrong weights, 1.2 % instead of 62.7 % of the drafts were accepted) (#3723)
+- model: hf:// downloads the tokenizer and chat template of Qwen4 (it ran with another model's word split and no template), and Llama-2 style tokenizers merge by rank (#3724)
+- runtime: Qwen4 greedy answers no longer depend on the free VRAM at start (13 of 20 differed with 24 instead of 32 slots, now 0) (#3725)
+- model: an assistant prefill like "<" continues the reply (it was cut inside the end marker), and 3 more template and tokenizer differences to HF (#3727)
+- verify: verify.sh honours all its variables in the container (3 were dropped, so IMP_VERIFY_SKIP_QWEN4=1 still ran the Qwen4 gates), and the unused bench_gate.sh is gone (#3728)
+
+### Internal
+- perf: the performance pins match today's speed again (a 16 % slower Qwen3-8B decode still passed), and a slow server run is repeated before it fails (#3726)
+
 ## [0.81.0] - 2026-12-22
 
 ### Added
