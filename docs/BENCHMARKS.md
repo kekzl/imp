@@ -53,6 +53,36 @@ greedy answers that fall into a loop let the n-gram drafter accept everything (Q
        host 1-min load 1.0 after the first row, 6.3 when the Nemotron row started (foreign build), so later rows may read low;
        gpt-oss-20b not contested (SafeTensors not staged); the Qwen3.6 row is commit cff927db, not in this sweep]
 
+### The same lead without imp's reduced-precision decode copies
+
+- **Strict:** decode at checkpoint precision, i.e. every 16-bit weight stays 16-bit, FP16 KV, FP32 recurrent state,
+  dense attention.
+- **Speed:** tok/s, one stream, no speculation, mean of 2 rounds.
+- **PPL cost:** default vs strict on the 45k corpus, decode path (`--prefill-chunk-size 1`).
+
+| Model | default | strict | vLLM | lead default | lead strict | PPL cost of default |
+|---|---:|---:|---:|---:|---:|---:|
+| Qwen3-Coder-30B-A3B NVFP4 | 394.6 | 372.9 | 242.8 | +63 % | **+54 %** | +0.29 % |
+| Qwen3-8B NVFP4 (cortecs) | 308.9 | 278.3 | 199.4 | +55 % | **+40 %** | +0.11 % |
+| Nemotron-3-Nano-30B-A3B NVFP4 | 488.4 | 411.6 | 298.0 | +64 % | **+38 %** | +0.41 % |
+| Qwen3.8-27B NVFP4 (vllm export) | 99.6 | 91.1 | 72.5 | +37 % | **+26 %** | +0.31 % |
+| Qwen4-35B-A3B NVFP4 | 310.4 | 208.4 | 168.2 | +85 % | **+24 %** | +0.60 % |
+| Qwen3-8B FP8 | 187.9 | 177.4 | 145.3 | +29 % | **+22 %** | -0.04 % |
+| Qwen3-14B NVFP4 | 179.4 | 164.8 | 136.2 | +32 % | **+21 %** | +0.69 % |
+| Gemma-4-26B-A4B NVFP4 | 298.0 | 201.8 | 182.6 | +63 % | **+11 %** | +0.17 % |
+
+- Strict does not cover the prompt path: imp rounds activations to NVFP4 there (`docs/LIMITATIONS.md`, Qwen3.8-27B row).
+- Qwen4 strict also pays for memory: without the FP8 copies the expert cache holds 492 instead of 768 slots per layer.
+- vLLM keeps the KV dtype the checkpoint declares (FP8 on five of these, NVFP4 on Qwen4), strict imp does not.
+
+[PROV: commit=bdadc569 date=2026-12-24 hw=RTX5090 model=per-row quant=per-row cuda=13.5.1 path=server-api
+       cmd=`conc_client.py PORT 1 3` against `--set speculative.mtp_k=0 --set speculative.ngram=false`; strict adds
+       gemm.{nvfp4_lm_head,fp8_attn_proj,fp8_ffn_proj,i8_attn_proj,i8_ffn_proj}=off, kv_cache.dtype=fp16,
+       gdn.state_bf16=false, attention.sparse_topk_tokens=0 and a test build without the FP8 copies of the recurrent
+       projections n=2 rounds x 3 waves
+       note=default arm of Coder, Gemma, Nemotron and Qwen4 on e36e1792 (#3731); vLLM 0.31.0, Qwen4 the qwen4 tag;
+       host load 2 to 10]
+
 ## Feature validations (decode)
 
 One-off measurements for shipped decode features, each still the only sweep on record for that
