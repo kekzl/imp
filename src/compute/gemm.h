@@ -87,7 +87,8 @@ inline constexpr int kGemvRowSlices = 4;
 [[nodiscard]] bool gemv_fp16_pair_rows(const half* A0, const half* A1, const half* x, half* y0, half* y1,
                                        int M, int K, int rows, cudaStream_t stream = nullptr);
 // FP32-output variant for the FP8 LM head: W [M,K] E4M3, x [n_rows,K] FP16, y [n_rows,M] FP32.
-// Tensor-core (mma m16n8k16), one weight pass per 32 rows; row bits independent of n_rows. K % 256 == 0.
+// Tensor-core (mma m16n8k16), one weight pass per 32 rows; row bits independent of n_rows.
+// fp8_head_cols_ok(K).
 [[nodiscard]] bool gemv_fp8_rowscale_fp32(const void* W_fp8, const float* d_row_scales, const half* x, float* y, int M, int K,
                             int n_rows, cudaStream_t stream = nullptr);
 // FP16-output twin, same row bits independent of n_rows: GDN projections at 2 <= M <= 32 read the

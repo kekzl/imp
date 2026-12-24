@@ -6,6 +6,7 @@
 
 #include "compute/gemm.h"
 #include "compute/gemv_fp8_rowscale_mma.cuh"
+#include "core/config/lm_head_mode.h"
 #include "core/logging.h"
 #include "core/device_info.h"
 
@@ -22,6 +23,9 @@ namespace {
 using namespace fp8_rowscale;  // NOLINT(google-build-using-namespace): the TU's own helpers
 
 constexpr int kNTDefault = 8;  // n8 tiles per block: 64 vocab rows (32: 637.5 -> 578.0 us, #2680)
+
+// First 64-wide chunk of K quarter q (0..4): fp8_head_cols_ok(K), quarters differ by at most one chunk.
+__host__ __device__ constexpr int quarter_chunk(int q, int K) { return (K / 64) * q / kWarps; }
 
 // One block = kNT * 8 vocab rows and re-reads all of x from L2; its 4 warps each take a quarter
 // of K (split-K 4 regardless of n, so a wave holds ~4.6x more work units than one-warp-per-32-rows: 1.13 ->
@@ -42,8 +46,7 @@ __global__ void __launch_bounds__(kThreads) fp8_head_mma_kernel(const uint8_t* _
     const int g = lane >> 2;
     const int t = lane & 3;
     const int n_base = blockIdx.x * kNT * 8;
-    const int k_len = K / kWarps;
-    const int k_begin = warp * k_len;
+    const int k_begin = quarter_chunk(warp, K) * 64;
 
     const uint4* wp[kNT];
     bool w_ok[kNT];
@@ -76,7 +79,7 @@ __global__ void __launch_bounds__(kThreads) fp8_head_mma_kernel(const uint8_t* _
     const uint4 zero = make_uint4(0u, 0u, 0u, 0u);
     // kU chunks of weights in flight per warp; the tail runs one chunk at a time. Same per-chunk
     // math and chunk order either way.
-    const int k_end = k_begin + k_len;
+    const int k_end = quarter_chunk(warp + 1, K) * 64;
     int k0 = k_begin;
     for (; k0 + (kU * 64) <= k_end; k0 += kU * 64) {
         uint4 wr[kU][kNT];
@@ -112,7 +115,8 @@ __global__ void __launch_bounds__(kThreads) fp8_head_mma_kernel(const uint8_t* _
 // The four K quarters run in sequence, one chain each, folded q0 + q1 + q2 + q3 like add_partials, with
 // the same per-chunk MMAs in the same order: every output bit equals fp8_head_mma_kernel's.
 
-template <int MT, int kNT, int kS, typename OutT>
+// kMid: a quarter may end on the first chunk of a stage (K % 512 != 0), so the fold is checked per chunk.
+template <int MT, int kNT, int kS, bool kMid, typename OutT>
 __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_t* __restrict__ W,
                                                                     const float* __restrict__ row_scales,
                                                                     const half* __restrict__ x,
@@ -131,7 +135,8 @@ __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_
         return;
     const uint32_t ring = static_cast<uint32_t>(__cvta_generic_to_shared(smem)) + (warp * kS * kSlot);
     const int n_stages = K / kStageBytes;
-    const int stages_per_q = n_stages / kWarps;
+    int q_next = 1;                        // next quarter to fold
+    int q_end = quarter_chunk(q_next, K);  // its end, in chunks
 
     // Load lane mapping: row i*4 + lane/8, 16 B piece lane%8 of the stage's 128 B.
     const uint8_t* src[kLoads];
@@ -177,6 +182,21 @@ __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_
 #pragma unroll
             for (int e = 0; e < 4; ++e)
                 acc[mt][j][e] = 0.0f;
+    auto fold = [&](int chunks_done) {
+        if (chunks_done != q_end)
+            return;
+        const bool first = q_next == 1;
+#pragma unroll
+        for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+            for (int j = 0; j < kNT; ++j)
+#pragma unroll
+                for (int e = 0; e < 4; ++e) {
+                    tot[mt][j][e] = first ? acc[mt][j][e] : tot[mt][j][e] + acc[mt][j][e];
+                    acc[mt][j][e] = 0.0f;
+                }
+        q_end = quarter_chunk(++q_next, K);
+    };
     for (int st = 0; st < n_stages; ++st) {
         cp_async_wait<kS - 2>();
         __syncwarp();
@@ -192,20 +212,12 @@ __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_
                 wr[j] = *reinterpret_cast<const uint4*>(slot + off);
             }
             mma_chunk<MT, kNT>(acc, wr, xp, x_ok, (st * kStageBytes) + (cc * 64), t);
+            if constexpr (kMid)
+                fold((st * (kStageBytes / 64)) + cc + 1);
         }
         __syncwarp();
-        if ((st + 1) % stages_per_q == 0) {
-            const bool first = st + 1 == stages_per_q;
-#pragma unroll
-            for (int mt = 0; mt < MT; ++mt)
-#pragma unroll
-                for (int j = 0; j < kNT; ++j)
-#pragma unroll
-                    for (int e = 0; e < 4; ++e) {
-                        tot[mt][j][e] = first ? acc[mt][j][e] : tot[mt][j][e] + acc[mt][j][e];
-                        acc[mt][j][e] = 0.0f;
-                    }
-        }
+        if constexpr (!kMid)
+            fold((st + 1) * (kStageBytes / 64));
     }
     cp_async_wait<0>();
     store_rows<MT, kNT>(tot, row_scales, y, M, n_rows, n_base, g, t);
@@ -219,35 +231,39 @@ constexpr int kStreamMaxRows = 16;
 
 // FP32 (LM head) only: the FP16 twin serves narrow GDN projections, where 128 rows per block underfill the
 // grid.
+template <bool kMid>
 bool stream_head_ready() {
-    static const bool ok = cudaFuncSetAttribute(fp8_head_cpasync_kernel<1, kStreamNT, kStreamStages, float>,
-                                                cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                                cpasync_smem_bytes<kStreamNT, kStreamStages>()) ==
-                           cudaSuccess;
+    static const bool ok =
+        cudaFuncSetAttribute(fp8_head_cpasync_kernel<1, kStreamNT, kStreamStages, kMid, float>,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize,
+                             cpasync_smem_bytes<kStreamNT, kStreamStages>()) == cudaSuccess;
     return ok;
 }
 
 // One pass of <= 16 activation rows through the streamed kernel.
+template <bool kMid>
 void launch_stream_pass(const uint8_t* W, const float* d_row_scales, const half* x, float* y, int M, int K,
                         int n_rows, cudaStream_t stream) {
     constexpr int kRowsPerBlock = kWarps * kStreamNT * 8;
     const int blocks = (M + kRowsPerBlock - 1) / kRowsPerBlock;
-    fp8_head_cpasync_kernel<1, kStreamNT, kStreamStages, float>
+    fp8_head_cpasync_kernel<1, kStreamNT, kStreamStages, kMid, float>
         <<<blocks, kThreads, cpasync_smem_bytes<kStreamNT, kStreamStages>(), stream>>>(W, d_row_scales, x, y,
                                                                                        M, K, n_rows);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
-// stream_small (FP32 only): passes of <= 16 rows take the streamed kernel when K % 512 == 0; same bits.
+// stream_small (FP32 only): passes of <= 16 rows take the streamed kernel when K % 128 == 0; same bits.
 template <int kNT, int kU, typename OutT>
 bool launch_fp8_head(const void* W_fp8, const float* d_row_scales, const half* x, OutT* y, int M, int K,
                      int n_rows, cudaStream_t stream, bool stream_small = false) {
-    if (!W_fp8 || !d_row_scales || !x || !y || M <= 0 || K <= 0 || (K % (64 * kWarps)) != 0 || n_rows <= 0)
+    if (!W_fp8 || !d_row_scales || !x || !y || M <= 0 || !fp8_head_cols_ok(K) || n_rows <= 0)
         return false;
     const auto* W = static_cast<const uint8_t*>(W_fp8);
+    const bool mid = (K % (kStageBytes * kWarps)) != 0;
     bool streamed = false;
     if constexpr (std::is_same_v<OutT, float>)
-        streamed = stream_small && (K % (kStageBytes * kWarps)) == 0 && stream_head_ready();
+        streamed = stream_small && (K % kStageBytes) == 0 &&
+                   (mid ? stream_head_ready<true>() : stream_head_ready<false>());
     const int blocks = (M + (kNT * 8) - 1) / (kNT * 8);
     for (int r0 = 0; r0 < n_rows; r0 += kRowsPerPass) {
         const int nb = std::min(kRowsPerPass, n_rows - r0);
@@ -255,7 +271,10 @@ bool launch_fp8_head(const void* W_fp8, const float* d_row_scales, const half* x
         OutT* yr = y + static_cast<int64_t>(r0) * M;
         if constexpr (std::is_same_v<OutT, float>) {
             if (streamed && nb <= kStreamMaxRows) {
-                launch_stream_pass(W, d_row_scales, xr, yr, M, K, nb, stream);
+                if (mid)
+                    launch_stream_pass<true>(W, d_row_scales, xr, yr, M, K, nb, stream);
+                else
+                    launch_stream_pass<false>(W, d_row_scales, xr, yr, M, K, nb, stream);
                 continue;
             }
         }
@@ -282,6 +301,8 @@ bool gemv_fp8_rowscale_fp32(const void* W_fp8, const float* d_row_scales, const 
 // still fills every SM twice; the per-row MMA chain is the same for every kNT.
 bool fp8_rowscale::split_k_f16(const void* W_fp8, const float* d_row_scales, const half* x, half* y, int M,
                                int K, int n_rows, cudaStream_t stream) {
+    if (K % 256 != 0)  // narrower GDN / SSM projections keep their one-warp GEMV
+        return false;
     const int min_blocks = 2 * device_sm_count();  // 340 on RTX 5090 (170 SMs)
     if ((M + 63) / 64 >= min_blocks)
         return launch_fp8_head<8, 2>(W_fp8, d_row_scales, x, y, M, K, n_rows, stream);

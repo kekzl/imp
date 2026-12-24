@@ -466,9 +466,13 @@ TEST(QuantizeFp8Head, WritableOnlyForTheTopLevelHeadTheGemvServes) {
     EXPECT_TRUE(fp8_head_writable(t, why)) << why;
     t.shape = {151936, 1536};  // 1536 % 256 == 0
     EXPECT_TRUE(fp8_head_writable(t, why)) << why;
-    t.shape = {151936, 2880};  // gpt-oss hidden: not a GEMV row width
+    t.shape = {151936, 2880};  // gpt-oss: 45 chunks of 64
+    EXPECT_TRUE(fp8_head_writable(t, why)) << why;
+    t.shape = {151936, 2688};  // Nemotron-3-Nano: 42 chunks
+    EXPECT_TRUE(fp8_head_writable(t, why)) << why;
+    t.shape = {151936, 2720};  // not a GEMV row width
     EXPECT_FALSE(fp8_head_writable(t, why));
-    EXPECT_NE(why.find("256"), std::string::npos);
+    EXPECT_NE(why.find("2720"), std::string::npos);
     t.shape = {151936, 5120};
     t.dtype = "F8_E4M3";
     EXPECT_FALSE(fp8_head_writable(t, why));

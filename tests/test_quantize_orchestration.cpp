@@ -176,8 +176,8 @@ TEST(QuantizeOrchestration, Fp8HeadDryRunCountsBytesAndWritesNothing) {
     size_t bytes = 0;
     const RawTensor other{"model.embed_tokens.weight", "BF16", {1024, 256}, nullptr, 1024 * 256 * 2};
     EXPECT_EQ(emit_fp8_head(other, true, store, out, bytes), 0);
-    const RawTensor narrow{"lm_head.weight", "BF16", {1024, 2880}, nullptr, 1024 * 2880 * 2};
-    EXPECT_EQ(emit_fp8_head(narrow, true, store, out, bytes), 0) << "2880 % 256 != 0: kept at source";
+    const RawTensor narrow{"lm_head.weight", "BF16", {1024, 2720}, nullptr, 1024 * 2720 * 2};
+    EXPECT_EQ(emit_fp8_head(narrow, true, store, out, bytes), 0) << "2720 % 64 != 0: kept at source";
     EXPECT_EQ(bytes, 0u);
 
     const RawTensor head{"lm_head.weight", "BF16", {1024, 256}, nullptr, 1024 * 256 * 2};

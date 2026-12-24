@@ -31,7 +31,7 @@ const char* lm_head_export_name(LmHeadExport h);
 LmHeadExport default_lm_head_export(OutputFormat fmt);
 
 // Whether `t` can be written as the FP8 head: exactly lm_head.weight, 2-D, F16/BF16/F32, and
-// cols % 256 == 0 (the FP8 head GEMV limit). False sets `why_not`.
+// fp8_head_cols_ok(cols) (the FP8 head GEMV limit). False sets `why_not`.
 bool fp8_head_writable(const RawTensor& t, std::string& why_not);
 
 // The FP16 bits the loader uploads for this tensor (weight_upload_traits.h stage_bf16 /

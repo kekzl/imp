@@ -431,10 +431,12 @@ TEST_F(FP8GemmTest, RowscaleFp32HeadMatchesReferenceAndIsRowCountInvariant) {
     cudaFree(d_y);
 }
 
-// Streamed head (passes of <= 16 rows) at the K of Qwen3-8B (4096) and Qwen3.8-27B (5120): every bit equals
-// the split-K kernel's, and both sit within FP32 accumulation error of an fp64 dot over the codes.
+// Streamed head (passes of <= 16 rows) at the K of Qwen3-8B (4096), Qwen3.8-27B (5120), Gemma-4-26B (2816)
+// and Nemotron-3-Nano (2688: quarters of 10, 11, 10, 11 chunks); gpt-oss (2880) takes split-K only: every bit
+// equals the split-K kernel's, and both sit within FP32 accumulation error of an fp64 dot over the codes.
 TEST_F(FP8GemmTest, RowscaleFp32StreamedHeadMatchesSplitKAndReference) {
-    for (const auto& [M, K] : {std::pair{2051, 4096}, std::pair{1155, 5120}}) {
+    for (const auto& [M, K] : {std::pair{2051, 4096}, std::pair{1155, 5120}, std::pair{1155, 2816},
+                               std::pair{1155, 2688}, std::pair{1155, 2880}}) {
         constexpr int NMAX = 16;
         std::vector<half> w(static_cast<size_t>(M) * K), x(static_cast<size_t>(NMAX) * K);
         uint32_t s = 41u + static_cast<uint32_t>(K);

@@ -2,6 +2,7 @@
 
 #include "core/qtype.h"
 
+#include <cstdint>
 #include <string>
 
 namespace imp {
@@ -25,6 +26,9 @@ inline LmHeadMode lm_head_mode(const std::string& v) {
 // Per-row FP8 head on disk (imp-quantize, #2479): lm_head.weight F8_E4M3 [V, D] plus this F32 [V]
 // tensor, value = code * scale. Same layout quantize_fp8_rows_async builds at load.
 inline constexpr const char* kLmHeadRowScaleTensor = "lm_head.weight_row_scale";
+
+// Head width the per-row FP8 GEMV serves: K splits into 4 quarters of 64-wide chunks, uneven by at most one.
+[[nodiscard]] constexpr bool fp8_head_cols_ok(int64_t cols) { return cols >= 256 && cols % 64 == 0; }
 
 // LM-head source width. E4M3 (3 mantissa bits) is a loss against an 8-bit quantized head:
 // Qwen3-8B-Q8_0 first-token top-1 flips (#2224).

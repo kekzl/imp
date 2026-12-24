@@ -51,8 +51,9 @@ bool fp8_head_writable(const RawTensor& t, std::string& why_not) {
         why_not = "lm_head is not a 2-D BF16/F16/F32 tensor (dtype " + t.dtype + ")";
         return false;
     }
-    if (t.shape[1] % 256 != 0) {
-        why_not = "lm_head cols " + std::to_string(t.shape[1]) + " not a multiple of 256 (FP8 head GEMV)";
+    if (!fp8_head_cols_ok(t.shape[1])) {
+        why_not = "lm_head cols " + std::to_string(t.shape[1]) +
+                  " not a multiple of 64 from 256 up (FP8 head GEMV)";
         return false;
     }
     return true;

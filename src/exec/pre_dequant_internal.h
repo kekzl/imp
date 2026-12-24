@@ -84,16 +84,16 @@ struct Fp8CacheBuffers {
 }
 
 // The per-row FP8 head (pre_dequant_fp8_lm_head.cpp) can serve this head: F16 or GPU-dequantable
-// source on device, F16 final norm (F16 hidden rows), d_model a multiple of 256.
+// source on device, F16 final norm (F16 hidden rows), d_model fp8_head_cols_ok.
 [[nodiscard]] inline bool fp8_lm_head_eligible(const Model& m) {
     const Tensor& lm = m.output_proj();
     const bool src_ok = lm.qtype == QType::F16 || dequant_gpu_supported(lm.qtype);
     const bool f16_compute = !m.output_norm().data || m.output_norm().qtype == QType::F16;
-    return lm.data && lm.on_device && lm.ndim == 2 && src_ok && f16_compute && (lm.shape[1] % 256) == 0;
+    return lm.data && lm.on_device && lm.ndim == 2 && src_ok && f16_compute && fp8_head_cols_ok(lm.shape[1]);
 }
 
 // The checkpoint ships the per-row FP8 head (#2479): E4M3 codes + F32 row scales on device. Shape,
-// F16 norm and d_model % 256 are refused at upload (upload_lm_head_row_scales).
+// F16 norm and d_model (fp8_head_cols_ok) are refused at upload (upload_lm_head_row_scales).
 [[nodiscard]] inline bool lm_head_checkpoint_fp8_rows(const Model& m) {
     const Tensor& lm = m.output_proj();
     const Tensor& sc = m.output_proj_row_scales();
