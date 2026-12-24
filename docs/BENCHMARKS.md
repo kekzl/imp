@@ -37,20 +37,20 @@ greedy answers that fall into a loop let the n-gram drafter accept everything (Q
 
 | Model | imp default | imp spec-off | vLLM 0.31.0 | imp lead (spec-off) |
 |---|---:|---:|---:|---:|
-| Qwen3-8B NVFP4 (cortecs) | 592.7 | **312.8** | 201.1 | +55.5 % |
-| Qwen3-8B FP8 | 2781.6 (loop) | **189.6** | 145.8 | +30.0 % |
-| Qwen3-14B NVFP4 | 176.3 | **176.7** | 133.9 | +32.0 % |
-| Qwen3-Coder-30B-A3B NVFP4 | 380.4 | **388.2** | 211.1 | +83.9 % |
-| Gemma-4-26B-A4B NVFP4 | 331.1 | **279.2** | 180.8 | +54.4 % |
-| Nemotron-3-Nano-30B-A3B NVFP4 | 585.0 | **512.9** | 290.5 | +76.6 % |
-| Qwen3.8-27B NVFP4 (vllm export) | 236.4 | **94.9** | 66.0 | +43.8 % |
-| Qwen4-35B-A3B NVFP4 | 248.8 | **260.8** | 156.0 | +67.2 % |
+| Qwen3-8B NVFP4 (cortecs) | 590.3 | **311.3** | 190.3 | +63.6 % |
+| Qwen3-8B FP8 | 2385.6 (loop) | **189.5** | 145.9 | +29.9 % |
+| Qwen3-14B NVFP4 | 184.7 | **180.2** | 140.6 | +28.2 % |
+| Qwen3-Coder-30B-A3B NVFP4 (v0.82.0) | 380.4 | **388.2** | 211.1 | +83.9 % |
+| Gemma-4-26B-A4B NVFP4 | 373.6 | **301.1** | 184.1 | +63.6 % |
+| Nemotron-3-Nano-30B-A3B NVFP4 | 572.7 | **495.2** | 303.0 | +63.4 % |
+| Qwen3.8-27B NVFP4 (vllm export) | 239.6 | **99.6** | 71.4 | +39.5 % |
+| Qwen4-35B-A3B NVFP4 | 252.4 | **272.7** | 172.5 | +58.1 % |
 | Qwen3.6-35B-A3B NVFP4 (2026-10-30) | 329.4 | **334.1** | 183.9 | +81.7 % |
 
-[PROV: commit=f3bf761b date=2026-12-24 hw=RTX5090 model=per-row quant=per-row cuda=13.5.1
-       path=server-api cmd=`PORT=18196 RELEASE_BAR=1 bash scripts/bench_competitive.sh` n=3 waves x 1 run per arm
-       harness_md5=a0fadfb523201a3a9a0966e1d06948fb note=vllm/vllm-openai v0.31.0 sha256 c1c9f6fd, Qwen4 row the qwen4 tag 63a160da, vLLM at 88 % of the card;
-       host 1-min load 1.0 after the first row, 6.3 when the Nemotron row started (foreign build), so later rows may read low;
+[PROV: commit=297872c2 date=2026-12-24 hw=RTX5090 model=per-row quant=per-row cuda=13.5.1
+       path=server-api cmd=`PORT=8111 RELEASE_BAR=1 bash scripts/bench_competitive.sh` n=3 waves x 1 run per arm
+       harness_md5=a0fadfb523201a3a9a0966e1d06948fb note=vllm/vllm-openai v0.31.0 sha256 c1c9f6fd, Qwen4 row the qwen4 tag 63a160da, vLLM sized to the free card;
+       Coder row = commit f3bf761b: this sweep's vLLM ran out of VRAM there (imp spec-off 404.5); host load 4 to 10 (foreign builds);
        gpt-oss-20b not contested (SafeTensors not staged); the Qwen3.6 row is commit cff927db, not in this sweep]
 
 ### The same lead without imp's reduced-precision decode copies
