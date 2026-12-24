@@ -98,4 +98,8 @@ std::string ModelExclusiveScope::refusal() const {
            std::to_string(budget_ms_) + "ms (server.model_swap_drain_ms)";
 }
 
-int ModelExclusiveScope::pause_budget_ms() const { return std::max(1000, budget_ms_ - waited_ms_); }
+int ModelExclusiveScope::pause_budget_ms() const { return drain_park_budget_ms(state_, waited_ms_); }
+
+int drain_park_budget_ms(const ServerState& state, int waited_ms) {
+    return std::max(1000, state.runtime_config.server.model_swap_drain_ms - waited_ms);
+}
