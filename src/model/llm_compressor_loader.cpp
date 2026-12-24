@@ -349,6 +349,30 @@ bool parse_recipe_yaml(const std::string& model_dir, imp::HFConfigLoader::NvFP4C
     return true;
 }
 
+// NVFP4 weights whose group declares no input_activations are W4A16 (vLLM serves them so). imp reads
+// prompts at W4A4 anyway: Qwen3.8-27B PPL 4.5392 vs 4.4739 (docs/LIMITATIONS.md).
+static void warn_declared_a16(const JValue& qc) {
+    const JValue* groups = jobj_find(qc, "config_groups");
+    if (!groups || groups->type != JType::OBJECT)
+        return;
+    for (const auto& [name, group] : groups->obj) {
+        const JValue* w = group.type == JType::OBJECT ? jobj_find(group, "weights") : nullptr;
+        if (!w || w->type != JType::OBJECT)
+            continue;
+        int num_bits = 0;
+        std::string type;
+        jobj_opt_int(*w, "num_bits", num_bits);
+        jobj_opt_string(*w, "type", type);
+        const JValue* act = jobj_find(group, "input_activations");
+        if (num_bits == 4 && type == "float" && (!act || act->type != JType::OBJECT))
+            IMP_LOG_WARN(
+                "config.json declares 16-bit activations for its 4-bit weights (%s, W4A16); imp rounds "
+                "prompt activations to 4-bit (W4A4), perplexity can be higher. "
+                "gemm.nvfp4_prompt_a16_attn=true keeps attention at 16-bit",
+                name.c_str());
+    }
+}
+
 bool read_config_ignore_list(const std::string& model_dir, std::vector<std::string>& out) {
     const std::string text = read_file(model_dir + "/config.json");
     if (text.empty())
@@ -361,6 +385,7 @@ bool read_config_ignore_list(const std::string& model_dir, std::vector<std::stri
     if (!qc || qc->type != JType::OBJECT)
         return false;
     const JValue* ignore = jobj_find(*qc, "ignore");
+    warn_declared_a16(*qc);
     log_unread_keys(model_dir + "/config.json", "quantization_config", *qc);  // scheme: recipe.yaml
     if (!ignore || ignore->type != JType::ARRAY)
         return false;
@@ -440,6 +465,7 @@ bool parse_compressed_tensors_config(const std::string& model_dir, imp::HFConfig
     cfg.format = imp::HFConfigLoader::NvFP4Format::LLM_COMPRESSOR;
     IMP_LOG_INFO("NVFP4 model (compressed-tensors, config.json): group_size=%d, exclude=%zu modules",
                  cfg.group_size, cfg.exclude_modules.size());
+    warn_declared_a16(*qc);
     log_unread_keys(model_dir + "/config.json", "quantization_config", *qc);
     return true;
 }

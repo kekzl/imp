@@ -562,11 +562,29 @@ TEST(LlmCompressorFormatDetect, DetectsCompressedTensorsFromConfigJson) {
   }
 })";
     imp::HFConfigLoader::NvFP4Config cfg;
-    ASSERT_TRUE(imp::HFConfigLoader::load_nvfp4_config(dir, cfg));
+    testing::internal::CaptureStderr();
+    const bool ok = imp::HFConfigLoader::load_nvfp4_config(dir, cfg);
+    const std::string log = testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(ok);
+    EXPECT_NE(log.find("declares 16-bit activations"), std::string::npos) << log;
     EXPECT_EQ(cfg.format, imp::HFConfigLoader::NvFP4Format::LLM_COMPRESSOR);
     EXPECT_EQ(cfg.group_size, 16);
     ASSERT_EQ(cfg.exclude_modules.size(), 2u);
     EXPECT_EQ(cfg.exclude_modules[0], "lm_head");
+
+    // Declared 4-bit activations: served as declared, no notice.
+    std::ofstream(dir + "/config.json") << R"({
+  "quantization_config": {
+    "config_groups": {"group_0": {"input_activations": {"num_bits": 4, "type": "float"},
+      "weights": {"num_bits": 4, "type": "float", "group_size": 16, "strategy": "tensor_group"}}},
+    "quant_method": "compressed-tensors"
+  }
+})";
+    testing::internal::CaptureStderr();
+    const bool ok_a4 = imp::HFConfigLoader::load_nvfp4_config(dir, cfg);
+    const std::string log_a4 = testing::internal::GetCapturedStderr();
+    EXPECT_TRUE(ok_a4);
+    EXPECT_EQ(log_a4.find("declares 16-bit activations"), std::string::npos) << log_a4;
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
