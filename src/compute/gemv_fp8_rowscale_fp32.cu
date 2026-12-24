@@ -46,7 +46,10 @@ __global__ void __launch_bounds__(kThreads) fp8_head_mma_kernel(const uint8_t* _
     const int g = lane >> 2;
     const int t = lane & 3;
     const int n_base = blockIdx.x * kNT * 8;
-    const int k_begin = quarter_chunk(warp, K) * 64;
+    // FP16 output (GDN, SSM) has K % 256 == 0: equal quarters.
+    constexpr bool kEven = !std::is_same_v<OutT, float>;
+    const int k_len = K / kWarps;
+    const int k_begin = kEven ? warp * k_len : quarter_chunk(warp, K) * 64;
 
     const uint4* wp[kNT];
     bool w_ok[kNT];
@@ -79,7 +82,7 @@ __global__ void __launch_bounds__(kThreads) fp8_head_mma_kernel(const uint8_t* _
     const uint4 zero = make_uint4(0u, 0u, 0u, 0u);
     // kU chunks of weights in flight per warp; the tail runs one chunk at a time. Same per-chunk
     // math and chunk order either way.
-    const int k_end = quarter_chunk(warp + 1, K) * 64;
+    const int k_end = kEven ? k_begin + k_len : quarter_chunk(warp + 1, K) * 64;
     int k0 = k_begin;
     for (; k0 + (kU * 64) <= k_end; k0 += kU * 64) {
         uint4 wr[kU][kNT];
@@ -135,8 +138,9 @@ __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_
         return;
     const uint32_t ring = static_cast<uint32_t>(__cvta_generic_to_shared(smem)) + (warp * kS * kSlot);
     const int n_stages = K / kStageBytes;
-    int q_next = 1;                        // next quarter to fold
-    int q_end = quarter_chunk(q_next, K);  // its end, in chunks
+    const int stages_per_q = n_stages / kWarps;       // !kMid
+    int q_next = 1;                                   // kMid: next quarter to fold
+    int q_end = kMid ? quarter_chunk(q_next, K) : 0;  // kMid: its end, in chunks
 
     // Load lane mapping: row i*4 + lane/8, 16 B piece lane%8 of the stage's 128 B.
     const uint8_t* src[kLoads];
@@ -182,10 +186,7 @@ __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_
 #pragma unroll
             for (int e = 0; e < 4; ++e)
                 acc[mt][j][e] = 0.0f;
-    auto fold = [&](int chunks_done) {
-        if (chunks_done != q_end)
-            return;
-        const bool first = q_next == 1;
+    auto fold = [&](bool first) {
 #pragma unroll
         for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
@@ -195,7 +196,6 @@ __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_
                     tot[mt][j][e] = first ? acc[mt][j][e] : tot[mt][j][e] + acc[mt][j][e];
                     acc[mt][j][e] = 0.0f;
                 }
-        q_end = quarter_chunk(++q_next, K);
     };
     for (int st = 0; st < n_stages; ++st) {
         cp_async_wait<kS - 2>();
@@ -212,12 +212,18 @@ __global__ void __launch_bounds__(kThreads) fp8_head_cpasync_kernel(const uint8_
                 wr[j] = *reinterpret_cast<const uint4*>(slot + off);
             }
             mma_chunk<MT, kNT>(acc, wr, xp, x_ok, (st * kStageBytes) + (cc * 64), t);
-            if constexpr (kMid)
-                fold((st * (kStageBytes / 64)) + cc + 1);
+            if constexpr (kMid) {
+                if ((st * (kStageBytes / 64)) + cc + 1 == q_end) {
+                    fold(q_next == 1);
+                    q_end = quarter_chunk(++q_next, K);
+                }
+            }
         }
         __syncwarp();
-        if constexpr (!kMid)
-            fold((st + 1) * (kStageBytes / 64));
+        if constexpr (!kMid) {
+            if ((st + 1) % stages_per_q == 0)
+                fold(st + 1 == stages_per_q);
+        }
     }
     cp_async_wait<0>();
     store_rows<MT, kNT>(tot, row_scales, y, M, n_rows, n_base, g, t);
