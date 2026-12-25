@@ -67,7 +67,6 @@ struct ReLUSqrAct {
         return (v > 0.0f) ? v * v : 0.0f;
     }
     static constexpr bool kEarlyReturn = true;  // OOB threads return before quantize
-    static constexpr bool kUsesGate = false;
     // ReLU² uses slightly different quantization: roundf + clamping (original behavior)
     static constexpr bool kClampQuantize = true;
 };

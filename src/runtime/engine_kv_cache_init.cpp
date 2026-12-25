@@ -1002,7 +1002,6 @@ bool Engine::init_kv_cache() {
     if (!mla_latent_weights_ready(*model_) ||
         !looped_engine_expand(looped_.get(), *model_, *executor_, stream_))
         return false;
-    dequant_done_ = true;
 
     // Requires two facts that exist only now: Phase 0 (inside pre_dequant) has
     // labelled host-resident NVFP4 experts, and the expert cache was sized in

@@ -283,7 +283,6 @@ private:
     std::unique_ptr<RecurrentSnapshotStore> recurrent_snapshots_;
     std::unique_ptr<LayerOffloadManager> offload_mgr_;
     bool experts_on_host_ = false;
-    bool dequant_done_ = false;
     // What the init resolve phase decided beyond rt_ (runtime/init/engine_init_plan.h): explicit
     // max_seq_len, Inkling2-Loop context and lookahead, KV rows ahead of a decode step.
     EngineInitPlan init_plan_;

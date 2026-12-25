@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-230), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-232), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -104,6 +104,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-226 | `server.model_swap_drain_ms` of 0 or a few ms: a `--lora` server refused to start, every `/admin/lora/*` was a 503, resume with an adapter stayed suspended with the model resident (since B-222) | DONE | `drain_park_budget_ms` (at least 1 s), `kIdleParkBudgetMs` at start-up and resume |
 | B-228 | config words: `attention.fmha_fa2=true` or `auto`, `gemm.fp8_attn_proj=true` switched the feature off; a typo in any `auto` / `on` / `off` key set `off` while the log said the default is kept | DONE | tri-state binder in `src/runtime/config.cpp`; the FP8 KV resolver tests FA2 with the dispatcher's own rule |
 | B-229 | optional request fields of the wrong type were skipped with 200: `"enable_thinking": "false"`, a non-string `instructions`, a non-object `thinking`, `add_generation_prompt: false` | DONE | 400 naming the field (`constraint_type_message`, `tools/imp-server/request_field_types.h`) |
+| B-231 | code nothing in the product called: kernel `residual_add_rmsnorm`, `register_partial_block`, `emit_with_overlap`, 6 fields written and never read | DONE | deleted; the transcript-tail test binds through `adopt_chain` as the engine does |
 
 ## Not gaps
 
