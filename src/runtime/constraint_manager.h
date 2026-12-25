@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compute/call_or_answer.h"
 #include "compute/grammar_constrain.h"
 #include "compute/json_constrain.h"
 #include "compute/regex_constrain.h"
@@ -26,11 +27,8 @@ public:
     // json_mode: enforce valid JSON syntax
     // json_schema: enforce JSON matching this schema string (empty = disabled)
     // tokenizer: needed for lazy init
-    // has_tools: true enters tool-aware mode (schema/json mask applies only
-    //   to free-text JSON, not tool bodies)
-    // tool_gate: tool-tag pair the gate watches for (has_tools only)
-    void prepare(bool json_mode, const std::string& json_schema, Tokenizer* tokenizer, bool has_tools = false,
-                 const ToolCallGate& tool_gate = {}, bool thinking_open = true);
+    void prepare(bool json_mode, const std::string& json_schema, Tokenizer* tokenizer,
+                 bool thinking_open = true);
 
     // Enforced tool calling (#1002): constrain generation to a tool-call
     // envelope with a TOOL_CALL schema FSM (see build_tool_call_schema).
@@ -61,10 +59,10 @@ public:
                                          bool bare_args = false, bool xml = false);
 
     // After prepare_tool_call(optional=true): the response schema / JSON mode of the same request (B-225).
-    // The text answer is held to it, a tool call to the tool's schema; one of the two masks at any step.
+    // After the think block the reply is tool calls or this answer, no free text, as vLLM (CallOrAnswer).
     // false = nothing to enforce, only the tool stays bound.
     [[nodiscard]] bool prepare_answer(bool json_mode, const std::string& json_schema, Tokenizer* tokenizer,
-                                      const ToolCallGate& tool_gate, bool thinking_open);
+                                      bool thinking_open);
 
     // Cache/pool key for a tool-call constraint — shared by the engine's
     // constraint pool lookup and the internal classified-table cache. The body
@@ -124,6 +122,7 @@ public:
         RegexConstrainer::Snapshot regex;
         GrammarConstrainer::Snapshot grammar;
         std::vector<Snapshot> answer;  // 0 or 1: prepare_answer's
+        CallOrAnswer::State choice;
     };
     [[nodiscard]] Snapshot snapshot() const;
     void restore(const Snapshot& s);
@@ -159,6 +158,10 @@ private:
 
     std::unique_ptr<ConstraintManager> answer_;  // kept across requests for its classified tables
     bool answer_active_ = false;
+    CallOrAnswer choice_;
+    void refresh_choice_();
+    void update_call_or_answer_(int32_t token);
+    std::string tool_opener_;  // prepare_tool_call(optional=true)'s
     std::unique_ptr<JsonConstrainer> json_constrainer_;
     std::unique_ptr<SchemaConstrainer> schema_constrainer_;
     std::unique_ptr<RegexConstrainer> regex_constrainer_;

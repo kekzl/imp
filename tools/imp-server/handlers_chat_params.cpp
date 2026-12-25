@@ -401,10 +401,6 @@ bool parse_chat_request_params(const httplib::Request& req, httplib::Response& r
     ctx.params.has_tools = !ctx.params.tools.empty() &&
                            parse_tool_choice(ctx.params.tool_choice).kind != ToolChoice::Kind::kNone;
 
-    // tools + response_format=json_schema/json_object: the engine-side gate stays "no-mask" through
-    // tool-call bodies (ConstraintManager::prepare, PreambleGate::configure_with_tools) and decides
-    // at runtime which path the model takes; tool-call dialect comes from tpl_family.
-
     // Snapshot template family (may be re-snapshotted under lock in the orchestrator)
     bool tool_xml_dialect = false;
     {

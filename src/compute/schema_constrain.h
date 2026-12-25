@@ -5,6 +5,7 @@
 #include "compute/json_schema.h"
 #include "compute/json_constrain.h"  // JsonGrammar: the free-value sub-state (#1729)
 #include "compute/preamble_gate.h"
+#include "compute/call_or_answer.h"
 #include "model/tokenizer.h"
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -267,6 +268,13 @@ public:
         std::vector<SchemaFrame> stack;
         PreambleGate preamble;
     };
+    // Tokens allowed besides (or instead of) the grammar's: a tool-call opener in place of the answer
+    // (B-230).
+    void set_alternatives(MaskAlternatives a) { alt_ = std::move(a); }
+    // Starts `c` on this constrainer's vocabulary, which outlives it (both live in the ConstraintManager).
+    void begin_choice(CallOrAnswer& c, const std::string& opener) const {
+        c.start(token_texts_, opener, eos_tokens_);
+    }
     [[nodiscard]] bool answer_started() const noexcept { return preamble_.answer_started(); }
     [[nodiscard]] bool in_tool_args() const noexcept { return preamble_.in_tool_args(); }
     Snapshot snapshot() const { return {stack_, preamble_}; }
@@ -283,6 +291,7 @@ public:
     }
 
 private:
+    MaskAlternatives alt_;
     // The last apply_mask's kernel arguments: classified width (-1 = no mask), category mask, allow list on.
     int last_mask_n_ = -1;
     uint16_t last_cat_mask_ = 0;
