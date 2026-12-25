@@ -180,6 +180,7 @@ void note_draft_miss(Request& req, const cfg::Speculative& scfg, bool offload, S
         !req.spec_ngram_given_up) {
         req.spec_ngram_given_up = true;
         req.spec_last_giveup_pos = static_cast<int>(req.output_tokens.size());
+        req.spec_rearm_after = cfg::kSpecBurst;
         IMP_LOG_INFO(
             "spec-ngram: req %d gave up after %d consecutive draft misses — "
             "re-enabling async graph loop",
@@ -682,6 +683,8 @@ void judge_spec_giveup(Request& req, const cfg::Speculative& scfg, bool offload,
         req.spec_ngram_given_up = true;
         req.spec_last_giveup_pos = static_cast<int>(req.output_tokens.size());
         req.spec_giveup_ms = spec_clock_ms();
+        if (!time_poor)
+            req.spec_rearm_after = cfg::kSpecBurst;
         if (econ.stop && econ.final)
             req.spec_acceptance_doomed = true;  // n-gram economics verdict is final
         IMP_LOG_INFO(

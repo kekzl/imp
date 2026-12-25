@@ -153,6 +153,7 @@ struct Request {
     long long spec_emitted = 0;
     bool spec_ngram_given_up = false;
     int spec_last_giveup_pos = 0;  // output size at last give-up (burst re-arm)
+    int spec_rearm_after = 128;    // tokens of the plain burst after it (spec_giveup_burst)
     // Block drafter time economics (spec_time_stop): wall window of verifies since the last arm, and the
     // clock at the last give-up (the burst after it prices plain decode).
     int spec_win_verifies = 0;

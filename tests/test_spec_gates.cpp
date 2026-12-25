@@ -142,6 +142,10 @@ TEST(SpecGates, TimeStopPricesAWindowAgainstPlainDecode) {
     // Plain speed unknown: only a window under 2.7 tokens per verify stops to measure it.
     EXPECT_TRUE(imp::spec_time_stop({.verifies = 8, .win_ms = 76.9, .win_tokens = 21}));
     EXPECT_FALSE(imp::spec_time_stop({.verifies = 8, .win_ms = 76.0, .win_tokens = 24}));
+    // That stop pauses 32 tokens; a stop against a measured plain speed, or a draft-poor one, 128.
+    EXPECT_EQ(imp::spec_giveup_burst(true, false), 32);
+    EXPECT_EQ(imp::spec_giveup_burst(true, true), 128);
+    EXPECT_EQ(imp::spec_giveup_burst(false, false), 128);
 }
 
 TEST(SpecGates, HybridSlabMatchesOnlyAtTheCommittedRow) {

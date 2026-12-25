@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/config/speculative.h"  // kSpecBurst, kSpecPriceBurst
+
 // Which speculation sources are live, as a pure function of configuration.
 //
 // The verify step is shared across n-gram/suffix, MTP and token recycling:
@@ -143,6 +145,12 @@ constexpr bool spec_time_stop(const SpecTimeEcon& s) {
     if (s.plain_ms_per_tok <= 0.0)
         return s.win_tokens * 10 < static_cast<long long>(s.verifies) * 27;
     return s.win_ms > s.plain_ms_per_tok * static_cast<double>(s.win_tokens);
+}
+
+// Plain tokens after a give-up. A window judged by the 2.7 rule only stops to learn the plain speed, so it
+// pauses briefly: Muse-Glimmer-1.5-30B stopped at 8.0 ms per token against 10.1 plain.
+constexpr int spec_giveup_burst(bool time_poor, bool plain_known) {
+    return time_poor && !plain_known ? cfg::kSpecPriceBurst : cfg::kSpecBurst;
 }
 
 // MTP economics guard over a binding's MTP verifies, lone and batched (spec/spec_driver_ngram.cpp).
