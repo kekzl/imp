@@ -27,7 +27,7 @@ typedef struct {
     int max_tokens;
 
     // CUDA 13.1 features
-    int enable_pdl;          // Programmatic Dependent Launch
+    int enable_pdl;          // 0 = off for the elementwise, NVFP4 GEMV, norm and RoPE kernels only
     int enable_cuda_graphs;  // CUDA Graph capture for decode
 
     // Layer offloading
