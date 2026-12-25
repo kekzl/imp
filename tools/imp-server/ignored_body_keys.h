@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <mutex>
 #include <set>
 #include <string>
@@ -125,11 +126,20 @@ inline std::vector<std::string> ignored_body_keys(const nlohmann::ordered_json& 
     return out;
 }
 
+// The same for a route without sampling fields: `reads` is every key its handler looks at.
+inline std::vector<std::string> ignored_body_keys(const nlohmann::ordered_json& body,
+                                                  std::initializer_list<std::string_view> reads) {
+    std::vector<std::string> out;
+    if (body.is_object())
+        for (const auto& [k, v] : body.items())
+            if (std::find(reads.begin(), reads.end(), k) == reads.end())
+                out.push_back(k);
+    return out;
+}
+
 // One WARN per (route, field) per process, at most 256 lines: a client repeating the field each
 // request logs it once, a client sending random keys cannot grow the set.
-inline void log_ignored_body_keys(const nlohmann::ordered_json& body, BodyDialect d,
-                                  const std::string& route) {
-    const std::vector<std::string> keys = ignored_body_keys(body, d);
+inline void warn_ignored_keys(const std::vector<std::string>& keys, const std::string& route) {
     if (keys.empty())
         return;
     static std::mutex mu;
@@ -150,4 +160,13 @@ inline void log_ignored_body_keys(const nlohmann::ordered_json& body, BodyDialec
             "and field)",
             route.c_str(), shown.c_str());
     }
+}
+
+inline void log_ignored_body_keys(const nlohmann::ordered_json& body, BodyDialect d,
+                                  const std::string& route) {
+    warn_ignored_keys(ignored_body_keys(body, d), route);
+}
+inline void log_ignored_body_keys(const nlohmann::ordered_json& body,
+                                  std::initializer_list<std::string_view> reads, const std::string& route) {
+    warn_ignored_keys(ignored_body_keys(body, reads), route);
 }

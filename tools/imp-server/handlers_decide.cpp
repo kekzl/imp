@@ -6,6 +6,7 @@
 #include "handlers.h"
 #include "prefill_wait.h"
 #include "handlers_internal.h"
+#include "ignored_body_keys.h"
 #include "runtime/snapshot_boundary.h"
 #include "score_waves.h"
 #include "utils.h"
@@ -198,6 +199,7 @@ void handle_decide(const httplib::Request& req, httplib::Response& res, ServerSt
     json body;
     if (!parse_body(req, res, body))
         return;
+    log_ignored_body_keys(body, {"mode", "evidence", "system", "items", "model"}, req.path);
     ScoreMode mode;
     if (!parse_mode(body, res, mode))
         return;
@@ -373,6 +375,7 @@ void handle_score(const httplib::Request& req, httplib::Response& res, ServerSta
     json body;
     if (!parse_body(req, res, body))
         return;
+    log_ignored_body_keys(body, {"mode", "prompt", "messages", "candidates", "model"}, req.path);
     ScoreMode mode;
     if (!parse_mode(body, res, mode))
         return;
