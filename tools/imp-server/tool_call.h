@@ -90,6 +90,9 @@ std::vector<std::pair<std::string, std::string>> collect_tool_constraint(imp::Ch
 std::vector<std::pair<std::string, std::string>> collect_strict_tool_constraint(
     imp::ChatTemplateFamily family, const json& tools, const json& tool_choice);
 
+// A tool declares strict:true while the model is free to choose (tool_choice auto / absent).
+bool strict_tool_under_auto(const json& tools, const json& tool_choice);
+
 // First strict tool of that set whose own schema this server cannot bind, "" = none (B-223: such a tool ran
 // unconstrained with 200). A loose tool is never named.
 std::string unenforceable_strict_tool(const std::vector<std::pair<std::string, std::string>>& tools,

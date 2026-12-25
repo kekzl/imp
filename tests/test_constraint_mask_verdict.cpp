@@ -8,6 +8,7 @@
 #include "exec/executor_sampling_internal.h"
 #include "exec/inference_state.h"
 #include "model/tokenizer.h"
+#include "runtime/constraint_binding.h"
 #include "runtime/constraint_manager.h"
 
 #include <cfloat>
@@ -36,10 +37,7 @@ struct VerdictCase {
 
 std::vector<float> masked_row(const ConstraintManager& cm) {
     InferenceState st;
-    st.json_constrainer = cm.json_constrainer();
-    st.schema_constrainer = cm.schema_constrainer();
-    st.regex_constrainer = cm.regex_constrainer();
-    st.grammar_constrainer = cm.grammar_constrainer();
+    bind_constrainers(st, &cm);
     std::vector<float> h(kModelVocab, 1.0f);
     float* d = nullptr;
     EXPECT_EQ(cudaMalloc(&d, kModelVocab * sizeof(float)), cudaSuccess);
@@ -131,6 +129,65 @@ INSTANTIATE_TEST_SUITE_P(
         VerdictCase{"Regex", Kind::kRegex, "(Paris|Lyon)x", {8, 11}},
         VerdictCase{"Grammar", Kind::kGrammar, "root ::= (\"Paris\" | \"Lyon\") \"x\"", {9, 11}}),
     [](const ::testing::TestParamInfo<VerdictCase>& pinfo) { return std::string(pinfo.param.name); });
+
+// B-225: a strict tool (optional envelope) beside a response schema. Each owns its part of the reply; the
+// schema used to be dropped with 200.
+class StrictToolBesideResponseSchema : public ::testing::Test {
+protected:
+    void SetUp() override {
+        SKIP_IF_NO_CUDA();
+        std::vector<std::string> toks = {"<unk>", "<s>", "</s>", "{",    "}",           "\"k\"",       ":",
+                                         "1",     "x",   "\n",   "\"\"", "<tool_call>", "</tool_call>"};
+        std::vector<float> scores(toks.size(), 0.0f);
+        ASSERT_TRUE(tok_.load_vocab(toks, scores, /*bos_id=*/1, /*eos_id=*/2));
+        const std::string params = R"({"type":"object","properties":{},"additionalProperties":false})";
+        ASSERT_TRUE(cm_.prepare_tool_call({{"t", params}}, "<tool_call>\n", "\n</tool_call>", &tok_,
+                                          /*thinking_open=*/false, /*optional=*/true, gate_));
+        ASSERT_TRUE(cm_.prepare_answer(
+            /*json_mode=*/false,
+            R"({"type":"object","properties":{"k":{"type":"integer"}},"required":["k"]})", &tok_, gate_,
+            /*thinking_open=*/false));
+    }
+    bool allows(int32_t t) { return masked_row(cm_)[static_cast<size_t>(t)] != -FLT_MAX; }
+
+    enum : int32_t { kEos = 2, kOpen = 3, kClose = 4, kKey = 5, kColon = 6, kOne = 7, kX = 8, kCall = 11 };
+    Tokenizer tok_;
+    ConstraintManager cm_;
+    ToolCallGate gate_{.open = "<tool_call>", .close = "</tool_call>", .tokens = false};
+};
+
+TEST_F(StrictToolBesideResponseSchema, AnswerIsHeldToTheResponseSchema) {
+    EXPECT_TRUE(allows(kCall)) << "the model may still choose the tool";
+    cm_.update(kOpen);
+    EXPECT_TRUE(allows(kKey));
+    EXPECT_FALSE(allows(kX));
+    EXPECT_FALSE(allows(kCall)) << "no call inside the JSON answer";
+    const ConstraintManager::Snapshot snap = cm_.snapshot();
+    const std::vector<float> row = masked_row(cm_);
+    for (int32_t t : {kKey, kColon, kOne, kClose})
+        cm_.update(t);
+    EXPECT_TRUE(allows(kEos));
+    EXPECT_FALSE(allows(kX));
+    cm_.restore(snap);
+    EXPECT_EQ(masked_row(cm_), row);
+}
+
+TEST_F(StrictToolBesideResponseSchema, CallIsHeldToTheToolSchema) {
+    const ConstraintManager::Snapshot start = cm_.snapshot();
+    cm_.update(kCall);
+    EXPECT_FALSE(allows(kX)) << "the call body is the strict tool's";
+    EXPECT_FALSE(allows(kEos));
+    cm_.restore(start);
+    EXPECT_TRUE(allows(kX)) << "back before the opener: free preamble";
+}
+
+TEST_F(StrictToolBesideResponseSchema, PooledManagerForgetsTheResponseSchema) {
+    cm_.reset();
+    EXPECT_FALSE(cm_.is_active());
+    ASSERT_TRUE(cm_.prepare_regex("x", &tok_));
+    EXPECT_TRUE(allows(kX));
+    EXPECT_FALSE(allows(kOpen));
+}
 
 }  // namespace
 }  // namespace imp

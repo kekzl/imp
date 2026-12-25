@@ -84,6 +84,9 @@ public:
     // frame on the ACTIVE → TOOL_ARGS transition.
     [[nodiscard]] bool in_tool_args() const noexcept { return state_ == State::TOOL_ARGS; }
 
+    // True once the free preamble ended without a tool call: from here the reply is the constrained answer.
+    [[nodiscard]] bool answer_started() const noexcept { return state_ == State::OFF; }
+
     // Re-arm after a strict tool-call body completes (parallel_tool_calls, #1002): TOOL_ARGS
     // -> ACTIVE so free text/EOS/another tool opener pass again, and the next <tool_call>
     // starts a fresh body FSM. Preamble budget restarts for the inter-call gap.

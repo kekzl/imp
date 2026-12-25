@@ -167,6 +167,7 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
     // would let a stale regex/grammar constrainer mask a JSON/tool request.
     active_regex_ = false;
     active_grammar_ = false;
+    answer_active_ = false;
 
     // Strict OPTIONAL mode: the model emits the envelope freely, the gate watches for its opener. The
     // server picks the dialect (collect_strict_tool_constraint, JSON-envelope dialects only); here the
@@ -255,6 +256,18 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
     return true;
 }
 
+bool ConstraintManager::prepare_answer(bool json_mode, const std::string& json_schema, Tokenizer* tokenizer,
+                                       const ToolCallGate& tool_gate, bool thinking_open) {
+    answer_active_ = false;
+    if (!active_schema_ || (!json_mode && json_schema.empty()))
+        return false;
+    if (!answer_)
+        answer_ = std::make_unique<ConstraintManager>();
+    answer_->prepare(json_mode, json_schema, tokenizer, /*has_tools=*/true, tool_gate, thinking_open);
+    answer_active_ = answer_->is_active();
+    return answer_active_;
+}
+
 bool ConstraintManager::prepare_regex(const std::string& pattern, Tokenizer* tokenizer,
                                      bool thinking_open) {
     active_regex_ = false;
@@ -322,6 +335,13 @@ bool ConstraintManager::prepare_grammar(const std::string& gbnf, Tokenizer* toke
 }
 
 void ConstraintManager::update(int32_t token) {
+    if (answer_active_) {
+        // Once the JSON answer runs, a "<tool_call>" inside one of its strings opens nothing.
+        if (!answer_->answer_started_())
+            schema_constrainer_->update(token);
+        answer_->update(token);
+        return;
+    }
     // false = the sampled token is outside the language (apply_mask should prevent it).
     if (active_grammar_ && grammar_constrainer_) {
         if (!grammar_constrainer_->update(token))
@@ -337,27 +357,32 @@ void ConstraintManager::update(int32_t token) {
 }
 
 ConstraintManager::Snapshot ConstraintManager::snapshot() const {
+    // The members, not the accessors: those name the one that masks now.
     Snapshot s;
-    if (const GrammarConstrainer* g = grammar_constrainer())
-        s.grammar = g->snapshot();
-    if (const RegexConstrainer* r = regex_constrainer())
-        s.regex = r->snapshot();
-    if (const SchemaConstrainer* sc = schema_constrainer())
-        s.schema = sc->snapshot();
-    if (const JsonConstrainer* j = json_constrainer())
-        s.json = j->snapshot();
+    if (active_grammar_)
+        s.grammar = grammar_constrainer_->snapshot();
+    if (active_regex_)
+        s.regex = regex_constrainer_->snapshot();
+    if (active_schema_)
+        s.schema = schema_constrainer_->snapshot();
+    if (active_json_)
+        s.json = json_constrainer_->snapshot();
+    if (answer_active_)
+        s.answer.push_back(answer_->snapshot());
     return s;
 }
 
 void ConstraintManager::restore(const Snapshot& s) {
-    if (GrammarConstrainer* g = grammar_constrainer())
-        g->restore(s.grammar);
-    if (RegexConstrainer* r = regex_constrainer())
-        r->restore(s.regex);
-    if (SchemaConstrainer* sc = schema_constrainer())
-        sc->restore(s.schema);
-    if (JsonConstrainer* j = json_constrainer())
-        j->restore(s.json);
+    if (active_grammar_)
+        grammar_constrainer_->restore(s.grammar);
+    if (active_regex_)
+        regex_constrainer_->restore(s.regex);
+    if (active_schema_)
+        schema_constrainer_->restore(s.schema);
+    if (active_json_)
+        json_constrainer_->restore(s.json);
+    if (answer_active_ && !s.answer.empty())
+        answer_->restore(s.answer.front());
 }
 
 bool ConstraintManager::last_mask_allows(int32_t tok) const {
@@ -373,6 +398,9 @@ bool ConstraintManager::last_mask_allows(int32_t tok) const {
 }
 
 void ConstraintManager::reset() {
+    if (answer_active_)
+        answer_->reset();
+    answer_active_ = false;
     if (active_grammar_ && grammar_constrainer_) {
         grammar_constrainer_->rewind();
     } else if (active_regex_ && regex_constrainer_) {

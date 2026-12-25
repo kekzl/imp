@@ -13,6 +13,7 @@
 #include "model/model.h"
 #include "runtime/config.h"
 #include "core/config/speculative.h"
+#include "runtime/constraint_binding.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/spec/spec_constrained_rows.h"
 #include "runtime/spec/spec_decoder.h"
@@ -32,10 +33,7 @@ bool greedy(const Request& req) { return req.temperature <= 0.0f || req.top_k ==
 // The InferenceState slots apply_constraint_mask reads.
 InferenceState mask_state(const ConstraintManager& cm, int remaining) {
     InferenceState st;
-    st.json_constrainer = cm.json_constrainer();
-    st.schema_constrainer = cm.schema_constrainer();
-    st.regex_constrainer = cm.regex_constrainer();
-    st.grammar_constrainer = cm.grammar_constrainer();
+    bind_constrainers(st, &cm);
     st.constrain_remaining_tokens = remaining;
     return st;
 }

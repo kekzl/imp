@@ -91,6 +91,11 @@ Opt-in: a tool with `strict: true` (OpenAI `function.strict`, Anthropic tool `st
 
 - A strict tool whose schema cannot be constrained is a 400 (`param: tools`).
 - On an XML dialect (Qwen3.6, Qwen4) a non-strict tool next to a strict one is held to its declared parameter names only. If it declares none (`{"type":"object"}`) or allows more (`additionalProperties`), the whole set runs unconstrained.
+- Together with `response_format` `json_object` / `json_schema` both are applied: JSON in the answer follows the response schema, a call follows the tool schema.
+- Open, with or without `strict`: when tools are offered, up to 512 tokens of free text may precede the JSON (8192 after a think block), and a reply that ends inside that text carries no JSON at all.
+- Families without that wrapper (Llama 3, gpt-oss, Gemma, Muse) constrain a call only when it is forced. Under `auto` they log one WARN and run it unconstrained.
+
+**One whole-reply constraint per request.** Two of `response_format` JSON, `guided_regex` and `grammar` are a 400. A regex or grammar beside tools under `auto` masks from the first token (as vLLM), so a call fits only if the pattern spells it; imp logs one WARN.
 
 **gpt-oss calls tools** (#1716). Envelope: channel with recipient, not tag:
 

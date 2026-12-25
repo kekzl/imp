@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <cstdint>
+#include <vector>
 
 namespace imp {
 
@@ -59,6 +60,12 @@ public:
                                          const ToolCallGate& tool_gate = {}, bool parallel = true,
                                          bool bare_args = false, bool xml = false);
 
+    // After prepare_tool_call(optional=true): the response schema / JSON mode of the same request (B-225).
+    // The text answer is held to it, a tool call to the tool's schema; one of the two masks at any step.
+    // false = nothing to enforce, only the tool stays bound.
+    [[nodiscard]] bool prepare_answer(bool json_mode, const std::string& json_schema, Tokenizer* tokenizer,
+                                      const ToolCallGate& tool_gate, bool thinking_open);
+
     // Cache/pool key for a tool-call constraint — shared by the engine's
     // constraint pool lookup and the internal classified-table cache. The body
     // dialect is part of the key: the same tool set builds a different grammar
@@ -72,11 +79,15 @@ public:
         return key;
     }
 
-    // Get current constrainer pointers (nullptr if not active).
+    // The constrainer that masks the next token (nullptr if not active). Read per step (bind_constrainers).
     JsonConstrainer* json_constrainer() const noexcept {
+        if (answer_masks_())
+            return answer_->json_constrainer();
         return active_json_ ? json_constrainer_.get() : nullptr;
     }
     SchemaConstrainer* schema_constrainer() const noexcept {
+        if (answer_masks_())
+            return answer_->schema_constrainer();
         return active_schema_ ? schema_constrainer_.get() : nullptr;
     }
     RegexConstrainer* regex_constrainer() const noexcept {
@@ -112,6 +123,7 @@ public:
         SchemaConstrainer::Snapshot schema;
         RegexConstrainer::Snapshot regex;
         GrammarConstrainer::Snapshot grammar;
+        std::vector<Snapshot> answer;  // 0 or 1: prepare_answer's
     };
     [[nodiscard]] Snapshot snapshot() const;
     void restore(const Snapshot& s);
@@ -136,6 +148,17 @@ public:
     const std::string& cached_grammar() const noexcept { return cached_grammar_string_; }
 
 private:
+    // The answer's constrainer masks unless a strict call body is open.
+    [[nodiscard]] bool answer_masks_() const noexcept {
+        return answer_active_ && !(schema_constrainer_ && schema_constrainer_->in_tool_args());
+    }
+    [[nodiscard]] bool answer_started_() const noexcept {
+        return (active_json_ && json_constrainer_->answer_started()) ||
+               (active_schema_ && schema_constrainer_->answer_started());
+    }
+
+    std::unique_ptr<ConstraintManager> answer_;  // kept across requests for its classified tables
+    bool answer_active_ = false;
     std::unique_ptr<JsonConstrainer> json_constrainer_;
     std::unique_ptr<SchemaConstrainer> schema_constrainer_;
     std::unique_ptr<RegexConstrainer> regex_constrainer_;

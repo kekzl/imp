@@ -11,6 +11,7 @@
 #include "model/model.h"
 #include "model/tokenizer.h"
 #include "runtime/config.h"
+#include "runtime/constraint_binding.h"
 #include "runtime/constraint_manager.h"
 #include "runtime/engine_internal.h"
 #include "runtime/lane_needs.h"
@@ -139,17 +140,7 @@ std::vector<int32_t> DecodeStep::sample_decode_rows_(InferenceState& state,
         // when the request shares a decode batch (the batch-level state
         // carries no constrainers at n>1; the row sampler applies the
         // mask to this row's logits before sampling).
-        if (req->constraints) {
-            per_state.schema_constrainer = req->constraints->schema_constrainer();
-            per_state.json_constrainer = req->constraints->json_constrainer();
-            per_state.regex_constrainer = req->constraints->regex_constrainer();
-            per_state.grammar_constrainer = req->constraints->grammar_constrainer();
-        } else {
-            per_state.schema_constrainer = nullptr;
-            per_state.json_constrainer = nullptr;
-            per_state.regex_constrainer = nullptr;
-            per_state.grammar_constrainer = nullptr;
-        }
+        bind_constrainers(per_state, req->constraints.get());
         per_state.n_sequences = 1;
         Tensor seq_logits = logits.slice(i, i + 1);
         if (!svc_.executor->sampler().sample_single_from_logits_async(seq_logits, per_state, i, dec_stream)) {
@@ -219,17 +210,7 @@ std::vector<int32_t> DecodeStep::sample_decode_rows_(InferenceState& state,
                 per_state.n_penalty_tokens = static_cast<int>(rn);
             }
         }
-        if (req->constraints) {
-            per_state.schema_constrainer = req->constraints->schema_constrainer();
-            per_state.json_constrainer = req->constraints->json_constrainer();
-            per_state.regex_constrainer = req->constraints->regex_constrainer();
-            per_state.grammar_constrainer = req->constraints->grammar_constrainer();
-        } else {
-            per_state.schema_constrainer = nullptr;
-            per_state.json_constrainer = nullptr;
-            per_state.regex_constrainer = nullptr;
-            per_state.grammar_constrainer = nullptr;
-        }
+        bind_constrainers(per_state, req->constraints.get());
         per_state.n_sequences = 1;
         Tensor seq_logits = logits.slice(i, i + 1);
         result[i] = svc_.executor->sampler().sample_single_from_logits(seq_logits, per_state, dec_stream);
