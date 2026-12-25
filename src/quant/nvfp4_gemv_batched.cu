@@ -9,6 +9,7 @@
 #include "quant/nvfp4_gemm_internal.cuh"
 #include "core/pdl_launch.cuh"
 
+#include <algorithm>
 #include <cuda_fp16.h>
 #include "core/pdl_device.cuh"
 
@@ -275,6 +276,24 @@ void gemv_nvfp4_kpar_batched_fp32(const NvFP4QuantResult& A, const half* x, floa
         }
         done += used;
     }
+}
+
+void nvfp4_head_rows_fp32(const NvFP4QuantResult& A, const half* x, float* y, int N_out, int K, int n_act,
+                          cudaStream_t stream) {
+    constexpr int kGemvRows = 4, kGemmRows = 32;
+    int done = 0;
+    while (n_act - done > kGemvRows) {
+        const int rows = std::min(n_act - done, kGemmRows);
+        if (!gemm_nvfp4_smallm_f32(A, x + (static_cast<int64_t>(done) * K),
+                                   y + (static_cast<int64_t>(done) * N_out), rows, N_out, K,
+                                   /*d_workspace=*/nullptr, stream))
+            break;
+        done += rows;
+    }
+    if (done < n_act)
+        gemv_nvfp4_kpar_batched_fp32(A, x + (static_cast<int64_t>(done) * K),
+                                     y + (static_cast<int64_t>(done) * N_out), N_out, K, n_act - done,
+                                     stream);
 }
 
 // Batched-M FP16 GEMM for spec-verify chunks (#998). MR cap of 4 mirrors the

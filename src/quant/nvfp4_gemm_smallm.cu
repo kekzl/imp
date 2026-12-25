@@ -232,7 +232,7 @@ __device__ __forceinline__ void smallm_v1_cta_body(
             const int m = i / kNR;
             const int n = i % kNR;
             const int gn = n_base + n;
-            if (gn < N_out)
+            if (gn < N_out && m < M)  // one split writes the caller's M rows directly
                 __stcs(&plane[((int64_t)m * ws_cols) + col0 + gn], s_acc[m][n]);
         }
     }
@@ -379,13 +379,16 @@ bool gemm_nvfp4_smallm_multi(const SmallMV2Sibling* t, int count, const half* x,
 
 bool gemm_nvfp4_smallm_f32(const NvFP4QuantResult& W, const half* x, float* y, int M, int N_out, int K,
                            void* d_workspace, cudaStream_t stream) {
-    if (M <= 0 || M > kSmM || (K % kKT) != 0 || !W.packed_data || !W.micro_scales || !d_workspace)
+    if (M <= 0 || M > kSmM || (K % kKT) != 0 || !W.packed_data || !W.micro_scales)
         return false;
-    auto* ws = static_cast<float*>(d_workspace);
-    gemm_nvfp4_smallm_kernel<false><<<dim3((N_out + kNR - 1) / kNR, kMultiSplitK), kThreads, 0, stream>>>(
-        static_cast<const uint8_t*>(W.packed_data), static_cast<const uint8_t*>(W.micro_scales),
-        W.tensor_scale, x, nullptr, nullptr, 1.0f, ws, M, N_out, K);
+    auto* ws = d_workspace ? static_cast<float*>(d_workspace) : y;
+    gemm_nvfp4_smallm_kernel<false>
+        <<<dim3((N_out + kNR - 1) / kNR, d_workspace ? kMultiSplitK : 1), kThreads, 0, stream>>>(
+            static_cast<const uint8_t*>(W.packed_data), static_cast<const uint8_t*>(W.micro_scales),
+            W.tensor_scale, x, nullptr, nullptr, 1.0f, ws, M, N_out, K);
     IMP_CUDA_CHECK_LAUNCH();
+    if (!d_workspace)
+        return true;
     smallm_splitk_reduce_f32_kernel<<<((M * N_out) + 255) / 256, 256, 0, stream>>>(ws, y, M, N_out);
     IMP_CUDA_CHECK_LAUNCH();
     return true;

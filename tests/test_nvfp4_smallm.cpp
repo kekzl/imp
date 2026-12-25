@@ -270,4 +270,51 @@ TEST_F(NvFP4SmallMTest, Fp32OutputMatchesFp16AndKeepsLargeSums) {
         cudaFree(p);
 }
 
+// The verify LM head: one GEMM pass above 4 rows gives the GEMV's logits and writes no row past the last.
+TEST_F(NvFP4SmallMTest, HeadRowsMatchTheGemvAndStayInBounds) {
+    constexpr int N = 4096, K = 2304, kMax = 35;
+    std::vector<__half> hw(static_cast<size_t>(N) * K), hx(static_cast<size_t>(kMax) * K);
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    for (auto& v : hw)
+        v = __float2half(dist(rng));
+    for (auto& v : hx)
+        v = __float2half(dist(rng));
+    const size_t cells = static_cast<size_t>(kMax + 1) * N;
+    void *w = nullptr, *x = nullptr, *y = nullptr;
+    ASSERT_EQ(cudaMalloc(&w, hw.size() * 2), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&x, hx.size() * 2), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&y, cells * 4), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(w, hw.data(), hw.size() * 2, cudaMemcpyHostToDevice), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(x, hx.data(), hx.size() * 2, cudaMemcpyHostToDevice), cudaSuccess);
+    int64_t shape[2] = {N, K};
+    imp::NvFP4Owned q;
+    imp::quantize_fp16_to_nvfp4(imp::Tensor(w, imp::QType::F16, 2, shape, true), q, nullptr);
+    const auto run = [&](int rows, bool head) {
+        const std::vector<float> guard(cells, 12345.0f);
+        EXPECT_EQ(cudaMemcpy(y, guard.data(), cells * 4, cudaMemcpyHostToDevice), cudaSuccess);
+        (head ? imp::nvfp4_head_rows_fp32 : imp::gemv_nvfp4_kpar_batched_fp32)(q, static_cast<half*>(x),
+                                                                               static_cast<float*>(y), N, K,
+                                                                               rows, nullptr);
+        std::vector<float> out(cells);
+        EXPECT_EQ(cudaMemcpy(out.data(), y, cells * 4, cudaMemcpyDeviceToHost), cudaSuccess);
+        return out;
+    };
+    for (const int rows : {1, 4, 5, 8, 16, 17, 32, 35}) {
+        const std::vector<float> ref = run(rows, false), got = run(rows, true);
+        const size_t used = static_cast<size_t>(rows) * N;
+        float size = 0.0f, worst = 0.0f;
+        for (size_t i = 0; i < used; ++i) {
+            size = std::max(size, std::abs(ref[i]));
+            worst = std::max(worst, std::abs(ref[i] - got[i]));
+        }
+        EXPECT_GT(size, 1.0f);
+        EXPECT_LE(worst, rows <= 4 ? 0.0f : size * 2e-3f) << rows << " rows";
+        for (size_t i = used; i < cells; ++i)
+            ASSERT_EQ(got[i], 12345.0f) << rows << " rows, cell " << i;
+    }
+    for (void* p : {w, x, y})
+        cudaFree(p);
+}
+
 }  // namespace

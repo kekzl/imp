@@ -158,15 +158,13 @@ void ExecSampler::for_each_lm_head_batch_(int n_rows, cudaStream_t stream, bool 
             // logits already written
         } else if (gemm_.lm_head_fp8_(hc, lg, stream)) {
         } else if (lm_is_nvfp4) {
-            // Batched-M GEMV: one weight pass per MR=4 rows instead of a full
-            // vocab*d_model weight read per row, cutting the dominant cost of a
-            // multi-row verify chunk. Row math unchanged (FP16 activations, same
-            // kernel family as production batched decode).
+            // FP16 activations at every row count: up to 4 rows the GEMV of one-row decode, above one GEMM
+            // pass (Muse-Glimmer-1.5-30B, 16 verify rows: 4 GEMV passes took 1.86 of 18.7 ms per draft and
+            // verify).
             Tensor noc = svc_.view_tokens(svc_.norm_out, csz);
             rmsnorm(hc, svc_.model->output_norm(), noc, cfg.rms_norm_eps, stream, svc_.norm_w_off);
-            gemv_nvfp4_kpar_batched_fp32(nvfp4_lm_r, static_cast<const half*>(noc.data),
-                                         static_cast<float*>(lg.data), cfg.vocab_size, cfg.d_model, csz,
-                                         stream);
+            nvfp4_head_rows_fp32(nvfp4_lm_r, static_cast<const half*>(noc.data), static_cast<float*>(lg.data),
+                                 cfg.vocab_size, cfg.d_model, csz, stream);
         } else if (route == LmHeadRoute::Dp4a) {
             // Fused RMSNorm->Q8_1 quantize per row, then ONE batched dp4a GEMV sharing
             // the weight pass across rows (#847 lever 2), replacing a per-row loop
@@ -521,8 +519,8 @@ void ExecSampler::greedy_argmax_all(const GreedyArgmaxArgs& a) {
     }
 
     // allow_w4a4_head=false: verify logits decide (and emit) the accepted batch=1
-    // tokens — keep them on the FP16-activation GEMV path bit-identical to the
-    // n==1 decode step, independent of gemm.nvfp4_lm_head_cutlass.
+    // tokens: FP16 activations, up to 4 rows bit-identical to the n==1 decode step,
+    // independent of gemm.nvfp4_lm_head_cutlass.
     for_each_lm_head_batch_(n_rows, stream, allow_w4a4_head, [&](const Tensor& lg, int row0, int csz) {
         if (penalties) {
             dim3 pgrid((V + 255) / 256, csz);

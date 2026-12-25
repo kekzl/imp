@@ -53,6 +53,9 @@ void gemv_nvfp4_kpar_fp32(const NvFP4QuantResult& A, const half* x, float* y, in
 // pass per launch. x is [n_act, K] row-major, y is [n_act, N_out] row-major.
 void gemv_nvfp4_kpar_batched_fp32(const NvFP4QuantResult& A, const half* x, float* y, int N_out, int K,
                                   int n_act, cudaStream_t stream);
+// Same result shape, one weight pass for up to 32 rows: above 4 rows the W4A16 GEMM, else the GEMV.
+void nvfp4_head_rows_fp32(const NvFP4QuantResult& A, const half* x, float* y, int N_out, int K, int n_act,
+                          cudaStream_t stream);
 
 // Batched-M FP16 GEMM for small-M chunk forwards (spec-verify, #998): reads each NVFP4
 // weight row once per MR<=4 activation tile instead of dequantizing the source (the M>1
@@ -100,7 +103,8 @@ size_t gemm_nvfp4_smallm_multi_workspace_bytes(int n_total);
 [[nodiscard]] bool gemm_nvfp4_smallm_multi(const SmallMV2Sibling* t, int count, const half* x, int M, int K,
                                            void* d_workspace, cudaStream_t stream);
 // One weight, FP32 output (W4A16): residual streams and features past the FP16 range. K % 128 == 0, M <= 32;
-// d_workspace: gemm_nvfp4_smallm_multi_workspace_bytes(N_out).
+// d_workspace: gemm_nvfp4_smallm_multi_workspace_bytes(N_out), or null: one K split straight into y (an LM
+// head has enough row tiles to fill the card).
 [[nodiscard]] bool gemm_nvfp4_smallm_f32(const NvFP4QuantResult& W, const half* x, float* y, int M, int N_out,
                                          int K, void* d_workspace, cudaStream_t stream);
 [[nodiscard]] bool gemm_nvfp4_smallm_v2_multi_a4(const SmallMV2Sibling* t, int count, const NvFP4QuantResult& Xq, int M,
