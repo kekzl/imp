@@ -162,6 +162,8 @@ inline constexpr int kSpecSuffixKMax = 64;
 inline constexpr int kSpecShallowDraftCtx = 12288;
 // A request that gave up on drafts runs async-loop bursts of this many tokens between re-probes.
 inline constexpr int kSpecBurst = 128;
+// The burst after a give-up that had no plain speed to compare with: long enough to price plain decode.
+inline constexpr int kSpecPriceBurst = 32;
 // A draft miss falls back to this many async-loop tokens (no recapture) instead of ~2x eager steps.
 inline constexpr int kSpecMissBurst = 8;
 // Token recycling: successors kept per token, linear depth 3 = chunk 4 = one batched-GEMV

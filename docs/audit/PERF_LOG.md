@@ -4,6 +4,20 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-25 · Block drafter give-up without a plain price pauses 32 tokens instead of 128: Muse-Glimmer-1.5-30B + DFlash2 201 -> 213 tok/s over 8 thinking chats
+
+RTX 5090, `imp-server`, one greedy stream, 400 tokens per chat, thinking on, prose chats first after the start, decode tok/s over all chats, dev builds, order main, new, new, main.
+
+| Model + DFlash2 | main (43971e283) | this change |
+|---|---:|---:|
+| Muse-Glimmer-1.5-30B-NVFP4 | 200.7 / 200.8 | 213.4 / 213.5 |
+| Muse, qa chat | 149.9 / 150.0 | 215.7 / 215.8 |
+| Qwen4-35B-A3B-NVFP4 | 381.3 / 381.6 | 381.0 / 380.9 |
+
+- Until a give-up burst has priced plain decode, a window stops below 2.7 tokens per verify, the Qwen4 break-even. Muse breaks even near 1.7: one window stopped at 8.0 ms per token (77 tokens in 619 ms) against 10.07 plain.
+- That stop only learns the plain speed, so its burst is `kSpecPriceBurst` = 32 tokens; every later window compares measured times.
+- Verify cost by rows (Muse, draft + verify, 3 chats, dev build): 16 rows 17.8 ms, 24 18.5, 32 18.8, 48 48.1.
+
 ## 2026-12-25 · W4A16 verify LM head in one weight pass: Muse-Glimmer-1.5-30B + DFlash2 196 -> 211 tok/s over 8 thinking chats
 
 RTX 5090, `imp-server`, `speculative.dspark_model` = the `-assistant` checkpoint, one greedy stream, 400 tokens per chat, thinking on, decode tok/s, dev builds, order main, new, new, main.

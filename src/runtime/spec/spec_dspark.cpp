@@ -213,6 +213,7 @@ bool SpecDecoder::dspark_time_poor(Request& req, std::chrono::steady_clock::time
                                       .win_ms = spec_clock_ms() - req.spec_win_t0_ms,
                                       .win_tokens = out - req.spec_win_pos,
                                       .plain_ms_per_tok = near ? plain_ms_per_tok_ : 0.0});
+    req.spec_rearm_after = spec_giveup_burst(stop, near && plain_ms_per_tok_ > 0.0);
     req.spec_win_established = true;
     req.spec_win_verifies = 0;
     return stop;

@@ -193,7 +193,7 @@ void DecodeStep::step_decode(cudaStream_t dec_stream) {
             // step). Doomed = acceptance verdict final → run unbounded;
             // otherwise bounded so SpecDecoder::maybe_rearm can re-probe later.
             auto& sreq = decode_batch[0];
-            const int lim = sreq->spec_acceptance_doomed ? 0 : cfg::kSpecBurst;
+            const int lim = sreq->spec_acceptance_doomed ? 0 : sreq->spec_rearm_after;
             if (graph_.launch_loop(sreq, sreq->output_tokens.back(), dec_stream, lim, launch_inputs_()))
                 return;
         } else if (decode_batch[0]->think_budget > 0.0f && decode_batch[0]->in_think_block &&
