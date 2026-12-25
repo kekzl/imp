@@ -206,12 +206,7 @@ void DecodeStep::step_decode(cudaStream_t dec_stream) {
                    // launch has.
                    !spec_.mtp().holds_eager(*decode_batch[0]) &&
                    spec_verify_.gates_ok(*decode_batch[0], /*ignore_think=*/true) &&
-                   spec_verify_.burst_launch_ok(*decode_batch[0]) &&
-                   // Budget exhausted → the EAGER step must run: it forces
-                   // the </think> token. Launching the loop here instead
-                   // produced 1-token budget-stopped loops with a full
-                   // recapture each, and </think> was never forced.
-                   !stop_.think_end_due(*decode_batch[0])) {
+                   spec_verify_.burst_launch_ok(*decode_batch[0])) {
             // Budgeted think interior: the loop handles the budget device-
             // side in bounded bursts so the host catches the think→answer
             // transition and resumes verification in the draft-rich answer

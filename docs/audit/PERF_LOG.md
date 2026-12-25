@@ -4,6 +4,25 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-25 · Block drafter inside a budgeted think block: Muse-Glimmer-1.5-30B 115 -> 190 tok/s over 8 thinking chats
+
+RTX 5090, desktop session running, `imp-server`, `speculative.dspark_model` = the model's DFlash2 checkpoint, one greedy stream, 400 tokens per chat, thinking on, decode tok/s, 1 server start per arm (Muse twice, same order of gain). main = 65576d0c2.
+
+| Chat | Muse main | Muse now | Qwen4-35B-A3B main | Qwen4 now |
+|---|---:|---:|---:|---:|
+| C++ merge with tests | 137.9 | 308.1 | 389.5 | 465.7 |
+| Python LRU cache | 119.8 | 219.4 | 383.2 | 432.8 |
+| arithmetic, steps shown | 137.7 | 409.5 | 438.2 | 602.1 |
+| table of countries | 124.7 | 231.3 | 360.2 | 410.4 |
+| short story | 95.6 | 120.4 | 295.6 | 310.0 |
+| German explanation | 95.7 | 139.5 | 294.3 | 284.5 |
+| page tables | 118.0 | 195.3 | 349.9 | 377.5 |
+| email | 107.3 | 145.0 | 322.1 | 329.8 |
+
+- The gate `think_budget_in_block` refused every verify inside the block, so 208 of 400 tokens per chat ran plain; only an MTP binding was exempt (#1796). The accept loop already ends a chunk at the budget.
+- `thinking_token_budget` 17 / 40 / 150: Muse stops at 17 / 40 / 150 reasoning tokens, Qwen4 at 18 / 41 as on main, the answer follows.
+- 4 streams unchanged: Muse 320.3 -> 319.5, Qwen4 710.8 -> 708.9 tok/s. Sampled (0.7, top_k 64, 1 run, wall): Muse 140.9 / 150.9 / 96.7 -> 227.3 / 363.7 / 116.2, Qwen4 375.3 / 408.0 / 286.6 -> 319.4 / 615.7 / 309.0.
+
 ## 2026-12-22 · Kimi-Linear-48B-A3B: the KV pool keeps MLA latents, 8 streams 565 -> 766 tok/s, context 18716 -> 50646
 
 RTX 5090, desktop idle, `imp-server` on defaults without n-gram drafts, N parallel greedy chats x 384 tokens, aggregate wall time, mean of 3 starts per arm in alternation. main = 9be0cd383 (v0.81.0).
