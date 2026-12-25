@@ -7,6 +7,7 @@
 #include "handlers.h"
 #include "prefill_wait.h"
 #include "handlers_internal.h"
+#include "ignored_body_keys.h"
 #include "utils.h"
 
 #include <algorithm>
@@ -63,6 +64,10 @@ void handle_rerank(const httplib::Request& req, httplib::Response& res, ServerSt
         send_json_error(res, 400, "invalid_request_error", std::string("Invalid JSON: ") + e.what());
         return;
     }
+    log_ignored_body_keys(body,
+                          {"query", "documents", "texts", "instruction", "instruct", "return_documents",
+                           "top_n", "model"},
+                          req.path);
 
     if (!body.contains("query") || !body["query"].is_string()) {
         send_json_error(res, 400, "invalid_request_error", "\"query\" (string) is required");

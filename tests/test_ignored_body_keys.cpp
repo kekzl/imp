@@ -101,4 +101,11 @@ TEST(IgnoredBodyKeys, NoKeyTheGoldenParseReadsIsReportedIgnored) {
     EXPECT_GT(checked, 100u) << checked;
 }
 
+TEST(IgnoredBodyKeys, ARouteWithoutSamplingFieldsNamesItsKeys) {
+    const json body = {{"input", "a"}, {"model", "m"}, {"input_type", "query"}, {"temperature", 0}};
+    EXPECT_EQ(ignored_body_keys(body, {"input", "model"}),
+              (std::vector<std::string>{"input_type", "temperature"}));
+    EXPECT_TRUE(ignored_body_keys(json::array({1}), {"input"}).empty());
+}
+
 }  // namespace

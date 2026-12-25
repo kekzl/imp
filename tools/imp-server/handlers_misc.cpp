@@ -6,6 +6,7 @@
 #include "handlers.h"
 #include "prefill_wait.h"
 #include "handlers_internal.h"
+#include "ignored_body_keys.h"
 #include "utils.h"
 #include "tool_call.h"
 #include "anthropic.h"
@@ -38,6 +39,7 @@ void handle_tokenize(const httplib::Request& req, httplib::Response& res, Server
         send_json_error(res, 400, "invalid_request_error", std::string("Invalid JSON: ") + e.what());
         return;
     }
+    log_ignored_body_keys(body, {"content", "prompt"}, req.path);
 
     // `content` is the llama.cpp spelling, `prompt` the vLLM one; a client written
     // against either gets the exact count instead of a 400 and a length estimate (#1980).
@@ -113,6 +115,7 @@ void handle_detokenize(const httplib::Request& req, httplib::Response& res, Serv
         send_json_error(res, 400, "invalid_request_error", std::string("Invalid JSON: ") + e.what());
         return;
     }
+    log_ignored_body_keys(body, {"tokens"}, req.path);
 
     if (!body.contains("tokens") || !body["tokens"].is_array()) {
         res.status = 400;
@@ -490,6 +493,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
         send_json_error(res, 400, "invalid_request_error", std::string("Invalid JSON: ") + e.what());
         return;
     }
+    log_ignored_body_keys(body, {"input", "encoding_format", "dimensions", "model"}, req.path);
 
     // Collect inputs: "input" can be a string or array of strings
     std::vector<std::string> inputs;
