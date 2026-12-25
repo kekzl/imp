@@ -201,6 +201,9 @@ bool SpecVerifyDriver::burst_launch_ok(const Request& req) const {
     // Text-fallback think tracking needs host-side per-token matching.
     if (req.in_think_block && stop_.vocab().think_end_id < 0)
         return false;
+    // A due </think> needs the eager step: the loop never forces it (1-token loops, a recapture each).
+    if (stop_.think_end_due(req))
+        return false;
     if (req.output_tokens.empty() || req.status != RequestStatus::DECODING)
         return false;
     return true;
@@ -233,20 +236,11 @@ const char* SpecVerifyDriver::gate_refusal(const Request& req, bool ignore_think
         SpecDecoder::constrained_refused(req, *svc_.rc.speculative))
         return "constrained_decode";  // greedy rows mask-checked, sampled rows masked
                                       // (spec/spec_constrained.cpp)
-    // Think budget forces tokens INSIDE the think block (loop/host-side);
-    // verify runs only outside it, since think interior loop bursts handle
-    // the budget device-side. Exception: an MTP-bound request runs the
-    // interior eager already (a loop burst would desync the MTP cache for
-    // the rest of the generation, #847), so verifies between forcing points
-    // are legal there; the accept loop ends a chunk at the budget (spec_accept_rows think_left).
-    if (!ignore_think && req.think_budget > 0.0f && req.in_think_block) {
-        if (!spec_.mtp().holds_eager(req))
-            return "think_budget_in_block";
-        // Forcing due: the eager step must run NOW to force </think>; a
-        // verify would emit past the exhausted budget instead.
-        if (stop_.think_tokens_left(req) == 0)
-            return "think_budget_in_block";
-    }
+    // The accept loop ends a chunk at the budget (spec_accept_rows think_left).
+    if (!ignore_think &&
+        spec_think_refused(req.think_budget > 0.0f && req.in_think_block, spec_.mtp().holds_eager(req),
+                           spec_.dspark_on(), stop_.think_tokens_left(req)))
+        return "think_budget_in_block";
     if (req.status != RequestStatus::DECODING || req.output_tokens.empty())
         return "not_decoding";
     // Recurrent state (SSM/GDN) advances on every forwarded token. The

@@ -93,6 +93,14 @@ constexpr bool spec_row_slab_kept(int row, int kept, int64_t stride) {
     return row < kept && (row == 0 || stride != 0);
 }
 
+// Budgeted think interior: device loop bursts count the budget there, so a verify runs only for a drafter
+// that needs it (an MTP binding reads every step, #847; a block drafter drafts reasoning too:
+// Muse-Glimmer-1.5-30B 8 chats, half of each answer) and never once the budget is spent (the eager step
+// forces the closer).
+constexpr bool spec_think_refused(bool budgeted_think, bool mtp_bound, bool block_drafter, int think_left) {
+    return budgeted_think && ((!mtp_bound && !block_drafter) || think_left == 0);
+}
+
 // Speculation economics after a request's verify step: stop drafting? `final` = for the rest of the
 // request. N-gram drafts are free, so below 15 % of drafted tokens accepted a verify cannot amortize (final).
 // A block drafter pays per verify: emitted / verify below min_emit stops it until the next burst re-arm.

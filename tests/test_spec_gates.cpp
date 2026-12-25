@@ -419,3 +419,14 @@ TEST(SpecAcceptRows, ChunkEndsAtTheThinkBudget) {
 }
 
 }  // namespace
+
+// A block drafter and a bound MTP head verify inside a budgeted think block until the budget is spent.
+TEST(SpecThinkGate, BudgetedInterior) {
+    using imp::spec_think_refused;
+    EXPECT_TRUE(spec_think_refused(true, false, false, 100));  // n-gram only: loop bursts
+    EXPECT_FALSE(spec_think_refused(true, false, true, 100));
+    EXPECT_FALSE(spec_think_refused(true, true, false, 100));
+    EXPECT_TRUE(spec_think_refused(true, false, true, 0));  // closer due: eager step
+    EXPECT_TRUE(spec_think_refused(true, true, false, 0));
+    EXPECT_FALSE(spec_think_refused(false, false, false, 0));  // outside a block or without a budget
+}
