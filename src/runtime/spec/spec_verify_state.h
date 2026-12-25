@@ -31,6 +31,8 @@ struct VerifyDevPtrs {
 // false + "<tag>: <op> failed: ..." at ERROR.
 [[nodiscard]] bool spec_cuda_ok(const char* tag, cudaError_t err, const char* op);
 [[nodiscard]] bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing);
+// Draft-tree rows (speculative.dspark_tree): the dense route on an FP16 cache of a served shape.
+[[nodiscard]] bool tree_route_ok(const EngineServices& svc);
 [[nodiscard]] bool attn_rows_route_ok(const Model& model, bool decode_attn_route, bool mc_on,
                                       bool swa_sizing);
 void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch, KVCache* kv,

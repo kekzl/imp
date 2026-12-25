@@ -41,4 +41,10 @@ void dflash2_selector_walk(const float* vals, const int32_t* ids, const half* hs
                            const half* succ, const int32_t* anchor, int rows, int rank, int vocab,
                            int32_t* out, cudaStream_t stream);
 
+// The same scores for every predecessor candidate: out[e - 1, p, c], rows 1 .. rows - 1, prev = ids[e - 1, p]
+// (row 1: p = 0 is *anchor, the other p stay unwritten). Unset ids score -inf.
+void dflash2_pair_scores(const float* vals, const int32_t* ids, const half* hs_proj, const half* pred,
+                         const half* succ, const int32_t* anchor, int rows, int rank, int vocab, float* out,
+                         cudaStream_t stream);
+
 }  // namespace imp

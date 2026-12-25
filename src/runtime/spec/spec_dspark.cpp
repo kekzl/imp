@@ -45,7 +45,10 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     head.tensor_scale /= mc.output_multiplier;
     const DSparkOptions opt{.graph = svc_.rt.cuda_graphs,
                             .target_path = svc_.model->source_path(),
-                            .target_head = shared ? &head : nullptr};
+                            .target_head = shared ? &head : nullptr,
+                            .lattice = svc_.rc.speculative->dspark_tree >
+                                           0 &&  // the KV cache does not exist yet
+                                       !svc_.model->profile().is_moe};
     if (std::string err = dr->load(svc_.vram, dir, mc.d_model, mc.n_layers, max_ctx, svc_.decode_stream, opt);
         !err.empty()) {
         IMP_LOG_ERROR("speculative.dspark_model %s: %s", dir.c_str(), err.c_str());
@@ -134,10 +137,21 @@ std::vector<int32_t> SpecDecoder::dspark_draft(const Request& req) {
     return draft;
 }
 
-void SpecDecoder::dspark_post_verify(int rows, int pos0) {
+DraftTree SpecDecoder::dspark_tree() const {
+    return dspark_ ? build_draft_tree(dspark_->lattice(), svc_.rc.speculative->dspark_tree) : DraftTree{};
+}
+
+void SpecDecoder::dspark_post_verify(int rows, int pos0, const std::vector<int>& path) {
     if (!dspark_)
         return;
     const auto t0 = std::chrono::steady_clock::now();
+    // path[j] >= j and ascending: row j is free once rows 0 .. j - 1 are in place.
+    const size_t ld = static_cast<size_t>(dspark_->feature_dim()) * sizeof(half);
+    for (int j = 0; j < std::min(rows, static_cast<int>(path.size())); ++j)
+        if (path[j] != j)
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(dspark_feat_.get() + (j * ld),
+                                               dspark_feat_.get() + (path[j] * ld), ld,
+                                               cudaMemcpyDeviceToDevice, svc_.decode_stream));
     dspark_->append_ctx(reinterpret_cast<const half*>(dspark_feat_.get()), dspark_->feature_dim(), rows, pos0,
                         svc_.decode_stream);
     g_dspark_timing.append_ms += ms_since(t0);

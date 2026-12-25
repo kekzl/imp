@@ -422,15 +422,15 @@ __global__ __launch_bounds__(256) void write_kv_cache_rope_fused_kernel(
     half* __restrict__ v_cache_base, int block_stride, int row_elems, int block_size, int n_tokens,
     int max_blocks_per_seq, int n_sequences, int n_kv_heads, int head_dim, float theta, float inv_scaling,
     int rope_pairs,  // effective_rope_dim / 2
-    bool neox, const float* __restrict__ longrope_inv_freqs) {
+    bool neox, const float* __restrict__ longrope_inv_freqs, const int* __restrict__ slots) {
     int token_idx = blockIdx.x;
     if (token_idx >= n_tokens)
         return;
 
     int pos = positions[token_idx];
     int slot_in_block;
-    int block_id = kv_resolve_slot(block_tables, pos, block_size, token_idx, max_blocks_per_seq, n_sequences,
-                                   slot_in_block);
+    int block_id = kv_resolve_slot(block_tables, slots ? slots[token_idx] : pos, block_size, token_idx,
+                                   max_blocks_per_seq, n_sequences, slot_in_block);
     // Defense-in-depth (F-A12): a negative block_id (freed StreamingLLM -1
     // sentinel, or a future block-table bug) would index the KV pool OOB;
     // block_id is uniform per block, so this skips the write without
@@ -618,11 +618,11 @@ __global__ __launch_bounds__(256) void rope_q_only_fp16_kernel(half* __restrict_
 void write_kv_cache_rope_fused(const KvWriteRopeArgs& a) {
     const auto& [grid, threads, stream, k_in, v_in, positions, block_tables, k_cache_base, v_cache_base,
                  block_stride, row_elems, block_size, n_tokens, max_blocks_per_seq, n_sequences, n_kv_heads,
-                 head_dim, theta, inv_scaling, rope_pairs, neox, longrope_inv_freqs] = a;
+                 head_dim, theta, inv_scaling, rope_pairs, neox, longrope_inv_freqs, slots] = a;
     write_kv_cache_rope_fused_kernel<<<grid, threads, 0, stream>>>(
         k_in, v_in, positions, block_tables, k_cache_base, v_cache_base, block_stride, row_elems, block_size,
         n_tokens, max_blocks_per_seq, n_sequences, n_kv_heads, head_dim, theta, inv_scaling, rope_pairs, neox,
-        longrope_inv_freqs);
+        longrope_inv_freqs, slots);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

@@ -95,6 +95,14 @@ std::string DSparkDrafter::Impl::alloc_dflash2() {
     if (!h32 || !f32 || !coef || !u || !t || !hs_proj || !top_vals || !top_ids || !part_vals || !part_ids ||
         !d_anchor || !h_anchor_id)
         return "DFlash2 scratch allocation failed";
+    if (lattice) {
+        const size_t n = (b - 1) * kDflash2TopK * kDflash2TopK;
+        pair = dev<float>(n);
+        pin_lattice = PinnedBuffer::acquire(cuda_host_pinned_allocator(),
+                                            (n * sizeof(float)) + (b * kDflash2TopK * sizeof(int32_t)));
+        if (!pair || pin_lattice.empty())
+            return "DFlash2 lattice allocation failed";
+    }
     return "";
 }
 
@@ -190,6 +198,15 @@ void DSparkDrafter::Impl::enqueue_propose_dflash2(cudaStream_t st_) {
     dflash2_selector_walk(top_vals, top_ids, hs_proj, sel_pred, sel_succ, d_anchor, b, sel_rank, vocab, d_ids,
                           st_);
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h_ids, d_ids, sizeof(int32_t) * b, cudaMemcpyDeviceToHost, st_));
+    if (pair) {
+        const size_t n = static_cast<size_t>(block - 1) * kDflash2TopK * kDflash2TopK;
+        dflash2_pair_scores(top_vals, top_ids, hs_proj, sel_pred, sel_succ, d_anchor, b, sel_rank, vocab,
+                            pair, st_);
+        IMP_CUDA_CHECK_LOG(
+            cudaMemcpyAsync(pin_lattice.as<float>(), pair, n * sizeof(float), cudaMemcpyDeviceToHost, st_));
+        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(pin_lattice.as<float>() + n, top_ids,
+                                           sizeof(int32_t) * b * kDflash2TopK, cudaMemcpyDeviceToHost, st_));
+    }
 }
 
 }  // namespace imp

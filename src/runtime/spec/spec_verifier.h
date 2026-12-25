@@ -27,6 +27,12 @@ struct Tensor;
 class MtpDrafter;
 
 // Device/pinned staging for the verify chunk (lazy-init, K+1 capacity).
+// Ints of the staging block: 3 per row + 4 scalars, a draft tree adds its base, a mask and a slot per row.
+constexpr size_t spec_stage_ints(int chunk_cap, bool tree) {
+    const auto cap = static_cast<size_t>(chunk_cap);
+    return (3 * cap) + 4 + (tree ? 1 + (2 * cap) : 0);
+}
+
 // #1055: tokens/positions/row-ctx-lens + the 3 length scalars live in ONE
 // device block (d_stage) with a pinned host twin, one H2D per
 // step; the named pointers below are stable sub-pointers into it. Same
@@ -75,6 +81,9 @@ struct SpecVerifyBuffers {
     int64_t state_snap2_off = 0;  // bytes between slabs, 0 = one slab only
     int state_snap_count = 1;     // slabs in state_snap (snap_rows())
     int* d_snap_n = nullptr;      // device row count the snapshot is taken at
+    // Draft tree, behind the scalars in d_stage: [p0 | ancestor mask per row] and the KV slot per row.
+    int* d_tree = nullptr;
+    int* d_kv_slots = nullptr;
     size_t state_scratch_bytes = 0;
 };
 

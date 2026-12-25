@@ -25,7 +25,9 @@
 #include "runtime/spec/spec_verifier.h"
 #include "runtime/spec/spec_verify_state.h"
 
+#include "compute/attention_paged.h"
 #include "compute/gemm.h"
+#include "core/config/attention.h"
 #include "core/config/diagnostics.h"
 #include "core/config/speculative.h"
 #include "core/logging.h"
@@ -104,6 +106,8 @@ int SpecVerifier::capture_bucket_max() const {
         k_max = std::max(k_max, cfg::kSpecSuffixKMax);
     if (mtp_.enabled())
         k_max = std::max(k_max, mtp_.k());
+    if (tree_route_ok(svc_))
+        k_max = std::max(k_max, std::min(scfg.dspark_tree, kDraftTreeRows - 1));
     return k_max + 1;
 }
 
@@ -190,7 +194,9 @@ bool SpecVerifier::captured_forward(InferenceState& state, Tensor& logits_out, c
     // model.
     const bool batched_verify = state.ssm_out_slots != nullptr && state.ssm_snap_slots != nullptr;
     const int rec_slot = (state.ssm_state && !batched_verify) ? state.ssm_seq_id : -1;
-    const int grouped_rows = state.ssm_grouped_chunk() ? state.ssm_seq_tokens : 0;
+    const int grouped_rows = state.attn_tree != nullptr  ? -1
+                             : state.ssm_grouped_chunk() ? state.ssm_seq_tokens
+                                                         : 0;
     auto& slot =
         graphs_[{state.n_tokens, state.ctx_capacity, rec_slot, grouped_rows, state.attn_row_plan_ctx}];
     if (slot.exec) {
@@ -355,6 +361,17 @@ bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing) {
     return !hybrid && !model.profile().is_moe && !model.config().is_mla() && !swa_sizing;
 }
 
+bool tree_route_ok(const EngineServices& svc) {
+    const auto& sc = *svc.rc.speculative;
+    const ModelConfig& mc = svc.model->config();
+    return sc.dspark_tree > 0 && !sc.dspark_model.empty() && !sc.token_recycling && svc.kv_cache != nullptr &&
+           svc.kv_cache->qtype() == QType::F16 && mc.head_dim_per_layer.empty() &&
+           mc.n_kv_heads_per_layer.empty() && svc.rc.attention->sparse_topk_tokens <= 0 &&
+           !svc.model->profile().learned_attn_sinks &&
+           decode_attn_route_ok(*svc.model, svc.ssm_state != nullptr, svc.swa_sizing_active) &&
+           paged_attention_tree_served(svc.kv_cache->head_dim(), mc.n_heads, svc.kv_cache->n_kv_heads());
+}
+
 // Hybrid / MoE: only the attention takes the rows, one batch-1 paged decode per row at its own context.
 bool attn_rows_route_ok(const Model& model, bool decode_attn_route, bool mc_on, bool swa_sizing) {
     return !decode_attn_route && !mc_on && !model.config().is_mla() && !swa_sizing;
@@ -378,6 +395,8 @@ void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
     state.attn_row_block_tables = nullptr;  // bind_decode_attn_route sets them for this verify only
     state.attn_row_ctx_lens = nullptr;
     state.attn_row_max_blocks = 0;
+    state.kv_slots = nullptr;
+    state.attn_tree = nullptr;
     state.attn_row_plan = {};
     state.attn_row_plan_ctx = 0;
     // greedy_argmax_all projects every chunk row; the fidelity diagnostic compares the forward's own logits.
@@ -454,6 +473,10 @@ void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk
         state.context_lens = d_row_ctx_lens;
         state.block_tables = d_row_tables;
         state.max_blocks_per_seq = row_cap;
+        if (ch.tree) {
+            state.kv_slots = vb.d_kv_slots;
+            state.attn_tree = vb.d_tree;
+        }
         // Captured graphs bake the split-K grid from max_context_len at
         // capture time: bake the tier ceiling so later replays in the
         // same tier stay covered (per-row device lens bound the real

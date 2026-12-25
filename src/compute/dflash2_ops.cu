@@ -180,6 +180,33 @@ __global__ void dflash2_walk_kernel(const float* __restrict__ vals, const int32_
     }
 }
 
+// CTA = (block row, predecessor candidate); warp c scores candidate c, lane = rank stride.
+__global__ void dflash2_pair_kernel(const float* __restrict__ vals, const int32_t* __restrict__ ids,
+                                    const half* __restrict__ hs_proj, const half* __restrict__ pred,
+                                    const half* __restrict__ succ, const int32_t* __restrict__ anchor,
+                                    int rank, int vocab, float* __restrict__ out) {
+    const int e = blockIdx.x + 1, p = blockIdx.y;
+    if (e == 1 && p > 0)
+        return;
+    const int prev = e == 1 ? *anchor : ids[((e - 1) * kDflash2TopK) + p];
+    const int c = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int cand = ids[(e * kDflash2TopK) + c];
+    const bool live = cand >= 0 && cand < vocab && prev >= 0 && prev < vocab;
+    float acc = 0.f;
+    if (live) {
+        const half* a = pred + (static_cast<size_t>(prev) * rank);
+        const half* h = hs_proj + (static_cast<size_t>(e) * rank);
+        const half* b = succ + (static_cast<size_t>(cand) * rank);
+        for (int k = lane; k < rank; k += 32)
+            acc += __half2float(a[k]) * __half2float(h[k]) * __half2float(b[k]);
+    }
+    for (int o = 16; o > 0; o >>= 1)
+        acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0)
+        out[((((e - 1) * kDflash2TopK) + p) * kDflash2TopK) + c] = live ? vals[(e * kDflash2TopK) + c] + acc
+                                                                        : -INFINITY;
+}
+
 }  // namespace
 
 void dflash2_conv_in(const half* x, const half* coef, const half* base, half* y, int rows, int d, int group,
@@ -218,6 +245,15 @@ void dflash2_selector_walk(const float* vals, const int32_t* ids, const half* hs
                            int32_t* out, cudaStream_t stream) {
     dflash2_walk_kernel<<<1, kDflash2TopK * 32, 0, stream>>>(vals, ids, hs_proj, pred, succ, anchor, rows,
                                                              rank, vocab, out);
+    IMP_CUDA_CHECK_LAUNCH();
+}
+
+void dflash2_pair_scores(const float* vals, const int32_t* ids, const half* hs_proj, const half* pred,
+                         const half* succ, const int32_t* anchor, int rows, int rank, int vocab, float* out,
+                         cudaStream_t stream) {
+    dflash2_pair_kernel<<<dim3(rows - 1, kDflash2TopK), kDflash2TopK * 32, 0, stream>>>(vals, ids, hs_proj,
+                                                                                        pred, succ, anchor,
+                                                                                        rank, vocab, out);
     IMP_CUDA_CHECK_LAUNCH();
 }
 

@@ -12,6 +12,7 @@
 #include "runtime/engine_services.h"
 #include "runtime/spec/mtp_drafter.h"
 #include "runtime/spec/spec_verifier.h"
+#include "runtime/draft_tree.h"
 #include "runtime/spec_gates.h"
 #include "runtime/spec_mask_econ.h"
 #include "runtime/suffix_draft.h"
@@ -142,7 +143,10 @@ public:
     void dspark_prefill_feed(const Request& req, int offset, int n, int row0 = 0);
     [[nodiscard]] int dspark_bound() const noexcept { return dspark_ ? dspark_req_ : -1; }
     std::vector<int32_t> dspark_draft(const Request& req);
-    void dspark_post_verify(int rows, int pos0);
+    // Tree over the lattice of the last dspark_draft (speculative.dspark_tree nodes); empty = no lattice.
+    [[nodiscard]] DraftTree dspark_tree() const;
+    // rows: chunk rows 0 .. rows - 1, or the first `rows` entries of a tree's path.
+    void dspark_post_verify(int rows, int pos0, const std::vector<int>& path = {});
     // Plain decode step that holds the drafter's request (its row in `rows`, position context_len - 1 +
     // pos_bias): keeps its feature row; dspark_draft appends the kept rows before it proposes. Without them
     // a re-armed request drafts over a context gap (0 of 14 accepted after a 128-token burst, Qwen4-35B-A3B

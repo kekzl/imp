@@ -149,6 +149,9 @@ struct DSparkDrafter::Impl {
     int32_t *top_ids = nullptr, *part_ids = nullptr, *d_anchor = nullptr;
     int32_t* h_anchor_id = nullptr;  // pin_anchor_id
     PinnedBuffer pin_anchor_id;
+    bool lattice = false;      // DSparkOptions::lattice
+    float* pair = nullptr;     // [block - 1, 16, 16] dflash2_pair_scores
+    PinnedBuffer pin_lattice;  // pair, then top_ids [block, 16]
     bool causal =
         false;  // DFlash2 is_causal: a block row sees block keys up to its own, else the whole block
     static std::string parse_dflash2(const struct JValue& cfg, Impl& p);

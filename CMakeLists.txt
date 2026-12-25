@@ -189,6 +189,7 @@ set(IMP_MEMORY_SOURCES
     src/memory/grow_rows.cpp
     src/memory/mem_account.cpp
     src/memory/kv_cache.cu
+    src/memory/kv_row_move.cu
     src/memory/kv_pool_growth.cpp
     src/memory/kv_cache_minmax.cpp
     src/memory/kv_cache_scales.cpp
@@ -371,6 +372,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/attention_paged_nvfp4_multitok_gqa.cu
     src/compute/attention_paged_nvfp4_mma.cu
     src/compute/attention_paged_f16_multitok.cu
+    src/compute/attention_paged_f16_tree.cu
     src/compute/attention_paged_fp8_tile.cu
     src/compute/attention_paged_int8.cu
     src/compute/attention_paged_int4.cu
@@ -551,6 +553,7 @@ set(IMP_RUNTIME_SOURCES
     src/compute/dspark_attention.cu
     src/compute/dflash2_ops.cu
     src/runtime/spec/spec_dspark.cpp
+    src/runtime/spec/spec_draft_tree.cpp
     src/runtime/inkling/inkling_serving.cpp
     src/exec/layer_extras/layer_extras_inkling.cu
     src/runtime/spec/spec_decoder.cpp
@@ -1358,6 +1361,7 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_attn_guard.cpp
         tests/test_mtp_kv_slots.cpp
         tests/test_spec_gates.cpp
+        tests/test_draft_tree.cpp
         # gemm.dense_l2_prefetch: range list of the side-stream L2 prefetch.
         tests/test_l2_prefetch_ranges.cpp
         # Row 125: sampled constrained verify rows emit the eager tokens; constrainer snapshot / restore.
@@ -1740,6 +1744,7 @@ if(IMP_BUILD_TESTS)
         tests/test_fmha_fp8.cpp
         tests/test_attention_ra2.cu
         tests/test_paged_attention.cpp
+        tests/test_paged_attention_tree.cpp
         tests/test_attention_paged_oracle.cpp
         tests/test_qsa_indexer.cpp
         tests/test_attention_paged_reduce.cpp
@@ -1846,6 +1851,7 @@ if(IMP_BUILD_TESTS)
         tests/test_stop_id_scan.cu
         tests/test_prefix_cache_equiv.cpp
         tests/test_kv_cache_gpu.cpp
+        tests/test_kv_row_move.cpp
         tests/test_kv_swa_snapshot_race_gpu.cpp
         tests/test_kv_cache_grow_admission_gpu.cpp
         tests/test_recurrent_snapshot_store.cpp
