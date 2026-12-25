@@ -668,7 +668,7 @@ void JsonConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t s
     if (!initialized_ || !dev_.categories() || !dev_.allowed_mask())
         return;
 
-    if (preamble_.active())
+    if (!alt_.only && preamble_.active())
         return;
 
     uint16_t mask = compute_allowed_mask();
@@ -680,20 +680,30 @@ void JsonConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t s
     // (e.g. Qwen3-8B-NVFP4: 151936 vs 151669); iterating to vocab_size read token_texts_ out of
     // bounds (host SIGBUS). Padding ids stay allow=0, masked via n_classified.
     const int n_classified = std::min(vocab_size, vocab_size_);
-    size_t n_allowed = build_token_allow(mask, n_classified);
+    size_t n_allowed = 0;
+    if (alt_.only)
+        std::fill(token_allow_.begin(), token_allow_.end(), uint8_t{0});
+    else
+        n_allowed = build_token_allow(mask, n_classified);
 
     // Force-close safety net: the narrowed mask offers only closers, which isn't legal in every
     // state (e.g. after a key the grammar demands ':' and a value). Narrowing there used to leave
     // nothing legal, dropping into the EOS guard and ending the reply mid-document
     // (finish_reason="stop", worse than the truncation it prevents). Retry once with the ordinary
     // mask: force-close may help, it must never make the outcome worse.
-    if (n_allowed == 0 && g_.force_close_active) {
+    if (n_allowed == 0 && g_.force_close_active && !alt_.only) {
         const int saved = g_.remaining_budget;
         g_.remaining_budget = -1;  // disable narrowing for this recompute
         mask = compute_allowed_mask();
         g_.remaining_budget = saved;
         n_allowed = build_token_allow(mask, n_classified);
     }
+
+    for (int32_t id : alt_.ids)
+        if (id >= 0 && id < n_classified) {
+            token_allow_[id] = 1;
+            n_allowed++;
+        }
 
     // Empty-allow guard: if NOTHING passes (over-tight schema/state combo),
     // every logit would be -FLT_MAX and greedy argmax degenerates to token

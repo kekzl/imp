@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-230), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-231), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -99,11 +99,12 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-222 | adapters, control vectors and the SAE were loaded at startup and on resume while the batching worker already ran: its idle tick steps the engine when the PLE table lands (Qwen4), so 2 threads used one engine | DONE | worker parked as in `POST /admin/lora/load`: `resume_locked` (`tools/imp-server/handlers_admin.cpp`), `attach_startup_adapters` (`tools/imp-server/main.cpp`); found by reading, never seen in a run |
 | B-223 | values accepted and then ignored: a `strict: true` tool under `tool_choice: auto` whose schema cannot be constrained ran unconstrained with 200; `ImpConfig.temperature`, `top_p`, `top_k`, `max_tokens` reached nothing | DONE | 400 via `unenforceable_strict_tool` (`tools/imp-server/tool_call.cpp`); `imp_default_params` (`src/api/imp_api.cpp`) is what a call without params runs with |
 | B-224 | XML tool dialect (Qwen3.6, Qwen4): one non-strict tool next to a `strict: true` one left the strict one unconstrained too | DONE | `bind_loose_tools_xml` (`tools/imp-server/tool_call.cpp`); open: a non-strict tool without declared keys |
-| B-225 | constraints accepted and then dropped with 200: `response_format` JSON beside a `strict: true` tool, the second of two whole-reply constraints, `strict` on families without a `<tool_call>` wrapper | DONE | `ConstraintManager::prepare_answer` enforces both; `validate_constraints` refuses two; one WARN for the rest; open: with tools offered a reply may end inside the free text before the JSON (`PreambleGate`, 512 tokens, #840) |
+| B-225 | constraints accepted and then dropped with 200: `response_format` JSON beside a `strict: true` tool, the second of two whole-reply constraints, `strict` on families without a `<tool_call>` wrapper | DONE | `ConstraintManager::prepare_answer` enforces both; `validate_constraints` refuses two; one WARN for the rest; the free text before the JSON: B-230 |
 | B-227 | `/v1/rerank` ignored `--max-input-tokens`, `/v1/embeddings` tokenized the whole body before checking it; a second decoder embedding path no request reached | DONE | `tokens_within_limits` (`tools/imp-server/utils.cpp`), dead path deleted |
 | B-226 | `server.model_swap_drain_ms` of 0 or a few ms: a `--lora` server refused to start, every `/admin/lora/*` was a 503, resume with an adapter stayed suspended with the model resident (since B-222) | DONE | `drain_park_budget_ms` (at least 1 s), `kIdleParkBudgetMs` at start-up and resume |
 | B-228 | config words: `attention.fmha_fa2=true` or `auto`, `gemm.fp8_attn_proj=true` switched the feature off; a typo in any `auto` / `on` / `off` key set `off` while the log said the default is kept | DONE | tri-state binder in `src/runtime/config.cpp`; the FP8 KV resolver tests FA2 with the dispatcher's own rule |
 | B-229 | optional request fields of the wrong type were skipped with 200: `"enable_thinking": "false"`, a non-string `instructions`, a non-object `thinking`, `add_generation_prompt: false` | DONE | 400 naming the field (`constraint_type_message`, `tools/imp-server/request_field_types.h`) |
+| B-230 | `response_format` JSON beside tools: up to 512 tokens of free text before the JSON, and the reply could end there without any JSON | DONE | as vLLM: with a strict tool "calls or JSON" (`src/compute/call_or_answer.h`), without one JSON only; open: `PreambleGate` keeps an unused non-strict tool mode |
 
 ## Not gaps
 

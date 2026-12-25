@@ -47,7 +47,7 @@ ToolDialect resolve_tool_dialect(Tokenizer* tokenizer, const ToolCallGate& gate)
 }  // namespace
 
 void ConstraintManager::prepare(bool json_mode, const std::string& json_schema, Tokenizer* tokenizer,
-                                bool has_tools, const ToolCallGate& tool_gate, bool thinking_open) {
+                                bool thinking_open) {
     active_json_ = false;
     active_schema_ = false;
     // A pooled manager carries the previous request's flags; leaving these set
@@ -57,43 +57,12 @@ void ConstraintManager::prepare(bool json_mode, const std::string& json_schema, 
 
     const int32_t think_close = detect_think_close(tokenizer);
 
-    // Budget applies only when THIS REQUEST is reasoning (thinking_open):
-    // keying off tokenizer capability alone unmasks 8192 tokens for a
-    // non-thinking json_mode request that never emits </think>, so the
-    // grammar never engages.
-    //   - has_tools: 512. Think-capable models deliberate in plain text
-    //     before the tool tag (up to ~130 tokens); too small forces a
-    //     contentless call mid-deliberation (#840).
-    //   - no tools: 0. Anything > 0 lets ```json fences leak into content
-    //     around otherwise valid JSON.
-    int preamble_budget;
-    if (thinking_open && think_close >= 0) {
-        preamble_budget = kThinkPreambleBudget;
-    } else if (has_tools) {
-        preamble_budget = 512;
-    } else {
-        preamble_budget = 0;
-    }
-
-    ToolDialect dialect;
-    if (has_tools) {
-        dialect = resolve_tool_dialect(tokenizer, tool_gate);
-        if (dialect.empty()) {
-            // No tokenizer: no tag to resolve, degrade to the "drop schema" behaviour.
-            IMP_LOG_INFO("ConstraintManager: no tool-tag dialect for gate %s, dropping schema/json_mode",
-                         tool_gate.open.c_str());
-            return;
-        }
-    }
-
+    // Budget only when THIS REQUEST is reasoning: keyed off the tokenizer it unmasked 8192 tokens of a
+    // request that never emits </think>. Otherwise 0, more lets ```json fences leak around valid JSON.
+    const int preamble_budget = thinking_open && think_close >= 0 ? kThinkPreambleBudget : 0;
     auto configure_gate = [&](auto* constrainer) {
-        if (has_tools) {
-            constrainer->set_preamble_with_tools(think_close, preamble_budget, dialect.open_tokens,
-                                                 dialect.close_tokens, dialect.open_prefix,
-                                                 dialect.close_suffix, thinking_open);
-        } else {
-            constrainer->set_preamble(think_close, preamble_budget, thinking_open);
-        }
+        constrainer->set_alternatives({});
+        constrainer->set_preamble(think_close, preamble_budget, thinking_open);
     };
 
     // Free-form object schema ({"type":"object"} without properties/enum) is
@@ -235,8 +204,10 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
         }
         cached_schema_string_ = key;
     }
+    schema_constrainer_->set_alternatives({});
     schema_constrainer_->set_envelope(envelope_open, envelope_close);
     schema_constrainer_->set_strict_optional_envelope(optional);
+    tool_opener_ = dialect.open_prefix;
     // parallel_tool_calls only re-arms in strict optional mode; forced calls
     // remain single (their gate is not tool-aware, so re-arm never fires).
     schema_constrainer_->set_allow_parallel(optional && parallel);
@@ -257,15 +228,48 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
 }
 
 bool ConstraintManager::prepare_answer(bool json_mode, const std::string& json_schema, Tokenizer* tokenizer,
-                                       const ToolCallGate& tool_gate, bool thinking_open) {
+                                       bool thinking_open) {
     answer_active_ = false;
     if (!active_schema_ || (!json_mode && json_schema.empty()))
         return false;
     if (!answer_)
         answer_ = std::make_unique<ConstraintManager>();
-    answer_->prepare(json_mode, json_schema, tokenizer, /*has_tools=*/true, tool_gate, thinking_open);
+    answer_->prepare(json_mode, json_schema, tokenizer, thinking_open);
     answer_active_ = answer_->is_active();
+    if (answer_active_) {
+        schema_constrainer_->begin_choice(choice_, tool_opener_);
+        refresh_choice_();
+    }
     return answer_active_;
+}
+
+void ConstraintManager::refresh_choice_() {
+    MaskAlternatives alt = choice_.alternatives();
+    if (answer_->active_schema_)
+        answer_->schema_constrainer_->set_alternatives(std::move(alt));
+    else if (answer_->active_json_)
+        answer_->json_constrainer_->set_alternatives(std::move(alt));
+}
+
+void ConstraintManager::update_call_or_answer_(int32_t token) {
+    if (choice_.state().stage == CallOrAnswer::Stage::kAnswer) {
+        answer_->update(token);  // a "<tool_call>" inside one of its strings opens nothing
+        return;
+    }
+    const bool thinking = !answer_->answer_started_() &&
+                          choice_.state().stage == CallOrAnswer::Stage::kChoice;
+    const bool was_call = schema_constrainer_->in_tool_args();
+    schema_constrainer_->update(token);
+    if (was_call || schema_constrainer_->in_tool_args()) {
+        choice_.call_opened();
+    } else if (thinking) {
+        answer_->update(token);
+        if (answer_->answer_started_() && choice_.text(token).find_first_of("{[") != std::string::npos)
+            choice_.answer_began();  // the model skipped its think block
+    } else if (!choice_.consume(token)) {
+        answer_->update(token);
+    }
+    refresh_choice_();
 }
 
 bool ConstraintManager::prepare_regex(const std::string& pattern, Tokenizer* tokenizer,
@@ -336,10 +340,7 @@ bool ConstraintManager::prepare_grammar(const std::string& gbnf, Tokenizer* toke
 
 void ConstraintManager::update(int32_t token) {
     if (answer_active_) {
-        // Once the JSON answer runs, a "<tool_call>" inside one of its strings opens nothing.
-        if (!answer_->answer_started_())
-            schema_constrainer_->update(token);
-        answer_->update(token);
+        update_call_or_answer_(token);
         return;
     }
     // false = the sampled token is outside the language (apply_mask should prevent it).
@@ -367,8 +368,10 @@ ConstraintManager::Snapshot ConstraintManager::snapshot() const {
         s.schema = schema_constrainer_->snapshot();
     if (active_json_)
         s.json = json_constrainer_->snapshot();
-    if (answer_active_)
+    if (answer_active_) {
         s.answer.push_back(answer_->snapshot());
+        s.choice = choice_.state();
+    }
     return s;
 }
 
@@ -381,8 +384,11 @@ void ConstraintManager::restore(const Snapshot& s) {
         schema_constrainer_->restore(s.schema);
     if (active_json_)
         json_constrainer_->restore(s.json);
-    if (answer_active_ && !s.answer.empty())
+    if (answer_active_ && !s.answer.empty()) {
         answer_->restore(s.answer.front());
+        choice_.restore(s.choice);
+        refresh_choice_();
+    }
 }
 
 bool ConstraintManager::last_mask_allows(int32_t tok) const {
