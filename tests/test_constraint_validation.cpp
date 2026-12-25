@@ -642,11 +642,18 @@ TEST(RequestFields, WrongTypesAndRangesAreRefusedNotSkipped) {
     for (const char* bad :
          {R"({"response_format":"json_object"})", R"({"guided_regex":5})", R"({"grammar":{}})",
           R"({"guided_grammar":[]})", R"({"stop":5})", R"({"stop":["a",5]})", R"({"mirostat":1})",
-          R"({"priority":2147483648})", R"({"top_k":1e10})"})
+          R"({"priority":2147483648})", R"({"top_k":1e10})", R"({"enable_thinking":"false"})",
+          R"({"enable_thinking":0})", R"({"continue_final_message":1})", R"({"reasoning_effort":true})",
+          R"({"chat_template_kwargs":[]})", R"({"chat_template_kwargs":{"enable_thinking":"false"}})",
+          R"({"cache_prefix_messages":"2"})", R"({"add_generation_prompt":false})"})
         EXPECT_EQ(status(bad), 400) << bad;
-    for (const char* ok :
-         {R"({"response_format":{"type":"json_object"},"stop":"x"})", R"({"stop":["a","b"]})",
-          R"({"stop":null})", R"({"stop":[]})", R"({"mirostat":2})", R"({"mirostat":0})",
-          R"({"seed":3000000000})", R"({"top_p":0})", R"({"priority":-3,"top_k":-1,"repeat_last_n":-1})"})
+    for (
+        const char* ok :
+        {R"({"response_format":{"type":"json_object"},"stop":"x"})", R"({"stop":["a","b"]})",
+         R"({"stop":null})", R"({"stop":[]})", R"({"mirostat":2})", R"({"mirostat":0})",
+         R"({"enable_thinking":false,"reasoning_effort":0.5,"chat_template_kwargs":{"enable_thinking":true}})",
+         R"({"add_generation_prompt":true})",
+         R"({"add_generation_prompt":false,"continue_final_message":true})", R"({"seed":3000000000})",
+         R"({"top_p":0})", R"({"priority":-3,"top_k":-1,"repeat_last_n":-1})"})
         EXPECT_EQ(status(ok), 200) << ok;
 }
