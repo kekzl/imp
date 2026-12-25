@@ -86,7 +86,7 @@ void SpecDecoder::maybe_rearm(Request& req) const {
     const auto& scfg = *svc_.rc.speculative;
     if (!req.spec_ngram_given_up || req.spec_acceptance_doomed || scfg.give_up_after <= 0)
         return;
-    if (static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos < cfg::kSpecBurst)
+    if (static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos < req.spec_rearm_after)
         return;
     const int burst = static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos;
     if (dspark_ != nullptr && req.spec_giveup_ms > 0.0 && burst > 0) {

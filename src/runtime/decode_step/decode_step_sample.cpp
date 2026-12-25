@@ -320,7 +320,8 @@ void DecodeStep::step_decode_process_outputs(std::vector<std::shared_ptr<Request
             // run to completion).
             int spec_limit = 0;
             if (spec_.ngram_enabled(*dreq)) {
-                spec_limit = dreq->spec_ngram_given_up ? cfg::kSpecBurst : spec_.effective_miss_burst(*dreq);
+                spec_limit = dreq->spec_ngram_given_up ? dreq->spec_rearm_after
+                                                       : spec_.effective_miss_burst(*dreq);
                 spec_limit = std::max(spec_limit, 0);
             }
             // #754: streaming requests run the loop too, since
