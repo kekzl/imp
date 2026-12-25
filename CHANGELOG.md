@@ -4,6 +4,23 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.84.0] - 2026-12-25
+
+### Changed
+- remove code nothing in the product calls: kernel residual_add_rmsnorm, KVCacheManager::register_partial_block, a streaming helper and 6 fields that were written but never read (#3746)
+- constraint: PreambleGate keeps 3 of 5 states: the non-strict tool mode, its token budget and the closing tags of all dialects had no caller left (-313 lines) (#3749)
+
+### Fixed
+- server: Qwen3.6 and Qwen4 enforce a strict tool when the request also has a non-strict one (it ran unconstrained), except beside a tool with undeclared parameters (#3739)
+- server: a small server.model_swap_drain_ms (0 or a few ms) no longer stops a --lora start, answers every /admin/lora/load with 503 or leaves a resume half done (#3741)
+- server: /v1/rerank refuses a query + document above --max-input-tokens (it scored them), /v1/embeddings checks the size before tokenizing; an embedding path no request reached is deleted (#3742)
+- config: attention.fmha_fa2=true or auto turns FA2 on (it turned it off), gemm.fp8_attn_proj=true and kv_cache.swa_sizing are checked; a typo in an auto/on/off key keeps the old value instead of off (#3743)
+- server: a strict tool no longer drops the response_format of the same request, the JSON answer follows its schema again; two whole-reply constraints are a 400, unenforced strict logs a WARN (#3740)
+- server: an optional request field of the wrong type is a 400 naming it, "enable_thinking": "false" no longer lets the model reason with 200; add_generation_prompt false without continue_final_message is a 400 (#3744)
+- server: tools beside response_format JSON follow vLLM: no free text before the JSON; without a strict tool the reply is always the JSON and no tool is called, with one it is tool calls or the JSON (#3745)
+- server: max_seq_len and is_think_model are atomics: /v1/models, /props, embeddings, rerank, score and decide read them while a model swap could write them (#3747)
+- server: embeddings, rerank, score, decide, tokenize and detokenize log a WARN for request fields they do not read (e.g. input_type), as the generation routes do (#3748)
+
 ## [0.83.0] - 2026-12-24
 
 ### Added
