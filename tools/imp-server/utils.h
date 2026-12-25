@@ -137,6 +137,11 @@ inline bool prompt_bytes_exceed_input_budget(size_t bytes, int max_input_tokens)
 bool prompt_within_input_budget(httplib::Response& res, size_t bytes, int max_input_tokens,
                                 const char* param);
 
+// The token count against --max-input-tokens and the model context, one 400 (context_length_exceeded) for
+// every route that scores or embeds. 0 = no such limit.
+bool tokens_within_limits(httplib::Response& res, int n_tokens, int max_input_tokens, int max_seq_len,
+                          const char* param = nullptr);
+
 // servable_context_tokens: the smaller of the resolver's plan and what the KV pool actually
 // holds - they can differ hugely once the pool is clamped after planning (97204 vs 52256,
 // Qwen3.8-27B-NVFP4 example), and a prompt between the two used to be accepted and then fail

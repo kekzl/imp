@@ -875,3 +875,23 @@ TEST(OneRulePerField, MessagesForwardsMaxCompletionTokensUnlessMaxTokensIsSet) {
     body["max_tokens"] = 5;
     EXPECT_EQ(parse_max_tokens_field(imp_server::anthropic::anthropic_to_openai_body(body), -1), 5);
 }
+
+// B-227: /v1/rerank scored prompts above --max-input-tokens; every scoring and embedding route shares this
+// check.
+TEST(TokensWithinLimits, OperatorLimitThenContextThenPass) {
+    auto status = [](int n, int max_input, int max_seq) {
+        httplib::Response res;
+        const bool ok = tokens_within_limits(res, n, max_input, max_seq, "documents");
+        EXPECT_EQ(ok, res.body.empty());
+        if (!ok) {
+            const auto err = nlohmann::json::parse(res.body)["error"];
+            EXPECT_EQ(err["code"], "context_length_exceeded");
+            EXPECT_EQ(err["param"], "documents");
+        }
+        return ok ? 200 : res.status;
+    };
+    EXPECT_EQ(status(5000, 1000, 8192), 400);
+    EXPECT_EQ(status(9000, 0, 8192), 400);
+    EXPECT_EQ(status(1000, 1000, 8192), 200);
+    EXPECT_EQ(status(9000, 0, 0), 200);  // 0 = no such limit
+}

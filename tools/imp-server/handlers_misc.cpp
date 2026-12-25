@@ -3,7 +3,6 @@
 // handle_embeddings (with its fp16->fp32 helper).
 
 #include "runtime/engine.h"
-#include "exec/executor.h"
 #include "handlers.h"
 #include "prefill_wait.h"
 #include "handlers_internal.h"
@@ -13,7 +12,6 @@
 #include "stream_pipeline.h"
 
 #include "api/imp_internal.h"
-#include "core/fp_bits.h"
 #include "vision/image_processor.h"
 #include "runtime/request.h"
 #include "model/hf_hub.h"
@@ -27,7 +25,6 @@
 #include <functional>
 #include <vector>
 
-#include <cuda_runtime.h>
 
 void handle_tokenize(const httplib::Request& req, httplib::Response& res, ServerState& state) {
     // #1607: bound the nesting before any recursive parser sees it.
@@ -546,6 +543,10 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
         return;
     }
 
+    for (const auto& text : inputs)
+        if (!prompt_within_input_budget(res, text.size(), state.max_input_tokens, "input"))
+            return;
+
     // encoding_format: OpenAI supports "float" (JSON array) or "base64" (default in the OpenAI
     // Python SDK, little-endian float32 bytes). Anything else is rejected (400), not silently floats.
     std::string encoding_format = body.value("encoding_format", std::string("float"));
@@ -593,9 +594,13 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
 
     // Decoder models with a running batching worker take the SCHEDULED path (#1005): embeddings
     // queue as prefill-only requests, batching alongside concurrent decodes. Encoder models
-    // (bidirectional forward) and worker-less setups keep the legacy exclusive pause path.
+    // (bidirectional forward, no KV) run below with the worker parked.
     const bool is_encoder = state.ctx && state.ctx->engine && state.ctx->engine->output().is_encoder_model();
-    if (!is_encoder && state.batching && state.batching->is_running()) {
+    if (!is_encoder && (!state.batching || !state.batching->is_running())) {
+        send_json_error(res, 503, "server_error", "Embeddings require the batching worker");
+        return;
+    }
+    if (!is_encoder) {
         state.metrics.requests_total++;
         state.metrics.series(ServerMetrics::kEmbeddings).requests_total++;
         auto t0b = std::chrono::steady_clock::now();
@@ -632,21 +637,10 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
                 send_json_error(res, 400, "invalid_request_error", "Input tokenizes to zero tokens");
                 return;
             }
-            if (state.max_input_tokens > 0 && n_tokens > state.max_input_tokens) {
-                send_json_error(res, 400, "invalid_request_error",
-                                "Input exceeds --max-input-tokens (" + std::to_string(n_tokens) + " > " +
-                                    std::to_string(state.max_input_tokens) + ")",
-                                "input", "context_length_exceeded");
-                return;
-            }
             // Chunked prefill pools per chunk (#1005), so the only hard bound
             // is the engine context.
-            if (state.max_seq_len > 0 && n_tokens > state.max_seq_len) {
-                send_json_error(res, 400, "invalid_request_error",
-                                "Input exceeds the model context (" + std::to_string(n_tokens) +
-                                    " tokens > " + std::to_string(state.max_seq_len) + " max)");
+            if (!tokens_within_limits(res, n_tokens, state.max_input_tokens, state.max_seq_len, "input"))
                 return;
-            }
             tokens.resize(n_tokens);
             total_prompt_tokens += n_tokens;
 
@@ -703,7 +697,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
         return;
     }
 
-    // Pauses (not stops) the batching engine for exclusive C-API access during imp_prefill: stop()
+    // Pauses (not stops) the batching engine for exclusive access during the encoder forward: stop()
     // would cancel concurrent chat (the "0 completion tokens" wedge); pause() lets in-flight finish.
     // state.mtx blocks new admission meanwhile; resume() unparks on scope exit.
     bool had_batching = (state.batching && state.batching->is_running());
@@ -756,8 +750,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
     for (size_t input_idx = 0; input_idx < inputs.size(); ++input_idx) {
         const auto& text = inputs[input_idx];
 
-        // Tokenize (buffer sized from the model context, min 256k — the
-        // embed_cap check below rejects over-long inputs AFTER counting).
+        // Buffer sized from the model context, min 256k: over-long inputs are refused after counting.
         const int tok_cap = std::max(state.max_seq_len, 262144);
         std::vector<int32_t> tokens(tok_cap);
         int n_tokens = 0;
@@ -781,138 +774,46 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
             return;
         }
 
-        // Enforce the operator's --max-input-tokens per-request cap, like chat
-        // and completions do — bounding embedding prefill cost regardless of
-        // the (much larger) engine context / encoder capacity.
-        if (state.max_input_tokens > 0 && n_tokens > state.max_input_tokens) {
-            send_json_error(res, 400, "invalid_request_error",
-                            "Input exceeds --max-input-tokens (" + std::to_string(n_tokens) + " > " +
-                                std::to_string(state.max_input_tokens) + ")");
-            return;
-        }
+        if (!tokens_within_limits(res, n_tokens, state.max_input_tokens, /*max_seq_len=*/0, "input"))
+            return;  // the encoder's own window is checked on the framed input below
 
         // Encoder-only embedder (#836, nomic-bert): the dedicated bidirectional
         // forward pools + L2-normalizes on device. Frame with [CLS]/[SEP]
         // (BERT convention; ids come from the GGUF bos/eos metadata).
-        if (state.ctx && state.ctx->engine && state.ctx->engine->output().is_encoder_model()) {
-            auto* engine = state.ctx->engine.get();
-            std::vector<int32_t> framed;
-            framed.reserve(n_tokens + 2);
-            const int32_t cls = imp_model_bos_token(state.model);
-            const int32_t sep = (engine->model() && engine->model()->tokenizer())
-                                    ? engine->model()->tokenizer()->eos_id()
-                                    : -1;
-            if (cls >= 0 && (n_tokens == 0 || tokens[0] != cls))
-                framed.push_back(cls);
-            framed.insert(framed.end(), tokens.begin(), tokens.begin() + n_tokens);
-            if (sep >= 0 && framed.back() != sep)
-                framed.push_back(sep);
-            // Over the encoder's window the forward failed and answered 500 "input too long for the
-            // encoder workspace?"; it is the caller's input, so a 400 naming both counts.
-            if (const int cap = engine->output().encoder_max_tokens();
-                static_cast<int>(framed.size()) > cap) {
-                send_json_error(res, 400, "invalid_request_error",
-                                "input " + std::to_string(input_idx) + " is " + std::to_string(framed.size()) +
-                                    " tokens; this encoder takes at most " + std::to_string(cap),
-                                "input", "context_length_exceeded");
-                return;
-            }
-            std::vector<float> emb;
-            if (!engine->output().encoder_embed(framed, emb)) {
-                nlohmann::ordered_json error = {{"error",
-                                                 {{"message",
-                                                   "encoder forward failed (input too long for the encoder "
-                                                   "workspace?)"},
-                                                  {"type", "server_error"}}}};
-                res.status = 500;
-                res.set_content(dump_safe(error), "application/json");
-                return;
-            }
-            data.push_back(
-                {{"object", "embedding"}, {"embedding", embedding_field(emb)}, {"index", input_idx}});
-            total_prompt_tokens += static_cast<int>(framed.size());
-            continue;
-        }
-
-        // Rejects over-long embeddings input against TWO bounds: state.max_seq_len (engine context) and
-        // the executor's single-pass hidden capacity max_tokens() - embeddings mean-pools every token,
-        // needing the whole input in one prefill pass; exceeding it slices out of bounds and aborts the
-        // process (Tensor::slice IMP_CHECK). max_tokens can be far below max_seq_len.
-        int embed_cap = state.max_seq_len;
-        if (state.ctx && state.ctx->engine && state.ctx->engine->executor()) {
-            int hid = state.ctx->engine->executor()->max_tokens();
-            if (hid > 0 && (embed_cap <= 0 || hid < embed_cap))
-                embed_cap = hid;
-        }
-        if (embed_cap > 0 && n_tokens > embed_cap) {
-            send_json_error(res, 400, "invalid_request_error",
-                            "Input exceeds the embedding context (" + std::to_string(n_tokens) +
-                                " tokens > " + std::to_string(embed_cap) + " max)");
-            return;
-        }
-
-        total_prompt_tokens += n_tokens;
-
-        // Run prefill (forward pass without generation)
-        err = imp_prefill(state.ctx, tokens.data(), n_tokens);
-        if (err != IMP_SUCCESS) {
-            std::string msg = std::string("Prefill failed: ") + imp_error_string(err);
-            if (const ImpError reset_err = imp_context_reset(state.ctx); reset_err != IMP_SUCCESS)
-                msg += std::string("; context reset failed: ") + imp_error_string(reset_err);
-            send_json_error(res, 500, "server_error", msg);
-            return;
-        }
-
-        // Extract hidden states from the executor
-        // hidden_ is [n_tokens, d_model] FP16 on GPU after forward_logits()
         auto* engine = state.ctx->engine.get();
-        auto* executor = engine->executor();
-        imp::Tensor hidden_view = executor->view_hidden(n_tokens);
-
-        // Copy FP16 hidden states from GPU to host as uint16_t
-        size_t n_elements = static_cast<size_t>(n_tokens) * d_model;
-        std::vector<uint16_t> h_hidden(n_elements);
-        cudaError_t cuda_err = cudaMemcpy(h_hidden.data(), hidden_view.data, n_elements * sizeof(uint16_t),
-                                          cudaMemcpyDeviceToHost);
-        if (cuda_err != cudaSuccess) {
-            std::string msg = std::string("CUDA memcpy failed: ") + cudaGetErrorString(cuda_err);
-            if (const ImpError reset_err = imp_context_reset(state.ctx); reset_err != IMP_SUCCESS)
-                msg += std::string("; context reset failed: ") + imp_error_string(reset_err);
-            send_json_error(res, 500, "server_error", msg);
+        std::vector<int32_t> framed;
+        framed.reserve(n_tokens + 2);
+        const int32_t cls = imp_model_bos_token(state.model);
+        const int32_t sep = (engine->model() && engine->model()->tokenizer())
+                                ? engine->model()->tokenizer()->eos_id()
+                                : -1;
+        if (cls >= 0 && (n_tokens == 0 || tokens[0] != cls))
+            framed.push_back(cls);
+        framed.insert(framed.end(), tokens.begin(), tokens.begin() + n_tokens);
+        if (sep >= 0 && framed.back() != sep)
+            framed.push_back(sep);
+        // Over the encoder's window the forward failed and answered 500 "input too long for the
+        // encoder workspace?"; it is the caller's input, so a 400 naming both counts.
+        if (const int cap = engine->output().encoder_max_tokens(); static_cast<int>(framed.size()) > cap) {
+            send_json_error(res, 400, "invalid_request_error",
+                            "input " + std::to_string(input_idx) + " is " + std::to_string(framed.size()) +
+                                " tokens; this encoder takes at most " + std::to_string(cap),
+                            "input", "context_length_exceeded");
             return;
         }
-
-        // Mean-pool across tokens: average all token hidden states
-        std::vector<float> embedding(d_model, 0.0f);
-        for (int t = 0; t < n_tokens; ++t) {
-            for (int d = 0; d < d_model; ++d) {
-                embedding[d] += imp::half_to_float(h_hidden[(t * d_model) + d]);
-            }
-        }
-        float inv_n = 1.0f / static_cast<float>(n_tokens);
-        for (int d = 0; d < d_model; ++d) {
-            embedding[d] *= inv_n;
-        }
-
-        // L2 normalize
-        float norm_sq = 0.0f;
-        for (int d = 0; d < d_model; ++d) {
-            norm_sq += embedding[d] * embedding[d];
-        }
-        float inv_norm = 1.0f / std::sqrt(norm_sq + 1e-12f);
-        for (int d = 0; d < d_model; ++d) {
-            embedding[d] *= inv_norm;
-        }
-
-        data.push_back(
-            {{"object", "embedding"}, {"embedding", embedding_field(embedding)}, {"index", input_idx}});
-
-        // Reset context for next input; a failed reset leaves stale KV for it, so fail the request.
-        if (const ImpError reset_err = imp_context_reset(state.ctx); reset_err != IMP_SUCCESS) {
-            send_json_error(res, 500, "server_error",
-                            std::string("Context reset failed: ") + imp_error_string(reset_err));
+        std::vector<float> emb;
+        if (!engine->output().encoder_embed(framed, emb)) {
+            nlohmann::ordered_json error = {{"error",
+                                             {{"message",
+                                               "encoder forward failed (input too long for the encoder "
+                                               "workspace?)"},
+                                              {"type", "server_error"}}}};
+            res.status = 500;
+            res.set_content(dump_safe(error), "application/json");
             return;
         }
+        data.push_back({{"object", "embedding"}, {"embedding", embedding_field(emb)}, {"index", input_idx}});
+        total_prompt_tokens += static_cast<int>(framed.size());
     }
 
     auto t1 = std::chrono::steady_clock::now();
