@@ -250,16 +250,9 @@ public:
         preamble_.configure(close_token, max_tokens, thinking_open);
     }
 
-    // Tool-aware preamble: when configured, the gate stays no-mask through a tool-call body
-    // (delimited by open_tokens/close_tokens or the open_prefix/close_suffix char fallback)
-    // and never re-enables the mask after the tool closes. See PreambleGate::configure_with_tools.
-    void set_preamble_with_tools(int32_t close_token, int max_tokens, std::vector<int32_t> open_tokens,
-                                 std::vector<int32_t> close_tokens, std::string open_prefix,
-                                 std::string close_suffix, bool thinking_open = true,
-                                 bool strict_tool = false) {
-        preamble_.configure_with_tools(close_token, max_tokens, std::move(open_tokens),
-                                       std::move(close_tokens), std::move(open_prefix),
-                                       std::move(close_suffix), thinking_open, strict_tool);
+    // Optional strict tool calls: free text until the opener. See PreambleGate::configure_tool_calls.
+    void set_preamble_tool_calls(std::vector<int32_t> open_tokens, std::string open_prefix) {
+        preamble_.configure_tool_calls(std::move(open_tokens), std::move(open_prefix));
     }
 
     // FSM state as a value (frame stack + preamble gate), no device buffers or caches (sampled

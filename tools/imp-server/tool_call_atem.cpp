@@ -183,7 +183,6 @@ extern const ToolCallDialect kAtemToolDialect = {
     .native_token = nullptr,
     .tool_response_joins_assistant = false,
     .gate_open = kOpen,
-    .gate_close = kClose,
     .gate_tokens = false,
     .forced_pattern = atem_forced_pattern,
 };

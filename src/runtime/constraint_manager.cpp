@@ -18,28 +18,19 @@ int32_t detect_think_close(Tokenizer* tokenizer) {
 
 struct ToolDialect {
     std::vector<int32_t> open_tokens;
-    std::vector<int32_t> close_tokens;
     std::string open_prefix;
-    std::string close_suffix;
-
-    bool empty() const {
-        return open_tokens.empty() && close_tokens.empty() && open_prefix.empty() && close_suffix.empty();
-    }
 };
 
-// Resolves the gate's tool tags into token IDs (gate.tokens: where the vocab has them as single
-// special tokens) plus char-level prefix/suffix fallbacks. Pair per dialect: server tool_call_dialect.h.
+// The gate's opener as a token id (gate.tokens: where the vocab has it as a single special token) plus
+// the char-level prefix. Opener per dialect: server tool_call_dialect.h.
 ToolDialect resolve_tool_dialect(Tokenizer* tokenizer, const ToolCallGate& gate) {
     ToolDialect d;
     if (!tokenizer)
         return d;
     d.open_prefix = gate.open;
-    d.close_suffix = gate.close;
     if (gate.tokens) {
         if (int32_t id = tokenizer->find_token(gate.open); id >= 0)
             d.open_tokens.push_back(id);
-        if (int32_t id = tokenizer->find_token(gate.close); id >= 0)
-            d.close_tokens.push_back(id);
     }
     return d;
 }
@@ -183,16 +174,9 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
     const std::string key = tool_call_key(tools, envelope_open, envelope_close, xml);
 
     const int32_t think_close = detect_think_close(tokenizer);
-    // Thinking models deliberate inside <think>; the envelope enforces right
-    // after the close. Forced calls enforce from token 1; optional calls keep
-    // the tool-deliberation slack (#840) for prose before the tag.
-    int preamble_budget;
-    if (thinking_open && think_close >= 0)
-        preamble_budget = kThinkPreambleBudget;
-    else if (optional)
-        preamble_budget = 512;
-    else
-        preamble_budget = 0;
+    // Forced calls: a thinking model deliberates inside <think>, the envelope applies right after the
+    // close; otherwise from token 1.
+    const int preamble_budget = thinking_open && think_close >= 0 ? kThinkPreambleBudget : 0;
 
     if (!(schema_constrainer_ && schema_constrainer_->is_initialized() && key == cached_schema_string_)) {
         schema_constrainer_ = std::make_unique<SchemaConstrainer>();
@@ -212,10 +196,7 @@ bool ConstraintManager::prepare_tool_call(const std::vector<std::pair<std::strin
     // remain single (their gate is not tool-aware, so re-arm never fires).
     schema_constrainer_->set_allow_parallel(optional && parallel);
     if (optional) {
-        schema_constrainer_->set_preamble_with_tools(think_close, preamble_budget, dialect.open_tokens,
-                                                     dialect.close_tokens, dialect.open_prefix,
-                                                     dialect.close_suffix, thinking_open,
-                                                     /*strict_tool=*/true);
+        schema_constrainer_->set_preamble_tool_calls(dialect.open_tokens, dialect.open_prefix);
     } else {
         schema_constrainer_->set_preamble(think_close, preamble_budget, thinking_open);
     }

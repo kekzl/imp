@@ -153,7 +153,7 @@ protected:
     enum : int32_t { kEos = 2, kOpen = 3, kClose = 4, kKey = 5, kColon = 6, kOne = 7, kX = 8, kCall = 11 };
     Tokenizer tok_;
     ConstraintManager cm_;
-    ToolCallGate gate_{.open = "<tool_call>", .close = "</tool_call>", .tokens = false};
+    ToolCallGate gate_{.open = "<tool_call>", .tokens = false};
 };
 
 TEST_F(StrictToolBesideResponseSchema, AnswerIsHeldToTheResponseSchema) {

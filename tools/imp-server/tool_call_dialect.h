@@ -42,7 +42,6 @@ struct ToolCallDialect {
     const char* native_token;              // non-null: forced_envelope needs this vocab token
     bool tool_response_joins_assistant;    // template renders role=tool only inside the assistant turn
     const char* gate_open;                 // constraint preamble gate (imp::ToolCallGate)
-    const char* gate_close;
     bool gate_tokens;
     // Regex over the whole reply that forces a call (required / named) in the dialect's own syntax.
     std::string (*forced_pattern)(const json& tools, const json& tool_choice) = nullptr;

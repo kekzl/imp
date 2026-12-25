@@ -39,7 +39,7 @@ public:
     // optional=true (OpenAI strict:true, model-chosen call): envelope NOT
     //   forced, the tool-aware preamble gate lets free text/a plain answer
     //   pass; only if the model emits the opener does the body FSM enforce
-    //   the arguments. `tool_gate` is the tag pair the gate watches for
+    //   the arguments. `tool_gate` is the opener the gate watches for
     //   (ChatML only for now, non-ChatML families decline).
     //
     // Returns false when the schemas are not enforceable; caller keeps the

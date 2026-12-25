@@ -340,7 +340,7 @@ struct Request {
     // Tool-call coordination: when true and (json_mode || !json_schema.empty()), the preamble
     // gate enters tool-aware mode so the schema/JSON FSM mask does not block the model's
     // tool-tag opener (`<tool_call>`, `<|tool_call>`, `<function=`).
-    ToolCallGate tool_gate;  // tag pair the gate watches for (strict tools); server fills it per dialect
+    ToolCallGate tool_gate;  // opener the gate watches for (strict tools); server fills it per dialect
 
     // Enforced tool calling (#1002, tool_choice=required / forced function): when non-empty,
     // generation is constrained to ONE tool-call envelope (`tool_envelope_open` +

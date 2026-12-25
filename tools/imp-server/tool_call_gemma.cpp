@@ -350,6 +350,5 @@ extern const ToolCallDialect kGemmaToolDialect = {
     .native_token = "<|tool_call>",
     .tool_response_joins_assistant = true,
     .gate_open = "<|tool_call>",
-    .gate_close = "<tool_call|>",
     .gate_tokens = true,
 };

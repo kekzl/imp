@@ -52,7 +52,7 @@ No open row.
 
 ## Backlog ledger
 
-Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-234), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
+Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a new item takes the next free ID (B-235), its commit names it (`[BACKLOG-B-nn]`). Closed rows: [B-55 .. B-171](archive/ROADMAP_LEDGER_2026_12_02.md#backlog-ledger-closed-rows), [B-01 .. B-82](archive/audit/BACKLOG_2026_10_18.md). Full text of a shortened row: [history](archive/ROADMAP_LEDGER_2026_12_02.md#open-backlog-rows-full-text-on-2026-12-02).
 
 | ID | item | state | ref |
 |---|---|---|---|
@@ -108,6 +108,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-230 | `response_format` JSON beside tools: up to 512 tokens of free text before the JSON, and the reply could end there without any JSON | DONE | as vLLM: with a strict tool "calls or JSON" (`src/compute/call_or_answer.h`), without one JSON only; open: `PreambleGate` keeps an unused non-strict tool mode |
 | B-231 | code nothing in the product called: kernel `residual_add_rmsnorm`, `register_partial_block`, `emit_with_overlap`, 6 fields written and never read | DONE | deleted; the transcript-tail test binds through `adopt_chain` as the engine does |
 | B-233 | `/v1/embeddings`, `/v1/rerank`, `/v1/score`, `/v1/decide`, `/tokenize` and `/detokenize` dropped unknown request fields without the WARN the generation routes log | DONE | `log_ignored_body_keys` with the route's own key list (`tools/imp-server/ignored_body_keys.h`) |
+| B-234 | `PreambleGate`: the non-strict tool mode, its token budget and the closing tag of every tool dialect had no caller left after B-230 | DONE | `configure_tool_calls`, 3 states instead of 5 (`src/compute/preamble_gate.h`) |
 
 ## Not gaps
 
