@@ -887,7 +887,7 @@ TEST(KVCacheManagerTest, PartialBlockHoldAndClone) {
     }
     mgr->register_block_hashes(1, t1);
     const size_t key = 0x5EED5EED5EED5EEDULL;
-    mgr->register_partial_block(1, t1, key);
+    ASSERT_EQ(mgr->adopt_chain(1, t1, 2, /*content_salt=*/0, key).size(), 3u);
     mgr->free_sequence(1);
     EXPECT_EQ(mgr->num_cached_blocks(), 3) << "the partial block must be cached with the two full ones";
 

@@ -112,15 +112,13 @@ public:
 
     // Transcript snapshots (hybrid models, engine finish path): the recurrent state at the
     // END of a generation sits at an unaligned position n, and its last KV block is partial,
-    // so register_block_hashes() leaves it out. These three keep that block reusable:
-    //  - register_partial_block: hash the seq's block n/bs under `key` (the engine's
-    //    transcript key, never a full-block chain hash) so free_sequence caches it.
+    // so register_block_hashes() leaves it out. adopt_chain binds it under the engine's transcript
+    // key (never a full-block chain hash); these keep it reusable:
     //  - hold_cached_block: take a reference to the cached block under `key` for seq_id
     //    (returns its id, -1 = not cached) so no reclaim can hand it out before the copy.
     //  - clone_held_block: copy the held block into seq_id's own block at block_index on
     //    `stream` (KV + scales; the key min/max metadata is NOT copied, the engine refuses the
     //    path when that pool is on). The hold drops in free_sequence().
-    void register_partial_block(int seq_id, std::span<const int32_t> tokens, size_t key);
 
     // Recurrent-snapshot pairing (#2174): a snapshot restores only with the KV blocks its
     // forward attended to. adopt_chain binds seq_id's first n_full blocks (and, tail_key != 0,

@@ -155,10 +155,6 @@ private:
     // and the step recaptures through invalidate_for_update(). 0 = nothing captured.
     uint64_t captured_epoch_ = 0;
     int epoch_moved_in_capture_ = 0;  // consecutive captures the epoch moved inside; 2 = stay eager
-
-    // Track batch config to detect changes
-    int last_batch_size_ = -1;
-    int last_max_blocks_ = -1;
 };
 
 // ---------------------------------------------------------------------------

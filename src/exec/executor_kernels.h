@@ -100,11 +100,6 @@ void add_bias(Tensor& out, const Tensor& bias, cudaStream_t stream);
 void add_bias_3way(Tensor& out_a, const Tensor& bias_a, Tensor& out_b, const Tensor& bias_b, Tensor& out_c,
                    const Tensor& bias_c, cudaStream_t stream);
 
-// Fused residual add + RMSNorm: hidden += residual; output = rmsnorm(hidden, weight).
-// Saves 1 kernel launch + 1 DRAM round-trip vs separate add + norm.
-void residual_add_rmsnorm(Tensor& hidden, const Tensor& residual, const Tensor& weight, Tensor& output,
-                          float eps, cudaStream_t stream, float weight_offset = 0.0f);
-
 // Fused add-store + RMSNorm: hidden = a + b; hidden = rmsnorm(hidden, weight).
 // Replaces: elementwise_add_store(a, b, h) + rmsnorm(h, w, no) + memcpy(h, no).
 // 3 ops → 1 kernel. Used by sandwich-norm post-attention and post-FFN paths.

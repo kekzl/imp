@@ -478,24 +478,19 @@ void add_bias_3way(Tensor& out_a, const Tensor& bias_a, Tensor& out_b, const Ten
     IMP_CUDA_CHECK_LAUNCH();
 }
 
-// One FP16 add + RMSNorm row, <<<n_rows, 256>>>. h_row = a + b (kResidual: a is h_row itself);
-// kResidual writes the norm to o_row, else back into h_row. Saves 1 DRAM round-trip / 2 launches.
-template <bool kResidual>
+// One FP16 add + RMSNorm row, <<<n_rows, 256>>>: h_row = rmsnorm(a + b). Saves 1 DRAM round-trip / 2
+// launches.
 __device__ __forceinline__ void add_rmsnorm_row(half* __restrict__ h_row, const half* __restrict__ a_row,
                                                 const half* __restrict__ b_row,
-                                                const half* __restrict__ weight, half* __restrict__ o_row,
-                                                int d_model, float eps, float weight_offset) {
+                                                const half* __restrict__ weight, int d_model, float eps,
+                                                float weight_offset) {
     __shared__ float warp_reduce[kWarpSize];
     const int tid = threadIdx.x;
 
     // Phase 1: a + b into h_row + sum of squares
     float sum_sq = 0.0f;
     for (int d = tid; d < d_model; d += blockDim.x) {
-        float h;
-        if constexpr (kResidual)
-            h = __half2float(h_row[d]) + __half2float(b_row[d]);
-        else
-            h = __half2float(a_row[d]) + __half2float(b_row[d]);
+        const float h = __half2float(a_row[d]) + __half2float(b_row[d]);
         h_row[d] = __float2half(h);
         sum_sq += h * h;
     }
@@ -527,35 +522,8 @@ __device__ __forceinline__ void add_rmsnorm_row(half* __restrict__ h_row, const 
     for (int d = tid; d < d_model; d += blockDim.x) {
         float h = __half2float(h_row[d]);
         float w = __half2float(weight[d]) + weight_offset;
-        if constexpr (kResidual)
-            o_row[d] = __float2half(h * inv_rms * w);
-        else
-            h_row[d] = __float2half(h * inv_rms * w);
+        h_row[d] = __float2half(h * inv_rms * w);
     }
-}
-
-// Fused residual add + RMSNorm: hidden += residual; output = rmsnorm(hidden, weight).
-__global__ __launch_bounds__(256) void residual_add_rmsnorm_kernel(
-    half* __restrict__ hidden,          // [n, d_model]: modified in-place (residual added)
-    const half* __restrict__ residual,  // [n, d_model]
-    const half* __restrict__ weight,    // [d_model] RMSNorm weight
-    half* __restrict__ output,          // [n, d_model] normalized output
-    int d_model, float eps, float weight_offset) {
-    const int64_t off = static_cast<int64_t>(static_cast<int>(blockIdx.x)) * d_model;
-    add_rmsnorm_row<true>(hidden + off, nullptr, residual + off, weight, output + off, d_model, eps,
-                          weight_offset);
-}
-
-void residual_add_rmsnorm(Tensor& hidden, const Tensor& residual, const Tensor& weight, Tensor& output,
-                          float eps, cudaStream_t stream, float weight_offset) {
-    int n = static_cast<int>(hidden.shape[0]);
-    int d_model = static_cast<int>(hidden.shape[hidden.ndim - 1]);
-    residual_add_rmsnorm_kernel<<<n, 256, 0, stream>>>(static_cast<half*>(hidden.data),
-                                                       static_cast<const half*>(residual.data),
-                                                       static_cast<const half*>(weight.data),
-                                                       static_cast<half*>(output.data), d_model, eps,
-                                                       weight_offset);
-    IMP_CUDA_CHECK_LAUNCH();
 }
 
 // Fused add-store + RMSNorm in-place: hidden = rmsnorm(a + b, weight).
@@ -566,7 +534,7 @@ __global__ __launch_bounds__(256) void add_rmsnorm_inplace_kernel(
     const half* __restrict__ weight,  // [d_model] RMSNorm weight
     int d_model, float eps, float weight_offset) {
     const int64_t off = static_cast<int64_t>(static_cast<int>(blockIdx.x)) * d_model;
-    add_rmsnorm_row<false>(hidden + off, a + off, b + off, weight, nullptr, d_model, eps, weight_offset);
+    add_rmsnorm_row(hidden + off, a + off, b + off, weight, d_model, eps, weight_offset);
 }
 
 void add_rmsnorm_inplace(const Tensor& a, const Tensor& b, Tensor& hidden, const Tensor& weight, float eps,
