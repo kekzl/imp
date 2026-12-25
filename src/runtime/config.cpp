@@ -10,6 +10,7 @@
 #include <pwd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <string_view>
 
 namespace imp {
 
@@ -96,6 +97,28 @@ float parse_float(const std::string& v, float fallback, bool* ok = nullptr) {
     }
 }
 
+// Tri-state auto|on|off (plus `extra`, a word of that key); bool spellings map to on / off. Anything else is
+// a bad value (#1627): false, `f` keeps its previous one (it used to switch the feature off, B-228).
+bool read_tri_state(const std::string& val, std::string_view extra, std::string& f) {
+    if (val == "auto" || val == "on" || val == "off" || (!extra.empty() && val == extra)) {
+        f = val;
+        return true;
+    }
+    bool readable = true;
+    const bool on = parse_bool(val, false, &readable);
+    if (readable)
+        f = on ? "on" : "off";
+    return readable;
+}
+
+// attention.fmha_fa2 has two states and its readers test for "on"; the dispatcher picks per layer anyway.
+void canonical_fa2_word(std::string& f) {
+    if (f == "auto")
+        f = "on";
+    else if (f == "never")
+        f = "off";
+}
+
 // Apply a single dotted key (e.g. "kv_cache.dtype") with raw value string.
 // Returns false when the key is not bound: an imp.conf may legitimately
 // carry a key this build does not know, but a `--set` typo must not pass
@@ -131,11 +154,9 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     auto S = [&](const char* k, std::string& f) {
         if (!matched && dotted_key == k) { f = val; matched = true; }
     };
-    // Tri-state auto|on|off; bool spellings map to on / off, anything else is a bad value (#1627).
-    auto T = [&](const char* k, std::string& f) {
+    auto T = [&](const char* k, std::string& f, std::string_view extra = {}) {
         if (!matched && dotted_key == k) {
-            const bool tri = val == "auto" || val == "on" || val == "off";
-            f = tri ? val : (parse_bool(val, false, &value_ok_local) ? "on" : "off");
+            value_ok_local = read_tri_state(val, extra, f);
             matched = true;
         }
     };
@@ -179,7 +200,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     B("kv_cache.growable", cfg.kv_cache->growable);
     I("kv_cache.growable_initial_pct", cfg.kv_cache->growable_initial_pct);
     I("kv_cache.idle_release_s", cfg.kv_cache->idle_release_s);
-    S("kv_cache.swa_sizing", cfg.kv_cache->swa_sizing);
+    T("kv_cache.swa_sizing", cfg.kv_cache->swa_sizing);
     I("kv_cache.swa_snapshot_mb", cfg.kv_cache->swa_snapshot_mb);
     I("kv_cache.host_spill_mb", cfg.kv_cache->host_spill_mb);
     S("kv_cache.persist_dir", cfg.kv_cache->persist_dir);
@@ -207,8 +228,9 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("vram.library_reserve_cache", cfg.vram.library_reserve_cache);
 
     // [attention]
-    S("attention.fp8_prefill", cfg.attention->fp8_prefill);
-    S("attention.fmha_fa2", cfg.attention->fmha_fa2);
+    T("attention.fp8_prefill", cfg.attention->fp8_prefill, "never");
+    T("attention.fmha_fa2", cfg.attention->fmha_fa2, "never");
+    canonical_fa2_word(cfg.attention->fmha_fa2);
     B("attention.ra2_prefill", cfg.attention->ra2_prefill);
     F("attention.apa_eps", cfg.attention->apa_eps);
     I("attention.apa_min_kv", cfg.attention->apa_min_kv);
@@ -280,7 +302,7 @@ bool apply_one(RuntimeConfig& cfg, const std::string& dotted_key, const std::str
     S("gemm.mxfp8_gdn_proj_prefill", cfg.gemm->mxfp8_gdn_proj_prefill);
     T("gemm.mxfp8_shared_ffn_prefill", cfg.gemm->mxfp8_shared_ffn_prefill);
     B("gemm.fp8_ssm_proj", cfg.gemm->fp8_ssm_proj);
-    S("gemm.fp8_attn_proj", cfg.gemm->fp8_attn_proj);
+    T("gemm.fp8_attn_proj", cfg.gemm->fp8_attn_proj, "qo");
     T("gemm.fp8_ffn_proj", cfg.gemm->fp8_ffn_proj);
     T("gemm.i8_attn_proj", cfg.gemm->i8_attn_proj);
     T("gemm.i8_ffn_proj", cfg.gemm->i8_ffn_proj);
