@@ -87,8 +87,8 @@ TEST(RuntimeConfigTest, SwaSizingTriState) {
     EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::On);
     set_(cfg, {"kv_cache.swa_sizing=false"});
     EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::Off);
-    // Unknown value falls back to Off (never silently forces sizing on).
-    set_(cfg, {"kv_cache.swa_sizing=banana"});
+    // An unknown value is refused and the previous one (off) stays.
+    EXPECT_EQ(cfg.apply_overrides({"kv_cache.swa_sizing=banana"}).size(), 1u);
     EXPECT_EQ(cfg.kv_cache->swa_sizing_mode(), SwaSizingMode::Off);
     // SWA snapshot budget: off by default, plain int binder.
     EXPECT_EQ(RuntimeConfig{}.kv_cache->swa_snapshot_mb, 0);
@@ -751,4 +751,25 @@ TEST(ConfigBadValue, I8AttnProjIsTriStateWithAutoDefault) {
     }
     imp::RuntimeConfig cfg;
     EXPECT_EQ(cfg.apply_overrides({"gemm.i8_attn_proj=qo"}).size(), 1u);
+}
+
+// B-228: these were free strings; "true" matched no reader and switched the feature off.
+TEST(ConfigBadValue, OnMeansOnInEverySpellingAndATypoKeepsTheValue) {
+    auto set = [](const std::string& kv, bool readable = true) {
+        imp::RuntimeConfig cfg;
+        EXPECT_EQ(cfg.apply_overrides({kv}).empty(), readable) << kv;
+        return cfg;
+    };
+    for (const char* v : {"on", "true", "1", "auto"})
+        EXPECT_EQ(set(std::string("attention.fmha_fa2=") + v).attention->fmha_fa2, "on") << v;
+    for (const char* v : {"off", "false", "0", "never"})
+        EXPECT_EQ(set(std::string("attention.fmha_fa2=") + v).attention->fmha_fa2, "off") << v;
+    EXPECT_EQ(set("gemm.fp8_attn_proj=true").gemm->fp8_attn_proj, "on");
+    EXPECT_EQ(set("gemm.fp8_attn_proj=qo").gemm->fp8_attn_proj, "qo");
+    EXPECT_EQ(set("kv_cache.swa_sizing=true").kv_cache->swa_sizing, "on");
+    EXPECT_EQ(set("attention.fp8_prefill=never").attention->fp8_prefill, "never");
+
+    EXPECT_EQ(set("attention.fmha_fa2=onn", false).attention->fmha_fa2, "on");
+    EXPECT_EQ(set("kv_cache.swa_sizing=enabled", false).kv_cache->swa_sizing, "auto");
+    EXPECT_EQ(set("gemm.fp8_ffn_proj=qo", false).gemm->fp8_ffn_proj, "auto");
 }
