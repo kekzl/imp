@@ -4,6 +4,20 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-25 · W4A16 verify LM head in one weight pass: Muse-Glimmer-1.5-30B + DFlash2 196 -> 211 tok/s over 8 thinking chats
+
+RTX 5090, `imp-server`, `speculative.dspark_model` = the `-assistant` checkpoint, one greedy stream, 400 tokens per chat, thinking on, decode tok/s, dev builds, order main, new, new, main.
+
+| Start | main (a9104b532) | this change |
+|---|---:|---:|
+| 1 | 196.3 | 211.4 |
+| 2 | 196.0 | 211.3 |
+| draft + verify | 18.81 ms | 17.57 ms |
+| tokens per verify | 4.09 | 4.07 |
+
+- nsys on main, 18.7 ms per cycle: 52 layers 13.4 ms, verify LM head 1.86 ms (4 passes of 464 us, 4 rows each), draft 2.96 ms.
+- `nvfp4_head_rows_fp32`: up to 4 rows the GEMV, bit-identical to one-row decode as before; 5 to 32 rows the small-M GEMM with one K split into the FP32 logits.
+
 ## 2026-12-25 · Block drafter inside a budgeted think block: Muse-Glimmer-1.5-30B 115 -> 190 tok/s over 8 thinking chats
 
 RTX 5090, desktop session running, `imp-server`, `speculative.dspark_model` = the model's DFlash2 checkpoint, one greedy stream, 400 tokens per chat, thinking on, decode tok/s, 1 server start per arm (Muse twice, same order of gain). main = 65576d0c2.
