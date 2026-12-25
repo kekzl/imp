@@ -103,6 +103,10 @@ void handle_rerank(const httplib::Request& req, httplib::Response& res, ServerSt
     }
     const std::string instruct = body.value("instruction",
                                             body.value("instruct", std::string(kDefaultInstruct)));
+    for (const auto& d : documents)
+        if (!prompt_within_input_budget(res, query.size() + instruct.size() + d.size(),
+                                        state.max_input_tokens, "documents"))
+            return;
     const bool return_documents = body.value("return_documents", false);
     int top_n = body.value("top_n", static_cast<int>(documents.size()));
     if (top_n <= 0 || top_n > static_cast<int>(documents.size()))
@@ -170,12 +174,8 @@ void handle_rerank(const httplib::Request& req, httplib::Response& res, ServerSt
             send_json_error(res, 500, "server_error", "Tokenize failed");
             return;
         }
-        if (state.max_seq_len > 0 && n_tokens > state.max_seq_len) {
-            send_json_error(res, 400, "invalid_request_error",
-                            "query + document exceeds the model context (" + std::to_string(n_tokens) +
-                                " tokens > " + std::to_string(state.max_seq_len) + " max)");
+        if (!tokens_within_limits(res, n_tokens, state.max_input_tokens, state.max_seq_len, "documents"))
             return;
-        }
         tokens.resize(n_tokens);
         total_prompt_tokens += n_tokens;
 
