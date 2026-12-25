@@ -468,8 +468,6 @@ void CudaGraphRunner::invalidate() {
     capture_failed_ = false;
     captured_epoch_ = 0;
     epoch_moved_in_capture_ = 0;
-    last_batch_size_ = -1;
-    last_max_blocks_ = -1;
 }
 
 void CudaGraphRunner::invalidate_for_update() {

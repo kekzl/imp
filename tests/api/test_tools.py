@@ -104,12 +104,8 @@ class TestToolCalling:
     def test_tools_plus_json_schema_passes_through(self, client, model):
         """Setting tools + response_format=json_schema must NOT drop the schema.
 
-        The engine-side gate should let the model's tool-tag opener through
-        unconditionally and only apply the schema mask if the model actually
-        emits free-text JSON instead of a tool call. Either outcome (tool_call
-        OR schema-shaped JSON) is acceptable here — what we're catching is the
-        old failure mode where the request was rejected or response_format was
-        silently dropped (which the server used to log).
+        No tool is strict, so the reply is the schema's JSON (as vLLM, B-230). A tool call is
+        still accepted here: other servers run this contract too.
         """
         r = client.post("/v1/chat/completions", json={
             "model": model,

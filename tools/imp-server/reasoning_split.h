@@ -343,8 +343,6 @@ public:
     }
 
 private:
-    static constexpr size_t kOverlap = 7;  // longest partial "</think>"/"<think>"
-
     // pending_tag_prefix: length of the longest trailing suffix of `buf` that could still grow into
     // "<think>"/"</think>" - must be held back. Returns 0 for plain text/JSON (no added latency).
     static size_t pending_tag_prefix(const std::string& buf) {
@@ -361,23 +359,6 @@ private:
             }
         }
         return best;
-    }
-
-    // Emit the complete-UTF-8 prefix of `buf` except a trailing kOverlap bytes
-    // (kept so a marker split across pieces is still detectable next call),
-    // backing the cut up to a codepoint boundary. Appends emitted text to `out`.
-    static void emit_with_overlap(std::string& buf, std::string& out) {
-        size_t complete = imp::stream::utf8_complete_len(buf);
-        if (complete <= kOverlap)
-            return;
-        size_t emit_end = complete - kOverlap;
-        while (emit_end > 0 &&
-               (static_cast<unsigned char>(buf[emit_end]) & 0xC0) == 0x80)
-            --emit_end;
-        if (emit_end == 0)
-            return;
-        out += buf.substr(0, emit_end);
-        buf.erase(0, emit_end);
     }
 
     ThinkPhase phase_;

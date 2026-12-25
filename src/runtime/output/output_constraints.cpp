@@ -46,7 +46,7 @@ void OutputCapture::ensure_constraints(const std::shared_ptr<Request>& req) {
                                                        req->tool_constraint_xml);
     if (enforced && req->tool_constraint_optional && (req->json_mode || !req->json_schema.empty()) &&
         !req->constraints->prepare_answer(req->json_mode, req->json_schema, svc_.model->tokenizer(),
-                                          req->tool_gate, /*thinking_open=*/req->in_think_block))
+                                          /*thinking_open=*/req->in_think_block))
         IMP_LOG_ERROR("req %d: response schema not enforced beside the strict tool", req->id);
     if (!enforced && regex_enforced)
         enforced = req->constraints->prepare_regex(req->regex_pattern, svc_.model->tokenizer(),
@@ -55,8 +55,8 @@ void OutputCapture::ensure_constraints(const std::shared_ptr<Request>& req) {
         enforced = req->constraints->prepare_grammar(req->grammar, svc_.model->tokenizer(),
                                                      /*thinking_open=*/req->in_think_block);
     if (!enforced && (req->json_mode || !req->json_schema.empty()))
-        req->constraints->prepare(req->json_mode, req->json_schema, svc_.model->tokenizer(), req->has_tools,
-                                  req->tool_gate, /*thinking_open=*/req->in_think_block);
+        req->constraints->prepare(req->json_mode, req->json_schema, svc_.model->tokenizer(),
+                                  /*thinking_open=*/req->in_think_block);
 }
 
 std::shared_ptr<ConstraintManager> OutputCapture::constraints_checkout_(const std::string& json_schema) {

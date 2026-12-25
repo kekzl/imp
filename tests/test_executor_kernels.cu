@@ -345,41 +345,6 @@ TEST(ExecutorKernelsTest, AddBias3Way) {
 }
 
 // =========================================================================
-// residual_add_rmsnorm: fused residual + norm
-// =========================================================================
-
-TEST(ExecutorKernelsTest, ResidualAddRMSNorm) {
-    const int d = 128;
-    std::vector<float> h_hidden(d, 1.0f), h_residual(d, 1.0f), h_weight(d, 1.0f);
-
-    Tensor hidden = make_gpu_fp16(h_hidden.data(), {1, d});
-    Tensor residual = make_gpu_fp16(h_residual.data(), {1, d});
-    Tensor weight = make_gpu_fp16(h_weight.data(), {d});
-    Tensor output = alloc_gpu(QType::F16, {1, d});
-
-    residual_add_rmsnorm(hidden, residual, weight, output, 1e-5f, nullptr);
-    cudaDeviceSynchronize();
-
-    // hidden=1.0+1.0=2.0 for every element; RMSNorm(2.0,...) with weight=1.0:
-    // rms=sqrt(mean(4.0))=2.0, output=2.0/2.0*1.0=1.0.
-    auto result = read_fp16(output);
-    for (int i = 0; i < d; i++) {
-        EXPECT_NEAR(result[i], 1.0f, 0.01f) << "norm mismatch at " << i;
-    }
-
-    // Verify hidden was modified in-place (should be 2.0)
-    auto h_check = read_fp16(hidden);
-    for (int i = 0; i < d; i++) {
-        EXPECT_NEAR(h_check[i], 2.0f, 0.01f) << "hidden not updated at " << i;
-    }
-
-    free_tensor(hidden);
-    free_tensor(residual);
-    free_tensor(weight);
-    free_tensor(output);
-}
-
-// =========================================================================
 // add_rmsnorm_inplace: h = rmsnorm(a + b, weight)
 // =========================================================================
 

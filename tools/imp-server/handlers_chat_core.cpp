@@ -125,6 +125,15 @@ static void collect_tool_enforcement_(ChatRequestContext& ctx) {
         });
         return;
     }
+    if (free_choice && (ctx.params.json_mode || !ctx.params.json_schema_str.empty()) &&
+        !strict_tool_under_auto(ctx.params.tools, ctx.params.tool_choice)) {
+        static std::once_flag once;
+        std::call_once(once, [] {
+            IMP_LOG_WARN(
+                "tools beside response_format JSON and no tool with \"strict\": true: the reply is that "
+                "JSON and the model cannot call a tool, as in vLLM (logged once)");
+        });
+    }
     const ToolCallDialect& dialect = tool_call_dialect(ctx.snap.tpl_family);
     // tool_choice=required / forced function on a JSON-envelope dialect (ChatML <tool_call>).
     // Empty result = prompt-hint fallback.
@@ -754,11 +763,13 @@ std::shared_ptr<imp::Request> build_imp_request_(const ChatRequestContext& ctx,
     req->logprobs = ctx.params.req_logprobs;
     req->top_logprobs = ctx.params.top_logprobs;
     req->logit_lens = ctx.params.logit_lens;
-    req->json_mode = ctx.params.json_mode;
-    req->json_schema = ctx.params.json_schema_str;
+    // A forced call wins over the response format, as vLLM (Gemma-4 runs "required" as auto).
+    if (!ctx.params.has_tools || !parse_tool_choice(ctx.params.tool_choice).forces()) {
+        req->json_mode = ctx.params.json_mode;
+        req->json_schema = ctx.params.json_schema_str;
+    }
     req->regex_pattern = ctx.params.regex_pattern;
     req->grammar = ctx.params.grammar;
-    req->has_tools = ctx.params.has_tools;
     req->tool_constraint_tools = ctx.params.tool_constraint_tools;
     req->tool_envelope_open = ctx.params.tool_envelope_open;
     req->tool_envelope_close = ctx.params.tool_envelope_close;

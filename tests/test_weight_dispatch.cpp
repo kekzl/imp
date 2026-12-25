@@ -382,7 +382,6 @@ TEST_F(WeightDispatchTest, NVFP4_GemmMatchesDirect) {
     h.payload.nvfp4.data = static_cast<uint8_t*>(qr.packed_data);
     h.payload.nvfp4.block_scales = static_cast<uint8_t*>(qr.micro_scales);
     h.payload.nvfp4.tensor_scale = nullptr;  // shim limitation: no device ptr
-    h.payload.nvfp4.tensor_scale_2 = nullptr;
 
     gemm_dispatch(lt_, h, x_t, y_disp, 1.0f, 0.0f, workspace_, kWorkspaceBytes, stream_);
     cudaStreamSynchronize(stream_);
@@ -450,7 +449,6 @@ TEST_F(WeightDispatchTest, NVFP4_GemmPackedShapeMatchesDirect) {
     h.payload.nvfp4.data = static_cast<uint8_t*>(qr.packed_data);
     h.payload.nvfp4.block_scales = static_cast<uint8_t*>(qr.micro_scales);
     h.payload.nvfp4.tensor_scale = nullptr;
-    h.payload.nvfp4.tensor_scale_2 = nullptr;
 
     // With the old `tmp.K = w.shape[1]` this aborted in gemm_nvfp4; the activation-
     // derived K makes it succeed and match the direct call.
@@ -514,7 +512,6 @@ TEST_F(WeightDispatchTest, NVFP4_GemvMatchesDirect) {
     h.payload.nvfp4.data = static_cast<uint8_t*>(qr.packed_data);
     h.payload.nvfp4.block_scales = static_cast<uint8_t*>(qr.micro_scales);
     h.payload.nvfp4.tensor_scale = nullptr;
-    h.payload.nvfp4.tensor_scale_2 = nullptr;
 
     gemv_dispatch(h, x_t, y_disp, stream_);
     cudaStreamSynchronize(stream_);

@@ -91,7 +91,6 @@ void BatchBuilder::reset() {
     batch_.n_sequences = 0;
     batch_.total_tokens = 0;
     batch_.max_blocks_per_seq = 0;
-    batch_.actual_blocks_per_seq = 0;
     raw_block_tables_.clear();
     raw_swa_block_tables_.clear();
     any_swa_tables_ = false;
@@ -137,7 +136,6 @@ Batch BatchBuilder::build() {
     for (const auto& table : raw_block_tables_)
         max_blocks = std::max(max_blocks, static_cast<int>(table.size()));
     batch_.max_blocks_per_seq = max_blocks;
-    batch_.actual_blocks_per_seq = max_blocks;
 
     // Build padded 2D block table: [n_sequences, max_blocks_per_seq]
     batch_.block_tables.clear();
