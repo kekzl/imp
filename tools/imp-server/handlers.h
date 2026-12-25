@@ -259,7 +259,7 @@ struct ServerState {
     std::unique_ptr<imp::RuntimeConfig> startup_runtime_config;
     std::timed_mutex mtx;
     int default_max_tokens = 0;  // 0 = the request's remaining context (--max-tokens sets a fixed default)
-    int max_seq_len = 0;
+    std::atomic<int> max_seq_len{0};  // written by a load, read without state.mtx (/v1/models, /props)
     // resolved_max_batch_size: the CURRENT load's resolved batch size. Feeds speculative.mtp_k=auto
     // and /health's decline reason; both read the raw CLI flag before 2026-08-29 (see id 465).
     int resolved_max_batch_size = 0;
@@ -287,7 +287,8 @@ struct ServerState {
     // off — the Prometheus scrape in monitoring/ is unauthenticated — but the
     // endpoint discloses model name, d_model and cumulative token counts.
     bool metrics_require_auth = false;
-    bool is_think_model = false;  // model has <think> token (DeepSeek R1 etc.)
+    std::atomic<bool> is_think_model{
+        false};  // read without state.mtx too; model has <think> token (DeepSeek R1 etc.)
     // Anthropic thinking.type disabled -> this reasoning_effort, probed at load (vLLM resolver).
     std::string disabled_thinking_effort = "low";
     int32_t think_start_id = -1;  // <think> token ID (-1 if not present)

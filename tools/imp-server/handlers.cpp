@@ -250,7 +250,7 @@ LoadedModelView loaded_model_view(ServerState& state) {
             v.name = snap.model_name;
         }
     }
-    // Set once per load, read without the lock like max_seq_len.
+    // Atomics written by a load: this runs without the lock.
     v.max_seq_len = servable_context_tokens(state.max_seq_len, kv_capacity_tokens);
     v.vision = state.vision_ok.load(std::memory_order_relaxed);
     v.caps = imp::EngineCapabilities::from_bits(state.caps_bits.load(std::memory_order_relaxed));
@@ -407,7 +407,7 @@ static void snapshot_ctx(ServerState& state, bool& loaded, std::string& model_na
         loaded = snap.loaded;
         model_name = snap.model_name;
     }
-    max_seq_len = state.max_seq_len;  // plain int, set once at load
+    max_seq_len = state.max_seq_len;
     // All three probes must answer the same question with the same number
     // (docs/DEPLOYMENT.md says so), so the pool clamp applies here too (#1542).
     max_seq_len = servable_context_tokens(max_seq_len, kv_capacity_tokens);
@@ -847,11 +847,10 @@ std::string load_model_into_state(ServerState& state, const std::string& path) {
     // Gate prompt length on the engine's EFFECTIVE allocated context, not the model's declared max:
     // the engine VRAM-auto-sizes lower, and gating on the model max let an over-long prompt overrun
     // the KV/position buffers (SIGSEGV instead of a 400).
-    state.max_seq_len = imp_context_max_seq_len(state.ctx);
-    if (state.max_seq_len <= 0)
-        state.max_seq_len = imp_model_max_seq_len(state.model);
-    if (state.max_seq_len <= 0)
-        state.max_seq_len = config.max_seq_len;
+    int max_seq_len = imp_context_max_seq_len(state.ctx);
+    if (max_seq_len <= 0)
+        max_seq_len = imp_model_max_seq_len(state.model);
+    state.max_seq_len = max_seq_len > 0 ? max_seq_len : config.max_seq_len;
 
     state.tool_fault_raw = state.ctx->engine->runtime_config().diagnostics->tool_fault_raw;
     state.sampling_defaults = imp::resolve_sampling_defaults(state.model->model->config().arch,

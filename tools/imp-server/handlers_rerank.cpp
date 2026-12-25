@@ -157,7 +157,7 @@ void handle_rerank(const httplib::Request& req, httplib::Response& res, ServerSt
     // order is queue order and the shared prefix lands in the cache once.
     SubmittedRequests submitted;
     int total_prompt_tokens = 0;
-    const int tok_cap = std::max(state.max_seq_len, 262144);
+    const int tok_cap = std::max(state.max_seq_len.load(), 262144);
     for (const auto& doc : documents) {
         const std::string prompt = std::string(kPrefix)
                                        .append("<Instruct>: ")
