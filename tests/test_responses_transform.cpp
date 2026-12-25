@@ -687,3 +687,11 @@ TEST(ResponsesTransform, ReasoningEffortReachesTheTemplate) {
     EXPECT_EQ(responses_to_openai_body(with("minimal"))["reasoning_effort"], "low");
     EXPECT_FALSE(responses_to_openai_body(json{{"input", "hi"}}).contains("reasoning_effort"));
 }
+
+// B-229: a non-string value lost the system prompt with 200.
+TEST(ResponsesTransform, NonStringInstructionsAreRefused) {
+    EXPECT_THROW(responses_to_openai_body(json{{"input", "hi"}, {"instructions", json::array({"be brief"})}}),
+                 std::invalid_argument);
+    EXPECT_EQ(responses_to_openai_body(json{{"input", "hi"}, {"instructions", nullptr}})["messages"].size(),
+              1u);
+}
