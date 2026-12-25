@@ -103,6 +103,7 @@ Items below roadmap size (bugs, debts, kernel leads), one row per `B-nn` ID: a n
 | B-227 | `/v1/rerank` ignored `--max-input-tokens`, `/v1/embeddings` tokenized the whole body before checking it; a second decoder embedding path no request reached | DONE | `tokens_within_limits` (`tools/imp-server/utils.cpp`), dead path deleted |
 | B-226 | `server.model_swap_drain_ms` of 0 or a few ms: a `--lora` server refused to start, every `/admin/lora/*` was a 503, resume with an adapter stayed suspended with the model resident (since B-222) | DONE | `drain_park_budget_ms` (at least 1 s), `kIdleParkBudgetMs` at start-up and resume |
 | B-228 | config words: `attention.fmha_fa2=true` or `auto`, `gemm.fp8_attn_proj=true` switched the feature off; a typo in any `auto` / `on` / `off` key set `off` while the log said the default is kept | DONE | tri-state binder in `src/runtime/config.cpp`; the FP8 KV resolver tests FA2 with the dispatcher's own rule |
+| B-229 | optional request fields of the wrong type were skipped with 200: `"enable_thinking": "false"`, a non-string `instructions`, a non-object `thinking`, `add_generation_prompt: false` | DONE | 400 naming the field (`constraint_type_message`, `tools/imp-server/request_field_types.h`) |
 | B-230 | `response_format` JSON beside tools: up to 512 tokens of free text before the JSON, and the reply could end there without any JSON | DONE | as vLLM: with a strict tool "calls or JSON" (`src/compute/call_or_answer.h`), without one JSON only; open: `PreambleGate` keeps an unused non-strict tool mode |
 
 ## Not gaps

@@ -456,6 +456,8 @@ json responses_to_openai_body(const json& rsp) {
         oai["model"] = rsp["model"];
 
     json messages = json::array();
+    if (rsp.contains("instructions") && !rsp["instructions"].is_null() && !rsp["instructions"].is_string())
+        throw std::invalid_argument("\"instructions\" must be a string");
     if (rsp.contains("instructions") && rsp["instructions"].is_string())
         messages.push_back({{"role", "system"}, {"content", rsp["instructions"]}});
 

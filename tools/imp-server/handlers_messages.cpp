@@ -414,6 +414,12 @@ static void handle_messages_impl(const httplib::Request& req, httplib::Response&
     std::string anth_model = anth_body.value("model", "");
     const bool want_stream = anth_body.value("stream", false);
 
+    if (anth_body.contains("thinking") && !anth_body["thinking"].is_object()) {
+        send_anthropic_error(res, 400, "invalid_request_error",
+                             "\"thinking\" must be an object such as {\"type\": \"disabled\"}", request_id);
+        return;
+    }
+
     // Before the transform, not after: the transform is what makes an
     // unreadable block invisible, so checking the OpenAI body downstream finds
     // a clean request. Refusing beats answering from the blocks that survived.
