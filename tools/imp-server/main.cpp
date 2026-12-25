@@ -64,7 +64,7 @@ static bool attach_startup_adapters(ServerState& state, const ServerArgs& args) 
     }
     // The worker already runs and its idle tick steps the engine: parked while adapters attach.
     const bool attach = !args.loras.empty() || !args.control_vectors.empty() || !args.sae_dir.empty();
-    if (attach && state.batching && !state.batching->pause(state.runtime_config.server.model_swap_drain_ms)) {
+    if (attach && state.batching && !state.batching->pause(kIdleParkBudgetMs)) {
         fprintf(stderr, "Error: the engine did not park for the adapter load\n");
         return false;
     }

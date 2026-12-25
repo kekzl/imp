@@ -370,7 +370,7 @@ void log_kv_dtype(const InitResolveCtx& c) {
 void kv_fp8_deterministic_gemm(const InitResolveCtx& c) {
     const auto& mcfg = c.model.config();
     const bool fa2_hd_ok = mcfg.head_dim == 128 || mcfg.head_dim == 256;
-    const bool fa2_serves_attention = fa2_hd_ok && c.rc.attention->fmha_fa2 != "never";
+    const bool fa2_serves_attention = fa2_hd_ok && c.rc.attention->fmha_fa2 == "on";
     if (c.rt.kv_cache_dtype == QType::FP8_E4M3 && fa2_serves_attention && !c.rc.runtime.deterministic_gemm) {
         IMP_LOG_INFO(
             "FP8 KV cache: FA2 serves all attention (hd=128/256) — skipping the legacy "
@@ -504,7 +504,8 @@ void resolve_ssm_dtype(const InitResolveCtx& c) {
 // produce garbage decode with FP8 weight cache active: accumulated
 // dequant error through deep narrow-GQA stacks.
 void resolve_fp8_prefill(const InitResolveCtx& c) {
-    const bool no_fp8_prefill = (c.rc.attention->fp8_prefill == "never");
+    const bool no_fp8_prefill = c.rc.attention->fp8_prefill == "never" ||
+                                c.rc.attention->fp8_prefill == "off";
     const bool is_nvfp4_native = c.model.config().is_nvfp4_prequant;
     if (is_nvfp4_native && !c.rt.use_fp8_prefill) {
         IMP_LOG_INFO("FP8 prefill: disabled for native NVFP4 (NVFP4 tile GEMM used instead)");

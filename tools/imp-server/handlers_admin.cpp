@@ -158,7 +158,7 @@ int resume_locked(ServerState& state, json& body) {
 
     // The new worker already runs and its idle tick steps the engine (Engine::poll_background): park it.
     const bool attach = !state.loras.empty() || !state.control_vectors.empty() || !state.sae_path.empty();
-    if (attach && state.batching && !state.batching->pause(state.runtime_config.server.model_swap_drain_ms)) {
+    if (attach && state.batching && !state.batching->pause(kIdleParkBudgetMs)) {
         body = admin_error("resume failed: the engine did not park for the adapter load, still suspended",
                            "server_error");
         return 500;
@@ -332,7 +332,7 @@ bool parse_admin_body(const httplib::Request& req, httplib::Response& res, json&
 // executor's adapter pointer are only touched with no generation in flight.
 template <typename Fn>
 bool with_engine_parked(ServerState& state, httplib::Response& res, Fn&& fn) {
-    if (state.batching && !state.batching->pause(state.runtime_config.server.model_swap_drain_ms)) {
+    if (state.batching && !state.batching->pause(drain_park_budget_ms(state))) {
         state.batching->resume();
         send_json_error(res, 503, "server_error",
                         "LoRA change aborted: in-flight requests did not drain, retry shortly");

@@ -180,24 +180,6 @@ bool parse_body(const httplib::Request& req, httplib::Response& res, json& body)
     return true;
 }
 
-bool check_context(ServerState& state, int n_tokens, httplib::Response& res) {
-    if (state.max_input_tokens > 0 && n_tokens > state.max_input_tokens) {
-        send_json_error(res, 400, "invalid_request_error",
-                        "Prompt exceeds max input tokens (" + std::to_string(n_tokens) + " > " +
-                            std::to_string(state.max_input_tokens) + ")",
-                        nullptr, "context_length_exceeded");
-        return false;
-    }
-    if (state.max_seq_len > 0 && n_tokens > state.max_seq_len) {
-        send_json_error(res, 400, "invalid_request_error",
-                        "Prompt exceeds the model context (" + std::to_string(n_tokens) + " tokens, " +
-                            std::to_string(state.max_seq_len) + " max)",
-                        nullptr, "context_length_exceeded");
-        return false;
-    }
-    return true;
-}
-
 void record_metrics(ServerState& state, std::chrono::steady_clock::time_point t0, int prompt_tokens) {
     state.metrics.last_request_duration_ms.store(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -327,7 +309,8 @@ void handle_decide(const httplib::Request& req, httplib::Response& res, ServerSt
                 send_json_error(res, 500, "server_error", "Tokenize failed");
                 return;
             }
-            if (!check_context(state, static_cast<int>(job.tokens.size()), res))
+            if (!tokens_within_limits(res, static_cast<int>(job.tokens.size()), state.max_input_tokens,
+                                      state.max_seq_len))
                 return;
             auto resolved = imp::server::resolve_candidate_tokens(
                 *state.tok, imp::server::prompt_tail_text(*state.tok, job.tokens), letters);
@@ -485,7 +468,8 @@ void handle_score(const httplib::Request& req, httplib::Response& res, ServerSta
             send_json_error(res, 500, "server_error", "Tokenize failed");
             return;
         }
-        if (!check_context(state, static_cast<int>(job.tokens.size()), res))
+        if (!tokens_within_limits(res, static_cast<int>(job.tokens.size()), state.max_input_tokens,
+                                  state.max_seq_len))
             return;
         // Strings go through the boundary guard, integer ids are taken as given (range + distinct).
         const std::string tail = imp::server::prompt_tail_text(tok, job.tokens);

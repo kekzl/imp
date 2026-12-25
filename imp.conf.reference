@@ -352,6 +352,7 @@ library_reserve_cache =
 fp8_prefill          = "auto"
 # Register-resident FA2 prefill kernel (F16, head_dim 64/128/256, f16 QK^T).
 # Default "on" since PR #478. Declines to the FP16 WMMA kernel for unsupported configs.
+# "on" | "off"; "auto" = "on".
 fmha_fa2             = "on"
 # RA2 prefill (compute/ra2/): INT8 QK^T + NVFP4 P x two-term NVFP4 V, Q/K/V
 # quantized per call. hd 64/128/256, causal; declines sliding window, softcap,
