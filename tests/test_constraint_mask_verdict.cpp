@@ -145,7 +145,7 @@ protected:
                                           /*thinking_open=*/false, /*optional=*/true, gate_));
         ASSERT_TRUE(cm_.prepare_answer(
             /*json_mode=*/false,
-            R"({"type":"object","properties":{"k":{"type":"integer"}},"required":["k"]})", &tok_, gate_,
+            R"({"type":"object","properties":{"k":{"type":"integer"}},"required":["k"]})", &tok_,
             /*thinking_open=*/false));
     }
     bool allows(int32_t t) { return masked_row(cm_)[static_cast<size_t>(t)] != -FLT_MAX; }
@@ -158,6 +158,9 @@ protected:
 
 TEST_F(StrictToolBesideResponseSchema, AnswerIsHeldToTheResponseSchema) {
     EXPECT_TRUE(allows(kCall)) << "the model may still choose the tool";
+    EXPECT_TRUE(allows(kOpen));
+    EXPECT_FALSE(allows(kX)) << "no free text before the JSON (B-230)";
+    EXPECT_FALSE(allows(kEos)) << "the reply cannot end without a call or the JSON";
     cm_.update(kOpen);
     EXPECT_TRUE(allows(kKey));
     EXPECT_FALSE(allows(kX));
@@ -178,7 +181,8 @@ TEST_F(StrictToolBesideResponseSchema, CallIsHeldToTheToolSchema) {
     EXPECT_FALSE(allows(kX)) << "the call body is the strict tool's";
     EXPECT_FALSE(allows(kEos));
     cm_.restore(start);
-    EXPECT_TRUE(allows(kX)) << "back before the opener: free preamble";
+    EXPECT_TRUE(allows(kOpen)) << "back before the opener: call or answer";
+    EXPECT_FALSE(allows(kX));
 }
 
 TEST_F(StrictToolBesideResponseSchema, PooledManagerForgetsTheResponseSchema) {

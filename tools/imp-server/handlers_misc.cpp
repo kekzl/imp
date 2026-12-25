@@ -627,7 +627,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
         // none of its siblings running.
         SubmittedRequests submitted;
         int total_prompt_tokens = 0;
-        const int tok_cap = std::max(state.max_seq_len, 262144);
+        const int tok_cap = std::max(state.max_seq_len.load(), 262144);
         for (const auto& text : inputs) {
             std::vector<int32_t> tokens(tok_cap);
             int n_tokens = 0;
@@ -755,7 +755,7 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& res, Serv
         const auto& text = inputs[input_idx];
 
         // Buffer sized from the model context, min 256k: over-long inputs are refused after counting.
-        const int tok_cap = std::max(state.max_seq_len, 262144);
+        const int tok_cap = std::max(state.max_seq_len.load(), 262144);
         std::vector<int32_t> tokens(tok_cap);
         int n_tokens = 0;
         ImpError err = imp_tokenize(state.model, text.c_str(), tokens.data(), &n_tokens, tok_cap);

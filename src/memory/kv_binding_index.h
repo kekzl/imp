@@ -18,7 +18,6 @@ public:
         return it == hash_to_id_.end() ? -1 : it->second;
     }
     [[nodiscard]] bool contains(size_t hash) const { return hash_to_id_.contains(hash); }
-    [[nodiscard]] bool is_primary(int block_id) const { return id_to_hash_.contains(block_id); }
     [[nodiscard]] bool is_shadow_of(int block_id, size_t hash) const {
         auto s = shadow_id_to_hash_.find(block_id);
         return s != shadow_id_to_hash_.end() && s->second == hash;

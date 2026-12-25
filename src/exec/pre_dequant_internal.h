@@ -207,7 +207,6 @@ inline void borrow_payload_from_entries(WeightHandle& h) {
                 // unordered_map). Callers must NOT pass this to cudaMemcpyDeviceToHost: it's a host
                 // float, not a device pointer. Read as *tensor_scale.
                 h.payload.nvfp4.tensor_scale = const_cast<float*>(&e.nvfp4->tensor_scale);
-                h.payload.nvfp4.tensor_scale_2 = nullptr;
             }
             break;
         case StorageTier::NVFP4_SFATOM:

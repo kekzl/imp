@@ -4,6 +4,7 @@
 #include "compute/constrain_device_buffers.h"
 
 #include "compute/preamble_gate.h"
+#include "compute/call_or_answer.h"
 #include "compute/json_schema.h"  // SchemaNode / RegexNfa
 #include "model/tokenizer.h"
 #include <cuda_runtime.h>
@@ -158,27 +159,14 @@ public:
         preamble_.configure(close_token, max_tokens, thinking_open);
     }
 
-    // Tool-aware preamble: when configured, the gate stays "no-mask" through a tool-call body
-    // (delimited by open_tokens/close_tokens or the open_prefix/close_suffix char fallback) and
-    // never re-enables the mask after the tool closes. See PreambleGate::configure_with_tools.
-    void set_preamble_with_tools(int32_t close_token, int max_tokens,
-                                 std::vector<int32_t> open_tokens,
-                                 std::vector<int32_t> close_tokens,
-                                 std::string open_prefix,
-                                 std::string close_suffix,
-                                 bool thinking_open = true) {
-        preamble_.configure_with_tools(close_token, max_tokens,
-                                       std::move(open_tokens),
-                                       std::move(close_tokens),
-                                       std::move(open_prefix),
-                                       std::move(close_suffix), thinking_open);
-    }
-
     // Is the per-token allow list resident? True after a successful initialize() and never false
     // again - the point of #1104, where it was allocated lazily inside apply_mask() and a failure
     // there produced a silently UNCONSTRAINED reply instead of a refused one.
     bool has_device_allow_list() const { return dev_.has_token_allow(); }
 
+    // Tokens allowed besides (or instead of) the grammar's: a tool-call opener in place of the answer
+    // (B-230).
+    void set_alternatives(MaskAlternatives a) { alt_ = std::move(a); }
     [[nodiscard]] bool answer_started() const noexcept { return preamble_.answer_started(); }
 
     // FSM state as a value (grammar + preamble gate), no device buffers or caches (sampled verify, row 125).
@@ -197,6 +185,7 @@ public:
     }
 
 private:
+    MaskAlternatives alt_;
     // Classified width the last apply_mask masked with; -1 = it masked nothing.
     int last_mask_n_ = -1;
     bool initialized_ = false;

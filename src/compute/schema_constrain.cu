@@ -282,6 +282,12 @@ uint16_t SchemaConstrainer::compute_category_mask() const {
     return 0xFFFF;
 }
 
+static void allow_ids(std::vector<uint8_t>& allow, const std::vector<int32_t>& ids) {
+    for (int32_t id : ids)
+        if (id >= 0 && static_cast<size_t>(id) < allow.size())
+            allow[id] = 1;
+}
+
 // ---------------------------------------------------------------------------
 // Apply mask to logits
 // ---------------------------------------------------------------------------
@@ -291,25 +297,24 @@ void SchemaConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t
     if (!initialized_)
         return;
 
-    if (preamble_.active())
+    if (!alt_.only && preamble_.active())
         return;
 
     // Root value complete (stack drained): force EOS so generation stops cleanly
     // instead of trailing free text after the closing brace/bracket. Mask
     // everything except the EOS token(s) via the allow path (category = all).
-    if (stack_.empty()) {
-        if (eos_tokens_.empty())
-            return;  // no EOS to force — leave the model unconstrained
+    // An opener under way or a finished call names its own tokens instead (alt_.only).
+    if (const std::vector<int32_t>* only = alt_.only ? &alt_.ids : stack_.empty() ? &eos_tokens_ : nullptr) {
+        if (only->empty())
+            return;  // no EOS to force: leave the model unconstrained
         std::fill(token_allow_.begin(), token_allow_.end(), (uint8_t)0);
-        for (int32_t e : eos_tokens_)
-            if (e >= 0 && e < vocab_size_)
-                token_allow_[e] = 1;
-        uint16_t all_cats = 0xFFFF;
+        allow_ids(token_allow_, *only);
+        const uint16_t all_cats = 0xFFFF;
         IMP_CUDA_CHECK_LOG(
             cudaMemcpyAsync(dev_.allowed_mask(), &all_cats, sizeof(uint16_t), cudaMemcpyHostToDevice, stream));
         IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(dev_.token_allow(), token_allow_.data(), vocab_size_ * sizeof(uint8_t),
                                            cudaMemcpyHostToDevice, stream));
-        int t = 256, b = (vocab_size + t - 1) / t;
+        const int t = 256, b = (vocab_size + t - 1) / t;
         constrain_mask_allow_kernel<<<b, t, 0, stream>>>(d_logits, dev_.categories(), dev_.token_allow(),
                                                          dev_.allowed_mask(), vocab_size,
                                                          /*n_classified=*/vocab_size_,
@@ -336,13 +341,20 @@ void SchemaConstrainer::apply_mask(float* d_logits, int vocab_size, cudaStream_t
         }
         if (n_allowed == 0) {
             std::fill(token_allow_.begin(), token_allow_.end(), (uint8_t)0);
-            for (int32_t e : eos_tokens_)
-                if (e >= 0 && e < vocab_size_)
-                    token_allow_[e] = 1;
+            allow_ids(token_allow_, eos_tokens_);
             cat_mask = 0xFFFF;
             IMP_LOG_WARN("SchemaConstrainer: no token satisfies the schema in phase %d — allowing EOS",
                          std::to_underlying(top().phase));
         }
+    }
+
+    if (!alt_.ids.empty()) {  // fold the category test into the allow list, then add the alternatives
+        for (int i = 0; i < vocab_size_; i++)
+            token_allow_[i] = (token_categories_[i] & cat_mask) != 0 &&
+                              (!need_token_allow_ || token_allow_[i]);
+        allow_ids(token_allow_, alt_.ids);
+        need_token_allow_ = true;
+        cat_mask = 0xFFFF;
     }
 
     IMP_LOG_DEBUG("SchemaConstrainer::apply_mask phase=%d cat_mask=0x%04x need_allow=%d stack=%zu",

@@ -84,7 +84,6 @@ struct WeightHandle {
             uint8_t* data;
             uint8_t* block_scales;
             float* tensor_scale;
-            float* tensor_scale_2;
         } nvfp4;
         struct {
             void* weight;

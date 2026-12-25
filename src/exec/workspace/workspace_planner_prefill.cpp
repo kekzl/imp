@@ -96,9 +96,7 @@ int WorkspacePlanner::max_safe_prefill_chunk(int offset, int desired, int kv_bs)
         for (int x : cfg.head_dim_per_layer) {
             if (x <= 0)
                 continue;  // non-attention layers (GDN/Mamba2 hybrids)
-            const bool fa2 = fa2_serves_head_dim(x);
-            const bool fmha = fmha_serves_head_dim(x);
-            if (!fa2 && !fmha) {
+            if (!o_n_attention_serves_head_dim(x)) {
                 all_served = false;
                 break;
             }

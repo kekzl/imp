@@ -1516,6 +1516,7 @@ if(IMP_BUILD_TESTS)
         # (#874), MTP upload budget (#1494). RegexNfaTest (#497) and GemmStrategy joined
         # test_regex_constrain.cpp and test_gemm_kernel_registry_link.cpp.
         tests/test_json_constrain_host.cpp
+        tests/test_call_or_answer.cpp
         tests/test_nvfp4_scale_validate.cpp
         tests/test_sparse_prefill_geometry.cpp
         tests/test_vram_budget_reserve_host.cpp

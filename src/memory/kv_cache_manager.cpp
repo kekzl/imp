@@ -522,24 +522,6 @@ std::vector<KvChainLink> KVCacheManager::adopt_chain(int seq_id, std::span<const
 }
 
 
-void KVCacheManager::register_partial_block(int seq_id, std::span<const int32_t> tokens, size_t key) {
-    if (!prefix_caching_enabled_ || key == 0)
-        return;
-    const int bs = cache_->block_size();
-    const int n = static_cast<int>(tokens.size());
-    if (n % bs == 0)
-        return;  // no partial block: the full-block chain covers everything
-    auto it = seq_blocks_.find(seq_id);
-    if (it == seq_blocks_.end())
-        return;
-    const int block_id = it->second.id_at(static_cast<size_t>(n / bs));
-    if (block_id < 0 || bindings_.is_primary(block_id))
-        return;
-    if (bindings_.contains(key))
-        return;  // same transcript already cached
-    bindings_.bind(key, block_id);
-}
-
 int KVCacheManager::hold_cached_block(size_t key, int seq_id) {
     release_held_block(seq_id);
     const int block_id = bindings_.primary(key);
