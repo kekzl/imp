@@ -16,7 +16,6 @@ struct Expect {
     ChatTemplateFamily family;
     const char* dialect;
     const char* gate_open;
-    const char* gate_close;
     bool gate_tokens;
     bool json_envelope;
     bool xml_body;
@@ -27,26 +26,17 @@ struct Expect {
 // constraint_manager.cpp resolve_tool_dialect switch, handlers_chat_core.cpp envelope literals and
 // CHATML xml check, gemma_native_tool_call_ token, handlers_chat_params.cpp GEMMA tool glue.
 constexpr Expect kExpect[] = {
-    {ChatTemplateFamily::RAW, "chatml-hint", "<tool_call>", "</tool_call>", true, false, false, nullptr,
-     false},
-    {ChatTemplateFamily::CHATML, "chatml", "<tool_call>", "</tool_call>", true, true, true, nullptr, false},
-    {ChatTemplateFamily::LLAMA2, "chatml-hint", "<tool_call>", "</tool_call>", true, false, false, nullptr,
-     false},
-    {ChatTemplateFamily::MISTRAL_V3, "chatml-hint", "<tool_call>", "</tool_call>", true, false, false,
-     nullptr, false},
-    {ChatTemplateFamily::LLAMA3, "llama3", "<function=", "</function>", false, false, false, nullptr, false},
-    {ChatTemplateFamily::NEMOTRON, "chatml-hint", "<tool_call>", "</tool_call>", true, false, false, nullptr,
-     false},
-    {ChatTemplateFamily::GEMMA, "gemma", "<|tool_call>", "<tool_call|>", true, false, false, "<|tool_call>",
-     true},
-    {ChatTemplateFamily::DEEPSEEK_R1, "chatml-hint", "<tool_call>", "</tool_call>", true, false, false,
-     nullptr, false},
-    {ChatTemplateFamily::PHI, "chatml-hint", "<tool_call>", "</tool_call>", true, false, false, nullptr,
-     false},
-    {ChatTemplateFamily::HARMONY, "harmony", "<tool_call>", "</tool_call>", true, false, false, nullptr,
-     false},
-    {ChatTemplateFamily::MUSE, "atem", "<atem:function_calls>", "</atem:function_calls>", false, false, false,
-     nullptr, false},
+    {ChatTemplateFamily::RAW, "chatml-hint", "<tool_call>", true, false, false, nullptr, false},
+    {ChatTemplateFamily::CHATML, "chatml", "<tool_call>", true, true, true, nullptr, false},
+    {ChatTemplateFamily::LLAMA2, "chatml-hint", "<tool_call>", true, false, false, nullptr, false},
+    {ChatTemplateFamily::MISTRAL_V3, "chatml-hint", "<tool_call>", true, false, false, nullptr, false},
+    {ChatTemplateFamily::LLAMA3, "llama3", "<function=", false, false, false, nullptr, false},
+    {ChatTemplateFamily::NEMOTRON, "chatml-hint", "<tool_call>", true, false, false, nullptr, false},
+    {ChatTemplateFamily::GEMMA, "gemma", "<|tool_call>", true, false, false, "<|tool_call>", true},
+    {ChatTemplateFamily::DEEPSEEK_R1, "chatml-hint", "<tool_call>", true, false, false, nullptr, false},
+    {ChatTemplateFamily::PHI, "chatml-hint", "<tool_call>", true, false, false, nullptr, false},
+    {ChatTemplateFamily::HARMONY, "harmony", "<tool_call>", true, false, false, nullptr, false},
+    {ChatTemplateFamily::MUSE, "atem", "<atem:function_calls>", false, false, false, nullptr, false},
 };
 
 }  // namespace
@@ -58,7 +48,6 @@ TEST(ToolCallDialectRegistry, EveryFamilyMatchesThePreRegistrySwitches) {
         EXPECT_STREQ(d.name, e.dialect);
         const imp::ToolCallGate g = tool_call_gate(e.family);
         EXPECT_EQ(g.open, e.gate_open);
-        EXPECT_EQ(g.close, e.gate_close);
         EXPECT_EQ(g.tokens, e.gate_tokens);
         EXPECT_EQ(d.json_envelope_open != nullptr, e.json_envelope);
         if (e.json_envelope) {
@@ -81,7 +70,6 @@ TEST(ToolCallDialectRegistry, EveryFamilyMatchesThePreRegistrySwitches) {
 TEST(ToolCallDialectRegistry, DefaultGateIsChatml) {
     const imp::ToolCallGate g;
     EXPECT_EQ(g.open, "<tool_call>");
-    EXPECT_EQ(g.close, "</tool_call>");
     EXPECT_TRUE(g.tokens);
 }
 

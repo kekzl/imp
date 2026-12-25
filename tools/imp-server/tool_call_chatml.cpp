@@ -389,7 +389,6 @@ extern const ToolCallDialect kChatmlToolDialect = {
     .native_token = nullptr,
     .tool_response_joins_assistant = false,
     .gate_open = "<tool_call>",
-    .gate_close = "</tool_call>",
     .gate_tokens = true,
 };
 
@@ -408,6 +407,5 @@ extern const ToolCallDialect kChatmlHintToolDialect = {
     .native_token = nullptr,
     .tool_response_joins_assistant = false,
     .gate_open = "<tool_call>",
-    .gate_close = "</tool_call>",
     .gate_tokens = true,
 };

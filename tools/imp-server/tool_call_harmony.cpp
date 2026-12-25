@@ -96,6 +96,5 @@ extern const ToolCallDialect kHarmonyToolDialect = {
     .native_token = nullptr,
     .tool_response_joins_assistant = false,
     .gate_open = "<tool_call>",
-    .gate_close = "</tool_call>",
     .gate_tokens = true,
 };

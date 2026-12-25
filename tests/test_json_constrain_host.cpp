@@ -201,87 +201,21 @@ TEST(PreambleGateTest, MidStringJsonCharStillTriggers) {
 }
 
 // ===========================================================================
-// Tool-aware tri-state tests
+// Tool-call mode
 // ===========================================================================
 
 constexpr int32_t TOK_TOOL_OPEN = 400;   // synthetic <tool_call>
-constexpr int32_t TOK_TOOL_CLOSE = 401;  // synthetic </tool_call>
-
-TEST(PreambleGateTest, ToolOpenerTokenTransitionsToToolBody) {
-    PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, /*budget=*/64,
-                           /*open_tokens=*/{TOK_TOOL_OPEN},
-                           /*close_tokens=*/{TOK_TOOL_CLOSE},
-                           /*open_prefix=*/"",
-                           /*close_suffix=*/"");
-    EXPECT_TRUE(g.active());
-
-    // Free-form preamble before tool: still absorbed, still active.
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "Sure! "));
-    EXPECT_TRUE(g.active());
-
-    // Opener token: absorbed, gate stays "not masking" but is now in TOOL_BODY.
-    EXPECT_TRUE(g.absorb(TOK_TOOL_OPEN, "<tool_call>"));
-    EXPECT_TRUE(g.active());  // active() still means "no mask"
-
-    // Tool body content (including `{`!) does NOT trigger preamble exit
-    // anymore — we are inside a tool body.
-    EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, "{"));
-    EXPECT_TRUE(g.active());
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "\"name\": \"x\"}"));
-    EXPECT_TRUE(g.active());
-}
-
-TEST(PreambleGateTest, ToolCloseTokenTransitionsToTerminalOff) {
-    PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, 64, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-    (void)g.absorb(TOK_TOOL_OPEN, "<tool_call>");  // drives the gate; its state is asserted below
-    (void)g.absorb(TOK_TEXT, "{...}");             // drives the gate; its state is asserted below
-
-    // Close token: absorbed, terminal OFF.
-    EXPECT_TRUE(g.absorb(TOK_TOOL_CLOSE, "</tool_call>"));
-    EXPECT_TRUE(g.active());  // TERMINAL_OFF still reads as "no mask"
-
-    // Subsequent tokens — including `{` — are absorbed, FSM never re-engages.
-    EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, "{"));
-    EXPECT_TRUE(g.active());
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "free text after"));
-    EXPECT_TRUE(g.active());
-}
-
-TEST(PreambleGateTest, ToolModeStillExitsOnJsonStartIfNoTool) {
-    // Model emits free-text JSON instead of a tool call: gate exits to FSM
-    // exactly like non-tool mode.
-    PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, 64, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-    EXPECT_TRUE(g.active());
-    EXPECT_FALSE(g.absorb(TOK_OPEN_BRACE, "{"));
-    EXPECT_FALSE(g.active());  // OFF (preamble exit), FSM enforces
-}
-
-TEST(PreambleGateTest, ToolModeBudgetExhaustExitsToFsm) {
-    // Long preamble without a tool opener: budget exhausts, FSM kicks in.
-    PreambleGate g;
-    g.configure_with_tools(/*close_token=*/-1, /*budget=*/3, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "blah"));
-    EXPECT_TRUE(g.active());
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "blah"));
-    EXPECT_TRUE(g.active());
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "blah"));
-    EXPECT_FALSE(g.active());  // budget exhausted → FSM kicks in
-}
 
 // Strict optional tool call: text before an opener is a free answer. `{`, `[` and a spent budget
 // (think tokens included) keep the mask off; only the opener engages the body FSM. Before the fix
 // `:root{` and `input#speed[type` ended Qwen4 replies, a think budget of 8192 ended them after </think>.
 TEST(PreambleGateTest, StrictToolFreeTextIgnoresBracesAndBudget) {
     PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, /*budget=*/3, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "",
-                           /*thinking_open=*/true, /*strict_tool=*/true);
+    g.configure_tool_calls({TOK_TOOL_OPEN}, "");
     for (int i = 0; i < 4; ++i)
         EXPECT_TRUE(g.absorb(TOK_TEXT, "thinking"));
     EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
-    EXPECT_TRUE(g.active()) << "a spent budget inside the think block must not engage the mask";
+    EXPECT_TRUE(g.active()) << "</think> alone must not engage the mask";
     EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, ":root{"));
     EXPECT_TRUE(g.active()) << "`{` in free text";
     EXPECT_TRUE(g.absorb(TOK_TEXT, "input#speed[type"));
@@ -307,74 +241,31 @@ TEST(PreambleGateTest, BudgetDoesNotEndOpenThinkBlock) {
     EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
     EXPECT_FALSE(g.active()) << "the schema mask applies after the close";
 
-    PreambleGate t;  // tool-aware: same rule inside the think block
-    t.configure_with_tools(TOK_THINK_CLOSE, /*budget=*/3, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-    for (int i = 0; i < 6; ++i)
-        EXPECT_TRUE(t.absorb(TOK_TEXT, "reasoning"));
-    EXPECT_TRUE(t.active());
-
     PreambleGate n;  // a request that is not reasoning keeps the budget
     n.configure(TOK_THINK_CLOSE, /*max_tokens=*/3, /*thinking_open=*/false);
     EXPECT_FALSE(n.active()) << "reasoning already closed starts OFF";
 }
 
-TEST(PreambleGateTest, ToolModeParallelCallsStayTerminalOff) {
+TEST(PreambleGateTest, ToolCallPrefixSplitAcrossTokensThenRearmAndReset) {
+    // Llama3: <function= is several tokens, no opener id.
     PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, 64, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-    (void)g.absorb(TOK_TOOL_OPEN, "<tool_call>");    // drives the gate; its state is asserted below
-    (void)g.absorb(TOK_TEXT, "{a}");                 // drives the gate; its state is asserted below
-    (void)g.absorb(TOK_TOOL_CLOSE, "</tool_call>");  // drives the gate; its state is asserted below
+    g.configure_tool_calls({}, "<function=");
+    EXPECT_TRUE(g.absorb(TOK_TEXT, "<"));
+    EXPECT_TRUE(g.absorb(TOK_TEXT, "function"));
     EXPECT_TRUE(g.active());
+    EXPECT_TRUE(g.absorb(TOK_TEXT, "="));
+    EXPECT_TRUE(g.in_tool_args());
+    EXPECT_FALSE(g.active());
+    EXPECT_FALSE(g.absorb(TOK_OPEN_BRACE, "{")) << "the body goes to the FSM";
 
-    // Second tool call — opener and body both absorbed in TERMINAL_OFF.
-    EXPECT_TRUE(g.absorb(TOK_TOOL_OPEN, "<tool_call>"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "{b}"));
-    EXPECT_TRUE(g.absorb(TOK_TOOL_CLOSE, "</tool_call>"));
-    EXPECT_TRUE(g.active());
-}
-
-TEST(PreambleGateTest, ToolModeResetReturnsToActive) {
-    PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, 64, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-    (void)g.absorb(TOK_TOOL_OPEN, "<tool_call>");    // drives the gate; its state is asserted below
-    (void)g.absorb(TOK_TOOL_CLOSE, "</tool_call>");  // drives the gate; its state is asserted below
-    EXPECT_TRUE(g.active());                         // TERMINAL_OFF → active()=true
+    g.rearm_after_call();
+    EXPECT_TRUE(g.active()) << "free text again, a second call may follow";
+    EXPECT_TRUE(g.absorb(TOK_TEXT, "<function="));
+    EXPECT_TRUE(g.in_tool_args());
 
     g.reset();
     EXPECT_TRUE(g.active());
-    // After reset, an opener token works fresh.
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "hi"));
-    EXPECT_TRUE(g.absorb(TOK_TOOL_OPEN, "<tool_call>"));
-    EXPECT_TRUE(g.active());
-}
-
-TEST(PreambleGateTest, ToolModeCharPrefixFallback) {
-    // Llama3 dialect: <function= is multi-token. Use char-prefix only;
-    // open_tokens is empty.
-    PreambleGate g;
-    g.configure_with_tools(/*close_token=*/-1, /*budget=*/64,
-                           /*open_tokens=*/{},
-                           /*close_tokens=*/{},
-                           /*open_prefix=*/"<function=",
-                           /*close_suffix=*/"</function>");
-
-    EXPECT_TRUE(g.active());
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "<"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "function"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "="));  // prefix complete here
-    EXPECT_TRUE(g.active());
-
-    // Body content with `{` is absorbed (TOOL_BODY).
-    EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, "{"));
-    EXPECT_TRUE(g.active());
-
-    // Close suffix split across tokens.
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "</"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "function"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, ">"));
-    EXPECT_TRUE(g.active());  // TERMINAL_OFF
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "anything"));
-    EXPECT_TRUE(g.active());
+    EXPECT_FALSE(g.in_tool_args());
 }
 
 TEST(PreambleGateTest, LegacyConfigureKeepsBinaryBehavior) {
@@ -388,68 +279,11 @@ TEST(PreambleGateTest, LegacyConfigureKeepsBinaryBehavior) {
     // A token id that *would* be a tool-opener if registered must be
     // treated as ordinary text here.
     EXPECT_TRUE(g.absorb(TOK_TOOL_OPEN, "<tool_call>"));
-    EXPECT_TRUE(g.active());  // still in ACTIVE (preamble), not TOOL_BODY
+    EXPECT_TRUE(g.active());  // still in ACTIVE (preamble), not TOOL_ARGS
 
     // After that text a `{` is a draft inside the open block; the close token exits (legacy: OFF).
     EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, "{"));
     EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
-    EXPECT_FALSE(g.active());
-}
-
-TEST(PreambleGateTest, ToolModeReasoningCloseStaysActiveForToolDetection) {
-    // Reasoning models (Qwen3.6, Gemma-4 thinking) emit <think>...</think> before structured
-    // output. With tools+schema both set, the gate must stay ACTIVE after </think> so a
-    // subsequent <tool_call> opener is recognised; in legacy (non-tool) mode </think> still exits
-    // to OFF.
-    PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, /*budget=*/64,
-                           /*open_tokens=*/{TOK_TOOL_OPEN},
-                           /*close_tokens=*/{TOK_TOOL_CLOSE},
-                           /*open_prefix=*/"",
-                           /*close_suffix=*/"");
-
-    EXPECT_TRUE(g.active());
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "let me think"));
-    EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
-    EXPECT_TRUE(g.active());  // still ACTIVE in tool-aware mode
-
-    // Tool opener now lands in TOOL_BODY just like the no-think path.
-    EXPECT_TRUE(g.absorb(TOK_TOOL_OPEN, "<tool_call>"));
-    EXPECT_TRUE(g.active());
-    EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, "{"));  // body content, not preamble exit
-    EXPECT_TRUE(g.active());
-
-    // Close-token works as before, → TERMINAL_OFF.
-    EXPECT_TRUE(g.absorb(TOK_TOOL_CLOSE, "</tool_call>"));
-    EXPECT_TRUE(g.active());
-}
-
-TEST(PreambleGateTest, ToolModeReasoningBudgetResetsAfterThinkClose) {
-    // After </think>, the post-think budget should be fresh — i.e. the
-    // budget counter resets so a long thinking block doesn't exhaust the
-    // slack window before the tool opener can fire.
-    PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, /*budget=*/4, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-
-    // Burn 3 tokens of "thinking" (under budget).
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "a"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "b"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "c"));
-    EXPECT_TRUE(g.active());
-
-    // </think> resets the budget — we should now be able to absorb 3+
-    // more text tokens before exhaust.
-    EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
-    EXPECT_TRUE(g.active());
-
-    // Three more tokens still fit under fresh budget.
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "d"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "e"));
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "f"));
-    EXPECT_TRUE(g.active());
-
-    // Fourth post-think token exhausts the fresh budget.
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "g"));
     EXPECT_FALSE(g.active());
 }
 
@@ -485,17 +319,6 @@ TEST(PreambleGateTest, JsonDraftInsideReasoningDoesNotEngageMask) {
     EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
     EXPECT_FALSE(g.active());
     EXPECT_FALSE(g.absorb(TOK_OPEN_BRACE, "{")) << "after </think> the brace goes to the FSM";
-}
-
-TEST(PreambleGateTest, ToolModeBraceAfterThinkCloseStillExits) {
-    PreambleGate g;
-    g.configure_with_tools(TOK_THINK_CLOSE, 64, {TOK_TOOL_OPEN}, {TOK_TOOL_CLOSE}, "", "");
-    EXPECT_TRUE(g.absorb(TOK_TEXT, "reasoning"));
-    EXPECT_TRUE(g.absorb(TOK_OPEN_BRACE, "{"));  // draft inside the block
-    EXPECT_TRUE(g.absorb(TOK_THINK_CLOSE, "</think>"));
-    EXPECT_TRUE(g.active());
-    EXPECT_FALSE(g.absorb(TOK_OPEN_BRACE, "{"));
-    EXPECT_FALSE(g.active());
 }
 
 TEST(PreambleGateTest, BudgetOnlyModeUnaffectedByThinkingFlag) {

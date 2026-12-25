@@ -233,10 +233,7 @@ TEST(SchemaConstrainTest, ToolCallStrictOptionalEnforced) {
     ASSERT_TRUE(sc.init(tok, std::move(schema)));
     sc.set_envelope("<tool_call>\n", "\n</tool_call>");
     sc.set_strict_optional_envelope(true);
-    sc.set_preamble_with_tools(/*close_token=*/-1, /*max_tokens=*/512, /*open_tokens=*/{opener_id},
-                               /*close_tokens=*/{}, /*open_prefix=*/"<tool_call>",
-                               /*close_suffix=*/"</tool_call>", /*thinking_open=*/false,
-                               /*strict_tool=*/true);
+    sc.set_preamble_tool_calls({opener_id}, "<tool_call>");
     sc.rewind();
 
     // 1. Free generation: the gate is ACTIVE, mask bypassed — a plain-text token
@@ -316,8 +313,7 @@ TEST(SchemaConstrainTest, ToolCallStrictParallelReArms) {
     sc.set_envelope("<tool_call>\n", "\n</tool_call>");
     sc.set_strict_optional_envelope(true);
     sc.set_allow_parallel(true);
-    sc.set_preamble_with_tools(-1, 512, {opener_id}, {}, "<tool_call>", "</tool_call>",
-                               /*thinking_open=*/false, /*strict_tool=*/true);
+    sc.set_preamble_tool_calls({opener_id}, "<tool_call>");
     sc.rewind();
 
     auto feed = [&](const std::string& s) {
@@ -794,8 +790,7 @@ TEST(SchemaConstrainTest, XmlToolCallStrictOptionalEnforced) {
     ASSERT_TRUE(sc.init(tok, std::move(schema)));
     sc.set_envelope("<tool_call>\n", "\n</tool_call>");
     sc.set_strict_optional_envelope(true);
-    sc.set_preamble_with_tools(-1, 512, {opener_id}, {}, "<tool_call>", "</tool_call>",
-                               /*thinking_open=*/false, /*strict_tool=*/true);
+    sc.set_preamble_tool_calls({opener_id}, "<tool_call>");
     sc.rewind();
 
     auto allowed = [&] { return schema_allowed(sc, static_cast<int>(toks.size())); };
@@ -857,8 +852,7 @@ TEST(SchemaConstrainTest, XmlToolCallStrictParallelReArms) {
     sc.set_envelope("<tool_call>\n", "\n</tool_call>");
     sc.set_strict_optional_envelope(true);
     sc.set_allow_parallel(true);
-    sc.set_preamble_with_tools(-1, 512, {opener_id}, {}, "<tool_call>", "</tool_call>",
-                               /*thinking_open=*/false, /*strict_tool=*/true);
+    sc.set_preamble_tool_calls({opener_id}, "<tool_call>");
     sc.rewind();
 
     auto allowed = [&] { return schema_allowed(sc, static_cast<int>(toks.size())); };

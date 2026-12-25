@@ -38,7 +38,7 @@ const ToolCallDialect& tool_call_dialect(imp::ChatTemplateFamily family) {
 
 imp::ToolCallGate tool_call_gate(imp::ChatTemplateFamily family) {
     const ToolCallDialect& d = tool_call_dialect(family);
-    return imp::ToolCallGate{d.gate_open, d.gate_close, d.gate_tokens};
+    return imp::ToolCallGate{d.gate_open, d.gate_tokens};
 }
 
 bool suffix_is_marker_prefix(const std::string& buf, const char* m, size_t mlen) {

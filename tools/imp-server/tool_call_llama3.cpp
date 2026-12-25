@@ -196,6 +196,5 @@ extern const ToolCallDialect kLlama3ToolDialect = {
     .native_token = nullptr,
     .tool_response_joins_assistant = false,
     .gate_open = "<function=",
-    .gate_close = "</function>",
     .gate_tokens = false,
 };
