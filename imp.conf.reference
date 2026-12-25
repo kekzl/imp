@@ -781,6 +781,9 @@ ngram_corpus         = ""
 # Muse-Glimmer-1.5-30B-NVFP4-assistant for Muse-Glimmer-1.5-30B; DFlash and
 # DFlash2 read embed / lm_head from the target); drafts for one request while it decodes alone, other rows decode plain (no batch clamp). Sampled requests draft on a MoE target with host-resident experts (Qwen4-35B-A3B).
 dspark_model         = ""
+# Nodes of the DFlash2 draft tree one verify checks, at most 31 (0 = the single chain). Greedy requests on
+# a dense target with FP16 KV and head_dim 128 (Muse-Glimmer-1.5-30B); others keep the chain.
+dspark_tree          = 31
 # Shortest / longest suffix n-gram match searched. Longer min_match =
 # fewer but far more precise drafts (6 vs 3: +16% on code-edit, and the
 # number-table worst case shrinks from -13% to -2%).

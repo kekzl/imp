@@ -206,7 +206,9 @@ void AttentionRunner::write_kv_cache(int layer, const InferenceState& state, cud
     KVCache* cache = state.kv_cache;
     const bool row_range = (bt_flat != nullptr);
     int n = (n_rows >= 0) ? n_rows : state.n_tokens;
-    const int* positions = positions_override ? positions_override : state.positions;
+    const int* positions = positions_override ? positions_override
+                           : state.kv_slots   ? state.kv_slots
+                                              : state.positions;
     // Row-range mode indexes the flat per-seq table (single-sequence kernel
     // semantics); the default mode keeps the historical 2D/flat selection.
     const int wr_max_blocks = row_range ? 0 : state.max_blocks_per_seq;

@@ -3,6 +3,7 @@
 #include "compute/activation.h"
 #include "compute/dspark_attention.h"
 #include "compute/gemm.h"
+#include "compute/dflash2_ops.h"
 #include "compute/head_norm_rope.h"
 #include "compute/layernorm.h"
 #include "compute/rms_norm_rows.h"
@@ -451,6 +452,7 @@ std::string DSparkDrafter::load(VRAMAllocator& alloc, const std::string& dir, in
     p->alloc = &alloc;
     p->fp8 = opt.fp8;
     p->graph = opt.graph;
+    p->lattice = opt.lattice;
     p->stream = stream;
     p->target_path = opt.target_path;
     if (opt.target_head)
@@ -649,6 +651,16 @@ std::vector<int32_t> DSparkDrafter::propose(int32_t anchor, int pos, cudaStream_
         out.erase(bad, out.end());
     }
     return out;
+}
+
+DraftLattice DSparkDrafter::lattice() const {
+    if (!p_ || !p_->pair)
+        return {};
+    const int slots = p_->block - 1;
+    const auto* score = p_->pin_lattice.as<float>();
+    const auto* ids = reinterpret_cast<const int32_t*>(
+        score + (static_cast<size_t>(slots) * kDflash2TopK * kDflash2TopK));
+    return {.score = score, .ids = ids + kDflash2TopK, .slots = slots, .k = kDflash2TopK, .vocab = p_->vocab};
 }
 
 int DSparkDrafter::graph_replays() const { return p_ ? p_->replays : 0; }

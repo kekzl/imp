@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime/draft_tree.h"
+
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -21,6 +23,7 @@ struct DSparkOptions {
     // Resident NVFP4 target head an NVFP4 drafter shares (null: uploaded from target_path). tensor_scale
     // gives plain logits: no output multiplier, the selector adds its scores to them.
     const NvFP4QuantResult* target_head = nullptr;
+    bool lattice = false;  // DFlash2: every propose also returns its candidate lattice (lattice())
 };
 
 // DSpark / DFlash block drafter: 5 Qwen3 layers draft a block in one pass from the target's hidden states
@@ -69,6 +72,9 @@ public:
     // pos + 1 ..: DSpark block row r predicts pos + r + 1 (anchor row included), DFlash row r >= 1 predicts
     // pos + r. Ends before a non-finite row (argmax outside the vocabulary). Syncs `stream`.
     std::vector<int32_t> propose(int32_t anchor, int pos, cudaStream_t stream);
+    // Candidate scores of the last propose, valid until the next one; slots = 0 without
+    // DSparkOptions::lattice.
+    [[nodiscard]] DraftLattice lattice() const;
 
     // Rows one append_ctx call takes.
     static constexpr int kMaxAppendRows = 1024;

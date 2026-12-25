@@ -111,6 +111,10 @@ struct InferenceState {
     const int* attn_row_block_tables = nullptr;
     const int* attn_row_ctx_lens = nullptr;
     int attn_row_max_blocks = 0;
+    // Draft-tree verify chunk (chunk_decode_attn rows): positions hold the tree depth, so the KV slot of each
+    // row and the rows it attends (PagedDecodeTensorArgs::tree) come from here.
+    const int* kv_slots = nullptr;
+    const int* attn_tree = nullptr;
     DecodeAttnPlan
         attn_row_plan{};        // the batch-1 step graph's plan the rows follow (decode_attn_row_plan_ctx)
     int attn_row_plan_ctx = 0;  // captured verify: every row's plan context (a graph key); 0 = per row

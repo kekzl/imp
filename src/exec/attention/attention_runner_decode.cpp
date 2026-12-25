@@ -84,7 +84,8 @@ void AttnLayerPass::decode_attend(const InferenceState& sub_state, int sub_n, in
                                      .attn_sinks = attn_sinks,
                                      .q8_epi = &q8_epi,
                                      .splitk = {.ptr = ex.svc_.qscratch.splitk.data(),
-                                                .size = ex.svc_.qscratch.splitk_size}};
+                                                .size = ex.svc_.qscratch.splitk_size},
+                                     .tree = sub_state.attn_tree};
     PagedDecodeTensorArgs sel = full;
     sel.block_tables = attn_bt;
     sel.context_lens = attn_ctx_lens;
@@ -149,7 +150,8 @@ void AttnLayerPass::decode_write_kv_rope(const InferenceState& sub_state, int su
                                .inv_scaling = inv_scaling,
                                .rope_pairs = pairs,
                                .neox = cfg.rope_neox,
-                               .longrope_inv_freqs = longrope_freqs});
+                               .longrope_inv_freqs = longrope_freqs,
+                               .slots = sub_state.kv_slots});
     // Sparse decode attention metadata is updated for ALL layers in one
     // batched launch at the end of the forward: selection force-includes the
     // recent blocks, so the one-step lag is harmless.

@@ -7,6 +7,7 @@
 
 #include "exec/inference_state.h"
 #include "memory/vram_owned.h"
+#include "runtime/draft_tree.h"
 #include "runtime/engine_services.h"
 #include "runtime/ngram_draft.h"
 #include "runtime/spec_accept.h"
@@ -51,6 +52,7 @@ public:
         int mc_n_priv = 0;     // private blocks per candidate
         int mc_priv_base = 0;  // first private block in the table (= blocks needed by the chunk)
         int blocks_target = 0;
+        bool tree = false;  // rows 1.. are draft-tree nodes (Step::tree); linear again after the argmax
     };
 
     // One single-stream verify step, from the draft to the accept loop and on to settle().
@@ -59,6 +61,8 @@ public:
         std::vector<std::vector<int32_t>> mc;  // multi-candidate rows (route a, token recycling)
         int mc_depth = 0;
         bool draft_from_mtp = false;
+        DraftTree tree;         // block drafter's tree, nd.tokens = its nodes in chunk order
+        std::vector<int> path;  // chunk rows of the verified path (tree only)
         bool draft_from_prediction = false;
         std::chrono::steady_clock::time_point t0;
         Chunk ch;

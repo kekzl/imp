@@ -51,6 +51,7 @@ struct KvWriteRopeArgs {
     int rope_pairs = 0;
     bool neox = false;
     const float* longrope_inv_freqs = nullptr;
+    const int* slots = nullptr;  // KV slot per row; null = its position
 };
 // write_kv_cache_rope_fused_kernel<<<grid, threads>>>.
 void write_kv_cache_rope_fused(const KvWriteRopeArgs& a);

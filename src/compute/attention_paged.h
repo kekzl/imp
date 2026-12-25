@@ -108,12 +108,22 @@ struct PagedDecodeTensorArgs {
     int v_head_dim = 0;  // F16 only; see paged_attention_decode
     PagedQ8Epilogue* q8_epi = nullptr;
     PagedSplitKScratch splitk{};
+    // Draft-tree rows (paged_attention_decode_tree), device: [0] = KV slot of chunk row 0, [1 + row] = bits
+    // of the chunk rows that row attends. Null = every slot below context_lens.
+    const int* tree = nullptr;
 };
 
 // Paged attention decode (single query/sequence), F16 KV. v_head_dim: 0=same as head_dim. MLA
 // asymmetric QK/V: pass v_head_dim to read only that many V elements per slot (V allocated at
 // head_dim stride) and write O at v_head_dim width.
 void paged_attention_decode(const PagedDecodeTensorArgs& a);
+
+// F16 decode of draft-tree rows: a row attends the slots below tree[0] and the chunk slots of its mask; the
+// sliding window counts attended tokens, not slots. Always split-K. paged_attention_decode forwards here.
+[[nodiscard]] constexpr bool paged_attention_tree_served(int head_dim, int n_heads, int n_kv_heads) {
+    return head_dim == 128 && n_kv_heads > 0 && n_heads % (4 * n_kv_heads) == 0;
+}
+void paged_attention_decode_tree(const PagedDecodeTensorArgs& a);
 
 // Token-tiled FP8 split-K kernel (attention_paged_fp8_tile.cu). Dispatched from
 // paged_attention_decode_fp8 for head_dim=128 / block_size % 16 == 0; writes the same

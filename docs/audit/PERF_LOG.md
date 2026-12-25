@@ -4,6 +4,31 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-25 · DFlash2 draft tree: Muse-Glimmer-1.5-30B 211 -> 267 tok/s over 8 thinking chats
+
+RTX 5090, `imp-server`, `speculative.dspark_model` = the `-assistant` checkpoint, one greedy stream, 400 tokens per chat, thinking on, decode tok/s, one dev build, `speculative.dspark_tree` 0 / 15 / 31. Plain decode: 99.4. Base: 43971e283 (without #3753).
+
+| Chat | chain (0) | 15 nodes | 31 nodes |
+|---|---:|---:|---:|
+| C++ merge with tests | 340.1 | 362.3 | 396.2 |
+| Python LRU cache | 240.9 | 286.4 | 306.4 |
+| arithmetic, steps shown | 449.3 | 489.6 | 543.0 |
+| table of countries | 254.9 | 266.8 | 305.9 |
+| short story | 128.4 | 165.1 | 197.0 |
+| German explanation | 153.0 | 162.9 | 175.7 |
+| page tables | 215.8 | 247.2 | 247.5 |
+| email | 176.8 | 239.7 | 237.3 |
+| all | 211.5 | 246.6 | 267.4 |
+| all, further starts | 211.3 | - | 266.3 / 267.6 / 267.5 |
+| tokens per verify | 4.07 | 4.52 | 5.01 |
+| draft + verify | 17.56 ms | 16.75 ms | 16.92 ms |
+
+- The tree is best-first by the product of the selector's softmax probabilities; a row attends the context plus its ancestors, RoPE position = depth, KV slot = chunk row. The accepted path's KV rows move to consecutive slots.
+- 32 rows is the limit: the same tree padded to 33 rows takes 45.58 ms per cycle (107.4 tok/s).
+- Replies scored by plain prefill, 3040 tokens: top-1 share 91.55 % plain, 92.27 % chain, 91.68 % tree; mean logprob -0.3222 / -0.2942 / -0.3072. Texts differ from plain decode with the chain as well as with the tree.
+- 8180-token prompt, 600 tokens, end to end: 5.54 s chain, 4.13 s tree; the follow-up turn on the cached reply gives the same answer.
+- The chain stays for sampled requests, penalties, constraints, logprobs and MoE targets. Qwen4-35B-A3B: 379.4 tok/s (381.3 / 381.6 on earlier main starts).
+
 ## 2026-12-25 · Block drafter give-up without a plain price pauses 32 tokens instead of 128: Muse-Glimmer-1.5-30B + DFlash2 201 -> 213 tok/s over 8 thinking chats
 
 RTX 5090, `imp-server`, one greedy stream, 400 tokens per chat, thinking on, prose chats first after the start, decode tok/s over all chats, dev builds, order main, new, new, main.

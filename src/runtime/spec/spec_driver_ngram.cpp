@@ -46,6 +46,7 @@
 #include "model/model.h"
 #include "runtime/config.h"
 #include "runtime/decode_graph/decode_graph_runner.h"  // step1_attn_plan
+#include "runtime/spec/spec_draft_tree.h"
 #include "runtime/spec/spec_verify_state.h"
 #include "runtime/spec/spec_decoder.h"
 #include "runtime/spec/spec_constrained_rows.h"
@@ -328,12 +329,12 @@ void stage_chunk(int32_t* h_stage, int cap, const VerifyChunk& ch, const std::ve
 }
 
 // The staged block, the block table and (SWA sizing) the SWA table, in that order. False = an H2D failed.
-bool upload_chunk(int32_t* d_stage, const int32_t* h_stage, int cap, int* d_bt, const std::vector<int>& bt,
-                  std::vector<int>& bt_sent, int* d_bt_swa, const std::vector<int>& swa_bt, bool swa_table,
-                  cudaStream_t stream) {
+bool upload_chunk(int32_t* d_stage, const int32_t* h_stage, size_t stage_ints, int* d_bt,
+                  const std::vector<int>& bt, std::vector<int>& bt_sent, int* d_bt_swa,
+                  const std::vector<int>& swa_bt, bool swa_table, cudaStream_t stream) {
     if (!spec_cuda_ok("spec-ngram",
-                      cudaMemcpyAsync(d_stage, h_stage, ((3ull * cap) + 4) * sizeof(int32_t),
-                                      cudaMemcpyHostToDevice, stream),
+                      cudaMemcpyAsync(d_stage, h_stage, stage_ints * sizeof(int32_t), cudaMemcpyHostToDevice,
+                                      stream),
                       "stage H2D"))
         return false;
     if (bt_sent != bt) {
@@ -757,7 +758,14 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
         nd = scfg.suffix ? suffix_draft(spec_.suffix_index(req), spec_.suffix_indexes(), req, pred_end, k)
                          : history_draft(req, k, scfg);
     if (spec_.dspark_on())  // the block drafter replaces the matcher (spec/spec_dspark.cpp)
+    {
         nd = {spec_.dspark_draft(req), -1};
+        if (!draft.empty() && !spec_.mtp().enabled() && tree_route_ok(svc_) && draft_tree_request_ok(req)) {
+            st.tree = spec_.dspark_tree();
+            if (!st.tree.empty())
+                draft = st.tree.tokens;
+        }
+    }
     st.draft_from_prediction = draft_start >= pred_begin && draft_start < pred_end;
     // #964 stage 2, depth-aware long-context gate: a verify step's cost
     // rises with context, so a 1-token draft stops paying past a
@@ -816,6 +824,7 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     VerifyChunk& ch = st.ch;
     ch = chunk_rows(req.output_tokens.back(), req.context_len() - 1, kv_bs, !mc.empty(), st.mc_depth,
                     static_cast<int>(st.nd.size()));
+    ch.tree = !st.tree.empty();
     if (svc_.executor && !clamp_to_attn_scores(svc_.executor->attention().attn_scores_cap(), ch, mc.size())) {
         spec_.count_miss();
         return false;
@@ -830,7 +839,8 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     // full-context gather grids + a static block-table pointer; the SWA
     // table rewrites every step). Correctness still requires the SWA table
     // below.
-    const int bucket = ver.capture_bucket(ch.chunk_len);
+    // Tree: the small-M kernels take 32 rows (Muse-Glimmer-1.5-30B: 32 rows 18.8 ms, 33 rows 45.6 ms).
+    const int bucket = ch.tree ? kDraftTreeRows : ver.capture_bucket(ch.chunk_len);
     ch.capture_on = !svc_.swa_sizing_active && ver.capture_ready(ch.p0 + bucket, bucket);
     st.decode_attn_route = decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
                                                 svc_.swa_sizing_active);
@@ -860,11 +870,12 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
 
     int32_t* h_stage = vb.h_stage.as<int32_t>();
     stage_chunk(h_stage, vb.chunk_cap, ch, st.nd.tokens, mc);
+    stage_tree(h_stage, vb.chunk_cap, ch, st.tree);
 
     st.swa_table = svc_.swa_sizing_active && !swa_block_table.empty();
-    return upload_chunk(vb.d_stage.get(), h_stage, vb.chunk_cap, vb.d_block_table.get(), block_table,
-                        vb.block_table_sent, vb.d_block_table_swa.get(), swa_block_table, st.swa_table,
-                        stream);
+    return upload_chunk(vb.d_stage.get(), h_stage, spec_stage_ints(vb.chunk_cap, ch.tree),
+                        vb.d_block_table.get(), block_table, vb.block_table_sent, vb.d_block_table_swa.get(),
+                        swa_block_table, st.swa_table, stream);
 }
 
 bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
@@ -910,6 +921,8 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
         spec_.count_miss();
         return false;
     };
+    if (ch.tree && !state.chunk_decode_attn)
+        return decline();  // the chunk path has no ancestor mask
     if (ch.mc_on) {
         // The grouped chunk is only correct with per-row tables engaged.
         if (!state.chunk_decode_attn)
@@ -1012,6 +1025,7 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
         trace_verify(ch, st.nd.tokens, st.mc, vb.h_argmax.as<int32_t>(), svc_.executor.get(),
                      vb.d_logits.get(), vb.h_logits, svc_.model->config().vocab_size, stream);
 
+    linearize_tree(st, vb.h_argmax.as<int32_t>());
     // Accept and emit through the same per-token bookkeeping as the eager
     // decode path. mc: pick the candidate with the longest matching prefix
     // first (ties -> higher adjacency rank), then run the shared emit loop
@@ -1059,6 +1073,7 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
     // matched = accepted draft tokens (their KV entries are valid).
     st.acc = spec_accept_rows(am, acc->data(), acc_len, ch.chunk_len - mc_row0, req->think_budget > 0.0f,
                               req->in_think_block, stop_.think_tokens_left(*req), emit, extends);
+    commit_tree_path(*svc_.kv_cache, svc_.kv_manager->block_table(req->id), st, stream);
     return finish ? Verdict::kFinish : Verdict::kAccepted;
 }
 
@@ -1088,7 +1103,7 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     if (spec_.mtp().enabled())
         spec_.mtp().post_verify_update(*req, emitted, ch.mc_on ? st.mc_row0 : 0);
     // rows 0..matched: the anchor and the accepted drafts
-    spec_.dspark_post_verify(ch.mc_on ? 0 : emitted, ch.p0);
+    spec_.dspark_post_verify(ch.mc_on ? 0 : emitted, ch.p0, st.path);
 
     // Drop KV for rejected draft positions: keep t0 + matched drafts.
     kvm.rollback(req->id, ch.p0 + 1 + matched);
@@ -1104,10 +1119,11 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
 
     const double wall_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st.t0).count();
-    spec_.record(st.draft_from_mtp, ch.K, matched, emitted, wall_ms, st.sampled);
+    const int drafted = ch.tree ? st.tree.size() : ch.K;
+    spec_.record(st.draft_from_mtp, drafted, matched, emitted, wall_ms, st.sampled);
     // (request-end stats logging lives in RequestTeardown::finish)
 
-    account_verify(*req, ch.K, matched, emitted, st.draft_from_prediction);
+    account_verify(*req, drafted, matched, emitted, st.draft_from_prediction);
     if (st.draft_from_mtp)
         mtp_verify_econ(
             spec_.mtp().active(), scfg, emitted, ch.K, matched, [&] { return spec_.mtp().request_k(*req); },

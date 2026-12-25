@@ -35,7 +35,7 @@ bool SpecVerifier::ensure_buffers(int chunk_cap, int max_blocks) {
     // verify step instead of six (pageable sources stage through a driver
     // buffer on WSL2). Captured graphs bake the sub-pointers, so the block
     // must stay stable per capacity. Same trick for argmax+topm D2H.
-    const size_t stage_ints = (3ull * chunk_cap) + 4;
+    const size_t stage_ints = spec_stage_ints(chunk_cap, /*tree=*/true);
     const size_t out_ints = static_cast<size_t>(chunk_cap) * (1 + kRowwiseTopMMax);
     // T5b for the pinned twins (memory/host_pinned.h). Wrapped in a lambda so the
     // && chain still SHORT-CIRCUITS: acquiring them up front would allocate host
@@ -73,6 +73,8 @@ bool SpecVerifier::ensure_buffers(int chunk_cap, int max_blocks) {
     bufs_.d_past_len = bufs_.d_context_len + 1;
     bufs_.d_chunk_len = bufs_.d_context_len + 2;
     bufs_.d_snap_n = bufs_.d_context_len + 3;
+    bufs_.d_tree = bufs_.d_stage.get() + spec_stage_ints(chunk_cap, /*tree=*/false);
+    bufs_.d_kv_slots = bufs_.d_tree + 1 + chunk_cap;
     bufs_.d_topm = bufs_.d_argmax.get() + chunk_cap;
     bufs_.h_topm = bufs_.h_argmax.as<int32_t>() + chunk_cap;
     bufs_.chunk_cap = chunk_cap;
