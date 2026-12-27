@@ -49,17 +49,30 @@ bool SpecDecoder::mc_refused(const Request& req) {
     return penalties || !greedy_request(req);
 }
 
-bool SpecDecoder::arm_verify_sampling(const Request& req) {
+bool SpecDecoder::arm_verify_sampling(const Request& req, const DraftTree& tree) {
     if (greedy_request(req)) {
         svc_.executor->sampler().set_verify_sampling(nullptr);
         return false;
     }
     const VerifySampling s = engine_internal::verify_sampling_for(req, svc_.model->config().vocab_size);
-    svc_.executor->sampler().set_verify_sampling(&s);
+    if (tree.empty()) {
+        svc_.executor->sampler().set_verify_sampling(&s);
+    } else {
+        const std::vector<VerifySampling> rows = engine_internal::tree_row_draws(s, tree);
+        svc_.executor->sampler().set_verify_sampling_rows(rows.data(), static_cast<int>(rows.size()));
+    }
     return true;
 }
 
 namespace engine_internal {
+
+std::vector<VerifySampling> tree_row_draws(const VerifySampling& s, const DraftTree& tree) {
+    std::vector<VerifySampling> rows(static_cast<size_t>(tree.size()) + 1, s);
+    for (int i = 0; i < tree.size(); ++i)
+        rows[i + 1].seed0 = static_cast<int>(
+            (static_cast<unsigned>(s.seed0) + static_cast<unsigned>(tree.depth[i])) & 0x7fffffffu);
+    return rows;
+}
 
 std::vector<VerifySampling> verify_row_draws(const std::vector<std::shared_ptr<Request>>& reqs, int T,
                                              int vocab_size) {

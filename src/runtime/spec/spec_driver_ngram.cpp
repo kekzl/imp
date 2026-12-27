@@ -993,7 +993,8 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
     const int32_t* d_ban = mask ? stop_.vocab().stop_mask.device(svc_.vram, stream)
                                 : stop_.banned_tokens_device(stream);
     const int n_ban = banned_count(d_ban, mask, stop_.vocab().stop_mask, stop_.vocab().banned_ids);
-    st.sampled = spec_.arm_verify_sampling(*req);  // rows draw instead of argmax (spec/spec_sampled.cpp)
+    st.sampled = spec_.arm_verify_sampling(*req,
+                                           st.tree);  // rows draw instead of argmax (spec/spec_sampled.cpp)
     // Sampled constrained: every row draws from its masked distribution (spec/spec_constrained.cpp).
     const int vocab = svc_.model->config().vocab_size;
     float* forced_logits = ch.mc_on ? nullptr

@@ -103,8 +103,9 @@ public:
     // Does req's constraint mask, in its current FSM state, allow `tok`? apply_mask over a zero row,
     // one float back; false on any error (the caller then stops accepting).
     [[nodiscard]] bool constraint_allows(const Request& req, int32_t tok, cudaStream_t stream);
-    // Arms executor->set_verify_sampling for the chunk starting at this step; false (armed off) when greedy.
-    [[nodiscard]] bool arm_verify_sampling(const Request& req);
+    // Arms the row draws of the chunk starting at this step (tree: its nodes, empty = linear); false (armed
+    // off) when greedy.
+    [[nodiscard]] bool arm_verify_sampling(const Request& req, const DraftTree& tree);
 
     // ── MTP head (mtp_drafter.h) ──
     MtpDrafter& mtp() noexcept { return mtp_; }

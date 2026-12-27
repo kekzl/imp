@@ -58,7 +58,7 @@ struct Speculative {
     // "" = off.
     std::string dspark_model;
     // Nodes of the DFlash2 draft tree one verify checks (runtime/draft_tree.h), at most 31; 0 = the single
-    // chain. Greedy requests on a dense FP16-KV target with head_dim 128, others keep the chain.
+    // chain. Requests on a dense FP16-KV target with head_dim 128, others keep the chain.
     int dspark_tree = 31;
     // Longer suffix matches trade draft frequency for precision, and precision
     // wins: a higher min_match cuts false n-gram matches (e.g. in number
