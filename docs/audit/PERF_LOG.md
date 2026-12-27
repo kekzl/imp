@@ -4,6 +4,30 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-27 · DFlash2 on Qwen4-35B-A3B verifies only likely drafts: 300 -> 345 tok/s over 8 thinking chats
+
+RTX 5090 with foreign CPU builds running (load 10-18; the same chats read 379 tok/s on a quiet host), `imp-server`, `speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`, one greedy stream, 400 tokens per chat, decode tok/s, one dev build, `speculative.dspark_min_p` 0 / 0.4 / 0.4 / 0 on alternating server starts.
+
+| Chat | all 7 drafts (0) | cut (0.4) |
+|---|---:|---:|
+| C++ merge with tests | 326.2 | 350.8 |
+| Python LRU cache | 339.6 | 400.4 |
+| arithmetic, steps shown | 471.0 | 524.2 |
+| table of countries | 327.8 | 369.7 |
+| short story | 245.0 | 279.4 |
+| German explanation | 230.5 | 274.2 |
+| page tables | 305.8 | 355.1 |
+| email | 266.1 | 320.7 |
+| all, per start | 302.0 / 298.8 | 344.5 / 346.4 |
+| 4625-token prompt, 3 requests per start | 278.4 | 326.6 |
+| tokens per verify | 3.54 | 3.15 / 3.11 |
+| draft + verify | 11.42 / 11.51 ms | 9.00 / 9.00 ms |
+
+- The chain stops before the first draft whose joint selector probability is below the threshold, then fills the verify bucket (2, 3, 4, 5 or 7 drafts). Accepted drafts 36.2 -> 63 %.
+- Threshold, arms switched per request inside one server, 8 chats x 2 rounds x 300 tokens, paired against 0. Greedy: 0.15 +10.5 %, 0.25 +10.7 %, 0.35 +15.2 / +15.6 %, 0.45 +14.9 %, 0.50 +14.8 %, 0.55 +13.4 %, 0.70 +11.9 %, 0.85 +12.2 %. Temperature 0.7 (another text per arm): 0.35 +24.9 %, 0.45 +30.3 %, 0.55 +22.7 %, 0.70 +20.2 %, 0.85 +19.9 %.
+- A fixed length gains less, one start each at drifting load (7 drafts 307.6 / 277.4): 5 drafts 311.4, 4 drafts 314.5, 3 drafts 298.8.
+- Not built: a draft tree on this model. 30 of its 41 layers are recurrent, each branch would need its own state, and an extra verify row is not close to free as on the dense Muse.
+
 ## 2026-12-27 · Draft tree for sampled requests: Muse-Glimmer-1.5-30B 188 -> 258 tok/s at temperature 0.7
 
 RTX 5090, `imp-server`, `speculative.dspark_model` = the `-assistant` checkpoint, one stream, 8 thinking chats x 2 seeds x 300 tokens, top_p 0.95, top_k 64, decode tok/s, one dev build, chain (`speculative.dspark_tree=0`) and tree (31) in alternation, 2 starts each.

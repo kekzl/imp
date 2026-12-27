@@ -10,6 +10,7 @@
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "model/model.h"
+#include "runtime/draft_tree.h"
 #include "runtime/dspark_drafter.h"
 #include "quant/nvfp4_quant.h"
 #include "runtime/request.h"
@@ -46,9 +47,9 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     const DSparkOptions opt{.graph = svc_.rt.cuda_graphs,
                             .target_path = svc_.model->source_path(),
                             .target_head = shared ? &head : nullptr,
-                            .lattice = svc_.rc.speculative->dspark_tree >
-                                           0 &&  // the KV cache does not exist yet
-                                       !svc_.model->profile().is_moe};
+                            // Dense: the draft tree (the KV cache does not exist yet). MoE: the chain cut.
+                            .lattice = svc_.model->profile().is_moe ? svc_.rc.speculative->dspark_min_p > 0.0f
+                                                                    : svc_.rc.speculative->dspark_tree > 0};
     if (std::string err = dr->load(svc_.vram, dir, mc.d_model, mc.n_layers, max_ctx, svc_.decode_stream, opt);
         !err.empty()) {
         IMP_LOG_ERROR("speculative.dspark_model %s: %s", dir.c_str(), err.c_str());
@@ -121,6 +122,12 @@ std::vector<int32_t> SpecDecoder::dspark_draft(const Request& req) {
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<int32_t> draft = dspark_->propose(req.output_tokens.back(), req.context_len() - 1,
                                                   svc_.decode_stream);
+    // MoE rows cost about their share of the chunk (experts per row): unlikely tail drafts are not verified.
+    // The bucket's pad rows are paid for either way, so they carry drafts.
+    if (svc_.model->profile().is_moe && !draft.empty()) {
+        const int keep = draft_chain_keep(dspark_->lattice(), draft, svc_.rc.speculative->dspark_min_p);
+        draft.resize(std::min(draft.size(), static_cast<size_t>(verifier_.capture_bucket(keep + 1) - 1)));
+    }
     if (svc_.rc.diagnostics->spec_trace) {
         std::string ids;
         for (int32_t id : draft)

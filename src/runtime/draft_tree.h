@@ -78,6 +78,38 @@ inline DraftTree build_draft_tree(const DraftLattice& lat, int max_nodes) {
     return t;
 }
 
+// Leading drafts of the chain `tokens` whose joint selector probability reaches min_p. A token outside the
+// lattice, or no lattice: all of them.
+inline int draft_chain_keep(const DraftLattice& lat, std::span<const int32_t> tokens, double min_p) {
+    const int n = static_cast<int>(tokens.size());
+    if (!lat.score || min_p <= 0.0)
+        return n;
+    double logp = 0.0;
+    int prev = 0;
+    for (int slot = 0; slot < std::min(lat.slots, n); ++slot) {
+        const float* s = lat.score + (((static_cast<size_t>(slot) * lat.k) + prev) * lat.k);
+        const int32_t* ids = lat.ids + (static_cast<size_t>(slot) * lat.k);
+        int hit = -1;
+        double top = -INFINITY, sum = 0.0;
+        for (int c = 0; c < lat.k; ++c)
+            if (std::isfinite(s[c])) {
+                top = std::max(top, static_cast<double>(s[c]));
+                if (hit < 0 && ids[c] == tokens[slot])
+                    hit = c;
+            }
+        if (hit < 0)
+            return n;
+        for (int c = 0; c < lat.k; ++c)
+            if (std::isfinite(s[c]))
+                sum += std::exp(s[c] - top);
+        logp += s[hit] - top - std::log(sum);
+        if (logp < std::log(min_p))
+            return slot;
+        prev = hit;
+    }
+    return n;
+}
+
 // Chunk rows of the verified path: 0, then the child each row's own token names. Ascending.
 inline std::vector<int> draft_tree_path(const DraftTree& t, std::span<const int32_t> row_token) {
     std::vector<int> path{0};

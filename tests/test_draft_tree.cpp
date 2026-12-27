@@ -53,6 +53,26 @@ TEST(DraftTree, SkipsUnsetCandidates) {
     EXPECT_EQ(t.tokens, (std::vector<int32_t>{11, 20}));
 }
 
+// Chain A-C: 0.6, 0.30. Chain B-C: 0.4, 0.36.
+TEST(DraftChainKeep, StopsBelowTheJointProbability) {
+    const Small s;
+    const std::vector<int32_t> ac{10, 20}, bc{11, 20};
+    EXPECT_EQ(imp::draft_chain_keep(s.lat(), ac, 0.25), 2);
+    EXPECT_EQ(imp::draft_chain_keep(s.lat(), ac, 0.35), 1);
+    // The second draft is scored after B, not after A.
+    EXPECT_EQ(imp::draft_chain_keep(s.lat(), bc, 0.35), 2);
+    EXPECT_EQ(imp::draft_chain_keep(s.lat(), bc, 0.38), 1);
+    EXPECT_EQ(imp::draft_chain_keep(s.lat(), ac, 0.7), 0);
+}
+
+TEST(DraftChainKeep, KeepsAllWithoutAVerdict) {
+    const Small s;
+    const std::vector<int32_t> ac{10, 20}, foreign{99, 20};
+    EXPECT_EQ(imp::draft_chain_keep(s.lat(), ac, 0.0), 2);
+    EXPECT_EQ(imp::draft_chain_keep({}, ac, 0.9), 2);
+    EXPECT_EQ(imp::draft_chain_keep(s.lat(), foreign, 0.9), 2);
+}
+
 // A full lattice fills the chunk: 31 nodes, parents before children, one mask bit per depth.
 TEST(DraftTree, FullLatticeInvariants) {
     constexpr int kSlots = 15, kK = 16;
