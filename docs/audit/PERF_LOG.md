@@ -4,6 +4,19 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2026-12-27 · Draft tree for sampled requests: Muse-Glimmer-1.5-30B 188 -> 258 tok/s at temperature 0.7
+
+RTX 5090, `imp-server`, `speculative.dspark_model` = the `-assistant` checkpoint, one stream, 8 thinking chats x 2 seeds x 300 tokens, top_p 0.95, top_k 64, decode tok/s, one dev build, chain (`speculative.dspark_tree=0`) and tree (31) in alternation, 2 starts each.
+
+| Temperature | chain | tree | tokens per verify |
+|---|---:|---:|---:|
+| 0.7 | 188.1 / 188.5 | 257.5 / 258.8 | 3.50 -> 4.57 |
+| 1.0 | 181.6 / 181.6 | 241.2 / 241.1 | 3.31 -> 4.27 |
+
+- Every chunk row draws from its own distribution with the seed of its output index (depth), as in a linear chunk; siblings share it, only one path is kept.
+- Plain decode vs tree, temperature 1.0, 120 seeds, one reply each of random digits and coin flips: share of digits >= 5 0.5066 -> 0.5035 (t=-1.75; seeds 5000-5059 -1.84, 6000-6059 -0.61), repeated digits t=-0.50, P(H) 0.4450 -> 0.4456 (t=+0.23), repeated flips t=-0.46.
+- Refuted: selector scores divided by the request's temperature, 246.5 vs 258.6 / 258.9 tok/s at 0.7. Paired on 708 recorded greedy steps, tokens per verify against 1.0: 0.7 -0.158 (t=-6.84), 1.25 +0.031 (t=+1.92), 1.5 +0.042 (t=+1.89), 2.0 -0.121 (t=-3.03).
+
 ## 2026-12-25 · DFlash2 draft tree: Muse-Glimmer-1.5-30B 211 -> 267 tok/s over 8 thinking chats
 
 RTX 5090, `imp-server`, `speculative.dspark_model` = the `-assistant` checkpoint, one greedy stream, 400 tokens per chat, thinking on, decode tok/s, one dev build, `speculative.dspark_tree` 0 / 15 / 31. Plain decode: 99.4. Base: 43971e283 (without #3753).

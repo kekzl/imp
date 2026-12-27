@@ -10,7 +10,9 @@
 namespace imp {
 
 bool draft_tree_request_ok(const Request& req) {
-    return !SpecDecoder::mc_refused(req) && !req.constraints && !req.logprobs && !req.forcing();
+    const bool penalties = req.repetition_penalty != 1.0f || req.frequency_penalty != 0.0f ||
+                           req.presence_penalty != 0.0f;
+    return !penalties && !req.constraints && !req.logprobs && !req.forcing();
 }
 
 void stage_tree(int32_t* h_stage, int cap, const SpecVerifyDriver::Chunk& ch, const DraftTree& tree) {

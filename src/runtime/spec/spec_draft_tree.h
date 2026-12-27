@@ -15,7 +15,7 @@ namespace imp {
 class KVCache;
 struct Request;
 
-// The request may verify a tree: greedy, no penalties, constraints, logprobs or forced tokens.
+// The request may verify a tree, greedy or sampled: no penalties, constraints, logprobs or forced tokens.
 [[nodiscard]] bool draft_tree_request_ok(const Request& req);
 
 // Tree rows: RoPE position = depth, KV slot = chunk row, attended rows = ancestors. A pad row attends itself.
