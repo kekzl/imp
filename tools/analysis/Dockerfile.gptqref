@@ -1,5 +1,5 @@
 # CPU image for tools/analysis/gptq_ref_ppl.py (#2249). Target `hf` adds gptqmodel (--arm hf_gptq).
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS base
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS base
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.14.0 \
  && pip install --no-cache-dir "transformers==4.57.6" safetensors numpy accelerate
 
