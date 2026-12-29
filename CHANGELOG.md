@@ -4,6 +4,11 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.85.1] - 2026-12-29
+
+### Fixed
+- spec: a block drafter of another model is skipped with a warning, the server starts without it (#3760)
+
 ## [0.85.0] - 2026-12-29
 
 ### Changed
