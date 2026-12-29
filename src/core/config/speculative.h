@@ -60,6 +60,9 @@ struct Speculative {
     // Nodes of the DFlash2 draft tree one verify checks (runtime/draft_tree.h), at most 31; 0 = the single
     // chain. Requests on a dense FP16-KV target with head_dim 128, others keep the chain.
     int dspark_tree = 31;
+    // DFlash2 chain on a MoE target: drafts whose joint probability in the drafter falls below this are not
+    // verified (filled up to the verify bucket). 0 = all drafts.
+    float dspark_min_p = 0.4f;
     // Longer suffix matches trade draft frequency for precision, and precision
     // wins: a higher min_match cuts false n-gram matches (e.g. in number
     // tables) that never verify, at the cost of fewer drafts overall.
