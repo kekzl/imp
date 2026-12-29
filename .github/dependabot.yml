@@ -21,7 +21,6 @@ updates:
       - "/.github/ci-image"
       - "/tools"
       - "/tools/analysis"
-      - "/tools/roofline"
     exclude-paths:
       - "tools/analysis/Dockerfile.ciq"
       - "tools/analysis/Dockerfile.cutile"
@@ -48,11 +47,10 @@ updates:
         patterns:
           - "*"
 
-  # Python lock files: API test suite and roofline plot tool (pip-compile --generate-hashes)
+  # Python lock file: API test suite (pip-compile --generate-hashes)
   - package-ecosystem: "pip"
     directories:
       - "/tests/api"
-      - "/tools/roofline"
     schedule:
       interval: "weekly"
     groups:

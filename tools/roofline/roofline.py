@@ -4,7 +4,6 @@
 Subcommands:
   measure   ncu+nsys sweep over the shape set (>=3 restarts), new history entry
   ab        unprofiled A/B bench for a fallback knob (e.g. fa2)
-  plot      render roofline.png / trend / compare from history (no re-measure)
   report    markdown report (Module 1 + Module 2 + levers) from history
   regress   exit!=0 if a kernel class fell > threshold below a baseline run
   issues    generate GitHub issues from findings (dry-run unless --create)
@@ -13,15 +12,12 @@ Subcommands:
 import argparse
 import json
 import os
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import rl_config
 import rl_history
-
-PLOT_IMAGE = "imp-roofline-plot"
 
 
 def cmd_measure(args):
@@ -63,43 +59,6 @@ def cmd_ab(args):
         json.dump({"knob": args.knob, "git": rl_config.git_meta(),
                    "timestamp": rl_config.now_ts(), "results": res}, f, indent=1)
     print(out)
-    return 0
-
-
-def _ensure_plot_image():
-    have = subprocess.run(["docker", "image", "inspect", PLOT_IMAGE],
-                          capture_output=True).returncode == 0
-    if not have:
-        subprocess.run(["docker", "build", "-t", PLOT_IMAGE, "-f",
-                        os.path.join(rl_config.TOOL_DIR, "Dockerfile.plot"),
-                        rl_config.TOOL_DIR], check=True)
-
-
-def cmd_plot(args):
-    _ensure_plot_image()
-    repo = rl_config.REPO_ROOT
-    out_dir = args.out_dir or os.path.join(rl_config.TOOL_DIR, "plots")
-    os.makedirs(out_dir, exist_ok=True)
-    rel_tool = os.path.relpath(rl_config.TOOL_DIR, repo)
-
-    def run_plot(mode, out_name, run_ref="latest", run_b=None):
-        cmd = ["docker", "run", "--rm", "-u", f"{os.getuid()}:{os.getgid()}",
-               "-e", "MPLCONFIGDIR=/tmp",
-               "-v", f"{repo}:/repo", "-w", f"/repo/{rel_tool}",
-               PLOT_IMAGE, "python3", "rl_plot.py", "--mode", mode,
-               "--run", run_ref, "--out",
-               os.path.join("/repo", os.path.relpath(out_dir, repo), out_name)]
-        if run_b:
-            cmd += ["--run-b", run_b]
-        subprocess.run(cmd, check=True)
-
-    if args.compare:
-        run_plot("compare", "roofline_compare.png", args.compare[0], args.compare[1])
-    else:
-        ref = args.commit or args.run or "latest"
-        run_plot("roofline", "roofline.png", ref)
-        run_plot("trend", "roofline_trend.png", ref)
-    print(f"plots in {out_dir}")
     return 0
 
 
@@ -181,14 +140,6 @@ def main():
     a.add_argument("--restarts", type=int, default=3)
     a.add_argument("--out")
     a.set_defaults(fn=cmd_ab)
-
-    p = sub.add_parser("plot")
-    p.add_argument("--run")
-    p.add_argument("--commit")
-    p.add_argument("--latest", action="store_true")
-    p.add_argument("--compare", nargs=2, metavar=("RUN_A", "RUN_B"))
-    p.add_argument("--out-dir")
-    p.set_defaults(fn=cmd_plot)
 
     r = sub.add_parser("report")
     r.add_argument("--run", default="latest")

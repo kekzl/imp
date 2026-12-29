@@ -3,7 +3,7 @@ ncu metric groups (base/sass_*/tc_* for prefill, full for decode) at kernel-
 class level: each group is an independent single-pass capture of the SAME
 steady-state window (same --launch-skip/--launch-count), so per-group rates
 (FLOP/s, B/s) are comparable; AI is the ratio of those rates. Shared by
-report/plot/regress/issues. stdlib only."""
+report/regress/issues. stdlib only."""
 import statistics
 
 from rl_classify import TC_OPS_METRICS, SASS_FLOPS, flops_by_dtype

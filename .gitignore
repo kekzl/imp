@@ -110,7 +110,6 @@ _audit/
 tools/roofline/history/raw/**/*.ncu-rep
 tools/roofline/history/raw/**/*.nsys-rep
 tools/roofline/history/raw/**/*.sqlite
-tools/roofline/plots/
 tools/roofline/__pycache__/
 .superpowers/
 # PPL KPI corpus, rebuilt byte-identical by tools/analysis/make_ppl_corpus.sh.
