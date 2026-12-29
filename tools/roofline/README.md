@@ -16,8 +16,6 @@ coverage (legacy-fallback shares) of the imp hot-path kernels on the RTX 5090
 ```bash
 tools/roofline/roofline measure                 # full sweep, 3 restarts (~hours, GPU exclusive)
 tools/roofline/roofline measure --models q8-dense --shapes tg256 --restarts 1   # smoke
-tools/roofline/roofline plot --latest           # roofline.png + roofline_trend.png
-tools/roofline/roofline plot --compare RUN_A RUN_B
 tools/roofline/roofline report --run latest -o audit/roofline_$(date +%Y_%m_%d).md
 tools/roofline/roofline regress --baseline <run_id|sha> --threshold 5
 tools/roofline/roofline issues --run latest     # dry-run; --create files GitHub issues
@@ -57,8 +55,6 @@ no agent session ever has.
     re-parse without re-measure (committed).
   - `raw/<run_id>/*.ncu-rep|*.nsys-rep|*.sqlite` — binary originals,
     **local only** (gitignored; the release check forbids them in the repo).
-- **Plots** (`plot`): matplotlib in the `imp-roofline-plot` container
-  (Dockerfile.plot, host stays clean) — renders exclusively from history.
 - **Report** (`report`): Markdown with the Module-1 table, the Module-2 coverage
   matrix and a prioritized lever list; every number references the run (commit+ts).
   **Lever-list caveat:** shares are measured with `--no-cuda-graphs`; under the
@@ -97,6 +93,6 @@ no agent session ever has.
 
 GPU measurement is LOCAL (CI has no GPU runner). The workflow
 `.github/workflows/roofline.yml` checks only parser/math against the checked-in
-history (re-parse) on each PR and renders plots as an artifact. Baseline pinning:
+history (re-parse) on each PR that touches `tools/roofline/**`. Baseline pinning:
 after merge to main, run `roofline measure` locally + commit the history;
 `regress` runs in the pre-push hook when a baseline is pinned (`history/BASELINE`).

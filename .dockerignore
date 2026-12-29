@@ -47,6 +47,5 @@ prompts/
 docs/launch/
 tools/roofline/history/raw/
 tools/roofline/*/out/
-tools/roofline/plots/
 **/__pycache__/
 **/.pytest_cache/
