@@ -24,6 +24,7 @@
 #include "model/model_arch.h"
 #include "runtime/auto_context_plan.h"
 #include "runtime/config.h"
+#include "runtime/drafter_fit.h"
 #include "runtime/model_source_bytes.h"
 #include "runtime/offload_spec_defaults.h"
 #include "runtime/resolver_estimates.h"
@@ -930,9 +931,27 @@ void resolve_max_seq_len(const InitResolveCtx& c) {
     }
 }
 
+// Before the memory plan: every later reader takes an empty dspark_model as "no drafter". Only this engine's
+// copy of the key is cleared, a swap back to the drafter's model drafts again.
+void resolve_block_drafter(const InitResolveCtx& c) {
+    std::string& dir = c.rc.speculative->dspark_model;
+    if (dir.empty())
+        return;
+    const auto& mc = c.model.config();
+    const std::string why = drafter_target_mismatch(dir, {.d_model = mc.d_model,
+                                                          .vocab_size = mc.vocab_size,
+                                                          .n_layers = mc.n_layers});
+    if (why.empty())
+        return;
+    IMP_LOG_WARN("speculative.dspark_model %s belongs to another model (%s): starting without the drafter",
+                 dir.c_str(), why.c_str());
+    dir.clear();
+}
+
 }  // namespace
 
 void resolve_engine_init(const InitResolveCtx& c, Scheduler* scheduler) {
+    resolve_block_drafter(c);
     // false = override refused and logged (WARN/ERROR); the model keeps its own RoPE.
     (void)apply_rope_override(c.model.config_, c.rc.rope);
     resolve_kv_dtype_policy(c, scheduler);

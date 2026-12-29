@@ -509,6 +509,7 @@ set(IMP_RUNTIME_SOURCES
     src/runtime/lora/lora_rows_bind.cpp
     src/runtime/init/init_resolver.cpp
     src/runtime/init/init_plan.cpp
+    src/runtime/drafter_fit.cpp
     src/runtime/init/init_inkling.cpp
     src/runtime/engine_weight_upload.cpp
     src/runtime/engine_kv_cache_init.cpp
@@ -1362,6 +1363,7 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_kv_slots.cpp
         tests/test_spec_gates.cpp
         tests/test_draft_tree.cpp
+        tests/test_drafter_fit.cpp
         # gemm.dense_l2_prefetch: range list of the side-stream L2 prefetch.
         tests/test_l2_prefetch_ranges.cpp
         # Row 125: sampled constrained verify rows emit the eager tokens; constrainer snapshot / restore.
