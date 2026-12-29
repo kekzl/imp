@@ -4,6 +4,17 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-29
+
+### Changed
+- spec: block drafters draft inside a budgeted think block (Muse-Glimmer-1.5-30B + DFlash2 115 -> 190 tok/s over 8 thinking chats, Qwen4-35B-A3B arithmetic 438 -> 602) (#3751)
+- spec: the W4A16 verify LM head reads its weights once for up to 32 rows (Muse-Glimmer-1.5-30B + DFlash2 196 -> 211 tok/s over 8 thinking chats) (#3752)
+- spec: a drafter give-up without a plain price pauses 32 tokens, not 128 (#3753)
+- spec: DFlash2 verifies a 31-node draft tree (Muse-Glimmer-1.5-30B 211 -> 267 tok/s over 8 thinking chats) (#3754)
+- spec: sampled requests verify the DFlash2 draft tree (Muse-Glimmer-1.5-30B 188 -> 258 tok/s at temperature 0.7) (#3755)
+- deps: Bump grafana/grafana (#3758)
+- spec: DFlash2 on Qwen4-35B-A3B verifies only likely drafts (300 -> 345 tok/s over 8 thinking chats) (#3756)
+
 ## [0.84.0] - 2026-12-25
 
 ### Changed
