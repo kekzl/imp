@@ -227,7 +227,7 @@ static int run_server(int argc, char** argv) {
     // Worker pool sized to COVER CONCURRENT STREAMS, not cores: a streamed completion holds its
     // worker for the whole generation, and the httplib default (max(8,cores-1)) queued the tail
     // of a 32-stream burst 4-7s late (2026-08-25). +8 covers health/admin while every stream slot is held.
-    // Task queue is bounded at exactly one pool's worth; past that httplib closes the connection at
+    // Task queue is bounded at one pool's worth; past that httplib closes a NEW connection at
     // once (AUDIT_ARCH_2026 E-2: an unbounded queue hung 9/10 requests with no timer instead of 429).
     svr.new_task_queue = [&args] {
         const size_t workers = static_cast<size_t>(args.max_concurrent) + 8;
