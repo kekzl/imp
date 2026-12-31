@@ -58,9 +58,6 @@ std::string output_marker_step(OutputMarkerState& st, const OutputMarkerAlias* a
 // thinking block itself, so the block is decoded as nothing. True when the table was changed.
 bool silence_marker_thinking(OutputMarkerAliases& aliases, bool explicit_off);
 
-// Alias text of `id`, nullptr when `id` has none.
-const std::string* output_alias(const OutputMarkerAliases& aliases, int32_t id);
-
 // decode_token / decode with the aliases applied. st carries the open marker across calls; null
 // decodes every alias as its text.
 std::string decode_chat_piece(const imp::Tokenizer& tok, const OutputMarkerAliases& aliases, int32_t id,

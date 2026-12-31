@@ -73,13 +73,6 @@ bool silence_marker_thinking(OutputMarkerAliases& aliases, bool explicit_off) {
     return changed;
 }
 
-const std::string* output_alias(const OutputMarkerAliases& aliases, int32_t id) {
-    for (const auto& a : aliases)
-        if (a.id == id)
-            return &a.text;
-    return nullptr;
-}
-
 namespace {
 
 const OutputMarkerAlias* find_alias(const OutputMarkerAliases& aliases, int32_t id) {
