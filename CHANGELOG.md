@@ -4,6 +4,16 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.85.2] - 2026-12-31
+
+### Changed
+- deps: Bump the docker group across 3 directories with 2 updates (#3757)
+- deps: PCRE2 10.49 -> 10.50 (out-of-bounds write in pcre2_match reachable through client regex patterns), CMake 4.5.1 -> 4.5.2 (#3763)
+- deps: cpp-httplib v0.70.0 -> v0.73.0 (idle keep-alive connections no longer hold a server thread: 14 connections on 9 threads, slowest first answer 5106 ms -> 1 ms) (#3764)
+
+### Internal
+- roofline: remove the plot command, the regression check needs no Python packages (#3762)
+
 ## [0.85.1] - 2026-12-29
 
 ### Fixed
