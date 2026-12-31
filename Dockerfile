@@ -33,8 +33,8 @@ RUN { sed -i 's|archive.ubuntu.com|de.archive.ubuntu.com|g; s|security.ubuntu.co
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         g++ git ninja-build ca-certificates python3 wget ccache libcurl4-openssl-dev libjpeg-turbo8-dev \
-    && wget -qO /tmp/cmake.sh https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.sh \
-    && echo 'dfda9187d1ee3e95f77742365d9387aa7310c3da6ebdcaa793572cd5383cb043  /tmp/cmake.sh' | sha256sum -c - \
+    && wget -qO /tmp/cmake.sh https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-linux-x86_64.sh \
+    && echo 'cef5f959e2d271cf459babe7d6374a735c44343f034c7e5956f6fb583a0a0154  /tmp/cmake.sh' | sha256sum -c - \
     && sh /tmp/cmake.sh --skip-license --prefix=/usr/local \
     && rm /tmp/cmake.sh \
     && rm -rf /var/lib/apt/lists/*
@@ -55,11 +55,11 @@ ENV CUDA_HOME=/usr/local/cuda
 ARG IMP_DEP_GOOGLETEST_TAG=v1.18.0
 ARG IMP_DEP_HTTPLIB_TAG=v0.73.0
 ARG IMP_DEP_NLOHMANN_JSON_TAG=v3.12.0
-ARG IMP_DEP_PCRE2_TAG=pcre2-10.49
+ARG IMP_DEP_PCRE2_TAG=pcre2-10.50
 ARG IMP_DEP_GOOGLETEST_SHA=063de7e9578f82b369302001269680b4b1553359
 ARG IMP_DEP_HTTPLIB_SHA=ed77289bd395e72632b1b6870521cce2a590ad41
 ARG IMP_DEP_NLOHMANN_JSON_SHA=55f93686c01528224f448c19128836e7df245f72
-ARG IMP_DEP_PCRE2_SHA=6f9d7c1373262c541324a16a358785b33ef116cf
+ARG IMP_DEP_PCRE2_SHA=0553d50c83f3862d5100518110f83ff7f7fe3e49
 RUN set -eu; \
     pin() { mkdir -p "$4"; git -C "$4" init -q; git -C "$4" fetch -q --depth=1 "$1" "$3"; \
             git -C "$4" checkout -q FETCH_HEAD; printf '%s %s %s\n' "$1" "$2" "$3" >> /deps/PINS; }; \
