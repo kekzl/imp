@@ -1,8 +1,8 @@
 <!--
 layer: L3
 audience: agents
-verified: 2026-12-05
-commit: 83cc897b
+verified: 2026-12-31
+commit: 99a0dbd62
 -->
 
 # imp test suite
@@ -66,16 +66,13 @@ docker run --rm --gpus all -v $HOME/models:/models imp:test \
 GPU correctness cannot run in CI (no GPU runner), so the suite is gated in
 stages — install the hooks with `make install-hooks`:
 
-- **Stage 1 — pre-commit (GPU), local.** `scripts/pre-commit.hook` runs
-  `make build` (skipped when `imp:test` already carries the tree) and the test
-  modules the staged diff reaches; the full `make test-gpu` (every binary) when
-  the diff touches `include/ src/core src/api CMakeLists *.cmake` or with
-  `IMP_PRECOMMIT_FULL=1`. It fires when staged changes touch
-  `src/ include/ tools/ tests/ CMakeLists/ *.cmake`.
-  This is where the kernel oracles below are actually gated. (`pre-push` keeps
-  the `make verify-fast` perf + peak-VRAM + smoke regression gate — the VRAM gate
-  is the one that fails on a memory regression with flat throughput; it needs `jq`
-  and skips with `IMP_VERIFY_SKIP_VRAM=1`.)
+- **Stage 1 - hooks, local.** `pre-commit` and `pre-push` run `make preflight`
+  (CPU, ~20 s). GPU steps run only with `IMP_HOOK_GPU=1`; without it the hook
+  prints the command it skipped. With it, `pre-commit` runs the test modules the
+  staged diff reaches (`make test-gpu` on core/include/build changes) and
+  `pre-push` runs `make verify-fast` (perf + peak VRAM + smoke; the VRAM gate
+  needs `jq`, `IMP_VERIFY_SKIP_VRAM=1` skips it). What blocks a merge is the
+  `gpu-gates` commit status, posted by `bash scripts/gpu_gates.sh <PR>`.
 - **Stage 2 — CI (CPU).** `.github/workflows/ci.yml` builds everything and runs
   `ctest -L unit` (`test-core` incl. tool-call + Bearer-auth, `test-text`, the
   CPU subset of `test-e2e`) plus the Python mock-API suite. The `gpu`/`perf`

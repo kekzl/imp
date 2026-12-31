@@ -176,7 +176,7 @@ jobs:
             -DIMP_DISABLE_120F_FALLBACK=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            "-DCMAKE_CUDA_COMPILER_LAUNCHER=sh;$PWD/scripts/ci_compile_slot.sh;ccache" \
+            -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
             $(sh scripts/ci_dep_dirs.sh)
           # CMakeLists.txt pins arch=compute_120a,code=sm_120a directly via
           # gencode and sets CMAKE_CUDA_ARCHITECTURES=OFF. IMP_DISABLE_120F_FALLBACK=ON
@@ -194,9 +194,8 @@ jobs:
 
       - name: Build
         if: steps.changes.outputs.code == 'true'
-        # -j$(nproc) = 4: the CUTLASS TUs are gone since 2026-10-31, every TU stays <= 1.27 GB,
-        # scripts/ci_compile_slot.sh only passes the command through. memory.peak is the
-        # container cgroup high-water mark (7.81 GB in run 46064840098).
+        # -j$(nproc) = 4: the CUTLASS TUs are gone since 2026-10-31, every TU stays <= 1.27 GB.
+        # memory.peak is the container cgroup high-water mark (7.81 GB in run 46064840098).
         run: |
           cmake --build build -j"$(nproc)"
           echo "nproc=$(nproc) cgroup memory.peak=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo n/a) B"
@@ -444,8 +443,7 @@ jobs:
   # clang-format-clean, so a rename or edit that merely TOUCHES a wrap-sensitive
   # line gets re-wrapped by clang-format and would red-X otherwise (whole CUDA
   # files are never reformatted, see CLAUDE.md). Flip back to a hard `exit 1`
-  # after a repo-wide format normalization. clang-tidy (the Build job) is advisory
-  # for the same reason.
+  # after a repo-wide format normalization.
   lint:
     name: Lint
     if: github.event_name != 'push'
@@ -693,11 +691,6 @@ jobs:
 
   # ASan + UBSan over the CPU test binaries, including the fuzz corpus (#1621).
   #
-  # Before this job no CI lane ran any sanitizer in any category: ASAN/UBSAN
-  # existed behind a manual `make asan`, the one job that mentions
-  # compute-sanitizer is gated on a GPU runner the owner decided against, and
-  # its memcheck step is `continue-on-error` anyway.
-  #
   # It is what makes the fuzz corpus worth running. Measured against the four
   # reverted parser fixes, per target:
   #
@@ -808,13 +801,8 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
             $(sh scripts/ci_dep_dirs.sh)
-          # IMP_DISABLE_120F_FALLBACK=ON: the option defaults OFF, so this lane
-          # was emitting the compute_120f PTX entry as well as the sm_120a SASS.
-          # The `Build` job measured the second gencode at +53.1% device-compile
-          # time, and this lane can use neither image - the runner has no GPU and
-          # CMakeLists.txt does not sanitize device code ("CUDA code is NOT
-          # sanitized"). The fatbin that ships is assembled and checked by the
-          # `PTX fallback` job, which deliberately leaves the option at OFF.
+          # IMP_DISABLE_120F_FALLBACK=ON (the default): no second gencode (+53.1% device-compile
+          # time). The runner has no GPU and CMakeLists.txt does not sanitize device code.
           ccache -z
           # -j$(nproc) = 4: cold build 1855 -> 1396 s, anon peak 1.88 -> 3.06 GB of 16 GB (runs 46082782818, 46083056552)
           jobs="$(nproc)"

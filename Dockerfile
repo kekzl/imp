@@ -134,7 +134,6 @@ RUN --mount=type=cache,id=imp-ccache,target=/ccache \
               done; \
        fi \
     && ([ -f build/imp-bench ] && cp build/imp-bench /tmp/ || true) \
-    && ([ -f build/test-gdn ] && cp build/test-gdn /tmp/ || true) \
     && if [ "${IMP_KEEP_BUILD_DIR}" != "ON" ]; then rm -rf build; fi
 
 # Release tarball without Docker (roadmap row 55): `docker build --target bundle -o dist .`

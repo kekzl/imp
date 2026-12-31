@@ -33,11 +33,6 @@ struct Lcg {
 };
 
 // Host-side f16 helpers via the CUDA half type (host-callable).
-inline uint16_t f16_bits(half h) {
-    uint16_t b;
-    std::memcpy(&b, &h, 2);
-    return b;
-}
 inline half f16_from_bits(uint16_t b) {
     half h;
     __half_raw r{};
