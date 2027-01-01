@@ -54,6 +54,17 @@ TEST(AttentionDispatchRules, PagedDecodeRefusesMxfp4KvAtHeadDim96) {
 // Heads per CTA by GQA ratio: 16 (Muse-Glimmer-1.5-30B, 32/2 heads) and 12 (Qwen3.8-Flash-Next) are served.
 TEST(AttentionDispatchRules, F16MultitokServesGqaRatio16) {
     EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(128, 16, 0), 4);
+    // Verify rows over one K/V walk: 2 x 32/2 heads = 32 queries per KV head, 1 row stays per row.
+    EXPECT_TRUE(paged_attention_shared_rows_served(2, 128, 32, 2, 16));
+    EXPECT_FALSE(paged_attention_shared_rows_served(1, 128, 32, 2, 16));
+    EXPECT_FALSE(paged_attention_shared_rows_served(9, 256, 32, 2, 16));
+    for (const int rows : {2, 3, 9, 17, 33, 65}) {
+        const SharedRowsPlan p = paged_shared_rows_plan(rows, 32, 2, 90000, 0, 170, 1000);
+        EXPECT_LE(p.threads, 512) << rows;
+        EXPECT_GE(p.groups * (p.threads / 32 / p.pair), rows);  // a warp for every row's 16 heads
+        EXPECT_LE(p.splits * 2 * p.groups, p.tile_steps == 2 ? 340 : 170) << rows;   // one wave
+        EXPECT_EQ(paged_shared_rows_plan(rows, 32, 2, 90000, 0, 170, 3).splits, 3);  // scratch cap
+    }
     EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(256, 12, 0), 2);
     EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(128, 17, 0), 0);
     EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(96, 16, 0), 0);

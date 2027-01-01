@@ -771,7 +771,7 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
         // decode-attn verify route; the grouped rows are incompatible with
         // the linear-draft penalty replication and the MTP row consumer.
         // PLE (n-gram table): its block skips a grouped chunk (layer_extras_ple.cpp served).
-        const bool mc_route_ok = decode_attn_route_ok(model, hybrid, svc_.swa_sizing_active) && !mc_refused &&
+        const bool mc_route_ok = decode_attn_route_ok(svc_, /*mc_on=*/true) && !mc_refused &&
                                  !spec_.mtp().enabled() && model.ngram_table() == nullptr;
         if (draft.empty())
             recycle_draft(spec_.recycle_table(), req, scfg, k, svc_.offload_mgr != nullptr, mc_route_ok,
@@ -805,15 +805,12 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     // (copies of t0 after every real row) are causally invisible to the real
     // rows; their KV entries fall to the same rollback that drops rejected
     // drafts, and the argmax window below stays [0, chunk_len).
-    // SWA-aware sizing: the verify chunk stays EAGER (captured verify bakes
-    // full-context gather grids + a static block-table pointer; the SWA
-    // table rewrites every step). Correctness still requires the SWA table
-    // below.
+    // SWA-aware sizing: captured only on the decode-attention route (row tables at stable
+    // pointers, contents sent per step); the gather route stays eager.
     // Tree: the small-M kernels take 32 rows (Muse-Glimmer-1.5-30B: 32 rows 18.8 ms, 33 rows 45.6 ms).
     const int bucket = ch.tree ? kDraftTreeRows : ver.capture_bucket(ch.chunk_len);
-    st.decode_attn_route = decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
-                                                svc_.swa_sizing_active);
-    ch.capture_on = !svc_.swa_sizing_active &&
+    st.decode_attn_route = decode_attn_route_ok(svc_, ch.mc_on);
+    ch.capture_on = (!svc_.swa_sizing_active || st.decode_attn_route) &&
                     ver.capture_ready(ch.p0 + bucket, bucket, /*paged_attn=*/st.decode_attn_route);
     st.attn_rows_route = attn_rows_route_ok(*svc_.model, st.decode_attn_route, ch.mc_on,
                                             svc_.swa_sizing_active);
@@ -892,6 +889,11 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
         spec_.count_miss();
         return false;
     };
+    if (st.swa_table && state.chunk_decode_attn) {
+        const auto& swa = svc_.kv_manager->swa();
+        if (!send_swa_row_tables(state, ch, swa.table(req.id), swa.first_live_block(ch.p0), vb, stream))
+            return decline();
+    }
     if (ch.tree && !state.chunk_decode_attn)
         return decline();  // the chunk path has no ancestor mask
     if (ctx_tier > ver.capture_ctx_cap() && !state.chunk_decode_attn)

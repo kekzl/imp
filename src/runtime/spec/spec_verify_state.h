@@ -30,7 +30,9 @@ struct VerifyDevPtrs {
 
 // false + "<tag>: <op> failed: ..." at ERROR.
 [[nodiscard]] bool spec_cuda_ok(const char* tag, cudaError_t err, const char* op);
-[[nodiscard]] bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing);
+// The chunk rows ride paged decode attention. Window-only KV (kv_cache.swa_sizing): where the shared walk
+// serves the cache, and not for multi-candidate chunks (no private window blocks).
+[[nodiscard]] bool decode_attn_route_ok(const EngineServices& svc, bool mc_on);
 // Draft-tree rows (speculative.dspark_tree): the dense route on an FP16 cache of a served shape.
 [[nodiscard]] bool tree_route_ok(const EngineServices& svc);
 [[nodiscard]] bool attn_rows_route_ok(const Model& model, bool decode_attn_route, bool mc_on,
@@ -40,5 +42,9 @@ void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
 void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
                             const std::vector<int>& block_table, SpecVerifyBuffers& vb, int ctx_tier,
                             cudaStream_t stream, bool attn_only, const DecodeAttnPlan& step_plan);
+// Window layers' row tables (kv_cache.swa_sizing): sends blocks [first_block, end of the chunk) of every row.
+[[nodiscard]] bool send_swa_row_tables(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
+                                       const std::vector<int>& swa_table, int first_block,
+                                       SpecVerifyBuffers& vb, cudaStream_t stream);
 
 }  // namespace imp

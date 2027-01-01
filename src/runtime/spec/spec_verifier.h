@@ -66,6 +66,10 @@ struct SpecVerifyBuffers {
     int* d_row_ctx_lens = nullptr;  // sub-pointer into d_stage
     VramOwned<int> d_row_block_tables;
     PinnedBuffer h_row_tables_pinned;  // pinned staging, chunk_cap * table_cap (T5b)
+    // Window layers' twin (kv_cache.swa_sizing only), -1 where nothing was sent.
+    VramOwned<int> d_row_block_tables_swa;
+    PinnedBuffer h_row_tables_swa;
+    bool row_tables_swa_cleared = false;
     // What the device tables hold, so an unchanged table is not sent again: rows x ints of the row
     // tables' pinned twin, and d_block_table's content.
     int row_tables_rows = 0;

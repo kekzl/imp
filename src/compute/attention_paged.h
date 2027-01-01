@@ -111,6 +111,9 @@ struct PagedDecodeTensorArgs {
     // Draft-tree rows (paged_attention_decode_tree), device: [0] = KV slot of chunk row 0, [1 + row] = bits
     // of the chunk rows that row attends. Null = every slot below context_lens.
     const int* tree = nullptr;
+    // Every row has the same block table (a verify chunk): one K/V walk may serve them all
+    // (paged_attention_decode_shared_rows). A row of context 1 beside longer ones is padding.
+    bool shared_rows = false;
 };
 
 // Paged attention decode (single query/sequence), F16 KV. v_head_dim: 0=same as head_dim. MLA
@@ -124,6 +127,27 @@ void paged_attention_decode(const PagedDecodeTensorArgs& a);
     return head_dim == 128 && n_kv_heads > 0 && n_heads % (4 * n_kv_heads) == 0;
 }
 void paged_attention_decode_tree(const PagedDecodeTensorArgs& a);
+
+// Rows of one sequence over one staged K/V walk, F16 or NVFP4 KV (attention_paged_shared_rows.cu). False =
+// shape not served, nothing launched. Called by paged_attention_decode / _nvfp4 when shared_rows is set.
+[[nodiscard]] constexpr bool paged_attention_shared_rows_served(int rows, int head_dim, int n_heads,
+                                                                int n_kv_heads, int block_size) {
+    return head_dim == 128 && n_kv_heads > 0 && n_heads % n_kv_heads == 0 &&
+           rows * (n_heads / n_kv_heads) > 16 && rows > 1 && block_size > 0 && block_size % 16 == 0;
+}
+[[nodiscard]] bool paged_attention_decode_shared_rows(const PagedDecodeTensorArgs& a, bool nvfp4);
+// F16 verify chunks with a kernel of their own: draft-tree rows, rows over one K/V walk. false = not served.
+[[nodiscard]] bool paged_attention_decode_verify_rows(const PagedDecodeTensorArgs& a);
+struct SharedRowsPlan {
+    int groups = 1;      // CTAs the rows are spread over
+    int pair = 1;        // warps per 16 queries
+    int threads = 0;     // per CTA
+    int tile_steps = 4;  // 16-token steps per staged tile
+    int splits = 1;
+};
+[[nodiscard]] SharedRowsPlan paged_shared_rows_plan(int rows, int n_heads, int n_kv_heads,
+                                                    int max_context_len, int window, int num_sms,
+                                                    int split_cap);
 
 // Token-tiled FP8 split-K kernel (attention_paged_fp8_tile.cu). Dispatched from
 // paged_attention_decode_fp8 for head_dim=128 / block_size % 16 == 0; writes the same

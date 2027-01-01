@@ -85,11 +85,13 @@ void AttnLayerPass::decode_attend(const InferenceState& sub_state, int sub_n, in
                                      .q8_epi = &q8_epi,
                                      .splitk = {.ptr = ex.svc_.qscratch.splitk.data(),
                                                 .size = ex.svc_.qscratch.splitk_size},
-                                     .tree = sub_state.attn_tree};
+                                     .tree = sub_state.attn_tree,
+                                     .shared_rows = sub_state.chunk_rows_share_kv};
     PagedDecodeTensorArgs sel = full;
     sel.block_tables = attn_bt;
     sel.context_lens = attn_ctx_lens;
     sel.max_blocks_per_seq = attn_max_blocks;
+    sel.shared_rows = full.shared_rows && attn_bt == sub_block_tables;  // a sparse selection is per row
     decode_paged_kernel(cache_dtype, full, sel, cache, kv_layer, attn_max_ctx, vhd, sub_k);
     if (attn_sinks && !paged_attention_applies_sinks(cache_dtype)) {
         static LogOnce warned_sinks_kv;

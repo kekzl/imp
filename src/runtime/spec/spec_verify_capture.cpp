@@ -354,9 +354,18 @@ bool spec_cuda_ok(const char* tag, cudaError_t err, const char* op) {
     return true;
 }
 
-// Dense, non-MoE, non-MLA, no SWA sizing: the chunk rows can ride the batched-decode attention (#964).
-bool decode_attn_route_ok(const Model& model, bool hybrid, bool swa_sizing) {
-    return !hybrid && !model.profile().is_moe && !model.config().is_mla() && !swa_sizing;
+// Dense, non-MoE, non-MLA: the chunk rows can ride the batched-decode attention (#964).
+bool decode_attn_route_ok(const EngineServices& svc, bool mc_on) {
+    const ModelConfig& mc = svc.model->config();
+    if (svc.ssm_state != nullptr || svc.model->profile().is_moe || mc.is_mla())
+        return false;
+    if (!svc.swa_sizing_active)
+        return true;
+    const KVCache* kv = svc.kv_cache;
+    return !mc_on && kv != nullptr && (kv->qtype() == QType::F16 || kv->qtype() == QType::NVFP4) &&
+           mc.head_dim_per_layer.empty() && mc.n_kv_heads_per_layer.empty() &&
+           paged_attention_shared_rows_served(33, kv->head_dim(), mc.n_heads, kv->n_kv_heads(),
+                                              kv->block_size());
 }
 
 bool tree_route_ok(const EngineServices& svc) {
@@ -365,8 +374,8 @@ bool tree_route_ok(const EngineServices& svc) {
     return sc.dspark_tree > 0 && !sc.dspark_model.empty() && !sc.token_recycling && svc.kv_cache != nullptr &&
            svc.kv_cache->qtype() == QType::F16 && mc.head_dim_per_layer.empty() &&
            mc.n_kv_heads_per_layer.empty() && svc.rc.attention->sparse_topk_tokens <= 0 &&
-           !svc.model->profile().learned_attn_sinks &&
-           decode_attn_route_ok(*svc.model, svc.ssm_state != nullptr, svc.swa_sizing_active) &&
+           !svc.model->profile().learned_attn_sinks && !svc.swa_sizing_active &&
+           decode_attn_route_ok(svc, /*mc_on=*/false) &&
            paged_attention_tree_served(svc.kv_cache->head_dim(), mc.n_heads, svc.kv_cache->n_kv_heads());
 }
 
@@ -393,6 +402,7 @@ void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
     state.attn_row_block_tables = nullptr;  // bind_decode_attn_route sets them for this verify only
     state.attn_row_ctx_lens = nullptr;
     state.attn_row_max_blocks = 0;
+    state.chunk_rows_share_kv = false;
     state.kv_slots = nullptr;
     state.attn_tree = nullptr;
     state.attn_row_plan = {};
@@ -467,6 +477,7 @@ void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk
             return;
         }
         state.chunk_decode_attn = true;
+        state.chunk_rows_share_kv = !ch.mc_on && !ch.tree;
         state.n_sequences = ch.chunk_pad;
         state.context_lens = d_row_ctx_lens;
         state.block_tables = d_row_tables;
@@ -484,6 +495,36 @@ void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk
     }
     // On H2D failure the state keeps the plain single-sequence chunk
     // fields and the FA2 prefill path serves the forward (correct, slow).
+}
+
+bool send_swa_row_tables(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
+                         const std::vector<int>& swa_table, int first_block, SpecVerifyBuffers& vb,
+                         cudaStream_t stream) {
+    // A tile read starts up to 4 blocks below the window; those entries must be this sequence's.
+    const int begin = std::max(first_block - 8, 0);
+    const int end = std::min((ch.ctx_len + ch.kv_bs - 1) / ch.kv_bs, static_cast<int>(swa_table.size()));
+    if (vb.d_row_block_tables_swa.get() == nullptr || begin >= end)
+        return false;
+    if (!vb.row_tables_swa_cleared) {  // entries never sent read as holes
+        const size_t bytes = static_cast<size_t>(vb.chunk_cap) * vb.table_cap * sizeof(int);
+        if (!spec_cuda_ok("spec-ngram", cudaMemsetAsync(vb.d_row_block_tables_swa.get(), 0xFF, bytes, stream),
+                          "window row tables clear"))
+            return false;
+        vb.row_tables_swa_cleared = true;
+    }
+    auto* const h = vb.h_row_tables_swa.as<int32_t>();
+    for (int i = 0; i < ch.chunk_pad; ++i)
+        std::copy(swa_table.begin() + begin, swa_table.begin() + end,
+                  h + (static_cast<size_t>(i) * vb.table_cap) + begin);
+    const size_t pitch = static_cast<size_t>(vb.table_cap) * sizeof(int32_t);
+    if (!spec_cuda_ok("spec-ngram",
+                      cudaMemcpy2DAsync(vb.d_row_block_tables_swa.get() + begin, pitch, h + begin, pitch,
+                                        static_cast<size_t>(end - begin) * sizeof(int32_t), ch.chunk_pad,
+                                        cudaMemcpyHostToDevice, stream),
+                      "window row tables H2D"))
+        return false;
+    state.block_tables_swa = vb.d_row_block_tables_swa.get();
+    return true;
 }
 
 }  // namespace imp

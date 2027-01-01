@@ -373,6 +373,7 @@ set(IMP_COMPUTE_SOURCES
     src/compute/attention_paged_nvfp4_mma.cu
     src/compute/attention_paged_f16_multitok.cu
     src/compute/attention_paged_f16_tree.cu
+    src/compute/attention_paged_shared_rows.cu
     src/compute/attention_paged_fp8_tile.cu
     src/compute/attention_paged_int8.cu
     src/compute/attention_paged_int4.cu
@@ -1746,6 +1747,7 @@ if(IMP_BUILD_TESTS)
         tests/test_attention_ra2.cu
         tests/test_paged_attention.cpp
         tests/test_paged_attention_tree.cpp
+        tests/test_paged_attention_shared_rows.cpp
         tests/test_attention_paged_oracle.cpp
         tests/test_qsa_indexer.cpp
         tests/test_attention_paged_reduce.cpp
@@ -2006,6 +2008,7 @@ if(IMP_BUILD_TESTS)
         tests/test_gemv_hot_cold_bench.cu
         tests/bench/test_attention_fmha_hd512_bench.cpp
         tests/bench/test_attention_paged_oracle_bench.cpp
+        tests/bench/test_paged_shared_rows_bench.cpp
         tests/bench/test_fmha_fp8_bench.cpp
         tests/bench/test_fp8_gemm_bench.cu
         tests/bench/test_fp8_gemm_smallm_bench.cpp
