@@ -16,7 +16,7 @@ RTX 5090, `imp-server` defaults (F16 KV), one greedy stream, 400 tokens per requ
 | 76.7k, plain | 65.8 | 88.8 |
 | 76.7k, rewrite a file, n-gram drafts | 125.5 | 196.7 |
 
-- `attention_paged_f16_multitok.cu` refused GQA ratios above 8; Muse has 32/2 heads, so each Q head read the K/V by itself. Up to 16 now, 4 heads per CTA. Same path: Qwen3.8-Flash-Next (24/2) with F16 KV, checked against the fp64 reference only.
+- `attention_paged_f16_multitok.cu` refused GQA ratios above 8; Muse has 32/2 heads, so each Q head read the K/V by itself. Up to 16 now, 4 heads per CTA. Same path: Qwen3.8-Flash-Next (24/2, hd 256) with F16 KV, kernel bench at 2051 tokens 19.4 -> 11.3 us (1 row), 180 -> 76 (16 rows), 373 -> 176 (32 rows); no model run.
 - `PagedF16Decode.ServingShapeMicrobench`, 32/2 heads, hd 128, all rows on one K/V (`IMP_F16_BENCH_SHARED=1`), us per launch, `IMP_F16_BENCH_MULTITOK` 1 -> 4:
 
 | Rows | 2048 tokens | 32000 | 90000 |
