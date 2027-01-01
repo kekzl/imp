@@ -212,15 +212,12 @@ bool SpecDecoder::dspark_time_poor(Request& req, std::chrono::steady_clock::time
     ++req.spec_win_verifies;
     if (req.spec_win_verifies < (req.spec_win_established ? 32 : 8))
         return false;
-    // The plain burst priced a context within 4096 tokens of this one, else unknown: a plain step slows with
-    // the context (291.5 tok/s at 41 prompt tokens, 289.1 at 4602).
-    const int ctx = req.context_len();
-    const bool near = ctx - plain_ctx_ <= 4096 && plain_ctx_ - ctx <= 4096;
+    const double plain_ms = plain_ms_near_(req.context_len());
     const bool stop = spec_time_stop({.verifies = req.spec_win_verifies,
                                       .win_ms = spec_clock_ms() - req.spec_win_t0_ms,
                                       .win_tokens = out - req.spec_win_pos,
-                                      .plain_ms_per_tok = near ? plain_ms_per_tok_ : 0.0});
-    req.spec_rearm_after = spec_giveup_burst(stop, near && plain_ms_per_tok_ > 0.0);
+                                      .plain_ms_per_tok = plain_ms});
+    req.spec_rearm_after = spec_giveup_burst(stop, plain_ms > 0.0);
     req.spec_win_established = true;
     req.spec_win_verifies = 0;
     return stop;

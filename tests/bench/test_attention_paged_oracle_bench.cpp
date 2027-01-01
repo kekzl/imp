@@ -21,7 +21,7 @@ namespace imp {
 
 // F16 paged decode microbench (default KV dtype for Q8_0 GGUFs / unquantized checkpoints):
 // IMP_F16_BENCH_{BATCH=32,CTX=1100,HEADS=32,KV_HEADS=8,HD=128}. Split-K scratch registered
-// like the engine. Timing only.
+// like the engine. IMP_F16_BENCH_SHARED=1: every row reads the same K/V (a verify chunk). Timing only.
 TEST(PagedF16Decode, ServingShapeMicrobench) {
     auto env_int = [](const char* k, int d) {
         const char* v = std::getenv(k);
@@ -36,7 +36,8 @@ TEST(PagedF16Decode, ServingShapeMicrobench) {
     process_diag_set_paged_f16_hpc(env_int("IMP_F16_BENCH_HPC", 0));
     const float scale = 1.0f / std::sqrt((float)head_dim);
     const int blocks_per_seq = (kv_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    const int num_blocks = batch * blocks_per_seq;
+    const bool shared = env_int("IMP_F16_BENCH_SHARED", 0) != 0;
+    const int num_blocks = (shared ? 1 : batch) * blocks_per_seq;
     const size_t q_elems = (size_t)batch * n_heads * head_dim;
     const size_t kv_elems = (size_t)num_blocks * BLOCK_SIZE * n_kv_heads * head_dim;
     cudaStream_t stream;
@@ -48,7 +49,7 @@ TEST(PagedF16Decode, ServingShapeMicrobench) {
     std::vector<int> bt((size_t)batch * blocks_per_seq), ctx(batch, kv_len);
     for (int b = 0; b < batch; b++)
         for (int i = 0; i < blocks_per_seq; i++)
-            bt[(size_t)b * blocks_per_seq + i] = b * blocks_per_seq + i;
+            bt[(size_t)b * blocks_per_seq + i] = ((shared ? 0 : b) * blocks_per_seq) + i;
     void* d_q = up(Qh.data(), q_elems * sizeof(half));
     void* d_k = up(Kc.data(), kv_elems * sizeof(half));
     void* d_v = up(Vc.data(), kv_elems * sizeof(half));

@@ -4,6 +4,30 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2027-01-01 · Muse-Glimmer-1.5-30B at 76k context: plain 64.6 -> 88.6 tok/s, code rewrite with n-gram drafts 125.5 -> 196.6
+
+RTX 5090, `imp-server` defaults (F16 KV), one greedy stream, 400 tokens per request, v0.85.2 image against this tree, one start each, decode tok/s = 399 / (total - ttft) from the server log. The texts of all 12 request pairs are identical.
+
+| Prompt | v0.85.2 | now |
+|---|---:|---:|
+| 12.6k, prose | 90.5 | 98.7 |
+| 13.7k, rewrite a file, n-gram drafts | 257.7 | 303.4 |
+| 75.6k, prose | 64.6 | 88.5 |
+| 76.7k, plain | 65.8 | 88.8 |
+| 76.7k, rewrite a file, n-gram drafts | 125.5 | 196.7 |
+
+- `attention_paged_f16_multitok.cu` refused GQA ratios above 8; Muse has 32/2 heads, so each Q head read the K/V by itself. Up to 16 now, 4 heads per CTA. Same path: Qwen3.8-Flash-Next (24/2) with F16 KV, checked against the fp64 reference only.
+- `PagedF16Decode.ServingShapeMicrobench`, 32/2 heads, hd 128, all rows on one K/V (`IMP_F16_BENCH_SHARED=1`), us per launch, `IMP_F16_BENCH_MULTITOK` 1 -> 4:
+
+| Rows | 2048 tokens | 32000 | 90000 |
+|---:|---:|---:|---:|
+| 1 | 13.8 -> 9.0 | 136.1 -> 40.1 | 371.6 -> 112.1 |
+| 9 | 69.6 -> 25.9 | 996.7 -> 349.2 | 2774.6 -> 966.6 |
+| 28 | 185.7 -> 89.2 | 2774.8 -> 1267.5 | 7775.6 -> 3511.1 |
+
+- A lone verify whose rows ride paged decode attention is captured up to `max_seq_len` (was 32768). Its share of the gain was not measured apart.
+- N-gram drafts stop when 8 (later 32) verifies cost more per token than plain decode within 4096 tokens of this context. Tables with changed numbers at 76.5k (12 of 127 and 9 of 126 drafts accepted): stopped after 8 verifies, 87.9 / 87.5 tok/s against 88.8 without drafts.
+
 ## 2026-12-27 · DFlash2 on Qwen4-35B-A3B verifies only likely drafts: 300 -> 345 tok/s over 8 thinking chats
 
 RTX 5090 with foreign CPU builds running (load 10-18; the same chats read 379 tok/s on a quiet host), `imp-server`, `speculative.dspark_model=/models/Qwen4-35B-A3B-Dflash2`, one greedy stream, 400 tokens per chat, decode tok/s, one dev build, `speculative.dspark_min_p` 0 / 0.4 / 0.4 / 0 on alternating server starts.

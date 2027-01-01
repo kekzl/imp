@@ -666,44 +666,13 @@ void mtp_verify_econ(MtpBind& b, const cfg::Speculative& scfg, int emitted, int 
     }
 }
 
-// Acceptance economics: structured-but-mutating content (number tables,
-// counters) produces plenty of suffix matches whose continuations are
-// always wrong; pure miss counting never triggers there while every
-// step pays a full verify chunk for 1 emitted token. After a fair
-// sample, an acceptance rate below 15% can't amortize the verify cost;
-// hand the request back to the async loop.
-void judge_spec_giveup(Request& req, const cfg::Speculative& scfg, bool offload, bool dspark,
-                       bool time_poor) {
-    const SpecEconVerdict econ = spec_economics({req.spec_verifies, req.spec_drafted, req.spec_accepted,
-                                                 req.spec_emitted, dspark, cfg::kDsparkMinEmit});
-    const bool acceptance_poor = econ.stop || time_poor;
-    // Layer offload: a verify costs one streamed pass like a decode step (190.5 vs 188.6 ms), nothing to
-    // amortize.
-    if (!req.spec_ngram_given_up && scfg.give_up_after > 0 && !offload &&
-        (acceptance_poor || req.spec_consecutive_misses >= scfg.give_up_after)) {
-        req.spec_ngram_given_up = true;
-        req.spec_last_giveup_pos = static_cast<int>(req.output_tokens.size());
-        req.spec_giveup_ms = spec_clock_ms();
-        if (!time_poor)
-            req.spec_rearm_after = cfg::kSpecBurst;
-        if (econ.stop && econ.final)
-            req.spec_acceptance_doomed = true;  // n-gram economics verdict is final
-        IMP_LOG_INFO(
-            "spec-ngram: req %d gave up (%s: verifies=%d accepted=%lld/%lld misses=%d) — "
-            "re-enabling async graph loop",
-            req.id,
-            time_poor         ? "slower than plain decode"
-            : acceptance_poor ? "acceptance-poor"
-                              : "draft-poor",
-            req.spec_verifies, req.spec_accepted, req.spec_drafted, req.spec_consecutive_misses);
-    }
-}
 }  // namespace
 
 SpecVerifyDriver::Verdict SpecVerifyDriver::verify(Step& st, std::shared_ptr<Request>& req,
                                                    cudaStream_t stream, int min_draft) {
     const auto& scfg = *svc_.rc.speculative;
     st.t0 = std::chrono::steady_clock::now();  // includes the wait for a draft chain still in flight
+    spec_.price_miss_burst(*req);
     draft_(st, *req);
     const auto& draft = st.nd.tokens;
     const bool mc_on = !st.mc.empty();
@@ -722,9 +691,10 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::verify(Step& st, std::shared_ptr<Req
         // this request: a burst desyncs the MTP cache for the rest of the
         // generation (#847 sync gate). kBurst = Engine launches the burst
         // (true when it launched); kDeclined = no usable draft, normal decode step.
-        return !req->spec_ngram_given_up && !spec_.mtp().holds_eager(*req) && burst_launch_ok(*req)
-                   ? Verdict::kBurst
-                   : Verdict::kDeclined;
+        if (req->spec_ngram_given_up || spec_.mtp().holds_eager(*req) || !burst_launch_ok(*req))
+            return Verdict::kDeclined;
+        SpecDecoder::mark_miss_burst(*req);
+        return Verdict::kBurst;
     }
     if (!plan_(st, *req, stream) || !bind_(st, *req, stream))
         return Verdict::kDeclined;
@@ -841,9 +811,10 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
     // below.
     // Tree: the small-M kernels take 32 rows (Muse-Glimmer-1.5-30B: 32 rows 18.8 ms, 33 rows 45.6 ms).
     const int bucket = ch.tree ? kDraftTreeRows : ver.capture_bucket(ch.chunk_len);
-    ch.capture_on = !svc_.swa_sizing_active && ver.capture_ready(ch.p0 + bucket, bucket);
     st.decode_attn_route = decode_attn_route_ok(*svc_.model, svc_.ssm_state != nullptr,
                                                 svc_.swa_sizing_active);
+    ch.capture_on = !svc_.swa_sizing_active &&
+                    ver.capture_ready(ch.p0 + bucket, bucket, /*paged_attn=*/st.decode_attn_route);
     st.attn_rows_route = attn_rows_route_ok(*svc_.model, st.decode_attn_route, ch.mc_on,
                                             svc_.swa_sizing_active);
     // A captured verify bakes the split plan of each attention row: rows with two step plans run eager.
@@ -862,7 +833,7 @@ bool SpecVerifyDriver::plan_(Step& st, Request& req, cudaStream_t stream) {
 
     const auto [chunk_cap, table_cap] = staging_caps(ch, static_cast<int>(block_table.size()),
                                                      ch.capture_on ? ver.capture_bucket_max() : 0,
-                                                     ver.capture_ctx_cap());
+                                                     ver.capture_ctx_cap(st.decode_attn_route));
     if (!ver.ensure_buffers(chunk_cap, table_cap)) {
         spec_.count_miss();
         return false;
@@ -903,7 +874,7 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
     }
 
     InferenceState& state = st.state;
-    const int ctx_tier = ch.capture_on ? ver.capture_ctx_tier(ch.ctx_len) : 0;
+    const int ctx_tier = ch.capture_on ? ver.capture_ctx_tier(ch.ctx_len, st.decode_attn_route) : 0;
     const VerifyDevPtrs dev{vb.d_tokens,
                             vb.d_positions,
                             vb.d_block_table.get(),
@@ -923,6 +894,8 @@ bool SpecVerifyDriver::bind_(Step& st, Request& req, cudaStream_t stream) {
     };
     if (ch.tree && !state.chunk_decode_attn)
         return decline();  // the chunk path has no ancestor mask
+    if (ctx_tier > ver.capture_ctx_cap() && !state.chunk_decode_attn)
+        return decline();  // the chunk path's K/V gather scratch ends at capture_ctx_cap
     if (ch.mc_on) {
         // The grouped chunk is only correct with per-row tables engaged.
         if (!state.chunk_decode_attn)
@@ -1139,8 +1112,12 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
                                           .mask_sum_ms = st.mask_ms,
                                           .mask_max_ms = st.mask_max_ms}))
         spec_.mtp().unbind("masked verify slower than eager");
-    judge_spec_giveup(*req, scfg, svc_.offload_mgr != nullptr, spec_.dspark_on(),
-                      spec_.dspark_time_poor(*req, st.t0, emitted));
+    // N-gram drafts stop on time only where the plain loop takes over; a deterministic run never reads a
+    // clock.
+    const bool ngram_timed = !spec_.dspark_on() && !st.draft_from_mtp && !svc_.rc.runtime.deterministic &&
+                             !spec_.mtp().holds_eager(*req) && burst_launch_ok(*req);
+    spec_.judge_giveup(*req, ngram_timed ? spec_.ngram_time_poor(*req, wall_ms, emitted)
+                                         : spec_.dspark_time_poor(*req, st.t0, emitted));
 }
 
 // The graph-captured verify (#847) lives in spec/spec_verify_capture.cpp.

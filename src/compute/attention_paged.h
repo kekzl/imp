@@ -174,8 +174,8 @@ int paged_attention_nvfp4_multitok_heads_per_cta(int head_dim, int n_q_per_kv, i
 [[nodiscard]] bool paged_attention_splitk_fp8_multitok_gqa_launch(const PagedDecodeArgs& a);
 int paged_attention_fp8_multitok_heads_per_cta(int head_dim, int n_q_per_kv, int requested);
 
-// F16 decode, 4 tokens/warp iteration, heads_per_cta Q heads/CTA sharing KV loads (HD=128/256,
-// GQA ratio 1..8). Called when the knob is on, split-K is off and n_sinks==0; heads_per_cta
+// F16 decode, 4 tokens/warp iteration, heads_per_cta Q heads/CTA sharing KV loads (HD=64/128/256/512,
+// GQA ratio 1..16). Called when the knob is on, split-K is off and n_sinks==0; heads_per_cta
 // 0=auto (largest of 4/2/1 dividing the ratio, HD=256 caps at 2). Returns false otherwise.
 [[nodiscard]] bool paged_attention_decode_f16_multitok_launch(const PagedDecodeArgs& a);
 

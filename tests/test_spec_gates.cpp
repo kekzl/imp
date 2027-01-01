@@ -148,6 +148,17 @@ TEST(SpecGates, TimeStopPricesAWindowAgainstPlainDecode) {
     EXPECT_EQ(imp::spec_giveup_burst(false, false), 128);
 }
 
+// N-gram window, Muse-Glimmer-1.5-30B at 80k+: 157.6 ms and 9.01 tokens per verify, plain 60.7 tok/s.
+TEST(SpecGates, NgramTimeStopNeedsAMeasuredPlainSpeed) {
+    EXPECT_TRUE(imp::spec_ngram_time_stop(
+        {.verifies = 8, .win_ms = 1260.8, .win_tokens = 72, .plain_ms_per_tok = 16.47}));
+    EXPECT_FALSE(imp::spec_ngram_time_stop({.verifies = 8, .win_ms = 1260.8, .win_tokens = 72}));
+    EXPECT_FALSE(imp::spec_ngram_time_stop({.verifies = 8, .win_ms = 1260.8, .win_tokens = 8}));
+    // Up to 32k: 36.8 ms and 7.31 tokens per verify, plain 88.3 tok/s.
+    EXPECT_FALSE(imp::spec_ngram_time_stop(
+        {.verifies = 8, .win_ms = 294.4, .win_tokens = 58, .plain_ms_per_tok = 11.33}));
+}
+
 TEST(SpecGates, HybridSlabMatchesOnlyAtTheCommittedRow) {
     const int K = 16;
     for (int j = 0; j <= K; ++j)
