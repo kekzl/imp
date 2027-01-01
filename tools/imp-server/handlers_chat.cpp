@@ -177,9 +177,23 @@ void map_anthropic_effort_(ServerState& state, const json& anth_body, json& oai_
         return;
     std::vector<std::string> values;
     std::string disabled = "low";
+    bool muse = false;
     if (std::unique_lock<std::timed_mutex> lock(state.mtx, kObservabilityLockTimeout); lock.owns_lock()) {
         values = state.chat_tpl.reasoning_effort_values();
         disabled = state.disabled_thinking_effort;
+        muse = state.have_template && state.chat_tpl.family() == imp::ChatTemplateFamily::MUSE;
+    }
+    // Muse without calls skips reasoning (handlers_chat_core.cpp); the conversation's effort stays.
+    if (muse && anth::thinking_disabled(anth_body) &&
+        (oai_body.value("tools", json::array()).empty() ||
+         oai_body.value("tool_choice", json("auto")) == "none")) {
+        oai_body["enable_thinking"] = false;
+        const std::string effort = anth::requested_effort(anth_body);
+        if (effort.empty())
+            oai_body.erase("reasoning_effort");
+        else
+            oai_body["reasoning_effort"] = anth::nearest_reasoning_effort(effort, values);
+        return;
     }
     oai_body["reasoning_effort"] =
         anth::thinking_disabled(anth_body)

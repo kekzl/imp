@@ -400,8 +400,11 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
             ctx.params.repetition_penalty = 1.05f;
     }
 
-    // Build tool definitions for Jinja2-native tool calling
-    if (ctx.params.has_tools && ctx.snap.have_template && ctx.snap.chat_tpl.supports_tools()) {
+    if (!ctx.params.has_tools && ctx.params.cfg_scale > 1.0f)
+        ctx.params.tools.clear();  // the guidance shadow prompt renders without tools
+    // Build tool definitions for Jinja2-native tool calling. tool_choice "none" renders them too (vLLM's
+    // default): without them an agent's side request shared 6704 of 84782 prompt tokens with its chat.
+    if (ctx.snap.have_template && ctx.snap.chat_tpl.supports_tools()) {
         for (const auto& t : ctx.params.tools) {
             if (t.contains("function") && t["function"].is_object()) {
                 imp::ToolFunction tf;
@@ -499,12 +502,19 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
     // Harmony: suppress_thinking makes the template end on <|channel|>final<|message|>, only for a
     // whole-reply constraint. gpt-oss cannot skip analysis: prefilled final, it wrote its reasoning
     // into content (3/18 replies vs 0/18 at effort low). Thinking off = effort low, reasoning dropped.
-    // Muse Glimmer the same way: its template has no off, "low" is the least it can ask for.
+    // Muse Glimmer with tools the same way: its template has no off, "low" is the least it can ask for.
     if (imp::server::channel_protocol(ctx.snap.tpl_family)) {
-        ctx.snap.suppress_thinking = harmony_final_only(ctx);
         ctx.snap.hide_reasoning =
             (ctx.params.enable_thinking_set && !ctx.params.enable_thinking_requested) || budget_disables_thinking;
-        if (ctx.snap.hide_reasoning && ctx.params.reasoning_effort.empty())
+        // Muse without calls answers from "to=user" on. The effort line sits before the conversation: a reply
+        // that skips reasoning renders the one of the other turns, or the whole chat misses the prefix cache.
+        const bool effort_off = effort_none || ctx.params.reasoning_effort == "off";
+        const bool muse_off = ctx.snap.tpl_family == imp::ChatTemplateFamily::MUSE && !ctx.params.has_tools &&
+                              (ctx.snap.hide_reasoning || effort_off);
+        if (muse_off && effort_off)
+            ctx.params.reasoning_effort.clear();
+        ctx.snap.suppress_thinking = harmony_final_only(ctx) || muse_off;
+        if (ctx.snap.hide_reasoning && !ctx.snap.suppress_thinking && ctx.params.reasoning_effort.empty())
             ctx.params.reasoning_effort = "low";
     }
     // Marker-protocol thinkers (Inkling2) open the thinking block themselves, at effort "none" too (42
@@ -582,8 +592,7 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         else
             ctx.snap.tokens.clear();
         if (ctx.snap.tokens.empty()) {
-            if (ctx.params.has_tools)
-                append_tool_prompt_(ctx, msgs);
+            append_tool_prompt_(ctx, msgs);
             ctx.snap.tokens = ctx.snap.chat_tpl.apply(*ctx.snap.tok, msgs, ctx.snap.suppress_thinking,
                                                       force_thinking, ctx.snap.reasoning_effort);
         }
@@ -627,10 +636,8 @@ bool snapshot_state_and_tokenize_(httplib::Response& res, ServerState& state, Ch
         }
     } else if (ctx.snap.have_template) {
         // No tools, or no Jinja2 support — inject text-based tool prompt if tools present
-        if (ctx.params.has_tools) {
-            if (append_tool_prompt_(ctx, ctx.params.chat_msgs) && ctx.params.cache_prefix_messages >= 0)
-                ctx.params.cache_prefix_messages++;  // boundary shifts with the inserted system turn
-        }
+        if (append_tool_prompt_(ctx, ctx.params.chat_msgs) && ctx.params.cache_prefix_messages >= 0)
+            ctx.params.cache_prefix_messages++;  // boundary shifts with the inserted system turn
         ctx.snap.tokens = ctx.snap.chat_tpl.apply(*ctx.snap.tok, ctx.params.chat_msgs,
                                                   ctx.snap.suppress_thinking, force_thinking,
                                                   ctx.snap.reasoning_effort);

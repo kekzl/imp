@@ -75,6 +75,8 @@ private:
 // thinking.type disabled or between_tools: reasoning_effort "none" (enable_thinking=false), or the
 // disabled_thinking_effort() fallback, as vLLM maps it.
 bool thinking_disabled(const json& anth_body);
+// output_config.effort, "" when absent.
+std::string requested_effort(const json& anth_body);
 
 // vLLM DisabledThinkingEffortResolver: "none", else "low" when the renderer rejects "none" (Harmony,
 // an empty render) or renders it like a thinking effort (render(low..max) == render(none)).

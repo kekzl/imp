@@ -69,6 +69,23 @@ class TestToolCalling:
         # Should NOT have tool_calls
         assert msg.get("tool_calls") is None or len(msg.get("tool_calls", [])) == 0
 
+    def test_tool_choice_none_keeps_the_prompt(self, client, model):
+        """tool_choice=none renders the same tool definitions as auto: one prompt prefix, one cache."""
+        def prompt_tokens(**extra):
+            r = client.post("/v1/chat/completions", json={
+                "model": model,
+                "messages": [{"role": "user", "content": "What's the weather?"}],
+                "max_tokens": 1,
+                "temperature": 0,
+                **extra,
+            })
+            assert r.status_code == 200
+            return r.json()["usage"]["prompt_tokens"]
+
+        auto = prompt_tokens(tools=[WEATHER_TOOL], tool_choice="auto")
+        assert prompt_tokens(tools=[WEATHER_TOOL], tool_choice="none") == auto
+        assert prompt_tokens() < auto
+
     def test_tool_call_finish_reason(self, client, model):
         """tool_choice=required with tool_calls must have finish_reason='tool_calls'.
 
