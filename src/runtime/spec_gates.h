@@ -147,6 +147,13 @@ constexpr bool spec_time_stop(const SpecTimeEcon& s) {
     return s.win_ms > s.plain_ms_per_tok * static_cast<double>(s.win_tokens);
 }
 
+// N-gram drafts on wall time: the same window over the verify steps alone, judged only against a measured
+// plain speed (a miss burst or a give-up burst). Muse-Glimmer-1.5-30B above 80k: 157.6 ms per verify, 9.01
+// tokens.
+constexpr bool spec_ngram_time_stop(const SpecTimeEcon& s) {
+    return s.plain_ms_per_tok > 0.0 && spec_time_stop(s);
+}
+
 // Plain tokens after a give-up. A window judged by the 2.7 rule only stops to learn the plain speed, so it
 // pauses briefly: Muse-Glimmer-1.5-30B stopped at 8.0 ms per token against 10.1 plain.
 constexpr int spec_giveup_burst(bool time_poor, bool plain_known) {

@@ -187,7 +187,7 @@ void launch_f16_splitk_multitok(const half* Q, const half* K_cache, const half* 
 int paged_attention_f16_multitok_heads_per_cta(int head_dim, int n_q_per_kv, int requested) {
     if (head_dim != 64 && head_dim != 128 && head_dim != 256 && head_dim != 512)
         return 0;
-    if (n_q_per_kv < 1 || n_q_per_kv > 8)
+    if (n_q_per_kv < 1 || n_q_per_kv > 16)
         return 0;
     // Heads per CTA: the largest of 4 / 2 / 1 that divides the GQA ratio, or
     // the caller's choice when it divides. HD=256 caps at 2, HD=512 at 2 (register budget).

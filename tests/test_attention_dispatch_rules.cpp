@@ -51,6 +51,14 @@ TEST(AttentionDispatchRules, PagedDecodeRefusesMxfp4KvAtHeadDim96) {
     EXPECT_FALSE(paged_attention_serves_head_dim(QType::FP8_E4M3, 192));
 }
 
+// Heads per CTA by GQA ratio: 16 (Muse-Glimmer-1.5-30B, 32/2 heads) and 12 (Qwen3.8-Flash-Next) are served.
+TEST(AttentionDispatchRules, F16MultitokServesGqaRatio16) {
+    EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(128, 16, 0), 4);
+    EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(256, 12, 0), 2);
+    EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(128, 17, 0), 0);
+    EXPECT_EQ(paged_attention_f16_multitok_heads_per_cta(96, 16, 0), 0);
+}
+
 // F16 multitok split rule on the RTX 5090 (170 SMs, 2 CTAs/SM at HD=128 x 4 heads): one wave,
 // unsplit at a budget <= 2, fewest splits with the fewest per-warp block rounds otherwise.
 TEST(AttentionDispatchRules, F16MultitokSplitCountIsOneWave) {

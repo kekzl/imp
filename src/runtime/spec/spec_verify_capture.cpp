@@ -113,14 +113,13 @@ int SpecVerifier::capture_bucket_max() const {
 
 // Context tier: power of two >= ctx (floor 4096), clamped to the resolved
 // capacity. Sizes the baked gather grids close to the real context.
-// paged_attn: the batched verify (rows on paged decode attention, no K/V gather scratch) captures up to the
+// paged_attn: a verify whose rows ride paged decode attention (no K/V gather scratch) captures up to the
 // context, not kSpecCaptureCtxCap. Qwen3.8-27B-NVFP4, 1 chat at 40k: eager 92.52 -> 126.77 tok/s.
 int SpecVerifier::capture_ctx_tier(int ctx_padded, bool paged_attn) const {
     int tier = 4096;
     while (tier < ctx_padded)
         tier <<= 1;
-    const int cap = paged_attn ? std::max(capture_ctx_cap_, svc_.rt.max_seq_len) : capture_ctx_cap_;
-    return std::min(tier, std::max(cap, ctx_padded));
+    return std::min(tier, std::max(capture_ctx_cap(paged_attn), ctx_padded));
 }
 
 int SpecVerifier::capture_bucket(int chunk_len) const {
@@ -163,8 +162,7 @@ bool SpecVerifier::capture_ready(int ctx_padded, int rows, bool paged_attn) {
         IMP_LOG_INFO("[spec-capture] %s (ctx_cap=%d)",
                      capture_ctx_cap_ > 0 ? "enabled" : "not applicable for this model", capture_ctx_cap_);
     }
-    const int ctx_cap = paged_attn ? std::max(capture_ctx_cap_, svc_.rt.max_seq_len) : capture_ctx_cap_;
-    if (capture_ctx_cap_ <= 0 || ctx_padded > ctx_cap)
+    if (capture_ctx_cap_ <= 0 || ctx_padded > capture_ctx_cap(paged_attn))
         return false;
     // Host experts cap the rows at kHostDecodeRowsMax: a shorter chunk needs no per-step expert walk.
     return rows <= MoeRunner::kHostDecodeRowsMax || ex->moe_runner().moe_host_rows_capture_max() == 0;

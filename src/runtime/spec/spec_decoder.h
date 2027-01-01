@@ -140,6 +140,14 @@ public:
     // DFlash2, 4500-token code: 434.1 vs 512.2 tok/s).
     [[nodiscard]] bool dspark_time_poor(Request& req, std::chrono::steady_clock::time_point t0,
                                         int emitted) const;
+    // The n-gram form of the rule (spec_ngram_time_stop): one verify of wall_ms that emitted `emitted`
+    // tokens.
+    [[nodiscard]] bool ngram_time_poor(Request& req, double wall_ms, int emitted) const;
+    // After a verify: give up drafting when acceptance, misses or time_poor say so.
+    void judge_giveup(Request& req, bool time_poor) const;
+    // A draft miss hands over to a plain loop burst; the next verify entry prices plain decode on it.
+    static void mark_miss_burst(Request& req);
+    void price_miss_burst(Request& req) const;
     // Prompt rows [offset, offset + n) of req at feature-tap rows [row0, row0 + n); another request rebinds.
     void dspark_prefill_feed(const Request& req, int offset, int n, int row0 = 0);
     [[nodiscard]] int dspark_bound() const noexcept { return dspark_ ? dspark_req_ : -1; }
@@ -193,7 +201,9 @@ private:
     std::unique_ptr<DSparkDrafter> dspark_;
     VramOwned<char> dspark_feat_;
     int dspark_req_ = -1;  // request whose context the drafter holds
-    mutable double plain_ms_per_tok_ = 0.0;  // maybe_rearm writes both
+    // Plain ms per token when measured within 4096 tokens of ctx, else 0 (unknown).
+    [[nodiscard]] double plain_ms_near_(int ctx) const;
+    mutable double plain_ms_per_tok_ = 0.0;  // maybe_rearm and price_miss_burst write both
     mutable int plain_ctx_ = 0;
     VramOwned<char> dspark_stash_;  // [kDsparkStashRows, feature_dim] FP16, plain-step rows not yet appended
     int dspark_stash_n_ = 0;

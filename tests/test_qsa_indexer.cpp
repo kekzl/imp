@@ -8,6 +8,7 @@
 //   SixteenRowGqaSplitKMatchesGqaKernel: the 16-row prefill pass engages split-K (24/2 heads)
 //     and matches the GQA kernel within 2e-3.
 #include <gtest/gtest.h>
+#include "core/process_diag.h"
 #include "compute/attention_paged.h"
 #include "compute/qsa_indexer.h"
 #include "core/tensor.h"
@@ -388,7 +389,8 @@ TEST(QsaIndexer, SplitKBelowBudgetMatchesDensePaged) {
 }
 
 // 16 rows x 24/2 heads (the QSA prefill pass): batch * n_heads = 384 >= 2 * SMs, but the no-split
-// kernel would launch batch * n_kv = 32 CTAs, so split-K engages. Split-K vs the GQA kernel.
+// kernel would launch batch * n_kv = 32 CTAs, so split-K engages. Split-K vs the GQA kernel, both the
+// fallback without multitok; the multitok kernel, which serves the shape by default, against the same output.
 TEST(QsaIndexer, SixteenRowGqaSplitKMatchesGqaKernel) {
     const int nh = 24, nkv = 2, hd = 256, bs = 16, rows = 16, ctx = 2051;
     const int nblk = (ctx + bs - 1) / bs;
@@ -417,6 +419,7 @@ TEST(QsaIndexer, SixteenRowGqaSplitKMatchesGqaKernel) {
                                .max_context_len = ctx,
                                .max_blocks_per_seq = nblk,
                                .v_head_dim = hd};
+    process_diag_set_paged_f16_multitok(1);
     paged_attention_decode(args);
     const size_t splitk_sz = static_cast<size_t>(rows) * nh * 64 * (2 + hd) * sizeof(float);
     void* splitk = nullptr;
@@ -424,16 +427,25 @@ TEST(QsaIndexer, SixteenRowGqaSplitKMatchesGqaKernel) {
     args.O = &tOs;
     args.splitk = {.ptr = splitk, .size = splitk_sz};
     paged_attention_decode(args);
+    half* dOm = nullptr;
+    cudaMalloc(&dOm, Q.size() * sizeof(half));
+    Tensor tOm = f16(dOm, {rows, 1, nh, hd});
+    args.O = &tOm;
+    process_diag_set_paged_f16_multitok(4);
+    paged_attention_decode(args);
     ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
     cudaFree(splitk);
     auto og = down(dOg, Q.size());
     auto os = down(dOs, Q.size());
-    float max_diff = 0.0f;
+    auto om = down(dOm, Q.size());
+    float max_diff = 0.0f, max_diff_mt = 0.0f;
     size_t mism = 0;
     for (size_t i = 0; i < og.size(); ++i) {
         max_diff = std::max(max_diff, std::fabs(__half2float(og[i]) - __half2float(os[i])));
+        max_diff_mt = std::max(max_diff_mt, std::fabs(__half2float(og[i]) - __half2float(om[i])));
         mism += (__half_as_ushort(og[i]) != __half_as_ushort(os[i]));
     }
     EXPECT_LT(max_diff, 2e-3f) << "split-K vs GQA kernel at 16 rows";
+    EXPECT_LT(max_diff_mt, 2e-3f) << "multitok vs GQA kernel at 16 rows";
     EXPECT_GT(mism, 0u) << "bit-identical: the second call ran the GQA kernel again, split-K never engaged";
 }

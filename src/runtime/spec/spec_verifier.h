@@ -14,6 +14,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -143,7 +144,10 @@ public:
     void free_graphs();
     // A reference: the verify helpers read it again after captured_forward may have set it.
     [[nodiscard]] const bool& capture_doomed() const noexcept { return capture_doomed_; }
-    [[nodiscard]] int capture_ctx_cap() const noexcept { return capture_ctx_cap_; }
+    // paged_attn: see capture_ctx_tier.
+    [[nodiscard]] int capture_ctx_cap(bool paged_attn = false) const noexcept {
+        return paged_attn ? std::max(capture_ctx_cap_, svc_.rt.max_seq_len) : capture_ctx_cap_;
+    }
     SpecCaptureFidelity capture_fidelity() const noexcept {
         return {fidelity_checked_, fidelity_differing_, fidelity_max_delta_};
     }

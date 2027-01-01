@@ -161,6 +161,12 @@ struct Request {
     int spec_win_pos = 0;
     double spec_win_t0_ms = 0.0;
     double spec_giveup_ms = 0.0;
+    // N-gram time economics (spec_ngram_time_stop): verify wall time and tokens of the window, and the
+    // clock / output size at the last miss burst (0 = none to price).
+    double spec_win_verify_ms = 0.0;
+    int spec_win_emitted = 0;
+    double spec_miss_burst_ms = 0.0;
+    int spec_miss_burst_pos = 0;
     // Sticky acceptance verdict: structured-but-mutating content (number tables) re-trips the
     // acceptance economics after every re-arm window; once doomed, give-up is final for this request.
     bool spec_acceptance_doomed = false;

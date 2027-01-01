@@ -89,18 +89,92 @@ void SpecDecoder::maybe_rearm(Request& req) const {
     if (static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos < req.spec_rearm_after)
         return;
     const int burst = static_cast<int>(req.output_tokens.size()) - req.spec_last_giveup_pos;
-    if (dspark_ != nullptr && req.spec_giveup_ms > 0.0 && burst > 0) {
+    if (req.spec_giveup_ms > 0.0 && burst > 0) {
         plain_ms_per_tok_ = (spec_clock_ms() - req.spec_giveup_ms) / burst;
         plain_ctx_ = req.context_len();
-        IMP_LOG_DEBUG("[dspark] plain burst: %d tokens, %.2f ms per token", burst, plain_ms_per_tok_);
+        IMP_LOG_DEBUG("[spec-econ] plain burst: %d tokens, %.2f ms per token", burst, plain_ms_per_tok_);
     }
     req.spec_win_verifies = 0;
     req.spec_win_established = false;
+    req.spec_win_verify_ms = 0.0;
+    req.spec_win_emitted = 0;
     req.spec_ngram_given_up = false;
     req.spec_consecutive_misses = std::max(0, scfg.give_up_after - 2);
     req.spec_verifies = 0;
     req.spec_drafted = 0;
     req.spec_accepted = 0;
+}
+
+// A plain step slows with the context (Qwen4-35B-A3B: 291.5 tok/s at 41 prompt tokens, 289.1 at 4602).
+double SpecDecoder::plain_ms_near_(int ctx) const {
+    return ctx - plain_ctx_ <= 4096 && plain_ctx_ - ctx <= 4096 ? plain_ms_per_tok_ : 0.0;
+}
+
+void SpecDecoder::mark_miss_burst(Request& req) {
+    req.spec_miss_burst_ms = spec_clock_ms();
+    req.spec_miss_burst_pos = static_cast<int>(req.output_tokens.size());
+}
+
+void SpecDecoder::price_miss_burst(Request& req) const {
+    constexpr int kMinTokens = 8;  // fewer = the burst did not launch or stopped early
+    const int burst = static_cast<int>(req.output_tokens.size()) - req.spec_miss_burst_pos;
+    if (dspark_ == nullptr && req.spec_miss_burst_ms > 0.0 && burst >= kMinTokens) {
+        plain_ms_per_tok_ = (spec_clock_ms() - req.spec_miss_burst_ms) / burst;
+        plain_ctx_ = req.context_len();
+    }
+    req.spec_miss_burst_ms = 0.0;
+}
+
+bool SpecDecoder::ngram_time_poor(Request& req, double wall_ms, int emitted) const {
+    ++req.spec_win_verifies;
+    req.spec_win_verify_ms += wall_ms;
+    req.spec_win_emitted += emitted;
+    if (req.spec_win_verifies < (req.spec_win_established ? 32 : 8))
+        return false;
+    const bool stop = spec_ngram_time_stop({.verifies = req.spec_win_verifies,
+                                            .win_ms = req.spec_win_verify_ms,
+                                            .win_tokens = req.spec_win_emitted,
+                                            .plain_ms_per_tok = plain_ms_near_(req.context_len())});
+    if (stop)
+        req.spec_rearm_after = cfg::kSpecBurst;
+    req.spec_win_established = true;
+    req.spec_win_verifies = 0;
+    req.spec_win_verify_ms = 0.0;
+    req.spec_win_emitted = 0;
+    return stop;
+}
+
+// Acceptance economics: structured-but-mutating content (number tables,
+// counters) produces plenty of suffix matches whose continuations are
+// always wrong; pure miss counting never triggers there while every
+// step pays a full verify chunk for 1 emitted token. After a fair
+// sample, an acceptance rate below 15% can't amortize the verify cost;
+// hand the request back to the async loop.
+void SpecDecoder::judge_giveup(Request& req, bool time_poor) const {
+    const auto& scfg = *svc_.rc.speculative;
+    const SpecEconVerdict econ = spec_economics({req.spec_verifies, req.spec_drafted, req.spec_accepted,
+                                                 req.spec_emitted, dspark_on(), cfg::kDsparkMinEmit});
+    const bool acceptance_poor = econ.stop || time_poor;
+    // Layer offload: a verify costs one streamed pass like a decode step (190.5 vs 188.6 ms), nothing to
+    // amortize.
+    if (!req.spec_ngram_given_up && scfg.give_up_after > 0 && svc_.offload_mgr == nullptr &&
+        (acceptance_poor || req.spec_consecutive_misses >= scfg.give_up_after)) {
+        req.spec_ngram_given_up = true;
+        req.spec_last_giveup_pos = static_cast<int>(req.output_tokens.size());
+        req.spec_giveup_ms = spec_clock_ms();
+        if (!time_poor)
+            req.spec_rearm_after = cfg::kSpecBurst;
+        if (econ.stop && econ.final)
+            req.spec_acceptance_doomed = true;  // n-gram economics verdict is final
+        IMP_LOG_INFO(
+            "spec-ngram: req %d gave up (%s: verifies=%d accepted=%lld/%lld misses=%d) — "
+            "re-enabling async graph loop",
+            req.id,
+            time_poor         ? "slower than plain decode"
+            : acceptance_poor ? "acceptance-poor"
+                              : "draft-poor",
+            req.spec_verifies, req.spec_accepted, req.spec_drafted, req.spec_consecutive_misses);
+    }
 }
 
 // Adaptive miss burst: consecutive draft misses double the burst length
