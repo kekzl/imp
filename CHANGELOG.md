@@ -4,6 +4,21 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.85.3] - 2027-01-01
+
+### Added
+- kv: Muse-Glimmer-1.5-30B context 131072 -> 262144 on the same VRAM (window layers keep their window only) (#3771)
+
+### Changed
+- attention: Muse-Glimmer-1.5-30B at 76k context 64.6 -> 88.6 tok/s, n-gram code rewrite 125.5 -> 196.6 (F16 paged decode serves GQA ratio 16) (#3769)
+
+### Fixed
+- server: tool_choice "none" keeps the tools in the prompt: Muse side request on a 67k chat 7.78 -> 0.23 s (#3770)
+
+### Internal
+- readme: link the author's training site (#3768)
+- 23 unused scripts, 2 uncalled functions and 2 no-op make targets removed; smoke test ran 0 attention tests, now 35 (#3767)
+
 ## [0.85.2] - 2026-12-31
 
 ### Changed
