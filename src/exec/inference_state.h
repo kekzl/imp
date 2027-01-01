@@ -106,6 +106,9 @@ struct InferenceState {
     // and row-replicated block_tables. is_prefill stays true so non-attention code keeps
     // chunk-forward semantics.
     bool chunk_decode_attn = false;
+    // chunk_decode_attn rows that all have one block table (no multi-candidate blocks): the K/V is walked
+    // once for all of them (PagedDecodeTensorArgs::shared_rows).
+    bool chunk_rows_share_kv = false;
     // Hybrid / MoE verify chunk: only the attention takes the rows as same-KV sequences (row tables, per-row
     // context lens), so each row reads the paged decode kernel like the step; the rest stays one sequence.
     const int* attn_row_block_tables = nullptr;

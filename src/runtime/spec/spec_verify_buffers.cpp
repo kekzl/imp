@@ -59,6 +59,12 @@ bool SpecVerifier::ensure_buffers(int chunk_cap, int max_blocks) {
               (bufs_.d_row_block_tables = VramOwned<int>(vram, static_cast<size_t>(chunk_cap) * n_blocks,
                                                          "spec_buffers")) &&
               pin(bufs_.h_row_tables_pinned, static_cast<size_t>(chunk_cap) * max_blocks * sizeof(int32_t));
+    if (ok && svc_.swa_sizing_active) {
+        const size_t ints = static_cast<size_t>(chunk_cap) * n_blocks;
+        ok = (bufs_.d_row_block_tables_swa = VramOwned<int>(vram, ints, "spec_buffers")) &&
+             pin(bufs_.h_row_tables_swa, ints * sizeof(int32_t));
+        bufs_.row_tables_swa_cleared = false;
+    }
     if (!ok) {
         IMP_LOG_WARN("spec-ngram: buffer allocation failed — speculation disabled this step");
         free_buffers();
@@ -232,12 +238,14 @@ void SpecVerifier::free_buffers() {
     bufs_.d_block_table.reset();
     bufs_.d_block_table_swa.reset();
     bufs_.d_row_block_tables.reset();
+    bufs_.d_row_block_tables_swa.reset();
     bufs_.d_argmax.reset();
     bufs_.h_stage.reset();
     bufs_.d_tokens = nullptr;
     bufs_.d_positions = nullptr;
     bufs_.d_row_ctx_lens = nullptr;
     bufs_.h_row_tables_pinned.reset();
+    bufs_.h_row_tables_swa.reset();
     bufs_.d_context_len = nullptr;
     bufs_.d_past_len = nullptr;
     bufs_.d_chunk_len = nullptr;

@@ -30,6 +30,31 @@ RTX 5090, `imp-server` defaults, F16 KV, one image, `kv_cache.swa_snapshot_mb` 0
 
 - SWA sizing turns off batched prefill, the decode pipeline, captured json_schema decode and the captured verify. A Muse server with `speculative.dspark_model` therefore keeps full KV.
 
+## 2027-01-01 · One K/V walk for all rows of an n-gram verify: Muse-Glimmer-1.5-30B code rewrite at 80k context 440 -> 677 tok/s
+
+RTX 5090, `imp-server`, one stream, 400 tokens per request, v0.85.3 image against a dev build of this tree, one start each, decode tok/s = (n - 1) / (total - ttft) from the server log. Rewrite = repeat a 6 kB source file from the prompt with one name changed (25 verifies over 3 requests, 86 % of 1262 drafts accepted); the rewrite texts of both arms are identical in the first four rows; in the 138.2k row one of three differs (byte 187, verify steps 28 vs 26).
+
+| KV | Context | Rewrite 1 | Rewrite 2 | Rewrite, temperature 0.7 | ms per verify |
+|---|---:|---:|---:|---:|---:|
+| F16, window KV (default) | 79.9k | 439.7 -> 676.6 | 422.2 -> 685.6 | 457.1 -> 740.9 | 88.1 -> 44.4 |
+| NVFP4, window KV | 79.9k | 437.9 -> 696.9 | 406.5 -> 661.7 | 443.3 -> 760.1 | 87.5 -> 43.7 |
+| F16, full KV | 79.9k | 354.9 -> 767.2 | 323.1 -> 724.5 | 360.4 -> 775.4 | 114.0 -> 43.0 |
+| F16, window KV | 9.1k | 672.6 -> 818.1 | 667.3 -> 824.0 | 709.3 -> 881.0 | 52.2 -> 38.0 |
+| NVFP4, window KV, `max_seq_len` 786432 | 138.2k | 269.7 -> 627.4 | 330.5 -> 638.6 | 359.3 -> 683.2 | 115.1 -> 48.6 |
+
+- `attention_paged_shared_rows.cu`: a CTA stages each K/V tile once in smem, one warp per 16 queries reads it (m16n8k16). Before, every row walked the K/V itself.
+- Window KV (`kv_cache.swa_sizing`) ran the verify eager over a K/V gather; it now takes the paged decode route and is captured.
+- `PagedSharedRows.VerifyChunkMicrobench`, 32/2 heads, hd 128, 90000 tokens, K/V copies rotating over 480 MB, us per launch with the reduce:
+
+| Rows | F16 per row | F16 shared | NVFP4 per row | NVFP4 shared |
+|---:|---:|---:|---:|---:|
+| 2 | 179.3 | 71.9 | 393.2 | 41.7 |
+| 9 | 878.3 | 120.1 | 1606.7 | 114.7 |
+| 17 | 2165.0 | 202.4 | 4733.6 | 199.9 |
+| 33 | 3507.7 | 303.7 | 4818.1 | 306.5 |
+
+- Registers held across the compute cost: block rows as 64-bit registers and the next tile's packed bytes in registers (stack 128-304 B) read 439.7 (F16) / 464.3 us (NVFP4) at 33 rows, both in smem (stack 64-128 B) 303.7 / 306.5.
+
 ## 2027-01-01 · Muse-Glimmer-1.5-30B at 76k context: plain 64.6 -> 88.6 tok/s, code rewrite with n-gram drafts 125.5 -> 196.6
 
 RTX 5090, `imp-server` defaults (F16 KV), one greedy stream, 400 tokens per request, v0.85.2 image against this tree, one start each, decode tok/s = 399 / (total - ttft) from the server log. The texts of all 12 request pairs are identical.
