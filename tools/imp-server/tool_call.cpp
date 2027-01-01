@@ -150,11 +150,8 @@ std::string build_tool_prompt(imp::ChatTemplateFamily family, const json& tools,
     if (tools.empty())
         return "";
 
-    // tool_choice "none" means no tool injection
+    // "none" renders the definitions as "auto" does: the prompt prefix stays the conversation's.
     const ToolChoice tc = parse_tool_choice(tool_choice);
-    if (tc.kind == ToolChoice::Kind::kNone)
-        return "";
-
     std::string prompt = tool_call_dialect(family).prompt(tools);
 
     // Add constraints based on tool_choice

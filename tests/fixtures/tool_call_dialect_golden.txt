@@ -362,7 +362,7 @@ enforceable|raw|t1|c1|1
 forced|raw|t1|c1|name= params= open= close=
 constraint|raw|t1|c1|[]
 strict|raw|t1|c1|[]
-prompt|raw|t1|c2|len=0 h=14650fb0739d0383
+prompt|raw|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|raw|t1|c2|1
 forced|raw|t1|c2|name= params= open= close=
 constraint|raw|t1|c2|[]
@@ -407,7 +407,7 @@ enforceable|raw|t2|c1|1
 forced|raw|t2|c1|name= params= open= close=
 constraint|raw|t2|c1|[]
 strict|raw|t2|c1|[]
-prompt|raw|t2|c2|len=0 h=14650fb0739d0383
+prompt|raw|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|raw|t2|c2|1
 forced|raw|t2|c2|name= params= open= close=
 constraint|raw|t2|c2|[]
@@ -452,7 +452,7 @@ enforceable|raw|t3|c1|1
 forced|raw|t3|c1|name= params= open= close=
 constraint|raw|t3|c1|[]
 strict|raw|t3|c1|[]
-prompt|raw|t3|c2|len=0 h=14650fb0739d0383
+prompt|raw|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|raw|t3|c2|1
 forced|raw|t3|c2|name= params= open= close=
 constraint|raw|t3|c2|[]
@@ -497,7 +497,7 @@ enforceable|raw|t4|c1|1
 forced|raw|t4|c1|name= params= open= close=
 constraint|raw|t4|c1|[]
 strict|raw|t4|c1|[]
-prompt|raw|t4|c2|len=0 h=14650fb0739d0383
+prompt|raw|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|raw|t4|c2|1
 forced|raw|t4|c2|name= params= open= close=
 constraint|raw|t4|c2|[]
@@ -932,7 +932,7 @@ enforceable|chatml|t1|c1|1
 forced|chatml|t1|c1|name= params= open= close=
 constraint|chatml|t1|c1|[]
 strict|chatml|t1|c1|[get_weather={"type":"object","properties":{"city":{"type":"string"}},"required":["city"]};bash={"type":"object","additionalProperties":true};]
-prompt|chatml|t1|c2|len=0 h=14650fb0739d0383
+prompt|chatml|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|chatml|t1|c2|1
 forced|chatml|t1|c2|name= params= open= close=
 constraint|chatml|t1|c2|[]
@@ -977,7 +977,7 @@ enforceable|chatml|t2|c1|1
 forced|chatml|t2|c1|name= params= open= close=
 constraint|chatml|t2|c1|[]
 strict|chatml|t2|c1|[get_weather={"type":"object","properties":{"city":{"type":"string"}}};noargs={"type":"object","additionalProperties":true};]
-prompt|chatml|t2|c2|len=0 h=14650fb0739d0383
+prompt|chatml|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|chatml|t2|c2|1
 forced|chatml|t2|c2|name= params= open= close=
 constraint|chatml|t2|c2|[]
@@ -1022,7 +1022,7 @@ enforceable|chatml|t3|c1|1
 forced|chatml|t3|c1|name= params= open= close=
 constraint|chatml|t3|c1|[]
 strict|chatml|t3|c1|[]
-prompt|chatml|t3|c2|len=0 h=14650fb0739d0383
+prompt|chatml|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|chatml|t3|c2|1
 forced|chatml|t3|c2|name= params= open= close=
 constraint|chatml|t3|c2|[]
@@ -1067,7 +1067,7 @@ enforceable|chatml|t4|c1|1
 forced|chatml|t4|c1|name= params= open= close=
 constraint|chatml|t4|c1|[]
 strict|chatml|t4|c1|[]
-prompt|chatml|t4|c2|len=0 h=14650fb0739d0383
+prompt|chatml|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|chatml|t4|c2|1
 forced|chatml|t4|c2|name= params= open= close=
 constraint|chatml|t4|c2|[]
@@ -1502,7 +1502,7 @@ enforceable|llama2|t1|c1|1
 forced|llama2|t1|c1|name= params= open= close=
 constraint|llama2|t1|c1|[]
 strict|llama2|t1|c1|[]
-prompt|llama2|t1|c2|len=0 h=14650fb0739d0383
+prompt|llama2|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|llama2|t1|c2|1
 forced|llama2|t1|c2|name= params= open= close=
 constraint|llama2|t1|c2|[]
@@ -1547,7 +1547,7 @@ enforceable|llama2|t2|c1|1
 forced|llama2|t2|c1|name= params= open= close=
 constraint|llama2|t2|c1|[]
 strict|llama2|t2|c1|[]
-prompt|llama2|t2|c2|len=0 h=14650fb0739d0383
+prompt|llama2|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|llama2|t2|c2|1
 forced|llama2|t2|c2|name= params= open= close=
 constraint|llama2|t2|c2|[]
@@ -1592,7 +1592,7 @@ enforceable|llama2|t3|c1|1
 forced|llama2|t3|c1|name= params= open= close=
 constraint|llama2|t3|c1|[]
 strict|llama2|t3|c1|[]
-prompt|llama2|t3|c2|len=0 h=14650fb0739d0383
+prompt|llama2|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|llama2|t3|c2|1
 forced|llama2|t3|c2|name= params= open= close=
 constraint|llama2|t3|c2|[]
@@ -1637,7 +1637,7 @@ enforceable|llama2|t4|c1|1
 forced|llama2|t4|c1|name= params= open= close=
 constraint|llama2|t4|c1|[]
 strict|llama2|t4|c1|[]
-prompt|llama2|t4|c2|len=0 h=14650fb0739d0383
+prompt|llama2|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|llama2|t4|c2|1
 forced|llama2|t4|c2|name= params= open= close=
 constraint|llama2|t4|c2|[]
@@ -2072,7 +2072,7 @@ enforceable|mistral_v3|t1|c1|1
 forced|mistral_v3|t1|c1|name= params= open= close=
 constraint|mistral_v3|t1|c1|[]
 strict|mistral_v3|t1|c1|[]
-prompt|mistral_v3|t1|c2|len=0 h=14650fb0739d0383
+prompt|mistral_v3|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|mistral_v3|t1|c2|1
 forced|mistral_v3|t1|c2|name= params= open= close=
 constraint|mistral_v3|t1|c2|[]
@@ -2117,7 +2117,7 @@ enforceable|mistral_v3|t2|c1|1
 forced|mistral_v3|t2|c1|name= params= open= close=
 constraint|mistral_v3|t2|c1|[]
 strict|mistral_v3|t2|c1|[]
-prompt|mistral_v3|t2|c2|len=0 h=14650fb0739d0383
+prompt|mistral_v3|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|mistral_v3|t2|c2|1
 forced|mistral_v3|t2|c2|name= params= open= close=
 constraint|mistral_v3|t2|c2|[]
@@ -2162,7 +2162,7 @@ enforceable|mistral_v3|t3|c1|1
 forced|mistral_v3|t3|c1|name= params= open= close=
 constraint|mistral_v3|t3|c1|[]
 strict|mistral_v3|t3|c1|[]
-prompt|mistral_v3|t3|c2|len=0 h=14650fb0739d0383
+prompt|mistral_v3|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|mistral_v3|t3|c2|1
 forced|mistral_v3|t3|c2|name= params= open= close=
 constraint|mistral_v3|t3|c2|[]
@@ -2207,7 +2207,7 @@ enforceable|mistral_v3|t4|c1|1
 forced|mistral_v3|t4|c1|name= params= open= close=
 constraint|mistral_v3|t4|c1|[]
 strict|mistral_v3|t4|c1|[]
-prompt|mistral_v3|t4|c2|len=0 h=14650fb0739d0383
+prompt|mistral_v3|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|mistral_v3|t4|c2|1
 forced|mistral_v3|t4|c2|name= params= open= close=
 constraint|mistral_v3|t4|c2|[]
@@ -2642,7 +2642,7 @@ enforceable|llama3|t1|c1|1
 forced|llama3|t1|c1|name= params= open= close=
 constraint|llama3|t1|c1|[]
 strict|llama3|t1|c1|[]
-prompt|llama3|t1|c2|len=0 h=14650fb0739d0383
+prompt|llama3|t1|c2|len=502 h=c2743d25c81d354a
 enforceable|llama3|t1|c2|1
 forced|llama3|t1|c2|name= params= open= close=
 constraint|llama3|t1|c2|[]
@@ -2687,7 +2687,7 @@ enforceable|llama3|t2|c1|1
 forced|llama3|t2|c1|name= params= open= close=
 constraint|llama3|t2|c1|[]
 strict|llama3|t2|c1|[]
-prompt|llama3|t2|c2|len=0 h=14650fb0739d0383
+prompt|llama3|t2|c2|len=423 h=b9d067c3aa0c112f
 enforceable|llama3|t2|c2|1
 forced|llama3|t2|c2|name= params= open= close=
 constraint|llama3|t2|c2|[]
@@ -2732,7 +2732,7 @@ enforceable|llama3|t3|c1|1
 forced|llama3|t3|c1|name= params= open= close=
 constraint|llama3|t3|c1|[]
 strict|llama3|t3|c1|[]
-prompt|llama3|t3|c2|len=0 h=14650fb0739d0383
+prompt|llama3|t3|c2|len=363 h=17780e0176cb23c4
 enforceable|llama3|t3|c2|1
 forced|llama3|t3|c2|name= params= open= close=
 constraint|llama3|t3|c2|[]
@@ -2777,7 +2777,7 @@ enforceable|llama3|t4|c1|1
 forced|llama3|t4|c1|name= params= open= close=
 constraint|llama3|t4|c1|[]
 strict|llama3|t4|c1|[]
-prompt|llama3|t4|c2|len=0 h=14650fb0739d0383
+prompt|llama3|t4|c2|len=313 h=ac4d2048fbf75533
 enforceable|llama3|t4|c2|1
 forced|llama3|t4|c2|name= params= open= close=
 constraint|llama3|t4|c2|[]
@@ -3212,7 +3212,7 @@ enforceable|nemotron|t1|c1|1
 forced|nemotron|t1|c1|name= params= open= close=
 constraint|nemotron|t1|c1|[]
 strict|nemotron|t1|c1|[]
-prompt|nemotron|t1|c2|len=0 h=14650fb0739d0383
+prompt|nemotron|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|nemotron|t1|c2|1
 forced|nemotron|t1|c2|name= params= open= close=
 constraint|nemotron|t1|c2|[]
@@ -3257,7 +3257,7 @@ enforceable|nemotron|t2|c1|1
 forced|nemotron|t2|c1|name= params= open= close=
 constraint|nemotron|t2|c1|[]
 strict|nemotron|t2|c1|[]
-prompt|nemotron|t2|c2|len=0 h=14650fb0739d0383
+prompt|nemotron|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|nemotron|t2|c2|1
 forced|nemotron|t2|c2|name= params= open= close=
 constraint|nemotron|t2|c2|[]
@@ -3302,7 +3302,7 @@ enforceable|nemotron|t3|c1|1
 forced|nemotron|t3|c1|name= params= open= close=
 constraint|nemotron|t3|c1|[]
 strict|nemotron|t3|c1|[]
-prompt|nemotron|t3|c2|len=0 h=14650fb0739d0383
+prompt|nemotron|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|nemotron|t3|c2|1
 forced|nemotron|t3|c2|name= params= open= close=
 constraint|nemotron|t3|c2|[]
@@ -3347,7 +3347,7 @@ enforceable|nemotron|t4|c1|1
 forced|nemotron|t4|c1|name= params= open= close=
 constraint|nemotron|t4|c1|[]
 strict|nemotron|t4|c1|[]
-prompt|nemotron|t4|c2|len=0 h=14650fb0739d0383
+prompt|nemotron|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|nemotron|t4|c2|1
 forced|nemotron|t4|c2|name= params= open= close=
 constraint|nemotron|t4|c2|[]
@@ -3782,7 +3782,7 @@ enforceable|gemma|t1|c1|1
 forced|gemma|t1|c1|name= params= open= close=
 constraint|gemma|t1|c1|[]
 strict|gemma|t1|c1|[]
-prompt|gemma|t1|c2|len=0 h=14650fb0739d0383
+prompt|gemma|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|gemma|t1|c2|1
 forced|gemma|t1|c2|name= params= open= close=
 constraint|gemma|t1|c2|[]
@@ -3827,7 +3827,7 @@ enforceable|gemma|t2|c1|1
 forced|gemma|t2|c1|name= params= open= close=
 constraint|gemma|t2|c1|[]
 strict|gemma|t2|c1|[]
-prompt|gemma|t2|c2|len=0 h=14650fb0739d0383
+prompt|gemma|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|gemma|t2|c2|1
 forced|gemma|t2|c2|name= params= open= close=
 constraint|gemma|t2|c2|[]
@@ -3872,7 +3872,7 @@ enforceable|gemma|t3|c1|1
 forced|gemma|t3|c1|name= params= open= close=
 constraint|gemma|t3|c1|[]
 strict|gemma|t3|c1|[]
-prompt|gemma|t3|c2|len=0 h=14650fb0739d0383
+prompt|gemma|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|gemma|t3|c2|1
 forced|gemma|t3|c2|name= params= open= close=
 constraint|gemma|t3|c2|[]
@@ -3917,7 +3917,7 @@ enforceable|gemma|t4|c1|1
 forced|gemma|t4|c1|name= params= open= close=
 constraint|gemma|t4|c1|[]
 strict|gemma|t4|c1|[]
-prompt|gemma|t4|c2|len=0 h=14650fb0739d0383
+prompt|gemma|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|gemma|t4|c2|1
 forced|gemma|t4|c2|name= params= open= close=
 constraint|gemma|t4|c2|[]
@@ -4352,7 +4352,7 @@ enforceable|deepseek_r1|t1|c1|1
 forced|deepseek_r1|t1|c1|name= params= open= close=
 constraint|deepseek_r1|t1|c1|[]
 strict|deepseek_r1|t1|c1|[]
-prompt|deepseek_r1|t1|c2|len=0 h=14650fb0739d0383
+prompt|deepseek_r1|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|deepseek_r1|t1|c2|1
 forced|deepseek_r1|t1|c2|name= params= open= close=
 constraint|deepseek_r1|t1|c2|[]
@@ -4397,7 +4397,7 @@ enforceable|deepseek_r1|t2|c1|1
 forced|deepseek_r1|t2|c1|name= params= open= close=
 constraint|deepseek_r1|t2|c1|[]
 strict|deepseek_r1|t2|c1|[]
-prompt|deepseek_r1|t2|c2|len=0 h=14650fb0739d0383
+prompt|deepseek_r1|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|deepseek_r1|t2|c2|1
 forced|deepseek_r1|t2|c2|name= params= open= close=
 constraint|deepseek_r1|t2|c2|[]
@@ -4442,7 +4442,7 @@ enforceable|deepseek_r1|t3|c1|1
 forced|deepseek_r1|t3|c1|name= params= open= close=
 constraint|deepseek_r1|t3|c1|[]
 strict|deepseek_r1|t3|c1|[]
-prompt|deepseek_r1|t3|c2|len=0 h=14650fb0739d0383
+prompt|deepseek_r1|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|deepseek_r1|t3|c2|1
 forced|deepseek_r1|t3|c2|name= params= open= close=
 constraint|deepseek_r1|t3|c2|[]
@@ -4487,7 +4487,7 @@ enforceable|deepseek_r1|t4|c1|1
 forced|deepseek_r1|t4|c1|name= params= open= close=
 constraint|deepseek_r1|t4|c1|[]
 strict|deepseek_r1|t4|c1|[]
-prompt|deepseek_r1|t4|c2|len=0 h=14650fb0739d0383
+prompt|deepseek_r1|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|deepseek_r1|t4|c2|1
 forced|deepseek_r1|t4|c2|name= params= open= close=
 constraint|deepseek_r1|t4|c2|[]
@@ -4922,7 +4922,7 @@ enforceable|phi|t1|c1|1
 forced|phi|t1|c1|name= params= open= close=
 constraint|phi|t1|c1|[]
 strict|phi|t1|c1|[]
-prompt|phi|t1|c2|len=0 h=14650fb0739d0383
+prompt|phi|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|phi|t1|c2|1
 forced|phi|t1|c2|name= params= open= close=
 constraint|phi|t1|c2|[]
@@ -4967,7 +4967,7 @@ enforceable|phi|t2|c1|1
 forced|phi|t2|c1|name= params= open= close=
 constraint|phi|t2|c1|[]
 strict|phi|t2|c1|[]
-prompt|phi|t2|c2|len=0 h=14650fb0739d0383
+prompt|phi|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|phi|t2|c2|1
 forced|phi|t2|c2|name= params= open= close=
 constraint|phi|t2|c2|[]
@@ -5012,7 +5012,7 @@ enforceable|phi|t3|c1|1
 forced|phi|t3|c1|name= params= open= close=
 constraint|phi|t3|c1|[]
 strict|phi|t3|c1|[]
-prompt|phi|t3|c2|len=0 h=14650fb0739d0383
+prompt|phi|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|phi|t3|c2|1
 forced|phi|t3|c2|name= params= open= close=
 constraint|phi|t3|c2|[]
@@ -5057,7 +5057,7 @@ enforceable|phi|t4|c1|1
 forced|phi|t4|c1|name= params= open= close=
 constraint|phi|t4|c1|[]
 strict|phi|t4|c1|[]
-prompt|phi|t4|c2|len=0 h=14650fb0739d0383
+prompt|phi|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|phi|t4|c2|1
 forced|phi|t4|c2|name= params= open= close=
 constraint|phi|t4|c2|[]
@@ -5492,7 +5492,7 @@ enforceable|harmony|t1|c1|1
 forced|harmony|t1|c1|name= params= open= close=
 constraint|harmony|t1|c1|[]
 strict|harmony|t1|c1|[]
-prompt|harmony|t1|c2|len=0 h=14650fb0739d0383
+prompt|harmony|t1|c2|len=644 h=fbda3f15e21d22ba
 enforceable|harmony|t1|c2|1
 forced|harmony|t1|c2|name= params= open= close=
 constraint|harmony|t1|c2|[]
@@ -5537,7 +5537,7 @@ enforceable|harmony|t2|c1|1
 forced|harmony|t2|c1|name= params= open= close=
 constraint|harmony|t2|c1|[]
 strict|harmony|t2|c1|[]
-prompt|harmony|t2|c2|len=0 h=14650fb0739d0383
+prompt|harmony|t2|c2|len=546 h=bd932f3538c2f02a
 enforceable|harmony|t2|c2|1
 forced|harmony|t2|c2|name= params= open= close=
 constraint|harmony|t2|c2|[]
@@ -5582,7 +5582,7 @@ enforceable|harmony|t3|c1|1
 forced|harmony|t3|c1|name= params= open= close=
 constraint|harmony|t3|c1|[]
 strict|harmony|t3|c1|[]
-prompt|harmony|t3|c2|len=0 h=14650fb0739d0383
+prompt|harmony|t3|c2|len=478 h=ef5e1fdcdaa5affb
 enforceable|harmony|t3|c2|1
 forced|harmony|t3|c2|name= params= open= close=
 constraint|harmony|t3|c2|[]
@@ -5627,7 +5627,7 @@ enforceable|harmony|t4|c1|1
 forced|harmony|t4|c1|name= params= open= close=
 constraint|harmony|t4|c1|[]
 strict|harmony|t4|c1|[]
-prompt|harmony|t4|c2|len=0 h=14650fb0739d0383
+prompt|harmony|t4|c2|len=416 h=cea5989cc2ed318e
 enforceable|harmony|t4|c2|1
 forced|harmony|t4|c2|name= params= open= close=
 constraint|harmony|t4|c2|[]

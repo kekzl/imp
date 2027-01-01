@@ -228,20 +228,54 @@ TEST(MuseServer, StopSequenceMatchesTheAnswerOnly) {
     EXPECT_EQ(r.content, "one ");
 }
 
-TEST(MuseServer, ThinkingOffHidesReasoningAndAsksForLowEffort) {
+// No callable tool: the prompt opens the answer and keeps the effort line of the other turns (prefix cache).
+TEST(MuseServer, ThinkingOffOpensTheAnswer) {
     Server& s = server();
-    const Reply r = both(s, R"("enable_thinking":false)", kThink + " to=user<|message|>Hello!");
+    const Reply r = both(s, R"("enable_thinking":false)", "Hello!");
     EXPECT_EQ(r.reasoning, "");
     EXPECT_EQ(r.content, "Hello!");
-    for (const char* off :
-         {R"("enable_thinking":false)", R"("think_budget":0)", R"("reasoning_effort":"none")",
-          R"("reasoning_effort":"minimal")", R"("reasoning_effort":"low")"}) {
+    const std::string none = std::string(kTools) + R"(,"tool_choice":"none",)";
+    for (const std::string& off :
+         {std::string(R"("enable_thinking":false)"), std::string(R"("think_budget":0)"),
+          std::string(R"("reasoning_effort":"none")"), none + R"("enable_thinking":false)"}) {
+        Prepared q;
+        request(s, body_of(off), q);
+        EXPECT_EQ(q.status, 200) << off;
+        EXPECT_TRUE(q.prompt.contains("Reasoning strength: 512")) << off << q.prompt;
+        EXPECT_TRUE(q.prompt.ends_with("<|start|>assistant to=user<|message|>")) << off << q.prompt;
+    }
+}
+
+// Callable tools: a call needs its own header, so reasoning runs at effort low and is dropped.
+TEST(MuseServer, ThinkingOffWithToolsHidesReasoningAndAsksForLowEffort) {
+    Server& s = server();
+    const std::string tools = std::string(kTools) + ",";
+    const Reply r = both(s, tools + R"("enable_thinking":false)", kThink + " to=user<|message|>Hello!");
+    EXPECT_EQ(r.reasoning, "");
+    EXPECT_EQ(r.content, "Hello!");
+    for (const std::string& off :
+         {tools + R"("enable_thinking":false)", tools + R"("think_budget":0)",
+          tools + R"("reasoning_effort":"none")", std::string(R"("reasoning_effort":"minimal")"),
+          std::string(R"("reasoning_effort":"low")")}) {
         Prepared q;
         request(s, body_of(off), q);
         EXPECT_EQ(q.status, 200) << off;
         EXPECT_TRUE(q.prompt.contains("Reasoning strength: 8")) << off << q.prompt;
         EXPECT_TRUE(q.prompt.ends_with("<|start|>assistant")) << off;
     }
+}
+
+// tool_choice "none" renders the prompt of "auto", token for token, and parses no call.
+TEST(MuseServer, ToolChoiceNoneKeepsThePromptOfAuto) {
+    Server& s = server();
+    Prepared a;
+    Prepared n;
+    request(s, body_of(kTools), a);
+    request(s, body_of(std::string(kTools) + R"(,"tool_choice":"none")"), n);
+    EXPECT_TRUE(a.prompt.contains("get_weather")) << a.prompt;
+    EXPECT_EQ(n.ctx.snap.tokens, a.ctx.snap.tokens);
+    EXPECT_TRUE(a.ctx.params.has_tools);
+    EXPECT_FALSE(n.ctx.params.has_tools);
 }
 
 TEST(MuseServer, EffortLevelsAndRefusal) {

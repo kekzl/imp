@@ -48,6 +48,8 @@ constraint entirely.
 `tool_choice` that contradicts the request is a `400`: naming a function absent
 from `tools`, or `"required"` with no tools. Since 2026-12-07 (B-179) also: a function choice without a name, a non-string non-object `tool_choice`, a string other than `auto` / `none` / `required`, a forced name `tools` lists twice, an Anthropic `tool_choice` of unknown type or `{"type":"tool"}` without `name`, and a forced / required call whose tool `parameters` the constraint builder cannot bind (an unresolvable `$ref`, a key the XML dialect cannot write): each ran as `auto` or a prompt hint with 200 before.
 
+`tool_choice: "none"` keeps the tool definitions in the prompt, as vLLM does by default, and no call is parsed: the prompt prefix stays the one of the `auto` turns, so the prefix cache holds (before 2027-01-01 the definitions were dropped and the whole conversation ran through prefill again).
+
 **`tool_choice` that this server cannot enforce is also a `400`** (#1592), with
 `code: "tool_choice_unenforceable"`. The decode FSM constrains the tool envelope
 only where the loaded model's chat template has a grammar for it:
@@ -114,7 +116,14 @@ Measurement on `gpt-oss-20b-mxfp4`, `tool_choice: "auto"` (10 requests each):
 `tool_choice: "required"` on `harmony` and `gemma` is still a 400 (the name sits in the envelope header and the FSM has no name enum there); a named function is forced (#2279).
 A call cut off by `max_tokens` still arrives as `tool_calls` / `tool_use` with `finish_reason: "length"` / `stop_reason: "max_tokens"`, as vLLM streams it: a JSON body carries the arguments sent so far, an XML `<parameter=` or GLM `<arg_key>` body its closed parameters (a cut freeform body is `{}`); a call cut before its name closes stays text.
 
-Muse Glimmer has no thinking-off: `enable_thinking: false` / `think_budget: 0` = effort `low`, reasoning runs and is dropped (as gpt-oss). `reasoning_effort` `none` / `minimal` / `off` = `low`; outside `low`..`xhigh` it is a 400.
+Muse Glimmer, thinking off (`enable_thinking: false`, `think_budget: 0`, `reasoning_effort` `none` / `off`, Anthropic `disabled`):
+
+| request | prompt | reasoning |
+|---|---|---|
+| no tools, or `tool_choice: "none"` | opens the answer; the effort line stays the one of the other turns (Anthropic: send the same `output_config.effort`), so the prefix cache holds | none |
+| callable tools | effort `low`, the template has no off | runs; `enable_thinking: false` drops it (as gpt-oss) |
+
+Muse `reasoning_effort` `minimal` = `low`; outside `low`..`xhigh` it is a 400.
 
 Reasoning models separate their chain of thought into `reasoning_content` (Anthropic: `thinking`) rather than emitting it as the answer.
 

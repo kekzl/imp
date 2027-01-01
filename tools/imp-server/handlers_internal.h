@@ -104,7 +104,7 @@ struct ChatRequestParams : SamplingFields {
     // Tools
     nlohmann::ordered_json tools;
     nlohmann::ordered_json tool_choice;
-    bool has_tools = false;
+    bool has_tools = false;  // calls allowed: tools given and tool_choice not "none" (the prompt has both)
     bool parallel_tool_calls = true;  // OpenAI: false → emit at most one tool call
     // Enforced tool calling (#1002): filled for tool_choice=required / forced
     // function on the <tool_call>-JSON dialect; empty = prompt hint only.

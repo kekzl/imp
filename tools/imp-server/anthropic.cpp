@@ -420,9 +420,8 @@ json anthropic_to_openai_body(const json& anth) {
             oai[key] = anth[key];
 
     // output_config.effort: verbatim here, the handler maps it onto the loaded template's list.
-    if (anth.contains("output_config") && anth["output_config"].is_object() &&
-        anth["output_config"].contains("effort") && anth["output_config"]["effort"].is_string())
-        oai["reasoning_effort"] = anth["output_config"]["effort"];
+    if (const std::string effort = requested_effort(anth); !effort.empty())
+        oai["reasoning_effort"] = effort;
     map_output_format_(anth, oai);
 
     // Extended-thinking control as vLLM maps it (serving.py _handle_thinking): no `thinking` (or an
@@ -603,6 +602,14 @@ std::string thinking_signature(const std::string& thinking) {
     char buf[40];
     std::snprintf(buf, sizeof(buf), "imp_sig_%016llx", static_cast<unsigned long long>(h));
     return std::string(buf);
+}
+
+std::string requested_effort(const json& anth_body) {
+    if (!anth_body.contains("output_config") || !anth_body["output_config"].is_object())
+        return {};
+    const json& oc = anth_body["output_config"];
+    return oc.contains("effort") && oc["effort"].is_string() ? oc["effort"].get<std::string>()
+                                                             : std::string{};
 }
 
 bool thinking_disabled(const json& anth_body) {
