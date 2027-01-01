@@ -4,6 +4,8 @@
 #include "model/json_util.h"
 #include "tensor_policy.h"
 
+#include <functional>
+#include <map>
 #include <cstdio>
 #include <filesystem>
 #include <span>
@@ -115,11 +117,6 @@ int fold_rules(awq::Plan& plan, const std::map<std::string, const RawTensor*>& i
 }
 
 }  // namespace
-
-int add_lfm2_act_prescale(awq::Plan& plan, const std::map<std::string, const RawTensor*>& index,
-                          const std::function<bool(const RawTensor&)>& quantized) {
-    return fold_rules(plan, index, kLfm2Rules, {}, quantized);
-}
 
 void apply_act_prescale(const Options& opt, const std::vector<std::unique_ptr<RawSafeTensors>>& opened,
                         const std::set<std::string>& gated_q_proj, awq::Plan& plan) {

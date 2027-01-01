@@ -348,4 +348,4 @@ Reading: PR median end_rel 435 -> 336 s (-99 s, target was -38 s), p90 746 -> 76
 4. Should the fuzz corpus persist across nights (M9)? Today it never does.
 5. M7: Does `build_jobs.sh` really run with 2 on the runner? That is derived from the script and 16 GB, not logged. Add a log line before the switch.
 6. The cron 03:17 UTC starts about 9 h later (12:32-13:02 UTC). Does that matter, or should the time move?
-7. The comments on `ci_compile_slot.sh` in ci.yml describe a limit that the script no longer sets (it is now a pure `exec "$@"`). Should they be corrected in phase 4?
+7. The comments on `ci_compile_slot.sh` in ci.yml describe a limit that the script no longer sets (it is now a pure `exec "$@"`). Should they be corrected in phase 4? FIXED 2026-12-31: script and comments removed, the launcher is `ccache`.
