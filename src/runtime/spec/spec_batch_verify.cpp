@@ -3,6 +3,7 @@
 // SpecVerifyDriver::batch_begin .. batch_end (spec_driver_batched.cpp).
 
 #include "runtime/spec/spec_decoder.h"
+#include "runtime/spec/spec_verify_state.h"
 #include "runtime/spec/spec_verifier.h"
 
 #include "core/config/diagnostics.h"
@@ -255,7 +256,9 @@ int SpecDecoder::batch_draft(Request& req, int depth, int32_t* out, bool& from_m
     const auto& scfg = *svc_.rc.speculative;
     NgramDraft nd;
     if (scfg.suffix) {
-        nd = synced_index().draft(depth, std::max(depth, cfg::kSpecSuffixKMax));
+        SuffixDraftIndex& idx = synced_index();
+        const int k_max = std::max(depth, ngram_k_max(svc_));
+        nd = ngram_resume_ok(svc_) ? idx.draft_resumed(depth, k_max) : idx.draft(depth, k_max);
     } else {
         std::vector<int32_t> history;
         history.reserve(req.input_tokens.size() + req.prediction_tokens.size() + req.output_tokens.size());

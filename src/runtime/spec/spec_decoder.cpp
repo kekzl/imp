@@ -149,11 +149,15 @@ bool SpecDecoder::ngram_time_poor(Request& req, double wall_ms, int emitted) con
 // always wrong; pure miss counting never triggers there while every
 // step pays a full verify chunk for 1 emitted token. After a fair
 // sample, an acceptance rate below 15% can't amortize the verify cost;
-// hand the request back to the async loop.
-void SpecDecoder::judge_giveup(Request& req, bool time_poor) const {
+// hand the request back to the async loop. ngram_timed: wall time judges instead (4 of 31 drafts can pay),
+// the 15 % send a request without a plain speed into the burst that measures it, and make a time stop final.
+void SpecDecoder::judge_giveup(Request& req, bool time_poor, bool ngram_timed) const {
     const auto& scfg = *svc_.rc.speculative;
-    const SpecEconVerdict econ = spec_economics({req.spec_verifies, req.spec_drafted, req.spec_accepted,
-                                                 req.spec_emitted, dspark_on(), cfg::kDsparkMinEmit});
+    SpecEconVerdict econ = spec_economics({req.spec_verifies, req.spec_drafted, req.spec_accepted,
+                                           req.spec_emitted, dspark_on(), cfg::kDsparkMinEmit});
+    if (ngram_timed)
+        econ = {.stop = econ.stop && (time_poor || plain_ms_near_(req.context_len()) <= 0.0),
+                .final = time_poor};
     const bool acceptance_poor = econ.stop || time_poor;
     // Layer offload: a verify costs one streamed pass like a decode step (190.5 vs 188.6 ms), nothing to
     // amortize.
@@ -163,7 +167,7 @@ void SpecDecoder::judge_giveup(Request& req, bool time_poor) const {
         req.spec_last_giveup_pos = static_cast<int>(req.output_tokens.size());
         req.spec_giveup_ms = spec_clock_ms();
         if (!time_poor)
-            req.spec_rearm_after = cfg::kSpecBurst;
+            req.spec_rearm_after = ngram_timed && econ.stop ? cfg::kSpecPriceBurst : cfg::kSpecBurst;
         if (econ.stop && econ.final)
             req.spec_acceptance_doomed = true;  // n-gram economics verdict is final
         IMP_LOG_INFO(
@@ -181,6 +185,9 @@ void SpecDecoder::judge_giveup(Request& req, bool time_poor) const {
 // (boundary overhead amortizes on draft-poor stretches), a hit resets it.
 // Capped at kSpecBurst so re-probing never stops entirely.
 int SpecDecoder::effective_miss_burst(const Request& req) const {
+    const auto idx = suffix_idx_.find(req.id);
+    if (idx != suffix_idx_.end() && idx->second.in_gap())
+        return cfg::kSpecGapBurst;
     int burst = cfg::kSpecMissBurst;
     // Cap growth at 4x: longer bursts overshoot draft-rich regions right
     // after a transition (think prose -> code), losing more speculation

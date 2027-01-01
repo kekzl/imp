@@ -160,6 +160,8 @@ struct Speculative {
 inline constexpr int kSpecDraftK = 16;
 // Suffix drafter: frequency-voted continuations extend a draft past kSpecDraftK up to this.
 inline constexpr int kSpecSuffixKMax = 64;
+// Dense models: 32 chunk rows is the last small-M GEMM row count (Muse 15.8 ms, 33 to 65 rows 47 ms).
+inline constexpr int kSpecDenseKMax = 31;
 // #964 stage 2: past this context a 1-token draft is dropped (depth >= 2 still verifies);
 // MoE-NVFP4 and hybrids are exempt.
 inline constexpr int kSpecShallowDraftCtx = 12288;
@@ -169,6 +171,8 @@ inline constexpr int kSpecBurst = 128;
 inline constexpr int kSpecPriceBurst = 32;
 // A draft miss falls back to this many async-loop tokens (no recapture) instead of ~2x eager steps.
 inline constexpr int kSpecMissBurst = 8;
+// The same while a copied source is left and not rejoined: the next draft is a few tokens away.
+inline constexpr int kSpecGapBurst = 4;
 // Token recycling: successors kept per token, linear depth 3 = chunk 4 = one batched-GEMV
 // weight sweep (#1055), and a hop drafts only after 1 re-confirmation (a verify costs ~1.4x a decode).
 inline constexpr int kRecycleSlots = 8;

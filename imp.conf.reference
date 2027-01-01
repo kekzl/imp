@@ -772,7 +772,9 @@ recycle_width        = 1
 # frequency vote across all occurrences, and adaptive draft length — a
 # draft backed by multiple agreeing occurrences (or a maximal-length
 # context match, e.g. the `prediction` region) extends past 16 drafts up to
-# 64 (kSpecSuffixKMax). false = legacy single-most-recent scan.
+# 31 (64 under --gpu-layers). Where the output leaves the text it copies, the draft goes on
+# behind the difference, and a replacement seen once (a renamed identifier) is drafted from
+# then on. false = legacy single-most-recent scan.
 suffix               = true
 # Corpus drafting: text files under this path (a file or a directory, read
 # up to 64 MiB, binary files skipped) form one engine-wide suffix index that

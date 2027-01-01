@@ -100,10 +100,10 @@ bool SpecDecoder::enable_mtp(int k) {
 
 int SpecVerifier::capture_bucket_max() const {
     const auto& scfg = *svc_.rc.speculative;
-    // kSpecDraftK / kSpecSuffixKMax size the matcher and recycling drafts; an MTP-only run keeps k + 1 rows.
+    // kSpecDraftK / ngram_k_max size the matcher and recycling drafts; an MTP-only run keeps k + 1 rows.
     int k_max = (scfg.ngram || scfg.token_recycling) ? cfg::kSpecDraftK : 1;
     if (scfg.suffix && scfg.ngram)
-        k_max = std::max(k_max, cfg::kSpecSuffixKMax);
+        k_max = std::max(k_max, ngram_k_max(svc_));
     if (mtp_.enabled())
         k_max = std::max(k_max, mtp_.k());
     if (tree_route_ok(svc_))
@@ -352,6 +352,13 @@ bool spec_cuda_ok(const char* tag, cudaError_t err, const char* op) {
         return false;
     }
     return true;
+}
+
+bool ngram_resume_ok(const EngineServices& svc) { return !svc.model->profile().is_moe; }
+
+int ngram_k_max(const EngineServices& svc) {
+    const bool flat = svc.offload_mgr != nullptr || svc.ssm_state != nullptr || svc.model->profile().is_moe;
+    return flat ? cfg::kSpecSuffixKMax : cfg::kSpecDenseKMax;
 }
 
 // Dense, non-MoE, non-MLA: the chunk rows can ride the batched-decode attention (#964).

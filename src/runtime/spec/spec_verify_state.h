@@ -32,6 +32,12 @@ struct VerifyDevPtrs {
 [[nodiscard]] bool spec_cuda_ok(const char* tag, cudaError_t err, const char* op);
 // The chunk rows ride paged decode attention. Window-only KV (kv_cache.swa_sizing): where the shared walk
 // serves the cache, and not for multi-candidate chunks (no private window blocks).
+// Longest n-gram draft: kSpecDenseKMax where a 33rd row leaves the small-M GEMMs for a dearer one; MoE,
+// hybrids and streamed weights pay less per row up to kSpecSuffixKMax.
+[[nodiscard]] int ngram_k_max(const EngineServices& svc);
+// Drafts go on behind a difference (SuffixDraftIndex::draft_resumed). Not on MoE: Qwen3-Coder-30B-A3B decodes
+// a token in 3 ms, a verify takes 30, short copied stretches lose up to 31 %.
+[[nodiscard]] bool ngram_resume_ok(const EngineServices& svc);
 [[nodiscard]] bool decode_attn_route_ok(const EngineServices& svc, bool mc_on);
 // Draft-tree rows (speculative.dspark_tree): the dense route on an FP16 cache of a served shape.
 [[nodiscard]] bool tree_route_ok(const EngineServices& svc);

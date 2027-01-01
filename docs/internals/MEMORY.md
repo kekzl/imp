@@ -224,7 +224,7 @@ Resident: loaded during `init_features()`/warmup whenever `--mmproj` is given, o
 
 ### A5.5 Speculative decoding
 
-Draft/verify staging and `SpecVerifier::graphs_` are T2, sized by the plan from `kSpecDraftK`/`kSpecSuffixKMax`/MTP depth, invalidated together. Per-request spec toggling must not resize anything: buffers are planned for the config's maximum `k` and stay unused when a request does not qualify.
+Draft/verify staging and `SpecVerifier::graphs_` are T2, sized by the plan from `kSpecDraftK`/`ngram_k_max`/MTP depth, invalidated together. Per-request spec toggling must not resize anything: buffers are planned for the config's maximum `k` and stay unused when a request does not qualify.
 
 MTP draft workspace (head KV slots, batched-feed scratch, carry, post-norm feed rows; on the bound verify lane the NVFP4 copy of a dense head body and its small-M scratch, Qwen3.8-27B 236.0 MiB):
 

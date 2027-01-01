@@ -126,10 +126,10 @@ int stage_eager_replay_kv_len(int* d_ctx_len, int p0, int chunk_pad, int matched
 // tokens appended incrementally (every emit path lands in
 // output_tokens, so loop-burst tokens are picked up here too).
 NgramDraft suffix_draft(SuffixDraftIndex& idx, const std::unordered_map<int, SuffixDraftIndex>& indexes,
-                        const Request& req, int pred_end, int k) {
+                        const Request& req, int pred_end, int k, int k_max, bool resume) {
     const int out_indexed = std::clamp(idx.size() - pred_end, 0, static_cast<int>(req.output_tokens.size()));
     idx.append(std::span(req.output_tokens).subspan(static_cast<size_t>(out_indexed)));
-    return with_corpus_fallback(idx, indexes, k, std::max(k, cfg::kSpecSuffixKMax));
+    return with_corpus_fallback(idx, indexes, k, k_max, resume);
 }
 
 // Legacy matcher: the single most recent backward match over prompt ++ prediction ++ output.
@@ -714,6 +714,7 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
     const int pred_end = pred_begin + static_cast<int>(req.prediction_tokens.size());
 
     const int k = cfg::kSpecDraftK;
+    const int k_max = ngram_k_max(svc_);
     // One object, two names: the draft and the history index it came from
     // are produced together.
     NgramDraft& nd = st.nd;
@@ -725,7 +726,8 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
     // Host-resident experts: MTP drafts only (k + 1 rows, SpecDecoder::resolve_model_capable).
     const bool ngram_source_on = spec_.ngram_enabled(req) && !experts_on_host_;
     if (ngram_source_on)  // off: fall through to the MTP / recycling sources below
-        nd = scfg.suffix ? suffix_draft(spec_.suffix_index(req), spec_.suffix_indexes(), req, pred_end, k)
+        nd = scfg.suffix ? suffix_draft(spec_.suffix_index(req), spec_.suffix_indexes(), req, pred_end, k,
+                                        k_max, ngram_resume_ok(svc_))
                          : history_draft(req, k, scfg);
     if (spec_.dspark_on())  // the block drafter replaces the matcher (spec/spec_dspark.cpp)
     {
@@ -1118,8 +1120,10 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     // clock.
     const bool ngram_timed = !spec_.dspark_on() && !st.draft_from_mtp && !svc_.rc.runtime.deterministic &&
                              !spec_.mtp().holds_eager(*req) && burst_launch_ok(*req);
-    spec_.judge_giveup(*req, ngram_timed ? spec_.ngram_time_poor(*req, wall_ms, emitted)
-                                         : spec_.dspark_time_poor(*req, st.t0, emitted));
+    spec_.judge_giveup(*req,
+                       ngram_timed ? spec_.ngram_time_poor(*req, wall_ms, emitted)
+                                   : spec_.dspark_time_poor(*req, st.t0, emitted),
+                       ngram_timed);
 }
 
 // The graph-captured verify (#847) lives in spec/spec_verify_capture.cpp.
