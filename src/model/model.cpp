@@ -384,6 +384,7 @@ int auto_max_seq_len_cap(ModelArch arch) {
         case ModelArch::QWEN3_MOE:
         case ModelArch::NEMOTRON_H_MOE:
         case ModelArch::QWEN3:
+        case ModelArch::MUSE_GLIMMER:  // needle 13/14 up to 241832 tokens, window KV
             return kLongContextAutoCap;
         default:
             return 0;

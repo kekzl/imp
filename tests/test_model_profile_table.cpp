@@ -121,8 +121,11 @@ TEST(ModelProfileTable, ArchKeyedFieldsAndSwaWindows) {
             EXPECT_EQ(t, r->gpt_oss);
         // Learned attention sinks: gpt-oss (self_attn.sinks) and Flint (self_attn.softmax_offset).
         EXPECT_EQ(p.learned_attn_sinks, r->gpt_oss || arch == ModelArch::FLINT);
-        // Unset kv_cache.swa_snapshot_mb: only Flint takes a budget (SWA sizing beside prefix caching).
-        EXPECT_EQ(p.swa_snapshot_default_mb, arch == ModelArch::FLINT ? 256 : 0);
+        // Unset kv_cache.swa_snapshot_mb: Flint and Muse Glimmer take a budget (SWA sizing beside prefix
+        // caching).
+        EXPECT_EQ(p.swa_snapshot_default_mb, arch == ModelArch::FLINT          ? 256
+                                             : arch == ModelArch::MUSE_GLIMMER ? 512
+                                                                               : 0);
         // FP16 attention projections decode from the FP8 sidecar: gpt-oss and Flash-Next.
         EXPECT_EQ(p.fp8_attn_proj_full, r->gpt_oss || arch == ModelArch::QWEN4_EXP);
         // gemm.fp8_ffn_proj=auto: the dense 16-bit FFN decodes from the FP8 sidecar on Gemma-4 NVFP4

@@ -4,6 +4,32 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2027-01-01 · Muse-Glimmer-1.5-30B holds 262144 tokens by default (131072 before): window layers keep their window only
+
+RTX 5090, `imp-server` defaults, F16 KV, one image, `kv_cache.swa_snapshot_mb` 0 (full KV) against unset (512), one start per arm. 39 of 52 layers read a 2048-token window; their KV of the whole chat is gone, 53248 -> 13312 B per token, pool ceiling 192k -> 545k tokens.
+
+| One chat growing by ~20k tokens per turn | full KV | window KV |
+|---|---:|---:|
+| largest turn answered | 120961 | 241809 |
+| time to first token per turn | 2.1-3.2 s | 2.2-4.0 s |
+| decode at the end of the chat | 76.7 tok/s at 121k | 70.7 at 242k |
+| an old turn elided, same chat resent | 6.1 s, 61088 of 101382 cached | 17.1 s, 120960 of 221320 cached |
+| the same without the host tier for snapshots | - | 32.7 s, 0 cached |
+| VRAM of the card at the end | 28.1 GB | 28.1 GB |
+
+- Same numbers: 77825 tokens scored in 2048-token chunks give the same NLL on every token (PPL 2.5206), and 300 greedy tokens after 690 to 40662 prompt tokens have equal logprobs (`server.prefix_cache=false`). With the prefix cache the last prompt chunk splits at the snapshot, so near ties can flip, as they do between a cold and a cached prompt with full KV.
+- Needle: 13 of 14 questions right up to 241832 tokens. The miss (61k) is a tie, 54 to 46 %; full KV reads 46 to 54 %.
+
+| Cost and gain, decode tok/s | full KV | window KV |
+|---|---:|---:|
+| 1 stream, 12.6k / 75.6k prompt | 98.8 / 88.8 | 98.7 / 88.6 |
+| 1 stream, rewrite a file at 76.7k, n-gram drafts | 453.5 | 633.8 |
+| 1 stream, json_schema | 99.2 | 94.3 |
+| 2 / 8 / 32 streams, aggregate, ~3k prompts (mean of 2) | 138.6 / 319.9 / 445.6 | 130.5 / 289.9 / 401.4 |
+| 1 stream with the DFlash2 drafter, rewrite a file at 13.7k | 170.3 | 90.3 |
+
+- SWA sizing turns off batched prefill, the decode pipeline, captured json_schema decode and the captured verify. A Muse server with `speculative.dspark_model` therefore keeps full KV.
+
 ## 2027-01-01 · Muse-Glimmer-1.5-30B at 76k context: plain 64.6 -> 88.6 tok/s, code rewrite with n-gram drafts 125.5 -> 196.6
 
 RTX 5090, `imp-server` defaults (F16 KV), one greedy stream, 400 tokens per request, v0.85.2 image against this tree, one start each, decode tok/s = 399 / (total - ttft) from the server log. The texts of all 12 request pairs are identical.

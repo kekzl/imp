@@ -52,7 +52,8 @@ struct KVCache {
     // SWA window snapshots: device budget (MiB) for packed windowed-layer KV
     // snapshots, what makes prefix caching valid under SWA sizing (freed window
     // blocks can't back reuse otherwise). One snapshot per prefill end, LRU. 0 = off. Unset with prefix
-    // caching on, Flint takes 256 (ModelProfile::swa_snapshot_default_mb): context 2 x 7625 -> 131072 tokens.
+    // caching on, Flint takes 256 and Muse Glimmer 512 (ModelProfile::swa_snapshot_default_mb): Flint context
+    // 2 x 7625 -> 131072 tokens, Muse 131072 -> 262144. Evicted snapshots move to host RAM.
     int swa_snapshot_mb = 0;
 
     // Host spill tier (#2203): pinned host RAM (MiB) for prefix-cache blocks reclaimed under pool
@@ -107,8 +108,11 @@ struct KVCache {
 
 // The snapshot budget an unset kv_cache.swa_snapshot_mb resolves to: the arch default while prefix caching
 // is on (without it SWA sizing needs no snapshots), 0 = leave the key alone.
-[[nodiscard]] constexpr int swa_snapshot_auto_mb(bool key_set, bool prefix_caching, int arch_default_mb) {
-    return !key_set && prefix_caching && arch_default_mb > 0 ? arch_default_mb : 0;
+// dense_drafter: a dense model with a block drafter keeps full KV, its verify loses graph and paged rows
+// under SWA sizing (Muse Glimmer + DFlash2, 13.7k code rewrite: 170.3 -> 90.3 tok/s).
+[[nodiscard]] constexpr int swa_snapshot_auto_mb(bool key_set, bool prefix_caching, int arch_default_mb,
+                                                 bool dense_drafter = false) {
+    return !key_set && prefix_caching && !dense_drafter && arch_default_mb > 0 ? arch_default_mb : 0;
 }
 // Bytes one more block of context costs the KV pool: under SWA sizing only the global layers grow, the
 // windowed layers hold a fixed group (kv_pool_swa_fixed_bytes).
