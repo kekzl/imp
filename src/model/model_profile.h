@@ -73,6 +73,7 @@ struct ModelProfile {
     // kv_cache.swa_snapshot_mb when unset: > 0 lets SWA sizing and prefix caching run together by default.
     // Flint 256 (6 snapshots of 42.7 MiB): 35 of 49 layers keep a 513-token window, full KV caps a 32 GB
     // card at 2 x 7625 tokens; with it an 81381-token chat resends with 81344 tokens cached.
+    // Muse Glimmer 512 (6 of 81.7 MiB): 39 of 52 layers keep a 2048-token window, 53248 -> 13312 B per token.
     int swa_snapshot_default_mb = 0;
 };
 

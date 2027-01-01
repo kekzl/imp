@@ -103,6 +103,7 @@ TEST(RuntimeConfigTest, SwaSnapshotAutoFollowsTheArchDefault) {
     EXPECT_EQ(swa_snapshot_auto_mb(true, true, 256), 0) << "an operator value, 0 included, stands";
     EXPECT_EQ(swa_snapshot_auto_mb(false, false, 256), 0)
         << "no prefix caching: SWA sizing needs no snapshots";
+    EXPECT_EQ(swa_snapshot_auto_mb(false, true, 512, /*dense_drafter=*/true), 0) << "full KV for the verify";
     EXPECT_EQ(swa_snapshot_auto_mb(false, true, 0), 0) << "an arch without a default keeps the key at 0";
     RuntimeConfig cfg;
     EXPECT_FALSE(cfg.was_set("kv_cache.swa_snapshot_mb"));
@@ -206,6 +207,7 @@ TEST(RuntimeConfigTest, AutoMaxSeqLenCapPerFamily) {
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN3_MOE), kLongContextAutoCap);
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::NEMOTRON_H_MOE), kLongContextAutoCap);
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN3), kLongContextAutoCap);
+    EXPECT_EQ(auto_max_seq_len_cap(ModelArch::MUSE_GLIMMER), kLongContextAutoCap);
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::FLINT), 0);   // NIAH 0/3 at 235447 tokens
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::GEMMA4), 0);  // untested past 131072
     EXPECT_EQ(auto_max_seq_len_cap(ModelArch::QWEN36_MOE), 0);

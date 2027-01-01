@@ -14,6 +14,7 @@
 #include "core/tensor.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -367,6 +368,26 @@ TEST(KVCacheManagerTest, SwaSnapshotPackRestoreRoundtrip) {
     }
     // Continuation prepare extends the restored table without touching it.
     ASSERT_TRUE(mgr.swa().prepare(1, 160, 176));
+
+    // Host tier: an evicted snapshot restores straight from pinned host memory.
+    const size_t snap = mgr.swa().snapshot_bytes();
+    void* host = std::aligned_alloc(4096, (snap + 4095) / 4096 * 4096);
+    ASSERT_NE(host, nullptr);
+    ASSERT_EQ(cudaHostRegister(host, snap, cudaHostRegisterDefault), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(host, slab, snap, cudaMemcpyDeviceToHost), cudaSuccess);
+    mgr.free_sequence(1);
+    ASSERT_TRUE(mgr.allocate_blocks(2, 10));
+    ASSERT_TRUE(mgr.swa().snapshot_restore(2, 160, host, nullptr));
+    ASSERT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
+    const auto& swa2 = mgr.swa().table(2);
+    for (int b = 7; b < 10; ++b) {
+        ASSERT_EQ(cudaMemcpy(got.data(), raw->v_ptr(0, swa2[b]), kvb, cudaMemcpyDeviceToHost), cudaSuccess);
+        EXPECT_EQ(got.front(), static_cast<char>(0x60 + b));
+        EXPECT_EQ(got.back(), static_cast<char>(0x60 + b));
+    }
+    mgr.free_sequence(2);
+    EXPECT_EQ(cudaHostUnregister(host), cudaSuccess);
+    std::free(host);
     cudaFree(slab);
     mgr.free_sequence(0);
     mgr.free_sequence(1);

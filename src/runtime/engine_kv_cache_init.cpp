@@ -830,7 +830,9 @@ void init_swa_snapshots(const KvInitCtx& c, bool swa_active, KVCacheManager& kvm
         slab = VramOwned<char>(va, slab_bytes, "swa_snapshot_slab");
         if (slab) {
             store = std::make_unique<RecurrentSnapshotStore>();
-            store->init(slab_bytes, static_cast<size_t>(budget_mb) << 20);
+            store->set_host_spare(kSnapshotHostSpareMin);
+            // Host tier: an agent that elides an old tool output resumes from a turn the device slots lost.
+            store->init(slab_bytes, static_cast<size_t>(budget_mb) << 20, snapshot_host_budget_bytes(c.rc));
             if (store->enabled()) {
                 scheduler->set_prefix_reuse_limit(std::move(reuse_limit));
                 log_swa_snapshot_store(*store, budget_mb);

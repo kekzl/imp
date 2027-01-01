@@ -787,16 +787,22 @@ void resolve_sparse_attention(const InitResolveCtx& c) {
             sparse_prefill_default_tokens(mcfg.arch));
 }
 
-void resolve_max_seq_len(const InitResolveCtx& c) {
-    const auto& mcfg = c.model.config();
+void resolve_swa_snapshot_mb(const InitResolveCtx& c) {
     if (const int mb = cfg::swa_snapshot_auto_mb(c.rc.was_set("kv_cache.swa_snapshot_mb"),
                                                  c.rt.use_prefix_caching,
-                                                 c.model.profile().swa_snapshot_default_mb);
+                                                 c.model.profile().swa_snapshot_default_mb,
+                                                 !c.model.profile().is_moe &&
+                                                     !c.rc.speculative->dspark_model.empty());
         mb > 0) {
         c.rc.kv_cache->swa_snapshot_mb = mb;
         IMP_LOG_INFO("kv_cache.swa_snapshot_mb: unset -> %d (arch=%s: SWA sizing with prefix caching)", mb,
-                     model_arch_name(mcfg.arch));
+                     model_arch_name(c.model.config().arch));
     }
+}
+
+void resolve_max_seq_len(const InitResolveCtx& c) {
+    const auto& mcfg = c.model.config();
+    resolve_swa_snapshot_mb(c);
     if (int v = c.rc.runtime.max_seq_len; v > 0) {
         // config.h: a CLI value wins over the file. --max-seq-len / a C-API
         // value is already in c.rt.max_seq_len; the key fills only an
