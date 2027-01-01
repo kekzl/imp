@@ -144,7 +144,7 @@ public:
     // tokens.
     [[nodiscard]] bool ngram_time_poor(Request& req, double wall_ms, int emitted) const;
     // After a verify: give up drafting when acceptance, misses or time_poor say so.
-    void judge_giveup(Request& req, bool time_poor) const;
+    void judge_giveup(Request& req, bool time_poor, bool ngram_timed = false) const;
     // A draft miss hands over to a plain loop burst; the next verify entry prices plain decode on it.
     static void mark_miss_burst(Request& req);
     void price_miss_burst(Request& req) const;

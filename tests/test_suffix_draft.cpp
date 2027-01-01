@@ -196,3 +196,61 @@ TEST(SuffixDraft, SelfDraftUnchangedByTheQueryPath) {
 }
 
 }  // namespace
+
+// Copy resume. Source 100..139 in the history, the output copies it with a difference.
+namespace {
+struct Copy {
+    SuffixDraftIndex idx{3, 8};
+    Copy() {
+        std::vector<int32_t> src;
+        for (int32_t t = 100; t < 140; ++t)
+            src.push_back(t);
+        src.insert(src.end(), {1, 2, 3});
+        idx.append(src);
+    }
+    std::vector<int32_t> step(const std::vector<int32_t>& out, int k = 4) {
+        idx.append(out);
+        return idx.draft_resumed(k, k).tokens;
+    }
+};
+using Toks = std::vector<int32_t>;
+}  // namespace
+
+TEST(SuffixResume, GoesOnBehindAReplacedToken) {
+    Copy c;
+    EXPECT_EQ(c.step({100, 101, 102}), (Toks{103, 104, 105, 106}));
+    EXPECT_EQ(c.step({103, 7}),
+              (Toks{105, 106, 107, 108}));  // 104 came out as 7; draft() needs 3 equal tokens
+    EXPECT_TRUE(c.idx.in_gap());
+    EXPECT_EQ(c.step({105, 106, 107}), (Toks{108, 109, 110, 111}));
+    EXPECT_FALSE(c.idx.in_gap());
+}
+
+TEST(SuffixResume, RejoinsAfterInsertionAndDeletion) {
+    Copy c;
+    (void)c.step({100, 101, 102});
+    EXPECT_EQ(c.step({50, 51, 103}), (Toks{104, 105, 106, 107}));  // 50 51 inserted
+    (void)c.step({104, 105, 106});
+    EXPECT_EQ(c.step({115}), (Toks{116, 117, 118, 119}));  // 107..114 left out
+}
+
+TEST(SuffixResume, DraftsALearnedReplacement) {
+    SuffixDraftIndex idx(3, 8);
+    idx.append(Toks{10, 11, 12, 5, 13, 14, 15, 16, 5, 17, 18, 19, 1, 2, 3});
+    idx.append(Toks{10, 11, 12});
+    (void)idx.draft_resumed(4, 4);
+    idx.append(Toks{70, 71, 13, 14, 15});  // 5 came out as 70 71
+    EXPECT_EQ(idx.draft_resumed(6, 6).tokens, (Toks{16, 70, 71, 17, 18, 19}));
+    idx.append(Toks{16, 70});  // the chunk ended inside the replacement
+    EXPECT_EQ(idx.draft_resumed(3, 3).tokens, (Toks{71, 17, 18}));
+}
+
+TEST(SuffixResume, StopsWithoutAnEqualToken) {
+    Copy c;
+    (void)c.step({100, 101, 102});
+    EXPECT_TRUE(c.step({50, 51, 52, 53, 54}).empty());
+    EXPECT_TRUE(c.idx.in_gap());
+    for (int32_t t = 60; t < 90; ++t)
+        EXPECT_TRUE(c.step({t}).empty());
+    EXPECT_FALSE(c.idx.in_gap());  // the source is dropped
+}

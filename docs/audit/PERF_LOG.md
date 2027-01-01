@@ -30,6 +30,28 @@ RTX 5090, `imp-server` defaults, F16 KV, one image, `kv_cache.swa_snapshot_mb` 0
 
 - SWA sizing turns off batched prefill, the decode pipeline, captured json_schema decode and the captured verify. A Muse server with `speculative.dspark_model` therefore keeps full KV.
 
+## 2027-01-02 · N-gram drafts go on behind a difference: Muse-Glimmer-1.5-30B table edit 215 -> 547 tok/s, rename 1086 -> 1558
+
+RTX 5090, `imp-server`, one greedy stream, up to 1000 tokens, thinking off: output a file from the prompt with one edit. main = #3773, one start per arm, decode tok/s = (n - 1) / (total - ttft).
+
+| Edit | Muse 7k | Muse 78k | Qwen3-8B-NVFP4 7k | Qwen3.8-27B-NVFP4 7k, `mtp_k=0 ngram=true` | Qwen3-Coder-30B-A3B-FP4 7k |
+|---|---:|---:|---:|---:|---:|
+| namespace renamed | 1085.9 -> 1558.0 | 942.7 -> 1339.3 | 3820.3 -> 3826.1 | 1169.9 -> 1316.6 | 957.1 -> 962.4 |
+| variable renamed | 740.7 -> 1084.5 | 654.5 -> 927.7 | 1345.5 -> 2945.2 | 655.6 -> 811.5 | 683.7 -> 684.3 |
+| comments translated | 1190.7 -> 1712.4 | 327.3 -> 367.0 | 587.4 -> 678.8 | 215.3 -> 223.1 | 546.0 -> 558.3 |
+| comments removed | 1213.3 -> 1747.7 | 564.3 -> 964.0 | 3943.9 -> 4227.7 | 579.4 -> 692.6 | 1138.9 -> 1156.0 |
+| one table column + 7 | 214.6 -> 547.0 | 186.4 -> 470.8 | 523.3 -> 803.8 | 181.1 -> 191.7 | 362.9 -> 370.8 |
+| JSON: prices doubled, one key renamed | 193.4 -> 474.7 | 167.9 -> 408.4 | 323.3 -> 464.1 | 125.0 -> 151.6 | 313.8 -> 315.7 |
+| two lines added | 984.7 -> 1412.8 | 863.1 -> 1185.3 | 2805.4 -> 4172.9 | 1173.8 -> 1147.1 | 1018.1 -> 1026.9 |
+| free prose | 92.4 -> 92.7 | 82.1 -> 82.6 | 227.6 -> 226.2 | 91.5 -> 91.4 | 316.7 -> 317.4 |
+
+- Draft length: a verify of 17 rows takes 14.2 ms, 32 rows 15.8, 33 and 65 rows 47.2 (Muse, 7k): past 32 rows the small-M GEMMs end. Dense models draft at most 31 (was 64). MoE and hybrids keep 64.
+- Resume (`SuffixDraftIndex::draft_resumed`): the source position stays known behind a difference; the draft goes on token for token (up to 4 tokens without an equal one), from the rejoin point, and through replacements seen before. Before: 6 equal tokens first, then 16 drafts.
+- Between leaving and rejoining the source a miss runs 4 plain tokens, else 8.
+- Wall time decides when a request stops drafting; the 15 % acceptance rule only measures plain decode first and makes a time stop final. Qwen3-8B table: with the 15 % rule 296.1 tok/s, 808.5 without.
+- MoE does not resume: Qwen3-Coder comments 555.6 -> 384.7 tok/s with it (plain token 3 ms, verify 30 ms).
+- Text: Muse 16 of 16 equal to main.
+
 ## 2027-01-01 · One K/V walk for all rows of an n-gram verify: Muse-Glimmer-1.5-30B code rewrite at 80k context 440 -> 677 tok/s
 
 RTX 5090, `imp-server`, one stream, 400 tokens per request, v0.85.3 image against a dev build of this tree, one start each, decode tok/s = (n - 1) / (total - ttft) from the server log. Rewrite = repeat a 6 kB source file from the prompt with one name changed (25 verifies over 3 requests, 86 % of 1262 drafts accepted); the rewrite texts of both arms are identical in the first four rows; in the 138.2k row one of three differs (byte 187, verify steps 28 vs 26).
