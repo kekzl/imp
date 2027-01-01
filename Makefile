@@ -35,7 +35,7 @@ BUILD_ARGS = --build-arg IMP_BUILD_TESTS=ON
 # script — inlining the sed breaks make's $(shell ...) paren matching.
 DEP_ARGS = $(shell scripts/dep_build_args.sh)
 
-.PHONY: bench-serve bench-serve-mock chat-goldens jinja-parity kernel-resources kernel-resources-dump kernel-resources-update kernel-resources-stats check-ptx-fallback check-alloc-pairs alloc-pairs-list check-test-lanes check-dead-inline check-log-fatal check-alloc-interpose interpose-build bench-competitive check-deps check-deps-online roofline-measure roofline-pin roofline-regress build bundle test-unit test-gpu test-fast test-all test-e2e test-device-fault test-server test-vision test-quantize test-quantize-repro test-perf test-bench test-golden test-agents test-agents-external test-niah test-rerank test-embed bench bench-agentic check-gpu verify verify-fast verify-inkling vram-touch-audit verify-chunked verify-north-star gen-perf-baseline install-hooks lint-image format format-check tidy sanitize asan coverage
+.PHONY: bench-serve bench-serve-mock chat-goldens jinja-parity kernel-resources kernel-resources-dump kernel-resources-update kernel-resources-stats check-ptx-fallback check-alloc-pairs alloc-pairs-list check-test-lanes check-dead-inline check-log-fatal check-alloc-interpose interpose-build bench-competitive check-deps check-deps-online roofline-measure roofline-pin roofline-regress build bundle test-unit test-gpu test-all test-e2e test-device-fault test-server test-vision test-quantize test-quantize-repro test-perf test-bench test-agents test-agents-external test-niah test-rerank test-embed bench bench-agentic check-gpu verify verify-fast verify-inkling vram-touch-audit verify-chunked verify-north-star gen-perf-baseline install-hooks lint-image format format-check tidy sanitize asan coverage
 
 # Check that nothing else is using the GPU. Delegates to
 # scripts/require_free_gpu.sh, the same guard the git hooks use, because
@@ -226,13 +226,9 @@ test-server: build
 coverage:
 	bash scripts/coverage_server.sh
 
-# Fast: unit tests only (no Docker GPU needed if built already)
-test-fast: test-unit
-
-# All tests including standalone GDN kernel test
+# Every imp-tests binary, unfiltered (test-gpu leaves out the model suites test-e2e runs)
 test-all: build
 	$(DOCKER_RUN) imp-tests
-	$(DOCKER_RUN) test-gdn
 
 # E2E model tests: load real models, generate, verify output
 # Uses Qwen3-8B NVFP4 (dense) + Qwen3.8-27B NVFP4 (GDN hybrid) + Gemma-4-26B-A4B NVFP4 (MoE), SafeTensors only
@@ -579,10 +575,6 @@ test-niah: build check-gpu
 # GPU + local model.  Third arg selects a leg: all (default) | aider | claude-code
 test-agents-external: build check-gpu
 	bash tools/analysis/agent_external_smoke.sh $(AGENTIC_MODEL) 8080
-
-# Golden output comparison (greedy, temp=0)
-test-golden: build
-	@echo "Golden output tests require running server — use pytest tests/api/ instead"
 
 # All four verify targets take `build`, like test-e2e/test-server/bench do.
 # Without it they measured whatever `imp:test` happened to hold: this host has

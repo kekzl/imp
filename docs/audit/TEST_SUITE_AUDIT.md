@@ -194,10 +194,10 @@ Per TU (median of 3 clean runs, wall s under -j16), per link step, and per binar
 |---:|---|---|
 | A1 | `ctest -L gpu` (6 entries) and `ctest -L perf` (4) are invoked by no Make target, script or workflow | `git grep -nE "\-L (gpu|perf)"`: only the `CMakeLists.txt:1767` comment |
 | A2 | `perf_e2e` filter `*Perf*:*Bench*:*Throughput*` matches 0 cases in `test-e2e` (gtest reports PASSED) | `test-e2e --gtest_list_tests --gtest_filter=...` = 0; compute 13, attention 4, quant 22 (12 of these 39 are `DISABLED_`) |
-| A3 | `make test-all` and `scripts/smoke_test.sh:43` run `test-gdn`, a binary no CMake target builds | `Makefile:228`, `Dockerfile:134` copies it only `[ -f build/test-gdn ]` |
-| A4 | `make test-golden` runs nothing (one `echo`) | `Makefile:539` |
+| A3 | FIXED 2026-12-31. `make test-all` and `scripts/smoke_test.sh:43` run `test-gdn`, a binary no CMake target builds | `Makefile:228`, `Dockerfile:134` copies it only `[ -f build/test-gdn ]` |
+| A4 | FIXED 2026-12-31 (target removed). `make test-golden` runs nothing (one `echo`) | `Makefile:539` |
 | A5 | 17 `DISABLED_` cases; the skill says 7 | `logs/list_*.txt`; `.claude/skills/building-and-testing/SKILL.md:118` |
-| A6 | Never run in any lane: `test-hf-network` (3 cases, opt-in), `tests/test_engine_chat.sh`, `tests/test_server_concurrent.sh`, `tests/api/elchtest.sh`, `tests/api/run_all_models.sh` | `git grep` finds no invocation site outside the files themselves |
+| A6 | FIXED 2026-12-31 for the 4 scripts (removed), `test-hf-network` stays opt-in. Never run in any lane: `test-hf-network` (3 cases, opt-in), `tests/test_engine_chat.sh`, `tests/test_server_concurrent.sh`, `tests/api/elchtest.sh`, `tests/api/run_all_models.sh` | `git grep` finds no invocation site outside the files themselves |
 | A7 | The model-backed half of `tests/api` (not `nomodel`, not `mock`) runs only by hand | `ci.yml:477` runs `-m nomodel`; `ci.yml:484` "State the uncovered half" |
 | A8 | CI lane wall = one guard script: `guard_makefile_filters` 10.76 s and `guard_verify_filter` 7.59 s vs `unit_core` 4.74 s | `tables/ci_lane.md` |
 | A9 | 22 suites are benchmarks (time kernels, print numbers): attention 3, compute 7, quant 12, 5 of them marked DISABLED; assignment rule: own target, not deleted | `BENCH:` rows below |

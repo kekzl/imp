@@ -35,12 +35,12 @@ run_test "GTest suite" imp-tests --gtest_filter="TensorTest.*:GgufLoaderTest.*:T
 
 echo ""
 echo "[2/6] GPU kernel tests..."
-run_test "Attention kernels" imp-tests --gtest_filter="AttentionTest.*"
+run_test "Attention kernels" imp-tests --gtest_filter="AttentionCrossPathTest.*:PagedAttentionTest.*"
 run_test "GEMM kernels" imp-tests --gtest_filter="GemmTest.*:FP8GemmTest.*"
 run_test "Sampling" imp-tests --gtest_filter="SamplingTest.*"
 run_test "Softmax" imp-tests --gtest_filter="SoftmaxTest.*"
 run_test "KV Cache" imp-tests --gtest_filter="KVCacheTest.*:KVCacheManagerTest.*"
-run_test "GDN kernel" test-gdn
+run_test "GDN kernel" imp-tests --gtest_filter="GDNScanTest.*:GDNKernelTest.*"
 
 echo ""
 echo "[3/6] E2E stub model..."

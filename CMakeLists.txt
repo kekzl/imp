@@ -485,7 +485,6 @@ list(APPEND IMP_COMPUTE_SOURCES src/compute/quantize_fp16_nvfp4_moe_native.cu)
 list(APPEND IMP_COMPUTE_SOURCES src/compute/attention_fmha_sm120.cu)
 list(APPEND IMP_COMPUTE_SOURCES src/compute/attention_ra2.cu)
 list(APPEND IMP_COMPUTE_SOURCES src/compute/attention_apa.cu)
-list(APPEND IMP_COMPUTE_SOURCES src/compute/nvfp4_quant_hw.cu)
 
 set(IMP_RUNTIME_SOURCES
     src/runtime/process_diag_install.cpp
@@ -1822,6 +1821,7 @@ if(IMP_BUILD_TESTS)
     # Compiled like libimp (static, PIC, no -rdc); never part of libimp or a shipped binary.
     add_library(imp_test_kernels STATIC
         tests/bench/attention_mxf4nvf4_probe.cu
+        src/compute/nvfp4_quant_hw.cu
         src/compute/nvfp4_quant_ref.cu
         tests/bench/mxf4nvf4_mma_bench.cu
         tests/bench/mma_peak_saturated.cu
