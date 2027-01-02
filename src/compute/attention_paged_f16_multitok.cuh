@@ -1,6 +1,5 @@
 #pragma once
-// KV walk shared by the F16 multi-token decode kernels (attention_paged_f16_multitok.cu) and the draft-tree
-// kernel (attention_paged_f16_tree.cu).
+// KV walk of the F16 multi-token decode kernels (attention_paged_f16_multitok.cu).
 
 #include "compute/attention_paged_common.cuh"
 
@@ -92,20 +91,13 @@ struct HeadState {
 
 // One TOK-token group already in registers: valid rows [0, n_valid), the rest are clamped
 // duplicates masked to p = 0. Arithmetic and order are those of the former per-block loop.
-// TREE: bit i of tree_bits says whether row i is attended.
-template <int HEAD_DIM, int TOK, int HPC, bool TREE = false>
+template <int HEAD_DIM, int TOK, int HPC>
 __device__ __forceinline__ void f16_group_multitok(
     const typename LaneVec<HEAD_DIM / WARP_SIZE>::type (&kp)[TOK],
     const typename LaneVec<HEAD_DIM / WARP_SIZE>::type (&vp)[TOK], int n_valid,
-    const float (&q_reg)[HPC][HEAD_DIM / WARP_SIZE], float scale, float softcap, HeadState<HEAD_DIM, HPC>& st,
-    uint32_t tree_bits = 0) {
+    const float (&q_reg)[HPC][HEAD_DIM / WARP_SIZE], float scale, float softcap,
+    HeadState<HEAD_DIM, HPC>& st) {
     constexpr int ELEMS = HEAD_DIM / WARP_SIZE;
-    const auto attended = [&](int i) {
-        if constexpr (TREE)
-            return i < n_valid && ((tree_bits >> i) & 1u) != 0;
-        else
-            return i < n_valid;
-    };
     float dot[HPC][TOK];
 #pragma unroll
     for (int i = 0; i < TOK; i++) {
@@ -137,7 +129,7 @@ __device__ __forceinline__ void f16_group_multitok(
 #pragma unroll
         for (int i = 0; i < TOK; i++) {
             dot[h][i] = apply_softcap(dot[h][i] * scale, softcap);
-            if (!attended(i))
+            if (i >= n_valid)
                 dot[h][i] = -FLT_MAX;
             m_new = fmaxf(m_new, dot[h][i]);
         }
@@ -145,7 +137,7 @@ __device__ __forceinline__ void f16_group_multitok(
         float p_sum = 0.0f;
 #pragma unroll
         for (int i = 0; i < TOK; i++) {
-            p[h][i] = attended(i) ? expf(dot[h][i] - m_new) : 0.0f;
+            p[h][i] = i < n_valid ? expf(dot[h][i] - m_new) : 0.0f;
             p_sum += p[h][i];
         }
         st.l[h] = alpha[h] * st.l[h] + p_sum;
@@ -218,13 +210,14 @@ __device__ __forceinline__ void walk_load(Vec (&kp)[TOK], Vec (&vp)[TOK], const 
 // [tok_begin, tok_end). K and V of the next TOK-row group load while the current one
 // computes; group order per warp is unchanged, so the result is bit-identical.
 // K, V: cache base + kv_head * HEAD_DIM + lane offset.
-// TREE: slots from tree_base on are attended where tree_mask has their bit.
-template <int HEAD_DIM, int TOK, int HPC, bool TREE = false>
-__device__ __forceinline__ void f16_walk_multitok(
-    const half* __restrict__ K, const half* __restrict__ V, const int* __restrict__ bt, int blk_begin,
-    int blk_end, int block_size, int tok_begin, int tok_end, int64_t kv_block_stride, int kv_slot_stride,
-    int warp_id, int lane_id, const float (&q_reg)[HPC][HEAD_DIM / WARP_SIZE], float scale, float softcap,
-    HeadState<HEAD_DIM, HPC>& st, int tree_base = 0, uint32_t tree_mask = 0) {
+template <int HEAD_DIM, int TOK, int HPC>
+__device__ __forceinline__ void f16_walk_multitok(const half* __restrict__ K, const half* __restrict__ V,
+                                                  const int* __restrict__ bt, int blk_begin, int blk_end,
+                                                  int block_size, int tok_begin, int tok_end,
+                                                  int64_t kv_block_stride, int kv_slot_stride, int warp_id,
+                                                  int lane_id,
+                                                  const float (&q_reg)[HPC][HEAD_DIM / WARP_SIZE],
+                                                  float scale, float softcap, HeadState<HEAD_DIM, HPC>& st) {
     using Vec = typename LaneVec<HEAD_DIM / WARP_SIZE>::type;
     const int blk0 = blk_begin + warp_id;
     const int n_blk = (blk0 < blk_end) ? ((blk_end - blk0 + NUM_WARPS - 1) / NUM_WARPS) : 0;
@@ -248,16 +241,7 @@ __device__ __forceinline__ void f16_walk_multitok(
         Vec kn[TOK], vn[TOK];
         if (more)
             walk_load<TOK>(kn, vn, K, V, nxt, kv_slot_stride);
-        uint32_t bits = 0;
-        if constexpr (TREE) {
-            const int rel = ((blk0 + (cur.k * NUM_WARPS)) * block_size) + cur.t - tree_base;
-#pragma unroll
-            for (int i = 0; i < TOK; i++)
-                bits |= (rel + i < 0 || (rel + i < 32 && ((tree_mask >> (rel + i)) & 1u) != 0)) ? 1u << i
-                                                                                                : 0u;
-        }
-        f16_group_multitok<HEAD_DIM, TOK, HPC, TREE>(kc, vc, cur.n_tok - cur.t, q_reg, scale, softcap, st,
-                                                     bits);
+        f16_group_multitok<HEAD_DIM, TOK, HPC>(kc, vc, cur.n_tok - cur.t, q_reg, scale, softcap, st);
         if (!more)
             break;
 #pragma unroll

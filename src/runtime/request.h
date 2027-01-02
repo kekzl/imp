@@ -11,6 +11,7 @@
 #include "runtime/tool_call_gate.h"
 #include "runtime/spec_request.h"
 #include "runtime/spec_mask_econ.h"
+#include "runtime/spec/ngram_turn.h"
 #include "exec/sae_token.h"
 #include "model/vision_spans.h"
 #include "vision/video_evs.h"
@@ -167,6 +168,7 @@ struct Request {
     int spec_win_emitted = 0;
     double spec_miss_burst_ms = 0.0;
     int spec_miss_burst_pos = 0;
+    NgramTurn spec_ngram_turn;  // n-gram drafts beside a block drafter
     // Sticky acceptance verdict: structured-but-mutating content (number tables) re-trips the
     // acceptance economics after every re-arm window; once doomed, give-up is final for this request.
     bool spec_acceptance_doomed = false;

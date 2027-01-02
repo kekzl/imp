@@ -729,15 +729,7 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
         nd = scfg.suffix ? suffix_draft(spec_.suffix_index(req), spec_.suffix_indexes(), req, pred_end, k,
                                         k_max, ngram_resume_ok(svc_))
                          : history_draft(req, k, scfg);
-    if (spec_.dspark_on())  // the block drafter replaces the matcher (spec/spec_dspark.cpp)
-    {
-        nd = {spec_.dspark_draft(req), -1};
-        if (!draft.empty() && !spec_.mtp().enabled() && tree_route_ok(svc_) && draft_tree_request_ok(req)) {
-            st.tree = spec_.dspark_tree();
-            if (!st.tree.empty())
-                draft = st.tree.tokens;
-        }
-    }
+    block_draft(st, req, spec_, svc_);
     st.draft_from_prediction = draft_start >= pred_begin && draft_start < pred_end;
     // #964 stage 2, depth-aware long-context gate: a verify step's cost
     // rises with context, so a 1-token draft stops paying past a
@@ -1051,7 +1043,8 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::accept_(Step& st, std::shared_ptr<Re
     // matched = accepted draft tokens (their KV entries are valid).
     st.acc = spec_accept_rows(am, acc->data(), acc_len, ch.chunk_len - mc_row0, req->think_budget > 0.0f,
                               req->in_think_block, stop_.think_tokens_left(*req), emit, extends);
-    commit_tree_path(*svc_.kv_cache, svc_.kv_manager->block_table(req->id), st, stream);
+    commit_tree_path(*svc_.kv_cache, svc_.kv_manager->block_table(req->id),
+                     st.swa_table ? &svc_.kv_manager->swa().table(req->id) : nullptr, st, stream);
     return finish ? Verdict::kFinish : Verdict::kAccepted;
 }
 
@@ -1081,7 +1074,11 @@ void SpecVerifyDriver::settle(Step& st, std::shared_ptr<Request>& req, bool othe
     if (spec_.mtp().enabled())
         spec_.mtp().post_verify_update(*req, emitted, ch.mc_on ? st.mc_row0 : 0);
     // rows 0..matched: the anchor and the accepted drafts
-    spec_.dspark_post_verify(ch.mc_on ? 0 : emitted, ch.p0, st.path);
+    spec_.dspark_post_verify(*req, ch.mc_on ? 0 : emitted, ch.p0, st.path);
+    if (st.ngram_turn)
+        req->spec_ngram_turn.judge_copy(matched);
+    else if (spec_.dspark_on())
+        req->spec_ngram_turn.judge_block(matched);
 
     // Drop KV for rejected draft positions: keep t0 + matched drafts.
     kvm.rollback(req->id, ch.p0 + 1 + matched);

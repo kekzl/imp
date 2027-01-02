@@ -2,8 +2,10 @@
 
 #include "memory/kv_cache.h"
 #include "memory/kv_row_move.h"
+#include "model/model.h"
 #include "runtime/request.h"
 #include "runtime/spec/spec_decoder.h"
+#include "runtime/spec/spec_verify_state.h"
 
 #include <stdexcept>
 
@@ -13,6 +15,24 @@ bool draft_tree_request_ok(const Request& req) {
     const bool penalties = req.repetition_penalty != 1.0f || req.frequency_penalty != 0.0f ||
                            req.presence_penalty != 0.0f;
     return !penalties && !req.constraints && !req.logprobs && !req.forcing();
+}
+
+void block_draft(SpecVerifyDriver::Step& st, Request& req, SpecDecoder& spec, const EngineServices& svc) {
+    if (!spec.dspark_on())
+        return;
+    const bool dense = svc.ssm_state == nullptr && !svc.model->profile().is_moe;
+    st.ngram_turn = dense && req.spec_ngram_turn.serves(static_cast<int>(st.nd.tokens.size()));
+    if (st.ngram_turn) {
+        spec.dspark_sync(req);
+        return;
+    }
+    st.nd = {spec.dspark_draft(req), -1};
+    if (st.nd.tokens.empty() || req.spec_ngram_turn.chain_enough() || spec.mtp().enabled() ||
+        !tree_route_ok(svc) || !draft_tree_request_ok(req))
+        return;
+    st.tree = spec.dspark_tree();
+    if (!st.tree.empty())
+        st.nd.tokens = st.tree.tokens;
 }
 
 void stage_tree(int32_t* h_stage, int cap, const SpecVerifyDriver::Chunk& ch, const DraftTree& tree) {
@@ -45,21 +65,25 @@ void linearize_tree(SpecVerifyDriver::Step& st, int32_t* h_argmax) {
     }
 }
 
-void commit_tree_path(KVCache& kv, const std::vector<int>& block_table, const SpecVerifyDriver::Step& st,
-                      cudaStream_t stream) {
+void commit_tree_path(KVCache& kv, const std::vector<int>& block_table, const std::vector<int>* swa_table,
+                      const SpecVerifyDriver::Step& st, cudaStream_t stream) {
     const SpecVerifyDriver::Chunk& ch = st.ch;
     if (!ch.tree)
         return;
-    int src[kKvMoveMaxRows], dst[kKvMoveMaxRows];
-    int n = 0;
-    const auto row = [&](int slot) { return (block_table[slot / ch.kv_bs] * ch.kv_bs) + (slot % ch.kv_bs); };
+    KvRowMoves mv, swa;
+    const auto add = [&](KvRowMoves& m, const std::vector<int>& table, int from, int to) {
+        const auto row = [&](int slot) { return (table[slot / ch.kv_bs] * ch.kv_bs) + (slot % ch.kv_bs); };
+        m.src[m.n] = row(from);
+        m.dst[m.n++] = row(to);
+    };
     for (int j = 1; j <= st.acc.matched; ++j) {
         if (st.path[j] == j)
             continue;
-        src[n] = row(ch.p0 + st.path[j]);
-        dst[n++] = row(ch.p0 + j);
+        add(mv, block_table, ch.p0 + st.path[j], ch.p0 + j);
+        if (swa_table != nullptr)
+            add(swa, *swa_table, ch.p0 + st.path[j], ch.p0 + j);
     }
-    if (!kv_move_rows(kv, src, dst, n, stream))
+    if (!kv_move_rows(kv, mv, swa_table != nullptr ? &swa : nullptr, stream))
         throw std::runtime_error("draft tree: KV rows of the accepted path not moved");
 }
 

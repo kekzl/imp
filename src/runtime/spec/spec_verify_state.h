@@ -39,7 +39,7 @@ struct VerifyDevPtrs {
 // a token in 3 ms, a verify takes 30, short copied stretches lose up to 31 %.
 [[nodiscard]] bool ngram_resume_ok(const EngineServices& svc);
 [[nodiscard]] bool decode_attn_route_ok(const EngineServices& svc, bool mc_on);
-// Draft-tree rows (speculative.dspark_tree): the dense route on an FP16 cache of a served shape.
+// Draft-tree rows (speculative.dspark_tree): the dense route on an FP16 or NVFP4 cache of a served shape.
 [[nodiscard]] bool tree_route_ok(const EngineServices& svc);
 [[nodiscard]] bool attn_rows_route_ok(const Model& model, bool decode_attn_route, bool mc_on,
                                       bool swa_sizing);

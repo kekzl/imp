@@ -25,6 +25,7 @@ struct Case {
     int rows, heads, kv_heads, base, window, block_size, pads;
     float softcap;
     bool holes;  // blocks below every window are -1 (window-only KV)
+    bool tree = false;  // each row attends base and its own ancestors
 };
 
 // NVFP4 KV row codes and their values. The scale byte is E4M3 0x30..0x3F = 0.25 .. 1.875.
@@ -84,6 +85,11 @@ float worst_error(const Case& c, bool nvfp4) {
         table.insert(table.end(), row_table.begin(), row_table.end());
         lens.push_back(r < real ? c.base + r + 1 : 1);
     }
+    std::vector<int> tree{c.base, 1};
+    for (int r = 1; r < c.rows; ++r) {
+        const auto parent = (static_cast<uint32_t>(r) * 7919u / 5u) % static_cast<uint32_t>(r);
+        tree.push_back(static_cast<int>(static_cast<uint32_t>(tree[1 + parent]) | (1u << (r & 31))));
+    }
     const auto scatter = [&](const auto& src, size_t per_slot) {
         auto out = src;
         const size_t per_block = per_slot * c.block_size;
@@ -105,7 +111,8 @@ float worst_error(const Case& c, bool nvfp4) {
     }
     void *d_q = up(q.data(), q.size() * sizeof(half)), *d_o = up(q.data(), q.size() * sizeof(half));
     void *d_bt = up(table.data(), table.size() * sizeof(int)),
-         *d_lens = up(lens.data(), lens.size() * sizeof(int));
+         *d_lens = up(lens.data(), lens.size() * sizeof(int)),
+         *d_tree = up(tree.data(), tree.size() * sizeof(int));
     constexpr size_t kScratch = 64u << 20;
     void* scratch = nullptr;
     cudaMalloc(&scratch, kScratch);
@@ -128,7 +135,9 @@ float worst_error(const Case& c, bool nvfp4) {
                                                             .sliding_window = c.window,
                                                             .softcap = c.softcap,
                                                             .max_blocks_per_seq = blocks,
-                                                            .splitk = {.ptr = scratch, .size = kScratch}},
+                                                            .splitk = {.ptr = scratch, .size = kScratch},
+                                                            .tree = c.tree ? static_cast<int*>(d_tree)
+                                                                           : nullptr},
                                                            nvfp4);
     EXPECT_TRUE(served);
     EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
@@ -138,13 +147,18 @@ float worst_error(const Case& c, bool nvfp4) {
     for (int r = 0; r < real; ++r)
         for (int h = 0; h < c.heads; ++h) {
             const size_t qo = ((static_cast<size_t>(r) * c.heads) + h) * HD;
-            const int end = lens[r], start = c.window > 0 ? std::max(end - c.window, 0) : 0;
+            std::vector<int> slots;
+            for (int s = 0; s < lens[r]; ++s)
+                if (!c.tree || s < c.base || ((static_cast<uint32_t>(tree[1 + r]) >> (s - c.base)) & 1u) != 0)
+                    slots.push_back(s);
+            if (c.window > 0 && static_cast<int>(slots.size()) > c.window)
+                slots.erase(slots.begin(), slots.end() - c.window);
             const auto row = [&](const Kv& kv, int s) {
                 return &kv.val[((static_cast<size_t>(s) * c.kv_heads) + (h / n_q)) * HD];
             };
-            std::vector<double> x(end);
+            std::vector<double> x(lens[r]);
             double mx = -1e300;
-            for (int s = start; s < end; ++s) {
+            for (const int s : slots) {
                 double d = 0;
                 for (int e = 0; e < HD; ++e)
                     d += static_cast<double>(__half2float(q[qo + e])) * row(k, s)[e];
@@ -154,7 +168,7 @@ float worst_error(const Case& c, bool nvfp4) {
             }
             double l = 0;
             std::vector<double> o(HD);
-            for (int s = start; s < end; ++s) {
+            for (const int s : slots) {
                 const double p = std::exp(x[s] - mx);
                 l += p;
                 for (int e = 0; e < HD; ++e)
@@ -165,18 +179,20 @@ float worst_error(const Case& c, bool nvfp4) {
                 worst = std::isfinite(err) ? std::max(worst, err) : INFINITY;
             }
         }
-    for (void* p : {d_k, d_v, d_ks, d_vs, d_q, d_o, d_bt, d_lens, scratch})
+    for (void* p : {d_k, d_v, d_ks, d_vs, d_q, d_o, d_bt, d_lens, d_tree, scratch})
         cudaFree(p);
     return worst;
 }
 
 // Rows 2 / 5 / 9 / 17 / 33 cover both tile sizes, warp pairs and 1 to 3 row groups of 32/2 heads.
 constexpr Case kCases[] = {
-    {2, 32, 2, 700, 0, 16, 0, 0.0f, false},    {5, 32, 2, 1, 0, 16, 0, 0.0f, false},
-    {5, 32, 2, 3001, 0, 16, 0, 0.0f, false},   {9, 32, 2, 3001, 0, 16, 3, 0.0f, false},
-    {9, 32, 2, 3001, 500, 16, 3, 0.0f, true},  {17, 32, 2, 2500, 300, 16, 0, 20.0f, true},
-    {33, 32, 2, 1500, 0, 32, 4, 20.0f, false}, {33, 32, 2, 1500, 200, 32, 4, 0.0f, true},
-    {9, 32, 8, 2000, 0, 16, 1, 0.0f, false},   {17, 32, 32, 900, 0, 16, 0, 0.0f, false},
+    {2, 32, 2, 700, 0, 16, 0, 0.0f, false},         {5, 32, 2, 1, 0, 16, 0, 0.0f, false},
+    {5, 32, 2, 3001, 0, 16, 0, 0.0f, false},        {9, 32, 2, 3001, 0, 16, 3, 0.0f, false},
+    {9, 32, 2, 3001, 500, 16, 3, 0.0f, true},       {17, 32, 2, 2500, 300, 16, 0, 20.0f, true},
+    {33, 32, 2, 1500, 0, 32, 4, 20.0f, false},      {33, 32, 2, 1500, 200, 32, 4, 0.0f, true},
+    {9, 32, 8, 2000, 0, 16, 1, 0.0f, false},        {17, 32, 32, 900, 0, 16, 0, 0.0f, false},
+    {32, 32, 2, 2005, 0, 16, 0, 0.0f, false, true}, {32, 32, 2, 2005, 500, 16, 3, 0.0f, true, true},
+    {32, 32, 2, 11, 20, 16, 0, 20.0f, false, true}, {2, 32, 32, 700, 0, 16, 0, 0.0f, false, true},
 };
 
 TEST(PagedSharedRows, F16RowsMatchReference) {

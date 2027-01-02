@@ -112,10 +112,15 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 
 }  // namespace
 
+void SpecDecoder::dspark_sync(const Request& req) {
+    if (dspark_ && req.id == dspark_req_)
+        dspark_stash_flush_(req.context_len() - 1);  // the anchor row comes with the verify
+}
+
 std::vector<int32_t> SpecDecoder::dspark_draft(const Request& req) {
     if (!dspark_ || req.id != dspark_req_ || req.output_tokens.empty())
         return {};
-    dspark_stash_flush_(req.context_len() - 1);  // the anchor row comes with the verify
+    dspark_sync(req);
     if (svc_.rc.diagnostics->spec_trace)
         IMP_LOG_INFO("[dspark] draft anchor=%d pos=%d ctx_rows=%d next_pos=%d", req.output_tokens.back(),
                      req.context_len() - 1, dspark_->ctx_rows(), dspark_->next_pos());
@@ -148,8 +153,8 @@ DraftTree SpecDecoder::dspark_tree() const {
     return dspark_ ? build_draft_tree(dspark_->lattice(), svc_.rc.speculative->dspark_tree) : DraftTree{};
 }
 
-void SpecDecoder::dspark_post_verify(int rows, int pos0, const std::vector<int>& path) {
-    if (!dspark_)
+void SpecDecoder::dspark_post_verify(const Request& req, int rows, int pos0, const std::vector<int>& path) {
+    if (!dspark_ || req.id != dspark_req_)
         return;
     const auto t0 = std::chrono::steady_clock::now();
     // path[j] >= j and ascending: row j is free once rows 0 .. j - 1 are in place.

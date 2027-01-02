@@ -108,8 +108,8 @@ struct KVCache {
 
 // The snapshot budget an unset kv_cache.swa_snapshot_mb resolves to: the arch default while prefix caching
 // is on (without it SWA sizing needs no snapshots), 0 = leave the key alone.
-// dense_drafter: a dense model with a block drafter keeps full KV, its verify loses graph and paged rows
-// under SWA sizing (Muse Glimmer + DFlash2, 13.7k code rewrite: 170.3 -> 90.3 tok/s).
+// dense_drafter: a dense model with a block drafter keeps full KV: SWA sizing turns batched prefill and the
+// decode pipeline off (docs/LIMITATIONS.md). Set the key for context: one stream verifies as fast.
 [[nodiscard]] constexpr int swa_snapshot_auto_mb(bool key_set, bool prefix_caching, int arch_default_mb,
                                                  bool dense_drafter = false) {
     return !key_set && prefix_caching && !dense_drafter && arch_default_mb > 0 ? arch_default_mb : 0;

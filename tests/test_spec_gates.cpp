@@ -7,11 +7,13 @@
 #include "runtime/spec_accept.h"
 #include "runtime/request.h"
 #include "runtime/spec_gates.h"
+#include "runtime/spec/ngram_turn.h"
 #include "runtime/stop_mask.h"
 #include "runtime/think_stop_logic.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -157,6 +159,45 @@ TEST(SpecGates, NgramTimeStopNeedsAMeasuredPlainSpeed) {
     // Up to 32k: 36.8 ms and 7.31 tokens per verify, plain 88.3 tok/s.
     EXPECT_FALSE(imp::spec_ngram_time_stop(
         {.verifies = 8, .win_ms = 294.4, .win_tokens = 58, .plain_ms_per_tok = 11.33}));
+}
+
+// N-gram drafts beside the block drafter: long copies only, a copy that did not pay waits 1, 2, 4 .. 32
+// verifies.
+TEST(SpecGates, NgramTurnBacksOffAfterPoorCopies) {
+    imp::NgramTurn t;
+    EXPECT_FALSE(t.serves(15));
+    EXPECT_TRUE(t.serves(16));
+    int want = 1;
+    for (int round = 0; round < 8; ++round) {
+        t.judge_copy(7);
+        int waited = 0;
+        while (!t.serves(31))
+            ++waited;
+        EXPECT_EQ(waited, want) << "round " << round;
+        want = std::min(want * 2, 32);
+    }
+    t.judge_copy(7);
+    EXPECT_FALSE(t.serves(3)) << "no draft does not use up the wait";
+    EXPECT_EQ(t.hold, 32);
+    t.judge_copy(15);
+    EXPECT_TRUE(t.serves(31)) << "one paying copy clears the record";
+}
+
+// The bar is what the block drafter matched lately: 7 tokens lose against a table, win against prose.
+TEST(SpecGates, NgramTurnComparesWithTheBlockDrafter) {
+    imp::NgramTurn t;
+    t.judge_copy(13);
+    EXPECT_FALSE(t.serves(31)) << "unmeasured block drafter: it gets one verify";
+    t.judge_block(15);
+    EXPECT_TRUE(t.serves(31));
+    t.judge_copy(13);
+    EXPECT_EQ(t.hold, 2) << "the block drafter matched 15";
+    EXPECT_TRUE(t.chain_enough());
+    for (int i = 0; i < 4; ++i)
+        t.judge_block(4);
+    EXPECT_FALSE(t.chain_enough());
+    t.judge_copy(7);
+    EXPECT_EQ(t.hold, 0) << "the block drafter matched 4";
 }
 
 TEST(SpecGates, HybridSlabMatchesOnlyAtTheCommittedRow) {

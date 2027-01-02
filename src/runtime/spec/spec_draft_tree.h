@@ -1,7 +1,7 @@
 #pragma once
 
-// Draft-tree verify chunk of the block drafter (speculative.dspark_tree). All three are no-ops on a linear
-// chunk.
+// Draft-tree verify chunk of the block drafter (speculative.dspark_tree). stage, linearize and commit are
+// no-ops on a linear chunk.
 
 #include "runtime/spec/spec_verify_driver.h"
 
@@ -15,6 +15,10 @@ namespace imp {
 class KVCache;
 struct Request;
 
+// With a block drafter loaded: its chain or tree replaces the matcher's draft in st.nd, except for a copied
+// stretch on a dense model (ngram_turn.h); the drafter then only keeps its context fed.
+void block_draft(SpecVerifyDriver::Step& st, Request& req, SpecDecoder& spec, const EngineServices& svc);
+
 // The request may verify a tree, greedy or sampled: no penalties, constraints, logprobs or forced tokens.
 [[nodiscard]] bool draft_tree_request_ok(const Request& req);
 
@@ -25,8 +29,9 @@ void stage_tree(int32_t* h_stage, int cap, const SpecVerifyDriver::Chunk& ch, co
 void linearize_tree(SpecVerifyDriver::Step& st, int32_t* h_argmax);
 
 // KV rows of the accepted path to slots p0 + j, before a finish can hand the blocks to the prefix cache.
-// Throws when the cache refuses the move: the rows left behind belong to other branches.
-void commit_tree_path(KVCache& kv, const std::vector<int>& block_table, const SpecVerifyDriver::Step& st,
-                      cudaStream_t stream);
+// swa_table: the window layers' blocks (kv_cache.swa_sizing), else null. Throws when the cache refuses the
+// move: the rows left behind belong to other branches.
+void commit_tree_path(KVCache& kv, const std::vector<int>& block_table, const std::vector<int>* swa_table,
+                      const SpecVerifyDriver::Step& st, cudaStream_t stream);
 
 }  // namespace imp

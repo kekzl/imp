@@ -379,11 +379,12 @@ bool tree_route_ok(const EngineServices& svc) {
     const auto& sc = *svc.rc.speculative;
     const ModelConfig& mc = svc.model->config();
     return sc.dspark_tree > 0 && !sc.dspark_model.empty() && !sc.token_recycling && svc.kv_cache != nullptr &&
-           svc.kv_cache->qtype() == QType::F16 && mc.head_dim_per_layer.empty() &&
-           mc.n_kv_heads_per_layer.empty() && svc.rc.attention->sparse_topk_tokens <= 0 &&
-           !svc.model->profile().learned_attn_sinks && !svc.swa_sizing_active &&
+           (svc.kv_cache->qtype() == QType::F16 || svc.kv_cache->qtype() == QType::NVFP4) &&
+           mc.head_dim_per_layer.empty() && mc.n_kv_heads_per_layer.empty() &&
+           svc.rc.attention->sparse_topk_tokens <= 0 && !svc.model->profile().learned_attn_sinks &&
            decode_attn_route_ok(svc, /*mc_on=*/false) &&
-           paged_attention_tree_served(svc.kv_cache->head_dim(), mc.n_heads, svc.kv_cache->n_kv_heads());
+           paged_attention_tree_served(svc.kv_cache->head_dim(), mc.n_heads, svc.kv_cache->n_kv_heads(),
+                                       svc.kv_cache->block_size());
 }
 
 // Hybrid / MoE: only the attention takes the rows, one batch-1 paged decode per row at its own context.
