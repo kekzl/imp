@@ -136,19 +136,17 @@ void resolve_auto_max_batch_size(const InitResolveCtx& c, size_t expert_bytes) {
 
     // VRAM-aware concurrency cap: the KV cache is a shared paged pool
     // clamped downstream (vram_budget), so a larger cap cannot OOM, only
-    // enables more continuous-batching concurrency. Sized so each slot
+    // enables more continuous-batching concurrency (at most kMaxAutoBatch). Sized so each slot
     // retains at least kRefCtxTokens of KV within a fraction of headroom;
     // uses the reference length, not max_seq_len (not resolved yet), to
     // avoid a batch<->seq_len circular dependency. FP16-conservative,
     // all-layers over-estimate of per-token KV (safe: smaller batch).
-    int auto_batch = tier;
+    int auto_batch = auto_batch_slots(tier, 0);
     const size_t free_vram = vram_free_at_install_bytes();
     size_t headroom = 0;
     if (free_vram > 0) {
-        // Per-slot serving context floor. 4096 at FP16 KV capped Qwen3-8B at 24 slots: 32 clients
-        // queued 2.4 s with 23 GB free (roadmap row 66); the paged pool and admission bound the rest.
+        // Per-slot serving context floor; the paged pool and admission bound the rest.
         constexpr int kRefCtxTokens = 2048;
-        constexpr int kMaxAutoBatch = 32;
         constexpr double kKvHeadroomFrac = 0.6;  // rest: workspaces + long-ctx + safety
         // Weights are NOT in VRAM yet at resolver time (still host/mmap),
         // so cudaMemGetInfo reports the near-empty card; subtract the
@@ -172,7 +170,7 @@ void resolve_auto_max_batch_size(const InitResolveCtx& c, size_t expert_bytes) {
         if (per_slot > 0) {
             int fit = static_cast<int>((static_cast<double>(headroom) * kKvHeadroomFrac) /
                                        static_cast<double>(per_slot));
-            auto_batch = std::clamp(std::max(tier, fit), 1, kMaxAutoBatch);
+            auto_batch = auto_batch_slots(tier, fit);
         }
     }
     const int host_layers = estimated_host_expert_layers(mcfg, forced_host, free_vram_now, expert_bytes);

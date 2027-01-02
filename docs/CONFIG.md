@@ -35,7 +35,7 @@ Keys most often touched, with defaults (`src/runtime/config.h`, `src/core/config
 | key | default | effect |
 |---|---|---|
 | `runtime.max_seq_len` | `0` (auto) | KV context ceiling in tokens |
-| `runtime.max_batch_size` | `0` (auto) | decode batch / KV+workspace sizing |
+| `runtime.max_batch_size` | `0` (auto) | decode batch / KV+workspace sizing; auto takes at most 8, further requests wait |
 | `runtime.think_answer_reserve` | `256` | tokens reserved for the answer after forced reasoning close |
 | `runtime.think_max_tokens` | `32768` (`0`=no cap) | reasoning tokens before the engine injects `</think>`, whatever `max_tokens` is |
 | `runtime.no_vision` | `false` | drop the checkpoint's Qwen3-VL tower at init: image and video parts answer 400, the tower's VRAM reservation goes to the expert cache (Qwen3.8-Flash-Next text-only) |
@@ -184,7 +184,7 @@ Both GGUF and SafeTensors accepted; `--model` is optional (model-less start, fir
 | flag | default | effect |
 |---|---|---|
 | `--host <addr>` / `--port <n>` | `127.0.0.1` / `8080` | listen address/port |
-| `--max-batch <n>` | `0` (auto) | decode batch / KV+workspace sizing |
+| `--max-batch <n>` | `0` (auto) | decode batch / KV+workspace sizing; auto takes at most 8, further requests wait |
 | `--models-dir <path>` | - | directory to scan for `.gguf` models (auto-load on select) |
 | `--lora NAME=PATH` | - | load a PEFT LoRA adapter, repeatable - see LoRA below |
 | `--control-vector NAME=PATH` | - | load a control vector GGUF, repeatable - see [`API_CONTROL.md`](API_CONTROL.md#steering-with-a-control-vector) |

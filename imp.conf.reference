@@ -48,8 +48,9 @@ prefill_graph_prewarm = 32
 # a few tokens. false = split; with gemm.f16_row_pin=on the resend == first send token for token.
 prefill_snapshot_in_pass = true
 # Max concurrent sequences in a decode batch (server continuous batching).
-# 0 = auto: the engine sizes it from the model's weight footprint (a >20 GiB
-# MoE auto-picks 1). Set a positive value to force it (e.g. 4). The --max-batch
+# 0 = auto: from the VRAM left after the weights, at most 8; further requests wait.
+# Each slot costs context on models with window KV or recurrent state. A server for
+# many clients sets it (e.g. 32). The --max-batch
 # CLI flag and a per-request "max_batch_size" override take precedence.
 max_batch_size       = 0
 # Prefill chunk size. -1 = per-arch default (2048 where chunked prefill is
@@ -220,7 +221,7 @@ swa_sizing                  = auto
 # (5 slots) restored 4 of 4 (#2565). Under 2 slots the server warns.
 # Unset with prefix caching on: Flint 256 (6 snapshots of 42.7 MiB), Muse Glimmer
 # 512 (6 of 81.7 MiB). Muse: 53248 -> 13312 B of KV per token, context 131072 -> 262144,
-# with the DFlash2 drafter 118000 -> 213760 on 32 GB; 4 to 32 streams lose 4-10 % tok/s,
+# with the DFlash2 drafter 118000 -> 262144 on 32 GB; 4 to 32 streams lose 4-10 % tok/s,
 # 0 restores full KV. Snapshots the budget drops move
 # to host RAM (server.recurrent_snapshot_host_mb, pinned as they come).
 swa_snapshot_mb             = 0
