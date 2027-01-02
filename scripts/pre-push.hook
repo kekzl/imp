@@ -1,5 +1,5 @@
 #!/bin/bash
-# CPU: make preflight on every push (Docker, ~20 s). GPU (IMP_HOOK_GPU=1 only), on source
+# CPU: make preflight on every push (Docker, ~45 s). GPU (IMP_HOOK_GPU=1 only), on source
 # changes: verify-fast; perf gate only when the diff can move a number; kernel diffs (src/compute,
 # src/exec) get the paired A/B (make verify-ab, IMP_SKIP_AB=1 falls back). Unset: prints the command.
 set -uo pipefail
@@ -53,7 +53,7 @@ HOOK=pre-push
 # shellcheck source=scripts/hook_lib.sh
 . "$ROOT/scripts/hook_lib.sh"
 
-# CPU step on every push, docs-only included: make preflight (~20 s, Docker, no GPU).
+# CPU step on every push, docs-only included: make preflight (~45 s, Docker, no GPU).
 hook_preflight || exit 1
 
 if [ "$NEEDS_VERIFY" -eq 0 ]; then

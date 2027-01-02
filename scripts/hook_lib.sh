@@ -1,5 +1,5 @@
 # Sourced by scripts/pre-commit.hook and scripts/pre-push.hook. Needs $ROOT and $HOOK set.
-# CPU step: make preflight (Docker, ~20 s). GPU step: only with IMP_HOOK_GPU=1.
+# CPU step (pre-push): make preflight (Docker, ~45 s). GPU step: only with IMP_HOOK_GPU=1.
 # IMP_HOOK_DRYRUN=1 prints the GPU calls (free-card check, lock, command) instead of running them.
 
 # make preflight, timed. Exit 1 on any FAIL row or when Docker is unreachable.
@@ -10,13 +10,10 @@ hook_preflight() {
         echo "$HOOK: make preflight runs in imp:lint; start Docker and retry." >&2
         return 1
     fi
-    # pre-commit checks the staged tree; pre-push the working tree.
-    local staged=0
-    [ "$HOOK" = pre-commit ] && staged=1
     echo "$HOOK: make preflight (CPU, Docker)"
-    PREFLIGHT_STAGED=$staged make -s -C "$ROOT" preflight; rc=$?
+    make -s -C "$ROOT" preflight; rc=$?
     echo "$HOOK: preflight exit $rc, $((SECONDS - t0)) s wall (incl. lint image check)"
-    [ "$rc" -eq 0 ] || { echo "$HOOK: preflight failed (see table above), commit/push refused" >&2; return 1; }
+    [ "$rc" -eq 0 ] || { echo "$HOOK: preflight failed (see table above), push refused" >&2; return 1; }
 }
 
 # hook_gpu <command string>: runs it under require_free_gpu + gpu_lock when IMP_HOOK_GPU=1,

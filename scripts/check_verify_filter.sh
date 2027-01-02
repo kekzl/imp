@@ -60,4 +60,25 @@ if [ -n "$EMPTY" ]; then
     exit 1
 fi
 
+# scripts/gpu_gates.sh skips this filter (IMP_VERIFY_SKIP_GTEST=1) because its test-gpu row runs the same
+# tests: no test of the filter may be in a suite test-gpu leaves out.
+MAKEFILE="$(dirname "$VERIFY")/../Makefile"
+if [ -f "$MAKEFILE" ]; then
+    LEFT_OUT=$(sed -n 's/.*imp-tests --gtest_filter="-\([^"]*\)".*/\1/p' "$MAKEFILE" | head -1)
+    if [ -z "$LEFT_OUT" ]; then
+        echo "check_verify_filter: FAIL: no imp-tests exclusion list in $MAKEFILE (test-gpu-suite)" >&2
+        exit 1
+    fi
+    FAST=$(mktemp)
+    trap 'rm -f "$NAMES" "$FAST"' EXIT
+    for pat in $PATTERNS; do gtest_match "$NAMES" "$pat"; done > "$FAST"
+    for pat in $(printf '%s' "$LEFT_OUT" | tr ':' '\n'); do
+        LOST=$(gtest_match "$FAST" "$pat")
+        [ -z "$LOST" ] && continue
+        echo "check_verify_filter: FAIL: test-gpu leaves out $pat, gpu_gates.sh would run these nowhere:" >&2
+        echo "$LOST" >&2
+        exit 1
+    done
+fi
+
 echo "check_verify_filter: PASS ($(printf '%s' "$PATTERNS" | grep -c .) patterns, all non-empty)"

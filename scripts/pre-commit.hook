@@ -1,5 +1,5 @@
 #!/bin/bash
-# CPU: make preflight on every commit (Docker, ~20 s). GPU (IMP_HOOK_GPU=1 only): the test
+# No CPU step: make preflight runs at push (scripts/pre-push.hook). GPU (IMP_HOOK_GPU=1 only): the test
 # modules the staged buildable sources reach, or make test-gpu on core/include/build changes.
 # Without IMP_HOOK_GPU=1 the hook prints the GPU command it skipped. CI has no GPU runner.
 set -uo pipefail
@@ -89,9 +89,6 @@ fi
 HOOK=pre-commit
 # shellcheck source=scripts/hook_lib.sh
 . "$ROOT/scripts/hook_lib.sh"
-
-# CPU step on every commit, docs-only included: make preflight (~20 s, Docker, no GPU).
-hook_preflight || exit 1
 
 # Path prefix says WHERE, not WHETHER: tools/ and tests/ also hold Markdown (the CLAUDE.md
 # tree) and Python (gate/generator scripts) that reach neither the compiler nor the suite.

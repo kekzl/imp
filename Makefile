@@ -595,7 +595,7 @@ verify: build $(VERIFY_INTERPOSE) check-gpu
 	 else $(MAKE) --no-print-directory test-vision; fi
 
 # verify-fast: pre-push gate. `build` + filtered tests + perf + 1 smoke + the Inkling serve smoke + the I2 row.
-# Measured on an unchanged tree: 3 s cached build + 37 s script. A source
+# Measured with a built image: 251 s without the gtest filter (22 s) and the perf gate (2027-01-02). A source
 # change adds the full image build (#1587).
 # Perf gate uses --prefill-chunk-size 0 to stay apples-to-apples with tests/perf_baseline.json.
 # Last leg (B-142): `make verify-inkling` when the diff touches Inkling, KV, BlockPool, scheduler or
@@ -704,7 +704,7 @@ roofline-regress:
 	else echo "no pinned baseline — run 'make roofline-pin' first"; fi
 
 # Install the local git hooks into the shared hooks dir (core.hooksPath or .git/hooks, all worktrees).
-#   pre-commit, pre-push: make preflight (CPU, Docker, ~20 s). GPU tests / verify-fast only with
+#   pre-push: make preflight (CPU, Docker, ~45 s). pre-commit: no CPU step. GPU tests / verify-fast only with
 #   IMP_HOOK_GPU=1; otherwise the hook prints the GPU command it skipped. HOOKS_DIR overrides the target.
 HOOKS_DIR ?= $(shell git rev-parse --path-format=absolute --git-path hooks)
 install-hooks:
@@ -714,7 +714,7 @@ install-hooks:
 	@cp scripts/pre-push.hook $(HOOKS_DIR)/pre-push
 	@chmod +x $(HOOKS_DIR)/pre-push
 	@echo "hooks installed in $(HOOKS_DIR):"
-	@echo "  pre-commit, pre-push: make preflight (CPU); GPU step only with IMP_HOOK_GPU=1"
+	@echo "  pre-push: make preflight (CPU); pre-commit, pre-push: GPU step only with IMP_HOOK_GPU=1"
 	@echo "  CI runs ctest -L unit, the CPU lane"
 
 # clang-format settings live in .clang-format. Host has no clang-format

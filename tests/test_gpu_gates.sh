@@ -65,19 +65,19 @@ check "docs-only: no gate, would post 'no GPU-relevant paths'" \
     '[ "$(gates)" = none ] && grep -q "state=success -f context=gpu-gates -f \"description=no GPU-relevant paths\"" "$T/out"'
 run model --dry-run model
 check "src/model: verify-fast (perf off) + test-gpu ($(gates))" \
-    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
+    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_GTEST=1 IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
 run exec --dry-run exec
 check "src/exec: no speed row without --perf ($(gates))" \
-    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
+    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_GTEST=1 IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
 run model --perf --dry-run model
 check "--perf src/model: verify-fast (perf on) + test-gpu ($(gates))" \
-    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: make -s verify-fast$" "$T/out"'
+    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_GTEST=1 make -s verify-fast$" "$T/out"'
 run exec --perf --dry-run exec
 check "--perf src/exec: verify-fast (perf off) + verify-ab + test-gpu ($(gates))" \
-    '[ "$(gates)" = "verify-fast verify-ab test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
+    '[ "$(gates)" = "verify-fast verify-ab test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_GTEST=1 IMP_VERIFY_SKIP_PERF=1 make -s verify-fast$" "$T/out"'
 run cmake --perf --dry-run cmake
 check "--perf CMakeLists.txt: verify-fast (perf on) + test-gpu ($(gates))" \
-    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: make -s verify-fast$" "$T/out"'
+    '[ "$(gates)" = "verify-fast test-gpu" ] && grep -q "verify-fast: IMP_VERIFY_SKIP_GTEST=1 make -s verify-fast$" "$T/out"'
 check "dry-run: prints the gh api status call" \
     'grep -q "gh api repos/{owner}/{repo}/statuses/$(git rev-parse cmake) -f state=success|failure -f context=gpu-gates" "$T/out"'
 check "dry-runs: no make, no gh, no lock call" '[ ! -e "$STUB/make" ] && [ ! -e "$STUB/gh" ] && [ ! -e "$STUB/lock" ]'

@@ -65,6 +65,9 @@ MODE=ok GPU="6640, 81" interpose; expect "interpose: a game refuses" 1 $? "compu
 answers() { bash scripts/qwen4_answer_gate.sh "$T/server" "$T/models/M" > "$T/out" 2>&1; }
 MODE=dead answers; expect "answer gate: empty replies fail" 1 $? "4 failure(s)"
 MODE=ok answers; expect "answer gate: right answers pass" 0 $? "0 failure(s)"
+url() { QWEN4_GATE_URL=http://x bash scripts/qwen4_answer_gate.sh /nonexistent "$T/models/M" > "$T/out" 2>&1; }
+MODE=dead url; expect "answer gate on a running server: empty replies fail" 1 $? "4 failure(s)"
+MODE=ok url; expect "answer gate on a running server: right answers pass, none started" 0 $? "0 failure(s)"
 
 # server_tps_gate.sh: the stub bench prints one line of $T/tps per run.
 printf '%s\n' '#!/bin/bash' 'head -1 "$STUB/tps"; sed -i 1d "$STUB/tps"' > "$T/bench"

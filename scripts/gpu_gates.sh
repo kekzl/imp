@@ -37,13 +37,15 @@ select_gates() {
     grep -qE "$SOURCE_RE" <<<"$files" || return 0
     [ "$PERF" -eq 1 ] && grep -qE "$PERF_RE" <<<"$files" && perf=1
     grep -qE "$KERNEL_RE" <<<"$files" && kernel=1
+    # test-gpu below runs the fast gtest filter too (check_verify_filter.sh holds that).
+    local fast="IMP_VERIFY_SKIP_GTEST=1"
     if [ "$perf" -eq 1 ] && [ "$kernel" -eq 1 ]; then
-        printf 'verify-fast\tIMP_VERIFY_SKIP_PERF=1 make -s verify-fast\n'
+        printf 'verify-fast\t%s IMP_VERIFY_SKIP_PERF=1 make -s verify-fast\n' "$fast"
         printf 'verify-ab\tmake -s verify-ab\n'
     elif [ "$perf" -eq 1 ]; then
-        printf 'verify-fast\tmake -s verify-fast\n'
+        printf 'verify-fast\t%s make -s verify-fast\n' "$fast"
     else
-        printf 'verify-fast\tIMP_VERIFY_SKIP_PERF=1 make -s verify-fast\n'
+        printf 'verify-fast\t%s IMP_VERIFY_SKIP_PERF=1 make -s verify-fast\n' "$fast"
     fi
     printf 'test-gpu\tmake -s test-gpu\n'
 }

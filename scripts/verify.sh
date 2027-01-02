@@ -4,11 +4,12 @@
 # prompts on real models (degeneration detector). Steps 3/4 plus peak-VRAM/CUDA-graph gates need
 # real checkpoints under $MODELS and skip individually when absent; a run where no model-backed
 # gate measured anything fails rather than reporting OK.
-# Modes: verify.sh fast (unit tests + perf + 1 smoke ~90s, + Inkling serve smoke + I2 row), verify.sh full (full ctest + perf +
+# Modes: verify.sh fast (unit tests + perf + 1 smoke + Qwen4 + Inkling serve smoke + I2 row, ~4.5 min), verify.sh full (full ctest + perf +
 # 2 smoke, ~5min).
 # Env: IMP_VERIFY_BIN, IMP_VERIFY_TESTS, IMP_VERIFY_MODELS, IMP_VERIFY_MODEL_STORE, IMP_VERIFY_BASELINE,
 # IMP_VERIFY_CHUNK_SIZE (0=single-chunk), IMP_VERIFY_SKIP_BUILD=1, IMP_VERIFY_SKIP_INKLING=1,
-# IMP_VERIFY_SKIP_INTERPOSE=1 (I2 row), IMP_VERIFY_SKIP_QWEN4=1, IMP_VERIFY_QWEN4_MODEL, IMP_VERIFY_GRAPHS_MODEL, IMP_VERIFY_SKIP_PERF=1
+# IMP_VERIFY_SKIP_INTERPOSE=1 (I2 row), IMP_VERIFY_SKIP_QWEN4=1, IMP_VERIFY_QWEN4_MODEL, IMP_VERIFY_GRAPHS_MODEL, IMP_VERIFY_SKIP_GTEST=1
+# (fast filter; scripts/gpu_gates.sh sets it, its test-gpu row runs the same tests), IMP_VERIFY_SKIP_PERF=1
 # (stale baseline; refresh via gen_perf_baseline.sh), IMP_VERIFY_TRIALS=3 (processes the perf
 # gate medians over), IMP_VERIFY_IN_DOCKER=1 (internal re-exec sentinel, do not set manually).
 # Auto-Docker fallback: re-execs inside the worktree image (scripts/image_tag.sh) when cmake is
@@ -66,6 +67,7 @@ if ! command -v cmake >/dev/null 2>&1 && [ "${IMP_VERIFY_IN_DOCKER:-0}" != "1" ]
         -e IMP_VERIFY_MODELS="${IMP_VERIFY_MODELS:-models}" \
         -e IMP_VERIFY_MODEL_STORE="${IMP_VERIFY_MODEL_STORE:-$HOME/models}" \
         -e IMP_VERIFY_SKIP_PERF="${IMP_VERIFY_SKIP_PERF:-0}" \
+        -e IMP_VERIFY_SKIP_GTEST="${IMP_VERIFY_SKIP_GTEST:-0}" \
         -e IMP_VERIFY_SKIP_VRAM="${IMP_VERIFY_SKIP_VRAM:-0}" \
         -e IMP_VERIFY_SKIP_GRAPHS="${IMP_VERIFY_SKIP_GRAPHS:-0}" \
         -e IMP_VERIFY_SKIP_SERVER="${IMP_VERIFY_SKIP_SERVER:-0}" \
@@ -272,7 +274,9 @@ fi
 
 # -------------------------------------------------------------------- 2. tests
 section "tests"
-if [ ! -x "$TESTS_BIN" ]; then
+if [ "$MODE" = "fast" ] && [ "${IMP_VERIFY_SKIP_GTEST:-0}" = "1" ]; then
+    skip "fast gtest filter (IMP_VERIFY_SKIP_GTEST=1: make test-gpu runs these tests)"
+elif [ ! -x "$TESTS_BIN" ]; then
     fail "$TESTS_BIN not found"
 else
     if [ "$MODE" = "fast" ]; then
@@ -764,19 +768,11 @@ else
     fi
     QWEN4_SRV="$(dirname "$BIN")/imp-server"
     if [ ! -x "$QWEN4_SRV" ]; then
-        fail "Qwen4 answers: $QWEN4_SRV not found"
-    elif bash scripts/qwen4_answer_gate.sh "$QWEN4_SRV" "$QWEN4_DIR" >/tmp/imp_verify_qwen4_answers.log 2>&1; then
-        pass "Qwen4 answers (tool call with thinking, arithmetic; 1 and 4 at once)"
-    else
-        fail "Qwen4 answers (see /tmp/imp_verify_qwen4_answers.log)"
-        grep -E '^FAIL' /tmp/imp_verify_qwen4_answers.log | head -6
-    fi
-    if [ ! -x "$QWEN4_SRV" ]; then
-        fail "Qwen4 MTP == plain: $QWEN4_SRV not found"
+        fail "Qwen4 answers, MTP == plain: $QWEN4_SRV not found"
     elif bash scripts/qwen4_mtp_equal_gate.sh "$QWEN4_SRV" "$QWEN4_DIR" >/tmp/imp_verify_qwen4_mtp.log 2>&1; then
-        pass "Qwen4 mtp_k=2 == default (20 prompts x 256 greedy, md5)"
+        pass "Qwen4 answers (tool call with thinking, arithmetic; 1 and 4 at once), mtp_k=2 == default (20 prompts x 256 greedy, md5)"
     else
-        fail "Qwen4 mtp_k=2 != default (see /tmp/imp_verify_qwen4_mtp.log)"
+        fail "Qwen4 answers or mtp_k=2 != default (see /tmp/imp_verify_qwen4_mtp.log)"
         head -120 /tmp/imp_verify_qwen4_mtp.log  # the container and its /tmp are gone after the run
     fi
 fi
