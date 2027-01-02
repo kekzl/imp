@@ -102,7 +102,7 @@ too, on purpose.
 The serving set defined in
 [`internals/BENCHMARKING.md`](internals/BENCHMARKING.md) ("Serving KPIs"):
 closed loop per concurrency level, 300-token greedy completions on unique
-prompts of about 35 tokens, server defaults of that date (auto batch 32, now 8; n-gram
+prompts of about 35 tokens, server defaults (auto batch 32, n-gram
 speculation on, FP8 KV), one warmup wave. Goodput counts requests with
 TTFT <= 500 ms and TPOT <= 50 ms.
 

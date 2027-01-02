@@ -34,6 +34,7 @@ struct EngineConfig {
     std::optional<int> kv_cache_max_blocks;
     int kv_ceiling_seqs = 0;      // KV pool ceiling in max_seq_len sequences, 0 = max_batch_size
     int swa_shared_tokens = 0;    // SWA group tokens charged once per pool (prefill chunk past the burst)
+    int swa_planned_seqs = 0;     // sequences whose SWA windows are charged, 0 = max_batch_size
     bool use_cuda_graphs = true;
     bool use_pdl = true;
     QType compute_dtype = QType::F16;
@@ -137,6 +138,7 @@ struct EngineRuntimeState {
     int library_reserve_mb = -1;
     bool use_prefix_caching = false;
     int swa_shared_tokens = 0;
+    int swa_planned_seqs = 0;
     int kv_ceiling_seqs = 0;
     // MoE layers the resolver expects to stay host-resident (estimated_host_expert_layers); > 0 sets the
     // default prefill chunk to kHostExpertPrefillChunk; a 0 the upload contradicts is raised (init_weights).

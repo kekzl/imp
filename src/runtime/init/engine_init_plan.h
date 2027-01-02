@@ -85,6 +85,9 @@ void fit_mtp_verify_rows(const InitResolveCtx& c, MtpDrafter& mtp, int floor, in
 // Auto max_seq_len down to what the KV pool reaches once init is done (no-op for an operator value).
 // chunk_rows: the largest prefill chunk (executor max_tokens), sizing the windowed K/V gather beside the
 // pool.
+// Sequences whose window KV the plan charges; the others commit on demand. 0 = all.
+[[nodiscard]] int planned_window_seqs(const RuntimeConfig& rc, bool swa_active);
+
 void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, KVCache* kv, EngineRuntimeState& rt,
                                             const Model& model, const RuntimeConfig& rc, int chunk_rows);
 // Decode graph pool sizes the warmup ladder captures: 0 = none, 1 = only size 1 (F16 experts).

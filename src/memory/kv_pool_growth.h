@@ -29,6 +29,9 @@ struct KvGrowthView {
         bool swa = false;
     };
     BlockPool* blocks = nullptr;
+    BlockPool* windows = nullptr;  // id space of the sliding-window layers, null without one
+    int window_start = 0;          // window blocks the plan charged, backed from the start
+    int window_ceiling = 0;
     Region* kv = nullptr;
     Region* scales = nullptr;
     Region* minmax = nullptr;
@@ -60,7 +63,10 @@ public:
     // A pool asking for a ceiling above its start size grows only on a device with virtual memory
     // management: a ceiling it can never reach would make admission wait for memory that is not coming.
     [[nodiscard]] static bool can_grow(int max_blocks, int ceiling_blocks);
-    void set_view(KvGrowthView view) { view_ = std::move(view); }
+    void set_view(KvGrowthView view) {
+        view_ = std::move(view);
+        window_blocks_ = std::max(window_blocks_, view_.window_start);
+    }
     // The capacity the pool starts serving with (constructors only).
     void open(int usable_blocks) { usable_blocks_.store(usable_blocks, std::memory_order_relaxed); }
     // What may be handed out. Mirrored here rather than read from the block pool because admission
@@ -74,6 +80,18 @@ public:
     // Commit the memory blocks [0, blocks) occupy in every layer region, zero the new range.
     // Returns the blocks actually backed, which the caller must believe.
     int commit_blocks(int blocks);
+    // Window blocks backed now: window_start .. window_ceiling (kv_window_growth.cpp).
+    [[nodiscard]] int window_blocks() const { return window_blocks_; }
+    [[nodiscard]] int window_start() const { return view_.window_start; }
+    // Back and open window blocks up to `wanted` when they fit above the headroom and keep_beside; returns
+    // what is open afterwards. Engine thread, like allocation.
+    int grow_windows_to(int wanted);
+    // Blocks the pool keeps when its last max_tail (free or cached) make room for `windows`, -1 = they
+    // cannot.
+    [[nodiscard]] int keep_for_windows(int windows, int max_tail) const;
+    // Give the free window tail above max(keep, window_start) back to the device; returns blocks released.
+    int release_windows(int keep);
+
     // Back scale / key min/max blocks [0, to) in every layer and zero [from, to).
     [[nodiscard]] bool commit_scales(int from, int to);
     [[nodiscard]] bool commit_minmax(int from, int to);
@@ -136,6 +154,8 @@ public:
     void set_idle_release_ms(int ms) { idle_release_ms_ = ms; }
     // Releases that tail now; returns the blocks released. The worker calls it after an idle period.
     int release_idle_tail();
+    // The same for a tail the caller emptied: keeps `keep` blocks, below the start size too.
+    int release_tail_to(int keep);
     [[nodiscard]] uint64_t idle_releases() const { return idle_releases_.load(std::memory_order_relaxed); }
     // Publish what the worker committed (block ids appended, capacity raised). Returns
     // total_blocks(). Same thread as allocation.
@@ -164,6 +184,8 @@ private:
     // growth every scheduling round while a request waits (27799 lines in one run).
     std::atomic<int> last_capped_logged_{-1};
     std::atomic<size_t> keep_beside_bytes_{0};
+    [[nodiscard]] size_t window_block_bytes_() const;
+    int window_blocks_ = 0;
     int committed_blocks_ = 0;   // blocks whose memory is backed in every layer
     double last_zero_ms_ = 0.0;  // commit_blocks(): memset + stream-0 sync of the last growth
     std::atomic<int> usable_blocks_{0};

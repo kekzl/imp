@@ -31,6 +31,15 @@ public:
 
     void enable_sizing(int window_tokens, int slack_tokens);
     [[nodiscard]] bool sizing_enabled() const { return window_ > 0; }
+    // Window blocks on demand (kv_window_growth.cpp): what one sequence may hold, and once per pool.
+    void set_slot_blocks(int per_seq, int shared) { blocks_per_seq_ = per_seq, blocks_shared_ = shared; }
+    [[nodiscard]] int blocks_for(int seqs) const { return (seqs * blocks_per_seq_) + blocks_shared_; }
+    // Admission gate: windows for one more sequence beside `running` are backed, or can be now.
+    [[nodiscard]] bool admit(int running, bool allow_growth);
+    // Once per scheduling round: reclaim() keeps the windows of this many sequences.
+    void note_running(int seqs) { reserved_blocks_ = blocks_for(seqs); }
+    // Unused windows past the planned ones go back to the device; returns blocks released.
+    int reclaim();
     [[nodiscard]] bool prepare(int seq_id, int from_tokens, int upto_tokens);
     [[nodiscard]] bool prepare(int seq_id, int upto_tokens) {
         return prepare(seq_id, upto_tokens, upto_tokens);
@@ -85,6 +94,9 @@ private:
     std::unordered_map<int, int> trim_cursor_;
     int window_ = 0;  // 0 = SWA sizing disabled
     int slack_ = 0;
+    int blocks_per_seq_ = 0;  // 0 = every window is backed from the start
+    int blocks_shared_ = 0;
+    int reserved_blocks_ = 0;  // for the admitted sequences, some without a table yet
 
     // ── Snapshot state (enable_snapshots) ────────────────────────────
     std::vector<int> snap_layers_;          // SWA layer indices, ascending

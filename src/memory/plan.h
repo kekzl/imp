@@ -56,6 +56,7 @@ struct FeatureSet {
     int swa_live_tokens = 0;
     int n_swa_layers = 0;
     int swa_shared_tokens = 0;  // charged once per pool (prefill chunk past the burst)
+    int swa_planned_seqs = 0;   // sequences whose windows are charged, 0 = max_batch_size
 };
 
 struct ConcurrencyLimits {
@@ -117,10 +118,22 @@ struct PlanInput {
     size_t engine_persistent_bytes = 0;
 };
 
+// Window blocks of `seqs` sequences: the live span each, the prefill chunk past it once. Pure.
+[[nodiscard]] constexpr int swa_window_blocks(int live_tokens, int shared_tokens, int bs, int seqs) {
+    const int shared = shared_tokens > 0 ? ((shared_tokens + bs - 1) / bs) + 1 : 0;
+    return ((((live_tokens + bs - 1) / bs) + 1) * seqs) + shared;
+}
+
+// Sequences whose windows the plan charges. Pure.
+[[nodiscard]] constexpr int swa_charged_seqs(int planned, int batch) {
+    return planned > 0 && planned < batch ? planned : batch;
+}
+
 struct KvPlan {
     int blocks = 0;
     int blocks_per_seq = 0;
-    int swa_blocks = 0;
+    int swa_blocks = 0;      // charged
+    int swa_cap_blocks = 0;  // max_batch_size sequences; past swa_blocks they commit on demand
     size_t bytes = 0;
     size_t meta_bytes = 0;  // blocks * kv_meta_block_bytes_per_layer * global layers
     size_t swa_bytes = 0;
@@ -185,14 +198,6 @@ PlanResult plan_memory(const PlanInput& in);
 // hold_one_sequence: the global KV pool must also hold one max_seq_len sequence (the auto batch yields to
 // context, as vLLM keeps max_model_len; Flint at 32 slots cut 131072 -> 107104).
 int plan_fitting_batch(const PlanInput& in, size_t ssm_bytes_per_slot, bool hold_one_sequence = false);
-
-// Upper bound of an auto runtime.max_batch_size. Every slot holds VRAM the context could use (window KV:
-// 4665 blocks for 32 slots, 1257 for 8 on Muse Glimmer); more parallel requests wait. Servers for many
-// clients set runtime.max_batch_size. Pure.
-inline constexpr int kMaxAutoBatch = 8;
-[[nodiscard]] constexpr int auto_batch_slots(int tier_floor, int vram_fit) {
-    return std::clamp(std::max(tier_floor, vram_fit), 1, kMaxAutoBatch);
-}
 
 // Context first (vLLM max_model_len auto-fit): when per-slot state keeps one max_seq_len sequence out of the
 // pool, the auto batch is 8 slots (fewer if the cap or state allows less; fitted count swung 1..25 on Qwen4).

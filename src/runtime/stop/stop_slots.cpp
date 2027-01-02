@@ -6,6 +6,7 @@
 #include "exec/inference_state.h"
 #include "memory/kv_cache.h"
 #include "memory/kv_cache_manager.h"
+#include "memory/plan.h"
 #include "memory/recurrent_snapshot_store.h"
 #include "memory/ssm_state.h"
 #include "runtime/request.h"
@@ -163,6 +164,31 @@ FlexReclaim StopAndSnapshot::reclaim_flex_slots(const Scheduler& sched) {
         IMP_LOG_INFO("SSM state: %d flex slot(s) handed back, %d still running, %.0f MiB committed", freed,
                      ssm->flex_committed(), ssm->committed_bytes() / (1024.0 * 1024.0));
     return {.freed = freed, .held = ssm->flex_committed()};
+}
+
+bool StopAndSnapshot::arm_window_slots(Scheduler& sched, int live_tokens) {
+    const KVCache& kvc = *svc_.kv_manager->kv_cache();
+    if (!svc_.kv_manager->swa().sizing_enabled())
+        return false;
+    if (kvc.growth().window_blocks() >= kvc.swa_total_blocks())
+        return true;  // every window is backed already
+    const int bs = kvc.block_size();
+    const int one = swa_window_blocks(live_tokens, 0, bs, 1);
+    svc_.kv_manager->swa().set_slot_blocks(one,
+                                           swa_window_blocks(live_tokens, svc_.rt.swa_shared_tokens, bs, 1) -
+                                               one);
+    sched.set_admission_gate([this, &sched] {
+        return svc_.kv_manager->admit_window_slot(static_cast<int>(sched.active_ids().size()),
+                                                  !sched.kv_starved());
+    });
+    sched.set_flex_reclaim([this, &sched]() -> FlexReclaim {
+        KvSwaTables& swa = svc_.kv_manager->swa();
+        swa.note_running(static_cast<int>(sched.active_ids().size()) + 1);  // and the one being seated
+        const int freed = swa.reclaim();
+        const KVPoolGrowth& g = svc_.kv_manager->kv_cache()->growth();
+        return {.freed = freed, .held = g.window_blocks() > g.window_start() ? 1 : 0};
+    });
+    return true;
 }
 
 int StopAndSnapshot::recurrent_slot(int req_id) const {

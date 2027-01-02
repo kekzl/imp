@@ -67,6 +67,7 @@ struct VRAMBudget {
     // ceil(swa_live_tokens / block_size) + 1 blocks per sequence slot, plus
     // ceil(config.swa_shared_tokens / block_size) + 1 once.
     int swa_max_blocks = 0;
+    int swa_start_blocks = 0;        // of those, charged and backed from the start (config.swa_planned_seqs)
     bool nvfp4_second_pass = false;  // true → re-run NVFP4 after FP16-Free
     // Guaranteed byte-floors for mandatory native-NVFP4 decode caches (0 for non-prequant
     // models). Phase 3b / phase 3-moe floor their live-free-derived budgets at these values:

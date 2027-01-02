@@ -577,8 +577,14 @@ int KVCacheManager::reclaim_cached_block() {
     if (cached_blocks_lru_.empty() || pins_.contains(cached_blocks_lru_.front()))
         return -1;
 
-    int block_id = cached_blocks_lru_.front();
-    cached_blocks_lru_.pop_front();
+    const int block_id = cached_blocks_lru_.front();
+    evict_cached_(block_id);
+    return block_id;
+}
+
+// block_id: cached and not pinned.
+void KVCacheManager::evict_cached_(int block_id) {
+    cached_blocks_lru_.erase(cached_blocks_map_.at(block_id).lru_it);
     reclaimable_cached_count_--;
     cached_block_evictions_.fetch_add(1, std::memory_order_relaxed);
 
@@ -593,7 +599,6 @@ int KVCacheManager::reclaim_cached_block() {
     cached_blocks_map_.erase(block_id);
     IMP_LOG_DEBUG("prefix cache: reclaimed cached block %d under pressure (%zu cached left, pool %d blocks)",
                   block_id, cached_blocks_lru_.size(), cache_->total_blocks());
-    return block_id;
 }
 
 BlockRef KVCacheManager::acquire_block_with_eviction_() {
@@ -623,6 +628,16 @@ BlockRef KVCacheManager::acquire_block_with_eviction_() {
     if (cache_->growable() && cache_->ceiling_blocks() > cache_->total_blocks()) {
         const int have = cache_->total_blocks();
         if (cache_->growth().try_grow_to(have + std::max(64, have / 4)) > have) {
+            ref = cache_->acquire_block_ref();
+            if (ref)
+                return ref;
+        }
+    }
+
+    // Windows no sequence uses are worth nothing, a cached prefix is: they go first.
+    if (cache_->ceiling_blocks() > cache_->total_blocks() && swa_.reclaim() > 0) {
+        const int have = cache_->total_blocks();
+        if (cache_->growth().try_grow_to_now(have + std::max(64, have / 4)) > have) {
             ref = cache_->acquire_block_ref();
             if (ref)
                 return ref;

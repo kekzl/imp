@@ -26,9 +26,12 @@ std::string fmt_lever(const char* key, long long from, long long to) {
 int swa_group_blocks(const FeatureSet& f, int n_kv_layers, int bs, int batch) {
     if (f.swa_live_tokens <= 0 || f.n_swa_layers <= 0 || f.n_swa_layers > n_kv_layers)
         return 0;
-    const int per_seq = ((f.swa_live_tokens + bs - 1) / bs) + 1;
-    const int shared = f.swa_shared_tokens > 0 ? ((f.swa_shared_tokens + bs - 1) / bs) + 1 : 0;
-    return (per_seq * batch) + shared;
+    return swa_window_blocks(f.swa_live_tokens, f.swa_shared_tokens, bs, batch);
+}
+
+// What one slot less gives back: nothing when slots past the charged ones commit on demand.
+size_t swa_slot_bytes(const KvPlan& kv, int batch) {
+    return kv.swa_cap_blocks == kv.swa_blocks ? kv.swa_bytes / static_cast<size_t>(batch) : 0;
 }
 
 // Sequences the KV pool is sized for: kv_seqs (admitted) when set, never above the engine batch.
@@ -130,7 +133,9 @@ PlanResult plan_memory(const PlanInput& in) {
     // ── 4. SWA group: batch-shaped, charged before the global pool. ──
     int n_global_layers = in.model.n_kv_layers;
     const size_t per_layer = in.limits.kv_block_bytes_per_layer;
-    p.kv.swa_blocks = swa_group_blocks(in.features, in.model.n_kv_layers, bs, batch);
+    p.kv.swa_blocks = swa_group_blocks(in.features, in.model.n_kv_layers, bs,
+                                       swa_charged_seqs(in.features.swa_planned_seqs, batch));
+    p.kv.swa_cap_blocks = swa_group_blocks(in.features, in.model.n_kv_layers, bs, batch);
     if (p.kv.swa_blocks > 0) {
         n_global_layers = in.model.n_kv_layers - in.features.n_swa_layers;
         p.kv.swa_bytes = static_cast<size_t>(p.kv.swa_blocks) * per_layer *
@@ -227,7 +232,7 @@ PlanResult plan_memory(const PlanInput& in) {
         // per slot. Without the state the lever read "64 -> 63 frees 0 MiB" on
         // a hybrid whose 4968 MiB state was the whole overrun (2026-09-08).
         const size_t frees = (kv_batch == batch ? p.kv.bytes / static_cast<size_t>(batch) : 0) +
-                             (p.kv.swa_bytes / static_cast<size_t>(batch)) +
+                             swa_slot_bytes(p.kv, batch) +
                              (in.features.ssm_state_bytes / static_cast<size_t>(batch));
         f.levers.push_back(
             PlanLever{fmt_lever("runtime.max_batch_size", batch, batch - 1), frees});

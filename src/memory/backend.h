@@ -193,6 +193,10 @@ public:
     // exactly that, which costs only address space).
     MemError commit_range(Region& region, size_t offset, size_t bytes);
     virtual MemError decommit_range(Region& region, size_t offset, size_t bytes);
+    // Bytes decommit_range would free: whole driver allocations inside the range only.
+    virtual size_t decommittable(const Region& /*region*/, size_t /*offset*/, size_t /*bytes*/) const {
+        return 0;
+    }
 
     virtual BackendStats stats() const = 0;
 

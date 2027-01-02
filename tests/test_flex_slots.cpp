@@ -28,6 +28,35 @@ TEST(FlexSlots, ALazyPoolKeepsTheOtherSlotsAsFlex) {
     EXPECT_TRUE(eq(long_context_slots(0, 32, true), 0, 0));
 }
 
+// 32 slots, windows charged for 8: the context gets what the other 24 would have held, the id space keeps
+// them.
+TEST(FlexSlots, ThePlanChargesTheWindowsOfThePlannedSlotsOnly) {
+    PlanInput in;
+    in.model.n_layers = in.model.n_kv_layers = 52;
+    in.model.weight_bytes = 18000ull << 20;
+    in.limits.max_batch_size = 32;
+    in.limits.max_seq_len = 262144;
+    in.limits.kv_block_size = 16;
+    in.limits.kv_block_bytes_per_layer = 16384;
+    in.budget_bytes = 32000ull << 20;
+    in.features.n_swa_layers = 39;
+    in.features.swa_live_tokens = 2240;
+    in.features.swa_shared_tokens = 1920;
+    const PlanResult all = plan_memory(in);
+    in.features.swa_planned_seqs = 8;
+    const PlanResult lazy = plan_memory(in);
+    ASSERT_TRUE(all.ok);
+    ASSERT_TRUE(lazy.ok);
+    EXPECT_EQ(all.plan.kv.swa_blocks, all.plan.kv.swa_cap_blocks);
+    EXPECT_EQ(lazy.plan.kv.swa_cap_blocks, all.plan.kv.swa_cap_blocks);
+    EXPECT_EQ(lazy.plan.kv.swa_blocks, swa_window_blocks(2240, 1920, 16, 8));
+    EXPECT_LT(lazy.plan.kv.swa_bytes, all.plan.kv.swa_bytes);
+    EXPECT_GT(lazy.plan.kv.blocks, all.plan.kv.blocks);
+    in.limits.max_batch_size = 4;
+    EXPECT_EQ(plan_memory(in).plan.kv.swa_blocks, swa_window_blocks(2240, 1920, 16, 4))
+        << "never above the batch";
+}
+
 // A request left short of KV blocks sets kv_starved() (the gate then commits no flex slot) and asks
 // for the free flex slots back; the flag clears once the request is seated.
 TEST(FlexSlots, KvShortRequestReclaimsAndStarvesTheGate) {

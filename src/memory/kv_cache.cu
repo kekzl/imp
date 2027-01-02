@@ -134,14 +134,15 @@ std::unique_ptr<KVCache> KVCache::for_accounting(int n_layers, int n_kv_heads, i
 KVCache::KVCache(int n_layers, const std::vector<int>& n_kv_heads_per_layer,
                  const std::vector<int>& head_dim_per_layer, QType dtype, int max_blocks, int block_size,
                  VRAMAllocator* alloc, const std::vector<char>& layer_is_swa, int swa_max_blocks,
-                 int ceiling_blocks)
+                 int ceiling_blocks, int swa_start_blocks)
     : n_layers_(n_layers),
       max_blocks_(max_blocks),
       block_size_(block_size),
       dtype_(dtype),
       alloc_(alloc),
       layer_is_swa_(layer_is_swa),
-      swa_max_blocks_(swa_max_blocks) {
+      swa_max_blocks_(swa_max_blocks),
+      swa_start_blocks_(swa_start_blocks) {
     layer_nkv_ = n_kv_heads_per_layer;
     layer_hd_ = head_dim_per_layer;
     // Before the layout: strides by layer_capacity_(l) = max_blocks_ for a full-attention
@@ -240,6 +241,8 @@ size_t KVCache::layout_layers_(const std::vector<int>& n_kv_heads_per_layer,
         layer_is_swa_.clear();
         swa_max_blocks_ = 0;
     }
+    if (!growable_ || swa_start_blocks_ <= 0 || swa_start_blocks_ > swa_max_blocks_)
+        swa_start_blocks_ = swa_max_blocks_;
     auto bytes_per_block = [&](int nkv, int hd) -> size_t {
         return kv_block_data_bytes(dtype_, block_size_, nkv, hd);
     };
@@ -311,15 +314,16 @@ void KVCache::open_swa_group_() {
     // global one, a ref must not be able to cross between them.
     if (swa_max_blocks_ <= 0)
         return;
-    if (swa_blocks_.open_slots(swa_max_blocks_) != MemError::Ok)
+    if (swa_blocks_.open_slots(swa_start_blocks_) != MemError::Ok)
         throw std::runtime_error("KVCache(per-layer): SWA block id space init failed");
     int n_swa_layers = 0;
     for (char f : layer_is_swa_)
         if (f)
             n_swa_layers++;
-    IMP_LOG_INFO("KVCache (per-layer): SWA group %d blocks x %d windowed layers "
-                 "(global group %d blocks x %d layers)",
-                 swa_max_blocks_, n_swa_layers, max_blocks_, n_layers_ - n_swa_layers);
+    IMP_LOG_INFO(
+        "KVCache (per-layer): SWA group %d of %d blocks backed x %d windowed layers "
+        "(global group %d blocks x %d layers)",
+        swa_start_blocks_, swa_max_blocks_, n_swa_layers, max_blocks_, n_layers_ - n_swa_layers);
 }
 
 KVCache::~KVCache() {
@@ -445,13 +449,15 @@ bool KVCache::raise_ceiling(int ceiling_blocks) {
         return false;
     if (blocks_.live_blocks() != 0 || swa_blocks_.live_blocks() != 0)
         return false;
+    (void)growth_.release_windows(0);  // the new pool backs swa_start_blocks_, as the id space then does
     std::unique_ptr<KVCache> fresh;
     try {
         fresh = layer_nkv_.empty()
                     ? std::make_unique<KVCache>(n_layers_, n_kv_heads_, head_dim_, dtype_, usable,
                                                 block_size_, alloc_, ceiling_blocks)
                     : std::make_unique<KVCache>(n_layers_, layer_nkv_, layer_hd_, dtype_, usable, block_size_,
-                                                alloc_, layer_is_swa_, swa_max_blocks_, ceiling_blocks);
+                                                alloc_, layer_is_swa_, swa_max_blocks_, ceiling_blocks,
+                                                swa_start_blocks_);
     } catch (const std::exception& e) {
         IMP_LOG_WARN("KV cache: ceiling stays at %d blocks, a %d-block pool did not fit (%s)", max_blocks_,
                      ceiling_blocks, e.what());
@@ -485,6 +491,9 @@ bool KVCache::raise_ceiling(int ceiling_blocks) {
 void KVCache::sync_growth_view_() {
     KvGrowthView v;
     v.blocks = &blocks_;
+    v.windows = swa_max_blocks_ > 0 ? &swa_blocks_ : nullptr;
+    v.window_start = swa_start_blocks_;
+    v.window_ceiling = swa_max_blocks_;
     v.kv = &region_;
     v.scales = &scale_region_;
     v.minmax = &minmax_region_;

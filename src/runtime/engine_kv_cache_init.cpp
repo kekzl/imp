@@ -331,7 +331,7 @@ ShadowPlanProbe build_shadow_probe(const KvInitCtx& c, const VRAMBudget& vb, con
     probe.n_kv_layers = kv.n_kv_layers;
     probe.n_swa_layers = kv.n_swa_layers;
     probe.swa_live_tokens = kv.swa_live_tokens;
-    probe.swa_shared_tokens = c.rt.swa_shared_tokens;
+    probe.swa_shared_tokens = c.rt.swa_shared_tokens, probe.swa_planned_seqs = c.rt.swa_planned_seqs;
     probe.max_batch_size = c.rt.max_batch_size;
     probe.kv_seqs = admitted_batch(c.rt.max_batch_size, c.rc.runtime.max_batch_size);
     probe.max_seq_len = c.rt.max_seq_len;
@@ -575,7 +575,7 @@ void log_kv_pool_summary(const KvInitCtx& c, const KvShape& kv, int max_blocks) 
 // nkv/hd arrays restricted to attention layers (hybrid models may have non-attn layers).
 // SWA sizing also requires the per-layer path (per-layer region capacities).
 std::unique_ptr<KVCache> make_kv_cache(const KvInitCtx& c, const KvShape& kv, VRAMAllocator* alloc,
-                                       int swa_max_blocks, int blocks, int ceiling) {
+                                       const VRAMBudget& vb, int blocks, int ceiling) {
     const auto& mcfg = c.mcfg;
     const int n_kv_layers = kv.n_kv_layers;
     if ((!mcfg.head_dim_per_layer.empty() || kv.swa_active) && c.rt.kv_cache_dtype != QType::INT8 &&
@@ -600,7 +600,7 @@ std::unique_ptr<KVCache> make_kv_cache(const KvInitCtx& c, const KvShape& kv, VR
         }
         return std::make_unique<KVCache>(n_kv_layers, per_layer_nkv, per_layer_hd, c.rt.kv_cache_dtype,
                                          blocks, kv.kv_bs, alloc, per_layer_swa,
-                                         kv.swa_active ? swa_max_blocks : 0, ceiling);
+                                         kv.swa_active ? vb.swa_max_blocks : 0, ceiling, vb.swa_start_blocks);
     }
     return std::make_unique<KVCache>(n_kv_layers, mcfg.kv_pool_heads(), kv.head_dim, c.rt.kv_cache_dtype,
                                      blocks, kv.kv_bs, alloc, ceiling);
@@ -613,7 +613,7 @@ std::unique_ptr<KVCache> make_kv_cache(const KvInitCtx& c, const KvShape& kv, VR
 // source tensors may be consumed, so a retry one level up (imp_context_create)
 // cannot rebuild this engine.
 std::unique_ptr<KVCache> allocate_kv_pool(const KvInitCtx& c, const KvShape& kv, VRAMAllocator* alloc,
-                                          int swa_max_blocks, int kv_ceiling_blocks, int& max_blocks,
+                                          const VRAMBudget& vb, int kv_ceiling_blocks, int& max_blocks,
                                           int& kv_ceiling_effective) {
     std::unique_ptr<KVCache> kv_cache;
     constexpr int kKVFloorBlocks = 16;
@@ -622,7 +622,7 @@ std::unique_ptr<KVCache> allocate_kv_pool(const KvInitCtx& c, const KvShape& kv,
     int attempt_ceiling = kv_ceiling_blocks;
     for (;;) {
         try {
-            kv_cache = make_kv_cache(c, kv, alloc, swa_max_blocks, attempt_blocks, attempt_ceiling);
+            kv_cache = make_kv_cache(c, kv, alloc, vb, attempt_blocks, attempt_ceiling);
             break;
         } catch (const std::exception& e) {
             if (attempt_blocks <= kKVFloorBlocks) {
@@ -923,6 +923,7 @@ bool Engine::init_kv_cache() {
     kv.swa_active = swa_sizing_active_;
     kv.swa_live_tokens = swa_sizing_active_ ? swa_window_max_ + swa_slack_tokens_ + swa_burst_cap_tokens_ : 0;
     rt_.swa_shared_tokens = swa_sizing_active_ ? swa.chunk_extra_tokens : 0;
+    rt_.swa_planned_seqs = planned_window_seqs(runtime_config_, swa_sizing_active_);
     kv.layer_block_bytes = kv_block_bytes_layer_mean(mcfg, rt_.kv_cache_dtype, kv_bs, kv.head_dim,
                                                      kv.swa_active);
 
@@ -1016,7 +1017,7 @@ bool Engine::init_kv_cache() {
     const size_t per_block_total_bytes = cfg::kv_pool_block_bytes(n_kv_layers, kv.n_swa_layers, kv.swa_active,
                                                                   kv.layer_block_bytes);
     const size_t swa_fixed_bytes = cfg::kv_pool_swa_fixed_bytes(kv.n_swa_layers, kv.swa_active,
-                                                                vram_budget.swa_max_blocks,
+                                                                vram_budget.swa_start_blocks,
                                                                 kv.layer_block_bytes);
     // Ceiling for a growable pool: starts at the plan's commit (may be less than
     // the live-derived kv_max_blocks due to conservative reserves) and grows
@@ -1048,7 +1049,7 @@ bool Engine::init_kv_cache() {
                                         kv_ceiling_blocks, kv_bs);
     log_kv_pool_summary(ctx, kv, max_blocks);
 
-    std::unique_ptr<KVCache> kv_cache = allocate_kv_pool(ctx, kv, &vram_alloc_, vram_budget.swa_max_blocks,
+    std::unique_ptr<KVCache> kv_cache = allocate_kv_pool(ctx, kv, &vram_alloc_, vram_budget,
                                                          kv_ceiling_blocks, max_blocks, kv_ceiling_effective);
     kv_replan_set_pool(kv_replan_, per_block_total_bytes, kv_ceiling_blocks, kv_ceiling_effective);
     kv_cache_raw_ = kv_cache.get();
@@ -1066,7 +1067,7 @@ bool Engine::init_kv_cache() {
     log_kv_pool_residency(*kv_cache_raw_);
     if (swa_sizing_active_) {
         kv_manager_->swa().enable_sizing(swa_window_max_, swa_slack_tokens_);
-        swa_sizing_active_ = kv_manager_->swa().sizing_enabled();
+        swa_sizing_active_ = stop_.arm_window_slots(*scheduler_, kv.swa_live_tokens);
     }
     enable_sparse_key_minmax(ctx, *kv_cache_raw_);
     enable_prefix_caching(ctx, *kv_manager_);

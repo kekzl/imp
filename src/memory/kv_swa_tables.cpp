@@ -60,6 +60,12 @@ bool KvSwaTables::prepare(int seq_id, int from_tokens, int upto_tokens) {
         if (swa[b] >= 0)
             continue;
         int id = cache_->allocate_swa_block();
+        // Paths without the admission gate (warmup, a guidance shadow).
+        if (KVPoolGrowth& growth = cache_->growth();
+            id < 0 && blocks_per_seq_ > 0 && growth.window_blocks() < cache_->swa_total_blocks()) {
+            (void)growth.grow_windows_to(growth.window_blocks() + blocks_per_seq_);
+            id = cache_->allocate_swa_block();
+        }
         if (id < 0) {
             IMP_LOG_ERROR(
                 "KVCacheManager: SWA block group exhausted (seq %d, block %d/%d, 0 free) — "
