@@ -15,6 +15,7 @@
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "exec/expert_batch_policy.h"
+#include "memory/backend.h"
 #include "memory/kv_cache.h"
 #include "memory/plan.h"
 #include "memory/ssm_state.h"
@@ -136,17 +137,19 @@ void resolve_auto_max_batch_size(const InitResolveCtx& c, size_t expert_bytes) {
 
     // VRAM-aware concurrency cap: the KV cache is a shared paged pool
     // clamped downstream (vram_budget), so a larger cap cannot OOM, only
-    // enables more continuous-batching concurrency (at most kMaxAutoBatch). Sized so each slot
+    // enables more continuous-batching concurrency. Sized so each slot
     // retains at least kRefCtxTokens of KV within a fraction of headroom;
     // uses the reference length, not max_seq_len (not resolved yet), to
     // avoid a batch<->seq_len circular dependency. FP16-conservative,
     // all-layers over-estimate of per-token KV (safe: smaller batch).
-    int auto_batch = auto_batch_slots(tier, 0);
+    int auto_batch = tier;
     const size_t free_vram = vram_free_at_install_bytes();
     size_t headroom = 0;
     if (free_vram > 0) {
-        // Per-slot serving context floor; the paged pool and admission bound the rest.
+        // Per-slot serving context floor. 4096 at FP16 KV capped Qwen3-8B at 24 slots: 32 clients
+        // queued 2.4 s with 23 GB free (roadmap row 66); the paged pool and admission bound the rest.
         constexpr int kRefCtxTokens = 2048;
+        constexpr int kMaxAutoBatch = 32;
         constexpr double kKvHeadroomFrac = 0.6;  // rest: workspaces + long-ctx + safety
         // Weights are NOT in VRAM yet at resolver time (still host/mmap),
         // so cudaMemGetInfo reports the near-empty card; subtract the
@@ -170,7 +173,7 @@ void resolve_auto_max_batch_size(const InitResolveCtx& c, size_t expert_bytes) {
         if (per_slot > 0) {
             int fit = static_cast<int>((static_cast<double>(headroom) * kKvHeadroomFrac) /
                                        static_cast<double>(per_slot));
-            auto_batch = auto_batch_slots(tier, fit);
+            auto_batch = std::clamp(std::max(tier, fit), 1, kMaxAutoBatch);
         }
     }
     const int host_layers = estimated_host_expert_layers(mcfg, forced_host, free_vram_now, expert_bytes);
@@ -303,8 +306,11 @@ void clamp_max_batch_to_plan(const InitResolveCtx& c, Scheduler* scheduler, Shad
     plan = plan_memory(shadow_plan_input(probe));
     IMP_LOG_INFO("%s", shadow_plan_report(probe, plan, vram_budget.kv_max_blocks).c_str());
     ssm_reserved_slots = batch_verify_spare_slots(c.rc, &c.model, c.rt.max_batch_size);
-    if (vram_budget.swa_max_blocks > 0 && plan.plan.kv.swa_blocks > 0)
-        vram_budget.swa_max_blocks = plan.plan.kv.swa_blocks;  // the SWA group follows the clamped batch
+    if (vram_budget.swa_max_blocks > 0 &&
+        plan.plan.kv.swa_blocks > 0) {  // the SWA group follows the clamped batch
+        vram_budget.swa_max_blocks = plan.plan.kv.swa_cap_blocks;
+        vram_budget.swa_start_blocks = plan.plan.kv.swa_blocks;
+    }
 }
 
 void fit_mtp_verify_rows(const InitResolveCtx& c, MtpDrafter& mtp, int floor, int blocks_per_seq,
@@ -360,6 +366,12 @@ static bool kv_gather_windowed(const Model& model, const RuntimeConfig& rc, int 
 // The init clamp reads the pool ceiling, planned before warmup, snapshots and graphs took their VRAM:
 // Flint-NVFP4 advertised 131072 from 8231 blocks, growth stopped at 5347 and a 98215-token prompt
 // waited 10 s for VRAM, then 503. Clamped here, the server answers 400 context_length_exceeded.
+// An auto batch on a growable pool charges the windows of 8 slots; the others commit on demand.
+int planned_window_seqs(const RuntimeConfig& rc, bool swa_active) {
+    const bool lazy = swa_active && rc.runtime.max_batch_size <= 0 && rc.kv_cache->growable;
+    return lazy && vmm_backend() != nullptr ? kLongContextAutoBatch : 0;
+}
+
 void clamp_auto_max_seq_len_to_reachable_kv(const EngineInitPlan& plan, KVCache* kv, EngineRuntimeState& rt,
                                             const Model& model, const RuntimeConfig& rc, int chunk_rows) {
     if (plan.max_seq_len_explicit || kv == nullptr)

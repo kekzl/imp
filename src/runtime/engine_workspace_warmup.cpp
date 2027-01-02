@@ -384,6 +384,10 @@ void Engine::warmup() {
     // serving starts at zero committed slots.
     IMP_CUDA_CHECK_LOG(cudaDeviceSynchronize());
     stop_.trim_recurrent_slots_after_warmup();
+    if (kv_manager_) {
+        kv_manager_->swa().note_running(0);
+        (void)kv_manager_->swa().reclaim();
+    }
     IMP_LOG_INFO("Warmup complete");
 }
 

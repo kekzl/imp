@@ -312,23 +312,23 @@ VRAMBudget compute_vram_budget(const Model& model, const EngineConfig& config, i
     int n_global_layers = n_kv_layers;
     if (swa_live_tokens > 0 && n_swa_layers > 0 && n_swa_layers <= n_kv_layers) {
         n_global_layers = n_kv_layers - n_swa_layers;
-        int swa_blocks_per_seq = ((swa_live_tokens + bs - 1) / bs) + 1;
         int batch = config.max_batch_size > 0 ? config.max_batch_size : 1;
-        budget.swa_max_blocks = swa_blocks_per_seq * batch;
-        if (config.swa_shared_tokens > 0)
-            budget.swa_max_blocks += ((config.swa_shared_tokens + bs - 1) / bs) + 1;
-        size_t swa_footprint = static_cast<size_t>(budget.swa_max_blocks) * per_layer_block_bytes *
+        const int planned = swa_charged_seqs(config.swa_planned_seqs, batch);
+        budget.swa_max_blocks = swa_window_blocks(swa_live_tokens, config.swa_shared_tokens, bs, batch);
+        budget.swa_start_blocks = swa_window_blocks(swa_live_tokens, config.swa_shared_tokens, bs, planned);
+        size_t swa_footprint = static_cast<size_t>(budget.swa_start_blocks) * per_layer_block_bytes *
                                static_cast<size_t>(n_swa_layers);
         if (swa_footprint >= available)
             IMP_LOG_ERROR(
                 "VRAM budget: SWA group (%.1f MiB = %d seqs x %d live tokens) does not fit %.1f MiB: "
                 "lower runtime.max_batch_size or runtime.prefill_chunk_size, or kv_cache.swa_sizing=off",
-                swa_footprint / (1024.0 * 1024.0), batch, swa_live_tokens, available / (1024.0 * 1024.0));
+                swa_footprint / (1024.0 * 1024.0), planned, swa_live_tokens, available / (1024.0 * 1024.0));
         available = (available > swa_footprint) ? (available - swa_footprint) : 0;
-        IMP_LOG_INFO("VRAM budget: SWA group %d blocks × %d layers = %.1f MiB "
-                     "(live span %d tokens, %d global layers keep full context)",
-                     budget.swa_max_blocks, n_swa_layers, swa_footprint / (1024.0 * 1024.0),
-                     swa_live_tokens, n_global_layers);
+        IMP_LOG_INFO(
+            "VRAM budget: SWA group %d blocks × %d layers = %.1f MiB for %d of %d slots "
+            "(live span %d tokens, %d global layers keep full context)",
+            budget.swa_start_blocks, n_swa_layers, swa_footprint / (1024.0 * 1024.0), planned, batch,
+            swa_live_tokens, n_global_layers);
     }
 
     // K+V (2x) per GLOBAL layer: SWA layers were charged batch-shaped above.

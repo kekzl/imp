@@ -47,10 +47,12 @@ public:
     // swa_max_blocks instead of the full max_blocks (sliding-window layers only ever hold
     // the trailing window). SWA blocks live in a SEPARATE id space [0, swa_max_blocks) with
     // their own free list; k_ptr/v_ptr interpret block_id in the layer's group space.
+    // swa_start_blocks of them are backed at once, the rest by growth().grow_windows_to (0 = all; a fixed
+    // pool: all).
     KVCache(int n_layers, const std::vector<int>& n_kv_heads_per_layer,
             const std::vector<int>& head_dim_per_layer, QType dtype, int max_blocks, int block_size,
             VRAMAllocator* alloc, const std::vector<char>& layer_is_swa = {}, int swa_max_blocks = 0,
-            int ceiling_blocks = 0);
+            int ceiling_blocks = 0, int swa_start_blocks = 0);
     ~KVCache();
     KVCache(const KVCache&) = delete;
     KVCache& operator=(const KVCache&) = delete;
@@ -295,6 +297,7 @@ private:
     // block ids passed to k_ptr/v_ptr for it come from the SWA id space.
     std::vector<char> layer_is_swa_;
     int swa_max_blocks_ = 0;
+    int swa_start_blocks_ = 0;  // open and backed from the start, <= swa_max_blocks_
     BlockPool swa_blocks_;  // separate id space; SWA blocks are never shared
 
     // Last member: destroyed first, its worker joined before anything it reads goes.

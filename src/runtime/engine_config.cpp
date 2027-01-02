@@ -45,6 +45,7 @@ EngineRuntimeState seed_runtime_state(const EngineConfig& ec) {
             .library_reserve_mb = ec.library_reserve_mb.value_or(-1),
             .use_prefix_caching = ec.use_prefix_caching,
             .swa_shared_tokens = ec.swa_shared_tokens,
+            .swa_planned_seqs = ec.swa_planned_seqs,
             .kv_ceiling_seqs = ec.kv_ceiling_seqs,
             .nvfp4_decode_all = ec.nvfp4_decode_all,
             .fp8_lm_head = ec.fp8_lm_head,
@@ -67,6 +68,7 @@ EngineConfig resolved_engine_config(const EngineConfig& config, const EngineRunt
     c.library_reserve_mb = rt.library_reserve_mb;
     c.use_prefix_caching = rt.use_prefix_caching;
     c.swa_shared_tokens = rt.swa_shared_tokens;
+    c.swa_planned_seqs = rt.swa_planned_seqs;
     c.kv_ceiling_seqs = rt.kv_ceiling_seqs;
     c.nvfp4_decode_all = rt.nvfp4_decode_all;
     c.fp8_lm_head = rt.fp8_lm_head;

@@ -92,7 +92,7 @@ struct RuntimeConfig {
         // from the first send: greedy output may diverge after a few tokens, as on vLLM. false = split
         // there; with gemm.f16_row_pin=on the resend == first send token for token.
         bool prefill_snapshot_in_pass = true;
-        // 0 = auto: engine sizes the decode batch from post-load headroom, at most 8
+        // 0 = auto: engine sizes the decode batch from post-load headroom
         // (NVFP4 weights from disk, sliding-window layers at their window),
         // then lowers it until the KV pool holds one max_seq_len sequence.
         // Positive value forces it.

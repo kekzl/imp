@@ -9,6 +9,7 @@
 #include "memory/kv_seq_blocks.h"
 #include "memory/kv_swa_tables.h"
 #include <cuda_runtime_api.h>
+#include <chrono>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -178,6 +179,9 @@ public:
     // SWA-aware sizing and SWA window snapshots (kv_cache.swa_sizing): the second positional
     // table per sequence. rollback()/free_sequence() keep it in lockstep.
     KvSwaTables& swa() { return swa_; }
+    // Admission gate for window KV on demand: room for one more sequence beside `running`, emptying the
+    // unused end of the pool (free and cached blocks) when free VRAM alone does not give it.
+    [[nodiscard]] bool admit_window_slot(int running, bool allow_growth);
 
     // ── Speculative decoding rollback ────────────────────────────────
 
@@ -320,6 +324,10 @@ private:
 
     // Try to reclaim a cached block. Returns the block_id, or -1.
     int reclaim_cached_block();
+    void evict_cached_(int block_id);
+    int evictable_tail_() const;  // trailing pool blocks that are free or only cached
+    int window_refused_running_ = 0;
+    std::chrono::steady_clock::time_point window_retry_at_{};
 
     // Internal: allocate a fresh block, reclaiming cached blocks if needed.
     [[nodiscard]] BlockRef allocate_block_ref_with_eviction();

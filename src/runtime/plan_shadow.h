@@ -50,6 +50,7 @@ struct ShadowPlanProbe {
     int n_swa_layers = 0;
     int swa_live_tokens = 0;
     int swa_shared_tokens = 0;
+    int swa_planned_seqs = 0;
     int max_batch_size = 1;
     int kv_seqs = 0;  // admitted sequences the KV pool is sized for, 0 = max_batch_size
     int max_seq_len = 0;

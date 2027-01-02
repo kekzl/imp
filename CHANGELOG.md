@@ -4,9 +4,6 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
-### Changed
-- server: **Breaking:** an unset `runtime.max_batch_size` serves at most 8 requests at once (was 32), further ones wait; Muse-Glimmer-1.5-30B + DFlash2 gains context 213456 -> 262144 tokens. A server for many clients sets `runtime.max_batch_size = 32` (or `--max-batch 32`): 32 chats at once run about 3 times faster in total.
-
 ## [0.85.4] - 2027-01-02
 
 ### Changed

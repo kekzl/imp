@@ -199,6 +199,7 @@ set(IMP_MEMORY_SOURCES
     src/memory/kv_binding_index.cpp
     src/memory/kv_pin_set.cpp
     src/memory/kv_swa_tables.cpp
+    src/memory/kv_window_growth.cpp
     src/memory/prefix_persist_file.cpp
     src/memory/kv_host_spill.cpp
     src/memory/recurrent_snapshot_store.cpp
@@ -1857,6 +1858,7 @@ if(IMP_BUILD_TESTS)
         tests/test_kv_row_move.cpp
         tests/test_kv_swa_snapshot_race_gpu.cpp
         tests/test_kv_cache_grow_admission_gpu.cpp
+        tests/test_kv_window_growth_gpu.cpp
         tests/test_recurrent_snapshot_store.cpp
         tests/test_vram_query.cpp
     )

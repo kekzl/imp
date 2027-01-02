@@ -45,9 +45,9 @@ int KVPoolGrowth::commit_blocks(int blocks) {
         const size_t bb = ly.block_bytes;
         if (bb == 0)
             continue;  // a non-attention layer in a hybrid holds no KV
-        // A windowed layer's id space opens whole (open_swa_group_), so its region commits whole on the
-        // first call: shared prefixes share global blocks, never windows, so window ids can outrun `blocks`.
-        const size_t want = (ly.swa ? ly.capacity : static_cast<size_t>(blocks)) * bb;
+        // A windowed layer commits its open ids (window_blocks_) on the first call: shared prefixes share
+        // global blocks, never windows, so window ids can outrun `blocks`.
+        const size_t want = static_cast<size_t>(ly.swa ? window_blocks_ : blocks) * bb;
         if (be->commit_range(region, ly.k_off, want) != MemError::Ok ||
             be->commit_range(region, ly.v_off, want) != MemError::Ok) {
             // Stop at the first layer that cannot be backed. Blocks are only
@@ -84,7 +84,8 @@ int KVPoolGrowth::commit_blocks(int blocks) {
         if (bb == 0)
             continue;
         // Clamped to THIS layer's region: past it lies the next layer's live KV, or unmapped memory.
-        const size_t hi = ly.swa ? ly.capacity : std::min(static_cast<size_t>(blocks), ly.capacity);
+        const size_t hi = ly.swa ? static_cast<size_t>(window_blocks_)
+                                 : std::min(static_cast<size_t>(blocks), ly.capacity);
         const size_t lo = ly.swa && first_new > 0 ? hi : static_cast<size_t>(first_new);
         if (hi <= lo)
             continue;  // this layer's region is already fully zeroed
@@ -216,7 +217,7 @@ int KVPoolGrowth::cap_by_free_vram_(int target, int base) {
     // sized from it.
     const bool wants_more = target > base;
     size_t free_now = 0, headroom = 0, spare = 0;
-    const size_t per_block = bytes_per_block();
+    const size_t per_block = bytes_per_block() - window_block_bytes_();  // windows do not grow with it
     if (per_block > 0)
         free_vram_queries_.fetch_add(1, std::memory_order_relaxed);
     if (per_block > 0 && spare_vram_now_(spare, free_now, headroom)) {
@@ -246,10 +247,7 @@ int KVPoolGrowth::reachable_blocks(size_t keep_bytes, size_t scratch_per_block) 
         return have;
     // What one more block commits: windowed layers hold a fixed group, bytes_per_block() counts them
     // too (Gemma-4 3.4 MiB vs 0.47 MiB grown per block: 1991 predicted, 5426 reached).
-    size_t per_block = bytes_per_block();
-    for (const KvGrowthView::Layer& ly : view_.layers)
-        if (ly.swa)
-            per_block -= 2 * ly.block_bytes;
+    const size_t per_block = bytes_per_block() - window_block_bytes_();
     size_t free_now = 0, headroom = 0, spare = 0;
     if (per_block == 0 || !spare_vram_now_(spare, free_now, headroom))
         return view_.ceiling;
@@ -373,6 +371,12 @@ bool KVPoolGrowth::idle_release_due_() const {
 }
 
 int KVPoolGrowth::release_idle_tail() {
+    return release_tail_to(
+        std::max(idle_floor_blocks_,
+                 view_.blocks ? view_.blocks->highest_live_block() + 1 + grow_step_cap_blocks_() : 0));
+}
+
+int KVPoolGrowth::release_tail_to(int keep) {
     last_activity_ns_ = 0;  // one attempt per idle period; the next admission re-arms it
     if (view_.accounting_only || !view_.growable || !view_.kv || !*view_.kv)
         return 0;
@@ -384,8 +388,7 @@ int KVPoolGrowth::release_idle_tail() {
     const int have = usable_blocks_.load(std::memory_order_acquire);
     if (have != committed_blocks_ || staged_blocks_.load(std::memory_order_acquire) != have)
         return 0;
-    const int keep = std::max(idle_floor_blocks_,
-                              view_.blocks->highest_live_block() + 1 + grow_step_cap_blocks_());
+    keep = std::max(keep, view_.blocks->highest_live_block() + 1);
     if (keep >= have)
         return 0;
     // staged first: adopt_grown() on the scheduler thread must not re-append the ids being dropped.
@@ -416,10 +419,9 @@ int KVPoolGrowth::release_idle_tail() {
     last_admit_blocks_ = 0;
     idle_releases_.fetch_add(1, std::memory_order_relaxed);
     IMP_LOG_INFO(
-        "KV cache: idle for %d s, released %d -> %d blocks (%.0f MiB back to the driver, %.0f MiB "
+        "KV cache: released the unused tail, %d -> %d blocks (%.0f MiB back to the driver, %.0f MiB "
         "committed)",
-        idle_release_ms_ / 1000, have, keep, freed / (1024.0 * 1024.0),
-        region.committed() / (1024.0 * 1024.0));
+        have, keep, freed / (1024.0 * 1024.0), region.committed() / (1024.0 * 1024.0));
     return have - keep;
 }
 

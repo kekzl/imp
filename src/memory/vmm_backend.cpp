@@ -153,6 +153,18 @@ public:
         return MemError::Ok;
     }
 
+    size_t decommittable(const Region& region, size_t offset, size_t bytes) const override {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto it = regions_.find(region.base());
+        if (it == regions_.end())
+            return 0;
+        size_t sum = 0;
+        const auto& chunks = it->second.chunks;
+        for (auto c = chunks.lower_bound(offset); c != chunks.end() && c->first < offset + bytes; ++c)
+            sum += c->first + c->second.size <= offset + bytes ? c->second.size : 0;
+        return sum;
+    }
+
 protected:
     MemError do_commit(Region& region, size_t new_committed) override {
         std::lock_guard<std::mutex> lock(mu_);

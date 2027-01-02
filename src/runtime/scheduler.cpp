@@ -241,6 +241,8 @@ void Scheduler::schedule(std::vector<std::shared_ptr<Request>>& prefill_batch,
     }
 
     // 5. grow-ahead
+    if (kv_manager_)
+        kv_manager_->swa().note_running(static_cast<int>(active_.size()));
     kv_grow_ahead_tick(kv_manager_);
 }
 

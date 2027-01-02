@@ -37,6 +37,7 @@ PlanInput shadow_plan_input(const ShadowPlanProbe& probe) {
     in.features.n_swa_layers = probe.n_swa_layers;
     in.features.swa_live_tokens = probe.swa_live_tokens;
     in.features.swa_shared_tokens = probe.swa_shared_tokens;
+    in.features.swa_planned_seqs = probe.swa_planned_seqs;
 
     in.limits.max_batch_size = probe.max_batch_size;
     in.limits.kv_seqs = probe.kv_seqs;

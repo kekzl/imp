@@ -137,6 +137,9 @@ public:
     // Scheduler::set_flex_reclaim: decommits free flex slots (SSMState::flex_committed) after a device
     // sync.
     FlexReclaim reclaim_flex_slots(const Scheduler& sched);
+    // Window KV past the planned slots: the admission gate backs it on demand, a request short of blocks
+    // takes the unused part back (KvSwaTables::admit / reclaim). Returns whether SWA sizing is on.
+    [[nodiscard]] bool arm_window_slots(Scheduler& sched, int live_tokens);
     // After warmup: hand the free slots the graph prewarm touched back to the lazy slab.
     void trim_recurrent_slots_after_warmup();
     std::vector<int>& free_slots() noexcept { return free_recurrent_slots_; }
