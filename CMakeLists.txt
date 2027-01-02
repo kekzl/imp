@@ -555,6 +555,7 @@ set(IMP_RUNTIME_SOURCES
     src/compute/dflash2_ops.cu
     src/runtime/spec/spec_dspark.cpp
     src/runtime/spec/spec_draft_tree.cpp
+    src/runtime/spec/joint_verify.cpp
     src/runtime/inkling/inkling_serving.cpp
     src/exec/layer_extras/layer_extras_inkling.cu
     src/runtime/spec/spec_decoder.cpp
@@ -1363,6 +1364,7 @@ if(IMP_BUILD_TESTS)
         tests/test_mtp_kv_slots.cpp
         tests/test_spec_gates.cpp
         tests/test_draft_tree.cpp
+        tests/test_joint_econ.cpp
         tests/test_drafter_fit.cpp
         # gemm.dense_l2_prefetch: range list of the side-stream L2 prefetch.
         tests/test_l2_prefetch_ranges.cpp

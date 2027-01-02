@@ -92,7 +92,12 @@ void AttnLayerPass::decode_attend(const InferenceState& sub_state, int sub_n, in
     sel.context_lens = attn_ctx_lens;
     sel.max_blocks_per_seq = attn_max_blocks;
     sel.shared_rows = full.shared_rows && attn_bt == sub_block_tables;  // a sparse selection is per row
-    decode_paged_kernel(cache_dtype, full, sel, cache, kv_layer, attn_max_ctx, vhd, sub_k);
+    if (sub_state.attn_tree != nullptr && sub_state.attn_tree_groups > 1)
+        for_tree_groups(full, sub_state.attn_tree_groups, [&](const PagedDecodeTensorArgs& a) {
+            decode_paged_kernel(cache_dtype, a, a, cache, kv_layer, a.max_context_len, vhd, sub_k);
+        });
+    else
+        decode_paged_kernel(cache_dtype, full, sel, cache, kv_layer, attn_max_ctx, vhd, sub_k);
     if (attn_sinks && !paged_attention_applies_sinks(cache_dtype)) {
         static LogOnce warned_sinks_kv;
         if (warned_sinks_kv.first()) {

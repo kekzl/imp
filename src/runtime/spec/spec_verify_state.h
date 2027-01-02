@@ -13,6 +13,7 @@
 namespace imp {
 
 class KVCache;
+class KVCacheManager;
 class Model;
 struct InferenceState;
 struct SpecVerifyBuffers;  // spec/spec_verifier.h
@@ -48,9 +49,12 @@ void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
 void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
                             const std::vector<int>& block_table, SpecVerifyBuffers& vb, int ctx_tier,
                             cudaStream_t stream, bool attn_only, const DecodeAttnPlan& step_plan);
-// Window layers' row tables (kv_cache.swa_sizing): sends blocks [first_block, end of the chunk) of every row.
+[[nodiscard]] bool grow_chunk_kv(KVCacheManager& kv, int seq, const SpecVerifyDriver::Chunk& ch,
+                                 bool swa_sizing);
+// Window layers' row tables (kv_cache.swa_sizing): sends blocks [first_block, end of the chunk) of every row
+// of the chunk, from device row row0 on.
 [[nodiscard]] bool send_swa_row_tables(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
                                        const std::vector<int>& swa_table, int first_block,
-                                       SpecVerifyBuffers& vb, cudaStream_t stream);
+                                       SpecVerifyBuffers& vb, cudaStream_t stream, int row0 = 0);
 
 }  // namespace imp

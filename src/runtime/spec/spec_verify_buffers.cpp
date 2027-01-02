@@ -231,6 +231,7 @@ void SpecVerifier::free_buffers() {
     bufs_.row_tables_rows = 0;
     bufs_.row_tables_ints = 0;
     bufs_.block_table_sent.clear();
+    bufs_.joint_tables.clear();
     // d_tokens/positions/row_ctx_lens/context_len/past_len/
     // chunk_len are sub-pointers into d_stage; d_topm into
     // d_argmax: only the block heads own.

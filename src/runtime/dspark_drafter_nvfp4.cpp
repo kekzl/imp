@@ -131,19 +131,35 @@ void DSparkDrafter::Impl::nv_kv(size_t l, const half* x, half* k, half* v, int r
 
 void DSparkDrafter::Impl::nv_qkv(size_t l, const half* x, cudaStream_t st_) const {
     const NvLayer& L = nv[l];
-    const SmallMV2Sibling sib[3] = {{&L.q, q, static_cast<int>(L.q.N)},
-                                    {&L.k, kb, kv_dim()},
-                                    {&L.v, vb, kv_dim()}};
-    nv_check(gemm_nvfp4_smallm_multi(sib, 3, x, block, d, nv_ws, st_), "q | k | v projection");
+    const int rows = run_rows(), kvd = kv_dim(), qd = static_cast<int>(L.q.N);
+    for (int r = 0; r < rows; r += kRowsMax) {
+        const auto at = static_cast<size_t>(r);
+        const SmallMV2Sibling sib[3] = {{&L.q, q + (at * qd), qd},
+                                        {&L.k, kb + (at * kvd), kvd},
+                                        {&L.v, vb + (at * kvd), kvd}};
+        nv_check(gemm_nvfp4_smallm_multi(sib, 3, x + (at * d), std::min(kRowsMax, rows - r), d, nv_ws, st_),
+                 "q | k | v projection");
+    }
 }
 
 void DSparkDrafter::Impl::nv_gate_up(size_t l, const half* x, cudaStream_t st_) const {
-    const SmallMV2Sibling sib[2] = {{&nv[l].gate, gate, ff}, {&nv[l].up, up, ff}};
-    nv_check(gemm_nvfp4_smallm_multi(sib, 2, x, block, d, nv_ws, st_), "gate | up projection");
+    const int rows = run_rows();
+    for (int r = 0; r < rows; r += kRowsMax) {
+        const auto at = static_cast<size_t>(r);
+        const SmallMV2Sibling sib[2] = {{&nv[l].gate, gate + (at * ff), ff}, {&nv[l].up, up + (at * ff), ff}};
+        nv_check(gemm_nvfp4_smallm_multi(sib, 2, x + (at * d), std::min(kRowsMax, rows - r), d, nv_ws, st_),
+                 "gate | up projection");
+    }
 }
 
 void DSparkDrafter::Impl::nv_logits(const half* x, cudaStream_t st_) const {
-    nv_check(gemm_nvfp4_smallm(nv_head, x, logits, block, vocab, d, nv_ws, st_), "LM head");
+    const int rows = run_rows();
+    for (int r = 0; r < rows; r += kRowsMax) {
+        const auto at = static_cast<size_t>(r);
+        nv_check(gemm_nvfp4_smallm(nv_head, x + (at * d), logits + (at * vocab), std::min(kRowsMax, rows - r),
+                                   vocab, d, nv_ws, st_),
+                 "LM head");
+    }
 }
 
 void DSparkDrafter::Impl::embed_row(int32_t id, half* dst) const {

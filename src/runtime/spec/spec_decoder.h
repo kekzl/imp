@@ -130,8 +130,8 @@ public:
 
     // ── DSpark block drafter (speculative.dspark_model, spec_dspark.cpp) ──
     // Loads the drafter and arms the executor feature tap; true when none is configured. offloaded =
-    // --gpu-layers is on (refused). The drafter holds one request's context (dspark_req_, bound by its
-    // serial prefill) and drafts while that request decodes alone; other rows decode plain.
+    // --gpu-layers is on (refused). The drafter holds the context of up to DSparkDrafter::sequences requests,
+    // bound by their prefill (dspark_bind_); a request without one decodes plain.
     [[nodiscard]] bool load_dspark(bool offloaded);
     [[nodiscard]] bool dspark_on() const noexcept { return dspark_ != nullptr; }
     // One verify of `emitted` tokens started at t0: true when the block drafter's wall-time window says
@@ -148,17 +148,25 @@ public:
     // A draft miss hands over to a plain loop burst; the next verify entry prices plain decode on it.
     static void mark_miss_burst(Request& req);
     void price_miss_burst(Request& req) const;
-    // Prompt rows [offset, offset + n) of req at feature-tap rows [row0, row0 + n); another request rebinds.
+    // Prompt rows [offset, offset + n) of req at feature-tap rows [row0, row0 + n). An unbound request takes
+    // a free context, else the one with the fewest tokens left to generate when its own budget is larger.
     void dspark_prefill_feed(const Request& req, int offset, int n, int row0 = 0);
-    [[nodiscard]] int dspark_bound() const noexcept { return dspark_ ? dspark_req_ : -1; }
+    [[nodiscard]] bool dspark_bound(int req_id) const { return dspark_ && dspark_slot_(req_id) >= 0; }
+    void dspark_release(int req_id);  // request end: its context is free
     std::vector<int32_t> dspark_draft(const Request& req);
     // Before a verify of other drafts: appends the kept plain-step rows, which dspark_draft would.
     void dspark_sync(const Request& req);
     // Tree over the lattice of the last dspark_draft (speculative.dspark_tree nodes); empty = no lattice.
     [[nodiscard]] DraftTree dspark_tree() const;
-    // rows: chunk rows 0 .. rows - 1, or the first `rows` entries of a tree's path.
-    void dspark_post_verify(const Request& req, int rows, int pos0, const std::vector<int>& path = {});
-    // Plain decode step that holds the drafter's request (its row in `rows`, position context_len - 1 +
+    // One propose pass over every bound request of `reqs`; result i is the tree of request i with at most
+    // max_nodes[i] nodes, empty when unbound or 0.
+    std::vector<DraftTree> dspark_trees(const std::vector<std::shared_ptr<Request>>& reqs,
+                                        const std::vector<int>& max_nodes);
+    // rows: chunk rows 0 .. rows - 1, or the first `rows` entries of a tree's path, from feature-tap row
+    // row0.
+    void dspark_post_verify(const Request& req, int rows, int pos0, const std::vector<int>& path = {},
+                            int row0 = 0);
+    // Plain decode step: every bound request of `rows` (its row in `rows`, position context_len - 1 +
     // pos_bias): keeps its feature row; dspark_draft appends the kept rows before it proposes. Without them
     // a re-armed request drafts over a context gap (0 of 14 accepted after a 128-token burst, Qwen4-35B-A3B
     // + DFlash2).
@@ -202,15 +210,21 @@ private:
     // ([executor max tokens, feature_dim] FP16).
     std::unique_ptr<DSparkDrafter> dspark_;
     VramOwned<char> dspark_feat_;
-    int dspark_req_ = -1;  // request whose context the drafter holds
+    struct DsparkSlot {         // drafter context i (DSparkDrafter::select)
+        int req = -1;           // request it belongs to, -1 = free
+        long long left = 0;     // tokens that request may still generate, at its last feed
+        VramOwned<char> stash;  // [kDsparkStashRows, feature_dim] FP16, plain-step rows not yet appended
+        int stash_n = 0;
+        int stash_pos0 = 0;
+    };
+    std::vector<DsparkSlot> dspark_slots_;
+    [[nodiscard]] int dspark_slot_(int req_id) const;    // -1 = unbound
+    [[nodiscard]] int dspark_bind_(const Request& req);  // its slot, taken when unbound; -1 = none to take
     // Plain ms per token when measured within 4096 tokens of ctx, else 0 (unknown).
     [[nodiscard]] double plain_ms_near_(int ctx) const;
     mutable double plain_ms_per_tok_ = 0.0;  // maybe_rearm and price_miss_burst write both
     mutable int plain_ctx_ = 0;
-    VramOwned<char> dspark_stash_;  // [kDsparkStashRows, feature_dim] FP16, plain-step rows not yet appended
-    int dspark_stash_n_ = 0;
-    int dspark_stash_pos0_ = 0;
-    void dspark_stash_flush_(int end_pos);  // appends the rows below end_pos
+    void dspark_stash_flush_(int slot, int end_pos);  // appends the kept rows below end_pos
 
     SpecVerifier verifier_{svc_, mtp_};  // after mtp_: reads its draft depth
 };

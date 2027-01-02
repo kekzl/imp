@@ -112,6 +112,14 @@ bool StopAndSnapshot::think_closer_pending(const Request& req) const {
     return req.harmony_force_idx >= 0 || think_end_due(req);
 }
 
+int32_t StopAndSnapshot::take_forced_closer(Request& req) const {
+    const bool due = req.harmony_force_idx < 0 && think_end_due(req);
+    return think_logic::next_forced_closer(due, vocab_.think_end_id, vocab_.think_newline_id,
+                                           vocab_.harmony_force_seq, !vocab_.harmony_force_seq.empty(),
+                                           req.output_tokens.empty() ? -1 : req.output_tokens.back(),
+                                           req.harmony_force_idx);
+}
+
 bool StopAndSnapshot::should_stop(Request& req, int32_t token) const {
     if (req.ignore_eos)
         return false;
@@ -208,13 +216,7 @@ void StopAndSnapshot::fill_sampling_params(Request& req, InferenceState& state) 
     // (think_stop_logic.h has the pure logic). Harmony forces the whole final-channel opener (bare <|end|>
     // lets gpt-oss re-open analysis); <think> models force "\n" then </think>, as the template renders a
     // prior turn, so the reply's KV stays reusable. Mid-opener steps keep forcing without a new decision.
-    const bool due = req.harmony_force_idx < 0 && think_end_due(req);
-    state.force_token = think_logic::next_forced_closer(due, vocab_.think_end_id, vocab_.think_newline_id,
-                                                        vocab_.harmony_force_seq,
-                                                        !vocab_.harmony_force_seq.empty(),
-                                                        req.output_tokens.empty() ? -1
-                                                                                  : req.output_tokens.back(),
-                                                        req.harmony_force_idx);
+    state.force_token = take_forced_closer(req);
 
     // Sampler-side stop mask (think_logic::stop_mask_active): on steps where
     // should_stop would suppress a stop token, take it out of the logits

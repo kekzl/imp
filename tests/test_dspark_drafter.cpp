@@ -335,4 +335,66 @@ TEST(DFlash2DrafterTest, Nvfp4NonCausalBlockMatchesReference) {
     cudaStreamDestroy(stream);
 }
 
+// Two sequences in one propose pass get the drafts and the lattice each gets alone, eager and replayed.
+TEST(DFlash2DrafterTest, SequencesProposeTogetherAsAlone) {
+    const std::string dir = env_or("IMP_TEST_MODEL_DFLASH2_NVFP4",
+                                   "/models/Muse-Glimmer-1.5-30B-NVFP4-assistant");
+    const std::string target = env_or("IMP_TEST_MODEL_DFLASH2_NVFP4_TARGET",
+                                      "/models/Muse-Glimmer-1.5-30B-NVFP4");
+    if (!std::filesystem::exists(dir + "/model.safetensors") || !std::filesystem::exists(target))
+        GTEST_SKIP() << "no NVFP4 DFlash2 drafter at " << dir << " or target at " << target;
+    cudaStream_t stream = nullptr;
+    ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
+    imp::VRAMAllocator va;
+    ASSERT_TRUE(va.init());
+    imp::DSparkDrafter dr;
+    imp::DSparkOptions opt;
+    opt.graph = true;
+    opt.lattice = true;
+    opt.sequences = 3;
+    opt.target_path = target;
+    const std::string err = dr.load(va, dir, 6656, 52, 1 << 20, stream, opt);
+    ASSERT_TRUE(err.empty()) << err;
+    ASSERT_EQ(dr.sequences(), 3);
+
+    const std::vector<imp::DSparkDrafter::Query> queries = {{0, 785, 24}, {2, 4296, 57}};
+    for (const auto& q : queries) {
+        const std::vector<half> host = features(q.pos, dr.feature_dim());
+        half* feat = nullptr;
+        ASSERT_EQ(cudaMalloc(&feat, host.size() * sizeof(half)), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(feat, host.data(), host.size() * sizeof(half), cudaMemcpyHostToDevice),
+                  cudaSuccess);
+        dr.select(q.seq);
+        dr.append_ctx(feat, dr.feature_dim(), q.pos, 0, stream);
+        EXPECT_EQ(dr.ctx_rows(), q.pos);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        cudaFree(feat);
+    }
+    const auto scores = [&](int i) {
+        const imp::DraftLattice lat = dr.lattice(i);
+        std::vector<float> s;
+        for (int e = 0; e < lat.slots; ++e)
+            for (int c = 0; c < lat.k; ++c)  // slot 0 has one predecessor, the others start at p = 0 too
+                s.push_back(lat.score[(((e * lat.k) + 0) * lat.k) + c]);
+        return s;
+    };
+    std::vector<std::vector<int32_t>> alone;
+    std::vector<std::vector<float>> alone_scores;
+    for (const auto& q : queries) {
+        dr.select(q.seq);
+        alone.push_back(dr.propose(q.anchor, q.pos, stream));
+        alone_scores.push_back(scores(0));
+        ASSERT_EQ(alone.back().size(), 15u);
+    }
+    ASSERT_NE(alone[0], alone[1]);
+    for (int round = 0; round < 3; ++round) {
+        EXPECT_EQ(dr.propose_many(queries, stream), alone) << "round " << round;
+        EXPECT_EQ(scores(0), alone_scores[0]) << "round " << round;
+        EXPECT_EQ(scores(1), alone_scores[1]) << "round " << round;
+    }
+    EXPECT_GE(dr.graph_replays(), 3);
+    EXPECT_TRUE(dr.propose_many({queries[1], queries[0]}, stream)[0].empty()) << "not ascending by seq";
+    cudaStreamDestroy(stream);
+}
+
 }  // namespace

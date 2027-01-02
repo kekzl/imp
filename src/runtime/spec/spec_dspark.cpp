@@ -1,6 +1,7 @@
 // DSpark block drafter (speculative.dspark_model): load, context feed from the executor feature tap,
-// draft per verify step. Drafter: runtime/dspark_drafter.h; reference: tools/analysis/dspark_reference.py.
-// One bound request (dspark_req_) at a time; the batch is not clamped (init_dspark, init/init_plan.cpp).
+// draft per verify step, alone or jointly (joint_verify.h). Drafter: runtime/dspark_drafter.h; reference:
+// tools/analysis/dspark_reference.py. One context per bound request (dspark_slots_); the batch is not clamped
+// (init_dspark, init/init_plan.cpp).
 
 #include "runtime/spec/spec_decoder.h"
 
@@ -14,6 +15,7 @@
 #include "runtime/dspark_drafter.h"
 #include "quant/nvfp4_quant.h"
 #include "runtime/request.h"
+#include "runtime/spec/joint_verify.h"
 
 #include <cuda_fp16.h>
 
@@ -26,6 +28,10 @@ namespace imp {
 namespace {
 // Plain-step feature rows kept before one append (cfg::kSpecBurst steps between two arms).
 constexpr size_t kDsparkStashRows = 128;
+
+long long tokens_left(const Request& r) {
+    return static_cast<long long>(r.max_tokens) - static_cast<long long>(r.output_tokens.size());
+}
 }  // namespace
 
 bool SpecDecoder::load_dspark(bool offloaded) {
@@ -44,12 +50,19 @@ bool SpecDecoder::load_dspark(bool offloaded) {
     NvFP4QuantResult head;  // Muse Glimmer folds output_multiplier into the resident head's scale
     const bool shared = svc_.executor->quant_pipeline().lm_head_nvfp4_view(head);
     head.tensor_scale /= mc.output_multiplier;
+    // Several requests draft together on the dense draft-tree verify only (spec/joint_verify.h).
+    const int joint_contexts = svc_.model->profile().is_moe || svc_.rc.speculative->dspark_tree <= 0
+                                   ? 1
+                                   : std::clamp(svc_.rt.max_batch_size > 0 ? svc_.rt.max_batch_size
+                                                                           : kJointVerifyMaxRequests,
+                                                1, kJointVerifyMaxRequests);
     const DSparkOptions opt{.graph = svc_.rt.cuda_graphs,
                             .target_path = svc_.model->source_path(),
                             .target_head = shared ? &head : nullptr,
                             // Dense: the draft tree (the KV cache does not exist yet). MoE: the chain cut.
                             .lattice = svc_.model->profile().is_moe ? svc_.rc.speculative->dspark_min_p > 0.0f
-                                                                    : svc_.rc.speculative->dspark_tree > 0};
+                                                                    : svc_.rc.speculative->dspark_tree > 0,
+                            .sequences = joint_contexts};
     if (std::string err = dr->load(svc_.vram, dir, mc.d_model, mc.n_layers, max_ctx, svc_.decode_stream, opt);
         !err.empty()) {
         IMP_LOG_ERROR("speculative.dspark_model %s: %s", dir.c_str(), err.c_str());
@@ -63,9 +76,12 @@ bool SpecDecoder::load_dspark(bool offloaded) {
                       feat_bytes >> 20);
         return false;
     }
-    dspark_stash_ = VramOwned<char>(svc_.vram, kDsparkStashRows * dr->feature_dim() * sizeof(half),
-                                    "dspark_stash");
-    if (!dspark_stash_) {
+    dspark_slots_.resize(static_cast<size_t>(dr->sequences()));
+    for (DsparkSlot& s : dspark_slots_) {
+        s.stash = VramOwned<char>(svc_.vram, kDsparkStashRows * dr->feature_dim() * sizeof(half),
+                                  "dspark_stash");
+        if (s.stash)
+            continue;
         IMP_LOG_ERROR("speculative.dspark_model: plain-step row buffer allocation failed");
         return false;
     }
@@ -75,22 +91,51 @@ bool SpecDecoder::load_dspark(bool offloaded) {
                           mc.d_model, dspark_feat_.get(), rows);
     svc_.executor->steering().feature_tap.block_input = svc_.model->profile().gated_residual;
     IMP_LOG_INFO(
-        "dspark: %s, block %d, %d drafts per propose, %zu target layers, %zu MiB drafter + %zu MiB "
-        "feature rows (%d)",
+        "dspark: %s, block %d, %d drafts per propose, %zu target layers, %zu MiB drafter (%d contexts) + %zu "
+        "MiB feature rows (%d)",
         dir.c_str(), dr->block_size(), dr->draft_len(), dr->target_layer_ids().size(),
-        dr->device_bytes() >> 20, feat_bytes >> 20, rows);
+        dr->device_bytes() >> 20, dr->sequences(), feat_bytes >> 20, rows);
     dspark_ = std::move(dr);
     return true;
+}
+
+int SpecDecoder::dspark_slot_(int req_id) const {
+    const auto it = std::ranges::find(dspark_slots_, req_id, &DsparkSlot::req);
+    return it == dspark_slots_.end() ? -1 : static_cast<int>(it - dspark_slots_.begin());
+}
+
+int SpecDecoder::dspark_bind_(const Request& req) {
+    const long long left = tokens_left(req);
+    int slot = dspark_slot_(req.id);
+    if (slot < 0) {
+        slot = dspark_slot_(-1);
+        if (slot < 0) {
+            const auto least = std::ranges::min_element(dspark_slots_, {}, &DsparkSlot::left);
+            if (least == dspark_slots_.end() || least->left >= left)
+                return -1;
+            slot = static_cast<int>(least - dspark_slots_.begin());
+        }
+        dspark_->select(slot);
+        dspark_->reset();
+        dspark_slots_[slot].req = req.id;
+        dspark_slots_[slot].stash_n = 0;
+    }
+    dspark_slots_[slot].left = left;
+    return slot;
+}
+
+void SpecDecoder::dspark_release(int req_id) {
+    if (const int slot = dspark_slot_(req_id); slot >= 0)
+        dspark_slots_[slot].req = -1;
 }
 
 void SpecDecoder::dspark_prefill_feed(const Request& req, int offset, int n, int row0) {
     if (!dspark_)
         return;
-    if (req.id != dspark_req_) {
-        dspark_->reset();
-        dspark_req_ = req.id;
-        dspark_stash_n_ = 0;
-    }
+    const int slot = dspark_bind_(req);
+    if (slot < 0)
+        return;
+    dspark_->select(slot);
     const size_t ld = static_cast<size_t>(dspark_->feature_dim()) * sizeof(half);
     dspark_->append_ctx(reinterpret_cast<const half*>(dspark_feat_.get() + (static_cast<size_t>(row0) * ld)),
                         dspark_->feature_dim(), n, offset, svc_.decode_stream);
@@ -113,14 +158,16 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 }  // namespace
 
 void SpecDecoder::dspark_sync(const Request& req) {
-    if (dspark_ && req.id == dspark_req_)
-        dspark_stash_flush_(req.context_len() - 1);  // the anchor row comes with the verify
+    if (const int slot = dspark_slot_(req.id); slot >= 0)
+        dspark_stash_flush_(slot, req.context_len() - 1);  // the anchor row comes with the verify
 }
 
 std::vector<int32_t> SpecDecoder::dspark_draft(const Request& req) {
-    if (!dspark_ || req.id != dspark_req_ || req.output_tokens.empty())
+    const int slot = dspark_slot_(req.id);
+    if (slot < 0 || req.output_tokens.empty())
         return {};
     dspark_sync(req);
+    dspark_->select(slot);
     if (svc_.rc.diagnostics->spec_trace)
         IMP_LOG_INFO("[dspark] draft anchor=%d pos=%d ctx_rows=%d next_pos=%d", req.output_tokens.back(),
                      req.context_len() - 1, dspark_->ctx_rows(), dspark_->next_pos());
@@ -153,18 +200,48 @@ DraftTree SpecDecoder::dspark_tree() const {
     return dspark_ ? build_draft_tree(dspark_->lattice(), svc_.rc.speculative->dspark_tree) : DraftTree{};
 }
 
-void SpecDecoder::dspark_post_verify(const Request& req, int rows, int pos0, const std::vector<int>& path) {
-    if (!dspark_ || req.id != dspark_req_)
+std::vector<DraftTree> SpecDecoder::dspark_trees(const std::vector<std::shared_ptr<Request>>& reqs,
+                                                 const std::vector<int>& max_nodes) {
+    std::vector<DraftTree> trees(reqs.size());
+    std::vector<DSparkDrafter::Query> queries;
+    std::vector<size_t> owner(dspark_slots_.size());  // request index by slot
+    for (size_t i = 0; i < reqs.size(); ++i) {
+        const int slot = dspark_slot_(reqs[i]->id);
+        if (slot < 0 || reqs[i]->output_tokens.empty())
+            continue;
+        dspark_sync(*reqs[i]);
+        if (max_nodes[i] <= 0)
+            continue;
+        owner[static_cast<size_t>(slot)] = i;
+        queries.push_back({slot, reqs[i]->output_tokens.back(), reqs[i]->context_len() - 1});
+    }
+    if (queries.empty())
+        return trees;
+    std::ranges::sort(queries, {}, &DSparkDrafter::Query::seq);
+    const auto drafts = dspark_->propose_many(queries, svc_.decode_stream);
+    for (size_t q = 0; q < queries.size(); ++q)
+        if (const size_t i = owner[static_cast<size_t>(queries[q].seq)]; !drafts[q].empty())
+            trees[i] = build_draft_tree(dspark_->lattice(static_cast<int>(q)),
+                                        std::min(max_nodes[i], svc_.rc.speculative->dspark_tree));
+    return trees;
+}
+
+void SpecDecoder::dspark_post_verify(const Request& req, int rows, int pos0, const std::vector<int>& path,
+                                     int row0) {
+    const int slot = dspark_slot_(req.id);
+    if (slot < 0)
         return;
+    dspark_->select(slot);
+    dspark_slots_[slot].left = tokens_left(req);
     const auto t0 = std::chrono::steady_clock::now();
     // path[j] >= j and ascending: row j is free once rows 0 .. j - 1 are in place.
     const size_t ld = static_cast<size_t>(dspark_->feature_dim()) * sizeof(half);
+    char* const feat = dspark_feat_.get() + (static_cast<size_t>(row0) * ld);
     for (int j = 0; j < std::min(rows, static_cast<int>(path.size())); ++j)
         if (path[j] != j)
-            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(dspark_feat_.get() + (j * ld),
-                                               dspark_feat_.get() + (path[j] * ld), ld,
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(feat + (j * ld), feat + (path[j] * ld), ld,
                                                cudaMemcpyDeviceToDevice, svc_.decode_stream));
-    dspark_->append_ctx(reinterpret_cast<const half*>(dspark_feat_.get()), dspark_->feature_dim(), rows, pos0,
+    dspark_->append_ctx(reinterpret_cast<const half*>(feat), dspark_->feature_dim(), rows, pos0,
                         svc_.decode_stream);
     g_dspark_timing.append_ms += ms_since(t0);
 }
@@ -173,36 +250,40 @@ void SpecDecoder::dspark_stash_row(const std::vector<std::shared_ptr<Request>>& 
                                    cudaStream_t stream) {
     if (!dspark_)
         return;
-    // The feature tap writes forward row i at dst row i: the bound request's row is its index in `rows`.
-    const auto it = std::ranges::find_if(rows, [this](const auto& r) { return r->id == dspark_req_; });
-    if (it != rows.end())
-        dspark_stash_at(**it, static_cast<size_t>(it - rows.begin()), pos_bias, stream);
+    // The feature tap writes forward row i at dst row i: a request's row is its index in `rows`.
+    for (size_t i = 0; i < rows.size(); ++i)
+        dspark_stash_at(*rows[i], i, pos_bias, stream);
 }
 
 void SpecDecoder::dspark_stash_at(const Request& req, size_t row, int pos_bias, cudaStream_t stream) {
-    if (!dspark_ || req.id != dspark_req_)
+    const int slot = dspark_slot_(req.id);
+    if (slot < 0)
         return;
+    DsparkSlot& s = dspark_slots_[slot];
+    s.left = tokens_left(req);
     const int pos = req.context_len() - 1 + pos_bias;
     // A step at a kept position supersedes it and the rows after; a step past the kept run starts a new one.
-    if (pos > dspark_stash_pos0_ + dspark_stash_n_ || dspark_stash_n_ == static_cast<int>(kDsparkStashRows))
-        dspark_stash_flush_(pos);
-    if (dspark_stash_n_ == 0 || pos < dspark_stash_pos0_)
-        dspark_stash_pos0_ = pos;
-    dspark_stash_n_ = pos - dspark_stash_pos0_;
+    if (pos > s.stash_pos0 + s.stash_n || s.stash_n == static_cast<int>(kDsparkStashRows))
+        dspark_stash_flush_(slot, pos);
+    if (s.stash_n == 0 || pos < s.stash_pos0)
+        s.stash_pos0 = pos;
+    s.stash_n = pos - s.stash_pos0;
     const size_t ld = static_cast<size_t>(dspark_->feature_dim()) * sizeof(half);
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(dspark_stash_.get() + (static_cast<size_t>(dspark_stash_n_) * ld),
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(s.stash.get() + (static_cast<size_t>(s.stash_n) * ld),
                                        dspark_feat_.get() + (row * ld), ld, cudaMemcpyDeviceToDevice,
                                        stream));
-    ++dspark_stash_n_;
+    ++s.stash_n;
 }
 
-void SpecDecoder::dspark_stash_flush_(int end_pos) {
-    const int n = std::min(dspark_stash_n_, end_pos - dspark_stash_pos0_);
-    dspark_stash_n_ = 0;
+void SpecDecoder::dspark_stash_flush_(int slot, int end_pos) {
+    DsparkSlot& s = dspark_slots_[slot];
+    const int n = std::min(s.stash_n, end_pos - s.stash_pos0);
+    s.stash_n = 0;
     if (n <= 0)
         return;
-    dspark_->append_ctx(reinterpret_cast<const half*>(dspark_stash_.get()), dspark_->feature_dim(), n,
-                        dspark_stash_pos0_, svc_.decode_stream);
+    dspark_->select(slot);
+    dspark_->append_ctx(reinterpret_cast<const half*>(s.stash.get()), dspark_->feature_dim(), n, s.stash_pos0,
+                        svc_.decode_stream);
 }
 
 bool SpecDecoder::dspark_time_poor(Request& req, std::chrono::steady_clock::time_point t0,

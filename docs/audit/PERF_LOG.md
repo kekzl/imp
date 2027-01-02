@@ -4,6 +4,31 @@ Append-only. Each entry: date, build, protocol, before/after. Newest first.
 
 ---
 
+## 2027-01-02 · Muse-Glimmer-1.5-30B + DFlash2: the drafter drafts for 2 to 6 chats at once
+
+RTX 5090, `imp-server` defaults + `speculative.dspark_model`, 300 tokens per chat (`ignore_eos`), all chats started together, aggregate wall tok/s including prefill, rounds 1 / 2 of one server start. Before = the tree of v0.86.0.
+
+| Chats | before, greedy | after, greedy | after, T 0.7 |
+|---|---:|---:|---:|
+| 1 | 348 / 349 | 349 / 349 | 302 / 325 |
+| 2 | 171 / 175 | 424 / 455 | 419 / 403 |
+| 3 | 246 / 246 | 533 / 573 | 530 / 536 |
+| 4 | 321 / 321 | 574 / 583 | 533 / 584 |
+| 5 | 397 / 397 | 494 / 530 | 512 / 478 |
+| 6 | 469 / 465 | 494 / 525 | 508 / 505 |
+| 8 | 611 / 596 | 598 / 600 | 585 / 595 |
+| 2, 60000-char prompts (one round) | 248 | 298 | 302 |
+| 4, 60000-char prompts (one round) | 106 | 109 | 112 |
+| file rewrite, 900 tokens: 1 | 1099 / 1180 | 1176 / 1182 | - |
+| file rewrite: 2 | 809 / 829 | 1345 / 1472 | - |
+| file rewrite: 4 | 952 / 1052 | 1328 / 1480 | - |
+
+- One forward over 32 rows, shared out evenly; attention launches once per chat, one propose pass serves all chats. Step cost at 2 / 4 / 6 chats: draft 4.1 / 8.3 / 11.8 ms, verify 15.1 / 15.9 / 16.3 ms, 10.0 / 16.5 / 18.7 tokens.
+- A chat that copies verifies the n-gram matcher's tokens in its rows, no propose: 4 chats 30 tokens in 17.9 ms. With the drafter's tree alone the 4-chat rewrite was 876, below the old 952 / 1052.
+- 8 chats with 4 rows each: 530 / 547 tok/s, below plain decode, so the limit is 6. The round-robin single verify of a batch no longer uses the block drafter: with 6 contexts it took 8 chats from 600 to 490 tok/s.
+- A chat whose thinking limit forces the closing text (~12 tokens) keeps its own row in the joint step. Before that it sent every chat to plain decode: 4 chats 393 / 443 tok/s.
+- VRAM after the run 24933 -> 25741 MiB (6 drafter contexts); context stays 262144.
+
 ## 2027-01-01 · Muse-Glimmer-1.5-30B holds 262144 tokens by default (131072 before): window layers keep their window only
 
 RTX 5090, `imp-server` defaults, F16 KV, one image, `kv_cache.swa_snapshot_mb` 0 (full KV) against unset (512), one start per arm. 39 of 52 layers read a 2048-token window; their KV of the whole chat is gone, 53248 -> 13312 B per token, pool ceiling 192k -> 545k tokens.

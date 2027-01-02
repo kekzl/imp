@@ -214,8 +214,9 @@ bool SpecVerifyDriver::burst_launch_ok(const Request& req) const {
 // Split out of gates_ok so "why is speculation off" (#1538,
 // #1539) can be answered by grepping a stable gate-name string instead of
 // re-deriving this function from a log line.
-const char* SpecVerifyDriver::gate_refusal(const Request& req, bool ignore_think) const {
-    if (req.spec_ngram_given_up)
+const char* SpecVerifyDriver::gate_refusal(const Request& req, bool ignore_think,
+                                           bool ignore_given_up) const {
+    if (req.spec_ngram_given_up && !ignore_given_up)
         return "given_up";
     // Greedy: verify compares argmax tokens; sampled: drawn tokens (spec/spec_sampled.cpp).
     if (const char* why = spec_.sampling_refusal(req))

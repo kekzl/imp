@@ -10,6 +10,7 @@
 #include "runtime/decode_graph/decode_graph_runner.h"
 #include "runtime/engine_services.h"
 #include "memory/vram_owned.h"
+#include "runtime/spec/joint_verify.h"
 
 #include <cuda_runtime.h>
 
@@ -170,6 +171,7 @@ private:
     KvPressure& kv_pressure_;
     const SerialPrefill& serial_;
     RequestTeardown& teardown_;
+    JointVerify joint_;  // after stop_, spec_, spec_verify_
 
     BatchBuilder decode_builder_;
     std::vector<int> padded_block_table_;

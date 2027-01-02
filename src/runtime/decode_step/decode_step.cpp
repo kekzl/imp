@@ -59,7 +59,8 @@ DecodeStep::DecodeStep(EngineServices svc, const Wiring& w)
       output_(w.output),
       kv_pressure_(w.kv_pressure),
       serial_(w.serial),
-      teardown_(w.teardown) {}
+      teardown_(w.teardown),
+      joint_(svc, w.stop, w.spec, w.spec_verify) {}
 
 // step_decode sub-phase, one decoder: allocate the KV block this step's
 // token needs (growable-pool retry, exhaustion cancel), keep the SWA window
@@ -243,6 +244,12 @@ void DecodeStep::step_decode(cudaStream_t dec_stream) {
             }
         }
     }
+
+    // Block drafter, 2+ dense requests: one forward verifies a draft tree of each.
+    if (joint_.step(
+            decode_batch, !sched_prefill_batch_.empty(), [this](auto& r) { teardown_.finish(r); },
+            dec_stream))
+        return;
 
     // #1003 stage 1: at batch > 1 (dense, non-recurrent), ONE request per
     // step may run its spec verify while the rest decode batched below,

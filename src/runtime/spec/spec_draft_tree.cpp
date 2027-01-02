@@ -17,13 +17,18 @@ bool draft_tree_request_ok(const Request& req) {
     return !penalties && !req.constraints && !req.logprobs && !req.forcing();
 }
 
-void block_draft(SpecVerifyDriver::Step& st, Request& req, SpecDecoder& spec, const EngineServices& svc) {
+void block_draft(SpecVerifyDriver::Step& st, Request& req, SpecDecoder& spec, const EngineServices& svc,
+                 bool in_batch) {
     if (!spec.dspark_on())
         return;
     const bool dense = svc.ssm_state == nullptr && !svc.model->profile().is_moe;
     st.ngram_turn = dense && req.spec_ngram_turn.serves(static_cast<int>(st.nd.tokens.size()));
     if (st.ngram_turn) {
         spec.dspark_sync(req);
+        return;
+    }
+    if (dense && in_batch) {
+        st.nd = {};
         return;
     }
     st.nd = {spec.dspark_draft(req), -1};

@@ -8,6 +8,7 @@
 #include "exec/workspace.h"
 #include "exec/attention/attention_runner.h"
 #include <stdexcept>
+#include "exec/attention/attention_tree_groups.h"
 #include "exec/executor_kernels.h"
 #include "exec/executor_helpers.h"
 #include "exec/executor_debug.h"

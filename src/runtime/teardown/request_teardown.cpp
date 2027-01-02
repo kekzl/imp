@@ -28,7 +28,7 @@
 namespace imp {
 
 void RequestTeardown::release_tables(Request& req, bool finished) {
-    // The 5 rows behind a device or a foreign owner; the 3 host containers go in by reference.
+    // The 6 rows behind a device or a foreign owner; the 3 host containers go in by reference.
     if (tables_.empty())
         tables_ = make_request_table_list(EngineRequestTables<SuffixDraftIndex>{
             .kv_sequence = {.name = "kv_sequence",
@@ -60,6 +60,9 @@ void RequestTeardown::release_tables(Request& req, bool finished) {
                         spec_.mtp().release(id);
                     }},
             .spec_suffix_index = spec_.suffix_indexes(),
+            .dspark_context = {.name = "dspark_context",
+                               .holds = [this](int id) { return spec_.dspark_bound(id); },
+                               .release = [this](int id, const Request*) { spec_.dspark_release(id); }},
             .inkling_slot = {.name = "inkling_slot",
                              .holds =
                                  [this](int id) {

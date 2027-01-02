@@ -17,7 +17,7 @@ __device__ inline void st(float* p, float v) { *p = v; }
 template <typename TX, typename TY>
 __global__ void dflash2_conv_kernel(const TX* __restrict__ x, const half* __restrict__ coef,
                                     const half* __restrict__ base, TY* __restrict__ y, int rows, int d,
-                                    int group, int side, bool accumulate) {
+                                    int group, int block, int side, bool accumulate) {
     const int i = static_cast<int>((blockIdx.x * blockDim.x) + threadIdx.x);
     if (i >= rows * d)
         return;
@@ -27,7 +27,7 @@ __global__ void dflash2_conv_kernel(const TX* __restrict__ x, const half* __rest
     const half* cf = coef + (static_cast<size_t>(t) * 2 * kDflash2Taps * groups) +
                      (static_cast<size_t>(side) * kDflash2Taps * groups) + (c / group);
     float v = (__half2float(base[c]) + __half2float(cf[0])) * ld(x[i]);
-    if (t >= 1)
+    if (t % block >= 1)
         v += (__half2float(base[d + c]) + __half2float(cf[groups])) * ld(x[i - d]);
     if (accumulate)
         v += ld(y[i]);
@@ -210,18 +210,18 @@ __global__ void dflash2_pair_kernel(const float* __restrict__ vals, const int32_
 }  // namespace
 
 void dflash2_conv_in(const half* x, const half* coef, const half* base, half* y, int rows, int d, int group,
-                     cudaStream_t stream) {
+                     cudaStream_t stream, int block) {
     const int n = rows * d;
-    dflash2_conv_kernel<half, half>
-        <<<(n + 255) / 256, 256, 0, stream>>>(x, coef, base, y, rows, d, group, 0, false);
+    dflash2_conv_kernel<half, half><<<(n + 255) / 256, 256, 0, stream>>>(x, coef, base, y, rows, d, group,
+                                                                         block > 0 ? block : rows, 0, false);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
 void dflash2_conv_out(const float* x, const half* coef, const half* base, float* y, int rows, int d,
-                      int group, cudaStream_t stream) {
+                      int group, cudaStream_t stream, int block) {
     const int n = rows * d;
-    dflash2_conv_kernel<float, float>
-        <<<(n + 255) / 256, 256, 0, stream>>>(x, coef, base, y, rows, d, group, 1, true);
+    dflash2_conv_kernel<float, float><<<(n + 255) / 256, 256, 0, stream>>>(x, coef, base, y, rows, d, group,
+                                                                           block > 0 ? block : rows, 1, true);
     IMP_CUDA_CHECK_LAUNCH();
 }
 
