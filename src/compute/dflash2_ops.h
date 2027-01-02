@@ -19,10 +19,11 @@ constexpr int kDflash2MaxRank = 256;  // selector_rank
 // coef [rows, 2 sides * 2 taps * d / group], base [2 taps, d] (the side's slice of base_kernel).
 // _in writes FP16; _out adds onto the FP32 residual stream (it reaches 3.2e4 on Qwen4-35B-A3B-Dflash2,
 // an FP16 stream went non-finite in layer 1). x and y must not alias.
+// block > 0: the rows are several blocks of that many, t counts inside its own.
 void dflash2_conv_in(const half* x, const half* coef, const half* base, half* y, int rows, int d, int group,
-                     cudaStream_t stream);
+                     cudaStream_t stream, int block = 0);
 void dflash2_conv_out(const float* x, const half* coef, const half* base, float* y, int rows, int d,
-                      int group, cudaStream_t stream);
+                      int group, cudaStream_t stream, int block = 0);
 // y[i] = float(x[i]).
 void dflash2_widen(const half* x, float* y, int n, cudaStream_t stream);
 

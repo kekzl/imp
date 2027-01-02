@@ -105,37 +105,49 @@ __global__ void dspark_argmax_rows_kernel(const half* __restrict__ logits, int v
 }  // namespace
 
 void DSparkDrafter::Impl::enqueue_block_inputs(cudaStream_t st_) {
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_params, h_params, 4 * sizeof(int), cudaMemcpyHostToDevice, st_));
-    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h, h_anchor, d * sizeof(half), cudaMemcpyHostToDevice, st_));
-    for (int r = 1; r < block; ++r)
-        IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h + (static_cast<size_t>(r) * d), mask_emb, d * sizeof(half),
-                                           cudaMemcpyDeviceToDevice, st_));
-    dspark_iota_dev_kernel<<<1, 32, 0, st_>>>(d_pos, d_params, block);
-    IMP_CUDA_CHECK_LAUNCH();
-}
-
-void DSparkDrafter::Impl::store_and_attend(const Layer& L, cudaStream_t st_) {
-    const int kvd = kv_dim(), n = block * kvd;
-    head_norm_rope(q, block, nh * kHeadDim, nh, L.qn, st_);
-    head_norm_rope(kb, block, kvd, nkv, L.kn, st_);
-    for (const auto& [cache, rows] : {std::pair{L.k_cache, kb}, std::pair{L.v_cache, vb}}) {
-        dspark_store_rows_kernel<<<(n + 255) / 256, 256, 0, st_>>>(cache, rows, d_params + 1, kvd, n);
+    const size_t n = run.size(), row = static_cast<size_t>(d);
+    IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(d_params, h_params, 4 * n * sizeof(int), cudaMemcpyHostToDevice, st_));
+    for (size_t i = 0; i < n; ++i) {
+        half* const hb = h + (i * block * row);
+        IMP_CUDA_CHECK_LOG(
+            cudaMemcpyAsync(hb, h_anchor + (i * row), row * sizeof(half), cudaMemcpyHostToDevice, st_));
+        for (int r = 1; r < block; ++r)
+            IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(hb + (static_cast<size_t>(r) * row), mask_emb,
+                                               row * sizeof(half), cudaMemcpyDeviceToDevice, st_));
+        dspark_iota_dev_kernel<<<1, 32, 0, st_>>>(d_pos + (i * block), d_params + (4 * i), block);
         IMP_CUDA_CHECK_LAUNCH();
     }
-    IMP_CUDA_CHECK_LOG(dspark_attention_dev({.q = q,
-                                             .k = L.k_cache,
-                                             .v = L.v_cache,
-                                             .o = o,
-                                             .work = s,
-                                             .rows = block,
-                                             .n_heads = nh,
-                                             .n_kv_heads = nkv,
-                                             .d_ctx = d_params + 3,
-                                             .max_kv_len = cap,
-                                             .scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim)),
-                                             .stream = st_,
-                                             .d_first = d_params + 2,
-                                             .causal = causal}));
+}
+
+void DSparkDrafter::Impl::store_and_attend(size_t l, cudaStream_t st_) {
+    const Layer& L = layers[l];
+    const int kvd = kv_dim(), n = block * kvd, qd = nh * kHeadDim;
+    head_norm_rope(q, run_rows(), qd, nh, L.qn, st_);
+    head_norm_rope(kb, run_rows(), kvd, nkv, L.kn, st_);
+    for (size_t i = 0; i < run.size(); ++i) {
+        const Seq& s_ = seqs[static_cast<size_t>(run[i])];
+        const size_t row = i * static_cast<size_t>(block);
+        const int* const params = d_params + (4 * i);
+        for (const auto& [cache, rows] : {std::pair{s_.k[l], kb}, std::pair{s_.v[l], vb}}) {
+            dspark_store_rows_kernel<<<(n + 255) / 256, 256, 0, st_>>>(cache, rows + (row * kvd), params + 1,
+                                                                       kvd, n);
+            IMP_CUDA_CHECK_LAUNCH();
+        }
+        IMP_CUDA_CHECK_LOG(dspark_attention_dev({.q = q + (row * qd),
+                                                 .k = s_.k[l],
+                                                 .v = s_.v[l],
+                                                 .o = o + (row * qd),
+                                                 .work = s,
+                                                 .rows = block,
+                                                 .n_heads = nh,
+                                                 .n_kv_heads = nkv,
+                                                 .d_ctx = params + 3,
+                                                 .max_kv_len = cap,
+                                                 .scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim)),
+                                                 .stream = st_,
+                                                 .d_first = params + 2,
+                                                 .causal = causal}));
+    }
 }
 
 void DSparkDrafter::Impl::upload_positions(int pos0, int n, cudaStream_t st_) const {
@@ -151,12 +163,19 @@ int DSparkDrafter::draft_len() const { return p_ ? p_->block - p_->row0 : 0; }
 const std::vector<int>& DSparkDrafter::target_layer_ids() const { return p_->layer_ids; }
 int DSparkDrafter::feature_dim() const { return p_ ? static_cast<int>(p_->layer_ids.size()) * p_->d : 0; }
 size_t DSparkDrafter::device_bytes() const { return p_ ? p_->bytes : 0; }
+int DSparkDrafter::sequences() const { return p_ ? static_cast<int>(p_->seqs.size()) : 0; }
+void DSparkDrafter::select(int seq) {
+    if (p_ && seq >= 0 && seq < sequences())
+        p_->seq = seq;
+}
 void DSparkDrafter::reset() {
     if (p_)
-        p_->ctx_pos.clear();
+        p_->cur().ctx_pos.clear();
 }
-int DSparkDrafter::ctx_rows() const { return p_ ? static_cast<int>(p_->ctx_pos.size()) : 0; }
-int DSparkDrafter::next_pos() const { return (p_ && !p_->ctx_pos.empty()) ? p_->ctx_pos.back() + 1 : 0; }
+int DSparkDrafter::ctx_rows() const { return p_ ? static_cast<int>(p_->cur().ctx_pos.size()) : 0; }
+int DSparkDrafter::next_pos() const {
+    return (p_ && !p_->cur().ctx_pos.empty()) ? p_->cur().ctx_pos.back() + 1 : 0;
+}
 
 namespace {
 
@@ -395,19 +414,27 @@ std::string DSparkDrafter::Impl::upload_weights() {
         L.post_norm = upload(by_name, pre + "post_attention_layernorm.weight", d);
         L.qn = upload(by_name, pre + "self_attn.q_norm.weight", kHeadDim);
         L.kn = upload(by_name, pre + "self_attn.k_norm.weight", kHeadDim);
-        L.k_cache = dev<half>(cache_elems);
-        L.v_cache = dev<half>(cache_elems);
-        if (!all_set({L.in_norm, L.post_norm, L.qn, L.kn, L.k_cache, L.v_cache}))
+        if (!all_set({L.in_norm, L.post_norm, L.qn, L.kn}))
             return pre + "norm missing / mis-shaped, or out of VRAM";
     }
+    if (!nv4)
+        seqs.resize(1);
+    for (Seq& sq : seqs)
+        for (size_t l = 0; l < layers.size(); ++l) {
+            sq.k.push_back(dev<half>(cache_elems));
+            sq.v.push_back(dev<half>(cache_elems));
+            if (!all_set({sq.k.back(), sq.v.back()}))
+                return "context K / V does not fit";
+        }
     if (std::string err = upload_dflash2(by_name); !err.empty())
         return err;
     return map_embedding(by_name) ? "" : "embed_tokens missing, neither BF16 nor NVFP4, or mis-shaped";
 }
 
 std::string DSparkDrafter::Impl::alloc_scratch(cudaStream_t stream) {
-    const int rows = std::max(kMaxAppendRows, block);
-    const size_t qd = static_cast<size_t>(nh) * kHeadDim, b = static_cast<size_t>(block);
+    // Propose buffers hold `block` rows of every sequence.
+    const size_t qd = static_cast<size_t>(nh) * kHeadDim, n_seq = seqs.size(), b = n_seq * block;
+    const int rows = std::max(kMaxAppendRows, static_cast<int>(b));
     t32 = dev<float>(static_cast<size_t>(rows) * d);
     tn = dev<half>(static_cast<size_t>(rows) * d);
     h = dev<half>(b * d);
@@ -417,7 +444,7 @@ std::string DSparkDrafter::Impl::alloc_scratch(cudaStream_t stream) {
     res = dev<half>(b * d);
     kb = dev<half>(b * kv_dim());
     vb = dev<half>(b * kv_dim());
-    d_params = dev<int>(4);
+    d_params = dev<int>(4 * n_seq);
     gate = dev<half>(b * ff);
     up = dev<half>(b * ff);
     act = dev<half>(b * ff);
@@ -429,9 +456,9 @@ std::string DSparkDrafter::Impl::alloc_scratch(cudaStream_t stream) {
     if (!all_set(
             {t32, tn, h, xn, q, o, res, kb, vb, d_params, gate, up, act, logits, s, d_pos, d_ids, mask_emb}))
         return "scratch allocation failed";
-    pin_anchor = PinnedBuffer::acquire(cuda_host_pinned_allocator(), d * sizeof(half));
+    pin_anchor = PinnedBuffer::acquire(cuda_host_pinned_allocator(), n_seq * d * sizeof(half));
     pin_ids = PinnedBuffer::acquire(cuda_host_pinned_allocator(), b * sizeof(int32_t));
-    pin_params = PinnedBuffer::acquire(cuda_host_pinned_allocator(), 4 * sizeof(int));
+    pin_params = PinnedBuffer::acquire(cuda_host_pinned_allocator(), 4 * n_seq * sizeof(int));
     h_anchor = pin_anchor.as<half>();
     h_ids = pin_ids.as<int32_t>();
     h_params = pin_params.as<int>();
@@ -486,6 +513,7 @@ std::string DSparkDrafter::load(VRAMAllocator& alloc, const std::string& dir, in
     // moves the window to the front when they fill up.
     p->cap = p->window > 0 ? std::min(max_ctx, (2 * p->window) + kMaxAppendRows + 64) + p->block
                            : max_ctx + p->block;
+    p->seqs.resize(p->window > 0 ? static_cast<size_t>(std::max(opt.sequences, 1)) : 1);
     if (std::string err = p->upload_weights(); !err.empty())
         return err;
     if (std::string err = p->alloc_scratch(stream); !err.empty())
@@ -500,7 +528,8 @@ std::string DSparkDrafter::load(VRAMAllocator& alloc, const std::string& dir, in
 void DSparkDrafter::append_ctx(const half* feat, int ld, int n, int pos0, cudaStream_t stream) {
     Impl& P = *p_;
     // Rollback: rows at positions >= pos0 are superseded.
-    P.ctx_pos.erase(std::lower_bound(P.ctx_pos.begin(), P.ctx_pos.end(), pos0), P.ctx_pos.end());
+    std::vector<int>& ctx_pos = P.cur().ctx_pos;
+    ctx_pos.erase(std::lower_bound(ctx_pos.begin(), ctx_pos.end(), pos0), ctx_pos.end());
     if (n <= 0)
         return;
     if (ld != feature_dim()) {
@@ -521,9 +550,9 @@ void DSparkDrafter::append_ctx(const half* feat, int ld, int n, int pos0, cudaSt
     }
     if (P.window > 0)
         P.compact_window(n, stream);
-    else if (static_cast<int>(P.ctx_pos.size()) + n + P.block > P.cap)
-        P.ctx_pos.clear();  // past the sized context: restart from these rows
-    const int row0 = static_cast<int>(P.ctx_pos.size());
+    else if (static_cast<int>(ctx_pos.size()) + n + P.block > P.cap)
+        ctx_pos.clear();  // past the sized context: restart from these rows
+    const int row0 = static_cast<int>(ctx_pos.size());
     const int kvd = P.kv_dim();
     P.upload_positions(pos0, n, stream);
     // fc in FP32 out, then hidden_norm to FP16: Qwen3-8B residual features reach 7096 and the z-lab b16 fc
@@ -538,8 +567,8 @@ void DSparkDrafter::append_ctx(const half* feat, int ld, int n, int pos0, cudaSt
                   stream);  // compute/rms_norm_rows.h (D-14)
     for (size_t l = 0; l < P.layers.size(); ++l) {
         const auto& L = P.layers[l];
-        half* k = L.k_cache + (static_cast<size_t>(row0) * kvd);
-        half* v = L.v_cache + (static_cast<size_t>(row0) * kvd);
+        half* k = P.cur().k[l] + (static_cast<size_t>(row0) * kvd);
+        half* v = P.cur().v[l] + (static_cast<size_t>(row0) * kvd);
         Tensor kt = t2(k, n, kvd);
         Tensor vt = t2(v, n, kvd);
         if (P.nv4) {
@@ -551,7 +580,7 @@ void DSparkDrafter::append_ctx(const half* feat, int ld, int n, int pos0, cudaSt
         P.head_norm_rope(k, n, kvd, P.nkv, L.kn, stream);
     }
     for (int i = 0; i < n; ++i)
-        P.ctx_pos.push_back(pos0 + i);
+        ctx_pos.push_back(pos0 + i);
 }
 
 void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
@@ -567,12 +596,13 @@ void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
     Tensor at = t2(act, b, ff);
     Tensor kt = t2(kb, b, kvd);
     Tensor vt = t2(vb, b, kvd);
-    for (auto& L : layers) {
+    for (size_t l = 0; l < layers.size(); ++l) {
+        const Layer& L = layers[l];
         rmsnorm(ht, Tensor(L.in_norm, QType::F16, 1, dshape, true), xt, eps, st_);
         proj(xn, d, L.wq, L.q8, q, qd, false, st_);
         gemm(xt, t2(L.wk, kvd, d), kt, 1.0f, 0.0f, st_);
         gemm(xt, t2(L.wv, kvd, d), vt, 1.0f, 0.0f, st_);
-        store_and_attend(L, st_);
+        store_and_attend(l, st_);
         proj(o, qd, L.wo, L.o8, h, d, true, st_);
         rmsnorm(ht, Tensor(L.post_norm, QType::F16, 1, dshape, true), xt, eps, st_);
         proj(xn, d, L.gate, L.gate8, gate, ff, false, st_);
@@ -587,33 +617,42 @@ void DSparkDrafter::Impl::enqueue_propose(cudaStream_t st_) {
     IMP_CUDA_CHECK_LOG(cudaMemcpyAsync(h_ids, d_ids, sizeof(int32_t) * b, cudaMemcpyDeviceToHost, st_));
 }
 
-// Eager on the first propose (cuBLAS picks its algorithms outside a capture), captured on the second,
-// replayed after; a failed capture stays eager.
+void DSparkDrafter::Impl::capture_propose(uint32_t mask, cudaStream_t st_) {
+    cudaGraph_t g = nullptr;
+    Graph made{.exec = nullptr, .epoch = graph_epoch()};
+    if (cudaStreamBeginCapture(st_, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+        dflash2 ? enqueue_propose_dflash2(st_) : enqueue_propose(st_);
+        const cudaError_t end = cudaStreamEndCapture(st_, &g);
+        if (end != cudaSuccess || !g || cudaGraphInstantiate(&made.exec, g, 0) != cudaSuccess)
+            made.exec = nullptr;
+        if (g)
+            IMP_CUDA_CHECK_LOG(cudaGraphDestroy(g));
+    }
+    (void)cudaGetLastError();
+    if (made.exec) {
+        graphs[mask] = made;
+        return;
+    }
+    IMP_LOG_WARN("dspark: propose graph capture failed, proposing eagerly");
+    graph = false;
+}
+
+// Eager on the first propose (cuBLAS picks its algorithms outside a capture), captured on the next one of
+// each sequence set, replayed after; a failed capture stays eager.
 void DSparkDrafter::Impl::launch_propose(cudaStream_t st_) {
-    // I3: a graph of an older epoch is dropped and captured again below (propose() synced the last launch).
-    if (exec && exec_epoch != graph_epoch()) {
-        IMP_CUDA_CHECK_LOG(cudaGraphExecDestroy(exec));
-        exec = nullptr;
+    uint32_t mask = 0;
+    for (int i : run)
+        mask |= 1u << i;
+    // I3: a graph of an older epoch is dropped and captured again below (the last propose synced).
+    if (const auto it = graphs.find(mask); it != graphs.end() && it->second.epoch != graph_epoch()) {
+        IMP_CUDA_CHECK_LOG(cudaGraphExecDestroy(it->second.exec));
+        graphs.erase(it);
     }
-    if (graph && warm && !exec) {
-        cudaGraph_t g = nullptr;
-        exec_epoch = graph_epoch();
-        if (cudaStreamBeginCapture(st_, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
-            dflash2 ? enqueue_propose_dflash2(st_) : enqueue_propose(st_);
-            const cudaError_t end = cudaStreamEndCapture(st_, &g);
-            if (end != cudaSuccess || !g || cudaGraphInstantiate(&exec, g, 0) != cudaSuccess)
-                exec = nullptr;
-            if (g)
-                IMP_CUDA_CHECK_LOG(cudaGraphDestroy(g));
-        }
-        (void)cudaGetLastError();
-        if (!exec) {
-            IMP_LOG_WARN("dspark: propose graph capture failed, proposing eagerly");
-            graph = false;
-        }
-    }
+    if (graph && warm && !graphs.contains(mask))
+        capture_propose(mask, st_);
     warm = true;
-    if (exec && cudaGraphLaunch(exec, st_) == cudaSuccess) {
+    if (const auto it = graphs.find(mask);
+        it != graphs.end() && cudaGraphLaunch(it->second.exec, st_) == cudaSuccess) {
         ++replays;
         return;
     }
@@ -621,46 +660,68 @@ void DSparkDrafter::Impl::launch_propose(cudaStream_t st_) {
 }
 
 std::vector<int32_t> DSparkDrafter::propose(int32_t anchor, int pos, cudaStream_t stream) {
+    return propose_many({{.seq = p_->seq, .anchor = anchor, .pos = pos}}, stream).front();
+}
+
+std::vector<std::vector<int32_t>> DSparkDrafter::propose_many(const std::vector<Query>& queries,
+                                                              cudaStream_t stream) {
     Impl& P = *p_;
-    const int n_ctx = static_cast<int>(P.ctx_pos.size());
-    std::vector<int32_t> out;
-    if (anchor < 0 || anchor >= P.vocab || n_ctx + P.block > P.cap)
+    std::vector<std::vector<int32_t>> out(queries.size());
+    P.run.clear();
+    for (size_t i = 0; i < queries.size(); ++i) {
+        const Query& qy = queries[i];
+        if (qy.seq < 0 || qy.seq >= sequences() || (i > 0 && qy.seq <= queries[i - 1].seq))
+            return out;
+        const int n_ctx = static_cast<int>(P.seqs[static_cast<size_t>(qy.seq)].ctx_pos.size());
+        if (qy.anchor < 0 || qy.anchor >= P.vocab || n_ctx + P.block > P.cap)
+            return out;
+        // The previous propose synced: the pinned inputs are free to overwrite.
+        P.embed_row(qy.anchor, P.h_anchor + (i * P.d));
+        int* const params = P.h_params + (4 * i);
+        params[0] = qy.pos;
+        params[1] = n_ctx;
+        // Windowed: the launch's key 0 and its context key count (dspark_attention d_first / d_ctx).
+        params[2] = P.window > 0 ? std::max(0, n_ctx - P.window) : 0;
+        params[3] = n_ctx - params[2];
+        if (P.h_anchor_id)
+            P.h_anchor_id[i] = qy.anchor;
+        P.run.push_back(qy.seq);
+    }
+    if (P.run.empty())
         return out;
-    // The previous propose synced: the pinned inputs are free to overwrite.
-    P.embed_row(anchor, P.h_anchor);
-    P.h_params[0] = pos;
-    P.h_params[1] = n_ctx;
-    // Windowed: the launch's key 0 and its context key count (dspark_attention d_first / d_ctx).
-    P.h_params[2] = P.window > 0 ? std::max(0, n_ctx - P.window) : 0;
-    P.h_params[3] = n_ctx - P.h_params[2];
-    if (P.h_anchor_id)
-        *P.h_anchor_id = anchor;
     P.launch_propose(stream);
     if (cudaStreamSynchronize(stream) != cudaSuccess)
         return out;
-    out.assign(P.h_ids + P.row0, P.h_ids + P.block);
-    // An argmax over NaN logits leaves INT_MAX: such a draft would index the target's embedding.
-    const auto bad = std::find_if(out.begin(), out.end(),
-                                  [&](int32_t id) { return id < 0 || id >= P.vocab; });
-    if (bad != out.end()) {
+    for (size_t i = 0; i < out.size(); ++i) {
+        const int32_t* const ids = P.h_ids + (i * P.block);
+        std::vector<int32_t>& ot = out[i];
+        ot.assign(ids + P.row0, ids + P.block);
+        // An argmax over NaN logits leaves INT_MAX: such a draft would index the target's embedding.
+        const auto bad = std::ranges::find_if(ot, [&](int32_t id) { return id < 0 || id >= P.vocab; });
+        if (bad == ot.end())
+            continue;
         static LogOnce s_said;
         if (s_said.first()) {
             IMP_LOG_WARN("dspark: drafter produced token %d outside the vocabulary (non-finite logits)",
                          *bad);
         }
-        out.erase(bad, out.end());
+        ot.erase(bad, ot.end());
     }
     return out;
 }
 
-DraftLattice DSparkDrafter::lattice() const {
-    if (!p_ || !p_->pair)
+DraftLattice DSparkDrafter::lattice(int i) const {
+    if (!p_ || !p_->pair || i < 0 || i >= sequences())
         return {};
     const int slots = p_->block - 1;
     const auto* score = p_->pin_lattice.as<float>();
-    const auto* ids = reinterpret_cast<const int32_t*>(
-        score + (static_cast<size_t>(slots) * kDflash2TopK * kDflash2TopK));
-    return {.score = score, .ids = ids + kDflash2TopK, .slots = slots, .k = kDflash2TopK, .vocab = p_->vocab};
+    const auto* ids = reinterpret_cast<const int32_t*>(score + (p_->seqs.size() * p_->pair_elems())) +
+                      (static_cast<ptrdiff_t>(i) * p_->block * kDflash2TopK);
+    return {.score = score + (static_cast<size_t>(i) * p_->pair_elems()),
+            .ids = ids + kDflash2TopK,
+            .slots = slots,
+            .k = kDflash2TopK,
+            .vocab = p_->vocab};
 }
 
 int DSparkDrafter::graph_replays() const { return p_ ? p_->replays : 0; }

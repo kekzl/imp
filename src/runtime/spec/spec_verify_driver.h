@@ -126,7 +126,11 @@ public:
 
     // ── Gates (spec_driver_batched.cpp) ──
     // Which gate refuses this request, or nullptr when none does: a stable gate-name string (#1538, #1539).
-    const char* gate_refusal(const Request& req, bool ignore_think = false) const;
+    // The n-gram matcher's draft from the request's own tokens, empty when that source is off.
+    [[nodiscard]] NgramDraft matcher_draft(Request& req) const;
+    // ignore_given_up: the joint verify judges its speed itself (spec/joint_econ.h).
+    const char* gate_refusal(const Request& req, bool ignore_think = false,
+                             bool ignore_given_up = false) const;
     [[nodiscard]] bool gates_ok(const Request& req, bool ignore_think = false) const;
     // A bounded async-loop burst may launch from the spec hook (mirrors step_decode_process_outputs).
     [[nodiscard]] bool burst_launch_ok(const Request& req) const;
@@ -156,7 +160,7 @@ public:
     void batch_end(Batch& b, cudaStream_t stream);
 
 private:
-    void draft_(Step& st, Request& req);
+    void draft_(Step& st, Request& req, bool in_batch);
     [[nodiscard]] bool plan_(Step& st, Request& req, cudaStream_t stream);
     [[nodiscard]] bool bind_(Step& st, Request& req, cudaStream_t stream);
     [[nodiscard]] Verdict accept_(Step& st, std::shared_ptr<Request>& req, cudaStream_t stream);

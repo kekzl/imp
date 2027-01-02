@@ -54,7 +54,8 @@ struct Speculative {
     // DSpark / DFlash / DFlash2 block drafter checkpoint directory (deepseek-ai/dflash_qwen3_8b_block7,
     // z-lab/Qwen3-8B-DFlash-b16, RadixArk/Qwen4-35B-A3B-Dflash2: 7 drafts,
     // Muse-Glimmer-1.5-30B-NVFP4-assistant: 15; embed / lm_head from the target): drafts from the target's
-    // hidden states for one request while it decodes alone; the batch stays.
+    // hidden states, on a dense target for 2 to 6 requests at once while that is faster than plain decode
+    // (runtime/spec/joint_verify.h), on a MoE target for one request while it decodes alone; the batch stays.
     // "" = off.
     std::string dspark_model;
     // Nodes of the DFlash2 draft tree one verify checks (runtime/draft_tree.h), at most 31; 0 = the single

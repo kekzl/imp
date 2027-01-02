@@ -118,6 +118,8 @@ public:
     [[nodiscard]] int think_tokens_left(const Request& req) const;
     // think_end_due or a forced Harmony opener mid-way: only the eager step may run (#2420).
     [[nodiscard]] bool think_closer_pending(const Request& req) const;
+    // The closer token this step must emit, -1 = none. Advances a forced opener: once per emitted token.
+    [[nodiscard]] int32_t take_forced_closer(Request& req) const;
     void fill_sampling_params(Request& req, InferenceState& state) const;
     void upload_penalties(const Request& req, InferenceState& state, cudaStream_t stream);
     PenaltyUpload& penalty() noexcept { return penalty_; }

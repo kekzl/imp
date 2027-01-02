@@ -33,6 +33,7 @@
 #include "core/logging.h"
 #include "exec/executor.h"
 #include "memory/kv_cache.h"
+#include "memory/kv_cache_manager.h"
 #include "memory/ssm_state.h"
 #include "model/model.h"
 #include "runtime/config.h"
@@ -192,7 +193,7 @@ bool SpecVerifier::captured_forward(InferenceState& state, Tensor& logits_out, c
     // model.
     const bool batched_verify = state.ssm_out_slots != nullptr && state.ssm_snap_slots != nullptr;
     const int rec_slot = (state.ssm_state && !batched_verify) ? state.ssm_seq_id : -1;
-    const int grouped_rows = state.attn_tree != nullptr  ? -1
+    const int grouped_rows = state.attn_tree != nullptr  ? -state.attn_tree_groups
                              : state.ssm_grouped_chunk() ? state.ssm_seq_tokens
                                                          : 0;
     auto& slot =
@@ -361,6 +362,34 @@ int ngram_k_max(const EngineServices& svc) {
     return flat ? cfg::kSpecSuffixKMax : cfg::kSpecDenseKMax;
 }
 
+// KV blocks for all chunk positions (mirror step_decode's append loop).
+// On allocation failure, trim back to the pre-step valid length (p0 KV
+// entries: t0 has not been forwarded yet) and fall through to the normal
+// decode path. False = rolled back, decline the step.
+bool grow_chunk_kv(KVCacheManager& kv, int seq, const SpecVerifyDriver::Chunk& ch, bool swa_sizing) {
+    while (static_cast<int>(kv.block_table(seq).size()) < ch.blocks_target) {
+        const int new_block = kv.append_block(seq);
+        if (new_block < 0) {
+            // KV exhausted: roll back the speculative growth and fall
+            // through to the normal decode path (evicting a live sequence
+            // here would silently corrupt it).
+            kv.rollback(seq, ch.p0);
+            return false;
+        }
+    }
+    // SWA-aware sizing: keep the trailing window live across the whole
+    // chunk's write+read span [p0, ctx_len). Runs after the global append
+    // loop above so the SWA table can pad to the grown global length.
+    if (swa_sizing) {
+        kv.swa().trim(seq, ch.p0);
+        if (!kv.swa().prepare(seq, ch.p0, ch.ctx_len)) {
+            kv.rollback(seq, ch.p0);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Dense, non-MoE, non-MLA: the chunk rows can ride the batched-decode attention (#964).
 bool decode_attn_route_ok(const EngineServices& svc, bool mc_on) {
     const ModelConfig& mc = svc.model->config();
@@ -413,6 +442,7 @@ void fill_verify_state(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
     state.chunk_rows_share_kv = false;
     state.kv_slots = nullptr;
     state.attn_tree = nullptr;
+    state.attn_tree_groups = 1;
     state.attn_row_plan = {};
     state.attn_row_plan_ctx = 0;
     // greedy_argmax_all projects every chunk row; the fidelity diagnostic compares the forward's own logits.
@@ -464,6 +494,7 @@ void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk
     }
     if (!sent) {
         vb.row_tables_rows = 0;
+        vb.joint_tables.clear();
         const size_t pitch = static_cast<size_t>(row_cap) * sizeof(int32_t);
         sent = spec_cuda_ok("spec-ngram",
                             cudaMemcpy2DAsync(d_row_tables, pitch, h_row_tables, pitch,
@@ -507,7 +538,7 @@ void bind_decode_attn_route(InferenceState& state, const SpecVerifyDriver::Chunk
 
 bool send_swa_row_tables(InferenceState& state, const SpecVerifyDriver::Chunk& ch,
                          const std::vector<int>& swa_table, int first_block, SpecVerifyBuffers& vb,
-                         cudaStream_t stream) {
+                         cudaStream_t stream, int row0) {
     // A tile read starts up to 4 blocks below the window; those entries must be this sequence's.
     const int begin = std::max(first_block - 8, 0);
     const int end = std::min((ch.ctx_len + ch.kv_bs - 1) / ch.kv_bs, static_cast<int>(swa_table.size()));
@@ -520,13 +551,14 @@ bool send_swa_row_tables(InferenceState& state, const SpecVerifyDriver::Chunk& c
             return false;
         vb.row_tables_swa_cleared = true;
     }
-    auto* const h = vb.h_row_tables_swa.as<int32_t>();
+    const ptrdiff_t at = static_cast<ptrdiff_t>(row0) * vb.table_cap;
+    auto* const h = vb.h_row_tables_swa.as<int32_t>() + at;
     for (int i = 0; i < ch.chunk_pad; ++i)
         std::copy(swa_table.begin() + begin, swa_table.begin() + end,
                   h + (static_cast<size_t>(i) * vb.table_cap) + begin);
     const size_t pitch = static_cast<size_t>(vb.table_cap) * sizeof(int32_t);
     if (!spec_cuda_ok("spec-ngram",
-                      cudaMemcpy2DAsync(vb.d_row_block_tables_swa.get() + begin, pitch, h + begin, pitch,
+                      cudaMemcpy2DAsync(vb.d_row_block_tables_swa.get() + at + begin, pitch, h + begin, pitch,
                                         static_cast<size_t>(end - begin) * sizeof(int32_t), ch.chunk_pad,
                                         cudaMemcpyHostToDevice, stream),
                       "window row tables H2D"))

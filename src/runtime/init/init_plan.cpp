@@ -349,8 +349,7 @@ bool init_dspark(SpecDecoder& spec, bool offloaded, const EngineRuntimeState& rt
     if (!spec.load_dspark(offloaded))
         return false;
     if (spec.dspark_on() && rt.max_batch_size != 1)
-        IMP_LOG_INFO("dspark: max_batch_size %d kept; the drafter drafts while its request decodes alone",
-                     rt.max_batch_size);
+        IMP_LOG_INFO("dspark: max_batch_size %d kept", rt.max_batch_size);
     return true;
 }
 

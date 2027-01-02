@@ -41,7 +41,6 @@ struct DSparkDrafter::Impl {
         half *in_norm = nullptr, *post_norm = nullptr, *wq = nullptr, *wk = nullptr, *wv = nullptr,
              *wo = nullptr;
         half *qn = nullptr, *kn = nullptr, *gate = nullptr, *up = nullptr, *down = nullptr;
-        half *k_cache = nullptr, *v_cache = nullptr;  // [cap, n_kv * head_dim]
         Fp8Mat q8, o8, gate8, up8, down8;
     };
     int d = 0, n_layers = 0, nh = 0, nkv = 0, ff = 0, vocab = 0, block = 0, mask_id = 0, cap = 0;
@@ -50,10 +49,9 @@ struct DSparkDrafter::Impl {
     bool fp8 = false;
     bool graph = false;  // capture on the next eager-warmed propose
     bool warm = false;
-    cudaGraphExec_t exec = nullptr;
-    uint64_t exec_epoch = 0;  // graph_epoch() before the capture (I3)
     int replays = 0;
-    int* d_params = nullptr;  // [pos, cache row of the block, first key, context keys] of the propose
+    // Per proposing sequence [pos, cache row of the block, first key, context keys].
+    int* d_params = nullptr;
     int* h_params = nullptr;            // pin_params
     half *kb = nullptr, *vb = nullptr;  // [block, kv_dim] before the cache row store
     std::vector<int> layer_ids;
@@ -81,18 +79,32 @@ struct DSparkDrafter::Impl {
         float scale = 1.0f;
     };
     HostNv4 embed_nv4;                     // the target's table when embed_bf16 is null
-    std::vector<int> ctx_pos;              // position of every held context row, ascending
     size_t bytes = 0;
     VRAMAllocator* alloc = nullptr;
     cudaStream_t stream = nullptr;  // load-time uploads
     std::vector<VramOwned<char>> owned;
 
+    struct Seq {
+        std::vector<half*> k, v;   // per layer [cap, n_kv * head_dim]
+        std::vector<int> ctx_pos;  // position of every held context row, ascending
+    };
+    std::vector<Seq> seqs;
+    int seq = 0;           // DSparkDrafter::select
+    std::vector<int> run;  // sequences of the propose being enqueued, `block` rows each
+    Seq& cur() { return seqs[static_cast<size_t>(seq)]; }
+    int run_rows() const { return static_cast<int>(run.size()) * block; }
+    struct Graph {
+        cudaGraphExec_t exec = nullptr;
+        uint64_t epoch = 0;  // graph_epoch() before the capture (I3)
+    };
+    std::map<uint32_t, Graph> graphs;  // by the sequences that propose together, one bit each
+
     Impl() = default;
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
     ~Impl() {
-        if (exec)
-            IMP_CUDA_CHECK_LOG(cudaGraphExecDestroy(exec));
+        for (const auto& [mask, g] : graphs)
+            IMP_CUDA_CHECK_LOG(cudaGraphExecDestroy(g.exec));
     }
 
     template <typename T>
@@ -119,11 +131,12 @@ struct DSparkDrafter::Impl {
     std::string alloc_scratch(cudaStream_t stream);
     // d_params, h = [anchor | mask x (block - 1)] and d_pos from the pinned inputs.
     void enqueue_block_inputs(cudaStream_t st_);
-    // q, kb, vb of one layer: norm + RoPE, K / V rows into the cache, attention over window + block into o.
-    void store_and_attend(const Layer& L, cudaStream_t st_);
+    // q, kb, vb of layer l: norm + RoPE, K / V rows into the caches, attention over window + block into o.
+    void store_and_attend(size_t l, cudaStream_t st_);
     // The whole propose from h_params / h_anchor to h_ids, fixed pointers only: graph-capturable.
     void enqueue_propose(cudaStream_t st_);
     void launch_propose(cudaStream_t st_);
+    void capture_propose(uint32_t mask, cudaStream_t st_);
 
     void head_norm_rope(half* x, int rows, int row_stride, int heads, const half* w, cudaStream_t st_) const {
         head_norm_rope_fp16(x, rows, row_stride, heads, w, d_pos, log2_theta, eps, st_);
@@ -150,8 +163,9 @@ struct DSparkDrafter::Impl {
     int32_t* h_anchor_id = nullptr;  // pin_anchor_id
     PinnedBuffer pin_anchor_id;
     bool lattice = false;      // DSparkOptions::lattice
-    float* pair = nullptr;     // [block - 1, 16, 16] dflash2_pair_scores
-    PinnedBuffer pin_lattice;  // pair, then top_ids [block, 16]
+    size_t pair_elems() const { return static_cast<size_t>(block - 1) * 16 * 16; }
+    float* pair = nullptr;     // per proposing sequence [block - 1, 16, 16] dflash2_pair_scores
+    PinnedBuffer pin_lattice;  // pair of every sequence, then top_ids [sequences * block, 16]
     bool causal =
         false;  // DFlash2 is_causal: a block row sees block keys up to its own, else the whole block
     static std::string parse_dflash2(const struct JValue& cfg, Impl& p);

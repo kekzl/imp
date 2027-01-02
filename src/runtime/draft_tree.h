@@ -35,6 +35,19 @@ struct DraftTree {
     [[nodiscard]] int size() const { return static_cast<int>(tokens.size()); }
 };
 
+// The first max_nodes of `tokens` as a tree with one branch.
+inline DraftTree chain_draft_tree(std::span<const int32_t> tokens, int max_nodes) {
+    DraftTree t;
+    const int n = std::min({static_cast<int>(tokens.size()), max_nodes, kDraftTreeRows - 1});
+    for (int i = 0; i < n; ++i) {
+        t.tokens.push_back(tokens[static_cast<size_t>(i)]);
+        t.parent.push_back(i);
+        t.depth.push_back(i + 1);
+        t.mask.push_back(static_cast<uint32_t>((uint64_t{1} << (i + 2)) - 1));
+    }
+    return t;
+}
+
 // Best first by the product of the per-position softmax probabilities; ties go to the older candidate.
 // Sampled requests use the same tree: scores / 0.7 for temperature 0.7 lose 3 % tokens per verify.
 inline DraftTree build_draft_tree(const DraftLattice& lat, int max_nodes) {

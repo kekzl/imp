@@ -241,34 +241,6 @@ void plan_chunk_blocks(VerifyChunk& ch, int bucket, size_t n_cand) {
     ch.blocks_target = blocks_needed + (ch.mc_on ? static_cast<int>(n_cand) * ch.mc_n_priv : 0);
 }
 
-// KV blocks for all chunk positions (mirror step_decode's append loop).
-// On allocation failure, trim back to the pre-step valid length (p0 KV
-// entries: t0 has not been forwarded yet) and fall through to the normal
-// decode path. False = rolled back, decline the step.
-bool grow_chunk_kv(KVCacheManager& kv, int seq, const VerifyChunk& ch, bool swa_sizing) {
-    while (static_cast<int>(kv.block_table(seq).size()) < ch.blocks_target) {
-        const int new_block = kv.append_block(seq);
-        if (new_block < 0) {
-            // KV exhausted: roll back the speculative growth and fall
-            // through to the normal decode path (evicting a live sequence
-            // here would silently corrupt it).
-            kv.rollback(seq, ch.p0);
-            return false;
-        }
-    }
-    // SWA-aware sizing: keep the trailing window live across the whole
-    // chunk's write+read span [p0, ctx_len). Runs after the global append
-    // loop above so the SWA table can pad to the grown global length.
-    if (swa_sizing) {
-        kv.swa().trim(seq, ch.p0);
-        if (!kv.swa().prepare(seq, ch.p0, ch.ctx_len)) {
-            kv.rollback(seq, ch.p0);
-            return false;
-        }
-    }
-    return true;
-}
-
 // Staging capacity follows the REAL table size: the async graph loop
 // pre-allocates blocks for the whole remaining generation, so the table
 // is usually much larger than this chunk needs. Captured graphs bake the
@@ -673,7 +645,7 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::verify(Step& st, std::shared_ptr<Req
     const auto& scfg = *svc_.rc.speculative;
     st.t0 = std::chrono::steady_clock::now();  // includes the wait for a draft chain still in flight
     spec_.price_miss_burst(*req);
-    draft_(st, *req);
+    draft_(st, *req, /*in_batch=*/min_draft > 0);
     const auto& draft = st.nd.tokens;
     const bool mc_on = !st.mc.empty();
     // #1003 batch-RR economics: at batch > 1 the WHOLE batch waits for the
@@ -701,7 +673,23 @@ SpecVerifyDriver::Verdict SpecVerifyDriver::verify(Step& st, std::shared_ptr<Req
     return accept_(st, req, stream);
 }
 
-void SpecVerifyDriver::draft_(Step& st, Request& req) {
+NgramDraft SpecVerifyDriver::matcher_draft(Request& req) const {
+    // The history matcher is the n-gram source, so it answers to the n-gram
+    // flag alone. The step is entered whenever ANY drafter is enabled
+    // (SpecDecoder::any_drafter_enabled), letting MTP and token recycling reach the
+    // verify with `speculative.ngram=false` without dragging the matcher in.
+    // Host-resident experts: MTP drafts only (k + 1 rows, SpecDecoder::resolve_model_capable).
+    if (!spec_.ngram_enabled(req) || experts_on_host_)
+        return {};
+    const auto& scfg = *svc_.rc.speculative;
+    const int k = cfg::kSpecDraftK;
+    const int pred_end = static_cast<int>(req.input_tokens.size() + req.prediction_tokens.size());
+    return scfg.suffix ? suffix_draft(spec_.suffix_index(req), spec_.suffix_indexes(), req, pred_end, k,
+                                      ngram_k_max(svc_), ngram_resume_ok(svc_))
+                       : history_draft(req, k, scfg);
+}
+
+void SpecVerifyDriver::draft_(Step& st, Request& req, bool in_batch) {
     const auto& scfg = *svc_.rc.speculative;
     const Model& model = *svc_.model;
     const bool hybrid = svc_.ssm_state != nullptr;
@@ -713,23 +701,12 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
     const int pred_begin = static_cast<int>(req.input_tokens.size());
     const int pred_end = pred_begin + static_cast<int>(req.prediction_tokens.size());
 
-    const int k = cfg::kSpecDraftK;
-    const int k_max = ngram_k_max(svc_);
     // One object, two names: the draft and the history index it came from
     // are produced together.
     NgramDraft& nd = st.nd;
     auto& [draft, draft_start] = nd;
-    // The history matcher is the n-gram source, so it answers to the n-gram
-    // flag alone. The step is entered whenever ANY drafter is enabled
-    // (SpecDecoder::any_drafter_enabled), letting MTP and token recycling reach the
-    // verify with `speculative.ngram=false` without dragging the matcher in.
-    // Host-resident experts: MTP drafts only (k + 1 rows, SpecDecoder::resolve_model_capable).
-    const bool ngram_source_on = spec_.ngram_enabled(req) && !experts_on_host_;
-    if (ngram_source_on)  // off: fall through to the MTP / recycling sources below
-        nd = scfg.suffix ? suffix_draft(spec_.suffix_index(req), spec_.suffix_indexes(), req, pred_end, k,
-                                        k_max, ngram_resume_ok(svc_))
-                         : history_draft(req, k, scfg);
-    block_draft(st, req, spec_, svc_);
+    nd = matcher_draft(req);  // empty: the MTP / recycling sources below
+    block_draft(st, req, spec_, svc_, in_batch);
     st.draft_from_prediction = draft_start >= pred_begin && draft_start < pred_end;
     // #964 stage 2, depth-aware long-context gate: a verify step's cost
     // rises with context, so a 1-token draft stops paying past a
@@ -768,8 +745,8 @@ void SpecVerifyDriver::draft_(Step& st, Request& req) {
         const bool mc_route_ok = decode_attn_route_ok(svc_, /*mc_on=*/true) && !mc_refused &&
                                  !spec_.mtp().enabled() && model.ngram_table() == nullptr;
         if (draft.empty())
-            recycle_draft(spec_.recycle_table(), req, scfg, k, svc_.offload_mgr != nullptr, mc_route_ok,
-                          hybrid, model, draft, st.mc, st.mc_depth);
+            recycle_draft(spec_.recycle_table(), req, scfg, cfg::kSpecDraftK, svc_.offload_mgr != nullptr,
+                          mc_route_ok, hybrid, model, draft, st.mc, st.mc_depth);
     }
 }
 

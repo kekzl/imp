@@ -26,11 +26,11 @@ using imp::SuffixDraftIndex;
 
 namespace {
 
-// The engine's 8 tables: the 3 host containers as the engine declares them, the 5 tables behind a
-// device or a foreign owner (KV manager, phrase slabs, snapshot store, MTP pool, Inkling slots) as id
-// sets.
+// The engine's 9 tables: the 3 host containers as the engine declares them, the 6 tables behind a
+// device or a foreign owner (KV manager, phrase slabs, snapshot store, MTP pool, block drafter
+// contexts, Inkling slots) as id sets.
 struct Tables {
-    std::set<int> kv, phrase, snapshot, mtp, inkling;
+    std::set<int> kv, phrase, snapshot, mtp, dspark, inkling;
     std::unordered_map<int, int> spare_of;
     std::vector<int> spare_free;
     RecurrentSlotMap slot_of;
@@ -64,13 +64,14 @@ struct Tables {
             .recurrent_slot_free = slot_free,
             .mtp_bind = fake("mtp_bind", mtp),
             .spec_suffix_index = suffix,
+            .dspark_context = fake("dspark_context", dspark),
             .inkling_slot = fake("inkling_slot", inkling),
         });
     }
 
     // A request that holds an entry in every table.
     void admit(int id, int slot, int spare) {
-        for (auto* s : {&kv, &phrase, &snapshot, &mtp, &inkling})
+        for (auto* s : {&kv, &phrase, &snapshot, &mtp, &dspark, &inkling})
             s->insert(id);
         spare_of[id] = spare;
         slot_of[id] = slot;
@@ -94,6 +95,8 @@ struct Tables {
             out.emplace_back("mtp_bind");
         if (suffix.contains(id))
             out.emplace_back("spec_suffix_index");
+        if (dspark.contains(id))
+            out.emplace_back("dspark_context");
         if (inkling.contains(id))
             out.emplace_back("inkling_slot");
         return out;
@@ -102,11 +105,11 @@ struct Tables {
 
 const std::vector<std::string> kAllTables = {"kv_sequence",         "verify_spare",   "phrase_ban_state",
                                              "snapshot_protection", "recurrent_slot", "mtp_bind",
-                                             "spec_suffix_index",   "inkling_slot"};
+                                             "spec_suffix_index",   "dspark_context", "inkling_slot"};
 
 }  // namespace
 
-TEST(RequestTables, TheListIsTheEightTablesInFinishOrder) {
+TEST(RequestTables, TheListIsTheNineTablesInFinishOrder) {
     Tables t;
     EXPECT_EQ(t.list().names(), kAllTables);
 }

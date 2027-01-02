@@ -98,3 +98,21 @@ TEST(DraftTree, FullLatticeInvariants) {
         }
     }
 }
+
+TEST(DraftTree, ChainIsOneBranchCutAtTheRows) {
+    std::vector<int32_t> tokens(40);
+    for (int i = 0; i < 40; ++i)
+        tokens[i] = 100 + i;
+    const imp::DraftTree t = imp::chain_draft_tree(tokens, 7);
+    ASSERT_EQ(t.size(), 7);
+    for (int i = 0; i < 7; ++i) {
+        EXPECT_EQ(t.tokens[i], 100 + i);
+        EXPECT_EQ(t.parent[i], i);
+        EXPECT_EQ(t.depth[i], i + 1);
+        EXPECT_EQ(t.mask[i], (1u << (i + 2)) - 1);  // the anchor, every node before it and itself
+    }
+    const imp::DraftTree full = imp::chain_draft_tree(tokens, 64);
+    ASSERT_EQ(full.size(), imp::kDraftTreeRows - 1);
+    EXPECT_EQ(full.mask.back(), 0xffffffffu);
+    EXPECT_TRUE(imp::chain_draft_tree({}, 7).empty());
+}

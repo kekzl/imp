@@ -29,9 +29,11 @@ class MtpDrafter;
 
 // Device/pinned staging for the verify chunk (lazy-init, K+1 capacity).
 // Ints of the staging block: 3 per row + 4 scalars, a draft tree adds its base, a mask and a slot per row.
+// Tree part: one p0 per request of a joint verify (spec/joint_verify.h), a mask and a KV slot per row.
+inline constexpr size_t kTreeStageHeads = 6;
 constexpr size_t spec_stage_ints(int chunk_cap, bool tree) {
     const auto cap = static_cast<size_t>(chunk_cap);
-    return (3 * cap) + 4 + (tree ? 1 + (2 * cap) : 0);
+    return (3 * cap) + 4 + (tree ? kTreeStageHeads + (2 * cap) : 0);
 }
 
 // #1055: tokens/positions/row-ctx-lens + the 3 length scalars live in ONE
@@ -75,6 +77,9 @@ struct SpecVerifyBuffers {
     int row_tables_rows = 0;
     size_t row_tables_ints = 0;
     std::vector<int> block_table_sent;
+    // Joint verify (spec/joint_verify.h): the block table each request's joint_rows device rows hold.
+    std::vector<std::vector<int>> joint_tables;
+    int joint_rows = 0;
     int chunk_cap = 0;
     int table_cap = 0;
     // Hybrid (SSM/GDN) verify: device scratch holding the committed

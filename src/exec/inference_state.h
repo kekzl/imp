@@ -117,7 +117,10 @@ struct InferenceState {
     // Draft-tree verify chunk (chunk_decode_attn rows): positions hold the tree depth, so the KV slot of each
     // row and the rows it attends (PagedDecodeTensorArgs::tree) come from here.
     const int* kv_slots = nullptr;
+    // attn_tree_groups requests share the chunk evenly (spec/joint_verify.h): each launches over its own rows
+    // and block tables, its tree block [p0 | mask per row] follows the one before.
     const int* attn_tree = nullptr;
+    int attn_tree_groups = 1;
     DecodeAttnPlan
         attn_row_plan{};        // the batch-1 step graph's plan the rows follow (decode_attn_row_plan_ctx)
     int attn_row_plan_ctx = 0;  // captured verify: every row's plan context (a graph key); 0 = per row

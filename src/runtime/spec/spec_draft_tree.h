@@ -17,7 +17,10 @@ struct Request;
 
 // With a block drafter loaded: its chain or tree replaces the matcher's draft in st.nd, except for a copied
 // stretch on a dense model (ngram_turn.h); the drafter then only keeps its context fed.
-void block_draft(SpecVerifyDriver::Step& st, Request& req, SpecDecoder& spec, const EngineServices& svc);
+// in_batch: other requests wait for this verify. On a dense model the block drafter then drafts only jointly
+// (joint_verify.h): alone in a batch of 8 it cost Muse-Glimmer-1.5-30B 600 -> 490 tok/s.
+void block_draft(SpecVerifyDriver::Step& st, Request& req, SpecDecoder& spec, const EngineServices& svc,
+                 bool in_batch);
 
 // The request may verify a tree, greedy or sampled: no penalties, constraints, logprobs or forced tokens.
 [[nodiscard]] bool draft_tree_request_ok(const Request& req);
