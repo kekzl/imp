@@ -103,7 +103,6 @@ TEST(RuntimeConfigTest, SwaSnapshotAutoFollowsTheArchDefault) {
     EXPECT_EQ(swa_snapshot_auto_mb(true, true, 256), 0) << "an operator value, 0 included, stands";
     EXPECT_EQ(swa_snapshot_auto_mb(false, false, 256), 0)
         << "no prefix caching: SWA sizing needs no snapshots";
-    EXPECT_EQ(swa_snapshot_auto_mb(false, true, 512, /*dense_drafter=*/true), 0) << "full KV for the verify";
     EXPECT_EQ(swa_snapshot_auto_mb(false, true, 0), 0) << "an arch without a default keeps the key at 0";
     RuntimeConfig cfg;
     EXPECT_FALSE(cfg.was_set("kv_cache.swa_snapshot_mb"));

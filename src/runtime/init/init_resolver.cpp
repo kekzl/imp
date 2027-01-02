@@ -790,9 +790,7 @@ void resolve_sparse_attention(const InitResolveCtx& c) {
 void resolve_swa_snapshot_mb(const InitResolveCtx& c) {
     if (const int mb = cfg::swa_snapshot_auto_mb(c.rc.was_set("kv_cache.swa_snapshot_mb"),
                                                  c.rt.use_prefix_caching,
-                                                 c.model.profile().swa_snapshot_default_mb,
-                                                 !c.model.profile().is_moe &&
-                                                     !c.rc.speculative->dspark_model.empty());
+                                                 c.model.profile().swa_snapshot_default_mb);
         mb > 0) {
         c.rc.kv_cache->swa_snapshot_mb = mb;
         IMP_LOG_INFO("kv_cache.swa_snapshot_mb: unset -> %d (arch=%s: SWA sizing with prefix caching)", mb,
