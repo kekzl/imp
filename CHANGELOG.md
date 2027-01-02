@@ -4,6 +4,12 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.86.0] - 2027-01-02
+
+### Added
+- kv: Muse-Glimmer-1.5-30B + DFlash2 context 118000 -> 213760 tokens on 32 GB (window KV is now the default beside the drafter too) (#3779)
+- kv: 32 chats and the full context at once: Muse-Glimmer-1.5-30B + DFlash2 keeps 262144 tokens and serves 32 chats at 1387 tok/s (549 with 8 slots), memory of unused slots goes to the context (#3780, #3781)
+
 ## [0.85.4] - 2027-01-02
 
 ### Changed
