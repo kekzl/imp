@@ -219,9 +219,9 @@ swa_sizing                  = auto
 # on gemma-3-12b is 1 slot and restored 0 of 4 turns for 2 sessions, 2048 MiB
 # (5 slots) restored 4 of 4 (#2565). Under 2 slots the server warns.
 # Unset with prefix caching on: Flint 256 (6 snapshots of 42.7 MiB), Muse Glimmer
-# 512 (6 of 81.7 MiB; not with speculative.dspark_model unless set here:
-# 173891 -> 695565 tokens that fit, one stream as fast). Muse: 53248 -> 13312 B of KV per token, context 131072 -> 262144; 2 to 32
-# streams lose 6-10 % tok/s, 0 restores full KV. Snapshots the budget drops move
+# 512 (6 of 81.7 MiB). Muse: 53248 -> 13312 B of KV per token, context 131072 -> 262144,
+# with the DFlash2 drafter 118000 -> 213760 on 32 GB; 4 to 32 streams lose 4-10 % tok/s,
+# 0 restores full KV. Snapshots the budget drops move
 # to host RAM (server.recurrent_snapshot_host_mb, pinned as they come).
 swa_snapshot_mb             = 0
 # Host spill tier for the prefix cache (#2203): pinned host RAM in MiB. Blocks
