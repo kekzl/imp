@@ -4,6 +4,11 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.87.0] - 2027-01-02
+
+### Added
+- spec: the DFlash2 drafter drafts for 2 to 6 chats at once: Muse-Glimmer-1.5-30B 2 chats 171 -> 424 tok/s, 4 chats 321 -> 574 (#3783)
+
 ## [0.86.0] - 2027-01-02
 
 ### Added
