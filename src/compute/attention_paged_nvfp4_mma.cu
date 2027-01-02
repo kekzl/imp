@@ -1,7 +1,7 @@
 // NVFP4 paged split-K decode on m16n8k16 tensor cores: one warp = one 16-token paged block x all
-// (<= 8) Q heads of one KV head. S^T = Q K^T (A = Q, rows 8..15 zero), O^T += V^T P^T (P reuses the
-// S^T accumulator layout). Head dims are permuted per lane to match the packed FP4 bytes; the
-// UE4M3 group scale is folded into the converted K/V fragments (E2M1 x UE4M3 is exact in fp16).
+// (<= 8 * HT) Q heads of one KV head. S^T = Q K^T (A = Q, row 8 + g = head tile 1, zero at HT = 1),
+// O^T += V^T P^T per head tile (P reuses the S^T accumulator layout). Head dims are permuted per lane to
+// match the packed FP4 bytes; the UE4M3 group scale is folded into the K/V fragments (exact in fp16).
 #include "compute/attention_paged.h"
 #include "compute/attention_paged_common.cuh"
 #include "compute/attention_paged_mma.cuh"
@@ -19,7 +19,7 @@ namespace {
 
 constexpr int kMmaWarps = 4;
 constexpr int kMmaThreads = kMmaWarps * WARP_SIZE;
-constexpr int kMmaHeads = 8;   // n of m16n8k16
+constexpr int kMmaHeads = 8;   // n of m16n8k16 = Q heads per head tile
 constexpr int kMmaBlock = 16;  // tokens per paged block = one k16 PV step
 
 template <int N>
@@ -50,19 +50,66 @@ __device__ __forceinline__ void ldg_words(const uint8_t* p, uint32_t (&w)[N]) {
 //   QK k-step s pairs byte t*RB/4 + 2s (a0/b0) and + 1 (a2/b1): lane t walks a contiguous RB/4.
 //   PV m-tile mt: row g = dim 2j, row g + 8 = dim 2j + 1, j = g * HD/16 + mt: lane g walks
 //   HD/16 contiguous bytes of tokens 2t, 2t+1, 2t+8, 2t+9.
-template <int HD>
+// HT head tiles: tile ht of lane g is head 8 * ht + g.
+template <int HD, int HT>
 struct MmaWarpState {
     static constexpr int KS = HD / 16;  // QK k-steps = PV m-tiles
-    float o[KS][4];
-    float m;  // running max of head g
-    float l;  // this lane's share of head g's denominator
+    float o[HT][KS][4];
+    float m[HT];  // running max of this lane's heads
+    float l[HT];  // this lane's share of their denominators
 };
 
-template <int HD>
-__device__ __forceinline__ void mma_block(
-    const uint8_t* __restrict__ K_blk, const uint8_t* __restrict__ V_blk, const uint8_t* __restrict__ Ks_blk,
-    const uint8_t* __restrict__ Vs_blk, int first_tok, int n_tok, int slot_stride, int sc_slot_stride,
-    const uint32_t (&qa)[HD / 16][2], float scale, float softcap, MmaWarpState<HD>& st, int g, int t) {
+// Online softmax of one head tile over this lane's tokens 2t, 2t+1, 8+2t, 8+2t+1: updates m, l and rescales
+// O^T, pb = the P^T fragment.
+template <int KS>
+__device__ __forceinline__ void softmax_tile(const float (&score)[4], int first_tok, int n_tok, float scale,
+                                             float softcap, int t, float& m, float& l, float (&o)[KS][4],
+                                             uint32_t (&pb)[2]) {
+    float x[4];
+    float mx = m;
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        const int tok = ((i >> 1) * 8) + (2 * t) + (i & 1);
+        x[i] = apply_softcap(score[i] * scale, softcap);
+        if (tok < first_tok || tok >= n_tok)
+            x[i] = -FLT_MAX;
+        mx = fmaxf(mx, x[i]);
+    }
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 1));
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 2));
+    const float alpha = expf(m - mx);
+    float p[4];
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        const int tok = ((i >> 1) * 8) + (2 * t) + (i & 1);
+        p[i] = (tok < first_tok || tok >= n_tok) ? 0.0f : expf(x[i] - mx);
+    }
+    l = alpha * l + ((p[0] + p[1]) + (p[2] + p[3]));
+    m = mx;
+    // O^T columns of this lane are heads 2t, 2t + 1 of the tile; alpha lives on lanes 4 * head.
+    if (!__all_sync(0xffffffffu, alpha == 1.0f)) {
+        const float a0 = __shfl_sync(0xffffffffu, alpha, 8 * t);
+        const float a1 = __shfl_sync(0xffffffffu, alpha, (8 * t) + 4);
+#pragma unroll
+        for (int mt = 0; mt < KS; mt++) {
+            o[mt][0] *= a0;
+            o[mt][1] *= a1;
+            o[mt][2] *= a0;
+            o[mt][3] *= a1;
+        }
+    }
+    pb[0] = pack_h2(p[0], p[1]);
+    pb[1] = pack_h2(p[2], p[3]);
+}
+
+template <int HD, int HT>
+__device__ __forceinline__ void mma_block(const uint8_t* __restrict__ K_blk,
+                                          const uint8_t* __restrict__ V_blk,
+                                          const uint8_t* __restrict__ Ks_blk,
+                                          const uint8_t* __restrict__ Vs_blk, int first_tok, int n_tok,
+                                          int slot_stride, int sc_slot_stride,
+                                          const uint32_t (&qa)[HT][HD / 16][2], float scale, float softcap,
+                                          MmaWarpState<HD, HT>& st, int g, int t) {
     constexpr int KS = HD / 16;
     constexpr int RB = HD / 2;
     constexpr int KW = RB / 16;  // words of one K row per lane (RB/4 bytes)
@@ -99,7 +146,7 @@ __device__ __forceinline__ void mma_block(
         vsc[r] = (KS / 8 == 2) ? __ldg(reinterpret_cast<const unsigned short*>(sp)) : __ldg(sp);
     }
 
-    // S^T[head g][token]: n-tile 0 = tokens 0..7, 1 = 8..15.
+    // S^T[head][token]: n-tile 0 = tokens 0..7, 1 = 8..15; s[nt][2 * ht ..] = head 8 * ht + g.
     float s[2][4] = {};
 #pragma unroll
     for (int nt = 0; nt < 2; nt++) {
@@ -114,48 +161,21 @@ __device__ __forceinline__ void mma_block(
                 const int k0 = 2 * half_w;
                 const uint32_t sel = static_cast<uint32_t>(ks / 4);
                 const uint32_t sc = e4m3x2_to_h2(__byte_perm(ksc[nt], 0, sel | (sel << 4)));
-                mma_16816(s[nt], qa[ks][0], 0u, qa[ks][1], 0u, hmul2_u32(kh[k0], sc),
+                const uint32_t a1 = (HT == 2) ? qa[HT - 1][ks][0] : 0u;
+                const uint32_t a3 = (HT == 2) ? qa[HT - 1][ks][1] : 0u;
+                mma_16816(s[nt], qa[0][ks][0], a1, qa[0][ks][1], a3, hmul2_u32(kh[k0], sc),
                           hmul2_u32(kh[k0 + 1], sc));
             }
         }
     }
 
-    // Online softmax for head g over this lane's tokens 2t, 2t+1, 8+2t, 8+2t+1.
-    float x[4] = {s[0][0], s[0][1], s[1][0], s[1][1]};
-    float mx = st.m;
+    uint32_t pb[HT][2];
 #pragma unroll
-    for (int i = 0; i < 4; i++) {
-        const int tok = ((i >> 1) * 8) + (2 * t) + (i & 1);
-        x[i] = apply_softcap(x[i] * scale, softcap);
-        if (tok < first_tok || tok >= n_tok)
-            x[i] = -FLT_MAX;
-        mx = fmaxf(mx, x[i]);
+    for (int ht = 0; ht < HT; ht++) {
+        const int c = 2 * ht;
+        softmax_tile<KS>({s[0][c], s[0][c + 1], s[1][c], s[1][c + 1]}, first_tok, n_tok, scale, softcap, t,
+                         st.m[ht], st.l[ht], st.o[ht], pb[ht]);
     }
-    mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 1));
-    mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 2));
-    const float alpha = expf(st.m - mx);
-    float p[4];
-#pragma unroll
-    for (int i = 0; i < 4; i++) {
-        const int tok = ((i >> 1) * 8) + (2 * t) + (i & 1);
-        p[i] = (tok < first_tok || tok >= n_tok) ? 0.0f : expf(x[i] - mx);
-    }
-    st.l = alpha * st.l + ((p[0] + p[1]) + (p[2] + p[3]));
-    st.m = mx;
-    // O^T columns of this lane are heads 2t, 2t + 1; alpha lives on lanes 4 * head.
-    if (!__all_sync(0xffffffffu, alpha == 1.0f)) {
-        const float a0 = __shfl_sync(0xffffffffu, alpha, 8 * t);
-        const float a1 = __shfl_sync(0xffffffffu, alpha, (8 * t) + 4);
-#pragma unroll
-        for (int mt = 0; mt < KS; mt++) {
-            st.o[mt][0] *= a0;
-            st.o[mt][1] *= a1;
-            st.o[mt][2] *= a0;
-            st.o[mt][3] *= a1;
-        }
-    }
-    const uint32_t pb0 = pack_h2(p[0], p[1]);
-    const uint32_t pb1 = pack_h2(p[2], p[3]);
 
     // V scale pairs (token 2t, 2t+1) and (2t+8, 2t+9) per scale group of this lane's bytes.
     constexpr int VG = (KS >= 8) ? KS / 8 : 1;  // groups per lane row: HD/16 bytes / 8 (HD=64: 1)
@@ -180,14 +200,16 @@ __device__ __forceinline__ void mma_block(
             const uint32_t a1 = hmul2_u32(__byte_perm(vh[0][b], vh[1][b], 0x7632), sa);
             const uint32_t a2 = hmul2_u32(__byte_perm(vh[2][b], vh[3][b], 0x5410), sb);
             const uint32_t a3 = hmul2_u32(__byte_perm(vh[2][b], vh[3][b], 0x7632), sb);
-            mma_16816(st.o[mt], a0, a1, a2, a3, pb0, pb1);
+#pragma unroll
+            for (int ht = 0; ht < HT; ht++)
+                mma_16816(st.o[ht][mt], a0, a1, a2, a3, pb[ht][0], pb[ht][1]);
         }
     }
 }
 
 // HD=64 min blocks 1: without it ptxas holds 72 registers and spills 8 B (104, no frame with it);
 // 0 = unspecified for 128 / 256 (128 / 196 registers, SASS unchanged).
-template <int HD>
+template <int HD, int HT>
 __global__ void __launch_bounds__(kMmaThreads, (HD == 64) ? 1 : 0) paged_attention_splitk_nvfp4_mma_kernel(
     const half* __restrict__ Q, const uint8_t* __restrict__ K_cache, const uint8_t* __restrict__ V_cache,
     const uint8_t* __restrict__ K_scales, const uint8_t* __restrict__ V_scales,
@@ -227,20 +249,22 @@ __global__ void __launch_bounds__(kMmaThreads, (HD == 64) ? 1 : 0) paged_attenti
         return;
     }
 
-    // Q A-fragments of head g: k-step s = dims t*HD/4 + 4s .. + 3 (a0 = first pair, a2 = second).
-    uint32_t qa[KS][2];
-    {
-        const bool live = g < n_q;
+    // Q A-fragments: k-step s = dims t*HD/4 + 4s .. + 3 (first pair, second pair).
+    uint32_t qa[HT][KS][2];
+#pragma unroll
+    for (int ht = 0; ht < HT; ht++) {
+        const int head = (ht * kMmaHeads) + g;
+        const bool live = head < n_q;
         const uint4* qp = reinterpret_cast<const uint4*>(
-            Q + (((static_cast<int64_t>(batch_idx) * n_heads) + head0 + (live ? g : 0)) * HD) +
+            Q + (((static_cast<int64_t>(batch_idx) * n_heads) + head0 + (live ? head : 0)) * HD) +
             (static_cast<ptrdiff_t>(t) * (HD / 4)));
 #pragma unroll
         for (int i = 0; i < KS / 2; i++) {
             const uint4 v = live ? __ldg(qp + i) : make_uint4(0, 0, 0, 0);
-            qa[2 * i][0] = v.x;
-            qa[2 * i][1] = v.y;
-            qa[(2 * i) + 1][0] = v.z;
-            qa[(2 * i) + 1][1] = v.w;
+            qa[ht][2 * i][0] = v.x;
+            qa[ht][2 * i][1] = v.y;
+            qa[ht][(2 * i) + 1][0] = v.z;
+            qa[ht][(2 * i) + 1][1] = v.w;
         }
     }
 
@@ -250,14 +274,17 @@ __global__ void __launch_bounds__(kMmaThreads, (HD == 64) ? 1 : 0) paged_attenti
     const int64_t sc_block_stride = static_cast<int64_t>(kMmaBlock) * sc_slot_stride;
     const int* bt = block_tables + (static_cast<int64_t>(batch_idx) * max_num_blocks);
 
-    MmaWarpState<HD> st;
-    st.m = -FLT_MAX;
-    st.l = 0.0f;
+    MmaWarpState<HD, HT> st;
 #pragma unroll
-    for (int mt = 0; mt < KS; mt++)
+    for (int ht = 0; ht < HT; ht++) {
+        st.m[ht] = -FLT_MAX;
+        st.l[ht] = 0.0f;
 #pragma unroll
-        for (int i = 0; i < 4; i++)
-            st.o[mt][i] = 0.0f;
+        for (int mt = 0; mt < KS; mt++)
+#pragma unroll
+            for (int i = 0; i < 4; i++)
+                st.o[ht][mt][i] = 0.0f;
+    }
 
     for (int blk = split_start + warp_id; blk < split_end; blk += kMmaWarps) {
         const int phys = bt[blk];
@@ -266,34 +293,39 @@ __global__ void __launch_bounds__(kMmaThreads, (HD == 64) ? 1 : 0) paged_attenti
         const int tok_start = blk * kMmaBlock;
         const int n_tok = min(kMmaBlock, ctx_len - tok_start);
         const int first_tok = (tok_start < effective_start) ? (effective_start - tok_start) : 0;
-        mma_block<HD>(K_cache + (phys * kv_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 2)),
-                      V_cache + (phys * kv_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 2)),
-                      K_scales + (phys * sc_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 16)),
-                      V_scales + (phys * sc_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 16)),
-                      first_tok, n_tok, slot_stride, sc_slot_stride, qa, scale, softcap, st, g, t);
+        mma_block<HD, HT>(K_cache + (phys * kv_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 2)),
+                          V_cache + (phys * kv_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 2)),
+                          K_scales + (phys * sc_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 16)),
+                          V_scales + (phys * sc_block_stride) + (static_cast<ptrdiff_t>(kv_head) * (HD / 16)),
+                          first_tok, n_tok, slot_stride, sc_slot_stride, qa, scale, softcap, st, g, t);
     }
     pdl_trigger();
 
     // Cross-warp merge: per-warp (m, l) per head and O^T to smem, then a fixed-order sum.
     extern __shared__ float smem_mma[];
-    float* s_m = smem_mma;                                             // [warps][8]
-    float* s_l = s_m + (static_cast<ptrdiff_t>(kMmaWarps) * kMmaHeads);  // [warps][8]
-    float* s_o = s_l + (static_cast<ptrdiff_t>(kMmaWarps) * kMmaHeads);  // [warps][8][HD]
-    float l = st.l;
-    l += __shfl_xor_sync(0xffffffffu, l, 1);
-    l += __shfl_xor_sync(0xffffffffu, l, 2);
-    if (t == 0) {
-        s_m[(warp_id * kMmaHeads) + g] = st.m;
-        s_l[(warp_id * kMmaHeads) + g] = l;
-    }
-    float* wo = s_o + (static_cast<ptrdiff_t>(warp_id) * kMmaHeads * HD);
+    constexpr int kHeads = HT * kMmaHeads;
+    float* s_m = smem_mma;                                            // [warps][kHeads]
+    float* s_l = s_m + (static_cast<ptrdiff_t>(kMmaWarps) * kHeads);  // [warps][kHeads]
+    float* s_o = s_l + (static_cast<ptrdiff_t>(kMmaWarps) * kHeads);  // [warps][kHeads][HD]
 #pragma unroll
-    for (int mt = 0; mt < KS; mt++) {
-        const int d = 2 * ((g * KS) + mt);
-        wo[((2 * t) * HD) + d] = st.o[mt][0];
-        wo[(((2 * t) + 1) * HD) + d] = st.o[mt][1];
-        wo[((2 * t) * HD) + d + 1] = st.o[mt][2];
-        wo[(((2 * t) + 1) * HD) + d + 1] = st.o[mt][3];
+    for (int ht = 0; ht < HT; ht++) {
+        float l = st.l[ht];
+        l += __shfl_xor_sync(0xffffffffu, l, 1);
+        l += __shfl_xor_sync(0xffffffffu, l, 2);
+        const int h0 = (warp_id * kHeads) + (ht * kMmaHeads);
+        if (t == 0) {
+            s_m[h0 + g] = st.m[ht];
+            s_l[h0 + g] = l;
+        }
+        float* wo = s_o + (static_cast<ptrdiff_t>(h0) * HD);
+#pragma unroll
+        for (int mt = 0; mt < KS; mt++) {
+            const int d = 2 * ((g * KS) + mt);
+            wo[((2 * t) * HD) + d] = st.o[ht][mt][0];
+            wo[(((2 * t) + 1) * HD) + d] = st.o[ht][mt][1];
+            wo[((2 * t) * HD) + d + 1] = st.o[ht][mt][2];
+            wo[(((2 * t) + 1) * HD) + d + 1] = st.o[ht][mt][3];
+        }
     }
     __syncthreads();
     for (int i = threadIdx.x; i < n_q * HD; i += kMmaThreads) {
@@ -301,13 +333,13 @@ __global__ void __launch_bounds__(kMmaThreads, (HD == 64) ? 1 : 0) paged_attenti
         float gm = -FLT_MAX;
 #pragma unroll
         for (int w = 0; w < kMmaWarps; w++)
-            gm = fmaxf(gm, s_m[(w * kMmaHeads) + h]);
+            gm = fmaxf(gm, s_m[(w * kHeads) + h]);
         float gl = 0.0f, o = 0.0f;
 #pragma unroll
         for (int w = 0; w < kMmaWarps; w++) {
-            const float f = expf(s_m[(w * kMmaHeads) + h] - gm);
-            gl += f * s_l[(w * kMmaHeads) + h];
-            o += f * s_o[(((w * kMmaHeads) + h) * HD) + d];
+            const float f = expf(s_m[(w * kHeads) + h] - gm);
+            gl += f * s_l[(w * kHeads) + h];
+            o += f * s_o[(((w * kHeads) + h) * HD) + d];
         }
         float* out = partial_out +
                      (static_cast<int64_t>((((batch_idx * n_heads) + head0 + h) * num_splits) + split_idx) *
@@ -320,62 +352,53 @@ __global__ void __launch_bounds__(kMmaThreads, (HD == 64) ? 1 : 0) paged_attenti
     }
 }
 
-}  // namespace
-
-bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a) {
-    const half* Q = a.Q;
-    const auto* K_cache = static_cast<const uint8_t*>(a.K_cache);
-    const auto* V_cache = static_cast<const uint8_t*>(a.V_cache);
-    const uint8_t *K_scales = a.K_scales, *V_scales = a.V_scales;
-    float* partial = a.partial;
-    const int *block_tables = a.block_tables, *context_lens = a.context_lens;
-    const int batch_size = a.batch_size, n_heads = a.n_heads, n_kv_heads = a.n_kv_heads,
-              head_dim = a.head_dim;
-    const int block_size = a.block_size, max_num_blocks = a.max_num_blocks, num_splits = a.num_splits;
-    const int sliding_window = a.sliding_window;
-    const float scale = a.scale, softcap = a.softcap;
-    cudaStream_t stream = a.stream;
-    // E4M3 scales only: the UE8M0 (MXFP4_KV) arm runs the multitok kernels.
-    if (partial == nullptr || num_splits < 2 || block_size != kMmaBlock || n_kv_heads <= 0 || a.ue8m0_scales)
-        return false;
-    // HD=512 not served: o[32][4] + qa[32][2] = 192 registers per lane before any K/V word.
-    if (head_dim != 64 && head_dim != 128 && head_dim != 256)
-        return false;
-    const int n_q = n_heads / n_kv_heads;
-    if (n_q < 2 || n_q > kMmaHeads || n_heads % n_kv_heads != 0)
-        return false;
-    const size_t smem = (static_cast<size_t>(2 * kMmaWarps * kMmaHeads) +
-                         (static_cast<size_t>(kMmaWarps) * kMmaHeads * head_dim)) *
-                        sizeof(float);
-    const dim3 grid(batch_size, n_kv_heads, num_splits);
-    if (head_dim == 256) {
+template <int HD, int HT>
+bool launch_mma(const PagedDecodeArgs& a) {
+    constexpr int kHeads = HT * kMmaHeads;
+    constexpr int kSmem = ((2 * kMmaWarps * kHeads) + (kMmaWarps * kHeads * HD)) *
+                          static_cast<int>(sizeof(float));
+    if constexpr (kSmem > 48 * 1024) {  // above the default dynamic limit
         static const bool attr = [] {
-            return cudaFuncSetAttribute(paged_attention_splitk_nvfp4_mma_kernel<256>,
-                                        cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                        ((2 * kMmaWarps * kMmaHeads) + (kMmaWarps * kMmaHeads * 256)) *
-                                            static_cast<int>(sizeof(float))) == cudaSuccess;
+            return cudaFuncSetAttribute(paged_attention_splitk_nvfp4_mma_kernel<HD, HT>,
+                                        cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem) == cudaSuccess;
         }();
         if (!attr)
             return false;
-        paged_attention_splitk_nvfp4_mma_kernel<256>
-            <<<grid, kMmaThreads, smem, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
-                                                  block_tables, context_lens, n_heads, n_kv_heads, scale,
-                                                  max_num_blocks, num_splits, sliding_window, softcap);
-        IMP_CUDA_CHECK_LAUNCH();
-    } else if (head_dim == 128) {
-        paged_attention_splitk_nvfp4_mma_kernel<128>
-            <<<grid, kMmaThreads, smem, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
-                                                  block_tables, context_lens, n_heads, n_kv_heads, scale,
-                                                  max_num_blocks, num_splits, sliding_window, softcap);
-        IMP_CUDA_CHECK_LAUNCH();
-    } else {
-        paged_attention_splitk_nvfp4_mma_kernel<64>
-            <<<grid, kMmaThreads, smem, stream>>>(Q, K_cache, V_cache, K_scales, V_scales, partial,
-                                                  block_tables, context_lens, n_heads, n_kv_heads, scale,
-                                                  max_num_blocks, num_splits, sliding_window, softcap);
-        IMP_CUDA_CHECK_LAUNCH();
     }
+    const dim3 grid(a.batch_size, a.n_kv_heads, a.num_splits);
+    paged_attention_splitk_nvfp4_mma_kernel<HD, HT>
+        <<<grid, kMmaThreads, kSmem, a.stream>>>(a.Q, static_cast<const uint8_t*>(a.K_cache),
+                                                 static_cast<const uint8_t*>(a.V_cache), a.K_scales,
+                                                 a.V_scales, a.partial, a.block_tables, a.context_lens,
+                                                 a.n_heads, a.n_kv_heads, a.scale, a.max_num_blocks,
+                                                 a.num_splits, a.sliding_window, a.softcap);
+    IMP_CUDA_CHECK_LAUNCH();
     return true;
+}
+
+}  // namespace
+
+bool paged_attention_nvfp4_mma_launch(const PagedDecodeArgs& a) {
+    // E4M3 scales only: the UE8M0 (MXFP4_KV) arm runs the multitok kernels.
+    if (a.partial == nullptr || a.num_splits < 2 || a.block_size != kMmaBlock || a.n_kv_heads <= 0 ||
+        a.ue8m0_scales)
+        return false;
+    const int n_q = a.n_heads / a.n_kv_heads;
+    if (n_q < 2 || n_q > 2 * kMmaHeads || a.n_heads % a.n_kv_heads != 0)
+        return false;
+    const bool two_tiles = n_q > kMmaHeads;
+    // HD=512 not served: o[32][4] + qa[32][2] = 192 registers per lane before any K/V word; HD=256 with two
+    // head tiles the same.
+    switch (a.head_dim) {
+        case 64:
+            return two_tiles ? launch_mma<64, 2>(a) : launch_mma<64, 1>(a);
+        case 128:
+            return two_tiles ? launch_mma<128, 2>(a) : launch_mma<128, 1>(a);
+        case 256:
+            return !two_tiles && launch_mma<256, 1>(a);
+        default:
+            return false;
+    }
 }
 
 }  // namespace imp

@@ -30,6 +30,33 @@ RTX 5090, `imp-server` defaults, F16 KV, one image, `kv_cache.swa_snapshot_mb` 0
 
 - SWA sizing turns off batched prefill, the decode pipeline, captured json_schema decode and the captured verify. A Muse server with `speculative.dspark_model` therefore keeps full KV.
 
+## 2027-01-02 · NVFP4 KV decode on tensor cores for up to 16 Q heads per KV head: Muse-Glimmer-1.5-30B at 80k context 80.0 -> 92.6 tok/s
+
+RTX 5090, `imp-server`, `kv_cache.dtype=nvfp4`, window KV (default), greedy, main = #3774, one build per arm, decode tok/s = (n - 1) / (total - ttft) from the server log.
+
+| Muse-Glimmer-1.5-30B-NVFP4 | main | two head tiles |
+|---|---:|---:|
+| 1 stream, 80.7k prompt, prose (mean of 6 answers, 2 starts) | 80.0 | 92.6 |
+| 1 stream, 80.7k prompt, rewrite a file, n-gram drafts (1 run) | 966.1 | 1022.3 |
+| 1 stream, 8.4k prompt (1 run) | 90.5 | 92.6 |
+| 8 streams, ~8k prompts, per stream (1 run) | 60.3 | 63.6 |
+
+- `_splitk_nvfp4_mma_kernel<HD,HT>`: rows 8..15 of the QK^T MMA were zero, they now hold heads 8..15; PV runs one MMA per head tile on the same V fragments. HD 64 / 128, ratio 9..16; before, these shapes ran the scalar four-token kernel (4 heads per CTA).
+- HT = 1 (ratio 2..8) is byte-identical in SASS at HD 64, 128 and 256. Registers HT = 2: 160 at HD 128, 124 at HD 64, no frame.
+- `PagedNvfp4Decode.LongContextMicrobench`, HD 128, K/V copies rotating over 400 MB, median us per launch with the reduce:
+
+| Heads | Batch x context | scalar | 64 splits | 128 splits |
+|---|---|---:|---:|---:|
+| 32/2 | 1 x 4000 | 21.2 | 11.4 | 11.4 |
+| 32/2 | 1 x 80000 | 126.5 | 29.4 | 24.9 |
+| 24/2 | 1 x 80000 | 104.4 | 29.0 | 24.6 |
+| 32/2 | 8 x 8000 | 139.8 | 21.6 | - |
+
+- Ratio > 8 splits up to 128 ways, ratio <= 8 stays at 64.
+- Error against the fp64 reference equals the scalar kernel's (32/2, 40000 tokens: max_rel 0.001461 both). Needles 3/3 up to 400k characters in both arms.
+- Text: NVFP4 KV turns rounding into 4-bit code flips, so greedy text leaves main (main against its own prefix-cached rerun: mean margin change 0.52, main against this kernel 0.49, FP16 KV rerun 0.008). Distance of the token margins to the FP16 KV run, verbatim copies: 1 stream, 8 files, 0.719 main, 0.724 here (paired t 0.9); 8 streams 0.837 and 0.840. Wrong lines: 8 streams 0 of 32 copies in both arms; 1 stream 0 of 16 main, 1 of 16 here (one space of an aligned column, the same spot on every rerun).
+- Not served: HD 256 above ratio 8 (Qwen3.8-Flash-Next 24/2), registers.
+
 ## 2027-01-02 · N-gram drafts go on behind a difference: Muse-Glimmer-1.5-30B table edit 215 -> 547 tok/s, rename 1086 -> 1558
 
 RTX 5090, `imp-server`, one greedy stream, up to 1000 tokens, thinking off: output a file from the prompt with one edit. main = #3773, one start per arm, decode tok/s = (n - 1) / (total - ttft).

@@ -1162,9 +1162,10 @@ TEST(PagedNvfp4Multitok, MatchesReferenceBothRoutes) {
 }
 
 // MMA split-K decode (process_diag_paged_nvfp4_mma) vs fp64 over GQA ratios 8/6/4 at HD 256/256/128, 8/4 at
-// HD 64, MHA and kv_len 64 (declined: equal to the multitok output bit for bit), a sliding window, evicted
-// middle blocks with sinks, and softcap (MMA vs multitok only: the reference has no softcap). Served cases
-// must differ from the multitok output: proof the MMA kernel ran.
+// HD 64, 16/12 at HD 128 and 16 at HD 64 (two head tiles), MHA, 16 at HD 256 and kv_len 64 (declined: equal
+// to the multitok output bit for bit), a sliding window, evicted middle blocks with sinks, and softcap (MMA
+// vs multitok only: the reference has no softcap). Served cases must differ from the multitok output: proof
+// the MMA kernel ran.
 TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
     cudaStream_t stream;
     cudaStreamCreate(&stream);
@@ -1174,11 +1175,15 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
     struct Shape {
         int nh, nkv, hd;
     };
-    for (const Shape sh : {Shape{16, 2, 256}, Shape{24, 4, 256}, Shape{32, 8, 128}, Shape{8, 8, 128},
-                           Shape{64, 8, 64}, Shape{16, 4, 64}}) {
-        const bool ratio_served = sh.nh / sh.nkv >= 2;
+    for (const Shape sh :
+         {Shape{16, 2, 256}, Shape{24, 4, 256}, Shape{32, 8, 128}, Shape{8, 8, 128}, Shape{64, 8, 64},
+          Shape{16, 4, 64}, Shape{32, 2, 128}, Shape{24, 2, 128}, Shape{32, 2, 64}, Shape{32, 2, 256}}) {
+        const int ratio = sh.nh / sh.nkv;
+        const bool ratio_served = ratio >= 2 && ratio <= (sh.hd == 256 ? 8 : 16);
         // case 0 full, 1 sliding window 200, 2 blocks 4..9 evicted + 32 sinks, 3 softcap 30
-        for (int kv_len : {64, 333, 1024, 4100}) {
+        for (int kv_len : {64, 333, 1024, 4100, 40000}) {  // 40000: the 128-split cap of ratio > 8
+            if (kv_len == 40000 && (ratio != 16 || sh.hd != 128))
+                continue;
             for (int kase = 0; kase < 4; kase++) {
                 const int window = (kase == 1) ? 200 : (kase == 2) ? 96 : 0;
                 const int n_sinks = (kase == 2) ? 32 : 0;
@@ -1249,7 +1254,7 @@ TEST(PagedNvfp4Mma, MatchesReferenceAndMultitok) {
                 if (ratio_served && kv_len >= 128)  // >= 64 tokens per split, >= 2 splits
                     EXPECT_GT(max_diff, 0.0) << "MMA output equals multitok: the MMA kernel did not run";
                 else
-                    EXPECT_EQ(max_diff, 0.0) << "MHA and 1-split contexts are declined by the MMA kernel";
+                    EXPECT_EQ(max_diff, 0.0) << "MHA, ratio 16 at HD 256 and 1-split contexts are declined";
                 printf("PagedNvfp4Mma %s: multitok %s | mma %s | max diff %.3g of %.3g\n", trace,
                        e_mt.str().c_str(), e_mma.str().c_str(), max_diff, max_abs);
                 cudaFree(d_q);
