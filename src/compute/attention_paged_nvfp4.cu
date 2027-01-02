@@ -385,6 +385,11 @@ __global__ void paged_attention_splitk_nvfp4_kernel(
 
 namespace {
 
+// GQA ratio > 8 (two head tiles) splits twice as far: 32/2 HD 128 at 80k tokens 29.4 -> 24.9 us.
+int mma_split_cap(int n_q_per_kv, int max_splits) {
+    return (n_q_per_kv > 8) ? std::min(2 * max_splits, 128) : max_splits;
+}
+
 // NVFP4 (S = E4M3) and MXFP4-KV (S = UE8M0) share the pool layout and the 16-element scale groups
 // (design memo 3.1.2); only the scale byte differs. Routes: MMA split-K (E4M3 only), the multitok
 // kernels (process_diag_paged_nvfp4_multitok > 1, HD 64/128/256/512), else the scalar kernels.
@@ -444,7 +449,8 @@ void paged_attention_decode_fp4(const PagedDecodeTensorArgs& a, const char* fn, 
         S == ScaleDtype::E4M3 && mma_max_splits > 1 && n_kv_heads > 0) {
         const int mma_splits = compute_splitk_splits(batch_size, n_heads, head_dim, max_context_len,
                                                      block_size, splitk, &scratch_ptr,
-                                                     batch_size * n_kv_heads, mma_max_splits, 64);
+                                                     batch_size * n_kv_heads,
+                                                     mma_split_cap(n_heads / n_kv_heads, mma_max_splits), 64);
         if (paged_attention_nvfp4_mma_launch({.Q = reinterpret_cast<const half*>(Q.data),
                                               .K_cache = K_cache.data,
                                               .V_cache = V_cache.data,
