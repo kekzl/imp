@@ -52,7 +52,7 @@ make verify-fast    # Build + filtered tests + perf gate + peak-VRAM gate + smok
 make verify         # Full pre-merge gate (~5 min)
 ```
 
-`make install-hooks` installs two hooks into the shared hooks dir (every worktree). Both run `make preflight` (CPU, Docker, ~20 s) and refuse the commit or push on a FAIL row or an unreachable Docker daemon; commit and push without `--no-verify`.
+`make install-hooks` installs two hooks into the shared hooks dir (every worktree). Pre-push runs `make preflight` (CPU, Docker, ~45 s) and refuses the push on a FAIL row or an unreachable Docker daemon; commit and push without `--no-verify`.
 
 GPU steps run only with `IMP_HOOK_GPU=1` (`scripts/hook_lib.sh`, under `require_free_gpu.sh` + `gpu_lock.sh`); without it the hook prints the command it skipped:
 

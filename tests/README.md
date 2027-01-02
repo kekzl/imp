@@ -35,7 +35,7 @@ notes and the root `Makefile`.
 make build         # build the image (compiles all test binaries)
 make test-unit     # CPU-only tests (no GPU)         — ctest -L unit
 make test-gpu      # full GPU suite                  — runs every binary
-make verify-fast   # ~90s pre-push gate
+make verify-fast   # ~4.5 min with a built image (GPU)
 ctest -L unit|gpu|perf      # on a host build, partition by label
 ```
 
@@ -66,8 +66,8 @@ docker run --rm --gpus all -v $HOME/models:/models imp:test \
 GPU correctness cannot run in CI (no GPU runner), so the suite is gated in
 stages — install the hooks with `make install-hooks`:
 
-- **Stage 1 - hooks, local.** `pre-commit` and `pre-push` run `make preflight`
-  (CPU, ~20 s). GPU steps run only with `IMP_HOOK_GPU=1`; without it the hook
+- **Stage 1 - hooks, local.** `pre-push` runs `make preflight`
+  (CPU, ~45 s). GPU steps run only with `IMP_HOOK_GPU=1`; without it the hook
   prints the command it skipped. With it, `pre-commit` runs the test modules the
   staged diff reaches (`make test-gpu` on core/include/build changes) and
   `pre-push` runs `make verify-fast` (perf + peak VRAM + smoke; the VRAM gate

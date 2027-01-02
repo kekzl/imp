@@ -226,7 +226,7 @@ M=1 NLL by 0.028, which is how the overlap was found.
 ```
 make build          # the image you measure; make dev is not it
 nvidia-smi          # must show no compute processes, and check `docker ps` too
-make verify-fast    # ~90 s, the gate
+make verify-fast    # ~4.5 min with a built image, the gate
 ```
 
 On WSL2 `nvidia-smi` alone does **not** tell you the card is free: a container

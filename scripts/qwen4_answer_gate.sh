@@ -3,19 +3,23 @@
 # thinking on by default, as 1 request and as 4 concurrent ones (decode pipeline): the weather tool call
 # equals vLLM's, 17 * 23 answers 391. #3601 turned the call into "<function_calls>" text for 9 days; a
 # stale pipeline token feed turns it into "I'll I'll'll call call call". Path parity: Qwen4PipelineParity.
+# QWEN4_GATE_URL=<url>: ask that running server (qwen4_mtp_equal_gate.sh passes its default one), start none.
 # Prints one line per check; exit 1 = a check failed, 2 = no server.
 set -uo pipefail
 SRV="$1" MODEL="$2" PORT="${3:-18181}"
 command -v curl >/dev/null && command -v jq >/dev/null || { echo "FAIL curl or jq missing"; exit 2; }
-LOG=$(mktemp)
-"$SRV" --model "$MODEL" --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 &
-PID=$!
-trap 'kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; rm -f "$LOG"' EXIT
-URL="http://127.0.0.1:$PORT"
+URL="${QWEN4_GATE_URL:-http://127.0.0.1:$PORT}"
+PID=""
+if [ -z "${QWEN4_GATE_URL:-}" ]; then
+    LOG=$(mktemp)
+    "$SRV" --model "$MODEL" --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 &
+    PID=$!
+    trap 'kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; rm -f "$LOG"' EXIT
+fi
 # /ready stays 503 "warming" until the PLE device copy and graph prewarm finish: before that no row pipelines.
 for _ in $(seq 1 600); do
     curl -sf -m 2 "$URL/ready" >/dev/null 2>&1 && break
-    kill -0 "$PID" 2>/dev/null || { tail -5 "$LOG" >&2; exit 2; }
+    [ -z "$PID" ] || kill -0 "$PID" 2>/dev/null || { tail -5 "$LOG" >&2; exit 2; }
     sleep 1
 done
 curl -sf -m 2 "$URL/ready" >/dev/null 2>&1 || { echo "FAIL server not ready after 600 s"; exit 2; }

@@ -50,10 +50,11 @@ constexpr const char* kPrompts[] = {
 
 class Qwen4PipelineParity : public ::testing::Test {
 protected:
-    void SetUp() override {
+    // One load for the suite (start to warm 29-56 s). No prefix cache; run() ends with every request done.
+    static void SetUpTestSuite() {
         const std::string path = imp_test::env_path(kEnvQwen4);
         if (path.empty())
-            GTEST_SKIP() << "Set " << kEnvQwen4 << " to the Qwen4-35B-A3B checkpoint directory";
+            return;  // SetUp skips
         ASSERT_NO_FATAL_FAILURE(imp_test::require_readable(path.c_str(), kEnvQwen4));
         ASSERT_EQ(imp_model_load(path.c_str(), IMP_FORMAT_SAFETENSORS, &model_), IMP_SUCCESS);
         ImpConfig cfg = imp_config_default();
@@ -70,13 +71,21 @@ protected:
             engine_->poll_background(/*idle=*/true);
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        ASSERT_FALSE(engine_->warming()) << "PLE device copy not live after 180 s";
     }
-    void TearDown() override {
+    static void TearDownTestSuite() {
         if (ctx_)
             imp_context_free(ctx_);
         if (model_)
             imp_model_free(model_);
+        ctx_ = nullptr;
+        model_ = nullptr;
+        engine_ = nullptr;
+    }
+    void SetUp() override {
+        if (imp_test::env_path(kEnvQwen4).empty())
+            GTEST_SKIP() << "Set " << kEnvQwen4 << " to the Qwen4-35B-A3B checkpoint directory";
+        ASSERT_NE(engine_, nullptr) << "SetUpTestSuite did not load the model";
+        ASSERT_FALSE(engine_->warming()) << "PLE device copy not live after 180 s";
     }
 
     // rows requests admitted before the first step. forced: teacher-force each row on these tokens and
@@ -167,9 +176,9 @@ protected:
         }
     }
 
-    ImpModel model_ = nullptr;
-    ImpContext ctx_ = nullptr;
-    Engine* engine_ = nullptr;
+    inline static ImpModel model_ = nullptr;
+    inline static ImpContext ctx_ = nullptr;
+    inline static Engine* engine_ = nullptr;
 };
 
 }  // namespace

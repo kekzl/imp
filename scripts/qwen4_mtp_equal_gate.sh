@@ -3,6 +3,7 @@
 # 20 decode_gate prompts (one process, 256 greedy tokens, thinking off) byte for byte like the flag-free server,
 # whose auto stays off. #3662-#3665 shipped verify rows that differed from the step (#3672).
 # Contexts stay under 1024: past it plain grows its split plan and changes its own later answers.
+# The default server then takes qwen4_answer_gate.sh (one start to /ready is 29-56 s), after the 20 answers.
 # Prints one line per check; exit 1 = a check failed, 2 = no server.
 set -uo pipefail
 SRV="$1" MODEL="$2" PORT="${3:-18182}"
@@ -50,6 +51,7 @@ start || { echo "FAIL default server did not start"; exit 2; }
 auto=$(grep -o "speculative.mtp_k: auto -> [^ ]*" "$LOG" | head -1)
 if [ "$auto" = "speculative.mtp_k: auto -> off" ]; then ok "default server: $auto"; else bad "default server: '${auto:-no auto line}', want auto -> off"; fi
 plain=$(answers | tr '\n' ' ')
+if QWEN4_GATE_URL="$URL" bash "$(dirname "$0")/qwen4_answer_gate.sh" "$SRV" "$MODEL"; then ok "qwen4_answer_gate.sh"; else bad "qwen4_answer_gate.sh (lines above)"; fi
 stop
 read -ra a <<<"$mtp"; read -ra b <<<"$plain"
 same=0

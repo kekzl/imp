@@ -48,7 +48,7 @@ make verify-fast           # pre-push gate, the only gate that runs a kernel aga
 make verify                # full
 ```
 
-- **Commit and push WITHOUT `--no-verify`.** Both hooks (`make install-hooks`) run `make preflight` (~20 s); exit 0 = every row ok or skip. GPU tests only with `IMP_HOOK_GPU=1`.
+- **Commit and push WITHOUT `--no-verify`.** The push hook (`make install-hooks`) runs `make preflight` (~45 s), the commit hook no CPU gate; exit 0 = every row ok or skip. GPU tests only with `IMP_HOOK_GPU=1`.
 - `make test-unit` != the CI lane binary. CI has no GPU. Targets and CI job names: skill **building-and-testing**.
 - **Never bare `make format`.** CI checks changed lines only: format files you created, in edited files only your lines.
 
