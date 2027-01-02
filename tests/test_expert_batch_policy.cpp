@@ -5,11 +5,21 @@
 #include <gtest/gtest.h>
 
 #include "exec/expert_batch_policy.h"
+#include "memory/plan.h"
 
 #include <string>
 
 namespace imp {
 namespace {
+
+// An unset runtime.max_batch_size never exceeds 8 slots, however much VRAM is free.
+TEST(AutoBatchSlots, StopsAtEight) {
+    EXPECT_EQ(auto_batch_slots(/*tier_floor=*/4, /*vram_fit=*/200), 8);
+    EXPECT_EQ(auto_batch_slots(16, 0), 8) << "the floor of a small model is bounded too";
+    EXPECT_EQ(auto_batch_slots(4, 2), 4) << "the weight tier is a floor";
+    EXPECT_EQ(auto_batch_slots(1, 5), 5);
+    EXPECT_EQ(auto_batch_slots(0, 0), 1);
+}
 
 TEST(ExpertBatchPolicy, AutoCapsAtDeviceRowsWithPinnedHostExperts) {
     EXPECT_EQ(auto_batch_for_host_experts(32, 48, true),

@@ -186,6 +186,14 @@ PlanResult plan_memory(const PlanInput& in);
 // context, as vLLM keeps max_model_len; Flint at 32 slots cut 131072 -> 107104).
 int plan_fitting_batch(const PlanInput& in, size_t ssm_bytes_per_slot, bool hold_one_sequence = false);
 
+// Upper bound of an auto runtime.max_batch_size. Every slot holds VRAM the context could use (window KV:
+// 4665 blocks for 32 slots, 1257 for 8 on Muse Glimmer); more parallel requests wait. Servers for many
+// clients set runtime.max_batch_size. Pure.
+inline constexpr int kMaxAutoBatch = 8;
+[[nodiscard]] constexpr int auto_batch_slots(int tier_floor, int vram_fit) {
+    return std::clamp(std::max(tier_floor, vram_fit), 1, kMaxAutoBatch);
+}
+
 // Context first (vLLM max_model_len auto-fit): when per-slot state keeps one max_seq_len sequence out of the
 // pool, the auto batch is 8 slots (fewer if the cap or state allows less; fitted count swung 1..25 on Qwen4).
 // 8 = one agent + 4 background agents, eval peak 7; Qwen4 pays 3 % context vs 4. state_fit 0 stays 0. Pure.

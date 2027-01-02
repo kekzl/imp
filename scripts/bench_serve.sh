@@ -32,6 +32,7 @@ elif [ -z "${MODEL:-}" ]; then
 fi
 LEVELS=$(echo "$CONC" | tr -s ' ,' ',' | sed 's/^,//;s/,$//')
 [[ "$LEVELS" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo "bench-serve: bad CONC='$CONC'" >&2; exit 2; }
+MAX_C=$(tr ',' '\n' <<<"$LEVELS" | sort -n | tail -1)
 
 SHA=$(git rev-parse --short=8 HEAD 2>/dev/null || echo nogit)
 git diff --quiet HEAD 2>/dev/null || SHA="${SHA}-dirty"
@@ -50,7 +51,7 @@ else
     IMG="${IMG:-${DOCKER_IMG:-$(bash scripts/image_tag.sh)}}"
     # shellcheck disable=SC2086  # SERVER_ARGS is a flag list, word splitting intended
     docker run -d --name "$CTR" --gpus all -p "$PORT:8080" -v "$HOME/models:/models" "$IMG" \
-        imp-server --host 0.0.0.0 --model "/models/$MODEL" ${SERVER_ARGS:-} >/dev/null || exit 1
+        imp-server --host 0.0.0.0 --model "/models/$MODEL" --max-batch "$MAX_C" ${SERVER_ARGS:-} >/dev/null || exit 1
 fi
 
 echo "bench-serve: waiting for /ready on :$PORT" >&2
