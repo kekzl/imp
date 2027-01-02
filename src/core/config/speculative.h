@@ -58,7 +58,7 @@ struct Speculative {
     // "" = off.
     std::string dspark_model;
     // Nodes of the DFlash2 draft tree one verify checks (runtime/draft_tree.h), at most 31; 0 = the single
-    // chain. Requests on a dense FP16-KV target with head_dim 128, others keep the chain.
+    // chain. Requests on a dense target with FP16 or NVFP4 KV and head_dim 128, others keep the chain.
     int dspark_tree = 31;
     // DFlash2 chain on a MoE target: drafts whose joint probability in the drafter falls below this are not
     // verified (filled up to the verify bucket). 0 = all drafts.

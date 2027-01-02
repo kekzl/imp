@@ -908,7 +908,7 @@ static bool splitk_served(int head_dim, int vhd, int num_ctx_blocks) {
 }
 
 void paged_attention_decode(const PagedDecodeTensorArgs& a) {
-    if (paged_attention_decode_verify_rows(a))
+    if (paged_attention_decode_verify_rows(a, /*nvfp4=*/false))
         return;
     const Tensor& Q = *a.Q;
     const Tensor& K_cache = *a.K_cache;

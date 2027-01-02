@@ -61,6 +61,7 @@ public:
         std::vector<std::vector<int32_t>> mc;  // multi-candidate rows (route a, token recycling)
         int mc_depth = 0;
         bool draft_from_mtp = false;
+        bool ngram_turn = false;  // n-gram drafts in place of the block drafter (ngram_turn.h)
         DraftTree tree;         // block drafter's tree, nd.tokens = its nodes in chunk order
         std::vector<int> path;  // chunk rows of the verified path (tree only)
         bool draft_from_prediction = false;

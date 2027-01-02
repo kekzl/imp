@@ -30,6 +30,29 @@ RTX 5090, `imp-server` defaults, F16 KV, one image, `kv_cache.swa_snapshot_mb` 0
 
 - SWA sizing turns off batched prefill, the decode pipeline, captured json_schema decode and the captured verify. A Muse server with `speculative.dspark_model` therefore keeps full KV.
 
+## 2027-01-02 · Muse-Glimmer-1.5-30B + DFlash2: n-gram copies beside the block drafter, draft tree over one K/V walk, on NVFP4 and window KV
+
+RTX 5090, `imp-server`, `speculative.dspark_model` = the DFlash2 assistant, one stream, greedy, one run per cell on an idle card, main = #3776, decode tok/s = (n - 1) / (total - ttft) from the server log.
+
+| tok/s | FP16 KV main | FP16 KV here | NVFP4 KV main | NVFP4 KV here |
+|---|---:|---:|---:|---:|
+| 9.5k prompt: rename / variable | 627.6 / 627.0 | 1809.8 / 1606.6 | 941.4 / 946.7 | 1705.9 / 1605.3 |
+| 9.5k: translate comments / drop comments | 630.2 / 624.6 | 1731.4 / 1279.9 | 930.5 / 902.0 | 1638.2 / 1240.2 |
+| 9k: table column + 7 / JSON prices doubled | 643.9 / 633.9 | 899.7 / 875.5 | 946.5 / 929.4 | 898.0 / 874.2 |
+| 9.5k: one-line fix in a file | 634.1 | 1951.6 | 944.3 | 1951.9 |
+| 9.2k: prose | 136.1 | 191.4 | 147.3 | 220.6 |
+| 100k: rename / one-line fix | 207.3 / 210.1 | 1487.3 / 1587.5 | 793.5 / 811.3 | 1486.2 / 1584.7 |
+| 100k: prose | 54.5 | 171.8 | 138.4 | 165.6 |
+| 8 thinking chats, short prompts | 260.1 | 256.1 | 218.0 | 254.3 |
+
+- Tree rows take the walk of #3773 (`attention_paged_shared_rows.cu`, ancestor mask as a template flag): one staged pass over K and V for 32 rows instead of one per row. Verify at 100k 75.25 -> 20.56 ms. The per-row kernel `attention_paged_f16_tree.cu` is gone.
+- `NgramTurn` (`src/runtime/spec/ngram_turn.h`): a matcher draft of 16+ tokens goes first on dense models. A copy that matched fewer tokens than the block drafter's recent mean hands 1, 2, 4 .. 32 verifies over.
+- Whole blocks accepted (mean >= 14 of 15): the 16-row chain instead of the 32-row tree, table 823.6 -> 899.7, JSON 804.2 -> 875.5 tok/s. NVFP4 KV still loses 5-6 % on those two against main, which verified the chain from the first step.
+- FP16 KV: the seven edits have the same lines as main at 9k and at 100k.
+- Window KV beside the drafter (`kv_cache.swa_snapshot_mb=512`) now captures its verify: context cap 173891 -> 695565 tokens on FP16 KV, same speed for one stream. It stays opt-in: it turns batched prefill and the decode pipeline off.
+- NVFP4 KV and a lost space (#3775): the token that counts the spaces of an aligned column has a margin of 12.0 nats on FP16 KV and 1.2 to 10.8 on NVFP4 KV with the kernel before #3775, 2.4 to 7.3 after it, one run on the wrong side. Tokens that lose more than 7 nats: 12 before, 9 after over 48 copies each. It is the 4-bit KV, not the kernel.
+- Tests: `PagedSharedRows` (fp64 reference, FP16 and NVFP4, tree with and without window and holes), `KvRowMove` (NVFP4 scales, window blocks), `SpecGates.NgramTurn*`.
+
 ## 2027-01-02 · NVFP4 KV decode on tensor cores for up to 16 Q heads per KV head: Muse-Glimmer-1.5-30B at 80k context 80.0 -> 92.6 tok/s
 
 RTX 5090, `imp-server`, `kv_cache.dtype=nvfp4`, window KV (default), greedy, main = #3774, one build per arm, decode tok/s = (n - 1) / (total - ttft) from the server log.

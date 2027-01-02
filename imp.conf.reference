@@ -219,8 +219,8 @@ swa_sizing                  = auto
 # on gemma-3-12b is 1 slot and restored 0 of 4 turns for 2 sessions, 2048 MiB
 # (5 slots) restored 4 of 4 (#2565). Under 2 slots the server warns.
 # Unset with prefix caching on: Flint 256 (6 snapshots of 42.7 MiB), Muse Glimmer
-# 512 (6 of 81.7 MiB; not with speculative.dspark_model, whose verify needs full
-# KV). Muse: 53248 -> 13312 B of KV per token, context 131072 -> 262144; 2 to 32
+# 512 (6 of 81.7 MiB; not with speculative.dspark_model unless set here:
+# 173891 -> 695565 tokens that fit, one stream as fast). Muse: 53248 -> 13312 B of KV per token, context 131072 -> 262144; 2 to 32
 # streams lose 6-10 % tok/s, 0 restores full KV. Snapshots the budget drops move
 # to host RAM (server.recurrent_snapshot_host_mb, pinned as they come).
 swa_snapshot_mb             = 0
@@ -790,7 +790,8 @@ ngram_corpus         = ""
 # a missing or broken directory stops the start.
 dspark_model         = ""
 # Nodes of the DFlash2 draft tree one verify checks, at most 31 (0 = the single chain). Requests on
-# a dense target with FP16 KV and head_dim 128 (Muse-Glimmer-1.5-30B); others keep the chain.
+# a dense target with FP16 or NVFP4 KV and head_dim 128 (Muse-Glimmer-1.5-30B); others keep the chain. A
+# dense target also verifies long copies from the n-gram matcher (ngram = true) in place of the drafter.
 dspark_tree          = 31
 # DFlash2 on a MoE target (Qwen4-35B-A3B): the chain stops before the first draft whose joint
 # probability in the drafter falls below this; a verify row costs its share of the experts. 0 = all drafts.

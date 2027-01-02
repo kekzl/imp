@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdint>
+#include <stdexcept>
 
 namespace imp {
 
@@ -39,6 +40,7 @@ struct SharedRowsArgs {
     const uint8_t *k, *v, *ks, *vs;  // F16 halves or packed FP4 + E4M3 group scales
     float* partial;
     const int *bt, *lens;
+    const int* tree;  // PagedDecodeTensorArgs::tree, TREE instances only
     int batch, n_heads, n_kv, n_q, block_size, splits, window;
     int pair;  // 1, or 2 warps per 16 queries on alternating 16-token steps
     float scale, softcap;
@@ -150,10 +152,19 @@ struct LaneState {
     float o[16][4];    // O, 16 n8 tiles of dims
     float m[2], l[2];
     int len[2];
+    int start[2];      // TREE: first slot of the window, which counts attended tokens
+    uint32_t mask[2];  // TREE: attended chunk rows, bit 0 = slot base
+    int base;
 };
+
+// Slots a tree row attends: every one below the tree and its own ancestors.
+__device__ __forceinline__ int tree_attended(const SharedRowsArgs& a, int r) {
+    return min(a.lens[r], a.tree[0] + __popc(static_cast<uint32_t>(a.tree[1 + r])));
+}
 
 // Context walked by the CTA: [lo, hi) over the rows. A row of length 1 beside longer ones is padding
 // (spec_verify_capture.cpp), its output is not read, so it does not pull lo to 0.
+template <bool TREE>
 __device__ __forceinline__ void chunk_range(const SharedRowsArgs& a, int lane, int& lo, int& hi) {
     hi = 0;
     lo = INT32_MAX;
@@ -161,7 +172,7 @@ __device__ __forceinline__ void chunk_range(const SharedRowsArgs& a, int lane, i
         const int len = a.lens[r];
         hi = max(hi, len);
         if (len > 1)
-            lo = min(lo, a.window > 0 ? max(len - a.window, 0) : 0);
+            lo = min(lo, a.window > 0 ? max((TREE ? tree_attended(a, r) : len) - a.window, 0) : 0);
     }
 #pragma unroll
     for (int off = WARP_SIZE / 2; off > 0; off >>= 1) {
@@ -172,6 +183,7 @@ __device__ __forceinline__ void chunk_range(const SharedRowsArgs& a, int lane, i
         lo = 0;
 }
 
+template <bool TREE>
 __device__ __forceinline__ void load_queries(LaneState& st, const SharedRowsArgs& a, int q0, int kvh, int t) {
 #pragma unroll
     for (int i = 0; i < 2; ++i) {
@@ -179,6 +191,11 @@ __device__ __forceinline__ void load_queries(LaneState& st, const SharedRowsArgs
         const int r = qi / a.n_q;
         const bool live = r < a.batch;
         st.len[i] = live ? a.lens[r] : 0;
+        if constexpr (TREE) {
+            st.base = a.tree[0];
+            st.mask[i] = live ? static_cast<uint32_t>(a.tree[1 + r]) : 0u;
+            st.start[i] = (live && a.window > 0) ? max(tree_attended(a, r) - a.window, 0) : 0;
+        }
         st.m[i] = -FLT_MAX;
         st.l[i] = 0.0f;
         const half* src = a.q + ((((static_cast<int64_t>(live ? r : 0) * a.n_heads) +
@@ -201,6 +218,7 @@ __device__ __forceinline__ void load_queries(LaneState& st, const SharedRowsArgs
 }
 
 // 16 staged tokens starting at context position tok0: scores, online softmax, O += P V.
+template <bool TREE>
 __device__ __forceinline__ void step16(LaneState& st, uint32_t sk, uint32_t sv, int tok0, bool hole,
                                        int window, float scale, float softcap, int lane) {
     const int t = lane & 3, lr = lane & 7, lm = lane >> 3;
@@ -221,7 +239,13 @@ __device__ __forceinline__ void step16(LaneState& st, uint32_t sk, uint32_t sv, 
         for (int i = 0; i < 4; ++i) {
             const int r = i >> 1;
             const int tok = tok0 + (nt * 8) + (2 * t) + (i & 1);
-            const bool on = !hole && tok < st.len[r] && (window <= 0 || tok >= st.len[r] - window);
+            bool on = !hole && tok < st.len[r];
+            if constexpr (TREE) {
+                const int rel = tok - st.base;
+                on = on && tok >= st.start[r] && (rel < 0 || (rel < 32 && ((st.mask[r] >> rel) & 1u) != 0));
+            } else {
+                on = on && (window <= 0 || tok >= st.len[r] - window);
+            }
             s[nt][i] = on ? apply_softcap(s[nt][i] * scale, softcap) : -FLT_MAX;
             mx[r] = fmaxf(mx[r], s[nt][i]);
         }
@@ -325,7 +349,7 @@ __device__ __forceinline__ void store_partials(const LaneState& st, const Shared
 }
 
 // Grid (splits, KV heads, row groups). TB = 16-token steps per staged tile.
-template <template <int> class Loader, int TB>
+template <template <int> class Loader, int TB, bool TREE>
 __global__ void __launch_bounds__(kMaxThreads, 1) paged_attention_shared_rows_kernel(SharedRowsArgs a) {
     extern __shared__ __align__(128) uint8_t smem[];
     const uint32_t s0 = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
@@ -338,9 +362,9 @@ __global__ void __launch_bounds__(kMaxThreads, 1) paged_attention_shared_rows_ke
     const int q0 = (((static_cast<int>(blockIdx.z) * q_warps) + slot) * 16) + (lane >> 2);
 
     LaneState st;
-    load_queries(st, a, q0, kvh, lane & 3);
+    load_queries<TREE>(st, a, q0, kvh, lane & 3);
     int lo, hi;
-    chunk_range(a, lane, lo, hi);
+    chunk_range<TREE>(a, lane, lo, hi);
     constexpr int kTileTok = TB * kSub;
     const int first = lo / kTileTok;
     const int n_tiles = ((hi + kTileTok - 1) / kTileTok) - first;
@@ -373,8 +397,8 @@ __global__ void __launch_bounds__(kMaxThreads, 1) paged_attention_shared_rows_ke
             }
             for (int b = phase; b < TB; b += a.pair) {
                 const uint32_t sk = stage + (static_cast<size_t>(b) * kSub * kRowH * sizeof(half));
-                step16(st, sk, sk + (kStageB / 2), ((j * TB) + b) * kSub, ids[((n % 4) * TB) + b] < 0,
-                       a.window, a.scale, a.softcap, lane);
+                step16<TREE>(st, sk, sk + (kStageB / 2), ((j * TB) + b) * kSub, ids[((n % 4) * TB) + b] < 0,
+                             a.window, a.scale, a.softcap, lane);
             }
             if (more) {
                 Loader<TB>::finish(next_stage, raw);
@@ -393,17 +417,27 @@ __global__ void __launch_bounds__(kMaxThreads, 1) paged_attention_shared_rows_ke
     store_partials(st, a, q0, kvh, split, lane & 3);
 }
 
-template <template <int> class Loader, int TB>
+template <template <int> class Loader, int TB, bool TREE>
 bool launch_shared_rows(const SharedRowsArgs& a, dim3 grid, int threads, cudaStream_t stream) {
     constexpr int kSmem = shared_rows_smem(TB, Loader<TB>::kRaw);
-    static const bool smem_ok = cudaFuncSetAttribute(paged_attention_shared_rows_kernel<Loader, TB>,
+    static const bool smem_ok = cudaFuncSetAttribute(paged_attention_shared_rows_kernel<Loader, TB, TREE>,
                                                      cudaFuncAttributeMaxDynamicSharedMemorySize,
                                                      kSmem) == cudaSuccess;
     if (!smem_ok)
         return false;
-    paged_attention_shared_rows_kernel<Loader, TB><<<grid, threads, kSmem, stream>>>(a);
+    paged_attention_shared_rows_kernel<Loader, TB, TREE><<<grid, threads, kSmem, stream>>>(a);
     IMP_CUDA_CHECK_LAUNCH();
     return true;
+}
+
+template <bool TREE>
+bool launch_shared_rows(const SharedRowsArgs& a, const SharedRowsPlan& p, bool nvfp4, cudaStream_t stream) {
+    const dim3 grid(p.splits, a.n_kv, p.groups);
+    if (p.tile_steps == 2)
+        return nvfp4 ? launch_shared_rows<LoadNvfp4, 2, TREE>(a, grid, p.threads, stream)
+                     : launch_shared_rows<LoadF16, 2, TREE>(a, grid, p.threads, stream);
+    return nvfp4 ? launch_shared_rows<LoadNvfp4, 4, TREE>(a, grid, p.threads, stream)
+                 : launch_shared_rows<LoadF16, 4, TREE>(a, grid, p.threads, stream);
 }
 
 }  // namespace
@@ -433,8 +467,10 @@ SharedRowsPlan paged_shared_rows_plan(int rows, int n_heads, int n_kv_heads, int
 bool paged_attention_decode_shared_rows(const PagedDecodeTensorArgs& a, bool nvfp4) {
     const int rows = static_cast<int>(a.Q->shape[0]), n_heads = static_cast<int>(a.Q->shape[2]);
     const int hd = static_cast<int>(a.Q->shape[3]), n_kv = static_cast<int>(a.K_cache->shape[2]);
-    if (!paged_attention_shared_rows_served(rows, hd, n_heads, n_kv, a.block_size) || a.n_sinks > 0 ||
-        a.splitk.ptr == nullptr || (a.v_head_dim > 0 && a.v_head_dim != hd) || a.tree != nullptr)
+    const bool served = a.tree != nullptr
+                            ? paged_attention_tree_served(hd, n_heads, n_kv, a.block_size)
+                            : paged_attention_shared_rows_served(rows, hd, n_heads, n_kv, a.block_size);
+    if (!served || a.n_sinks > 0 || a.splitk.ptr == nullptr || (a.v_head_dim > 0 && a.v_head_dim != hd))
         return false;
     const size_t one_split = paged_splitk_bytes(rows, n_heads, hd, 1);
     if (a.splitk.size < one_split)
@@ -451,6 +487,7 @@ bool paged_attention_decode_shared_rows(const PagedDecodeTensorArgs& a, bool nvf
                            .partial = partial,
                            .bt = a.block_tables,
                            .lens = a.context_lens,
+                           .tree = a.tree,
                            .batch = rows,
                            .n_heads = n_heads,
                            .n_kv = n_kv,
@@ -461,27 +498,20 @@ bool paged_attention_decode_shared_rows(const PagedDecodeTensorArgs& a, bool nvf
                            .pair = p.pair,
                            .scale = a.scale,
                            .softcap = a.softcap};
-    const dim3 grid(p.splits, n_kv, p.groups);
-    bool ok = false;
-    if (p.tile_steps == 2)
-        ok = nvfp4 ? launch_shared_rows<LoadNvfp4, 2>(k, grid, p.threads, a.stream)
-                   : launch_shared_rows<LoadF16, 2>(k, grid, p.threads, a.stream);
-    else
-        ok = nvfp4 ? launch_shared_rows<LoadNvfp4, 4>(k, grid, p.threads, a.stream)
-                   : launch_shared_rows<LoadF16, 4>(k, grid, p.threads, a.stream);
-    if (!ok)
+    if (!(a.tree != nullptr ? launch_shared_rows<true>(k, p, nvfp4, a.stream)
+                            : launch_shared_rows<false>(k, p, nvfp4, a.stream)))
         return false;
     paged_attention_launch_reduce(partial, static_cast<half*>(a.O->data), rows, n_heads, hd, p.splits,
                                   a.stream, static_cast<const half*>(a.attn_sinks), a.q8_epi);
     return true;
 }
 
-bool paged_attention_decode_verify_rows(const PagedDecodeTensorArgs& a) {
-    if (a.tree != nullptr) {
-        paged_attention_decode_tree(a);
-        return true;
-    }
-    return a.shared_rows && paged_attention_decode_shared_rows(a, /*nvfp4=*/false);
+bool paged_attention_decode_verify_rows(const PagedDecodeTensorArgs& a, bool nvfp4) {
+    if (a.tree == nullptr)
+        return a.shared_rows && paged_attention_decode_shared_rows(a, nvfp4);
+    if (!paged_attention_decode_shared_rows(a, nvfp4))
+        throw std::runtime_error("paged attention: draft-tree rows not served for this shape");
+    return true;
 }
 
 }  // namespace imp

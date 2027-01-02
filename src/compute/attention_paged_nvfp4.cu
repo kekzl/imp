@@ -579,7 +579,7 @@ void paged_attention_decode_fp4(const PagedDecodeTensorArgs& a, const char* fn, 
 }  // namespace
 
 void paged_attention_decode_nvfp4(const PagedDecodeTensorArgs& a) {
-    if (a.shared_rows && paged_attention_decode_shared_rows(a, /*nvfp4=*/true))
+    if (paged_attention_decode_verify_rows(a, /*nvfp4=*/true))
         return;
     paged_attention_decode_fp4<ScaleDtype::E4M3>(a, "paged_attention_decode_nvfp4",
                                                  "paged_attention_decode_nvfp4 splitk");

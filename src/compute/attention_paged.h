@@ -108,7 +108,7 @@ struct PagedDecodeTensorArgs {
     int v_head_dim = 0;  // F16 only; see paged_attention_decode
     PagedQ8Epilogue* q8_epi = nullptr;
     PagedSplitKScratch splitk{};
-    // Draft-tree rows (paged_attention_decode_tree), device: [0] = KV slot of chunk row 0, [1 + row] = bits
+    // Draft-tree rows, device: [0] = KV slot of chunk row 0, [1 + row] = bits
     // of the chunk rows that row attends. Null = every slot below context_lens.
     const int* tree = nullptr;
     // Every row has the same block table (a verify chunk): one K/V walk may serve them all
@@ -121,12 +121,14 @@ struct PagedDecodeTensorArgs {
 // head_dim stride) and write O at v_head_dim width.
 void paged_attention_decode(const PagedDecodeTensorArgs& a);
 
-// F16 decode of draft-tree rows: a row attends the slots below tree[0] and the chunk slots of its mask; the
-// sliding window counts attended tokens, not slots. Always split-K. paged_attention_decode forwards here.
-[[nodiscard]] constexpr bool paged_attention_tree_served(int head_dim, int n_heads, int n_kv_heads) {
-    return head_dim == 128 && n_kv_heads > 0 && n_heads % (4 * n_kv_heads) == 0;
+// Draft-tree rows (PagedDecodeTensorArgs::tree), F16 or NVFP4 KV, over the same walk as shared_rows: a row
+// attends the slots below tree[0] and the chunk slots of its mask; the sliding window counts attended tokens,
+// not slots.
+[[nodiscard]] constexpr bool paged_attention_tree_served(int head_dim, int n_heads, int n_kv_heads,
+                                                         int block_size) {
+    return head_dim == 128 && n_kv_heads > 0 && n_heads % n_kv_heads == 0 && block_size > 0 &&
+           block_size % 16 == 0;
 }
-void paged_attention_decode_tree(const PagedDecodeTensorArgs& a);
 
 // Rows of one sequence over one staged K/V walk, F16 or NVFP4 KV (attention_paged_shared_rows.cu). False =
 // shape not served, nothing launched. Called by paged_attention_decode / _nvfp4 when shared_rows is set.
@@ -136,8 +138,9 @@ void paged_attention_decode_tree(const PagedDecodeTensorArgs& a);
            rows * (n_heads / n_kv_heads) > 16 && rows > 1 && block_size > 0 && block_size % 16 == 0;
 }
 [[nodiscard]] bool paged_attention_decode_shared_rows(const PagedDecodeTensorArgs& a, bool nvfp4);
-// F16 verify chunks with a kernel of their own: draft-tree rows, rows over one K/V walk. false = not served.
-[[nodiscard]] bool paged_attention_decode_verify_rows(const PagedDecodeTensorArgs& a);
+// Verify chunks with a kernel of their own: draft-tree rows (throws when not served), rows over one K/V walk
+// (false = not served).
+[[nodiscard]] bool paged_attention_decode_verify_rows(const PagedDecodeTensorArgs& a, bool nvfp4);
 struct SharedRowsPlan {
     int groups = 1;      // CTAs the rows are spread over
     int pair = 1;        // warps per 16 queries
