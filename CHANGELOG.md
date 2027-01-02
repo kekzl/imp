@@ -4,6 +4,15 @@ All notable changes since v0.6. Format loosely follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.85.4] - 2027-01-02
+
+### Changed
+- spec: Muse-Glimmer-1.5-30B code rewrite at 80k context 440 -> 677 tok/s (one K/V walk for all rows of an n-gram verify) (#3773)
+- spec: n-gram drafts go on behind a difference: Muse-Glimmer-1.5-30B table edit 215 -> 547 tok/s, rename 1086 -> 1558 (#3774)
+- attention: Muse-Glimmer-1.5-30B on NVFP4 KV at 80k context 80.0 -> 92.6 tok/s (tensor-core decode serves up to 16 Q heads per KV head) (#3775)
+- gates: verify-fast 442 -> 251 s (Qwen4 loads 3 times instead of 6, no test runs twice), no preflight at commit (#3776)
+- spec: Muse-Glimmer-1.5-30B + DFlash2 file edits 627 -> 1810 tok/s, at 100k context 207 -> 1487 (n-gram copies beside the drafter, one K/V walk for the draft tree) (#3777)
+
 ## [0.85.3] - 2027-01-01
 
 ### Added
